@@ -242,6 +242,25 @@ impl Settings {
     pub fn local_model(&self) -> String {
         self.0["local_model"].as_str().unwrap_or("").to_string()
     }
+    /// The same settings with another model for this kind of question.
+    pub fn with_model(&self, kind: Kind, model: &str) -> Settings {
+        let mut v = self.0.clone();
+        v["models"][kind.key()] = json!(model);
+        Settings(v)
+    }
+    /// The Claude models there are names for, as (id, name), cheapest first.
+    pub fn claude_models(&self) -> Vec<(String, String)> {
+        let mut m: Vec<(String, String, f64)> = self.0["names"]
+            .as_object()
+            .map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or(k).to_string(), self.price(k).1)).collect())
+            .unwrap_or_default();
+        m.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+        m.into_iter().map(|(k, n, _)| (k, n)).collect()
+    }
+    /// The model picked last in Ground Control ("" = automatic).
+    pub fn pick(&self) -> String {
+        self.0["pick"].as_str().unwrap_or("").to_string()
+    }
 }
 
 /// Change one of the person's own settings, leaving the rest of their file alone.
@@ -328,6 +347,9 @@ pub struct Question {
     pub turns: Vec<Turn>,
     /// Ask Local AI whatever the setting says.
     pub local: bool,
+    /// Who answers, picked in Ground Control: a Claude model id, or
+    /// "local:NAME" for a Local AI model. None follows the settings.
+    pub pick: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -409,6 +431,9 @@ Facts about DiscoveryOS:\n\
 - The system is kept in versions: `discovery update` prepares a new version that starts at the next restart, `discovery back` returns to the one before. The running system is never changed in place by an update.\n\
 - System files can be read-only; apps come from Flathub (COSMIC Store, `flatpak`). Packages from Ubuntu, Fedora, Debian or the AUR go in dev boxes (Distrobox), never straight onto the system.\n\
 - Ground Control is the app for health checks, updates, switches and these AI helpers.\n\
+- Ground Control pages: Home, Updates, Fix a problem, Personalization, Settings (incl. Mouse buttons), Change your apps (apps and use cases), Android, Dev boxes, AI helpers, Back up your files, Get help, Guide and what's new. Point people who avoid the terminal to the page that does the same thing.\n\
+- Dictation is an optional extra (Handy, worked out on this computer): Super + H starts and stops it, and so does `discovery dictate`. It is added under Change your apps \u{203a} Use cases \u{203a} AI assistants \u{203a} Dictation.\n\
+- Mouse buttons (Logitech MX Master 3 = mx3, MX Master 4 = mx4, Pebble = pebble) are set in Ground Control \u{203a} Settings \u{203a} Mouse buttons, or with `discovery mouse` (shows them) and `discovery mouse set MOUSE BUTTON ACTION`. Buttons: middle (wheel click), shift (SmartShift), fwd, back, gesture; the Pebble has only middle. ACTION is default, dictate (press to start and stop dictation), dictate-hold (talk while held, MX only), or keys such as Ctrl+Insert. For dictation on a button always use dictate or dictate-hold, never the keys Super+H. `discovery mouse restart` starts the button helper over; `discovery fix mouse` reconnects a mouse that lost its buttons.\n\
 - Its own `discovery` command has these subcommands:\n{commands}\n\n\
 How to answer:\n\
 - {shape}\n\
@@ -425,20 +450,24 @@ pub fn plugged_in() -> bool {
     !crate::policy::on_battery()
 }
 
+/// The chat models Local AI has, if it is running (embedding models left out).
+pub fn local_models() -> Vec<String> {
+    let Ok(o) = Command::new("curl").args(["-sS", "--max-time", "3", &format!("{OLLAMA}/api/tags")]).stderr(Stdio::null()).output() else { return Vec::new() };
+    if !o.status.success() {
+        return Vec::new();
+    }
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
+    v["models"].as_array().map(|a| a.iter().filter_map(|m| m["name"].as_str().map(str::to_string)).filter(|n| !n.contains("embed")).collect()).unwrap_or_default()
+}
+
 /// The Local AI model to use, if Local AI is running and has one.
 pub fn local_model(s: &Settings) -> Option<String> {
-    let o = Command::new("curl").args(["-sS", "--max-time", "3", &format!("{OLLAMA}/api/tags")]).stderr(Stdio::null()).output().ok()?;
-    if !o.status.success() {
-        return None;
-    }
-    let v: Value = serde_json::from_slice(&o.stdout).ok()?;
-    let names: Vec<String> = v["models"].as_array()?.iter().filter_map(|m| m["name"].as_str().map(str::to_string)).collect();
+    let names = local_models();
     let want = s.local_model();
     if !want.is_empty() && names.iter().any(|n| *n == want || n.split(':').next() == Some(want.as_str())) {
         return Some(want);
     }
-    // Skip embedding models, which cannot chat.
-    names.into_iter().find(|n| !n.contains("embed"))
+    names.into_iter().next()
 }
 
 /// Who should answer this question, before anything is sent.
@@ -485,14 +514,50 @@ pub fn route(s: &Situation) -> std::result::Result<(Route, Option<String>), Stri
     Ok((Route::Claude, None))
 }
 
+/// What the helper is told about this computer as it is now, so an answer
+/// can say "dictation isn't set up yet" or name the button already in use.
+pub fn computer_facts(home: &Path) -> String {
+    let mut f = String::new();
+    let dictation = Path::new("/usr/local/bin/handy").exists();
+    f.push_str(if dictation { "- Dictation is set up.\n" } else { "- Dictation is not set up.\n" });
+    match crate::mouse::Conf::load(home) {
+        Some(c) => {
+            let r = c.render();
+            let lines: Vec<&str> = r.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).collect();
+            if lines.is_empty() {
+                f.push_str("- No mouse buttons are set.\n");
+            } else {
+                f.push_str("- Mouse buttons now (mouse.button = action):\n");
+                for l in lines {
+                    f.push_str(&format!("  {l}\n"));
+                }
+            }
+        }
+        None => f.push_str("- Mouse buttons have not been changed in Ground Control.\n"),
+    }
+    f
+}
+
 /// Ask, and keep the answer for a follow-up.
 pub fn answer(home: &Path, q: &Question, commands: &str) -> Result<Answer> {
-    let s = Settings::load(home);
+    let mut s = Settings::load(home);
+    let system = format!("{}\n\nThis computer now:\n{}", system_prompt(q.kind, commands), computer_facts(home));
+    // A Local AI model picked by name answers straight away.
+    if let Some(m) = q.pick.as_deref().and_then(|p| p.strip_prefix("local:")) {
+        let a = ask_local(m, &system, &q.turns)?;
+        save_last(home, q, &a);
+        return Ok(a);
+    }
+    let picked_claude = q.pick.as_deref().filter(|p| !p.is_empty());
+    if let Some(m) = picked_claude {
+        s = s.with_model(q.kind, m);
+    }
     let usage = Usage::load(home);
     let limit = s.limit();
-    let wants_local = q.local || s.who() != Who::Claude;
+    let who = if picked_claude.is_some() { Who::Claude } else { s.who() };
+    let wants_local = q.local || who != Who::Claude;
     let sit = Situation {
-        who: s.who(),
+        who,
         forced_local: q.local,
         has_key: has_key(home),
         plugged_in: plugged_in(),
@@ -500,7 +565,6 @@ pub fn answer(home: &Path, q: &Question, commands: &str) -> Result<Answer> {
         local: if wants_local || !has_key(home) || (limit > 0.0 && usage.spent >= limit) { local_model(&s) } else { None },
     };
     let (r, note) = route(&sit).map_err(util::Error)?;
-    let system = system_prompt(q.kind, commands);
     let mut a = match r {
         Route::Local(m) => ask_local(&m, &system, &q.turns)?,
         Route::Claude => ask_claude(home, &s, q.kind, &system, &q.turns)?,
@@ -722,7 +786,110 @@ pub fn last(home: &Path) -> Option<(Kind, bool, Vec<Turn>, String)> {
 pub fn follow_up(home: &Path, text: &str) -> Option<Question> {
     let (kind, local, mut turns, _) = last(home)?;
     turns.push(Turn { user: true, text: text.to_string() });
-    Some(Question { kind: if kind == Kind::Explain { Kind::Ask } else { kind }, turns, local })
+    Some(Question { kind: if kind == Kind::Explain { Kind::Ask } else { kind }, turns, local, pick: None })
+}
+
+// ---------------------------------------------------------------- past chats
+
+/// One past chat in Ground Control's list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatInfo {
+    pub id: String,
+    pub title: String,
+    pub when: i64,
+}
+
+/// One chat: its turns and, for each answer, who wrote it ("" for questions).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Chat {
+    pub id: String,
+    pub title: String,
+    pub turns: Vec<Turn>,
+    pub by: Vec<String>,
+}
+
+/// Past chats are kept this long, on this computer only.
+pub const CHAT_DAYS: i64 = 30;
+const CHATS_SHOWN: usize = 20;
+
+pub fn chats_dir(home: &Path) -> PathBuf {
+    state_dir(home).join("chats")
+}
+
+/// A short title from the first question.
+pub fn chat_title(turns: &[Turn]) -> String {
+    let q = turns.iter().find(|t| t.user).map(|t| t.text.as_str()).unwrap_or("");
+    let line = q.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    if line.chars().count() > 48 {
+        format!("{}\u{2026}", line.chars().take(47).collect::<String>().trim_end())
+    } else {
+        line.to_string()
+    }
+}
+
+/// Keep a chat (readable only by this person).
+pub fn save_chat(home: &Path, c: &Chat) -> Result<()> {
+    let dir = chats_dir(home);
+    fs::create_dir_all(&dir)?;
+    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    let turns: Vec<Value> = c.turns.iter().enumerate().map(|(i, t)| json!({ "user": t.user, "text": t.text, "by": c.by.get(i).cloned().unwrap_or_default() })).collect();
+    let v = json!({ "id": c.id, "title": c.title, "when": util::now_unix(), "turns": turns });
+    util::write_atomic(&dir.join(format!("{}.json", c.id)), v.to_string().as_bytes(), 0o600)
+}
+
+fn chat_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+pub fn load_chat(home: &Path, id: &str) -> Option<Chat> {
+    if !chat_ok(id) {
+        return None;
+    }
+    let v: Value = serde_json::from_str(&util::read_opt(&chats_dir(home).join(format!("{id}.json")))?).ok()?;
+    let arr = v["turns"].as_array()?;
+    Some(Chat {
+        id: id.to_string(),
+        title: v["title"].as_str().unwrap_or("").to_string(),
+        turns: arr.iter().map(|t| Turn { user: t["user"].as_bool().unwrap_or(true), text: t["text"].as_str().unwrap_or("").to_string() }).collect(),
+        by: arr.iter().map(|t| t["by"].as_str().unwrap_or("").to_string()).collect(),
+    })
+}
+
+/// The newest chats first. Chats older than CHAT_DAYS are deleted on the way.
+pub fn list_chats(home: &Path) -> Vec<ChatInfo> {
+    let now = util::now_unix();
+    let mut out = Vec::new();
+    for e in fs::read_dir(chats_dir(home)).into_iter().flatten().flatten() {
+        let p = e.path();
+        let Some(v) = util::read_opt(&p).and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { continue };
+        let when = v["when"].as_i64().unwrap_or(0);
+        if now - when > CHAT_DAYS * 86_400 {
+            let _ = fs::remove_file(&p);
+            continue;
+        }
+        let id = v["id"].as_str().unwrap_or("").to_string();
+        if chat_ok(&id) {
+            out.push(ChatInfo { id, title: v["title"].as_str().unwrap_or("").to_string(), when });
+        }
+    }
+    out.sort_by(|a, b| b.when.cmp(&a.when));
+    out.truncate(CHATS_SHOWN);
+    out
+}
+
+pub fn forget_chat(home: &Path, id: &str) {
+    if chat_ok(id) {
+        let _ = fs::remove_file(chats_dir(home).join(format!("{id}.json")));
+    }
+}
+
+/// The turns sent with a follow-up: the latest ones, starting with a question.
+pub fn recent_turns(turns: &[Turn]) -> Vec<Turn> {
+    let mut start = turns.len().saturating_sub(12);
+    while start < turns.len() && !turns[start].user {
+        start += 1;
+    }
+    turns[start..].to_vec()
 }
 
 /// Is any helper able to answer right now (a key, or Local AI chosen)?
@@ -831,5 +998,53 @@ mod tests {
         assert_eq!(t, "error in ~/x for you; alexs stays");
         assert!(clip(&"x".repeat(MAX_INPUT + 10)).starts_with("[earlier lines left out]"));
         assert_eq!(commands_in("Do this:\n  discovery update\nthen\n  $ flatpak list"), vec!["discovery update", "flatpak list"]);
+    }
+
+    #[test]
+    fn the_helper_knows_dictation_and_mouse_buttons() {
+        let p = system_prompt(Kind::Ask, "");
+        assert!(p.contains("Super + H"), "dictation shortcut");
+        assert!(p.contains("never the keys Super+H"), "dictation on a mouse button uses the dictate action");
+        let home = std::env::temp_dir().join(format!("disc-facts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        assert!(computer_facts(&home).contains("have not been changed"));
+        let mut c = crate::mouse::Conf::default();
+        c.set(crate::mouse::Model::Mx3, "middle", crate::mouse::Action::Dictate);
+        c.save(&home).unwrap();
+        assert!(computer_facts(&home).contains("mx3.middle = dictate"), "{}", computer_facts(&home));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn chats_are_kept_listed_and_forgotten() {
+        let home = std::env::temp_dir().join(format!("disc-chats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let turns = vec![Turn { user: true, text: "Why does my Wi-Fi drop after sleep? It happens every single morning".into() }, Turn { user: false, text: "Often power saving.".into() }];
+        let c = Chat { id: "c1".into(), title: chat_title(&turns), turns: turns.clone(), by: vec![String::new(), "Claude Haiku 5.5".into()] };
+        assert!(c.title.ends_with('\u{2026}') && c.title.chars().count() <= 48, "{}", c.title);
+        save_chat(&home, &c).unwrap();
+        assert_eq!(load_chat(&home, "c1"), Some(c.clone()));
+        assert_eq!(list_chats(&home).len(), 1);
+        assert_eq!(load_chat(&home, "../x"), None, "ids never name other files");
+        forget_chat(&home, "c1");
+        assert!(list_chats(&home).is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn follow_ups_send_recent_turns_from_a_question() {
+        let t: Vec<Turn> = (0..15).map(|i| Turn { user: i % 2 == 0, text: i.to_string() }).collect();
+        let r = recent_turns(&t);
+        assert!(r[0].user && r.len() <= 12);
+        assert_eq!(r.last(), t.last());
+    }
+
+    #[test]
+    fn a_picked_model_replaces_the_setting() {
+        let s = Settings(defaults());
+        assert_eq!(s.with_model(Kind::Ask, "claude-opus-5-5").model(Kind::Ask), "claude-opus-5-5");
+        let names: Vec<String> = s.claude_models().into_iter().map(|m| m.1).collect();
+        assert_eq!(names, ["Claude Haiku 5.5", "Claude Sonnet 5.5", "Claude Opus 5.5"]);
     }
 }

@@ -768,6 +768,7 @@ dependencies = [
  "ab_glyph",
  "discovery-core",
  "iced",
+ "iced_graphics",
  "libc",
  "png",
  "rfd",

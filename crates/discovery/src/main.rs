@@ -4110,7 +4110,7 @@ fn ask_cmd(rest: &[String]) -> Result<u8> {
             }
         }
     } else {
-        claude::Question { kind, turns: vec![claude::Turn { user: true, text }], local }
+        claude::Question { kind, turns: vec![claude::Turn { user: true, text }], local, pick: None }
     };
     if unsafe { libc::isatty(2) } == 1 {
         eprintln!("\x1b[2mThinking\u{2026}\x1b[0m");
@@ -4544,7 +4544,7 @@ fn launcher_ask() -> Result<u8> {
                     send(json!("Clear"));
                     send(row(2, "Asking\u{2026}", &typed, "content-loading"));
                     send(json!("Finished"));
-                    let q = claude::Question { kind: claude::Kind::Ask, turns: vec![claude::Turn { user: true, text: format!("{typed}\n\n(Asked from the app launcher, which shows only four short lines: keep the answer to four short lines or fewer, with any command on its own line.)") }], local: false };
+                    let q = claude::Question { kind: claude::Kind::Ask, turns: vec![claude::Turn { user: true, text: format!("{typed}\n\n(Asked from the app launcher, which shows only four short lines: keep the answer to four short lines or fewer, with any command on its own line.)") }], local: false, pick: None };
                     let (lines, cmds) = match claude::answer(&home, &q, HELP) {
                         Ok(a) => {
                             let lines: Vec<String> = a.text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();

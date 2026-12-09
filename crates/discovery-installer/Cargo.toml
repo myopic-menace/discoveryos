@@ -10,6 +10,8 @@ serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true
 iced = { version = "0.13.1", default-features = false, features = ["wgpu", "tiny-skia", "canvas", "advanced", "image", "svg"] }
+# Paragraph internals (cosmic-text) for text that can be selected (sel_text.rs).
+iced_graphics = "0.13"
 ab_glyph = "0.2"
 png = "0.17"
 # The desktop's own file chooser (through the portal), for picking folders and files.

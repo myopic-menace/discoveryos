@@ -23,7 +23,9 @@ use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, StreamExt};
 use iced::widget::canvas::Canvas;
 use discovery_core::mouse::{self, Action as MouseAction, Model as MouseModel};
-use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, text, text_input, toggler, Column, Row, Space};
+use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, text_input, toggler, Column, Row, Space};
+// Text anyone can select and copy (5.41); button labels keep iced's own.
+use crate::sel_text::{text, SelText};
 use iced::{gradient, window, Alignment, Background, Border, Color, Element, Gradient, Length, Radians, Shadow, Size, Subscription, Task, Theme};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -269,7 +271,17 @@ pub enum Msg {
     LimitSave,
     AskInput(String),
     AskSend,
-    AskMore,
+    /// The chat page: past chats, a chat, its menu, the model, copying.
+    ChatsToggle,
+    ChatOpen(String),
+    ChatNew,
+    ChatMenu,
+    ChatCopy,
+    ChatForget,
+    Pick(ModelPick),
+    AnswerAct(usize, usize, iced::widget::text_editor::Action),
+    CopyCmd(usize, usize),
+    CopiedClear,
     Answered(Result<(String, String), String>),
     /// Explain this: which item, and what to send.
     Explain(String, String),
@@ -460,9 +472,20 @@ struct ClaudeUi {
     asked: u64,
     ask_input: String,
     asking: bool,
-    /// The last question and its answers, as shown on the page.
+    /// The chat on the page: its turns, and who wrote each answer.
     turns: Vec<claude::Turn>,
     by: String,
+    bys: Vec<String>,
+    /// Its file in the chat history (None until the first answer).
+    chat_id: Option<String>,
+    chats: Vec<claude::ChatInfo>,
+    show_chats: bool,
+    menu: bool,
+    /// The model picked above the chat ("" = automatic) and the choices.
+    pick: String,
+    models: Vec<ModelPick>,
+    /// The command (turn, part) just copied; usize::MAX = the whole chat.
+    copied: Option<(usize, usize)>,
     error: Option<String>,
     /// Explain this: the item it is about, and the answer (None while asking).
     explain: Option<(String, Option<Result<String, String>>)>,
@@ -474,20 +497,126 @@ impl ClaudeUi {
         let s = claude::Settings::load(&h);
         let u = claude::Usage::load(&h);
         let (turns, by) = claude::last(&h).map(|(_, _, t, by)| (t, by)).unwrap_or_default();
+        let chats = claude::list_chats(&h);
+        // The last question is usually the newest chat: carry on in it.
+        let chat_id = chats.first().and_then(|c| claude::load_chat(&h, &c.id)).filter(|c| c.turns == turns).map(|c| c.id);
         ClaudeUi {
             has_key: claude::has_key(&h),
             who: Some(s.who()),
             limit_input: if s.limit() > 0.0 { format!("{}", s.limit()) } else { String::new() },
             spent: claude::month_words(&u, s.limit()),
             asked: u.asked,
+            bys: turns.iter().enumerate().map(|(i, t)| if !t.user && i + 1 == turns.len() { by.clone() } else { String::new() }).collect(),
             turns,
             by,
+            chat_id,
+            chats,
+            models: model_picks(&s, claude::has_key(&h)),
+            pick: s.pick(),
             ..ClaudeUi::default()
         }
+    }
+    /// Read the settings again, keeping the chat on the page as it is.
+    fn refreshed(self) -> ClaudeUi {
+        let n = ClaudeUi::read();
+        let pick = if n.models.iter().any(|m| m.key == self.pick) { self.pick } else { String::new() };
+        ClaudeUi {
+            turns: self.turns,
+            by: self.by,
+            bys: self.bys,
+            chat_id: self.chat_id,
+            show_chats: self.show_chats,
+            error: self.error,
+            explain: self.explain,
+            limit_input: self.limit_input,
+            ask_input: self.ask_input,
+            pick,
+            ..n
+        }
+    }
+    fn chat_text(&self) -> String {
+        let mut out = String::new();
+        for (i, t) in self.turns.iter().enumerate() {
+            let who = if t.user { "You".to_string() } else { self.bys.get(i).filter(|b| !b.is_empty()).cloned().unwrap_or_else(|| "Answer".into()) };
+            out.push_str(&format!("{who}:\n{}\n\n", shown_question(&t.text)));
+        }
+        out.trim_end().to_string()
     }
     /// Show "Explain this" buttons and the ask box: a key, or Local AI chosen.
     fn ready(&self) -> bool {
         self.has_key || self.who == Some(claude::Who::Local)
+    }
+}
+
+/// One choice in the "Answers from" list above the chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelPick {
+    /// "" automatic, a Claude model id, or "local:NAME".
+    key: String,
+    label: String,
+}
+
+impl std::fmt::Display for ModelPick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+/// Automatic, the Claude models (with a key), and the models Local AI has.
+fn model_picks(s: &claude::Settings, has_key: bool) -> Vec<ModelPick> {
+    let mut v = vec![ModelPick { key: String::new(), label: "Automatic".into() }];
+    if has_key {
+        v.extend(s.claude_models().into_iter().map(|(k, n)| ModelPick { key: k, label: n }));
+    }
+    if Path::new(AI_INSTALLED).exists() {
+        v.extend(claude::local_models().into_iter().map(|m| ModelPick { label: format!("{m} (this computer)"), key: format!("local:{m}") }));
+    }
+    v
+}
+
+/// A question as the person typed it (the launcher adds a note for the model).
+fn shown_question(t: &str) -> &str {
+    t.split("\n\n(Asked from the app launcher").next().unwrap_or(t)
+}
+
+/// An answer in blocks: text, and each command (an indented line) on its own.
+fn answer_blocks(t: &str) -> Vec<(bool, String)> {
+    let mut out: Vec<(bool, String)> = Vec::new();
+    for line in t.lines() {
+        let cmd = (line.starts_with("  ") || line.starts_with('\t')) && !line.trim().is_empty();
+        if cmd {
+            out.push((true, line.trim().to_string()));
+        } else {
+            match out.last_mut() {
+                Some((false, b)) => {
+                    b.push('\n');
+                    b.push_str(line);
+                }
+                _ => out.push((false, line.to_string())),
+            }
+        }
+    }
+    out.into_iter().map(|(c, b)| (c, if c { b } else { b.trim().to_string() })).filter(|(_, b)| !b.is_empty()).collect()
+}
+
+/// "Today", "Yesterday" or "3 days ago", for the chat list.
+fn ago_words(when: i64) -> String {
+    match (util::now_unix() - when).max(0) / 86_400 {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        d => format!("{d} days ago"),
+    }
+}
+
+/// Text that can be selected and copied but not changed.
+fn read_only_style(_: &Theme, _: iced::widget::text_editor::Status) -> iced::widget::text_editor::Style {
+    iced::widget::text_editor::Style {
+        background: Color::TRANSPARENT.into(),
+        border: bordered(Color::TRANSPARENT, 0.0, 0.0),
+        icon: TEXT2,
+        placeholder: MUTED,
+        value: TEXT,
+        selection: alpha(AQUA, 0.35),
     }
 }
 
@@ -517,6 +646,16 @@ fn ask_now(q: claude::Question) -> Result<(String, String), String> {
             Err(m)
         }
     }
+}
+
+/// "Copied" goes back to the copy icon after a moment.
+fn copied_later() -> Task<Msg> {
+    Task::perform(
+        async {
+            std::thread::sleep(Duration::from_millis(1500));
+        },
+        |_| Msg::CopiedClear,
+    )
 }
 
 /// An answer, with the command lines picked out.
@@ -777,6 +916,8 @@ fn run_update(tx: mpsc::UnboundedSender<UpdEv>) {
 }
 
 pub struct Welcome {
+    /// Each answer of the chat in blocks that can be selected (empty for questions).
+    answers: Vec<Vec<(bool, iced::widget::text_editor::Content)>>,
     tour: Option<usize>,
     page: Page,
     release: Release,
@@ -1142,14 +1283,14 @@ fn icon_tile<'a>(i: Icon, size: f32) -> Element<'a, Msg> {
 }
 
 fn btn<'a>(label: impl Into<String>, msg: Option<Msg>) -> button::Button<'a, Msg> {
-    button(text(label.into()).font(BOLD).size(14.5)).padding([11, 18]).style(btn_style).on_press_maybe(msg)
+    button(iced::widget::text(label.into()).font(BOLD).size(14.5)).padding([11, 18]).style(btn_style).on_press_maybe(msg)
 }
 
 fn btn_q<'a>(label: impl Into<String>, msg: Option<Msg>) -> button::Button<'a, Msg> {
-    button(text(label.into()).size(14.5)).padding([11, 18]).style(btn_q_style).on_press_maybe(msg)
+    button(iced::widget::text(label.into()).size(14.5)).padding([11, 18]).style(btn_q_style).on_press_maybe(msg)
 }
 
-fn small<'a>(s: impl Into<String>) -> text::Text<'a> {
+fn small(s: impl Into<String>) -> SelText {
     text(s.into()).size(13.5).color(MUTED)
 }
 
@@ -1205,6 +1346,31 @@ fn grid<'a>(items: Vec<Element<'a, Msg>>, cols: usize, gap: f32) -> Element<'a, 
 
 impl Welcome {
     fn new(first: bool) -> Welcome {
+        let mut w = Welcome::new_inner(first);
+        w.sync_answers();
+        w
+    }
+
+    /// Make the selectable blocks for the chat's answers again.
+    fn sync_answers(&mut self) {
+        self.answers = self
+            .claude
+            .turns
+            .iter()
+            .map(|t| if t.user { Vec::new() } else { answer_blocks(&t.text).into_iter().map(|(c, b)| (c, iced::widget::text_editor::Content::with_text(&b))).collect() })
+            .collect();
+    }
+
+    /// Keep the chat in the history (it is created with its first answer).
+    fn save_chat(&mut self) {
+        let Some(h) = home() else { return };
+        let id = self.claude.chat_id.get_or_insert_with(|| format!("c{}-{}", util::now_unix(), std::process::id())).clone();
+        let c = claude::Chat { id, title: claude::chat_title(&self.claude.turns), turns: self.claude.turns.clone(), by: self.claude.bys.clone() };
+        let _ = claude::save_chat(&h, &c);
+        self.claude.chats = claude::list_chats(&h);
+    }
+
+    fn new_inner(first: bool) -> Welcome {
         // "Opens once": the copy that starts it at sign-in is removed the first time it runs.
         if first {
             if let Some(f) = autostart_file() {
@@ -1214,6 +1380,7 @@ impl Welcome {
         let l = Layout::from_env();
         let now = Instant::now();
         Welcome {
+            answers: Vec::new(),
             tour: first.then_some(0),
             page: Page::Home,
             release: Release::load(),
@@ -1994,23 +2161,23 @@ impl Welcome {
                 }
                 self.note = Some((Page::Ai, if d > 0.0 { format!("Claude stops answering after ${d} in a month.") } else { "No monthly limit.".into() }, true));
                 let input = self.claude.limit_input.clone();
-                self.claude = ClaudeUi { limit_input: input, ..ClaudeUi::read() };
+                self.claude = ClaudeUi { limit_input: input, ..std::mem::take(&mut self.claude).refreshed() };
             }
             Msg::AskInput(q) => self.claude.ask_input = q,
-            m @ (Msg::AskSend | Msg::AskMore) => {
+            Msg::AskSend => {
                 let typed = self.claude.ask_input.trim().to_string();
                 if typed.is_empty() || self.claude.asking {
                     return Task::none();
                 }
-                let more = matches!(m, Msg::AskMore) && !self.claude.turns.is_empty();
-                let mut turns = if more { self.claude.turns.clone() } else { Vec::new() };
-                turns.push(claude::Turn { user: true, text: typed });
-                self.claude.turns = turns.clone();
-                self.claude.by.clear();
+                self.claude.turns.push(claude::Turn { user: true, text: typed });
+                self.claude.bys.push(String::new());
+                self.answers.push(Vec::new());
                 self.claude.ask_input.clear();
                 self.claude.asking = true;
                 self.claude.error = None;
-                let q = claude::Question { kind: claude::Kind::Ask, turns, local: false };
+                self.claude.menu = false;
+                let pick = Some(self.claude.pick.clone()).filter(|p| !p.is_empty());
+                let q = claude::Question { kind: claude::Kind::Ask, turns: claude::recent_turns(&self.claude.turns), local: false, pick };
                 return Task::perform(async move { ask_now(q) }, Msg::Answered);
             }
             Msg::Answered(r) => {
@@ -2018,13 +2185,82 @@ impl Welcome {
                 match r {
                     Ok((a, by)) => {
                         self.claude.turns.push(claude::Turn { user: false, text: a });
+                        self.claude.bys.push(by.clone());
                         self.claude.by = by;
+                        self.save_chat();
                     }
                     Err(e) => self.claude.error = Some(e),
                 }
-                let c = std::mem::take(&mut self.claude);
-                self.claude = ClaudeUi { turns: c.turns, by: c.by, error: c.error, explain: c.explain, limit_input: c.limit_input, ..ClaudeUi::read() };
+                self.claude = std::mem::take(&mut self.claude).refreshed();
+                self.sync_answers();
             }
+            Msg::ChatsToggle => {
+                self.claude.show_chats = !self.claude.show_chats;
+                if let Some(h) = home() {
+                    self.claude.chats = claude::list_chats(&h);
+                }
+            }
+            Msg::ChatOpen(id) => {
+                if let Some(c) = home().and_then(|h| claude::load_chat(&h, &id)) {
+                    self.claude.by = c.by.last().cloned().unwrap_or_default();
+                    self.claude.turns = c.turns;
+                    self.claude.bys = c.by;
+                    self.claude.chat_id = Some(c.id);
+                    self.claude.error = None;
+                    self.claude.menu = false;
+                    // In a narrow window the list covers the chat, so it closes.
+                    if self.narrow() {
+                        self.claude.show_chats = false;
+                    }
+                    self.sync_answers();
+                }
+            }
+            Msg::ChatNew => {
+                if self.claude.asking {
+                    return Task::none();
+                }
+                self.claude.turns.clear();
+                self.claude.bys.clear();
+                self.claude.by.clear();
+                self.claude.chat_id = None;
+                self.claude.error = None;
+                self.claude.menu = false;
+                self.claude.show_chats = false;
+                self.answers.clear();
+            }
+            Msg::ChatMenu => self.claude.menu = !self.claude.menu,
+            Msg::ChatCopy => {
+                self.claude.menu = false;
+                self.claude.copied = Some((usize::MAX, 0));
+                return Task::batch([iced::clipboard::write(self.claude.chat_text()), copied_later()]);
+            }
+            Msg::ChatForget => {
+                if let (Some(h), Some(id)) = (home(), self.claude.chat_id.clone()) {
+                    claude::forget_chat(&h, &id);
+                    self.claude.chats = claude::list_chats(&h);
+                }
+                return self.update(Msg::ChatNew);
+            }
+            Msg::Pick(m) => {
+                self.claude.pick = m.key.clone();
+                if let Some(h) = home() {
+                    let _ = claude::set_setting(&h, "pick", serde_json::json!(m.key));
+                }
+            }
+            Msg::AnswerAct(i, j, a) => {
+                // Select, scroll and copy; never change the answer.
+                if !a.is_edit() {
+                    if let Some((_, c)) = self.answers.get_mut(i).and_then(|b| b.get_mut(j)) {
+                        c.perform(a);
+                    }
+                }
+            }
+            Msg::CopyCmd(i, j) => {
+                let Some((_, c)) = self.answers.get(i).and_then(|b| b.get(j)) else { return Task::none() };
+                self.claude.copied = Some((i, j));
+                return Task::batch([iced::clipboard::write(c.text().trim_end().to_string()), copied_later()]);
+            }
+            Msg::CopiedClear => self.claude.copied = None,
             Msg::Explain(id, log) => {
                 if self.claude.explain.as_ref().map(|e| e.0 == id && e.1.is_none()).unwrap_or(false) {
                     return Task::none();
@@ -2032,15 +2268,14 @@ impl Welcome {
                 self.claude.explain = Some((id.clone(), None));
                 let h = home().unwrap_or_default();
                 let text = format!("Here is the log:\n<log>\n{}\n</log>", claude::clip(&claude::tidy(&log, &h)));
-                let q = claude::Question { kind: claude::Kind::Explain, turns: vec![claude::Turn { user: true, text }], local: false };
+                let q = claude::Question { kind: claude::Kind::Explain, turns: vec![claude::Turn { user: true, text }], local: false, pick: None };
                 return Task::perform(async move { ask_now(q).map(|(a, _)| a) }, move |r| Msg::Explained(id.clone(), r));
             }
             Msg::Explained(id, r) => {
                 if self.claude.explain.as_ref().map(|e| e.0 == id).unwrap_or(false) {
                     self.claude.explain = Some((id, Some(r)));
                 }
-                let keep = std::mem::take(&mut self.claude);
-                self.claude = ClaudeUi { turns: keep.turns, by: keep.by, explain: keep.explain, limit_input: keep.limit_input, ..ClaudeUi::read() };
+                self.claude = std::mem::take(&mut self.claude).refreshed();
             }
             Msg::ExplainClose => self.claude.explain = None,
             Msg::IconsAdd(folder) => {
@@ -3268,6 +3503,141 @@ impl Welcome {
         Some(section("Setting up apps", col))
     }
 
+    /// The chat: a bar (past chats, the model, a small menu, New chat), the
+    /// conversation in its own scrolling box, and the question box below it.
+    fn chat_card(&self) -> Element<'_, Msg> {
+        let c = &self.claude;
+        let n = self.narrow();
+        let selected = c.models.iter().find(|m| m.key == c.pick).cloned().or_else(|| c.models.first().cloned());
+        let picker = column![
+            small("Answers from"),
+            pick_list(c.models.clone(), selected, Msg::Pick).text_size(14).padding([8, 12]).style(style::select).menu_style(style::dropdown)
+        ]
+        .spacing(4);
+        let icon_btn = |i: Icon, label: &'static str, on: bool, msg: Msg| {
+            button(row![icon(i, 16.0, TEXT2), text(label).size(14)].spacing(8).align_y(Alignment::Center)).padding([9, 14]).style(move |t: &Theme, st| if on { style::pick(true)(t, st) } else { btn_q_style(t, st) }).on_press(msg)
+        };
+        let title = if c.turns.is_empty() { "New chat".to_string() } else { claude::chat_title(&c.turns) };
+        let menu_on = c.menu;
+        let more = button(icon(Icon::More, 18.0, TEXT2)).padding([9, 10]).style(move |t: &Theme, st| if menu_on { style::pick(true)(t, st) } else { btn_q_style(t, st) }).on_press(Msg::ChatMenu);
+        let new_chat = btn_q("New chat", (!c.asking).then_some(Msg::ChatNew));
+        let bar: Element<'_, Msg> = if n {
+            column![
+                row![icon_btn(Icon::Chats, "Chats", c.show_chats, Msg::ChatsToggle), Space::with_width(Length::Fill), more, new_chat].spacing(8).align_y(Alignment::Center),
+                picker
+            ]
+            .spacing(10)
+            .into()
+        } else {
+            row![
+                icon_btn(Icon::Chats, "Chats", c.show_chats, Msg::ChatsToggle),
+                text(title).font(BOLD).size(14.5).width(Length::Fill),
+                picker,
+                more,
+                new_chat
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into()
+        };
+        let mut card = Column::new().spacing(12).push(bar);
+        if c.menu {
+            let copied = c.copied == Some((usize::MAX, 0));
+            let mut m = Row::new().spacing(8).align_y(Alignment::Center);
+            m = m.push(btn_q(if copied { "Copied" } else { "Copy chat" }, (!c.turns.is_empty()).then_some(Msg::ChatCopy)));
+            m = m.push(btn_q("Delete chat", (!c.turns.is_empty() && !c.asking).then_some(Msg::ChatForget)));
+            card = card.push(column![m.wrap(), small(format!("Chats are kept on this computer only, for {} days.", claude::CHAT_DAYS))].spacing(6));
+        }
+
+        // The conversation.
+        let mut talk = Column::new().spacing(14).padding([4, 6]);
+        if c.turns.is_empty() && !c.asking {
+            talk = talk.push(
+                container(column![text("Ask about this computer").font(DISPLAY).size(17).color(TEXT), small("How do I\u{2026}, why is\u{2026}, what does this error mean. Select any text to copy it.")].spacing(6).align_x(Alignment::Center))
+                    .width(Length::Fill)
+                    .padding([60, 10])
+                    .center_x(Length::Fill),
+            );
+        }
+        for (i, t) in c.turns.iter().enumerate() {
+            if t.user {
+                let bubble = container(text(shown_question(&t.text).to_string()).size(14.5).color(TEXT)).padding([10, 14]).max_width(560.0).style(|_: &Theme| container::Style {
+                    background: Some(RAISED.into()),
+                    border: bordered(Color::TRANSPARENT, 0.0, 14.0),
+                    ..Default::default()
+                });
+                talk = talk.push(row![Space::with_width(Length::Fill), bubble]);
+                continue;
+            }
+            let mut ans = Column::new().spacing(8);
+            for (j, (cmd, content)) in self.answers.get(i).map(|v| v.as_slice()).unwrap_or(&[]).iter().enumerate() {
+                let ed = iced::widget::text_editor(content).on_action(move |a| Msg::AnswerAct(i, j, a)).padding(0).style(read_only_style);
+                if *cmd {
+                    let done = c.copied == Some((i, j));
+                    let copy = button(if done { Element::from(text("Copied").size(13)) } else { icon(Icon::Copy, 15.0, TEXT2) }).padding([6, 8]).style(style::ghost).on_press(Msg::CopyCmd(i, j));
+                    ans = ans.push(
+                        container(row![ed.font(iced::Font::MONOSPACE).size(13.5).style(|t: &Theme, st| iced::widget::text_editor::Style { value: AQUA, ..read_only_style(t, st) }), copy].spacing(8).align_y(Alignment::Center))
+                            .padding(iced::Padding { top: 3.0, right: 4.0, bottom: 3.0, left: 12.0 })
+                            .style(|_: &Theme| container::Style { background: Some(style::VOID.into()), border: bordered(style::DIVIDER, 1.0, 10.0), ..Default::default() }),
+                    );
+                } else {
+                    ans = ans.push(ed.size(14.5));
+                }
+            }
+            if let Some(b) = c.bys.get(i).filter(|b| !b.is_empty()) {
+                ans = ans.push(small(b.clone()));
+            }
+            talk = talk.push(ans);
+        }
+        if c.asking {
+            talk = talk.push(small("Thinking\u{2026}"));
+        }
+        if let Some(e) = &c.error {
+            talk = talk.push(text(e.clone()).size(14).color(AMBER));
+        }
+        let convo = scrollable(talk).height(if n { 380 } else { 440 }).anchor_bottom();
+
+        let mut body = Row::new().spacing(12);
+        if c.show_chats {
+            let mut l = Column::new().spacing(4).push(small("Past chats"));
+            if c.chats.is_empty() {
+                l = l.push(small("None yet."));
+            }
+            for ch in &c.chats {
+                let on = c.chat_id.as_deref() == Some(ch.id.as_str());
+                l = l.push(
+                    button(column![text(ch.title.clone()).size(14).color(TEXT), text(ago_words(ch.when)).size(12).color(MUTED)].spacing(2))
+                        .width(Length::Fill)
+                        .padding([8, 10])
+                        .style(style::result_row(on))
+                        .on_press(Msg::ChatOpen(ch.id.clone())),
+                );
+            }
+            let list_box = scrollable(l).height(if n { 380 } else { 440 });
+            if n {
+                card = card.push(list_box);
+            } else {
+                body = body.push(container(list_box).width(240)).push(container(convo).width(Length::Fill));
+                card = card.push(body);
+            }
+        } else {
+            card = card.push(convo);
+        }
+        if !(n && c.show_chats) {
+            let can = !c.asking && !c.ask_input.trim().is_empty();
+            card = card.push(
+                row![
+                    iced::widget::text_input(if c.turns.is_empty() { "Ask about this computer\u{2026}" } else { "Ask a follow-up\u{2026}" }, &c.ask_input).on_input(Msg::AskInput).on_submit(Msg::AskSend).padding(10).size(14.5).style(style::input),
+                    btn("Ask", can.then_some(Msg::AskSend))
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+            card = card.push(small("Also: press Super and type ask, then your question."));
+        }
+        list(vec![card.into()])
+    }
+
     fn ai_page(&self) -> Element<'_, Msg> {
         let c = &self.claude;
         let n = self.narrow();
@@ -3313,42 +3683,7 @@ impl Welcome {
         }
 
         if c.ready() {
-            let mut ask = Column::new().spacing(12);
-            for (i, t) in c.turns.iter().enumerate() {
-                if t.user {
-                    let q = t.text.split("\n\n(Asked from the app launcher").next().unwrap_or(&t.text).to_string();
-                    ask = ask.push(text(q).font(BOLD).size(14.5).color(TEXT2));
-                } else {
-                    ask = ask.push(answer_text(&t.text));
-                    if i + 1 == c.turns.len() && !c.by.is_empty() {
-                        ask = ask.push(small(c.by.clone()));
-                    }
-                }
-            }
-            if c.asking {
-                ask = ask.push(small("Thinking\u{2026}"));
-            }
-            if let Some(e) = &c.error {
-                ask = ask.push(text(e.clone()).size(14).color(AMBER));
-            }
-            let has_answer = c.turns.last().map(|t| !t.user).unwrap_or(false);
-            let mut buttons = Row::new().spacing(8).align_y(Alignment::Center);
-            let can = !c.asking && !c.ask_input.trim().is_empty();
-            if has_answer {
-                buttons = buttons.push(btn("Follow up", can.then_some(Msg::AskMore))).push(btn_q("New question", can.then_some(Msg::AskSend)));
-            } else {
-                buttons = buttons.push(btn("Ask", can.then_some(Msg::AskSend)));
-            }
-            let submit = if has_answer { Msg::AskMore } else { Msg::AskSend };
-            ask = ask.push(
-                column![
-                    iced::widget::text_input(if has_answer { "Ask a follow-up\u{2026}" } else { "Ask about this computer\u{2026}" }, &c.ask_input).on_input(Msg::AskInput).on_submit(submit).padding(10).size(14.5).style(style::input),
-                    buttons
-                ]
-                .spacing(8),
-            );
-            ask = ask.push(small("Also: press Super and type ask, then your question."));
-            page = page.push(section("Ask", list(vec![ask.into()])));
+            page = page.push(self.chat_card());
         }
         let mut tools = Vec::new();
         for (part, name, cmd) in ASSISTANTS {
@@ -3765,6 +4100,7 @@ mod tests {
     fn blank() -> Welcome {
         let now = Instant::now();
         Welcome {
+            answers: Vec::new(),
             tour: Some(0),
             page: Page::Home,
             release: Release::default(),
@@ -3943,6 +4279,26 @@ mod tests {
         assert_eq!(day_words("2026-01-15\n"), "15 January");
         assert_eq!(weekday_name("Sun 2026-12-07 03:12:00 UTC"), "Sunday");
         assert_eq!(weekday_name("n/a"), "");
+    }
+
+    #[test]
+    fn answers_split_into_text_and_commands() {
+        let b = answer_blocks("First check it:\n\n  discovery dictate\n\nThen this.\nAnd that.");
+        assert_eq!(b, vec![(false, "First check it:".to_string()), (true, "discovery dictate".to_string()), (false, "Then this.\nAnd that.".to_string())]);
+    }
+
+    #[test]
+    fn new_chat_clears_and_answers_stay_read_only() {
+        let mut w = blank();
+        w.claude.turns = vec![claude::Turn { user: true, text: "q".into() }, claude::Turn { user: false, text: "a\n\n  discovery doctor".into() }];
+        w.claude.bys = vec![String::new(), "Claude Haiku 5.5".into()];
+        w.sync_answers();
+        assert_eq!(w.answers[1].len(), 2);
+        let _ = w.update(Msg::AnswerAct(1, 1, iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('x'))));
+        assert_eq!(w.answers[1][1].1.text().trim_end(), "discovery doctor", "typing never changes an answer");
+        assert!(w.claude.chat_text().contains("Claude Haiku 5.5:\na"));
+        let _ = w.update(Msg::ChatNew);
+        assert!(w.claude.turns.is_empty() && w.answers.is_empty() && w.claude.chat_id.is_none());
     }
 
     #[test]

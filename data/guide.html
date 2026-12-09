@@ -244,26 +244,30 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.39, December 9, 2026. Covers builds 5.39 (the Local AI
-and Claude tiles in AI helpers always the same height, with the key
-field opened by Add key), 5.38 (an ISO build that shows how far along it
-is and how long is left, and downloads faster), 5.37 (new builds come
-straight from GitHub, signed), 5.36 (sturdier updates and going back,
-and clearer Ground Control messages), 5.35 (the MX Master 3 for Mac
-found by Mouse buttons), 5.34 (no more frozen desktop for up to 90
-seconds after waking or docking), 5.33 (the name is written DiscoveryOS,
-with no space, everywhere), 5.32 (ready for the desktop and the Steam
-Deck: the system drive listed first, other drives of files kept and
-opened at startup with <code>discovery drives</code>, Local AI on Radeon
-graphics cards, and Steam Deck tweaks), 5.31 (guide commands that change
-system files ask once and unlock just for that command, firmware updates
-in Ground Control › Updates, and a sweep of tuning and services that
-could hang or trip up the computer), 5.30 (a laptop that hangs in sleep:
-a health check with a Fix button, <code>discovery fix sleep</code>,
-safer idle power for internal chips, firmware updates that can write to
-the startup partition again, and Logitech mice that keep their buttons
-after Easy-Switch), 5.29 (a Bluetooth mouse that arrives without its ids
-is reconnected by itself, and <code>discovery fix mouse</code>), 5.28
+<p><em>Version 5.41, December 9, 2026. Covers builds 5.41 (any text in
+Ground Control can be selected and copied), 5.40 (AI helpers as a normal
+chat: past chats, a model picker, Copy chat and Delete chat, answers you
+can select and copy, and a helper that knows this computer's dictation
+and mouse buttons), 5.39 (the Local AI and Claude tiles in AI helpers
+always the same height, with the key field opened by Add key), 5.38 (an
+ISO build that shows how far along it is and how long is left, and
+downloads faster), 5.37 (new builds come straight from GitHub, signed),
+5.36 (sturdier updates and going back, and clearer Ground Control
+messages), 5.35 (the MX Master 3 for Mac found by Mouse buttons), 5.34
+(no more frozen desktop for up to 90 seconds after waking or docking),
+5.33 (the name is written DiscoveryOS, with no space, everywhere), 5.32
+(ready for the desktop and the Steam Deck: the system drive listed
+first, other drives of files kept and opened at startup with
+<code>discovery drives</code>, Local AI on Radeon graphics cards, and
+Steam Deck tweaks), 5.31 (guide commands that change system files ask
+once and unlock just for that command, firmware updates in Ground
+Control › Updates, and a sweep of tuning and services that could hang or
+trip up the computer), 5.30 (a laptop that hangs in sleep: a health
+check with a Fix button, <code>discovery fix sleep</code>, safer idle
+power for internal chips, firmware updates that can write to the startup
+partition again, and Logitech mice that keep their buttons after
+Easy-Switch), 5.29 (a Bluetooth mouse that arrives without its ids is
+reconnected by itself, and <code>discovery fix mouse</code>), 5.28
 (seven guards against breaking the computer by mistake: undo for
 settings, a backup on another drive, a second look before commands that
 would wipe the system, a read-only startup partition, more protected
@@ -599,6 +603,69 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-541">What's new in build 5.41</h2>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Copy any text in Ground Control</strong></td>
+<td>Drag across any text with the mouse (a description, a message, an
+error, a log line, a command) and press <strong>Ctrl+C</strong>.
+Pressing anywhere else clears the selection. A plain click still works
+as before, so buttons with text on them click as usual</td>
+</tr>
+</tbody>
+</table>
+<h2 id="whats-new-in-build-540">What's new in build 5.40</h2>
+<p>The ask box on <strong>Ground Control › AI helpers</strong> became a
+proper chat.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>One chat at a time</strong></td>
+<td>The conversation scrolls in its own box, with the question box at
+the bottom. Press <strong>Enter</strong> or <strong>Ask</strong> to
+send; every question follows on from the chat you're in. <strong>New
+chat</strong> starts fresh (<a href="#78-claude-helpers">7.8</a>)</td>
+</tr>
+<tr class="even">
+<td><strong>Past chats</strong></td>
+<td><strong>Chats</strong> opens a list of your recent chats; click one
+to carry on with it. They're kept on this computer only, for 30 days.
+The <strong>•••</strong> menu has <strong>Copy chat</strong> (the whole
+conversation to the clipboard) and <strong>Delete chat</strong></td>
+</tr>
+<tr class="odd">
+<td><strong>Answers from</strong></td>
+<td>Pick <strong>Automatic</strong> (follows <strong>Who
+answers</strong>), <strong>Claude Haiku 5.5</strong> (quick),
+<strong>Sonnet 5.5</strong>, <strong>Opus 5.5</strong> (deepest), or any
+model Local AI has. The choice is remembered</td>
+</tr>
+<tr class="even">
+<td><strong>Copy anything in an answer</strong></td>
+<td>Select text in an answer with the mouse and press
+<strong>Ctrl+C</strong>. Each command also has a copy icon</td>
+</tr>
+<tr class="odd">
+<td><strong>Better answers</strong></td>
+<td>The helper now knows dictation (Super + H,
+<code>discovery dictate</code>) and the mouse button actions, and sees
+whether Dictation is set up and what your mouse buttons do now</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-539">What's new in build 5.39</h2>
 <p>A tidier AI helpers page in Ground Control.</p>
 <table>
@@ -4014,6 +4081,20 @@ it ended, not what it printed; for that, pipe it in as above)</td>
 </tr>
 </tbody>
 </table>
+<p><strong>Chatting in Ground Control.</strong> <strong>AI
+helpers</strong> shows one chat at a time in its own scrolling box, with
+the question box at the bottom; each question follows on from that chat,
+and <strong>New chat</strong> starts fresh. <strong>Chats</strong> lists
+your recent chats (kept in <code>~/.local/state/discovery/chats/</code>,
+readable only by you, deleted after 30 days); the <strong>•••</strong>
+menu has <strong>Copy chat</strong> and <strong>Delete chat</strong>.
+<strong>Answers from</strong> picks who answers this chat:
+<strong>Automatic</strong> follows <strong>Who answers</strong> below,
+or choose a Claude model (Haiku 5.5 is quickest and cheapest, Opus 5.5
+thinks hardest) or one of Local AI's models. Select any part of an
+answer and press <strong>Ctrl+C</strong> to copy it; commands also have
+a copy icon. The helper is told whether Dictation is set up and what
+your mouse buttons do now, so its answers fit this computer.</p>
 <p><strong>It never runs anything.</strong> Answers can suggest
 commands; you copy and run them yourself.</p>
 <p><strong>Explain this.</strong> In Ground Control, a health check that

@@ -15,6 +15,7 @@ mod welcome;
 mod svgpath;
 mod gc_art;
 mod even_row;
+mod sel_text;
 
 use iced::window;
 use iced::Size;
