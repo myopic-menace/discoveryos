@@ -109,7 +109,20 @@ jobs:
         run: |
           set -euo pipefail
           v="${{ needs.version.outputs.version }}"
-          (cd dist && sha256sum discovery-upgrade-build*.tar.gz discovery-os-*.iso > SHA256SUMS && cat SHA256SUMS)
+          iso="discovery-os-$v-x86_64.iso"
+          # GitHub takes files up to 2 GiB: a bigger ISO goes up in parts.
+          split=0
+          if [ "$(stat -c %s "dist/$iso")" -ge 2147483648 ]; then
+            (cd dist && split -b 1900M -d -a 1 "$iso" "$iso.part")
+            split=1
+          fi
+          echo "split=$split" >> "$GITHUB_ENV"
+          (cd dist && sha256sum discovery-upgrade-build*.tar.gz discovery-os-*.iso* > SHA256SUMS && cat SHA256SUMS)
+          if [ "$split" = 1 ]; then
+            get="download every \`$iso.part\` file into one folder, join them with \`cat $iso.part* > $iso\` (on Windows: \`copy /b $iso.part0 + $iso.part1 $iso\`), then write \`$iso\` to a USB stick (for example with Impression or Fedora Media Writer)."
+          else
+            get="download \`$iso\` and write it to a USB stick (for example with Impression or Fedora Media Writer)."
+          fi
           {
             echo "## What changed in $v"
             jq -r '.history[0].changes[] | "- " + .' data/release.json
@@ -117,7 +130,7 @@ jobs:
             echo "## Get it"
             echo "- **Already running DiscoveryOS 5.37 or later:** Ground Control › Updates offers it, or run \`discovery upgrade\`."
             echo "- **Older, or offline:** download \`discovery-upgrade-build$v.tar.gz\` into Downloads, then run \`discovery upgrade\`."
-            echo "- **New install:** download \`discovery-os-$v-x86_64.iso\` and write it to a USB stick (for example with Impression or Fedora Media Writer)."
+            echo "- **New install:** $get"
             echo "- **Check it:** \`minisign -Vm SHA256SUMS -p discovery-os.pub\`, then \`sha256sum -c --ignore-missing SHA256SUMS\`."
             echo
             echo "<!-- build-run: ${{ github.run_id }} -->"
@@ -130,9 +143,8 @@ jobs:
           tag="${{ needs.version.outputs.tag }}"
           files=(dist/discovery-upgrade-build*.tar.gz dist/SHA256SUMS)
           [ -f keys/discovery-os.pub ] && files+=(keys/discovery-os.pub)
-          # GitHub takes files up to 2 GiB; a bigger ISO lives only on the mirrors.
-          iso="$(ls dist/discovery-os-*.iso)"
-          if [ "$(stat -c %s "$iso")" -lt 2147483648 ]; then files+=("$iso"); else echo "ISO is over 2 GiB: not attached on GitHub"; fi
+          # The ISO whole, or in parts when it is over GitHub's 2 GiB limit.
+          if [ "$split" = 1 ]; then files+=(dist/discovery-os-*.iso.part*); else files+=(dist/discovery-os-*.iso); fi
           # A rebuild replaces an earlier draft, never a published release.
           state="$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || echo none)"
           case "$state" in

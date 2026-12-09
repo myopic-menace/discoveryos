@@ -244,23 +244,25 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.37, December 9, 2026. Covers builds 5.37 (new builds
-come straight from GitHub, signed), 5.36 (sturdier updates and going
-back, and clearer Ground Control messages), 5.35 (the MX Master 3 for
-Mac found by Mouse buttons), 5.34 (no more frozen desktop for up to 90
-seconds after waking or docking), 5.33 (the name is written DiscoveryOS,
-with no space, everywhere), 5.32 (ready for the desktop and the Steam
-Deck: the system drive listed first, other drives of files kept and
-opened at startup with <code>discovery drives</code>, Local AI on Radeon
-graphics cards, and Steam Deck tweaks), 5.31 (guide commands that change
-system files ask once and unlock just for that command, firmware updates
-in Ground Control › Updates, and a sweep of tuning and services that
-could hang or trip up the computer), 5.30 (a laptop that hangs in sleep:
-a health check with a Fix button, <code>discovery fix sleep</code>,
-safer idle power for internal chips, firmware updates that can write to
-the startup partition again, and Logitech mice that keep their buttons
-after Easy-Switch), 5.29 (a Bluetooth mouse that arrives without its ids
-is reconnected by itself, and <code>discovery fix mouse</code>), 5.28
+<p><em>Version 5.38, December 9, 2026. Covers builds 5.38 (an ISO build
+that shows how far along it is and how long is left, and downloads
+faster), 5.37 (new builds come straight from GitHub, signed), 5.36
+(sturdier updates and going back, and clearer Ground Control messages),
+5.35 (the MX Master 3 for Mac found by Mouse buttons), 5.34 (no more
+frozen desktop for up to 90 seconds after waking or docking), 5.33 (the
+name is written DiscoveryOS, with no space, everywhere), 5.32 (ready for
+the desktop and the Steam Deck: the system drive listed first, other
+drives of files kept and opened at startup with
+<code>discovery drives</code>, Local AI on Radeon graphics cards, and
+Steam Deck tweaks), 5.31 (guide commands that change system files ask
+once and unlock just for that command, firmware updates in Ground
+Control › Updates, and a sweep of tuning and services that could hang or
+trip up the computer), 5.30 (a laptop that hangs in sleep: a health
+check with a Fix button, <code>discovery fix sleep</code>, safer idle
+power for internal chips, firmware updates that can write to the startup
+partition again, and Logitech mice that keep their buttons after
+Easy-Switch), 5.29 (a Bluetooth mouse that arrives without its ids is
+reconnected by itself, and <code>discovery fix mouse</code>), 5.28
 (seven guards against breaking the computer by mistake: undo for
 settings, a backup on another drive, a second look before commands that
 would wipe the system, a read-only startup partition, more protected
@@ -595,6 +597,54 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 23. <a href="#23-building-a-new-iso">Building a new ISO</a> 24. <a
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
+<hr />
+<h2 id="whats-new-in-build-538">What's new in build 5.38</h2>
+<p>Building your own ISO is calmer and quicker. Nothing changes on
+installed computers.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>See how far along it is</strong></td>
+<td><code>bash build.sh</code> no longer fills the terminal with package
+and compiler messages. Finished steps get a tick with their time, and
+the bottom of the window always shows the current step (for example
+<strong>5/6 Downloading packages and building the ISO</strong>), its
+latest line of detail, a progress bar, the time so far and roughly how
+long is left (<a href="#23-building-a-new-iso">23</a>)</td>
+</tr>
+<tr class="even">
+<td><strong>Estimates that learn</strong></td>
+<td>The first build guesses about 45 minutes. After that it remembers
+how long each step really took on your computer, so the next estimate is
+closer</td>
+</tr>
+<tr class="odd">
+<td><strong>Everything in a log</strong></td>
+<td>Every line goes to
+<code>~/Downloads/discovery-reports/iso-build-DATE-TIME.log</code>. If
+the build stops, it says at which step and why, and shows the last lines
+of that log</td>
+</tr>
+<tr class="even">
+<td><strong>A clear finish</strong></td>
+<td>The last line says how long the whole build took and where the ISO
+is</td>
+</tr>
+<tr class="odd">
+<td><strong>Faster downloads</strong></td>
+<td>The dated package archive is slow, so the build first asks a regular
+Arch mirror for the very same package files (same versions, checked
+against the archive's signatures). Anything the mirror no longer has
+still comes from the archive, and downloads run 8 at a time</td>
+</tr>
+</tbody>
+</table>
 <hr />
 <h2 id="whats-new-in-build-537">What's new in build 5.37</h2>
 <p>New DiscoveryOS builds come straight from GitHub.</p>
@@ -6190,6 +6240,25 @@ and on DiscoveryOS alike, so your own packages are never touched (from
 build 5).</li>
 <li>It asks for your password, needs about <strong>20 GB</strong> free,
 and takes <strong>30–60 minutes</strong> the first time.</li>
+<li><strong>Progress (5.38):</strong> finished steps stay on screen with
+a tick and their time; the bottom three lines always show the current
+step out of 6, its latest detail, a bar, the time so far and about how
+long is left. The estimate learns from your earlier builds (kept in
+<code>~/.local/state/discovery/iso-build-times</code>).</li>
+<li><strong>The log (5.38):</strong> everything the build prints goes to
+<code>~/Downloads/discovery-reports/iso-build-DATE-TIME.log</code> (its
+path is shown at the start and the end). To watch every line, run
+<code>tail -f</code> on that file in a second terminal, or build with
+<code>DISCOVERY_BUILD_DETAIL=1 bash build.sh</code>. If the build stops,
+it names the step and the reason and shows the last 25 lines of the log;
+send that file when asking for help.</li>
+<li><strong>Downloads (5.38):</strong> packages are always the exact
+versions of the dated archive, but each file is first asked for at a
+regular Arch mirror, which is much faster.
+<code>DISCOVERY_FAST_MIRROR=https://…</code> picks another mirror;
+<code>DISCOVERY_FAST_MIRROR= bash build.sh</code> (empty) uses only the
+archive. Downloads are kept between builds, so a second build from the
+same day downloads almost nothing.</li>
 <li>The ISO lands in <code>out/</code>, with its <code>.minisig</code>
 signature and <code>discovery-os.pub</code>.</li>
 <li><strong>Signing key:</strong> created on the first build in

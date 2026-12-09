@@ -1,7 +1,7 @@
 # Releasing DiscoveryOS
 
 Code and releases live on GitHub (`myopic-menace/discoveryos`). Each release
-has the upgrade file, the ISO (when it is under GitHub's 2 GiB limit),
+has the upgrade file, the ISO (in parts when it is over GitHub's 2 GiB limit),
 `SHA256SUMS` and its signature `SHA256SUMS.minisig`.
 
 Computers running DiscoveryOS 5.37 or later find a new release by
@@ -41,8 +41,10 @@ public half.
 - **A build failed:** fix and push again (or run `Release build` from the
   Actions tab). It replaces the draft and never touches a published
   release; a version that is already published is skipped.
-- **The ISO is over 2 GiB:** it is not attached to the release. Download it
-  from the `Release build` run's files (the `iso` artifact, kept 30 days).
+- **The ISO is over 2 GiB:** it goes up as `….iso.part0`, `….iso.part1`;
+  `cat discovery-os-X.Y-x86_64.iso.part* > discovery-os-X.Y-x86_64.iso`
+  joins them, and `SHA256SUMS` lists the whole ISO and each part. The
+  whole ISO is also in the `Release build` run's files (`iso`, kept 30 days).
 - **A published release is bad:** never replace its files. Publish the next
   version with the fix. Computers never go back to an older build by
   themselves.

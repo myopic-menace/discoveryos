@@ -11,7 +11,7 @@ This folder builds the ISO. Everything DiscoveryOS adds is written in Rust.
 
 - **Releases:** the GitHub Releases page has each build's upgrade file,
   `SHA256SUMS` and its signature `SHA256SUMS.minisig`.
-- **ISO:** on the release itself when it is under GitHub's 2 GiB limit.
+- **ISO:** on the release, in parts when it is over GitHub's 2 GiB limit (join them with `cat discovery-os-X.Y-x86_64.iso.part* > discovery-os-X.Y-x86_64.iso`).
 - **Already running it:** `discovery upgrade` (or **Upgrade now** in Ground
   Control › Updates) downloads the newest release, checks its signature and
   installs it. Offline, download the upgrade file into Downloads and run the
@@ -32,6 +32,19 @@ touched (it asks for your password, because building a system image needs
 root). It needs about 20 GB
 free and takes 30 to 60 minutes the first time; later builds reuse downloads.
 The ISO lands in `out/`.
+
+While it runs, the bottom of the terminal shows the current step out of 6, a
+progress bar, the time so far and about how long is left (the estimate learns
+from earlier builds). Every line of detail goes to a log in
+`~/Downloads/discovery-reports/`; if the build stops, it names the step and
+shows the end of that log. Without a terminal (GitHub Actions, or output sent
+to a file) every line is printed as before, with timed step headings.
+`DISCOVERY_BUILD_DETAIL=1` prints every line in a terminal too.
+
+Packages are always the exact versions of the dated archive. Because the
+archive is slow, each file is first asked for at a regular Arch mirror
+(`DISCOVERY_FAST_MIRROR`, default `https://geo.mirror.pkgbuild.com`; set it
+empty to use only the archive).
 
 `bash build.sh 2026-12-01` builds from one particular day's packages.
 

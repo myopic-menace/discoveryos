@@ -31,23 +31,43 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 
 say "1/4  Fetching $TAG from $REPO"
-draft="$(gh release view "$TAG" -R "$REPO" --json isDraft -q .isDraft)" \
-    || fail "there is no release $TAG yet. Has the Release build finished?"
-[ "$draft" = true ] || fail "$TAG is already published."
-gh release download "$TAG" -R "$REPO" -p SHA256SUMS -p 'discovery-upgrade-build*.tar.gz'
+# Plain REST calls only (drafts are listed for the owner, not found by tag).
+gh api "repos/$REPO/releases?per_page=1" >/dev/null || fail "GitHub could not be reached (or gh is not signed in)."
+pick() { gh api "repos/$REPO/releases?per_page=50" --jq "[.[] | select(.tag_name == \"$TAG\")][0] | $1 // empty"; }
+id="$(pick .id)"
+[ -n "$id" ] || fail "there is no release $TAG yet. Has the Release build finished?"
+[ "$(pick .draft)" = true ] || fail "$TAG is already published."
+asset() { # NAME: download one file of the release
+    local aid
+    aid="$(pick "(.assets[] | select(.name == \"$1\") | .id)")"
+    [ -n "$aid" ] || return 1
+    gh api -H 'Accept: application/octet-stream' "repos/$REPO/releases/assets/$aid" > "$1"
+}
+asset SHA256SUMS || fail "the draft has no SHA256SUMS."
+up="discovery-upgrade-build$V.tar.gz"
+asset "$up" || fail "the draft has no $up."
 # A draft has no tag yet (publishing makes it): read the key from the commit it was built from.
-commit="$(gh release view "$TAG" -R "$REPO" --json targetCommitish -q .targetCommitish)"
+commit="$(pick .target_commitish)"
 gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO/contents/keys/discovery-os.pub?ref=$commit" > discovery-os.pub \
     || fail "keys/discovery-os.pub is missing from the repository."
 
 say "2/4  Checking the files against SHA256SUMS"
 sha256sum -c --ignore-missing SHA256SUMS
 if [ "$FULL" = --full ]; then
-    if ! gh release download "$TAG" -R "$REPO" -p 'discovery-os-*.iso' 2>/dev/null; then
-        run="$(gh release view "$TAG" -R "$REPO" --json body -q .body | sed -n 's/.*build-run: \([0-9]*\).*/\1/p')"
-        gh run download "$run" -R "$REPO" -n iso
+    iso="discovery-os-$V-x86_64.iso"
+    if ! asset "$iso"; then
+        # In parts (over 2 GiB), or only in the build's files.
+        for part in $(grep -o "$iso\.part[0-9]*" SHA256SUMS); do asset "$part"; done
+        if ls "$iso".part* >/dev/null 2>&1; then
+            cat "$iso".part* > "$iso"
+        else
+            run="$(pick .body | sed -n 's/.*build-run: \([0-9]*\).*/\1/p')"
+            aid="$(gh api "repos/$REPO/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.name == "iso") | .id')"
+            gh api "repos/$REPO/actions/artifacts/$aid/zip" > iso.zip && unzip -q iso.zip
+        fi
     fi
-    sha256sum -c SHA256SUMS
+    sha256sum -c --ignore-missing SHA256SUMS
+    sha256sum -c --ignore-missing SHA256SUMS 2>/dev/null | grep -q "^$iso: OK" || fail "the ISO does not match SHA256SUMS; nothing was published."
 fi
 
 say "3/4  Signing SHA256SUMS with your key"
@@ -73,7 +93,10 @@ else
 fi
 
 say "4/4  Publishing"
-gh release upload "$TAG" -R "$REPO" SHA256SUMS.minisig --clobber
-gh release edit "$TAG" -R "$REPO" --draft=false --latest
+old="$(pick '(.assets[] | select(.name == "SHA256SUMS.minisig") | .id)')"
+[ -z "$old" ] || gh api -X DELETE "repos/$REPO/releases/assets/$old" >/dev/null
+gh api -X POST -H 'Content-Type: application/octet-stream' --input SHA256SUMS.minisig \
+    "https://uploads.github.com/repos/$REPO/releases/$id/assets?name=SHA256SUMS.minisig" >/dev/null
+gh api -X PATCH "repos/$REPO/releases/$id" -F draft=false -f make_latest=true >/dev/null
 echo "Published: https://github.com/$REPO/releases/tag/$TAG"
 echo "Every DiscoveryOS computer is offered it now (Ground Control › Updates, or discovery upgrade)."

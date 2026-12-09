@@ -1,6 +1,15 @@
 {
-  "version": "5.37",
+  "version": "5.38",
   "history": [
+    {
+      "version": "5.38",
+      "date": "2026-12-09",
+      "changes": [
+        "Building your own ISO with bash build.sh now shows calm progress: each finished step gets a tick and its time, and the bottom of the terminal always shows the current step out of 6, a progress bar, the time so far and about how long is left. The estimate learns from earlier builds",
+        "Every line of the build goes to a log in Downloads › discovery-reports; if the build stops it names the step and the reason and shows the end of the log, and when it finishes it says how long it took and where the ISO is",
+        "ISO builds download faster: package files come from a regular Arch mirror when it has the very same versions, and from the dated archive otherwise"
+      ]
+    },
     {
       "version": "5.37",
       "date": "2026-12-09",
