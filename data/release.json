@@ -1,6 +1,14 @@
 {
-  "version": "5.38",
+  "version": "5.39",
   "history": [
+    {
+      "version": "5.39",
+      "date": "2026-12-09",
+      "changes": [
+        "Ground Control › AI helpers: the Local AI and Claude tiles are always the same height, side by side, at any window width",
+        "Adding a Claude key is calmer: Add key on the Claude tile opens the key field just below the tiles, with Save key and Cancel"
+      ]
+    },
     {
       "version": "5.38",
       "date": "2026-12-09",

@@ -244,25 +244,26 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.38, December 9, 2026. Covers builds 5.38 (an ISO build
-that shows how far along it is and how long is left, and downloads
-faster), 5.37 (new builds come straight from GitHub, signed), 5.36
-(sturdier updates and going back, and clearer Ground Control messages),
-5.35 (the MX Master 3 for Mac found by Mouse buttons), 5.34 (no more
-frozen desktop for up to 90 seconds after waking or docking), 5.33 (the
-name is written DiscoveryOS, with no space, everywhere), 5.32 (ready for
-the desktop and the Steam Deck: the system drive listed first, other
-drives of files kept and opened at startup with
-<code>discovery drives</code>, Local AI on Radeon graphics cards, and
-Steam Deck tweaks), 5.31 (guide commands that change system files ask
-once and unlock just for that command, firmware updates in Ground
-Control › Updates, and a sweep of tuning and services that could hang or
-trip up the computer), 5.30 (a laptop that hangs in sleep: a health
-check with a Fix button, <code>discovery fix sleep</code>, safer idle
-power for internal chips, firmware updates that can write to the startup
-partition again, and Logitech mice that keep their buttons after
-Easy-Switch), 5.29 (a Bluetooth mouse that arrives without its ids is
-reconnected by itself, and <code>discovery fix mouse</code>), 5.28
+<p><em>Version 5.39, December 9, 2026. Covers builds 5.39 (the Local AI
+and Claude tiles in AI helpers always the same height, with the key
+field opened by Add key), 5.38 (an ISO build that shows how far along it
+is and how long is left, and downloads faster), 5.37 (new builds come
+straight from GitHub, signed), 5.36 (sturdier updates and going back,
+and clearer Ground Control messages), 5.35 (the MX Master 3 for Mac
+found by Mouse buttons), 5.34 (no more frozen desktop for up to 90
+seconds after waking or docking), 5.33 (the name is written DiscoveryOS,
+with no space, everywhere), 5.32 (ready for the desktop and the Steam
+Deck: the system drive listed first, other drives of files kept and
+opened at startup with <code>discovery drives</code>, Local AI on Radeon
+graphics cards, and Steam Deck tweaks), 5.31 (guide commands that change
+system files ask once and unlock just for that command, firmware updates
+in Ground Control › Updates, and a sweep of tuning and services that
+could hang or trip up the computer), 5.30 (a laptop that hangs in sleep:
+a health check with a Fix button, <code>discovery fix sleep</code>,
+safer idle power for internal chips, firmware updates that can write to
+the startup partition again, and Logitech mice that keep their buttons
+after Easy-Switch), 5.29 (a Bluetooth mouse that arrives without its ids
+is reconnected by itself, and <code>discovery fix mouse</code>), 5.28
 (seven guards against breaking the computer by mistake: undo for
 settings, a backup on another drive, a second look before commands that
 would wipe the system, a read-only startup partition, more protected
@@ -598,6 +599,32 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-539">What's new in build 5.39</h2>
+<p>A tidier AI helpers page in Ground Control.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Even tiles</strong></td>
+<td><strong>Local AI</strong> and <strong>Claude</strong> sit side by
+side and are always the same height, whatever the window width; in a
+narrow window they stack, one under the other</td>
+</tr>
+<tr class="even">
+<td><strong>Add key</strong></td>
+<td>Without a key, the Claude tile has an <strong>Add key</strong>
+button. It opens <strong>Your Claude key</strong> just below the tiles:
+paste the key and press <strong>Save key</strong>, or
+<strong>Cancel</strong> to close it. Nothing else on the page moves (<a
+href="#78-claude-helpers">7.8</a>)</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-538">What's new in build 5.38</h2>
 <p>Building your own ISO is calmer and quicker. Nothing changes on
 installed computers.</p>
@@ -3934,8 +3961,10 @@ API credit is separate from a Claude chat plan (Pro or Max): check
 question costs about 1¢ (an Explain this about a tenth of that;
 <code>--think</code> about 2¢).</p>
 <p><strong>Adding it.</strong> <strong>Ground Control › AI
-helpers</strong>, paste it and click <strong>Add key</strong>, or in a
-terminal: <code>discovery ask setup</code>. It is kept in
+helpers</strong>: press <strong>Add key</strong> on the Claude tile,
+paste the key in the field that opens below the tiles and press
+<strong>Save key</strong>, or in a terminal:
+<code>discovery ask setup</code>. It is kept in
 <code>~/.config/discovery/claude.key</code>, readable only by you, and
 goes only to Anthropic. It is never in an ISO, a source zip or an
 upgrade. <strong>Remove key</strong> (or

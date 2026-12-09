@@ -11,6 +11,7 @@
 //! Everything it changes goes through the same `discovery` commands as the
 //! terminal (asking for the password with pkexec), so the two never disagree.
 
+use crate::even_row::even_row;
 use crate::gc_art::{self, HealthRing, Icon, IconArt, Mark, TourArt, UpdState, UpdateRing};
 use crate::style::{self, alpha, AMBER, AQUA, BOLD, CARD, DISPLAY, EDGE, FAINT, GREEN, MUTED, PERI, RAISED, RED, TEAL, TEXT, TEXT2};
 use discovery_core::deploy::{self, State};
@@ -259,6 +260,8 @@ pub enum Msg {
     JobsTick,
     AssistantOpen(&'static str),
     KeyInput(String),
+    /// Show or hide the key field under the AI helper tiles.
+    KeyOpen(bool),
     KeySave,
     KeyRemove,
     Who(claude::Who),
@@ -449,6 +452,8 @@ fn make_bug(sentence: String, use_ai: bool) -> Result<(String, String, String), 
 struct ClaudeUi {
     has_key: bool,
     key_input: String,
+    /// The key field is showing (opened by Add key on the Claude tile).
+    key_open: bool,
     who: Option<claude::Who>,
     limit_input: String,
     spent: String,
@@ -1172,6 +1177,12 @@ fn list_row<'a>(title: impl Into<String>, about: impl Into<String>, right: Optio
         r = r.push(e);
     }
     r.into()
+}
+
+/// One row in its own card, centred top to bottom: the AI helper tiles,
+/// which `even_row` stretches to the same height.
+fn tile_card<'a>(r: Element<'a, Msg>) -> Element<'a, Msg> {
+    container(r).padding([14, 16]).width(Length::Fill).align_y(Alignment::Center).style(card_style).into()
 }
 
 /// Lay items out in `cols` equal columns.
@@ -1944,6 +1955,12 @@ impl Welcome {
             Msg::AssistantOpen(cmd) => spawn("cosmic-term", &["-e", "bash", "-lc", &format!("{cmd}; exec bash")]),
             Msg::AiOpen => spawn("xdg-open", &[&format!("http://localhost:{}", discovery_core::ai::WEBUI_PORT)]),
             Msg::KeyInput(k) => self.claude.key_input = k,
+            Msg::KeyOpen(open) => {
+                self.claude.key_open = open;
+                if !open {
+                    self.claude.key_input.clear();
+                }
+            }
             Msg::KeySave => {
                 let k = std::mem::take(&mut self.claude.key_input);
                 let r = home().ok_or_else(|| "no home folder".to_string()).and_then(|h| claude::save_key(&h, &k).map_err(|e| e.0));
@@ -3256,35 +3273,44 @@ impl Welcome {
         let n = self.narrow();
         let mut page = Column::new().spacing(24).push(self.heading("AI helpers", "Claude beside Local AI. You choose who answers; neither ever runs anything for you."));
 
-        // The two helpers, side by side.
+        // The two helpers, side by side and always the same height (5.39).
         let local_job = self.jobs.iter().find(|j| j.id == "ai/local");
-        let local_card = list(vec![match (&self.ai, local_job) {
+        let local_row = match (&self.ai, local_job) {
             (Some(_), _) => list_row("Local AI", "Runs on this computer: free, private and slower. Open shows its chat in your browser.", Some(btn_q("Open", Some(Msg::AiOpen)).into())),
             (None, Some(j)) if j.failed => list_row("Local AI", format!("Could not be set up{}. Press Set up and add it again to try once more.", j.error.as_deref().map(|e| format!(": {}", discovery_core::setup::plain_error(e))).unwrap_or_default()), Some(btn_q("Set up", Some(Msg::Apps)).into())),
             (None, Some(j)) if !j.done => list_row("Local AI", "Downloading in the background. It is a large download, so it can take a while; an Open button appears here when it is ready.", None),
             _ => list_row("Local AI", "Not set up. It is one of the use cases in Change your apps.", Some(btn_q("Set up", Some(Msg::Apps)).into())),
-        }]);
-        let claude_card: Element<'_, Msg> = if c.has_key {
-            list(vec![list_row(
-                "Claude",
-                format!("Set up. {} ({} question{}).", c.spent, c.asked, if c.asked == 1 { "" } else { "s" }),
-                None,
-            )])
+        };
+        let claude_row = if c.has_key {
+            list_row("Claude", format!("Set up. {} ({} question{}).", c.spent, c.asked, if c.asked == 1 { "" } else { "s" }), None)
+        } else if c.key_open {
+            list_row("Claude", "Paste your key below. About 1\u{a2} a question.", None)
         } else {
-            list(vec![column![
-                text("Claude").font(BOLD).size(14.5),
-                small("Paste an API key from the Claude Console. About 1\u{a2} a question; the key stays on this computer."),
-                row![
-                    iced::widget::text_input("sk-ant-\u{2026}", &c.key_input).secure(true).on_input(Msg::KeyInput).on_submit(Msg::KeySave).padding(9).size(14).style(style::input),
-                    btn("Add key", (!c.key_input.trim().is_empty()).then_some(Msg::KeySave))
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
+            list_row("Claude", "Smarter answers, about 1\u{a2} a question. Needs a key from the Claude Console.", Some(btn_q("Add key", Some(Msg::KeyOpen(true))).into()))
+        };
+        page = page.push(if n {
+            Element::from(column![tile_card(local_row), tile_card(claude_row)].spacing(12))
+        } else {
+            even_row(vec![tile_card(local_row), tile_card(claude_row)], 12.0).into()
+        });
+        // The key field opens under the tiles, so the tiles never change shape.
+        if !c.has_key && c.key_open {
+            let input = iced::widget::text_input("sk-ant-\u{2026}", &c.key_input).secure(true).on_input(Msg::KeyInput).on_submit(Msg::KeySave).padding(9).size(14).style(style::input);
+            let save = btn("Save key", (!c.key_input.trim().is_empty()).then_some(Msg::KeySave));
+            let cancel = btn_q("Cancel", Some(Msg::KeyOpen(false)));
+            let field: Element<'_, Msg> = if n {
+                column![input, row![save, cancel].spacing(8)].spacing(8).into()
+            } else {
+                row![input, save, cancel].spacing(8).align_y(Alignment::Center).into()
+            };
+            page = page.push(list(vec![column![
+                text("Your Claude key").font(BOLD).size(14.5),
+                small("Make one at console.anthropic.com under API keys. It stays on this computer, readable only by you."),
+                field
             ]
             .spacing(8)
-            .into()])
-        };
-        page = page.push(if n { Element::from(column![local_card, claude_card].spacing(12)) } else { row![local_card, claude_card].spacing(12).into() });
+            .into()]));
+        }
 
         if c.ready() {
             let mut ask = Column::new().spacing(12);
@@ -3917,6 +3943,19 @@ mod tests {
         assert_eq!(day_words("2026-01-15\n"), "15 January");
         assert_eq!(weekday_name("Sun 2026-12-07 03:12:00 UTC"), "Sunday");
         assert_eq!(weekday_name("n/a"), "");
+    }
+
+    #[test]
+    fn add_key_opens_the_field_under_the_tiles() {
+        let mut w = blank();
+        assert!(!w.claude.key_open, "the tiles start without a key field");
+        let _ = w.update(Msg::KeyOpen(true));
+        let _ = w.update(Msg::KeyInput("half a key".into()));
+        assert!(w.claude.key_open);
+        // Cancel closes it and forgets what was typed.
+        let _ = w.update(Msg::KeyOpen(false));
+        assert!(!w.claude.key_open);
+        assert!(w.claude.key_input.is_empty());
     }
 
     #[test]

@@ -14,6 +14,7 @@ mod ui;
 mod welcome;
 mod svgpath;
 mod gc_art;
+mod even_row;
 
 use iced::window;
 use iced::Size;
