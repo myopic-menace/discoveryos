@@ -51,7 +51,6 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        with:
       - name: Compile and test
         run: |
           cargo build --release --locked
@@ -77,7 +76,6 @@ jobs:
           sudo docker image prune --all --force >/dev/null
           df -h /
       - uses: actions/checkout@v4
-        with:
       - name: Build the ISO (unsigned)
         env:
           DISCOVERY_NO_SIGN: '1'
@@ -103,7 +101,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-        with:
       - uses: actions/download-artifact@v4
         with:
           path: dist
