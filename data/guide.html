@@ -3676,8 +3676,8 @@ already running, without reinstalling:</p>
 the terminal window, then restart. <code>discovery upgrade</code> in a
 terminal does the same. It asks GitHub for the newest published build,
 downloads it, and installs it only if its list of checksums carries a
-valid signature from the DiscoveryOS key (kept on the owner's own
-computer; the computer checks with the public half in
+valid signature from the DiscoveryOS key (new builds are signed as they
+are published on GitHub; the computer checks with the public half in
 <code>/usr/share/discovery/discovery-os.pub</code>) and the download
 matches that list. If not, it says why and changes nothing.
 <code>discovery upgrade --check</code> only looks.</p>

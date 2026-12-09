@@ -10,9 +10,14 @@ installs it. They install a release only when `SHA256SUMS` carries a valid
 signature from the key in `keys/discovery-os.pub` for that exact build, and
 the upgrade file matches it. Drafts are never offered.
 
-The signing key stays on the owner's computer
-(`~/.config/discovery-os/discovery-os.key`). GitHub only ever sees the
-public half.
+The signing key is the owner's (`~/.config/discovery-os/discovery-os.key`).
+It is also stored as the encrypted Actions secret `DISCOVERY_SIGNING_KEY`, so
+`Release build` signs and publishes by itself. Without that secret, releases
+stay drafts until the owner signs them (step 4).
+
+One-time set-up of the secret, on the owner's computer (gh signed in):
+
+    gh secret set DISCOVERY_SIGNING_KEY -R myopic-menace/discoveryos < ~/.config/discovery-os/discovery-os.key
 
 ## Each release
 
@@ -22,10 +27,12 @@ public half.
    file) and the roadmap, as for every build.
 2. **Push to main.** A new version in `data/release.json` starts
    `Release build` by itself (it can also be started from the Actions tab).
-3. **Wait for `Release build`** (Actions tab, about 1 to 2 hours). It tests,
-   makes the upgrade file and the ISO, and leaves a **draft** release
-   `v5.37` that nobody else can see. Publishing it makes the tag.
-4. **Sign and publish, on the owner's computer:**
+3. **Wait for `Release build`** (Actions tab, about 45 minutes). It tests,
+   makes the upgrade file and the ISO, signs `SHA256SUMS` with the stored
+   key, checks the signature against `keys/discovery-os.pub` and publishes
+   `v5.37`. From that moment every DiscoveryOS computer is offered it.
+4. **Only without the stored key: sign and publish on the owner's computer.**
+   The build then leaves a draft that nobody else can see:
 
        bash tools/sign-release.sh 5.37
 

@@ -3,13 +3,14 @@
 `discovery-os.pub` is the public half of the DiscoveryOS signing key. It is
 safe to publish: it only lets people check that a release came from the
 owner. Every release's `SHA256SUMS` is signed with the private half, and
-GitHub's release build refuses to copy a release to the mirrors unless the
-signature matches this file.
+computers running DiscoveryOS install a release only when the signature
+matches this file.
 
-The private key (`discovery-os.key`) stays on the owner's own computer in
-`~/.config/discovery-os/`, with a backup somewhere safe. It is never added to
-this repository, to GitHub's secrets, or anywhere online. `.gitignore`
-refuses `*.key` files as a second guard.
+The private key (`discovery-os.key`) is kept by the owner in
+`~/.config/discovery-os/`, with a backup somewhere safe, and (since 5.41, by
+the owner's choice) as the encrypted Actions secret `DISCOVERY_SIGNING_KEY`,
+so the release build signs and publishes by itself. It is never added to this
+repository. `.gitignore` refuses `*.key` files as a second guard.
 
 Check a download:
 

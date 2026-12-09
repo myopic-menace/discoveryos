@@ -57,7 +57,7 @@ if [ "$FULL" = --full ]; then
     iso="discovery-os-$V-x86_64.iso"
     if ! asset "$iso"; then
         # In parts (over 2 GiB), or only in the build's files.
-        for part in $(grep -o "$iso\.part[0-9]*" SHA256SUMS); do asset "$part"; done
+        grep -o "$iso\.part[0-9]*" SHA256SUMS | while read -r part; do asset "$part"; done
         if ls "$iso".part* >/dev/null 2>&1; then
             cat "$iso".part* > "$iso"
         else
@@ -83,7 +83,7 @@ if [ "$SIGNER" = minisign ]; then
 else
     rsign sign -s "$KEY" -x SHA256SUMS.minisig -t "DiscoveryOS $V" SHA256SUMS
 fi
-[ -s SHA256SUMS.minisig ] && sed -n 2p SHA256SUMS.minisig | grep -q '^R[UW]' \
+{ [ -s SHA256SUMS.minisig ] && sed -n 2p SHA256SUMS.minisig | grep -q '^R[UW]'; } \
     || fail "the signature is not a classic Ed25519 one, so computers could not check it; nothing was published."
 # The key must match the public key everyone checks with.
 if command -v minisign >/dev/null; then
