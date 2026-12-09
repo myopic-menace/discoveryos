@@ -109,6 +109,11 @@ pub const FIXES: &[(&str, &str, &str)] = &[
         "Nothing to undo: it only checks and repairs the store's files.",
     ),
     (
+        "apps",
+        "Try the apps that could not be set up again, after clearing a package lock left behind by an install that was stopped.",
+        "Nothing to undo: it only tries the downloads again.",
+    ),
+    (
         "android-store",
         "Swap Android's microG for its small bundle, which takes Google Play Store, Aurora Droid and Aurora Services out of your apps (microG keeps working). Android restarts.",
         "Nothing to undo: microG stays, only the extra apps go.",

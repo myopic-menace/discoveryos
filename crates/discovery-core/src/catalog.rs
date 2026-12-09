@@ -270,13 +270,21 @@ pub struct Job {
     pub done: bool,
     #[serde(default)]
     pub attempts: u32,
+    /// Tries that ended because the computer was offline or another install
+    /// was running (5.42). They don't count as attempts, up to a limit.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub waits: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 impl Job {
     pub fn new(id: &str, name: &str, actions: Actions) -> Job {
-        Job { id: id.into(), name: name.into(), actions, done: false, attempts: 0, error: None }
+        Job { id: id.into(), name: name.into(), actions, done: false, attempts: 0, waits: 0, error: None }
     }
 }
 
@@ -317,6 +325,7 @@ impl Queue {
             match self.jobs.iter_mut().find(|x| x.id == j.id) {
                 Some(existing) if !existing.done => {
                     existing.attempts = 0;
+                    existing.waits = 0;
                     existing.error = None;
                 }
                 Some(_) => {}

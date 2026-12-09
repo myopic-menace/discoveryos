@@ -1,6 +1,17 @@
 {
-  "version": "5.41",
+  "version": "5.42",
   "history": [
+    {
+      "version": "5.42",
+      "date": "2026-12-09",
+      "changes": [
+        "App set-up after installing goes smallest first, so most apps are ready within minutes and big downloads like Wikipedia, Android and Local AI come last",
+        "Installs take turns: an app no longer fails because another install (or one you started yourself) was running at the same moment, and a lock left behind by a stopped install is cleared by itself",
+        "Apps that stopped because the internet dropped or another install was running are tried again by themselves",
+        "Home's Setting up apps says in plain words what is being set up now and what is next; anything that couldn't be set up is explained in one sentence with a Try again button (sudo discovery fix apps)",
+        "No more \"System files are writable right now\" notes while app set-up, an update or an install is running"
+      ]
+    },
     {
       "version": "5.41",
       "date": "2026-12-09",

@@ -835,16 +835,11 @@ pub fn stage_version(l: &Layout, plan: &Plan, say: &mut dyn FnMut(&str)) -> Resu
     // A copy taken while the package manager is half-way through a change
     // would be a broken system. (App set-up after installing uses it too.)
     let busy = l.version_root(&booted).join("usr/lib/discovery/pacman/db.lck");
-    let mut waited = 0;
-    while busy.exists() {
-        if waited >= 600 {
-            bail!("the package manager is busy with something else. Try again when it has finished.");
-        }
-        if waited == 0 {
-            say("Waiting for the package manager to finish what it is doing");
-        }
-        std::thread::sleep(std::time::Duration::from_secs(5));
-        waited += 5;
+    // A lock left over from a stopped pacman is cleared (5.42), so updates
+    // never wait on nothing.
+    let secs = std::time::Duration::from_secs;
+    if crate::pkg::wait_free_with(&busy, secs(600), secs(5), secs(30), &crate::pkg::pacman_running, &mut |m| say(m)).is_err() {
+        bail!("the package manager is busy with something else. Try again when it has finished.");
     }
     if let Some(old) = cancel_staged(l)? {
         util::log(&format!("replaced the earlier prepared version {old}"));
@@ -861,6 +856,10 @@ pub fn stage_version(l: &Layout, plan: &Plan, say: &mut dyn FnMut(&str)) -> Resu
     say("Making a copy of the system to work on");
     util::run_ok(&["btrfs", "subvolume", "snapshot", util::path_str(&plan.source), util::path_str(&new_root)])
         .ctx("could not copy the system")?;
+    // No pacman runs inside a copy that was just made: a lock file in it
+    // (a pacman started in the moment between the check and the copy) would
+    // only stop the update, and every later install, with "unable to lock".
+    let _ = fs::remove_file(new_root.join("usr/lib/discovery/pacman/db.lck"));
 
     let mut st = State::read(l)?;
     st.versions.push(Meta {

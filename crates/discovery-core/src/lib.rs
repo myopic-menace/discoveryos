@@ -23,6 +23,7 @@ pub mod mouse;
 pub mod names;
 pub mod online;
 pub mod layout;
+pub mod pkg;
 pub mod policy;
 pub mod progress;
 pub mod readonly;

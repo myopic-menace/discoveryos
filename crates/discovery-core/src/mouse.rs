@@ -1200,7 +1200,7 @@ pub fn apply_keyd(a: &Action, found: &Found) -> Result<String> {
     let Some(id) = id else { crate::bail!("turn the Pebble on first, so Discovery can find it") };
     let Some(text) = keyd_text(&id, a) else { crate::bail!("that can't be done with the Pebble") };
     if !keyd_installed() {
-        let o = util::run(&["pacman", "-S", "--needed", "--noconfirm", "keyd"])?;
+        let o = crate::pkg::run(&["pacman", "-S", "--needed", "--noconfirm", "keyd"])?;
         if o.code != 0 {
             crate::bail!("keyd could not be installed: {}", o.err.lines().last().unwrap_or("").trim());
         }

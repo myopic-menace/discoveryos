@@ -117,7 +117,7 @@ fn run(args: &[String]) -> Result<u8> {
         "boxes" => match rest.first().map(|s| s.as_str()) {
             // The first time a dev box is used: the two programs it needs.
             Some("--setup") => as_root(args, || {
-                let code = util::run_tty(&["pacman", "-S", "--needed", "--noconfirm", "podman", "distrobox"], &[])?;
+                let code = discovery_core::pkg::run_tty(&["pacman", "-S", "--needed", "--noconfirm", "podman", "distrobox"])?;
                 if code != 0 {
                     bail!("podman and distrobox could not be installed (pacman returned {code})");
                 }
@@ -1374,7 +1374,7 @@ fn added(l: &Layout, rest: &[String]) -> Result<u8> {
                 println!("Installing {} packages", packages.len());
                 let mut argv = vec!["pacman", "-S", "--needed"];
                 argv.extend(packages.iter().map(|s| s.as_str()));
-                let code = util::run_tty(&argv, &[])?;
+                let code = discovery_core::pkg::run_tty(&argv)?;
                 if code != 0 {
                     bail!("the package manager did not finish (it returned {code})");
                 }
@@ -2231,6 +2231,7 @@ fn apps(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                 setup::edit_queue(l, |q| {
                     for j in q.jobs.iter_mut().filter(|j| !j.done) {
                         j.attempts = 0;
+                        j.waits = 0;
                     }
                     Ok(())
                 })?;
@@ -2546,10 +2547,18 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
         "Updating by hand with 'discovery update' still works. Restarting usually puts the schedule back.",
     ));
 
+    // App set-up, an update or a package change unlocks the files for as long
+    // as it runs. That is expected, so it is not mentioned (5.42).
+    let change_running = discovery_core::pkg::busy()
+        || ["discovery-setup.service", "discovery-auto-update.service", "discovery-finalize.service", "discovery-flatpak-update.service"]
+            .iter()
+            .any(|u| unit_is("is-active", u, "activating")); // one-shot jobs are "activating" while they run
     // Read-only system files.
     if readonly::wanted() {
         out.push(if readonly::root_is_ro() || (readonly::held_here() && !readonly::unlocked_until_restart()) {
             Check::good("System files are read-only; only updates and pacman change them")
+        } else if change_running && !readonly::unlocked_until_restart() {
+            Check::good("System files open only while a change runs, then lock again")
         } else if readonly::unlocked_until_restart() {
             Check::note("System files are unlocked by hand until the next restart", "Restarting locks them again.")
         } else {
@@ -2567,6 +2576,8 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
             Check::good("The startup partition is locked against accidental changes")
         } else if !readonly::esp_holders().is_empty() {
             Check::good("The startup partition is open while the firmware updater runs")
+        } else if change_running {
+            Check::good("The startup partition opens only while a change runs, then locks again")
         } else {
             Check::note("The startup partition is writable right now", "It locks a little after the computer starts, once the start has been recorded. Restarting locks it again.")
         });
@@ -2796,9 +2807,14 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
         }
         let done = q.jobs.iter().filter(|j| j.done).count();
         out.push(if bad > 0 {
-            Check::problem(format!("{bad} app(s) could not be set up"), "'discovery apps' shows which, and tries again.")
+            Check::problem(
+                if bad == 1 { "1 app could not be set up".to_string() } else { format!("{bad} apps could not be set up") },
+                "Ground Control's Home page lists them. Try again usually finishes them.",
+            )
+            .with_fix("apps")
         } else if done < q.jobs.len() {
-            Check::note(format!("Apps are being set up ({done} of {})", q.jobs.len()), "They download in the background when the computer is online.")
+            // Shown on the Home page with its progress bar; nothing to look at here.
+            Check::good(format!("Apps are being set up ({done} of {})", q.jobs.len()))
         } else {
             Check::good(format!("All {} picked apps are set up", q.jobs.len()))
         });
@@ -2893,6 +2909,7 @@ fn fix_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             ("desktop-session", _) => fix_desktop_session()?,
             ("steam-twice", undo) => fix_steam_twice(undo)?,
             ("app-store", _) => fix_app_store(l)?,
+            ("apps", _) => fix_apps(l)?,
             ("android-store", _) => fix_android_store()?,
             ("sleep", undo) => fix_sleep(undo)?,
             _ => 2,
@@ -3105,7 +3122,7 @@ fn android_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 if list.iter().any(|s| s.user == user && android::name_in_android(&s.path) == name) {
                     bail!("another folder called {name} is already shared. Stop sharing that one first, or rename one of them");
                 }
-                if !util::have("bindfs") && util::run_tty(&["pacman", "-S", "--needed", "--noconfirm", "bindfs"], &[])? != 0 {
+                if !util::have("bindfs") && discovery_core::pkg::run_tty(&["pacman", "-S", "--needed", "--noconfirm", "bindfs"])? != 0 {
                     bail!("bindfs, which shares the folder, could not be installed (is the computer online?)");
                 }
                 let sh = android::Share { user: user.clone(), path: abs.clone() };
@@ -3151,9 +3168,9 @@ fn android_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             };
             as_root(args, || {
                 let code = if on {
-                    util::run_tty(&["pacman", "-S", "--needed", "--noconfirm", android::CLIPBOARD_PACKAGES[0], android::CLIPBOARD_PACKAGES[1]], &[])?
+                    discovery_core::pkg::run_tty(&["pacman", "-S", "--needed", "--noconfirm", android::CLIPBOARD_PACKAGES[0], android::CLIPBOARD_PACKAGES[1]])?
                 } else if util::run(&["pacman", "-Q", "python-pyclip"]).map(|o| o.code == 0).unwrap_or(false) {
-                    util::run_tty(&["pacman", "-R", "--noconfirm", "python-pyclip"], &[])?
+                    discovery_core::pkg::run_tty(&["pacman", "-R", "--noconfirm", "python-pyclip"])?
                 } else {
                     0
                 };
@@ -3367,6 +3384,33 @@ fn fix_app_store(l: &Layout) -> Result<u8> {
     } else {
         println!("\nRepaired.");
     }
+    Ok(0)
+}
+
+/// Try the apps that could not be set up again (5.42). A package lock left
+/// behind by a stopped install is cleared first, but only when no install
+/// is running.
+fn fix_apps(l: &Layout) -> Result<u8> {
+    let lock = discovery_core::pkg::db_lock();
+    if lock.exists() && !discovery_core::pkg::pacman_running() {
+        println!("Clearing a lock left behind by an install that was stopped");
+        discovery_core::pkg::wait_free(&mut |m| println!("{m}\u{2026}"))?;
+    }
+    let mut n = 0;
+    if setup::queue_file(l).exists() {
+        setup::edit_queue(l, |q| {
+            for j in q.jobs.iter_mut().filter(|j| !j.done) {
+                if j.attempts >= setup::MAX_ATTEMPTS {
+                    n += 1;
+                }
+                j.attempts = 0;
+                j.waits = 0;
+            }
+            Ok(())
+        })?;
+        start_setup();
+    }
+    println!("{}", if n == 0 { "Nothing had failed. Apps still waiting carry on in the background.".to_string() } else { format!("Trying {n} again in the background. Ground Control shows how it is going.") });
     Ok(0)
 }
 
