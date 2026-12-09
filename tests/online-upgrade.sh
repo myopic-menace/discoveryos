@@ -5,7 +5,7 @@
 # nothing runs. Needs a test build of discovery (cargo build, not --release:
 # only test builds take a stand-in key) and python3 with cryptography.
 #     bash tests/online-upgrade.sh target/debug/discovery
-# shellcheck disable=SC2016  # checks are strings evaluated later
+# shellcheck disable=SC2016,SC2034  # checks are strings evaluated later
 set -euo pipefail
 BIN="$(realpath "${1:?a test build of discovery}")"
 [ "$(id -u)" != 0 ] || { echo "run this as a normal user"; exit 2; }
