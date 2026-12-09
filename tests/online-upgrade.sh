@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Rehearses 'discovery upgrade' from GitHub Releases against a pretend GitHub
+# on this computer: a signed release is downloaded, checked and handed to
+# upgrade.sh; an unsigned, wrongly signed or damaged one is refused and
+# nothing runs. Needs a test build of discovery (cargo build, not --release:
+# only test builds take a stand-in key) and python3 with cryptography.
+#     bash tests/online-upgrade.sh target/debug/discovery
+# shellcheck disable=SC2016  # checks are strings evaluated later
+set -euo pipefail
+BIN="$(realpath "${1:?a test build of discovery}")"
+[ "$(id -u)" != 0 ] || { echo "run this as a normal user"; exit 2; }
+python3 -c 'import cryptography' 2>/dev/null || { echo "python3 cryptography is missing; skipped"; exit 0; }
+
+T="$(mktemp -d)"
+srv=""
+trap '[ -z "$srv" ] || kill "$srv" 2>/dev/null; rm -rf "$T"' EXIT
+pass=0; fail=0
+check() { if eval "$2"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "  FAILED: $1"; fi; }
+
+# A build far ahead of this one, so it always counts as newer.
+V=99.0
+name="discovery-upgrade-build$V.tar.gz"
+mkdir -p "$T/www" "$T/home/Downloads" "$T/bin"
+# The stand-in upgrade only records that it ran (the real one is rehearsed in tests/upgrade.sh).
+mkdir -p "$T/u/discovery-upgrade-build$V"
+printf '#!/bin/bash\necho "UPGRADE RAN $*" >> "%s/ran.log"\n' "$T" > "$T/u/discovery-upgrade-build$V/upgrade.sh"
+(cd "$T/u/discovery-upgrade-build$V" && sha256sum upgrade.sh > SHA256SUMS)
+tar -czf "$T/www/$name" -C "$T/u" "discovery-upgrade-build$V"
+(cd "$T/www" && sha256sum "$name" > SHA256SUMS)
+
+# A throwaway key, and minisign-format signatures made with it.
+python3 -I - "$T" "$V" <<'PY'
+import base64, hashlib, os, sys
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization
+t, v = sys.argv[1], sys.argv[2]
+def key():
+    sk = Ed25519PrivateKey.generate()
+    pk = sk.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return sk, pk, os.urandom(8)
+def sign(k, data, comment):
+    sk, _, kid = k
+    s = sk.sign(hashlib.blake2b(data, digest_size=64).digest())
+    g = sk.sign(s + comment.encode())
+    return "untrusted comment: test\n%s\ntrusted comment: %s\n%s\n" % (base64.b64encode(b"ED" + kid + s).decode(), comment, base64.b64encode(g).decode())
+good, other = key(), key()
+open(f"{t}/test.pub", "w").write("untrusted comment: test key\n%s\n" % base64.b64encode(b"Ed" + good[2] + good[1]).decode())
+sums = open(f"{t}/www/SHA256SUMS", "rb").read()
+open(f"{t}/sig-good", "w").write(sign(good, sums, f"DiscoveryOS {v}"))
+open(f"{t}/sig-other-key", "w").write(sign(other, sums, f"DiscoveryOS {v}"))
+open(f"{t}/sig-other-build", "w").write(sign(good, sums, "DiscoveryOS 1.0"))
+PY
+
+port=$((20000 + RANDOM % 20000))
+(cd "$T/www" && exec python3 -m http.server "$port" --bind 127.0.0.1) >/dev/null 2>&1 &
+srv=$!
+for _ in $(seq 50); do curl -fs "http://127.0.0.1:$port/SHA256SUMS" >/dev/null && break; sleep 0.1; done
+api() { # $1: with signature (1/0)
+    local sig=""
+    [ "$1" = 1 ] && sig=",{\"name\":\"SHA256SUMS.minisig\",\"browser_download_url\":\"http://127.0.0.1:$port/SHA256SUMS.minisig\",\"size\":300}"
+    printf '{"tag_name":"v%s","html_url":"x","assets":[{"name":"SHA256SUMS","browser_download_url":"http://127.0.0.1:%s/SHA256SUMS","size":100},{"name":"%s","browser_download_url":"http://127.0.0.1:%s/%s","size":%s}%s]}' \
+        "$V" "$port" "$name" "$port" "$name" "$(stat -c %s "$T/www/$name")" "$sig" > "$T/www/latest"
+}
+export HOME="$T/home" DISCOVERY_RELEASES_URL="http://127.0.0.1:$port/latest" DISCOVERY_TEST_PUBKEY="$T/test.pub"
+run() { : > "$T/ran.log"; if "$BIN" upgrade "$@" > "$T/out.log" 2>&1; then r=0; else r=1; fi; }
+
+echo "1. A signed release is downloaded, checked and installed"
+api 1; cp "$T/sig-good" "$T/www/SHA256SUMS.minisig"
+run --check
+check "--check names it" 'grep -q "DiscoveryOS $V is on GitHub" "$T/out.log" || grep -q "newest DiscoveryOS" "$T/out.log"'
+run --online --yes
+check "it passed the checks" 'grep -q "Signature and checksum are good" "$T/out.log"'
+check "upgrade.sh ran with the options" 'grep -q "UPGRADE RAN --yes" "$T/ran.log"'
+check "the download was cleaned up" '[ -z "$(find /tmp -maxdepth 1 -user "$(id -u)" -name "discovery-download.*" 2>/dev/null)" ]'
+
+echo "2. Refused: signed with another key"
+cp "$T/sig-other-key" "$T/www/SHA256SUMS.minisig"
+run --online --yes
+check "it stops with a plain message" '[ "$r" = 1 ] && grep -q "not signed with the DiscoveryOS key" "$T/out.log"'
+check "nothing ran" '[ ! -s "$T/ran.log" ]'
+
+echo "3. Refused: a signature for another build"
+cp "$T/sig-other-build" "$T/www/SHA256SUMS.minisig"
+run --online --yes
+check "it stops" '[ "$r" = 1 ] && grep -q "another build" "$T/out.log" && [ ! -s "$T/ran.log" ]'
+
+echo "4. Refused: no signature"
+api 0
+run --online --yes
+check "it stops" '[ "$r" = 1 ] && grep -q "not signed" "$T/out.log" && [ ! -s "$T/ran.log" ]'
+
+echo "5. Refused: the file does not match the signed list"
+api 1; cp "$T/sig-good" "$T/www/SHA256SUMS.minisig"
+cp "$T/www/$name" "$T/good.tar.gz"; printf 'x' >> "$T/www/$name"
+run --online --yes
+check "it stops" '[ "$r" = 1 ] && grep -q "does not match the signed list" "$T/out.log" && [ ! -s "$T/ran.log" ]'
+cp "$T/good.tar.gz" "$T/www/$name"
+
+echo "6. GitHub cannot be reached: the file in Downloads is used"
+cp "$T/www/$name" "$T/home/Downloads/"
+DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" run --yes
+check "it says so and uses the file" 'grep -q "Using the upgrade file in your Downloads" "$T/out.log" && grep -q "UPGRADE RAN --yes" "$T/ran.log"'
+check "and removes it afterwards" '[ -z "$(ls "$T/home/Downloads")" ]'
+DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" run --online
+check "--online alone stops with a plain message" '[ "$r" = 1 ] && grep -q "could not be reached" "$T/out.log"'
+
+echo
+if [ "$fail" = 0 ]; then echo "All $pass checks passed."; else echo "$fail of $((pass + fail)) checks failed."; exit 1; fi

@@ -1,0 +1,32 @@
+#!/bin/bash
+# Show an unlock screen design in motion, full screen:
+#
+#   unlock-preview koi        (orbit, horizon or koi)
+#
+# Plays a short recording of the design's own startup script (typing a
+# password, then unlocking), made with tools/make-unlock-videos.sh. It opens
+# at once and closes by itself when the recording ends.
+set -u
+
+case "${1:-}" in
+    orbit | horizon | koi) name="$1" ;;
+    *) echo "Which design? orbit, horizon or koi" >&2; exit 2 ;;
+esac
+video="/usr/share/discovery/unlock-previews/$name.webm"
+[ -f "$video" ] || { echo "The $name preview is missing from this system." >&2; exit 1; }
+uri="file://$video"
+
+# Full screen through GStreamer (part of every DiscoveryOS); then a plain
+# window; then whatever plays videos.
+if command -v gst-launch-1.0 >/dev/null; then
+    if [ -n "${WAYLAND_DISPLAY:-}" ] && gst-inspect-1.0 waylandsink 2>/dev/null | grep -q fullscreen; then
+        gst-launch-1.0 -q playbin uri="$uri" video-sink="waylandsink fullscreen=true" audio-sink=fakesink >/dev/null 2>&1 && exit 0
+    fi
+    gst-launch-1.0 -q playbin uri="$uri" audio-sink=fakesink >/dev/null 2>&1 && exit 0
+fi
+if command -v gst-play-1.0 >/dev/null; then
+    gst-play-1.0 -q "$video" >/dev/null 2>&1 && exit 0
+fi
+xdg-open "$video" >/dev/null 2>&1 && exit 0
+echo "Nothing on this system could play the preview." >&2
+exit 1

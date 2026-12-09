@@ -1,0 +1,13 @@
+[Unit]
+Description=DiscoveryOS: keep trying the app downloads until they are done
+# Only while something is still waiting to download (build 5.20): 'discovery
+# apps --run' stops this timer once nothing is left to try, and adding apps
+# starts it again, so it no longer wakes the computer every 10 minutes.
+ConditionPathExists=/var/lib/discovery/setup-queue.json
+
+[Timer]
+OnActiveSec=90s
+OnUnitInactiveSec=10min
+
+[Install]
+WantedBy=timers.target

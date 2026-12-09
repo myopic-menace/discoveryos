@@ -1,0 +1,9 @@
+[Unit]
+Description=DiscoveryOS: stop Android when no Android app has been open for a while
+ConditionPathExists=/var/lib/waydroid/waydroid.cfg
+ConditionPathExists=!/etc/discovery/android-autostop-off
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery android idle-check
+Nice=10

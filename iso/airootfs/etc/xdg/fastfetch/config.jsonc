@@ -1,0 +1,22 @@
+// DiscoveryOS: fastfetch with the Orbit logo in the Noctilucent colours.
+// Your own ~/.config/fastfetch/config.jsonc, if you make one, is used instead.
+{
+  "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
+  "logo": {
+    "type": "file",
+    "source": "/usr/share/discovery/fastfetch/logo.txt",
+    "color": {
+      "1": "38;2;134;220;203", "2": "38;2;157;216;224", "3": "38;2;180;212;245",
+      "4": "38;2;189;201;250", "5": "38;2;184;182;241", "6": "38;2;179;164;232",
+      "7": "38;2;240;244;250", "8": "38;2;168;228;242", "9": "38;2;78;106;140"
+    },
+    "padding": { "right": 2 }
+  },
+  "display": {
+    "color": { "keys": "38;2;168;228;242", "title": "38;2;179;164;232" }
+  },
+  "modules": [
+    "title", "separator", "os", "host", "kernel", "uptime", "packages", "shell",
+    "display", "de", "wm", "terminal", "cpu", "gpu", "memory", "disk", "battery", "break", "colors"
+  ]
+}

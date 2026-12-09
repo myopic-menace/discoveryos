@@ -1,0 +1,17 @@
+# name x y (on the 32 px grid)
+default 4 3
+text 16 16
+link 4 3
+ew 16 16
+ns 16 16
+nwse 16 16
+nesw 16 16
+move 16 16
+no 16 16
+crosshair 16 16
+grab 16 16
+grabbing 16 16
+help 4 3
+copy 4 3
+wait 16 16
+progress 4 3

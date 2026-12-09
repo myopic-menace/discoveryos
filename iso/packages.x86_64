@@ -1,0 +1,110 @@
+# Packages on the USB stick, which are also what an installed system starts with.
+# Everything above the "optional" line must exist or the build stops.
+base
+linux
+linux-firmware
+intel-ucode
+amd-ucode
+mkinitcpio
+mkinitcpio-archiso
+# memdiskfind, which the USB stick's startup image (memdisk hook) needs
+syslinux
+# lets the USB session show progress when it copies itself to memory
+pv
+systemd-ukify
+btrfs-progs
+dosfstools
+e2fsprogs
+cryptsetup
+gptfdisk
+parted
+rsync
+sudo
+arch-install-scripts
+efibootmgr
+fastfetch
+plymouth
+zram-generator
+networkmanager
+wireless-regdb
+bluez
+firewalld
+# AppArmor: guards network services, only watches everything else (build 5.1)
+apparmor
+pipewire
+pipewire-pulse
+pipewire-alsa
+wireplumber
+mesa
+vulkan-radeon
+vulkan-intel
+vulkan-icd-loader
+xorg-xwayland
+cosmic
+# pkexec, so Ground Control can ask for the password in COSMIC's own prompt
+polkit
+# Steam Controller (2026, Puck dongle): Steam needs hidapi to take it over
+hidapi
+flatpak
+# The screen reader and its voice, on every computer and on the USB stick (build 5.14)
+orca
+espeak-ng
+# The Claude helpers: curl talks to the API, wl-copy puts an answer's command on the clipboard
+curl
+wl-clipboard
+xdg-user-dirs
+xdg-utils
+libnotify
+noto-fonts
+ttf-liberation
+nano
+less
+which
+man-db
+bash-completion
+pacman-contrib
+
+# optional: left out with a warning if a name is not found
+# Cursors the Dart cursors fall back to for the few they don't draw
+adwaita-cursors
+exfatprogs
+ntfs-3g
+bluez-utils
+pipewire-jack
+sof-firmware
+vulkan-nouveau
+intel-media-driver
+xdg-desktop-portal-gtk
+gnome-keyring
+power-profiles-daemon
+fprintd
+noto-fonts-emoji
+ttf-opensans
+ttf-dejavu
+cups
+system-config-printer
+avahi
+nss-mdns
+ipp-usb
+gvfs
+gvfs-mtp
+gvfs-smb
+udisks2
+gst-plugins-good
+gst-plugins-bad
+gst-plugins-ugly
+gst-libav
+gst-plugin-pipewire
+fwupd
+smartmontools
+unzip
+zip
+gnome-disk-utility
+squashfs-tools
+# Secure Boot with your own keys, and unlocking with a PIN
+sbctl
+tpm2-tss
+tpm2-tools
+# A CPU scheduler that keeps the desktop responsive under load
+scx-scheds
+scx-tools

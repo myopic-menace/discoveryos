@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Checks the script that re-applies DiscoveryOS defaults after package changes.
+# shellcheck disable=SC2016
+set -euo pipefail
+cd "$(dirname "$0")/.."
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+pass=0
+check() { if eval "$2"; then pass=$((pass + 1)); printf '  ok   %s\n' "$1"; else printf '  FAIL %s\n' "$1"; exit 1; fi; }
+mkdir -p "$T"/{etc/pacman.d,etc/discovery,usr/lib,usr/share/discovery}
+cp -r iso/airootfs/usr/share/discovery/defaults "$T/usr/share/discovery/"
+# What Arch's own packages put there.
+printf 'NAME="Arch Linux"\nID=arch\n' > "$T/usr/lib/os-release"
+printf '[options]\nHoldPkg = pacman glibc\n[core]\nInclude = /etc/pacman.d/mirrorlist\n' > "$T/etc/pacman.conf"
+printf '#Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n' > "$T/etc/pacman.d/mirrorlist"
+printf 'passwd: files systemd\nhosts: mymachines resolve [!UNAVAIL=return] files myhostname dns\nnetworks: files\n' > "$T/etc/nsswitch.conf"
+touch "$T/usr/lib/libnss_mdns_minimal.so.2"
+echo "2026/11/30" > "$T/etc/discovery/pin"
+printf '# /etc/bash.bashrc\nPS1="[\\u@\\h \\W]\\$ "\n' > "$T/etc/bash.bashrc"
+run() { DISCOVERY_ROOT="$T" bash iso/airootfs/usr/lib/discovery/bin/apply-defaults; }
+run
+check "the terminal colours are switched on for every shell, once" 'run; [ "$(grep -c /usr/share/discovery/bashrc "$T/etc/bash.bashrc")" = 1 ]'
+check "system is named DiscoveryOS, still marked Arch-like" 'grep -q "^NAME=\"DiscoveryOS\"" "$T/usr/lib/os-release" && grep -q "^ID_LIKE=arch" "$T/usr/lib/os-release"'
+check "package settings include the 32-bit repository and the options file" 'grep -q "^\[multilib\]" "$T/etc/pacman.conf" && grep -q "^Include = /etc/pacman.d/discovery-options.conf" "$T/etc/pacman.conf" && [ -f "$T/etc/pacman.d/discovery-options.conf" ]'
+check "package source is the dated archive" 'grep -qx "Server = https://archive.archlinux.org/repos/2026/11/30/\$repo/os/\$arch" "$T/etc/pacman.d/mirrorlist"'
+check "local device names are looked up" 'grep -qx "hosts: mymachines mdns_minimal \[NOTFOUND=return\] resolve \[!UNAVAIL=return\] files myhostname dns" "$T/etc/nsswitch.conf"'
+check "pacman asks before removing the kernel, systemd or the sign-in screen (once, after the first HoldPkg line)" '[ "$(grep -c "^HoldPkg" "$T/etc/pacman.conf")" = 2 ] && grep -q "^HoldPkg .*linux .*systemd .*cosmic-greeter" "$T/etc/pacman.conf" && grep -q "^HoldPkg .*linux .*systemd" iso/airootfs/usr/share/discovery/defaults/pacman.conf'
+echo "# my own change" >> "$T/etc/pacman.conf"; run
+check "running again changes nothing and keeps personal edits" 'grep -q "my own change" "$T/etc/pacman.conf" && [ "$(grep -c mdns_minimal "$T/etc/nsswitch.conf")" = 1 ]'
+echo "2026/12/05" > "$T/etc/discovery/pin"; run
+check "a new package date replaces the old source line" 'grep -q "repos/2026/12/05/" "$T/etc/pacman.d/mirrorlist" && ! grep -q "2026/11/30" "$T/etc/pacman.d/mirrorlist"'
+printf 'NAME="Arch Linux"\n' > "$T/usr/lib/os-release"; run
+check "the name is restored after the Arch package overwrites it" 'grep -q "DiscoveryOS" "$T/usr/lib/os-release"'
+echo "garbage" > "$T/etc/discovery/pin"; cp "$T/etc/pacman.d/mirrorlist" "$T/m"; run
+check "a damaged date file is ignored" 'cmp -s "$T/m" "$T/etc/pacman.d/mirrorlist"'
+for t in Discovery Discovery-Nebula Cosmic Pop Adwaita hicolor; do mkdir -p "$T/usr/share/icons/$t"; printf '[Icon Theme]\nName=%s\nInherits=hicolor\n' "$t" > "$T/usr/share/icons/$t/index.theme"; done
+mkdir -p "$T/usr/local/share/applications"; printf '[Desktop Entry]\nName=Local AI\nIcon=applications-science\n' > "$T/usr/local/share/applications/org.discoveryos.LocalAI.desktop"
+run; run
+check "only Discovery's two sets and COSMIC's icons are offered; others are hidden once, not removed" 'for t in Discovery Discovery-Nebula Cosmic; do ! grep -q Hidden=true "$T/usr/share/icons/$t/index.theme" || exit 1; done && for t in Pop Adwaita hicolor; do [ "$(grep -c "^Hidden=true" "$T/usr/share/icons/$t/index.theme")" = 1 ] && sed -n 2p "$T/usr/share/icons/$t/index.theme" | grep -qx "Hidden=true" || exit 1; done'
+check "Local AI's app entry gets its Discovery icon" 'grep -qx "Icon=org.discoveryos.LocalAI" "$T/usr/local/share/applications/org.discoveryos.LocalAI.desktop"'
+check "every Discovery app entry has an icon in the theme and in hicolor" 'for f in iso/airootfs/usr/share/applications/org.discoveryos.*.desktop; do i=$(sed -n "s/^Icon=//p" "$f"); [ -e "iso/airootfs/usr/share/icons/Discovery/48x48/apps/$i.png" ] || grep -q "Discovery/48x48/apps/$i.png ->" iso/links.txt || exit 1; ls iso/airootfs/usr/share/icons/hicolor/*/apps/"$i".* >/dev/null 2>&1 || exit 1; done'
+check "the icon themes list only folders that exist" 'for t in Discovery Discovery-Nebula; do for d in $(sed -n "s/^Directories=//p" iso/airootfs/usr/share/icons/$t/index.theme | tr , " "); do [ -d "iso/airootfs/usr/share/icons/$t/$d" ] || exit 1; done; done'
+mkdir -p "$T/usr/share/icons/Discovery/cursors" "$T/usr/share/icons/default"; touch "$T/usr/share/icons/Discovery/cursors/default"
+printf '[Icon Theme]\nInherits=Adwaita\n' > "$T/usr/share/icons/default/index.theme"; run; run
+check "the Dart cursors are everyone's default cursor, and default is never hidden" 'grep -qx "Inherits=Discovery" "$T/usr/share/icons/default/index.theme" && ! grep -q Hidden "$T/usr/share/icons/default/index.theme"'
+check "the cursor theme has its pointer and the links it needs" '[ -f iso/airootfs/usr/share/icons/Discovery/cursors/default ] && grep -q "Discovery/cursors/left_ptr -> default" iso/links.txt && for l in $(grep "Discovery/cursors/" iso/links.txt | sed "s/.* -> //" | sort -u); do [ -f "iso/airootfs/usr/share/icons/Discovery/cursors/$l" ] || exit 1; done'
+check "GTK and Flatpak apps get the Dart cursor by default" 'grep -qx "cursor-theme='"'"'Discovery'"'"'" iso/airootfs/usr/share/glib-2.0/schemas/90_discovery-cursor.gschema.override && grep -qx XCURSOR_THEME=Discovery iso/airootfs/usr/lib/environment.d/60-discovery-cursor.conf'
+mkdir -p "$T/usr/share/backgrounds/cosmic" "$T/usr/share/backgrounds/discovery" "$T/usr/share/cosmic/com.system76.CosmicBackground/v1"
+touch "$T/usr/share/backgrounds/cosmic/orion_nebula.jpg" "$T/usr/share/backgrounds/discovery/aurora.jpg"
+mkdir -p "$T/home/al/.config/cosmic/com.system76.CosmicBackground/v1"
+printf '(\n    output: "eDP-1",\n    source: Path("/usr/share/backgrounds/discovery/night-ocean.jpg"),\n)\n' > "$T/home/al/.config/cosmic/com.system76.CosmicBackground/v1/output.eDP-1"
+printf '(\n    output: "all",\n    source: Path("/usr/share/backgrounds/cosmic/system76-cosmic-dark.png"),\n)\n' > "$T/usr/share/cosmic/com.system76.CosmicBackground/v1/all"
+printf '[options]\nColor\nInclude = /etc/pacman.d/discovery-options.conf\n' > "$T/etc/pacman.conf"; run; run
+check "only Discovery's wallpapers: COSMIC's are removed and kept out, its default points at Aurora" '[ ! -e "$T/usr/share/backgrounds/cosmic" ] && [ "$(grep -c "^NoExtract = usr/share/backgrounds/cosmic/\*" "$T/etc/pacman.conf")" = 1 ] && grep -q "Color" "$T/etc/pacman.conf" && grep -q "discovery/aurora.jpg" "$T/usr/share/cosmic/com.system76.CosmicBackground/v1/all" && grep -q "^NoExtract = usr/share/backgrounds/cosmic" iso/airootfs/usr/share/discovery/defaults/pacman.conf'
+check "a desktop that used a retired wallpaper gets Aurora" 'grep -q "discovery/aurora.jpg" "$T/home/al/.config/cosmic/com.system76.CosmicBackground/v1/output.eDP-1"'
+mkdir -p "$T/usr/share/applications"; printf '[Desktop Entry]\nName=Manage Printing\nExec=xdg-open http://localhost:631/\n' > "$T/usr/share/applications/org.cups.manage.desktop"; run; run
+check "Manage Printing is left out of the app list, whatever its file is called" 'grep -qx Hidden=true "$T/usr/local/share/applications/org.cups.manage.desktop"'
+check "the default wallpaper for new accounts is shipped" 'f=$(sed -n "s/.*Path(\"\(.*\)\").*/\1/p" iso/airootfs/etc/skel/.config/cosmic/com.system76.CosmicBackground/v1/all); [ -s "iso/airootfs$f" ]'
+check "new accounts' Zen profile is marked as this install's, so Zen uses it instead of making its own" 'grep -qx "LastPlatformDir=/app/zen" iso/airootfs/etc/skel/.var/app/app.zen_browser.zen/config/zen/discovery.default/compatibility.ini'
+check "new accounts get Discovery's Zen settings written into whatever Zen profile they use" '[ -e iso/airootfs/etc/skel/.local/state/discovery/zen-defaults ]'
+check "Zen asks where to save every download" 'grep -q "pref(\"browser.download.useDownloadDir\", false);" iso/airootfs/usr/share/discovery/zen/discovery.js'
+check "Zen gets uBlock Origin on new installs" 'python3 -c "import json,sys; p=json.load(open(sys.argv[1]))[\"policies\"][\"ExtensionSettings\"]; assert \"uBlock0@raymondhill.net\" in p" iso/airootfs/var/lib/flatpak/extension/app.zen_browser.zen.systemconfig/x86_64/stable/policies/policies.json'
+echo; echo "All $pass checks passed."

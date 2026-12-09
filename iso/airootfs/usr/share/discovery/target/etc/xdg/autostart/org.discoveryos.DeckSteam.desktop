@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Steam on the Steam Deck
+Comment=Opens Steam full-screen at sign-in, only on a Steam Deck (discovery deck-steam off)
+Exec=/usr/lib/discovery/bin/deck-steam
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# Brings an installed DiscoveryOS up to a newer build without reinstalling.
+# It travels inside the upgrade file made by tools/make-upgrade.sh. Run it
+# with 'discovery upgrade' (build 4 and later), or straight from the
+# unpacked folder:  bash upgrade.sh
+#
+# How it works: Discovery's own update ('discovery update --add') prepares
+# the new build in a separate copy of the system. The system you are running
+# now is not changed and stays in the startup menu to go back to. Your
+# files, apps, browser and settings are not touched.
+#
+# Options:
+#     --dry-run   show what would happen, change nothing
+#     --yes       do not ask before starting
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+DRY=0
+ASK=1
+for a in "$@"; do
+    case "$a" in
+        --dry-run) DRY=1 ;;
+        --yes) ASK=0 ;;
+        --keep) ;;  # for 'discovery upgrade': keep the downloaded file
+        -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "Unknown option: $a (try --help)"; exit 2 ;;
+    esac
+done
+
+# Places DiscoveryOS uses (the same as in its own code). Tests move them.
+TOP="${DISCOVERY_TOP:-/run/discovery/top}"
+STATE="${DISCOVERY_STATE:-/var/lib/discovery}"
+OS_RELEASE="${DISCOVERY_OS_RELEASE:-/etc/os-release}"
+CMDLINE="${DISCOVERY_CMDLINE:-/proc/cmdline}"
+RELEASE="${DISCOVERY_RELEASE:-/usr/share/discovery/release.json}"
+# Discovery's own files stay out of sight in the home folder (build 5.7).
+KEEP="${XDG_STATE_HOME:-$HOME/.local/state}/discovery"
+LOG="$KEEP/upgrade.log"
+
+# Tidy what earlier builds and upgrades left in the home folder: Discovery's
+# own files move to $KEEP (nothing is deleted), and other folders
+# that do not need to be seen are listed in ~/.hidden, which the Files app
+# honours (Ctrl+H still shows them).
+tidy_home() {
+    mkdir -p "$KEEP" || return 0
+    local old new
+    for pair in "discovery-upgrade.log:upgrade-old.log" "discovery-state.txt:state.txt" "discovery-upgrade-backup:upgrade-backup"; do
+        old="$HOME/${pair%%:*}"; new="$KEEP/${pair#*:}"
+        [ -e "$old" ] && [ ! -e "$new" ] && mv -n "$old" "$new" 2>/dev/null
+    done
+    local name list="$HOME/.hidden"
+    for name in paru-bin Projects discovery-upgrade-backup discovery-state.txt discovery-upgrade.log; do
+        [ -e "$HOME/$name" ] || continue
+        grep -qxF "$name" "$list" 2>/dev/null || printf '%s\n' "$name" >>"$list"
+    done
+}
+
+bold() { printf '\n  \033[38;2;125;211;252m✦\033[0m \033[1m%s\033[0m\n' "$*"; }
+ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
+note() { printf '  \033[33m!\033[0m %s\n' "$*"; }
+stop() { printf '\n\033[1;31mStopped:\033[0m %s\n' "$*" >&2; exit 1; }
+asroot() { if [ "$DRY" = 1 ]; then printf '  would run as admin: %s\n' "$*"; else sudo "$@"; fi; }
+
+# The first "version" in a release file is that build's number.
+build_of() { sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -n1; }
+
+if [ "$DRY" = 0 ]; then
+    tidy_home
+    exec > >(tee -a "$LOG") 2>&1
+    echo "=== $(date) ==="
+fi
+
+# ------------------------------------------------------------------ checks
+bold "Checking this computer"
+[ "$(id -u)" != 0 ] || stop "run this as yourself, without sudo. It asks for your password when it needs it."
+grep -qs '^ID=discovery' "$OS_RELEASE" || stop "this is not DiscoveryOS."
+command -v discovery >/dev/null || stop "the 'discovery' tool was not found."
+grep -q -- '--add FILE' <(discovery help 2>/dev/null) || stop "this DiscoveryOS is too old for this upgrade ('discovery update --add' is missing). Reinstall from the new ISO instead."
+for f in overlay.tar SHA256SUMS; do [ -f "$HERE/$f" ] || stop "$f is missing from $HERE. Download the upgrade again."; done
+(cd "$HERE" && sha256sum --quiet -c SHA256SUMS) || stop "the upgrade is damaged (its checksums do not match). Download it again."
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/discovery-upgrade-run.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+tar -xf "$HERE/overlay.tar" -C "$WORK" usr/share/discovery/release.json usr/share/discovery/enable-units.txt
+tar -xf "$HERE/overlay.tar" -C "$WORK" usr/share/discovery/upgrade-packages.txt usr/bin/discovery 2>/dev/null || true
+BUILD="$(build_of "$WORK/usr/share/discovery/release.json")"
+[ -n "$BUILD" ] || stop "the upgrade does not say which build it is."
+ok "the upgrade is complete: build $BUILD"
+
+booted="$(sed -n 's/.*subvol=@sys\/\([0-9.]*\).*/\1/p' "$CMDLINE")"
+[ -n "$booted" ] || stop "could not tell which system version is running."
+have="$(build_of "$RELEASE")"
+ok "running build ${have:-unknown} (system version $booted)"
+if [ "$have" = "$BUILD" ]; then
+    echo
+    echo "This computer is already on build $BUILD. Nothing to do."
+    exit 0
+fi
+
+[ "$DRY" = 1 ] || sudo -v || stop "administrator rights are needed."
+state_json() { if [ "$DRY" = 1 ]; then cat "$STATE/state.json" 2>/dev/null || true; else sudo cat "$STATE/state.json" 2>/dev/null || true; fi; }
+staged_id() { state_json | sed -n 's/.*"staged": *"\([0-9.]*\)".*/\1/p'; }
+waiting="$(staged_id)"
+[ -z "$waiting" ] || stop "an update ($waiting) is already waiting for a restart. Restart first, or drop it with: sudo discovery update --cancel"
+ok "no other update is waiting"
+
+if [ -n "${DISCOVERY_TEST_OFFLINE_OK:-}" ] || curl -fsSI --max-time 15 https://archive.archlinux.org/ >/dev/null 2>&1; then
+    ok "online (the upgrade also brings in any waiting Arch package updates)"
+else
+    stop "not online. The upgrade needs the internet to check Arch's packages. Connect (the phone hotspot is fine) and run this again."
+fi
+
+# ------------------------------------------------------------------ what will happen
+bold "Build $BUILD"
+# What's new: the first list of changes in the release file.
+awk '/"changes": *\[/{on=1; next} on && /\]/{exit} on' "$WORK/usr/share/discovery/release.json" \
+    | sed 's/^ *"\(.*\)",\{0,1\} *$/  - \1/; s/\\"/"/g'
+cat <<EOF
+
+  Build $BUILD is prepared as a new system version, next to the one you run now,
+  which stays in the startup menu to go back to. Your files, apps, browser,
+  panel, theme and settings are not touched. Restart afterwards to start it.
+EOF
+if [ "$DRY" = 0 ] && [ "$ASK" = 1 ]; then
+    printf '\nContinue? [Y/n] '
+    read -r reply
+    case "$reply" in [nN]*) echo "Nothing was changed."; exit 10 ;; esac
+fi
+
+# ------------------------------------------------------------------ the new version
+bold "1/2  Preparing build $BUILD (a few minutes)"
+# The new build's own discovery program does the work, so its fixes to how
+# upgrades are put together already apply to this one.
+NEW_DISCOVERY=discovery
+if [ -z "${DISCOVERY_TEST_USE_INSTALLED:-}" ] && [ -x "$WORK/usr/bin/discovery" ] && grep -q -- '--add FILE' <("$WORK/usr/bin/discovery" help 2>/dev/null); then
+    NEW_DISCOVERY="$WORK/usr/bin/discovery"
+fi
+# Builds since 5.6 draw a progress screen on the terminal themselves; their
+# detailed output then goes only to the log, so the screen stays tidy.
+if [ "$DRY" = 0 ] && [ "$NEW_DISCOVERY" != discovery ] && ( : >/dev/tty ) 2>/dev/null && [ -z "${DISCOVERY_PLAIN:-}" ] && grep -q "progress screen" <("$NEW_DISCOVERY" help 2>/dev/null); then
+    # shellcheck disable=SC2024  # the log is yours, so it is written as you
+    sudo "$NEW_DISCOVERY" update --add "$HERE/overlay.tar" >>"$LOG"
+else
+    asroot "$NEW_DISCOVERY" update --add "$HERE/overlay.tar"
+fi
+if [ "$DRY" = 1 ]; then
+    new="20261204.999999"
+else
+    new="$(staged_id)"
+    [ -n "$new" ] || stop "the update did not leave a new version waiting. The messages above say why; nothing was changed."
+fi
+ok "new version $new prepared"
+
+bold "2/2  Finishing"
+root="$TOP/@sys/$new"
+if [ "$DRY" = 0 ] && ! sudo test -d "$root"; then
+    sudo discovery >/dev/null 2>&1 || true   # mounts the drive's top level
+fi
+if [ "$DRY" = 1 ] || sudo test -d "$root"; then
+    # Packages that are new since earlier builds (the list travels in the upgrade).
+    # First, so the services they bring can be switched on below.
+    pkgs="$(grep -v '^#' "$WORK/usr/share/discovery/upgrade-packages.txt" 2>/dev/null | tr '\n' ' ' | xargs || true)"
+    if [ -n "$pkgs" ] && [ -x "$WORK/usr/bin/discovery" ]; then
+        # shellcheck disable=SC2086  # one word per package
+        if [ "$DRY" = 0 ] && grep -q "progress screen" <("$WORK/usr/bin/discovery" help 2>/dev/null); then
+            # shellcheck disable=SC2024,SC2086  # the log is yours; one word per package
+            if sudo "$WORK/usr/bin/discovery" stage-packages $pkgs >>"$LOG"; then ok "added: $pkgs"; else note "could not add $pkgs. After restarting: sudo pacman -S $pkgs"; fi
+        elif asroot "$WORK/usr/bin/discovery" stage-packages $pkgs; then ok "added: $pkgs"; else note "could not add $pkgs. After restarting: sudo pacman -S $pkgs"; fi
+    fi
+    n=0
+    while IFS= read -r unit; do
+        case "$unit" in ""|"#"*) continue ;; esac
+        if asroot systemctl --root="$root" enable "$unit" >/dev/null 2>&1; then n=$((n + 1)); else note "could not switch on $unit"; fi
+    done < "$WORK/usr/share/discovery/enable-units.txt"
+    ok "$n services checked"
+    if [ "$DRY" = 0 ] && ! sudo test -x "$root/usr/bin/pkexec"; then
+        note "pkexec is missing, so Ground Control's switches open a terminal window instead. To add it after restarting: sudo pacman -S polkit"
+    fi
+else
+    note "the new version could not be reached to switch on its new services. Ground Control still runs the health check when it opens."
+fi
+
+bold "Done"
+cat <<EOF
+  Restart to start build $BUILD.
+
+  After restarting:
+    discovery about           shows build $BUILD and what's new
+    Ground Control            is in your apps
+
+  If anything is wrong:
+    sudo discovery back       goes back to the build you had before
+    The computer also goes back by itself if build $BUILD fails to start three times.
+    Until you restart, 'sudo discovery update --cancel' drops it completely.
+
+  Until you restart, installing packages with pacman is blocked.
+  A log of this run is in $LOG
+EOF

@@ -1,0 +1,5 @@
+# DiscoveryOS: the Dart cursors for GTK and Flatpak apps. Someone who picks
+# another cursor keeps it: this only changes the default.
+[org.gnome.desktop.interface]
+cursor-theme='Discovery'
+cursor-size=24

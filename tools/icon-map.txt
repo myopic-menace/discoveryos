@@ -1,0 +1,195 @@
+# The Discovery icon theme: which picture from the icon set is used for which
+# icon names. Form:  picture  context  name [more names...]
+# The first name gets the real files; the others are links to it (written to
+# iso/links.txt by tools/make-icon-theme.py). Names are the Icon= values of the
+# apps' .desktop files (Flatpak IDs for store apps), plus common older names.
+# Status icons (battery, Wi-Fi, volume...) are left out on purpose: the panel
+# and Settings use one-colour "-symbolic" icons, which stay COSMIC's.
+
+# COSMIC's own apps
+cosmic-files            apps  com.system76.CosmicFiles
+cosmic-terminal         apps  com.system76.CosmicTerm utilities-terminal
+cosmic-text-editor      apps  com.system76.CosmicEdit accessories-text-editor
+cosmic-settings         apps  com.system76.CosmicSettings preferences-system
+cosmic-store            apps  com.system76.CosmicStore
+cosmic-player           apps  com.system76.CosmicPlayer
+cosmic-screenshot       apps  com.system76.CosmicScreenshot
+cosmic-app-drawer       apps  com.system76.CosmicAppLibrary
+cosmic-workspaces       apps  com.system76.CosmicWorkspaces
+cosmic-viewer           apps  com.system76.CosmicViewer
+
+# Discovery's own
+ground-control                  apps  org.discoveryos.Welcome
+install-discovery-os            apps  org.discoveryos.Installer
+check-this-computer             apps  org.discoveryos.Doctor
+undo-last-package-change        apps  org.discoveryos.Undo
+go-back-to-the-previous-version apps  org.discoveryos.GoBack
+repair-the-startup-menu         apps  org.discoveryos.FixBoot
+install-android-app             apps  org.discoveryos.ApkInstall
+local-ai                        apps  org.discoveryos.LocalAI
+dev-boxes                       apps  org.discoveryos.DevBoxes
+handy                   apps  org.discoveryos.Handy
+
+# Store and system apps
+advanced-network-configuration  apps  nm-connection-editor preferences-system-network
+archive-manager         apps  org.gnome.FileRoller org.kde.ark file-roller
+audacity                apps  org.audacityteam.Audacity audacity
+backups                 apps  org.gnome.World.PikaBackup org.gnome.DejaDup
+blender                 apps  org.blender.Blender blender
+boxes                   apps  org.gnome.Boxes
+brave                   apps  com.brave.Browser brave-browser brave-desktop
+calculator              apps  dev.edfloreshz.Calculator org.gnome.Calculator accessories-calculator
+calendar                apps  org.gnome.Calendar
+camera                  apps  org.gnome.Snapshot org.gnome.Cheese
+cameractris             apps  hu.irl.cameractrls cameractrls
+characters              apps  org.gnome.Characters
+clocks                  apps  org.gnome.clocks
+connections             apps  org.gnome.Connections
+discord                 apps  com.discordapp.Discord discord
+disks                   apps  org.gnome.DiskUtility gnome-disks
+document-scanner        apps  org.gnome.SimpleScan simple-scan
+easy-effects            apps  com.github.wwmm.easyeffects
+filezilla               apps  org.filezillaproject.Filezilla filezilla
+firefox                 apps  org.mozilla.firefox firefox
+firmware                apps  org.gnome.Firmware
+flatseal                apps  com.github.tchx84.Flatseal
+foliate                 apps  com.github.johnfactotum.Foliate foliate
+fonts                   apps  org.gnome.font-viewer
+gimp                    apps  org.gimp.GIMP gimp
+grayjay                 apps  app.grayjay.Grayjay
+gscriptor               apps  gscriptor
+inkscape                apps  org.inkscape.Inkscape inkscape
+kdenlive                apps  org.kde.kdenlive kdenlive
+keepassxc               apps  org.keepassxc.KeePassXC keepassxc
+krita                   apps  org.kde.krita krita
+libreoffice-base        apps  org.libreoffice.LibreOffice.base org.libreoffice.LibreOffice.Base libreoffice-base
+libreoffice-calc        apps  org.libreoffice.LibreOffice.calc org.libreoffice.LibreOffice.Calc libreoffice-calc
+libreoffice-draw        apps  org.libreoffice.LibreOffice.draw org.libreoffice.LibreOffice.Draw libreoffice-draw
+libreoffice-impress     apps  org.libreoffice.LibreOffice.impress org.libreoffice.LibreOffice.Impress libreoffice-impress
+libreoffice-math        apps  org.libreoffice.LibreOffice.math org.libreoffice.LibreOffice.Math libreoffice-math
+libreoffice-writer      apps  org.libreoffice.LibreOffice.writer org.libreoffice.LibreOffice.Writer libreoffice-writer org.libreoffice.LibreOffice libreoffice-startcenter
+localsend               apps  org.localsend.localsend_app localsend
+lock-screen             apps  system-lock-screen
+logs                    apps  org.gnome.Logs
+lutris                  apps  net.lutris.Lutris lutris
+maps                    apps  org.gnome.Maps
+messages                apps  internet-chat
+music                   apps  io.bassi.Amberol multimedia-audio-player
+notes                   apps  accessories-notes
+obs-studio              apps  com.obsproject.Studio obs
+obsidian                apps  md.obsidian.Obsidian obsidian
+papers                  apps  org.gnome.Papers
+passwords-and-keys      apps  org.gnome.seahorse.Application seahorse
+power                   apps  system-shutdown
+proton-vpn              apps  com.protonvpn.www proton-vpn-logo
+protontricks            apps  com.github.Matoking.protontricks
+qbittorrent             apps  org.qbittorrent.qBittorrent qbittorrent
+remmina                 apps  org.remmina.Remmina
+shotcut                 apps  org.shotcut.Shotcut
+signal                  apps  org.signal.Signal signal-desktop
+solaar                  apps  io.github.pwr_solaar.solaar solaar
+sound-recorder          apps  org.gnome.SoundRecorder
+spotify                 apps  com.spotify.Client spotify-client
+steam                   apps  steam com.valvesoftware.Steam
+stremio                 apps  com.stremio.Stremio
+syncthing               apps  com.github.zocker_160.SyncThingy syncthing
+system-monitor          apps  io.missioncenter.MissionCenter com.system76.CosmicMonitor org.gnome.SystemMonitor utilities-system-monitor
+system76-keyboard-configurator apps com.system76.keyboardconfigurator
+teams-for-linux         apps  com.github.IsmaelMartinez.teams_for_linux teams-for-linux
+thunderbird             apps  org.mozilla.Thunderbird thunderbird
+tweaks-for-cosmic       apps  dev.edfloreshz.CosmicTweaks
+usb-flasher             apps  io.gitlab.adhami3310.Impression org.fedoraproject.MediaWriter com.system76.Popsicle popsicle
+protonup                apps  net.davidotek.pupgui2
+visual-studio-code      apps  com.visualstudio.code code com.vscodium.codium vscodium
+vlc                     apps  org.videolan.VLC vlc
+waydroid                apps  waydroid Waydroid
+weather                 apps  org.gnome.Weather
+zen-browser             apps  app.zen_browser.zen
+
+# Folders (closed folders drawn by tools/icon-extras/draw.js)
+plain-folder            places  folder inode-directory
+home-folder             places  user-home folder-home
+desktop-folder          places  user-desktop folder-desktop
+documents-folder        places  folder-documents
+downloads-folder        places  folder-download folder-downloads
+music-folder            places  folder-music
+pictures-folder         places  folder-pictures folder-images
+videos-folder           places  folder-videos folder-video
+shared-folder           places  folder-publicshare folder-public
+templates-folder        places  folder-templates
+recent-folder           places  folder-recent document-open-recent
+network-folder          places  folder-remote network-workgroup
+trash                   places  user-trash
+
+# Devices
+computer                devices  computer
+internal-drive          devices  drive-harddisk
+usb-drive               devices  drive-removable-media-usb drive-removable-media
+memory-card             devices  media-flash
+headphones              devices  audio-headphones
+microphone              devices  audio-input-microphone
+gamepad                 devices  input-gaming
+keyboard                devices  input-keyboard
+mouse                   devices  input-mouse
+phone                   devices  phone
+printer                 devices  printer
+printer                 apps  cups system-config-printer printer-settings
+display                 devices  video-display
+
+# Files (the *-file pictures without a set drawing come from tools/icon-extras)
+archive-file            mimetypes  package-x-generic application-zip application-x-tar application-x-compressed-tar application-x-7z-compressed application-x-rar application-vnd.rar application-x-xz application-gzip application-x-bzip application-zstd application-x-xz-compressed-tar application-x-bzip-compressed-tar application-x-zstd-compressed-tar
+audio-file              mimetypes  audio-x-generic audio-mpeg audio-x-wav audio-flac audio-ogg audio-x-vorbis+ogg audio-mp4 audio-aac audio-x-opus+ogg audio-x-m4a playlist audio-x-mpegurl
+video-file              mimetypes  video-x-generic video-mp4 video-x-matroska video-webm video-quicktime video-x-msvideo video-mpeg
+pdf-document            mimetypes  application-pdf
+spreadsheet             mimetypes  x-office-spreadsheet application-vnd.oasis.opendocument.spreadsheet application-vnd.openxmlformats-officedocument.spreadsheetml.sheet application-vnd.ms-excel text-csv text-x-csv
+text-document           mimetypes  text-x-generic x-office-document text-plain application-vnd.oasis.opendocument.text application-vnd.openxmlformats-officedocument.wordprocessingml.document application-msword application-rtf
+ebook-file              mimetypes  application-epub+zip application-x-epub application-x-ebook application-x-mobipocket-ebook application-vnd.amazon.mobi8-ebook application-x-fictionbook+xml
+image-file              mimetypes  image-x-generic image-png image-jpeg image-gif image-webp image-bmp image-tiff image-heif image-avif image-x-xcf
+presentation-file       mimetypes  x-office-presentation application-vnd.oasis.opendocument.presentation application-vnd.openxmlformats-officedocument.presentationml.presentation application-vnd.ms-powerpoint
+web-file                mimetypes  text-html text-x-html application-xhtml+xml
+script-file             mimetypes  text-x-script application-x-shellscript text-x-sh
+code-file               mimetypes  text-x-python text-x-python3 text-x-c text-x-csrc text-x-c++ text-x-c++src text-x-chdr text-x-cheader text-x-rust text-x-go text-x-java text-x-javascript application-javascript text-javascript text-x-typescript text-x-ruby text-x-perl text-x-php application-x-php text-x-lua text-x-kotlin text-css text-x-css text-x-makefile text-x-cmake text-x-dockerfile text-x-haskell text-x-r text-x-csharp text-x-just text-x-ron text-x-godot application-xml text-xml text-x-xml application-x-yaml text-x-yaml application-toml text-x-toml
+data-file               mimetypes  application-json text-x-json
+markdown-file           mimetypes  text-markdown text-x-markdown
+font-file               mimetypes  font-x-generic font-ttf font-otf font-woff font-woff2 application-x-font-ttf application-x-font-otf
+disk-image-file         mimetypes  application-x-cd-image application-x-iso9660-image media-optical application-x-raw-disk-image
+program-file            mimetypes  application-x-executable application-x-sharedlib application-x-appimage application-vnd.appimage application-x-desktop application-x-firmware
+app-package-file        mimetypes  application-vnd.flatpak application-vnd.flatpak.ref application-vnd.flatpak.repo application-vnd.debian.binary-package application-x-rpm package-x-deb package-x-rpm application-x-addon
+calendar-file           mimetypes  text-calendar x-office-calendar
+contact-file            mimetypes  text-vcard text-x-vcard x-office-address-book
+database-file           mimetypes  x-office-database application-vnd.sqlite3 application-x-sqlite3
+drawing-file            mimetypes  image-svg+xml x-office-drawing application-vnd.oasis.opendocument.graphics
+email-file              mimetypes  message-rfc822 application-mbox
+key-file                mimetypes  application-pgp-keys application-pgp application-pgp-encrypted application-pgp-signature application-x-pem-key
+torrent-file            mimetypes  application-x-bittorrent
+other-file              mimetypes  application-octet-stream application-x-generic
+# More catalog apps (icon thread, 2026-12-07): append to tools/icon-map.txt
+librewolf               apps  io.gitlab.librewolf-community librewolf
+mullvad-browser         apps  net.mullvad.MullvadBrowser mullvad-browser
+google-chrome           apps  com.google.Chrome google-chrome
+vivaldi                 apps  com.vivaldi.Vivaldi vivaldi
+collabora-office        apps  com.collaboraoffice.Office
+onlyoffice              apps  org.onlyoffice.desktopeditors onlyoffice-desktopeditors
+proton-mail             apps  me.proton.Mail proton-mail
+geary                   apps  org.gnome.Geary geary
+zoom                    apps  us.zoom.Zoom Zoom
+slack                   apps  com.slack.Slack slack
+telegram                apps  org.telegram.desktop telegram
+fractal                 apps  org.gnome.Fractal
+nova-music              apps  dev.lunarsrl.NovaMusic
+shortwave               apps  de.haeckerfelix.Shortwave
+jellyfin                apps  org.jellyfin.JellyfinDesktop com.github.iwalton3.jellyfin-media-player
+plex                    apps  tv.plex.PlexDesktop
+darktable               apps  org.darktable.Darktable darktable
+appflowy                apps  io.appflowy.AppFlowy
+joplin                  apps  net.cozic.joplin_desktop joplin
+bitwarden               apps  com.bitwarden.desktop bitwarden
+proton-pass             apps  me.proton.Pass proton-pass
+calibre                 apps  com.calibre_ebook.calibre calibre calibre-gui
+anki                    apps  net.ankiweb.Anki anki
+stellarium              apps  org.stellarium.Stellarium stellarium
+gcompris                apps  org.kde.gcompris gcompris-qt
+rustdesk                apps  com.rustdesk.RustDesk rustdesk
+czkawka                 apps  com.github.qarmin.czkawka
+fragments               apps  de.haeckerfelix.Fragments
+bottles                 apps  com.usebottles.bottles

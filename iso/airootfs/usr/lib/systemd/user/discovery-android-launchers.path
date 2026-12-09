@@ -1,0 +1,9 @@
+[Unit]
+Description=DiscoveryOS: keep Android apps out of the app list unless picked in Ground Control
+
+[Path]
+PathChanged=%h/.local/share/applications
+MakeDirectory=yes
+
+[Install]
+WantedBy=default.target

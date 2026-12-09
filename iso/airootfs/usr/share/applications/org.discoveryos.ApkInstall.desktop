@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install Android App
+Exec=/usr/lib/discovery/bin/apk-install %f
+Icon=org.discoveryos.ApkInstall
+Terminal=false
+NoDisplay=true
+MimeType=application/vnd.android.package-archive;

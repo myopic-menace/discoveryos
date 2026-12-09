@@ -1,0 +1,9 @@
+[Unit]
+Description=DiscoveryOS: keep an earlier copy of the home folders
+ConditionPathExists=/etc/discovery/version
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery home-snapshot
+Nice=10
+IOSchedulingClass=idle

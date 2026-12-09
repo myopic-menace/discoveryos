@@ -1,0 +1,6 @@
+[Unit]
+Description=DiscoveryOS: tell you about updates and app downloads
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery notify

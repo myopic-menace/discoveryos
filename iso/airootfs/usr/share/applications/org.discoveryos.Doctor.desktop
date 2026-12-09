@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Check This Computer
+Comment=Run the DiscoveryOS health check
+Exec=cosmic-term -e /usr/lib/discovery/bin/run-in-window discovery doctor
+Icon=org.discoveryos.Doctor
+Terminal=false
+# Kept out of the app drawer: Ground Control's Tools card opens these.
+NoDisplay=true
+Categories=System;
+Keywords=discovery;doctor;health;check;

@@ -1,0 +1,330 @@
+#!/bin/bash
+# Dev boxes: run commands made for another Linux, without touching this one.
+#
+#   ubuntu                      open a terminal inside Ubuntu
+#   ubuntu apt install cowsay   run one command inside Ubuntu
+#   fedora …, debian …          the same for Fedora and Debian
+#   aur install NAME            an app from the AUR, built and run in an Arch box
+#   aur remove NAME             take it away again (aur update, aur search, aur list)
+#   aur                         open a terminal inside the Arch box
+#
+# AUR apps go in their own Arch box and appear in your apps (command-line
+# tools in ~/.local/bin). Something that has to reach the system itself, such
+# as a driver, hardware rules or a system service, is found when it is built:
+# you are asked, and it is installed on the system with the package manager,
+# so 'discovery undo' takes it back.
+#
+# Everything is automatic: the box is made the first time it is used, apps
+# installed in it appear in your app launcher, it is kept up to date each
+# week, and a box unused for 60 days is removed (its folder of settings is
+# kept, so it comes back as it was the next time it is needed).
+#
+# Each box sees your Documents, Downloads, Desktop, Pictures, Music, Videos
+# and Projects folders, and keeps its own settings and caches in
+# ~/.local/share/discovery-boxes/NAME, so boxes never get in each other's
+# way or in the way of the system. Boxes are Podman containers managed by
+# Distrobox.
+#
+# Used by the system and Ground Control:
+#   box --update-all   weekly: update every box, then tidy up
+#   box --tidy         remove boxes unused for 60 days and leftover layers
+#   box --list         one line per box: name, days since last use, made or not
+#   box --remove NAME  remove a box now (its folder is kept)
+set -u
+
+STATE="${XDG_DATA_HOME:-$HOME/.local/share}/discovery-boxes"
+STORE="${XDG_DATA_HOME:-$HOME/.local/share}/containers"
+UNUSED_DAYS=60
+SHARED="Documents Downloads Desktop Pictures Music Videos Projects"
+
+image_of() {
+    case "$1" in
+        ubuntu) echo docker.io/library/ubuntu:latest ;;
+        debian) echo docker.io/library/debian:stable ;;
+        fedora) echo registry.fedoraproject.org/fedora:latest ;;
+        arch) echo docker.io/library/archlinux:latest ;;
+        *) return 1 ;;
+    esac
+}
+BOXES="ubuntu debian fedora arch"
+
+say() { printf '\033[1m%s\033[0m\n' "$*" >&2; }
+
+have_tools() { command -v distrobox >/dev/null && command -v podman >/dev/null; }
+
+ensure_tools() {
+    have_tools && return 0
+    say "Setting up dev boxes for the first time (about 40 MB, asks for your password)…"
+    sudo /usr/bin/discovery boxes --setup || { say "Dev boxes could not be set up. Are you online?"; return 1; }
+    have_tools
+}
+
+# Box storage lives in its own Btrfs subvolumes, so file history snapshots of
+# your home folder do not copy it every hour.
+ensure_space() {
+    local d
+    for d in "$STORE" "$STATE"; do
+        [ -e "$d" ] && continue
+        mkdir -p "$(dirname "$d")"
+        btrfs subvolume create "$d" >/dev/null 2>&1 || mkdir -p "$d"
+    done
+}
+
+exists() { podman container exists "$1" 2>/dev/null; }
+
+create() {
+    local name="$1" image home
+    image="$(image_of "$name")" || return 1
+    home="$STATE/$name"
+    mkdir -p "$home"
+    say "Making the $name box (the first time takes a minute or two)…"
+    local extra=()
+    [ "$name" = arch ] && extra=(--additional-packages "base-devel git")
+    distrobox create --yes --no-entry --name "$name" --image "$image" --home "$home" "${extra[@]}" >/dev/null || return 1
+    # Marks the box as one Discovery made (the weekly tidy only touches those).
+    touch "$STATE/$name.used"
+    drop_entry "$name"
+    if [ "$name" = arch ]; then
+        # paru builds AUR apps and keeps them up to date inside the box.
+        say "Adding the AUR helper (paru) to the Arch box…"
+        distrobox enter arch -- sh -c 'command -v paru >/dev/null || { rm -rf /tmp/paru-bin && git clone -q https://aur.archlinux.org/paru-bin.git /tmp/paru-bin && cd /tmp/paru-bin && makepkg -si --noconfirm >/dev/null; }' || return 1
+    fi
+    local f
+    for f in $SHARED; do
+        [ -d "$HOME/$f" ] && [ ! -e "$home/$f" ] && ln -s "$HOME/$f" "$home/$f"
+    done
+    # Remember what the box starts with, so only apps added later are put in the launcher.
+    apps_in "$name" > "$STATE/$name.apps" 2>/dev/null || true
+}
+
+apps_in() {
+    distrobox enter "$1" -- sh -c 'ls /usr/share/applications/ 2>/dev/null | grep "\.desktop$"' 2>/dev/null | sort
+}
+
+# Put apps newly installed in the box into the app launcher.
+export_new_apps() {
+    local name="$1" now new app
+    now="$(apps_in "$name")" || return 0
+    new="$(comm -13 "$STATE/$name.apps" <(printf '%s\n' "$now") 2>/dev/null)"
+    for app in $new; do
+        distrobox enter "$name" -- distrobox-export --app "${app%.desktop}" >/dev/null 2>&1 \
+            && say "Added to your apps: ${app%.desktop} (from $name)"
+    done
+    printf '%s\n' "$now" > "$STATE/$name.apps"
+}
+
+update_one() {
+    case "$1" in
+        ubuntu|debian) distrobox enter "$1" -- sudo sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get -y -qq full-upgrade && apt-get -qq clean' ;;
+        fedora) distrobox enter "$1" -- sudo sh -c 'dnf -y -q upgrade && dnf -q clean all' ;;
+        arch) distrobox enter arch -- paru -Syu --noconfirm --skipreview && distrobox enter arch -- paru -Sc --noconfirm >/dev/null ;;
+    esac
+}
+
+# A box whose apps or tools are in your launcher stays, however long since
+# it was opened: the apps themselves are what use it.
+has_exports() {
+    compgen -G "$HOME/.local/share/applications/$1-*.desktop" >/dev/null && return 0
+    [ -s "$STATE/$1.bins" ]
+}
+
+# ------------------------------------------------------------------ AUR
+
+AUR_BUILT="$STATE/arch/.built"
+# Paths that only work on the system itself: drivers and their sources,
+# firmware, hardware rules, system services, sign-in rules.
+SYSTEM_PATHS='^(usr/lib/modules/|usr/src/[^/]+/dkms\.conf$|usr/lib/udev/|etc/udev/|usr/lib/firmware/|usr/lib/systemd/system/|etc/systemd/system/|usr/lib/modprobe.d/|etc/modprobe.d/|usr/lib/modules-load.d/|etc/modules-load.d/|usr/lib/security/|etc/pam.d/|usr/share/dbus-1/system|usr/share/polkit-1/)'
+# Apps that ask for the password through pkexec to run a helper as root (for
+# example System76's Keyboard Configurator) cannot do that inside a box, so they
+# go on the system too. Found by the word pkexec in the package's programs.
+needs_root_helper() {
+    bsdtar -xOf "$1" 'usr/bin/*' 2>/dev/null | grep -aqm1 pkexec
+}
+
+# Distrobox puts a launcher for the box itself in the app list (an "Arch" entry
+# with Arch's logo). Boxes open from the terminal ('aur', 'ubuntu'...), so
+# Discovery's boxes have none (5.25; older boxes lose theirs the next time used).
+drop_entry() {
+    rm -f "$HOME/.local/share/applications/$1.desktop"
+}
+
+aur_ready() {
+    ensure_tools || exit 1
+    ensure_space
+    exists arch || create arch || { say "The Arch box could not be made. Are you online?"; exit 1; }
+    touch "$STATE/arch.used"
+    drop_entry arch
+}
+
+# Command-line tools of a package installed in the box go in ~/.local/bin.
+export_bins() {
+    local pkg="$1" b
+    mkdir -p "$HOME/.local/bin"
+    for b in $(distrobox enter arch -- pacman -Qlq "$pkg" 2>/dev/null | grep '^/usr/bin/[^/]*$'); do
+        distrobox enter arch -- distrobox-export --bin "$b" --export-path "$HOME/.local/bin" >/dev/null 2>&1 \
+            && echo "$pkg ${b##*/}" >> "$STATE/arch.bins" && say "Added the command ${b##*/} (from the AUR, in the Arch box)"
+    done
+}
+
+aur_install() {
+    [ $# -gt 0 ] || { echo "Which app? For example: aur install visual-studio-code-bin"; exit 2; }
+    aur_ready
+    mkdir -p "$AUR_BUILT"
+    local pkg mark files system
+    for pkg in "$@"; do
+        # A package already in the folder would be reused unseen; build afresh.
+        rm -f "$AUR_BUILT"/*.pkg.tar*
+        mark="$(mktemp)"
+        say "Building $pkg from the AUR in the Arch box…"
+        if ! distrobox enter arch -- env PKGDEST="$AUR_BUILT" paru -S --needed --noconfirm --skipreview "$pkg"; then
+            rm -f "$mark"; say "$pkg could not be built. Is the name right? Try: aur search ${pkg%%-*}"; continue
+        fi
+        # Debug symbol packages (makepkg's "debug" option) are never needed here.
+        files="$(find "$AUR_BUILT" -newer "$mark" -name '*.pkg.tar*' ! -name '*.sig' ! -name '*-debug-*' 2>/dev/null)"
+        rm -f "$mark"
+        system=""
+        for f in $files; do
+            system+="$(bsdtar -tf "$f" 2>/dev/null | grep -E "$SYSTEM_PATHS" | head -3)"$'\n'
+            needs_root_helper "$f" && system+="usr/bin/… asks for your password through pkexec, which only works on the system"$'\n'
+        done
+        system="$(sed '/^$/d' <<<"$system")"
+        if [ -n "$system" ]; then
+            say "$pkg has parts that only work on the system itself (a driver, hardware rules, a system service or a password helper):"
+            head -6 <<<"$system" | while read -r line; do echo "  $line" >&2; done
+            local answer=n
+            if [ -t 0 ]; then
+                printf 'Install it on the system instead of the box? You can take it back with: discovery undo [Y/n] ' >&2
+                read -r answer; [ -z "$answer" ] && answer=y
+            fi
+            if [[ $answer == [yY]* ]]; then
+                # On the system first; only once that worked is the box copy removed.
+                # shellcheck disable=SC2086
+                if sudo pacman -U --needed $files; then
+                    distrobox enter arch -- paru -Rns --noconfirm "$pkg" >/dev/null 2>&1
+                    say "$pkg is installed on the system. To take it back: discovery undo"
+                    continue
+                fi
+                say "$pkg could not be installed on the system, so it stays in the Arch box."
+            fi
+            say "Kept in the Arch box only; the parts listed above will not work there."
+        fi
+        export_new_apps arch
+        export_bins "$pkg"
+    done
+}
+
+aur_remove() {
+    [ $# -gt 0 ] || { echo "Which app? 'aur list' shows what is installed."; exit 2; }
+    aur_ready
+    local pkg app b
+    for pkg in "$@"; do
+        # One that went on the system itself is removed there (with undo, as always).
+        if ! distrobox enter arch -- pacman -Q "$pkg" >/dev/null 2>&1 && pacman -Q "$pkg" >/dev/null 2>&1; then
+            sudo pacman -Rns "$pkg" && say "Removed $pkg from the system. To bring it back: discovery undo"
+            continue
+        fi
+        for app in $(distrobox enter arch -- pacman -Qlq "$pkg" 2>/dev/null | grep '^/usr/share/applications/.*\.desktop$'); do
+            app="${app##*/}"
+            distrobox enter arch -- distrobox-export --app "${app%.desktop}" --delete >/dev/null 2>&1
+        done
+        while read -r p b; do
+            [ "$p" = "$pkg" ] && rm -f "$HOME/.local/bin/$b"
+        done < <(cat "$STATE/arch.bins" 2>/dev/null)
+        if [ -f "$STATE/arch.bins" ]; then
+            awk -v p="$pkg" '$1 != p' "$STATE/arch.bins" > "$STATE/arch.bins.new" && mv "$STATE/arch.bins.new" "$STATE/arch.bins"
+        fi
+        distrobox enter arch -- paru -Rns --noconfirm "$pkg" && say "Removed $pkg."
+        apps_in arch > "$STATE/arch.apps" 2>/dev/null || true
+    done
+}
+
+aur_main() {
+    local sub="${1:-}"
+    shift || true
+    case "$sub" in
+        "") aur_ready; exec distrobox enter arch ;;
+        install|add|-S) aur_install "$@" ;;
+        remove|rm|-R|-Rs|-Rns) aur_remove "$@" ;;
+        update|upgrade|-Syu|-Sua|-Syyu) aur_ready; update_one arch; export_new_apps arch ;;
+        search|-Ss) aur_ready; distrobox enter arch -- paru -Ss "$@" ;;
+        list|-Qm) aur_ready; distrobox enter arch -- pacman -Qm ;;
+        -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//' ;;
+        *) aur_ready; distrobox enter arch -- paru "$sub" "$@" ;;
+    esac
+}
+
+tidy() {
+    local name used
+    for name in $BOXES; do
+        exists "$name" || continue
+        used="$STATE/$name.used"
+        # No record of use means the box was not made here (someone made a
+        # container with the same name by hand): it is never removed.
+        [ -e "$used" ] || continue
+        if [ -z "$(find "$used" -mtime -"$UNUSED_DAYS" 2>/dev/null)" ] && ! has_exports "$name"; then
+            distrobox rm --force "$name" >/dev/null 2>&1 && echo "Removed the $name box (unused for $UNUSED_DAYS days; its folder is kept)."
+        fi
+    done
+    podman image prune --force >/dev/null 2>&1 || true
+}
+
+name="$(basename "$0")"
+if [ "$name" = aur ]; then
+    aur_main "$@"
+    exit $?
+fi
+if [ "$name" = box ]; then
+    name="${1:-}"
+    shift || true
+fi
+
+case "$name" in
+    --update-all)
+        have_tools || exit 0
+        /usr/bin/discovery background-ok >/dev/null 2>&1 || { echo "Skipped for now (battery or phone hotspot)."; exit 0; }
+        for b in $BOXES; do
+            if exists "$b"; then drop_entry "$b"; update_one "$b" >/dev/null 2>&1 || echo "The $b box could not be updated this time."; fi
+        done
+        tidy
+        exit 0 ;;
+    --tidy) have_tools && tidy; exit 0 ;;
+    --list)
+        have_tools || exit 0
+        for b in $BOXES; do
+            [ -e "$STATE/$b.used" ] || exists "$b" || continue
+            days=$(( ( $(date +%s) - $(stat -c %Y "$STATE/$b.used" 2>/dev/null || date +%s) ) / 86400 ))
+            if exists "$b"; then made=made; else made=removed; fi
+            echo "$b $days $made"
+        done
+        exit 0 ;;
+    --remove)
+        b="${1:-}"
+        image_of "$b" >/dev/null || { echo "Not a box: $b"; exit 2; }
+        if exists "$b" && ! distrobox rm --force "$b" >/dev/null 2>&1; then
+            echo "The $b box could not be removed (is it in use?). Nothing was changed."
+            exit 1
+        fi
+        # Its apps and commands go from your launcher too.
+        rm -f "$HOME/.local/share/applications/$b-"*.desktop "$HOME/.local/share/applications/$b.desktop"
+        while read -r _ cmd; do rm -f "$HOME/.local/bin/$cmd"; done < <(cat "$STATE/$b.bins" 2>/dev/null)
+        rm -f "$STATE/$b.bins"
+        echo "Removed the $b box and the apps in it. Its folder of settings is kept."
+        exit 0 ;;
+    ""|-h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+
+image_of "$name" >/dev/null || { echo "Not a box: $name (try ubuntu, debian, fedora or arch)"; exit 2; }
+ensure_tools || exit 1
+ensure_space
+exists "$name" || create "$name" || { say "The $name box could not be made. Are you online?"; exit 1; }
+touch "$STATE/$name.used"
+drop_entry "$name"
+
+if [ $# -eq 0 ]; then
+    exec distrobox enter "$name"
+fi
+distrobox enter "$name" -- "$@"
+status=$?
+# Only after something was installed is it worth looking for new apps.
+case " $* " in *" install "*|*"apt "*|*"dnf "*) export_new_apps "$name" ;; esac
+exit $status

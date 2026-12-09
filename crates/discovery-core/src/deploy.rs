@@ -1,0 +1,1585 @@
+//! System versions: listing them, preparing an update in a new one, switching
+//! to it at shutdown, going back, and cleaning up.
+
+use crate::etcmerge;
+use crate::layout::{self, Layout, ENTRY_PREFIX, KEEP_OTHERS, TRIES, UKI_IN_ROOT};
+use crate::util::{self, Context, Day, Error, Result};
+use crate::{bail, bootcfg, progress, secure};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const ARCHIVE: &str = "https://archive.archlinux.org/repos";
+/// Updates use packages this many days old, so early breakage is caught by others first.
+pub const DELAY_DAYS: i64 = 3;
+
+// ------------------------------------------------------------------ records
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Meta {
+    pub id: String,
+    pub created: i64,
+    /// The package date this version uses, "YYYY/MM/DD".
+    pub pin: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub origin: String,
+}
+
+/// A version that is kept no matter how many newer ones arrive.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pin {
+    pub id: String,
+    /// "original" (as installed), "checkpoint" (chosen automatically) or "manual".
+    pub kind: String,
+    #[serde(default)]
+    pub label: String,
+    pub time: i64,
+}
+
+impl Pin {
+    /// How the pin is shown to the person.
+    pub fn title(&self) -> String {
+        match self.kind.as_str() {
+            "original" => "Original".to_string(),
+            "checkpoint" => "Checkpoint".to_string(),
+            _ if self.label.is_empty() => "Pinned".to_string(),
+            _ => format!("Pinned: {}", self.label),
+        }
+    }
+}
+
+/// A version has to have been in use, without being gone back from, for
+/// this long before it can become the checkpoint.
+pub const CHECKPOINT_PROVEN_DAYS: i64 = 14;
+/// The checkpoint moves forward about this often.
+pub const CHECKPOINT_EVERY_DAYS: i64 = 30;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct State {
+    #[serde(default)]
+    pub versions: Vec<Meta>,
+    /// A prepared update waiting for the next shutdown.
+    #[serde(default)]
+    pub staged: Option<String>,
+    /// Set by "go back": the version the boot loader was told to start.
+    #[serde(default)]
+    pub chosen: Option<String>,
+    /// Versions the person went back from. Removed at the next clean-up.
+    #[serde(default)]
+    pub rejected: Vec<String>,
+    /// Updates that did not start and were abandoned by the boot loader.
+    #[serde(default)]
+    pub failed: Vec<String>,
+    /// The package date of each update that did not start, so the weekly
+    /// background update does not prepare the same packages again.
+    #[serde(default)]
+    pub failed_pins: std::collections::BTreeMap<String, String>,
+    /// The failed update the person has already seen and answered.
+    #[serde(default)]
+    pub rollback_ack: Option<String>,
+    /// Versions kept for good: the original, a checkpoint, and any pinned by hand.
+    #[serde(default)]
+    pub pins: Vec<Pin>,
+    /// When each version first started properly.
+    #[serde(default)]
+    pub proven: std::collections::BTreeMap<String, i64>,
+}
+
+impl State {
+    /// For showing things only: a missing or unreadable record reads as empty.
+    pub fn load(l: &Layout) -> State {
+        Self::read(l).unwrap_or_default()
+    }
+    /// For anything that changes or removes versions: only a record that does
+    /// not exist yet counts as empty. A damaged one stops the work, because an
+    /// empty record would make pinned versions look disposable.
+    pub fn read(l: &Layout) -> Result<State> {
+        let path = l.state_file();
+        match fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text)
+                .map_err(|e| Error(format!("the record of system versions ({}) is damaged: {e}. Nothing was changed.", path.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+            Err(e) => Err(Error(format!("could not read {}: {e}", path.display()))),
+        }
+    }
+    pub fn save(&self, l: &Layout) -> Result<()> {
+        let text = serde_json::to_string_pretty(self)?;
+        util::write_atomic(&l.state_file(), text.as_bytes(), 0o644)
+    }
+    pub fn meta(&self, id: &str) -> Option<&Meta> {
+        self.versions.iter().find(|m| m.id == id)
+    }
+    pub fn pin_of(&self, id: &str) -> Option<&Pin> {
+        self.pins.iter().find(|p| p.id == id)
+    }
+}
+
+// ------------------------------------------------------------------ ids
+
+/// Version names sort by time: 20261203.141502 (UTC).
+pub fn new_id() -> String {
+    util::fmt_time(util::now_unix(), "%Y%m%d.%H%M%S", false)
+}
+
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 15
+        && id.as_bytes()[8] == b'.'
+        && id.bytes().enumerate().all(|(i, b)| if i == 8 { b == b'.' } else { b.is_ascii_digit() })
+}
+
+/// A readable date for a version name, in the computer's time zone.
+pub fn id_when(id: &str) -> String {
+    if !valid_id(id) {
+        return id.to_string();
+    }
+    let n = |a: usize, b: usize| id[a..b].parse::<i64>().unwrap_or(0);
+    let day = Day { y: n(0, 4) as i32, m: n(4, 6) as u32, d: n(6, 8) as u32 };
+    let unix = day.to_days() * 86_400 + n(9, 11) * 3600 + n(11, 13) * 60 + n(13, 15);
+    util::fmt_time(unix, "%-d %b %Y, %H:%M", true)
+}
+
+// ------------------------------------------------------------------ the running system
+
+fn root_mount() -> Result<(String, String)> {
+    let text = fs::read_to_string("/proc/self/mountinfo")?;
+    // Fields: id parent major:minor root mountpoint options ... - fstype source superopts
+    let mut found = None;
+    for line in text.lines() {
+        let (left, right) = match line.split_once(" - ") {
+            Some(x) => x,
+            None => continue,
+        };
+        let f: Vec<&str> = left.split(' ').collect();
+        if f.len() > 4 && f[4] == "/" {
+            let r: Vec<&str> = right.split(' ').collect();
+            if r.len() >= 2 {
+                found = Some((f[3].to_string(), r[1].to_string()));
+            }
+        }
+    }
+    found.ok_or_else(|| Error("could not find the root filesystem".into()))
+}
+
+/// The version the computer is running right now.
+pub fn booted_id() -> Result<String> {
+    if let Ok(id) = std::env::var("DISCOVERY_BOOTED") {
+        return Ok(id);
+    }
+    let (subvol, _) = root_mount()?;
+    let id = subvol.strip_prefix("/@sys/").unwrap_or("");
+    if !valid_id(id) {
+        bail!("this does not look like an installed DiscoveryOS (the system runs from '{subvol}')");
+    }
+    Ok(id.to_string())
+}
+
+/// Make the whole filesystem reachable at `l.top`.
+pub fn ensure_top(l: &Layout) -> Result<()> {
+    if layout::scratch_mode() || util::is_mountpoint(&l.top) {
+        return Ok(());
+    }
+    fs::create_dir_all(&l.top)?;
+    let (_, source) = root_mount()?;
+    util::run_ok(&["mount", "-o", "subvolid=5,noatime", &source, util::path_str(&l.top)])
+        .ctx("could not open the system drive")?;
+    Ok(())
+}
+
+/// The boot partition must really be mounted, or startup images would land
+/// in an ordinary folder that the boot loader never sees.
+pub fn ensure_esp(l: &Layout) -> Result<()> {
+    if layout::scratch_mode() || util::is_mountpoint(&l.esp) {
+        return Ok(());
+    }
+    let _ = util::run(&["mount", util::path_str(&l.esp)]);
+    if !util::is_mountpoint(&l.esp) {
+        bail!("the boot partition is not mounted at {}", l.esp.display());
+    }
+    Ok(())
+}
+
+pub fn list_ids(l: &Layout) -> Vec<String> {
+    let mut ids: Vec<String> = fs::read_dir(l.sys_dir())
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| valid_id(n))
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    ids
+}
+
+// ------------------------------------------------------------------ boot entries
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    pub id: String,
+    pub file: PathBuf,
+    /// Remaining start attempts while a version is still unproven.
+    pub tries_left: Option<u32>,
+    pub staged: bool,
+}
+
+impl Entry {
+    pub fn failed(&self) -> bool {
+        self.tries_left == Some(0)
+    }
+}
+
+pub fn parse_entry_name(name: &str) -> Option<(String, Option<u32>, bool)> {
+    let rest = name.strip_prefix(ENTRY_PREFIX)?;
+    let (rest, staged) = match rest.strip_suffix(".staged") {
+        Some(r) => (r, true),
+        None => (rest, false),
+    };
+    let stem = rest.strip_suffix(".efi")?;
+    let (id, tries) = match stem.split_once('+') {
+        Some((id, counters)) => {
+            let left = counters.split('-').next()?.parse::<u32>().ok()?;
+            (id, Some(left))
+        }
+        None => (stem, None),
+    };
+    if !valid_id(id) {
+        return None;
+    }
+    Some((id.to_string(), tries, staged))
+}
+
+pub fn entries(l: &Layout) -> Vec<Entry> {
+    read_entries(l).unwrap_or_default()
+}
+
+/// The boot entries, or an error when the boot partition cannot be listed.
+pub fn read_entries(l: &Layout) -> Result<Vec<Entry>> {
+    let dir = l.entries_dir();
+    let rd = fs::read_dir(&dir).map_err(|e| Error(format!("could not list the startup entries in {}: {e}", dir.display())))?;
+    let mut v: Vec<Entry> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let (id, tries_left, staged) = parse_entry_name(&name)?;
+            Some(Entry { id, file: e.path(), tries_left, staged })
+        })
+        .collect();
+    v.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(v)
+}
+
+/// The boot loader can start this version. A version whose only entry is a
+/// waiting one (".staged") cannot be started; unless it is the update that
+/// is waiting, it is what a preparation that was cut short left behind.
+fn startable(ents: &[Entry], id: &str) -> bool {
+    ents.iter().any(|e| e.id == id && !e.staged)
+}
+
+fn remove_entries(l: &Layout, id: &str) {
+    for e in entries(l).into_iter().filter(|e| e.id == id) {
+        let _ = fs::remove_file(&e.file);
+    }
+    util::sync_dir(&l.entries_dir());
+}
+
+// ------------------------------------------------------------------ package date
+
+pub fn archive_base() -> String {
+    std::env::var("DISCOVERY_ARCHIVE").unwrap_or_else(|_| ARCHIVE.to_string())
+}
+
+pub fn archive_has(day: Day) -> bool {
+    let url = format!("{}/{}/core/os/x86_64/core.db", archive_base(), day.slash());
+    util::run(&["curl", "-fsIL", "--max-time", "25", "-o", "/dev/null", &url]).map(|o| o.code == 0).unwrap_or(false)
+}
+
+pub fn mirrorlist_for(day: Day) -> String {
+    format!(
+        "## DiscoveryOS uses packages as they were on {}.\n\
+         ## 'discovery update' moves this date forward. Please do not edit it by hand:\n\
+         ## a date that does not match the installed system leads to broken installs.\n\
+         Server = {}/{}/$repo/os/$arch\n",
+        day.dash(),
+        archive_base(),
+        day.slash()
+    )
+}
+
+pub fn read_pin(root: &Path) -> Option<Day> {
+    util::read_opt(&root.join("etc/discovery/pin")).and_then(|s| Day::parse(&s))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DateChoice {
+    /// A few days behind the newest packages.
+    Delayed,
+    /// The newest packages available.
+    Latest,
+    On(Day),
+}
+
+pub fn pick_day(choice: DateChoice) -> Result<Day> {
+    let today = Day::from_unix(util::now_unix());
+    let (start, tries) = match choice {
+        DateChoice::On(d) => {
+            if archive_has(d) {
+                return Ok(d);
+            }
+            bail!("the package archive has nothing for {} (or it could not be reached)", d.dash());
+        }
+        DateChoice::Delayed => (today.minus(DELAY_DAYS), 7),
+        DateChoice::Latest => (today.minus(1), 4),
+    };
+    for back in 0..tries {
+        let d = start.minus(back);
+        if archive_has(d) {
+            return Ok(d);
+        }
+    }
+    bail!("could not reach the package archive. Check the internet connection and try again.")
+}
+
+// ------------------------------------------------------------------ subvolumes
+
+pub(crate) fn delete_subvolume(l: &Layout, path: &Path) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    // Anything created inside (rare) has to go first.
+    if let Ok(out) = util::run_ok(&["btrfs", "subvolume", "list", "-o", util::path_str(path)]) {
+        for line in out.lines() {
+            if let Some((_, rel)) = line.split_once(" path ") {
+                let inner = l.top.join(rel.trim());
+                if inner.starts_with(path) && inner != path {
+                    delete_subvolume(l, &inner)?;
+                }
+            }
+        }
+    }
+    util::run_ok(&["btrfs", "subvolume", "delete", util::path_str(path)]).ctx("could not remove an old system version")?;
+    Ok(())
+}
+
+fn drop_version(l: &Layout, st: &mut State, id: &str) -> Result<()> {
+    remove_entries(l, id);
+    delete_subvolume(l, &l.version_root(id))?;
+    let _ = fs::remove_dir_all(l.etc_base(id));
+    st.versions.retain(|m| m.id != id);
+    st.rejected.retain(|x| x != id);
+    st.pins.retain(|p| p.id != id);
+    st.proven.remove(id);
+    if st.staged.as_deref() == Some(id) {
+        st.staged = None;
+    }
+    if st.chosen.as_deref() == Some(id) {
+        st.chosen = None;
+    }
+    Ok(())
+}
+
+/// The keyboard label picture of each unlock screen design under `root`.
+fn keyboard_labels(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let Ok(rd) = fs::read_dir(root.join(crate::unlock::THEMES_DIR)) else { return Vec::new() };
+    rd.flatten()
+        .map(|e| e.path().join("keyboard.png"))
+        .filter_map(|p| fs::read(&p).ok().map(|b| (p, b)))
+        .collect()
+}
+
+// ------------------------------------------------------------------ rollback
+
+/// An update that did not start, so the computer went back by itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rollback {
+    /// The version that did not start.
+    pub failed: String,
+    /// The version running now.
+    pub running: String,
+    /// The person has already answered it.
+    pub answered: bool,
+}
+
+/// The newest update that did not start and is newer than the running
+/// version, if any. Seen from the boot entries straight away, before the
+/// clean-up has recorded it.
+pub fn rollback_of(st: &State, ents: &[Entry], booted: &str) -> Option<Rollback> {
+    let mut ids: Vec<&str> = st.failed.iter().map(|s| s.as_str()).collect();
+    ids.extend(ents.iter().filter(|e| e.failed() && !e.staged).map(|e| e.id.as_str()));
+    let failed = ids.into_iter().filter(|id| *id > booted).max()?.to_string();
+    let answered = st.rollback_ack.as_deref() == Some(failed.as_str());
+    Some(Rollback { failed, running: booted.to_string(), answered })
+}
+
+pub fn rollback(l: &Layout) -> Option<Rollback> {
+    let booted = booted_id().ok()?;
+    rollback_of(&State::load(l), &entries(l), &booted)
+}
+
+/// Remember that the person has seen the rollback and chosen what to do.
+pub fn answer_rollback(l: &Layout) -> Result<Option<String>> {
+    let Some(r) = rollback(l) else { return Ok(None) };
+    let mut st = State::read(l)?;
+    st.rollback_ack = Some(r.failed.clone());
+    st.save(l)?;
+    Ok(Some(r.failed))
+}
+
+/// The newest package date of an update that did not start.
+pub fn last_failed_pin(st: &State) -> Option<Day> {
+    st.failed_pins.values().filter_map(|p| Day::parse(p)).max()
+}
+
+// ------------------------------------------------------------------ clean-up
+
+/// Remove versions that are no longer useful. Returns what was removed.
+pub fn prune(l: &Layout, keep_others: usize) -> Result<Vec<String>> {
+    let booted = booted_id()?;
+    ensure_esp(l)?;
+    let mut st = State::read(l)?;
+    let ents = read_entries(l)?;
+    let mut removed = Vec::new();
+    // A version without a startup entry is only treated as left over when the
+    // list of entries is clearly complete: the running version must be in it.
+    let entries_complete = ents.iter().any(|e| e.id == booted && !e.staged);
+    if !entries_complete {
+        util::log(&format!("clean-up: no startup entry found for the running version {booted}; versions without an entry are kept"));
+    }
+
+    // Pinned versions are never removed here, and do not count toward the limit.
+    let protected = |id: &str, st: &State| {
+        id == booted || st.staged.as_deref() == Some(id) || st.chosen.as_deref() == Some(id) || st.pin_of(id).is_some()
+    };
+
+    // Failed and rejected versions go first.
+    for id in list_ids(l) {
+        if protected(&id, &st) {
+            continue;
+        }
+        let failed = ents.iter().any(|e| e.id == id && e.failed());
+        let orphan = entries_complete && !startable(&ents, &id);
+        if failed || orphan || st.rejected.contains(&id) {
+            if failed && !st.failed.contains(&id) {
+                st.failed.push(id.clone());
+                if let Some(pin) = st.meta(&id).map(|m| m.pin.clone()).or_else(|| read_pin(&l.version_root(&id)).map(|d| d.slash())) {
+                    st.failed_pins.insert(id.clone(), pin);
+                }
+            }
+            drop_version(l, &mut st, &id)?;
+            removed.push(id);
+        }
+    }
+    // Boot entries whose system copy is gone.
+    for e in &ents {
+        if !l.version_root(&e.id).exists() {
+            let _ = fs::remove_file(&e.file);
+        }
+    }
+
+    let mut others: Vec<String> = list_ids(l).into_iter().filter(|id| !protected(id, &st)).collect();
+    others.sort();
+    others.reverse(); // newest first
+    for id in others.into_iter().skip(keep_others) {
+        drop_version(l, &mut st, &id)?;
+        removed.push(id);
+    }
+    st.save(l)?;
+    Ok(removed)
+}
+
+// ------------------------------------------------------------------ preparing an update
+
+pub struct UpdateOpts {
+    pub date: DateChoice,
+    /// Let the package manager ask its questions instead of answering for it.
+    pub interactive: bool,
+    /// Prepare a new version even if the package date does not change.
+    pub force: bool,
+    /// Extra files to unpack into the new version (a newer DiscoveryOS tool set).
+    pub overlay: Option<PathBuf>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Staged {
+    UpToDate(Day),
+    Ready { id: String, from: Day, to: Day },
+}
+
+fn in_stage(root: &Path, argv: &[&str]) -> Result<i32> {
+    let prog = layout::chroot_program();
+    let mut full: Vec<&str> = vec![&prog, util::path_str(root)];
+    full.extend_from_slice(argv);
+    util::run_tty(&full, &[("DISCOVERY_STAGING", "1")])
+}
+
+/// Listed in the release, one path per line: files a newer build dropped.
+pub const OBSOLETE: &str = "usr/share/discovery/obsolete-files.txt";
+
+fn remove_obsolete(root: &Path) {
+    let Some(list) = util::read_opt(&root.join(OBSOLETE)) else { return };
+    for line in list.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') || line.contains("..") || !line.starts_with("usr/") {
+            continue;
+        }
+        // A line ending in "/" is a whole folder (5.19: the Borealis icons),
+        // allowed only in Discovery's own places.
+        if let Some(dir) = line.strip_suffix('/') {
+            let p = root.join(dir);
+            let ours = ["usr/share/icons/", "usr/share/discovery/"].iter().any(|b| dir.starts_with(b) && dir.len() > b.len());
+            if ours && p.is_dir() && !p.is_symlink() {
+                let _ = fs::remove_dir_all(&p);
+                util::log(&format!("removed {line}, which this build no longer has"));
+            }
+            continue;
+        }
+        let p = root.join(line);
+        if p.is_file() || p.is_symlink() {
+            let _ = fs::remove_file(&p);
+            util::log(&format!("removed {line}, which this build no longer has"));
+        }
+    }
+}
+
+/// What a watched command's output says about its progress.
+#[derive(Clone, Copy, PartialEq)]
+enum Watch {
+    Refresh,
+    Pacman,
+    Initcpio,
+}
+
+fn dir_size(dir: &Path) -> u64 {
+    let mut total = 0;
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => todo.push(e.path()),
+                Ok(t) if t.is_file() => total += e.metadata().map(|m| m.len()).unwrap_or(0),
+                _ => {}
+            }
+        }
+    }
+    total
+}
+
+/// Like in_stage, but while the update screen is on, the output is read
+/// instead of shown, and turned into the progress bar. Nothing is asked
+/// (stdin is empty): only commands that never ask come here.
+fn in_stage_watched(root: &Path, argv: &[&str], kind: Watch) -> Result<i32> {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    if !progress::active() {
+        return in_stage(root, argv);
+    }
+    let prog = layout::chroot_program();
+    let mut full: Vec<&str> = vec![&prog, util::path_str(root)];
+    full.extend_from_slice(argv);
+    util::log(&format!("run (watched): {}", full.join(" ")));
+    let mut c = Command::new("sh");
+    c.arg("-c").arg("exec \"$@\" 2>&1").arg("sh").args(&full);
+    c.env("DISCOVERY_STAGING", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    let mut child = c.spawn().ctx(format!("could not start '{}'", argv[0]))?;
+    let out = child.stdout.take().ok_or("no output to read")?;
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(out)
+            .split(b'\n')
+            .map_while(|l| l.ok())
+        {
+            if tx
+                .send(String::from_utf8_lossy(&line).replace('\r', ""))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    // The program's own output is a log (as in 'discovery upgrade'): it keeps every line.
+    let echo = unsafe { libc::isatty(1) } != 1;
+    let mut tail: std::collections::VecDeque<String> = Default::default();
+    let mut watch = progress::PacmanWatch::default();
+    let cache = Path::new("/var/cache/pacman/pkg");
+    let mut cache_before: Option<u64> = None;
+    let mut hooks_run = 0usize;
+    if kind == Watch::Refresh {
+        progress::within(0.01, "refreshing the package list");
+    }
+    loop {
+        match rx.recv_timeout(Duration::from_millis(300)) {
+            Ok(line) => {
+                if echo {
+                    println!("{line}");
+                }
+                tail.push_back(line.clone());
+                if tail.len() > 25 {
+                    tail.pop_front();
+                }
+                match kind {
+                    Watch::Refresh => {}
+                    Watch::Pacman => {
+                        if let Some((f, d)) = watch.line(&line) {
+                            progress::within(f, &d);
+                        }
+                        if watch.phase == progress::Phase::Downloading && cache_before.is_none() {
+                            cache_before = Some(dir_size(cache));
+                        }
+                    }
+                    Watch::Initcpio => {
+                        let t = line.trim();
+                        let step = if t.contains("Running build hook") {
+                            hooks_run += 1;
+                            Some((
+                                0.05 + 0.5 * (hooks_run as f64 / 14.0).min(1.0),
+                                "adding what starting up needs",
+                            ))
+                        } else if t.contains("Generating module dependencies") {
+                            Some((0.6, "listing drivers"))
+                        } else if t.contains("Creating") && t.contains("initcpio image") {
+                            Some((0.68, "packing it up"))
+                        } else if t.contains("unified kernel image") {
+                            Some((0.9, "making it one file"))
+                        } else {
+                            None
+                        };
+                        if let Some((f, d)) = step {
+                            progress::within(f, d);
+                        }
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let (Some(before), true) =
+                    (cache_before, watch.phase == progress::Phase::Downloading)
+                {
+                    if let Some((f, d)) = watch.downloaded(dir_size(cache).saturating_sub(before)) {
+                        progress::within(f, &d);
+                        continue;
+                    }
+                }
+                progress::tick();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let code = child
+        .wait()
+        .ctx(format!("could not wait for '{}'", argv[0]))?
+        .code()
+        .unwrap_or(-1);
+    if code != 0 {
+        progress::finish(false);
+        if !echo {
+            // What the command said last, so the reason is visible.
+            println!();
+            for l in &tail {
+                println!("  {l}");
+            }
+        }
+    }
+    Ok(code)
+}
+
+fn stage_mount(l: &Layout, id: &str) -> Result<PathBuf> {
+    let root = l.version_root(id);
+    if layout::scratch_mode() {
+        return Ok(root);
+    }
+    let stage = l.stage_dir();
+    stage_umount(l);
+    fs::create_dir_all(&stage)?;
+    util::run_ok(&["mount", "--bind", util::path_str(&root), util::path_str(&stage)])?;
+    // /var is shared between versions: packages cache, flatpaks, logs.
+    util::run_ok(&["mount", "--bind", "/var", util::path_str(&stage.join("var"))])?;
+    Ok(stage)
+}
+
+fn stage_umount(l: &Layout) {
+    if layout::scratch_mode() {
+        return;
+    }
+    let stage = l.stage_dir();
+    if util::is_mountpoint(&stage) {
+        let _ = util::run(&["umount", "-R", util::path_str(&stage)]);
+    }
+}
+
+fn largest_uki(l: &Layout) -> u64 {
+    entries(l).iter().filter_map(|e| fs::metadata(&e.file).ok()).map(|m| m.len()).max().unwrap_or(150 << 20)
+}
+
+/// Install packages into the version waiting for a restart, the way an
+/// update does. For upgrades that bring in a new package (build 4.2: fastfetch).
+/// The startup image is not rebuilt, so only packages without startup files.
+pub fn add_to_staged(l: &Layout, pkgs: &[String]) -> Result<()> {
+    let st = State::read(l)?;
+    let Some(id) = st.staged.clone() else { bail!("no update is waiting for a restart") };
+    if pkgs.is_empty() {
+        return Ok(());
+    }
+    ensure_top(l)?;
+    let stage = stage_mount(l, &id)?;
+    let mut argv = vec!["pacman", "-S", "--needed", "--noconfirm"];
+    argv.extend(pkgs.iter().map(|s| s.as_str()));
+    let code = in_stage_watched(&stage, &argv, Watch::Pacman);
+    stage_umount(l);
+    if let c @ 1.. = code? {
+        bail!("the package manager returned {c}");
+    }
+    // They belong to DiscoveryOS, so 'discovery added' and 'discovery reset' leave them alone.
+    let base_file = l.state.join("base-packages");
+    if let Some(base) = util::read_opt(&base_file) {
+        let known: Vec<&str> = base.split_whitespace().collect();
+        let new: Vec<&String> = pkgs.iter().filter(|p| !known.contains(&p.as_str())).collect();
+        if !new.is_empty() {
+            let mut text = base.trim_end().to_string();
+            for p in new {
+                text.push('\n');
+                text.push_str(p);
+            }
+            text.push('\n');
+            util::write_atomic(&base_file, text.as_bytes(), 0o644)?;
+        }
+    }
+    Ok(())
+}
+
+/// Throw away a prepared update that has not been switched to yet.
+pub fn cancel_staged(l: &Layout) -> Result<Option<String>> {
+    ensure_top(l)?;
+    cancel_staged_unless_running(l, booted_id().ok().as_deref())
+}
+
+fn cancel_staged_unless_running(l: &Layout, running: Option<&str>) -> Result<Option<String>> {
+    let mut st = State::read(l)?;
+    let Some(id) = st.staged.clone() else { return Ok(None) };
+    // A shutdown that lost power (or had a full drive) right after the switch
+    // leaves the record saying "waiting" for the version that then starts
+    // (see finalize). That version is in use: only the record is corrected.
+    if running == Some(id.as_str()) {
+        st.staged = None;
+        st.save(l)?;
+        util::log(&format!("update {id} is the running version, not a waiting one; the record was brought up to date"));
+        return Ok(None);
+    }
+    stage_umount(l);
+    drop_version(l, &mut st, &id)?;
+    st.save(l)?;
+    Ok(Some(id))
+}
+
+/// What to do inside the fresh copy of the system.
+pub enum Work<'a> {
+    /// Bring every package up to the copy's package date.
+    Update(&'a UpdateOpts),
+    /// Remove these packages, with their settings and anything only they needed.
+    Remove(Vec<String>),
+    /// Leave it exactly as copied.
+    Nothing,
+}
+
+/// Which earlier /etc to compare against at shutdown, to find settings the
+/// person changed while the new version was waiting.
+pub enum EtcBase {
+    /// The copy's own /etc as it is when staging starts (the usual case).
+    AsCopied,
+    /// A saved /etc folder.
+    Saved(PathBuf),
+    /// Do not carry any settings over.
+    Skip,
+}
+
+pub struct Plan<'a> {
+    /// The subvolume to copy.
+    pub source: PathBuf,
+    pub pin: Day,
+    pub origin: &'a str,
+    pub etc_base: EtcBase,
+    pub work: Work<'a>,
+}
+
+/// Remove older versions until the boot partition has room for one more
+/// startup image, never going below one fallback.
+fn make_room(l: &Layout) -> Result<()> {
+    ensure_esp(l)?;
+    let need_esp = largest_uki(l) * 13 / 10 + (16 << 20);
+    let mut keep = KEEP_OTHERS.saturating_sub(1).max(1);
+    prune(l, keep)?;
+    while util::free_bytes(&l.esp)? < need_esp && keep > 1 {
+        keep -= 1;
+        prune(l, keep)?;
+    }
+    if util::free_bytes(&l.esp)? < need_esp {
+        bail!("not enough room on the boot partition for another system version. Unpinning a version frees room: discovery unpin");
+    }
+    if util::free_bytes(&l.top)? < (5u64 << 30) {
+        bail!("less than 5 GB is free on the system drive. Free some space, then try again.");
+    }
+    Ok(())
+}
+
+/// Build a new system version from a plan and leave it waiting for the next
+/// restart. The running system is not touched. Returns the new version's name.
+pub fn stage_version(l: &Layout, plan: &Plan, say: &mut dyn FnMut(&str)) -> Result<String> {
+    ensure_top(l)?;
+    let booted = booted_id()?;
+    if !plan.source.is_dir() {
+        bail!("the system copy to start from was not found ({})", plan.source.display());
+    }
+    // A copy taken while the package manager is half-way through a change
+    // would be a broken system. (App set-up after installing uses it too.)
+    let busy = l.version_root(&booted).join("usr/lib/discovery/pacman/db.lck");
+    let mut waited = 0;
+    while busy.exists() {
+        if waited >= 600 {
+            bail!("the package manager is busy with something else. Try again when it has finished.");
+        }
+        if waited == 0 {
+            say("Waiting for the package manager to finish what it is doing");
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        waited += 5;
+    }
+    if let Some(old) = cancel_staged(l)? {
+        util::log(&format!("replaced the earlier prepared version {old}"));
+    }
+    make_room(l)?;
+
+    let mut id = new_id();
+    while l.version_root(&id).exists() {
+        // Names are timestamps; wait for the next second.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        id = new_id();
+    }
+    let new_root = l.version_root(&id);
+    say("Making a copy of the system to work on");
+    util::run_ok(&["btrfs", "subvolume", "snapshot", util::path_str(&plan.source), util::path_str(&new_root)])
+        .ctx("could not copy the system")?;
+
+    let mut st = State::read(l)?;
+    st.versions.push(Meta {
+        id: id.clone(),
+        created: util::now_unix(),
+        pin: plan.pin.slash(),
+        parent: Some(booted.clone()),
+        origin: plan.origin.to_string(),
+    });
+    st.save(l)?;
+
+    let result = build_stage(l, plan, &id, &new_root, say);
+    stage_umount(l);
+    match result {
+        Ok(()) => {
+            let mut st = State::read(l)?;
+            st.staged = Some(id.clone());
+            st.save(l)?;
+            Ok(id)
+        }
+        Err(e) => {
+            let mut st = State::read(l)?;
+            if let Err(e2) = drop_version(l, &mut st, &id) {
+                util::log(&format!("clean-up after a failed attempt also failed: {e2}"));
+            }
+            let _ = st.save(l);
+            Err(e)
+        }
+    }
+}
+
+/// Prepare an update in a new copy of the system. The running system is not touched.
+pub fn stage_update(l: &Layout, o: &UpdateOpts, say: &mut dyn FnMut(&str)) -> Result<Staged> {
+    ensure_top(l)?;
+    let booted = booted_id()?;
+    let cur_root = l.version_root(&booted);
+    if !cur_root.is_dir() {
+        bail!("the running system version ({booted}) was not found on the drive");
+    }
+    let from = read_pin(&cur_root).ok_or("the running system has no package date recorded (/etc/discovery/pin)")?;
+
+    say("Checking for updates");
+    let to = pick_day(o.date)?;
+    if to <= from && !o.force && o.overlay.is_none() {
+        return Ok(Staged::UpToDate(from));
+    }
+    let to = if to < from { from } else { to };
+    let plan = Plan { source: cur_root, pin: to, origin: "update", etc_base: EtcBase::AsCopied, work: Work::Update(o) };
+    let id = stage_version(l, &plan, say)?;
+    Ok(Staged::Ready { id, from, to })
+}
+
+/// Prepare a version without the packages that were added on top of the
+/// system as installed. The home folder is not involved.
+pub fn stage_reset(l: &Layout, remove: Vec<String>, say: &mut dyn FnMut(&str)) -> Result<String> {
+    ensure_top(l)?;
+    let cur_root = l.version_root(&booted_id()?);
+    let pin = read_pin(&cur_root).ok_or("the running system has no package date recorded (/etc/discovery/pin)")?;
+    let plan = Plan { source: cur_root, pin, origin: "reset", etc_base: EtcBase::AsCopied, work: Work::Remove(remove) };
+    stage_version(l, &plan, say)
+}
+
+fn build_stage(l: &Layout, plan: &Plan, id: &str, new_root: &Path, say: &mut dyn FnMut(&str)) -> Result<()> {
+    // Remember an /etc to compare with at shutdown, to find later changes.
+    let base = l.etc_base(id);
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(base.parent().unwrap())?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(base.parent().unwrap(), fs::Permissions::from_mode(0o700))?;
+    }
+    let base_from = match &plan.etc_base {
+        EtcBase::AsCopied => Some(new_root.join("etc")),
+        EtcBase::Saved(p) => Some(p.clone()),
+        EtcBase::Skip => None,
+    };
+    if let Some(from) = base_from {
+        util::run_ok(&["cp", "-a", "--reflink=auto", util::path_str(&from), util::path_str(&base)])?;
+    }
+
+    // Give the copy its own identity. Its startup image names the old
+    // version, so it is always rebuilt.
+    bootcfg::write_identity(new_root, id, plan.pin)?;
+    let _ = fs::remove_file(new_root.join(UKI_IN_ROOT));
+
+    let stage = stage_mount(l, id)?;
+    match &plan.work {
+        Work::Update(o) => {
+            say("Downloading and installing updates");
+            let code = in_stage_watched(&stage, &["pacman", "-Sy", "--noconfirm", "--needed", "archlinux-keyring"], Watch::Refresh)?;
+            if code != 0 {
+                bail!("could not refresh the package list (the package manager returned {code})");
+            }
+            let mut upgrade = vec!["pacman", "-Su"];
+            if !o.interactive {
+                upgrade.push("--noconfirm");
+            }
+            let code = if o.interactive { in_stage(&stage, &upgrade)? } else { in_stage_watched(&stage, &upgrade, Watch::Pacman)? };
+            if code != 0 {
+                bail!(
+                    "the package manager could not finish (it returned {code}). Nothing was changed. \
+                     Running 'discovery update --ask' lets you answer its questions yourself."
+                );
+            }
+            if let Some(tar) = &o.overlay {
+                say("Adding the DiscoveryOS files you supplied");
+                // The unlock screens name this computer's keyboard layout (drawn by
+                // the installer); the upgrade file only has the default label.
+                let labels = keyboard_labels(new_root);
+                util::run_ok(&["tar", "--no-same-owner", "-xf", util::path_str(tar), "-C", util::path_str(new_root)])?;
+                for (path, bytes) in labels {
+                    let _ = fs::write(path, bytes);
+                }
+                // Then drawn afresh from the layout the unlock screen really
+                // types with (build 5.15), which also covers designs that are
+                // new in this build and a label that had fallen behind.
+                let drawer = new_root.join("usr/bin/discovery-installer");
+                if drawer.exists() {
+                    match util::run(&[util::path_str(&drawer), "--keyboard-labels", util::path_str(new_root)]) {
+                        Ok(o) if o.code == 0 => util::log(&format!("unlock screens: {}", o.out.trim())),
+                        Ok(o) => util::log(&format!("unlock screens: the keyboard label could not be redrawn: {}", o.err.trim())),
+                        Err(e) => util::log(&format!("unlock screens: the keyboard label could not be redrawn: {e}")),
+                    }
+                }
+                // Files earlier builds had and this one no longer does (an overlay
+                // only adds). Only Discovery's own files under /usr are listed.
+                remove_obsolete(new_root);
+                // Settings that live in files Arch packages own (and the icon picker),
+                // as the package manager's hook would have set them.
+                let defaults = new_root.join("usr/lib/discovery/bin/apply-defaults");
+                if defaults.exists() {
+                    let _ = util::run_env(&["bash", util::path_str(&defaults)], &[("DISCOVERY_ROOT", util::path_str(new_root))], None);
+                }
+                // pacman's own hook may have built the startup image already, before
+                // these files (unlock screens, startup hooks) were in place.
+                let _ = fs::remove_file(new_root.join(UKI_IN_ROOT));
+            }
+        }
+        Work::Remove(pkgs) => {
+            if !pkgs.is_empty() {
+                say("Removing what was added");
+                // "u" leaves alone anything another package still needs.
+                let mut argv = vec!["pacman", "-Rnsu", "--noconfirm"];
+                argv.extend(pkgs.iter().map(|s| s.as_str()));
+                let code = in_stage_watched(&stage, &argv, Watch::Pacman)?;
+                if code != 0 {
+                    bail!("the package manager could not remove everything (it returned {code}). Nothing was changed.");
+                }
+            }
+        }
+        Work::Nothing => {}
+    }
+
+    let uki = new_root.join(UKI_IN_ROOT);
+    if !uki.exists() {
+        say("Building the startup image");
+        let code = in_stage_watched(&stage, &["mkinitcpio", "-P"], Watch::Initcpio)?;
+        if code != 0 || !uki.exists() {
+            bail!("the startup image could not be built. Nothing was changed.");
+        }
+    }
+
+    say("Checking the new version");
+    check_version(new_root)?;
+
+    let staged = l.entries_dir().join(format!("{ENTRY_PREFIX}{id}.efi.staged"));
+    util::copy_flush_rename(&uki, &staged).ctx("could not put the startup image on the boot partition")?;
+    if !util::same_bytes(&uki, &staged) {
+        let _ = fs::remove_file(&staged);
+        bail!("the startup image did not copy to the boot partition correctly");
+    }
+    // With Secure Boot keys on this computer, an unsigned image would not
+    // start, so a version that cannot be signed is not kept.
+    if secure::keys_exist() {
+        say("Signing the startup image for Secure Boot");
+        if let Err(e) = secure::sign(&staged) {
+            let _ = fs::remove_file(&staged);
+            bail!("the startup image could not be signed for Secure Boot ({e}). Nothing was changed.");
+        }
+        // The boot loader updates itself from these signed copies.
+        secure::sign_loader_copies(new_root);
+    }
+    // Everything is on the drive before the record says an update is
+    // waiting. Saving the record alone does not flush the new version's
+    // files: after a power cut it would be incomplete, yet switched to.
+    util::run_ok(&["sync", "-f", util::path_str(new_root)]).ctx("could not write the new version to the drive")?;
+    Ok(())
+}
+
+/// Cheap checks that catch a version that could not possibly start.
+pub fn check_version(root: &Path) -> Result<()> {
+    let uki = root.join(UKI_IN_ROOT);
+    let size = fs::metadata(&uki).map(|m| m.len()).unwrap_or(0);
+    if size < (8 << 20) {
+        bail!("the startup image is missing or too small ({size} bytes)");
+    }
+    for must in ["usr/lib/systemd/systemd", "usr/bin/bash", "etc/fstab", "etc/kernel/cmdline"] {
+        if !root.join(must).exists() {
+            bail!("the new version is missing /{must}");
+        }
+    }
+    let has_kernel = fs::read_dir(root.join("usr/lib/modules"))
+        .map(|rd| rd.flatten().any(|e| e.path().join("vmlinuz").exists()))
+        .unwrap_or(false);
+    if !has_kernel {
+        bail!("the new version has no kernel");
+    }
+    let cmdline = fs::read_to_string(root.join("etc/kernel/cmdline"))?;
+    let id = util::read_opt(&root.join("etc/discovery/version")).unwrap_or_default();
+    if !cmdline.contains(&format!("subvol=@sys/{}", id.trim())) {
+        bail!("the new version's startup settings point at a different version");
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ switching at shutdown
+
+/// Runs at shutdown: carry over late settings changes, then make the prepared
+/// update the one that starts next.
+pub fn finalize(l: &Layout) -> Result<Option<String>> {
+    let st = State::read(l)?;
+    // Every shutdown: a password changed today should also work in pinned versions.
+    if !st.pins.is_empty() && booted_id().is_ok() {
+        if let Err(e) = sync_pinned_passwords(l) {
+            util::log(&format!("could not bring passwords in pinned versions up to date: {e}"));
+        }
+    }
+    let Some(id) = st.staged.clone() else { return Ok(None) };
+    ensure_top(l)?;
+    ensure_esp(l)?;
+    let booted = booted_id()?;
+    let new_root = l.version_root(&id);
+    let staged = l.entries_dir().join(format!("{ENTRY_PREFIX}{id}.efi.staged"));
+    // A shutdown that lost power right after the update was activated left
+    // the record saying "still waiting" although its startup entry is already
+    // live (and may be the version running now). That update is complete:
+    // only the record is brought up to date, and nothing is removed.
+    if !staged.is_file() && (booted == id || entries(l).iter().any(|e| e.id == id && !e.staged)) {
+        let mut st = State::read(l)?;
+        st.staged = None;
+        st.save(l)?;
+        util::log(&format!("update {id} was already activated; the record was brought up to date"));
+        return Ok(None);
+    }
+    if !new_root.is_dir() || !staged.is_file() {
+        let mut st = State::read(l)?;
+        drop_version(l, &mut st, &id)?;
+        st.save(l)?;
+        bail!("the prepared update was incomplete and has been removed");
+    }
+
+    let base = l.etc_base(&id);
+    if base.is_dir() {
+        let rep = etcmerge::merge_etc(&base, &l.version_root(&booted).join("etc"), &new_root.join("etc"))?;
+        util::log(&format!("settings carried over to {id}: {}", rep.summary()));
+        for c in &rep.conflicts {
+            util::log(&format!("  both changed /etc/{c}; the update's version is in /etc/{c}.pacnew"));
+        }
+    } else {
+        util::log("no record of the earlier settings; skipping the settings carry-over");
+    }
+    // Flush the system drive before touching the boot partition.
+    util::run_ok(&["sync", "-f", util::path_str(&new_root)]).ctx("could not write the update to the drive; it stays prepared and is tried again at the next shutdown")?;
+
+    let active = l.entries_dir().join(format!("{ENTRY_PREFIX}{id}+{TRIES}.efi"));
+    fs::rename(&staged, &active).ctx("could not activate the update on the boot partition")?;
+    util::sync_dir(&l.entries_dir());
+
+    let mut st = State::read(l)?;
+    st.staged = None;
+    if st.chosen.take().is_some() && !layout::no_efi_vars() {
+        // An earlier "go back" told the boot loader to prefer an old version.
+        let _ = util::run(&["bootctl", "set-default", ""]);
+    }
+    st.save(l)?;
+    Ok(Some(id))
+}
+
+// ------------------------------------------------------------------ pinned versions
+
+/// The time used for checkpoint decisions (shiftable so it can be tested).
+fn clock() -> i64 {
+    util::now_unix() + std::env::var("DISCOVERY_TIME_SHIFT").ok().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0)
+}
+
+/// Keep a version for good. `kind` is "original", "checkpoint" or "manual".
+/// There is one original and one checkpoint; a new one replaces the old.
+pub fn pin(l: &Layout, id: &str, kind: &str, label: &str) -> Result<()> {
+    ensure_top(l)?;
+    if !l.version_root(id).is_dir() || !entries(l).iter().any(|e| e.id == id && !e.staged && !e.failed()) {
+        bail!("there is no startable version named {id}");
+    }
+    let mut st = State::read(l)?;
+    if kind != "manual" {
+        st.pins.retain(|p| p.kind != kind);
+    }
+    match st.pins.iter_mut().find(|p| p.id == id) {
+        // The original and the checkpoint keep their role; a hand pin only adds a name.
+        Some(p) if p.kind != "manual" && kind == "manual" => {}
+        Some(p) => {
+            p.kind = kind.to_string();
+            p.label = label.to_string();
+        }
+        None => st.pins.push(Pin { id: id.to_string(), kind: kind.to_string(), label: label.to_string(), time: clock() }),
+    }
+    st.save(l)
+}
+
+/// Let a pinned version be cleaned up like any other. Returns what it was.
+pub fn unpin(l: &Layout, id: &str) -> Result<Pin> {
+    let mut st = State::read(l)?;
+    let Some(i) = st.pins.iter().position(|p| p.id == id) else { bail!("that version is not pinned") };
+    let p = st.pins.remove(i);
+    st.save(l)?;
+    Ok(p)
+}
+
+/// Decide whether the checkpoint should move, and to which version.
+/// `candidates` are startable versions that were not gone back from, with
+/// the time each first started properly.
+pub fn pick_checkpoint(candidates: &[(String, i64)], pins: &[Pin], now: i64) -> Option<String> {
+    let current = pins.iter().find(|p| p.kind == "checkpoint");
+    if let Some(c) = current {
+        if now - c.time < CHECKPOINT_EVERY_DAYS * 86_400 {
+            return None;
+        }
+    }
+    let original = pins.iter().find(|p| p.kind == "original").map(|p| p.id.as_str());
+    candidates
+        .iter()
+        .filter(|(id, proven)| now - proven >= CHECKPOINT_PROVEN_DAYS * 86_400 && Some(id.as_str()) != original)
+        .map(|(id, _)| id.clone())
+        .max()
+        .filter(|id| current.map(|c| &c.id != id).unwrap_or(true))
+}
+
+fn refresh_checkpoint(l: &Layout, st: &mut State) {
+    let ents = entries(l);
+    let candidates: Vec<(String, i64)> = list_ids(l)
+        .into_iter()
+        .filter(|id| !st.rejected.contains(id) && ents.iter().any(|e| &e.id == id && !e.staged && e.tries_left.is_none()))
+        .filter_map(|id| st.proven.get(&id).map(|t| (id.clone(), *t)))
+        .collect();
+    if let Some(id) = pick_checkpoint(&candidates, &st.pins, clock()) {
+        st.pins.retain(|p| p.kind != "checkpoint");
+        match st.pins.iter_mut().find(|p| p.id == id) {
+            Some(_) => {} // already pinned by hand; leave it as it is
+            None => st.pins.push(Pin { id: id.clone(), kind: "checkpoint".into(), label: String::new(), time: clock() }),
+        }
+        util::log(&format!("version {id} is the new checkpoint"));
+    }
+}
+
+/// A shadow file with the passwords of the given accounts brought in line
+/// with the current ones. Accounts the file does not have are left out.
+pub fn shadow_with_passwords(pinned: &str, current: &str, accounts: &[String]) -> String {
+    let line_for = |name: &str| current.lines().find(|l| l.split(':').next() == Some(name));
+    let mut out: Vec<&str> = Vec::new();
+    for l in pinned.lines() {
+        let name = l.split(':').next().unwrap_or("");
+        match (accounts.iter().any(|a| a == name), line_for(name)) {
+            (true, Some(now)) => out.push(now),
+            _ => out.push(l),
+        }
+    }
+    let mut s = out.join("\n");
+    s.push('\n');
+    s
+}
+
+/// People's accounts (not system ones) in a passwd file.
+pub fn human_accounts(passwd: &str) -> Vec<String> {
+    passwd
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            let uid: u32 = f.get(2)?.parse().ok()?;
+            (1000..60000).contains(&uid).then(|| f[0].to_string())
+        })
+        .collect()
+}
+
+/// Keep sign-in passwords in pinned versions the same as today's, so an old
+/// version can still be signed in to after a password change.
+pub fn sync_pinned_passwords(l: &Layout) -> Result<usize> {
+    ensure_top(l)?;
+    let booted = booted_id()?;
+    let st = State::read(l)?;
+    let etc = l.version_root(&booted).join("etc");
+    let (Ok(passwd), Ok(shadow)) = (fs::read_to_string(etc.join("passwd")), fs::read_to_string(etc.join("shadow"))) else { return Ok(0) };
+    let people = human_accounts(&passwd);
+    let mut changed = 0;
+    for p in st.pins.iter().filter(|p| p.id != booted) {
+        let file = l.version_root(&p.id).join("etc/shadow");
+        let Ok(old) = fs::read_to_string(&file) else { continue };
+        let new = shadow_with_passwords(&old, &shadow, &people);
+        if new != old {
+            util::write_atomic(&file, new.as_bytes(), 0o600)?;
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
+/// Runs after a version has started properly.
+pub fn after_good_boot(l: &Layout) -> Result<()> {
+    ensure_top(l)?;
+    let booted = booted_id()?;
+    let _ = fs::remove_dir_all(l.etc_base(&booted));
+    let mut st = State::read(l)?;
+    st.proven.entry(booted.clone()).or_insert_with(clock);
+    refresh_checkpoint(l, &mut st);
+    if st.staged.as_deref() == Some(booted.as_str()) {
+        st.staged = None;
+    }
+    if st.chosen.as_deref() == Some(booted.as_str()) {
+        // Keep preferring it until the next update, but nothing more to do.
+    }
+    st.save(l)?;
+    prune(l, KEEP_OTHERS)?;
+    crate::undo::prune(l);
+    if let Err(e) = sync_pinned_passwords(l) {
+        util::log(&format!("could not bring passwords in pinned versions up to date: {e}"));
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ going back
+
+pub fn previous_good(l: &Layout, than: &str) -> Option<String> {
+    let ents = entries(l);
+    list_ids(l)
+        .into_iter()
+        .rev()
+        .find(|id| id.as_str() < than && ents.iter().any(|e| &e.id == id && !e.failed() && !e.staged))
+}
+
+/// Earlier versions that can be started, newest first.
+pub fn earlier_good(l: &Layout, than: &str) -> Vec<String> {
+    let ents = entries(l);
+    list_ids(l)
+        .into_iter()
+        .rev()
+        .filter(|id| id.as_str() < than && ents.iter().any(|e| &e.id == id && !e.failed() && !e.staged))
+        .collect()
+}
+
+/// Tell the boot loader to start an earlier version from now on.
+pub fn go_back(l: &Layout, target: Option<&str>) -> Result<String> {
+    ensure_top(l)?;
+    let booted = booted_id()?;
+    let target = match target {
+        Some(t) => {
+            if !entries(l).iter().any(|e| e.id == t && !e.staged) || !l.version_root(t).is_dir() {
+                bail!("there is no version named {t}");
+            }
+            t.to_string()
+        }
+        None => previous_good(l, &booted).ok_or("there is no earlier version to go back to")?,
+    };
+    if target == booted {
+        bail!("that is the version already running");
+    }
+    // The choice is recorded, then the boot loader is told, and only then is
+    // a waiting update dropped: if the boot loader refuses, the record is put
+    // back and the update keeps waiting. (A record without the boot loader
+    // setting does no harm; the setting without the record would keep later
+    // updates from starting, because nothing would ever clear it.)
+    let mut st = State::read(l)?;
+    let before = st.chosen.replace(target.clone());
+    st.save(l)?;
+    if !layout::no_efi_vars() {
+        if let Err(e) = util::run_ok(&["bootctl", "set-default", &format!("{ENTRY_PREFIX}{target}.efi")]) {
+            st.chosen = before;
+            let _ = st.save(l);
+            return Err(e).ctx("could not tell the boot loader which version to start");
+        }
+    }
+    cancel_staged(l)?;
+    let mut st = State::read(l)?;
+    if target < booted && !st.rejected.contains(&booted) {
+        st.rejected.push(booted);
+        st.save(l)?;
+    }
+    Ok(target)
+}
+
+// ------------------------------------------------------------------ status
+
+#[derive(Debug, Clone)]
+pub struct VersionInfo {
+    pub id: String,
+    pub pin: Option<Day>,
+    pub running: bool,
+    pub waiting: bool,
+    pub failed: bool,
+    pub unproven: bool,
+    pub next: bool,
+    /// "Original", "Checkpoint" or "Pinned: name" when the version is kept for good.
+    pub kept: Option<String>,
+}
+
+pub fn status(l: &Layout) -> Result<(Vec<VersionInfo>, State)> {
+    ensure_top(l)?;
+    let booted = booted_id()?;
+    let st = State::read(l)?;
+    let ents = entries(l);
+    let ids = list_ids(l);
+    let next = st
+        .staged
+        .clone()
+        .or_else(|| st.chosen.clone())
+        .or_else(|| ids.iter().rev().find(|id| ents.iter().any(|e| &e.id == *id && !e.failed())).cloned());
+    let mut out: Vec<VersionInfo> = ids
+        .iter()
+        .map(|id| {
+            let e = ents.iter().find(|e| &e.id == id && !e.staged);
+            VersionInfo {
+                id: id.clone(),
+                pin: read_pin(&l.version_root(id)),
+                running: *id == booted,
+                waiting: st.staged.as_deref() == Some(id.as_str()),
+                failed: e.map(|e| e.failed()).unwrap_or(false),
+                unproven: e.map(|e| e.tries_left.is_some() && !e.failed()).unwrap_or(false),
+                next: next.as_deref() == Some(id.as_str()),
+                kept: st.pin_of(id).map(|p| p.title()),
+            }
+        })
+        .collect();
+    out.reverse();
+    Ok((out, st))
+}
+
+// ------------------------------------------------------------------ rebuilding in place
+
+/// Called after the startup image was rebuilt inside the running system (for
+/// example by installing a driver): put it on the boot partition under the
+/// name the boot loader already knows.
+pub fn publish_in_place(l: &Layout) -> Result<Option<PathBuf>> {
+    if std::env::var_os("DISCOVERY_STAGING").is_some() || std::env::var_os("DISCOVERY_INSTALLING").is_some() {
+        return Ok(None); // the update or the installer places it itself
+    }
+    let Ok(booted) = booted_id() else { return Ok(None) };
+    let uki = Path::new("/").join(UKI_IN_ROOT);
+    let uki = std::env::var_os("DISCOVERY_UKI").map(PathBuf::from).unwrap_or(uki);
+    if !uki.is_file() {
+        bail!("the rebuilt startup image was not found at {}", uki.display());
+    }
+    if !layout::scratch_mode() && !util::is_mountpoint(&l.esp) {
+        bail!("the boot partition is not mounted at {}; the new startup image was not put in place", l.esp.display());
+    }
+    let dest = entries(l)
+        .into_iter()
+        .find(|e| e.id == booted && !e.staged)
+        .map(|e| e.file)
+        .unwrap_or_else(|| l.entries_dir().join(format!("{ENTRY_PREFIX}{booted}.efi")));
+    // Prepare and sign a copy next to it first, so a failed signature never
+    // replaces the working, signed entry.
+    let tmp = dest.with_file_name(format!(".{}.new", dest.file_name().and_then(|n| n.to_str()).unwrap_or("entry")));
+    util::copy_flush_rename(&uki, &tmp)?;
+    if secure::keys_exist() {
+        if let Err(e) = secure::sign(&tmp) {
+            let _ = fs::remove_file(&tmp);
+            return Err(Error(format!("the rebuilt startup image could not be signed for Secure Boot, so the old one was kept: {e}")));
+        }
+    }
+    fs::rename(&tmp, &dest).ctx("could not put the rebuilt startup image in place")?;
+    util::sync_dir(&l.entries_dir());
+    Ok(Some(dest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch_layout(tag: &str) -> Layout {
+        let d = std::env::temp_dir().join(format!("discovery-unit-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("state")).unwrap();
+        Layout { top: d.join("top"), esp: d.join("esp"), state: d.join("state"), logdir: d.join("log"), run: d.join("run") }
+    }
+
+    #[test]
+    fn rollback_is_seen_and_answered() {
+        let mut st = State::default();
+        let e = |id: &str, tries: Option<u32>| Entry { id: id.into(), file: PathBuf::from(format!("/x/{id}")), tries_left: tries, staged: false };
+        let old = "20261201.100000";
+        let new = "20261208.100000";
+        assert_eq!(rollback_of(&st, &[e(old, None)], old), None, "nothing failed");
+        let r = rollback_of(&st, &[e(old, None), e(new, Some(0))], old).unwrap();
+        assert_eq!((r.failed.as_str(), r.answered), (new, false), "seen from the boot entry before the clean-up");
+        st.failed.push(new.into());
+        st.rollback_ack = Some(new.into());
+        assert!(rollback_of(&st, &[e(old, None)], old).unwrap().answered);
+        assert_eq!(rollback_of(&st, &[], "20261215.100000"), None, "a newer version started fine since");
+        st.failed_pins.insert(new.into(), "2026/12/05".into());
+        assert_eq!(last_failed_pin(&st).map(|d| d.dash()), Some("2026-12-05".to_string()));
+    }
+
+    #[test]
+    fn damaged_state_is_an_error_not_empty() {
+        let l = scratch_layout("state");
+        assert!(State::read(&l).unwrap().pins.is_empty(), "no record yet reads as empty");
+        fs::write(l.state_file(), b"{\"pins\": [ {\"id\": ").unwrap();
+        assert!(State::read(&l).is_err(), "a damaged record must not read as empty");
+        assert!(State::load(&l).pins.is_empty(), "showing things still works");
+        assert!(read_entries(&l).is_err(), "a boot partition that cannot be listed is an error");
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
+    fn cancelling_never_removes_the_running_version() {
+        let l = scratch_layout("cancel");
+        let ents = l.entries_dir();
+        fs::create_dir_all(&ents).unwrap();
+        // The record still says "waiting" for the version that is running.
+        let running = "20261208.100000";
+        fs::create_dir_all(l.version_root(running).join("etc")).unwrap();
+        let live = ents.join(format!("{ENTRY_PREFIX}{running}+3.efi"));
+        fs::write(&live, b"image").unwrap();
+        State { staged: Some(running.into()), ..Default::default() }.save(&l).unwrap();
+        assert_eq!(cancel_staged_unless_running(&l, Some(running)).unwrap(), None);
+        assert!(l.version_root(running).join("etc").is_dir() && live.is_file(), "the running version and its startup entry stay");
+        assert_eq!(State::read(&l).unwrap().staged, None, "only the record is corrected");
+        // An update that really is waiting is still dropped (its copy is already gone here).
+        let waiting = "20261209.100000";
+        let file = ents.join(format!("{ENTRY_PREFIX}{waiting}.efi.staged"));
+        fs::write(&file, b"image").unwrap();
+        State { staged: Some(waiting.into()), ..Default::default() }.save(&l).unwrap();
+        assert_eq!(cancel_staged_unless_running(&l, Some(running)).unwrap().as_deref(), Some(waiting));
+        assert!(!file.exists() && live.is_file());
+        assert_eq!(State::read(&l).unwrap().staged, None);
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
+    fn a_waiting_entry_alone_cannot_be_started() {
+        let e = |id: &str, staged: bool| Entry { id: id.into(), file: PathBuf::from(format!("/x/{id}")), tries_left: None, staged };
+        let ents = [e("20261201.100000", false), e("20261208.100000", true)];
+        assert!(startable(&ents, "20261201.100000"));
+        assert!(!startable(&ents, "20261208.100000"), "what a preparation that was cut short leaves behind");
+        assert!(!startable(&ents, "20261209.100000"), "no entry at all");
+    }
+
+    #[test]
+    fn ids() {
+        assert!(valid_id("20261203.141502"));
+        assert!(!valid_id("20261203-141502"));
+        assert!(!valid_id("2026120.3141502"));
+        assert!(!valid_id("latest"));
+        let id = new_id();
+        assert!(valid_id(&id), "{id}");
+    }
+
+    #[test]
+    fn entry_names() {
+        assert_eq!(parse_entry_name("discovery-20261203.141502.efi"), Some(("20261203.141502".into(), None, false)));
+        assert_eq!(parse_entry_name("discovery-20261203.141502+3.efi"), Some(("20261203.141502".into(), Some(3), false)));
+        assert_eq!(parse_entry_name("discovery-20261203.141502+2-1.efi"), Some(("20261203.141502".into(), Some(2), false)));
+        assert_eq!(parse_entry_name("discovery-20261203.141502+0-3.efi"), Some(("20261203.141502".into(), Some(0), false)));
+        assert_eq!(
+            parse_entry_name("discovery-20261203.141502.efi.staged"),
+            Some(("20261203.141502".into(), None, true))
+        );
+        assert_eq!(parse_entry_name("discovery.tmp"), None);
+        assert_eq!(parse_entry_name("arch-linux.efi"), None);
+        assert_eq!(parse_entry_name("discovery-oops.efi"), None);
+    }
+
+    #[test]
+    fn checkpoint_choice() {
+        let day = 86_400;
+        let now = 2_000_000_000;
+        let pin = |id: &str, kind: &str, age_days: i64| Pin { id: id.into(), kind: kind.into(), label: String::new(), time: now - age_days * day };
+        let v = |id: &str, proven_days_ago: i64| (id.to_string(), now - proven_days_ago * day);
+        let original = pin("v1", "original", 100);
+        // Nothing has been in use for two weeks yet.
+        assert_eq!(pick_checkpoint(&[v("v2", 13), v("v3", 6)], &[original.clone()], now), None);
+        // The newest version that has: v3, not the older v2, and never the original.
+        assert_eq!(pick_checkpoint(&[v("v1", 100), v("v2", 30), v("v3", 15), v("v4", 2)], &[original.clone()], now).as_deref(), Some("v3"));
+        // A checkpoint younger than a month stays put.
+        assert_eq!(pick_checkpoint(&[v("v3", 40), v("v5", 20)], &[original.clone(), pin("v3", "checkpoint", 29)], now), None);
+        // After a month it moves forward.
+        assert_eq!(pick_checkpoint(&[v("v3", 45), v("v5", 20)], &[original.clone(), pin("v3", "checkpoint", 31)], now).as_deref(), Some("v5"));
+        // With nothing newer to move to, it stays.
+        assert_eq!(pick_checkpoint(&[v("v3", 45), v("v6", 3)], &[original, pin("v3", "checkpoint", 31)], now), None);
+    }
+
+    #[test]
+    fn passwords_in_pinned_versions() {
+        let passwd = "root:x:0:0::/root:/bin/bash\nal:x:1000:1000:Al:/home/al:/bin/bash\nsam:x:1001:1001::/home/sam:/bin/bash\ncups:x:209:209::/:/usr/bin/nologin\nnobody:x:65534:65534::/:/usr/bin/nologin\n";
+        assert_eq!(human_accounts(passwd), vec!["al", "sam"]);
+        let pinned = "root:!:19000::::::\nal:OLD:19000:0:99999:7:::\ncups:!*:19000::::::\n";
+        let current = "root:ROOTNEW:19500::::::\nal:NEW:19500:0:99999:7:::\nsam:SAM:19500:0:99999:7:::\ncups:CHANGED:19500::::::\n";
+        let out = shadow_with_passwords(pinned, current, &human_accounts(passwd));
+        // Only the people's passwords follow; system accounts and missing accounts are left alone.
+        assert_eq!(out, "root:!:19000::::::\nal:NEW:19500:0:99999:7:::\ncups:!*:19000::::::\n");
+    }
+
+    #[test]
+    fn mirrorlist() {
+        let m = mirrorlist_for(Day { y: 2026, m: 11, d: 30 });
+        assert!(m.contains("Server = https://archive.archlinux.org/repos/2026/11/30/$repo/os/$arch\n"));
+    }
+
+    #[test]
+    fn retired_folders_go_only_from_discovery_places() {
+        let r = std::env::temp_dir().join(format!("obsolete-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&r);
+        for d in ["usr/share/icons/Discovery-Borealis/48x48/apps", "usr/share/icons/Discovery", "usr/lib/keep", "usr/share/discovery"] {
+            fs::create_dir_all(r.join(d)).unwrap();
+        }
+        fs::write(r.join("usr/share/icons/Discovery-Borealis/48x48/apps/a.png"), b"x").unwrap();
+        fs::write(r.join("usr/share/discovery/old.txt"), b"x").unwrap();
+        fs::write(r.join(OBSOLETE), "# test\nusr/share/icons/Discovery-Borealis/\nusr/share/icons/\nusr/lib/keep/\nusr/share/discovery/old.txt\n").unwrap();
+        remove_obsolete(&r);
+        assert!(!r.join("usr/share/icons/Discovery-Borealis").exists());
+        assert!(r.join("usr/share/icons/Discovery").is_dir() && r.join("usr/lib/keep").is_dir());
+        assert!(!r.join("usr/share/discovery/old.txt").exists());
+        let _ = fs::remove_dir_all(&r);
+    }
+}

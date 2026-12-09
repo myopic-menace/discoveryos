@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Checks Power Saver on battery (build 5.12): iso/airootfs/usr/lib/discovery/bin/power-auto
+# The checks are single-quoted on purpose: check() evaluates them later.
+# shellcheck disable=SC2016
+set -euo pipefail
+cd "$(dirname "$0")/.."
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+pass=0
+check() { if eval "$2"; then pass=$((pass + 1)); printf '  ok   %s\n' "$1"; else printf '  FAIL %s\n' "$1"; exit 1; fi; }
+PS="$T/ps"; mkdir -p "$PS/ACAD" "$PS/BAT1" "$PS/hidpp_battery_0" "$T/etc/discovery"
+echo Mains > "$PS/ACAD/type"; echo Battery > "$PS/BAT1/type"; echo System > "$PS/BAT1/scope"
+echo Battery > "$PS/hidpp_battery_0/type"; echo Device > "$PS/hidpp_battery_0/scope"
+echo balanced > "$T/profile"
+cat > "$T/ppc" <<P
+#!/bin/sh
+case "\$1" in get) cat "$T/profile" ;; set) echo "\$2" > "$T/profile" ;; esac
+P
+chmod 755 "$T/ppc"
+run() { DISCOVERY_DMI="$T/dmi" DISCOVERY_ROOT="$T" DISCOVERY_POWER_SUPPLY="$PS" DISCOVERY_TEST_PPC="$T/ppc" DISCOVERY_POWER_RUN="$T/run/booted" bash iso/airootfs/usr/lib/discovery/bin/power-auto >/dev/null; }
+AC=ACAD
+plug() { echo "$1" > "$PS/$AC/online"; }
+reboot() { rm -f "$T/run/booted"; }
+prof() { [ "$(cat "$T/profile")" = "$1" ]; }
+
+plug 1; run
+check "plugged in at startup: Balanced is left alone" 'prof balanced'
+plug 0; run
+check "unplugged: Power Saver" 'prof power-saver'
+plug 1; run
+check "plugged in again: back to Balanced" 'prof balanced'
+echo performance > "$T/profile"; plug 0; run; plug 1; run
+check "Performance comes back after a trip on battery" 'prof performance'
+plug 0; run; echo balanced > "$T/profile"; run
+check "a profile picked by hand on battery stays while on battery" 'prof balanced'
+plug 1; run
+check "and is not changed when plugged in again" 'prof balanced'
+plug 0; run; reboot; echo balanced > "$T/profile"; run
+check "a restart on battery does not undo a hand-picked profile" 'prof balanced'
+plug 1; run; echo off > "$T/etc/discovery/power-saver"; plug 0; run
+check "switched off: nothing changes" 'prof balanced'
+rm "$T/etc/discovery/power-saver"; plug 1; run
+# Build 5.15: Power Saver picked by hand on mains stays after a trip on battery.
+echo power-saver > "$T/profile"; plug 0; run; plug 1; run
+check "Power Saver picked by hand on mains is still there after unplugging and plugging in" 'prof power-saver'
+# A profile change that fails is tried again at the next event.
+echo balanced > "$T/profile"; run
+cat > "$T/ppc" <<P
+#!/bin/sh
+case "\$1" in get) cat "$T/profile" ;; set) exit 1 ;; esac
+P
+plug 0; run
+check "a refused change leaves the profile alone" 'prof balanced'
+cat > "$T/ppc" <<P
+#!/bin/sh
+case "\$1" in get) cat "$T/profile" ;; set) echo "\$2" > "$T/profile" ;; esac
+P
+run
+check "and is tried again on the next event" 'prof power-saver'
+plug 1; run
+check "plugged in after that: Balanced" 'prof balanced'
+# A USB-C charger that reports itself as USB_PD, and no "Mains" at all.
+mv "$PS/ACAD" "$PS/ucsi0"; echo USB_PD > "$PS/ucsi0/type"; AC=ucsi0
+plug 0; run
+check "a USB-C (USB_PD) charger unplugged: Power Saver" 'prof power-saver'
+plug 1; run
+check "and plugged in: Balanced" 'prof balanced'
+rm -rf "${PS:?}/BAT1" "${T:?}/var"; run
+check "no battery of its own (a mouse battery only): nothing changes" 'prof balanced'
+# Build 5.32: a Steam Deck keeps its profile on battery unless switched on by hand.
+mkdir -p "$PS/BAT1" "$T/dmi"; echo Battery > "$PS/BAT1/type"; echo System > "$PS/BAT1/scope"; echo Valve > "$T/dmi/sys_vendor"
+reboot; echo balanced > "$T/profile"; plug 1; run; plug 0; run
+check "Steam Deck on battery: games keep Balanced" 'prof balanced'
+echo on > "$T/etc/discovery/power-saver"; plug 1; run; plug 0; run
+check "Steam Deck with Power Saver switched on by hand: Power Saver" 'prof power-saver'
+rm -f "$T/etc/discovery/power-saver" "$T/dmi/sys_vendor"
+check "Zen's default settings: the copy in /usr matches the one new installs get" 'cmp -s iso/airootfs/usr/share/discovery/zen/discovery.js iso/airootfs/var/lib/flatpak/extension/app.zen_browser.zen.systemconfig/x86_64/stable/defaults/pref/discovery.js'
+# shellcheck disable=SC2016
+check "the power services are switched on for installed systems" 'for u in discovery-power.service discovery-memory.service discovery-zen-defaults.service; do grep -qx "$u" iso/airootfs/usr/share/discovery/enable-units.txt || exit 1; done'
+# App updates wait for the charger (build 5.20).
+B="$T/bin"; mkdir -p "$B"
+printf '#!/bin/sh\necho "$*" >> "%s/flatpak.log"\ncase "$1 $2" in "info --system") exit 0 ;; esac\nexit 0\n' "$T" > "$B/flatpak"
+printf '#!/bin/sh\n[ -e "%s/on-battery" ] && exit 1\nexit 0\n' "$T" > "$B/discovery"
+chmod 755 "$B/flatpak" "$B/discovery"
+fup() { PATH="$B:$PATH" DISCOVERY_CMD="$B/discovery" DISCOVERY_FLATPAK_STAMP="$T/stamp" bash iso/airootfs/usr/lib/discovery/bin/flatpak-auto-update >/dev/null; }
+touch "$T/on-battery"; rm -f "$T/flatpak.log"; fup
+check "app updates wait while on battery" '[ ! -e "$T/flatpak.log" ] && [ ! -e "$T/stamp" ]'
+rm "$T/on-battery"; fup
+check "plugged in: app updates run and are marked done" 'grep -q "^update --system" "$T/flatpak.log" && [ -e "$T/stamp" ]'
+rm -f "$T/flatpak.log"; fup
+check "they run at most once a day (plugging in again does nothing)" '[ ! -e "$T/flatpak.log" ]'
+touch -d "25 hours ago" "$T/stamp"; fup
+check "a day later they run again" 'grep -q "^update --system" "$T/flatpak.log"'
+# shellcheck disable=SC2016
+check "the charger rule also starts app updates" 'grep -q "ATTR{online}==\"1\".*discovery-flatpak-update.service" iso/airootfs/usr/lib/udev/rules.d/90-discovery-power.rules'
+# shellcheck disable=SC2016
+check "idle power never touches USB, USB4/Thunderbolt, storage, network, graphics, sound, PCIe bridges or the management engine" 'grep -q "ATTR{class}==\"0x01\*|0x02\*|0x03\*|0x04\*|0x0604\*|0x0780\*|0x0c03\*|0x0c0a\*\", GOTO=\"discovery_pci_pm_end\"" iso/airootfs/usr/lib/udev/rules.d/91-discovery-pci-pm.rules'
+check "the setup timer has no fixed wake-up at startup and is stopped by the run" '! grep -q OnBootSec iso/airootfs/usr/lib/systemd/system/discovery-setup.timer && grep -q "stop\", \"discovery-setup.timer\"" crates/discovery/src/main.rs'
+# 5.34: user.slice is frozen while sleep hooks run, so a hook that waits on an
+# account (runuser, su, systemctl --user) holds the desktop frozen after waking.
+check "no sleep hook talks to a frozen account" '! grep -lE "runuser|(^|[^a-z])su |systemctl[^#]*--user|--machine" iso/airootfs/usr/lib/systemd/system-sleep/* && for h in iso/airootfs/usr/lib/systemd/system-sleep/*; do sh -n "$h" || exit 1; done'
+check "the mouse wake hook hands Solaar to the system manager, a few seconds later" 'grep -q "systemd-run --no-block" iso/airootfs/usr/lib/systemd/system-sleep/discovery-mice-wake && grep -q "on-active" iso/airootfs/usr/lib/systemd/system-sleep/discovery-mice-wake && sh -n iso/airootfs/usr/lib/discovery/bin/mice-after-sleep'
+check "the sleep hook records the last sleep" 'sh -n iso/airootfs/usr/lib/systemd/system-sleep/discovery-power && grep -q last-sleep iso/airootfs/usr/lib/systemd/system-sleep/discovery-power'
+echo "$pass checks passed"

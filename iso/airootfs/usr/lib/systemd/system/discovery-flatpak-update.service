@@ -1,0 +1,13 @@
+[Unit]
+Description=DiscoveryOS: update apps from Flathub
+After=network-online.target
+Wants=network-online.target
+
+# Started by device events, which come in bursts (a charger, a dock, a
+# drive, Waydroid writing its app list): never give up after a burst (5.31).
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/discovery/bin/flatpak-auto-update
+Nice=10
+IOSchedulingClass=idle

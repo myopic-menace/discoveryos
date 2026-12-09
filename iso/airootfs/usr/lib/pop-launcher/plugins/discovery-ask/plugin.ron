@@ -1,0 +1,14 @@
+(
+    name: "Ask Claude about this computer",
+    description: "Syntax: ask <question>, then Enter\nExample: ask why is my battery draining",
+    query: (
+        regex: "^ask( .*)?$",
+        help: "ask ",
+        isolate: true,
+        no_sort: true,
+        priority: High,
+    ),
+    bin: (path: "discovery-ask"),
+    icon: Name("dialog-question"),
+    history: false,
+)

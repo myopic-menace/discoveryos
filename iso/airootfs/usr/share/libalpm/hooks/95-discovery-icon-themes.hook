@@ -1,0 +1,12 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/share/icons/*/index.theme
+Target = usr/share/backgrounds/cosmic/*
+Target = usr/share/cosmic/com.system76.CosmicBackground*
+
+[Action]
+Description = Keeping Discovery's icons, cursors and wallpapers...
+When = PostTransaction
+Exec = /usr/lib/discovery/bin/apply-defaults

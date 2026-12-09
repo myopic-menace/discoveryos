@@ -1,0 +1,9 @@
+[Unit]
+Description=DiscoveryOS: prepare the USB session
+Before=discovery-live-session.service
+After=systemd-sysusers.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/discovery/bin/live-setup

@@ -1,0 +1,137 @@
+#!/bin/bash
+# Re-applies the few DiscoveryOS settings that live in files owned by Arch
+# packages. Run by a package-manager hook whenever those packages change.
+# Every step is safe to repeat. (R is only set when this script is tested.)
+set -u
+R="${DISCOVERY_ROOT:-}"
+D="$R/usr/share/discovery/defaults"
+
+# Name of the system.
+if [ -f "$D/os-release" ] && ! cmp -s "$D/os-release" "$R/usr/lib/os-release"; then
+    install -m 644 "$D/os-release" "$R/usr/lib/os-release"
+fi
+
+# Package manager settings (kept if someone has customised them since).
+if [ -f "$D/pacman.conf" ] && ! grep -q 'discovery-options.conf' "$R/etc/pacman.conf" 2>/dev/null; then
+    # A file someone wrote themselves is kept beside it, never lost.
+    [ -f "$R/etc/pacman.conf" ] && cp -p "$R/etc/pacman.conf" "$R/etc/pacman.conf.before-discovery"
+    install -m 644 "$D/pacman.conf" "$R/etc/pacman.conf"
+fi
+[ -e "$R/etc/pacman.d/discovery-options.conf" ] || echo "# Filled in by the installer." > "$R/etc/pacman.d/discovery-options.conf"
+
+# The dated package source.
+if [ -r "$R/etc/discovery/pin" ]; then
+    pin="$(tr -d '[:space:]' < "$R/etc/discovery/pin")"
+    if [[ "$pin" =~ ^[0-9]{4}/[0-9]{2}/[0-9]{2}$ ]] && ! grep -q "^Server = .*/repos/$pin/" "$R/etc/pacman.d/mirrorlist" 2>/dev/null; then
+        {
+            echo "## DiscoveryOS uses packages as they were on ${pin//\//-}."
+            echo "## 'discovery update' moves this date forward. Please do not edit it by hand."
+            echo "Server = https://archive.archlinux.org/repos/$pin/\$repo/os/\$arch"
+        } > "$R/etc/pacman.d/mirrorlist"
+    fi
+fi
+
+# Find printers and other devices by name on the local network.
+if [ -f "$R/etc/nsswitch.conf" ] && [ -e "$R/usr/lib/libnss_mdns_minimal.so.2" ] && ! grep -q mdns_minimal "$R/etc/nsswitch.conf"; then
+    sed -i 's/^hosts:\(.*\)mymachines /hosts:\1mymachines mdns_minimal [NOTFOUND=return] /' "$R/etc/nsswitch.conf"
+fi
+# Terminal colours and short names, for every interactive shell.
+if [ -f "$R/etc/bash.bashrc" ] && ! grep -q '/usr/share/discovery/bashrc' "$R/etc/bash.bashrc"; then
+    printf '\n# DiscoveryOS: colours and short names for the terminal.\n[ -r /usr/share/discovery/bashrc ] && . /usr/share/discovery/bashrc\n' >> "$R/etc/bash.bashrc"
+fi
+
+# Icon themes: only Discovery's (Starlight, Nebula) and COSMIC's are offered in Settings. Others
+# that packages bring along (Pop, which COSMIC's icons build on, Adwaita,
+# hicolor) stay installed, so missing icons still fall back to them, but are
+# marked Hidden so the icon picker does not list them.
+for idx in "$R"/usr/share/icons/*/index.theme; do
+    [ -f "$idx" ] || continue
+    case "$(basename "$(dirname "$idx")")" in Discovery|Discovery-Nebula|Cosmic|default) continue ;; esac
+    grep -q '^Hidden=true' "$idx" || sed -i '0,/^\[Icon Theme\]/s//[Icon Theme]\nHidden=true/' "$idx"
+done
+# The Dart cursors (in the Discovery theme) for everyone: the "default" cursor
+# theme points at them. Written here rather than shipped, in case a package
+# owns this file; the icon-theme hook puts it back if a package replaces it.
+dft="$R/usr/share/icons/default/index.theme"
+if [ -f "$R/usr/share/icons/Discovery/cursors/default" ] && ! grep -qx 'Inherits=Discovery' "$dft" 2>/dev/null; then
+    mkdir -p "$(dirname "$dft")"
+    printf '# DiscoveryOS: the Dart cursors for everyone (they live in the Discovery theme).\n[Icon Theme]\nInherits=Discovery\n' > "$dft"
+fi
+# The cursor default for GTK apps is a settings override; compile it in when
+# it is newer than the compiled settings (upgrades unpack it without pacman).
+sch="$R/usr/share/glib-2.0/schemas"
+if [ -f "$sch/90_discovery-cursor.gschema.override" ] && command -v glib-compile-schemas >/dev/null \
+    && [ "$sch/90_discovery-cursor.gschema.override" -nt "$sch/gschemas.compiled" ]; then
+    glib-compile-schemas "$sch" 2>/dev/null || true
+fi
+# Wallpapers: only Discovery's own. COSMIC's stock pictures are not unpacked
+# (NoExtract) and any already on disk are removed; COSMIC's built-in default,
+# which points at one of them, is pointed at Discovery's Aurora instead.
+pc="$R/etc/pacman.conf"
+if [ -f "$pc" ] && ! grep -q '^NoExtract = usr/share/backgrounds/cosmic/\*' "$pc"; then
+    sed -i '0,/^\[options\]/s//[options]\n# DiscoveryOS ships its own wallpapers instead of COSMIC'"'"'s stock set.\nNoExtract = usr\/share\/backgrounds\/cosmic\/*/' "$pc"
+fi
+# Protected packages (5.28): pacman asks before removing the kernel, systemd,
+# the sign-in screen, the desktop session or the drive tools (and refuses
+# with --noconfirm). Added once; names deleted by hand afterwards stay deleted.
+hold="base linux linux-firmware systemd mkinitcpio systemd-ukify btrfs-progs cryptsetup sudo polkit networkmanager efibootmgr dosfstools greetd cosmic-greeter cosmic-session cosmic-comp"
+if [ -f "$pc" ] && ! grep -qE 'Discovery ?OS: protected packages' "$pc"; then
+    note='# DiscoveryOS: protected packages. Removing one asks first (delete a name here to change that).'
+    if grep -q '^HoldPkg' "$pc"; then
+        sed -i "0,/^HoldPkg.*/s//&\n$note\nHoldPkg      = $hold/" "$pc"
+    else
+        sed -i "0,/^\[options\]/s//[options]\n$note\nHoldPkg      = $hold/" "$pc"
+    fi
+fi
+if [ -d "$R/usr/share/backgrounds/cosmic" ] && [ -d "$R/usr/share/backgrounds/discovery" ]; then
+    find "$R/usr/share/backgrounds/cosmic" -mindepth 1 -delete 2>/dev/null
+    rmdir "$R/usr/share/backgrounds/cosmic" 2>/dev/null || true
+fi
+# Wallpapers retired in 5.11 (aurora-lights, deep-field, ground-station,
+# night-ocean): COSMIC's default and anyone's desktop that used one get Aurora.
+old='/usr/share/backgrounds/\(cosmic/[^"]*\|discovery/\(aurora-lights\|deep-field\|ground-station\|night-ocean\|pisces\)\.jpg\)'
+for bg in "$R"/usr/share/cosmic/com.system76.CosmicBackground*/v1/* "$R"/home/*/.config/cosmic/com.system76.CosmicBackground*/v1/*; do
+    [ -f "$bg" ] && grep -q "$old" "$bg" \
+        && sed -i "s#$old#/usr/share/backgrounds/discovery/aurora.jpg#g" "$bg"
+done
+# The Glass unlock screen was retired in 5.11: anyone using it gets Orbit.
+pc="$R/etc/plymouth/plymouthd.conf"
+if [ -f "$pc" ] && grep -qx 'Theme=discovery-glass' "$pc" && [ ! -f "$R/usr/share/plymouth/themes/discovery-glass/discovery-glass.plymouth" ]; then
+    sed -i 's/^Theme=discovery-glass$/Theme=discovery-orbit/' "$pc"
+fi
+# Launchers left out of the app list (5.11), found by their name so the file's
+# own name doesn't matter: CUPS' web page (Print Settings does the same) and
+# Gscriptor (comes with smart card support).
+for f in "$R"/usr/share/applications/*.desktop; do
+    if [ ! -f "$f" ] || ! grep -qxE 'Name=(Manage Printing|Gscriptor)' "$f"; then continue; fi
+    o="$R/usr/local/share/applications/${f##*/}"
+    grep -qx 'Hidden=true' "$o" 2>/dev/null && continue
+    mkdir -p "${o%/*}"
+    printf '# DiscoveryOS: left out of the app list; the program stays installed.\n[Desktop Entry]\nType=Application\nName=%s\nHidden=true\nNoDisplay=true\n' "$(sed -n 's/^Name=//p' "$f" | head -n1)" > "$o"
+done
+# Handy's app entry uses Discovery's own picture (5.12; before, it pointed at
+# one copied from the AppImage, which often didn't show).
+hd="$R/usr/local/share/applications/org.discoveryos.Handy.desktop"
+[ -f "$hd" ] && sed -i 's/^Icon=.*/Icon=org.discoveryos.Handy/' "$hd"
+# Handy's tray icon in white like the rest of the panel (5.14): its white
+# pictures go over the coloured ones (setup does the same after each download).
+if [ -d "$R/var/lib/discovery-handy/app" ]; then
+    find "$R/var/lib/discovery-handy/app" -maxdepth 6 -name tray_idle.png 2>/dev/null | while read -r w; do
+        d="${w%/*}"
+        for pair in tray_idle:handy tray_recording:recording tray_transcribing:transcribing tray_idle_warning:handy_warning; do
+            if [ -f "$d/${pair%%:*}.png" ] && [ -f "$d/${pair##*:}.png" ]; then cp -f "$d/${pair%%:*}.png" "$d/${pair##*:}.png"; fi
+        done
+    done
+fi
+# Dictation pastes with ydotool (5.23): its helper runs for whoever signs in,
+# once Handy is set up (the unit checks for Handy and ydotool itself).
+if [ -f "$R/usr/lib/systemd/user/discovery-ydotoold.service" ] && [ -e "$R/usr/local/bin/handy" ]; then
+    mkdir -p "$R/etc/systemd/user/default.target.wants"
+    ln -sfn /usr/lib/systemd/user/discovery-ydotoold.service "$R/etc/systemd/user/default.target.wants/discovery-ydotoold.service"
+fi
+# Local AI's app entry, written when it was set up, gets its Discovery icon.
+la="$R/usr/local/share/applications/org.discoveryos.LocalAI.desktop"
+if [ -f "$la" ] && grep -q '^Icon=applications-science$' "$la"; then
+    sed -i 's/^Icon=applications-science$/Icon=org.discoveryos.LocalAI/' "$la"
+fi
+exit 0

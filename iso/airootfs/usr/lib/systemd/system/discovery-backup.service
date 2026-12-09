@@ -1,0 +1,15 @@
+[Unit]
+Description=DiscoveryOS: copy your files to the backup drive when one is due
+ConditionPathExists=/etc/discovery/version
+ConditionPathExists=/var/lib/discovery/backup.json
+
+# Started by device events, which come in bursts (a charger, a dock, a
+# drive, Waydroid writing its app list): never give up after a burst (5.31).
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery backup --auto --plugged
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=infinity

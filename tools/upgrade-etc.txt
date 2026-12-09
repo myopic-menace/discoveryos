@@ -1,0 +1,14 @@
+# Settings files (under iso/airootfs, or else iso/airootfs/usr/share/discovery/target) that an upgrade brings in. Only list
+# files that are new in this build or that must change: anything else under
+# /etc is left as it is on the computer being upgraded.
+etc/NetworkManager/conf.d/50-discovery-privacy.conf
+etc/xdg/fastfetch/config.jsonc
+etc/pam.d/discovery-sign-in-once
+# 5.22: the read-only hooks, kept in usr/share/discovery/target/etc (installed
+# systems only), so they are not in the ISO's hook folders while it is built.
+etc/pacman.d/hooks/15-discovery-unlock.hook
+etc/pacman.d/hooks/zz-discovery-lock.hook
+# 5.28: locks the startup partition again after the very last pacman hook.
+etc/pacman.d/hooks/zzz-discovery-lock-startup.hook
+# 5.32: Steam full-screen at sign-in, only on a Steam Deck.
+etc/xdg/autostart/org.discoveryos.DeckSteam.desktop

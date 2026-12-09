@@ -1,0 +1,392 @@
+//! Small decisions and switches: when a background update may run, whether
+//! updates may use a phone hotspot, and fingerprint sign-in.
+
+use crate::util::{self, Result};
+use std::fs;
+use std::path::Path;
+
+pub const HOTSPOT_FILE: &str = "etc/discovery/hotspot-updates";
+const FINGER_MARK: &str = "# discovery-fingerprint";
+const FINGER_LINE: &str = "-auth      sufficient  pam_fprintd.so max-tries=2 timeout=10  # discovery-fingerprint";
+/// Where a fingerprint is accepted in place of the password. Files that do
+/// not exist on a system are skipped.
+pub const FINGER_SERVICES: [&str; 4] = ["sudo", "polkit-1", "cosmic-greeter", "greetd"];
+
+/// May background updates use a metered connection (a phone hotspot)?
+pub fn hotspot_updates(root: &Path) -> bool {
+    util::read_opt(&root.join(HOTSPOT_FILE)).map(|s| s.trim() == "on").unwrap_or(false)
+}
+
+pub fn set_hotspot_updates(root: &Path, on: bool) -> Result<()> {
+    util::write_atomic(&root.join(HOTSPOT_FILE), if on { b"on\n" } else { b"off\n" }, 0o644)
+}
+
+/// NetworkManager's verdict: 1 = metered, 3 = probably metered.
+pub fn metered_from(busctl_output: &str) -> bool {
+    matches!(busctl_output.split_whitespace().nth(1), Some("1") | Some("3"))
+}
+
+pub fn on_metered_connection() -> bool {
+    util::run(&[
+        "busctl", "get-property", "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
+        "org.freedesktop.NetworkManager", "Metered",
+    ])
+    .map(|o| o.code == 0 && metered_from(&o.out))
+    .unwrap_or(false)
+}
+
+/// A power_supply `type` that is a charger of some kind. USB-C chargers
+/// report USB, USB_C, USB_PD and so on, depending on the driver.
+pub fn is_charger_type(kind: &str) -> bool {
+    let k = kind.trim();
+    k == "Mains" || k.starts_with("USB") || k == "Wireless" || k == "BrickID"
+}
+
+/// True when the computer has a battery and is not plugged in.
+pub fn on_battery() -> bool {
+    on_battery_at(Path::new("/sys/class/power_supply"))
+}
+
+/// The one rule every part of Discovery uses (also power-auto, in shell):
+/// the computer's own battery, and no charger online. When no charger is
+/// listed at all, a battery that is running down counts as on battery.
+pub fn on_battery_at(dir: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else { return false };
+    let mut mains = None;
+    let mut battery = false;
+    let mut draining = false;
+    for e in rd.flatten() {
+        let kind = fs::read_to_string(e.path().join("type")).unwrap_or_default();
+        if is_charger_type(&kind) {
+            let online = fs::read_to_string(e.path().join("online")).map(|s| s.trim() == "1").unwrap_or(false);
+            mains = Some(mains.unwrap_or(false) || online);
+        } else if kind.trim() == "Battery" {
+            // Mice and headsets report batteries too; only the computer's own counts.
+            let scope = fs::read_to_string(e.path().join("scope")).unwrap_or_default();
+            if scope.trim() != "Device" {
+                battery = true;
+                draining |= fs::read_to_string(e.path().join("status")).map(|s| s.trim() == "Discharging").unwrap_or(false);
+            }
+        }
+    }
+    battery && (mains == Some(false) || (mains.is_none() && draining))
+}
+
+// ------------------------------------------------------------------ power (build 5.12)
+
+/// "off" here stops the automatic switch to Power Saver on battery
+/// (read by /usr/lib/discovery/bin/power-auto).
+pub const POWER_SAVER_FILE: &str = "etc/discovery/power-saver";
+
+/// Does this computer have a battery of its own (not a mouse's or headset's)?
+pub fn has_battery() -> bool {
+    let Ok(rd) = fs::read_dir("/sys/class/power_supply") else { return false };
+    rd.flatten().any(|e| {
+        fs::read_to_string(e.path().join("type")).map(|t| t.trim() == "Battery").unwrap_or(false)
+            && fs::read_to_string(e.path().join("scope")).map(|s| s.trim() != "Device").unwrap_or(true)
+    })
+}
+
+/// Switch to Power Saver on battery, and back when plugged in? On unless turned off.
+pub fn power_saver_auto(root: &Path) -> bool {
+    // A game handheld (Steam Deck) has it off unless switched on by hand,
+    // like power-auto (build 5.32).
+    let default = !is_handheld(&root.join("sys/class/dmi/id"));
+    util::read_opt(&root.join(POWER_SAVER_FILE)).map(|s| if default { s.trim() != "off" } else { s.trim() == "on" }).unwrap_or(default)
+}
+
+/// A game handheld: Valve's Steam Deck (LCD "Jupiter", OLED "Galileo").
+pub fn is_handheld(dmi: &Path) -> bool {
+    util::read_opt(&dmi.join("sys_vendor")).map(|v| v.trim() == "Valve").unwrap_or(false)
+}
+
+pub fn set_power_saver_auto(root: &Path, on: bool) -> Result<()> {
+    util::write_atomic(&root.join(POWER_SAVER_FILE), if on { b"on\n" } else { b"off\n" }, 0o644)
+}
+
+/// Watts drawn from (or into) the battery, from a power_supply folder's files.
+/// Some batteries report power_now (µW), others current_now (µA) and voltage_now (µV).
+pub fn watts_from(power_now: Option<&str>, current_now: Option<&str>, voltage_now: Option<&str>) -> Option<f64> {
+    let num = |s: Option<&str>| s.and_then(|v| v.trim().parse::<f64>().ok());
+    if let Some(p) = num(power_now) {
+        return Some(p.abs() / 1e6);
+    }
+    match (num(current_now), num(voltage_now)) {
+        (Some(c), Some(v)) => Some((c * v).abs() / 1e12),
+        _ => None,
+    }
+}
+
+/// Why a background update should wait, if it should.
+pub fn background_blocker(root: &Path) -> Option<&'static str> {
+    if on_battery() {
+        return Some("the computer is running on battery");
+    }
+    if on_metered_connection() && !hotspot_updates(root) {
+        return Some("the connection is a phone hotspot or otherwise metered (allow it with: discovery hotspot-updates on)");
+    }
+    None
+}
+
+// ------------------------------------------------------------------ signing in once
+
+pub const GREETER_FILE: &str = "etc/greetd/cosmic-greeter.toml";
+const ONCE_NOTE: &str = "# Discovery OS: go straight to the desktop after the drive is unlocked.";
+/// The sign-in rules for signing in once (build 5.2). greetd's own rules
+/// would register the desktop as a text console, so the lock button, which
+/// only locks graphical sessions, did nothing.
+pub const ONCE_SERVICE: &str = "discovery-sign-in-once";
+pub const ONCE_SERVICE_FILE: &str = "etc/pam.d/discovery-sign-in-once";
+
+/// Who is signed in automatically at startup, if anyone.
+pub fn signs_in_automatically(greeter: &str) -> Option<String> {
+    let mut inside = false;
+    for line in greeter.lines().map(|l| l.trim()) {
+        if line.starts_with('[') {
+            inside = line == "[initial_session]";
+        } else if inside {
+            if let Some(v) = line.strip_prefix("user") {
+                return Some(v.trim_start_matches([' ', '=']).trim().trim_matches('"').to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Marks the line that remembers the sign-in rules [general] used before
+/// signing in once was turned on, so turning it off puts them back.
+const WAS_MARK: &str = "# Discovery OS: before signing in once, service was ";
+
+/// The sign-in screen's settings with "go straight to the desktop" turned
+/// on for one person, or turned off. Everything else in the file is kept.
+///
+/// greetd 0.10.3 (the current release) ignores `service` under
+/// [initial_session] and signs in with the [general] rules, which register
+/// the desktop as a text console; the lock button then does nothing. So while
+/// signing in once is on, [general] uses Discovery's rules too (greetd's own
+/// rules plus "this is a Wayland desktop"; the sign-in screen tells the
+/// system that by itself, so signing in there is unchanged).
+pub fn greeter_with_auto_sign_in(text: &str, user: Option<&str>) -> String {
+    // First take out what an earlier "on" added, restoring [general].
+    let mut out: Vec<String> = Vec::new();
+    let mut skipping = false;
+    let mut section = String::new();
+    let mut was: Option<String> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if t == ONCE_NOTE {
+            continue;
+        }
+        if t.starts_with('[') {
+            skipping = t == "[initial_session]";
+            section = t.to_string();
+        }
+        if skipping {
+            continue;
+        }
+        if let Some(v) = t.strip_prefix(WAS_MARK) {
+            was = Some(v.to_string());
+            continue;
+        }
+        if section == "[general]" && was.is_some() && t.starts_with("service") {
+            let v = was.take().unwrap();
+            if v != "(none)" {
+                out.push(format!("service = {v}"));
+            }
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    // An empty [general] that "on" added goes again.
+    if let Some(i) = out.iter().position(|l| l.trim() == "[general]") {
+        let empty = out[i + 1..].iter().take_while(|l| !l.trim().starts_with('[')).all(|l| l.trim().is_empty());
+        if empty && text.contains(&format!("{WAS_MARK}(none)")) {
+            let end = out[i + 1..].iter().position(|l| l.trim().starts_with('[')).map(|p| i + 1 + p).unwrap_or(out.len());
+            out.drain(i..end);
+        }
+    }
+    let mut s = out.join("\n").trim_end().to_string();
+    s.push('\n');
+    let Some(u) = user else { return s };
+
+    // Point [general] at Discovery's rules, remembering what it had.
+    let mut lines: Vec<String> = s.lines().map(str::to_string).collect();
+    let general = lines.iter().position(|l| l.trim() == "[general]");
+    let mine = format!("service = \"{ONCE_SERVICE}\"");
+    match general {
+        Some(g) => {
+            let end = lines[g + 1..].iter().position(|l| l.trim().starts_with('[')).map(|p| g + 1 + p).unwrap_or(lines.len());
+            match (g + 1..end).find(|&i| lines[i].trim().starts_with("service")) {
+                Some(i) => {
+                    let old = lines[i].trim().split_once('=').map(|x| x.1).unwrap_or("").trim().to_string();
+                    lines[i] = mine;
+                    lines.insert(i, format!("{WAS_MARK}{old}"));
+                }
+                None => {
+                    lines.insert(g + 1, mine);
+                    lines.insert(g + 1, format!("{WAS_MARK}(none)"));
+                }
+            }
+        }
+        None => {
+            let at = lines.iter().position(|l| l.trim() == "[default_session]").unwrap_or(lines.len());
+            lines.splice(at..at, [String::from("[general]"), format!("{WAS_MARK}(none)"), mine, String::new()]);
+        }
+    }
+    let mut s = lines.join("\n").trim_end().to_string();
+    s.push('\n');
+    s.push_str(&format!("\n{ONCE_NOTE}\n[initial_session]\ncommand = \"start-cosmic\"\nuser = \"{u}\"\nservice = \"{ONCE_SERVICE}\"\n"));
+    s
+}
+
+/// For computers set up before build 5.2: the same automatic sign-in, now
+/// through Discovery's own sign-in rules. None when nothing needs changing.
+pub fn greeter_upgraded(text: &str) -> Option<String> {
+    let user = signs_in_automatically(text)?;
+    let new = greeter_with_auto_sign_in(text, Some(&user));
+    (new != text).then_some(new)
+}
+
+// ------------------------------------------------------------------ fingerprint
+
+pub fn fingerprint_is_on(pam_text: &str) -> bool {
+    pam_text.lines().any(|l| l.contains(FINGER_MARK))
+}
+
+/// A sign-in rule file with the fingerprint line added or removed. The line
+/// goes before the first "auth" rule and is marked, so that turning it off
+/// removes exactly what was added. A missing fingerprint program is ignored
+/// by the leading "-", so the password always keeps working.
+pub fn pam_with_fingerprint(text: &str, on: bool) -> String {
+    let mut out: Vec<&str> = text.lines().filter(|l| !l.contains(FINGER_MARK)).collect();
+    if on {
+        let at = out
+            .iter()
+            .position(|l| {
+                let t = l.trim_start().trim_start_matches('-');
+                t.starts_with("auth") && t[4..].starts_with(|c: char| c.is_whitespace())
+            })
+            .unwrap_or(out.len());
+        out.insert(at, FINGER_LINE);
+    }
+    let mut s = out.join("\n");
+    s.push('\n');
+    s
+}
+
+/// Turn fingerprint sign-in on or off. Returns the services changed.
+pub fn set_fingerprint(root: &Path, on: bool) -> Result<Vec<String>> {
+    let mut changed = Vec::new();
+    for svc in FINGER_SERVICES {
+        let p = root.join("etc/pam.d").join(svc);
+        let Ok(text) = fs::read_to_string(&p) else { continue };
+        let new = pam_with_fingerprint(&text, on);
+        if new != text {
+            util::write_atomic(&p, new.as_bytes(), 0o644)?;
+        }
+        changed.push(svc.to_string());
+    }
+    Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metered() {
+        assert!(metered_from("u 1\n"));
+        assert!(metered_from("u 3"));
+        assert!(!metered_from("u 2"));
+        assert!(!metered_from("u 4"));
+        assert!(!metered_from(""));
+    }
+
+    #[test]
+    fn fingerprint_line() {
+        let sudo = "#%PAM-1.0\nauth\t\tinclude\t\tsystem-auth\naccount\t\tinclude\t\tsystem-auth\nsession\t\tinclude\t\tsystem-auth\n";
+        let on = pam_with_fingerprint(sudo, true);
+        let lines: Vec<&str> = on.lines().collect();
+        assert_eq!(lines[0], "#%PAM-1.0");
+        assert!(lines[1].contains("pam_fprintd.so") && lines[1].starts_with("-auth"));
+        assert_eq!(lines[2], "auth\t\tinclude\t\tsystem-auth");
+        assert!(fingerprint_is_on(&on));
+        // Turning it on twice adds one line; turning it off restores the file exactly.
+        assert_eq!(pam_with_fingerprint(&on, true), on);
+        assert_eq!(pam_with_fingerprint(&on, false), sudo);
+        assert!(!fingerprint_is_on(sudo));
+        // "authentication" in a comment is not an auth rule.
+        let odd = "# authentication rules\naccount required pam_unix.so\n";
+        assert!(pam_with_fingerprint(odd, true).ends_with("# discovery-fingerprint\n"));
+    }
+
+    #[test]
+    fn signing_in_once() {
+        let stock = "[terminal]\nvt = 1\n\n[default_session]\ncommand = \"cosmic-comp cosmic-greeter\"\nuser = \"cosmic-greeter\"\n";
+        assert_eq!(signs_in_automatically(stock), None);
+        let on = greeter_with_auto_sign_in(stock, Some("al"));
+        assert!(on.starts_with("[terminal]\nvt = 1\n\n[general]\n"), "{on}");
+        // Turning it on twice leaves one block; turning it off restores the file.
+        assert_eq!(greeter_with_auto_sign_in(&on, Some("al")), on);
+        assert_eq!(greeter_with_auto_sign_in(&on, None), stock);
+        assert_eq!(signs_in_automatically(&greeter_with_auto_sign_in(&on, Some("sam"))).as_deref(), Some("sam"));
+        assert!(on.contains("service = \"discovery-sign-in-once\""));
+        assert_eq!(greeter_upgraded(&on), None, "already up to date");
+        assert_eq!(greeter_upgraded(stock), None, "nobody signs in automatically");
+        let old = format!("{stock}\n# Discovery OS: go straight to the desktop after the drive is unlocked.\n[initial_session]\ncommand = \"start-cosmic\"\nuser = \"al\"\n");
+        assert_eq!(greeter_upgraded(&old).as_deref(), Some(on.as_str()));
+        // [general] signs in with Discovery's rules while it is on (greetd 0.10.3
+        // ignores the [initial_session] service), and gets its own back after.
+        let arch = "[terminal]\nvt = 1\n\n[general]\nservice = \"login\"\n\n[default_session]\ncommand = \"cosmic-greeter-start\"\nuser = \"cosmic-greeter\"\n";
+        let on = greeter_with_auto_sign_in(arch, Some("al"));
+        assert!(on.contains("[general]\n# Discovery OS: before signing in once, service was \"login\"\nservice = \"discovery-sign-in-once\"\n"), "{on}");
+        assert_eq!(greeter_with_auto_sign_in(&on, Some("al")), on);
+        assert_eq!(greeter_with_auto_sign_in(&on, None), arch);
+        assert!(on.contains("[general]") && stock_general(&greeter_with_auto_sign_in(stock, Some("al"))));
+        // A 5.2 to 5.4 setup (service only under [initial_session]) is moved over.
+        let v52 = format!("{arch}\n# Discovery OS: go straight to the desktop after the drive is unlocked.\n[initial_session]\ncommand = \"start-cosmic\"\nuser = \"al\"\nservice = \"discovery-sign-in-once\"\n");
+        assert_eq!(greeter_upgraded(&v52).as_deref(), Some(on.as_str()));
+        assert_eq!(greeter_upgraded(&on), None);
+    }
+
+    fn stock_general(on: &str) -> bool {
+        on.contains("[general]\n# Discovery OS: before signing in once, service was (none)\nservice = \"discovery-sign-in-once\"\n")
+    }
+
+    #[test]
+    fn hotspot_switch() {
+        let d = std::env::temp_dir().join(format!("discovery-policy-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("etc/discovery")).unwrap();
+        assert!(!hotspot_updates(&d));
+        set_hotspot_updates(&d, true).unwrap();
+        assert!(hotspot_updates(&d));
+        set_hotspot_updates(&d, false).unwrap();
+        assert!(!hotspot_updates(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod power_tests {
+    use super::*;
+
+    #[test]
+    fn watts_from_either_kind_of_battery() {
+        assert_eq!(watts_from(Some("12000000\n"), None, None), Some(12.0));
+        let w = watts_from(None, Some("800000"), Some("15400000")).unwrap();
+        assert!((w - 12.32).abs() < 1e-9);
+        assert_eq!(watts_from(None, Some("800000"), None), None);
+        assert_eq!(watts_from(Some("garbage"), None, None), None);
+    }
+
+    #[test]
+    fn power_saver_switch_is_on_unless_turned_off() {
+        let t = std::env::temp_dir().join(format!("discovery-power-{}", std::process::id()));
+        assert!(power_saver_auto(&t));
+        set_power_saver_auto(&t, false).unwrap();
+        assert!(!power_saver_auto(&t));
+        set_power_saver_auto(&t, true).unwrap();
+        assert!(power_saver_auto(&t));
+        let _ = fs::remove_dir_all(&t);
+    }
+}

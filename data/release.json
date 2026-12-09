@@ -1,0 +1,493 @@
+{
+  "version": "5.37",
+  "history": [
+    {
+      "version": "5.37",
+      "date": "2026-12-09",
+      "changes": [
+        "New builds come from GitHub: Ground Control › Updates shows when one is out, and Upgrade now (or discovery upgrade) downloads it, checks that it is signed with the DiscoveryOS key, and installs it. No file to download first",
+        "A build that is not signed, or whose signature or checksum does not match, is refused with a plain message and nothing changes",
+        "An upgrade file in Downloads still works the same way, and is used when GitHub cannot be reached or the file is the newer build. discovery upgrade --check only looks; --online and --offline pick one source",
+        "The source is public at github.com/myopic-menace/discoveryos, with each build's ISO and upgrade file on its Releases page"
+      ]
+    },
+    {
+      "version": "5.36",
+      "date": "2026-12-09",
+      "changes": [
+        "Updates that can't trip over themselves: calling off a waiting update never removes the version in use, a preparation cut short is cleaned up by itself, going back keeps the waiting update if the boot loader refuses, and a new version is written to the drive before it counts as ready",
+        "One odd settings file can no longer hold every update back: account files that are not plain text, and changes that have no place to go in the new version, no longer stop the switch at shutdown",
+        "A weekly update that finds the computer offline, for example just after waking, is tried again a few hours later instead of waiting a week",
+        "Ground Control: clearer messages when an update or a fix does not finish, Restart now says so when the computer cannot restart, opening it never asks for a password, and a mistyped Claude limit is no longer saved as no limit",
+        "On a Steam Deck the health check no longer flags Power Saver on battery as off"
+      ]
+    },
+    {
+      "version": "5.35",
+      "date": "2026-12-09",
+      "changes": [
+        "Mouse buttons finds the MX Master 3 for Mac, which the receiver names \"MX Master3 Mac\" with no space, so it no longer shows as not connected while in use; an MX or Pebble mouse whose name the kernel could not read is now recognised by its Logitech product id"
+      ]
+    },
+    {
+      "version": "5.34",
+      "date": "2026-12-09",
+      "changes": [
+        "The desktop no longer stays frozen for up to 90 seconds after waking from sleep or docking: Solaar now starts over a few seconds after the desktop is back, instead of from inside the wake-up itself, where it waited on the still-paused desktop"
+      ]
+    },
+    {
+      "version": "5.33",
+      "date": "2026-12-08",
+      "changes": [
+        "The name is written DiscoveryOS, with no space, everywhere: the startup menu, the unlock screens, the installer, Ground Control, the terminal, notifications and the guide",
+        "New installs name the system drive DiscoveryOS. sudo discovery fix drive-names renames an existing one (it is still found under its old name either way)"
+      ]
+    },
+    {
+      "version": "5.32",
+      "date": "2026-12-08",
+      "changes": [
+        "The installer lists the drive the computer starts from first, as Main drive, and a drive that only holds files says so with its name (for example Has files on it now (Media4T)), so it is not mistaken for the system drive",
+        "Other drives of files inside the computer are kept as they are and open in your Home folder under their own name at every startup (shown on the Ready to install page). discovery drives lists them; discovery drives open NAME and close NAME switch one",
+        "The installer names Fedora Atomic, Bazzite and other ostree systems it finds on a drive",
+        "Local AI runs on AMD Radeon (and Intel Arc) graphics cards with their own memory, through Ollama's Vulkan build",
+        "Steam Deck: the installer fills the screen, Secure Boot is not offered (the Deck's firmware has none), Power Saver no longer switches on by itself on battery (games set their own limits in Steam), and Steam opens full-screen when you sign in (discovery deck-steam off to stop it)"
+      ]
+    },
+    {
+      "version": "5.31",
+      "date": "2026-12-08",
+      "changes": [
+        "Commands from guides that change system files or the startup partition (sbctl, bootctl, mkinitcpio, locale-gen, dkms and a few more) ask once in the terminal, then run with both unlocked just for that command, with an undo copy saved first. They lock again as soon as the command finishes",
+        "When a command run with sudo fails while the system files are locked, the terminal says how to unlock them by hand",
+        "Ground Control › Updates has a Firmware row: Check and install fetches updates from the computer's maker (BIOS, battery, ports) on mains power, and they finish during the next restart. Also discovery firmware update",
+        "The health check no longer asks drives on USB about their health (SMART): some USB adapters reset when asked, and the system may be running from that drive",
+        "The LAVD scheduler is no longer switched into its power-saving mode on battery: each switch restarted it, also right after waking from sleep. Its own Auto mode already saves power when the computer is quiet",
+        "Services started by plugging things in (charger, dock, drives, mice, Android's app list) no longer give up after a burst of events",
+        "After sleep, Solaar is started over without opening a sign-in session for the account while the computer is still waking"
+      ]
+    },
+    {
+      "version": "5.30",
+      "date": "2026-12-08",
+      "changes": [
+        "Idle power for internal chips no longer touches PCIe bridges or the Intel management engine: the kernel lets those rest only where the firmware says waking them is safe, and forcing it could leave a laptop hung in sleep",
+        "When the computer didn't wake from sleep last time, Fix a problem says so with a Fix button (discovery fix sleep): it turns off Discovery's idle power for internal chips and fetches a firmware (BIOS) update when there is one",
+        "discovery power says when the last start ended while asleep",
+        "Firmware (BIOS) updates can write to the startup partition again: it is opened before the firmware updater starts, not from inside its start, and discovery read-only unlock restarts a running updater so it sees the change",
+        "A Logitech mouse switched to another computer and back over Bluetooth gets its custom buttons back by itself (Solaar starts over when it reconnects)"
+      ]
+    },
+    {
+      "version": "5.29",
+      "date": "2026-12-07",
+      "changes": [
+        "A Bluetooth mouse that arrives without its maker's ids (a Bluetooth bug on the first connection after pairing, seen with the MX Master 4) is disconnected and connected again by itself, so Solaar sees it and your mouse buttons work",
+        "discovery fix mouse does the same by hand, then starts Solaar over and puts your buttons back"
+      ]
+    },
+    {
+      "version": "5.28",
+      "date": "2026-12-07",
+      "changes": [
+        "Undo for settings: a copy of the system settings is kept from each good start. Fix a problem › Put settings back (or discovery undo settings, or the recovery menu) shows what changed since and puts back all of it or only what you pick",
+        "Back up to a USB or second drive: pick the drive once in Ground Control › Back up your files, and a full copy of your files goes there about once a day whenever it is plugged in (discovery backup)",
+        "A second look before commands that would wipe the system: dd, mkfs, wipefs and the partition tools aimed at the drive Discovery is on, and rm -r, chmod -R, chown -R or mv aimed at a whole system folder, stop and say why. Put the word really in front to run them anyway",
+        "The startup partition is read-only while you work, like the system files. Updates, pacman, Secure Boot signing and firmware updates open it by themselves",
+        "pacman asks before removing the kernel, systemd, the sign-in screen, the desktop session or the drive tools",
+        "A notice when the drive is getting full, Fix a problem › Free up space (discovery space free), and 1 GB held in reserve that is let go by itself if the drive ever fills up",
+        "The health check reads what the drive reports about itself and warns when it is wearing out; once a month, on mains power, everything on the drive is read and checked",
+        "Android apps made only for phone chips install now (a translation layer; Ground Control › Android can switch to the other one)",
+        "Copy and paste between Android and the desktop, with a switch to turn it off",
+        "Android stops by itself 10 minutes after its last app closes, and Android apps open in their own windows",
+        "Ground Control › Android: start and stop Android, pick which Android apps are in your app list (none until you pick them), remove apps, shared folders, reset",
+        "29 more apps have their own icon in Starlight and Nebula (LibreWolf, Chrome, Telegram, Slack, Bitwarden, Calibre, Bottles and others), and Nebula's app launcher is colourful too"
+      ]
+    },
+    {
+      "version": "5.27",
+      "date": "2026-12-07",
+      "changes": [
+        "Android with microG no longer shows Google Play Store, Aurora Droid and Aurora Services in your apps; older installs get a fix in Fix a problem (discovery fix android-store)",
+        "The Android app stores you picked (F-Droid, Obtainium, Aurora Store) go into Android as soon as they have downloaded",
+        "Opening an .apk file asks first whether to install it into Android",
+        "Settings › Android: share chosen folders with Android apps (off until you add one; discovery android share)"
+      ]
+    },
+    {
+      "version": "5.26",
+      "date": "2026-12-07",
+      "changes": [
+        "When the installer finds a System76 Launch keyboard, Keyboard Configurator is picked for you and set up on the system in the background (no terminal, no box)",
+        "Keyboard Configurator is one click in Change your apps, and Settings' Get it button does the same",
+        "Stremio is in the app list",
+        "Shorter names in the app list: Settings, Files, Media Player and the other COSMIC apps without the word COSMIC, plus Tweaks, Network Configurator and Keyboard Configurator",
+        "Zen on a new install really uses Discovery's settings now, and asks where to save each download"
+      ]
+    },
+    {
+      "version": "5.25",
+      "date": "2026-12-07",
+      "changes": [
+        "Settings › Mouse buttons: choose what the extra buttons of a Logitech MX Master 3, MX Master 4 or Pebble do, with a numbered picture of the mouse (discovery mouse)",
+        "Your current mouse setup is brought in as it is, Undo last save puts back the one before, and dictation can be put on any button",
+        "Logitech mice just work: Solaar starts hidden at sign-in and starts over by itself when a receiver or mouse is plugged in, connects, or the laptop wakes; Reconnect mice does it by hand",
+        "Foliate has its own icon in Starlight and Nebula",
+        "A System76 Launch keyboard works with its configurator without a password; Settings shows how to get the app when one is plugged in",
+        "aur install puts apps that need a password helper (like the Launch keyboard's configurator) on the system, and boxes no longer add their own launcher to your apps"
+      ]
+    },
+    {
+      "version": "5.24",
+      "date": "2026-12-07",
+      "changes": [
+        "When the app store's own files are damaged, app setup repairs them and tries again by itself",
+        "Fix a problem › More fixes › Repair the app store, and a Fix button when the health check finds the damage (discovery fix app-store)",
+        "Apps that could not be set up are explained in plain words on Home, instead of the raw install command"
+      ]
+    },
+    {
+      "version": "5.23",
+      "date": "2026-12-07",
+      "changes": [
+        "Dictation types what you said again: Handy now presses the paste keys with ydotool, since wtype doesn't work on COSMIC",
+        "Super + H (or a mouse button) is the dictation shortcut; Handy's own Ctrl + Alt + Space can't work on COSMIC"
+      ]
+    },
+    {
+      "version": "5.22",
+      "date": "2026-12-07",
+      "changes": [
+        "The ISO really builds again: the read-only system's two package hooks are now only put on installed systems, so the ISO build never sees them",
+        "build.sh prints the build number it is making, and stops early if a hook like this is ever put back in the ISO's hook folders"
+      ]
+    },
+    {
+      "version": "5.21",
+      "date": "2026-12-07",
+      "changes": [
+        "Moved the read-only system's package hooks to /etc/pacman.d/hooks to fix the ISO build (not enough on its own: see 5.22)",
+        "build.sh stops early, with the file's name, if a hook that would do this ever comes back"
+      ]
+    },
+    {
+      "version": "5.20",
+      "date": "2026-12-07",
+      "changes": [
+        "Zen plays video on the graphics chip, and its video codecs are put back if they go missing",
+        "Store-app updates wait for the charger, and run once a day when plugged in",
+        "Less waking in the background: the app-download timer stops when nothing is left, and idle internal chips rest",
+        "discovery power shows how well the laptop slept: time in the deepest power state and the battery used",
+        "discovery adaptive-refresh on lets the screen slow down when nothing moves (off by default, to try)"
+      ]
+    },
+    {
+      "version": "5.19",
+      "date": "2026-12-07",
+      "changes": [
+        "Personalization has Find more icon sets: Browse opens the KDE Store's icon themes, and a set you download shows up with an Add button when you come back",
+        "Borealis is out of the build again, since it was large; a computer that used it goes back to Starlight"
+      ]
+    },
+    {
+      "version": "5.18",
+      "date": "2026-12-07",
+      "changes": [
+        "Three icon sets to choose from in Personalization: Starlight (Discovery's own, still the default), Nebula (its colourful sibling) and Borealis (pearl, cyan and violet glass), beside COSMIC's",
+        "New Maps and Lutris icons in Starlight",
+        "In a terminal: discovery icons starlight, nebula, borealis or cosmic"
+      ]
+    },
+    {
+      "version": "5.17",
+      "date": "2026-12-06",
+      "changes": [
+        "Personalization can add an icon set you downloaded: Choose a file (a .tar.xz, .tar.gz or .zip from a site like the KDE Store) or a folder. It appears as its own card with the same four apps, ready to pick, and Remove takes it away again",
+        "In a terminal: discovery icons add FILE, then discovery icons NAME"
+      ]
+    },
+    {
+      "version": "5.16",
+      "date": "2026-12-06",
+      "changes": [
+        "Personalization shows the same four apps (Files, Terminal, Text Editor and Store) for both icon sets, so Discovery's and COSMIC's icons can be compared side by side"
+      ]
+    },
+    {
+      "version": "5.15",
+      "date": "2026-12-06",
+      "changes": [
+        "Three outside reviews of 5.13 were checked point by point against the source, and every finding that held up is fixed here",
+        "Startup files are now written safely to the startup partition, so the Recovery entry and the quick unlock design switch are really saved",
+        "System files go back to read-only after pacman finishes, an interrupted shutdown update can no longer remove the running version, and a cancelled upgrade keeps its download",
+        "Switches you set (hotspot updates, Power Saver on battery, AppArmor) survive a system update",
+        "Power Saver on battery recognises USB-C chargers properly and remembers your plugged-in choice",
+        "The installer checks the drive again right before erasing, keeps another system's startup menu settings on a shared drive, and Try again goes back to a fresh look at the drives",
+        "Fix startup files (from the USB stick) finds the system on every drive layout and signs the startup files when Secure Boot keys exist",
+        "Privacy: a Wi-Fi password never reaches the logs, and bug reports hide keys, passwords and short user names",
+        "File history notices every change to a file and never removes the newest copy to make room",
+        "Ground Control: older versions are folded, Personalization shows COSMIC's icons too, AI helpers is shorter with the detail folded, and folders are chosen in a file window instead of pasted. Bring a file back opens the list in a terminal",
+        "Zen's right-click menu is shorter (discovery zen-menu full brings everything back)",
+        "The unlock screen's keyboard label is redrawn from your real layout at every upgrade",
+        "The Pisces wallpaper is retired; a desktop that used it gets Aurora",
+        "Weekly updates catch up after a missed week, and big offline library downloads wait while on a hotspot"
+      ]
+    },
+    {
+      "version": "5.14",
+      "date": "2026-12-06",
+      "changes": [
+        "A calmer Ground Control: Home has four tiles and one Fix a problem link, and Fix and go back is now Fix a problem, with anything wrong first, three usual fixes, and the rare fixes and every check folded away",
+        "Personalization: a new page for the unlock screen and the icons, with buttons that open COSMIC Settings at Wallpaper and Appearance. Settings is now only sign-in and protection",
+        "The responsive scheduler switch moved to Fix a problem, More fixes: it stays on, and is there only to test a game that stutters",
+        "Check for updates also looks in Downloads for a newer DiscoveryOS upgrade and offers Upgrade now",
+        "The health check notices Steam installed twice (the system one and a store copy) and its Fix removes the store copy, keeping its data",
+        "Installer and Change your apps: Android offers microG (the default), Google Play or neither, plus F-Droid, Aurora Store and Obtainium; Accessibility has real choices (screen reader at sign-in, magnifier, bigger controls, mono sound); Games is no longer marked Suggested; Nova Music is in Music and video",
+        "The Orca screen reader is on every computer and on the USB stick",
+        "New icons in the same calm glass: Zen, Terminal and Files redrawn so they tell apart from a distance, plus Clocks, Signal, Sound Recorder, Logs, Notes and Boxes, and every folder, the trash, file types and devices",
+        "Handy's panel icon is white like the others, and Print Settings uses the new printer icon"
+      ]
+    },
+    {
+      "version": "5.13",
+      "date": "2026-12-06",
+      "changes": [
+        "Firefox, Brave, Thunderbird, GIMP, Inkscape, Lutris, Blender, Discord, Krita, Grayjay and Obsidian have new icons in the same calm glass as the rest, so every app icon now shares one look"
+      ]
+    },
+    {
+      "version": "5.12",
+      "date": "2026-12-06",
+      "changes": [
+        "Power Saver on battery: unplug and the laptop switches to Power Saver (and the scheduler saves power too); plug in and your usual profile comes back. To use another profile while unplugged, pick it in the panel's battery menu; 'discovery power-saver off' turns the automatic switch off",
+        "discovery power: battery draw and time left, screen brightness, memory and the busiest programs right now",
+        "Zen unloads tabs left alone for half an hour or when memory runs short, saves its tabs less often, and can tell when the laptop is on battery. Compressed memory is used more willingly so apps rarely stall",
+        "New app icons: about 80 redrawn in one design language (calm lavender glass, dark working parts, one lit mint part), all the same size with one shared shadow. A few brand icons keep their old pictures for now",
+        "The Icons switch in Ground Control shows the icons COSMIC is really using, and new accounts start on Discovery's icons properly",
+        "Dictation (Handy) has its own icon",
+        "Manage Printing really leaves the app drawer now; Print Settings stays",
+        "When Update Now in Ground Control stops, what it printed is kept in ~/.local/state/discovery/ground-control-update.log"
+      ]
+    },
+    {
+      "version": "5.11",
+      "date": "2026-12-06",
+      "changes": [
+        "Softer app icons: the ones that were strong electric blue now have pastel glass colours drifting from mint to lavender and rose, in the style of Calculator and Text Editor",
+        "New icons: folders are drawn closed with a clear picture on the front (Desktop, Templates and plain folders are no longer grey), and about 20 more file types have their own icon, ebooks included. The app drawer's icon is brighter",
+        "The Icons choice in Ground Control now changes the panel and app library too",
+        "Ground Control's Home page shows apps still downloading and anything that failed; in Change your apps, things still downloading stay switched on",
+        "AI helpers shows Local AI as downloading until it's ready, then Open. Claude Code, Codex and Gemini CLI get an Open button that starts them in a terminal",
+        "Aurora is the default wallpaper again; Aurora Lights, Deep Field, Ground Station and Night Ocean are gone, and a desktop that used one gets Aurora",
+        "The Glass unlock screen is retired; anyone using it gets Orbit",
+        "The tour fills the window, the cards in Settings and Fix and go back are all the same size, and the moon on Home sits in a gap in its ring",
+        "The guide opens dark from edge to edge, and Gscriptor and Manage Printing (Print Settings does the same) are no longer in the app drawer"
+      ]
+    },
+    {
+      "version": "5.10",
+      "date": "2026-12-05",
+      "changes": [
+        "New Dart cursors: a tailless arrowhead in the Aurora colours, a small Dart with a satellite for links, and the Orbit mark turning while busy. They are everyone's cursor after the upgrade and a restart",
+        "New installs start Zen the Discovery way: compact mode with both bars hidden until you point at them, a slim sidebar with the address bar on top, the bookmarks bar on new tabs, no Glance previews, and two spaces, Personal and Work, with uBlock Origin already installed",
+        "Six new wallpapers join Discovery's own: Aurora (the new default for new accounts), Einstein Ring, Glacier Hollow, Ground Station, Midnight Pools and Pisces. COSMIC's stock wallpapers are gone",
+        "Report a bug, once an AI is set up: say what went wrong in Get help (or discovery bug \"...\"), and Discovery gathers the matching logs, removes your personal details on the laptop, has the AI write a short report and saves it in Downloads",
+        "Dictation, a new choice under AI assistants in Change your apps: Handy turns speech into typing on this computer. Super + H starts and stops it (also discovery dictate, ready for a mouse button)",
+        "Ground Control's app icon is the one from the Discovery icon set, also with COSMIC's icons"
+      ]
+    },
+    {
+      "version": "5.9",
+      "date": "2026-12-05",
+      "changes": [
+        "Discovery's own icons: 117 icons made for DiscoveryOS for apps, folders, drives and files, as the Discovery icon theme. Apps it has no icon for keep COSMIC's",
+        "New installs use them from the start, and an upgrade switches to them once (unless you had already chosen other icons). Switch between Discovery and COSMIC in Ground Control (Settings, Icons), COSMIC Settings (Appearance) or with discovery icons cosmic",
+        "The icon picker only offers Discovery and COSMIC: the other themes packages bring along stay installed as fallbacks but are hidden",
+        "Ground Control's tools (Check this computer, Undo, Go back, Repair the startup menu, Install Android app, Local AI) have their own icons"
+      ]
+    },
+    {
+      "version": "5.8",
+      "date": "2026-12-05",
+      "changes": [
+        "Claude helpers, off until you add your own Claude API key: in Ground Control (AI helpers) or with discovery ask setup. The key stays in your home folder, readable only by you",
+        "discovery ask answers questions about the laptop in a few plain lines, with commands to copy. Pipe confusing output into it, use --last for the command that just failed, --think for a hard question, --local to ask Local AI, and discovery ask more to follow up. It never runs anything",
+        "Explain this: failed health checks and a failed update get a button that says what happened, whether anything is broken, and the next step",
+        "The AI helpers page shows Local AI and Claude side by side: choose who answers (always Claude, always Local AI, or Local AI when plugged in), set a monthly limit, and ask from there",
+        "The launcher answers too: press Super, type ask and your question, then Enter. It only asks when you press Enter",
+        "Updates name apps plainly (Zen, not app/app.zen_browser.zen/x86_64/stable) and no longer show flatpak's search-path note"
+      ]
+    },
+    {
+      "version": "5.7",
+      "date": "2026-12-05",
+      "changes": [
+        "Ground Control is redesigned: a side bar of pages and a Home page with a health ring and tiles for updates, protection, file history, dev boxes, Local AI and your apps",
+        "Updates happen inside Ground Control: check, watch the update being prepared with its steps and percentage, then restart now or later. The separate Discovery Update app is gone from the app drawer",
+        "The Updates page lists the system versions kept on the computer, with Go back to this, and has switches for the weekly update (new: discovery weekly-updates on or off) and for using a phone hotspot",
+        "The welcome tour is illustrated and animated: an aurora night with a rocket and telescope, then the panel, tiling, the app store, updates and Ground Control's helpers",
+        "Ground Control has its own app icon, the Dish",
+        "New installs start with focus follows cursor on: a window takes the keyboard when the pointer moves into it",
+        "Your home folder is tidier: the upgrade moves Discovery's own logs and backups into a hidden folder (~/.local/state/discovery) and hides paru-bin and Projects in Files. Nothing is deleted, and Ctrl+H shows them"
+      ]
+    },
+    {
+      "version": "5.6",
+      "date": "2026-12-05",
+      "changes": [
+        "Updates and upgrades show a progress screen: each step ticks off with its time, and a bar with a percentage shows the download in megabytes and the install package by package",
+        "No more questions that answer themselves during an upgrade: the package manager's own Proceed? line is gone, and keys typed while it works are no longer run as a command afterwards",
+        "Switching the unlock screen in Ground Control takes a second instead of rebuilding the startup image (after the first restart into 5.6)",
+        "Play it opens straight away: a short full-screen video of each design being typed into and unlocking",
+        "Koi draws in more smoothly: the whole outline appears faintly, then brightens to white while the koi fill in",
+        "Typing sudo pacman -S with an app that is only in the AUR now tells you the aur install command"
+      ]
+    },
+    {
+      "version": "5.5",
+      "date": "2026-12-04",
+      "changes": [
+        "The Lock Screen button in the power menu works when you sign in once. Upgrading fixes it at the first restart, and Ground Control's health check now warns if the desktop is ever registered as a text console",
+        "Koi is rebuilt as approved: only stars at first, each key draws a few of them home, and the two koi appear only once the drive has really unlocked",
+        "Apps from the AUR go in their own Arch box: type aur install and the app's name (paru and yay work too) and it shows up in your apps. A driver or system service is installed on the system instead, after asking, and discovery undo takes it back",
+        "Play it in Ground Control shows an unlock screen design for real, full size, without restarting",
+        "Install DiscoveryOS stays in your apps as a demonstration that never touches a drive, and upgrades keep your keyboard name on the unlock screen",
+        "A new terminal logo: a comet among stars, in nine colours, when you run fastfetch",
+        "Sturdier: plain sudo pacman works with read-only system files, upgrades always rebuild the startup image with their new files, big offline library downloads check for room first and stop if they stall, and the installer's drive step can no longer get stuck on a failing drive"
+      ]
+    },
+    {
+      "version": "5.4",
+      "date": "2026-12-04",
+      "changes": [
+        "Change apps and use cases in Ground Control has a Use cases tab, the same as the installer's: add AI assistants, games, developer tools and the rest to a computer that is already installed",
+        "Ground Control shows a picture of each unlock screen design, so you can see them before picking one",
+        "The Install DiscoveryOS launcher no longer comes back on installed computers after an upgrade"
+      ]
+    },
+    {
+      "version": "5.3",
+      "date": "2026-12-04",
+      "changes": [
+        "A new unlock screen design, Koi: two koi, ink and pearl, curled together in a night sky. Pick it in Ground Control's Settings; Orbit stays the default",
+        "The installer asks about use cases before apps, and every use case starts off. New ones: Accessibility, Music and video production, Sharing and home server, and 3D printing. Developer tools offer VS Code, Neovim, Vim and Emacs, AI assistants add Claude Code, Codex and Gemini CLI, and the offline library downloads Wikipedia, the Arch Wiki, iFixit and more",
+        "Calmer installer screens: a smaller keyboard row, only Erase or Install next to Windows up front (with Windows 10 or 11 named), a shorter drive lock note, extra protection folded away, and a simpler app picker",
+        "Ground Control has a Local AI card for the folders it may look in and where models are kept, so the installer no longer asks"
+      ]
+    },
+    {
+      "version": "5.2",
+      "date": "2026-12-04",
+      "changes": [
+        "The lock button in the panel works when you sign in once: the desktop now counts as a desktop rather than a text console, so locking and automatic locking work too",
+        "The 2026 Steam Controller works everywhere, sticks included, with native or Flatpak Steam",
+        "Leaner: print-to-PDF is gone (apps save as PDF themselves), Document Scanner moved to the app list, Chinese, Japanese and Korean fonts come only with those languages, and the Flathub check stops once Flathub is ready"
+      ]
+    },
+    {
+      "version": "5.1",
+      "date": "2026-12-04",
+      "changes": [
+        "AppArmor guards the services that answer other devices on the network (printer discovery and the hotspot's address service), and quietly notes what other programs do without ever blocking them. Apps, games, Steam and Flatpaks are not limited",
+        "It turns on with the next update, in a new version the computer can go back from by itself. Ground Control's Settings has a switch, and 'discovery apparmor' shows how it stands"
+      ]
+    },
+    {
+      "version": "5",
+      "date": "2026-12-04",
+      "changes": [
+        "The Welcome app is now Ground Control, the place to look after the computer for as long as you have it",
+        "If an update does not start and the computer goes back, Ground Control opens with a banner that says so, with three clear choices: keep using this version, try the update again, or save a report. The same update is not tried again by itself",
+        "System files are read-only while you work, so a script or a mistyped command cannot change them. Updates, Discovery commands and pacman unlock them only while they work. Settings in /etc stay writable. 'discovery read-only' shows or changes this",
+        "Dev boxes: type 'ubuntu', 'debian' or 'fedora' for a terminal in that Linux, or paste an apt or dnf command and say yes. Boxes are made, kept up to date and removed by themselves, and apps installed in them show up in your apps",
+        "Reset to how it was installed is in Ground Control's Tools card",
+        "Fixes from a full code check: apps added during first setup are no longer lost, mistyped app names are refused, firmware updates wait for the charger instead of being skipped, clean-up never removes a fallback version when the record is damaged, and Secure Boot and Repair sign everything they change"
+      ]
+    },
+    {
+      "version": "4.2",
+      "date": "2026-12-04",
+      "changes": [
+        "fastfetch shows the DiscoveryOS logo",
+        "Drives carry the DiscoveryOS name: the installer USB shows as DISCOVERY_INSTALL, and new installs name their partitions DiscoveryOS. 'discovery fix drive-names' renames an existing install",
+        "Flathub is ready in the COSMIC Store out of the box, and is put back by itself if it goes missing",
+        "\"DiscoveryOS: Recovery\" in the startup menu opens a recovery menu before the desktop: go back, undo, check, repair the startup menu or sign in at a command line. The Welcome app's Tools card can restart straight into it",
+        "Upgrades can bring in new packages; fastfetch arrives this way"
+      ]
+    },
+    {
+      "version": "4.1",
+      "date": "2026-12-04",
+      "changes": [
+        "Go back, Undo, Check this computer and Repair the startup menu moved out of the app drawer into a Tools card in the Welcome app",
+        "The unlock screen no longer flashes up while the computer shuts down or restarts"
+      ]
+    },
+    {
+      "version": "4",
+      "date": "2026-12-04",
+      "changes": [
+        "Welcome to DiscoveryOS is now the place to look after the computer: a short tour, a health check in plain words, one-tap fixes, update status and settings switches",
+        "A change log in the Welcome app shows what changed in every build",
+        "'discovery about' gives the full build number (3.1, 3.2, 4) and 'discovery about --all' lists every build",
+        "'discovery upgrade' brings a downloaded upgrade into a new system version, with no reinstall",
+        "'discovery fix' repairs the USB drive wait and a missing startup menu entry",
+        "The health check runs by itself after startup and every few hours, so the Welcome app shows it without a password",
+        "Go back, Undo, Check this computer and Repair the startup menu are in the app launcher",
+        "The guide is on the computer and opens from the Welcome app, even offline",
+        "Wi-Fi uses a different, stable hardware address for each network, so networks cannot follow the computer from place to place"
+      ]
+    },
+    {
+      "version": "3.2",
+      "date": "2026-12-03",
+      "changes": [
+        "The unlock screen's comets are faster and lighter, so they keep up with fast typing"
+      ]
+    },
+    {
+      "version": "3.1",
+      "date": "2026-12-03",
+      "changes": [
+        "Installs on a USB drive no longer wait 30 seconds at the unlock screen"
+      ]
+    },
+    {
+      "version": "3",
+      "changes": [
+        "Install next to Windows, into unused space, in place of one partition, or with partitions set up by hand",
+        "A before-and-after picture of the drive on the last step, and no more tick box to confirm",
+        "Repair mode on the USB stick: start an earlier build, fix the startup menu, rescue files",
+        "Wi-Fi and phone tethering from inside the installer; the time zone is found for you",
+        "Checks before you start, with the charger warning only when really on battery",
+        "Found in this computer: graphics, firmware updates, and NVIDIA's driver when the card supports it",
+        "Local AI extra: Ollama and Open WebUI, with voice and access to folders you choose",
+        "A welcome window after the first sign-in: add apps, remote help, what's new",
+        "Livelier dots on the unlock screen, and the drive unlocks in about a second",
+        "COSMIC Calculator, terminal colours, tiling on by default, one bottom panel",
+        "Solaar installs as a regular package so that it finds your mouse"
+      ]
+    },
+    {
+      "version": "2",
+      "changes": [
+        "A copy before every pacman change, and 'discovery undo'",
+        "Secure Boot with this computer's own keys, and PIN unlock with the security chip",
+        "Weekly background updates, on mains power and off the phone hotspot",
+        "Up to five kept versions, plus Original, Checkpoint and pinned versions",
+        "zram and the LAVD scheduler; mild kernel hardening",
+        "'discovery added' and 'discovery reset'; a signed ISO"
+      ]
+    },
+    {
+      "version": "1",
+      "changes": [
+        "Each version is its own snapshot; updates are prepared in a copy and used at the next restart",
+        "A version that fails to start three times is abandoned for the one before it",
+        "Packages from one dated copy of Arch, three days behind",
+        "Hourly copies of your home folder for a week, and 'discovery restore'"
+      ]
+    }
+  ]
+}

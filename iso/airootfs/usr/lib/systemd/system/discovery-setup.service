@@ -1,0 +1,11 @@
+[Unit]
+Description=DiscoveryOS: download the apps and extras that were picked
+ConditionPathExists=/var/lib/discovery/setup-queue.json
+After=network-online.target NetworkManager.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery apps --run
+TimeoutStartSec=infinity
+Nice=5

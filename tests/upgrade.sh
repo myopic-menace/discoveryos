@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Rehearses an upgrade file (tools/make-upgrade.sh) on a pretend DiscoveryOS:
+# stand-ins for discovery, sudo and systemctl, and folders in /tmp for the
+# drive. Checks that upgrade.sh and 'discovery upgrade' find, check, unpack
+# and apply it, and refuse a damaged one. Run as yourself (not root):
+#     bash tests/upgrade.sh out/discovery-upgrade-buildN.tar.gz target/release/discovery
+# shellcheck disable=SC2016,SC2034  # checks are strings evaluated later
+set -euo pipefail
+UPGRADE="$(realpath "${1:?the upgrade file}")"
+DISCOVERY_BIN="$(realpath "${2:?the discovery program}")"
+[ "$(id -u)" != 0 ] || { echo "run this as a normal user"; exit 2; }
+
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin" "$T/top/@sys/20261201.100000" "$T/state" "$T/home/Downloads"
+pass=0; fail=0
+check() { if eval "$2"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "  FAILED: $1"; fi; }
+
+# A computer on build 3.2.
+printf 'ID=discovery\nNAME="DiscoveryOS"\n' > "$T/os-release"
+echo "initrd=x root=/dev/mapper/discovery rootflags=subvol=@sys/20261201.100000 rw" > "$T/cmdline"
+echo '{"version": "3", "built": "2026.12.03", "changes": ["a"]}' > "$T/release.json"
+echo '{"versions": []}' > "$T/state/state.json"
+
+cat > "$T/bin/sudo" <<'EOF'
+#!/bin/bash
+[ "$1" = -v ] && exit 0
+exec "$@"
+EOF
+cat > "$T/bin/systemctl" <<'EOF'
+#!/bin/bash
+echo "$*" >> "$TESTDIR/systemctl.log"
+EOF
+cat > "$T/bin/discovery" <<'EOF'
+#!/bin/bash
+# Stand-in: 'update --add FILE' unpacks into a new version and marks it waiting.
+case "$1 $2" in
+    "help "*) echo "  discovery update --add FILE    Also unpack a newer set of DiscoveryOS files" ;;
+    "update --add")
+        new=20261204.120000
+        mkdir -p "$DISCOVERY_TOP/@sys/$new"
+        cp -a "$DISCOVERY_TOP/@sys/20261201.100000/." "$DISCOVERY_TOP/@sys/$new/"
+        tar --no-same-owner -xf "$3" -C "$DISCOVERY_TOP/@sys/$new"
+        echo "{\"versions\": [], \"staged\": \"$new\"}" > "$DISCOVERY_STATE/state.json" ;;
+esac
+EOF
+chmod +x "$T/bin/"*
+LIST="$(cd "$(dirname "$0")/.." && pwd)/tools/upgrade-etc.txt"
+export TESTDIR="$T" HOME="$T/home" PATH="$T/bin:$PATH" DISCOVERY_TOP="$T/top" DISCOVERY_STATE="$T/state" \
+    DISCOVERY_OS_RELEASE="$T/os-release" DISCOVERY_CMDLINE="$T/cmdline" DISCOVERY_RELEASE="$T/release.json" \
+    DISCOVERY_TEST_OFFLINE_OK=1 DISCOVERY_TEST_USE_INSTALLED=1 DISCOVERY_RELEASES_URL=http://127.0.0.1:9/no-github
+
+echo "1. The upgrade file"
+mkdir "$T/x"
+tar -xzf "$UPGRADE" -C "$T/x"
+dir="$(find "$T/x" -name upgrade.sh -printf '%h\n' | head -1)"
+B="$(tar -xOf "$dir/overlay.tar" usr/share/discovery/release.json | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' | head -n1)"
+check "it holds upgrade.sh, overlay.tar and checksums" '[ -f "$dir/overlay.tar" ] && [ -f "$dir/SHA256SUMS" ]'
+check "the checksums match" '(cd "$dir" && sha256sum --quiet -c SHA256SUMS)'
+tar -tvf "$dir/overlay.tar" > "$T/long"; tar -tf "$dir/overlay.tar" > "$T/names"
+check "the programs are inside" 'grep -qx usr/bin/discovery "$T/names" && grep -qx usr/bin/discovery-installer "$T/names"'
+check "no folders, only files (folders keep their owners)" '! grep -q "^d" "$T/long"'
+check "no /etc file outside the list" '[ -z "$(grep ^etc/ "$T/names" | grep -vxFf <(grep -v "^#" "$LIST"))" ]'
+
+echo "2. A dry run changes nothing"
+bash "$dir/upgrade.sh" --dry-run > "$T/dry.log" 2>&1 || { cat "$T/dry.log"; false; }
+check "it names the build" 'grep -q "Build $B" "$T/dry.log"'
+check "nothing was prepared" '[ ! -d "$T/top/@sys/20261204.120000" ]'
+
+echo "3. The real thing, through 'discovery upgrade'"
+cp "$UPGRADE" "$T/home/Downloads/"
+"$DISCOVERY_BIN" upgrade --yes > "$T/run.log" 2>&1 || { cat "$T/run.log"; false; }
+N="$T/top/@sys/20261204.120000"
+check "a new version was prepared" '[ -x "$N/usr/bin/discovery" ]'
+check "it carries the new build with the build day" 'grep -q "\"version\": \"$B\", \"built\":" "$N/usr/share/discovery/release.json"'
+check "the guide is on it" '[ -s "$N/usr/share/doc/discovery/guide.html" ]'
+check "new packages were offered to it" 'grep -q "fastfetch" "$T/run.log"'
+check "new services were switched on in it" 'grep -q -- "--root=$N enable discovery-doctor.timer" "$T/systemctl.log"'
+check "the running version was not touched" '[ ! -e "$T/top/@sys/20261201.100000/usr/bin/discovery" ]'
+check "the download was removed afterwards" '[ -z "$(ls "$T/home/Downloads")" ]'
+check "the unpacked copy was cleaned up" '[ -z "$(ls -d /tmp/discovery-upgrade.* 2>/dev/null | xargs -r -n1 sh -c "[ -O \"\$0\" ] && echo \$0")" ]'
+
+echo "4. Already on that build"
+echo "{\"version\": \"$B\"}" > "$T/release.json"
+echo '{"versions": []}' > "$T/state/state.json"
+bash "$dir/upgrade.sh" --yes > "$T/again.log" 2>&1
+check "says nothing to do" 'grep -q "already on build $B" "$T/again.log"'
+
+echo "5. A damaged download is refused"
+echo '{"version": "3"}' > "$T/release.json"
+cp "$UPGRADE" "$T/home/Downloads/broken.tar.gz"
+mkdir "$T/y"; tar -xzf "$UPGRADE" -C "$T/y"
+d2="$(find "$T/y" -name upgrade.sh -printf '%h\n' | head -1)"
+printf 'x' >> "$d2/overlay.tar"
+tar -czf "$T/home/Downloads/discovery-upgrade-build9.tar.gz" -C "$T/y" "$(basename "$d2")"
+if "$DISCOVERY_BIN" upgrade "$T/home/Downloads/discovery-upgrade-build9.tar.gz" > "$T/bad.log" 2>&1; then r=0; else r=1; fi
+check "it stops" '[ "$r" = 1 ] && grep -q "damaged" "$T/bad.log"'
+check "and keeps the file to look at" '[ -f "$T/home/Downloads/discovery-upgrade-build9.tar.gz" ]'
+
+echo "6. The one-line command for computers on build 3 (no 'discovery upgrade' yet)"
+rm -rf "$T/top/@sys/20261204.120000" "$T/home/Downloads/"*
+echo '{"versions": []}' > "$T/state/state.json"
+cp "$UPGRADE" "$T/home/Downloads/$(basename "$UPGRADE" .tar.gz) (1).tar.gz"
+b="$(basename "$UPGRADE" .tar.gz)"; b="${b#discovery-upgrade-}"
+one="f=\$(ls -t ~/Downloads/discovery-upgrade-$b*.tar.gz | head -n1) && d=\$(mktemp -d) && tar -xzf \"\$f\" -C \"\$d\" && bash \"\$d\"/discovery-upgrade-$b/upgrade.sh --yes && rm -rf \"\$d\" \"\$f\""
+bash -c "$one" > "$T/one.log" 2>&1 || { cat "$T/one.log"; false; }
+check "it prepared the new version" '[ -x "$T/top/@sys/20261204.120000/usr/bin/discovery" ]'
+check "and removed the download, even with a space in its name" '[ -z "$(ls "$T/home/Downloads")" ]'
+
+echo
+if [ "$fail" = 0 ]; then echo "All $pass checks passed."; else echo "$fail of $((pass + fail)) checks failed."; exit 1; fi

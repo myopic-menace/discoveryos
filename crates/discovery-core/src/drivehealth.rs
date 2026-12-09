@@ -1,0 +1,265 @@
+//! Is the drive itself wearing out? (build 5.28)
+//!
+//! Three things are read, none of which writes to the drive:
+//! - what the drive says about itself (SMART, through `smartctl`),
+//! - the errors Btrfs has counted on it (`btrfs device stats`),
+//! - a monthly read-through of everything on it that compares each block
+//!   with its checksum (`btrfs scrub`), on mains power only.
+//! The health check turns them into plain lines; a failing drive also
+//! raises a notice, because that is the moment to make a backup.
+
+use crate::health::Check;
+use crate::layout::Layout;
+use crate::util::{self, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// What a drive reports about itself. Every field may be missing: USB
+/// adapters often pass nothing through.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Smart {
+    pub passed: Option<bool>,
+    /// NVMe: percent of the rated life used (can pass 100).
+    pub used_percent: Option<u64>,
+    pub spare: Option<u64>,
+    pub spare_threshold: Option<u64>,
+    pub critical_warning: Option<u64>,
+    pub media_errors: Option<u64>,
+    /// SATA: sectors moved aside, and sectors waiting to be.
+    pub reallocated: Option<u64>,
+    pub pending: Option<u64>,
+}
+
+impl Smart {
+    pub fn knows_anything(&self) -> bool {
+        *self != Smart::default()
+    }
+}
+
+/// Read `smartctl --json -H -A DEVICE` output.
+pub fn parse_smart(json: &str) -> Smart {
+    let Ok(v) = serde_json::from_str::<Value>(json) else {
+        return Smart::default();
+    };
+    let n = |x: &Value| x.as_u64();
+    let nv = &v["nvme_smart_health_information_log"];
+    let attr = |id: u64| v["ata_smart_attributes"]["table"].as_array().and_then(|t| t.iter().find(|a| a["id"].as_u64() == Some(id))).and_then(|a| a["raw"]["value"].as_u64());
+    Smart {
+        passed: v["smart_status"]["passed"].as_bool(),
+        used_percent: n(&nv["percentage_used"]),
+        spare: n(&nv["available_spare"]),
+        spare_threshold: n(&nv["available_spare_threshold"]),
+        critical_warning: n(&nv["critical_warning"]),
+        media_errors: n(&nv["media_errors"]),
+        reallocated: attr(5),
+        pending: attr(197),
+    }
+}
+
+/// A plain health-check line for what the drive reports, or None when it
+/// reports nothing.
+pub fn smart_check(s: &Smart) -> Option<Check> {
+    if !s.knows_anything() {
+        return None;
+    }
+    let backup = "Copy what matters to another drive now ('discovery backup'), then plan to replace this one.";
+    if s.passed == Some(false) {
+        return Some(Check::problem("The drive reports that it is failing", backup));
+    }
+    if s.critical_warning.unwrap_or(0) != 0 {
+        return Some(Check::problem("The drive is raising a warning about itself", backup));
+    }
+    if let (Some(a), Some(t)) = (s.spare, s.spare_threshold) {
+        if a <= t {
+            return Some(Check::problem(format!("The drive has almost no spare room left for worn-out parts ({a}% left)"), backup));
+        }
+    }
+    if s.pending.unwrap_or(0) > 0 {
+        return Some(Check::problem(format!("The drive has {} spots it can no longer read reliably", s.pending.unwrap_or(0)), backup));
+    }
+    if s.media_errors.unwrap_or(0) > 0 {
+        return Some(Check::problem(format!("The drive has reported {} errors reading or writing data", s.media_errors.unwrap_or(0)), backup));
+    }
+    if s.reallocated.unwrap_or(0) > 100 {
+        return Some(Check::problem(format!("The drive has set aside {} worn-out spots", s.reallocated.unwrap_or(0)), backup));
+    }
+    if let Some(u) = s.used_percent.filter(|u| *u >= 90) {
+        return Some(Check::note(format!("The drive has used {u}% of the writing it was built for"), "It can keep working for a long time yet, but keep a backup on another drive ('discovery backup')."));
+    }
+    if s.reallocated.unwrap_or(0) > 0 {
+        return Some(Check::note(format!("The drive has set aside {} worn-out spots", s.reallocated.unwrap_or(0)), "A few are normal on an older drive. If the number grows, keep a backup and plan to replace it."));
+    }
+    Some(Check::good(match s.used_percent {
+        Some(u) => format!("The drive reports that it is healthy ({u}% of its rated life used)"),
+        None => "The drive reports that it is healthy".to_string(),
+    }))
+}
+
+/// True when a drive is attached through USB (an adapter, a dock or a
+/// Framework Storage Expansion Card), from where its /sys entry sits.
+pub fn on_usb(disk: &str) -> bool {
+    let name = disk.rsplit('/').next().unwrap_or(disk);
+    std::fs::canonicalize(format!("/sys/class/block/{name}")).map(|p| sys_path_is_usb(&p.to_string_lossy())).unwrap_or(false)
+}
+
+fn sys_path_is_usb(path: &str) -> bool {
+    path.split('/').any(|c| c.starts_with("usb") && c[3..].chars().all(|ch| ch.is_ascii_digit()) && c.len() > 3)
+}
+
+/// Ask a drive about itself. Never asks a drive on USB (build 5.31): even
+/// smartctl's automatic choice sends adapter commands that some USB bridges
+/// answer by resetting, and the system may be running from that drive.
+/// Never tries vendor-specific USB adapter modes either.
+pub fn read_smart(disk: &str) -> Smart {
+    if !util::have("smartctl") || on_usb(disk) {
+        return Smart::default();
+    }
+    util::run(&["smartctl", "--json", "-n", "standby", "-H", "-A", disk]).map(|o| parse_smart(&o.out)).unwrap_or_default()
+}
+
+/// The sum of the error counters in `btrfs device stats` output.
+pub fn btrfs_errors(stats: &str) -> u64 {
+    stats.lines().filter(|l| l.contains("_errs")).filter_map(|l| l.split_whitespace().last()?.parse::<u64>().ok()).sum()
+}
+
+/// The result of the last read-through.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Scrub {
+    pub when: i64,
+    /// False when it was stopped or could not run.
+    pub finished: bool,
+    pub corrected: u64,
+    pub uncorrectable: u64,
+}
+
+/// Read `btrfs scrub status -R` (raw counters) or the plain summary.
+pub fn parse_scrub(status: &str, when: i64) -> Scrub {
+    let num = |key: &str| status.lines().find_map(|l| l.trim().strip_prefix(key).map(|v| v.trim_start_matches(':').trim())).and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse::<u64>().ok());
+    let finished = status.lines().any(|l| l.trim().starts_with("Status:") && l.contains("finished"));
+    Scrub { when, finished, corrected: num("corrected_errors").unwrap_or(0), uncorrectable: num("uncorrectable_errors").unwrap_or(0) }
+}
+
+pub fn scrub_file(l: &Layout) -> std::path::PathBuf {
+    l.state.join("scrub.json")
+}
+
+pub fn last_scrub(l: &Layout) -> Option<Scrub> {
+    serde_json::from_str(&util::read_opt(&scrub_file(l))?).ok()
+}
+
+/// Is a read-through due? Monthly, and sooner after one that did not finish.
+pub fn scrub_due(last: Option<&Scrub>, now: i64) -> bool {
+    match last {
+        None => true,
+        Some(s) if !s.finished => now - s.when > 86_400,
+        Some(s) => now - s.when > 30 * 86_400,
+    }
+}
+
+/// Read everything on the system drive once and note the result.
+pub fn scrub(l: &Layout, at: &str) -> Result<Scrub> {
+    // -B: wait for it; -d: per device; idle I/O so the desktop never notices.
+    let run = util::run(&["btrfs", "scrub", "start", "-B", "-c", "3", at])?;
+    let status = util::run(&["btrfs", "scrub", "status", "-R", at]).map(|o| o.out).unwrap_or_default();
+    let mut s = parse_scrub(&status, util::now_unix());
+    // Exit code 3 means it finished and found errors that could not be corrected.
+    s.finished = s.finished || run.code == 0 || run.code == 3;
+    let _ = std::fs::create_dir_all(&l.state);
+    util::write_atomic(&scrub_file(l), serde_json::to_string(&s)?.as_bytes(), 0o644)?;
+    Ok(s)
+}
+
+pub fn scrub_check(s: &Scrub) -> Option<Check> {
+    if !s.finished {
+        return None;
+    }
+    let day = util::fmt_time(s.when, "%-d %B", true);
+    Some(if s.uncorrectable > 0 {
+        Check::problem(
+            format!("{} damaged spots were found in files on the drive ({day})", s.uncorrectable),
+            "The damaged files are named in the system log (journalctl -k | grep -i checksum). Bring them back with 'discovery restore FILE' or from a backup. This is often an early sign that the drive is failing.",
+        )
+    } else if s.corrected > 0 {
+        Check::note(format!("{} damaged spots on the drive were found and repaired ({day})", s.corrected), "Nothing was lost. If this keeps happening the drive is wearing out: keep a backup on another drive.")
+    } else {
+        Check::good(format!("Everything on the drive was read and checked on {day}: no errors"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::health::Level;
+
+    #[test]
+    fn reads_an_nvme_drive() {
+        let j = r#"{"smart_status":{"passed":true},"nvme_smart_health_information_log":{"critical_warning":0,"available_spare":100,"available_spare_threshold":10,"percentage_used":3,"media_errors":0}}"#;
+        let s = parse_smart(j);
+        assert_eq!((s.passed, s.used_percent, s.spare, s.spare_threshold), (Some(true), Some(3), Some(100), Some(10)));
+        let c = smart_check(&s).unwrap();
+        assert_eq!(c.level, Level::Good);
+        assert!(c.title.contains("3%"));
+    }
+
+    #[test]
+    fn a_failing_or_worn_drive_is_called_out() {
+        let failing = parse_smart(r#"{"smart_status":{"passed":false}}"#);
+        assert_eq!(smart_check(&failing).unwrap().level, Level::Problem);
+        let no_spare = Smart { passed: Some(true), spare: Some(5), spare_threshold: Some(10), ..Default::default() };
+        assert_eq!(smart_check(&no_spare).unwrap().level, Level::Problem);
+        let worn = Smart { passed: Some(true), used_percent: Some(96), spare: Some(100), spare_threshold: Some(10), ..Default::default() };
+        assert_eq!(smart_check(&worn).unwrap().level, Level::Note);
+        let sata = parse_smart(r#"{"smart_status":{"passed":true},"ata_smart_attributes":{"table":[{"id":5,"raw":{"value":8}},{"id":197,"raw":{"value":0}}]}}"#);
+        assert_eq!((sata.reallocated, sata.pending), (Some(8), Some(0)));
+        assert_eq!(smart_check(&sata).unwrap().level, Level::Note);
+        let pending = Smart { passed: Some(true), pending: Some(2), ..Default::default() };
+        assert_eq!(smart_check(&pending).unwrap().level, Level::Problem);
+    }
+
+    #[test]
+    fn a_drive_that_says_nothing_gets_no_line() {
+        assert!(smart_check(&parse_smart("{}")).is_none());
+        assert!(smart_check(&parse_smart("not json")).is_none());
+        assert!(smart_check(&parse_smart(r#"{"smartctl":{"exit_status":2}}"#)).is_none());
+    }
+
+    #[test]
+    fn counts_btrfs_errors() {
+        let ok = "[/dev/mapper/discovery].write_io_errs    0\n[/dev/mapper/discovery].read_io_errs     0\n[/dev/mapper/discovery].flush_io_errs    0\n[/dev/mapper/discovery].corruption_errs  0\n[/dev/mapper/discovery].generation_errs  0\n";
+        assert_eq!(btrfs_errors(ok), 0);
+        assert_eq!(btrfs_errors(&ok.replace("corruption_errs  0", "corruption_errs  4").replace("read_io_errs     0", "read_io_errs     1")), 5);
+    }
+
+    #[test]
+    fn reads_a_scrub_result() {
+        let clean = "UUID:             1\nScrub started:    Mon Dec  7 03:00:00 2026\nStatus:           finished\nDuration:         0:04:10\n\tdata_extents_scrubbed: 100\n\tcsum_errors: 0\n\tcorrected_errors: 0\n\tuncorrectable_errors: 0\n";
+        let s = parse_scrub(clean, 1_800_000_000);
+        assert!(s.finished && s.corrected == 0 && s.uncorrectable == 0);
+        assert_eq!(scrub_check(&s).unwrap().level, Level::Good);
+        let bad = clean.replace("uncorrectable_errors: 0", "uncorrectable_errors: 2").replace("corrected_errors: 0\n\tun", "corrected_errors: 1\n\tun");
+        let s = parse_scrub(&bad, 1_800_000_000);
+        assert_eq!((s.corrected, s.uncorrectable), (1, 2));
+        assert_eq!(scrub_check(&s).unwrap().level, Level::Problem);
+        let running = parse_scrub("Status:           running\n", 5);
+        assert!(scrub_check(&running).is_none());
+    }
+
+    #[test]
+    fn a_read_through_is_due_monthly() {
+        let now = 1_800_000_000;
+        assert!(scrub_due(None, now));
+        let done = Scrub { when: now - 10 * 86_400, finished: true, ..Default::default() };
+        assert!(!scrub_due(Some(&done), now));
+        let old = Scrub { when: now - 31 * 86_400, finished: true, ..Default::default() };
+        assert!(scrub_due(Some(&old), now));
+        let cut_short = Scrub { when: now - 2 * 86_400, finished: false, ..Default::default() };
+        assert!(scrub_due(Some(&cut_short), now));
+    }
+
+    #[test]
+    fn usb_drives_are_recognised() {
+        assert!(super::sys_path_is_usb("/sys/devices/pci0000:00/0000:00:14.0/usb2/2-1/2-1:1.0/host0/target0:0:0/0:0:0:0/block/sda"));
+        assert!(!super::sys_path_is_usb("/sys/devices/pci0000:00/0000:00:06.0/0000:01:00.0/nvme/nvme0/nvme0n1"));
+        assert!(!super::sys_path_is_usb("/sys/devices/virtual/block/usbstick"));
+    }
+}

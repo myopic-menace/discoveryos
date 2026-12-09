@@ -1,0 +1,34 @@
+#!/bin/bash
+# Daily app updates from Flathub (build 5.20: only when plugged in).
+# Started once a day by its timer and whenever a charger is plugged in; it
+# runs at most once a day, and waits while the computer is on battery or on a
+# metered connection (phone hotspots, unless allowed with: discovery hotspot-updates on).
+set -u
+command -v flatpak >/dev/null || exit 0
+STAMP="${DISCOVERY_FLATPAK_STAMP:-/var/lib/discovery/flatpak-updated}"
+# Done in the last 20 hours: nothing to do.
+if [ -e "$STAMP" ] && [ -z "$(find "$STAMP" -mmin +1200 2>/dev/null)" ]; then
+    exit 0
+fi
+if ! "${DISCOVERY_CMD:-/usr/bin/discovery}" background-ok; then
+    echo "App updates wait until the charger is plugged in (or the connection is not metered)."
+    exit 0
+fi
+if ! flatpak update --system --noninteractive; then
+    echo "App updates did not finish (offline, or Flathub could not be reached). They are tried again later."
+    exit 1
+fi
+flatpak uninstall --system --unused --noninteractive || true
+# Zen plays common video formats on the graphics chip only with its runtime's
+# codecs extension. Flatpak normally adds it with the runtime; put it back if
+# it is missing (an ISO built without it, or a runtime move).
+rt="$(flatpak info --system --show-runtime app.zen_browser.zen 2>/dev/null)"
+case "$rt" in
+    org.freedesktop.Platform/*/*)
+        codecs="org.freedesktop.Platform.codecs-extra//${rt##*/}-extra"
+        flatpak info --system "$codecs" >/dev/null 2>&1 \
+            || flatpak install --system --noninteractive flathub "$codecs" \
+            || echo "The video codecs for Zen ($codecs) could not be added; tried again tomorrow."
+        ;;
+esac
+mkdir -p "$(dirname "$STAMP")" && touch "$STAMP"

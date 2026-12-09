@@ -1,0 +1,3938 @@
+//! Ground Control: the place to look after an installed computer without a
+//! terminal, for as long as it is used. It opens once after the first
+//! sign-in, starting with a short illustrated tour, and stays in the apps
+//! afterwards. (Called "Welcome to DiscoveryOS" before build 5; the app id
+//! is unchanged so panel pins and autostart entries keep working.)
+//!
+//! Build 5.7 gave it a side bar of pages and a Home page of tiles, and moved
+//! updates inside it (the separate Discovery Update app is gone). The layout
+//! follows the approved demo, mockups/ground-control/ground-control-demo.html.
+//!
+//! Everything it changes goes through the same `discovery` commands as the
+//! terminal (asking for the password with pkexec), so the two never disagree.
+
+use crate::gc_art::{self, HealthRing, Icon, IconArt, Mark, TourArt, UpdState, UpdateRing};
+use crate::style::{self, alpha, AMBER, AQUA, BOLD, CARD, DISPLAY, EDGE, FAINT, GREEN, MUTED, PERI, RAISED, RED, TEAL, TEXT, TEXT2};
+use discovery_core::deploy::{self, State};
+use discovery_core::health::{self, Level, Report};
+use discovery_core::layout::Layout;
+use discovery_core::release::Release;
+use discovery_core::{claude, policy, secure, unlock, util};
+use iced::futures::channel::mpsc;
+use iced::futures::{SinkExt, StreamExt};
+use iced::widget::canvas::Canvas;
+use discovery_core::mouse::{self, Action as MouseAction, Model as MouseModel};
+use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, text, text_input, toggler, Column, Row, Space};
+use iced::{gradient, window, Alignment, Background, Border, Color, Element, Gradient, Length, Radians, Shadow, Size, Subscription, Task, Theme};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub const APP_ID: &str = "org.discoveryos.Welcome";
+const REMOTE_HELP: &str = "com.rustdesk.RustDesk";
+const DISCOVERY: &str = "/usr/bin/discovery";
+const GUIDE: &str = "/usr/share/doc/discovery/guide.html";
+const RUN_IN_WINDOW: &str = "/usr/lib/discovery/bin/run-in-window";
+const WEEKLY_TIMER: &str = "discovery-auto-update.timer";
+
+/// The pages, in the side bar's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Page {
+    Home,
+    Updates,
+    Settings,
+    Tools,
+    Personal,
+    Boxes,
+    Ai,
+    Apps,
+    Android,
+    Backup,
+    Help,
+    Guide,
+}
+
+/// The side bar: None draws a dividing line.
+const NAV: &[Option<(Page, &str, Icon)>] = &[
+    Some((Page::Home, "Home", Icon::Home)),
+    Some((Page::Updates, "Updates", Icon::Updates)),
+    Some((Page::Tools, "Fix a problem", Icon::Tools)),
+    Some((Page::Personal, "Personalization", Icon::Palette)),
+    Some((Page::Settings, "Settings", Icon::Settings)),
+    None,
+    Some((Page::Apps, "Change your apps", Icon::Apps)),
+    Some((Page::Android, "Android", Icon::Phone)),
+    Some((Page::Boxes, "Dev boxes", Icon::Box)),
+    Some((Page::Ai, "AI helpers", Icon::Ai)),
+    Some((Page::Backup, "Back up your files", Icon::Back)),
+    Some((Page::Help, "Get help", Icon::Help)),
+    Some((Page::Guide, "Guide and what's new", Icon::Guide)),
+];
+
+/// Every card in a grid of cards has this height, so the tiles line up
+/// (the longest text in a 260-wide column still fits).
+const CARD_H: f32 = 168.0;
+
+/// Below this width the side bar becomes a row of buttons across the top.
+const NARROW: f32 = 760.0;
+const SIDE_W: f32 = 230.0;
+
+/// Present once the Local AI use case has been set up.
+const AI_INSTALLED: &str = "/var/lib/discovery-ai/bin/open-webui";
+/// Folders offered with one click; any other can be typed.
+const AI_FOLDERS: [&str; 5] = ["Documents", "Pictures", "Music", "Desktop", "Downloads"];
+/// Pictures of the mice, numbered like the buttons (Settings › Mouse buttons).
+const MICE_PICTURES: &str = "/usr/share/discovery/mice";
+/// Still pictures of each unlock screen design.
+const PREVIEWS: &str = "/usr/share/discovery/unlock-previews";
+/// Small pictures of COSMIC's own app icons, for the icon choice.
+const COSMIC_PREVIEWS: &str = "/usr/share/discovery/icon-previews/cosmic";
+/// Plays a design for real in a window (its own Plymouth script).
+const UNLOCK_PREVIEW: &str = "/usr/lib/discovery/bin/unlock-preview";
+const BOX_SCRIPT: &str = "/usr/lib/discovery/bin/box";
+/// Ground Control mentions it when boxes take more than this.
+const BOXES_BIG: u64 = 15_000_000_000;
+
+/// The dev boxes: (name, days since last used, still made), and the space they use.
+#[derive(Debug, Clone, Default)]
+pub struct Boxes {
+    list: Vec<(String, u64, bool)>,
+    bytes: u64,
+}
+
+fn read_boxes() -> Boxes {
+    let mut b = Boxes::default();
+    if let Ok(o) = util::run(&[BOX_SCRIPT, "--list"]) {
+        for line in o.out.lines() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() == 3 {
+                b.list.push((f[0].to_string(), f[1].parse().unwrap_or(0), f[2] == "made"));
+            }
+        }
+    }
+    if let Some(home) = home() {
+        for d in [".local/share/containers", ".local/share/discovery-boxes"] {
+            let p = home.join(d);
+            if p.exists() {
+                if let Ok(o) = util::run(&["du", "-sb", util::path_str(&p)]) {
+                    b.bytes += o.out.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+                }
+            }
+        }
+    }
+    b
+}
+
+/// Fix a problem: (icon, button, what it does, discovery command). Each
+/// opens a terminal window that shows what happened.
+const TOOL_LIST: &[(Icon, &str, &str, &[&str])] = &[
+    (Icon::Back, "Go back a version", "Start the version before this one at the next restart.", &["back"]),
+    (Icon::Tools, "Undo last package change", "Return to before the last pacman install or removal.", &["undo"]),
+    (Icon::Shield, "Repair the startup menu", "Put DiscoveryOS back in the computer's startup menu.", &["fix", "boot-entry"]),
+    (Icon::Home, "Reset to how it was installed", "Prepare a version without the packages added since installing. Your files and store apps stay; Go back undoes it.", &["reset"]),
+    (Icon::Updates, "Restart into recovery", "Restart once into the recovery menu: go back, undo, check or repair before the desktop starts.", &["recovery", "--restart"]),
+    (Icon::Tools, "Repair the app store", "When store apps won't install: check the store's downloaded files, fetch damaged ones again, and retry apps that failed.", &["fix", "app-store"]),
+    (Icon::Settings, "Put settings back", "After a change to a system setting went wrong: compare the settings with the last good start and put back all of the differences, or only the ones you pick.", &["undo", "settings"]),
+    (Icon::Tools, "Free up space", "Clear what is safe to clear: old system versions, downloaded packages, old logs and crash reports. Your files and apps are never touched.", &["space", "free"]),
+    (Icon::Back, "Choose a backup drive", "", &["backup", "choose"]),
+    (Icon::Back, "Back up now", "", &["backup", "now"]),
+    (Icon::Back, "Stop backing up", "", &["backup", "off"]),
+    (Icon::Settings, "Wake from sleep", "When the laptop hangs in sleep and has to be switched off: turn off Discovery's idle power for internal chips and fetch a firmware (BIOS) update. Plug in the charger first.", &["fix", "sleep"]),
+];
+const TOOL_BACK: usize = 0;
+const TOOL_UNDO: usize = 1;
+const TOOL_BOOT: usize = 2;
+const TOOL_RESET: usize = 3;
+const TOOL_RECOVERY: usize = 4;
+const TOOL_STORE: usize = 5;
+const TOOL_SETTINGS: usize = 6;
+const TOOL_SPACE: usize = 7;
+const TOOL_BACKUP_CHOOSE: usize = 8;
+const TOOL_BACKUP_NOW: usize = 9;
+const TOOL_BACKUP_OFF: usize = 10;
+const TOOL_SLEEP: usize = 11;
+
+/// The first-run tour: (heading, text). Each has its own drawing in gc_art.
+const TOUR: &[(&str, &str)] = &[
+    ("Welcome to DiscoveryOS", "A minute's tour of how this computer works. Skip it now and replay it any time from Ground Control."),
+    (
+        "The panel",
+        "The bar at the bottom of the screen holds your apps, the clock, sound, network and battery. Press the Super key and type to find any app, file or setting.",
+    ),
+    (
+        "Tiling",
+        "Windows arrange themselves side by side instead of piling up. Drag a window to move it, and use Super with the arrow keys to move between windows. Super + Y turns tiling off and on.",
+    ),
+    (
+        "Getting apps",
+        "The COSMIC Store has thousands of apps from Flathub. \"Change your apps\" in Ground Control offers the ones picked for DiscoveryOS, the same list as when installing.",
+    ),
+    (
+        "Updates take care of themselves",
+        "Each week an update prepares itself in a copy of the system and starts at your next restart, so nothing changes while you work. If one ever gives trouble, the computer goes back by itself. Ground Control's Updates page shows it all.",
+    ),
+    (
+        "Ground Control is here to help",
+        "It stays in your apps for as long as you use this computer: whether it is healthy, updates, one-click fixes, the switches and the guide.",
+    ),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    SignInOnce,
+    Hotspot,
+    Weekly,
+    Fingerprint,
+    Pin,
+    Scheduler,
+    ReadOnly,
+    AppArmor,
+}
+
+/// What the update run reports, line by line.
+#[derive(Debug, Clone)]
+pub enum UpdEv {
+    Line(String),
+    /// The exit code and the last thing it said on stderr.
+    End(i32, String),
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    TourNext,
+    TourBack,
+    TourTo(usize),
+    TourEnd,
+    TourAgain,
+    Go(Page),
+    Tick,
+    Focus(bool),
+    Resized(Size),
+    CloseRequested,
+    CheckAgain,
+    /// The check when the window opens: it never asks for a password.
+    CheckQuietly,
+    Checked(Option<Report>),
+    Fix(String),
+    Set(Switch, bool),
+    UnlockDesign(&'static str),
+    UnlockPreview(&'static str),
+    PreviewDone(Option<String>),
+    Done(Page, Result<String, String>),
+    Tool(usize),
+    UpdCheck,
+    Upd(UpdEv),
+    UpdRestart,
+    UpdRestarted(bool),
+    UpdLater,
+    UpdDrop,
+    GoBackTo(String),
+    Apps,
+    Help,
+    HelpReady(Result<(), String>),
+    Guide,
+    Build(usize),
+    AtSignIn(bool),
+    RollbackKeep,
+    RollbackRetry,
+    RollbackRetried(Result<String, String>),
+    RollbackReport,
+    RollbackReported(Result<String, String>),
+    BoxesRead(Boxes),
+    /// A newer DiscoveryOS build on GitHub (or none).
+    OnlineChecked(Option<discovery_core::online::Latest>),
+    BoxOpen(&'static str),
+    BoxRemove(String),
+    AiFolder(String, bool),
+    /// Open the file chooser for a folder to share (false) or never look in (true).
+    AiPick(bool),
+    AiPicked(bool, Option<PathBuf>),
+    ModelsPick,
+    ModelsPicked(Option<PathBuf>),
+    /// Bring a file back: choose a file (false) or a folder (true).
+    RestorePick(bool),
+    RestorePicked(Option<PathBuf>),
+    AiNever(String),
+    AiEdit(bool),
+    AiOpen,
+    JobsTick,
+    AssistantOpen(&'static str),
+    KeyInput(String),
+    KeySave,
+    KeyRemove,
+    Who(claude::Who),
+    LimitInput(String),
+    LimitSave,
+    AskInput(String),
+    AskSend,
+    AskMore,
+    Answered(Result<(String, String), String>),
+    /// Explain this: which item, and what to send.
+    Explain(String, String),
+    Explained(String, Result<String, String>),
+    ExplainClose,
+    Icons(String),
+    /// Add an icon set: a downloaded file (false) or a folder (true).
+    IconsAdd(bool),
+    IconsAddPicked(Option<PathBuf>),
+    IconsAdded(Result<Vec<String>, String>),
+    IconsRemove(String),
+    /// Open the KDE Store's icon themes in the browser.
+    IconsFind,
+    /// Fold or unfold: 0 more fixes, 1 every check, 2 older versions,
+    /// 3 Claude settings, 4 Local AI settings.
+    Fold(u8),
+    /// Open COSMIC Settings at a page ("wallpaper", "appearance").
+    CosmicSettings(&'static str),
+    UpgradeNow,
+    Firmware,
+    /// Mouse buttons (Settings): pick a mouse; choose for a button (and a
+    /// gesture direction); type a key combo; save; undo the last save.
+    MouseSel(MouseModel),
+    MousePick(&'static str, Option<usize>, MouseChoice),
+    MouseCombo(String),
+    MouseComboDone,
+    MouseSave,
+    MouseSaved(Result<String, String>, bool),
+    MouseUndo,
+    MouseReconnect,
+    MouseReconnected(Result<String, String>),
+    /// Settings › System76 Launch keyboard: get or open its configurator.
+    LaunchGet,
+    AndroidPick,
+    AndroidRead(AndroidUi),
+    AndroidShow(String, bool),
+    AndroidRun(Vec<String>),
+    AndroidUser(&'static str, Option<String>),
+    AndroidUserDone(Result<String, String>),
+    AndroidResetAsk(bool),
+    AndroidPicked(Option<PathBuf>),
+    AndroidUnshare(PathBuf),
+    LaunchOpen(String),
+    BugInput(String),
+    BugAi(bool),
+    BugSend,
+    BugMade(Result<(String, String, String), String>),
+    BugOpen,
+}
+
+/// One choice in a button's list.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MouseChoice {
+    Default,
+    Preset(usize),
+    Dictate,
+    DictateHold,
+    Gestures,
+    /// A combo typed earlier, shown as itself.
+    Keys(String),
+    /// "Another key combo…": shows the box to type one.
+    Other,
+}
+
+impl std::fmt::Display for MouseChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MouseChoice::Default => write!(f, "What it does normally"),
+            MouseChoice::Preset(i) => write!(f, "{}", mouse::PRESETS[*i].0),
+            MouseChoice::Dictate => write!(f, "Dictation, press to start and stop"),
+            MouseChoice::DictateHold => write!(f, "Dictation, hold to talk"),
+            MouseChoice::Gestures => write!(f, "Gestures: hold and move the mouse"),
+            MouseChoice::Keys(k) => write!(f, "{k}"),
+            MouseChoice::Other => write!(f, "Another key combo\u{2026}"),
+        }
+    }
+}
+
+impl MouseChoice {
+    fn of(a: &MouseAction) -> MouseChoice {
+        match a {
+            MouseAction::Default => MouseChoice::Default,
+            MouseAction::Dictate => MouseChoice::Dictate,
+            MouseAction::DictateHold => MouseChoice::DictateHold,
+            MouseAction::Gestures(_) => MouseChoice::Gestures,
+            MouseAction::Keys(k) => match mouse::PRESETS.iter().position(|p| p.1 == k) {
+                Some(i) => MouseChoice::Preset(i),
+                None => MouseChoice::Keys(k.clone()),
+            },
+        }
+    }
+}
+
+/// Settings › Mouse buttons.
+#[derive(Debug, Clone, Default)]
+struct MouseUi {
+    found: mouse::Found,
+    /// As shown (with changes not saved yet), and as last saved.
+    conf: mouse::Conf,
+    saved: mouse::Conf,
+    sel: Option<MouseModel>,
+    open: bool,
+    /// Typing a key combo for (button, gesture direction).
+    typing: Option<(&'static str, Option<usize>)>,
+    combo: String,
+    busy: bool,
+}
+
+impl MouseUi {
+    fn read() -> MouseUi {
+        let found = mouse::find();
+        let now: Vec<MouseModel> = found.mice.iter().map(|(m, _)| *m).collect();
+        let conf = home().map(|h| mouse::current(&h, &now)).unwrap_or_default();
+        let sel = now.first().copied().or_else(|| conf.mice.keys().next().copied());
+        MouseUi { found, saved: conf.clone(), conf, sel, ..MouseUi::default() }
+    }
+    fn connected(&self, m: MouseModel) -> bool {
+        self.found.mice.iter().any(|(x, _)| *x == m)
+    }
+}
+
+/// Use saved mouse settings for the MX mice (Solaar, no password needed).
+fn mouse_apply(conf: mouse::Conf) -> Result<String, String> {
+    let h = home().ok_or("Your home folder could not be found.")?;
+    mouse::apply_solaar(&h, &conf, &mouse::find()).map_err(|e| sentence_case(&e.0))
+}
+
+fn sentence_case(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str() + if s.ends_with(['.', '!', '?']) { "" } else { "." },
+        None => String::new(),
+    }
+}
+
+/// Report a bug (Get help page). Only shown when an AI is set up.
+#[derive(Debug, Clone, Default)]
+struct BugUi {
+    ai: bool,
+    input: String,
+    no_ai: bool,
+    busy: bool,
+    /// The saved file, the write-up and who wrote it; or what went wrong.
+    made: Option<Result<(String, String, String), String>>,
+    /// Earlier reports: number, title, when, fixed in.
+    list: Vec<(u32, String, String, Option<String>)>,
+}
+
+impl BugUi {
+    fn read() -> BugUi {
+        let Some(h) = home() else { return BugUi::default() };
+        BugUi {
+            ai: claude::ai_set_up(&h),
+            list: discovery_core::bug::list(&h).into_iter().map(|r| (r.number, r.title, r.when, r.fixed_in)).collect(),
+            ..BugUi::default()
+        }
+    }
+}
+
+/// Make a bug report in the background: (saved file, write-up, who wrote it).
+fn make_bug(sentence: String, use_ai: bool) -> Result<(String, String, String), String> {
+    let h = home().ok_or("Your home folder could not be found.")?;
+    match discovery_core::bug::make(&h, &sentence, None, use_ai, None) {
+        Ok(m) => {
+            let summary = m.text.split("\n## Cleaned logs").next().unwrap_or("").lines().skip(4).collect::<Vec<_>>().join("\n");
+            let by = match (m.by.is_empty(), m.note) {
+                (false, Some(n)) => format!("Written up by {} \u{b7} {n}", m.by),
+                (false, None) => format!("Written up by {}", m.by),
+                (true, Some(n)) => n,
+                (true, None) => "Cleaned logs only".to_string(),
+            };
+            Ok((m.copy.display().to_string(), summary.trim().to_string(), by))
+        }
+        Err(e) => Err(e.0),
+    }
+}
+
+/// The Claude half of the AI helpers page.
+#[derive(Debug, Clone, Default)]
+struct ClaudeUi {
+    has_key: bool,
+    key_input: String,
+    who: Option<claude::Who>,
+    limit_input: String,
+    spent: String,
+    asked: u64,
+    ask_input: String,
+    asking: bool,
+    /// The last question and its answers, as shown on the page.
+    turns: Vec<claude::Turn>,
+    by: String,
+    error: Option<String>,
+    /// Explain this: the item it is about, and the answer (None while asking).
+    explain: Option<(String, Option<Result<String, String>>)>,
+}
+
+impl ClaudeUi {
+    fn read() -> ClaudeUi {
+        let Some(h) = home() else { return ClaudeUi::default() };
+        let s = claude::Settings::load(&h);
+        let u = claude::Usage::load(&h);
+        let (turns, by) = claude::last(&h).map(|(_, _, t, by)| (t, by)).unwrap_or_default();
+        ClaudeUi {
+            has_key: claude::has_key(&h),
+            who: Some(s.who()),
+            limit_input: if s.limit() > 0.0 { format!("{}", s.limit()) } else { String::new() },
+            spent: claude::month_words(&u, s.limit()),
+            asked: u.asked,
+            turns,
+            by,
+            ..ClaudeUi::default()
+        }
+    }
+    /// Show "Explain this" buttons and the ask box: a key, or Local AI chosen.
+    fn ready(&self) -> bool {
+        self.has_key || self.who == Some(claude::Who::Local)
+    }
+}
+
+/// What "Explain this" sends for a health check that is not fine.
+fn check_log(c: &health::Check) -> String {
+    let mut t = format!("A DiscoveryOS health check (discovery doctor) is not fine.\nCheck: {}\nLevel: {:?}\n", c.title, c.level);
+    if !c.detail.is_empty() {
+        t.push_str(&format!("Detail: {}\n", c.detail));
+    }
+    if let Some(f) = &c.fix {
+        let what = health::fix_about(f).map(|(w, _)| w).unwrap_or("");
+        t.push_str(&format!("Ground Control offers a one-click fix: discovery fix {f} ({what})\n"));
+    }
+    t
+}
+
+/// Ask in the background; Ok is (answer, who answered).
+fn ask_now(q: claude::Question) -> Result<(String, String), String> {
+    let h = home().ok_or("Your home folder could not be found.")?;
+    match claude::answer(&h, &q, discovery_core::HELP) {
+        Ok(a) => Ok((a.text, match a.note { Some(n) => format!("{} \u{b7} {n}", a.by), None => a.by })),
+        Err(e) => {
+            let mut m = e.0;
+            if let Some(f) = m.get(..1) {
+                m = f.to_uppercase() + &m[1..];
+            }
+            Err(m)
+        }
+    }
+}
+
+/// An answer, with the command lines picked out.
+fn answer_text<'a>(t: &str) -> Element<'a, Msg> {
+    let mut col = Column::new().spacing(4);
+    for line in t.lines() {
+        let cmd = (line.starts_with("  ") || line.starts_with('\t')) && !line.trim().is_empty();
+        if cmd {
+            col = col.push(container(text(line.trim().to_string()).size(13.5).font(iced::Font::MONOSPACE).color(AQUA)).padding([4, 10]).style(style::chip));
+        } else if line.trim().is_empty() {
+            col = col.push(Space::with_height(4));
+        } else {
+            col = col.push(text(line.to_string()).size(14).color(TEXT));
+        }
+    }
+    col.into()
+}
+
+#[derive(Debug, Clone, Default)]
+struct Settings {
+    /// None: not possible on this computer (the drive is not locked).
+    sign_in_once: Option<bool>,
+    hotspot: bool,
+    weekly: bool,
+    fingerprint: Option<bool>,
+    /// None: needs Secure Boot first.
+    pin: Option<bool>,
+    scheduler: Option<bool>,
+    read_only: bool,
+    apparmor: bool,
+    unlock: String,
+    designs: Vec<&'static str>,
+}
+
+fn unit_enabled(unit: &str) -> bool {
+    util::run(&["systemctl", "is-enabled", unit]).map(|o| o.out.trim() == "enabled").unwrap_or(false)
+}
+
+impl Settings {
+    fn read() -> Settings {
+        let root = Path::new("/");
+        let cmdline = util::read_opt(Path::new("/etc/kernel/cmdline")).unwrap_or_default();
+        let locked = cmdline.contains("rd.luks.name=");
+        let greeter = util::read_opt(&root.join(policy::GREETER_FILE));
+        Settings {
+            sign_in_once: match (&greeter, locked) {
+                (Some(t), true) => Some(policy::signs_in_automatically(t).is_some()),
+                _ => None,
+            },
+            hotspot: policy::hotspot_updates(root),
+            weekly: unit_enabled(WEEKLY_TIMER),
+            fingerprint: util::have("fprintd-enroll")
+                .then(|| policy::FINGER_SERVICES.iter().any(|s| util::read_opt(&root.join("etc/pam.d").join(s)).map(|t| policy::fingerprint_is_on(&t)).unwrap_or(false))),
+            pin: (locked && secure::keys_exist()).then(|| cmdline.contains("tpm2-device=auto")),
+            scheduler: Path::new("/usr/lib/systemd/system/scx_loader.service").exists().then(|| unit_enabled("scx_loader.service")),
+            read_only: discovery_core::readonly::wanted(),
+            apparmor: discovery_core::apparmor::wanted(),
+            unlock: unlock::current(root).and_then(|f| unlock::short_for(&f).map(str::to_string)).unwrap_or_default(),
+            designs: unlock::installed(root),
+        }
+    }
+}
+
+/// One system version kept on the computer.
+#[derive(Debug, Clone, Default)]
+struct Version {
+    id: String,
+    when: String,
+    packages: String,
+    running: bool,
+    waiting: bool,
+    failed: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Updates {
+    packages: String,
+    waiting: Option<String>,
+    /// Newest first.
+    versions: Vec<Version>,
+    /// The day the next weekly update is due, such as "Sunday".
+    next_weekly: String,
+}
+
+/// "2026/12/03" or "2026-12-03" as "3 December".
+fn day_words(d: &str) -> String {
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let p: Vec<&str> = d.trim().split(['/', '-']).collect();
+    match (p.get(1).and_then(|m| m.parse::<usize>().ok()), p.get(2).and_then(|d| d.parse::<u32>().ok())) {
+        (Some(m), Some(day)) if (1..=12).contains(&m) => format!("{day} {}", MONTHS[m - 1]),
+        _ => d.to_string(),
+    }
+}
+
+/// The weekday systemd gives for the timer's next run ("Sun 2026-12-07 …").
+fn weekday_name(s: &str) -> String {
+    let day = match s.split_whitespace().next().unwrap_or("") {
+        "Mon" => "Monday",
+        "Tue" => "Tuesday",
+        "Wed" => "Wednesday",
+        "Thu" => "Thursday",
+        "Fri" => "Friday",
+        "Sat" => "Saturday",
+        "Sun" => "Sunday",
+        _ => "",
+    };
+    day.to_string()
+}
+
+impl Updates {
+    fn read() -> Updates {
+        let l = Layout::from_env();
+        let st = State::load(&l);
+        let booted = deploy::booted_id().unwrap_or_default();
+        let packages = util::read_opt(Path::new("/etc/discovery/pin")).map(|p| day_words(&p)).unwrap_or_default();
+        let mut versions: Vec<Version> = st
+            .versions
+            .iter()
+            .map(|m| Version {
+                id: m.id.clone(),
+                when: deploy::id_when(&m.id),
+                packages: day_words(&m.pin),
+                running: m.id == booted,
+                waiting: st.staged.as_deref() == Some(m.id.as_str()),
+                failed: st.failed.contains(&m.id),
+            })
+            .collect();
+        versions.sort_by(|a, b| b.id.cmp(&a.id));
+        let next = util::run(&["systemctl", "show", WEEKLY_TIMER, "-p", "NextElapseUSecRealtime", "--value"]).map(|o| weekday_name(&o.out)).unwrap_or_default();
+        Updates {
+            packages,
+            waiting: st.staged.as_deref().map(deploy::id_when),
+            versions,
+            next_weekly: next,
+        }
+    }
+}
+
+/// An update being checked for and prepared from this window.
+#[derive(Debug, Clone, Default)]
+struct UpdRun {
+    running: bool,
+    /// Counts runs, so each gets a fresh subscription.
+    run: u32,
+    pct: f32,
+    /// The steps so far, and whether each is done.
+    steps: Vec<(String, bool)>,
+    detail: String,
+    /// Plain lines it printed (the result sentence is the last).
+    said: Vec<String>,
+    /// Why the last run did not finish.
+    failed: Option<String>,
+}
+
+impl UpdRun {
+    /// Read one line of `discovery update --progress-lines`.
+    fn line(&mut self, line: &str) {
+        let line = strip_ansi(line);
+        if let Some(label) = line.strip_prefix("@step ") {
+            for s in &mut self.steps {
+                s.1 = true;
+            }
+            self.steps.push((label.trim().to_string(), false));
+            self.detail.clear();
+        } else if let Some(rest) = line.strip_prefix("@progress ") {
+            let (pct, detail) = rest.split_once('\t').unwrap_or((rest, ""));
+            if let Ok(p) = pct.trim().parse::<f32>() {
+                self.pct = self.pct.max(p);
+            }
+            self.detail = detail.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("@done ") {
+            let label = rest.split('\t').next().unwrap_or("").trim();
+            if let Some(s) = self.steps.iter_mut().find(|s| s.0 == label) {
+                s.1 = true;
+            }
+        } else if !line.trim().is_empty() {
+            self.said.push(line.trim().to_string());
+        }
+    }
+
+    /// Past checking, into downloading and building the new version.
+    fn preparing(&self) -> bool {
+        self.steps.iter().any(|(s, _)| !(s.starts_with("Waiting") || s.starts_with("Making a copy") || s.starts_with("Checking for updates")))
+    }
+
+    fn installing(&self) -> bool {
+        self.steps.iter().any(|(s, _)| s.starts_with("Downloading"))
+    }
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for d in chars.by_ref() {
+                    if d.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Runs the update with administrator rights and passes on what it says.
+fn run_update(tx: mpsc::UnboundedSender<UpdEv>) {
+    let mut cmd = if util::have("pkexec") {
+        let mut c = Command::new("pkexec");
+        c.arg(DISCOVERY);
+        c
+    } else {
+        Command::new(DISCOVERY)
+    };
+    cmd.args(["update", "--progress-lines"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = tx.unbounded_send(UpdEv::End(-1, format!("The update could not start: {e}")));
+            return;
+        }
+    };
+    let err = child.stderr.take();
+    let errs = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(mut e) = err {
+            let _ = e.read_to_string(&mut s);
+        }
+        s
+    });
+    // Everything it says goes to a log too, so a run that stops can be looked at later.
+    let mut log = home().and_then(|h| {
+        let d = h.join(".local/state/discovery");
+        std::fs::create_dir_all(&d).ok()?;
+        std::fs::File::create(d.join("ground-control-update.log")).ok()
+    });
+    if let Some(out) = child.stdout.take() {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            if let Some(f) = log.as_mut() {
+                let _ = writeln!(f, "{line}");
+            }
+            let _ = tx.unbounded_send(UpdEv::Line(line));
+        }
+    }
+    let status = child.wait();
+    let code = status.as_ref().ok().and_then(|s| s.code()).unwrap_or(-1);
+    let err = strip_ansi(&errs.join().unwrap_or_default());
+    if let Some(f) = log.as_mut() {
+        let _ = writeln!(f, "--- errors ---\n{err}\n--- ended: {status:?} ---");
+    }
+    let last = err.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("").to_string();
+    let _ = tx.unbounded_send(UpdEv::End(code, last));
+}
+
+pub struct Welcome {
+    tour: Option<usize>,
+    page: Page,
+    release: Release,
+    updates: Updates,
+    upd: UpdRun,
+    settings: Settings,
+    report: Option<Report>,
+    checking: bool,
+    /// The page whose command is running, and what it is doing.
+    busy: Option<(Page, String)>,
+    /// The last result shown on a page.
+    note: Option<(Page, String, bool)>,
+    help_installed: bool,
+    help_busy: bool,
+    help_note: String,
+    at_sign_in: bool,
+    file_history: bool,
+    build_open: Option<usize>,
+    /// An update that did not start, so the computer went back.
+    rollback: Option<deploy::Rollback>,
+    boxes: Boxes,
+    /// The person's Local AI settings, when Local AI is installed.
+    ai: Option<discovery_core::ai::Settings>,
+    jobs: Vec<SetupJob>,
+    claude: ClaudeUi,
+    bug: BugUi,
+    /// The icon theme this account uses.
+    icons: String,
+    /// Icon sets this account added itself.
+    icon_sets: Vec<discovery_core::icons::Added>,
+    /// Icon-looking archives in Downloads, offered for adding.
+    icon_downloads: Vec<PathBuf>,
+    /// For the drawings: when the window opened, when the tour page opened, and now.
+    started: Instant,
+    tour_since: Instant,
+    now: Instant,
+    focused: bool,
+    size: Size,
+    /// Close once the update being prepared has finished.
+    close_after: bool,
+    /// A downloaded DiscoveryOS upgrade newer than this build: its file and build number.
+    upgrade: Option<(PathBuf, String)>,
+    /// A newer signed DiscoveryOS build on GitHub.
+    online: Option<discovery_core::online::Latest>,
+    more_fixes: bool,
+    mouse: MouseUi,
+    all_checks: bool,
+    old_versions: bool,
+    claude_settings: bool,
+    /// Settings › Android is open (5.27).
+    android_open: bool,
+    /// The Android page (5.28).
+    android: AndroidUi,
+    android_reset_ask: bool,
+    local_settings: bool,
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+/// The person's own Local AI settings file.
+fn ai_file() -> Option<PathBuf> {
+    home().map(|h| h.join(".config/discovery/ai.json"))
+}
+
+fn autostart_file() -> Option<PathBuf> {
+    home().map(|h| h.join(".config/autostart/org.discoveryos.Welcome.desktop"))
+}
+
+fn spawn(program: &str, args: &[&str]) {
+    let _ = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
+/// Run a discovery command in a terminal window that stays open to be read.
+fn in_terminal(args: &[&str]) {
+    let mut argv = vec!["-e", RUN_IN_WINDOW, DISCOVERY];
+    argv.extend_from_slice(args);
+    spawn("cosmic-term", &argv);
+}
+
+/// A System76 keyboard (the Launch family) is plugged in: same check as the
+/// installer's probe (USB vendor 3384).
+fn launch_keyboard_plugged() -> bool {
+    std::fs::read_dir("/sys/bus/usb/devices")
+        .map(|d| d.flatten().any(|e| std::fs::read_to_string(e.path().join("idVendor")).map(|v| v.trim() == "3384").unwrap_or(false)))
+        .unwrap_or(false)
+}
+
+/// The Keyboard Configurator's desktop file id, when it is installed (the
+/// Arch box exports it as arch-com.system76.keyboardconfigurator.desktop).
+fn launch_configurator() -> Option<String> {
+    let mut dirs = vec![PathBuf::from("/usr/share/applications")];
+    if let Some(h) = home() {
+        dirs.push(h.join(".local/share/applications"));
+    }
+    dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flat_map(|d| d.flatten()).find_map(|e| {
+        let name = e.file_name().to_string_lossy().to_string();
+        (name.to_lowercase().contains("keyboardconfigurator") && name.ends_with(".desktop")).then_some(name)
+    })
+}
+
+fn android_installed() -> bool {
+    Path::new("/usr/bin/waydroid").exists()
+}
+
+/// What the Android page shows (5.28).
+#[derive(Debug, Clone, Default)]
+pub struct AndroidUi {
+    running: bool,
+    arm: Option<String>,
+    clipboard: bool,
+    autostop: bool,
+    own_windows: bool,
+    apps: Vec<(String, String, bool)>,
+}
+
+impl AndroidUi {
+    fn read() -> AndroidUi {
+        use discovery_core::android as a;
+        let root = Path::new("/");
+        let apps = home()
+            .map(|h| {
+                a::tidy_launchers(&h, Path::new("/usr/share/applications"));
+                a::launchers(&h, Path::new("/usr/share/applications"))
+            })
+            .unwrap_or_default();
+        AndroidUi {
+            running: util::run(&["waydroid", "status"]).map(|o| o.out.contains("RUNNING") && o.out.contains("Session")).unwrap_or(false),
+            arm: a::arm_layer(root),
+            clipboard: a::clipboard_on(),
+            autostop: a::autostop(root),
+            own_windows: util::read_opt(Path::new("/var/lib/waydroid/waydroid.cfg")).is_some_and(|c| a::own_windows(&c)),
+            apps,
+        }
+    }
+}
+
+/// The desktop's own file chooser (COSMIC's, through the portal). Gives the
+/// folder or file picked, or nothing when it was closed or could not open.
+async fn pick_path(title: &'static str, folder: bool) -> Option<PathBuf> {
+    let mut d = rfd::AsyncFileDialog::new().set_title(title);
+    if let Some(h) = home() {
+        d = d.set_directory(h);
+    }
+    let picked = if folder { d.pick_folder().await } else { d.pick_file().await };
+    picked.map(|f| f.path().to_path_buf())
+}
+
+/// One thing on the list of apps being set up in the background.
+#[derive(Debug, Clone, PartialEq)]
+struct SetupJob {
+    id: String,
+    name: String,
+    done: bool,
+    failed: bool,
+    error: Option<String>,
+}
+
+fn read_jobs() -> Vec<SetupJob> {
+    let q = discovery_core::catalog::Queue::load(&discovery_core::setup::queue_file(&Layout::from_env()));
+    q.map(|q| {
+        q.jobs
+            .iter()
+            .filter(|j| !j.id.starts_with("always/"))
+            .map(|j| SetupJob { id: j.id.clone(), name: j.name.clone(), done: j.done, failed: !j.done && j.attempts >= discovery_core::setup::MAX_ATTEMPTS, error: j.error.clone() })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Online assistants from the AI use case: (part, name, command typed in a terminal).
+const ASSISTANTS: [(&str, &str, &str); 3] = [("ai/claudecode", "Claude Code", "claude"), ("ai/codex", "OpenAI Codex", "codex"), ("ai/gemini", "Gemini CLI", "gemini")];
+
+fn flatpak_has(id: &str) -> bool {
+    util::run(&["flatpak", "info", id]).map(|o| o.code == 0).unwrap_or(false)
+}
+
+/// Run `discovery ARGS` with administrator rights, asking for the password
+/// in COSMIC's own prompt. The Ok text is the command's last words.
+fn as_admin(args: Vec<String>) -> Result<String, String> {
+    if !util::have("pkexec") {
+        let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        in_terminal(&a);
+        return Ok("Opened in a terminal window: follow it there.".into());
+    }
+    let mut argv = vec!["pkexec", DISCOVERY];
+    argv.extend(args.iter().map(|s| s.as_str()));
+    let o = util::run(&argv).map_err(|e| sentence_case(&e.to_string()))?;
+    let last = |t: &str| t.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("").to_string();
+    match o.code {
+        0 => Ok(last(&o.out)),
+        126 | 127 => Err("Cancelled. Nothing was changed.".into()),
+        _ => {
+            let why = last(&o.err);
+            Err(why_words(&if why.is_empty() { last(&o.out) } else { why }))
+        }
+    }
+}
+
+/// Why a discovery command stopped, as a sentence to show: its errors start
+/// small and often end without a full stop ("the package manager returned 1").
+fn why_words(why: &str) -> String {
+    let why = why.trim().trim_start_matches("discovery:").trim_start_matches("error:").trim();
+    if why.is_empty() {
+        "That did not work.".into()
+    } else {
+        sentence_case(why)
+    }
+}
+
+/// Run the health check now and read its result. `ask`: the person pressed
+/// Check again, so a password may be asked for; the check that runs by itself
+/// when the window opens never asks.
+fn check_now(ask: bool) -> Option<Report> {
+    let l = Layout::from_env();
+    // An administrator may start the read-only check without a password.
+    // Anyone else is not asked twice (by systemctl, then by the fallback).
+    let ok = util::run(&["systemctl", "start", "--no-ask-password", "discovery-doctor.service"]).map(|o| o.code == 0).unwrap_or(false);
+    if !ok && ask {
+        let _ = as_admin(vec!["doctor".into(), "--save".into()]);
+    }
+    Report::load(&l)
+}
+
+fn ago(unix: i64) -> String {
+    let mins = (util::now_unix() - unix).max(0) / 60;
+    match mins {
+        0 => "just now".into(),
+        1 => "a minute ago".into(),
+        m if m < 60 => format!("{m} minutes ago"),
+        m if m < 120 => "an hour ago".into(),
+        m if m < 60 * 24 => format!("{} hours ago", m / 60),
+        _ => util::fmt_time(unix, "on %-d %b at %H:%M", true),
+    }
+}
+
+fn level_color(l: Level) -> Color {
+    match l {
+        Level::Good => GREEN,
+        Level::Note => AMBER,
+        Level::Problem => RED,
+    }
+}
+
+fn greeting() -> &'static str {
+    match util::fmt_time(util::now_unix(), "%H", true).trim().parse::<u32>().unwrap_or(12) {
+        4..=11 => "Good morning",
+        12..=17 => "Good afternoon",
+        _ => "Good evening",
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+// ---------------------------------------------------------------- looks
+//
+// The demo's own shapes: rounded cards, a darker side bar, gradient buttons.
+
+fn bordered(color: Color, width: f32, radius: f32) -> Border {
+    Border { color, width, radius: radius.into() }
+}
+
+fn side_style(_: &Theme) -> container::Style {
+    container::Style { background: Some(Color::from_rgb8(0x12, 0x1a, 0x2c).into()), text_color: Some(TEXT), ..Default::default() }
+}
+
+fn edge_line(_: &Theme) -> container::Style {
+    container::Style { background: Some(EDGE.into()), ..Default::default() }
+}
+
+fn hero_style(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Gradient(Gradient::Linear(
+            gradient::Linear::new(Radians(2.36)).add_stop(0.0, Color::from_rgb8(0x22, 0x30, 0x4f)).add_stop(1.0, Color::from_rgb8(0x1b, 0x25, 0x40)),
+        ))),
+        border: bordered(EDGE, 1.0, 18.0),
+        ..Default::default()
+    }
+}
+
+fn card_style(_: &Theme) -> container::Style {
+    container::Style { background: Some(CARD.into()), border: bordered(EDGE, 1.0, 16.0), ..Default::default() }
+}
+
+fn amber_card(_: &Theme) -> container::Style {
+    container::Style { background: Some(alpha(AMBER, 0.07).into()), border: bordered(alpha(AMBER, 0.4), 1.0, 16.0), ..Default::default() }
+}
+
+fn icon_box(_: &Theme) -> container::Style {
+    container::Style { background: Some(alpha(AQUA, 0.1).into()), border: bordered(Color::TRANSPARENT, 0.0, 10.0), ..Default::default() }
+}
+
+fn pill_style(_: &Theme) -> container::Style {
+    container::Style { background: Some(GREEN.into()), text_color: Some(Color::from_rgb8(0x0b, 0x24, 0x16)), border: bordered(Color::TRANSPARENT, 0.0, 999.0), ..Default::default() }
+}
+
+fn nav_style(on: bool, narrow: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| {
+        let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
+        let edge = if !narrow {
+            Color::TRANSPARENT
+        } else if on {
+            alpha(AQUA, 0.45)
+        } else {
+            EDGE
+        };
+        button::Style {
+            background: if on { Some(CARD.into()) } else if hot { Some(FAINT.into()) } else { None },
+            text_color: if on { TEXT } else { TEXT2 },
+            border: bordered(edge, 1.0, if narrow { 999.0 } else { 10.0 }),
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+fn tile_style(_: &Theme, s: button::Status) -> button::Style {
+    let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
+    button::Style { background: Some(CARD.into()), text_color: TEXT, border: bordered(if hot { alpha(AQUA, 0.4) } else { EDGE }, 1.0, 16.0), shadow: Shadow::default() }
+}
+
+/// The main button: the teal-to-periwinkle gradient.
+fn btn_style(_: &Theme, s: button::Status) -> button::Style {
+    let ink = Color::from_rgb8(0x10, 0x19, 0x2b);
+    let (a, b) = match s {
+        button::Status::Hovered | button::Status::Pressed => (style::ICE, PERI),
+        _ => (TEAL, PERI),
+    };
+    let dim = matches!(s, button::Status::Disabled);
+    let o = if dim { 0.5 } else { 1.0 };
+    button::Style {
+        background: Some(Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(2.36)).add_stop(0.0, alpha(a, o)).add_stop(1.0, alpha(b, o))))),
+        text_color: alpha(ink, if dim { 0.7 } else { 1.0 }),
+        border: bordered(Color::TRANSPARENT, 0.0, 10.0),
+        shadow: Shadow::default(),
+    }
+}
+
+/// The quieter button beside it.
+fn btn_q_style(_: &Theme, s: button::Status) -> button::Style {
+    let bg = match s {
+        button::Status::Hovered | button::Status::Pressed => style::DIVIDER,
+        button::Status::Disabled => alpha(RAISED, 0.5),
+        button::Status::Active => RAISED,
+    };
+    button::Style {
+        background: Some(bg.into()),
+        text_color: if matches!(s, button::Status::Disabled) { alpha(TEXT, 0.5) } else { TEXT },
+        border: bordered(Color::TRANSPARENT, 0.0, 10.0),
+        shadow: Shadow::default(),
+    }
+}
+
+fn icon<'a>(i: Icon, size: f32, color: Color) -> Element<'a, Msg> {
+    Canvas::new(IconArt { icon: i, color }).width(size).height(size).into()
+}
+
+/// An icon in its soft square, as on the tiles and setting cards.
+fn icon_tile<'a>(i: Icon, size: f32) -> Element<'a, Msg> {
+    container(icon(i, size * 0.56, AQUA)).width(size).height(size).center_x(size).center_y(size).style(icon_box).into()
+}
+
+fn btn<'a>(label: impl Into<String>, msg: Option<Msg>) -> button::Button<'a, Msg> {
+    button(text(label.into()).font(BOLD).size(14.5)).padding([11, 18]).style(btn_style).on_press_maybe(msg)
+}
+
+fn btn_q<'a>(label: impl Into<String>, msg: Option<Msg>) -> button::Button<'a, Msg> {
+    button(text(label.into()).size(14.5)).padding([11, 18]).style(btn_q_style).on_press_maybe(msg)
+}
+
+fn small<'a>(s: impl Into<String>) -> text::Text<'a> {
+    text(s.into()).size(13.5).color(MUTED)
+}
+
+/// A section under the page heading.
+fn section<'a>(title: &'a str, body: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
+    column![text(title).font(DISPLAY).size(17).color(TEXT2), body.into()].spacing(10).into()
+}
+
+/// Rows in one rounded card, with a line between each.
+fn list<'a>(rows: Vec<Element<'a, Msg>>) -> Element<'a, Msg> {
+    let mut col = Column::new();
+    for (i, r) in rows.into_iter().enumerate() {
+        if i > 0 {
+            col = col.push(container(Space::new(Length::Fill, 1)).style(edge_line));
+        }
+        col = col.push(container(r).padding([14, 16]).width(Length::Fill));
+    }
+    container(col).width(Length::Fill).style(card_style).into()
+}
+
+/// A row of a list: a bold line and a quieter one, and something on the right.
+fn list_row<'a>(title: impl Into<String>, about: impl Into<String>, right: Option<Element<'a, Msg>>) -> Element<'a, Msg> {
+    let mut r = Row::new().spacing(14).align_y(Alignment::Center).push(column![text(title.into()).font(BOLD).size(14.5), small(about)].spacing(3).width(Length::Fill));
+    if let Some(e) = right {
+        r = r.push(e);
+    }
+    r.into()
+}
+
+/// Lay items out in `cols` equal columns.
+fn grid<'a>(items: Vec<Element<'a, Msg>>, cols: usize, gap: f32) -> Element<'a, Msg> {
+    let cols = cols.max(1);
+    let mut out = Column::new().spacing(gap);
+    let mut it = items.into_iter().peekable();
+    while it.peek().is_some() {
+        let mut r = Row::new().spacing(gap);
+        for _ in 0..cols {
+            match it.next() {
+                Some(e) => r = r.push(container(e).width(Length::FillPortion(1))),
+                None => r = r.push(Space::with_width(Length::FillPortion(1))),
+            }
+        }
+        out = out.push(r);
+    }
+    out.into()
+}
+
+impl Welcome {
+    fn new(first: bool) -> Welcome {
+        // "Opens once": the copy that starts it at sign-in is removed the first time it runs.
+        if first {
+            if let Some(f) = autostart_file() {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+        let l = Layout::from_env();
+        let now = Instant::now();
+        Welcome {
+            tour: first.then_some(0),
+            page: Page::Home,
+            release: Release::load(),
+            updates: Updates::read(),
+            upd: UpdRun::default(),
+            settings: Settings::read(),
+            report: Report::load(&l),
+            checking: false,
+            busy: None,
+            note: None,
+            help_installed: flatpak_has(REMOTE_HELP),
+            help_busy: false,
+            help_note: String::new(),
+            at_sign_in: autostart_file().map(|f| f.exists()).unwrap_or(false),
+            file_history: unit_enabled("discovery-home-snapshot.timer"),
+            build_open: None,
+            rollback: deploy::rollback(&l),
+            boxes: Boxes::default(),
+            ai: Path::new(AI_INSTALLED).exists().then(|| home().map(|h| discovery_core::ai::Settings::for_user(&h)).unwrap_or_default()),
+            jobs: read_jobs(),
+            claude: ClaudeUi::read(),
+            bug: BugUi::read(),
+            icons: home().map(|h| discovery_core::icons::current(&h)).unwrap_or_default(),
+            icon_sets: home().map(|h| discovery_core::icons::added(&h)).unwrap_or_default(),
+            icon_downloads: home().map(|h| discovery_core::icons::icon_downloads(&h)).unwrap_or_default(),
+            started: now,
+            tour_since: now,
+            now,
+            focused: true,
+            size: Size::new(980.0, 720.0),
+            close_after: false,
+            upgrade: None,
+            online: None,
+            more_fixes: false,
+            mouse: MouseUi::read(),
+            all_checks: false,
+            old_versions: false,
+            claude_settings: false,
+            android_open: false,
+            android: AndroidUi::default(),
+            android_reset_ask: false,
+            local_settings: false,
+        }
+        .with_upgrade()
+    }
+
+    /// Look for a downloaded upgrade newer than this build.
+    fn with_upgrade(mut self) -> Self {
+        self.find_upgrade();
+        self
+    }
+
+    /// Ask GitHub, in the background, whether a newer build is out.
+    fn check_online(&self) -> Task<Msg> {
+        let v = self.release.version.clone();
+        Task::perform(async move { discovery_core::online::newer_than(&v) }, Msg::OnlineChecked)
+    }
+
+    fn find_upgrade(&mut self) {
+        self.upgrade = home().and_then(|h| discovery_core::release::upgrade_waiting(&h, &self.release.version));
+    }
+
+    /// "Explain this" for one failed item, or its answer once asked.
+    fn explain_ui(&self, id: String, log: String) -> Option<Element<'_, Msg>> {
+        if !self.claude.ready() {
+            return None;
+        }
+        match &self.claude.explain {
+            Some((on, answer)) if *on == id => {
+                let body: Element<'_, Msg> = match answer {
+                    None => small("Asking\u{2026}").into(),
+                    Some(Ok(a)) => answer_text(a),
+                    Some(Err(e)) => text(e.clone()).size(14).color(AMBER).into(),
+                };
+                Some(
+                    container(column![body, row![Space::with_width(Length::Fill), button(text("Close").size(13.5).color(TEXT2)).padding([4, 10]).style(style::ghost).on_press(Msg::ExplainClose)]].spacing(6))
+                        .padding([12, 14])
+                        .width(Length::Fill)
+                        .style(style::chip)
+                        .into(),
+                )
+            }
+            _ => Some(button(text("Explain this").size(13.5).color(AQUA)).padding([4, 0]).style(style::ghost).on_press(Msg::Explain(id, log)).into()),
+        }
+    }
+
+    fn narrow(&self) -> bool {
+        self.size.width < NARROW
+    }
+
+    /// Seconds since `since`, for the drawings.
+    fn secs(&self, since: Instant) -> f32 {
+        self.now.saturating_duration_since(since).as_secs_f32()
+    }
+
+    /// Keep a Local AI change. The file helper reads it again for every question.
+    fn save_ai(&mut self) {
+        if let (Some(s), Some(f)) = (&self.ai, ai_file()) {
+            let saved = f.parent().map(|d| std::fs::create_dir_all(d).is_ok()).unwrap_or(false) && s.save(&f).is_ok();
+            self.note = Some(if saved { (Page::Ai, "Saved. It applies to the next question you ask.".into(), true) } else { (Page::Ai, "That could not be saved.".into(), false) });
+        }
+    }
+
+    fn first_task(&self) -> Task<Msg> {
+        // A missing or day-old result is refreshed when the window opens.
+        let stale = self.report.as_ref().map(|r| util::now_unix() - r.when > 24 * 3600).unwrap_or(true);
+        let boxes = Task::perform(async { read_boxes() }, Msg::BoxesRead);
+        let online = self.check_online();
+        if stale {
+            Task::batch([Task::done(Msg::CheckQuietly), boxes, online])
+        } else {
+            Task::batch([boxes, online])
+        }
+    }
+
+    fn run_admin(&mut self, page: Page, doing: &str, args: Vec<String>) -> Task<Msg> {
+        if self.busy.is_some() {
+            return Task::none();
+        }
+        self.busy = Some((page, doing.to_string()));
+        self.note = None;
+        Task::perform(async move { as_admin(args) }, move |r| Msg::Done(page, r))
+    }
+
+    fn reread(&mut self) {
+        let l = Layout::from_env();
+        self.rollback = deploy::rollback(&l);
+        self.settings = Settings::read();
+        self.updates = Updates::read();
+        if let Some(rep) = Report::load(&l) {
+            self.report = Some(rep);
+        }
+        self.find_upgrade();
+    }
+
+    fn start_update(&mut self) {
+        if !self.upd.running {
+            let run = self.upd.run + 1;
+            self.upd = UpdRun { running: true, run, ..UpdRun::default() };
+            if self.note.as_ref().map(|n| n.0 == Page::Updates).unwrap_or(false) {
+                self.note = None;
+            }
+        }
+    }
+
+    fn upd_state(&self) -> UpdState {
+        if self.upd.running {
+            if self.upd.preparing() {
+                UpdState::Preparing
+            } else {
+                UpdState::Checking
+            }
+        } else if self.upd.failed.is_some() {
+            UpdState::Failed
+        } else if self.updates.waiting.is_some() {
+            UpdState::Ready
+        } else {
+            UpdState::UpToDate
+        }
+    }
+
+    fn update(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::TourNext => {
+                self.tour = self.tour.map(|i| i + 1).filter(|i| *i < TOUR.len());
+                self.tour_since = Instant::now();
+                self.now = self.tour_since;
+            }
+            Msg::TourBack => {
+                self.tour = self.tour.map(|i| i.saturating_sub(1));
+                self.tour_since = Instant::now();
+                self.now = self.tour_since;
+            }
+            Msg::TourTo(i) => {
+                if self.tour.is_some() && i < TOUR.len() {
+                    self.tour = Some(i);
+                    self.tour_since = Instant::now();
+                    self.now = self.tour_since;
+                }
+            }
+            Msg::TourEnd => self.tour = None,
+            Msg::TourAgain => {
+                self.tour = Some(0);
+                self.tour_since = Instant::now();
+                self.now = self.tour_since;
+            }
+            Msg::Go(p) => {
+                self.page = p;
+                if p == Page::Android {
+                    return Task::perform(async { AndroidUi::read() }, Msg::AndroidRead);
+                }
+            }
+            Msg::Tick => self.now = Instant::now(),
+            Msg::Focus(on) => {
+                self.focused = on;
+                // Back from the browser: a set just downloaded can be offered.
+                if on && self.page == Page::Personal {
+                    self.icon_downloads = home().map(|h| discovery_core::icons::icon_downloads(&h)).unwrap_or_default();
+                }
+                self.now = Instant::now();
+            }
+            Msg::Resized(s) => self.size = s,
+            Msg::CloseRequested => {
+                // Closing would stop the update halfway; it is safe, but wasted work.
+                if self.upd.running {
+                    self.close_after = true;
+                    self.page = Page::Updates;
+                    self.note = Some((Page::Updates, "The update is still being prepared. Ground Control closes by itself when it is done.".into(), true));
+                } else {
+                    return iced::exit();
+                }
+            }
+            m @ (Msg::CheckAgain | Msg::CheckQuietly) => {
+                if !self.checking {
+                    self.checking = true;
+                    let ask = matches!(m, Msg::CheckAgain);
+                    return Task::perform(async move { check_now(ask) }, Msg::Checked);
+                }
+            }
+            Msg::Checked(r) => {
+                self.checking = false;
+                if r.is_some() {
+                    self.report = r;
+                }
+            }
+            Msg::Fix(name) => {
+                return self.run_admin(if self.page == Page::Tools { Page::Tools } else { Page::Home }, "Fixing\u{2026} (this can take a minute)", vec!["fix".into(), name]);
+            }
+            Msg::Set(which, on) => {
+                let word = if on { "on" } else { "off" }.to_string();
+                match which {
+                    // These ask questions (a finger on the reader, a PIN), so they run in a terminal.
+                    Switch::Fingerprint => in_terminal(&["fingerprint", &word]),
+                    Switch::Pin => in_terminal(&["pin-unlock", &word]),
+                    Switch::SignInOnce => return self.run_admin(Page::Settings, "Changing sign-in\u{2026}", vec!["sign-in-once".into(), word]),
+                    Switch::Hotspot => return self.run_admin(Page::Updates, "Changing updates\u{2026}", vec!["hotspot-updates".into(), word]),
+                    Switch::Weekly => return self.run_admin(Page::Updates, "Changing updates\u{2026}", vec!["weekly-updates".into(), word]),
+                    Switch::Scheduler => return self.run_admin(Page::Tools, "Changing the scheduler\u{2026}", vec!["scheduler".into(), word]),
+                    Switch::ReadOnly => return self.run_admin(Page::Settings, "Changing system file protection\u{2026}", vec!["read-only".into(), word]),
+                    Switch::AppArmor => return self.run_admin(Page::Settings, "Changing app protection\u{2026}", vec!["apparmor".into(), word]),
+                }
+                self.note = Some((Page::Settings, "Opened in a terminal window: follow it there, then reopen this app to see the change.".into(), true));
+            }
+            Msg::UnlockPreview(name) => {
+                self.note = Some((Page::Personal, "Playing the preview full screen. It closes by itself when it ends.".into(), true));
+                return Task::perform(
+                    async move {
+                        // Runs until the preview closes; only a failure has something to say.
+                        match Command::new(UNLOCK_PREVIEW).arg(name).stdin(Stdio::null()).stdout(Stdio::null()).output() {
+                            Ok(o) if o.status.success() => None,
+                            Ok(o) => Some(
+                                String::from_utf8_lossy(&o.stderr).lines().last().map(str::to_string).unwrap_or_else(|| "The preview could not open.".into()),
+                            ),
+                            Err(_) => Some("The preview could not open (its helper is missing).".into()),
+                        }
+                    },
+                    Msg::PreviewDone,
+                );
+            }
+            Msg::PreviewDone(why) => {
+                self.note = why.map(|t| (Page::Personal, t, false));
+            }
+            Msg::UnlockDesign(name) => {
+                if self.settings.unlock != name {
+                    return self.run_admin(Page::Personal, "Changing the unlock screen\u{2026}", vec!["unlock-screen".into(), name.into()]);
+                }
+            }
+            Msg::Done(page, r) => {
+                self.busy = None;
+                self.reread();
+                if page == Page::Android {
+                    self.android_reset_ask = false;
+                    self.android = AndroidUi::read();
+                }
+                self.note = Some(match r {
+                    Ok(t) => (page, if t.is_empty() { "Done.".into() } else { t }, true),
+                    Err(t) => (page, t, false),
+                });
+            }
+            Msg::Tool(i) => {
+                if let Some((_, _, _, args)) = TOOL_LIST.get(i) {
+                    in_terminal(args);
+                }
+            }
+            Msg::UpdCheck => {
+                self.page = Page::Updates;
+                self.find_upgrade();
+                self.start_update();
+                return self.check_online();
+            }
+            Msg::OnlineChecked(l) => self.online = l,
+            Msg::Firmware => {
+                return self.run_admin(Page::Updates, "Looking for firmware updates\u{2026}", vec!["firmware".into(), "update".into()]);
+            }
+            Msg::UpgradeNow => {
+                let opened = match (&self.upgrade, &self.online) {
+                    // A downloaded file of the same build or newer needs no download.
+                    (Some((file, v)), o) if o.as_ref().map(|o| !discovery_core::release::newer(&o.version, v)).unwrap_or(true) => {
+                        in_terminal(&["upgrade", &file.to_string_lossy()]);
+                        true
+                    }
+                    (_, Some(_)) => {
+                        in_terminal(&["upgrade", "--online"]);
+                        true
+                    }
+                    _ => false,
+                };
+                if opened {
+                    self.note = Some((Page::Updates, "The upgrade opened in a terminal window. Follow it there; it asks for your password and says when to restart.".into(), true));
+                }
+            }
+            Msg::Fold(5) => {
+                // Opening looks for mice again (one may have been turned on since).
+                if !self.mouse.open && self.mouse.conf == self.mouse.saved && !self.mouse.busy {
+                    let open = self.mouse.open;
+                    self.mouse = MouseUi { open, ..MouseUi::read() };
+                }
+                self.mouse.open = !self.mouse.open;
+            }
+            Msg::MouseSel(m) => {
+                self.mouse.sel = Some(m);
+                self.mouse.typing = None;
+            }
+            Msg::MousePick(id, dir, choice) => {
+                let Some(m) = self.mouse.sel else { return Task::none() };
+                let a = match choice {
+                    MouseChoice::Default => MouseAction::Default,
+                    MouseChoice::Preset(i) => MouseAction::Keys(mouse::PRESETS[i].1.to_string()),
+                    MouseChoice::Dictate => MouseAction::Dictate,
+                    MouseChoice::DictateHold => MouseAction::DictateHold,
+                    MouseChoice::Gestures => MouseAction::Gestures(vec![MouseAction::Default; 4]),
+                    MouseChoice::Keys(k) => MouseAction::Keys(k),
+                    MouseChoice::Other => {
+                        self.mouse.typing = Some((id, dir));
+                        self.mouse.combo.clear();
+                        return Task::none();
+                    }
+                };
+                self.mouse.typing = None;
+                match dir {
+                    None => self.mouse.conf.set(m, id, a),
+                    Some(d) => {
+                        if let MouseAction::Gestures(mut g) = self.mouse.conf.get(m, id) {
+                            g.resize(4, MouseAction::Default);
+                            g[d] = a;
+                            self.mouse.conf.set(m, id, MouseAction::Gestures(g));
+                        }
+                    }
+                }
+            }
+            Msg::AndroidPick => return Task::perform(pick_path("A folder Android apps may open", true), Msg::AndroidPicked),
+            Msg::AndroidRead(a) => self.android = a,
+            Msg::AndroidShow(file, on) => {
+                if let Some(h) = home() {
+                    let _ = discovery_core::android::set_shown(&h, &file, on);
+                }
+                self.android = AndroidUi::read();
+            }
+            Msg::AndroidRun(args) => return self.run_admin(Page::Android, "Changing Android\u{2026} (it restarts, which takes a minute or two)", args),
+            Msg::AndroidUser(what, arg) => {
+                self.note = None;
+                return Task::perform(
+                    async move {
+                        let mut a = vec!["android", what];
+                        if let Some(x) = &arg {
+                            a.push(x.as_str());
+                        }
+                        let mut argv = vec![DISCOVERY];
+                        argv.extend(a);
+                        match util::run(&argv) {
+                            Ok(o) if o.code == 0 => {
+                                if what == "start" {
+                                    std::thread::sleep(Duration::from_secs(8));
+                                }
+                                Ok(o.out.lines().last().unwrap_or("").to_string())
+                            }
+                            Ok(o) => Err(why_words(o.err.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or(""))),
+                            Err(e) => Err(e.to_string()),
+                        }
+                    },
+                    Msg::AndroidUserDone,
+                );
+            }
+            Msg::AndroidUserDone(r) => {
+                self.android = AndroidUi::read();
+                self.note = Some(match r {
+                    Ok(t) => (Page::Android, if t.is_empty() { "Done.".into() } else { t }, true),
+                    Err(t) => (Page::Android, t, false),
+                });
+            }
+            Msg::AndroidResetAsk(on) => self.android_reset_ask = on,
+            Msg::AndroidPicked(None) => {}
+            Msg::AndroidPicked(Some(path)) => {
+                let dir = path.to_string_lossy().trim_end_matches('/').to_string();
+                if !dir.starts_with('/') || dir.contains("..") {
+                    return Task::none();
+                }
+                return self.run_admin(Page::Android, "Sharing the folder with Android\u{2026}", vec!["android".into(), "share".into(), dir]);
+            }
+            Msg::AndroidUnshare(path) => {
+                return self.run_admin(Page::Android, "Taking the folder back from Android\u{2026}", vec!["android".into(), "unshare".into(), path.to_string_lossy().to_string()]);
+            }
+            Msg::LaunchGet => {
+                // Set up in the background on the system, like any app from
+                // Change your apps (5.26); Home shows how far along it is.
+                return self.run_admin(Page::Settings, "Adding Keyboard Configurator\u{2026}", vec!["apps".into(), "--add".into(), "app/keyboardconfig".into()]);
+            }
+            Msg::LaunchOpen(id) => {
+                spawn("gtk-launch", &[&id]);
+            }
+            Msg::MouseReconnect => {
+                self.mouse.busy = true;
+                return Task::perform(async { mouse::restart_solaar(false).map(|_| "Solaar started over. Your mouse buttons should work again.".to_string()).map_err(|e| sentence_case(&e.0)) }, Msg::MouseReconnected);
+            }
+            Msg::MouseReconnected(r) => {
+                self.mouse.busy = false;
+                let open = self.mouse.open;
+                let edits = self.mouse.conf.clone();
+                let saved = self.mouse.saved.clone();
+                let sel = self.mouse.sel;
+                self.mouse = MouseUi { open, sel, ..MouseUi::read() };
+                if edits != saved {
+                    self.mouse.conf = edits;
+                    self.mouse.saved = saved;
+                }
+                self.note = Some(match r {
+                    Ok(t) => (Page::Settings, t, true),
+                    Err(t) => (Page::Settings, t, false),
+                });
+            }
+            Msg::MouseCombo(t) => self.mouse.combo = t,
+            Msg::MouseComboDone => {
+                if let (Some((id, dir)), Some(k)) = (self.mouse.typing, mouse::normalize(&self.mouse.combo)) {
+                    return self.update(Msg::MousePick(id, dir, MouseChoice::Keys(k)));
+                }
+            }
+            Msg::MouseUndo => {
+                if let Some(before) = home().and_then(|h| mouse::previous(&h)) {
+                    self.mouse.conf = before;
+                    return self.update(Msg::MouseSave);
+                }
+            }
+            Msg::MouseSave => {
+                if self.mouse.busy {
+                    return Task::none();
+                }
+                let Some(h) = home() else { return Task::none() };
+                let c = self.mouse.conf.clone();
+                if let Err(e) = c.save(&h) {
+                    self.note = Some((Page::Settings, format!("The mouse settings could not be saved: {}.", e.0), false));
+                    return Task::none();
+                }
+                let mx = |x: &mouse::Conf| (x.mice.get(&MouseModel::Mx3).cloned(), x.mice.get(&MouseModel::Mx4).cloned());
+                let mx_changed = mx(&c) != mx(&self.mouse.saved);
+                let pebble_changed = c.get(MouseModel::Pebble, "middle") != self.mouse.saved.get(MouseModel::Pebble, "middle");
+                self.mouse.saved = c.clone();
+                self.mouse.typing = None;
+                if mx_changed {
+                    self.mouse.busy = true;
+                    self.note = Some((Page::Settings, "Saving the mouse buttons\u{2026}".into(), true));
+                    return Task::perform(async move { mouse_apply(c) }, move |r| Msg::MouseSaved(r, pebble_changed));
+                }
+                if pebble_changed {
+                    return self.update(Msg::MouseSaved(Ok(String::new()), true));
+                }
+            }
+            Msg::MouseSaved(r, pebble) => {
+                self.mouse.busy = false;
+                let ok = r.is_ok();
+                self.note = Some(match r {
+                    Ok(t) => (Page::Settings, if t.is_empty() { "Saved.".into() } else { t }, true),
+                    Err(t) => (Page::Settings, t, false),
+                });
+                if pebble && ok {
+                    let mut args = vec!["mouse".to_string(), "keyd".to_string()];
+                    args.extend(self.mouse.conf.get(MouseModel::Pebble, "middle").to_conf().split_whitespace().map(String::from));
+                    return self.run_admin(Page::Settings, "Changing the Pebble's wheel click\u{2026}", args);
+                }
+            }
+            Msg::Fold(0) => self.more_fixes = !self.more_fixes,
+            Msg::Fold(2) => self.old_versions = !self.old_versions,
+            Msg::Fold(3) => self.claude_settings = !self.claude_settings,
+            Msg::Fold(4) => self.local_settings = !self.local_settings,
+            Msg::Fold(6) => self.android_open = !self.android_open,
+            Msg::Fold(_) => self.all_checks = !self.all_checks,
+            Msg::CosmicSettings(page) => spawn("cosmic-settings", &[page]),
+            Msg::Upd(UpdEv::Line(l)) => self.upd.line(&l),
+            Msg::Upd(UpdEv::End(code, why)) => {
+                self.upd.running = false;
+                self.reread();
+                match code {
+                    0 => {
+                        self.upd.failed = None;
+                        let said = self.upd.said.iter().rev().find(|l| l.starts_with("The system is up to date") || l.starts_with("Update ready")).cloned();
+                        if let Some(s) = said {
+                            self.note = Some((Page::Updates, s, true));
+                        }
+                    }
+                    126 | 127 => {
+                        self.upd.failed = None;
+                        self.note = Some((Page::Updates, "Cancelled. Nothing was changed.".into(), false));
+                    }
+                    _ => {
+                        let why = if why.is_empty() { self.upd.said.last().cloned().unwrap_or_default() } else { why };
+                        let why = why.trim_start_matches("discovery:").trim_start_matches("error:").trim();
+                        // The page adds "Nothing was changed" itself: not twice.
+                        let why = why.strip_suffix("Nothing was changed.").unwrap_or(why).trim();
+                        self.upd.failed = Some(if why.is_empty() { "It stopped without saying why. What it printed is in ~/.local/state/discovery/ground-control-update.log.".into() } else { sentence_case(why) });
+                    }
+                }
+                if self.close_after {
+                    return iced::exit();
+                }
+            }
+            Msg::UpdRestart => {
+                // A restart can be refused (something asked the computer to wait): say so.
+                self.note = Some((Page::Updates, "Restarting\u{2026}".into(), true));
+                return Task::perform(async { util::run(&["systemctl", "reboot"]).map(|o| o.code == 0).unwrap_or(false) }, Msg::UpdRestarted);
+            }
+            Msg::UpdRestarted(ok) => {
+                if !ok {
+                    self.note = Some((Page::Updates, "The computer could not restart just now. Try again, or restart from the power button in the panel.".into(), false));
+                }
+            }
+            Msg::UpdLater => {
+                self.page = Page::Home;
+                self.note = Some((Page::Home, "The update starts being used at your next restart.".into(), true));
+            }
+            Msg::UpdDrop => {
+                return self.run_admin(Page::Updates, "Removing the waiting update\u{2026}", vec!["update".into(), "--cancel".into()]);
+            }
+            Msg::GoBackTo(id) => {
+                return self.run_admin(Page::Updates, "Choosing that version\u{2026}", vec!["back".into(), id]);
+            }
+            Msg::Apps => {
+                if let Ok(exe) = std::env::current_exe() {
+                    spawn(&exe.to_string_lossy(), &["--apps"]);
+                }
+            }
+            Msg::Help => {
+                if self.help_installed {
+                    spawn("flatpak", &["run", REMOTE_HELP]);
+                } else if !self.help_busy {
+                    self.help_busy = true;
+                    self.help_note = "Downloading (about 45 MB)\u{2026}".into();
+                    return Task::perform(
+                        async {
+                            match util::run(&["flatpak", "install", "--noninteractive", "--assumeyes", "flathub", REMOTE_HELP]) {
+                                Ok(o) if o.code == 0 => Ok(()),
+                                _ => Err("It could not be downloaded. Check that you're online and try again.".to_string()),
+                            }
+                        },
+                        Msg::HelpReady,
+                    );
+                }
+            }
+            Msg::HelpReady(r) => {
+                self.help_busy = false;
+                match r {
+                    Ok(()) => {
+                        self.help_installed = true;
+                        self.help_note = "Ready. It shows an ID and a one-time password: read both to the person helping you.".into();
+                        spawn("flatpak", &["run", REMOTE_HELP]);
+                    }
+                    Err(why) => self.help_note = why,
+                }
+            }
+            Msg::Guide => spawn("xdg-open", &[GUIDE]),
+            Msg::BugInput(v) => self.bug.input = v,
+            Msg::BugAi(on) => self.bug.no_ai = !on,
+            Msg::BugSend => {
+                let sentence = self.bug.input.trim().to_string();
+                if sentence.is_empty() || self.bug.busy {
+                    return Task::none();
+                }
+                self.bug.busy = true;
+                self.bug.made = None;
+                let use_ai = !self.bug.no_ai;
+                return Task::perform(async move { make_bug(sentence, use_ai) }, Msg::BugMade);
+            }
+            Msg::BugMade(r) => {
+                self.bug.busy = false;
+                if r.is_ok() {
+                    self.bug.input.clear();
+                }
+                let made = Some(r);
+                self.bug = BugUi { made, no_ai: self.bug.no_ai, ..BugUi::read() };
+            }
+            Msg::BugOpen => {
+                if let Some(h) = home() {
+                    spawn("xdg-open", &[util::path_str(&discovery_core::bug::downloads(&h))]);
+                }
+            }
+            Msg::Build(i) => self.build_open = if self.build_open == Some(i) { None } else { Some(i) },
+            Msg::AtSignIn(on) => {
+                if let Some(f) = autostart_file() {
+                    if on {
+                        let entry = "[Desktop Entry]\nType=Application\nName=Ground Control\nExec=discovery-installer --welcome\nIcon=org.discoveryos.Welcome\nTerminal=false\n";
+                        let _ = util::write_atomic(&f, entry.as_bytes(), 0o644);
+                    } else {
+                        let _ = std::fs::remove_file(&f);
+                    }
+                    // The switch shows what is there: a full drive can refuse the file.
+                    self.at_sign_in = f.exists();
+                }
+            }
+            Msg::RollbackKeep => {
+                return self.run_admin(Page::Home, "Noting your choice\u{2026}", vec!["failed-update".into(), "--ok".into()]);
+            }
+            Msg::RollbackRetry => {
+                // Answer the notice (in the background: it can ask for the
+                // password), then prepare the update again right here.
+                if self.busy.is_none() {
+                    self.busy = Some((Page::Home, "Getting ready to try again\u{2026}".into()));
+                    self.note = None;
+                    return Task::perform(async { as_admin(vec!["failed-update".into(), "--ok".into()]) }, Msg::RollbackRetried);
+                }
+            }
+            Msg::RollbackRetried(r) => {
+                self.busy = None;
+                match r {
+                    Ok(_) => {
+                        self.rollback = deploy::rollback(&Layout::from_env());
+                        self.page = Page::Updates;
+                        self.start_update();
+                    }
+                    // Not answered (cancelled at the password): nothing is started.
+                    Err(why) => self.note = Some((Page::Home, why, false)),
+                }
+            }
+            Msg::RollbackReport => {
+                self.note = Some((Page::Home, "Saving the report\u{2026}".into(), true));
+                return Task::perform(
+                    async {
+                        match util::run(&[DISCOVERY, "failed-update", "--report"]) {
+                            Ok(o) if o.code == 0 => Ok(o.out.trim().to_string()),
+                            Ok(o) => Err(o.err.trim().to_string()),
+                            Err(e) => Err(e.to_string()),
+                        }
+                    },
+                    Msg::RollbackReported,
+                );
+            }
+            Msg::RollbackReported(r) => {
+                self.note = Some(match r {
+                    Ok(path) => {
+                        spawn("xdg-open", &[&path]);
+                        (Page::Home, format!("Saved as {path}. Send that file to whoever is helping you."), true)
+                    }
+                    Err(why) => (Page::Home, format!("The report could not be saved: {why}"), false),
+                });
+            }
+            Msg::BoxesRead(b) => self.boxes = b,
+            Msg::BoxOpen(name) => spawn("cosmic-term", &["-e", name]),
+            Msg::BoxRemove(name) => {
+                return Task::perform(
+                    async move {
+                        let _ = util::run(&[BOX_SCRIPT, "--remove", &name]);
+                        read_boxes()
+                    },
+                    Msg::BoxesRead,
+                );
+            }
+            Msg::AiFolder(f, on) => {
+                if let Some(s) = &mut self.ai {
+                    s.folders.retain(|x| x != &f);
+                    if on {
+                        s.folders.push(f);
+                        s.files = true;
+                    }
+                }
+                self.save_ai();
+            }
+            Msg::AiPick(never) => {
+                let title = if never { "A folder the assistant must never look in" } else { "A folder the assistant may look in" };
+                return Task::perform(pick_path(title, true), move |p| Msg::AiPicked(never, p));
+            }
+            Msg::AiPicked(_, None) | Msg::ModelsPicked(None) | Msg::RestorePicked(None) => {}
+            Msg::AiPicked(never, Some(path)) => {
+                // Folders in the home folder are kept by name (Documents/Notes), others in full.
+                let f = match home().and_then(|h| path.strip_prefix(&h).ok().map(|r| r.to_string_lossy().to_string())) {
+                    Some(rel) if !rel.is_empty() => rel,
+                    Some(_) => {
+                        self.note = Some((Page::Ai, "Pick a folder inside your home folder, not the whole home folder.".into(), false));
+                        return Task::none();
+                    }
+                    None => path.to_string_lossy().trim_end_matches('/').to_string(),
+                };
+                if f.is_empty() || f.contains("..") {
+                    return Task::none();
+                }
+                if let Some(s) = &mut self.ai {
+                    s.folders.retain(|x| x != &f);
+                    s.never.retain(|x| x != &f);
+                    if never {
+                        s.never.push(f);
+                    } else {
+                        s.folders.push(f);
+                        s.files = true;
+                    }
+                }
+                self.save_ai();
+            }
+            Msg::AiNever(f) => {
+                if let Some(s) = &mut self.ai {
+                    s.never.retain(|x| x != &f);
+                }
+                self.save_ai();
+            }
+            Msg::AiEdit(on) => {
+                if let Some(s) = &mut self.ai {
+                    s.edit = on;
+                }
+                self.save_ai();
+            }
+            Msg::ModelsPick => return Task::perform(pick_path("A folder to keep AI models in", true), Msg::ModelsPicked),
+            Msg::ModelsPicked(Some(path)) => {
+                let dir = path.to_string_lossy().trim_end_matches('/').to_string();
+                if !dir.starts_with('/') || dir.contains("..") {
+                    return Task::none();
+                }
+                return self.run_admin(Page::Ai, "Changing where models are kept\u{2026}", vec!["ai".into(), "models".into(), dir]);
+            }
+            Msg::RestorePick(folder) => {
+                let title = if folder { "The folder to bring back an earlier copy of" } else { "The file to bring back an earlier copy of" };
+                return Task::perform(pick_path(title, folder), Msg::RestorePicked);
+            }
+            Msg::RestorePicked(Some(path)) => {
+                // The terminal lists the earlier copies and asks which one;
+                // the copy is put beside the file, never over it.
+                in_terminal(&["restore", util::path_str(&path)]);
+            }
+            Msg::JobsTick => {
+                self.jobs = read_jobs();
+                if self.ai.is_none() && Path::new(AI_INSTALLED).exists() {
+                    self.ai = Some(home().map(|h| discovery_core::ai::Settings::for_user(&h)).unwrap_or_default());
+                }
+            }
+            Msg::AssistantOpen(cmd) => spawn("cosmic-term", &["-e", "bash", "-lc", &format!("{cmd}; exec bash")]),
+            Msg::AiOpen => spawn("xdg-open", &[&format!("http://localhost:{}", discovery_core::ai::WEBUI_PORT)]),
+            Msg::KeyInput(k) => self.claude.key_input = k,
+            Msg::KeySave => {
+                let k = std::mem::take(&mut self.claude.key_input);
+                let r = home().ok_or_else(|| "no home folder".to_string()).and_then(|h| claude::save_key(&h, &k).map_err(|e| e.0));
+                self.note = Some(match r {
+                    Ok(()) => (Page::Ai, "Key saved on this computer, readable only by you.".into(), true),
+                    Err(e) => (Page::Ai, format!("Not saved: {e}."), false),
+                });
+                self.claude = ClaudeUi { key_input: String::new(), ..ClaudeUi::read() };
+            }
+            Msg::KeyRemove => {
+                let ok = home().map(|h| claude::remove_key(&h).is_ok()).unwrap_or(false);
+                self.note = Some(if ok { (Page::Ai, "Key removed. The Claude helpers are hidden again.".into(), true) } else { (Page::Ai, "The key could not be removed.".into(), false) });
+                self.claude = ClaudeUi::read();
+            }
+            Msg::Who(w) => {
+                if let Some(h) = home() {
+                    let _ = claude::set_setting(&h, "who", serde_json::json!(w.key()));
+                }
+                self.claude.who = Some(w);
+            }
+            Msg::LimitInput(v) => self.claude.limit_input = v.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect(),
+            Msg::LimitSave => {
+                // "1.2.3" is not an amount: say so instead of quietly removing the limit.
+                let typed = self.claude.limit_input.trim();
+                let Ok(d) = (if typed.is_empty() { Ok(0.0) } else { typed.parse::<f64>() }) else {
+                    self.note = Some((Page::Ai, "That is not an amount. Type a number such as 10.".into(), false));
+                    return Task::none();
+                };
+                if let Some(h) = home() {
+                    let _ = claude::set_setting(&h, "monthly_limit", serde_json::json!(d));
+                }
+                self.note = Some((Page::Ai, if d > 0.0 { format!("Claude stops answering after ${d} in a month.") } else { "No monthly limit.".into() }, true));
+                let input = self.claude.limit_input.clone();
+                self.claude = ClaudeUi { limit_input: input, ..ClaudeUi::read() };
+            }
+            Msg::AskInput(q) => self.claude.ask_input = q,
+            m @ (Msg::AskSend | Msg::AskMore) => {
+                let typed = self.claude.ask_input.trim().to_string();
+                if typed.is_empty() || self.claude.asking {
+                    return Task::none();
+                }
+                let more = matches!(m, Msg::AskMore) && !self.claude.turns.is_empty();
+                let mut turns = if more { self.claude.turns.clone() } else { Vec::new() };
+                turns.push(claude::Turn { user: true, text: typed });
+                self.claude.turns = turns.clone();
+                self.claude.by.clear();
+                self.claude.ask_input.clear();
+                self.claude.asking = true;
+                self.claude.error = None;
+                let q = claude::Question { kind: claude::Kind::Ask, turns, local: false };
+                return Task::perform(async move { ask_now(q) }, Msg::Answered);
+            }
+            Msg::Answered(r) => {
+                self.claude.asking = false;
+                match r {
+                    Ok((a, by)) => {
+                        self.claude.turns.push(claude::Turn { user: false, text: a });
+                        self.claude.by = by;
+                    }
+                    Err(e) => self.claude.error = Some(e),
+                }
+                let c = std::mem::take(&mut self.claude);
+                self.claude = ClaudeUi { turns: c.turns, by: c.by, error: c.error, explain: c.explain, limit_input: c.limit_input, ..ClaudeUi::read() };
+            }
+            Msg::Explain(id, log) => {
+                if self.claude.explain.as_ref().map(|e| e.0 == id && e.1.is_none()).unwrap_or(false) {
+                    return Task::none();
+                }
+                self.claude.explain = Some((id.clone(), None));
+                let h = home().unwrap_or_default();
+                let text = format!("Here is the log:\n<log>\n{}\n</log>", claude::clip(&claude::tidy(&log, &h)));
+                let q = claude::Question { kind: claude::Kind::Explain, turns: vec![claude::Turn { user: true, text }], local: false };
+                return Task::perform(async move { ask_now(q).map(|(a, _)| a) }, move |r| Msg::Explained(id.clone(), r));
+            }
+            Msg::Explained(id, r) => {
+                if self.claude.explain.as_ref().map(|e| e.0 == id).unwrap_or(false) {
+                    self.claude.explain = Some((id, Some(r)));
+                }
+                let keep = std::mem::take(&mut self.claude);
+                self.claude = ClaudeUi { turns: keep.turns, by: keep.by, explain: keep.explain, limit_input: keep.limit_input, ..ClaudeUi::read() };
+            }
+            Msg::ExplainClose => self.claude.explain = None,
+            Msg::IconsAdd(folder) => {
+                let title = if folder { "Choose the folder of an icon set" } else { "Choose a downloaded icon set (.tar.xz, .tar.gz or .zip)" };
+                return Task::perform(pick_path(title, folder), Msg::IconsAddPicked);
+            }
+            Msg::IconsAddPicked(None) => {}
+            Msg::IconsAddPicked(Some(path)) => {
+                self.busy = Some((Page::Personal, "Adding the icon set…".into()));
+                return Task::perform(
+                    async move {
+                        let h = home().ok_or_else(|| "no home folder".to_string())?;
+                        discovery_core::icons::add_from(&h, &path).map_err(|e| e.to_string())
+                    },
+                    Msg::IconsAdded,
+                );
+            }
+            Msg::IconsFind => spawn("xdg-open", &[discovery_core::icons::FIND_MORE_URL]),
+            Msg::IconsAdded(r) => {
+                self.busy = None;
+                self.icon_downloads = home().map(|h| discovery_core::icons::icon_downloads(&h)).unwrap_or_default();
+                self.icon_sets = home().map(|h| discovery_core::icons::added(&h)).unwrap_or_default();
+                match r {
+                    Ok(names) if names.len() == 1 => return self.update(Msg::Icons(names[0].clone())),
+                    Ok(names) => {
+                        let shown: Vec<String> = names.iter().map(|n| self.icon_sets.iter().find(|a| &a.id == n).map(|a| a.name.clone()).unwrap_or_else(|| n.clone())).collect();
+                        self.note = Some((Page::Personal, format!("Added {}. Pick one below to use it.", shown.join(", ")), true));
+                    }
+                    Err(e) => self.note = Some((Page::Personal, format!("The icon set could not be added: {e}."), false)),
+                }
+            }
+            Msg::IconsRemove(id) => {
+                let r = home().map(|h| discovery_core::icons::remove(&h, &id).map_err(|e| e.to_string())).unwrap_or_else(|| Err("no home folder".into()));
+                self.icon_sets = home().map(|h| discovery_core::icons::added(&h)).unwrap_or_default();
+                if let Some(h) = home() {
+                    let now = discovery_core::icons::current(&h);
+                    if now != self.icons {
+                        self.icons = now;
+                        discovery_core::icons::refresh_desktop();
+                    }
+                }
+                self.note = Some(match r {
+                    Ok(()) => (Page::Personal, "Icon set removed.".into(), true),
+                    Err(e) => (Page::Personal, format!("It could not be removed: {e}."), false),
+                });
+            }
+            Msg::Icons(theme) => {
+                let ok = home().map(|h| discovery_core::icons::set(&h, &theme).is_ok()).unwrap_or(false);
+                if ok {
+                    self.icons = theme.clone();
+                    discovery_core::icons::refresh_desktop();
+                }
+                self.note = Some(if ok { (Page::Personal, "Icons changed. The panel and app library redraw in a moment; apps already open show them when reopened.".into(), true) } else { (Page::Personal, "The icons could not be changed.".into(), false) });
+            }
+        }
+        Task::none()
+    }
+
+    fn subscription(&self) -> Subscription<Msg> {
+        let mut subs = vec![
+            window::resize_events().map(|(_, s)| Msg::Resized(s)),
+            window::close_requests().map(|_| Msg::CloseRequested),
+            iced::event::listen_with(|e, _, _| match e {
+                iced::Event::Window(window::Event::Focused) => Some(Msg::Focus(true)),
+                iced::Event::Window(window::Event::Unfocused) => Some(Msg::Focus(false)),
+                _ => None,
+            }),
+        ];
+        if self.tour.is_some() {
+            subs.push(iced::keyboard::on_key_press(|key, _| match key {
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight) => Some(Msg::TourNext),
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft) => Some(Msg::TourBack),
+                _ => None,
+            }));
+        }
+        // While apps download in the background, their progress is read every few seconds.
+        if self.jobs.iter().any(|j| !j.done && !j.failed) {
+            subs.push(Subscription::run_with_id(
+                "jobs",
+                iced::stream::channel(1, move |mut out| async move {
+                    let (mut tx, mut rx) = mpsc::channel::<()>(1);
+                    std::thread::spawn(move || loop {
+                        std::thread::sleep(Duration::from_secs(3));
+                        match tx.try_send(()) {
+                            Err(e) if e.is_disconnected() => break,
+                            _ => {}
+                        }
+                    });
+                    while rx.next().await.is_some() {
+                        let _ = out.send(Msg::JobsTick).await;
+                    }
+                }),
+            ));
+        }
+        // The drawings move only while they can be seen.
+        let every = if self.tour.is_some() {
+            33
+        } else if matches!(self.page, Page::Home) || (self.page == Page::Updates && self.upd.running) {
+            50
+        } else {
+            0
+        };
+        // The tour keeps moving even when another window has focus; Home's slow orbit rests.
+        if every > 0 && (self.focused || self.tour.is_some()) {
+            subs.push(Subscription::run_with_id(
+                ("tick", every),
+                iced::stream::channel(1, move |mut out| async move {
+                    let (mut tx, mut rx) = mpsc::channel::<()>(1);
+                    std::thread::spawn(move || loop {
+                        std::thread::sleep(Duration::from_millis(every));
+                        match tx.try_send(()) {
+                            Err(e) if e.is_disconnected() => break,
+                            _ => {}
+                        }
+                    });
+                    while rx.next().await.is_some() {
+                        let _ = out.send(Msg::Tick).await;
+                    }
+                }),
+            ));
+        }
+        if self.upd.running {
+            subs.push(Subscription::run_with_id(
+                ("update", self.upd.run),
+                iced::stream::channel(64, move |mut out| async move {
+                    let (tx, mut rx) = mpsc::unbounded::<UpdEv>();
+                    std::thread::spawn(move || run_update(tx));
+                    while let Some(ev) = rx.next().await {
+                        let _ = out.send(Msg::Upd(ev)).await;
+                    }
+                    std::future::pending::<()>().await;
+                }),
+            ));
+        }
+        Subscription::batch(subs)
+    }
+
+    // ------------------------------------------------------------------ view
+
+    /// The working line or last result on a page.
+    fn status_line(&self, page: Page) -> Option<Element<'_, Msg>> {
+        if let Some((p, doing)) = &self.busy {
+            if *p == page {
+                return Some(text(doing.clone()).size(14).color(AQUA).into());
+            }
+        }
+        if let Some((p, t, ok)) = &self.note {
+            if *p == page {
+                return Some(text(t.clone()).size(14).color(if *ok { GREEN } else { AMBER }).into());
+            }
+        }
+        None
+    }
+
+    fn free(&self) -> bool {
+        self.busy.is_none()
+    }
+
+    /// Columns for tiles at least `min` wide in the pane.
+    fn cols(&self, min: f32) -> usize {
+        if self.narrow() {
+            return if min < 240.0 { 2 } else { 1 };
+        }
+        let pane = self.size.width - SIDE_W - 72.0;
+        (((pane + 12.0) / (min + 12.0)).floor() as usize).max(1)
+    }
+
+    fn view(&self) -> Element<'_, Msg> {
+        if let Some(i) = self.tour {
+            return self.tour_view(i);
+        }
+        let pane: Element<'_, Msg> = match self.page {
+            Page::Home => self.home_page(),
+            Page::Updates => self.updates_page(),
+            Page::Settings => self.settings_page(),
+            Page::Tools => self.tools_page(),
+            Page::Personal => self.personal_page(),
+            Page::Boxes => self.boxes_page(),
+            Page::Ai => self.ai_page(),
+            Page::Apps => self.apps_page(),
+            Page::Backup => self.backup_page(),
+            Page::Help => self.help_page(),
+            Page::Guide => self.guide_page(),
+            Page::Android => self.android_page(),
+        };
+        let pad = if self.narrow() { [20.0, 14.0] } else { [28.0, 36.0] };
+        let pane = scrollable(container(pane).padding(pad).width(Length::Fill).max_width(1100)).height(Length::Fill).width(Length::Fill);
+        let body: Element<'_, Msg> = if self.narrow() {
+            column![self.side_bar(), container(Space::new(Length::Fill, 1)).style(edge_line), pane].into()
+        } else {
+            row![self.side_bar(), container(Space::new(1, Length::Fill)).style(edge_line), pane].into()
+        };
+        container(body).width(Length::Fill).height(Length::Fill).style(style::window).into()
+    }
+
+    fn side_bar(&self) -> Element<'_, Msg> {
+        let narrow = self.narrow();
+        let ready = self.updates.waiting.is_some();
+        let nav_button = |p: Page, label: &'static str, i: Icon| {
+            let on = self.page == p;
+            let mut r = Row::new().spacing(12).align_y(Alignment::Center).push(icon(i, 19.0, if on { AQUA } else { TEXT2 })).push(text(label).size(if narrow { 14.0 } else { 14.5 }));
+            if p == Page::Updates && ready {
+                if !narrow {
+                    r = r.push(iced::widget::horizontal_space());
+                }
+                r = r.push(container(text("1").font(BOLD).size(11.5)).padding([1, 8]).style(pill_style));
+            }
+            let b = button(r).padding(if narrow { [8, 12] } else { [10, 12] }).style(nav_style(on, narrow)).on_press(Msg::Go(p));
+            if narrow {
+                b
+            } else {
+                b.width(Length::Fill)
+            }
+        };
+        if narrow {
+            let mut r = Row::new().spacing(6);
+            for (p, label, i) in NAV.iter().flatten().filter(|n| n.0 != Page::Android || android_installed()) {
+                r = r.push(nav_button(*p, label, *i));
+            }
+            return container(scrollable(container(r).padding(8)).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0))))
+                .width(Length::Fill)
+                .style(side_style)
+                .into();
+        }
+        let who = row![
+            iced::widget::image(gc_art::ICON.clone()).width(38).height(38),
+            column![text("Ground Control").font(DISPLAY).size(18), text(format!("Build {}", self.release.version)).size(12.5).color(MUTED)].spacing(1)
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        let mut col = Column::new().spacing(2).push(container(who).padding(iced::Padding { top: 4.0, right: 8.0, bottom: 18.0, left: 8.0 }));
+        for n in NAV {
+            col = match n {
+                Some((Page::Android, _, _)) if !android_installed() => col,
+                Some((p, label, i)) => col.push(nav_button(*p, label, *i)),
+                None => col.push(container(container(Space::new(Length::Fill, 1)).style(edge_line)).padding([10, 8])),
+            };
+        }
+        container(scrollable(col.padding([18, 12]))).width(SIDE_W).height(Length::Fill).style(side_style).into()
+    }
+
+    fn heading<'a>(&self, title: impl Into<String>, sub: impl Into<String>) -> Element<'a, Msg> {
+        column![text(title.into()).font(DISPLAY).size(if self.narrow() { 24.0 } else { 28.0 }).color(TEXT), text(sub.into()).size(15).color(MUTED)].spacing(4).into()
+    }
+
+    fn tile<'a>(&self, page: Page, i: Icon, title: &'a str, about: String, color: Color) -> Element<'a, Msg> {
+        let n = self.narrow();
+        button(
+            column![icon_tile(i, if n { 30.0 } else { 36.0 }), text(title).font(BOLD).size(if n { 14.0 } else { 15.0 }), text(about).size(if n { 12.5 } else { 13.5 }).color(color)]
+                .spacing(6),
+        )
+        .padding(if n { 12 } else { 16 })
+        .width(Length::Fill)
+        // The same height for every tile in a row (a scrolling page cannot stretch them).
+        .height(if n { 140 } else { 142 })
+        .style(tile_style)
+        .on_press(Msg::Go(page))
+        .into()
+    }
+
+    /// The checks that are not fine, problems first, each with its one-click fix.
+    fn needs_look(&self) -> Option<Element<'_, Msg>> {
+        let free = self.free();
+        if let Some(r) = &self.report {
+            let mut rows: Vec<Element<'_, Msg>> = Vec::new();
+            let mut sorted: Vec<_> = r.checks.iter().filter(|c| c.level != Level::Good).collect();
+            sorted.sort_by_key(|c| if c.level == Level::Problem { 0 } else { 1 });
+            for c in sorted {
+                let mut col = Column::new().spacing(6).push(
+                    row![container(Space::new(9, 9)).style(style::tile(level_color(c.level), 4.5)), text(c.title.clone()).font(BOLD).size(14.5).width(Length::Fill)]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                );
+                if !c.detail.is_empty() {
+                    col = col.push(small(c.detail.clone()));
+                }
+                if let Some(f) = &c.fix {
+                    let what = health::fix_about(f).map(|(w, _)| w).unwrap_or("");
+                    col = col.push(row![small(format!("{what} It asks for your password and can be undone.")).width(Length::Fill), btn("Fix", free.then(|| Msg::Fix(f.clone())))].spacing(12).align_y(Alignment::Center));
+                }
+                if let Some(e) = self.explain_ui(format!("check:{}", c.title), check_log(c)) {
+                    col = col.push(e);
+                }
+                rows.push(col.into());
+            }
+            if !rows.is_empty() {
+                return Some(list(rows));
+            }
+        }
+        None
+    }
+
+    // ---------------------------------------------------------------- home
+
+    fn home_page(&self) -> Element<'_, Msg> {
+        let n = self.narrow();
+        let free = self.free();
+        let mut page = Column::new().spacing(22).push(self.heading(greeting(), "Everything you need to look after this computer, in one place."));
+
+        if let Some(r) = self.rollback.as_ref().filter(|r| !r.answered) {
+            let mut b = column![
+                text("An update did not start, so your computer went back").font(DISPLAY).size(20).color(AMBER),
+                text(format!(
+                    "The update prepared {} did not start properly, so you are using the version from {}. Nothing was lost: your files, apps and settings are as they were.",
+                    deploy::id_when(&r.failed),
+                    deploy::id_when(&r.running)
+                ))
+                .size(14.5)
+                .color(TEXT2),
+                text("What next?").font(BOLD).size(15).color(TEXT),
+                row![btn("Keep using this version", free.then_some(Msg::RollbackKeep)), small("Recommended. Next week's update brings newer packages, which usually fix it.").width(Length::Fill)]
+                    .spacing(14)
+                    .align_y(Alignment::Center),
+                row![btn_q("Try the update again", free.then_some(Msg::RollbackRetry)), btn_q("Save a report", Some(Msg::RollbackReport))].spacing(10),
+            ]
+            .spacing(10);
+            if let Some(l) = self.status_line(Page::Home) {
+                b = b.push(l);
+            }
+            page = page.push(container(b).padding(20).width(Length::Fill).style(amber_card));
+        }
+
+        // The hero: the ring and how things are.
+        let (mark, title, about) = match &self.report {
+            None => (Mark::Unknown, "Not checked yet".to_string(), "The check runs by itself a few minutes after the computer starts.".to_string()),
+            Some(r) => {
+                let total = r.checks.len();
+                let fine = r.checks.iter().filter(|c| c.level == Level::Good).count();
+                let about = format!("Checked {}. {fine} of {total} checks look healthy: drive, startup, updates, battery and backups.", ago(r.when));
+                match r.worst() {
+                    Level::Good => (Mark::Good, "Everything is in order".to_string(), about),
+                    Level::Note => (Mark::Note, "All good, with a note or two".to_string(), about),
+                    Level::Problem => {
+                        let k = r.problems();
+                        (Mark::Problem, format!("{} need{} attention", plural(k, "thing", "things"), if k == 1 { "s" } else { "" }), about)
+                    }
+                }
+            }
+        };
+        let ring_size = if n { 72.0 } else { 132.0 };
+        let ring = Canvas::new(HealthRing { mark, t: self.secs(self.started) }).width(ring_size).height(ring_size);
+        let hero_text = column![
+            text(title).font(DISPLAY).size(if n { 19.0 } else { 24.0 }).color(TEXT),
+            text(about).size(if n { 14.0 } else { 14.5 }).color(TEXT2),
+            row![btn_q(if self.checking { "Checking\u{2026}" } else { "Check again" }, (!self.checking).then_some(Msg::CheckAgain))].spacing(10).wrap(),
+        ]
+        .spacing(8);
+        let hero = row![ring, hero_text.width(Length::Fill)].spacing(if n { 14 } else { 26 }).align_y(if n { Alignment::Start } else { Alignment::Center });
+        page = page.push(container(hero).padding(if n { [16, 16] } else { [22, 26] }).width(Length::Fill).style(hero_style));
+
+        // What needs a look, with its one-click fix.
+        if let Some(l) = self.needs_look() {
+            page = page.push(section("Needs a look", l));
+        }
+        if self.rollback.as_ref().map(|r| r.answered).unwrap_or(true) {
+            if let Some(l) = self.status_line(Page::Home) {
+                page = page.push(l);
+            }
+        }
+
+        // The tiles.
+        let u = &self.updates;
+        let (upd_about, upd_color) = match &u.waiting {
+            Some(_) => ("An update is ready: restart to use it".to_string(), GREEN),
+            None if self.upd.running => ("Preparing an update\u{2026}".to_string(), AQUA),
+            None => (format!("Up to date \u{00b7} build {}", self.release.version), MUTED),
+        };
+        let history = if self.file_history { ("A copy every hour, kept a week".to_string(), MUTED) } else { ("Not keeping copies right now".to_string(), AMBER) };
+        let boxes = if self.boxes.list.is_empty() {
+            None
+        } else {
+            let names: Vec<String> = self.boxes.list.iter().filter(|b| b.2).map(|b| box_title(&b.0).to_string()).collect();
+            let what = if names.is_empty() { "None made right now".to_string() } else { names.join(" and ") };
+            let size = if self.boxes.bytes > 0 { format!(" \u{00b7} {}", util::human_size(self.boxes.bytes)) } else { String::new() };
+            Some((format!("{what}{size}"), if self.boxes.bytes > BOXES_BIG { AMBER } else { MUTED }))
+        };
+        let ai = match &self.ai {
+            _ if self.claude.has_key => format!("Claude \u{00b7} {}", self.claude.spent),
+            None => "Add Claude or Local AI".to_string(),
+            Some(a) if a.files && !a.folders.is_empty() => format!("{} {}", if a.edit { "Reads and edits" } else { "Reads" }, a.folders.join(", ")),
+            Some(_) => "Can't see your files".to_string(),
+        };
+        // Four tiles; Dev boxes joins them once there is one.
+        let mut tiles = vec![
+            self.tile(Page::Updates, Icon::Updates, "Updates", upd_about, upd_color),
+            self.tile(Page::Backup, Icon::Back, "File history", history.0, history.1),
+            self.tile(Page::Apps, Icon::Apps, "Your apps", "Add apps and use cases".to_string(), MUTED),
+            self.tile(Page::Ai, Icon::Ai, "AI helpers", ai, MUTED),
+        ];
+        if let Some(b) = boxes {
+            tiles.push(self.tile(Page::Boxes, Icon::Box, "Dev boxes", b.0, b.1));
+        }
+        page = page.push(grid(tiles, self.cols(155.0).min(4), if n { 10.0 } else { 12.0 }));
+        if let Some(l) = self.setup_progress() {
+            page = page.push(l);
+        }
+
+        page = page.push(
+            row![
+                text("Something not right?").size(14.5).color(MUTED),
+                button(text("Fix a problem \u{203a}").size(14.5)).padding([8, 4]).style(style::link).on_press(Msg::Go(Page::Tools))
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        page.into()
+    }
+
+    // ---------------------------------------------------------------- updates
+
+    fn updates_page(&self) -> Element<'_, Msg> {
+        let n = self.narrow();
+        let free = self.free();
+        let u = &self.updates;
+        let st = self.upd_state();
+        let ver = &self.release.version;
+        let when_next = if !self.settings.weekly {
+            "Weekly updates are off, so check here now and then.".to_string()
+        } else if u.next_weekly.is_empty() {
+            "The next update prepares itself in the background within a week.".to_string()
+        } else {
+            format!("The next update prepares itself on {}.", u.next_weekly)
+        };
+        let (head, about): (String, String) = match st {
+            UpdState::UpToDate => (
+                "You're up to date".into(),
+                format!("DiscoveryOS build {ver}{}. {when_next}", if u.packages.is_empty() { String::new() } else { format!(", packages from {}", u.packages) }),
+            ),
+            UpdState::Checking => ("Checking for updates\u{2026}".into(), "Looking for newer packages. Keep working: nothing changes until you restart.".into()),
+            UpdState::Preparing if self.upd.installing() => (
+                "Preparing the update".into(),
+                "It is being set up in a copy of the system, so you can keep working. Nothing changes until you restart.".into(),
+            ),
+            UpdState::Preparing => ("Updating your apps".into(), "Apps from the store update right away and need no restart.".into()),
+            UpdState::Ready => (
+                "An update is ready".into(),
+                format!(
+                    "Prepared {}. Restart when it suits you. If it ever gives trouble, the computer goes back to this version by itself.",
+                    u.waiting.clone().unwrap_or_default()
+                ),
+            ),
+            UpdState::Failed => (
+                "The update could not be prepared".into(),
+                format!("{} Nothing was changed, and the computer keeps using this version.", self.upd.failed.clone().unwrap_or_default()),
+            ),
+        };
+        let mut side = Column::new().spacing(10).push(text(head).font(DISPLAY).size(if n { 20.0 } else { 24.0 }).color(TEXT)).push(text(about).size(14.5).color(TEXT2));
+        if st == UpdState::Preparing {
+            let mut steps = Column::new().spacing(6);
+            for (label, done) in &self.upd.steps {
+                let now = !*done;
+                let dot: Element<'_, Msg> = if *done {
+                    container(Space::new(8, 8)).style(style::tile(TEAL, 4.0)).into()
+                } else {
+                    // The step being worked on blinks.
+                    let on = (self.secs(self.started) * 2.0) as u32 % 2 == 0;
+                    container(Space::new(8, 8)).style(move |_: &Theme| container::Style { border: bordered(if on { AQUA } else { style::DIVIDER }, 1.5, 4.0), ..Default::default() }).into()
+                };
+                steps = steps.push(row![dot, text(label.clone()).size(14).color(if now { TEXT } else { TEXT2 })].spacing(10).align_y(Alignment::Center));
+            }
+            if !self.upd.detail.is_empty() {
+                steps = steps.push(small(self.upd.detail.clone()));
+            }
+            side = side.push(steps);
+        }
+        let buttons: Element<'_, Msg> = match st {
+            UpdState::UpToDate => btn("Check for updates", free.then_some(Msg::UpdCheck)).into(),
+            UpdState::Checking => btn("Checking\u{2026}", None).into(),
+            UpdState::Preparing => small("You can keep working, and close this window: it finishes first.").into(),
+            UpdState::Ready => row![btn("Restart now", Some(Msg::UpdRestart)), btn_q("Later", Some(Msg::UpdLater)), btn_q("Don't use it", free.then_some(Msg::UpdDrop))].spacing(10).wrap().into(),
+            UpdState::Failed => row![btn("Try again", free.then_some(Msg::UpdCheck)), btn_q("Fix a problem", Some(Msg::Go(Page::Tools)))].spacing(10).wrap().into(),
+        };
+        side = side.push(buttons);
+        if st == UpdState::Failed {
+            let mut log = format!("A DiscoveryOS update (discovery update, run from Ground Control) did not finish.\nWhy, in its own words: {}\nSteps: {}\nWhat it printed:\n", self.upd.failed.clone().unwrap_or_default(), self.upd.steps.iter().map(|(l, d)| format!("{l}{}", if *d { " (done)" } else { " (stopped here)" })).collect::<Vec<_>>().join(", "));
+            let said = &self.upd.said;
+            for l in &said[said.len().saturating_sub(80)..] {
+                log.push_str(l);
+                log.push('\n');
+            }
+            if let Some(e) = self.explain_ui("update".into(), log) {
+                side = side.push(e);
+            }
+        }
+        if let Some(l) = self.status_line(Page::Updates) {
+            side = side.push(l);
+        }
+        let ring_size = if n { 132.0 } else { 180.0 };
+        let ring = Canvas::new(UpdateRing { state: st, pct: self.upd.pct, t: self.secs(self.started) }).width(ring_size).height(ring_size);
+        let hero: Element<'_, Msg> = if n {
+            column![container(ring).center_x(Length::Fill), side].spacing(14).into()
+        } else {
+            row![ring, side.width(Length::Fill)].spacing(28).align_y(Alignment::Center).into()
+        };
+
+        let s = &self.settings;
+        let switch = |on: bool, which: Switch| -> Element<'_, Msg> { toggler(on).size(24).style(style::switch).on_toggle_maybe(free.then_some(move |v| Msg::Set(which, v))).into() };
+
+        // The version in use and one waiting are always shown; the ones kept
+        // only to go back to are folded away (5.15).
+        let mut versions: Vec<Element<'_, Msg>> = Vec::new();
+        let mut older: Vec<Element<'_, Msg>> = Vec::new();
+        let booted = u.versions.iter().find(|v| v.running).map(|v| v.id.clone()).unwrap_or_default();
+        for v in &u.versions {
+            let what = if v.running {
+                "In use"
+            } else if v.waiting {
+                "Ready for the next restart"
+            } else if v.failed {
+                "Did not start"
+            } else {
+                "Kept to go back to"
+            };
+            let can_go = !v.running && !v.waiting && !v.failed && !booted.is_empty() && v.id < booted;
+            let to = if v.running || v.waiting { &mut versions } else { &mut older };
+            to.push(list_row(
+                format!("Prepared {}", v.when),
+                format!("Packages from {} \u{00b7} {what}", v.packages),
+                can_go.then(|| btn_q("Go back to this", free.then(|| Msg::GoBackTo(v.id.clone()))).into()),
+            ));
+        }
+
+        let mut page = Column::new()
+            .spacing(24)
+            .push(self.heading("Updates", "The system and your apps keep themselves up to date. You can also check by hand."))
+            .push(container(hero).padding(if n { [20, 16] } else { [24, 28] }).width(Length::Fill).style(hero_style));
+        // A newer DiscoveryOS build downloaded (Check for updates looks for one too).
+        let from_file = self.upgrade.as_ref().filter(|(_, v)| self.online.as_ref().map(|o| !discovery_core::release::newer(&o.version, v)).unwrap_or(true));
+        let ready: Option<(String, String)> = match (from_file, &self.online) {
+            (Some((file, v)), _) => {
+                let name = file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                Some((v.clone(), format!("Found in your downloads: {name}. It checks the file, shows its progress, and tells you when to restart. Your files, apps and settings stay.")))
+            }
+            (None, Some(o)) => Some((
+                o.version.clone(),
+                format!("From GitHub, about {} MB. It downloads the build, makes sure it is signed by DiscoveryOS, shows its progress, and tells you when to restart. Your files, apps and settings stay.", o.size_mb()),
+            )),
+            _ => None,
+        };
+        if let Some((v, how)) = ready {
+            let about = column![
+                text(format!("DiscoveryOS {v} is ready to install")).font(DISPLAY).size(if n { 17.0 } else { 19.0 }).color(TEXT),
+                small(how),
+            ]
+            .spacing(4);
+            let b = btn("Upgrade now", free.then_some(Msg::UpgradeNow));
+            let card: Element<'_, Msg> = if n { column![about, b].spacing(12).into() } else { row![about.width(Length::Fill), b].spacing(16).align_y(Alignment::Center).into() };
+            page = page.push(container(card).padding([16, 18]).width(Length::Fill).style(|_: &Theme| container::Style {
+                background: Some(Background::Color(alpha(TEAL, 0.08))),
+                border: bordered(alpha(TEAL, 0.35), 1.0, 16.0),
+                ..Default::default()
+            }));
+        }
+        page = page
+            .push(section(
+                "Apps from the store",
+                list(vec![list_row(
+                    "Apps update by themselves",
+                    "Apps from Flathub update in the background each day and need no restart. Checking for updates here updates them too.",
+                    None,
+                )]),
+            ))
+            .push(section(
+                "Firmware",
+                list(vec![list_row(
+                    "Firmware from the computer's maker",
+                    "Fixes for the computer itself (BIOS, battery, ports), checked when you ask. Plug in the charger first; an update finishes during the next restart.",
+                    Some(btn_q("Check and install", free.then_some(Msg::Firmware)).into()),
+                )]),
+            ))
+            .push(section(
+                "When updates happen",
+                list(vec![
+                    list_row("Prepare updates every week", "In the background, and only on mains power. A late week catches up the next time the computer is on.", Some(switch(s.weekly, Switch::Weekly))),
+                    list_row("Also over a phone hotspot", "Lets the weekly update use mobile data. Checking by hand always works.", Some(switch(s.hotspot, Switch::Hotspot))),
+                ]),
+            ));
+        if !versions.is_empty() {
+            page = page.push(section("Versions on this computer", list(versions)));
+        }
+        if !older.is_empty() {
+            let count = plural(older.len(), "version", "versions");
+            page = page.push(self.fold("Older versions", format!("{count} kept to go back to"), self.old_versions, 2, list(older)));
+        }
+        page.into()
+    }
+
+    // ---------------------------------------------------------------- settings
+
+    fn settings_page(&self) -> Element<'_, Msg> {
+        let free = self.free();
+        let s = &self.settings;
+        let card = |i: Icon, title: &'static str, about: String, state: Option<bool>, which: Switch| -> Element<'_, Msg> {
+            let mut hd = Row::new().spacing(12).align_y(Alignment::Center).push(icon_tile(i, 34.0)).push(text(title).font(BOLD).size(15).width(Length::Fill));
+            if let Some(on) = state {
+                hd = hd.push(toggler(on).size(24).style(style::switch).on_toggle_maybe(free.then_some(move |v| Msg::Set(which, v))));
+            }
+            container(column![hd, small(about)].spacing(10)).padding(16).width(Length::Fill).height(CARD_H).style(card_style).into()
+        };
+        let mut cards = vec![
+            card(
+                Icon::Shield,
+                "Type the password once",
+                match s.sign_in_once {
+                    Some(_) => "After unlocking the drive, go straight to the desktop. The lock screen still asks for the password.".into(),
+                    None => "Only possible when the drive is locked with a password.".into(),
+                },
+                s.sign_in_once,
+                Switch::SignInOnce,
+            ),
+        ];
+        if let Some(on) = s.fingerprint {
+            cards.push(card(Icon::Help, "Fingerprint sign-in", "Accept a finger at sign-in and password prompts. Turning it on records a finger in a terminal window.".into(), Some(on), Switch::Fingerprint));
+        }
+        cards.push(card(
+            Icon::Settings,
+            "PIN unlock",
+            match s.pin {
+                Some(_) => "Unlock the drive with a short PIN held by the security chip. Set up in a terminal window.".into(),
+                None => "Needs Secure Boot first ('discovery secureboot').".into(),
+            },
+            s.pin,
+            Switch::Pin,
+        ));
+        cards.push(card(Icon::Shield, "Protect system files", "Keep the system read-only, so scripts and mistakes cannot change it. Updates and pacman still work and keep an undo copy.".into(), Some(s.read_only), Switch::ReadOnly));
+        cards.push(card(
+            Icon::Shield,
+            "Guard network services",
+            "AppArmor holds printer discovery and the hotspot's address service to what they need. Apps and games are not limited.".into(),
+            Some(s.apparmor),
+            Switch::AppArmor,
+        ));
+        let mut page = Column::new()
+            .spacing(24)
+            .push(self.heading("Settings", "Sign-in and protection. Each switch asks for your password and can be turned back."))
+            .push(grid(cards, self.cols(260.0), 12.0));
+        if let Some(l) = self.status_line(Page::Settings) {
+            page = page.push(l);
+        }
+        if !self.mouse.found.mice.is_empty() || !self.mouse.conf.mice.is_empty() {
+            page = page.push(self.fold("Mouse buttons", "What the extra buttons of your mouse do".into(), self.mouse.open, 5, self.mouse_section()));
+        }
+        if launch_keyboard_plugged() {
+            let (about, action): (&str, Element<'_, Msg>) = match launch_configurator() {
+                Some(id) => ("Change its keys, lights and firmware in Keyboard Configurator. Settings are saved on the keyboard itself.", btn_q("Open", Some(Msg::LaunchOpen(id))).into()),
+                None => ("Its keys, lights and firmware are changed with System76's Keyboard Configurator. Get it sets it up in the background (about 10 minutes); Home shows how far along it is.", btn_q("Get it", self.free().then_some(Msg::LaunchGet)).into()),
+            };
+            page = page.push(list(vec![list_row("System76 Launch keyboard", about, Some(action))]));
+        }
+        page = page.push(section(
+            "Ground Control",
+            list(vec![list_row(
+                "Open Ground Control when I sign in",
+                "Find it any time as Ground Control in your apps.",
+                Some(toggler(self.at_sign_in).size(24).style(style::switch).on_toggle(Msg::AtSignIn).into()),
+            )]),
+        ));
+        page = page.push(small("The same settings work from the terminal ('discovery help')."));
+        page.into()
+    }
+
+    /// The Android page (5.28): Android on and off, its switches, which of
+    /// its apps are in the app list (none until picked), shared folders.
+    fn android_page(&self) -> Element<'_, Msg> {
+        let free = self.free();
+        let a = &self.android;
+        let mut page = Column::new().spacing(24).push(self.heading("Android", "Phone apps on this computer. Nothing from Android is in your app list until you pick it here."));
+        if let Some(l) = self.status_line(Page::Android) {
+            page = page.push(l);
+        }
+        let state = if a.running { "Android is running" } else { "Android is stopped" };
+        let about = if a.running { "It stops by itself when no Android app has been open for a while, if that switch is on." } else { "It starts when you open an Android app, or here." };
+        let buttons: Element<'_, Msg> = if a.running {
+            row![btn_q("Open Android", Some(Msg::AndroidUser("open", None))), btn_q("Stop", Some(Msg::AndroidUser("stop", None)))].spacing(8).into()
+        } else {
+            row![btn_q("Start", Some(Msg::AndroidUser("start", None)))].spacing(8).into()
+        };
+        page = page.push(list(vec![list_row(state, about, Some(buttons))]));
+        let card = |title: &'static str, about: String, on: bool, set: Vec<String>, unset: Vec<String>| -> Element<'_, Msg> {
+            let t = toggler(on).size(24).style(style::switch).on_toggle_maybe(free.then_some(move |v: bool| Msg::AndroidRun(if v { set.clone() } else { unset.clone() })));
+            let hd = Row::new().spacing(12).align_y(Alignment::Center).push(icon_tile(Icon::Phone, 34.0)).push(text(title).font(BOLD).size(15).width(Length::Fill)).push(t);
+            container(column![hd, small(about)].spacing(10)).padding(16).width(Length::Fill).height(CARD_H).style(card_style).into()
+        };
+        let v = |x: &[&str]| -> Vec<String> { x.iter().map(|s| s.to_string()).collect() };
+        let cards = vec![
+            card("Apps made for phone chips", match &a.arm { Some(l) => format!("On ({l}). Lets phone-only apps and games install, such as Kilonotes."), None => "Lets phone-only apps and games install, such as Kilonotes. Off now.".into() }, a.arm.is_some(), v(&["android", "arm", "on"]), v(&["android", "arm", "off"])),
+            card("Copy and paste", "Copy in an Android app and paste on the desktop, and the other way round.".into(), a.clipboard, v(&["android", "clipboard", "on"]), v(&["android", "clipboard", "off"])),
+            card("Stop by itself", format!("Android stops {} minutes after its last app closes, to save battery and memory.", discovery_core::android::AUTOSTOP_MINUTES), a.autostop, v(&["android", "autostop", "on"]), v(&["android", "autostop", "off"])),
+            card("Apps in their own windows", "Each Android app opens in its own window, like your other apps. Off: inside Android's full screen.".into(), a.own_windows, v(&["android", "windows", "own"]), v(&["android", "windows", "full"])),
+        ];
+        page = page.push(grid(cards, self.cols(260.0), 12.0));
+        if a.arm.is_some() {
+            page = page.push(list(vec![list_row(
+                "An app still says it isn't compatible?",
+                "Some apps work with only one of the two translation layers. This swaps to the other one.",
+                Some(btn_q("Try the other one", free.then(|| Msg::AndroidRun(v(&["android", "arm", "other"])))).into()),
+            )]));
+        }
+        let mut rows: Vec<Element<'_, Msg>> = Vec::new();
+        for (file, name, shown) in &a.apps {
+            let f = file.clone();
+            let mut right = Row::new().spacing(10).align_y(Alignment::Center);
+            if let Some(pkg) = file.strip_prefix("waydroid.").and_then(|x| x.strip_suffix(".desktop")) {
+                right = right.push(btn_q("Remove", (free && a.running).then(|| Msg::AndroidUser("remove", Some(pkg.to_string())))));
+            }
+            right = right.push(toggler(*shown).size(24).style(style::switch).on_toggle(move |on| Msg::AndroidShow(f.clone(), on)));
+            rows.push(list_row(name.clone(), if *shown { "In your app list" } else { "Not in your app list" }, Some(right.into())));
+        }
+        let apps_body: Element<'_, Msg> = if rows.is_empty() {
+            small("No Android apps yet. Open an .apk file, or an app store in Android, to add some.").into()
+        } else {
+            column![small("Switch on the ones you want in the app list. Removing an app needs Android running."), list(rows)].spacing(10).into()
+        };
+        page = page.push(section("In your app list", apps_body));
+        page = page.push(section("Folders Android can see", self.android_section()));
+        let reset: Element<'_, Msg> = if self.android_reset_ask {
+            list(vec![list_row(
+                "Remove every Android app and its data?",
+                "Android starts over, and the app stores you picked go back in. Your own files and shared folders are not touched.",
+                Some(row![btn_q("Cancel", Some(Msg::AndroidResetAsk(false))), button(text("Reset Android").font(BOLD).size(14.5)).padding([11, 18]).style(style::danger).on_press_maybe(free.then(|| Msg::AndroidRun(v(&["android", "reset", "--yes"]))))].spacing(8).into()),
+            )])
+        } else {
+            list(vec![list_row("Reset Android", "Start Android over when it misbehaves. Asks first.", Some(btn_q("Reset\u{2026}", free.then_some(Msg::AndroidResetAsk(true))).into()))])
+        };
+        page = page.push(section("Start over", reset));
+        page.into()
+    }
+
+    /// Settings › Android: folders shared into Android (Waydroid). Nothing
+    /// is shared until a folder is added here (5.26).
+    fn android_section(&self) -> Element<'_, Msg> {
+        let free = self.free();
+        let me = std::env::var("USER").unwrap_or_default();
+        let shares: Vec<_> = discovery_core::android::load(Path::new("/")).into_iter().filter(|s| s.user == me).collect();
+        let mut rows: Vec<Element<'_, Msg>> = Vec::new();
+        for sh in shares {
+            let name = discovery_core::android::name_in_android(&sh.path);
+            let shown = home().and_then(|h| sh.path.strip_prefix(&h).ok().map(|r| r.to_string_lossy().to_string())).unwrap_or_else(|| sh.path.to_string_lossy().to_string());
+            rows.push(list_row(shown, format!("In Android: Files › {}/{}", discovery_core::android::SHARE_DIR, name), Some(btn_q("Stop sharing", free.then(|| Msg::AndroidUnshare(sh.path.clone()))).into())));
+        }
+        let mut col = Column::new().spacing(14).push(small("Android apps can't see your files unless you share a folder here. A shared folder shows in Android's Files app under Computer, and apps can open and save files in it."));
+        if !rows.is_empty() {
+            col = col.push(list(rows));
+        }
+        col.push(row![btn_q("Share a folder\u{2026}", free.then_some(Msg::AndroidPick))]).into()
+    }
+
+    /// Settings › Mouse buttons: the mouse's picture, numbered, and a choice
+    /// for each button (folded away, since most people never need it).
+    fn mouse_section(&self) -> Element<'_, Msg> {
+        let mu = &self.mouse;
+        let free = self.free() && !mu.busy;
+        let mut col = Column::new().spacing(14);
+        let models: Vec<MouseModel> = mouse::MODELS.into_iter().filter(|m| mu.connected(*m) || mu.conf.mice.contains_key(m)).collect();
+        if models.len() > 1 {
+            let mut r = Row::new().spacing(8);
+            for m in &models {
+                let on = mu.sel == Some(*m);
+                let label = if mu.connected(*m) { m.name().to_string() } else { format!("{} (not connected)", m.name()) };
+                r = r.push(button(text(label).size(14)).padding([8, 14]).style(move |t: &Theme, st| {
+                    let mut x = tile_style(t, st);
+                    if on {
+                        x.border = bordered(TEAL, 1.5, 12.0);
+                    }
+                    x
+                }).on_press(Msg::MouseSel(*m)));
+            }
+            col = col.push(scrollable(r).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0))));
+        }
+        let Some(m) = mu.sel else { return col.push(small("Turn the mouse on, then open this again.")).into() };
+        if m.solaar() && !mouse::solaar_installed() {
+            col = col.push(list_row("Solaar is needed", "The MX Master's extra buttons are changed through Solaar. Add it in Change your apps, then come back.", Some(btn_q("Change your apps", Some(Msg::Apps)).into())));
+        }
+        // One choice list for a button (or one direction of its gestures).
+        let picker = |id: &'static str, dir: Option<usize>, a: &MouseAction, gestures: bool| -> Element<'_, Msg> {
+            let mut opts = vec![MouseChoice::Default];
+            opts.extend((0..mouse::PRESETS.len()).map(MouseChoice::Preset));
+            opts.push(MouseChoice::Dictate);
+            if m.solaar() && dir.is_none() {
+                opts.push(MouseChoice::DictateHold);
+            }
+            if gestures && dir.is_none() {
+                opts.push(MouseChoice::Gestures);
+            }
+            let cur = MouseChoice::of(a);
+            if let MouseChoice::Keys(_) = cur {
+                opts.push(cur.clone());
+            }
+            opts.push(MouseChoice::Other);
+            pick_list(opts, Some(cur), move |c| Msg::MousePick(id, dir, c))
+                .padding([8, 12])
+                .text_size(14.0)
+                .width(Length::Fill)
+                .style(style::select)
+                .menu_style(style::dropdown)
+                .into()
+        };
+        let typing_box = |id: &'static str, dir: Option<usize>| -> Option<Element<'_, Msg>> {
+            if mu.typing != Some((id, dir)) {
+                return None;
+            }
+            let ok = mouse::normalize(&mu.combo).is_some();
+            Some(
+                column![
+                    row![
+                        text_input("For example Ctrl+Alt+T", &mu.combo).on_input(Msg::MouseCombo).on_submit(Msg::MouseComboDone).padding(9).size(14.5).style(style::input),
+                        btn_q("Use it", ok.then_some(Msg::MouseComboDone))
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    small("Keys joined with +: Ctrl, Super, Shift, Alt, then one key such as T, Down, Enter or F5."),
+                ]
+                .spacing(4)
+                .into(),
+            )
+        };
+        let mut rows: Vec<Element<'_, Msg>> = Vec::new();
+        for (i, b) in m.buttons().into_iter().enumerate() {
+            let a = mu.conf.get(m, b.id);
+            let title = format!("{}  {}", i + 1, b.name);
+            let mut cell = Column::new().spacing(8);
+            // The picture takes the left side, so each choice sits under its button's name.
+            cell = cell.push(list_row(title, b.place, None)).push(picker(b.id, None, &a, b.gestures));
+            if let Some(t) = typing_box(b.id, None) {
+                cell = cell.push(t);
+            }
+            if let MouseAction::Gestures(g) = &a {
+                cell = cell.push(small("Hold the button and move the mouse. A press without moving does nothing."));
+                for (d, name) in mouse::DIRECTIONS.iter().enumerate() {
+                    let ga = g.get(d).cloned().unwrap_or(MouseAction::Default);
+                    cell = cell.push(row![text(format!("Move {}", name.to_lowercase())).size(14).color(TEXT2).width(Length::Fixed(92.0)), picker(b.id, Some(d), &ga, false)].spacing(8).align_y(Alignment::Center));
+                    if let Some(t) = typing_box(b.id, Some(d)) {
+                        cell = cell.push(t);
+                    }
+                }
+            }
+            rows.push(cell.into());
+        }
+        match m {
+            MouseModel::Mx3 => rows.push(list_row("Thumb wheel", "Scrolls sideways. More choices for it are planned.", None)),
+            MouseModel::Mx4 => {
+                rows.push(list_row("Thumb wheel", "Scrolls sideways. More choices for it are planned.", None));
+                rows.push(list_row("Haptic panel", "Solaar can't change what a press of it does yet.", None));
+            }
+            MouseModel::Pebble => {}
+        }
+        let picture = Path::new(MICE_PICTURES).join(format!("{}.png", m.id()));
+        let buttons_list = list(rows);
+        if picture.exists() {
+            let img = iced::widget::image(iced::widget::image::Handle::from_path(picture)).height(if self.narrow() { 220 } else { 270 });
+            if self.narrow() {
+                col = col.push(container(img).center_x(Length::Fill)).push(buttons_list);
+            } else {
+                col = col.push(row![container(img).width(Length::FillPortion(2)).center_x(Length::FillPortion(2)), container(buttons_list).width(Length::FillPortion(3))].spacing(16));
+            }
+        } else {
+            col = col.push(buttons_list);
+        }
+        let changed = mu.conf != mu.saved;
+        let undo = home().map(|h| mouse::previous(&h).is_some()).unwrap_or(false);
+        let mut actions = Row::new().spacing(8).align_y(Alignment::Center).push(btn(if mu.busy { "Saving\u{2026}" } else { "Save" }, (free && changed).then_some(Msg::MouseSave)));
+        if undo {
+            actions = actions.push(btn_q("Undo last save", free.then_some(Msg::MouseUndo)));
+        }
+        if m.solaar() && mouse::solaar_installed() {
+            actions = actions.push(btn_q("Reconnect mice", free.then_some(Msg::MouseReconnect)));
+        }
+        col = col.push(actions);
+        let how = if m.solaar() {
+            "Saved as Solaar rules, so they work in every app. Solaar runs hidden in the background and starts over by itself after a dock, receiver or sleep. Reconnect mice does the same by hand."
+        } else {
+            "Saved for keyd, which turns the click into keys for every app. Changing it asks for your password."
+        };
+        col.push(small(how)).into()
+    }
+
+    // ---------------------------------------------------------------- personalization
+
+    /// The unlock screen and the icons (they were on Settings before 5.14),
+    /// and the way to COSMIC's own look settings.
+    fn personal_page(&self) -> Element<'_, Msg> {
+        let free = self.free();
+        let s = &self.settings;
+        let mut page = Column::new().spacing(24).push(self.heading("Personalization", "How DiscoveryOS looks, from the first screen you see."));
+        if let Some(l) = self.status_line(Page::Personal) {
+            page = page.push(l);
+        }
+        if !s.designs.is_empty() {
+            let mut picks = Vec::new();
+            for name in &s.designs {
+                let label = match *name {
+                    "orbit" => "Orbit",
+                    "horizon" => "Horizon",
+                    "koi" => "Koi",
+                    other => other,
+                };
+                // A still picture of each design (tools/make-unlock-previews.py), so it can be seen before picking.
+                let picture = Path::new(PREVIEWS).join(format!("{name}.png"));
+                let in_use = s.unlock == *name;
+                let mut tile = Column::new().spacing(6);
+                if picture.exists() {
+                    tile = tile.push(iced::widget::image(iced::widget::image::Handle::from_path(picture)).width(Length::Fill).height(110));
+                }
+                tile = tile.push(row![text(label).font(BOLD).size(14), text(if in_use { "In use" } else { "" }).size(12.5).color(GREEN)].spacing(8).align_y(Alignment::Center));
+                let b = button(tile).padding(8).width(Length::Fill).style(move |t: &Theme, st| {
+                    let mut x = tile_style(t, st);
+                    if in_use {
+                        x.border = bordered(TEAL, 1.5, 16.0);
+                    }
+                    x
+                });
+                let b = b.on_press_maybe(free.then_some(Msg::UnlockDesign(name)));
+                picks.push(column![b, button(text("Play it").size(13.5)).padding([6, 10]).style(style::link).on_press(Msg::UnlockPreview(name))].spacing(2).align_x(Alignment::Center).into());
+            }
+            page = page.push(section(
+                "Unlock screen",
+                column![small("What you see when typing the drive password at startup. Pick one to use it from the next start; Play it shows it full screen."), grid(picks, self.cols(170.0).min(4), 10.0)].spacing(10),
+            ));
+        }
+        if Path::new("/").join(discovery_core::icons::THEME_INDEX).exists() {
+            let pick = |theme: String, label: String, about: Element<'static, Msg>, preview: Element<'static, Msg>| -> Element<'static, Msg> {
+                let in_use = self.icons == theme;
+                let tile = column![preview, row![text(label).font(BOLD).size(14), text(if in_use { "In use" } else { "" }).size(12.5).color(GREEN)].spacing(8).align_y(Alignment::Center), about].spacing(8);
+                button(tile)
+                    .padding(12)
+                    .width(Length::Fill)
+                    .style(move |t: &Theme, st| {
+                        let mut x = tile_style(t, st);
+                        if in_use {
+                            x.border = bordered(TEAL, 1.5, 16.0);
+                        }
+                        x
+                    })
+                    .on_press(Msg::Icons(theme))
+                    .into()
+            };
+            let picture = |f: PathBuf| -> Element<'static, Msg> {
+                if f.extension().map_or(false, |x| x == "svg") {
+                    iced::widget::svg(iced::widget::svg::Handle::from_path(f)).width(36).height(36).into()
+                } else {
+                    iced::widget::image(iced::widget::image::Handle::from_path(f)).width(36).height(36).into()
+                }
+            };
+            // The same four apps on every card, so the sets can be compared.
+            const SAME_APPS: [&str; 4] = ["com.system76.CosmicFiles", "com.system76.CosmicTerm", "com.system76.CosmicEdit", "com.system76.CosmicStore"];
+            // COSMIC's own icons for the same kind of apps, so the two can be compared.
+            let mut cosmic = Row::new().spacing(8);
+            let mut shown = 0;
+            for name in SAME_APPS {
+                let f = Path::new(COSMIC_PREVIEWS).join(format!("{name}.png"));
+                if f.exists() {
+                    cosmic = cosmic.push(iced::widget::image(iced::widget::image::Handle::from_path(f)).width(36).height(36));
+                    shown += 1;
+                }
+            }
+            let theirs: Element<'static, Msg> = if shown > 0 { cosmic.into() } else { container(text("The plain icons COSMIC comes with").size(13.5).color(TEXT2)).height(36).center_y(36).into() };
+            let mut cards = Vec::new();
+            for (theme, name, about) in discovery_core::icons::SETS {
+                if theme == discovery_core::icons::COSMIC {
+                    continue;
+                }
+                let dir = Path::new("/usr/share/icons").join(theme);
+                if !dir.join("index.theme").exists() {
+                    continue;
+                }
+                // A set that inherits Starlight (Nebula) shows Starlight's picture where it has none.
+                let mut row_ = Row::new().spacing(8);
+                for app in SAME_APPS {
+                    if let Some(f) = discovery_core::icons::preview_icon(&dir, app).or_else(|| discovery_core::icons::preview_icon(&Path::new("/usr/share/icons").join(discovery_core::icons::DISCOVERY), app)) {
+                        row_ = row_.push(picture(f));
+                    }
+                }
+                cards.push(pick(theme.to_string(), name.to_string(), small(about).into(), row_.into()));
+            }
+            let cosmic_about = discovery_core::icons::SETS.iter().find(|s| s.0 == discovery_core::icons::COSMIC).map(|s| s.2).unwrap_or("");
+            cards.push(pick(discovery_core::icons::COSMIC.into(), "COSMIC".into(), small(cosmic_about).into(), theirs));
+            // Sets this account added: the same four apps where the set has them.
+            for set in &self.icon_sets {
+                let mut row_ = Row::new().spacing(8);
+                let mut shown = 0;
+                for name in SAME_APPS {
+                    if let Some(f) = discovery_core::icons::preview_icon(&set.dir, name) {
+                        row_ = row_.push(picture(f));
+                        shown += 1;
+                    }
+                }
+                let preview: Element<'static, Msg> = if shown > 0 { row_.into() } else { container(text("No preview for this set").size(13.5).color(TEXT2)).height(36).center_y(36).into() };
+                let about = row![text("Added by you.").size(13).color(TEXT2), button(text("Remove").size(13)).padding([0, 4]).style(style::link).on_press(Msg::IconsRemove(set.id.clone()))].spacing(6).align_y(Alignment::Center);
+                cards.push(pick(set.id.clone(), set.name.clone(), about.into(), preview));
+            }
+            let mut rows = vec![
+                list_row(
+                    "Find more icon sets",
+                    "Hundreds on the KDE Store, in your browser. Download one, come back here, and add it below.",
+                    Some(btn_q("Browse", Some(Msg::IconsFind)).into()),
+                ),
+            ];
+            // Archives just downloaded that look like icon sets: one click to add.
+            for f in &self.icon_downloads {
+                let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                rows.push(list_row(name, "In your Downloads", Some(btn_q("Add", free.then_some(Msg::IconsAddPicked(Some(f.clone())))).into())));
+            }
+            rows.push(list_row(
+                "Add an icon set",
+                "One you downloaded (.tar.xz, .tar.gz or .zip) or a folder. It is added for you only.",
+                Some(row![btn_q("Choose a file", free.then_some(Msg::IconsAdd(false))), btn_q("A folder", free.then_some(Msg::IconsAdd(true)))].spacing(8).into()),
+            ));
+            let add = list(rows);
+            page = page.push(section(
+                "Icons",
+                column![
+                    small("The icons for apps, folders and files. COSMIC Settings, under Appearance, has the same choice."),
+                    grid(cards, self.cols(250.0).clamp(1, 3), 10.0),
+                    add
+                ]
+                .spacing(12),
+            ));
+        }
+        page = page.push(section(
+            "Also in COSMIC Settings",
+            list(vec![
+                list_row("Wallpaper", "Discovery's pictures, your own, or a slideshow.", Some(btn_q("Open", Some(Msg::CosmicSettings("wallpaper"))).into())),
+                list_row("Colours, light or dark, and window style", "COSMIC Settings, Appearance.", Some(btn_q("Open", Some(Msg::CosmicSettings("appearance"))).into())),
+            ]),
+        ));
+        page.into()
+    }
+
+    // ---------------------------------------------------------------- fix a problem
+
+    /// A folding part of Fix a problem: a header that opens and closes, and what is in it.
+    fn fold<'a>(&self, title: &'a str, about: String, open: bool, which: u8, body: Element<'a, Msg>) -> Element<'a, Msg> {
+        let head = button(
+            row![
+                text(title).font(BOLD).size(15).color(TEXT),
+                text(about).size(13.5).color(MUTED).width(Length::Fill),
+                text(if open { "Hide" } else { "Show" }).size(14).color(AQUA)
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .padding([14, 16])
+        .width(Length::Fill)
+        .style(style::link)
+        .on_press(Msg::Fold(which));
+        let mut c = Column::new().push(head);
+        if open {
+            c = c.push(container(body).padding(iced::Padding { top: 0.0, right: 16.0, bottom: 16.0, left: 16.0 }));
+        }
+        container(c).width(Length::Fill).style(card_style).into()
+    }
+
+    /// Fix a problem: what is wrong first, then the three usual fixes; the
+    /// rare ones and every check are folded away (calmer since 5.14).
+    fn tools_page(&self) -> Element<'_, Msg> {
+        let free = self.free();
+        let mut page = Column::new().spacing(24).push(self.heading("Fix a problem", "Each fix asks for your password when it needs it, and can be undone."));
+        match (self.needs_look(), &self.report) {
+            (Some(l), _) => page = page.push(l),
+            (None, r) => {
+                let (title, about) = match r {
+                    None => ("Not checked yet".to_string(), "The check runs by itself a few minutes after the computer starts.".to_string()),
+                    Some(r) => ("Nothing needs fixing".to_string(), format!("The health check ran {} and every check passed.", ago(r.when))),
+                };
+                let calm = row![container(Space::new(10, 10)).style(style::tile(if r.is_some() { GREEN } else { MUTED }, 5.0)), column![text(title).font(BOLD).size(15), small(about)].spacing(2)]
+                    .spacing(14)
+                    .align_y(Alignment::Center);
+                let checked = r.is_some();
+                page = page.push(container(calm).padding([16, 18]).width(Length::Fill).style(move |t: &Theme| {
+                    if checked {
+                        container::Style { background: Some(Background::Color(alpha(GREEN, 0.07))), border: bordered(alpha(GREEN, 0.3), 1.0, 16.0), ..Default::default() }
+                    } else {
+                        card_style(t)
+                    }
+                }));
+            }
+        }
+        if let Some(l) = self.status_line(Page::Tools) {
+            page = page.push(l);
+        }
+        let tool_row = |i: usize| -> Element<'_, Msg> {
+            let (_, label, about, _) = TOOL_LIST[i];
+            list_row(label, about, Some(btn_q("Open", Some(Msg::Tool(i))).into()))
+        };
+        page = page.push(section("If something is wrong", list(vec![tool_row(TOOL_BACK), tool_row(TOOL_UNDO), tool_row(TOOL_SETTINGS), tool_row(TOOL_SPACE), tool_row(TOOL_RECOVERY)])));
+
+        // The rare fixes, folded.
+        let mut more = vec![tool_row(TOOL_SLEEP), tool_row(TOOL_STORE), tool_row(TOOL_BOOT), tool_row(TOOL_RESET)];
+        if let Some(on) = self.settings.scheduler {
+            more.push(list_row(
+                "Responsive scheduler",
+                "Keeps the desktop smooth when the computer is busy. Turn it off only to see whether it is behind a game that stutters, and back on here.",
+                Some(toggler(on).size(24).style(style::switch).on_toggle_maybe(free.then_some(|v| Msg::Set(Switch::Scheduler, v))).into()),
+            ));
+        }
+        page = page.push(self.fold("More fixes", "Rarely needed".into(), self.more_fixes, 0, list(more)));
+
+        // Every check, problems first, folded.
+        let mut rows: Vec<Element<'_, Msg>> = Vec::new();
+        let mut count = 0;
+        if let Some(r) = &self.report {
+            let mut sorted: Vec<_> = r.checks.iter().collect();
+            count = sorted.len();
+            sorted.sort_by_key(|c| match c.level {
+                Level::Problem => 0,
+                Level::Note => 1,
+                Level::Good => 2,
+            });
+            for c in sorted {
+                let mut line = Column::new().spacing(6).push(
+                    row![container(Space::new(9, 9)).style(style::tile(level_color(c.level), 4.5)), text(c.title.clone()).size(14.5).color(TEXT).width(Length::Fill)]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                );
+                if c.level != Level::Good && !c.detail.is_empty() {
+                    line = line.push(row![Space::with_width(19), small(c.detail.clone())]);
+                }
+                rows.push(line.into());
+            }
+        }
+        let when = self.report.as_ref().map(|r| format!("{count} checks \u{00b7} {}", ago(r.when))).unwrap_or_else(|| "Not checked yet".into());
+        let body = column![
+            row![iced::widget::horizontal_space(), btn_q(if self.checking { "Checking\u{2026}" } else { "Check again" }, (!self.checking).then_some(Msg::CheckAgain))].align_y(Alignment::Center),
+            list(rows)
+        ]
+        .spacing(10);
+        page = page.push(self.fold("Every check", when, self.all_checks, 1, body.into()));
+        page.into()
+    }
+
+    // ---------------------------------------------------------------- dev boxes
+
+    fn boxes_page(&self) -> Element<'_, Msg> {
+        let mut cards = Vec::new();
+        for (name, cmd) in [("ubuntu", "ubuntu"), ("fedora", "fedora"), ("debian", "debian"), ("arch", "aur")] {
+            let found = self.boxes.list.iter().find(|b| b.0 == name);
+            let (state, color, about) = match found {
+                Some((_, days, true)) => (
+                    "Ready",
+                    GREEN,
+                    match days {
+                        0 => "Used today".to_string(),
+                        1 => "Used yesterday".to_string(),
+                        d => format!("Used {d} days ago"),
+                    },
+                ),
+                Some((_, _, false)) => ("Cleared away", MUTED, "Cleared away to save space; made again when needed".to_string()),
+                None => ("Not made yet", MUTED, "Made when you first need it".to_string()),
+            };
+            let mut buttons = Row::new().spacing(10).push(btn_q("Open terminal", Some(Msg::BoxOpen(cmd))));
+            if matches!(found, Some((_, _, true))) {
+                buttons = buttons.push(button(text("Remove").size(13.5)).padding([10, 10]).style(style::link).on_press(Msg::BoxRemove(name.to_string())));
+            }
+            cards.push(
+                container(
+                    column![
+                        row![icon(Icon::Box, 20.0, AQUA), text(box_title(name)).font(BOLD).size(15).width(Length::Fill), text(state).size(12.5).color(color)].spacing(12).align_y(Alignment::Center),
+                        small(about),
+                        buttons
+                    ]
+                    .spacing(10),
+                )
+                .padding(16)
+                .width(Length::Fill)
+                .style(card_style)
+                .into(),
+            );
+        }
+        let mut page = Column::new()
+            .spacing(24)
+            .push(self.heading("Dev boxes", "Run commands made for other Linux systems without changing this one. Boxes make, update and clear themselves away."))
+            .push(grid(cards, self.cols(260.0), 12.0))
+            .push(small(
+                "Paste an apt or dnf command into the terminal and it offers the right box, or type ubuntu, fedora or debian in front of a command. For an app from the AUR, type aur install and the app's name: it shows up in your apps.",
+            ));
+        let frac = (self.boxes.bytes as f32 / BOXES_BIG as f32).clamp(0.0, 1.0);
+        let big = self.boxes.bytes > BOXES_BIG;
+        page = page.push(section(
+            "Space used by boxes",
+            column![
+                iced::widget::progress_bar(0.0..=1.0, frac).height(8).style(move |_: &Theme| iced::widget::progress_bar::Style {
+                    background: RAISED.into(),
+                    bar: Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, TEAL).add_stop(1.0, style::VIOLET))),
+                    border: bordered(Color::TRANSPARENT, 0.0, 99.0),
+                }),
+                text(if big {
+                    format!("{}: that is a lot. Removing a box you no longer use frees it; its settings folder is kept.", util::human_size(self.boxes.bytes))
+                } else {
+                    format!("{} used. Above {}, Ground Control suggests a clear-out.", util::human_size(self.boxes.bytes), util::human_size(BOXES_BIG))
+                })
+                .size(13.5)
+                .color(if big { AMBER } else { MUTED })
+            ]
+            .spacing(8),
+        ));
+        page.into()
+    }
+
+    // ---------------------------------------------------------------- local AI
+
+    /// Apps still downloading in the background, or that could not be set up.
+    fn setup_progress(&self) -> Option<Element<'_, Msg>> {
+        let waiting: Vec<&SetupJob> = self.jobs.iter().filter(|j| !j.done && !j.failed).collect();
+        let failed: Vec<&SetupJob> = self.jobs.iter().filter(|j| j.failed).collect();
+        if waiting.is_empty() && failed.is_empty() {
+            return None;
+        }
+        let done = self.jobs.iter().filter(|j| j.done).count();
+        let total = self.jobs.len().max(1);
+        let mut col = Column::new().spacing(8);
+        if !waiting.is_empty() {
+            col = col.push(
+                iced::widget::progress_bar(0.0..=1.0, done as f32 / total as f32).height(8).style(move |_: &Theme| iced::widget::progress_bar::Style {
+                    background: RAISED.into(),
+                    bar: Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, TEAL).add_stop(1.0, style::VIOLET))),
+                    border: bordered(Color::TRANSPARENT, 0.0, 99.0),
+                }),
+            );
+            let names: Vec<&str> = waiting.iter().map(|j| j.name.as_str()).collect();
+            col = col.push(text(format!("{done} of {} ready. Still downloading: {}. They appear in your apps when ready; this needs the internet.", self.jobs.len(), names.join(", "))).size(13.5).color(MUTED));
+        }
+        for j in failed {
+            col = col.push(text(format!("{} could not be set up{}.", j.name, j.error.as_deref().map(|e| format!(": {}", discovery_core::setup::plain_error(e))).unwrap_or_default())).size(13.5).color(AMBER));
+        }
+        Some(section("Setting up apps", col))
+    }
+
+    fn ai_page(&self) -> Element<'_, Msg> {
+        let c = &self.claude;
+        let n = self.narrow();
+        let mut page = Column::new().spacing(24).push(self.heading("AI helpers", "Claude beside Local AI. You choose who answers; neither ever runs anything for you."));
+
+        // The two helpers, side by side.
+        let local_job = self.jobs.iter().find(|j| j.id == "ai/local");
+        let local_card = list(vec![match (&self.ai, local_job) {
+            (Some(_), _) => list_row("Local AI", "Runs on this computer: free, private and slower. Open shows its chat in your browser.", Some(btn_q("Open", Some(Msg::AiOpen)).into())),
+            (None, Some(j)) if j.failed => list_row("Local AI", format!("Could not be set up{}. Press Set up and add it again to try once more.", j.error.as_deref().map(|e| format!(": {}", discovery_core::setup::plain_error(e))).unwrap_or_default()), Some(btn_q("Set up", Some(Msg::Apps)).into())),
+            (None, Some(j)) if !j.done => list_row("Local AI", "Downloading in the background. It is a large download, so it can take a while; an Open button appears here when it is ready.", None),
+            _ => list_row("Local AI", "Not set up. It is one of the use cases in Change your apps.", Some(btn_q("Set up", Some(Msg::Apps)).into())),
+        }]);
+        let claude_card: Element<'_, Msg> = if c.has_key {
+            list(vec![list_row(
+                "Claude",
+                format!("Set up. {} ({} question{}).", c.spent, c.asked, if c.asked == 1 { "" } else { "s" }),
+                None,
+            )])
+        } else {
+            list(vec![column![
+                text("Claude").font(BOLD).size(14.5),
+                small("Paste an API key from the Claude Console. About 1\u{a2} a question; the key stays on this computer."),
+                row![
+                    iced::widget::text_input("sk-ant-\u{2026}", &c.key_input).secure(true).on_input(Msg::KeyInput).on_submit(Msg::KeySave).padding(9).size(14).style(style::input),
+                    btn("Add key", (!c.key_input.trim().is_empty()).then_some(Msg::KeySave))
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+            ]
+            .spacing(8)
+            .into()])
+        };
+        page = page.push(if n { Element::from(column![local_card, claude_card].spacing(12)) } else { row![local_card, claude_card].spacing(12).into() });
+
+        if c.ready() {
+            let mut ask = Column::new().spacing(12);
+            for (i, t) in c.turns.iter().enumerate() {
+                if t.user {
+                    let q = t.text.split("\n\n(Asked from the app launcher").next().unwrap_or(&t.text).to_string();
+                    ask = ask.push(text(q).font(BOLD).size(14.5).color(TEXT2));
+                } else {
+                    ask = ask.push(answer_text(&t.text));
+                    if i + 1 == c.turns.len() && !c.by.is_empty() {
+                        ask = ask.push(small(c.by.clone()));
+                    }
+                }
+            }
+            if c.asking {
+                ask = ask.push(small("Thinking\u{2026}"));
+            }
+            if let Some(e) = &c.error {
+                ask = ask.push(text(e.clone()).size(14).color(AMBER));
+            }
+            let has_answer = c.turns.last().map(|t| !t.user).unwrap_or(false);
+            let mut buttons = Row::new().spacing(8).align_y(Alignment::Center);
+            let can = !c.asking && !c.ask_input.trim().is_empty();
+            if has_answer {
+                buttons = buttons.push(btn("Follow up", can.then_some(Msg::AskMore))).push(btn_q("New question", can.then_some(Msg::AskSend)));
+            } else {
+                buttons = buttons.push(btn("Ask", can.then_some(Msg::AskSend)));
+            }
+            let submit = if has_answer { Msg::AskMore } else { Msg::AskSend };
+            ask = ask.push(
+                column![
+                    iced::widget::text_input(if has_answer { "Ask a follow-up\u{2026}" } else { "Ask about this computer\u{2026}" }, &c.ask_input).on_input(Msg::AskInput).on_submit(submit).padding(10).size(14.5).style(style::input),
+                    buttons
+                ]
+                .spacing(8),
+            );
+            ask = ask.push(small("Also: press Super and type ask, then your question."));
+            page = page.push(section("Ask", list(vec![ask.into()])));
+        }
+        let mut tools = Vec::new();
+        for (part, name, cmd) in ASSISTANTS {
+            let Some(j) = self.jobs.iter().find(|j| j.id == part) else { continue };
+            tools.push(if j.done {
+                list_row(name, format!("Opens in a terminal (or type {cmd} in one)."), Some(btn_q("Open", Some(Msg::AssistantOpen(cmd))).into()))
+            } else if j.failed {
+                list_row(name, format!("Could not be set up{}.", j.error.as_deref().map(|e| format!(": {}", discovery_core::setup::plain_error(e))).unwrap_or_default()), None)
+            } else {
+                list_row(name, "Downloading in the background; an Open button appears here when it is ready.".to_string(), None)
+            });
+        }
+        if !tools.is_empty() {
+            page = page.push(section("Assistant tools", list(tools)));
+        }
+        if let Some(l) = self.status_line(Page::Ai) {
+            page = page.push(l);
+        }
+        // Settings are folded away: the page is for asking, most days (5.15).
+        if c.has_key || self.ai.is_some() {
+            let chip = |w: claude::Who| button(text(w.words()).size(14)).padding([7, 13]).style(style::pick(c.who == Some(w))).on_press(Msg::Who(w));
+            let mut set = Column::new().spacing(16);
+            let who = column![
+                text("Who answers").font(BOLD).size(14.5).color(TEXT),
+                row![chip(claude::Who::Claude), chip(claude::Who::Local)].spacing(8).wrap(),
+                chip(claude::Who::Battery),
+                small("Local AI answers whenever Claude can't: no key, or this month's limit is reached.")
+            ]
+            .spacing(8);
+            set = set.push(who);
+            if c.has_key {
+                set = set.push(
+                    column![
+                        text("Monthly limit").font(BOLD).size(14.5).color(TEXT),
+                        row![
+                            text("$").size(15).color(TEXT2),
+                            iced::widget::text_input("10", &c.limit_input).on_input(Msg::LimitInput).on_submit(Msg::LimitSave).padding(9).size(14).width(110).style(style::input),
+                            btn_q("Save", Some(Msg::LimitSave))
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                        small("Claude stops answering at this amount each month and says so. Empty or 0 means no limit.")
+                    ]
+                    .spacing(8),
+                );
+                set = set.push(
+                    column![
+                        text("Your key").font(BOLD).size(14.5).color(TEXT),
+                        row![small("Kept on this computer, readable only by you, and sent only to Anthropic.").width(Length::Fill), btn_q("Remove key", Some(Msg::KeyRemove))].spacing(12).align_y(Alignment::Center)
+                    ]
+                    .spacing(8),
+                );
+            }
+            let about = match c.who {
+                Some(w) => w.words().to_string(),
+                None => String::new(),
+            };
+            page = page.push(self.fold("Who answers and limits", about, self.claude_settings, 3, set.into()));
+        }
+        let Some(a) = &self.ai else {
+            return page.into();
+        };
+        let free = self.free();
+        let chip = |label: String, on: bool, msg: Msg| button(text(label).size(14)).padding([7, 13]).style(style::pick(on)).on_press(msg);
+        let remove = |label: String, msg: Msg| {
+            container(row![text(label).size(13.5), button(text("\u{00d7}").size(15)).padding([0, 6]).style(style::ghost).on_press(msg)].spacing(2).align_y(Alignment::Center))
+                .padding(iced::Padding { top: 3.0, right: 4.0, bottom: 3.0, left: 11.0 })
+                .style(style::chip)
+        };
+
+        let mut folders = Column::new().spacing(12).push(text("Folders it may look in").font(BOLD).size(14.5).color(TEXT));
+        let mut quick = Row::new().spacing(16);
+        for f in AI_FOLDERS {
+            let on = a.folders.iter().any(|x| x == f);
+            quick = quick.push(checkbox(f, on).on_toggle(move |v| Msg::AiFolder(f.to_string(), v)).size(18).spacing(8).text_size(14.5).style(style::tick));
+        }
+        folders = folders.push(quick.wrap());
+        let typed: Vec<&String> = a.folders.iter().filter(|f| !AI_FOLDERS.contains(&f.as_str())).collect();
+        if !typed.is_empty() {
+            let mut chips = Row::new().spacing(6);
+            for f in typed {
+                chips = chips.push(remove(f.clone(), Msg::AiFolder(f.clone(), false)));
+            }
+            folders = folders.push(chips.wrap());
+        }
+        if !a.never.is_empty() {
+            let mut chips = Row::new().spacing(6).push(text("Never looks in:").size(13.5).color(MUTED));
+            for f in &a.never {
+                chips = chips.push(remove(f.clone(), Msg::AiNever(f.clone())));
+            }
+            folders = folders.push(chips.align_y(Alignment::Center).wrap());
+        }
+        // The desktop's file chooser, instead of typing a path (5.15).
+        folders = folders.push(row![btn_q("Add a folder", Some(Msg::AiPick(false))), btn_q("Never look in a folder", Some(Msg::AiPick(true)))].spacing(8).wrap());
+        let may = column![
+            text("What it may do there").font(BOLD).size(14.5).color(TEXT),
+            row![chip("Only read".into(), !a.edit, Msg::AiEdit(false)), chip("Read and edit".into(), a.edit, Msg::AiEdit(true))].spacing(8),
+            small(if a.edit { "It can change and create files. Your hourly file history keeps earlier copies." } else { "It can open and search files but never change them." })
+        ]
+        .spacing(8);
+        let models = column![
+            text("Where models are kept").font(BOLD).size(14.5).color(TEXT),
+            row![
+                small("Models are large (4 to 40 GB each). A folder on another drive keeps them through a reinstall.").width(Length::Fill),
+                btn_q("Choose a folder", free.then_some(Msg::ModelsPick))
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+        ]
+        .spacing(8);
+        let shared = if !a.files || a.folders.is_empty() { "No folders shared".to_string() } else { format!("{} shared, {}", plural(a.folders.len(), "folder", "folders"), if a.edit { "read and edit" } else { "read only" }) };
+        page = page.push(self.fold("Local AI: folders and models", shared, self.local_settings, 4, column![folders, may, models].spacing(18).into()));
+        page.into()
+    }
+
+    // ---------------------------------------------------------------- apps, backup, help, guide
+
+    fn apps_page(&self) -> Element<'_, Msg> {
+        column![
+            self.heading("Change your apps", "The same app and use case lists as when installing, with what you already have ticked."),
+            list(vec![
+                list_row(
+                    "Apps and use cases",
+                    "Games, AI assistants, developer tools, creative and office apps, and more. New picks download in the background.",
+                    Some(btn("Change apps and use cases", Some(Msg::Apps)).into())
+                ),
+                list_row("Anything else", "The COSMIC Store has thousands more apps from Flathub.", None),
+            ])
+        ]
+        .spacing(24)
+        .into()
+    }
+
+    fn backup_page(&self) -> Element<'_, Msg> {
+        let on: Element<'_, Msg> = text(if self.file_history { "On" } else { "Off" }).size(13.5).color(if self.file_history { GREEN } else { AMBER }).into();
+        column![
+            self.heading("Back up your files", "What is kept for you, and what to add."),
+            list(vec![
+                list_row(
+                    if self.file_history { "Hourly file history is on" } else { "File history is off" },
+                    if self.file_history {
+                        "An earlier copy of your files every hour, kept for a week, on this drive."
+                    } else {
+                        "Earlier copies of your files are not being kept right now."
+                    },
+                    Some(on)
+                ),
+                list_row(
+                    "Bring a file back",
+                    "Pick it, then choose which earlier copy you want. The copy is put beside the file, never over it. For a file that is gone, pick the folder it was in.",
+                    Some(row![btn_q("Choose a file", Some(Msg::RestorePick(false))), btn_q("A folder", Some(Msg::RestorePick(true)))].spacing(8).into())
+                ),
+            ]),
+            section("A copy on another drive", list(self.backup_rows())),
+        ]
+        .spacing(24)
+        .into()
+    }
+
+    /// The copy on a USB or second drive (`discovery backup`). Each button
+    /// opens a terminal window that shows what happens.
+    fn backup_rows(&self) -> Vec<Element<'_, Msg>> {
+        use discovery_core::backup;
+        let now = util::now_unix();
+        match backup::load(&Layout::from_env()) {
+            None => vec![list_row(
+                "Back up to a USB or second drive",
+                "File history lives on this drive, so it is lost together with it. Plug in another drive and pick it once: from then on a full copy of your files goes there about once a day whenever it is plugged in.",
+                Some(btn_q("Choose a drive", Some(Msg::Tool(TOOL_BACKUP_CHOOSE))).into()),
+            )],
+            Some(c) => {
+                let plugged = backup::present(&c.uuid);
+                let (title, color) = if c.last_ok == 0 {
+                    (format!("No backup on {} yet", c.name()), AMBER)
+                } else if now - c.last_ok > 14 * 86_400 {
+                    (format!("Last backup to {}: {}", c.name(), backup::ago(c.last_ok, now)), AMBER)
+                } else {
+                    (format!("Backed up to {} {}", c.name(), backup::ago(c.last_ok, now)), GREEN)
+                };
+                let mut about = if plugged {
+                    "The drive is plugged in. A backup runs by itself about once a day.".to_string()
+                } else {
+                    "Plug the drive in and a backup runs by itself, about once a day.".to_string()
+                };
+                if !c.last_error.is_empty() && c.last_try > c.last_ok {
+                    about = format!("The last try did not work: {}. {about}", c.last_error);
+                } else if !c.last_note.is_empty() {
+                    about = format!("{} {about}", c.last_note);
+                }
+                let state: Element<'_, Msg> = text(if color == GREEN { "On" } else { "Due" }).size(13.5).color(color).into();
+                vec![
+                    list_row(title, about, Some(state)),
+                    list_row(
+                        "Back up now",
+                        format!("Copies your files to the drive now. To get a file back, open the drive in Files and look in \u{201c}{}\u{201d}.", backup::FOLDER),
+                        Some(btn_q("Back up now", plugged.then_some(Msg::Tool(TOOL_BACKUP_NOW))).into()),
+                    ),
+                    list_row(
+                        "Another drive, or none",
+                        "Pick a different drive, or stop backing up. Copies already on a drive stay there.",
+                        Some(row![btn_q("Change", Some(Msg::Tool(TOOL_BACKUP_CHOOSE))), btn_q("Stop", Some(Msg::Tool(TOOL_BACKUP_OFF)))].spacing(8).into()),
+                    ),
+                ]
+            }
+        }
+    }
+
+    fn help_page(&self) -> Element<'_, Msg> {
+        let mut about = "Shows an ID and a one-time password to read to them. Nothing is shared until you do.".to_string();
+        if !self.help_note.is_empty() {
+            about = self.help_note.clone();
+        }
+        let mut page = column![
+            self.heading("Get help from someone", "Let a person you trust see and steer this computer while you watch, with RustDesk."),
+            list(vec![list_row(
+                "Remote help",
+                about,
+                Some(btn(if self.help_installed { "Open remote help" } else { "Set up remote help" }, (!self.help_busy).then_some(Msg::Help)).into())
+            )])
+        ]
+        .spacing(24);
+        if self.bug.ai {
+            page = page.push(self.bug_section());
+        }
+        page.into()
+    }
+
+    /// Report a bug: one sentence in, a cleaned and written-up report in Downloads.
+    fn bug_section(&self) -> Element<'_, Msg> {
+        let b = &self.bug;
+        let mut col = Column::new().spacing(10);
+        col = col.push(small("Say what went wrong in one sentence. Discovery gathers the logs that match, removes your name, computer name, Wi-Fi names, addresses and serial numbers here on this computer, then the AI writes a short report. It is saved in Downloads, ready to drop into the Discovery project."));
+        let can = !b.busy && !b.input.trim().is_empty();
+        col = col.push(
+            iced::widget::text_input("The Wi-Fi drops after the laptop wakes up\u{2026}", &b.input).on_input(Msg::BugInput).on_submit(Msg::BugSend).padding(10).size(14.5).style(style::input),
+        );
+        col = col.push(
+            row![
+                btn(if b.busy { "Writing the report\u{2026}" } else { "Make the report" }, can.then_some(Msg::BugSend)),
+                iced::widget::checkbox("Have the AI write it up", !b.no_ai).on_toggle(Msg::BugAi).size(16).text_size(13.5),
+            ]
+            .spacing(14)
+            .align_y(Alignment::Center)
+            .wrap(),
+        );
+        match &b.made {
+            Some(Ok((path, summary, by))) => {
+                let mut done = Column::new().spacing(8).push(text(format!("Saved: {path}")).font(BOLD).size(14).color(GREEN));
+                if !summary.is_empty() {
+                    done = done.push(answer_text(summary));
+                }
+                done = done.push(small(by.clone())).push(btn_q("Show in Downloads", Some(Msg::BugOpen)));
+                col = col.push(container(done).padding([12, 14]).width(Length::Fill).style(card_style));
+            }
+            Some(Err(e)) => col = col.push(text(e.clone()).size(14).color(AMBER)),
+            None => {}
+        }
+        if !b.list.is_empty() {
+            let mut rows: Vec<Element<'_, Msg>> = Vec::new();
+            for (n, title, when, fixed) in b.list.iter().take(8) {
+                let state = match fixed {
+                    Some(v) => text(format!("Fixed in {v}")).size(12.5).color(GREEN),
+                    None => text("Open").size(12.5).color(MUTED),
+                };
+                rows.push(row![text(format!("{n:02}")).size(13.5).color(MUTED), column![text(title.clone()).size(14), small(when.clone())].spacing(2).width(Length::Fill), state].spacing(12).align_y(Alignment::Center).into());
+            }
+            col = col.push(text("Your reports").font(BOLD).size(14)).push(list(rows));
+        }
+        col = col.push(small("In a terminal: discovery bug \"what went wrong\" (add --last for the command you just ran, --screenshot for a picture)."));
+        section("Report a bug", col)
+    }
+
+    fn guide_page(&self) -> Element<'_, Msg> {
+        let mut rows: Vec<Element<'_, Msg>> = Vec::new();
+        let mut now = Column::new().spacing(8).push(text(format!("Build {} (this one)", self.release.version)).font(BOLD).size(14.5));
+        for c in self.release.changes() {
+            now = now.push(row![text("\u{2022}").size(14).color(AQUA), small(c.clone())].spacing(8));
+        }
+        rows.push(now.into());
+        for (i, b) in self.release.earlier().enumerate() {
+            let open = self.build_open == Some(i);
+            let when = if b.date.is_empty() { String::new() } else { format!("  \u{00b7}  {}", b.date) };
+            let mut col = Column::new().spacing(8).push(
+                button(row![text(format!("Build {}{}", b.version, when)).font(BOLD).size(14.5).width(Length::Fill), text(if open { "\u{2212}" } else { "+" }).size(16).color(AQUA)])
+                    .padding(0)
+                    .width(Length::Fill)
+                    .style(style::ghost)
+                    .on_press(Msg::Build(i)),
+            );
+            if open {
+                for c in &b.changes {
+                    col = col.push(row![text("\u{2022}").size(14).color(AQUA), small(c.clone())].spacing(8));
+                }
+            }
+            rows.push(col.into());
+        }
+        column![
+            self.heading("Guide and what's new", "The owner's guide is on this computer, so it opens without the internet."),
+            row![btn("Open the guide", Path::new(GUIDE).exists().then_some(Msg::Guide)), btn_q("Take the tour again", Some(Msg::TourAgain))].spacing(10).wrap(),
+            section("What's changed", list(rows)),
+        ]
+        .spacing(24)
+        .into()
+    }
+
+    // ---------------------------------------------------------------- tour
+
+    fn tour_view(&self, i: usize) -> Element<'_, Msg> {
+        let n = self.narrow();
+        let (head, body) = TOUR[i];
+        let last = i + 1 == TOUR.len();
+        // The picture fills the window's width and whatever height the words
+        // leave (it covers its box, so a wider window shows a wider sky).
+        let w = self.size.width;
+        let big = w >= 1200.0 && self.size.height >= 800.0;
+        let words_h = if big { 330.0 } else { 280.0 };
+        let h = (self.size.height - words_h).max(160.0).min(if n { w * 2.0 / 3.0 } else { w * 0.6 });
+        let t = self.secs(self.tour_since);
+        let mut art = iced::widget::Stack::new().width(Length::Fill).height(h);
+        for layer in gc_art::tour_layers(i) {
+            art = art.push(Canvas::new(TourArt { screen: i, t, layer: *layer }).width(Length::Fill).height(h));
+        }
+
+        let mut dots = Row::new().spacing(4).align_y(Alignment::Center);
+        for j in 0..TOUR.len() {
+            let on = j == i;
+            let dot = container(Space::new(if on { 24 } else { 8 }, 8)).style(style::tile(if on { AQUA } else { style::DIVIDER }, 4.0));
+            dots = dots.push(button(container(dot).center_x(28).center_y(32)).padding(0).style(style::ghost).on_press(Msg::TourTo(j)));
+        }
+        let back = btn_q("Back", (i > 0).then_some(Msg::TourBack));
+        let next = btn(if last { "Done" } else { "Next" }, Some(if last { Msg::TourEnd } else { Msg::TourNext }));
+        let skip = button(text(if last { "" } else { "Skip the tour" }).size(14.5).color(MUTED)).padding([10, 12]).style(style::link).on_press_maybe((!last).then_some(Msg::TourEnd));
+        let pad = if n { 18.0 } else if big { 64.0 } else { 40.0 };
+        let nav: Element<'_, Msg> = if n {
+            column![container(dots).center_x(Length::Fill), row![back.width(Length::Fill), next.width(Length::Fill)].spacing(8), container(skip).center_x(Length::Fill)].spacing(8).into()
+        } else {
+            row![dots, iced::widget::horizontal_space(), skip, back, next].spacing(10).align_y(Alignment::Center).into()
+        };
+        let words = column![
+            text(format!("{} of {}", i + 1, TOUR.len())).size(13).color(AQUA),
+            text(head).font(DISPLAY).size(if n { 24.0 } else if big { 40.0 } else { 30.0 }).color(TEXT),
+            text(body).size(if big { 19.0 } else { 16.0 }).color(TEXT2),
+        ]
+        .spacing(if big { 10 } else { 6 })
+        .max_width(if big { 900 } else { 640 });
+        let inner = column![
+            column![container(art).width(Length::Fill).height(h).clip(true), container(Space::new(Length::Fill, 1)).style(edge_line)],
+            container(words).padding(iced::Padding { top: 24.0, right: pad, bottom: 10.0, left: pad }).width(Length::Fill).height(Length::Fill),
+            container(nav).padding(iced::Padding { top: 14.0, right: pad, bottom: 22.0, left: pad }),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill);
+        container(inner).center_x(Length::Fill).height(Length::Fill).style(style::window).into()
+    }
+}
+
+fn box_title(name: &str) -> &str {
+    match name {
+        "ubuntu" => "Ubuntu",
+        "fedora" => "Fedora",
+        "debian" => "Debian",
+        "arch" => "Arch (AUR apps)",
+        other => other,
+    }
+}
+
+pub fn run(first: bool, page: Option<String>) -> iced::Result {
+    iced::application("Ground Control", Welcome::update, Welcome::view)
+        .subscription(Welcome::subscription)
+        .theme(|_| style::theme())
+        .font(crate::textimg::INTER)
+        .font(crate::textimg::INTER_BOLD)
+        .font(crate::textimg::SPACE_GROTESK_MEDIUM)
+        .font(crate::textimg::SPACE_GROTESK_LIGHT)
+        .default_font(style::BODY)
+        .antialiasing(true)
+        .exit_on_close_request(false)
+        .window(window::Settings {
+            size: Size::new(980.0, 720.0),
+            min_size: Some(Size::new(380.0, 480.0)),
+            exit_on_close_request: false,
+            platform_specific: window::settings::PlatformSpecific { application_id: APP_ID.to_string(), ..Default::default() },
+            ..Default::default()
+        })
+        .run_with(move || {
+            let mut w = Welcome::new(first);
+            // "Open full answer" in the launcher opens the AI helpers page.
+            let open = match page.as_deref() {
+                Some("ai") => Some(Page::Ai),
+                Some("updates") => Some(Page::Updates),
+                Some("settings") => Some(Page::Settings),
+                Some("tools") | Some("fix") => Some(Page::Tools),
+                Some("personalization") | Some("personal") => Some(Page::Personal),
+                Some("help") | Some("bug") => Some(Page::Help),
+                Some("android") => Some(Page::Android),
+                _ => None,
+            };
+            if let Some(p) = open {
+                w.page = p;
+                w.tour = None;
+                if p == Page::Android {
+                    w.android = AndroidUi::read();
+                }
+            }
+            let t = w.first_task();
+            (w, t)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn blank() -> Welcome {
+        let now = Instant::now();
+        Welcome {
+            tour: Some(0),
+            page: Page::Home,
+            release: Release::default(),
+            updates: Updates::default(),
+            upd: UpdRun::default(),
+            settings: Settings::default(),
+            report: None,
+            checking: false,
+            busy: None,
+            note: None,
+            help_installed: false,
+            help_busy: false,
+            help_note: String::new(),
+            at_sign_in: false,
+            file_history: false,
+            build_open: None,
+            rollback: None,
+            boxes: Boxes::default(),
+            ai: None,
+            jobs: Vec::new(),
+            started: now,
+            tour_since: now,
+            now,
+            focused: true,
+            size: Size::new(980.0, 720.0),
+            icons: String::new(),
+            icon_sets: Vec::new(),
+            icon_downloads: Vec::new(),
+            claude: ClaudeUi::default(),
+            bug: BugUi::default(),
+            upgrade: None,
+            online: None,
+            more_fixes: false,
+            mouse: MouseUi::default(),
+            all_checks: false,
+            old_versions: false,
+            claude_settings: false,
+            android_open: false,
+            android: AndroidUi::default(),
+            android_reset_ask: false,
+            local_settings: false,
+            close_after: false,
+        }
+    }
+
+    #[test]
+    fn tour_walks_and_ends() {
+        let mut w = blank();
+        for _ in 0..TOUR.len() - 1 {
+            let _ = w.update(Msg::TourNext);
+        }
+        assert_eq!(w.tour, Some(TOUR.len() - 1));
+        let _ = w.update(Msg::TourNext);
+        assert_eq!(w.tour, None, "next on the last page ends the tour");
+        let _ = w.update(Msg::TourAgain);
+        assert_eq!(w.tour, Some(0));
+        let _ = w.update(Msg::TourBack);
+        assert_eq!(w.tour, Some(0));
+        let _ = w.update(Msg::TourTo(3));
+        assert_eq!(w.tour, Some(3));
+        let _ = w.update(Msg::TourTo(TOUR.len()));
+        assert_eq!(w.tour, Some(3), "a page that is not there is not opened");
+        // Every page has a drawing made of at least one layer.
+        for i in 0..TOUR.len() {
+            assert!(!gc_art::tour_layers(i).is_empty());
+        }
+    }
+
+    #[test]
+    fn ago_reads_well() {
+        assert_eq!(ago(util::now_unix()), "just now");
+        assert_eq!(ago(util::now_unix() - 5 * 60), "5 minutes ago");
+        assert_eq!(ago(util::now_unix() - 3 * 3600), "3 hours ago");
+        assert_eq!(ago(util::now_unix() - 90 * 60), "an hour ago");
+        // A clock that was set back since the check: never "-5 minutes ago".
+        assert_eq!(ago(util::now_unix() + 3600), "just now");
+        // Older than a day it is a date, which still reads after "Checked".
+        assert!(ago(util::now_unix() - 3 * 86_400).starts_with("on "));
+    }
+
+    #[test]
+    fn reads_update_progress() {
+        let mut u = UpdRun { running: true, ..UpdRun::default() };
+        u.line("@step Making a copy of the system to work on");
+        u.line("@progress 4\t");
+        assert!(!u.preparing());
+        u.line("@done Making a copy of the system to work on\t3s");
+        u.line("@step Checking for updates");
+        assert!(!u.preparing());
+        u.line("@step Downloading and installing updates");
+        u.line("@progress 37\t112 of 240 MB");
+        assert!(u.preparing() && u.installing());
+        assert_eq!(u.pct, 37.0);
+        assert_eq!(u.detail, "112 of 240 MB");
+        assert_eq!(u.steps.iter().filter(|s| s.1).count(), 2);
+        u.line("@progress 30\t");
+        assert_eq!(u.pct, 37.0, "never goes backwards");
+        u.line("\x1b[1mUpdate ready: packages from 4 December replace those from 1 December.\x1b[0m");
+        assert!(u.said.last().unwrap().starts_with("Update ready"));
+    }
+
+    #[test]
+    fn update_states() {
+        let mut w = blank();
+        w.tour = None;
+        assert_eq!(w.upd_state(), UpdState::UpToDate);
+        let _ = w.update(Msg::UpdCheck);
+        assert_eq!(w.page, Page::Updates);
+        assert_eq!(w.upd_state(), UpdState::Checking);
+        let _ = w.update(Msg::Upd(UpdEv::Line("@step Downloading and installing updates".into())));
+        assert_eq!(w.upd_state(), UpdState::Preparing);
+        let _ = w.update(Msg::Upd(UpdEv::End(1, "discovery: the package mirror did not answer".into())));
+        assert_eq!(w.upd_state(), UpdState::Failed);
+        // Shown in front of "Nothing was changed, and…": it has to be a sentence.
+        assert_eq!(w.upd.failed.as_deref(), Some("The package mirror did not answer."));
+        let _ = w.update(Msg::UpdCheck);
+        let _ = w.update(Msg::Upd(UpdEv::End(1, "the startup image could not be built. Nothing was changed.".into())));
+        assert_eq!(w.upd.failed.as_deref(), Some("The startup image could not be built."), "the page says Nothing was changed once");
+    }
+
+    #[test]
+    fn failures_read_as_sentences() {
+        assert_eq!(why_words("the package manager returned 1"), "The package manager returned 1.");
+        assert_eq!(why_words("discovery: that version is not pinned"), "That version is not pinned.");
+        assert_eq!(why_words("Cancelled. Nothing was changed."), "Cancelled. Nothing was changed.");
+        assert_eq!(why_words("which folder?"), "Which folder?");
+        assert_eq!(why_words("  "), "That did not work.", "never a blank line");
+    }
+
+    #[test]
+    fn a_refused_restart_says_so() {
+        let mut w = blank();
+        w.tour = None;
+        let _ = w.update(Msg::UpdRestarted(true));
+        assert!(w.note.is_none());
+        let _ = w.update(Msg::UpdRestarted(false));
+        assert!(matches!(&w.note, Some((Page::Updates, t, false)) if t.contains("could not restart")));
+    }
+
+    #[test]
+    fn trying_a_failed_update_again_waits_for_the_answer() {
+        let mut w = blank();
+        w.tour = None;
+        let _ = w.update(Msg::RollbackRetry);
+        assert!(w.busy.is_some() && !w.upd.running, "nothing starts before the notice is answered");
+        // Cancelled at the password: no update, and the reason is on Home.
+        let _ = w.update(Msg::RollbackRetried(Err("Cancelled. Nothing was changed.".into())));
+        assert!(w.busy.is_none() && !w.upd.running);
+        assert!(matches!(&w.note, Some((Page::Home, _, false))));
+        let _ = w.update(Msg::RollbackRetried(Ok(String::new())));
+        assert!(w.upd.running);
+        assert_eq!(w.page, Page::Updates);
+    }
+
+    #[test]
+    fn a_limit_that_is_not_a_number_is_not_saved() {
+        let mut w = blank();
+        let _ = w.update(Msg::LimitInput("1.2.3 a".into()));
+        assert_eq!(w.claude.limit_input, "1.2.3", "only digits and dots are kept");
+        let _ = w.update(Msg::LimitSave);
+        assert!(matches!(&w.note, Some((Page::Ai, t, false)) if t.contains("not an amount")));
+    }
+
+    #[test]
+    fn the_check_at_opening_does_not_run_twice() {
+        let mut w = blank();
+        let _ = w.update(Msg::CheckQuietly);
+        assert!(w.checking);
+        let _ = w.update(Msg::Checked(None));
+        assert!(!w.checking && w.report.is_none());
+    }
+
+    #[test]
+    fn words_for_days() {
+        assert_eq!(day_words("2026/12/03"), "3 December");
+        assert_eq!(day_words("2026-01-15\n"), "15 January");
+        assert_eq!(weekday_name("Sun 2026-12-07 03:12:00 UTC"), "Sunday");
+        assert_eq!(weekday_name("n/a"), "");
+    }
+
+    #[test]
+    fn explain_this_shows_its_answer() {
+        let mut w = blank();
+        assert!(w.explain_ui("update".into(), "log".into()).is_none(), "hidden without a key");
+        w.claude.has_key = true;
+        assert!(w.explain_ui("update".into(), "log".into()).is_some());
+        let _ = w.update(Msg::Explain("check:Drive".into(), "log".into()));
+        assert_eq!(w.claude.explain, Some(("check:Drive".to_string(), None)));
+        let _ = w.update(Msg::Explained("check:Drive".into(), Ok("What happened: fine.".into())));
+        assert_eq!(w.claude.explain, Some(("check:Drive".to_string(), Some(Ok("What happened: fine.".to_string())))));
+        // An answer for something already closed is dropped.
+        let _ = w.update(Msg::ExplainClose);
+        let _ = w.update(Msg::Explained("update".into(), Err("x".into())));
+        assert_eq!(w.claude.explain, None);
+    }
+
+}

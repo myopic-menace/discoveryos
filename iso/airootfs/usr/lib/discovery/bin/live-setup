@@ -1,0 +1,35 @@
+#!/bin/bash
+# Prepares the USB session: a password-less "live" account that opens the
+# desktop by itself, with the installer started alongside. Runs only when
+# started from the USB stick; none of this is copied to an installed system.
+set -u
+if ! id live >/dev/null 2>&1; then
+    useradd -m -G wheel -s /bin/bash -c "DiscoveryOS" live
+fi
+passwd -d live >/dev/null
+# sudo obeys the LAST rule that matches. The file name has to sort after
+# 10-wheel (which asks for a password), or the installer cannot start its
+# disk helper.
+rm -f /etc/sudoers.d/00-live
+# The welcome window belongs to an installed system; keep it out of this session.
+rm -f /usr/share/applications/org.discoveryos.Welcome.desktop /etc/skel/.config/autostart/org.discoveryos.Welcome.desktop /home/live/.config/autostart/org.discoveryos.Welcome.desktop
+# The launcher actions for looking after an installed system mean nothing here either.
+rm -f /usr/share/applications/org.discoveryos.{GoBack,Undo,Doctor,FixBoot}.desktop
+echo 'live ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/99-live
+chmod 440 /etc/sudoers.d/99-live
+
+install -d -o live -g live /home/live/.config /home/live/.config/autostart
+install -o live -g live -m 644 /usr/share/applications/org.discoveryos.Installer.desktop /home/live/.config/autostart/
+: > /home/live/.config/cosmic-initial-setup-done
+chown live:live /home/live/.config/cosmic-initial-setup-done
+
+# The browser that comes on the stick is kept in one image file; make it
+# available as the system's app-store folder (read-only, no memory used).
+if [ -f /usr/share/discovery/flatpak.sfs ] && ! mountpoint -q /var/lib/flatpak; then
+    mkdir -p /var/lib/flatpak
+    mount -o loop,ro /usr/share/discovery/flatpak.sfs /var/lib/flatpak || true
+fi
+
+# Let people try installing packages in the session (signing keys take a moment).
+(pacman-key --init && pacman-key --populate) >/dev/null 2>&1 &
+exit 0

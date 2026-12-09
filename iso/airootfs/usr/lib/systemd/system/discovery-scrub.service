@@ -1,0 +1,9 @@
+[Unit]
+Description=DiscoveryOS: read everything on the drive and check it (monthly, on mains power)
+ConditionPathExists=/etc/discovery/version
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery scrub --if-due
+Nice=19
+IOSchedulingClass=idle

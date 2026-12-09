@@ -1,0 +1,14 @@
+[Unit]
+Description=DiscoveryOS: make Flathub ready in the COSMIC Store
+ConditionPathExists=/etc/discovery/version
+After=network-online.target NetworkManager.service
+Wants=network-online.target
+# While offline it tries again every 30 minutes; once Flathub is ready it
+# stops until the next startup.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery flathub --until-ready
+Restart=on-failure
+RestartSec=30min

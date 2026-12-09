@@ -1,0 +1,10 @@
+[Unit]
+Description=DiscoveryOS: health check after startup and every few hours
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=4h
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target

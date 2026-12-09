@@ -1,0 +1,171 @@
+//! Earlier versions of files: read-only snapshots of /home, taken hourly.
+
+use crate::layout::Layout;
+use crate::util::{self, Context, Result};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const KEEP_HOURLY: i64 = 12 * 3600;
+const KEEP_DAILY_DAYS: i64 = 7;
+/// Stop taking snapshots, and drop old ones, when the drive is this full.
+const MIN_FREE_FRACTION: f64 = 0.08;
+
+pub fn snapshot_name(unix: i64) -> String {
+    util::fmt_time(unix, "%Y%m%d-%H%M%S", false)
+}
+
+pub fn parse_name(name: &str) -> Option<i64> {
+    if name.len() != 15 || name.as_bytes()[8] != b'-' {
+        return None;
+    }
+    let n = |a: usize, b: usize| name.get(a..b)?.parse::<i64>().ok();
+    let day = util::Day { y: n(0, 4)? as i32, m: n(4, 6)? as u32, d: n(6, 8)? as u32 };
+    Some(day.to_days() * 86_400 + n(9, 11)? * 3600 + n(11, 13)? * 60 + n(13, 15)?)
+}
+
+/// Decide which snapshots to drop: keep everything from the last 12 hours,
+/// then the newest of each day for a week.
+pub fn to_drop(mut times: Vec<i64>, now: i64) -> Vec<i64> {
+    times.sort();
+    times.reverse();
+    let mut drop = Vec::new();
+    let mut last_day = None;
+    for t in times {
+        let age = now - t;
+        if age <= KEEP_HOURLY {
+            continue;
+        }
+        let day = t.div_euclid(86_400);
+        if age > KEEP_DAILY_DAYS * 86_400 || last_day == Some(day) {
+            drop.push(t);
+        } else {
+            last_day = Some(day);
+        }
+    }
+    drop
+}
+
+pub fn list(l: &Layout) -> Vec<(i64, PathBuf)> {
+    let mut v: Vec<(i64, PathBuf)> = fs::read_dir(l.home_history())
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().into_string().ok()?;
+                    Some((parse_name(&name)?, e.path()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+fn free_fraction(path: &Path) -> f64 {
+    // statvfs on Btrfs is an estimate, which is good enough for a safety margin.
+    let out = util::run(&["df", "--output=avail,size", "-B1", util::path_str(path)]);
+    if let Ok(o) = out {
+        if let Some(line) = o.out.lines().nth(1) {
+            let n: Vec<f64> = line.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            if n.len() == 2 && n[1] > 0.0 {
+                return n[0] / n[1];
+            }
+        }
+    }
+    1.0
+}
+
+fn delete(path: &Path) {
+    let _ = util::run(&["btrfs", "subvolume", "delete", util::path_str(path)]);
+}
+
+/// Take one snapshot and drop the ones that are no longer needed.
+pub fn take(l: &Layout) -> Result<Option<PathBuf>> {
+    crate::deploy::ensure_top(l)?;
+    let home = l.home_subvol();
+    let hist = l.home_history();
+    if !home.is_dir() || !hist.is_dir() {
+        return Ok(None);
+    }
+    let now = util::now_unix();
+    let have = list(l);
+    for t in to_drop(have.iter().map(|x| x.0).collect(), now) {
+        if let Some((_, p)) = have.iter().find(|x| x.0 == t) {
+            delete(p);
+        }
+    }
+    // Under space pressure, give room back oldest first and skip this round.
+    if free_fraction(&home) < MIN_FREE_FRACTION {
+        // The newest copy always stays: a full drive must never take the
+        // last way back to an earlier file with it.
+        let have = list(l);
+        for (_, p) in have.iter().take(have.len().saturating_sub(1).min(3)) {
+            delete(p);
+        }
+        util::log("drive nearly full: dropped the oldest file-history snapshots and skipped a new one");
+        return Ok(None);
+    }
+    let dest = hist.join(snapshot_name(now));
+    if dest.exists() {
+        return Ok(None);
+    }
+    util::run_ok(&["btrfs", "subvolume", "snapshot", "-r", util::path_str(&home), util::path_str(&dest)])
+        .ctx("could not take a file-history snapshot")?;
+    Ok(Some(dest))
+}
+
+/// Earlier copies of one file or folder, newest first. `path` is under /home.
+pub fn versions_of(l: &Layout, path: &Path) -> Result<Vec<(i64, PathBuf)>> {
+    crate::deploy::ensure_top(l)?;
+    let rel = path.strip_prefix("/home").map_err(|_| "file history covers /home only")?;
+    let mut out: Vec<(i64, PathBuf)> = Vec::new();
+    let mut last: Option<(u64, i64, i64)> = None;
+    for (t, snap) in list(l) {
+        let p = snap.join(rel);
+        let Ok(m) = fs::symlink_metadata(&p) else { continue };
+        use std::os::unix::fs::MetadataExt;
+        // Size and the full change time (to the nanosecond): two edits of the
+        // same length within one second still show as two copies.
+        let sig = (m.len(), m.mtime(), m.mtime_nsec());
+        if m.is_file() && last == Some(sig) {
+            continue; // same content as the previous snapshot
+        }
+        last = Some(sig);
+        out.push((t, p));
+    }
+    out.reverse();
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names() {
+        let t = 1_796_307_302; // 2026-12-03 14:15:02 UTC
+        let n = snapshot_name(t);
+        assert_eq!(n, "20261203-141502");
+        assert_eq!(parse_name(&n), Some(t));
+        assert_eq!(parse_name("garbage"), None);
+    }
+
+    #[test]
+    fn retention() {
+        let now = 1_796_307_302;
+        let h = 3600;
+        // one snapshot per hour for 10 days
+        let times: Vec<i64> = (0..240).map(|i| now - i * h).collect();
+        let drop = to_drop(times.clone(), now);
+        let kept: Vec<i64> = times.iter().copied().filter(|t| !drop.contains(t)).collect();
+        // all 13 from the last 12 hours
+        assert_eq!(kept.iter().filter(|t| now - **t <= 12 * h).count(), 13);
+        // nothing older than a week
+        assert!(kept.iter().all(|t| now - *t <= 7 * 86_400));
+        // at most one per day beyond the hourly window
+        let mut days: Vec<i64> = kept.iter().filter(|t| now - **t > 12 * h).map(|t| t.div_euclid(86_400)).collect();
+        let n = days.len();
+        days.dedup();
+        assert_eq!(n, days.len());
+        assert!(n >= 6 && n <= 8, "{n}");
+    }
+}

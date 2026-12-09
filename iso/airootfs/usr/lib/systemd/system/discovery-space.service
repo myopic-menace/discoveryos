@@ -1,0 +1,8 @@
+[Unit]
+Description=DiscoveryOS: watch the room on the drive
+ConditionPathExists=/etc/discovery/version
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery space-check
+Nice=10

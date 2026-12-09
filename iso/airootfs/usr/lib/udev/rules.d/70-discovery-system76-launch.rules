@@ -1,0 +1,4 @@
+# DiscoveryOS: System76 Launch keyboards (USB vendor 3384). Lets the person
+# signed in at the computer open the keyboard, so its configurator can change
+# keys, lights and firmware without asking for a password.
+KERNEL=="hidraw*", ATTRS{idVendor}=="3384", MODE="0660", TAG+="uaccess"

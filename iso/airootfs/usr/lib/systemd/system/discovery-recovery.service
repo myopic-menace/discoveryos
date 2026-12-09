@@ -1,0 +1,22 @@
+[Unit]
+Description=DiscoveryOS recovery menu
+DefaultDependencies=no
+Conflicts=shutdown.target
+After=sysinit.target plymouth-start.service
+Before=shutdown.target
+
+[Service]
+Type=idle
+Environment=HOME=/root TERM=linux
+ExecStartPre=-/usr/bin/plymouth --wait quit
+ExecStartPre=-/usr/bin/chvt 1
+ExecStart=/usr/bin/discovery recovery
+StandardInput=tty-force
+StandardOutput=inherit
+StandardError=inherit
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+KillMode=process
+IgnoreSIGPIPE=no
+SendSIGHUP=yes

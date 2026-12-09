@@ -1,0 +1,7 @@
+# DiscoveryOS: CUPS' own web page launcher. Print Settings does the same job,
+# so it is left out of the app list (CUPS itself stays installed).
+[Desktop Entry]
+Type=Application
+Name=Manage Printing
+Hidden=true
+NoDisplay=true

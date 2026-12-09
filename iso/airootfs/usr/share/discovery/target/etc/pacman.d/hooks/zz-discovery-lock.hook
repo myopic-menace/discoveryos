@@ -1,0 +1,12 @@
+# DiscoveryOS: lock the system files again once every other hook has run.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Locking the system files again...
+When = PostTransaction
+Exec = /usr/bin/discovery read-only --relock

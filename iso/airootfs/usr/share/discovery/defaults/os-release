@@ -1,0 +1,7 @@
+NAME="DiscoveryOS"
+PRETTY_NAME="DiscoveryOS"
+ID=discovery
+ID_LIKE=arch
+BUILD_ID=rolling
+ANSI_COLOR="38;2;168;228;242"
+LOGO=org.discoveryos.Installer

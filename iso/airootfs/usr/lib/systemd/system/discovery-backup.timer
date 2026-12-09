@@ -1,0 +1,10 @@
+[Unit]
+Description=DiscoveryOS: look hourly whether a backup is due
+
+[Timer]
+OnBootSec=15min
+OnUnitInactiveSec=1h
+AccuracySec=5min
+
+[Install]
+WantedBy=timers.target

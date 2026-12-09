@@ -1,0 +1,50 @@
+#!/bin/sh
+# DiscoveryOS: power after sleep (build 5.20).
+# - The charger may have been plugged in or pulled out during sleep.
+# - How well the laptop slept: time spent in the deepest power state and the
+#   battery used, for 'discovery power'.
+PRE=/run/discovery/sleep-before
+LAST=/var/lib/discovery/last-sleep
+
+# Microseconds in the deepest sleep state (Intel: S0ix), if the computer says.
+residency() {
+    for f in /sys/devices/system/cpu/cpuidle/low_power_idle_system_residency_us /sys/kernel/debug/pmc_core/slp_s0_residency_usec; do
+        [ -r "$f" ] && { cat "$f" 2>/dev/null; return; }
+    done
+    echo ""
+}
+# Battery energy now, in microwatt-hours (charge x voltage for batteries that report charge).
+energy() {
+    for d in /sys/class/power_supply/*; do
+        [ "$(cat "$d/type" 2>/dev/null)" = Battery ] || continue
+        [ "$(cat "$d/scope" 2>/dev/null)" = Device ] && continue
+        if [ -r "$d/energy_now" ]; then cat "$d/energy_now"; return; fi
+        if [ -r "$d/charge_now" ] && [ -r "$d/voltage_now" ]; then
+            echo $(( $(cat "$d/charge_now") / 1000 * ($(cat "$d/voltage_now") / 1000) ))   # mAh x mV = µWh
+            return
+        fi
+    done
+    echo ""
+}
+
+case "$1" in
+    pre)
+        mkdir -p /run/discovery
+        printf 'when=%s\nres=%s\nenergy=%s\n' "$(date +%s)" "$(residency)" "$(energy)" > "$PRE"
+        ;;
+    post)
+        /usr/bin/systemctl --no-block start discovery-power.service
+        if [ -r "$PRE" ]; then
+            when=$(sed -n 's/^when=//p' "$PRE"); res=$(sed -n 's/^res=//p' "$PRE"); en=$(sed -n 's/^energy=//p' "$PRE")
+            now=$(date +%s); res2=$(residency); en2=$(energy)
+            {
+                echo "ended=$now"
+                echo "seconds=$((now - when))"
+                [ -n "$res" ] && [ -n "$res2" ] && echo "deep_us=$((res2 - res))"
+                [ -n "$en" ] && [ -n "$en2" ] && echo "used_uwh=$((en - en2))"
+            } > "$LAST.tmp" && mv "$LAST.tmp" "$LAST"
+            rm -f "$PRE"
+        fi
+        ;;
+esac
+exit 0

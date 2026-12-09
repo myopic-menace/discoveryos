@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Runs every check that does not need a real Arch system. Needs root for the
+# two that use scratch disks (they stay inside temporary folders).
+# shellcheck disable=SC2013
+set -euo pipefail
+cd "$(dirname "$0")/.."
+echo "== unit tests"
+cargo test --workspace --locked --quiet > /tmp/discovery-unit.log 2>&1 || { grep -E "FAILED|panicked|error" /tmp/discovery-unit.log; exit 1; }
+grep -E "^test result" /tmp/discovery-unit.log
+cargo build --quiet
+echo "== files an installed system needs are in the source"
+for f in etc/mkinitcpio.d/linux.preset etc/initcpio/post/discovery-publish etc/plymouth/plymouthd.conf etc/pacman.d/hooks/10-discovery-guard.hook; do
+    [ -f "iso/airootfs/usr/share/discovery/target/$f" ] || { echo "  missing: iso/airootfs/usr/share/discovery/target/$f"; exit 1; }
+done
+echo "  ok"
+echo "== package hooks can run while the ISO is built"
+for h in iso/airootfs/usr/share/libalpm/hooks/*.hook iso/airootfs/etc/pacman.d/hooks/*.hook; do
+    [ -f "$h" ] || continue
+    if grep -Eq '^[[:space:]]*When[[:space:]]*=[[:space:]]*PreTransaction' "$h"; then echo "  $h runs before package changes; it belongs in iso/airootfs/usr/share/discovery/target/etc/pacman.d/hooks"; exit 1; fi
+done
+for h in 15-discovery-unlock.hook zz-discovery-lock.hook zzz-discovery-lock-startup.hook; do
+    [ -f "iso/airootfs/usr/share/discovery/target/etc/pacman.d/hooks/$h" ] || { echo "  missing: iso/airootfs/usr/share/discovery/target/etc/pacman.d/hooks/$h"; exit 1; }
+    grep -qx "etc/pacman.d/hooks/$h" tools/upgrade-etc.txt || { echo "  etc/pacman.d/hooks/$h is not in tools/upgrade-etc.txt"; exit 1; }
+done
+echo "  ok"
+# The startup partition is locked again by the very last hook: it must sort
+# after the Secure Boot signing hook (zz-sbctl.hook), which writes there.
+last="$(printf '%s\n' zz-sbctl.hook iso/airootfs/usr/share/discovery/target/etc/pacman.d/hooks/*.hook | sed 's|.*/||' | LC_ALL=C sort | tail -n1)"
+[ "$last" = zzz-discovery-lock-startup.hook ] || { echo "  the startup partition would be locked before $last runs"; exit 1; }
+echo "  ok"
+echo "== service lists agree"
+for u in $(grep '^enable ' iso/airootfs/usr/lib/systemd/system-preset/50-discovery.preset | awk '{print $2}'); do
+    grep -qx "$u" iso/airootfs/usr/share/discovery/enable-units.txt || { echo "  $u is in the live preset but not the installed list"; exit 1; }
+done
+for u in $(grep -o 'discovery-[a-z-]*\.\(service\|timer\)' iso/airootfs/usr/share/discovery/enable-units.txt); do
+    [ -f "iso/airootfs/usr/lib/systemd/system/$u" ] || { echo "  $u is enabled but has no unit file"; exit 1; }
+done
+echo "  ok"
+echo "== shell scripts"
+if command -v shellcheck >/dev/null; then
+    shellcheck build.sh tests/*.sh iso/profiledef.sh iso/airootfs/usr/lib/discovery/bin/* \
+        iso/airootfs/usr/share/discovery/target/etc/initcpio/post/discovery-publish
+    shellcheck -s bash -e SC2148 iso/airootfs/usr/lib/initcpio/install/discovery iso/airootfs/etc/profile.d/discovery.sh
+    bash -n iso/airootfs/usr/share/discovery/bashrc
+    echo "  ok"
+else
+    echo "  shellcheck not installed, skipped"
+fi
+echo "== defaults script"
+bash tests/defaults.sh | tail -1
+echo "== Power Saver on battery"
+bash tests/power.sh | tail -1
+echo "== updates, going back, clean-up (scratch Btrfs)"
+bash tests/versions.sh target/debug/discovery | tail -1
+echo "== installer disk work (scratch devices)"
+bash tests/install.sh target/debug/discovery-installer | tail -1
+echo "== dividing up drives (image files, a real Windows filesystem)"
+bash tests/disk.sh target/debug/discovery-installer | tail -1
+echo "== upgrade file (rehearsed as a normal user)"
+# shellcheck disable=SC2012  # our own file names
+up="$(ls -t out/discovery-upgrade-build*.tar.gz 2>/dev/null | head -n1 || true)"
+if [ -n "$up" ] && [ -x target/release/discovery ]; then
+    if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then
+        sudo -u "$SUDO_USER" bash tests/upgrade.sh "$up" target/release/discovery | tail -1
+    elif [ "$(id -u)" != 0 ]; then
+        bash tests/upgrade.sh "$up" target/release/discovery | tail -1
+    else
+        echo "  run as yourself to include it (bash tests/upgrade.sh $up target/release/discovery)"
+    fi
+else
+    echo "  no upgrade file in out/ (bash tools/make-upgrade.sh), skipped"
+fi
+echo "== upgrade from GitHub Releases (a pretend GitHub, rehearsed as a normal user)"
+if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then
+    sudo -u "$SUDO_USER" bash tests/online-upgrade.sh target/debug/discovery | tail -1
+elif [ "$(id -u)" != 0 ]; then
+    bash tests/online-upgrade.sh target/debug/discovery | tail -1
+else
+    echo "  run as yourself to include it (bash tests/online-upgrade.sh target/debug/discovery)"
+fi

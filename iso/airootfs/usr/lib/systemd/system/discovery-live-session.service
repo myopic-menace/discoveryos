@@ -1,0 +1,14 @@
+[Unit]
+Description=DiscoveryOS: desktop for the USB session
+Requires=discovery-live-setup.service
+After=discovery-live-setup.service systemd-user-sessions.service plymouth-quit-wait.service getty@tty1.service dbus.service
+Conflicts=getty@tty1.service
+
+[Service]
+ExecStart=/usr/bin/greetd --config /usr/share/discovery/live/greetd.toml
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+TimeoutStopSec=30s
+KeyringMode=shared
+Restart=on-failure
+RestartSec=2

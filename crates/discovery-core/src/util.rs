@@ -1,0 +1,517 @@
+//! Small shared helpers: errors, running commands, time, files, logging.
+
+use std::ffi::CString;
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+
+#[derive(Debug)]
+pub struct Error(pub String);
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Error {}
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Error(e.to_string())
+    }
+}
+impl From<serde_json::Error> for Error {
+    fn from(e: serde_json::Error) -> Self {
+        Error(format!("bad JSON: {e}"))
+    }
+}
+impl From<String> for Error {
+    fn from(s: String) -> Self {
+        Error(s)
+    }
+}
+impl From<&str> for Error {
+    fn from(s: &str) -> Self {
+        Error(s.to_string())
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[macro_export]
+macro_rules! bail {
+    ($($a:tt)*) => { return Err($crate::util::Error(format!($($a)*))) };
+}
+
+/// Adds a short explanation in front of an error.
+pub trait Context<T> {
+    fn ctx<S: Into<String>>(self, what: S) -> Result<T>;
+}
+impl<T, E: fmt::Display> Context<T> for std::result::Result<T, E> {
+    fn ctx<S: Into<String>>(self, what: S) -> Result<T> {
+        self.map_err(|e| Error(format!("{}: {}", what.into(), e)))
+    }
+}
+
+// ---------------------------------------------------------------- logging
+
+static LOG: Mutex<Option<File>> = Mutex::new(None);
+
+/// Send detailed log lines to this file from now on.
+pub fn log_to(path: &Path) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let f = OpenOptions::new().create(true).append(true).mode(0o640).open(path)?;
+    *LOG.lock().unwrap() = Some(f);
+    Ok(())
+}
+
+pub fn log(msg: &str) {
+    if let Ok(mut g) = LOG.lock() {
+        if let Some(f) = g.as_mut() {
+            let _ = writeln!(f, "[{}] {}", fmt_time(now_unix(), "%Y-%m-%d %H:%M:%S", true), msg);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- commands
+
+pub struct Output {
+    pub code: i32,
+    pub out: String,
+    pub err: String,
+}
+
+/// The command as written in logs and error messages. Whatever follows the
+/// word "password" (a Wi-Fi password given to nmcli) is never written out.
+fn describe(argv: &[&str]) -> String {
+    let mut out: Vec<&str> = Vec::with_capacity(argv.len());
+    let mut hide = false;
+    for a in argv {
+        out.push(if hide { "[hidden]" } else { a });
+        hide = matches!(*a, "password" | "--password" | "passphrase" | "--passphrase");
+    }
+    out.join(" ")
+}
+
+/// Run a command and capture its output. Only fails if it cannot start.
+pub fn run(argv: &[&str]) -> Result<Output> {
+    run_env(argv, &[], None)
+}
+
+pub fn run_env(argv: &[&str], env: &[(&str, &str)], input: Option<&[u8]>) -> Result<Output> {
+    if argv.is_empty() {
+        bail!("empty command");
+    }
+    log(&format!("run: {}", describe(argv)));
+    let mut c = Command::new(argv[0]);
+    c.args(&argv[1..]).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    let mut child = c.spawn().ctx(format!("could not start '{}'", argv[0]))?;
+    if let Some(bytes) = input {
+        if let Some(mut stdin) = child.stdin.take() {
+            // A closed pipe just means the command did not want the input.
+            let _ = stdin.write_all(bytes);
+        }
+    }
+    let o = child.wait_with_output()?;
+    let out = Output {
+        code: o.status.code().unwrap_or(-1),
+        out: String::from_utf8_lossy(&o.stdout).into_owned(),
+        err: String::from_utf8_lossy(&o.stderr).into_owned(),
+    };
+    if out.code != 0 {
+        log(&format!("  exit {}: {}", out.code, out.err.trim()));
+    }
+    Ok(out)
+}
+
+/// Run a command that must succeed; returns its standard output.
+pub fn run_ok(argv: &[&str]) -> Result<String> {
+    let o = run(argv)?;
+    check(argv, o)
+}
+
+pub fn run_ok_env(argv: &[&str], env: &[(&str, &str)]) -> Result<String> {
+    let o = run_env(argv, env, None)?;
+    check(argv, o)
+}
+
+/// Run a command that must succeed, feeding it bytes on standard input.
+pub fn run_ok_input(argv: &[&str], input: &[u8]) -> Result<String> {
+    let o = run_env(argv, &[], Some(input))?;
+    check(argv, o)
+}
+
+fn check(argv: &[&str], o: Output) -> Result<String> {
+    if o.code != 0 {
+        let detail = if o.err.trim().is_empty() { o.out.trim() } else { o.err.trim() };
+        let last: Vec<&str> = detail.lines().rev().take(6).collect();
+        let tail: Vec<&str> = last.into_iter().rev().collect();
+        bail!("'{}' failed (exit {}): {}", describe(argv), o.code, tail.join(" | "));
+    }
+    Ok(o.out)
+}
+
+/// Run a command attached to the terminal. Returns its exit code.
+pub fn run_tty(argv: &[&str], env: &[(&str, &str)]) -> Result<i32> {
+    log(&format!("run (terminal): {}", describe(argv)));
+    let mut c = Command::new(argv[0]);
+    c.args(&argv[1..]);
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    let st = c.status().ctx(format!("could not start '{}'", argv[0]))?;
+    Ok(st.code().unwrap_or(-1))
+}
+
+pub fn have(program: &str) -> bool {
+    if program.contains('/') {
+        return Path::new(program).exists();
+    }
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+        .unwrap_or(false)
+}
+
+// ---------------------------------------------------------------- time
+
+pub fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// strftime wrapper. `local` picks the computer's time zone, otherwise UTC.
+pub fn fmt_time(unix: i64, format: &str, local: bool) -> String {
+    let Ok(cfmt) = CString::new(format) else { return String::new() };
+    let t: libc::time_t = unix as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let mut buf = [0u8; 128];
+    // SAFETY: tm and buf are valid for the calls; strftime writes at most buf.len() bytes.
+    let n = unsafe {
+        if local {
+            libc::localtime_r(&t, &mut tm);
+        } else {
+            libc::gmtime_r(&t, &mut tm);
+        }
+        libc::strftime(buf.as_mut_ptr() as *mut libc::c_char, buf.len(), cfmt.as_ptr(), &tm)
+    };
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+/// A calendar day, used for the package date a system is pinned to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Day {
+    pub y: i32,
+    pub m: u32,
+    pub d: u32,
+}
+
+impl Day {
+    pub fn from_unix(unix: i64) -> Day {
+        Day::from_days(unix.div_euclid(86_400))
+    }
+    /// Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    pub fn from_days(z: i64) -> Day {
+        let z = z + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+        Day { y: (if m <= 2 { y + 1 } else { y }) as i32, m, d }
+    }
+    pub fn to_days(self) -> i64 {
+        let y = if self.m <= 2 { self.y as i64 - 1 } else { self.y as i64 };
+        let era = y.div_euclid(400);
+        let yoe = y.rem_euclid(400);
+        let mp = if self.m > 2 { self.m as i64 - 3 } else { self.m as i64 + 9 };
+        let doy = (153 * mp + 2) / 5 + self.d as i64 - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146_097 + doe - 719_468
+    }
+    pub fn minus(self, days: i64) -> Day {
+        Day::from_days(self.to_days() - days)
+    }
+    /// "2026/12/03", the form the package archive uses in its addresses.
+    pub fn slash(self) -> String {
+        format!("{:04}/{:02}/{:02}", self.y, self.m, self.d)
+    }
+    pub fn dash(self) -> String {
+        format!("{:04}-{:02}-{:02}", self.y, self.m, self.d)
+    }
+    pub fn parse(s: &str) -> Option<Day> {
+        let parts: Vec<&str> = s.trim().split(|c| c == '/' || c == '-').collect();
+        if parts.len() != 3 {
+            return None;
+        }
+        let y: i32 = parts[0].parse().ok()?;
+        let m: u32 = parts[1].parse().ok()?;
+        let d: u32 = parts[2].parse().ok()?;
+        if !(1..=12).contains(&m) || !(1..=31).contains(&d) || !(2000..=2200).contains(&y) {
+            return None;
+        }
+        let day = Day { y, m, d };
+        // Reject dates like 31 February.
+        if Day::from_days(day.to_days()) != day {
+            return None;
+        }
+        Some(day)
+    }
+}
+
+// ---------------------------------------------------------------- files
+
+pub fn read_opt(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok()
+}
+
+static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Write a file so that readers see either the old or the new content, never half.
+pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
+    let dir = path.parent().ok_or_else(|| Error(format!("no parent for {}", path.display())))?;
+    fs::create_dir_all(dir)?;
+    // The process id and a counter: two threads of one program never share a name.
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(
+        ".{}.tmp{}-{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+        std::process::id(),
+        seq
+    ));
+    let _ = fs::remove_file(&tmp);
+    let res = (|| -> Result<()> {
+        {
+            let mut f = OpenOptions::new().create_new(true).write(true).mode(mode).open(&tmp)?;
+            f.write_all(data)?;
+            f.sync_all()?;
+        }
+        // The boot partition (FAT) has one fixed mode for every file and
+        // answers "not permitted" to any other; that is not a failure.
+        if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)) {
+            if e.raw_os_error() != Some(libc::EPERM) {
+                return Err(e.into());
+            }
+        }
+        fs::rename(&tmp, path).ctx(format!("could not replace {}", path.display()))?;
+        sync_dir(dir);
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Copy a big file onto a FAT partition safely: temp name, flush, then rename.
+pub fn copy_flush_rename(src: &Path, dst: &Path) -> Result<()> {
+    let dir = dst.parent().ok_or_else(|| Error("no parent".into()))?;
+    fs::create_dir_all(dir)?;
+    let tmp = dir.join("discovery.tmp");
+    let _ = fs::remove_file(&tmp);
+    {
+        let mut input = File::open(src).ctx(format!("cannot read {}", src.display()))?;
+        let mut out = File::create(&tmp).ctx(format!("cannot write {}", tmp.display()))?;
+        io::copy(&mut input, &mut out).ctx("copy failed (is the boot partition full?)")?;
+        out.sync_all()?;
+    }
+    fs::rename(&tmp, dst)?;
+    sync_dir(dir);
+    Ok(())
+}
+
+pub fn sync_dir(dir: &Path) {
+    if let Ok(f) = File::open(dir) {
+        let _ = f.sync_all();
+    }
+}
+
+pub fn same_bytes(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
+    if ma.len() != mb.len() {
+        return false;
+    }
+    let (Ok(mut fa), Ok(mut fb)) = (File::open(a), File::open(b)) else { return false };
+    let mut ba = vec![0u8; 64 * 1024];
+    let mut bb = vec![0u8; 64 * 1024];
+    loop {
+        let na = match read_full(&mut fa, &mut ba) {
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        let nb = match read_full(&mut fb, &mut bb) {
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        if na != nb || ba[..na] != bb[..nb] {
+            return false;
+        }
+        if na == 0 {
+            return true;
+        }
+    }
+}
+
+fn read_full(f: &mut File, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = f.read(&mut buf[filled..])?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    Ok(filled)
+}
+
+/// Free bytes available to root on the filesystem holding `path`.
+pub fn free_bytes(path: &Path) -> Result<u64> {
+    let c = CString::new(path.as_os_str().as_bytes()).map_err(|_| Error("bad path".into()))?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: c is a valid C string and st is a valid out-pointer.
+    let r = unsafe { libc::statvfs(c.as_ptr(), &mut st) };
+    if r != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(st.f_bfree as u64 * st.f_frsize as u64)
+}
+
+pub fn is_root() -> bool {
+    // SAFETY: geteuid has no preconditions.
+    unsafe { libc::geteuid() == 0 }
+}
+
+pub fn is_mountpoint(path: &Path) -> bool {
+    let (Ok(a), Some(parent)) = (fs::metadata(path), path.parent()) else { return false };
+    match fs::metadata(parent) {
+        Ok(b) => a.dev() != b.dev() || a.ino() == b.ino(),
+        Err(_) => false,
+    }
+}
+
+pub fn human_size(bytes: u64) -> String {
+    const GB: f64 = 1_000_000_000.0;
+    let b = bytes as f64;
+    if b >= 1000.0 * GB {
+        let tb = b / (1000.0 * GB);
+        if (tb - tb.round()).abs() < 0.05 { format!("{:.0} TB", tb) } else { format!("{:.1} TB", tb) }
+    } else if b >= GB {
+        format!("{:.0} GB", b / GB)
+    } else {
+        format!("{:.0} MB", b / 1_000_000.0)
+    }
+}
+
+/// A lock file that keeps two Discovery tools from changing the system at once.
+pub struct Lock {
+    _file: File,
+}
+
+impl Lock {
+    pub fn take(path: &Path) -> Result<Lock> {
+        if let Some(d) = path.parent() {
+            fs::create_dir_all(d)?;
+        }
+        // Private to the administrator: anyone who could open it could hold it.
+        let f = OpenOptions::new().create(true).write(true).truncate(false).mode(0o600).open(path)?;
+        if is_root() {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        }
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor is valid for the lifetime of `f`.
+        let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if r != 0 {
+            bail!("another DiscoveryOS task is already running. Try again when it has finished.");
+        }
+        Ok(Lock { _file: f })
+    }
+
+    /// Like `take`, but waits up to `secs` seconds for the other holder.
+    pub fn take_wait(path: &Path, secs: u64) -> Result<Lock> {
+        let mut waited = 0;
+        loop {
+            match Self::take(path) {
+                Ok(l) => return Ok(l),
+                Err(e) if waited >= secs * 10 => return Err(e),
+                Err(_) => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    waited += 1;
+                }
+            }
+        }
+    }
+}
+
+pub fn path_str(p: &Path) -> &str {
+    p.to_str().unwrap_or("")
+}
+
+pub fn join(base: &Path, rel: &str) -> PathBuf {
+    base.join(rel.trim_start_matches('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn day_round_trip() {
+        let d = Day { y: 2026, m: 12, d: 3 };
+        assert_eq!(Day::from_days(d.to_days()), d);
+        assert_eq!(d.minus(3), Day { y: 2026, m: 11, d: 30 });
+        assert_eq!(Day { y: 2027, m: 1, d: 2 }.minus(3), Day { y: 2026, m: 12, d: 30 });
+        assert_eq!(Day { y: 2028, m: 3, d: 1 }.minus(1), Day { y: 2028, m: 2, d: 29 });
+        assert_eq!(Day::from_unix(0), Day { y: 1970, m: 1, d: 1 });
+        assert_eq!(Day::from_unix(1_796_256_000), Day { y: 2026, m: 12, d: 3 });
+    }
+
+    #[test]
+    fn day_parse() {
+        assert_eq!(Day::parse("2026/11/30"), Some(Day { y: 2026, m: 11, d: 30 }));
+        assert_eq!(Day::parse("2026-02-30"), None);
+        assert_eq!(Day::parse("yesterday"), None);
+        assert!(Day::parse("2026/11/30").unwrap() < Day::parse("2026/12/01").unwrap());
+        assert_eq!(Day { y: 2026, m: 1, d: 5 }.slash(), "2026/01/05");
+    }
+
+    #[test]
+    fn passwords_stay_out_of_logs() {
+        assert_eq!(describe(&["nmcli", "device", "wifi", "connect", "Home", "password", "hunter22"]), "nmcli device wifi connect Home password [hidden]");
+        assert_eq!(describe(&["ls", "-l"]), "ls -l");
+    }
+
+    #[test]
+    fn atomic_writes_leave_no_temp_files() {
+        let d = std::env::temp_dir().join(format!("discovery-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        write_atomic(&d.join("a"), b"one", 0o644).unwrap();
+        write_atomic(&d.join("a"), b"two", 0o600).unwrap();
+        assert_eq!(fs::read_to_string(d.join("a")).unwrap(), "two");
+        assert_eq!(fs::metadata(d.join("a")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!(human_size(1_000_204_886_016), "1 TB");
+        assert_eq!(human_size(4_000_787_030_016), "4 TB");
+        assert_eq!(human_size(500_107_862_016), "500 GB");
+        assert_eq!(human_size(31_914_983_424), "32 GB");
+        assert_eq!(human_size(2_000_398_934_016), "2 TB");
+    }
+}

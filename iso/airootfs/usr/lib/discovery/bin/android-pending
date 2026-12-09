@@ -1,0 +1,36 @@
+#!/bin/bash
+# DiscoveryOS: puts the Android app stores picked when installing (F-Droid,
+# Aurora Store, Obtainium) into Android the first time Android runs. Installing
+# needs a running Android, which only exists in the person's desktop session,
+# so setup downloads them and this, started at sign-in, waits for Android.
+# It never starts Android itself, looks once a minute, and quits when done.
+set -u
+PENDING=/var/lib/discovery/android-apps
+DONE="$HOME/.local/state/discovery/android-apps-installed"
+mkdir -p "$(dirname "$DONE")" && touch "$DONE" || exit 0
+
+left() {
+    for f in "$PENDING"/*.apk; do
+        [ -f "$f" ] || continue
+        grep -qxF "$(basename "$f")" "$DONE" || printf '%s\n' "$f"
+    done
+}
+
+[ -n "$(left)" ] || exit 0
+command -v waydroid >/dev/null || exit 0
+
+while :; do
+    if waydroid status 2>/dev/null | grep -q "Session:.*RUNNING"; then
+        sleep 20   # let Android finish starting
+        while IFS= read -r f; do
+            if waydroid app install "$f" >/dev/null 2>&1; then
+                basename "$f" >>"$DONE"
+            fi
+        done < <(left)
+        if [ -z "$(left)" ]; then
+            notify-send -a "DiscoveryOS" "Android app stores are ready" "The app stores you picked are in Android. Add them to your own app list in Ground Control › Android." 2>/dev/null || true
+            exit 0
+        fi
+    fi
+    sleep 60
+done

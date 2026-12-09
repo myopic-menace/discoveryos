@@ -1,0 +1,15 @@
+[Unit]
+Description=DiscoveryOS: folders shared into Android (Waydroid)
+# Enabled by 'discovery android share' the first time a folder is shared.
+# Before Android starts, so the folders are there when it does.
+ConditionPathExists=/etc/discovery/android-shares
+After=local-fs.target home.mount
+Before=waydroid-container.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/discovery android mount-all
+
+[Install]
+WantedBy=multi-user.target

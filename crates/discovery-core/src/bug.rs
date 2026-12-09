@@ -1,0 +1,562 @@
+//! Report a bug (build 5.10).
+//!
+//! One sentence from the person, the logs that match it, cleaned on the
+//! laptop (name, computer name, Wi-Fi names, addresses, serial numbers), then
+//! written up by Claude or Local AI into one small Markdown file in Downloads
+//! that can be dropped into the Discovery project. Only offered when an AI is
+//! set up (see claude::ai_set_up); `--no-claude` saves the cleaned logs alone.
+
+use crate::claude;
+use crate::util::{self, Result};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// What a report is about, guessed from the sentence, and where to look.
+struct Topic {
+    name: &'static str,
+    words: &'static [&'static str],
+    /// System services whose log goes in.
+    units: &'static [&'static str],
+    /// Words a journal line must contain to go in (when no unit fits).
+    grep: &'static [&'static str],
+}
+
+const TOPICS: &[Topic] = &[
+    Topic { name: "Wi-Fi and network", words: &["wifi", "wi-fi", "internet", "network", "online", "offline", "hotspot", "vpn", "ethernet", "dns"], units: &["NetworkManager", "iwd", "wpa_supplicant", "systemd-resolved"], grep: &[] },
+    Topic { name: "Updates and upgrades", words: &["update", "upgrade", "rollback", "roll back", "version", "pacman", "package"], units: &["discovery-update", "discovery-finalize"], grep: &["discovery"] },
+    Topic { name: "Apps and the store", words: &["app", "flatpak", "store", "flathub", "zen", "browser", "steam"], units: &["flatpak-system-helper"], grep: &["flatpak"] },
+    Topic { name: "Mouse, keyboard and touchpad", words: &["mouse", "keyboard", "touchpad", "trackpad", "button", "scroll", "cursor", "pebble", "mx master", "key"], units: &["keyd"], grep: &["input", "libinput", "hid", "logitech", "solaar"] },
+    Topic { name: "Display and desktop", words: &["display", "screen", "monitor", "panel", "dock", "desktop", "wallpaper", "icon", "window", "flicker", "brightness", "cosmic"], units: &[], grep: &["cosmic", "amdgpu", "i915", "drm"] },
+    Topic { name: "Sound", words: &["sound", "audio", "speaker", "microphone", "mic", "headphone", "volume", "dictation"], units: &[], grep: &["pipewire", "wireplumber", "snd", "alsa"] },
+    Topic { name: "Bluetooth", words: &["bluetooth", "earbuds", "airpods", "controller", "pair"], units: &["bluetooth"], grep: &["bluetooth"] },
+    Topic { name: "Battery, sleep and power", words: &["battery", "sleep", "suspend", "wake", "power", "charging", "hibernate", "lid", "fan", "hot"], units: &["power-profiles-daemon", "upower", "systemd-logind"], grep: &["suspend", "PM:", "ACPI"] },
+    Topic { name: "Start-up, unlock and sign-in", words: &["boot", "start", "startup", "unlock", "password", "login", "sign in", "sign-in", "lock", "greeter", "plymouth", "fingerprint"], units: &["greetd", "systemd-logind", "fprintd"], grep: &["plymouth", "greetd", "pam"] },
+    Topic { name: "Printing and scanning", words: &["print", "printer", "scan", "scanner"], units: &["cups", "avahi-daemon"], grep: &[] },
+    Topic { name: "AI helpers", words: &["ai", "claude", "ollama", "ask", "explain", "local ai", "webui"], units: &["ollama"], grep: &["ollama"] },
+];
+
+/// The topics a sentence is about, best guess first. Never empty.
+pub fn topics(sentence: &str) -> Vec<&'static str> {
+    let s = format!(" {} ", sentence.to_lowercase());
+    let hit = |w: &str| {
+        // Whole words (so "ai" does not match "again"), but "updates" matches "update".
+        let mut rest = s.as_str();
+        while let Some(i) = rest.find(w) {
+            let before = rest[..i].chars().next_back().unwrap_or(' ');
+            if !before.is_alphanumeric() {
+                let after: String = rest[i + w.len()..].chars().take_while(|c| c.is_alphanumeric()).collect();
+                if after.is_empty() || ["s", "es", "ed", "ing", "er", "ers"].contains(&after.as_str()) {
+                    return true;
+                }
+            }
+            rest = &rest[i + w.len()..];
+        }
+        false
+    };
+    let found: Vec<&'static str> = TOPICS.iter().filter(|t| t.words.iter().any(|w| hit(w))).map(|t| t.name).collect();
+    if found.is_empty() { vec!["General"] } else { found }
+}
+
+// ---------------------------------------------------------------- cleaning
+
+/// Things that say who or where the person is, found on this computer.
+#[derive(Debug, Default, Clone)]
+pub struct Private {
+    pub user: String,
+    pub home: String,
+    pub host: String,
+    pub wifi: Vec<String>,
+    pub serials: Vec<String>,
+}
+
+impl Private {
+    pub fn find(home: &Path) -> Private {
+        let mut p = Private { home: home.to_string_lossy().to_string(), ..Default::default() };
+        p.user = home.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        p.host = util::read_opt(Path::new("/etc/hostname")).map(|s| s.trim().to_string()).unwrap_or_default();
+        if let Ok(o) = util::run(&["nmcli", "-t", "-f", "NAME", "connection", "show"]) {
+            p.wifi = o.out.lines().map(|l| l.replace("\\:", ":").trim().to_string()).filter(|n| n.len() >= 3).collect();
+        }
+        for f in ["product_serial", "board_serial", "chassis_serial", "product_uuid"] {
+            if let Some(s) = util::read_opt(&Path::new("/sys/class/dmi/id").join(f)) {
+                let s = s.trim().to_string();
+                if s.len() >= 4 && !s.chars().all(|c| c == '0' || c == ' ') && !s.contains("O.E.M") && !s.contains("Default") {
+                    p.serials.push(s);
+                }
+            }
+        }
+        if let Some(m) = util::read_opt(Path::new("/etc/machine-id")) {
+            p.serials.push(m.trim().to_string());
+        }
+        p
+    }
+}
+
+/// Swap personal details for placeholders. Runs on the laptop, before any AI sees the text.
+pub fn clean(text: &str, p: &Private) -> String {
+    let mut t = text.to_string();
+    if p.home.len() > 1 {
+        t = t.replace(&p.home, "~");
+    }
+    // Longest first, so a Wi-Fi name that contains the user name goes whole.
+    let mut names: Vec<(&str, &str)> = p.wifi.iter().map(|w| (w.as_str(), "[wifi-name]")).collect();
+    for s in &p.serials {
+        names.push((s.as_str(), "[serial]"));
+    }
+    names.sort_by_key(|(w, _)| std::cmp::Reverse(w.len()));
+    for (w, with) in names {
+        if !w.is_empty() {
+            t = t.replace(w, with);
+        }
+    }
+    if p.host.len() >= 2 {
+        t = replace_word(&t, &p.host, "[computer]");
+    }
+    // Two letters is enough ("al"): only whole words are replaced.
+    if p.user.len() >= 2 {
+        t = replace_word(&t, &p.user, "[user]");
+    }
+    t.lines().map(|l| clean_line(&hide_secrets(l))).collect::<Vec<_>>().join("\n")
+}
+
+/// Keys and passwords that show up in commands and logs: API keys
+/// (sk-...), "Bearer ..." tokens, and whatever follows password= / token= /
+/// "password " and the like.
+pub fn hide_secrets(line: &str) -> String {
+    let lower = line.to_lowercase();
+    let mut cut: Vec<(usize, usize)> = Vec::new();
+    let end_of = |from: usize| line[from..].find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == '&' || c == ';').map(|i| from + i).unwrap_or(line.len());
+    for key in ["password=", "passwd=", "passphrase=", "token=", "secret=", "api_key=", "api-key=", "apikey=", "password ", "passphrase ", "bearer ", "x-api-key: ", "authorization: "] {
+        let mut at = 0;
+        while let Some(i) = lower[at..].find(key) {
+            let start = at + i + key.len();
+            let end = end_of(start);
+            if end > start {
+                cut.push((start, end));
+            }
+            at = start;
+        }
+    }
+    let mut at = 0;
+    while let Some(i) = line[at..].find("sk-") {
+        let start = at + i;
+        let before_ok = line[..start].chars().next_back().map_or(true, |c| !c.is_alphanumeric());
+        let end = line[start..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).map(|j| start + j).unwrap_or(line.len());
+        if before_ok && end - start >= 20 {
+            cut.push((start, end));
+        }
+        at = start + 3;
+    }
+    if cut.is_empty() {
+        return line.to_string();
+    }
+    cut.sort();
+    let mut out = String::new();
+    let mut pos = 0;
+    for (a, b) in cut {
+        if a < pos {
+            continue;
+        }
+        out.push_str(&line[pos..a]);
+        out.push_str("[hidden]");
+        pos = b;
+    }
+    out.push_str(&line[pos..]);
+    out
+}
+
+fn replace_word(text: &str, word: &str, with: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let wordy = |c: char| c.is_alphanumeric() || c == '_';
+    while let Some(i) = rest.find(word) {
+        let before = rest[..i].chars().next_back();
+        let after = rest[i + word.len()..].chars().next();
+        out.push_str(&rest[..i]);
+        out.push_str(if before.map_or(true, |c| !wordy(c)) && after.map_or(true, |c| !wordy(c)) { with } else { word });
+        rest = &rest[i + word.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Addresses in one line: MAC addresses, IPv4 (except 127.x and 0.0.0.0) and IPv6.
+fn clean_line(line: &str) -> String {
+    let mut out = String::new();
+    let mut word = String::new();
+    let flush = |w: &mut String, out: &mut String| {
+        out.push_str(&clean_token(w));
+        w.clear();
+    };
+    for c in line.chars() {
+        if c.is_ascii_hexdigit() || c == ':' || c == '.' || c == '-' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+fn clean_token(w: &str) -> String {
+    // Keep a trailing full stop or colon out of the address.
+    let core = w.trim_end_matches(['.', ':', '-']);
+    let tail = &w[core.len()..];
+    let lead = core.len() - core.trim_start_matches(['.', ':', '-']).len();
+    let (head, core) = core.split_at(lead);
+    let is_mac = |s: &str, sep: char| {
+        let parts: Vec<&str> = s.split(sep).collect();
+        parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
+    };
+    let replaced = if is_mac(core, ':') || is_mac(core, '-') {
+        Some("[mac]")
+    } else if is_ipv4(core) {
+        if core.starts_with("127.") || core == "0.0.0.0" { None } else { Some("[ip]") }
+    } else if is_ipv6(core) {
+        if core == "::1" || core == "::" { None } else { Some("[ip]") }
+    } else {
+        None
+    };
+    match replaced {
+        Some(r) => format!("{head}{r}{tail}"),
+        None => w.to_string(),
+    }
+}
+
+fn is_ipv4(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.len() <= 3 && p.chars().all(|c| c.is_ascii_digit()) && p.parse::<u16>().map_or(false, |n| n <= 255))
+}
+
+fn is_ipv6(s: &str) -> bool {
+    // At least three colons, only hex groups of up to four, at most one "::".
+    let colons = s.matches(':').count();
+    colons >= 3
+        && s.matches("::").count() <= 1
+        && s.split(':').all(|g| g.len() <= 4 && g.chars().all(|c| c.is_ascii_hexdigit()))
+        && s.split(':').filter(|g| !g.is_empty()).count() >= 2
+}
+
+// ---------------------------------------------------------------- gathering
+
+pub struct Section {
+    pub title: String,
+    pub body: String,
+}
+
+fn out_of(argv: &[&str]) -> String {
+    Command::new(argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim_end().to_string())
+        .unwrap_or_default()
+}
+
+fn tail(path: &Path, lines: usize) -> Option<String> {
+    let text = util::read_opt(path)?;
+    let all: Vec<&str> = text.lines().collect();
+    let from = all.len().saturating_sub(lines);
+    Some(all[from..].join("\n"))
+}
+
+/// Collect what matters for this sentence. `last` is the command just run and its exit status.
+pub fn gather(home: &Path, sentence: &str, last: Option<(String, String)>) -> Vec<Section> {
+    let mut out = Vec::new();
+    let r = crate::release::Release::load();
+    let dmi = |f: &str| util::read_opt(&Path::new("/sys/class/dmi/id").join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
+    let mut v = format!("DiscoveryOS {}\nKernel {}\nComputer: {} {}\n", r.title(), out_of(&["uname", "-r"]), dmi("sys_vendor"), dmi("product_name"));
+    let pkgs = out_of(&["pacman", "-Q", "cosmic-comp", "cosmic-session", "mesa", "linux-firmware", "flatpak"]);
+    if !pkgs.is_empty() {
+        v.push_str(&pkgs);
+        v.push('\n');
+    }
+    out.push(Section { title: "Versions".into(), body: v });
+
+    if let Some((cmd, status)) = last {
+        out.push(Section { title: "The command just run".into(), body: format!("{cmd}\nexit status: {status}") });
+    }
+
+    let failed = [out_of(&["systemctl", "--failed", "--no-legend", "--plain"]), out_of(&["systemctl", "--user", "--failed", "--no-legend", "--plain"])]
+        .into_iter()
+        .filter(|s| !s.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    out.push(Section { title: "Services that failed".into(), body: if failed.is_empty() { "none".into() } else { failed } });
+
+    let names = topics(sentence);
+    for t in TOPICS.iter().filter(|t| names.contains(&t.name)) {
+        let mut body = String::new();
+        if !t.units.is_empty() {
+            let mut argv = vec!["journalctl", "-b", "--no-pager", "-q", "-o", "short", "-n", "120"];
+            for u in t.units {
+                argv.push("-u");
+                argv.push(u);
+            }
+            body.push_str(&out_of(&argv));
+        }
+        if !t.grep.is_empty() {
+            let pat = t.grep.join("|");
+            let g = out_of(&["journalctl", "-b", "--no-pager", "-q", "-o", "short", "--since", "-2h", "-n", "120", "--case-sensitive=false", "-g", &pat]);
+            if !g.is_empty() {
+                if !body.is_empty() {
+                    body.push_str("\n...\n");
+                }
+                body.push_str(&g);
+            }
+        }
+        if !body.trim().is_empty() {
+            out.push(Section { title: format!("Log: {}", t.name), body });
+        }
+    }
+
+    let warn = out_of(&["journalctl", "-b", "--no-pager", "-q", "-o", "short", "--since", "-30min", "-p", "warning", "-n", "200"]);
+    out.push(Section { title: "Warnings and errors, last 30 minutes".into(), body: if warn.is_empty() { "none".into() } else { warn } });
+
+    // Discovery's own logs: the person's (upgrades, Ground Control) and the system's.
+    let mut own = Vec::new();
+    if let Ok(rd) = fs::read_dir(home.join(".local/state/discovery")) {
+        own.extend(rd.flatten().map(|e| e.path()).filter(|p| p.extension().map_or(false, |x| x == "log")));
+    }
+    own.push(PathBuf::from("/var/log/discovery/discovery.log"));
+    for p in own {
+        if let Some(t) = tail(&p, 60) {
+            if !t.trim().is_empty() {
+                out.push(Section { title: format!("Discovery log: {}", p.file_name().and_then(|n| n.to_str()).unwrap_or("log")), body: t });
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- the report
+
+pub fn bugs_dir(home: &Path) -> PathBuf {
+    home.join(".local/state/discovery/bugs")
+}
+
+/// The Downloads folder (XDG's name for it, when set).
+pub fn downloads(home: &Path) -> PathBuf {
+    if let Some(dirs) = util::read_opt(&home.join(".config/user-dirs.dirs")) {
+        for l in dirs.lines() {
+            if let Some(v) = l.strip_prefix("XDG_DOWNLOAD_DIR=") {
+                let v = v.trim().trim_matches('"').replace("$HOME", &home.to_string_lossy());
+                if v.starts_with('/') {
+                    return PathBuf::from(v);
+                }
+            }
+        }
+    }
+    home.join("Downloads")
+}
+
+/// The next report number (01, 02, ...).
+pub fn next_number(home: &Path) -> u32 {
+    list(home).iter().map(|r| r.number).max().unwrap_or(0) + 1
+}
+
+const SYSTEM: &str = "You turn a bug report from the owner of a DiscoveryOS laptop into a short report a developer can act on. DiscoveryOS is the owner's own Arch Linux based system with the COSMIC desktop: versioned updates (`discovery update`, `discovery back`), read-only system files, Flatpak apps, dev boxes (Distrobox), Ground Control (its settings and health app, crates/discovery-installer/src/welcome.rs), the `discovery` command (crates/discovery/src/main.rs, logic in crates/discovery-core/src/), the installer, and files under iso/airootfs/.\n\n\
+You get the owner's sentence and logs that were cleaned on the laptop ([user], [computer], [wifi-name], [ip], [mac], [serial] are placeholders, not errors).\n\n\
+Write Markdown with exactly these sections, each short:\n\
+## What happened\nOne or two sentences in plain English.\n\
+## Likely cause\nYour best reading of the logs, saying how sure you are. If the logs show nothing related, say so plainly.\n\
+## Where in Discovery\nThe part of Discovery or of the system most likely involved (a service, a `discovery` command, Ground Control page, package or file).\n\
+## Steps to reproduce\nA numbered guess from the sentence; keep it short.\n\
+## Evidence\nUp to eight log lines that matter, quoted exactly in a code block, or \"Nothing in the logs points at this.\"\n\n\
+Do not invent log lines. Do not add a title or anything outside these sections.";
+
+pub struct Made {
+    pub number: u32,
+    pub path: PathBuf,
+    pub copy: PathBuf,
+    pub text: String,
+    /// "Claude Sonnet 5.5", "Local AI (...)" or "" without an AI.
+    pub by: String,
+    /// Why the AI part is missing, when it is.
+    pub note: Option<String>,
+}
+
+/// Gather, clean, write up and save. `use_ai` false saves the cleaned logs only.
+pub fn make(home: &Path, sentence: &str, last: Option<(String, String)>, use_ai: bool, screenshot: Option<PathBuf>) -> Result<Made> {
+    let sentence = sentence.trim();
+    if sentence.is_empty() {
+        crate::bail!("say what went wrong in a sentence");
+    }
+    let private = Private::find(home);
+    let sentence_clean = clean(sentence, &private);
+    let sections: Vec<Section> = gather(home, sentence, last)
+        .into_iter()
+        .map(|s| Section { title: s.title, body: clean(&s.body, &private) })
+        .collect();
+    let mut logs = String::new();
+    for s in &sections {
+        logs.push_str(&format!("### {}\n```\n{}\n```\n\n", s.title, s.body.replace("```", "'''")));
+    }
+    let (mut ai_text, mut by, mut note) = (String::new(), String::new(), None);
+    if use_ai {
+        let input = claude::clip(&format!("The owner's sentence: {sentence_clean}\nTopics guessed: {}\n\n{logs}", topics(sentence).join(", ")));
+        match claude::answer_with(home, claude::Kind::Ask, SYSTEM, &input, false) {
+            Ok(a) => {
+                ai_text = a.text.trim().to_string();
+                by = a.by;
+                note = a.note;
+            }
+            Err(e) => note = Some(format!("No AI summary: {}. The cleaned logs are saved; the project's Claude can read them.", e.0)),
+        }
+    }
+    let number = next_number(home);
+    let r = crate::release::Release::load();
+    let when = util::fmt_time(util::now_unix(), "%Y-%m-%d %H:%M", true);
+    let mut text = format!("# Bug report {number:02}: {sentence_clean}\n\n");
+    text.push_str(&format!("DiscoveryOS {} \u{b7} {when} \u{b7} topics: {}", r.version, topics(sentence).join(", ")));
+    if !by.is_empty() {
+        text.push_str(&format!(" \u{b7} written up by {by}"));
+    }
+    text.push_str("\n\n");
+    if let Some(s) = &screenshot {
+        text.push_str(&format!("Screenshot beside this file: {} (never sent to an AI).\n\n", s.file_name().and_then(|n| n.to_str()).unwrap_or("")));
+    }
+    if !ai_text.is_empty() {
+        text.push_str(&ai_text);
+        text.push_str("\n\n");
+    } else if let Some(n) = &note {
+        text.push_str(&format!("_{n}_\n\n"));
+    }
+    text.push_str("## Cleaned logs\nName, computer name, Wi-Fi names, addresses and serial numbers were replaced on the laptop.\n\n");
+    text.push_str(&logs);
+    let name = format!("discovery-bug-{number:02}.md");
+    let dir = bugs_dir(home);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(&name);
+    util::write_atomic(&path, text.as_bytes(), 0o600)?;
+    let dl = downloads(home);
+    let _ = fs::create_dir_all(&dl);
+    let copy = dl.join(&name);
+    // Private like the original: only the owner can read it.
+    util::write_atomic(&copy, text.as_bytes(), 0o600)?;
+    if let Some(s) = screenshot {
+        let ext = s.extension().and_then(|e| e.to_str()).unwrap_or("png").to_string();
+        let shot = dl.join(format!("discovery-bug-{number:02}.{ext}"));
+        if fs::copy(&s, &shot).is_ok() {
+            let _ = fs::copy(&s, dir.join(format!("discovery-bug-{number:02}.{ext}")));
+            if s.starts_with(std::env::temp_dir()) || s.to_string_lossy().contains("discovery-shot") {
+                let _ = fs::remove_file(&s);
+            }
+        }
+    }
+    Ok(Made { number, path, copy, text, by, note })
+}
+
+/// Take a screenshot of the whole screen in a few seconds (COSMIC's own tool).
+pub fn screenshot(delay_secs: u64) -> Option<PathBuf> {
+    let dir = std::env::temp_dir().join(format!("discovery-shot-{}", std::process::id()));
+    fs::create_dir_all(&dir).ok()?;
+    std::thread::sleep(std::time::Duration::from_secs(delay_secs));
+    let _ = Command::new("cosmic-screenshot")
+        .args(["--interactive=false", "--modal=false", "--notify=false", "--save-dir"])
+        .arg(&dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().map_or(false, |x| x == "png"))
+}
+
+pub struct Saved {
+    pub number: u32,
+    pub title: String,
+    pub when: String,
+    /// "5.11" when a build's change log names this report.
+    pub fixed_in: Option<String>,
+    pub path: PathBuf,
+}
+
+/// Saved reports, newest first.
+pub fn list(home: &Path) -> Vec<Saved> {
+    let r = crate::release::Release::load();
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir(bugs_dir(home)) else { return out };
+    for e in rd.flatten() {
+        let p = e.path();
+        let Some(name) = p.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
+        let Some(num) = name.strip_prefix("discovery-bug-").and_then(|n| n.strip_suffix(".md")).and_then(|n| n.parse::<u32>().ok()) else { continue };
+        let text = util::read_opt(&p).unwrap_or_default();
+        let first = text.lines().next().unwrap_or("");
+        let title = first.split_once(": ").map(|(_, t)| t.to_string()).unwrap_or_else(|| first.trim_start_matches("# ").to_string());
+        let when = text.lines().nth(2).and_then(|l| l.split(" \u{b7} ").nth(1)).unwrap_or("").to_string();
+        let tag = format!("bug report {num:02}");
+        let fixed_in = r.history.iter().rev().find(|b| b.changes.iter().any(|c| c.to_lowercase().contains(&tag))).map(|b| b.version.clone());
+        out.push(Saved { number: num, title, when, fixed_in, path: p });
+    }
+    out.sort_by(|a, b| b.number.cmp(&a.number));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_and_passwords_are_hidden() {
+        assert_eq!(hide_secrets("nmcli device wifi connect Home password hunter22"), "nmcli device wifi connect Home password [hidden]");
+        assert_eq!(hide_secrets("curl -H 'Authorization: Bearer abc.def' https://x"), "curl -H 'Authorization: [hidden] abc.def' https://x".replace("[hidden] abc.def", "[hidden] [hidden]"));
+        assert_eq!(hide_secrets(concat!("key sk-ant", "-api03-AAAAAAAAAAAAAAAAAAAAAAAA used")), "key [hidden] used");
+        assert_eq!(hide_secrets("mount -o password=abc,ro //nas/x"), "mount -o password=[hidden] //nas/x");
+        assert_eq!(hide_secrets("nothing secret here"), "nothing secret here");
+        let two = Private { user: "al".into(), home: "/home/al".into(), host: "ALLT".into(), wifi: vec![], serials: vec![] };
+        assert_eq!(clean("al@ALLT ran all alerts in /home/al/x", &two), "[user]@[computer] ran all alerts in ~/x");
+    }
+
+    fn private() -> Private {
+        Private {
+            user: "alex".into(),
+            home: "/home/alex".into(),
+            host: "framework".into(),
+            wifi: vec!["Alex's Home 5G".into()],
+            serials: vec!["FRANBMCP0A1234".into()],
+        }
+    }
+
+    #[test]
+    fn cleans_personal_details() {
+        let p = private();
+        let t = clean("alex@framework: wlan0 joined \"Alex's Home 5G\" from 192.168.1.20 (gw 192.168.1.1) mac aa:bb:cc:dd:ee:ff serial FRANBMCP0A1234 file /home/alex/x.txt fe80::1c2b:3cff:fe4d:5e6f", &p);
+        assert!(!t.contains("alex"), "{t}");
+        assert!(!t.contains("Home 5G") && t.contains("[wifi-name]"), "{t}");
+        assert!(!t.contains("192.168") && t.contains("[ip]"), "{t}");
+        assert!(t.contains("[mac]") && !t.contains("aa:bb"), "{t}");
+        assert!(t.contains("[serial]") && t.contains("~/x.txt") && t.contains("[user]@[computer]"), "{t}");
+        assert!(!t.contains("fe80"), "{t}");
+        // Things that only look like addresses stay: times, versions, localhost.
+        let k = clean("12:30:45 kernel 7.3.6 build 5.10 at 127.0.0.1 port ::1", &p);
+        assert_eq!(k, "12:30:45 kernel 7.3.6 build 5.10 at 127.0.0.1 port ::1");
+        // A user name inside a longer word is left alone.
+        assert_eq!(clean("alexsville", &p), "alexsville");
+    }
+
+    #[test]
+    fn guesses_topics() {
+        assert_eq!(topics("Wi-Fi drops after sleep")[..2], ["Wi-Fi and network", "Battery, sleep and power"]);
+        assert_eq!(topics("the update failed again"), vec!["Updates and upgrades"]);
+        assert_eq!(topics("something odd"), vec!["General"]);
+        assert!(topics("Pebble buttons stopped working").contains(&"Mouse, keyboard and touchpad"));
+    }
+
+    #[test]
+    fn numbers_and_lists_reports() {
+        let home = std::env::temp_dir().join(format!("discovery-bug-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        assert_eq!(next_number(&home), 1);
+        fs::create_dir_all(bugs_dir(&home)).unwrap();
+        fs::write(bugs_dir(&home).join("discovery-bug-03.md"), "# Bug report 03: The dock vanished\n\nDiscoveryOS 5.10 \u{b7} 2026-12-05 21:00 \u{b7} topics: Display\n").unwrap();
+        let l = list(&home);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].title, "The dock vanished");
+        assert_eq!(l[0].when, "2026-12-05 21:00");
+        assert_eq!(next_number(&home), 4);
+        let _ = fs::remove_dir_all(&home);
+    }
+}

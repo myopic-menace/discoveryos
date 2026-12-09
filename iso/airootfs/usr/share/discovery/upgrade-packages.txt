@@ -1,0 +1,7 @@
+# Packages new since an earlier build, added to installed computers by an upgrade.
+fastfetch
+apparmor
+hidapi
+wl-clipboard
+orca
+espeak-ng

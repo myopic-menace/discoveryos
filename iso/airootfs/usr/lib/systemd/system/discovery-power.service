@@ -1,0 +1,14 @@
+[Unit]
+Description=DiscoveryOS: Power Saver on battery, the usual profile when plugged in
+After=power-profiles-daemon.service scx_loader.service
+Wants=power-profiles-daemon.service
+
+# Started by device events, which come in bursts (a charger, a dock, a
+# drive, Waydroid writing its app list): never give up after a burst (5.31).
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/discovery/bin/power-auto
+
+[Install]
+WantedBy=multi-user.target

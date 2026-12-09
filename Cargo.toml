@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["crates/discovery-core", "crates/discovery", "crates/discovery-installer"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+
+# iced 0.13 with one crash fix from 0.14 (see vendor/iced_graphics/src/damage.rs).
+[patch.crates-io]
+iced_graphics = { path = "vendor/iced_graphics" }
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true
+panic = "abort"

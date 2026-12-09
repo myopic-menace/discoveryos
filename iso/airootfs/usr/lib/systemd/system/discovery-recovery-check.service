@@ -1,0 +1,14 @@
+[Unit]
+Description=DiscoveryOS: open the recovery menu when it was picked at startup
+ConditionPathExists=/etc/discovery/version
+ConditionPathExists=/sys/firmware/efi/efivars/LoaderEntrySelected-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+DefaultDependencies=no
+After=sysinit.target
+Before=basic.target display-manager.service cosmic-greeter.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery recovery --if-picked
+
+[Install]
+WantedBy=basic.target

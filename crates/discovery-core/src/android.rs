@@ -1,0 +1,471 @@
+//! Android apps (Waydroid) on DiscoveryOS: folders shared into Android, and
+//! which microG bundle Android has (build 5.26).
+//!
+//! A shared folder shows inside Android as Computer/<name> in its own
+//! storage, so Android's Files app and every app with a file picker can open
+//! it. It is a bindfs mount of the real folder: Android sees the files as its
+//! own (owner media_rw, 1023), and files Android makes belong to the person on
+//! this computer. Nothing is shared until the person adds a folder.
+
+use crate::util::{self, Result};
+use std::path::{Path, PathBuf};
+
+/// The folders shared into Android: one "user<TAB>folder" a line.
+pub const SHARES: &str = "etc/discovery/android-shares";
+/// The folder inside Android's storage that holds the shared folders.
+pub const SHARE_DIR: &str = "Computer";
+/// Android's owner of shared storage (media_rw); Waydroid uses the same number.
+pub const MEDIA_RW: u32 = 1023;
+/// Mounts every shared folder at start-up (enabled when one is first shared).
+pub const SERVICE: &str = "discovery-android-shares.service";
+/// What setup leaves when microG went into Android.
+pub const MICROG_DONE: &str = "var/lib/discovery/microg-added";
+/// Android's added system files (waydroid_script's overlay).
+pub const OVERLAY: &str = "var/lib/waydroid/overlay/system";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Share {
+    pub user: String,
+    pub path: PathBuf,
+}
+
+pub fn parse(text: &str) -> Vec<Share> {
+    text.lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(u, p)| !u.is_empty() && p.starts_with('/'))
+        .map(|(u, p)| Share { user: u.to_string(), path: PathBuf::from(p) })
+        .collect()
+}
+
+pub fn format(list: &[Share]) -> String {
+    let mut s = String::from("# Folders shared into Android (discovery android share). One \"user<TAB>folder\" a line.\n");
+    for sh in list {
+        s.push_str(&format!("{}\t{}\n", sh.user, sh.path.display()));
+    }
+    s
+}
+
+pub fn load(root: &Path) -> Vec<Share> {
+    util::read_opt(&root.join(SHARES)).map(|t| parse(&t)).unwrap_or_default()
+}
+
+pub fn save(root: &Path, list: &[Share]) -> Result<()> {
+    let f = root.join(SHARES);
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    util::write_atomic(&f, format(list).as_bytes(), 0o644)
+}
+
+/// Android's own storage for one account (Waydroid keeps it in the home folder).
+pub fn storage(home: &Path) -> PathBuf {
+    home.join(".local/share/waydroid/data/media/0")
+}
+
+/// The name a folder has inside Android.
+pub fn name_in_android(path: &Path) -> String {
+    let n = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let n: String = n.chars().filter(|c| !c.is_control() && *c != '/').collect();
+    if n.is_empty() || n == "." || n == ".." {
+        "Shared".into()
+    } else {
+        n
+    }
+}
+
+pub fn target(home: &Path, path: &Path) -> PathBuf {
+    storage(home).join(SHARE_DIR).join(name_in_android(path))
+}
+
+/// Whether `path` (already made absolute and real) may be shared by the
+/// person whose home is `home`: a folder inside the home, not the home
+/// itself, not hidden settings, and never Android's own storage.
+pub fn check_folder(home: &Path, path: &Path) -> std::result::Result<(), String> {
+    let s = path.to_string_lossy();
+    if s.contains('\t') || s.contains('\n') {
+        return Err("That folder's name can't be used. Rename it and try again.".into());
+    }
+    if path == home {
+        return Err("The whole home folder can't be shared. Pick a folder inside it, such as Documents.".into());
+    }
+    let Ok(rel) = path.strip_prefix(home) else {
+        return Err(format!("Only folders inside your home folder ({}) can be shared.", home.display()));
+    };
+    if rel.components().next().is_some_and(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
+        return Err("Hidden settings folders can't be shared into Android.".into());
+    }
+    Ok(())
+}
+
+/// microG went in as the old "Standard" bundle, which brings a Google Play
+/// Store, Aurora Droid and Aurora Services into the app list (before 5.26).
+pub fn microg_bundle_old(root: &Path) -> bool {
+    let done = util::read_opt(&root.join(MICROG_DONE));
+    let o = root.join(OVERLAY);
+    done.is_some_and(|d| !d.contains("Minimal")) && (o.join("priv-app/PatchPhonesky").exists() || o.join("app/AuroraDroid").exists() || o.join("priv-app/AuroraServices").exists())
+}
+
+/// (uid, gid, home) of an account, from /etc/passwd.
+pub fn account(root: &Path, user: &str) -> Option<(u32, u32, PathBuf)> {
+    let passwd = util::read_opt(&root.join("etc/passwd"))?;
+    passwd.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        (f.len() > 5 && f[0] == user).then(|| Some((f[2].parse().ok()?, f[3].parse().ok()?, PathBuf::from(f[5]))))?
+    })
+}
+
+/// Mount one shared folder into Android (needs root and bindfs).
+pub fn mount(sh: &Share) -> Result<()> {
+    let Some((uid, gid, home)) = account(Path::new("/"), &sh.user) else {
+        return Err(format!("there is no account called {}", sh.user).into());
+    };
+    if !sh.path.is_dir() {
+        return Err(format!("{} is not there any more", sh.path.display()).into());
+    }
+    let store = storage(&home);
+    if !store.is_dir() {
+        return Err("Android hasn't been opened yet. Open it once, close it, then share the folder again.".into());
+    }
+    let t = target(&home, &sh.path);
+    if util::is_mountpoint(&t) {
+        return Ok(());
+    }
+    let parent = store.join(SHARE_DIR);
+    for d in [&parent, &t] {
+        std::fs::create_dir_all(d)?;
+        let _ = util::run(&["chown", &format!("{MEDIA_RW}:{MEDIA_RW}"), util::path_str(d)]);
+    }
+    let force = format!("--force-user={MEDIA_RW}");
+    let forceg = format!("--force-group={MEDIA_RW}");
+    let cu = format!("--create-for-user={uid}");
+    let cg = format!("--create-for-group={gid}");
+    util::run_ok(&["bindfs", &force, &forceg, &cu, &cg, "--chown-ignore", "--chgrp-ignore", "--chmod-ignore", "--perms=ug+rwX", util::path_str(&sh.path), util::path_str(&t)])
+        .map(|_| ())
+        .map_err(|e| util::Error(format!("{} could not be shared: {e}", sh.path.display())))
+}
+
+/// Take one shared folder out of Android again. The real folder is untouched.
+pub fn unmount(sh: &Share) -> Result<()> {
+    let Some((_, _, home)) = account(Path::new("/"), &sh.user) else { return Ok(()) };
+    let t = target(&home, &sh.path);
+    if util::is_mountpoint(&t) {
+        let o = util::run(&["umount", util::path_str(&t)])?;
+        if o.code != 0 {
+            util::run_ok(&["umount", "-l", util::path_str(&t)])?;
+        }
+    }
+    // Only the empty mount point goes; anything Android left in it stays.
+    let _ = std::fs::remove_dir(&t);
+    Ok(())
+}
+
+// ------------------------------------------------------------ round 2 (5.28)
+
+/// Which ARM translation layer is in Android ("libhoudini" or "libndk").
+pub const ARM_DONE: &str = "var/lib/discovery/android-arm";
+/// Present when Android should not stop by itself.
+pub const AUTOSTOP_OFF: &str = "etc/discovery/android-autostop-off";
+/// Minutes with no Android app open before Android stops by itself.
+pub const AUTOSTOP_MINUTES: i64 = 10;
+/// When Android was first seen with no app open (cleared when one opens).
+pub const IDLE_SINCE: &str = "run/discovery/android-idle-since";
+/// Packages for copy and paste between Android and the desktop.
+pub const CLIPBOARD_PACKAGES: [&str; 2] = ["python-pyclip", "wl-clipboard"];
+/// The Android apps a person chose to see in the app list (desktop file names).
+pub const SHOWN: &str = ".config/discovery/android-shown";
+/// Waydroid's own launcher, the full Android screen.
+pub const FULL_UI: &str = "Waydroid.desktop";
+/// Marks a desktop file Discovery hid.
+const HIDDEN_MARK: &str = "X-Discovery-Hidden=true";
+
+/// The translation layer that suits the processor: Intel's own for Intel,
+/// Google's for everything else (AMD).
+pub fn arm_layer_for(cpuinfo: &str) -> &'static str {
+    if cpuinfo.contains("GenuineIntel") {
+        "libhoudini"
+    } else {
+        "libndk"
+    }
+}
+
+pub fn arm_layer(root: &Path) -> Option<String> {
+    if let Some(s) = util::read_opt(&root.join(ARM_DONE)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        return Some(s);
+    }
+    // Added by hand with waydroid_script (the paste-able fix of 5.27).
+    let lib = root.join(OVERLAY).join("lib64");
+    if lib.join("libhoudini.so").exists() {
+        Some("libhoudini".into())
+    } else if lib.join("libndk_translation.so").exists() {
+        Some("libndk".into())
+    } else {
+        None
+    }
+}
+
+/// Copy and paste between Android and the desktop: Waydroid does it by
+/// itself when pyclip (and wl-clipboard) are installed.
+pub fn clipboard_on() -> bool {
+    Path::new("/usr/bin/wl-copy").exists() && util::run(&["pacman", "-Q", "python-pyclip"]).map(|o| o.code == 0).unwrap_or(false)
+}
+
+pub fn autostop(root: &Path) -> bool {
+    !root.join(AUTOSTOP_OFF).exists()
+}
+
+/// Whether Android shows each app in its own window (Waydroid's multi_windows).
+pub fn own_windows(cfg: &str) -> bool {
+    cfg.lines().any(|l| {
+        let l = l.replace(' ', "");
+        l.eq_ignore_ascii_case("persist.waydroid.multi_windows=true")
+    })
+}
+
+/// waydroid.cfg with multi_windows set, in its [properties] section.
+pub fn with_own_windows(cfg: &str, on: bool) -> String {
+    let line = format!("persist.waydroid.multi_windows = {}", if on { "true" } else { "false" });
+    let mut out: Vec<String> = Vec::new();
+    let mut in_props = false;
+    let mut done = false;
+    for l in cfg.lines() {
+        let t = l.trim();
+        if t.starts_with('[') {
+            if in_props && !done {
+                out.push(line.clone());
+                done = true;
+            }
+            in_props = t == "[properties]";
+        }
+        if in_props && t.replace(' ', "").starts_with("persist.waydroid.multi_windows=") {
+            if !done {
+                out.push(line.clone());
+                done = true;
+            }
+            continue;
+        }
+        out.push(l.to_string());
+    }
+    if !done {
+        if !in_props {
+            out.push("[properties]".into());
+        }
+        out.push(line);
+    }
+    let mut s = out.join("\n");
+    s.push('\n');
+    s
+}
+
+/// The app in front in Android, from `dumpsys activity activities`.
+pub fn resumed_package(dumpsys: &str) -> Option<String> {
+    dumpsys.lines().filter(|l| l.contains("ResumedActivity")).find_map(|l| {
+        l.split_whitespace().find(|w| w.contains('/') && !w.starts_with('{')).map(|w| w.split('/').next().unwrap_or("").trim_matches(|c: char| c == '{' || c == '}').to_string())
+    }).filter(|p| !p.is_empty())
+}
+
+/// No Android app is open: only Android's home screen, or nothing.
+pub fn is_idle(dumpsys: &str) -> bool {
+    match resumed_package(dumpsys) {
+        None => true,
+        Some(p) => p == "com.android.launcher3" || p == "com.android.systemui" || p.starts_with("id.waydro") || p.contains("launcher"),
+    }
+}
+
+/// A desktop file's text with Discovery's hiding added, or None when it is
+/// already hidden.
+pub fn hide_text(text: &str) -> Option<String> {
+    if text.contains(HIDDEN_MARK) {
+        return None;
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut in_entry = false;
+    let mut added = false;
+    for l in text.lines() {
+        let t = l.trim();
+        if t.starts_with('[') {
+            if in_entry && !added {
+                out.push("NoDisplay=true".into());
+                out.push(HIDDEN_MARK.into());
+                added = true;
+            }
+            in_entry = t == "[Desktop Entry]";
+        }
+        if in_entry && t.starts_with("NoDisplay=") {
+            if t == "NoDisplay=true" {
+                return None; // hidden by its maker
+            }
+            continue;
+        }
+        out.push(l.to_string());
+    }
+    if !added {
+        out.push("NoDisplay=true".into());
+        out.push(HIDDEN_MARK.into());
+    }
+    Some(out.join("\n") + "\n")
+}
+
+/// The text without Discovery's hiding, or None when Discovery didn't hide it.
+pub fn unhide_text(text: &str) -> Option<String> {
+    if !text.contains(HIDDEN_MARK) {
+        return None;
+    }
+    let out: Vec<&str> = text.lines().filter(|l| l.trim() != HIDDEN_MARK && l.trim() != "NoDisplay=true").collect();
+    Some(out.join("\n") + "\n")
+}
+
+pub fn shown_list(home: &Path) -> Vec<String> {
+    util::read_opt(&home.join(SHOWN)).map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default()
+}
+
+pub fn set_shown(home: &Path, file: &str, on: bool) -> Result<()> {
+    let mut l = shown_list(home);
+    l.retain(|f| f != file);
+    if on {
+        l.push(file.to_string());
+    }
+    let p = home.join(SHOWN);
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    util::write_atomic(&p, (l.join("\n") + "\n").as_bytes(), 0o644)?;
+    tidy_launchers(home, Path::new("/usr/share/applications"));
+    Ok(())
+}
+
+/// One Android app with a launcher: (desktop file name, name, shown).
+pub fn launchers(home: &Path, system_apps: &Path) -> Vec<(String, String, bool)> {
+    let shown = shown_list(home);
+    let mut out = Vec::new();
+    let dir = home.join(".local/share/applications");
+    if system_apps.join(FULL_UI).exists() {
+        out.push((FULL_UI.to_string(), "Android (the full Android screen)".to_string(), shown.iter().any(|f| f == FULL_UI)));
+    }
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        let mut apps: Vec<(String, String, bool)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let f = e.file_name().to_string_lossy().to_string();
+                if !(f.starts_with("waydroid.") && f.ends_with(".desktop")) {
+                    return None;
+                }
+                let text = util::read_opt(&e.path())?;
+                let name = text.lines().find_map(|l| l.strip_prefix("Name=")).unwrap_or(&f).to_string();
+                Some((f.clone(), name, shown.contains(&f)))
+            })
+            .collect();
+        apps.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        out.extend(apps);
+    }
+    out
+}
+
+/// Hide every Android launcher the person hasn't chosen, and show the ones
+/// they have (5.28: nothing from Android is in the app list unless picked in
+/// Ground Control › Android). Run when the applications folder changes.
+pub fn tidy_launchers(home: &Path, system_apps: &Path) {
+    let shown = shown_list(home);
+    let dir = home.join(".local/share/applications");
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let f = e.file_name().to_string_lossy().to_string();
+            if !(f.starts_with("waydroid.") && f.ends_with(".desktop")) {
+                continue;
+            }
+            let Some(text) = util::read_opt(&e.path()) else { continue };
+            let new = if shown.contains(&f) { unhide_text(&text) } else { hide_text(&text) };
+            if let Some(n) = new {
+                let _ = util::write_atomic(&e.path(), n.as_bytes(), 0o644);
+            }
+        }
+    }
+    // Waydroid's own launcher lives in /usr: a hidden copy in the home folder covers it.
+    let sys = system_apps.join(FULL_UI);
+    let mine = dir.join(FULL_UI);
+    if shown.iter().any(|f| f == FULL_UI) {
+        if util::read_opt(&mine).is_some_and(|t| t.contains(HIDDEN_MARK)) {
+            let _ = std::fs::remove_file(&mine);
+        }
+    } else if let Some(text) = util::read_opt(&sys) {
+        if !mine.exists() {
+            if let Some(h) = hide_text(&text) {
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = util::write_atomic(&mine, h.as_bytes(), 0o644);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod round2_tests {
+    use super::*;
+
+    #[test]
+    fn hiding_launchers() {
+        let t = "[Desktop Entry]\nType=Application\nName=F-Droid\nExec=waydroid app launch org.fdroid.fdroid\n\n[Desktop Action app_settings]\nName=App Settings\n";
+        let h = hide_text(t).unwrap();
+        assert!(h.contains("NoDisplay=true\nX-Discovery-Hidden=true\n[Desktop Action"));
+        assert!(hide_text(&h).is_none());
+        let back = unhide_text(&h).unwrap();
+        assert!(!back.contains("NoDisplay") && back.contains("Name=F-Droid"));
+        assert!(unhide_text(t).is_none());
+        assert!(hide_text("[Desktop Entry]\nName=x\nNoDisplay=true\n").is_none());
+        assert_eq!(hide_text("[Desktop Entry]\nName=x\nNoDisplay=false\n").unwrap(), "[Desktop Entry]\nName=x\nNoDisplay=true\nX-Discovery-Hidden=true\n");
+    }
+
+    #[test]
+    fn idle_and_windows() {
+        let busy = "  topResumedActivity=ActivityRecord{1b2 u0 com.kilonotes/.MainActivity t12}\n    ResumedActivity: ActivityRecord{1b2 u0 com.kilonotes/.MainActivity t12}\n";
+        assert_eq!(resumed_package(busy).as_deref(), Some("com.kilonotes"));
+        assert!(!is_idle(busy));
+        assert!(is_idle("    ResumedActivity: ActivityRecord{9 u0 com.android.launcher3/.uioverrides.QuickstepLauncher t1}\n"));
+        assert!(is_idle("nothing here\n"));
+        let cfg = "[waydroid]\nimages_path = /x\n\n[properties]\nro.foo = 1\n";
+        let on = with_own_windows(cfg, true);
+        assert!(own_windows(&on) && on.contains("[waydroid]\nimages_path = /x"));
+        assert!(!own_windows(&with_own_windows(&on, false)));
+        assert!(own_windows(&with_own_windows("[waydroid]\nx = 1\n", true)));
+        assert_eq!(arm_layer_for("vendor_id\t: GenuineIntel"), "libhoudini");
+        assert_eq!(arm_layer_for("vendor_id\t: AuthenticAMD"), "libndk");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shares_round_trip() {
+        let l = vec![Share { user: "al".into(), path: "/home/al/Documents".into() }, Share { user: "al".into(), path: "/home/al/Books shelf".into() }];
+        assert_eq!(parse(&format(&l)), l);
+        assert!(parse("# x\nbad line\nev\trelative\n").is_empty());
+    }
+
+    #[test]
+    fn folder_rules() {
+        let h = Path::new("/home/al");
+        assert!(check_folder(h, Path::new("/home/al/Documents")).is_ok());
+        assert!(check_folder(h, Path::new("/home/al/Books/Epub")).is_ok());
+        assert!(check_folder(h, h).is_err());
+        assert!(check_folder(h, Path::new("/etc")).is_err());
+        assert!(check_folder(h, Path::new("/home/al/.local/share/waydroid")).is_err());
+        assert!(check_folder(h, Path::new("/home/evan/Documents")).is_err());
+        assert_eq!(target(h, Path::new("/home/al/Books")), PathBuf::from("/home/al/.local/share/waydroid/data/media/0/Computer/Books"));
+    }
+
+    #[test]
+    fn old_microg_bundle() {
+        let d = std::env::temp_dir().join(format!("disc-android-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(OVERLAY).join("priv-app/PatchPhonesky")).unwrap();
+        assert!(!microg_bundle_old(&d)); // no microG marker: not ours
+        std::fs::create_dir_all(d.join("var/lib/discovery")).unwrap();
+        std::fs::write(d.join(MICROG_DONE), "microG added for Android 13\n").unwrap();
+        assert!(microg_bundle_old(&d));
+        std::fs::write(d.join(MICROG_DONE), "microG (Minimal) added for Android 13\n").unwrap();
+        assert!(!microg_bundle_old(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

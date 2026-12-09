@@ -1,0 +1,6 @@
+[Unit]
+Description=DiscoveryOS USB session
+Requires=multi-user.target
+After=multi-user.target
+Wants=discovery-live-session.service
+AllowIsolate=yes

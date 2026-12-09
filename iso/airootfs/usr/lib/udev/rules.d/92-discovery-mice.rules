@@ -1,0 +1,10 @@
+# Logitech receivers and mice, plugged in by USB, through a dock, or over
+# Bluetooth: Solaar starts over in each signed-in account a moment later, so
+# custom mouse buttons keep working after swapping docks or laptops (5.25).
+# The service waits two seconds, so a burst of devices starts it only once.
+ACTION=="add", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="discovery-mice.service"
+ACTION=="add", SUBSYSTEM=="hidraw", KERNELS=="0005:046D:*", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="discovery-mice.service"
+# A Bluetooth mouse can arrive with ids 0000:0000 (a BlueZ bug on the first
+# connection after pairing). Start the service for it too: it reconnects the
+# mouse once so it comes back as itself (5.29).
+ACTION=="add", SUBSYSTEM=="hidraw", KERNELS=="0005:0000:0000.*", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="discovery-mice.service"

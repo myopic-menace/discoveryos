@@ -1,0 +1,18 @@
+[Unit]
+Description=DiscoveryOS: prepare the weekly update in the background
+ConditionPathExists=/etc/discovery/version
+RequiresMountsFor=/efi /var
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery update --background
+# On battery or a phone hotspot it answers 75 (try again later): wait three
+# hours and look again, instead of skipping the whole week. Real failures
+# (1, 2) are not repeated; next week's run tries afresh.
+Restart=on-failure
+RestartSec=3h
+RestartPreventExitStatus=1 2
+Nice=10
+IOSchedulingClass=idle

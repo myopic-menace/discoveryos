@@ -1,0 +1,12 @@
+[Unit]
+Description=Discovery: start Solaar over after a Logitech mouse or receiver appears
+Documentation=man:solaar(1)
+ConditionPathExists=/usr/bin/solaar
+# Started by device events, which come in bursts (a dock, a receiver):
+# never give up after a burst (5.31).
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/sleep 2
+ExecStart=/usr/bin/discovery mouse restart --quiet

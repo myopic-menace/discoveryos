@@ -1,0 +1,4772 @@
+//! `discovery`: look after an installed DiscoveryOS.
+
+use discovery_core::catalog::{Catalog, Queue};
+use discovery_core::deploy::{self, DateChoice, Staged, State, UpdateOpts};
+use discovery_core::layout::{self, Layout, KEEP_OTHERS};
+use discovery_core::util::{self, Day, Lock, Result};
+use discovery_core::health::{self, has_boot_entry, Check, Level, Report};
+use discovery_core::HELP;
+use discovery_core::{android, apparmor, backup, claude, bail, bootcfg, drivehealth, homesnap, policy, progress, readonly, recovery, secure, settings, setup, space, undo, unlock};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            eprintln!("\n{e}");
+            util::log(&format!("error: {e}"));
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run(args: &[String]) -> Result<u8> {
+    let l = Layout::from_env();
+    let cmd = args.first().map(|s| s.as_str()).unwrap_or("status");
+    let rest = if args.is_empty() { &[][..] } else { &args[1..] };
+    match cmd {
+        "status" => status(&l),
+        "update" => as_root(args, || update(&l, rest)),
+        "back" | "rollback" => as_root(args, || back(&l, rest)),
+        "cleanup" => as_root(args, || cleanup(&l, rest)),
+        "space" => as_root(args, || space_cmd(&l, rest)),
+        "backup" => backup_cmd(&l, args, rest),
+        "undo" if rest.first().map(|s| s.as_str()) == Some("settings") => settings_undo(&l, args, &rest[1..]),
+        "undo" => as_root(args, || undo_cmd(&l, rest)),
+        "pin" => as_root(args, || pin_cmd(&l, rest)),
+        "unpin" => as_root(args, || unpin_cmd(&l, rest)),
+        "added" => as_root(args, || added(&l, rest)),
+        "reset" => as_root(args, || reset(&l)),
+        "hotspot-updates" => switch(args, rest, "Background updates over a phone hotspot", |on| policy::set_hotspot_updates(Path::new("/"), on), || {
+            Some(policy::hotspot_updates(Path::new("/")))
+        }),
+        "weekly-updates" => switch(args, rest, "Weekly background updates", |on| {
+            util::run_ok(&["systemctl", if on { "enable" } else { "disable" }, "--now", "discovery-auto-update.timer"]).map(|_| ())
+        }, || Some(unit_is("is-enabled", "discovery-auto-update.timer", "enabled"))),
+        "scheduler" => switch(args, rest, "The LAVD scheduler", set_scheduler, || Some(unit_is("is-enabled", "scx_loader.service", "enabled"))),
+        "power-saver" => switch(args, rest, "Power Saver on battery", set_power_saver, || {
+            policy::has_battery().then(|| policy::power_saver_auto(Path::new("/")))
+        }),
+        "power" | "battery" => power_report(),
+        "drives" => drives_cmd(args, rest),
+        // Yours, not the system's: whether Steam opens full-screen at sign-in on a Steam Deck.
+        "deck-steam" => {
+            let file = home_dir()?.join(".config/discovery/deck-steam");
+            match rest.first().map(|s| s.as_str()) {
+                None => {
+                    let off = util::read_opt(&file).map(|s| s.trim() == "off").unwrap_or(false);
+                    let deck = policy::is_handheld(Path::new("/sys/class/dmi/id"));
+                    println!("Steam full-screen at sign-in: {}{}", if off { "off" } else { "on" }, if deck { "" } else { " (only acts on a Steam Deck)" });
+                    Ok(0)
+                }
+                Some(w @ ("on" | "off")) => {
+                    util::write_atomic(&file, format!("{w}\n").as_bytes(), 0o644)?;
+                    println!("Steam full-screen at sign-in: {w}");
+                    Ok(0)
+                }
+                Some(other) => bail!("'{other}' is neither on nor off"),
+            }
+        }
+        // Runs as you, inside the desktop session: COSMIC keeps the setting per screen.
+        "adaptive-refresh" => {
+            use discovery_core::display;
+            match rest.first().map(|s| s.as_str()) {
+                None => {
+                    match display::panel() {
+                        Some(p) if p.supported => println!("Adaptive refresh on the desktop: {}", if p.always { "on" } else { "off (only for full-screen games and video)" }),
+                        Some(_) => println!("Adaptive refresh: this screen cannot vary its refresh rate"),
+                        None => println!("Adaptive refresh: the built-in screen was not found (run this inside the desktop)"),
+                    }
+                    Ok(0)
+                }
+                Some(w @ ("on" | "off")) => {
+                    display::set_adaptive(w == "on")?;
+                    println!("Adaptive refresh on the desktop: {w}");
+                    Ok(0)
+                }
+                Some(other) => bail!("'{other}' is neither on nor off"),
+            }
+        }
+        "fingerprint" => fingerprint(args, rest),
+        "sign-in-once" => sign_in_once(args, rest),
+        "secureboot" | "secure-boot" => as_root(args, || secureboot(&l)),
+        "pin-unlock" => as_root(args, || pin_unlock(&l, rest)),
+        "history" => as_root(args, || history(&l, rest)),
+        "restore" => as_root(args, || restore(&l, rest)),
+        "apps" | "setup" => apps(&l, args, rest),
+        "doctor" => doctor(&l, rest),
+        "fix" => fix_cmd(&l, args, rest),
+        "android" => android_cmd(args, rest),
+        "upgrade" => upgrade_cmd(rest),
+        "failed-update" => rollback_cmd(&l, args, rest),
+        "read-only" => read_only_cmd(&l, args, rest),
+        "firmware" => match rest.first().map(|s| s.as_str()) {
+            Some("update") => as_root(args, firmware_update),
+            _ => {
+                println!("Firmware updates from the computer's maker (through fwupd and the LVFS):");
+                println!("  sudo discovery firmware update   check, and install any that are waiting (plug in the charger first)");
+                println!("Ground Control › Updates has the same button.");
+                Ok(0)
+            }
+        },
+        "apparmor" => apparmor_cmd(args, rest),
+        "boxes" => match rest.first().map(|s| s.as_str()) {
+            // The first time a dev box is used: the two programs it needs.
+            Some("--setup") => as_root(args, || {
+                let code = util::run_tty(&["pacman", "-S", "--needed", "--noconfirm", "podman", "distrobox"], &[])?;
+                if code != 0 {
+                    bail!("podman and distrobox could not be installed (pacman returned {code})");
+                }
+                Ok(0)
+            }),
+            _ => {
+                println!("Dev boxes run commands made for another Linux without touching this one:");
+                println!("  ubuntu                     a terminal inside Ubuntu (made the first time)");
+                println!("  ubuntu apt install NAME    one command inside Ubuntu");
+                println!("  fedora …, debian …         the same for Fedora and Debian");
+                println!("  aur install NAME           an app from the AUR, built and run in an Arch box");
+                println!("  aur remove NAME            take it away again (also: aur update, aur search, aur list)");
+                println!("Pasting an apt or dnf command into the terminal offers the right box by itself;");
+                println!("paru and yay go to the Arch box. A driver or system service from the AUR is");
+                println!("installed on the system instead, after asking (discovery undo takes it back).");
+                println!("Apps installed in a box appear in your apps. Boxes update weekly and are");
+                println!("removed after 60 days unused. 'box --help' says more.");
+                Ok(0)
+            }
+        },
+        // For background jobs that should wait for mains power and a normal connection.
+        "background-ok" => Ok(match policy::background_blocker(Path::new("/")) {
+            Some(why) => {
+                println!("Not now: {why}.");
+                1
+            }
+            None => 0,
+        }),
+        "recovery" => recovery_cmd(&l, args, rest),
+        "unlock-screen" => unlock_screen(&l, args, rest),
+        "help" | "--help" | "-h" => {
+            print!("{HELP}");
+            if home_dir().map(|h| claude::ai_set_up(&h)).unwrap_or(false) {
+                print!("{}", discovery_core::HELP_BUG);
+            }
+            Ok(0)
+        }
+        "version" | "--version" => {
+            let r = discovery_core::release::Release::load();
+            println!("DiscoveryOS {}", r.title());
+            Ok(0)
+        }
+        "about" | "changelog" => {
+            let r = discovery_core::release::Release::load();
+            let all = cmd == "changelog" || rest.iter().any(|a| a == "--all");
+            println!("DiscoveryOS {}\n\nNew in build {}:", r.title(), r.version);
+            for c in r.changes() {
+                println!("  - {c}");
+            }
+            if all {
+                for b in r.earlier() {
+                    let when = if b.date.is_empty() { String::new() } else { format!(" ({})", b.date) };
+                    println!("\nBuild {}{}:", b.version, when);
+                    for c in &b.changes {
+                        println!("  - {c}");
+                    }
+                }
+            } else if r.earlier().next().is_some() {
+                println!("\nEarlier builds: discovery about --all  (or Ground Control's change log)");
+            }
+            Ok(0)
+        }
+        "ai" => ai_cmd(args, rest),
+        "ask" => ask_cmd(rest),
+        "bug" => bug_cmd(rest),
+        "dictate" => dictate(),
+        "mouse" => mouse_cmd(args, rest),
+        "icons" => {
+            use discovery_core::icons;
+            let home = home_dir()?;
+            match rest.first().map(|s| s.to_lowercase()) {
+                None => {
+                    let now = icons::current(&home);
+                    println!("Icons: {}", icons::display_name(&home, &now));
+                    let names: Vec<String> = icons::SETS.iter().filter(|(t, _, _)| *t == icons::COSMIC || Path::new("/usr/share/icons").join(t).join("index.theme").exists()).map(|(_, n, _)| n.to_lowercase()).collect();
+                    println!("Change with: discovery icons {}", names.join("|"));
+                    for set in icons::added(&home) {
+                        println!("Added by you: {} (discovery icons {})", set.name, set.id);
+                    }
+                    Ok(0)
+                }
+                Some(w) if icons::find_set(&w).is_some() => {
+                    let theme = icons::find_set(&w).unwrap_or(icons::DISCOVERY);
+                    if theme != icons::COSMIC && !Path::new("/usr/share/icons").join(theme).join("index.theme").exists() {
+                        bail!("{} is not on this computer yet; it is not part of this build", icons::display_name(&home, theme));
+                    }
+                    icons::set(&home, theme)?;
+                    icons::refresh_desktop();
+                    println!("Icons: {}. The panel redraws in a moment; apps already open show them when reopened.", icons::display_name(&home, theme));
+                    Ok(0)
+                }
+                Some(w) if w == "add" => {
+                    let Some(path) = rest.get(1) else { bail!("give the downloaded file or folder: discovery icons add FILE") };
+                    let names = icons::add_from(&home, Path::new(path))?;
+                    println!("Added: {}", names.join(", "));
+                    println!("Use it with: discovery icons {}  (or pick it in Ground Control › Personalization)", names[0]);
+                    Ok(0)
+                }
+                Some(w) if w == "remove" => {
+                    let Some(id) = rest.get(1) else { bail!("give the icon set's name: discovery icons remove NAME") };
+                    icons::remove(&home, id)?;
+                    icons::refresh_desktop();
+                    println!("Removed {id}.");
+                    Ok(0)
+                }
+                Some(_) => {
+                    let want = rest[0].as_str();
+                    let Some(set) = icons::added(&home).into_iter().find(|a| a.id.eq_ignore_ascii_case(want) || a.name.eq_ignore_ascii_case(want)) else {
+                        bail!("choose starlight, nebula, cosmic or an icon set you added (discovery icons add FILE)")
+                    };
+                    icons::set(&home, &set.id)?;
+                    icons::refresh_desktop();
+                    println!("Icons: {}. The panel redraws in a moment; apps already open show them when reopened.", set.name);
+                    Ok(0)
+                }
+            }
+        }
+        // Zen's right-click menu: short (the default since 5.15) or full.
+        "zen-menu" => {
+            use discovery_core::zen;
+            let home = home_dir()?;
+            let found = zen::profiles(&home);
+            match rest.first().map(|s| s.to_lowercase()).as_deref() {
+                None => {
+                    if found.is_empty() {
+                        println!("Zen has not been opened in this account yet.");
+                    } else {
+                        println!("Zen's right-click menu: {}.", if found.iter().all(|p| zen::is_short(p)) { "short" } else { "full" });
+                    }
+                    println!("Change with: discovery zen-menu short  (or: discovery zen-menu full)");
+                    Ok(0)
+                }
+                Some(w @ ("short" | "full")) => {
+                    let block = std::fs::read_to_string(zen::MENU_CSS).map_err(|_| "the menu rules are missing from this build")?;
+                    let n = zen::set_short_menu(&home, w == "short", &block)?;
+                    set_marker("zen-menu");
+                    if found.is_empty() {
+                        println!("Zen has not been opened in this account yet; open it once and run this again.");
+                    } else {
+                        println!("Zen's right-click menu is {w} ({} changed). Close Zen and open it again to see it.", if n == 1 { "1 profile".to_string() } else { format!("{n} profiles") });
+                    }
+                    Ok(0)
+                }
+                Some(_) => bail!("choose short or full"),
+            }
+        }
+        // The COSMIC launcher's "ask ..." plugin.
+        "launcher-ask" => launcher_ask(),
+        "windows" => as_root(args, windows),
+        // Run for the person who is signed in, by their own services.
+        "ai-prepare" => {
+            discovery_core::ai::prepare(&home_dir()?)?;
+            Ok(0)
+        }
+        "ai-files" => {
+            let home = home_dir()?;
+            let token = discovery_core::ai::prepare(&home)?;
+            discovery_core::ai::serve(&home, discovery_core::ai::FILES_PORT, &token)?;
+            Ok(0)
+        }
+        // Run by the system, not by people.
+        "finalize" => internal(&l, || finalize(&l)),
+        "health" => health(),
+        "publish-startup-image" => internal(&l, || publish(&l)),
+        "guard" => guard(&l, rest),
+        "home-snapshot" => internal(&l, || {
+            let _lock = Lock::take(&l.run.join("home-snapshot.lock"))?;
+            homesnap::take(&l)?;
+            Ok(0)
+        }),
+        "notify" => notify(&l),
+        "careful" => careful_cmd(&l, rest),
+        "space-check" => space_check(&l),
+        "scrub" => scrub_cmd(&l, rest),
+        "settings-copy" => internal(&l, || {
+            // Early in each start: keep the settings as they are (undo settings).
+            let booted = deploy::booted_id()?;
+            settings::at_start(&l, &booted, Path::new("/etc"))?;
+            Ok(0)
+        }),
+        "stage-packages" => internal(&l, || {
+            let _lock = Lock::take(&l.lock_file())?;
+            progress::start("");
+            progress::step("Adding new packages");
+            let r = deploy::add_to_staged(&l, rest);
+            progress::finish(r.is_ok());
+            r.map(|_| 0)
+        }),
+        "flathub" => internal(&l, || {
+            match setup::ensure_flathub()? {
+                true => println!("Flathub is ready in the COSMIC Store."),
+                false => {
+                    println!("Offline: Flathub is added the next time the computer is online.");
+                    // The service tries again later (75: try again).
+                    if rest.first().map(|s| s.as_str()) == Some("--until-ready") {
+                        return Ok(75);
+                    }
+                }
+            }
+            Ok(0)
+        }),
+        other => {
+            eprintln!("'{other}' is not something discovery knows. Try: discovery help");
+            Ok(2)
+        }
+    }
+}
+
+// ------------------------------------------------------------------ other drives (build 5.32)
+
+/// `discovery drives`: other drives of files inside the computer, opened in
+/// the home folder at startup. `open NAME` / `close NAME` switch one.
+fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
+    use discovery_core::drives;
+    let tab = std::fs::read_to_string("/etc/fstab").unwrap_or_default();
+    let found = drives::find(&drives::lsblk(), &[]);
+    let pick = |name: &str| -> Result<drives::DataDrive> {
+        found
+            .iter()
+            .find(|d| d.name.eq_ignore_ascii_case(name) || d.label.eq_ignore_ascii_case(name) || d.node == name)
+            .cloned()
+            .ok_or_else(|| util::Error(format!("no drive called '{name}' was found. 'discovery drives' lists them")))
+    };
+    match (rest.first().map(|s| s.as_str()), rest.get(1)) {
+        (None | Some("list"), _) => {
+            if found.is_empty() {
+                println!("No other drive of files was found inside this computer.");
+                println!("(USB drives and drives with a system on them are opened from Files instead.)");
+                return Ok(0);
+            }
+            println!("Other drives inside this computer:");
+            for d in &found {
+                let at = drives::opened_at(&tab, &d.uuid);
+                let label = if d.label.is_empty() { d.name.clone() } else { d.label.clone() };
+                match at {
+                    Some(p) => println!("  {label} ({}, {}): opens at startup in {p}", util::human_size(d.size), d.fstype),
+                    None => println!("  {label} ({}, {}): opened by hand in Files. To open it at startup: discovery drives open {}", util::human_size(d.size), d.fstype, shell_word(&d.name)),
+                }
+            }
+            Ok(0)
+        }
+        (Some("open"), Some(name)) => {
+            let d = pick(name)?;
+            as_root(args, || {
+                if drives::listed(&tab).contains(&d.uuid) {
+                    println!("{} already opens at startup ({}).", d.name, drives::opened_at(&tab, &d.uuid).unwrap_or_default());
+                    return Ok(0);
+                }
+                let user = std::env::var("SUDO_USER").ok().filter(|u| !u.is_empty() && u != "root");
+                let Some(user) = user else { bail!("run this as yourself (it asks for your password), not as root") };
+                let entry = util::run_ok(&["getent", "passwd", &user])?;
+                let f: Vec<&str> = entry.trim().split(':').collect();
+                let (uid, gid, home) = match (f.get(2).and_then(|x| x.parse::<u32>().ok()), f.get(3).and_then(|x| x.parse::<u32>().ok()), f.get(5)) {
+                    (Some(u), Some(g), Some(h)) => (u, g, h.to_string()),
+                    _ => bail!("your account could not be read"),
+                };
+                let at = drives::mount_point(&d);
+                let dir = Path::new(&at);
+                std::fs::create_dir_all(dir)?;
+                let new = drives::with_line(&tab, &d.uuid, &drives::fstab_line(&d, uid, gid));
+                util::write_atomic(Path::new("/etc/fstab"), new.as_bytes(), 0o644)?;
+                let _ = util::run(&["systemctl", "daemon-reload"]);
+                // Already open somewhere else (Files opens drives under /run/media): close that first.
+                let _ = util::run(&["umount", &d.node]);
+                let opened = util::run(&["mount", &at]).map(|o| o.code == 0).unwrap_or(false);
+                let link = Path::new(&home).join(&d.name);
+                if !link.exists() && std::fs::symlink_metadata(&link).is_err() && std::os::unix::fs::symlink(&at, &link).is_ok() {
+                    let _ = util::run(&["chown", "-h", &format!("{uid}:{gid}"), util::path_str(&link)]);
+                }
+                if opened {
+                    println!("{} is open at {at} (and in your Home folder as {}). It opens at every startup.", d.name, d.name);
+                } else {
+                    println!("{} will open at {at} from the next startup (it could not be opened now).", d.name);
+                }
+                Ok(0)
+            })
+        }
+        (Some("close"), Some(name)) => {
+            let d = pick(name)?;
+            as_root(args, || {
+                let Some(at) = drives::opened_at(&tab, &d.uuid) else {
+                    println!("{} is not opened at startup.", d.name);
+                    return Ok(0);
+                };
+                let new = drives::without(&tab, &d.uuid);
+                if new == tab {
+                    bail!("{} is opened by a line you added yourself in /etc/fstab; change it there", d.name);
+                }
+                let _ = util::run(&["umount", &at]);
+                util::write_atomic(Path::new("/etc/fstab"), new.as_bytes(), 0o644)?;
+                let _ = util::run(&["systemctl", "daemon-reload"]);
+                // The link in the home folder, only when it is ours.
+                if let Some(user) = std::env::var("SUDO_USER").ok().filter(|u| !u.is_empty() && u != "root") {
+                    if let Some(home) = util::run_ok(&["getent", "passwd", &user]).ok().and_then(|e| e.trim().split(':').nth(5).map(str::to_string)) {
+                        let link = Path::new(&home).join(&d.name);
+                        if std::fs::read_link(&link).map(|t| t == Path::new(&at)).unwrap_or(false) {
+                            let _ = std::fs::remove_file(&link);
+                        }
+                    }
+                }
+                println!("{} no longer opens at startup. Its files are untouched; open it from Files when you need it.", d.name);
+                Ok(0)
+            })
+        }
+        _ => {
+            println!("discovery drives               list the other drives inside this computer");
+            println!("discovery drives open NAME     open one in your Home folder at every startup");
+            println!("discovery drives close NAME    stop opening it at startup (its files stay)");
+            Ok(2)
+        }
+    }
+}
+
+fn shell_word(s: &str) -> String {
+    if s.chars().all(|c| c.is_alphanumeric() || "._-".contains(c)) { s.to_string() } else { format!("'{s}'") }
+}
+
+/// Re-run through sudo when a command needs administrator rights.
+fn as_root(args: &[String], f: impl FnOnce() -> Result<u8>) -> Result<u8> {
+    if util::is_root() {
+        let l = Layout::from_env();
+        let _ = util::log_to(&l.logdir.join("discovery.log"));
+        // Administrator commands may change system files: unlock them for as
+        // long as this runs, then lock them again.
+        let _rw = readonly::Unlocked::take();
+        return f();
+    }
+    let exe = std::env::current_exe()?;
+    let mut argv: Vec<&str> = vec!["sudo", util::path_str(&exe)];
+    argv.extend(args.iter().map(|s| s.as_str()));
+    let code = util::run_tty(&argv, &[])?;
+    Ok(code.clamp(0, 255) as u8)
+}
+
+fn internal(l: &Layout, f: impl FnOnce() -> Result<u8>) -> Result<u8> {
+    if !util::is_root() {
+        bail!("this is run by the system and needs administrator rights");
+    }
+    let _ = util::log_to(&l.logdir.join("discovery.log"));
+    let _rw = readonly::Unlocked::take();
+    f()
+}
+
+fn day_words(d: Day) -> String {
+    util::fmt_time(d.to_days() * 86_400 + 43_200, "%-d %b %Y", false)
+}
+
+// ------------------------------------------------------------------ status
+
+fn status(l: &Layout) -> Result<u8> {
+    if deploy::booted_id().is_err() {
+        println!("This is not an installed DiscoveryOS (for example, it is running from the USB stick).");
+        return Ok(0);
+    }
+    if !util::is_root() && !layout::scratch_mode() && !util::is_mountpoint(&l.top) {
+        // Reading the list of versions needs the whole drive mounted, which needs root.
+        return as_root(&["status".to_string()], || status(l));
+    }
+    let (versions, st) = deploy::status(l)?;
+    println!("DiscoveryOS\n");
+    for v in &versions {
+        let kept = v.kept.as_deref().map(|p| format!("   kept: {p}")).unwrap_or_default();
+        let label = if v.running {
+            "Running now"
+        } else if v.waiting {
+            "Ready"
+        } else if v.failed {
+            "Did not start"
+        } else if v.unproven {
+            "Not started yet"
+        } else {
+            "Earlier"
+        };
+        let pin = v.pin.map(|d| format!("packages from {}", day_words(d))).unwrap_or_default();
+        let next = if v.next && !v.running { "   starts at the next restart" } else { "" };
+        println!("  {:<16} {:<20} {}{}{}   [{}]", label, deploy::id_when(&v.id), pin, next, kept, v.id);
+    }
+    println!();
+    if st.staged.is_some() {
+        println!("An update is ready. Restart the computer to start using it.");
+    } else if let Some(c) = &st.chosen {
+        if !versions.iter().any(|v| v.running && &v.id == c) {
+            println!("At the next restart the computer goes back to the version from {}.", deploy::id_when(c));
+        }
+    }
+    if !st.failed.is_empty() {
+        println!("An earlier update did not start properly, so the computer kept using the version before it.");
+    }
+    let earlier = versions.iter().filter(|v| !v.running && !v.waiting && !v.failed).count();
+    if earlier > 0 {
+        println!("Up to five versions are kept, plus any marked 'kept'. 'discovery back' returns to the one before this;");
+        println!("'discovery back 2' to the one before that, and 'discovery back NAME-IN-BRACKETS' to any other.");
+    }
+    Ok(0)
+}
+
+// ------------------------------------------------------------------ update
+
+fn update(l: &Layout, rest: &[String]) -> Result<u8> {
+    let mut o = UpdateOpts { date: DateChoice::Delayed, interactive: false, force: false, overlay: None };
+    let mut cancel = false;
+    let mut background = false;
+    let mut lines = false;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--latest" => o.date = DateChoice::Latest,
+            "--ask" => o.interactive = true,
+            "--force" => o.force = true,
+            "--cancel" => cancel = true,
+            "--background" => background = true,
+            // Ground Control reads the progress from these lines.
+            "--progress-lines" => lines = true,
+            "--date" => {
+                i += 1;
+                let d = rest.get(i).and_then(|s| Day::parse(s));
+                o.date = DateChoice::On(d.ok_or("--date needs a day such as 2026-12-01")?);
+            }
+            "--add" => {
+                i += 1;
+                let p = rest.get(i).map(PathBuf::from).ok_or("--add needs a file")?;
+                if !p.is_file() {
+                    bail!("{} was not found", p.display());
+                }
+                o.overlay = Some(p);
+            }
+            other => bail!("'{other}' is not an option of 'discovery update'. Try: discovery help"),
+        }
+        i += 1;
+    }
+    let _lock = Lock::take(&l.lock_file())?;
+    if cancel {
+        match deploy::cancel_staged(l)? {
+            Some(id) => println!("The waiting update ({}) was removed. Nothing else changed.", deploy::id_when(&id)),
+            None => println!("No update was waiting."),
+        }
+        return Ok(0);
+    }
+    if background {
+        // The weekly run: quiet, and only when it will not cost battery or mobile data.
+        if let Some(why) = policy::background_blocker(Path::new("/")) {
+            util::log(&format!("background update skipped: {why}"));
+            println!("Skipped: {why}. It is tried again in a few hours.");
+            // 75 ("try again later"): the service waits three hours and runs
+            // once more, so a week's update is not lost to one bad moment.
+            return Ok(75);
+        }
+        if State::load(l).staged.is_some() {
+            println!("An update is already waiting for a restart.");
+            return Ok(0);
+        }
+        // Offline at this moment (just woken from sleep, the Wi-Fi still
+        // connecting): like on battery, look again in a few hours instead of
+        // giving up on this week's update.
+        let day = match deploy::pick_day(o.date) {
+            Ok(day) => day,
+            Err(e) => {
+                util::log(&format!("background update skipped: {e}"));
+                println!("Skipped: the package archive could not be reached. It is tried again in a few hours.");
+                return Ok(75);
+            }
+        };
+        // After an update that did not start, wait for newer packages rather
+        // than preparing the same ones again. 'discovery update' by hand still does.
+        if let Some(bad) = deploy::last_failed_pin(&State::load(l)) {
+            if day <= bad {
+                let why = format!("waiting for packages newer than {}, which did not start", day_words(bad));
+                util::log(&format!("background update skipped: {why}"));
+                println!("Skipped: {why}.");
+                return Ok(0);
+            }
+        }
+    }
+    let fancy = if lines { progress::start_lines() } else { !background && progress::start(if o.overlay.is_some() { "Upgrade" } else { "Update" }) };
+    if !fancy || (!lines && unsafe { libc::isatty(1) } != 1) {
+        println!("DiscoveryOS update\n");
+    }
+    let mut say = |m: &str| progress::step(m);
+    let result = match deploy::stage_update(l, &o, &mut say) {
+        Ok(r) => r,
+        Err(e) => {
+            progress::finish(false);
+            return Err(e);
+        }
+    };
+
+    // Apps from Flathub are separate from the system and update right away.
+    // They are named as people know them ("Zen"), not by their IDs.
+    if util::have("flatpak") && !layout::scratch_mode() && !background {
+        progress::step("Updating apps from Flathub");
+        let pending = util::run(&["flatpak", "remote-ls", "--updates", "--system", "--columns=name,ref"]).map(|o| o.out).unwrap_or_default();
+        let words = app_update_words(&pending);
+        if words.is_empty() {
+            progress::within(1.0, "All apps are up to date");
+            if !fancy {
+                println!("All apps are up to date.");
+            }
+        } else {
+            progress::within(0.0, &words);
+            if !fancy {
+                println!("Updating {words}.");
+            }
+            // Quietly: flatpak's own lines are IDs, and as root it adds a note about
+            // XDG_DATA_DIRS that does not apply to the desktop.
+            let _ = util::run(&["env", "XDG_DATA_DIRS=/var/lib/flatpak/exports/share:/usr/local/share:/usr/share", "flatpak", "update", "--system", "--noninteractive"]);
+        }
+    }
+    progress::finish(true);
+
+    match result {
+        Staged::UpToDate(day) => {
+            println!("\nThe system is up to date (packages from {}).", day_words(day));
+            println!("Updates arrive three days after they are published. 'discovery update --latest' skips the wait.");
+        }
+        Staged::Ready { from, to, .. } => {
+            println!("\nUpdate ready: packages from {} replace those from {}.", day_words(to), day_words(from));
+            println!("Restart the computer to start using it. Until then nothing has changed.");
+            println!("If the new version has trouble starting, the computer returns to this one by itself.");
+        }
+    }
+    Ok(0)
+}
+
+/// What 'flatpak remote-ls --updates --columns=name,ref' lists, in plain
+/// words: "Zen, Firefox and app support files". Runtimes, locales and other
+/// non-app parts are only counted as support files.
+fn app_update_words(listing: &str) -> String {
+    let mut apps: Vec<String> = Vec::new();
+    let mut support = false;
+    for line in listing.lines() {
+        let (name, r) = line.split_once('\t').unwrap_or(("", line.trim()));
+        let r = r.trim();
+        if r.is_empty() {
+            continue;
+        }
+        if r.starts_with("app/") {
+            let id = r.split('/').nth(1).unwrap_or(r);
+            let name = name.trim();
+            let shown = if name.is_empty() { id.rsplit('.').next().unwrap_or(id).to_string() } else { name.to_string() };
+            if !apps.contains(&shown) {
+                apps.push(shown);
+            }
+        } else {
+            support = true;
+        }
+    }
+    if support {
+        apps.push("app support files".into());
+    }
+    match apps.len() {
+        0 => String::new(),
+        1 => apps.remove(0),
+        n => format!("{} and {}", apps[..n - 1].join(", "), apps[n - 1]),
+    }
+}
+
+fn back(l: &Layout, rest: &[String]) -> Result<u8> {
+    let _lock = Lock::take(&l.lock_file())?;
+    // A small number counts versions back; anything else is a version's name.
+    let named = match rest.first().map(|s| s.as_str()) {
+        Some(n) if n.len() <= 2 && n.parse::<usize>().is_ok() => {
+            let n: usize = n.parse().unwrap_or(1);
+            deploy::ensure_top(l)?;
+            let earlier = deploy::earlier_good(l, &deploy::booted_id()?);
+            match earlier.get(n.wrapping_sub(1)) {
+                Some(id) => Some(id.clone()),
+                None => bail!("there are only {} earlier versions to go back to", earlier.len()),
+            }
+        }
+        Some(name) => Some(name.to_string()),
+        None => None,
+    };
+    let target = deploy::go_back(l, named.as_deref())?;
+    println!("At the next restart the computer goes back to the version from {}.", deploy::id_when(&target));
+    println!("Your files in your home folder are not affected.");
+    Ok(0)
+}
+
+// ------------------------------------------------------------------ undo, added, reset
+
+fn undo_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
+    let _lock = Lock::take(&l.lock_file())?;
+    let points = undo::available(l)?;
+    let first = rest.first().map(|s| s.as_str());
+    if first == Some("--list") || (first.is_none() && points.is_empty()) {
+        if points.is_empty() {
+            println!("Nothing to undo. A copy is kept each time you install or remove something with pacman.");
+            return Ok(0);
+        }
+        println!("Changes that can be undone, newest first:\n");
+        for (n, p) in points.iter().enumerate() {
+            println!("  {:>2}. {}   {}", n + 1, util::fmt_time(p.time, "%a %-d %b, %H:%M", true), p.what);
+        }
+        println!("\n'discovery undo' returns to how the system was before number 1; 'discovery undo 2' before number 2.");
+        return Ok(0);
+    }
+    let nth = match first {
+        Some(n) => n.parse::<usize>().map_err(|_| format!("'{n}' is not a number. Try: discovery undo --list"))?,
+        None => 1,
+    };
+    println!("DiscoveryOS undo\n");
+    let mut say = |m: &str| println!("\x1b[1m{m}\x1b[0m");
+    let (p, _) = undo::stage(l, nth, &mut say)?;
+    println!("\nReady. At the next restart the system is as it was before: {}", p.what);
+    println!("Until you restart nothing has changed, and 'discovery update --cancel' calls it off.");
+    println!("The system as it is now stays available with 'discovery back'.");
+    Ok(0)
+}
+
+// ------------------------------------------------------------------ room on the drive
+
+/// The home folder of the person behind sudo or pkexec.
+fn calling_home() -> Option<PathBuf> {
+    let user = calling_user()?;
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    passwd.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        (f.len() > 5 && f[0] == user).then(|| PathBuf::from(f[5]))
+    })
+}
+
+fn tell_everyone(unit: &str, urgent: bool, icon: &str, title: &str, body: &str) {
+    setup::in_each_session(unit, &["notify-send", "-a", "DiscoveryOS", "-i", icon, "-u", if urgent { "critical" } else { "normal" }, title, body]);
+}
+
+/// Every ten minutes (discovery-space.timer): look after the reserve and say
+/// so when room runs low. Reads only; nothing is unlocked for it.
+fn space_check(l: &Layout) -> Result<u8> {
+    if !util::is_root() {
+        bail!("this is run by the system and needs administrator rights");
+    }
+    if deploy::booted_id().is_err() {
+        return Ok(0);
+    }
+    let _ = util::log_to(&l.logdir.join("discovery.log"));
+    let Some((mut free, total)) = space::free_and_total(&l.state) else {
+        return Ok(0);
+    };
+    let has = space::reserve_file(l).exists();
+    match space::reserve_step(free, has) {
+        space::ReserveStep::Release => {
+            if space::release_reserve(l) {
+                util::log(&format!("space: the drive was full ({} free); the reserve was let go", util::human_size(free)));
+                tell_everyone(
+                    "discovery-space-reserve",
+                    true,
+                    "drive-harddisk",
+                    "The drive was full",
+                    "Discovery let go of its 1 GB reserve so the computer keeps working. Free up space now: Ground Control \u{203a} Fix a problem, or type: discovery space free",
+                );
+                free = space::free_and_total(&l.state).map(|x| x.0).unwrap_or(free);
+            }
+        }
+        space::ReserveStep::Make => {
+            if let Err(e) = space::make_reserve(l) {
+                util::log(&format!("space: the reserve could not be set aside: {e}"));
+            }
+        }
+        space::ReserveStep::Keep => {}
+    }
+    // Say it once each time things get tighter (and again after a restart).
+    let marker = l.run.join("space-level");
+    let before = space::Level::from_word(&util::read_opt(&marker).unwrap_or_default());
+    let now = space::level(free, total);
+    if now > before {
+        let left = util::human_size(free);
+        match now {
+            space::Level::Full => tell_everyone(
+                "discovery-space-note",
+                true,
+                "drive-harddisk",
+                "The drive is almost full",
+                &format!("{left} left. Free up space now: Ground Control \u{203a} Fix a problem \u{203a} Free up space, or type: discovery space free"),
+            ),
+            _ => tell_everyone(
+                "discovery-space-note",
+                false,
+                "drive-harddisk",
+                "The drive is getting full",
+                &format!("{left} left. Ground Control \u{203a} Fix a problem \u{203a} Free up space clears what is safe to clear (or type: discovery space free)."),
+            ),
+        }
+    }
+    if now != before {
+        let _ = std::fs::create_dir_all(&l.run);
+        let _ = std::fs::write(&marker, now.word());
+    }
+    Ok(0)
+}
+
+/// `discovery space`: how much room there is and what can be cleared.
+/// `discovery space free`: clear it.
+fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
+    let free_it = rest.first().map(|s| s.as_str()) == Some("free");
+    let yes = rest.iter().any(|a| a == "--yes" || a == "-y");
+    let with_trash = rest.iter().any(|a| a == "--trash");
+    if let Some(other) = rest.iter().find(|a| !matches!(a.as_str(), "free" | "--yes" | "-y" | "--trash")) {
+        bail!("'{other}' is not a space option. Try: discovery space, or: discovery space free [--trash]");
+    }
+    let trash = calling_home().map(|h| h.join(".local/share/Trash")).filter(|t| t.is_dir());
+    let (free, total) = space::free_and_total(&l.state).unwrap_or((0, 0));
+    println!("Room on the system drive: {} free of {}", util::human_size(free), util::human_size(total));
+    let reserve = space::reserve_size(l);
+    if reserve > 0 {
+        println!("(plus {} held in reserve, which is let go by itself if the drive ever fills up)", util::human_size(reserve));
+    }
+    let items = space::items(trash.as_deref());
+    println!("\nWhat can be cleared safely:\n");
+    for i in &items {
+        let size = match i.bytes {
+            Some(b) => util::human_size(b),
+            None => "?".to_string(),
+        };
+        println!("  {:>9}   {}", size, i.title);
+    }
+    println!("\nYour files, apps and settings are never touched, and earlier copies of your files (file history) make room by themselves when the drive is nearly full.");
+    if !free_it {
+        println!("\nClear them with: discovery space free   (add --trash to empty the wastebasket too)");
+        if let Some(h) = calling_home() {
+            println!("To see what takes the most room in your home folder: du -xhd1 {} | sort -h | tail", h.display());
+        }
+        return Ok(0);
+    }
+    if !yes && !yes_no("\nClear these now?")? {
+        println!("Nothing changed.");
+        return Ok(0);
+    }
+    println!();
+    // Old system versions first (the same tidy-up as 'discovery cleanup').
+    match Lock::take(&l.lock_file()) {
+        Ok(_held) => match deploy::ensure_top(l).and_then(|_| deploy::prune(l, KEEP_OTHERS)) {
+            Ok(removed) => println!("  System versions removed: {}", removed.len()),
+            Err(e) => println!("  System versions: skipped ({e})"),
+        },
+        Err(e) => println!("  System versions: skipped ({e})"),
+    }
+    for i in items.iter().filter(|i| i.key != "versions") {
+        if i.key == "trash" && !with_trash {
+            continue;
+        }
+        match space::clear(i.key, trash.as_deref()) {
+            Some(b) => println!("  {}: {} cleared", i.title.trim_end_matches(" (only with --trash)"), util::human_size(b)),
+            None => println!("  {}: done", i.title),
+        }
+    }
+    let after = space::free_and_total(&l.state).map(|x| x.0).unwrap_or(free);
+    println!("\nFree now: {} ({} more than before).", util::human_size(after), util::human_size(after.saturating_sub(free)));
+    util::log(&format!("space: cleared; free went from {} to {}", util::human_size(free), util::human_size(after)));
+    // The notice may come again if it fills up again, and the health check is brought up to date.
+    let _ = std::fs::remove_file(l.run.join("space-level"));
+    if let Ok(checks) = doctor_checks(l) {
+        let _ = Report { when: util::now_unix(), checks }.save(l);
+    }
+    Ok(0)
+}
+
+// ------------------------------------------------------------------ backup to another drive
+
+fn backup_status(l: &Layout) {
+    let now = util::now_unix();
+    match backup::load(l) {
+        None => {
+            println!("No backup drive is chosen. Earlier copies of your files (file history) are on this drive only,");
+            println!("so they would be lost together with it.");
+            println!("\nPlug in a USB or second drive and type: discovery backup choose");
+        }
+        Some(c) => {
+            println!("Backup drive: {}{}", c.name(), if backup::present(&c.uuid) { " (plugged in)" } else { " (not plugged in)" });
+            if c.last_ok > 0 {
+                println!("Last backup:  {} ({})", backup::ago(c.last_ok, now), util::fmt_time(c.last_ok, "%a %-d %b, %H:%M", true));
+            } else {
+                println!("Last backup:  none yet");
+            }
+            if !c.last_note.is_empty() {
+                println!("              {}", c.last_note);
+            }
+            if !c.last_error.is_empty() && c.last_try > c.last_ok {
+                println!("Last try:     {} did not work: {}", util::fmt_time(c.last_try, "%a %-d %b, %H:%M", true), c.last_error);
+            }
+            if !c.skip.is_empty() {
+                println!("Left out:     {}", c.skip.iter().map(|s| format!("/home/{s}")).collect::<Vec<_>>().join(", "));
+            }
+            println!("\nA backup runs by itself about once a day while the drive is plugged in.");
+            println!("  discovery backup now          Back up now");
+            println!("  discovery backup skip FOLDER  Leave a folder out (unskip puts it back)");
+            println!("  discovery backup choose       Use another drive");
+            println!("  discovery backup off          Stop backing up (the copies on the drive stay)");
+            println!("\nTo get a file back, open the drive in Files: {}/{}/", backup::FOLDER, backup::host());
+        }
+    }
+}
+
+fn backup_choose(l: &Layout, want: Option<&str>) -> Result<u8> {
+    let system = discovery_core::careful::system_drives(&l.esp);
+    let found = backup::drives(&system);
+    if found.is_empty() {
+        println!("No drive to back up to was found. Plug in a USB or second drive and try again.");
+        println!("A drive with its own lock shows up once you have opened it in Files. A drive with nothing on it yet needs formatting first (COSMIC Disks).");
+        return Ok(1);
+    }
+    let pick = match want {
+        Some(w) => found.iter().position(|d| d.uuid == w || d.label == w || d.path == w).or_else(|| w.parse::<usize>().ok().filter(|n| *n >= 1 && *n <= found.len()).map(|n| n - 1)).ok_or_else(|| format!("no drive called '{w}' was found. Try: discovery backup choose"))?,
+        None => {
+            println!("Drives a backup can go to:\n");
+            for (n, d) in found.iter().enumerate() {
+                println!("  {}. {}{}", n + 1, d.title(), if d.locked { ", has its own lock" } else { "" });
+            }
+            let a = read_line("\nType a number and press Enter (q to leave): ");
+            match a.trim().parse::<usize>() {
+                Ok(n) if n >= 1 && n <= found.len() => n - 1,
+                _ => {
+                    println!("Nothing changed.");
+                    return Ok(0);
+                }
+            }
+        }
+    };
+    let d = &found[pick];
+    let mut c = backup::load(l).filter(|c| c.uuid == d.uuid).unwrap_or_default();
+    let skip = backup::load(l).map(|c| c.skip).unwrap_or_default();
+    c.uuid = d.uuid.clone();
+    c.label = if d.label.is_empty() { d.model.clone() } else { d.label.clone() };
+    c.fstype = d.fstype.clone();
+    c.skip = skip;
+    backup::save(l, &c)?;
+    println!("\nBackups go to {} from now on: about once a day while it is plugged in, into the folder \"{}\". Nothing else on the drive is touched.", c.name(), backup::FOLDER);
+    if !d.locked {
+        println!("This drive has no lock of its own, so anyone holding it can read the copy. Keep it somewhere safe.");
+    }
+    if !backup::posix(&d.fstype) {
+        println!("It is formatted for sharing with other systems ({}): the files are copied, but not who may open them{}.", d.fstype, if d.fstype == "vfat" { ", and files over 4 GB do not fit" } else { "" });
+    }
+    println!("\nThe first backup copies everything and can take a while. Start it now with: discovery backup now");
+    Ok(0)
+}
+
+fn backup_now(l: &Layout, interactive: bool) -> Result<u8> {
+    let Some(mut c) = backup::load(l) else {
+        bail!("no backup drive is chosen yet. Try: discovery backup choose");
+    };
+    let system = discovery_core::careful::system_drives(&l.esp);
+    if interactive {
+        println!("Backing up your files to {}. You can keep using the computer.\n", c.name());
+    }
+    match backup::run(l, &mut c, &system, interactive) {
+        Ok(o) => {
+            util::log(&format!("backup: finished to {} ({})", c.name(), o.folder));
+            if interactive {
+                println!("\nDone. The copy is on the drive in: {}", o.folder);
+                if !o.note.is_empty() {
+                    println!("{}", o.note);
+                }
+                if o.unplug_ok {
+                    println!("The drive can be unplugged.");
+                }
+            } else {
+                let mut body = format!("Your files were copied to {}.", c.name());
+                if o.unplug_ok {
+                    body.push_str(" It can be unplugged.");
+                }
+                if !o.note.is_empty() {
+                    body.push(' ');
+                    body.push_str(&o.note);
+                }
+                tell_everyone("discovery-backup-note", false, "drive-removable-media", "Backup finished", &body);
+            }
+            Ok(0)
+        }
+        Err(e) => {
+            util::log(&format!("backup: failed: {e}"));
+            if interactive {
+                return Err(e);
+            }
+            // Say it once per start, not every hour.
+            let marker = l.run.join("backup-failure-noted");
+            if !marker.exists() {
+                tell_everyone("discovery-backup-note", false, "drive-removable-media", "The backup did not work", &format!("{e}. It is tried again by itself; 'discovery backup' shows more."));
+                let _ = std::fs::write(&marker, b"");
+            }
+            Ok(1)
+        }
+    }
+}
+
+/// `discovery backup`: a copy of your files on a USB or second drive.
+fn backup_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
+    match rest.first().map(|s| s.as_str()) {
+        None | Some("status") => {
+            backup_status(l);
+            Ok(0)
+        }
+        // Run hourly and when a drive is plugged in. Reads and copies only;
+        // no system files are unlocked for it.
+        Some("--auto") => {
+            if !util::is_root() {
+                bail!("this is run by the system and needs administrator rights");
+            }
+            let _ = util::log_to(&l.logdir.join("discovery.log"));
+            if deploy::booted_id().is_err() {
+                return Ok(0);
+            }
+            let Some(c) = backup::load(l) else { return Ok(0) };
+            if rest.iter().any(|a| a == "--plugged") {
+                // Give the desktop a moment to open the drive itself first.
+                std::thread::sleep(Duration::from_secs(20));
+            }
+            if !backup::due(&c, util::now_unix()) || !backup::present(&c.uuid) {
+                return Ok(0);
+            }
+            backup_now(l, false)
+        }
+        Some("choose") | Some("to") => as_root(args, || backup_choose(l, rest.get(1).map(|s| s.as_str()))),
+        Some("now") => as_root(args, || backup_now(l, true)),
+        Some("off") => as_root(args, || {
+            match backup::load(l) {
+                Some(c) => {
+                    backup::forget(l);
+                    println!("Backups to {} are off. The copies already on the drive stay there.", c.name());
+                }
+                None => println!("No backup drive was chosen. Nothing changed."),
+            }
+            Ok(0)
+        }),
+        Some(w @ ("skip" | "unskip")) => {
+            // Worked out before sudo changes anything about where we are.
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+            let entries: Vec<String> = rest[1..].iter().filter_map(|p| backup::skip_entry(p, &cwd)).collect();
+            if entries.is_empty() {
+                bail!("name a folder in your home to leave out, for example: discovery backup skip ~/Videos/raw");
+            }
+            let w = w.to_string();
+            as_root(args, || {
+                let Some(mut c) = backup::load(l) else {
+                    bail!("no backup drive is chosen yet. Try: discovery backup choose");
+                };
+                for e in &entries {
+                    c.skip.retain(|s| s != e);
+                    if w == "skip" {
+                        c.skip.push(e.clone());
+                    }
+                    println!("/home/{e} is {} from now on.", if w == "skip" { "left out of backups" } else { "backed up again" });
+                }
+                backup::save(l, &c)?;
+                Ok(0)
+            })
+        }
+        Some(other) => bail!("'{other}' is not a backup option. Try: discovery backup"),
+    }
+}
+
+// ------------------------------------------------------------------ drive health
+
+/// Run daily by discovery-scrub.timer: once a month, on mains power, read
+/// everything on the drive and compare it with its checksums.
+fn scrub_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
+    if !util::is_root() {
+        let mut a = vec!["scrub".to_string()];
+        a.extend(rest.iter().cloned());
+        return as_root(&a, || scrub_cmd(l, rest));
+    }
+    let _ = util::log_to(&l.logdir.join("discovery.log"));
+    if deploy::booted_id().is_err() {
+        return Ok(0);
+    }
+    if rest.first().map(|s| s.as_str()) == Some("--if-due") {
+        if !drivehealth::scrub_due(drivehealth::last_scrub(l).as_ref(), util::now_unix()) || policy::on_battery() {
+            return Ok(0);
+        }
+    } else {
+        println!("Reading everything on the drive and checking it. This can take a while; the computer stays usable.");
+    }
+    let s = drivehealth::scrub(l, "/")?;
+    util::log(&format!("scrub: finished={} corrected={} uncorrectable={}", s.finished, s.corrected, s.uncorrectable));
+    if s.uncorrectable > 0 {
+        tell_everyone(
+            "discovery-drive-note",
+            true,
+            "drive-harddisk",
+            "Damaged files were found on the drive",
+            "Ground Control \u{203a} health check says what to do. Copy what matters to another drive soon.",
+        );
+    }
+    if let Some(c) = drivehealth::scrub_check(&s) {
+        println!("{}", c.title);
+        if !c.detail.is_empty() && c.level != Level::Good {
+            println!("{}", c.detail);
+        }
+    }
+    Ok(0)
+}
+
+/// Asked by the terminal (the functions in /usr/share/discovery/bashrc)
+/// before dd, mkfs, rm -r and the like run: 0 lets the command run, 1 stops
+/// it and says why. Any doubt lets it run. It never runs anything itself.
+fn careful_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
+    use discovery_core::careful;
+    let argv: &[String] = if rest.first().map(|s| s.as_str()) == Some("--") { &rest[1..] } else { rest };
+    if argv.is_empty() || deploy::booted_id().is_err() {
+        return Ok(0);
+    }
+    let drives = careful::system_drives(&l.esp);
+    let home = std::env::var("HOME").unwrap_or_default();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let entries: Vec<String> = if home.is_empty() {
+        Vec::new()
+    } else {
+        std::fs::read_dir(&home).map(|d| d.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| !n.starts_with('.')).collect()).unwrap_or_default()
+    };
+    let real = |d: &str| std::fs::canonicalize(d).ok().map(|p| p.to_string_lossy().to_string());
+    let scene = careful::Scene { drives: &drives, home: &home, cwd: &cwd, home_entries: &entries, real_dev: &real };
+    match careful::verdict(argv, &scene) {
+        None => Ok(0),
+        Some(why) => {
+            eprintln!("\x1b[1mDiscoveryOS stopped this before it ran.\x1b[0m");
+            eprintln!("  {why}.");
+            if argv.iter().any(|w| w.is_empty() || w.contains(char::is_whitespace)) {
+                eprintln!("If that is what you mean, type the line again with the word 'really' in front.");
+            } else {
+                eprintln!("If that is what you mean, put the word 'really' in front of the whole line:");
+                eprintln!("  really {}", argv.join(" "));
+            }
+            Ok(1)
+        }
+    }
+}
+
+/// `discovery undo settings`: put settings in /etc back as they were at an
+/// earlier start. Works when sudo itself is what broke (asks through the
+/// desktop's own administrator prompt instead).
+fn settings_undo(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
+    if !util::is_root() {
+        let said = util::run(&["sudo", "-n", "true"]).map(|o| format!("{}{}", o.out, o.err)).unwrap_or_default();
+        if settings::sudo_is_broken(&said) && util::have("pkexec") {
+            println!("sudo's own settings are broken, so the desktop's administrator prompt is used instead.\n");
+            let exe = std::env::current_exe()?;
+            let mut argv: Vec<&str> = vec!["pkexec", util::path_str(&exe)];
+            argv.extend(args.iter().map(|s| s.as_str()));
+            return Ok(util::run_tty(&argv, &[])?.clamp(0, 255) as u8);
+        }
+    }
+    as_root(args, || settings_undo_root(l, rest))
+}
+
+fn settings_undo_root(l: &Layout, rest: &[String]) -> Result<u8> {
+    let booted = deploy::booted_id()?;
+    let (mut list_only, mut yes, mut nth, mut version, mut only): (bool, bool, Option<usize>, Option<String>, Vec<String>) = (false, false, None, None, Vec::new());
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--list" => list_only = true,
+            "--yes" | "-y" => yes = true,
+            "--version" => version = Some(it.next().ok_or("--version needs the name of a system version (the one in brackets in 'discovery')")?.clone()),
+            "-h" | "--help" => {
+                println!("discovery undo settings            Compare the settings (/etc) with the last good start and put differences back");
+                println!("discovery undo settings --list     The earlier starts that can be gone back to");
+                println!("discovery undo settings 2          Use the second one on that list");
+                println!("discovery undo settings FILE…      Put back only these, for example: discovery undo settings fstab sudoers");
+                println!("discovery undo settings --version NAME   Repair the settings of another system version (one that no longer starts)");
+                return Ok(0);
+            }
+            n if n.parse::<usize>().is_ok() => nth = n.parse().ok(),
+            f => only.push(f.trim_start_matches("/etc/").trim_start_matches('/').trim_end_matches('/').to_string()),
+        }
+    }
+    // The settings of the running version, or of another one on this drive.
+    let ver = version.clone().unwrap_or_else(|| booted.clone());
+    let live: PathBuf = if ver == booted {
+        PathBuf::from("/etc")
+    } else {
+        deploy::ensure_top(l)?;
+        let p = l.version_root(&ver).join("etc");
+        if !p.is_dir() {
+            bail!("there is no system version called '{ver}'. 'discovery' lists them, with the names in brackets");
+        }
+        p
+    };
+    let copies = settings::list(l, &ver);
+    if copies.is_empty() {
+        println!("No earlier settings are kept yet. A copy is kept from each good start, beginning with the first start after build 5.28.");
+        return Ok(0);
+    }
+    let diffs: Vec<Vec<settings::Change>> = copies.iter().map(|c| settings::changes(&c.etc(), &live)).collect();
+    if list_only {
+        println!("Settings (/etc) kept from earlier starts, newest first:\n");
+        for (n, c) in copies.iter().enumerate() {
+            let d = diffs[n].len();
+            println!("  {:>2}. {:<52} {}", n + 1, c.label(), match d {
+                0 => "same as now".to_string(),
+                1 => "1 differs from now".to_string(),
+                _ => format!("{d} differ from now"),
+            });
+        }
+        println!("\n'discovery undo settings' compares with the newest start that differs; 'discovery undo settings 2' with number 2.");
+        return Ok(0);
+    }
+    let pick = match nth {
+        Some(n) if n >= 1 && n <= copies.len() => n - 1,
+        Some(n) => bail!("there is no number {n}. Try: discovery undo settings --list"),
+        // By default an earlier start, never the copy an earlier undo left
+        // behind (or two undos in a row would cancel each other out).
+        None => match (0..copies.len()).find(|n| copies[*n].why.is_empty() && !diffs[*n].is_empty()) {
+            Some(n) => n,
+            None => {
+                println!("The settings are the same as at the last good start. Nothing to put back.");
+                if copies.iter().any(|c| !c.why.is_empty()) {
+                    println!("To take back an earlier undo instead: discovery undo settings --list");
+                }
+                return Ok(0);
+            }
+        },
+    };
+    let (copy, mut found) = (&copies[pick], diffs[pick].clone());
+    if !only.is_empty() {
+        // A folder name stands for everything in it.
+        found.retain(|c| only.iter().any(|o| &c.rel == o || c.rel.starts_with(&format!("{o}/"))));
+    }
+    if found.is_empty() {
+        println!("Nothing differs from {}.", copy.label());
+        return Ok(0);
+    }
+    println!("Settings now, compared with {}:\n", copy.label());
+    for (n, c) in found.iter().enumerate() {
+        println!("  {:>3}. {}  /etc/{}", n + 1, c.word(), c.rel);
+    }
+    println!("\n'changed' and 'removed' go back to how they were; 'new' was added since and is taken away.");
+    let chosen: Vec<String> = if yes {
+        found.iter().map(|c| c.rel.clone()).collect()
+    } else {
+        let a = read_line("\nPress Enter to put all of these back, type numbers for only some (for example: 1 3), or q to leave everything as it is: ");
+        let a = a.trim();
+        if a.eq_ignore_ascii_case("q") || a.eq_ignore_ascii_case("n") || a.eq_ignore_ascii_case("no") {
+            println!("Nothing changed.");
+            return Ok(0);
+        }
+        if a.is_empty() || a.eq_ignore_ascii_case("y") || a.eq_ignore_ascii_case("yes") || a.eq_ignore_ascii_case("all") {
+            found.iter().map(|c| c.rel.clone()).collect()
+        } else {
+            let mut v = Vec::new();
+            for w in a.split(|c: char| c == ' ' || c == ',').filter(|w| !w.is_empty()) {
+                match w.parse::<usize>() {
+                    Ok(n) if n >= 1 && n <= found.len() => v.push(found[n - 1].rel.clone()),
+                    _ => bail!("'{w}' is not a number on the list. Nothing changed"),
+                }
+            }
+            v
+        }
+    };
+    let (done, failed) = settings::put_back(l, &ver, copy, &live, Some(&chosen))?;
+    println!();
+    for c in &done {
+        println!("  put back  /etc/{}", c.rel);
+    }
+    for (c, e) in &failed {
+        println!("  \x1b[31mnot done\x1b[0m  /etc/{}: {e}", c.rel);
+    }
+    util::log(&format!("undo settings: put back {} of {} (version {ver}, copy from {})", done.len(), done.len() + failed.len(), copy.time));
+    println!("\n{} put back. The settings as they were just now are kept too ('discovery undo settings --list').", done.len());
+    if ver == booted {
+        println!("Some settings are only read when the computer starts, so restart to be sure they are in use.");
+    } else {
+        println!("That system version uses them the next time it starts.");
+    }
+    Ok(if failed.is_empty() { 0 } else { 1 })
+}
+
+fn pin_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
+    let _lock = Lock::take(&l.lock_file())?;
+    let booted = deploy::booted_id()?;
+    let label = rest.join(" ");
+    deploy::pin(l, &booted, "manual", label.trim())?;
+    println!("The version running now ({}) is kept until you unpin it.", deploy::id_when(&booted));
+    println!("'discovery' lists it; 'discovery unpin' releases it.");
+    Ok(0)
+}
+
+fn unpin_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
+    let _lock = Lock::take(&l.lock_file())?;
+    deploy::ensure_top(l)?;
+    let st = State::load(l);
+    let Some(which) = rest.first() else {
+        if st.pins.is_empty() {
+            println!("No versions are pinned.");
+            return Ok(0);
+        }
+        println!("Pinned versions:\n");
+        for (n, p) in st.pins.iter().enumerate() {
+            println!("  {:>2}. {:<22} {}", n + 1, p.title(), deploy::id_when(&p.id));
+        }
+        println!("\nTo release one: discovery unpin NUMBER. It is then cleaned up like any other old version.");
+        println!("The Original is the system as installed; it is worth keeping.");
+        return Ok(0);
+    };
+    let n: usize = which.parse().map_err(|_| format!("'{which}' is not a number. 'discovery unpin' lists them."))?;
+    let Some(p) = st.pins.get(n.wrapping_sub(1)) else { bail!("there are only {} pinned versions", st.pins.len()) };
+    let p = deploy::unpin(l, &p.id.clone())?;
+    println!("{} ({}) is no longer kept for good.", p.title(), deploy::id_when(&p.id));
+    Ok(0)
+}
+
+/// Packages installed on purpose, as the package manager records them.
+fn explicit_packages() -> Result<Vec<String>> {
+    let text = match std::env::var_os("DISCOVERY_EXPLICIT") {
+        Some(f) => std::fs::read_to_string(f)?,
+        None => util::run_ok(&["pacman", "-Qqe"])?,
+    };
+    Ok(text.split_whitespace().map(|s| s.to_string()).collect())
+}
+
+/// What was added on top of the system as installed. None when this
+/// computer has no record of what it started with.
+fn added_packages(l: &Layout) -> Result<Option<Vec<String>>> {
+    let Some(base) = util::read_opt(&l.state.join("base-packages")) else { return Ok(None) };
+    let base: std::collections::HashSet<&str> = base.split_whitespace().collect();
+    Ok(Some(explicit_packages()?.into_iter().filter(|p| !base.contains(p.as_str())).collect()))
+}
+
+fn installed_app_ids() -> Vec<String> {
+    util::run(&["flatpak", "list", "--system", "--app", "--columns=application"])
+        .map(|o| o.out.split_whitespace().map(|s| s.to_string()).collect())
+        .unwrap_or_default()
+}
+
+fn added(l: &Layout, rest: &[String]) -> Result<u8> {
+    let c = Catalog::load();
+    match (rest.first().map(|s| s.as_str()), rest.get(1)) {
+        (Some("--use"), Some(file)) => {
+            let text = std::fs::read_to_string(file).map_err(|e| format!("{file} could not be read: {e}"))?;
+            let mut app_ids = Vec::new();
+            let mut packages: Vec<String> = Vec::new();
+            for line in text.lines() {
+                if let Some(code) = line.strip_prefix("apps:") {
+                    app_ids = c.read_setup_code(code.trim()).ok_or("the apps code in that file is not valid")?;
+                } else if let Some(list) = line.strip_prefix("packages:") {
+                    packages = list.split_whitespace().map(|s| s.to_string()).collect();
+                }
+            }
+            if packages.iter().any(|p| !p.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_.+@".contains(ch))) {
+                bail!("that file has a package name that does not look like one; nothing was changed");
+            }
+            if !app_ids.is_empty() {
+                setup::edit_queue(l, |q| {
+                    if q.user.is_empty() {
+                        q.user = std::env::var("SUDO_USER").unwrap_or_default();
+                    }
+                    let mut add = c.queue(&q.user, &app_ids, &[]);
+                    add.jobs.retain(|j| !j.id.starts_with("always/"));
+                    q.merge(add);
+                    Ok(())
+                })?;
+                start_setup();
+                println!("{} apps were added to the download list ('discovery apps' shows progress).", app_ids.len());
+            }
+            if !packages.is_empty() {
+                println!("Installing {} packages", packages.len());
+                let mut argv = vec!["pacman", "-S", "--needed"];
+                argv.extend(packages.iter().map(|s| s.as_str()));
+                let code = util::run_tty(&argv, &[])?;
+                if code != 0 {
+                    bail!("the package manager did not finish (it returned {code})");
+                }
+            }
+            Ok(0)
+        }
+        (Some("--export"), Some(file)) => {
+            let packages = added_packages(l)?.ok_or("this computer has no record of what it started with, so the list cannot be made")?;
+            let installed = installed_app_ids();
+            let apps: Vec<String> = c.apps().filter(|a| installed.contains(&a.flatpak)).map(|a| a.id.clone()).collect();
+            let text = format!(
+                "# DiscoveryOS setup list. Use it on another computer with: discovery added --use THIS-FILE\napps: {}\npackages: {}\n",
+                c.setup_code(&apps),
+                packages.join(" ")
+            );
+            std::fs::write(file, text).map_err(|e| format!("{file} could not be written: {e}"))?;
+            if let (Ok(uid), Ok(gid)) = (std::env::var("SUDO_UID"), std::env::var("SUDO_GID")) {
+                let _ = util::run(&["chown", &format!("{uid}:{gid}"), file]);
+            }
+            println!("Saved to {file}.");
+            Ok(0)
+        }
+        (None, _) => {
+            match added_packages(l)? {
+                None => println!("This computer has no record of what it started with."),
+                Some(p) if p.is_empty() => println!("Nothing has been added with pacman since DiscoveryOS was installed."),
+                Some(p) => {
+                    println!("Added with pacman since DiscoveryOS was installed ({}):\n", p.len());
+                    for name in &p {
+                        println!("  {name}");
+                    }
+                    println!("\n'discovery reset' prepares a system without these. Apps from the app store are separate and stay.");
+                }
+            }
+            Ok(0)
+        }
+        _ => bail!("try: discovery added, discovery added --export FILE, or discovery added --use FILE"),
+    }
+}
+
+fn reset(l: &Layout) -> Result<u8> {
+    let _lock = Lock::take(&l.lock_file())?;
+    let packages = added_packages(l)?.ok_or("this computer has no record of what it started with, so it cannot be reset this way")?;
+    println!("DiscoveryOS reset\n");
+    println!("This prepares a new system version without the {} packages added since installation,", packages.len());
+    println!("including their settings. Your home folder and app-store apps are not touched, and the");
+    println!("system as it is now stays available with 'discovery back'.\n");
+    if std::env::var_os("DISCOVERY_YES").is_none() {
+        print!("Type reset and press Enter to go ahead: ");
+        use std::io::Write;
+        std::io::stdout().flush()?;
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        if line.trim() != "reset" {
+            println!("Nothing was changed.");
+            return Ok(0);
+        }
+    }
+    let mut say = |m: &str| println!("\x1b[1m{m}\x1b[0m");
+    deploy::stage_reset(l, packages, &mut say)?;
+    println!("\nReady. Restart the computer to start using it. Until then nothing has changed.");
+    Ok(0)
+}
+
+// ------------------------------------------------------------------ switches
+
+fn unit_is(question: &str, unit: &str, answer: &str) -> bool {
+    util::run(&["systemctl", question, unit]).map(|o| o.out.trim() == answer).unwrap_or(false)
+}
+
+/// A setting that is simply on or off.
+fn switch(args: &[String], rest: &[String], name: &str, set: impl FnOnce(bool) -> Result<()>, get: impl FnOnce() -> Option<bool>) -> Result<u8> {
+    let on = match rest.first().map(|s| s.as_str()) {
+        None => {
+            match get() {
+                Some(true) => println!("{name}: on"),
+                Some(false) => println!("{name}: off"),
+                None => println!("{name}: not available on this computer"),
+            }
+            return Ok(0);
+        }
+        Some("on") => true,
+        Some("off") => false,
+        Some(other) => bail!("'{other}' is neither on nor off"),
+    };
+    as_root(args, || {
+        set(on)?;
+        println!("{name}: {}", if on { "on" } else { "off" });
+        Ok(0)
+    })
+}
+
+fn set_scheduler(on: bool) -> Result<()> {
+    if !Path::new("/usr/lib/systemd/system/scx_loader.service").exists() {
+        bail!("the scheduler is not installed on this computer");
+    }
+    util::run_ok(&["systemctl", if on { "enable" } else { "disable" }, "--now", "scx_loader.service"]).map(|_| ())
+}
+
+/// The health check's line about Power Saver on battery. Off is how a game
+/// handheld comes (5.32), so there it is nothing to look at. Ground Control
+/// has no switch for it, so the note names only the command.
+fn power_saver_check(on: bool, handheld: bool) -> Check {
+    if on {
+        Check::good("Power Saver switches on by itself on battery")
+    } else if handheld {
+        Check::good("Power Saver on battery is off, as it comes on a game handheld")
+    } else {
+        Check::note("Power Saver on battery is off", "Turn it back on with: discovery power-saver on")
+    }
+}
+
+fn set_power_saver(on: bool) -> Result<()> {
+    policy::set_power_saver_auto(Path::new("/"), on)?;
+    if on {
+        // Takes effect now if the computer is already on battery.
+        let _ = util::run(&["systemctl", "--no-block", "start", "discovery-power.service"]);
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ power report (build 5.12)
+
+fn sys(path: &Path, name: &str) -> Option<String> {
+    util::read_opt(&path.join(name)).map(|s| s.trim().to_string())
+}
+
+/// CPU time (user + system, in clock ticks) of every process, by pid.
+fn cpu_ticks() -> Vec<(u32, u64)> {
+    let Ok(rd) = std::fs::read_dir("/proc") else { return Vec::new() };
+    rd.flatten()
+        .filter_map(|e| {
+            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+            // The name is in brackets and may hold spaces: count fields after the last ')'.
+            let f: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+            Some((pid, f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?))
+        })
+        .collect()
+}
+
+/// A program's name as a person would know it.
+fn friendly_name(pid: u32) -> String {
+    let comm = util::read_opt(Path::new(&format!("/proc/{pid}/comm"))).unwrap_or_default().trim().to_string();
+    let cmd = util::read_opt(Path::new(&format!("/proc/{pid}/cmdline"))).unwrap_or_default();
+    let browser = if cmd.contains("zen") { "Zen" } else if cmd.contains("firefox") { "Firefox" } else { "the browser" };
+    match comm.as_str() {
+        "Isolated Web Co" | "Web Content" => format!("a tab in {browser}"),
+        "WebExtensions" => format!("extensions in {browser}"),
+        "RDD Process" | "Utility Process" => format!("video or sound in {browser}"),
+        "" => format!("process {pid}"),
+        _ => comm,
+    }
+}
+
+/// One line about the last sleep, from the key=value record the sleep hook writes.
+fn sleep_words(t: &str) -> Option<String> {
+    let get = |k: &str| t.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')?.trim().parse::<i64>().ok());
+    let secs = get("seconds").filter(|s| *s >= 60)?;
+    let (h, m) = (secs / 3600, secs % 3600 / 60);
+    let mut line = format!("Last sleep: {}", if h > 0 { format!("{h}h {m:02}m") } else { format!("{m} min") });
+    if let Some(deep) = get("deep_us") {
+        let pct = (deep as f64 / 1e6 / secs as f64 * 100.0).clamp(0.0, 100.0);
+        line += &format!(", {pct:.0}% of it in the deepest power state");
+        if pct < 50.0 {
+            line += &format!(" (low: something kept the laptop partly awake; a USB device or a busy app is the usual cause)");
+        }
+    }
+    if let Some(uwh) = get("used_uwh").filter(|u| *u > 0) {
+        line += &format!(", {:.1} Wh used ({:.2} W)", uwh as f64 / 1e6, uwh as f64 / 1e6 / (secs as f64 / 3600.0));
+    }
+    Some(line)
+}
+
+fn power_report() -> Result<u8> {
+    use std::collections::HashMap;
+    let before: HashMap<u32, u64> = cpu_ticks().into_iter().collect();
+    let started = std::time::Instant::now();
+    println!("DiscoveryOS power check (watching for 3 seconds)\n");
+
+    // Battery and charger.
+    let mut bat = None;
+    if let Ok(rd) = std::fs::read_dir("/sys/class/power_supply") {
+        for e in rd.flatten() {
+            let d = e.path();
+            if sys(&d, "type").as_deref() == Some("Battery") && sys(&d, "scope").as_deref() != Some("Device") {
+                bat = Some(d);
+            }
+        }
+    }
+    let on_battery = policy::on_battery();
+    match &bat {
+        Some(d) => {
+            let pct = sys(d, "capacity").unwrap_or_else(|| "?".into());
+            let w = policy::watts_from(sys(d, "power_now").as_deref(), sys(d, "current_now").as_deref(), sys(d, "voltage_now").as_deref());
+            if on_battery {
+                let mut line = format!("  On battery, {pct}%");
+                if let Some(w) = w.filter(|w| *w > 0.1) {
+                    line += &format!(", using {w:.1} W");
+                    let left = policy::watts_from(sys(d, "energy_now").as_deref(), sys(d, "charge_now").as_deref(), sys(d, "voltage_now").as_deref());
+                    if let Some(wh) = left {
+                        let h = wh / w;
+                        line += &format!(" (about {}h {:02}m left at this rate)", h as u64, ((h.fract()) * 60.0) as u64);
+                    }
+                }
+                println!("{line}");
+            } else {
+                println!("  Plugged in, battery at {pct}%");
+            }
+        }
+        None => println!("  No battery: this computer runs on mains power"),
+    }
+
+    // Power profile and the automatic switch.
+    let profile = util::run(&["powerprofilesctl", "get"]).ok().filter(|o| o.code == 0).map(|o| o.out.trim().to_string());
+    let profile_words = |p: &str| match p {
+        "power-saver" => "Power Saver",
+        "balanced" => "Balanced",
+        "performance" => "Performance",
+        _ => "unknown",
+    };
+    match profile.as_deref() {
+        Some(p) => println!("  Power profile: {}", profile_words(p)),
+        None => println!("  Power profile: not available (power-profiles-daemon is not running)"),
+    }
+    if bat.is_some() {
+        println!(
+            "  Power Saver on battery: {}",
+            if policy::power_saver_auto(Path::new("/")) { "on (switches by itself when unplugged)" } else { "off (turn on with: discovery power-saver on)" }
+        );
+    }
+    if let Some(ops) = util::read_opt(Path::new("/sys/kernel/sched_ext/root/ops")).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        println!("  CPU scheduler: {ops}");
+    }
+
+    // Screen.
+    if let Ok(rd) = std::fs::read_dir("/sys/class/backlight") {
+        if let Some(d) = rd.flatten().next().map(|e| e.path()) {
+            let (b, m) = (sys(&d, "brightness").and_then(|v| v.parse::<f64>().ok()), sys(&d, "max_brightness").and_then(|v| v.parse::<f64>().ok()));
+            if let (Some(b), Some(m)) = (b, m) {
+                let pct = (b / m * 100.0).round();
+                println!("  Screen brightness: {pct}%{}", if on_battery && pct > 60.0 { "  (the screen is the biggest user of power: lowering it helps most)" } else { "" });
+            }
+        }
+    }
+
+    // Memory.
+    if let Some(mi) = util::read_opt(Path::new("/proc/meminfo")) {
+        let kb = |k: &str| mi.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<f64>().ok());
+        if let (Some(t), Some(a)) = (kb("MemTotal:"), kb("MemAvailable:")) {
+            let mut line = format!("  Memory: {:.1} of {:.1} GB in use", (t - a) / 1048576.0, t / 1048576.0);
+            if let (Some(st), Some(sf)) = (kb("SwapTotal:"), kb("SwapFree:")) {
+                if st - sf > 1024.0 {
+                    line += &format!(", {:.1} GB more compressed in memory", (st - sf) / 1048576.0);
+                }
+            }
+            println!("{line}");
+        }
+    }
+
+    // Sound keeps the audio chip awake while anything is playing, even silence.
+    let mut playing = false;
+    if let Ok(cards) = std::fs::read_dir("/proc/asound") {
+        for c in cards.flatten().filter(|c| c.file_name().to_string_lossy().starts_with("card")) {
+            for pcm in std::fs::read_dir(c.path()).into_iter().flatten().flatten() {
+                for sub in std::fs::read_dir(pcm.path()).into_iter().flatten().flatten() {
+                    if sys(&sub.path(), "status").map(|s| s.contains("RUNNING")).unwrap_or(false) {
+                        playing = true;
+                    }
+                }
+            }
+        }
+    }
+    if playing {
+        println!("  Sound: something is playing or recording, so the sound chip stays awake");
+    }
+    let dma = util::run(&["journalctl", "-k", "-b", "-q", "-o", "cat", "--grep", "dma error"]).map(|o| o.out.lines().count()).unwrap_or(0);
+    if dma > 0 {
+        println!("  Sound driver: {dma} \"dma error\" message(s) since startup (a known kernel issue; harmless unless sound crackles)");
+    }
+
+    // A start that ended asleep (5.30): the laptop hung in sleep.
+    if let Some(tail) = util::run(&["journalctl", "-b", "-1", "-n", "80", "-q", "-o", "cat", "--no-pager"]).ok().filter(|o| o.code == 0) {
+        if health::missed_wake(&tail.out) {
+            println!("  The last start ended while asleep: the computer didn't wake up. Fix it with: sudo discovery fix sleep");
+        }
+    }
+    // The last sleep (written by /usr/lib/systemd/system-sleep/discovery-power, build 5.20).
+    if let Some(t) = util::read_opt(Path::new("/var/lib/discovery/last-sleep")) {
+        if let Some(line) = sleep_words(&t) {
+            println!("  {line}");
+        }
+    }
+
+    // Video in Zen plays on the graphics chip only with its runtime's codecs.
+    if util::have("flatpak") {
+        if let Some(rt) = util::run(&["flatpak", "info", "--system", "--show-runtime", "app.zen_browser.zen"]).ok().filter(|o| o.code == 0).map(|o| o.out.trim().to_string()) {
+            if let Some(branch) = rt.strip_prefix("org.freedesktop.Platform/").and_then(|r| r.rsplit('/').next()) {
+                let codecs = format!("org.freedesktop.Platform.codecs-extra//{branch}-extra");
+                let have = util::run(&["flatpak", "info", "--system", &codecs]).map(|o| o.code == 0).unwrap_or(false);
+                if !have {
+                    println!("  Zen's video codecs are missing, so some videos are decoded by the processor.");
+                    println!("    They are added by the next app update on mains power, or now: sudo flatpak install flathub {codecs}");
+                }
+            }
+        }
+    }
+
+    // Busiest programs.
+    let waited = std::time::Duration::from_secs(3).saturating_sub(started.elapsed());
+    std::thread::sleep(waited);
+    let secs = started.elapsed().as_secs_f64();
+    let hz = util::run(&["getconf", "CLK_TCK"]).ok().and_then(|o| o.out.trim().parse::<f64>().ok()).unwrap_or(100.0);
+    let mut busy: HashMap<String, f64> = HashMap::new();
+    for (pid, t) in cpu_ticks() {
+        let used = t.saturating_sub(*before.get(&pid).unwrap_or(&t)) as f64 / hz / secs * 100.0;
+        if used >= 1.0 {
+            *busy.entry(friendly_name(pid)).or_default() += used;
+        }
+    }
+    let mut busy: Vec<_> = busy.into_iter().collect();
+    busy.sort_by(|a, b| b.1.total_cmp(&a.1));
+    println!();
+    if busy.is_empty() {
+        println!("  Nothing is keeping the processor busy.");
+    } else {
+        println!("  Busiest right now (100% = one processor core):");
+        for (name, pct) in busy.iter().take(6) {
+            println!("    {pct:>5.0}%  {name}");
+        }
+        if busy.iter().any(|(n, p)| n.starts_with("a tab in") && *p >= 15.0) {
+            println!("\n  A busy browser tab is often a page that keeps animating or polling. Closing it,");
+            println!("  or reloading it, usually brings the processor back to rest.");
+        }
+    }
+    Ok(0)
+}
+
+fn fingerprint(args: &[String], rest: &[String]) -> Result<u8> {
+    let root = Path::new("/");
+    let is_on = || policy::FINGER_SERVICES.iter().any(|s| util::read_opt(&root.join("etc/pam.d").join(s)).map(|t| policy::fingerprint_is_on(&t)).unwrap_or(false));
+    let on = match rest.first().map(|s| s.as_str()) {
+        None => {
+            println!("Fingerprint sign-in: {}", if is_on() { "on" } else { "off" });
+            println!("Turn it on with: discovery fingerprint on");
+            return Ok(0);
+        }
+        Some("on") => true,
+        Some("off") => false,
+        Some(other) => bail!("'{other}' is neither on nor off"),
+    };
+    if on && !util::is_root() {
+        // Recording the finger is done as the person, before asking for administrator rights.
+        if !util::have("fprintd-enroll") {
+            bail!("fingerprint support is not installed on this computer");
+        }
+        let have = util::run(&["fprintd-list", &std::env::var("USER").unwrap_or_default()]).map(|o| o.out.contains("#")).unwrap_or(false);
+        if !have {
+            println!("First, record a fingerprint. Touch the reader each time it asks.\n");
+            if util::run_tty(&["fprintd-enroll"], &[])? != 0 {
+                bail!("no fingerprint was recorded (is there a reader in this computer?). Nothing was changed.");
+            }
+        }
+    }
+    as_root(args, || {
+        let changed = policy::set_fingerprint(root, on)?;
+        if on {
+            println!("Fingerprint sign-in is on for: {}.", changed.join(", "));
+            println!("Each prompt waits up to ten seconds for a finger, then asks for the password as before.");
+            println!("The drive unlock at startup still needs the password. Turn this off with: discovery fingerprint off");
+        } else {
+            println!("Fingerprint sign-in is off.");
+        }
+        Ok(0)
+    })
+}
+
+/// Build 5.2: computers that sign in once move to Discovery's own sign-in
+/// rules, so the desktop counts as a desktop and the lock button works.
+/// Only once those rules are in place; otherwise nothing changes.
+fn upgrade_sign_in_once() {
+    if !Path::new("/").join(policy::ONCE_SERVICE_FILE).is_file() {
+        return;
+    }
+    let file = Path::new("/").join(policy::GREETER_FILE);
+    let Some(new) = util::read_opt(&file).and_then(|t| policy::greeter_upgraded(&t)) else { return };
+    match util::write_atomic(&file, new.as_bytes(), 0o644) {
+        Ok(()) => util::log("sign-in once now registers the desktop as a Wayland session (the lock button works)"),
+        Err(e) => util::log(&format!("could not update the sign-in settings: {e}")),
+    }
+}
+
+/// discovery fix desktop-session: sign in through Discovery's rules again.
+fn fix_desktop_session() -> Result<u8> {
+    if !Path::new("/").join(policy::ONCE_SERVICE_FILE).is_file() {
+        bail!("Discovery's sign-in rules ({}) are missing; an upgrade brings them back", policy::ONCE_SERVICE_FILE);
+    }
+    let file = Path::new("/").join(policy::GREETER_FILE);
+    let text = std::fs::read_to_string(&file).map_err(|_| "the sign-in screen's settings were not found on this computer")?;
+    match policy::greeter_upgraded(&text) {
+        Some(new) => {
+            util::write_atomic(&file, new.as_bytes(), 0o644)?;
+            println!("Done. Restart the computer; the desktop then counts as a desktop and Lock Screen works.");
+        }
+        None if policy::signs_in_automatically(&text).is_some() => {
+            println!("The sign-in settings are already right. Restart the computer once; if Lock Screen still does nothing, run 'discovery doctor' again.");
+        }
+        None => println!("You sign in at the sign-in screen, which registers the desktop properly. Signing out and in again fixes it."),
+    }
+    Ok(0)
+}
+
+fn sign_in_once(args: &[String], rest: &[String]) -> Result<u8> {
+    let file = Path::new("/").join(policy::GREETER_FILE);
+    let text = std::fs::read_to_string(&file).map_err(|_| "the sign-in screen's settings were not found on this computer")?;
+    let now = policy::signs_in_automatically(&text);
+    let on = match rest.first().map(|s| s.as_str()) {
+        None => {
+            match now {
+                Some(u) => println!("Signing in once: on ({u} goes straight to the desktop after the drive is unlocked)"),
+                None => println!("Signing in once: off (you unlock the drive, then sign in)"),
+            }
+            return Ok(0);
+        }
+        Some("on") => true,
+        Some("off") => false,
+        Some(other) => bail!("'{other}' is neither on nor off"),
+    };
+    as_root(args, || {
+        let user = calling_user();
+        if on {
+            let Some(user) = user.as_deref() else { bail!("run this from your own account, not as root") };
+            // greetd uses these rules for the sign-in screen too; without them nothing would start.
+            if !Path::new("/").join(policy::ONCE_SERVICE_FILE).is_file() || !Path::new("/etc/pam.d/greetd").is_file() {
+                bail!("the sign-in rules this needs ({}) are missing, so nothing was changed. An upgrade brings them back", policy::ONCE_SERVICE_FILE);
+            }
+            let locked = std::fs::read_to_string("/etc/kernel/cmdline").map(|c| c.contains("rd.luks.name=")).unwrap_or(false);
+            if !locked {
+                bail!("the drive of this computer is not locked, so this would let anyone in without any password. Nothing was changed.");
+            }
+            util::write_atomic(&file, policy::greeter_with_auto_sign_in(&text, Some(user)).as_bytes(), 0o644)?;
+            println!("On. After the drive is unlocked, {user} goes straight to the desktop. The lock screen still asks for the password.");
+        } else {
+            util::write_atomic(&file, policy::greeter_with_auto_sign_in(&text, None).as_bytes(), 0o644)?;
+            println!("Off. You unlock the drive, then sign in.");
+        }
+        println!("It takes effect at the next restart.");
+        Ok(0)
+    })
+}
+
+fn secureboot(l: &Layout) -> Result<u8> {
+    println!("DiscoveryOS Secure Boot\n");
+    if !Path::new("/sys/firmware/efi/efivars").is_dir() {
+        bail!("this computer did not start in UEFI mode, so Secure Boot is not available");
+    }
+    if !util::have("sbctl") {
+        bail!("the Secure Boot tool is missing. Install it with: sudo pacman -S sbctl");
+    }
+    deploy::ensure_top(l)?;
+    deploy::ensure_esp(l)?;
+    let on = secure::secure_boot_on() == Some(true);
+    if secure::keys_exist() && secure::setup_mode() != Some(true) {
+        // Already set up: make sure nothing unsigned has crept in.
+        let n = secure::sign_everything(l)?;
+        println!("This computer's keys are in place and {n} startup files are signed.");
+        if on {
+            println!("Secure Boot is on.");
+        } else {
+            println!("Secure Boot itself is switched off in the firmware. Restart, open the firmware settings,");
+            println!("and turn Secure Boot on. Nothing else needs doing.");
+        }
+        let _ = std::fs::remove_file(l.state.join("wish-secureboot"));
+        return Ok(0);
+    }
+    if secure::setup_mode() != Some(true) {
+        println!("The firmware has to be put in \"setup mode\" first, so that it accepts this computer's own keys:\n");
+        println!("  1. Restart and open the firmware settings (often F2, Del or F12 while it starts;");
+        println!("     or run: systemctl reboot --firmware-setup).");
+        println!("  2. Find the Secure Boot page and choose the option called \"Erase all Secure Boot keys\",");
+        println!("     \"Reset to setup mode\" or similar. Save and start DiscoveryOS again.");
+        println!("  3. Run this command again: discovery secureboot\n");
+        println!("Nothing was changed.");
+        return Ok(1);
+    }
+    let mut say = |m: &str| println!("\x1b[1m{m}\x1b[0m");
+    let n = secure::enroll(l, &mut say)?;
+    let _ = std::fs::remove_file(l.state.join("wish-secureboot"));
+    println!("\nDone: {n} startup files are signed, and every update will sign its own from now on.");
+    println!("Restart the computer. Most firmware turns Secure Boot on by itself after this; if 'discovery doctor'");
+    println!("still says it is off, turn it on in the firmware settings.");
+    println!("\nGood to know:");
+    println!("  - A firmware (BIOS) update can erase the keys. If the computer then refuses to start DiscoveryOS,");
+    println!("    turn Secure Boot off in the firmware, start, and run 'discovery secureboot' again.");
+    println!("  - The DiscoveryOS USB stick is not signed with these keys: turn Secure Boot off to start from it.");
+    println!("  - A firmware password stops someone simply switching Secure Boot off.");
+    Ok(0)
+}
+
+fn ask_secret(prompt: &str) -> Result<String> {
+    let o = util::run(&["systemd-ask-password", "--timeout=0", prompt])?;
+    if o.code != 0 {
+        bail!("nothing was typed");
+    }
+    Ok(o.out.trim_end_matches('\n').to_string())
+}
+
+fn pin_unlock(l: &Layout, rest: &[String]) -> Result<u8> {
+    let cl_path = Path::new("/etc/kernel/cmdline");
+    let cmdline = std::fs::read_to_string(cl_path)?;
+    let Some(device) = secure::locked_device(&cmdline) else { bail!("the drive of this computer is not locked, so there is nothing to unlock with a PIN") };
+    let is_on = cmdline.contains("tpm2-device=auto");
+    let on = match rest.first().map(|s| s.as_str()) {
+        None => {
+            println!("PIN unlock: {}", if is_on { "on" } else { "off" });
+            return Ok(0);
+        }
+        Some("on") => true,
+        Some("off") => false,
+        Some(other) => bail!("'{other}' is neither on nor off"),
+    };
+    let _lock = Lock::take(&l.lock_file())?;
+    if State::load(l).staged.is_some() {
+        bail!("an update is waiting for a restart. Restart first, then run this again.");
+    }
+    if on {
+        if !secure::tpm_present() {
+            bail!("this computer has no security chip (TPM 2.0), so PIN unlock is not available");
+        }
+        if secure::secure_boot_on() != Some(true) {
+            bail!("PIN unlock relies on Secure Boot, which is off. Run 'discovery secureboot' first, restart, then run this again.");
+        }
+        println!("The PIN is a second, shorter way to unlock the drive at startup. The security chip limits");
+        println!("wrong guesses. Your password keeps working, and is asked for if the chip ever refuses.\n");
+        let password = ask_secret("Your current drive password:")?;
+        let pin = ask_secret("New PIN (6 or more digits or letters):")?;
+        if pin.chars().count() < 6 {
+            bail!("the PIN needs at least 6 characters. Nothing was changed.");
+        }
+        if pin != ask_secret("The PIN again:")? {
+            bail!("the two PINs were not the same. Nothing was changed.");
+        }
+        secure::enroll_pin(&device, &password, &pin)?;
+    } else {
+        secure::remove_pin(&device)?;
+    }
+    util::write_atomic(cl_path, bootcfg::set_luks_option(&cmdline, "tpm2-device=auto", on)?.as_bytes(), 0o644)?;
+    println!("Rebuilding the startup image");
+    if util::run_tty(&["mkinitcpio", "-P"], &[])? != 0 {
+        // Put the settings back; the drive keeps both ways of unlocking, which is harmless.
+        util::write_atomic(cl_path, cmdline.as_bytes(), 0o644)?;
+        bail!("the startup image could not be rebuilt, so startup was left as it was");
+    }
+    let _ = std::fs::remove_file(l.state.join("wish-pin"));
+    println!("\nPIN unlock is {}. It takes effect at the next restart.", if on { "on" } else { "off" });
+    Ok(0)
+}
+
+fn cleanup(l: &Layout, rest: &[String]) -> Result<u8> {
+    let _lock = Lock::take(&l.lock_file())?;
+    if rest.first().map(|s| s.as_str()) == Some("--after-boot") {
+        upgrade_sign_in_once();
+        // Only tidy up once the running version has proven itself.
+        let booted = deploy::booted_id()?;
+        let unproven = deploy::entries(l).iter().any(|e| e.id == booted && e.tries_left.is_some());
+        if unproven {
+            return Ok(0);
+        }
+        deploy::after_good_boot(l)?;
+        // This start's copy of the settings may be offered by 'undo settings' now.
+        let versions: Vec<String> = std::fs::read_dir(l.sys_dir()).map(|d| d.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
+        settings::start_was_good(l, &booted, &versions);
+        // Recovery in the startup menu starts the version that just proved itself.
+        if let Err(e) = recovery::write_entry(l) {
+            util::log(&format!("could not write the recovery entry: {e}"));
+        }
+        return Ok(0);
+    }
+    deploy::ensure_top(l)?;
+    let removed = deploy::prune(l, KEEP_OTHERS)?;
+    if removed.is_empty() {
+        println!("Nothing to remove.");
+    }
+    for id in removed {
+        println!("Removed the version from {}.", deploy::id_when(&id));
+    }
+    Ok(0)
+}
+
+fn finalize(l: &Layout) -> Result<u8> {
+    let _lock = Lock::take(&l.lock_file())?;
+    if let Some(id) = deploy::finalize(l)? {
+        util::log(&format!("update {id} will start at the next boot"));
+    }
+    Ok(0)
+}
+
+fn publish(l: &Layout) -> Result<u8> {
+    if let Some(p) = deploy::publish_in_place(l)? {
+        println!("DiscoveryOS: startup image updated ({})", p.display());
+    }
+    Ok(0)
+}
+
+/// What the package manager was asked to do, for the undo list.
+fn parent_command() -> String {
+    let ppid = std::os::unix::process::parent_id();
+    let raw = std::fs::read(format!("/proc/{ppid}/cmdline")).unwrap_or_default();
+    let words: Vec<String> = raw.split(|b| *b == 0).filter(|w| !w.is_empty()).map(|w| String::from_utf8_lossy(w).to_string()).collect();
+    let text = words.join(" ");
+    let text = text.rsplit('/').next().map(|t| t.to_string()).filter(|t| t.starts_with("pacman")).unwrap_or(text);
+    if text.is_empty() { "a package change".to_string() } else { text.chars().take(160).collect() }
+}
+
+/// Package-manager hook. Before a change: refuse it while an update waits,
+/// otherwise take a copy of the system so the change can be undone. After
+/// a change (--after): note how the package manager left the settings.
+fn guard(l: &Layout, rest: &[String]) -> Result<u8> {
+    if std::env::var_os("DISCOVERY_STAGING").is_some() || std::env::var_os("DISCOVERY_INSTALLING").is_some() {
+        return Ok(0);
+    }
+    if deploy::booted_id().is_err() {
+        return Ok(0);
+    }
+    if rest.first().map(|s| s.as_str()) == Some("--after") {
+        if let Err(e) = undo::after_change(l) {
+            util::log(&format!("undo: could not note the settings after the change: {e}"));
+        }
+        return Ok(0);
+    }
+    if State::load(l).staged.is_some() {
+        eprintln!();
+        eprintln!("A new system version is waiting for a restart. Packages installed now would be missing after it.");
+        eprintln!("Restart first, or run 'discovery update --cancel' to drop the waiting version.");
+        eprintln!();
+        return Ok(1);
+    }
+    // The copy is a convenience: failing to take it never blocks the change.
+    let what = std::env::var("DISCOVERY_WHAT").unwrap_or_else(|_| parent_command());
+    match undo::take(l, &what) {
+        Ok(_) => eprintln!("DiscoveryOS: saved a copy of the system first ('discovery undo' returns to it)."),
+        Err(e) => {
+            util::log(&format!("undo: no copy was taken before '{what}': {e}"));
+            eprintln!("DiscoveryOS: could not save an undo copy ({e}). Continuing.");
+        }
+    }
+    Ok(0)
+}
+
+// ------------------------------------------------------------------ boot check
+
+fn unit_prop(unit: &str, prop: &str) -> String {
+    util::run(&["systemctl", "show", "-p", prop, "--value", unit]).map(|o| o.out.trim().to_string()).unwrap_or_default()
+}
+
+/// Decide whether this start counts as good. A failure leaves the boot
+/// loader's attempt counter running, so a broken update is abandoned after
+/// three tries and the previous version starts instead.
+fn health() -> Result<u8> {
+    let target = util::run(&["systemctl", "get-default"]).map(|o| o.out.trim().to_string()).unwrap_or_default();
+    let dm = "display-manager.service";
+    // Only a target that was actually read and is not the desktop counts as
+    // "no desktop expected"; a query that failed is checked like a desktop.
+    if !target.is_empty() && target != "graphical.target" {
+        return Ok(0); // no desktop expected; reaching this point is good enough
+    }
+    if unit_prop(dm, "LoadState") != "loaded" {
+        eprintln!("discovery health: a desktop is expected but there is no sign-in screen");
+        return Ok(1);
+    }
+    let mut waited = 0;
+    while unit_prop(dm, "ActiveState") != "active" {
+        if waited >= 120 {
+            eprintln!("discovery health: the sign-in screen did not start");
+            return Ok(1);
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        waited += 2;
+    }
+    let restarts = unit_prop(dm, "NRestarts");
+    std::thread::sleep(Duration::from_secs(20));
+    if unit_prop(dm, "ActiveState") != "active" || unit_prop(dm, "NRestarts") != restarts {
+        eprintln!("discovery health: the sign-in screen keeps restarting");
+        return Ok(1);
+    }
+    Ok(0)
+}
+
+// ------------------------------------------------------------------ file history
+
+fn home_path(arg: &str) -> Result<PathBuf> {
+    let p = Path::new(arg);
+    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir()?.join(p) };
+    // Remove "." and ".." without touching the disk (the file may no longer exist).
+    let mut out = PathBuf::new();
+    for c in abs.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    if !out.starts_with("/home") {
+        bail!("file history covers your home folder only");
+    }
+    Ok(out)
+}
+
+fn history(l: &Layout, rest: &[String]) -> Result<u8> {
+    let Some(arg) = rest.first() else { bail!("which file? For example: discovery history Documents/notes.md") };
+    let path = home_path(arg)?;
+    let versions = homesnap::versions_of(l, &path)?;
+    if versions.is_empty() {
+        println!("No earlier copies of {} were found. Copies are taken every hour and kept for a week.", path.display());
+        return Ok(0);
+    }
+    println!("Earlier copies of {}:\n", path.display());
+    for (n, (t, p)) in versions.iter().enumerate() {
+        let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        println!("  {:>2}. {}   {}", n + 1, util::fmt_time(*t, "%a %-d %b, %H:%M", true), util::human_size(size));
+    }
+    println!("\nTo bring one back: discovery restore {arg}");
+    Ok(0)
+}
+
+fn restore(l: &Layout, rest: &[String]) -> Result<u8> {
+    let Some(arg) = rest.first() else { bail!("which file? For example: discovery restore Documents/notes.md") };
+    let path = home_path(arg)?;
+    let versions = homesnap::versions_of(l, &path)?;
+    if versions.is_empty() {
+        println!("No earlier copies of {} were found.", path.display());
+        return Ok(1);
+    }
+    let pick = match rest.get(1).and_then(|s| s.parse::<usize>().ok()) {
+        Some(n) => n,
+        None => {
+            for (n, (t, _)) in versions.iter().enumerate() {
+                println!("  {:>2}. {}", n + 1, util::fmt_time(*t, "%a %-d %b, %H:%M", true));
+            }
+            print!("\nWhich copy? Type its number and press Enter: ");
+            use std::io::Write;
+            std::io::stdout().flush()?;
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            line.trim().parse::<usize>().map_err(|_| "that was not a number; nothing was changed")?
+        }
+    };
+    let Some((t, src)) = versions.get(pick.wrapping_sub(1)) else { bail!("there is no copy number {pick}") };
+    // Never overwrite: the restored copy gets its own name next to the original.
+    let stamp = util::fmt_time(*t, "%Y-%m-%d %H%M", true);
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && src.is_file() => (s.to_string(), format!(".{e}")),
+        _ => (name.to_string(), String::new()),
+    };
+    let dest = path.with_file_name(format!("{stem} (from {stamp}){ext}"));
+    if dest.exists() {
+        bail!("{} already exists", dest.display());
+    }
+    util::run_ok(&["cp", "-a", "--reflink=auto", "--", util::path_str(src), util::path_str(&dest)])?;
+    println!("Restored as {}", dest.display());
+    Ok(0)
+}
+
+// ------------------------------------------------------------------ unlock screen
+
+fn unlock_screen(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
+    let root = Path::new("/");
+    let Some(want) = rest.first() else {
+        let now = unlock::current(root).unwrap_or_default();
+        println!("Unlock screen designs:\n");
+        for (short, folder, about) in unlock::DESIGNS {
+            if !unlock::is_ours(&root.join(unlock::THEMES_DIR).join(folder)) {
+                continue;
+            }
+            let mark = if *folder == now { "in use" } else { "" };
+            println!("  {:<9} {:<52} {}", short, about, mark);
+        }
+        println!("\nTo change it: discovery unlock-screen NAME   (takes effect at the next restart)");
+        return Ok(0);
+    };
+    as_root(args, || {
+        let before = unlock::current(root);
+        let staged = State::load(l).staged;
+        // Startup images built since 5.6 hold every design: a small file on the
+        // boot partition picks one, so the change takes a second.
+        let quick = unlock::image_can_switch(root) && util::is_mountpoint(&l.esp);
+        if !quick && staged.is_some() {
+            // A waiting update has its own startup image, made with the old design;
+            // changing only this one would leave the setting and the screen apart.
+            bail!("an update is waiting for a restart. Restart first, then pick the design again. Nothing was changed.");
+        }
+        unlock::set(root, want)?;
+        if quick {
+            // The waiting version (if any) follows the same file; its setting
+            // is changed too, so its later rebuilds keep the design.
+            if let Some(id) = &staged {
+                if deploy::ensure_top(l).is_ok() {
+                    let _ = unlock::set(&l.version_root(id), want);
+                }
+            }
+            if let Err(e) = unlock::pick_at_startup(&l.esp, want) {
+                if let Some(old) = before.as_deref().and_then(unlock::short_for) {
+                    let _ = unlock::set(root, old);
+                }
+                bail!("the choice could not be saved on the boot partition ({e}), so the unlock screen was left as it was");
+            }
+            println!("Done. You will see the '{want}' design the next time the computer starts.");
+            return Ok(0);
+        }
+        println!("Rebuilding the startup image with the '{want}' design");
+        let code = util::run_tty(&["mkinitcpio", "-P"], &[])?;
+        if code != 0 {
+            // Put the old choice back so the setting matches what will actually start.
+            if let Some(old) = before.as_deref().and_then(unlock::short_for) {
+                let _ = unlock::set(root, old);
+            }
+            bail!("the startup image could not be rebuilt, so the unlock screen was left as it was");
+        }
+        // A file left from a quicker switch would otherwise override this choice.
+        let _ = unlock::pick_at_startup(&l.esp, want);
+        println!("\nDone. You will see it the next time the computer starts.");
+        Ok(0)
+    })
+}
+
+// ------------------------------------------------------------------ apps set-up
+
+/// Download what was just added now, and keep retrying every 10 minutes
+/// until it is done (the timer stops itself after that).
+fn start_setup() {
+    let _ = util::run(&["systemctl", "start", "--no-block", "discovery-setup.service"]);
+    let _ = util::run(&["systemctl", "start", "--no-block", "discovery-setup.timer"]);
+}
+
+fn apps(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
+    match rest.first().map(|s| s.as_str()) {
+        Some("--run") => internal(l, || {
+            let _lock = Lock::take(&l.run.join("setup.lock"))?;
+            let s = setup::run_queue(l)?;
+            util::log(&format!("apps set-up: {} ({} of {})", s.state, s.done, s.total));
+            // Nothing left that another try could finish: the retry timer stops,
+            // so it doesn't wake the computer every 10 minutes (build 5.20).
+            // Adding apps or 'discovery apps --retry' starts it again.
+            if s.state != "waiting" {
+                let _ = util::run(&["systemctl", "--no-block", "stop", "discovery-setup.timer"]);
+            }
+            Ok(0)
+        }),
+        Some("--retry") => as_root(args, || {
+            if setup::queue_file(l).exists() {
+                setup::edit_queue(l, |q| {
+                    for j in q.jobs.iter_mut().filter(|j| !j.done) {
+                        j.attempts = 0;
+                    }
+                    Ok(())
+                })?;
+            }
+            start_setup();
+            println!("Trying again in the background. 'discovery apps' shows how it is going.");
+            Ok(0)
+        }),
+        Some("--add") => as_root(args, || {
+            // discovery apps --add app/vlc games/heroic ...
+            let c = Catalog::load();
+            let wanted: Vec<String> = rest[1..].to_vec();
+            let app_ids: Vec<String> = wanted.iter().filter_map(|w| w.strip_prefix("app/")).map(|s| s.to_string()).collect();
+            let part_ids: Vec<String> = wanted.iter().filter(|w| !w.starts_with("app/")).cloned().collect();
+            // Every name must be known, or nothing is added: a typo is never
+            // silently dropped.
+            let unknown: Vec<&String> = wanted
+                .iter()
+                .filter(|w| {
+                    let (a, p): (Vec<String>, Vec<String>) = match w.strip_prefix("app/") {
+                        Some(id) => (vec![id.to_string()], vec![]),
+                        None => (vec![], vec![w.to_string()]),
+                    };
+                    !c.queue("", &a, &p).jobs.iter().any(|j| !j.id.starts_with("always/"))
+                })
+                .collect();
+            if wanted.is_empty() || !unknown.is_empty() {
+                let names: Vec<&str> = unknown.iter().map(|s| s.as_str()).collect();
+                bail!("not known: {}. Nothing was added. Names look like app/vlc or games/heroic.", if names.is_empty() { "(no names given)".to_string() } else { names.join(", ") });
+            }
+            setup::edit_queue(l, |q| {
+                if q.user.is_empty() {
+                    q.user = std::env::var("SUDO_USER").unwrap_or_default();
+                }
+                let mut add = c.queue(&q.user, &app_ids, &part_ids);
+                add.jobs.retain(|j| !j.id.starts_with("always/"));
+                q.merge(add);
+                Ok(())
+            })?;
+            start_setup();
+            println!("Added. They download in the background.");
+            Ok(0)
+        }),
+        _ => {
+            let Some(q) = Queue::load(&setup::queue_file(l)) else {
+                println!("Nothing is waiting to be set up.");
+                return Ok(0);
+            };
+            for j in &q.jobs {
+                let mark = if j.done {
+                    "ready"
+                } else if j.attempts >= setup::MAX_ATTEMPTS {
+                    "could not be set up"
+                } else {
+                    "waiting"
+                };
+                println!("  {:<34} {}", j.name, mark);
+                if let (false, Some(e)) = (j.done, &j.error) {
+                    println!("      {e}");
+                }
+            }
+            if q.jobs.iter().any(|j| !j.done && j.attempts >= setup::MAX_ATTEMPTS) {
+                println!("\nTo try the failed ones again: discovery apps --retry");
+            } else if q.pending() > 0 {
+                println!("\nThese download by themselves when the computer is online.");
+            }
+            Ok(0)
+        }
+    }
+}
+
+// ------------------------------------------------------------------ notifications
+
+fn send_note(title: &str, body: &str) -> bool {
+    util::run(&["notify-send", "-a", "DiscoveryOS", "-i", "system-software-update", title, body]).map(|o| o.code == 0).unwrap_or(false)
+}
+
+fn marker_path(key: &str) -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("discovery")
+        .join(key.replace('/', "_"))
+}
+fn marker_exists(key: &str) -> bool {
+    marker_path(key).exists()
+}
+fn set_marker(key: &str) {
+    let m = marker_path(key);
+    if let Some(d) = m.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(m, b"");
+}
+
+/// Show a notice once. It only counts as shown when the desktop accepted it,
+/// so a notice that could not be shown is tried again next time.
+fn note_once(key: &str, title: &str, body: &str) {
+    if marker_exists(key) {
+        return;
+    }
+    if send_note(title, body) {
+        set_marker(key);
+    }
+}
+
+/// A short name for one set of apps to set up, so a later batch gets its own notices.
+fn batch_key(l: &Layout) -> String {
+    let mut ids: Vec<String> = Queue::load(&setup::queue_file(l)).map(|q| q.jobs.into_iter().map(|j| j.id).collect()).unwrap_or_default();
+    ids.sort();
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in ids.join(" ").bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Runs in the desktop session: tells the person about app set-up and updates.
+fn notify(l: &Layout) -> Result<u8> {
+    // Android apps stay out of the app list unless picked (5.28).
+    if util::have("waydroid") {
+        if let Ok(home) = home_dir() {
+            android::tidy_launchers(&home, Path::new("/usr/share/applications"));
+        }
+    }
+    // Zen's shorter right-click menu, once per account (5.15). Tried again
+    // until Zen has a profile; 'discovery zen-menu full' undoes it for good.
+    if !marker_exists("zen-menu") {
+        if let (Ok(home), Ok(block)) = (home_dir(), std::fs::read_to_string(discovery_core::zen::MENU_CSS)) {
+            if !discovery_core::zen::profiles(&home).is_empty() && discovery_core::zen::set_short_menu(&home, true, &block).is_ok() {
+                set_marker("zen-menu");
+            }
+        }
+    }
+    // Discovery's Zen settings into every Zen profile (5.26): Zen's Flatpak
+    // does not always read the system defaults, and may make its own profile
+    // instead of the one new accounts start with. Each setting goes in once
+    // and never over one the person chose. Only for accounts that started
+    // with them (the marker comes from skel), so upgraded computers keep
+    // their own Zen look.
+    if let (true, Ok(home)) = (marker_exists("zen-defaults"), home_dir()) {
+        discovery_core::zen::apply_defaults(&home, Path::new(discovery_core::zen::DEFAULTS_JS));
+    }
+    // After an upgrade that brought the Discovery icons, use them (once per account).
+    if let Ok(home) = home_dir() {
+        if discovery_core::icons::first_time_default(&home, Path::new("/")) {
+            note_once("icons-discovery", "Discovery's own icons are on", "Prefer COSMIC's? Ground Control \u{203a} Settings \u{203a} Icons switches back.");
+        }
+        discovery_core::icons::cursor_first_time(&home, Path::new("/"));
+        // Shorter app names ("Settings", not "COSMIC Settings"), kept in step
+        // with the apps' own desktop files (5.26).
+        let _ = discovery_core::names::apply_default(&home);
+        // An icon set that is no longer here (Borealis after 5.19): back to Starlight.
+        if discovery_core::icons::fix_missing(&home, Path::new("/")) {
+            discovery_core::icons::refresh_desktop();
+            note_once("icons-missing-519", "Your icons are Starlight again", "The icon set you used is no longer on this computer. Ground Control \u{203a} Personalization has the others, and can add one you download.");
+        }
+    }
+    let st = State::load(l);
+    if let Some(r) = deploy::rollback(l).filter(|r| !r.answered) {
+        note_once(
+            &format!("failed-{}", r.failed),
+            "An update did not start, so your computer went back",
+            "Nothing was lost. Ground Control shows what to do next.",
+        );
+        // Open Ground Control once for it, so the next step is right there.
+        if !marker_exists(&format!("rollback-open-{}", r.failed)) {
+            let opened = std::process::Command::new("discovery-installer").arg("--welcome").spawn().is_ok();
+            if opened {
+                set_marker(&format!("rollback-open-{}", r.failed));
+            }
+        }
+    }
+    match &st.staged {
+        Some(id) => note_once(&format!("ready-{id}"), "An update is ready", "Restart when it suits you to start using it. Nothing changes until then."),
+        None => {
+            // Updates normally prepare themselves each week. Speak up only when
+            // that has not happened for a while (for example on a phone hotspot).
+            if let Some(pin) = deploy::read_pin(Path::new("/")) {
+                let ready = Day::from_unix(util::now_unix()).minus(deploy::DELAY_DAYS);
+                let week = ready.to_days().div_euclid(7);
+                if ready.to_days() - pin.to_days() >= 14 {
+                    note_once(
+                        &format!("update-week-{week}"),
+                        "No updates for two weeks",
+                        "When you are online, open Ground Control and choose Updates. It works on any connection.",
+                    );
+                }
+            }
+        }
+    }
+    // Things chosen in the installer that can only be finished on the installed system.
+    if l.state.join("wish-secureboot").exists() {
+        note_once("wish-secureboot", "Finish turning on Secure Boot", "Open a terminal and type: discovery secureboot");
+    }
+    if l.state.join("wish-pin").exists() {
+        note_once("wish-pin", "Finish setting up PIN unlock", "Once Secure Boot is on, open a terminal and type: discovery pin-unlock on");
+    }
+    // Follow the app set-up until it settles (at most about two hours).
+    let mut last = String::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2 * 3600);
+    while std::time::Instant::now() < deadline {
+        let Some(s) = setup::Status::load(l) else { break };
+        if s.state != last {
+            let batch = batch_key(l);
+            match s.state.as_str() {
+                "working" if last.is_empty() || last == "waiting" => note_once(
+                    &format!("setup-started-{batch}"),
+                    "Setting up your apps",
+                    "They download in the background. You can keep using the computer.",
+                ),
+                "done" => {
+                    note_once(&format!("setup-done-{batch}"), "Your apps are ready", "Everything you picked has been installed.");
+                    break;
+                }
+                "attention" => {
+                    note_once(
+                        &format!("setup-attention-{batch}-{}", s.failed.join("_").replace(' ', "")),
+                        "Some apps could not be installed",
+                        &format!("{}. Open a terminal and type: discovery apps", s.failed.join(", ")),
+                    );
+                    break;
+                }
+                _ => {}
+            }
+            last = s.state.clone();
+        }
+        // While offline nothing changes quickly, so look less often.
+        std::thread::sleep(Duration::from_secs(if s.state == "waiting" { 60 } else { 10 }));
+    }
+    Ok(0)
+}
+
+// ------------------------------------------------------------------ doctor
+
+fn doctor(l: &Layout, rest: &[String]) -> Result<u8> {
+    let save_only = rest.iter().any(|a| a == "--save");
+    if !util::is_root() {
+        if save_only {
+            bail!("this is run by the system and needs administrator rights");
+        }
+        return as_root(&["doctor".to_string()], || doctor(l, &[]));
+    }
+    // A pacman run that stopped half-way never reaches its lock hook; the
+    // regular check locks the system files again (never while pacman runs).
+    readonly::relock();
+    let checks = match doctor_checks(l) {
+        Ok(c) => c,
+        Err(e) => vec![Check::problem("The check could not finish", e.to_string())],
+    };
+    let report = Report { when: util::now_unix(), checks };
+    if let Err(e) = report.save(l) {
+        util::log(&format!("could not save the health check: {e}"));
+    }
+    if save_only {
+        return Ok(0);
+    }
+    println!("DiscoveryOS check\n");
+    for c in &report.checks {
+        let mark = match c.level {
+            Level::Good => "\x1b[32mok  \x1b[0m",
+            Level::Note => "\x1b[33mnote\x1b[0m",
+            Level::Problem => "\x1b[31mFIX \x1b[0m",
+        };
+        println!("  {mark} {}", c.title);
+        if c.level != Level::Good && !c.detail.is_empty() {
+            println!("       {}", c.detail);
+        }
+        if let Some(f) = &c.fix {
+            println!("       Fix it with: discovery fix {f}");
+        }
+    }
+    println!();
+    let problems = report.problems();
+    if problems == 0 {
+        println!("Everything is in order.");
+    } else {
+        println!("{problems} thing(s) need attention. Details are in {}/discovery.log", l.logdir.display());
+    }
+    Ok(if problems == 0 { 0 } else { 1 })
+}
+
+/// Every line of the health check, in plain words.
+fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
+    let mut out: Vec<Check> = Vec::new();
+    let booted = deploy::booted_id()?;
+    deploy::ensure_top(l)?;
+    out.push(Check::good(format!("Running the system version from {}", deploy::id_when(&booted))));
+
+    // Updates.
+    let st = State::load(l);
+    let pin = deploy::read_pin(&l.version_root(&booted));
+    out.push(match pin {
+        Some(d) => Check::good(format!("Packages are from {}", day_words(d))),
+        None => Check::problem("The package date of this system is missing", "Updates cannot tell which packages to use. 'discovery update' writes it again."),
+    });
+    if let Some(s) = &st.staged {
+        out.push(Check::note(format!("An update ({}) is ready", deploy::id_when(s)), "Restart the computer to start using it."));
+    }
+    if let Some(r) = deploy::rollback_of(&st, &deploy::entries(l), &booted).filter(|r| !r.answered) {
+        out.push(Check::note(
+            format!("The update from {} did not start, so the computer went back", deploy::id_when(&r.failed)),
+            "Nothing was lost. Open Ground Control to choose what to do next (or: discovery failed-update).",
+        ));
+    }
+    let timer = unit_is("is-active", "discovery-auto-update.timer", "active");
+    let hotspot = policy::hotspot_updates(Path::new("/"));
+    out.push(Check::either(
+        timer,
+        format!("Updates are working: they prepare themselves each week{}", if hotspot { ", also over a phone hotspot" } else { ", except over a phone hotspot" }),
+        "Weekly background updates are not scheduled",
+        "Updating by hand with 'discovery update' still works. Restarting usually puts the schedule back.",
+    ));
+
+    // Read-only system files.
+    if readonly::wanted() {
+        out.push(if readonly::root_is_ro() || (readonly::held_here() && !readonly::unlocked_until_restart()) {
+            Check::good("System files are read-only; only updates and pacman change them")
+        } else if readonly::unlocked_until_restart() {
+            Check::note("System files are unlocked by hand until the next restart", "Restarting locks them again.")
+        } else {
+            Check::note("System files are writable right now", "A change may still be running. Restarting locks them again; 'discovery read-only' says more.")
+        });
+    }
+
+    // The startup partition is locked too (build 5.28).
+    if readonly::wanted() && util::is_mountpoint(&l.esp) && !readonly::unlocked_until_restart() {
+        // A marker left behind by a firmware updater that is no longer running.
+        if readonly::esp_holders().iter().any(|h| h == "fwupd") && !unit_is("is-active", "fwupd.service", "active") && !unit_is("is-active", "fwupd.service", "activating") {
+            readonly::release_esp("fwupd");
+        }
+        out.push(if readonly::esp_is_ro() || readonly::held_here() {
+            Check::good("The startup partition is locked against accidental changes")
+        } else if !readonly::esp_holders().is_empty() {
+            Check::good("The startup partition is open while the firmware updater runs")
+        } else {
+            Check::note("The startup partition is writable right now", "It locks a little after the computer starts, once the start has been recorded. Restarting locks it again.")
+        });
+    }
+
+    // AppArmor (build 5.1).
+    if apparmor::wanted() && Path::new("/usr/bin/apparmor_parser").exists() {
+        out.push(match apparmor::status() {
+            Some(s) => Check::good(format!("AppArmor guards {} network service(s) and watches {} other programs", s.enforce, s.complain)),
+            None => Check::note("AppArmor is installed but not on yet", "It turns on with the next update, in a new version the computer can go back from. 'sudo discovery update' does it now."),
+        });
+    }
+
+    // Starting up.
+    let esp_ok = util::is_mountpoint(&l.esp);
+    out.push(Check::either(esp_ok, "The startup partition is in place", "The startup partition is not mounted", format!("It belongs at {}. Restarting usually fixes this.", l.esp.display())));
+    if esp_ok {
+        let free = util::free_bytes(&l.esp).unwrap_or(0);
+        if free <= (300 << 20) {
+            out.push(Check::problem(format!("The startup partition is nearly full ({} free)", util::human_size(free)), "'sudo discovery cleanup' removes versions that are no longer needed."));
+        }
+    }
+    let ents = deploy::entries(l);
+    let ids = deploy::list_ids(l);
+    if !ents.iter().any(|e| e.id == booted && !e.staged) {
+        out.push(Check::problem("The running version has no startup image", "Use Repair mode on the USB stick to put the startup menu back."));
+    }
+    for id in &ids {
+        if !ents.iter().any(|e| &e.id == id) {
+            out.push(Check::note(format!("Version {} has no startup image", deploy::id_when(id)), "'sudo discovery cleanup' removes it."));
+        }
+    }
+    for e in &ents {
+        if !ids.contains(&e.id) {
+            out.push(Check::note(format!("A startup image has no system version ({})", e.file.display()), "'sudo discovery cleanup' removes it."));
+        }
+        if e.failed() {
+            out.push(Check::note(format!("The version from {} did not start, so it was set aside", deploy::id_when(&e.id)), "The computer went back to the version before it by itself. Nothing needs doing."));
+        }
+    }
+    let loader = util::run(&["bootctl", "--esp-path", util::path_str(&l.esp), "is-installed"]).map(|o| o.code == 0).unwrap_or(false);
+    out.push(Check::either(loader, "The boot loader is installed", "The boot loader is missing", "Use Repair mode on the USB stick to put it back."));
+    if Path::new("/sys/firmware/efi/efivars").is_dir() && util::have("efibootmgr") {
+        if let Ok(o) = util::run(&["efibootmgr"]) {
+            if o.code == 0 && !has_boot_entry(&o.out) {
+                out.push(Check::problem("\"DiscoveryOS\" is missing from the computer's startup menu", "The computer may start something else, or need the drive picked by hand.").with_fix("boot-entry"));
+            }
+        }
+    }
+    if recovery::target_efi(l).is_some() {
+        out.push(if recovery::entry_ok(l) {
+            Check::good("Recovery is in the startup menu")
+        } else {
+            Check::note("Recovery is not in the startup menu yet", "It is added after the next good startup, or now with the fix.").with_fix("boot-entry")
+        });
+    }
+    if let Some(dev) = health::system_device() {
+        if let Some(id) = health::usb_id_of(&dev) {
+            let conf = util::read_opt(&Path::new("/").join(health::USB_QUIRK_FILE)).unwrap_or_default();
+            out.push(if health::quirk_covers(&conf, &id) {
+                Check::good("The USB system drive uses plain storage mode, so starting up does not wait")
+            } else {
+                Check::problem("The system is on a USB drive that may make the unlock screen wait 30 seconds", "Plain USB storage mode avoids it.").with_fix("usb-wait")
+            });
+        }
+    }
+    match (secure::keys_exist(), secure::secure_boot_on()) {
+        (false, _) => out.push(Check::note(
+            "Secure Boot is not set up",
+            "It stops a changed system from starting on this computer. Optional: 'discovery secureboot', then turn it on in the firmware settings.",
+        )),
+        (true, on) => {
+            let bad = secure::unsigned(l);
+            if !bad.is_empty() {
+                out.push(Check::problem(format!("Secure Boot: {} startup files are not signed", bad.len()), "Run 'discovery secureboot' to sign them."));
+            }
+            if secure::setup_mode() == Some(true) {
+                out.push(Check::problem("The firmware lost this computer's Secure Boot keys", "Probably in a firmware update. Run 'discovery secureboot'."));
+            } else {
+                out.push(Check::either(on == Some(true), "Secure Boot is on", "Secure Boot is set up but off in the firmware", "Turn it on in the firmware settings."));
+            }
+        }
+    }
+
+    // Space and files.
+    let free = util::free_bytes(&l.top).unwrap_or(0);
+    out.push(Check::either(
+        free > (10u64 << 30),
+        format!("The system drive has room ({} free)", util::human_size(free)),
+        format!("The system drive is nearly full ({} free)", util::human_size(free)),
+        "Updates need room. 'discovery space free' clears old versions, downloaded packages and old logs (Fix a problem has the same button).",
+    ));
+    // The drive itself (build 5.28): what it reports, the errors counted on
+    // it, and the monthly read-through.
+    let disks = discovery_core::careful::system_drives(&l.esp).disks;
+    let smart = disks.first().map(|d| drivehealth::read_smart(d)).unwrap_or_default();
+    let smart_line = drivehealth::smart_check(&smart);
+    if let Some(c) = &smart_line {
+        // Say it once when the drive starts failing, not only in the list.
+        let marker = l.state.join("drive-failing-noted");
+        if c.level == Level::Problem && !marker.exists() {
+            tell_everyone("discovery-drive-note", true, "drive-harddisk", "The drive may be failing", &format!("{}. Copy what matters to another drive now.", c.title));
+            let _ = std::fs::write(&marker, b"");
+        } else if c.level != Level::Problem {
+            let _ = std::fs::remove_file(&marker);
+        }
+    }
+    out.extend(smart_line);
+    let errs = util::run(&["btrfs", "device", "stats", "/"]).map(|o| drivehealth::btrfs_errors(&o.out)).unwrap_or(0);
+    if errs > 0 {
+        out.push(Check::problem(
+            format!("The drive has made {errs} errors while reading or writing"),
+            "A loose cable or adapter can cause this, and so can a failing drive. Copy what matters to another drive ('discovery backup'). After fixing the cause, 'sudo btrfs device stats -z /' sets the count back to zero.",
+        ));
+    }
+    out.extend(drivehealth::last_scrub(l).as_ref().and_then(drivehealth::scrub_check));
+    let snap_list = homesnap::list(l);
+    let snaps = snap_list.len();
+    let newest = snap_list.last().map(|x| x.0).unwrap_or(0);
+    out.push(if snaps > 0 && util::now_unix() - newest > 2 * 86_400 && unit_is("is-active", "discovery-home-snapshot.timer", "active") {
+        // Scheduled, yet nothing new for two days: usually a nearly full drive.
+        Check::problem(
+            format!("No new earlier copy of your files since {}", util::fmt_time(newest, "%A %-d %B", true)),
+            "File history stops taking copies when the drive is nearly full. Free some room and it carries on by itself.",
+        )
+    } else if snaps > 0 {
+        Check::good(format!("Earlier copies of your files are kept ({snaps} so far, the newest from {})", util::fmt_time(newest, "%a %-d %b, %H:%M", true)))
+    } else {
+        Check::note("No earlier copies of your files yet", "One is taken every hour while the computer is on.")
+    });
+    // A copy on another drive (build 5.28). No line at all when none is chosen.
+    if let Some(c) = backup::load(l) {
+        let now = util::now_unix();
+        out.push(if c.last_ok == 0 {
+            Check::note(format!("No backup on {} yet", c.name()), "Plug it in and the first copy starts by itself, or type: discovery backup now")
+        } else if now - c.last_ok > 14 * 86_400 {
+            Check::note(format!("The last backup to {} was {}", c.name(), backup::ago(c.last_ok, now)), "Plug the drive in and a backup runs by itself.")
+        } else {
+            Check::good(format!("Your files were backed up to {} {}", c.name(), backup::ago(c.last_ok, now)))
+        });
+    }
+    let undo_n = undo::list(l).len();
+    if undo_n > 0 {
+        out.push(Check::good(format!("{undo_n} package changes can be undone")));
+    }
+    for p in &st.pins {
+        let there = ids.contains(&p.id) && ents.iter().any(|e| e.id == p.id && !e.staged);
+        out.push(Check::either(
+            there,
+            format!("The {} version from {} is in place", p.title(), deploy::id_when(&p.id)),
+            format!("The {} version from {} is missing", p.title(), deploy::id_when(&p.id)),
+            "It can no longer be started. 'discovery pin' keeps the version running now instead.",
+        ));
+    }
+
+    // Services.
+    for (unit, good, bad) in [
+        ("NetworkManager.service", "Networking is running", "Networking is not running"),
+        ("firewalld.service", "The firewall is on", "The firewall is not running"),
+        ("discovery-finalize.service", "Updates can switch over at restart", "The service that switches to a new version at restart is not running"),
+        ("discovery-home-snapshot.timer", "File history is scheduled", "File history is not scheduled"),
+    ] {
+        out.push(Check::either(unit_is("is-active", unit, "active"), good, bad, format!("Restarting usually fixes this ({unit}).")));
+    }
+    if util::have("flatpak") {
+        out.push(if setup::has_flathub() {
+            Check::good("Flathub is ready in the COSMIC Store")
+        } else {
+            Check::note("Flathub isn't set up yet", "It is added by itself the next time the computer is online, so the COSMIC Store can list its apps.")
+        });
+    }
+    if policy::has_battery() {
+        out.push(power_saver_check(policy::power_saver_auto(Path::new("/")), policy::is_handheld(Path::new("/sys/class/dmi/id"))));
+    }
+    if Path::new("/usr/lib/systemd/system/scx_loader.service").exists() {
+        let ops = util::read_opt(Path::new("/sys/kernel/sched_ext/root/ops")).map(|s| s.trim().to_string()).unwrap_or_default();
+        out.push(Check::good(if ops.is_empty() { "The kernel's own CPU scheduler is in use".to_string() } else { format!("The {ops} CPU scheduler keeps the desktop responsive") }));
+    }
+    // The desktop must be registered as a desktop, or Lock Screen does nothing (build 5.4).
+    let wrong = health::desktops_registered_wrong(&logind_sessions(), &desktop_users());
+    if !wrong.is_empty() {
+        out.push(
+            Check::problem(
+                format!("The desktop of {} is registered as a text console", wrong.join(", ")),
+                "So the Lock Screen button and automatic locking have nothing to lock (Super+Escape still works).",
+            )
+            .with_fix("desktop-session"),
+        );
+    }
+    // Two Steams in the app drawer: the system one and a store copy.
+    if Path::new("/usr/bin/steam").exists() {
+        let (system, users) = health::steam_flatpaks(Path::new("/"));
+        if system || !users.is_empty() {
+            out.push(
+                Check::note("Steam is installed twice", "The system Steam and a store copy of it both show in your apps. The fix removes the store copy and keeps its saved data.")
+                    .with_fix("steam-twice"),
+            );
+        }
+    }
+    // A laptop that hung in sleep (5.30): the previous start ended asleep.
+    // Only shown until the computer has slept and woken fine since.
+    if let Some(tail) = util::run(&["journalctl", "-b", "-1", "-n", "80", "-q", "-o", "cat", "--no-pager"]).ok().filter(|o| o.code == 0) {
+        if health::missed_wake(&tail.out) && !slept_fine_this_start() {
+            out.push(
+                Check::problem(
+                    "The computer didn't wake from sleep last time",
+                    "It hung while asleep and had to be switched off. The fix turns off Discovery's idle power for internal chips and looks for a firmware (BIOS) update; plug in the charger first.",
+                )
+                .with_fix("sleep"),
+            );
+        }
+    }
+    if android::microg_bundle_old(Path::new("/")) {
+        out.push(
+            Check::note("Android shows Google Play Store and Aurora apps", "They came with an older microG bundle. The fix swaps it for the small one, so only the app stores you picked show.")
+                .with_fix("android-store"),
+        );
+    }
+    if let Some(q) = Queue::load(&setup::queue_file(l)) {
+        let bad = q.jobs.iter().filter(|j| !j.done && j.attempts >= setup::MAX_ATTEMPTS).count();
+        // A damaged store stops every store app, so it gets its own Fix button (5.24).
+        if q.jobs.iter().any(|j| !j.done && j.error.as_deref().is_some_and(|e| e == setup::STORE_DAMAGED || setup::flatpak_store_damaged(e))) {
+            out.push(
+                Check::problem("The app store's files are damaged", "Store apps can't be installed until they are repaired. The fix checks them, downloads damaged ones again, and retries your apps.")
+                    .with_fix("app-store"),
+            );
+        }
+        let done = q.jobs.iter().filter(|j| j.done).count();
+        out.push(if bad > 0 {
+            Check::problem(format!("{bad} app(s) could not be set up"), "'discovery apps' shows which, and tries again.")
+        } else if done < q.jobs.len() {
+            Check::note(format!("Apps are being set up ({done} of {})", q.jobs.len()), "They download in the background when the computer is online.")
+        } else {
+            Check::good(format!("All {} picked apps are set up", q.jobs.len()))
+        });
+    }
+    Ok(out)
+}
+
+/// Every logind session: (user, class, type).
+fn logind_sessions() -> Vec<health::Session> {
+    let Ok(o) = util::run(&["loginctl", "list-sessions", "--no-legend"]) else { return Vec::new() };
+    o.out
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter_map(|id| util::run(&["loginctl", "show-session", id, "-p", "Name", "-p", "Class", "-p", "Type"]).ok())
+        .map(|o| {
+            let get = |k: &str| o.out.lines().find_map(|l| l.strip_prefix(k)).unwrap_or("").trim().to_string();
+            (get("Name="), get("Class="), get("Type="))
+        })
+        .collect()
+}
+
+/// Owners of a running desktop (the COSMIC compositor).
+fn desktop_users() -> Vec<String> {
+    util::run(&["ps", "-C", "cosmic-comp", "-o", "user="])
+        .map(|o| o.out.lines().map(|l| l.trim().to_string()).filter(|u| !u.is_empty()).collect())
+        .unwrap_or_default()
+}
+
+/// The person behind sudo or pkexec (Ground Control uses pkexec).
+fn calling_user() -> Option<String> {
+    if let Some(u) = std::env::var("SUDO_USER").ok().filter(|u| !u.is_empty() && u != "root") {
+        return Some(u);
+    }
+    let uid = std::env::var("PKEXEC_UID").ok()?;
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    passwd.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        (f.len() > 2 && f[2] == uid && f[0] != "root").then(|| f[0].to_string())
+    })
+}
+
+/// True when this start has already slept and woken up again.
+fn slept_fine_this_start() -> bool {
+    util::run(&["journalctl", "-b", "0", "-q", "-o", "cat", "--no-pager", "--grep", "returned from sleep|System resumed"])
+        .map(|o| o.code == 0 && !o.out.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// The computer's maker, model and firmware (BIOS) version, as the firmware names them.
+fn firmware_ids() -> (String, String, String) {
+    let id = |f: &str| util::read_opt(&Path::new("/sys/class/dmi/id").join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
+    (id("sys_vendor"), id("product_name"), id("bios_version"))
+}
+
+// ------------------------------------------------------------------ fixes
+
+fn fix_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
+    let Some(name) = rest.first().map(|s| s.as_str()) else {
+        println!("Fixes for known problems ('discovery doctor' says when one applies):\n");
+        for (n, what, _) in health::FIXES {
+            println!("  discovery fix {:<12} {}", n, what);
+        }
+        return Ok(0);
+    };
+    if health::fix_about(name).is_none() {
+        bail!("'{name}' is not a fix discovery knows. Try: discovery fix");
+    }
+    let undo = rest.iter().any(|a| a == "--undo");
+    // Mice belong to the signed-in account: Solaar runs as you, not as root.
+    if name == "mouse" {
+        return fix_mouse();
+    }
+    as_root(args, || {
+        let code = match (name, undo) {
+            ("usb-wait", false) => fix_usb_wait()?,
+            ("usb-wait", true) => {
+                let f = Path::new("/").join(health::USB_QUIRK_FILE);
+                if f.exists() {
+                    std::fs::remove_file(&f)?;
+                    println!("Removed {}. Rebuilding the startup image", f.display());
+                    if util::run_tty(&["mkinitcpio", "-P"], &[])? != 0 {
+                        bail!("the startup image could not be rebuilt");
+                    }
+                    println!("\nUndone. It takes effect at the next restart.");
+                } else {
+                    println!("The USB setting was not there. Nothing changed.");
+                }
+                0
+            }
+            ("boot-entry", _) => fix_boot_entry(l)?,
+            ("drive-names", undo) => fix_drive_names(undo)?,
+            ("desktop-session", _) => fix_desktop_session()?,
+            ("steam-twice", undo) => fix_steam_twice(undo)?,
+            ("app-store", _) => fix_app_store(l)?,
+            ("android-store", _) => fix_android_store()?,
+            ("sleep", undo) => fix_sleep(undo)?,
+            _ => 2,
+        };
+        // Show the result in Ground Control straight away.
+        if let Ok(checks) = doctor_checks(l) {
+            let _ = Report { when: util::now_unix(), checks }.save(l);
+        }
+        Ok(code)
+    })
+}
+
+/// A laptop that doesn't wake from sleep (5.30). Two steps, both safe: stop
+/// Discovery's own idle power for internal chips (91-discovery-pci-pm.rules,
+/// from the next restart), and fetch a firmware (BIOS) update when there is
+/// one, since hangs in sleep are most often fixed by the maker's firmware.
+fn fix_sleep(undo: bool) -> Result<u8> {
+    let over = Path::new("/").join(health::PCI_PM_OFF);
+    let is_ours = std::fs::read_link(&over).map(|t| t == Path::new("/dev/null")).unwrap_or(false);
+    if undo {
+        if is_ours {
+            std::fs::remove_file(&over)?;
+            println!("Idle power for internal chips is back on from the next restart.");
+        } else {
+            println!("Idle power for internal chips was not turned off. Nothing changed.");
+        }
+        return Ok(0);
+    }
+    let (vendor, product, bios) = firmware_ids();
+    if !product.is_empty() {
+        println!("This computer: {vendor} {product}, firmware (BIOS) {}", if bios.is_empty() { "version unknown" } else { &bios });
+    }
+    if is_ours {
+        println!("Idle power for internal chips: already off.");
+    } else if over.exists() {
+        println!("Idle power for internal chips: {} is your own file, so it was left alone.", over.display());
+    } else {
+        if let Some(dir) = over.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::os::unix::fs::symlink("/dev/null", &over)?;
+        println!("Idle power for internal chips: off from the next restart (it saved little power; the kernel's own power saving stays).");
+    }
+
+    let mut fetched = false;
+    if !util::have("fwupdmgr") {
+        println!("Firmware updates: the firmware updater (fwupd) is not installed, so this step was skipped.");
+    } else if policy::on_battery() {
+        println!("Firmware updates: plug in the charger, then run this again (or press Fix again) to look for one.");
+    } else {
+        println!("Looking for a firmware (BIOS) update\u{2026}");
+        // An updater started before 5.30 may still see the startup partition
+        // read-only; restarting it opens the partition first (discovery-fwupd-hold).
+        let _ = util::run(&["systemctl", "try-restart", "fwupd.service"]);
+        let _ = util::run(&["fwupdmgr", "refresh", "--force"]);
+        match util::run(&["fwupdmgr", "update", "-y", "--no-reboot-check"]) {
+            Ok(o) if o.code == 0 => {
+                fetched = true;
+                println!("A firmware update was fetched. Keep the charger plugged in and restart: it installs while the computer starts.");
+            }
+            Ok(o) if o.code == 2 => println!("Firmware updates: none waiting, the firmware is up to date as far as the maker's update service knows."),
+            Ok(o) => {
+                let why = o.out.lines().chain(o.err.lines()).map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("no reason given").to_string();
+                println!("Firmware updates: the updater stopped ({why}).");
+            }
+            Err(e) => println!("Firmware updates: the updater could not run ({e})."),
+        }
+    }
+    if !fetched && health::sleep_firmware_old(&vendor, &product, &bios) {
+        println!("\nThis firmware ({bios}) is known to hang in sleep on Linux; 03.04 or later fixes it for most owners.");
+        println!("If no update came, get it from Framework's support site (BIOS and drivers) or ask their support.");
+    }
+    println!("\nRestart for the change to take effect. To undo the idle power part: sudo discovery fix sleep --undo");
+    Ok(0)
+}
+
+fn fix_mouse() -> Result<u8> {
+    use discovery_core::mouse;
+    if unsafe { libc::geteuid() } == 0 {
+        bail!("run it as yourself, without sudo: discovery fix mouse");
+    }
+    let said = mouse::reconnect_nameless(true);
+    if said.is_empty() {
+        println!("No Bluetooth mouse is missing its ids.");
+    }
+    for l in &said {
+        println!("{l}");
+    }
+    if !mouse::solaar_installed() {
+        println!("Solaar isn't installed, so there are no mouse buttons to put back.");
+        return Ok(0);
+    }
+    mouse::restart_solaar(false)?;
+    println!("Solaar started over, hidden.");
+    // Divert the buttons again, now that Solaar can reach the mouse.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let home = home_dir()?;
+    let found = mouse::find();
+    let now: Vec<mouse::Model> = found.mice.iter().map(|(m, _)| *m).collect();
+    let c = mouse::current(&home, &now);
+    if c.mice.keys().any(|m| m.solaar()) {
+        println!("{}", mouse::apply_solaar(&home, &c, &found)?);
+    }
+    Ok(0)
+}
+
+fn fix_usb_wait() -> Result<u8> {
+    let dev = health::system_device().ok_or("the system drive could not be found")?;
+    let Some(id) = health::usb_id_of(&dev) else {
+        println!("The system drive ({dev}) is not connected over USB, so this fix does not apply. Nothing changed.");
+        return Ok(0);
+    };
+    let file = Path::new("/").join(health::USB_QUIRK_FILE);
+    let before = util::read_opt(&file);
+    if before.as_deref().map(|c| health::quirk_covers(c, &id)).unwrap_or(false) {
+        println!("The USB drive ({id}) already uses plain storage mode. Nothing changed.");
+        return Ok(0);
+    }
+    util::write_atomic(&file, health::usb_quirk_conf(&id, "'discovery fix usb-wait'").as_bytes(), 0o644)?;
+    println!("USB drive {id}: plain storage mode. Rebuilding the startup image (about a minute)");
+    if util::run_tty(&["mkinitcpio", "-P"], &[])? != 0 {
+        match before {
+            Some(b) => util::write_atomic(&file, b.as_bytes(), 0o644)?,
+            None => std::fs::remove_file(&file)?,
+        }
+        bail!("the startup image could not be rebuilt, so the setting was taken back out");
+    }
+    println!("\nDone. At the next restart the unlock screen should answer within a few seconds.");
+    println!("To undo: sudo discovery fix usb-wait --undo");
+    Ok(0)
+}
+
+/// Remove the store copy of Steam (or put it back with --undo). Its data in
+/// ~/.var/app is left alone, as flatpak does without --delete-data.
+/// Repair Flatpak's store of downloaded files and try failed apps again (5.24).
+fn fix_android_store() -> Result<u8> {
+    if !android::microg_bundle_old(Path::new("/")) {
+        println!("Android already has the small microG bundle. Nothing changed.");
+        return Ok(0);
+    }
+    println!("Swapping microG for its small bundle. Android restarts while this runs (a minute or two)");
+    setup::microg_to_minimal()?;
+    // Their drawer entries go too (Waydroid only adds, it never tidies).
+    if let Ok(rd) = std::fs::read_dir("/home") {
+        for e in rd.flatten() {
+            for id in ["com.android.vending", "com.aurora.adroid", "com.aurora.services"] {
+                let _ = std::fs::remove_file(e.path().join(format!(".local/share/applications/waydroid.{id}.desktop")));
+            }
+        }
+    }
+    setup::kick_android_pending();
+    println!("\nDone. Google Play Store, Aurora Droid and Aurora Services are gone from your apps; microG stays.");
+    Ok(0)
+}
+
+// ------------------------------------------------------------------ android
+
+fn android_cmd(args: &[String], rest: &[String]) -> Result<u8> {
+    let root = Path::new("/");
+    match rest.first().map(|s| s.as_str()) {
+        None | Some("folders") => {
+            let me = std::env::var("USER").unwrap_or_default();
+            let mine: Vec<_> = android::load(root).into_iter().filter(|s| s.user == me).collect();
+            if mine.is_empty() {
+                println!("No folders are shared with Android. Share one with: discovery android share FOLDER");
+            } else {
+                println!("Folders Android can see (in its Files app, under {}):", android::SHARE_DIR);
+                for s in mine {
+                    println!("  {}  →  {}/{}", s.path.display(), android::SHARE_DIR, android::name_in_android(&s.path));
+                }
+            }
+            println!("\nPhone-chip apps: {}", android::arm_layer(root).map(|l| format!("on ({l})")).unwrap_or_else(|| "off".into()));
+            println!("Stops by itself when no app is open: {}", if android::autostop(root) { "on" } else { "off" });
+            if android::microg_bundle_old(root) {
+                println!("\nAndroid has the old microG bundle (Play Store and Aurora icons). 'sudo discovery fix android-store' swaps it.");
+            }
+            Ok(0)
+        }
+        Some(verb @ ("share" | "unshare")) => {
+            let Some(folder) = rest.get(1) else { bail!("Which folder? For example: discovery android {verb} ~/Documents") };
+            // Make the path whole before sudo, which keeps the folder we are in.
+            let abs = std::fs::canonicalize(folder).map_err(|_| util::Error(format!("{folder} is not a folder here")))?;
+            let mut again: Vec<String> = vec!["android".into(), verb.into(), abs.to_string_lossy().to_string()];
+            again.extend(rest.iter().skip(2).cloned());
+            let _ = args;
+            as_root(&again, || {
+                let Some(user) = calling_user() else { bail!("run this from your own account (with sudo), not as root") };
+                let Some((_, _, home)) = android::account(root, &user) else { bail!("there is no account called {user}") };
+                let mut list = android::load(root);
+                if verb == "unshare" {
+                    let Some(i) = list.iter().position(|s| s.user == user && s.path == abs) else {
+                        println!("{} was not shared with Android. Nothing changed.", abs.display());
+                        return Ok(0);
+                    };
+                    let sh = list.remove(i);
+                    android::unmount(&sh)?;
+                    android::save(root, &list)?;
+                    println!("Android can no longer see {}. The folder itself is untouched.", abs.display());
+                    return Ok(0);
+                }
+                if !abs.is_dir() {
+                    bail!("{} is not a folder", abs.display());
+                }
+                android::check_folder(&home, &abs).map_err(util::Error)?;
+                if list.iter().any(|s| s.user == user && s.path == abs) {
+                    println!("{} is already shared with Android.", abs.display());
+                    return Ok(0);
+                }
+                let name = android::name_in_android(&abs);
+                if list.iter().any(|s| s.user == user && android::name_in_android(&s.path) == name) {
+                    bail!("another folder called {name} is already shared. Stop sharing that one first, or rename one of them");
+                }
+                if !util::have("bindfs") && util::run_tty(&["pacman", "-S", "--needed", "--noconfirm", "bindfs"], &[])? != 0 {
+                    bail!("bindfs, which shares the folder, could not be installed (is the computer online?)");
+                }
+                let sh = android::Share { user: user.clone(), path: abs.clone() };
+                android::mount(&sh)?;
+                list.push(sh);
+                android::save(root, &list)?;
+                let _ = util::run(&["systemctl", "enable", android::SERVICE]);
+                println!("Shared. In Android it is {}/{} (Files app). If Android is open, close it and open it again to see it.", android::SHARE_DIR, name);
+                Ok(0)
+            })
+        }
+        Some("arm") => {
+            let (on, other) = match rest.get(1).map(|s| s.as_str()) {
+                Some("on") => (true, false),
+                Some("other") => (true, true),
+                Some("off") => (false, false),
+                _ => {
+                    println!("Phone-chip apps: {}", android::arm_layer(root).map(|l| format!("on ({l})")).unwrap_or_else(|| "off".into()));
+                    println!("Change with: discovery android arm on|off|other ('other' tries the second translation layer)");
+                    return Ok(0);
+                }
+            };
+            as_root(args, || {
+                println!("Android restarts while this runs (a minute or two)");
+                setup::stop_android();
+                setup::android_arm(on, other)?;
+                println!("{}", match android::arm_layer(root) {
+                    Some(l) => format!("Done. Apps made only for phone chips can be installed now ({l})."),
+                    None => "Done. The translation layer for phone apps is out.".into(),
+                });
+                Ok(0)
+            })
+        }
+        Some("clipboard") => {
+            let now = android::clipboard_on();
+            let on = match rest.get(1).map(|s| s.as_str()) {
+                Some("on") => true,
+                Some("off") => false,
+                _ => {
+                    println!("Copy and paste between Android and the desktop: {}", if now { "on" } else { "off" });
+                    return Ok(0);
+                }
+            };
+            as_root(args, || {
+                let code = if on {
+                    util::run_tty(&["pacman", "-S", "--needed", "--noconfirm", android::CLIPBOARD_PACKAGES[0], android::CLIPBOARD_PACKAGES[1]], &[])?
+                } else if util::run(&["pacman", "-Q", "python-pyclip"]).map(|o| o.code == 0).unwrap_or(false) {
+                    util::run_tty(&["pacman", "-R", "--noconfirm", "python-pyclip"], &[])?
+                } else {
+                    0
+                };
+                if code != 0 {
+                    bail!("the change could not be made (pacman returned {code})");
+                }
+                setup::stop_android();
+                println!("{} It takes effect the next time Android starts.", if on { "Copy and paste between Android and the desktop is on." } else { "Copy and paste between Android and the desktop is off." });
+                Ok(0)
+            })
+        }
+        Some("autostop") => match rest.get(1).map(|s| s.as_str()) {
+            Some(v @ ("on" | "off")) => {
+                let on = v == "on";
+                as_root(args, || {
+                    let f = root.join(android::AUTOSTOP_OFF);
+                    if on {
+                        let _ = std::fs::remove_file(&f);
+                        println!("Android stops by itself {} minutes after its last app closes.", android::AUTOSTOP_MINUTES);
+                    } else {
+                        if let Some(d) = f.parent() {
+                            std::fs::create_dir_all(d)?;
+                        }
+                        util::write_atomic(&f, b"Android keeps running until it is stopped (discovery android autostop on).\n", 0o644)?;
+                        println!("Android keeps running until you stop it.");
+                    }
+                    Ok(0)
+                })
+            }
+            _ => {
+                println!("Android stops by itself when no app is open: {}", if android::autostop(root) { "on" } else { "off" });
+                Ok(0)
+            }
+        },
+        Some("windows") => match rest.get(1).map(|s| s.as_str()) {
+            Some(v @ ("own" | "full")) => {
+                let on = v == "own";
+                as_root(args, || {
+                    setup::stop_android();
+                    setup::android_own_windows(on)?;
+                    println!("{}", if on { "Android apps open in their own windows." } else { "Android apps open inside Android's full screen." });
+                    Ok(0)
+                })
+            }
+            _ => {
+                let own = util::read_opt(Path::new("/var/lib/waydroid/waydroid.cfg")).is_some_and(|c| android::own_windows(&c));
+                println!("Android apps open {}. Change with: discovery android windows own|full", if own { "in their own windows" } else { "inside Android's full screen" });
+                Ok(0)
+            }
+        },
+        // Every two minutes while Android may be running (discovery-android-idle.timer).
+        Some("idle-check") => {
+            if !util::is_root() {
+                bail!("this is run by the system and needs administrator rights");
+            }
+            let since = root.join(android::IDLE_SINCE);
+            let running = util::run(&["waydroid", "status"]).map(|o| o.out.contains("RUNNING") && o.out.contains("Session")).unwrap_or(false);
+            if !android::autostop(root) || !running {
+                let _ = std::fs::remove_file(&since);
+                return Ok(0);
+            }
+            let dump = util::run_env(&["waydroid", "shell"], &[], Some(b"dumpsys activity activities\n")).map(|o| o.out).unwrap_or_default();
+            if dump.trim().is_empty() || !android::is_idle(&dump) {
+                let _ = std::fs::remove_file(&since);
+                return Ok(0);
+            }
+            let now = util::now_unix();
+            match util::read_opt(&since).and_then(|t| t.trim().parse::<i64>().ok()) {
+                Some(t) if now - t >= android::AUTOSTOP_MINUTES * 60 => {
+                    util::log("android: no Android app open for a while, stopping Android");
+                    setup::stop_android();
+                    let _ = std::fs::remove_file(&since);
+                }
+                Some(_) => {}
+                None => {
+                    if let Some(d) = since.parent() {
+                        std::fs::create_dir_all(d)?;
+                    }
+                    util::write_atomic(&since, now.to_string().as_bytes(), 0o644)?;
+                }
+            }
+            Ok(0)
+        }
+        // Which Android apps are in the app list (yours to pick, 5.28).
+        Some("apps") => {
+            let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+            android::tidy_launchers(&home, Path::new("/usr/share/applications"));
+            let list = android::launchers(&home, Path::new("/usr/share/applications"));
+            if list.is_empty() {
+                println!("No Android apps yet.");
+            }
+            for (file, name, shown) in list {
+                println!("  {} {:<32} {}", if shown { "shown " } else { "hidden" }, name, file);
+            }
+            println!("\nShow one in your app list: discovery android show FILE (hide FILE hides it again)");
+            Ok(0)
+        }
+        Some(v @ ("show" | "hide")) => {
+            let Some(file) = rest.get(1) else { bail!("Which app? 'discovery android apps' lists them") };
+            if file.contains('/') || !file.ends_with(".desktop") {
+                bail!("give the file name 'discovery android apps' shows, such as waydroid.org.fdroid.fdroid.desktop");
+            }
+            let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+            android::set_shown(&home, file, v == "show")?;
+            Ok(0)
+        }
+        // When the applications folder changes (discovery-android-launchers.path).
+        Some("tidy") => {
+            let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+            android::tidy_launchers(&home, Path::new("/usr/share/applications"));
+            Ok(0)
+        }
+        Some("start") => {
+            let _ = std::process::Command::new("waydroid").args(["session", "start"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+            println!("Android is starting.");
+            Ok(0)
+        }
+        Some("stop") => {
+            let _ = util::run(&["waydroid", "session", "stop"]);
+            println!("Android stopped.");
+            Ok(0)
+        }
+        Some("open") => {
+            let _ = std::process::Command::new("waydroid").args(["show-full-ui"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+            Ok(0)
+        }
+        Some("remove") => {
+            let Some(pkg) = rest.get(1) else { bail!("Which app? Give its package name, such as com.kilonotes") };
+            if !pkg.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
+                bail!("'{pkg}' is not an Android app name");
+            }
+            if util::run(&["waydroid", "app", "remove", pkg])?.code != 0 {
+                bail!("{pkg} could not be removed. Is Android running? ('discovery android start')");
+            }
+            let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+            let _ = android::set_shown(&home, &format!("waydroid.{pkg}.desktop"), false);
+            println!("Removed {pkg} from Android.");
+            Ok(0)
+        }
+        Some("reset") => {
+            if !rest.iter().any(|a| a == "--yes") {
+                println!("This removes every Android app and its data, and starts Android over. Shared folders and your files are not touched.");
+                println!("To go ahead: discovery android reset --yes");
+                return Ok(0);
+            }
+            as_root(args, || {
+                let Some(user) = calling_user() else { bail!("run this from your own account (with sudo), not as root") };
+                let Some((_, _, home)) = android::account(root, &user) else { bail!("there is no account called {user}") };
+                setup::stop_android();
+                let _ = util::run(&["waydroid", "container", "stop"]);
+                // Shared folders first, so nothing of yours can be reached from Android's storage.
+                for sh in android::load(root).iter().filter(|s| s.user == user) {
+                    android::unmount(sh)?;
+                    if util::is_mountpoint(&android::target(&home, &sh.path)) {
+                        bail!("{} is still shared and could not be taken out; nothing was removed", sh.path.display());
+                    }
+                }
+                let data = home.join(".local/share/waydroid/data");
+                if data.exists() {
+                    util::run_ok(&["rm", "-rf", "--one-file-system", util::path_str(&data)])?;
+                }
+                if let Ok(rd) = std::fs::read_dir(home.join(".local/share/applications")) {
+                    for e in rd.flatten() {
+                        let f = e.file_name().to_string_lossy().to_string();
+                        if f.starts_with("waydroid.") && f.ends_with(".desktop") {
+                            let _ = std::fs::remove_file(e.path());
+                        }
+                    }
+                }
+                // The app stores picked when installing go in again.
+                let _ = std::fs::remove_file(home.join(".local/state/discovery/android-apps-installed"));
+                let _ = util::run(&["systemctl", "restart", "waydroid-container.service"]);
+                println!("Android is reset. Open it again to start over; the app stores you picked go back in, and shared folders come back after the next restart.");
+                Ok(0)
+            })
+        }
+        // At start-up (discovery-android-shares.service).
+        Some("mount-all") => {
+            if !util::is_root() {
+                bail!("this is run by the system and needs administrator rights");
+            }
+            for sh in android::load(root) {
+                if let Err(e) = android::mount(&sh) {
+                    util::log(&format!("android: {e}"));
+                }
+            }
+            Ok(0)
+        }
+        Some(other) => bail!("'discovery android {other}' is not a command. Try: discovery android (and 'discovery help' for the rest)"),
+    }
+}
+
+fn fix_app_store(l: &Layout) -> Result<u8> {
+    println!("Checking the app store's downloaded files (this can take a few minutes)");
+    if util::run_tty(&["flatpak", "repair", "--system"], &[])? != 0 {
+        bail!("the app store's files could not be repaired ('flatpak repair --system' failed)");
+    }
+    println!("\nDownloading again anything that was thrown away");
+    if util::run_tty(&["flatpak", "update", "--system", "--noninteractive", "-y"], &[])? != 0 {
+        println!("Some store apps could not be updated (is the computer online?). Carrying on.");
+    }
+    if setup::queue_file(l).exists() {
+        setup::edit_queue(l, |q| {
+            for j in q.jobs.iter_mut().filter(|j| !j.done) {
+                j.attempts = 0;
+            }
+            Ok(())
+        })?;
+        start_setup();
+        println!("\nRepaired. Apps that could not be set up are being tried again in the background.");
+    } else {
+        println!("\nRepaired.");
+    }
+    Ok(0)
+}
+
+fn fix_steam_twice(undo: bool) -> Result<u8> {
+    let id = health::STEAM_FLATPAK;
+    if undo {
+        if util::run_tty(&["flatpak", "install", "-y", "--noninteractive", "--system", "flathub", id], &[])? != 0 {
+            bail!("the store copy of Steam could not be installed again (is the computer online?)");
+        }
+        println!("\nThe store copy of Steam is back.");
+        return Ok(0);
+    }
+    let (system, users) = health::steam_flatpaks(Path::new("/"));
+    if !system && users.is_empty() {
+        println!("There is no store copy of Steam. Nothing changed.");
+        return Ok(0);
+    }
+    if system && util::run_tty(&["flatpak", "uninstall", "-y", "--noninteractive", "--system", id], &[])? != 0 {
+        bail!("the store copy of Steam could not be removed");
+    }
+    for u in &users {
+        if util::run_tty(&["runuser", "-u", u, "--", "flatpak", "uninstall", "-y", "--noninteractive", "--user", id], &[])? != 0 {
+            bail!("the store copy of Steam for {u} could not be removed");
+        }
+    }
+    println!("\nDone. One Steam is left: the system one. Games installed through the store copy are still in");
+    println!("~/.var/app/com.valvesoftware.Steam/.local/share/Steam: add that folder in Steam's Settings, Storage, to keep playing them.");
+    Ok(0)
+}
+
+/// Give an existing install the drive names new installs get. Only the names
+/// change; nothing that starts the computer looks at them.
+fn fix_drive_names(undo: bool) -> Result<u8> {
+    let (fs_label, luks_label) = if undo { ("discovery", "discovery-locked") } else { (layout::FS_LABEL, layout::LUKS_LABEL) };
+    let part = health::system_device().ok_or("the system drive could not be found")?;
+    let field = |dev: &str, tag: &str| util::run(&["blkid", "-s", tag, "-o", "value", dev]).map(|o| o.out.trim().to_string()).unwrap_or_default();
+    let mut changed = 0;
+    if field(&part, "TYPE") == "crypto_LUKS" && field(&part, "LABEL") != luks_label {
+        util::run_ok(&["cryptsetup", "config", "--label", luks_label, &part]).map_err(|e| format!("the drive lock could not be renamed: {e}"))?;
+        println!("The drive lock on {part} is now called \"{luks_label}\".");
+        changed += 1;
+    }
+    let current = util::run(&["btrfs", "filesystem", "label", "/"]).map(|o| o.out.trim().to_string()).unwrap_or_default();
+    if current != fs_label {
+        util::run_ok(&["btrfs", "filesystem", "label", "/", fs_label]).map_err(|e| format!("the system drive could not be renamed: {e}"))?;
+        println!("The system drive is now called \"{fs_label}\".");
+        changed += 1;
+    }
+    if changed == 0 {
+        println!("The drive already has those names. Nothing changed.");
+    } else if !undo {
+        println!("\nRepair mode on a USB stick from build 4.2 or later finds it under the new name.\nTo undo: sudo discovery fix drive-names --undo");
+    }
+    Ok(0)
+}
+
+fn fix_boot_entry(l: &Layout) -> Result<u8> {
+    if !Path::new("/sys/firmware/efi/efivars").is_dir() {
+        bail!("this computer was not started in UEFI mode, so its startup menu cannot be changed from here");
+    }
+    match recovery::write_entry(l) {
+        Ok(true) => println!("\"DiscoveryOS: Recovery\" is in the startup menu again."),
+        Ok(false) => {}
+        Err(e) => println!("The recovery entry could not be written: {e}"),
+    }
+    if util::run(&["efibootmgr"]).map(|o| has_boot_entry(&o.out)).unwrap_or(false) {
+        println!("\"DiscoveryOS\" is already in the computer's startup menu. Nothing else to do.");
+        return Ok(0);
+    }
+    let esp = format!("--esp-path={}", l.esp.display());
+    if secure::keys_exist() {
+        // bootctl installs the signed copies of the boot loader when they are there.
+        secure::sign_loader_copies(Path::new("/"));
+    }
+    let code = util::run_tty(&["bootctl", &esp, "--efi-boot-option-description=DiscoveryOS", "install"], &[])?;
+    if code != 0 {
+        bail!("the startup menu entry could not be added (bootctl returned {code}). Pick the drive in the firmware's startup menu once, or use Repair mode on the USB stick");
+    }
+    println!("\n\"DiscoveryOS\" is back in the computer's startup menu.");
+    Ok(0)
+}
+
+// ------------------------------------------------------------------ recovery
+
+const RECOVERY_MENU: &[&str] = &[
+    "Start the desktop as usual",
+    "Go back to the version before this one",
+    "Undo the last package change",
+    "Put settings back as they were at an earlier start",
+    "Check this computer",
+    "Repair the startup menu",
+    "Sign in at a command line",
+    "Restart",
+    "Power off",
+];
+
+/// The recovery menu. Started by the system when "DiscoveryOS: Recovery" was
+/// picked in the startup menu (--if-picked), or by hand.
+fn recovery_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
+    let first = rest.first().map(|s| s.as_str());
+    match first {
+        // Early in startup: open the menu in place of the sign-in screen.
+        Some("--if-picked") => internal(l, || {
+            // Once per startup: "Start the desktop" must not bring the menu back.
+            let shown = Path::new("/run/discovery/recovery-shown");
+            if recovery::picked() && !shown.exists() {
+                let _ = std::fs::create_dir_all("/run/discovery");
+                std::fs::write(shown, b"")?;
+                util::log("recovery was picked in the startup menu");
+                util::run_ok(&["systemctl", "--no-block", "isolate", "discovery-recovery.target"])?;
+            }
+            Ok(0)
+        }),
+        Some("--restart") => as_root(args, || {
+            let _ = recovery::write_entry(l);
+            if !recovery::entry_ok(l) {
+                bail!("the recovery entry is not in the startup menu yet. Try: sudo discovery fix boot-entry");
+            }
+            if !rest.iter().any(|a| a == "--yes") && !yes_no("Restart now into the recovery menu? Save your work first.")? {
+                println!("Nothing changed.");
+                return Ok(0);
+            }
+            util::run_ok(&["bootctl", "set-oneshot", recovery::ENTRY_NAME])?;
+            util::run_ok(&["systemctl", "reboot"])?;
+            Ok(0)
+        }),
+        Some(other) => bail!("'{other}' is not a recovery option. Try: discovery recovery"),
+        None => as_root(args, || recovery_menu(l)),
+    }
+}
+
+fn yes_no(question: &str) -> Result<bool> {
+    use std::io::Write;
+    print!("{question} [y/N] ");
+    std::io::stdout().flush()?;
+    let mut a = String::new();
+    std::io::stdin().read_line(&mut a)?;
+    Ok(matches!(a.trim(), "y" | "Y" | "yes" | "Yes"))
+}
+
+fn recovery_menu(_l: &Layout) -> Result<u8> {
+    use std::io::Write;
+    let exe = std::env::current_exe()?;
+    let me = util::path_str(&exe).to_string();
+    let at_startup = !unit_is("is-active", "graphical.target", "active");
+    loop {
+        let r = discovery_core::release::Release::load();
+        let version = deploy::booted_id().map(|id| deploy::id_when(&id)).unwrap_or_default();
+        println!("\n  DiscoveryOS {} recovery", r.version);
+        if !version.is_empty() {
+            println!("  Running the system version from {version}\n");
+        }
+        for (n, item) in RECOVERY_MENU.iter().enumerate() {
+            if n == 0 && !at_startup {
+                continue;
+            }
+            println!("   {}. {}", n + 1, item);
+        }
+        print!("\n  Type a number and press Enter{}: ", if at_startup { "" } else { " (q to leave)" });
+        std::io::stdout().flush()?;
+        let mut a = String::new();
+        if std::io::stdin().read_line(&mut a)? == 0 {
+            return Ok(0);
+        }
+        println!();
+        let step = |argv: &[&str]| {
+            if let Err(e) = util::run_tty(argv, &[]) {
+                println!("That did not work: {e}");
+            }
+        };
+        match a.trim() {
+            "1" if at_startup => {
+                util::run_ok(&["systemctl", "--no-block", "isolate", "graphical.target"])?;
+                return Ok(0);
+            }
+            "1" | "q" => return Ok(0),
+            "2" => step(&[&me, "back"]),
+            "3" => step(&[&me, "undo"]),
+            "4" => step(&[&me, "undo", "settings"]),
+            "5" => step(&[&me, "doctor"]),
+            "6" => step(&[&me, "fix", "boot-entry"]),
+            "7" => {
+                println!("Sign in with your own name and password. Type 'exit' to come back to this menu.\n");
+                step(&["/bin/login"]);
+            }
+            "8" => step(&["systemctl", "reboot"]),
+            "9" => step(&["systemctl", "poweroff"]),
+            "" => {}
+            _ => println!("Type one of the numbers shown."),
+        }
+    }
+}
+
+// ------------------------------------------------------------------ AppArmor
+
+fn apparmor_cmd(args: &[String], rest: &[String]) -> Result<u8> {
+    match rest.first().map(|s| s.as_str()) {
+        // Run by discovery-apparmor.service after AppArmor loads its profiles.
+        Some("--apply") => {
+            if let Err(e) = apparmor::apply() {
+                util::log(&format!("apparmor: {e}"));
+            }
+            Ok(0)
+        }
+        Some("on") => as_root(args, || {
+            apparmor::set(true)?;
+            if apparmor::kernel_on() {
+                println!("AppArmor is on: network services are guarded, other programs are only watched.");
+            } else {
+                println!("AppArmor turns on with the next update ('sudo discovery update' does it now).");
+            }
+            Ok(0)
+        }),
+        Some("off") => as_root(args, || {
+            apparmor::set(false)?;
+            println!("AppArmor is off: no program is guarded or watched. Turn it back on with: sudo discovery apparmor on");
+            Ok(0)
+        }),
+        None => {
+            match (apparmor::wanted(), apparmor::status()) {
+                (false, _) => println!("Off (turn it on with: sudo discovery apparmor on)."),
+                (true, Some(s)) if util::is_root() => println!("On: {} network service(s) guarded, {} other programs watched (they are never blocked).", s.enforce, s.complain),
+                (true, Some(_)) => println!("On: network services are guarded, other programs are only watched. 'sudo discovery apparmor' counts them."),
+                (true, None) => println!("Not on yet: it turns on with the next update ('sudo discovery update' does it now)."),
+            }
+            Ok(0)
+        }
+        Some(other) => bail!("'{other}' is not an AppArmor option. Try: discovery apparmor on or off"),
+    }
+}
+
+// ------------------------------------------------------------------ read-only system files
+
+fn read_only_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
+    match rest.first().map(|s| s.as_str()) {
+        // Run by the system and by pacman's hooks.
+        Some("--at-boot") => {
+            // Before the sign-in screen starts, and while /etc can be written.
+            upgrade_sign_in_once();
+            if let Err(e) = readonly::at_boot() {
+                util::log(&format!("read-only: {e}"));
+            }
+            Ok(0)
+        }
+        Some("--unlock-for-pacman") => {
+            if let Err(e) = readonly::unlock_for_pacman() {
+                eprintln!("DiscoveryOS: {e}");
+                return Ok(1);
+            }
+            Ok(0)
+        }
+        Some("--relock") => {
+            // Run by pacman's lock hook, while pacman still holds its lock.
+            readonly::relock_after_pacman();
+            Ok(0)
+        }
+        Some("--relock-startup") => {
+            // pacman's very last hook (after Secure Boot signing has written its files).
+            readonly::relock_esp_after_pacman();
+            Ok(0)
+        }
+        Some(w @ ("--hold-startup" | "--release-startup")) => {
+            // Run by discovery-fwupd-hold.service (5.30): the firmware updater writes its
+            // files to the startup partition, so it stays open while it runs.
+            if !util::is_root() {
+                bail!("this is run by the system and needs administrator rights");
+            }
+            let name = rest.get(1).map(|s| s.as_str()).unwrap_or("");
+            if w == "--hold-startup" {
+                readonly::hold_esp(name)?;
+            } else {
+                readonly::release_esp(name);
+            }
+            Ok(0)
+        }
+        Some("--run") => {
+            // A command typed in a terminal that writes to the system files or
+            // the startup partition (sbctl, bootctl, mkinitcpio, locale-gen …):
+            // the terminal asked first, so open both for as long as it runs,
+            // with an undo copy taken before (build 5.31).
+            if !util::is_root() {
+                bail!("this needs administrator rights: sudo discovery read-only --run COMMAND");
+            }
+            let mut cmd: &[String] = &rest[1..];
+            if cmd.first().map(|s| s.as_str()) == Some("--") {
+                cmd = &cmd[1..];
+            }
+            let Some((prog, args)) = cmd.split_first() else {
+                bail!("which command? For example: sudo discovery read-only --run sbctl sign-all");
+            };
+            match undo::take(l, &format!("ran {prog} by hand")) {
+                Ok(_) => eprintln!("DiscoveryOS: saved a copy of the system first ('discovery undo' returns to it)."),
+                Err(e) => eprintln!("DiscoveryOS: could not save an undo copy ({e}). Continuing."),
+            }
+            let hold = readonly::Unlocked::take();
+            let status = std::process::Command::new(prog).args(args).status();
+            drop(hold);
+            match status {
+                Ok(s) => Ok(s.code().unwrap_or(1).clamp(0, 255) as u8),
+                Err(e) => {
+                    eprintln!("{prog}: {e}");
+                    Ok(127)
+                }
+            }
+        }
+        Some("--lock-startup") => {
+            // Once per start, after the start was recorded as good.
+            if util::is_root() {
+                readonly::settle_esp();
+            }
+            Ok(0)
+        }
+        Some("on") => as_root(args, || {
+            readonly::set(true)?;
+            println!("System files are read-only again. Updates and pacman unlock them by themselves when they need to.");
+            Ok(0)
+        }),
+        Some("off") => as_root(args, || {
+            readonly::set(false)?;
+            println!("System files stay writable, as before build 5. Turn it back on with: sudo discovery read-only on");
+            Ok(0)
+        }),
+        Some("unlock") => as_root(args, || {
+            // Changes made by hand are not tracked, so keep a copy to go back to first.
+            match undo::take(l, "unlocked system files by hand") {
+                Ok(_) => println!("Saved a copy of the system first ('discovery undo' returns to it)."),
+                Err(e) => println!("Could not save an undo copy ({e}). Continuing."),
+            }
+            readonly::unlock_until_restart()?;
+            // A running firmware updater keeps the view of the drives it
+            // started with; restart it so it sees the open partition (5.30).
+            let _ = util::run(&["systemctl", "try-restart", "fwupd.service"]);
+            println!("System files and the startup partition are writable until the next restart.");
+            Ok(0)
+        }),
+        None => {
+            if !readonly::wanted() {
+                println!("Off: system files are writable (turn it on with: sudo discovery read-only on).");
+            } else if readonly::root_is_ro() {
+                println!("On: system files are read-only. Updates and pacman unlock them by themselves.");
+                println!(
+                    "The startup partition is {}.",
+                    if readonly::esp_is_ro() {
+                        "locked too"
+                    } else if !readonly::esp_holders().is_empty() {
+                        "writable while the firmware updater runs"
+                    } else {
+                        "writable right now (it locks once this start has been recorded)"
+                    }
+                );
+                println!("To change them by hand until the next restart: sudo discovery read-only unlock");
+            } else if readonly::unlocked_until_restart() {
+                println!("Unlocked by hand until the next restart.");
+            } else {
+                println!("On, but writable right now (a change is running, or locking did not work; the next restart locks them).");
+            }
+            Ok(0)
+        }
+        Some(other) => bail!("'{other}' is not a read-only option. Try: discovery read-only on, off or unlock"),
+    }
+}
+
+// ------------------------------------------------------------------ firmware
+
+/// `discovery firmware update` (build 5.31, also Ground Control › Updates):
+/// firmware updates, with the startup partition held open for them (they put
+/// their files there and finish during the next restart).
+fn firmware_update() -> Result<u8> {
+    if !util::have("fwupdmgr") {
+        bail!("the firmware updater (fwupd) is not installed");
+    }
+    if policy::on_battery() {
+        bail!("Plug in the charger first: firmware is only updated on mains power.");
+    }
+    readonly::hold_esp("firmware")?;
+    // A firmware updater started while the startup partition was locked
+    // still sees it locked, so it starts over now that it is open.
+    let _ = util::run(&["systemctl", "try-restart", "fwupd.service"]);
+    let _ = util::run(&["fwupdmgr", "refresh", "--force"]);
+    let r = util::run_tty(&["fwupdmgr", "update", "-y", "--no-reboot-check", "--no-unreported-check"], &[]);
+    readonly::release_esp("firmware");
+    match r? {
+        0 => {
+            println!("Firmware update installed. It finishes during the next restart: keep the charger in and let the computer restart by itself, even if the screen stays dark for a few minutes.");
+            Ok(0)
+        }
+        2 => {
+            println!("No firmware updates: this computer's firmware is up to date.");
+            Ok(0)
+        }
+        code => bail!("The firmware update did not finish (fwupdmgr returned {code}). Nothing was changed. 'fwupdmgr get-updates' shows what is waiting."),
+    }
+}
+
+// ------------------------------------------------------------------ rollback
+
+fn rollback_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
+    match rest.first().map(|s| s.as_str()) {
+        Some("--ok") => as_root(args, || {
+            // Never at the same time as an update being prepared (both save the state).
+            let _lock = Lock::take_wait(&l.lock_file(), 60)?;
+            match deploy::answer_rollback(l)? {
+                Some(id) => println!("Noted. You stay on this version; the update from {} is not prepared again.", deploy::id_when(&id)),
+                None => println!("No update has failed to start. Nothing to do."),
+            }
+            Ok(0)
+        }),
+        Some("--report") => {
+            let file = match rest.get(1) {
+                Some(f) => PathBuf::from(f),
+                None => home_dir()?.join(format!("Discovery-startup-report-{}.txt", util::fmt_time(util::now_unix(), "%Y-%m-%d_%H-%M", true))),
+            };
+            rollback_report(l, &file)?;
+            println!("{}", file.display());
+            Ok(0)
+        }
+        None => {
+            let Some(r) = deploy::rollback(l) else {
+                println!("No update has failed to start. The computer is on the newest version it has.");
+                return Ok(0);
+            };
+            println!("The update from {} did not start properly, so the computer went back to the", deploy::id_when(&r.failed));
+            println!("version from {}. Nothing was lost: files, apps and settings are as they were.\n", deploy::id_when(&r.running));
+            println!("What to do next:");
+            println!("  Keep using this version (recommended)   sudo discovery failed-update --ok");
+            println!("      Next week's update brings newer packages, which usually fix it.");
+            println!("  Try the update again                    discovery update");
+            println!("  Save a report to share                  discovery failed-update --report");
+            Ok(0)
+        }
+        Some(other) => bail!("'{other}' is not an option here. Try: discovery failed-update"),
+    }
+}
+
+/// What someone helping needs: the versions, and the warnings from the
+/// starts that did not work.
+fn rollback_report(l: &Layout, file: &Path) -> Result<()> {
+    let mut text = String::new();
+    let r = discovery_core::release::Release::load();
+    text.push_str(&format!("DiscoveryOS build {}\n", r.title()));
+    match deploy::rollback(l) {
+        Some(rb) => text.push_str(&format!("Did not start: {}\nRunning now: {}\n", rb.failed, rb.running)),
+        None => text.push_str("No failed update recorded.\n"),
+    }
+    let run = |argv: &[&str]| util::run(argv).map(|o| format!("{}{}", o.out, o.err)).unwrap_or_else(|e| format!("({e})\n"));
+    text.push_str("\n== startup entries\n");
+    for e in deploy::entries(l) {
+        text.push_str(&format!("{}\n", e.file.display()));
+    }
+    text.push_str("\n== recent starts\n");
+    text.push_str(&run(&["journalctl", "--list-boots", "--no-pager", "-q"]));
+    for b in ["-1", "-2", "-3"] {
+        text.push_str(&format!("\n== warnings and errors, start {b}\n"));
+        text.push_str(&run(&["journalctl", "-b", b, "-p", "warning", "--no-pager", "-q", "-n", "400"]));
+    }
+    util::write_atomic(file, text.as_bytes(), 0o600)
+}
+
+// ------------------------------------------------------------------ upgrade
+
+/// Bring a new DiscoveryOS build into a new system version. With no file,
+/// the newest signed release on GitHub is used, or the newest upgrade file in
+/// Downloads when GitHub has nothing newer or cannot be reached.
+///   --online   only GitHub     --offline  only the Downloads file
+///   --check    only say whether a newer build is on GitHub
+fn upgrade_cmd(rest: &[String]) -> Result<u8> {
+    if util::is_root() {
+        bail!("run this as yourself, without sudo. It asks for your password when it needs it.");
+    }
+    let has = |f: &str| rest.iter().any(|a| a == f);
+    // Options for upgrade.sh (the rest are this command's own).
+    let pass: Vec<String> = rest.iter().filter(|a| a.starts_with("--") && !matches!(a.as_str(), "--online" | "--offline" | "--check")).cloned().collect();
+    let current = discovery_core::release::Release::load().version;
+    if has("--check") {
+        let l = discovery_core::online::latest()?;
+        if discovery_core::release::newer(&l.version, &current) {
+            println!("DiscoveryOS {} is on GitHub (this computer has {current}). Install it with: discovery upgrade", l.version);
+        } else {
+            println!("This computer has the newest DiscoveryOS ({current}).");
+        }
+        return Ok(0);
+    }
+    if let Some(f) = rest.iter().find(|a| !a.starts_with("--")) {
+        return upgrade_from_file(&PathBuf::from(f), &pass, true);
+    }
+    let local = newest_download();
+    let local_v = local.as_ref().and_then(|p| discovery_core::release::upgrade_file_version(&p.file_name()?.to_string_lossy()));
+    if !has("--offline") {
+        match discovery_core::online::latest() {
+            Ok(l) if discovery_core::release::newer(&l.version, &current) => {
+                // A downloaded file of the same build or newer needs no download.
+                let file_wins = !has("--online") && local_v.as_ref().map(|v| !discovery_core::release::newer(&l.version, v)).unwrap_or(false);
+                if !file_wins {
+                    return upgrade_online(&l, &pass);
+                }
+            }
+            Ok(l) => {
+                let file_newer = local_v.as_ref().map(|v| discovery_core::release::newer(v, &current)).unwrap_or(false);
+                if has("--online") || !file_newer {
+                    println!("This computer has the newest DiscoveryOS ({current}; GitHub's newest is {}).", l.version);
+                    return Ok(0);
+                }
+            }
+            Err(e) => {
+                if has("--online") || local.is_none() {
+                    bail!("{e}. To upgrade without GitHub, download the upgrade file (discovery-upgrade-build….tar.gz) into Downloads and run discovery upgrade again");
+                }
+                println!("GitHub: {e}. Using the upgrade file in your Downloads folder instead.\n");
+            }
+        }
+    }
+    let file = local.ok_or("no upgrade was found in your Downloads folder (a file named discovery-upgrade-build….tar.gz). Download it first, or give its place: discovery upgrade FILE")?;
+    upgrade_from_file(&file, &pass, true)
+}
+
+/// Download, check and install the newest signed release from GitHub.
+fn upgrade_online(l: &discovery_core::online::Latest, pass: &[String]) -> Result<u8> {
+    let work = PathBuf::from(util::run_ok(&["mktemp", "-d", "/tmp/discovery-download.XXXXXX"])?.trim());
+    let r = discovery_core::online::download_checked(l, &work).and_then(|file| upgrade_from_file(&file, pass, false));
+    let _ = std::fs::remove_dir_all(&work);
+    r
+}
+
+/// Install an upgrade file. `remove_after`: delete it once it is installed
+/// (a file from Downloads; a file from GitHub sits in a folder that goes anyway).
+fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool) -> Result<u8> {
+    if !file.is_file() {
+        bail!("{} was not found", file.display());
+    }
+    println!("Upgrade file: {}\n", file.display());
+    let work = PathBuf::from(util::run_ok(&["mktemp", "-d", "/tmp/discovery-upgrade.XXXXXX"])?.trim());
+    let result = (|| -> Result<u8> {
+        util::run_ok(&["tar", "-xf", util::path_str(file), "-C", util::path_str(&work)]).map_err(|_| "the file could not be unpacked. It may be incomplete: download it again")?;
+        let script = std::fs::read_dir(&work)?
+            .flatten()
+            .map(|e| e.path().join("upgrade.sh"))
+            .find(|p| p.is_file())
+            .ok_or("this file is not a DiscoveryOS upgrade (it has no upgrade.sh)")?;
+        let dir = script.parent().unwrap().to_path_buf();
+        // No shell: the folder's name comes from inside the file.
+        let sums_ok = dir.join("SHA256SUMS").is_file()
+            && std::process::Command::new("sha256sum").args(["--quiet", "-c", "SHA256SUMS"]).current_dir(&dir).status().map(|s| s.success()).unwrap_or(false);
+        if !sums_ok {
+            bail!("the upgrade is damaged (its checksums do not match). Download it again");
+        }
+        let mut argv = vec!["bash", util::path_str(&script)];
+        argv.extend(pass.iter().map(|s| s.as_str()));
+        Ok(util::run_tty(&argv, &[])?.clamp(0, 255) as u8)
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    let code = result?;
+    // 10: the person answered "no" (upgrade.sh, build 5.15 on). Nothing was
+    // changed and the download is kept for later.
+    if code == 10 {
+        return Ok(0);
+    }
+    if code == 0 && remove_after && !pass.iter().any(|a| a == "--dry-run" || a == "--keep") {
+        match std::fs::remove_file(file) {
+            Ok(()) => println!("\nThe downloaded file was removed (it is no longer needed)."),
+            Err(e) => println!("\nThe downloaded file could not be removed ({e}); delete it by hand: {}", file.display()),
+        }
+    }
+    Ok(code)
+}
+
+fn newest_download() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let dirs = discovery_core::release::download_dirs(&home);
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for d in dirs {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            // Complete files only: a browser's half-finished ".part" download is skipped.
+            if !(name.starts_with("discovery-upgrade-") && (name.ends_with(".tar.gz") || name.ends_with(".tar"))) {
+                continue;
+            }
+            let Ok(meta) = e.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let Ok(m) = meta.modified() else { continue };
+            if best.as_ref().map(|(t, _)| m > *t).unwrap_or(true) {
+                best = Some((m, e.path()));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn home_dir() -> Result<PathBuf> {
+    match std::env::var_os("HOME") {
+        Some(h) if !h.is_empty() => Ok(PathBuf::from(h)),
+        _ => bail!("your home folder could not be found"),
+    }
+}
+
+// ---------------------------------------------------------------- the Claude helpers
+
+fn stdin_is_tty() -> bool {
+    unsafe { libc::isatty(0) == 1 }
+}
+
+/// Read a line without showing it on screen (for the key).
+fn read_secret(prompt: &str) -> String {
+    use std::io::Write as _;
+    eprint!("{prompt}");
+    let _ = std::io::stderr().flush();
+    let mut old: libc::termios = unsafe { std::mem::zeroed() };
+    let tty = stdin_is_tty() && unsafe { libc::tcgetattr(0, &mut old) } == 0;
+    if tty {
+        let mut quiet = old;
+        quiet.c_lflag &= !libc::ECHO;
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, &quiet) };
+    }
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    if tty {
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, &old) };
+        eprintln!();
+    }
+    line.trim().to_string()
+}
+
+fn read_line(prompt: &str) -> String {
+    use std::io::Write as _;
+    eprint!("{prompt}");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    line.trim().to_string()
+}
+
+/// Print an answer, with the command lines picked out in colour.
+fn print_answer(text: &str) {
+    let colour = unsafe { libc::isatty(1) } == 1 && std::env::var_os("NO_COLOR").is_none();
+    for line in text.lines() {
+        let cmd = (line.starts_with("  ") || line.starts_with('\t')) && !line.trim().is_empty();
+        if colour && cmd {
+            println!("\x1b[38;2;134;220;203m{line}\x1b[0m");
+        } else {
+            println!("{line}");
+        }
+    }
+}
+
+fn ask_cmd(rest: &[String]) -> Result<u8> {
+    let home = home_dir()?;
+    match rest.first().map(|s| s.as_str()) {
+        Some("setup") => return ask_setup(&home, &rest[1..]),
+        Some("status") => return ask_status(&home),
+        _ => {}
+    }
+    let mut kind = claude::Kind::Ask;
+    let mut local = false;
+    let mut want_last = false;
+    let mut words: Vec<&str> = Vec::new();
+    let mut more = false;
+    for (i, a) in rest.iter().enumerate() {
+        match a.as_str() {
+            "--think" => kind = claude::Kind::Think,
+            "--local" => local = true,
+            "--last" => want_last = true,
+            "--explain" => kind = claude::Kind::Explain,
+            "more" if i == 0 => more = true,
+            "-h" | "--help" => {
+                println!("discovery ask \"QUESTION\"     ask about this computer (Claude or Local AI)");
+                println!("COMMAND | discovery ask      explain what a command printed");
+                println!("discovery ask --last         why did the last command fail?");
+                println!("discovery ask --think ...    the strongest model, for a hard question");
+                println!("discovery ask --local ...    Local AI only; nothing leaves the laptop");
+                println!("discovery ask more ...       a follow-up to the last answer");
+                println!("discovery ask setup          your key, the monthly limit, who answers");
+                println!("discovery ask status         what is set up, and this month's spending");
+                println!("It never runs anything: you copy and run any command it suggests.");
+                return Ok(0);
+            }
+            w => words.push(w),
+        }
+    }
+    let mut question = words.join(" ");
+    let mut attached = String::new();
+    if !stdin_is_tty() {
+        let mut buf = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut std::io::Read::take(std::io::stdin(), 4 << 20), &mut buf);
+        attached = String::from_utf8_lossy(&buf).trim().to_string();
+    }
+    if want_last {
+        let cmd = std::env::var("DISCOVERY_LAST_CMD").unwrap_or_default();
+        let status = std::env::var("DISCOVERY_LAST_STATUS").unwrap_or_default();
+        if cmd.trim().is_empty() {
+            println!("The last command isn't known here. Open a new terminal window (so it picks up this build's");
+            println!("settings) and try again, or pipe the command's output in:  COMMAND 2>&1 | discovery ask");
+            return Ok(1);
+        }
+        let mut q = format!("I ran this command and it {}:\n  {}\n", if status == "0" || status.is_empty() { "didn't do what I expected" } else { "failed" }, cmd.trim());
+        if !status.is_empty() && status != "0" {
+            q.push_str(&format!("Its exit status was {status}.\n"));
+        }
+        q.push_str("The terminal's output isn't available to you. Explain the likely reasons and what to try, and if it would help, tell me to run it again piped into `discovery ask` like: COMMAND 2>&1 | discovery ask\n");
+        if !question.is_empty() {
+            q.push_str(&format!("\n{question}"));
+        }
+        question = q;
+    }
+    if question.trim().is_empty() && attached.is_empty() {
+        if !claude::available(&home) {
+            println!("No Claude key yet. Add one with:  discovery ask setup");
+            return Ok(1);
+        }
+        println!("Ask a question:  discovery ask \"why is my battery draining?\"");
+        println!("Or pipe in something confusing:  pacman -Syu 2>&1 | discovery ask");
+        return Ok(1);
+    }
+    let mut text = String::new();
+    if !attached.is_empty() {
+        let clipped = claude::clip(&claude::tidy(&attached, &home));
+        text = if kind == claude::Kind::Explain {
+            format!("Here is the log:\n<log>\n{clipped}\n</log>")
+        } else {
+            format!("This is what a command printed in my terminal:\n<output>\n{clipped}\n</output>\n\n{}", if question.trim().is_empty() { "What does this mean, and do I need to do anything?" } else { question.as_str() })
+        };
+        if kind == claude::Kind::Explain && !question.trim().is_empty() {
+            text = format!("{question}\n\n{text}");
+        }
+    } else {
+        text.push_str(&question);
+    }
+    let q = if more {
+        match claude::follow_up(&home, text.trim()) {
+            Some(mut q) => {
+                if kind == claude::Kind::Think {
+                    q.kind = kind;
+                }
+                q.local |= local;
+                q
+            }
+            None => {
+                println!("There is no earlier answer to follow up. Ask a new question:  discovery ask \"...\"");
+                return Ok(1);
+            }
+        }
+    } else {
+        claude::Question { kind, turns: vec![claude::Turn { user: true, text }], local }
+    };
+    if unsafe { libc::isatty(2) } == 1 {
+        eprintln!("\x1b[2mThinking\u{2026}\x1b[0m");
+    }
+    match claude::answer(&home, &q, HELP) {
+        Ok(a) => {
+            print_answer(&a.text);
+            let s = claude::Settings::load(&home);
+            let mut foot = a.by.clone();
+            if !a.local {
+                foot.push_str(&format!(" \u{b7} {}", claude::money(a.cost)));
+                if let Some(u) = &a.usage {
+                    foot.push_str(&format!(" \u{b7} {}", claude::month_words(u, s.limit())));
+                }
+            }
+            foot.push_str(" \u{b7} follow up: discovery ask more \"...\"");
+            let (dim, off) = if unsafe { libc::isatty(2) } == 1 { ("\x1b[2m", "\x1b[0m") } else { ("", "") };
+            if let Some(n) = &a.note {
+                eprintln!("\n{dim}{n}{off}");
+            }
+            eprintln!("{dim}{foot}{off}");
+            Ok(0)
+        }
+        Err(e) => {
+            eprintln!("{}", sentence(&e.0));
+            Ok(1)
+        }
+    }
+}
+
+/// `discovery bug`: only there when an AI is set up (Claude key or Local AI with a model).
+fn bug_cmd(rest: &[String]) -> Result<u8> {
+    use discovery_core::bug;
+    let home = home_dir()?;
+    if !claude::ai_set_up(&home) {
+        // Not offered at all without an AI: the same answer as any unknown word.
+        eprintln!("'bug' is not something discovery knows. Try: discovery help");
+        return Ok(2);
+    }
+    if rest.first().map(|s| s.as_str()) == Some("list") {
+        let l = bug::list(&home);
+        if l.is_empty() {
+            println!("No bug reports yet. Make one with: discovery bug \"what went wrong\"");
+        }
+        for r in &l {
+            let fixed = r.fixed_in.as_ref().map(|v| format!("  (fixed in {v})")).unwrap_or_default();
+            println!("{:02}  {}  {}{}", r.number, r.when, r.title, fixed);
+        }
+        if !l.is_empty() {
+            println!("\nReports are kept in {} (and copied to Downloads when made).", bug::bugs_dir(&home).display());
+        }
+        return Ok(0);
+    }
+    let (mut use_ai, mut want_last, mut shot, mut yes) = (true, false, false, false);
+    let mut words = Vec::new();
+    for a in rest {
+        match a.as_str() {
+            "--no-ai" | "--no-claude" => use_ai = false,
+            "--last" => want_last = true,
+            "--screenshot" => shot = true,
+            "--yes" | "-y" => yes = true,
+            "-h" | "--help" => {
+                print!("{}", discovery_core::HELP_BUG);
+                return Ok(0);
+            }
+            w => words.push(w.to_string()),
+        }
+    }
+    let mut sentence = words.join(" ");
+    if sentence.trim().is_empty() {
+        if !stdin_is_tty() {
+            bail!("say what went wrong: discovery bug \"the Wi-Fi drops after sleep\"");
+        }
+        println!("What went wrong? One sentence is enough.");
+        print!("> ");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+        sentence = line.trim().to_string();
+        if sentence.is_empty() {
+            return Ok(1);
+        }
+    }
+    let last = if want_last {
+        let cmd = std::env::var("DISCOVERY_LAST_CMD").unwrap_or_default();
+        if cmd.trim().is_empty() {
+            println!("The last command isn't known here (open a new terminal window so it picks up this build's settings).");
+            None
+        } else {
+            Some((cmd.trim().to_string(), std::env::var("DISCOVERY_LAST_STATUS").unwrap_or_default()))
+        }
+    } else {
+        None
+    };
+    let screenshot = if shot {
+        println!("Taking a screenshot in 3 seconds...");
+        let s = bug::screenshot(3);
+        if s.is_none() {
+            println!("The screenshot didn't work; the report goes ahead without it.");
+        }
+        s
+    } else {
+        None
+    };
+    let tty = unsafe { libc::isatty(2) } == 1;
+    if tty {
+        eprintln!("\x1b[2mGathering and cleaning the logs{}\u{2026}\x1b[0m", if use_ai { ", then writing the report" } else { "" });
+    }
+    let made = bug::make(&home, &sentence, last, use_ai, screenshot)?;
+    // Show the write-up (not the logs) in the terminal.
+    let summary = made.text.split("\n## Cleaned logs").next().unwrap_or("");
+    println!("\n{}", summary.trim_end());
+    if let Some(n) = &made.note {
+        eprintln!("\n{n}");
+    }
+    if stdin_is_tty() && !yes {
+        print!("\nKeep this report? [Y/n] ");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let mut a = String::new();
+        let _ = std::io::stdin().read_line(&mut a);
+        if a.trim().eq_ignore_ascii_case("n") || a.trim().eq_ignore_ascii_case("no") {
+            let _ = std::fs::remove_file(&made.path);
+            let _ = std::fs::remove_file(&made.copy);
+            println!("Thrown away.");
+            return Ok(0);
+        }
+    }
+    println!("\nSaved: {}", made.copy.display());
+    println!("Drop that file into the DiscoveryOS project to get it fixed.");
+    Ok(0)
+}
+
+/// `discovery dictate`: start or stop dictation (Super + H, or a mouse button).
+fn dictate() -> Result<u8> {
+    let handy = Path::new("/usr/local/bin/handy");
+    if !handy.exists() {
+        let msg = "Dictation isn't set up. Add it in Ground Control: Change your apps, Use cases, AI assistants, Dictation.";
+        if stdin_is_tty() {
+            println!("{msg}");
+        } else {
+            let _ = std::process::Command::new("notify-send").args(["-a", "DiscoveryOS", "Dictation", msg]).status();
+        }
+        return Ok(1);
+    }
+    // Handy starts itself (and begins listening) when it isn't running yet.
+    let st = std::process::Command::new(handy).arg("--toggle-transcription").stdin(std::process::Stdio::null()).status()?;
+    Ok(if st.success() { 0 } else { 1 })
+}
+
+// ---------------------------------------------------------------- mouse buttons
+
+/// `discovery mouse`: what the extra buttons of an MX Master 3 or 4 (Solaar)
+/// and a Pebble (keyd) do. Ground Control › Settings › Mouse buttons is the
+/// same, with pictures.
+fn mouse_cmd(args: &[String], rest: &[String]) -> Result<u8> {
+    use discovery_core::mouse::{self, Action, Model};
+    let found = mouse::find();
+    let words: Vec<String> = rest.iter().map(|s| s.to_lowercase()).collect();
+    match words.first().map(String::as_str) {
+        // As root, from Ground Control or 'discovery mouse set pebble ...'.
+        Some("keyd") => {
+            let want = rest[1..].join(" ");
+            let a = Action::from_conf(&want).or_else(|| mouse::normalize(&want).map(Action::Keys));
+            let Some(a) = a else { bail!("give default, dictate or a key combo such as Ctrl+Super+Down") };
+            as_root(args, || {
+                println!("{}", mouse::apply_keyd(&a, &found)?);
+                Ok(0)
+            })
+        }
+        None => {
+            let home = home_dir()?;
+            let now: Vec<Model> = found.mice.iter().map(|(m, _)| *m).collect();
+            let c = mouse::current(&home, &now);
+            if c.mice.is_empty() {
+                println!("No MX Master 3, MX Master 4 or Pebble found. Turn the mouse on and try again.");
+                return Ok(0);
+            }
+            for (m, buttons) in &c.mice {
+                let on = if now.contains(m) { "" } else { " (not connected)" };
+                println!("{}{on}", m.name());
+                for b in m.buttons() {
+                    let a = buttons.get(b.id).cloned().unwrap_or(Action::Default);
+                    let shown = match &a {
+                        Action::Gestures(g) => format!("gestures: {}", g.iter().zip(mouse::DIRECTIONS).map(|(a, d)| format!("{d} {}", a.label())).collect::<Vec<_>>().join(", ")),
+                        a => a.label(),
+                    };
+                    println!("  {:<18} {:<9} {shown}", b.name, b.id);
+                }
+            }
+            println!("\nChange one: discovery mouse set MOUSE BUTTON default|dictate|dictate-hold|KEYS");
+            println!("  for example: discovery mouse set mx3 back Ctrl+Insert   (mice: mx3, mx4, pebble)");
+            println!("Undo the last change: discovery mouse undo");
+            Ok(0)
+        }
+        Some("set") => {
+            let home = home_dir()?;
+            let (Some(m), Some(btn), Some(_)) = (rest.get(1).and_then(|m| Model::from_id(m)), rest.get(2), rest.get(3)) else {
+                bail!("use: discovery mouse set mx3|mx4|pebble BUTTON default|dictate|dictate-hold|KEYS")
+            };
+            let Some(b) = m.button(&btn.to_lowercase()) else {
+                bail!("the {} has these buttons: {}", m.name(), m.buttons().iter().map(|b| b.id).collect::<Vec<_>>().join(", "))
+            };
+            let want = rest[3..].join(" ");
+            let a = Action::from_conf(&want).or_else(|| mouse::normalize(&want).map(Action::Keys));
+            let Some(a) = a else { bail!("'{want}' is not default, dictate, dictate-hold or a key combo such as Ctrl+Super+Down") };
+            let now: Vec<Model> = found.mice.iter().map(|(m, _)| *m).collect();
+            let mut c = mouse::current(&home, &now);
+            c.add(m);
+            c.set(m, b.id, a.clone());
+            c.save(&home)?;
+            mouse_apply(&home, &c, m, &found)
+        }
+        // Solaar starts over (udev after a receiver or mouse appears, after
+        // sleep, and Reconnect mice in Ground Control).
+        Some("restart") => {
+            let quiet = words.iter().any(|w| w == "--quiet");
+            match mouse::restart_solaar(words.iter().any(|w| w == "--if-missing")) {
+                Ok(()) => {
+                    if !quiet {
+                        println!("Solaar started over, hidden.");
+                    }
+                    Ok(0)
+                }
+                Err(e) if quiet => {
+                    eprintln!("{}", e.0);
+                    Ok(0)
+                }
+                Err(e) => Err(e),
+            }
+        }
+        // Started at sign-in by discovery-mice-watch.service: starts Solaar
+        // over when a Logitech mouse comes back over Bluetooth (5.30).
+        Some("watch") => {
+            mouse::watch_bluetooth()?;
+            Ok(0)
+        }
+        Some("apply") => {
+            let home = home_dir()?;
+            let now: Vec<Model> = found.mice.iter().map(|(m, _)| *m).collect();
+            let c = mouse::current(&home, &now);
+            c.save(&home)?;
+            println!("{}", mouse::apply_solaar(&home, &c, &found)?);
+            Ok(0)
+        }
+        Some("undo") => {
+            let home = home_dir()?;
+            let Some(before) = mouse::previous(&home) else { bail!("there is nothing to undo yet") };
+            let now = mouse::Conf::load(&home).unwrap_or_default();
+            before.save(&home)?;
+            println!("{}", mouse::apply_solaar(&home, &before, &found)?);
+            if before.get(Model::Pebble, "middle") != now.get(Model::Pebble, "middle") {
+                return mouse_apply(&home, &before, Model::Pebble, &found);
+            }
+            Ok(0)
+        }
+        Some(other) => bail!("'{other}' is not a mouse command. Try: discovery mouse"),
+    }
+}
+
+/// Use the saved settings for one mouse: Solaar for MX mice, keyd (as root) for the Pebble.
+fn mouse_apply(home: &Path, c: &discovery_core::mouse::Conf, m: discovery_core::mouse::Model, found: &discovery_core::mouse::Found) -> Result<u8> {
+    use discovery_core::mouse::{self, Model};
+    if m != Model::Pebble {
+        println!("{}", mouse::apply_solaar(home, c, found)?);
+        return Ok(0);
+    }
+    let a = c.get(Model::Pebble, "middle").to_conf();
+    let mut args = vec!["mouse".to_string(), "keyd".to_string()];
+    args.extend(a.split_whitespace().map(String::from));
+    if util::is_root() {
+        println!("{}", mouse::apply_keyd(&c.get(Model::Pebble, "middle"), found)?);
+        return Ok(0);
+    }
+    as_root(&args, || unreachable!())
+}
+
+/// Start an error with a capital letter, as a sentence.
+fn sentence(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+fn ask_status(home: &Path) -> Result<u8> {
+    let s = claude::Settings::load(home);
+    let u = claude::Usage::load(home);
+    println!("Claude key: {}", if claude::has_key(home) { "added (kept in ~/.config/discovery/claude.key, readable only by you)" } else { "none (discovery ask setup adds one)" });
+    println!("Who answers: {}", s.who().words());
+    println!("Spent: {} ({} questions)", claude::month_words(&u, s.limit()), u.asked);
+    println!("Models: {} for Explain this, {} for questions, {} with --think", s.name(&s.model(claude::Kind::Explain)), s.name(&s.model(claude::Kind::Ask)), s.name(&s.model(claude::Kind::Think)));
+    println!("To use newer models, change the names in ~/.config/discovery/claude.json, for example:");
+    println!("  {{ \"models\": {{ \"ask\": \"{}\" }} }}", s.model(claude::Kind::Ask));
+    Ok(0)
+}
+
+fn ask_setup(home: &Path, rest: &[String]) -> Result<u8> {
+    let flag = rest.first().map(|s| s.as_str());
+    match flag {
+        Some("--remove") => {
+            claude::remove_key(home)?;
+            println!("The Claude key is removed from this laptop. The helpers are hidden again.");
+            return Ok(0);
+        }
+        Some("--key") => {
+            // The key comes in on standard input, never on the command line.
+            let k = read_secret("Paste your Claude API key (it won't show): ");
+            claude::save_key(home, &k)?;
+            println!("Saved, readable only by you.");
+            return Ok(0);
+        }
+        Some("--limit") => {
+            let d: f64 = rest.get(1).and_then(|v| v.trim_start_matches('$').parse().ok()).ok_or_else(|| util::Error("give a number of dollars, such as: discovery ask setup --limit 10 (0 for none)".into()))?;
+            claude::set_setting(home, "monthly_limit", serde_json::json!(d.max(0.0)))?;
+            println!("{}", if d > 0.0 { format!("Claude stops answering after ${d} in a month.") } else { "No monthly limit.".into() });
+            return Ok(0);
+        }
+        Some("--who") => {
+            let w = rest.get(1).and_then(|v| claude::Who::parse(v)).ok_or_else(|| util::Error("choose claude, local or battery".into()))?;
+            claude::set_setting(home, "who", serde_json::json!(w.key()))?;
+            println!("Who answers: {}.", w.words());
+            return Ok(0);
+        }
+        _ => {}
+    }
+    if !stdin_is_tty() {
+        bail!("run this in a terminal, or use: discovery ask setup --key | --remove | --limit N | --who claude|local|battery");
+    }
+    println!("Claude helpers set-up\n");
+    println!("The helpers use your own Claude API key (from the Claude Console, under API keys). API");
+    println!("credit is separate from a Claude chat plan, and you pay per question: about 1\u{a2} each.");
+    println!("The key stays in ~/.config/discovery/claude.key, readable only by you, and goes only to");
+    println!("Anthropic. It is never in an ISO, a source zip or an upgrade.\n");
+    if claude::has_key(home) {
+        let a = read_line("A key is already added. Keep it [Enter], replace it [r] or remove it [x]? ");
+        match a.to_lowercase().as_str() {
+            "x" => {
+                claude::remove_key(home)?;
+                println!("Removed. The helpers are hidden again.");
+                return Ok(0);
+            }
+            "r" => {
+                let k = read_secret("Paste the new key (it won't show): ");
+                claude::save_key(home, &k)?;
+                println!("Saved.");
+            }
+            _ => {}
+        }
+    } else {
+        let k = read_secret("Paste your Claude API key (it won't show), or press Enter to skip: ");
+        if k.is_empty() {
+            println!("No key added. Local AI can still answer if you choose it below.");
+        } else {
+            claude::save_key(home, &k)?;
+            println!("Saved, readable only by you.");
+        }
+    }
+    let s = claude::Settings::load(home);
+    let lim = read_line(&format!("\nMonthly limit in dollars [{}] (0 for none): ", s.limit()));
+    if let Ok(d) = lim.trim_start_matches('$').parse::<f64>() {
+        claude::set_setting(home, "monthly_limit", serde_json::json!(d.max(0.0)))?;
+    }
+    println!("\nWho answers?\n  1  Always Claude\n  2  Always Local AI (nothing leaves the laptop)\n  3  Local AI when plugged in, Claude on battery");
+    let w = read_line(&format!("Choose 1, 2 or 3 [{}]: ", match s.who() { claude::Who::Claude => 1, claude::Who::Local => 2, claude::Who::Battery => 3 }));
+    let who = match w.as_str() {
+        "1" => Some(claude::Who::Claude),
+        "2" => Some(claude::Who::Local),
+        "3" => Some(claude::Who::Battery),
+        _ => None,
+    };
+    if let Some(w) = who {
+        claude::set_setting(home, "who", serde_json::json!(w.key()))?;
+    }
+    println!("\nDone. Try:  discovery ask \"what does discovery back do?\"");
+    Ok(0)
+}
+
+// ---------------------------------------------------------------- the launcher's "ask ..."
+
+/// A plugin for the COSMIC launcher (pop-launcher's JSON lines on stdin and stdout).
+/// It asks only when Enter is pressed, never while typing.
+fn copy_hint(line: &str, cmds: &[String]) -> &'static str {
+    if cmds.iter().any(|c| line.trim_start_matches("$ ") == c) { "Enter copies this command" } else { "" }
+}
+
+fn launcher_ask() -> Result<u8> {
+    use serde_json::{json, Value};
+    use std::io::{BufRead, Write as _};
+    let home = home_dir()?;
+    let out = std::io::stdout();
+    let send = |v: Value| {
+        let mut o = out.lock();
+        let _ = writeln!(o, "{v}");
+        let _ = o.flush();
+    };
+    let row = |id: u32, name: &str, desc: &str, icon: &str| json!({"Append": {"id": id, "name": name, "description": desc, "icon": {"Name": icon}}});
+    // The question being typed, and the answer to the last question asked.
+    let mut typed = String::new();
+    let mut answered: Option<(String, Vec<String>, Vec<String>)> = None;
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(req) = serde_json::from_str::<Value>(&line) else { continue };
+        if req == json!("Exit") {
+            break;
+        }
+        if let Some(q) = req.get("Search").and_then(|q| q.as_str()) {
+            let q = q.trim_start();
+            typed = q.strip_prefix("ask").unwrap_or(q).trim().to_string();
+            if !claude::available(&home) {
+                send(row(0, "Add a Claude key in Ground Control", "AI helpers page, or in a terminal: discovery ask setup", "dialog-information"));
+            } else if let Some((_, lines, cmds)) = answered.as_ref().filter(|a| a.0 == typed) {
+                for (i, l) in lines.iter().take(4).enumerate() {
+                    send(row(10 + i as u32, l, copy_hint(l, cmds), "dialog-information"));
+                }
+                send(row(1, "Open full answer", "In Ground Control, where you can ask a follow-up", "go-next"));
+            } else if typed.is_empty() {
+                send(row(0, "Ask Claude about this computer", "Type your question after \"ask\", then press Enter", "dialog-question"));
+            } else {
+                send(row(0, &format!("Ask: {typed}"), "Press Enter to ask", "dialog-question"));
+            }
+            send(json!("Finished"));
+        } else if let Some(id) = req.get("Activate").and_then(|i| i.as_u64()) {
+            if !claude::available(&home) {
+                let _ = std::process::Command::new("discovery-installer").args(["--welcome", "--page", "ai"]).spawn();
+                send(json!("Close"));
+                continue;
+            }
+            match id {
+                0 if !typed.is_empty() => {
+                    send(json!("Clear"));
+                    send(row(2, "Asking\u{2026}", &typed, "content-loading"));
+                    send(json!("Finished"));
+                    let q = claude::Question { kind: claude::Kind::Ask, turns: vec![claude::Turn { user: true, text: format!("{typed}\n\n(Asked from the app launcher, which shows only four short lines: keep the answer to four short lines or fewer, with any command on its own line.)") }], local: false };
+                    let (lines, cmds) = match claude::answer(&home, &q, HELP) {
+                        Ok(a) => {
+                            let lines: Vec<String> = a.text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+                            (lines, claude::commands_in(&a.text))
+                        }
+                        Err(e) => (vec![sentence(&e.0)], Vec::new()),
+                    };
+                    send(json!("Clear"));
+                    for (i, l) in lines.iter().take(4).enumerate() {
+                        send(row(10 + i as u32, l, copy_hint(l, &cmds), "dialog-information"));
+                    }
+                    send(row(1, "Open full answer", "In Ground Control, where you can ask a follow-up", "go-next"));
+                    send(json!("Finished"));
+                    answered = Some((typed.clone(), lines, cmds));
+                }
+                1 => {
+                    let _ = std::process::Command::new("discovery-installer").args(["--welcome", "--page", "ai"]).spawn();
+                    send(json!("Close"));
+                }
+                n if n >= 10 => {
+                    // Copy a command line (or any line) to the clipboard.
+                    if let Some((_, lines, _)) = &answered {
+                        if let Some(l) = lines.get((n - 10) as usize) {
+                            if let Ok(mut c) = std::process::Command::new("wl-copy").stdin(std::process::Stdio::piped()).spawn() {
+                                if let Some(mut i) = c.stdin.take() {
+                                    let _ = i.write_all(l.trim_start_matches("$ ").as_bytes());
+                                }
+                                let _ = c.wait();
+                            }
+                            send(json!("Close"));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
+    use discovery_core::ai::{self, Settings};
+    let installed = Path::new("/var/lib/discovery-ai/bin/open-webui").exists();
+    let word = rest.first().map(|s| s.as_str()).unwrap_or("status");
+    // Where models are kept belongs to the whole computer, so it needs administrator rights.
+    if word == "models" {
+        let Some(dir) = rest.get(1) else { bail!("say which folder: discovery ai models /mnt/big/AI-models") };
+        if !dir.starts_with('/') || dir.contains("..") || dir.chars().any(|c| c.is_control() || c == '"') {
+            bail!("give the full path of the folder, starting with /");
+        }
+        // The folder is handed to the AI service's own account, so it must
+        // be a folder of its own, never a system folder or a whole home.
+        let norm = dir.trim_end_matches('/');
+        let top = ["", "/home", "/etc", "/usr", "/var", "/efi", "/root", "/boot", "/mnt", "/run", "/tmp", "/opt", "/srv", "/var/lib"];
+        if top.contains(&norm) || (norm.starts_with("/home/") && norm.matches('/').count() == 2) {
+            bail!("choose a folder just for the models (for example {norm}/AI-models), not {dir} itself");
+        }
+        return as_root(args, || {
+            std::fs::create_dir_all(dir)?;
+            util::run_ok(&["chown", "ollama:ollama", dir])?;
+            let conf = format!("# DiscoveryOS: where local AI models are kept.\n[Service]\nEnvironment=OLLAMA_MODELS={dir}\n");
+            util::write_atomic(Path::new("/etc/systemd/system/ollama.service.d/discovery-models.conf"), conf.as_bytes(), 0o644)?;
+            util::run_ok(&["systemctl", "daemon-reload"])?;
+            util::run_ok(&["systemctl", "restart", "ollama.service"])?;
+            println!("Models are now kept in {dir}. Models downloaded earlier stay where they were; download them again or move them across.");
+            Ok(0)
+        });
+    }
+    if util::is_root() {
+        bail!("run this as yourself, without sudo: it changes the settings of your own account");
+    }
+    let home = home_dir()?;
+    let own = home.join(".config/discovery/ai.json");
+    let mut s = Settings::for_user(&home);
+    let units = ["discovery-ai-files.service", "discovery-ai-webui.service"];
+    match word {
+        "status" | "folders" => {
+            if !installed {
+                println!("The Local AI extra is not installed. Add it with: discovery apps --add ai/local ai/voice");
+                return Ok(0);
+            }
+            let running = util::run(&["systemctl", "--user", "is-active", units[1]]).map(|o| o.out.trim() == "active").unwrap_or(false);
+            println!("Local AI is {}.", if running { format!("running. Open it from your apps, or at http://localhost:{}", ai::WEBUI_PORT) } else { "installed but not running. Start it with: discovery ai on".to_string() });
+            if !s.files {
+                println!("The assistant has no access to your files.");
+            } else {
+                println!("The assistant may {} files in:", if s.edit { "read and change" } else { "only read" });
+                for f in &s.folders {
+                    println!("  {f}");
+                }
+                for f in &s.never {
+                    println!("  never: {f}");
+                }
+            }
+            Ok(0)
+        }
+        "on" | "off" => {
+            if !installed {
+                bail!("the Local AI extra is not installed");
+            }
+            let verb = if word == "on" { "enable" } else { "disable" };
+            util::run_ok(&["systemctl", "--user", verb, "--now", units[0], units[1]])?;
+            println!("{}", if word == "on" { format!("Local AI is starting. It takes a minute the first time; then open http://localhost:{}", ai::WEBUI_PORT) } else { "Local AI is stopped for your account.".to_string() });
+            Ok(0)
+        }
+        "share" | "unshare" | "never" => {
+            let Some(f) = rest.get(1).map(|f| f.trim_end_matches('/').to_string()).filter(|f| !f.is_empty() && !f.contains("..")) else {
+                bail!("say which folder, for example: discovery ai {word} Projects");
+            };
+            s.folders.retain(|x| x != &f);
+            s.never.retain(|x| x != &f);
+            // A folder inside one that stays shared is still reachable through
+            // it, so "unshare" then means "never" (said plainly below).
+            let covered = word == "unshare" && ai::covered_by(&s.folders, &home, &f).is_some();
+            if covered {
+                s.never.push(f.clone());
+            }
+            match word {
+                "share" => {
+                    s.folders.push(f.clone());
+                    s.files = true;
+                    println!("The assistant may now look in {f}.");
+                }
+                "never" => {
+                    s.never.push(f.clone());
+                    println!("The assistant will never look in {f}.");
+                }
+                _ if covered => println!("The assistant can no longer look in {f}. (The folder around it is still shared, so {f} is now on the never list.)"),
+                _ => println!("The assistant can no longer look in {f}."),
+            }
+            std::fs::create_dir_all(own.parent().unwrap())?;
+            s.save(&own)?;
+            Ok(0)
+        }
+        "edit" => {
+            s.edit = match rest.get(1).map(|s| s.as_str()) {
+                Some("on") => true,
+                Some("off") => false,
+                _ => bail!("use: discovery ai edit on   or   discovery ai edit off"),
+            };
+            std::fs::create_dir_all(own.parent().unwrap())?;
+            s.save(&own)?;
+            // The chat page learns what the service can do when it starts.
+            let _ = util::run(&["systemctl", "--user", "try-restart", units[0], units[1]]);
+            println!("{}", if s.edit { "The assistant may now change files in the shared folders. Earlier contents are kept in ~/.local/share/discovery/ai-changes." } else { "The assistant may only read files now." });
+            Ok(0)
+        }
+        _ => bail!("unknown choice. See: discovery help"),
+    }
+}
+
+/// Find Windows among the firmware's startup entries: "Boot0003* Windows Boot Manager ..."
+fn windows_entry(efibootmgr: &str) -> Option<String> {
+    efibootmgr.lines().find_map(|l| {
+        let rest = l.strip_prefix("Boot")?;
+        let (num, name) = rest.split_once(|c: char| c == '*' || c == ' ')?;
+        (num.len() == 4 && num.chars().all(|c| c.is_ascii_hexdigit()) && name.to_lowercase().contains("windows")).then(|| num.to_string())
+    })
+}
+
+fn windows() -> Result<u8> {
+    let list = util::run_ok(&["efibootmgr"]).map_err(|_| "this computer's startup entries could not be read")?;
+    let Some(num) = windows_entry(&list) else {
+        bail!("Windows was not found in this computer's startup menu. Pick it from the firmware's own startup menu instead (often F12, F11 or Esc while the computer starts).");
+    };
+    util::run_ok(&["efibootmgr", "--bootnext", &num]).map_err(|_| "the firmware would not take the change")?;
+    println!("Restarting into Windows. The next start after that goes back to DiscoveryOS.");
+    util::run_ok(&["systemctl", "reboot"])?;
+    Ok(0)
+}
+
+#[cfg(test)]
+mod extras_tests {
+    use super::windows_entry;
+
+    #[test]
+    fn finds_windows() {
+        let out = "BootCurrent: 0001\nTimeout: 0 seconds\nBootOrder: 0001,0003,2001\nBoot0001* DiscoveryOS\tHD(5,GPT,...)/File(\\EFI\\systemd\\systemd-bootx64.efi)\nBoot0003* Windows Boot Manager\tHD(1,GPT,...)/File(\\EFI\\Microsoft\\Boot\\bootmgfw.efi)\nBoot2001* EFI USB Device\tRC\n";
+        assert_eq!(windows_entry(out), Some("0003".to_string()));
+        assert_eq!(windows_entry("Boot0001* DiscoveryOS\nBootOrder: 0001\n"), None);
+    }
+}
+
+#[cfg(test)]
+mod power_saver_tests {
+    use super::{power_saver_check, Level};
+
+    #[test]
+    fn off_is_a_note_only_where_on_is_usual() {
+        assert_eq!(power_saver_check(true, false).level, Level::Good);
+        let off = power_saver_check(false, false);
+        assert_eq!(off.level, Level::Note);
+        assert!(!off.detail.contains("Ground Control"), "Ground Control has no switch for it");
+        // A game handheld comes with it off: nothing to look at.
+        assert_eq!(power_saver_check(false, true).level, Level::Good);
+    }
+}
+
+#[cfg(test)]
+mod app_words_tests {
+    use super::app_update_words;
+
+    #[test]
+    fn apps_by_their_names() {
+        let l = "Zen\tapp/app.zen_browser.zen/x86_64/stable\nLocale\truntime/app.zen_browser.zen.Locale/x86_64/stable\n";
+        assert_eq!(app_update_words(l), "Zen and app support files");
+        let l = "Zen\tapp/app.zen_browser.zen/x86_64/stable\nFirefox\tapp/org.mozilla.firefox/x86_64/stable\n\tapp/com.example.Thing/x86_64/stable\n";
+        assert_eq!(app_update_words(l), "Zen, Firefox and Thing");
+        assert_eq!(app_update_words("Freedesktop Platform\truntime/org.freedesktop.Platform/x86_64/24.08\n"), "app support files");
+        assert_eq!(app_update_words(""), "");
+    }
+}
+
+#[cfg(test)]
+mod sleep_tests {
+    use super::sleep_words;
+
+    #[test]
+    fn sleep_line() {
+        let l = sleep_words("ended=1\nseconds=28800\ndeep_us=27360000000\nused_uwh=2400000\n").unwrap();
+        assert_eq!(l, "Last sleep: 8h 00m, 95% of it in the deepest power state, 2.4 Wh used (0.30 W)");
+        assert!(sleep_words("seconds=7200\ndeep_us=0\n").unwrap().contains("(low:"));
+        assert!(sleep_words("seconds=20\n").is_none());
+    }
+}

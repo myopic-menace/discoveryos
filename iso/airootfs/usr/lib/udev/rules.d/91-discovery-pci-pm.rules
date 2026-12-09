@@ -1,0 +1,14 @@
+# DiscoveryOS (build 5.20): let internal chips the kernel keeps powered all
+# the time (the SMBus, sensors, card readers) rest while idle. They wake by
+# themselves when used.
+# Left exactly as the kernel sets them, on purpose:
+#   USB controllers (0x0c03) and USB4/Thunderbolt (0x0c0a): the system drive may be on USB
+#   storage (0x01), network (0x02), graphics (0x03) and sound (0x04): their drivers manage power themselves
+#   PCIe bridges (0x0604) and the Intel management engine (0x0780): the kernel lets these rest only
+#   where the firmware says waking them is safe; forcing it could leave a laptop unable to wake (5.30)
+# To turn this off: sudo discovery fix sleep (or: sudo ln -s /dev/null /etc/udev/rules.d/91-discovery-pci-pm.rules)
+ACTION!="add|bind", GOTO="discovery_pci_pm_end"
+SUBSYSTEM!="pci", GOTO="discovery_pci_pm_end"
+ATTR{class}=="0x01*|0x02*|0x03*|0x04*|0x0604*|0x0780*|0x0c03*|0x0c0a*", GOTO="discovery_pci_pm_end"
+TEST=="power/control", ATTR{power/control}=="on", ATTR{power/control}="auto"
+LABEL="discovery_pci_pm_end"

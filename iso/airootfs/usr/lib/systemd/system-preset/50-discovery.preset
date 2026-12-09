@@ -1,0 +1,9 @@
+# Services for the USB session, applied by systemd each time it starts.
+# An installed system gets its list from /usr/share/discovery/enable-units.txt.
+enable NetworkManager.service
+enable bluetooth.service
+enable cups.socket
+enable avahi-daemon.service
+enable firewalld.service
+enable systemd-timesyncd.service
+enable power-profiles-daemon.service

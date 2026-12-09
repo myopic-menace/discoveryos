@@ -1,0 +1,10 @@
+[Unit]
+Description=DiscoveryOS: memory settings for compressed memory
+After=swap.target systemd-sysctl.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/discovery/bin/memory-tune
+
+[Install]
+WantedBy=multi-user.target

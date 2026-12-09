@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Adds keyboard layout data so the unlock screen types what the keys say,
+# and every Discovery unlock screen design, so Ground Control can switch
+# designs without rebuilding the startup image.
+
+build() {
+    if [[ -d /usr/share/X11/xkb ]]; then
+        add_full_dir /usr/share/X11/xkb
+    fi
+    [[ -s /etc/vconsole.conf ]] && add_file /etc/vconsole.conf
+
+    # All designs, and the picker that chooses one at startup from the small
+    # file Ground Control writes to the boot partition
+    # (loader/credentials/discovery-unlock.cred). Without that file, or if it
+    # names something missing, the design built in (plymouthd.conf) is used.
+    local d
+    for d in /usr/share/plymouth/themes/discovery /usr/share/plymouth/themes/discovery-*; do
+        [[ -d $d ]] && add_full_dir "$d"
+    done
+    [[ -e /usr/lib/plymouth/script.so ]] && add_file /usr/lib/plymouth/script.so
+    if [[ -x /usr/lib/discovery/initrd/unlock-pick ]] && declare -F add_systemd_unit >/dev/null; then
+        add_file /usr/lib/discovery/initrd/unlock-pick
+        add_systemd_unit discovery-unlock-pick.service
+        add_symlink /usr/lib/systemd/system/sysinit.target.wants/discovery-unlock-pick.service \
+            ../discovery-unlock-pick.service
+        # Tells 'discovery unlock-screen' that this version's startup image
+        # can switch designs by itself (/etc is writable, /usr may not be).
+        mkdir -p /etc/discovery 2>/dev/null && : > /etc/discovery/unlock-designs-in-image 2>/dev/null
+    fi
+}
+
+help() {
+    cat <<HELPEOF
+DiscoveryOS: keyboard layout data and all unlock screen designs for the unlock screen.
+HELPEOF
+}

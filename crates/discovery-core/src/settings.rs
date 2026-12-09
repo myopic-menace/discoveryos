@@ -1,0 +1,432 @@
+//! Undo for settings (build 5.28).
+//!
+//! System files are read-only, but the settings in /etc stay writable, and a
+//! mistyped line there (fstab, sudoers, the sign-in screen) can stop the
+//! computer starting or lock its owner out. So a copy of /etc is kept from
+//! each start: taken early, before anyone has edited anything, and marked
+//! good once that start has proven itself. `discovery undo settings` (and
+//! the recovery menu) compares the settings now with such a copy and puts
+//! back all of the differences, or only the ones picked.
+//!
+//! Copies live in /var/lib/discovery/settings-history/<version>/<time>/etc,
+//! readable by the administrator only (they hold the password file). They
+//! share their data with /etc on the drive, so they cost almost nothing.
+//! Each system version has its own /etc and so its own copies.
+
+use crate::layout::Layout;
+use crate::util::{self, Context, Result};
+use std::fs;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+/// Good copies kept per system version.
+pub const KEEP: usize = 6;
+/// The copy that stands for the start in progress.
+const THIS_START: &str = "settings-copy";
+
+/// Files that change by themselves, or must never go back.
+const SKIP: &[&str] = &["ld.so.cache", ".updated", "adjtime", "mtab", ".pwd.lock", "resolv.conf", "machine-id", "pacman.d/gnupg"];
+
+fn skipped(rel: &str) -> bool {
+    SKIP.iter().any(|s| rel == *s || rel.starts_with(&format!("{s}/")))
+}
+
+pub fn dir(l: &Layout) -> PathBuf {
+    l.state.join("settings-history")
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Copy {
+    pub time: i64,
+    /// The folder holding `etc`.
+    pub path: PathBuf,
+    pub good: bool,
+    /// Why it was taken, when not at a start.
+    pub why: String,
+}
+
+impl Copy {
+    pub fn etc(&self) -> PathBuf {
+        self.path.join("etc")
+    }
+    pub fn when(&self) -> String {
+        util::fmt_time(self.time, "%a %-d %b, %H:%M", true)
+    }
+    pub fn label(&self) -> String {
+        if self.why.is_empty() { format!("the start on {}", self.when()) } else { format!("{} ({})", self.when(), self.why) }
+    }
+}
+
+/// Every copy for one version, newest first.
+pub fn all(l: &Layout, version: &str) -> Vec<Copy> {
+    let mut v: Vec<Copy> = fs::read_dir(dir(l).join(version))
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| {
+                    let time: i64 = e.file_name().to_str()?.parse().ok()?;
+                    let path = e.path();
+                    path.join("etc").is_dir().then(|| Copy { time, good: path.join("good").exists(), why: util::read_opt(&path.join("why")).unwrap_or_default().trim().to_string(), path })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by(|a, b| b.time.cmp(&a.time));
+    v
+}
+
+/// The copies worth offering: starts that proved good, newest first.
+pub fn list(l: &Layout, version: &str) -> Vec<Copy> {
+    all(l, version).into_iter().filter(|c| c.good).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// Differs from the copy.
+    Changed,
+    /// Only its permissions or owner differ (a folder).
+    Access,
+    /// In the copy, gone now.
+    Removed,
+    /// Not in the copy: added since.
+    New,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    pub rel: String,
+    pub kind: Kind,
+}
+
+impl Change {
+    pub fn word(&self) -> &'static str {
+        match self.kind {
+            Kind::Changed => "changed",
+            Kind::Access => "access ",
+            Kind::Removed => "removed",
+            Kind::New => "new    ",
+        }
+    }
+}
+
+fn same_access(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    a.mode() == b.mode() && a.uid() == b.uid() && a.gid() == b.gid()
+}
+
+fn names(d: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(d).map(|r| r.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
+    v.sort();
+    v
+}
+
+fn walk(copy: &Path, live: &Path, rel: &str, out: &mut Vec<Change>) {
+    let mut all = names(copy);
+    for n in names(live) {
+        if !all.contains(&n) {
+            all.push(n);
+        }
+    }
+    all.sort();
+    for n in all {
+        let r = if rel.is_empty() { n.clone() } else { format!("{rel}/{n}") };
+        if skipped(&r) {
+            continue;
+        }
+        let (c, v) = (copy.join(&n), live.join(&n));
+        let (mc, mv) = (fs::symlink_metadata(&c).ok(), fs::symlink_metadata(&v).ok());
+        let special = |m: &fs::Metadata| {
+            let t = m.file_type();
+            t.is_socket() || t.is_fifo() || t.is_block_device() || t.is_char_device()
+        };
+        if mc.as_ref().map(special).unwrap_or(false) || mv.as_ref().map(special).unwrap_or(false) {
+            continue;
+        }
+        match (mc, mv) {
+            (Some(_), None) => out.push(Change { rel: r, kind: Kind::Removed }),
+            (None, Some(_)) => out.push(Change { rel: r, kind: Kind::New }),
+            (None, None) => {}
+            (Some(a), Some(b)) => {
+                let (ta, tb) = (a.file_type(), b.file_type());
+                if ta.is_dir() && tb.is_dir() {
+                    if !same_access(&a, &b) {
+                        out.push(Change { rel: r.clone(), kind: Kind::Access });
+                    }
+                    walk(&c, &v, &r, out);
+                } else if ta.is_symlink() && tb.is_symlink() {
+                    if fs::read_link(&c).ok() != fs::read_link(&v).ok() {
+                        out.push(Change { rel: r, kind: Kind::Changed });
+                    }
+                } else if ta.is_file() && tb.is_file() {
+                    if a.len() != b.len() || !same_access(&a, &b) || !util::same_bytes(&c, &v) {
+                        out.push(Change { rel: r, kind: Kind::Changed });
+                    }
+                } else {
+                    out.push(Change { rel: r, kind: Kind::Changed });
+                }
+            }
+        }
+    }
+}
+
+/// How the settings in `live` differ from the copy in `copy_etc`.
+pub fn changes(copy_etc: &Path, live: &Path) -> Vec<Change> {
+    let mut out = Vec::new();
+    walk(copy_etc, live, "", &mut out);
+    out
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    util::run_ok(&["cp", "-a", "--reflink=auto", util::path_str(from), util::path_str(to)]).map(|_| ())
+}
+
+fn new_copy(l: &Layout, version: &str, live: &Path, why: &str, good: bool) -> Result<Copy> {
+    let base = dir(l);
+    fs::create_dir_all(&base)?;
+    fs::set_permissions(&base, fs::Permissions::from_mode(0o700))?;
+    let vdir = base.join(version);
+    fs::create_dir_all(&vdir)?;
+    let mut time = util::now_unix();
+    while vdir.join(time.to_string()).exists() {
+        time += 1;
+    }
+    let path = vdir.join(time.to_string());
+    let tmp = vdir.join(format!(".{time}.part"));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp)?;
+    if let Err(e) = copy_tree(live, &tmp.join("etc")) {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
+    if !why.is_empty() {
+        fs::write(tmp.join("why"), why)?;
+    }
+    if good {
+        fs::write(tmp.join("good"), b"")?;
+    }
+    fs::rename(&tmp, &path).ctx("could not keep the copy of the settings")?;
+    Ok(Copy { time, path, good, why: why.to_string() })
+}
+
+/// Early in a start: keep the settings as they are now. When nothing changed
+/// since the newest copy, that copy stands for this start too.
+pub fn at_start(l: &Layout, version: &str, live: &Path) -> Result<PathBuf> {
+    // Copies of starts that never proved good are of no use any more, and
+    // neither is a copy that was cut short.
+    for c in all(l, version).into_iter().filter(|c| !c.good) {
+        let _ = fs::remove_dir_all(&c.path);
+    }
+    if let Ok(rd) = fs::read_dir(dir(l).join(version)) {
+        for e in rd.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".part")) {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+    let path = match list(l, version).into_iter().next().filter(|c| changes(&c.etc(), live).is_empty()) {
+        Some(c) => c.path,
+        None => new_copy(l, version, live, "", false)?.path,
+    };
+    fs::create_dir_all(&l.run)?;
+    fs::write(l.run.join(THIS_START), util::path_str(&path))?;
+    Ok(path)
+}
+
+/// This start proved good: its copy may be offered from now on. Older copies
+/// beyond `KEEP`, and those of versions that are gone, are removed.
+pub fn start_was_good(l: &Layout, version: &str, versions: &[String]) {
+    if let Some(p) = util::read_opt(&l.run.join(THIS_START)).map(|s| PathBuf::from(s.trim())) {
+        if p.starts_with(dir(l)) && p.join("etc").is_dir() {
+            let _ = fs::write(p.join("good"), b"");
+        }
+    }
+    for c in list(l, version).into_iter().skip(KEEP) {
+        let _ = fs::remove_dir_all(&c.path);
+    }
+    if versions.is_empty() {
+        return; // never tidy on a list that could not be read
+    }
+    if let Ok(rd) = fs::read_dir(dir(l)) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name != version && !versions.contains(&name) {
+                let _ = fs::remove_dir_all(e.path());
+            }
+        }
+    }
+}
+
+fn remove_any(p: &Path) -> Result<()> {
+    match fs::symlink_metadata(p) {
+        Ok(m) if m.is_dir() => fs::remove_dir_all(p).ctx(&format!("could not remove {}", p.display())),
+        Ok(_) => fs::remove_file(p).ctx(&format!("could not remove {}", p.display())),
+        Err(_) => Ok(()),
+    }
+}
+
+fn put_one(copy_etc: &Path, live: &Path, c: &Change) -> Result<()> {
+    let (src, dst) = (copy_etc.join(&c.rel), live.join(&c.rel));
+    match c.kind {
+        Kind::New => remove_any(&dst),
+        Kind::Access => {
+            let (s, d) = (util::path_str(&src), util::path_str(&dst));
+            util::run_ok(&["chown", "--reference", s, d])?;
+            util::run_ok(&["chmod", "--reference", s, d]).map(|_| ())
+        }
+        Kind::Removed | Kind::Changed => {
+            let is_dir = fs::symlink_metadata(&src).map(|m| m.is_dir()).unwrap_or(false);
+            if is_dir {
+                remove_any(&dst)?;
+                return copy_tree(&src, &dst);
+            }
+            // A file is swapped in whole, never left half-written.
+            let name = dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let tmp = dst.with_file_name(format!(".{name}.discovery-undo"));
+            let _ = remove_any(&tmp);
+            copy_tree(&src, &tmp)?;
+            if fs::symlink_metadata(&dst).map(|m| m.is_dir()).unwrap_or(false) {
+                remove_any(&dst)?;
+            }
+            fs::rename(&tmp, &dst).ctx(&format!("could not put back {}", dst.display()))
+        }
+    }
+}
+
+/// Put settings back from a copy: every difference, or only those in `only`.
+/// The settings as they are now are kept first, so this can be undone the
+/// same way. Returns what was put back and what could not be.
+pub fn put_back(l: &Layout, version: &str, copy: &Copy, live: &Path, only: Option<&[String]>) -> Result<(Vec<Change>, Vec<(Change, String)>)> {
+    let todo: Vec<Change> = changes(&copy.etc(), live).into_iter().filter(|c| only.map(|o| o.iter().any(|r| r == &c.rel)).unwrap_or(true)).collect();
+    if todo.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    new_copy(l, version, live, "before settings were put back", true).ctx("the settings as they are now could not be kept first, so nothing was changed")?;
+    let (mut done, mut failed) = (Vec::new(), Vec::new());
+    for c in todo {
+        match put_one(&copy.etc(), live, &c) {
+            Ok(()) => done.push(c),
+            Err(e) => failed.push((c, e.to_string())),
+        }
+    }
+    let _ = util::run(&["sync", "-f", util::path_str(live)]);
+    Ok((done, failed))
+}
+
+/// sudo's own words when its settings are broken (so another way to become
+/// administrator is needed to repair them).
+pub fn sudo_is_broken(sudo_said: &str) -> bool {
+    let s = sudo_said.to_lowercase();
+    s.contains("sudoers") && (s.contains("syntax error") || s.contains("parse error") || s.contains("no valid sudoers") || s.contains("error initializing") || s.contains("is world writable") || s.contains("is owned by") || s.contains("bad permissions"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> (Layout, PathBuf) {
+        let base = std::env::temp_dir().join(format!("discovery-settings-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let live = base.join("live-etc");
+        fs::create_dir_all(live.join("sudoers.d")).unwrap();
+        fs::write(live.join("fstab"), "UUID=A / btrfs rw 0 0\n").unwrap();
+        fs::write(live.join("sudoers"), "%wheel ALL=(ALL:ALL) ALL\n").unwrap();
+        fs::write(live.join("ld.so.cache"), "x").unwrap();
+        std::os::unix::fs::symlink("/usr/share/zoneinfo/America/Denver", live.join("localtime")).unwrap();
+        let l = Layout { top: base.join("top"), esp: base.join("efi"), state: base.join("state"), logdir: base.join("log"), run: base.join("run") };
+        (l, live)
+    }
+
+    #[test]
+    fn a_start_keeps_a_copy_and_an_unchanged_start_reuses_it() {
+        let (l, live) = scratch("reuse");
+        let first = at_start(&l, "v1", &live).unwrap();
+        assert!(list(&l, "v1").is_empty(), "not offered until the start proved good");
+        start_was_good(&l, "v1", &["v1".to_string()]);
+        assert_eq!(list(&l, "v1").len(), 1);
+        let second = at_start(&l, "v1", &live).unwrap();
+        assert_eq!(first, second, "nothing changed, so no second copy");
+        fs::write(live.join("fstab"), "broken\n").unwrap();
+        let third = at_start(&l, "v1", &live).unwrap();
+        assert_ne!(first, third);
+        // That start never proves good: its copy is dropped at the next one.
+        at_start(&l, "v1", &live).unwrap();
+        assert_eq!(all(&l, "v1").len(), 2, "the good one and this start's");
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
+    fn differences_are_found_and_put_back() {
+        let (l, live) = scratch("putback");
+        at_start(&l, "v1", &live).unwrap();
+        start_was_good(&l, "v1", &["v1".to_string()]);
+        let copy = list(&l, "v1").remove(0);
+        fs::write(live.join("sudoers"), "%wheel ALL=(ALL:ALL) AL\n").unwrap();
+        fs::remove_file(live.join("fstab")).unwrap();
+        fs::write(live.join("sudoers.d/90-oops"), "nonsense\n").unwrap();
+        fs::write(live.join("ld.so.cache"), "changes by itself").unwrap();
+        fs::remove_file(live.join("localtime")).unwrap();
+        std::os::unix::fs::symlink("/usr/share/zoneinfo/UTC", live.join("localtime")).unwrap();
+        let found: Vec<(String, Kind)> = changes(&copy.etc(), &live).into_iter().map(|c| (c.rel, c.kind)).collect();
+        assert_eq!(
+            found,
+            vec![
+                ("fstab".to_string(), Kind::Removed),
+                ("localtime".to_string(), Kind::Changed),
+                ("sudoers".to_string(), Kind::Changed),
+                ("sudoers.d/90-oops".to_string(), Kind::New),
+            ]
+        );
+        // Only one of them first.
+        let (done, failed) = put_back(&l, "v1", &copy, &live, Some(&["sudoers".to_string()])).unwrap();
+        assert!(failed.is_empty() && done.len() == 1);
+        assert_eq!(fs::read_to_string(live.join("sudoers")).unwrap(), "%wheel ALL=(ALL:ALL) ALL\n");
+        assert!(live.join("sudoers.d/90-oops").exists());
+        // Then the rest.
+        let (done, failed) = put_back(&l, "v1", &copy, &live, None).unwrap();
+        assert!(failed.is_empty() && done.len() == 3, "{failed:?}");
+        assert!(changes(&copy.etc(), &live).is_empty());
+        assert_eq!(fs::read_to_string(live.join("ld.so.cache")).unwrap(), "changes by itself", "left alone");
+        // The settings from before each undo are offered too.
+        let copies = list(&l, "v1");
+        assert_eq!(copies.len(), 3);
+        assert!(copies.iter().filter(|c| !c.why.is_empty()).count() == 2);
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
+    fn folder_permissions_count_and_go_back() {
+        let (l, live) = scratch("access");
+        fs::set_permissions(live.join("sudoers.d"), fs::Permissions::from_mode(0o750)).unwrap();
+        at_start(&l, "v1", &live).unwrap();
+        start_was_good(&l, "v1", &[]);
+        let copy = list(&l, "v1").remove(0);
+        fs::set_permissions(live.join("sudoers.d"), fs::Permissions::from_mode(0o777)).unwrap();
+        fs::set_permissions(live.join("sudoers"), fs::Permissions::from_mode(0o666)).unwrap();
+        let found: Vec<(String, Kind)> = changes(&copy.etc(), &live).into_iter().map(|c| (c.rel, c.kind)).collect();
+        assert_eq!(found, vec![("sudoers".to_string(), Kind::Changed), ("sudoers.d".to_string(), Kind::Access)]);
+        put_back(&l, "v1", &copy, &live, None).unwrap();
+        assert_eq!(fs::metadata(live.join("sudoers.d")).unwrap().mode() & 0o777, 0o750);
+        assert!(changes(&copy.etc(), &live).is_empty());
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
+    fn old_copies_and_gone_versions_are_tidied() {
+        let (l, live) = scratch("tidy");
+        for n in 0..(KEEP + 3) {
+            fs::write(live.join("fstab"), format!("{n}\n")).unwrap();
+            at_start(&l, "v2", &live).unwrap();
+            start_was_good(&l, "v2", &["v2".to_string()]);
+        }
+        assert_eq!(list(&l, "v2").len(), KEEP);
+        at_start(&l, "v1", &live).unwrap();
+        start_was_good(&l, "v1", &["v1".to_string(), "v2".to_string()]);
+        assert!(!list(&l, "v2").is_empty());
+        start_was_good(&l, "v1", &["v1".to_string()]);
+        assert!(list(&l, "v2").is_empty(), "version v2 is gone, so are its copies");
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
+    fn knows_when_sudo_itself_is_broken() {
+        assert!(sudo_is_broken("/etc/sudoers:12:25: syntax error\nsudo: no valid sudoers sources found, quitting"));
+        assert!(sudo_is_broken("sudo: /etc/sudoers is world writable"));
+        assert!(!sudo_is_broken("sudo: a password is required"));
+    }
+}

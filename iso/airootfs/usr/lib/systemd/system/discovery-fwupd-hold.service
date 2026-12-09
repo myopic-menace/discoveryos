@@ -1,0 +1,13 @@
+[Unit]
+Description=DiscoveryOS: keep the startup partition open while the firmware updater runs
+ConditionPathExists=/etc/discovery/version
+Before=fwupd.service
+# Stops (and locks again) when the updater stops, and restarts with it.
+PartOf=fwupd.service
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/bin/discovery read-only --hold-startup fwupd
+ExecStop=-/usr/bin/discovery read-only --release-startup fwupd

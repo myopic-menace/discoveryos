@@ -1,0 +1,401 @@
+//! Keyboard layouts: the list to choose from, and the matching text-console keymap.
+
+use std::fs;
+use std::path::Path;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyLayout {
+    pub layout: String,
+    pub variant: String,
+    pub name: String,
+}
+
+impl KeyLayout {
+    pub fn us() -> KeyLayout {
+        KeyLayout { layout: "us".into(), variant: String::new(), name: "English (US)".into() }
+    }
+    pub fn key(&self) -> String {
+        if self.variant.is_empty() { self.layout.clone() } else { format!("{}:{}", self.layout, self.variant) }
+    }
+}
+
+impl std::fmt::Display for KeyLayout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+/// Parse xkeyboard-config's `evdev.lst`.
+pub fn parse_lst(text: &str) -> Vec<KeyLayout> {
+    let mut section = "";
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(s) = t.strip_prefix('!') {
+            section = match s.trim() {
+                "layout" => "layout",
+                "variant" => "variant",
+                _ => "",
+            };
+            continue;
+        }
+        if t.is_empty() || section.is_empty() {
+            continue;
+        }
+        let Some((code, rest)) = t.split_once(char::is_whitespace) else { continue };
+        let rest = rest.trim();
+        if section == "layout" {
+            if code == "custom" {
+                continue;
+            }
+            out.push(KeyLayout { layout: code.into(), variant: String::new(), name: rest.into() });
+        } else if let Some((layout, name)) = rest.split_once(':') {
+            out.push(KeyLayout { layout: layout.trim().into(), variant: code.into(), name: name.trim().into() });
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.dedup_by(|a, b| a.layout == b.layout && a.variant == b.variant);
+    out
+}
+
+/// The keyboards most people look for, offered as one-tap choices:
+/// (layout, variant, short label).
+pub const COMMON: &[(&str, &str, &str)] = &[
+    ("us", "", "English (US)"),
+    ("us", "colemak", "Colemak"),
+    ("us", "colemak_dh", "Colemak-DH"),
+    ("us", "dvorak", "Dvorak"),
+    ("gb", "", "English (UK)"),
+    ("fr", "", "French (AZERTY)"),
+    ("be", "", "Belgian (AZERTY)"),
+    ("de", "", "German (QWERTZ)"),
+    ("es", "", "Spanish"),
+    ("latam", "", "Spanish (Latin America)"),
+    ("ca", "", "Canadian French"),
+    ("it", "", "Italian"),
+    ("pt", "", "Portuguese"),
+    ("br", "", "Portuguese (Brazil)"),
+];
+
+/// The one-tap choices that exist on this system, with their labels.
+pub fn common(all: &[KeyLayout]) -> Vec<(KeyLayout, &'static str)> {
+    COMMON
+        .iter()
+        .filter_map(|(l, v, label)| all.iter().find(|k| k.layout == *l && k.variant == *v).map(|k| (k.clone(), *label)))
+        .collect()
+}
+
+/// The languages offered as buttons: (layout, label). Everything else is
+/// reached through "More".
+pub const FAMILIES: &[(&str, &str)] =
+    &[("us", "English (US)"), ("gb", "English (UK)"), ("fr", "French"), ("de", "German"), ("es", "Spanish")];
+
+/// Ways of typing offered as buttons under a language, where it has them:
+/// (variant, label).
+pub const STYLES: &[(&str, &str)] =
+    &[("colemak", "Colemak"), ("colemak_dh", "Colemak-DH"), ("dvorak", "Dvorak"), ("workman", "Workman"), ("bepo", "B\u{c9}PO"), ("neo", "Neo 2")];
+
+const QWERTY: [&str; 10] = ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"];
+
+/// What the ten keys of the top letter row type, for the layouts offered as
+/// buttons. Used to draw a small picture so a layout can be recognised.
+pub fn top_row(layout: &str, variant: &str) -> Option<[&'static str; 10]> {
+    Some(match (layout, variant) {
+        (_, "colemak") => ["Q", "W", "F", "P", "G", "J", "L", "U", "Y", ";"],
+        (_, "colemak_dh") => ["Q", "W", "F", "P", "B", "J", "L", "U", "Y", ";"],
+        ("us" | "gb", "dvorak") => ["'", ",", ".", "P", "Y", "F", "G", "C", "R", "L"],
+        ("us", "workman") => ["Q", "D", "R", "W", "B", "J", "F", "U", "P", ";"],
+        ("fr", "bepo") => ["B", "\u{c9}", "P", "O", "\u{c8}", "^", "V", "D", "L", "J"],
+        ("de", "neo") => ["X", "V", "L", "C", "W", "K", "H", "G", "F", "Q"],
+        ("us" | "gb" | "es" | "latam" | "it" | "pt" | "br" | "ca" | "nl" | "se" | "no" | "dk" | "fi" | "pl", "") => QWERTY,
+        ("fr" | "be", "") => ["A", "Z", "E", "R", "T", "Y", "U", "I", "O", "P"],
+        ("de" | "ch" | "at" | "cz" | "hu", "") => ["Q", "W", "E", "R", "T", "Z", "U", "I", "O", "P"],
+        _ => return None,
+    })
+}
+
+/// Which keys of a top row differ from a standard English keyboard.
+pub fn differs_from_qwerty(row: &[&str; 10]) -> [bool; 10] {
+    let mut out = [false; 10];
+    for i in 0..10 {
+        out[i] = row[i] != QWERTY[i];
+    }
+    out
+}
+
+/// The name of a language's standard layout, by its first six letters.
+pub fn standard_label(layout: &str) -> String {
+    match top_row(layout, "") {
+        Some(row) => format!("Standard ({})", row[..6].concat()),
+        None => "Standard".to_string(),
+    }
+}
+
+/// The styles to offer for one language: its standard layout first, then
+/// the well-known alternatives that exist for it on this system.
+pub fn styles_for(all: &[KeyLayout], layout: &str) -> Vec<(KeyLayout, String)> {
+    let mut out = Vec::new();
+    if let Some(base) = all.iter().find(|k| k.layout == layout && k.variant.is_empty()) {
+        out.push((base.clone(), standard_label(layout)));
+    }
+    for (variant, label) in STYLES {
+        if let Some(k) = all.iter().find(|k| k.layout == layout && k.variant == *variant) {
+            out.push((k.clone(), label.to_string()));
+        }
+    }
+    out
+}
+
+/// Extra words people type that the official names leave out.
+fn also_known_as(k: &KeyLayout) -> &'static str {
+    match (k.layout.as_str(), k.variant.as_str()) {
+        ("us", "") => "american qwerty usa united states",
+        ("gb", "") => "british qwerty united kingdom england",
+        ("fr", "") | ("be", "") => "azerty",
+        ("de", "") | ("ch", "") | ("at", "") => "qwertz",
+        ("fr", v) if v.starts_with("bepo") => "bépo",
+        ("latam", _) => "mexico mexican",
+        ("br", _) => "brazilian",
+        ("jp", _) => "nihongo",
+        _ => "",
+    }
+}
+
+/// Find keyboards by what someone would type: every word has to appear in
+/// the name, in the short code ("us", "colemak") or in a common nickname.
+/// The plainest matches come first.
+pub fn search<'a>(all: &'a [KeyLayout], query: &str) -> Vec<&'a KeyLayout> {
+    let words: Vec<String> = query.to_lowercase().split_whitespace().map(|w| w.to_string()).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut hits: Vec<(u8, &KeyLayout)> = Vec::new();
+    for k in all {
+        let name = k.name.to_lowercase();
+        let hay = format!("{name} {} {} {}", k.layout, k.variant.replace('_', "-"), also_known_as(k));
+        if !words.iter().all(|w| hay.contains(w.as_str())) {
+            continue;
+        }
+        // Names (or nicknames) that start with the first word come first,
+        // and a language's standard layout comes before its variations.
+        let starts = format!("{name} {}", also_known_as(k)).split(|c: char| !c.is_alphanumeric()).any(|part| part.starts_with(words[0].as_str()));
+        let rank = if starts { 0 } else { 4 } + u8::from(!k.variant.is_empty());
+        hits.push((rank, k));
+    }
+    // Ties go to the English (US) family, then to the shortest name.
+    hits.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then((a.1.layout != "us").cmp(&(b.1.layout != "us")))
+            .then(a.1.name.len().cmp(&b.1.name.len()))
+            .then(a.1.name.cmp(&b.1.name))
+    });
+    hits.into_iter().map(|(_, k)| k).collect()
+}
+
+pub fn load_layouts() -> Vec<KeyLayout> {
+    for p in ["/usr/share/X11/xkb/rules/evdev.lst", "/usr/share/X11/xkb/rules/base.lst"] {
+        if let Ok(t) = fs::read_to_string(p) {
+            let v = parse_lst(&t);
+            if !v.is_empty() {
+                return v;
+            }
+        }
+    }
+    vec![KeyLayout::us()]
+}
+
+/// Pick the text-console keymap that best matches a desktop layout, using
+/// systemd's conversion table and the keymaps that are actually installed.
+pub fn console_keymap(layout: &str, variant: &str, model_map: &str, installed: &dyn Fn(&str) -> bool) -> String {
+    let mut exact = None;
+    let mut by_layout = None;
+    for line in model_map.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = t.split_whitespace().collect();
+        if f.len() < 4 {
+            continue;
+        }
+        let (keymap, lay, var) = (f[0], f[1], f[3]);
+        // The table lists several layouts separated by commas for some keymaps; use the first.
+        let lay = lay.split(',').next().unwrap_or(lay);
+        let var = if var == "-" { "" } else { var.split(',').next().unwrap_or(var) };
+        if lay == layout {
+            if var == variant && exact.is_none() {
+                exact = Some(keymap.to_string());
+            }
+            if var.is_empty() && by_layout.is_none() {
+                by_layout = Some(keymap.to_string());
+            }
+        }
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(k) = exact {
+        candidates.push(k);
+    }
+    if !variant.is_empty() {
+        candidates.push(format!("{layout}-{variant}"));
+        if layout == "us" {
+            candidates.push(variant.to_string());
+        }
+    }
+    if let Some(k) = by_layout {
+        candidates.push(k);
+    }
+    candidates.push(layout.to_string());
+    candidates.into_iter().find(|k| installed(k)).unwrap_or_else(|| "us".to_string())
+}
+
+fn keymap_names(dir: &Path, out: &mut Vec<String>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            keymap_names(&p, out);
+        } else if let Some(n) = p.file_name().and_then(|n| n.to_str()) {
+            if let Some(i) = n.find(".map") {
+                out.push(n[..i].to_string());
+            }
+        }
+    }
+}
+
+/// Console keymap for the running system's data files (or those under `root`).
+pub fn console_keymap_on(root: &Path, layout: &str, variant: &str) -> String {
+    let map = fs::read_to_string(root.join("usr/share/systemd/kbd-model-map")).unwrap_or_default();
+    let mut names = Vec::new();
+    keymap_names(&root.join("usr/share/kbd/keymaps"), &mut names);
+    keymap_names(&root.join("usr/share/keymaps"), &mut names);
+    console_keymap(layout, variant, &map, &|k| names.iter().any(|n| n == k))
+}
+
+/// /etc/vconsole.conf: read by the text console and by the unlock screen.
+pub fn vconsole_conf(keymap: &str, layout: &str, variant: &str) -> String {
+    let mut s = format!("KEYMAP={keymap}\nXKBLAYOUT={layout}\n");
+    if !variant.is_empty() {
+        s.push_str(&format!("XKBVARIANT={variant}\n"));
+    }
+    s
+}
+
+/// The layout and variant the unlock screen types with: XKBLAYOUT and
+/// XKBVARIANT from /etc/vconsole.conf (the first of each when several are listed).
+pub fn xkb_from_vconsole(text: &str) -> Option<(String, String)> {
+    let value = |key: &str| {
+        text.lines().find_map(|l| l.trim().strip_prefix(key).and_then(|v| v.strip_prefix('='))).map(|v| v.trim().trim_matches('"').split(',').next().unwrap_or("").trim().to_string())
+    };
+    let layout = value("XKBLAYOUT").filter(|l| !l.is_empty())?;
+    Some((layout, value("XKBVARIANT").unwrap_or_default()))
+}
+
+/// The name people know a layout by ("English (Colemak-DH)"), from the
+/// keyboard list of the system at `root`.
+pub fn name_on(root: &Path, layout: &str, variant: &str) -> Option<String> {
+    let text = fs::read_to_string(root.join("usr/share/X11/xkb/rules/evdev.lst")).ok()?;
+    let all = parse_lst(&text);
+    all.iter().find(|k| k.layout == layout && k.variant == variant).map(|k| k.name.clone())
+}
+
+/// The words for the unlock screen's keyboard label of the system at
+/// `root`: what its unlock screen really types with, by name.
+pub fn unlock_label_on(root: &Path) -> Option<String> {
+    let conf = fs::read_to_string(root.join("etc/vconsole.conf")).ok()?;
+    let (layout, variant) = xkb_from_vconsole(&conf)?;
+    let name = name_on(root, &layout, &variant)
+        .or_else(|| name_on(Path::new("/"), &layout, &variant))
+        .unwrap_or_else(|| if variant.is_empty() { layout.clone() } else { format!("{layout} ({variant})") });
+    Some(format!("Keyboard: {name}"))
+}
+
+/// COSMIC's keyboard setting, in its own file format.
+pub fn cosmic_xkb_config(layout: &str, variant: &str) -> String {
+    format!(
+        "(\n    rules: \"\",\n    model: \"\",\n    layout: \"{layout}\",\n    variant: \"{variant}\",\n    options: None,\n    repeat_delay: 600,\n    repeat_rate: 25,\n)"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LST: &str = "! model\n  pc105 Generic 105-key PC\n\n! layout\n  us              English (US)\n  fr              French\n  custom          A user-defined custom Layout\n\n! variant\n  colemak         us: English (Colemak)\n  dvorak          us: English (Dvorak)\n  azerty          fr: French (AZERTY)\n  bepo            fr: French (BEPO)\n\n! option\n  grp Switching to another layout\n";
+
+    #[test]
+    fn top_rows() {
+        assert_eq!(top_row("us", "colemak").unwrap().concat(), "QWFPGJLUY;");
+        assert_eq!(differs_from_qwerty(&top_row("us", "colemak").unwrap()), [false, false, true, true, true, true, true, true, true, true]);
+        assert_eq!(differs_from_qwerty(&top_row("fr", "").unwrap())[..3], [true, true, false]);
+        assert!(differs_from_qwerty(&top_row("gb", "").unwrap()).iter().all(|d| !d));
+        assert_eq!(top_row("ru", ""), None);
+        assert_eq!(standard_label("ru"), "Standard");
+    }
+
+    #[test]
+    fn finding_a_keyboard() {
+        let all = match std::fs::read_to_string("/usr/share/X11/xkb/rules/evdev.lst") {
+            Ok(t) => parse_lst(&t),
+            Err(_) => return, // no keyboard list on this machine
+        };
+        let first = |q: &str| search(&all, q).first().map(|k| k.key()).unwrap_or_default();
+        assert_eq!(first("colemak"), "us:colemak");
+        assert_eq!(first("Colemak DH"), "us:colemak_dh");
+        assert_eq!(first("dvorak"), "us:dvorak");
+        assert_eq!(first("azerty"), "fr");
+        assert_eq!(first("qwertz"), "de");
+        assert_eq!(first("french"), "fr");
+        assert_eq!(first("bepo"), "fr:bepo");
+        assert!(search(&all, "zzzz").is_empty());
+        assert!(search(&all, "  ").is_empty());
+        let us: Vec<String> = styles_for(&all, "us").into_iter().map(|(_, l)| l).collect();
+        assert_eq!(us, vec!["Standard (QWERTY)", "Colemak", "Colemak-DH", "Dvorak", "Workman"]);
+        let fr: Vec<String> = styles_for(&all, "fr").into_iter().map(|(_, l)| l).collect();
+        assert_eq!(fr[0], "Standard (AZERTY)");
+        assert!(fr.iter().any(|l| l.starts_with("B")) && !fr.contains(&"Colemak".to_string()), "{fr:?}");
+        assert_eq!(styles_for(&all, "de")[0].1, "Standard (QWERTZ)");
+        for (layout, _) in FAMILIES {
+            assert!(!styles_for(&all, layout).is_empty(), "{layout} has no standard layout");
+        }
+        let labels: Vec<&str> = common(&all).iter().map(|(_, l)| *l).collect();
+        assert!(labels.contains(&"Colemak") && labels.contains(&"French (AZERTY)"), "{labels:?}");
+    }
+
+    #[test]
+    fn list() {
+        let v = parse_lst(LST);
+        assert_eq!(v.len(), 6);
+        let c = v.iter().find(|k| k.variant == "colemak").unwrap();
+        assert_eq!((c.layout.as_str(), c.name.as_str()), ("us", "English (Colemak)"));
+        assert!(v.iter().any(|k| k.layout == "fr" && k.variant == "azerty"));
+        assert!(!v.iter().any(|k| k.layout == "custom"));
+        assert_eq!(c.key(), "us:colemak");
+    }
+
+    #[test]
+    fn keymaps() {
+        let map = "# comment\nus us pc105+inet - terminate:ctrl_alt_bksp\nfr fr pc105 - terminate:ctrl_alt_bksp\nfr-latin9 fr pc105 latin9 terminate:ctrl_alt_bksp\ndvorak us pc105+inet dvorak terminate:ctrl_alt_bksp\nde-latin1 de pc105 - x\n";
+        let have = |k: &str| ["us", "fr", "fr-latin9", "dvorak", "colemak", "de-latin1", "fr-bepo"].contains(&k);
+        assert_eq!(console_keymap("us", "", map, &have), "us");
+        assert_eq!(console_keymap("us", "dvorak", map, &have), "dvorak");
+        assert_eq!(console_keymap("us", "colemak", map, &have), "colemak");
+        assert_eq!(console_keymap("fr", "azerty", map, &have), "fr");
+        assert_eq!(console_keymap("fr", "bepo", map, &have), "fr-bepo");
+        assert_eq!(console_keymap("de", "", map, &have), "de-latin1");
+        assert_eq!(console_keymap("xx", "yy", map, &have), "us");
+    }
+
+    #[test]
+    fn unlock_screen_layout() {
+        assert_eq!(xkb_from_vconsole("KEYMAP=colemak\nXKBLAYOUT=us\nXKBVARIANT=colemak_dh\n"), Some(("us".into(), "colemak_dh".into())));
+        assert_eq!(xkb_from_vconsole("KEYMAP=fr\nXKBLAYOUT=\"fr,us\"\n"), Some(("fr".into(), String::new())));
+        assert_eq!(xkb_from_vconsole("KEYMAP=us\n"), None);
+    }
+
+    #[test]
+    fn files() {
+        assert_eq!(vconsole_conf("colemak", "us", "colemak"), "KEYMAP=colemak\nXKBLAYOUT=us\nXKBVARIANT=colemak\n");
+        assert_eq!(vconsole_conf("fr", "fr", ""), "KEYMAP=fr\nXKBLAYOUT=fr\n");
+        assert!(cosmic_xkb_config("us", "colemak").contains("layout: \"us\",\n    variant: \"colemak\","));
+    }
+}

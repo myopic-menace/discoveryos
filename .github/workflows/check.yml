@@ -1,0 +1,24 @@
+# Runs the tests on every push and pull request. Nothing is published.
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools the tests use
+        run: sudo apt-get update -q && sudo apt-get install -y -q shellcheck btrfs-progs python3-cryptography
+      - uses: Swatinem/rust-cache@v2
+      - name: Every test that does not need a real Arch system
+        # Two tests make scratch Btrfs disks, so the suite runs as root.
+        run: sudo -E env "PATH=$PATH" bash tests/run-all.sh

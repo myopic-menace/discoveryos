@@ -1,0 +1,5 @@
+# DiscoveryOS: the LAVD scheduler keeps the desktop and games responsive
+# while other work is running. Turn it off with: discovery scheduler off
+# (If it ever misbehaves, the kernel returns to its normal scheduler by itself.)
+default_sched = "scx_lavd"
+default_mode = "Auto"

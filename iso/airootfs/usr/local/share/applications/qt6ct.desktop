@@ -1,0 +1,6 @@
+# DiscoveryOS: this diagnostic tool arrives with other software.
+# It is kept installed but left out of the app list.
+[Desktop Entry]
+Type=Application
+Name=Qt6 Settings
+Hidden=true

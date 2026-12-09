@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=DiscoveryOS: Koi
+Description=Stars drift home as you type; once the drive unlocks, two koi in ink and pearl draw themselves in.
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/discovery-koi
+ScriptFile=/usr/share/plymouth/themes/discovery-koi/discovery-koi.script

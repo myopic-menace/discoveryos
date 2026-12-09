@@ -1,0 +1,10 @@
+#%PAM-1.0
+# DiscoveryOS: signing in once, straight after the drive is unlocked
+# ([initial_session] in /etc/greetd/cosmic-greeter.toml). The same rules as
+# greetd's own, plus one line that tells the system this is a Wayland desktop
+# rather than a text console, so the lock button and automatic locking work.
+auth      include   greetd
+account   include   greetd
+password  include   greetd
+session   required  pam_env.so conffile=/usr/share/discovery/pam/sign-in-once.env readenv=0 user_readenv=0
+session   include   greetd

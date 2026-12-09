@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Ground Control
+GenericName=Look after this computer
+Comment=Health check, updates, settings, tools, dev boxes and the guide
+Exec=discovery-installer --welcome
+Icon=org.discoveryos.Welcome
+Terminal=false
+Categories=System;Settings;
+Keywords=Welcome;Discovery;Health;Updates;Settings;Rollback;Boxes;
+StartupWMClass=org.discoveryos.Welcome

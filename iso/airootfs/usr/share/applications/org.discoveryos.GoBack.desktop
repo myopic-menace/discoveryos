@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Go Back to the Previous Version
+Comment=Start the system version before this one at the next restart
+Exec=cosmic-term -e /usr/lib/discovery/bin/run-in-window discovery back
+Icon=org.discoveryos.GoBack
+Terminal=false
+# Kept out of the app drawer: Ground Control's Tools card opens these.
+NoDisplay=true
+Categories=System;
+Keywords=discovery;rollback;back;version;

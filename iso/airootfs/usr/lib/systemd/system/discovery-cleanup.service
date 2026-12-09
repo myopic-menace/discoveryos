@@ -1,0 +1,8 @@
+[Unit]
+Description=DiscoveryOS: remove system versions that are no longer needed
+ConditionPathExists=/etc/discovery/version
+RequiresMountsFor=/efi /var
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery cleanup --after-boot

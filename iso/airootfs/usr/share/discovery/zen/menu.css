@@ -1,0 +1,25 @@
+/* Discovery OS: shorter right-click menu (begin) */
+/* Hides the rarely used entries when right-clicking a link or picture in
+   Zen. Everything hidden is still reachable another way (Ctrl+click, the
+   bookmark star, the share menu). Undo with: discovery zen-menu full */
+#contentAreaContextMenu #context-openlink,
+#contentAreaContextMenu #context-bookmarklink,
+#contentAreaContextMenu #context-stripOnShareLink,
+#contentAreaContextMenu #context-sendlinktodevice,
+#contentAreaContextMenu #context-sep-sendlinktodevice,
+#contentAreaContextMenu #context-sendimage,
+#contentAreaContextMenu #context-sendvideo,
+#contentAreaContextMenu #context-sendaudio,
+#contentAreaContextMenu #context-visual-search,
+#contentAreaContextMenu #context-translate-selection,
+#contentAreaContextMenu #context-inspect-a11y,
+#contentAreaContextMenu #context-zenSplitLink,
+#contentAreaContextMenu #context-zen-open-link-in-glance,
+#contentAreaContextMenu menuitem[data-l10n-id*="glance"],
+#contentAreaContextMenu menuitem[label*="Glance"],
+#contentAreaContextMenu menuitem[label^="Split Link"],
+#contentAreaContextMenu menuitem[label*="Google Lens"],
+#contentAreaContextMenu menu[label^="Send Link to"] {
+  display: none !important;
+}
+/* Discovery OS: shorter right-click menu (end) */

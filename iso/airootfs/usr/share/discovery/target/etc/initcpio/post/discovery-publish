@@ -1,0 +1,3 @@
+#!/bin/sh
+# Runs after every startup-image build.
+exec /usr/bin/discovery publish-startup-image

@@ -1,0 +1,23 @@
+# waydroid_script in DiscoveryOS
+
+Copied from https://github.com/casualsnek/waydroid_script (GPL-3.0, see
+LICENSE) on 2026-12-06 for build 5.14, so microG goes into Android with a
+known version of the script. It checks each download against the checksums
+written in stuff/*.py. The InquirerPy folder is Discovery's stand-in: only
+the script's interactive menu used it, and Discovery runs commands only.
+
+Used by the Android use case's setup ("waydroid-init" when microG is picked):
+
+    env XDG_CACHE_HOME=/var/cache/discovery USER=root python3 main.py -a 11|13 install microg
+
+Needs python-requests and python-tqdm (in the Android use case's packages).
+To take microG out again: sudo python3 main.py -a 11 remove microg
+
+bin/x86_64/resetprop was left out of the first copy, which made every
+install that sets Android properties (libndk, libhoudini, widevine) stop
+halfway. It was added from upstream's main branch in the build after 5.27
+(sha256 a9db92fcef72e6b6ecc43fa3df51463de0c92e880f4f237dec91ce4254d9f27b).
+Only x86_64 is shipped, since Discovery runs only there.
+
+Also used since then: "-a 11|13 install libhoudini|libndk" for apps made
+only for phone chips (setup::android_arm).

@@ -1,0 +1,14 @@
+[Unit]
+Description=DiscoveryOS: key presses for Dictation (ydotoold)
+# Handy pastes what you said by pressing the paste keys through the kernel's
+# uinput device (wtype does not work on COSMIC). Only runs once Dictation is set up.
+ConditionPathExists=/usr/local/bin/handy
+ConditionPathExists=/usr/bin/ydotoold
+
+[Service]
+ExecStart=/usr/bin/ydotoold
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

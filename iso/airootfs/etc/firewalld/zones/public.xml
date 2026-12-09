@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<zone>
+  <short>Public</short>
+  <description>DiscoveryOS default. Nothing from outside gets in, except what is needed to get a network address and to find printers and other devices by name.</description>
+  <service name="dhcpv6-client"/>
+  <service name="mdns"/>
+</zone>

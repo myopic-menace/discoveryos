@@ -1,0 +1,12 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Saving a copy of the system so this change can be undone...
+When = PreTransaction
+Exec = /usr/bin/discovery guard
+AbortOnFail

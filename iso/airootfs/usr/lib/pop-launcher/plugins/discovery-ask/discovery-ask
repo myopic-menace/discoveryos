@@ -1,0 +1,3 @@
+#!/bin/sh
+# The launcher's "ask ..." (see discovery launcher-ask). Asks only on Enter.
+exec /usr/bin/discovery launcher-ask

@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# Rehearses the installer's disk work on two scratch loop devices with a small
+# stand-in system. Needs root. The package manager, image builder and boot
+# loader are replaced by a stub; everything else is real.
+# The checks are small shell expressions kept in single quotes and run later.
+# shellcheck disable=SC2016,SC2034,SC2002,SC2012,SC2013,SC2015,SC2046,SC2086,SC2317,SC2329
+set -euo pipefail
+BIN="$(readlink -f "${1:-$(dirname "$0")/../target/debug/discovery-installer}")"
+T="$(mktemp -d /tmp/discovery-install-test.XXXXXX)"
+pass=0
+ok() { pass=$((pass + 1)); printf '  ok   %s\n' "$1"; }
+fail() { printf '  FAIL %s\n' "$1"; [ -f /var/log/discovery-install.log ] && tail -15 /var/log/discovery-install.log; exit 1; }
+check() { if eval "$2"; then ok "$1"; else fail "$1   [$2]"; fi; }
+cleanup() {
+  for m in $(grep "$T/repair" /proc/mounts | awk '{print $2}' | sort -r); do umount "$m" 2>/dev/null || true; done
+  umount -R "$T/look" 2>/dev/null || true; umount -R "$T/work/target" 2>/dev/null || true; umount "$T/work/top" 2>/dev/null || true
+  [ -z "${ESP:-}" ] || losetup -d "$ESP" 2>/dev/null || true
+  [ -z "${ROOT:-}" ] || losetup -d "$ROOT" 2>/dev/null || true
+  rm -rf "$T"
+}
+trap cleanup EXIT
+
+truncate -s 300M "$T/esp.img"; truncate -s 8G "$T/root.img"
+# Some test machines have no FAT support in the kernel; use ext4 there.
+ESPFS=""; grep -qw vfat /proc/filesystems || ESPFS=ext4
+ESP=$(losetup --find --show "$T/esp.img"); ROOT=$(losetup --find --show "$T/root.img")
+
+# A stand-in for the system image on the USB stick.
+S="$T/source"
+mkdir -p "$S"/{etc/discovery,etc/greetd,etc/mkinitcpio.conf.d,etc/skel/.config,home,root,var/lib/pacman/local/fake-1.0-1,boot,efi} \
+  "$S"/usr/{bin,lib/systemd/system,lib/modules/6.12.1-arch1-1,share/discovery/target/etc/mkinitcpio.d,share/plymouth/themes/discovery,share/plymouth/themes/discovery-orbit,share/plymouth/themes/other,share/systemd,share/kbd/keymaps/i386/colemak,local}
+touch "$S/usr/share/plymouth/themes/discovery/discovery.plymouth" "$S/usr/share/plymouth/themes/discovery-orbit/discovery-orbit.plymouth"
+echo "2026/11/30" > "$S/etc/discovery/pin"
+echo "live" > "$S/etc/hostname"
+printf '[terminal]\nvt = "1"\n\n[default_session]\ncommand = "cosmic-greeter-start"\nuser = "cosmic-greeter"\n' > "$S/etc/greetd/cosmic-greeter.toml"
+echo "HOOKS=(archiso)" > "$S/etc/mkinitcpio.conf.d/archiso.conf"
+mkdir -p "$S/etc/pam.d"; cp iso/airootfs/etc/pam.d/discovery-sign-in-once "$S/etc/pam.d/"; echo "auth include system-local-login" > "$S/etc/pam.d/greetd"
+touch "$S/etc/skel/.config/cosmic-initial-setup-done"
+printf 'root::0:0::/root:/bin/bash\n' > "$S/etc/passwd"; printf 'root::19000::::::\n' > "$S/etc/shadow"; printf 'root:x:0:\nwheel:x:998:\n' > "$S/etc/group"
+echo "desc" > "$S/var/lib/pacman/local/fake-1.0-1/desc"
+head -c 3000000 /dev/urandom > "$S/usr/lib/modules/6.12.1-arch1-1/vmlinuz"; echo linux > "$S/usr/lib/modules/6.12.1-arch1-1/pkgbase"
+touch "$S/usr/lib/systemd/systemd" "$S/usr/bin/bash"
+printf '[Unit]\nDescription=Graphical\n' > "$S/usr/lib/systemd/system/graphical.target"
+printf '[Unit]\nDescription=x\n[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n' > "$S/usr/lib/systemd/system/discovery-finalize.service"
+printf 'discovery-finalize.service\nnot-there.service\n' > "$S/usr/share/discovery/enable-units.txt"
+echo "PRESETS=('default')" > "$S/usr/share/discovery/target/etc/mkinitcpio.d/linux.preset"
+printf 'us us pc105 - x\ncolemak us pc105 colemak x\n' > "$S/usr/share/systemd/kbd-model-map"
+touch "$S/usr/share/kbd/keymaps/i386/colemak/colemak.map.gz"
+head -c 20000000 /dev/urandom > "$S/usr/big.bin"
+
+cat > "$T/fake-chroot" <<'FAKE'
+#!/usr/bin/env bash
+root="$1"; shift
+[ -n "${DISCOVERY_INSTALLING:-}" ] || exit 9
+case "$1" in
+  locale-gen|hwclock|pacman-key) exit 0 ;;
+  usermod) sed -i 's/^root:[^:]*:/root:!:/' "$root/etc/shadow" ;;
+  useradd) u="${@: -1}"; echo "$u:x:1000:1000:$8:/home/$u:/bin/bash" >> "$root/etc/passwd"; echo "$u:!:19000::::::" >> "$root/etc/shadow"
+           mkdir -p "$root/home/$u"; cp -a "$root/etc/skel/." "$root/home/$u/" ;;
+  chpasswd) IFS=: read -r u p; [ -n "$p" ] || exit 3; sed -i "s|^$u:[^:]*:|$u:\$y\$fakehash$(printf %s "$p" | md5sum | cut -c1-12):|" "$root/etc/shadow" ;;
+  chown) exit 0 ;;
+  mkinitcpio) [ -f "$root/boot/vmlinuz-linux" ] || exit 4; [ -f "$root/usr/share/plymouth/themes/discovery/keyboard.png" ] || exit 5
+              head -c 9000000 /dev/urandom > "$root/boot/discovery.efi" ;;
+  bootctl) mkdir -p "$root/efi/EFI/systemd" "$root/efi/EFI/BOOT" "$root/efi/loader"; echo x > "$root/efi/EFI/systemd/systemd-bootx64.efi"; echo x > "$root/efi/EFI/BOOT/BOOTX64.EFI" ;;
+  pacman) [ "$2" = -Qqe ] || exit 8; printf 'base\nlinux\ncosmic\n' ;;
+  *) echo "fake-chroot: unexpected: $*" >&2; exit 8 ;;
+esac
+FAKE
+chmod +x "$T/fake-chroot"
+
+cfg() { cat <<JSON
+{"disk":"","full_name":"Al: Sample, Jr","username":"al","hostname":"ALLT","password":"correct horse battery",
+ "encrypt":false,"autologin":$1,"secure_boot":true,"pin_unlock":true,"timezone":"America/Denver","locale":"fr_FR.UTF-8",
+ "kb_layout":"us","kb_variant":"colemak","kb_name":"English (Colemak)",
+ "apps":["collabora","signal"],"parts":["games/steam","dev/zed"],
+ "test":{"esp_dev":"$ESP","root_dev":"$ROOT","source":"$S","work":"$T/work","esp_fs":"$ESPFS"}}
+JSON
+}
+
+echo "1. A full install onto scratch devices"
+# An app that "comes on the stick": one image file holding a program with its executable mark.
+mkdir -p "$T/apps/app/app.zen_browser.zen/bin" "$S/usr/share/discovery" "$S/var/lib/flatpak"
+printf '#!/bin/sh\n' > "$T/apps/app/app.zen_browser.zen/bin/zen"; chmod 755 "$T/apps/app/app.zen_browser.zen/bin/zen"
+mksquashfs "$T/apps" "$S/usr/share/discovery/flatpak.sfs" -comp zstd -noappend -quiet -no-progress
+cfg true | DISCOVERY_CHROOT="$T/fake-chroot" "$BIN" --backend > "$T/events" || { cat "$T/events" | tail -3; fail "the installer finished"; }
+check "it reported completion" 'tail -1 "$T/events" | grep -q "\"t\":\"done\""'
+check "progress went up without going backwards" 'python3 -c "
+import json,sys
+p=[json.loads(l)[\"percent\"] for l in open(\"$T/events\") if \"progress\" in l]
+assert p==sorted(p) and p[0]<=2 and p[-1]==100 and len(p)>8, p"'
+check "copy progress was reported while copying" 'grep -c "Copying DiscoveryOS" "$T/events" | awk "{exit !(\$1>=2)}"'
+check "everything was unmounted afterwards" '! grep -q "$T/work" /proc/mounts'
+
+mkdir -p "$T/look"; mount "$ROOT" "$T/look"
+ID=$(ls "$T/look/@sys")
+check "the drive has the expected layout" '[ "$(ls $T/look | sort | tr "\n" " ")" = "@home @home-history @root @sys @var " ] && [ -n "$ID" ]'
+R="$T/look/@sys/$ID"
+check "the system was copied" 'cmp -s "$S/usr/big.bin" "$R/usr/big.bin"'
+check "shared folders live outside the version" '[ -d "$T/look/@home/al" ] && [ -z "$(ls -A $R/home)" ] && [ -z "$(ls -A $R/var)" ]'
+check "startup settings name this version and no drive lock" 'grep -q "rootflags=subvol=@sys/$ID " "$R/etc/kernel/cmdline" && ! grep -q luks "$R/etc/kernel/cmdline"'
+FSU=$(blkid -s UUID -o value "$ROOT"); ESU=$(blkid -s UUID -o value "$ESP")
+check "fstab uses the real drive identifiers" 'grep -q "^UUID=$FSU  /home " "$R/etc/fstab" && grep -q "^UUID=$ESU  /efi " "$R/etc/fstab" && grep -q "root=UUID=$FSU " "$R/etc/kernel/cmdline"'
+check "package date carried over from the stick" '[ "$(cat $R/etc/discovery/pin)" = "2026/11/30" ] && grep -q "repos/2026/11/30/" "$R/etc/pacman.d/mirrorlist"'
+check "a new machine identity was made" '[ "$(wc -c < $R/etc/machine-id)" = 33 ]'
+check "name, language, time zone" '[ "$(cat $R/etc/hostname)" = ALLT ] && grep -q "^LANG=fr_FR.UTF-8" "$R/etc/locale.conf" && grep -q "^fr_FR.UTF-8 UTF-8" "$R/etc/locale.gen" && grep -q "^en_US.UTF-8 UTF-8" "$R/etc/locale.gen" && [ "$(readlink $R/etc/localtime)" = /usr/share/zoneinfo/America/Denver ]'
+check "keyboard for console, unlock screen and desktop" 'grep -q "^KEYMAP=colemak" "$R/etc/vconsole.conf" && grep -q "^XKBVARIANT=colemak" "$R/etc/vconsole.conf" && grep -q "variant: \"colemak\"" "$R/usr/local/share/cosmic/com.system76.CosmicComp/v1/xkb_config" && grep -q colemak "$T/look/@home/al/.config/cosmic/com.system76.CosmicComp/v1/xkb_config"'
+check "the keyboard label was drawn for every unlock screen design, and only those" 'file "$R/usr/share/plymouth/themes/discovery/keyboard.png" | grep -q "PNG image" && file "$R/usr/share/plymouth/themes/discovery-orbit/keyboard.png" | grep -q "PNG image" && [ ! -e "$R/usr/share/plymouth/themes/other/keyboard.png" ]'
+check "live-only settings removed, installed-only settings added" '[ ! -e "$R/etc/mkinitcpio.conf.d/archiso.conf" ] && [ -f "$R/etc/mkinitcpio.d/linux.preset" ]'
+check "package database moved into the version" '[ -f "$R/usr/lib/discovery/pacman/local/fake-1.0-1/desc" ] && [ "$(readlink $T/look/@var/lib/pacman)" = /usr/lib/discovery/pacman ] && grep -q "^DBPath = /usr/lib/discovery/pacman/" "$R/etc/pacman.d/discovery-options.conf"'
+check "the bundled app is unpacked and can still be run" '[ -x "$T/look/@var/lib/flatpak/app/app.zen_browser.zen/bin/zen" ]'
+check "the image file itself is not copied to the drive" '[ ! -e "$R/usr/share/discovery/flatpak.sfs" ]'
+check "the system as installed is pinned as the Original" 'python3 -c "import json,sys;p=json.load(open(sys.argv[1]))[\"pins\"];sys.exit(0 if len(p)==1 and p[0][\"kind\"]==\"original\" else 1)" "$T/look/@var/lib/discovery/state.json"'
+check "the starting package list is recorded" 'grep -qx cosmic "$T/look/@var/lib/discovery/base-packages"'
+check "Secure Boot is left to finish after the first start, and no PIN reminder without a locked drive" '[ -e "$T/look/@var/lib/discovery/wish-secureboot" ] && [ ! -e "$T/look/@var/lib/discovery/wish-pin" ]'
+check "account created, name cleaned, root locked" 'grep -q "^al:x:1000:1000:Al Sample Jr:" "$R/etc/passwd" && grep -q "^root:!:" "$R/etc/shadow" && grep -q "^al:\$y\$fakehash" "$R/etc/shadow"'
+check "the password is nowhere in the log or records" '! grep -rq "correct horse" /var/log/discovery-install.log "$T/look/@var" "$T/events"'
+check "bulky folders are kept out of file history" 'btrfs subvolume list "$T/look" | grep -q "@home/al/.cache" && btrfs subvolume list "$T/look" | grep -q "Steam"'
+check "skips the second sign-in when asked" 'grep -A2 "^\[initial_session\]" "$R/etc/greetd/cosmic-greeter.toml" | grep -q "user = \"al\""'
+check "and signs in with Discovery's rules (greetd 0.10.3 uses [general])" 'grep -A3 "^\[general\]" "$R/etc/greetd/cosmic-greeter.toml" | grep -q "service = \"discovery-sign-in-once\""'
+check "services switched on, unknown ones only logged" '[ -L "$R/etc/systemd/system/multi-user.target.wants/discovery-finalize.service" ] && [ "$(readlink $R/etc/systemd/system/default.target)" = /usr/lib/systemd/system/graphical.target ] && grep -q "could not enable not-there.service" /var/log/discovery-install.log'
+check "kernel copied for the image builder" 'cmp -s "$S/usr/lib/modules/6.12.1-arch1-1/vmlinuz" "$R/boot/vmlinuz-linux"'
+check "records for updates and first-start downloads" 'python3 -c "
+import json
+s=json.load(open(\"$T/look/@var/lib/discovery/state.json\")); assert s[\"versions\"][0][\"id\"]==\"$ID\" and s[\"versions\"][0][\"pin\"]==\"2026/11/30\"
+q=json.load(open(\"$T/look/@var/lib/discovery/setup-queue.json\")); ids=[j[\"id\"] for j in q[\"jobs\"]]
+assert ids==[\"always/zen\",\"always/calculator\",\"app/collabora\",\"app/signal\",\"games/steam\",\"dev/zed\"] and q[\"user\"]==\"al\", ids"'
+check "install log kept on the new system" '[ -s "$T/look/@var/log/discovery/install.log" ]'
+umount "$T/look"
+mount "$ESP" "$T/look"
+check "boot partition: loader, settings and this version's image" '[ -f "$T/look/EFI/systemd/systemd-bootx64.efi" ] && [ -f "$T/look/EFI/BOOT/BOOTX64.EFI" ] && grep -q "^editor no" "$T/look/loader/loader.conf" && [ "$(stat -c %s $T/look/EFI/Linux/discovery-$ID.efi)" = 9000000 ]'
+umount "$T/look"
+
+echo "2. Installing again over the top works (the drive is wiped first)"
+sleep 1.1   # version names are timestamps to the second; make sure this one differs
+cfg false | DISCOVERY_CHROOT="$T/fake-chroot" "$BIN" --backend > "$T/events2" || fail "second install finished"
+mount "$ROOT" "$T/look"
+check "only the new version is there" '[ "$(ls $T/look/@sys | wc -l)" = 1 ] && [ "$(ls $T/look/@sys)" != "$ID" ]'
+check "no automatic sign-in unless asked" '! grep -q initial_session "$T/look/@sys/$(ls $T/look/@sys)/etc/greetd/cosmic-greeter.toml"'
+umount "$T/look"
+
+echo "2b. Repair mode can open that installation"
+rp() { DISCOVERY_REPAIR_DEV="$ROOT" DISCOVERY_REPAIR_ESP="$ESP" DISCOVERY_REPAIR_DIR="$T/repair" DISCOVERY_NO_EFI=1 DISCOVERY_CHROOT="$T/fake-chroot" DISCOVERY_INSTALLING=1 "$BIN" --repair "$@"; }
+check "it is found" 'rp find | grep -q "\"dev\":\"$ROOT\""'
+OPENED=$(rp open "$ROOT" < /dev/null)
+NOW=$(echo "$OPENED" | python3 -c "import json,sys;b=json.load(sys.stdin)[\"ok\"][\"builds\"];print(b[0][\"id\"] if len(b)==1 and b[0][\"current\"] and b[0][\"kept\"]==\"Original\" else \"\")")
+check "its one build is listed as the Original and the one that starts" '[ -n "$NOW" ]'
+check "the files are there to copy, and cannot be changed" '[ -d "$T/repair/home/al" ] && ! touch "$T/repair/home/al/x" 2>/dev/null'
+check "the whole system is mounted for a terminal" '[ -f "$T/repair/target/etc/hostname" ] && [ -d "$T/repair/target/efi/EFI" ]'
+rm -f "$T/repair/esp/EFI/systemd/systemd-bootx64.efi" "$T/repair/esp/EFI/Linux/discovery-$NOW.efi"
+FIXED=$(rp fix-boot)
+check "fixing the startup menu puts the loader and the startup image back" 'echo "$FIXED" | grep -q "\"ok\"" && [ -f "$T/repair/esp/EFI/systemd/systemd-bootx64.efi" ] && [ -f "$T/repair/esp/EFI/Linux/discovery-$NOW.efi" ]'
+check "picking a build records the choice" 'rp start "$NOW" | grep -q "\"current\":true" && grep -q "\"chosen\": *\"$NOW\"" "$T/repair/top/@var/lib/discovery/state.json"'
+check "a build that is not there is refused" '{ rp start 20200101.000000 || true; } | grep -q "\"error\""'
+rp close >/dev/null
+check "closing leaves nothing mounted" '! grep -q "$T/repair" /proc/mounts'
+
+echo "3. Problems are reported, and nothing stays mounted"
+bad() { { cfg false | sed "$1" | DISCOVERY_CHROOT="$T/fake-chroot" "$BIN" --backend 2>/dev/null || true; } | tail -1; }
+check "bad sign-in name is refused before touching the drive" 'bad "s/\"username\":\"al\"/\"username\":\"Root User\"/" | grep -q "sign-in name"'
+check "unknown time zone is refused" 'bad "s#America/Denver#Mars/Olympus#" | grep -q "time zone"'
+cat > "$T/fake-fail" <<FAKE
+#!/usr/bin/env bash
+[ "\$2" = mkinitcpio ] && { echo "==> ERROR: something broke" >&2; exit 1; }
+exec "$T/fake-chroot" "\$@"
+FAKE
+chmod +x "$T/fake-fail"
+out=$({ cfg false | DISCOVERY_CHROOT="$T/fake-fail" "$BIN" --backend || true; } | tail -1)
+check "a failing step gives a clear message" 'echo "$out" | grep -q "\"t\":\"error\"" && echo "$out" | grep -q "startup image"'
+check "and leaves nothing mounted" '! grep -q "$T/work" /proc/mounts'
+
+echo "4. Next to Windows, start to finish, with the choices from the extras step"
+if command -v mkntfs >/dev/null && command -v sfdisk >/dev/null; then
+  D="$T/disk.img"; truncate -s 40G "$D"
+  sgdisk -a 2048 -n 1:1M:+100M -t 1:ef00 -n 2:0:+16M -t 2:0c01 -n 3:0:+39G -t 3:0700 -c 3:"Basic data partition" "$D" >/dev/null
+  L=$(losetup --find --show -o $((117<<20)) --sizelimit $((39<<30)) "$D"); mkntfs -Q -q -L Windows "$L" >/dev/null 2>&1; losetup -d "$L"
+  WSTART=$((117<<20)); FREE=$(( (117+10*1024)<<20 ))
+  cat > "$T/win.json" <<JSON
+{"disk":"$D","full_name":"Sam","username":"sam","hostname":"pc","password":"correct horse battery","encrypt":false,"autologin":false,
+ "timezone":"UTC","locale":"en_US.UTF-8","kb_layout":"us","kb_variant":"","kb_name":"English (US)","apps":[],"parts":["ai/local","ai/voice"],
+ "swap":"file","clock12":true,"wishes":["nvidia","firmware"],
+ "ai":{"folders":["Documents","Projects"],"edit":true,"never":["Documents/Private"],"models":"/mnt/big/models","voice":true,"files":false},
+ "plan":{"mode":"alongside","shrink":{"part":{"number":3,"start":$WSTART,"size":$((39<<30))},"new_size":$((10<<30))},
+         "create":[{"start":$FREE,"size":$((1<<30)),"role":"esp"},{"start":$((FREE+(1<<30))),"size":$((28<<30)),"role":"root"}]},
+ "test":{"esp_dev":"","root_dev":"","source":"$S","work":"$T/work2","esp_fs":"$ESPFS","image":true}}
+JSON
+  DISCOVERY_CHROOT="$T/fake-chroot" "$BIN" --backend < "$T/win.json" > "$T/events4" || { tail -3 "$T/events4"; fail "the installer finished next to Windows"; }
+  check "it reported completion" 'tail -1 "$T/events4" | grep -q "\"t\":\"done\""'
+  check "nothing is left mounted or attached" '! grep -q "$T/work2" /proc/mounts && [ -z "$(losetup -j "$D")" ]'
+  check "Windows was made smaller and is still there" 'sfdisk --json "$D" | python3 -c "import json,sys;p=json.load(sys.stdin)[\"partitiontable\"][\"partitions\"];sys.exit(0 if len(p)==5 and p[2][\"size\"]==10*2097152 else 1)"'
+  LR=$(losetup --find --show -o $((FREE+(1<<30))) --sizelimit $((28<<30)) "$D")
+  mount "$LR" "$T/look"
+  ID4=$(ls "$T/look/@sys"); R="$T/look/@sys/$ID4"
+  check "a swap file was made in its own place, and compressed memory switched off" '[ -f "$T/look/@swap/swapfile" ] && grep -q "^/swap/swapfile  none  swap" "$R/etc/fstab" && grep -q "subvol=@swap" "$R/etc/fstab" && ! grep -q "^\[zram" "$R/etc/systemd/zram-generator.conf"'
+  check "the startup settings name the new partition" 'grep -q "root=UUID=$(blkid -s UUID -o value "$LR") " "$R/etc/kernel/cmdline"'
+  check "the clock choice is set for this account and new ones" '[ "$(cat "$T/look/@home/sam/.config/cosmic/com.system76.CosmicAppletTime/v1/military_time")" = false ] && [ "$(cat "$R/etc/skel/.config/cosmic/com.system76.CosmicAppletTime/v1/military_time")" = false ]'
+  check "the apps get a way to restart into Windows" 'grep -q "discovery windows" "$R/usr/local/share/applications/org.discoveryos.RestartWindows.desktop"'
+  check "hardware choices and Local AI are queued for first start, the driver first" 'python3 -c "
+import json
+q=json.load(open(\"$T/look/@var/lib/discovery/setup-queue.json\")); ids=[j[\"id\"] for j in q[\"jobs\"]]
+assert ids==[\"hw/nvidia\",\"always/zen\",\"always/calculator\",\"ai/local\",\"ai/voice\",\"hw/firmware\"], ids
+assert q[\"jobs\"][0][\"pacman\"]==[\"nvidia-open\",\"nvidia-utils\"] and q[\"jobs\"][3][\"run\"][0]==\"ai-engine\"
+a=json.load(open(\"$T/look/@var/lib/discovery/ai.json\"))
+assert a[\"folders\"]==[\"Documents\",\"Projects\"] and a[\"edit\"] and a[\"models\"]==\"/mnt/big/models\" and a[\"files\"] is False, a"'
+  umount "$T/look"; losetup -d "$LR"
+  LE=$(losetup --find --show -o $FREE --sizelimit $((1<<30)) "$D"); mount "$LE" "$T/look"
+  check "its own startup partition holds the loader, with no menu delay" '[ -f "$T/look/EFI/Linux/discovery-$ID4.efi" ] && grep -q "^timeout 0" "$T/look/loader/loader.conf"'
+  umount "$T/look"; losetup -d "$LE"
+else
+  echo "  skipped: the tools for Windows partitions are not installed here"
+fi
+
+echo
+echo "All $pass checks passed."

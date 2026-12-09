@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Install DiscoveryOS
+Comment=Put DiscoveryOS on this computer
+Exec=discovery-installer
+Icon=org.discoveryos.Installer
+Terminal=false
+Categories=System;
+StartupWMClass=org.discoveryos.Installer

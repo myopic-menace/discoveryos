@@ -1,0 +1,12 @@
+[Unit]
+Description=DiscoveryOS: look every two minutes whether Android is still in use
+# Does nothing at all unless Android is set up and allowed to stop by itself.
+ConditionPathExists=/var/lib/waydroid/waydroid.cfg
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=2min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

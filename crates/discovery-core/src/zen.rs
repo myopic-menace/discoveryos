@@ -1,0 +1,237 @@
+//! Zen browser: the shorter right-click menu (build 5.15).
+//!
+//! Zen (like Firefox) shows up to twenty entries when a link or a picture is
+//! right-clicked. A few are switched off by settings (see
+//! /usr/share/discovery/zen/discovery.js); the rest can only be hidden by a
+//! style sheet in each profile, `chrome/userChrome.css`. Discovery keeps its
+//! rules in one marked block there, so anything else in the file is left
+//! alone and the block can be taken out again.
+
+use crate::util::{self, Result};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const MENU_CSS: &str = "/usr/share/discovery/zen/menu.css";
+/// Discovery's Zen settings, as `pref("name", value);` lines (5.26). Also
+/// handed to Zen as system defaults, which its Flatpak does not always read,
+/// so they are written into each profile too (see `apply_defaults`).
+pub const DEFAULTS_JS: &str = "/usr/share/discovery/zen/discovery.js";
+/// In each profile: the settings Discovery has already put there, one name a
+/// line, so a setting the person later resets is not put back.
+const APPLIED: &str = "discovery-defaults.txt";
+const BEGIN: &str = "/* Discovery OS: shorter right-click menu (begin) */";
+const END: &str = "/* Discovery OS: shorter right-click menu (end) */";
+
+/// Every Zen profile folder of this account (the store app's, and a
+/// plain install's).
+pub fn profiles(home: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for base in [".var/app/app.zen_browser.zen/config/zen", ".var/app/app.zen_browser.zen/.zen", ".zen", ".config/zen"] {
+        let Ok(rd) = fs::read_dir(home.join(base)) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() && (p.join("prefs.js").is_file() || p.join("times.json").is_file()) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The style sheet text without Discovery's block.
+pub fn without_block(text: &str) -> String {
+    match (text.find(BEGIN), text.find(END)) {
+        (Some(a), Some(b)) if b > a => {
+            let mut out = text[..a].trim_end().to_string();
+            let rest = text[b + END.len()..].trim_start_matches('\n');
+            if !out.is_empty() && !rest.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(rest);
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out
+        }
+        _ => text.to_string(),
+    }
+}
+
+/// The style sheet text with Discovery's block (once, at the end).
+pub fn with_block(text: &str, block: &str) -> String {
+    let mut out = without_block(text);
+    if !out.is_empty() {
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    out.push_str(block.trim_end());
+    out.push('\n');
+    out
+}
+
+pub fn is_short(profile: &Path) -> bool {
+    fs::read_to_string(profile.join("chrome/userChrome.css")).map(|t| t.contains(BEGIN)).unwrap_or(false)
+}
+
+/// Switch the shorter menu on or off in every profile. Returns how many
+/// profiles were changed. Zen reads the file when it starts.
+pub fn set_short_menu(home: &Path, on: bool, block: &str) -> Result<usize> {
+    let mut n = 0;
+    for p in profiles(home) {
+        let file = p.join("chrome/userChrome.css");
+        let old = fs::read_to_string(&file).unwrap_or_default();
+        let new = if on { with_block(&old, block) } else { without_block(&old) };
+        if new == old {
+            continue;
+        }
+        if new.trim().is_empty() {
+            let _ = fs::remove_file(&file);
+        } else {
+            util::write_atomic(&file, new.as_bytes(), 0o644)?;
+        }
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// The `(name, value)` pairs of the `pref(...)` lines in a defaults file.
+pub fn parse_defaults(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let l = line.trim();
+        let Some(rest) = l.strip_prefix("pref(\"") else { continue };
+        let Some(q) = rest.find('"') else { continue };
+        let name = &rest[..q];
+        let after = rest[q + 1..].trim_start();
+        let Some(after) = after.strip_prefix(',') else { continue };
+        let Some(end) = after.find(");") else { continue };
+        let value = after[..end].trim();
+        if !name.is_empty() && !value.is_empty() {
+            out.push((name.to_string(), value.to_string()));
+        }
+    }
+    out
+}
+
+/// Zen holds this profile open (its lock link exists while it runs).
+fn in_use(profile: &Path) -> bool {
+    fs::symlink_metadata(profile.join("lock")).is_ok()
+}
+
+/// The new prefs.js text with every default that the profile does not set
+/// yet and that was not put there before. `None` when nothing changes.
+pub fn with_defaults(prefs: &str, applied: &str, defaults: &[(String, String)]) -> Option<(String, String)> {
+    let done: Vec<&str> = applied.lines().map(str::trim).collect();
+    let mut prefs = prefs.to_string();
+    let mut applied = applied.to_string();
+    let mut changed = false;
+    for (name, value) in defaults {
+        if done.contains(&name.as_str()) || prefs.contains(&format!("user_pref(\"{name}\",")) {
+            continue;
+        }
+        if !prefs.is_empty() && !prefs.ends_with('\n') {
+            prefs.push('\n');
+        }
+        prefs.push_str(&format!("user_pref(\"{name}\", {value});\n"));
+        if !applied.is_empty() && !applied.ends_with('\n') {
+            applied.push('\n');
+        }
+        applied.push_str(name);
+        applied.push('\n');
+        changed = true;
+    }
+    changed.then_some((prefs, applied))
+}
+
+/// Write Discovery's Zen settings into every profile of this account that
+/// Zen is not using right now. Runs at each sign-in, so a profile Zen made
+/// for itself gets them too, and settings added by a later build arrive.
+/// Anything the person set in Zen is left as it is. Returns how many
+/// profiles were changed.
+pub fn apply_defaults(home: &Path, defaults_js: &Path) -> usize {
+    let Ok(text) = fs::read_to_string(defaults_js) else { return 0 };
+    let defaults = parse_defaults(&text);
+    let mut n = 0;
+    for p in profiles(home) {
+        if in_use(&p) {
+            continue;
+        }
+        let prefs = fs::read_to_string(p.join("prefs.js")).unwrap_or_default();
+        let applied = fs::read_to_string(p.join(APPLIED)).unwrap_or_default();
+        if let Some((new_prefs, new_applied)) = with_defaults(&prefs, &applied, &defaults) {
+            if util::write_atomic(&p.join("prefs.js"), new_prefs.as_bytes(), 0o644).is_ok() {
+                let _ = util::write_atomic(&p.join(APPLIED), new_applied.as_bytes(), 0o644);
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_go_in_once_and_never_over_the_persons_own() {
+        let d = parse_defaults("// c\npref(\"a.b\", true); // x\npref(\"c\", \"none\");\npref(\"n\", 30);\n");
+        assert_eq!(d, vec![("a.b".into(), "true".into()), ("c".into(), "\"none\"".into()), ("n".into(), "30".into())]);
+        let mine = "user_pref(\"c\", \"shift\");\n";
+        let (prefs, applied) = with_defaults(mine, "", &d).unwrap();
+        assert!(prefs.contains("user_pref(\"a.b\", true);") && prefs.contains("user_pref(\"n\", 30);"));
+        assert!(prefs.contains("user_pref(\"c\", \"shift\");") && !prefs.contains("\"none\""), "the person's own value stays");
+        assert_eq!(applied, "a.b\nn\n");
+        assert!(with_defaults(&prefs, &applied, &d).is_none(), "a second run changes nothing");
+        // The person reset a.b in Zen, so it left prefs.js: it is not put back.
+        assert!(with_defaults(mine, &applied, &d).is_none());
+    }
+
+    #[test]
+    fn a_profile_zen_has_open_is_left_alone() {
+        let home = std::env::temp_dir().join(format!("zen-defaults-{}", std::process::id()));
+        let p = home.join(".var/app/app.zen_browser.zen/config/zen/x.default-release");
+        fs::create_dir_all(&p).unwrap();
+        fs::write(p.join("prefs.js"), "").unwrap();
+        let js = home.join("d.js");
+        fs::write(&js, "pref(\"a\", true);\n").unwrap();
+        std::os::unix::fs::symlink("127.0.0.1:+1", p.join("lock")).unwrap();
+        assert_eq!(apply_defaults(&home, &js), 0);
+        fs::remove_file(p.join("lock")).unwrap();
+        assert_eq!(apply_defaults(&home, &js), 1);
+        assert!(fs::read_to_string(p.join("prefs.js")).unwrap().contains("user_pref(\"a\", true);"));
+        assert_eq!(apply_defaults(&home, &js), 0);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    const BLOCK: &str = "/* Discovery OS: shorter right-click menu (begin) */\n#x { display: none }\n/* Discovery OS: shorter right-click menu (end) */\n";
+
+    #[test]
+    fn the_block_goes_in_once_and_comes_out_clean() {
+        let mine = "#tabs { color: red }\n";
+        let on = with_block(mine, BLOCK);
+        assert!(on.starts_with(mine) && on.ends_with(BLOCK));
+        assert_eq!(with_block(&on, BLOCK), on, "adding twice changes nothing");
+        assert_eq!(without_block(&on), mine);
+        assert_eq!(without_block(&with_block("", BLOCK)), "");
+        assert_eq!(without_block(mine), mine);
+    }
+
+    #[test]
+    fn profiles_are_found_and_switched() {
+        let home = std::env::temp_dir().join(format!("discovery-zen-{}", std::process::id()));
+        let p = home.join(".var/app/app.zen_browser.zen/config/zen/abc.default");
+        fs::create_dir_all(&p).unwrap();
+        fs::write(p.join("prefs.js"), "").unwrap();
+        assert_eq!(profiles(&home), vec![p.clone()]);
+        assert_eq!(set_short_menu(&home, true, BLOCK).unwrap(), 1);
+        assert!(is_short(&p));
+        assert_eq!(set_short_menu(&home, true, BLOCK).unwrap(), 0);
+        assert_eq!(set_short_menu(&home, false, BLOCK).unwrap(), 1);
+        assert!(!p.join("chrome/userChrome.css").exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+}

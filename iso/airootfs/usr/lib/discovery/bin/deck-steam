@@ -1,0 +1,13 @@
+#!/bin/sh
+# DiscoveryOS (build 5.32): on a Steam Deck, Steam opens full-screen (Big
+# Picture, made for the Deck's controls) when you sign in. The desktop is
+# underneath: Steam › Power › Exit Big Picture goes back to it.
+# Off with: discovery deck-steam off   (on again: discovery deck-steam on)
+[ "$(cat "${DISCOVERY_DMI:-/sys/class/dmi/id}/sys_vendor" 2>/dev/null)" = Valve ] || exit 0
+[ "$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/discovery/deck-steam" 2>/dev/null)" = off ] && exit 0
+if command -v steam >/dev/null 2>&1; then
+    exec steam -gamepadui
+elif flatpak info com.valvesoftware.Steam >/dev/null 2>&1; then
+    exec flatpak run com.valvesoftware.Steam -gamepadui
+fi
+exit 0

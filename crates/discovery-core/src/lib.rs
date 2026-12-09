@@ -1,0 +1,137 @@
+//! Shared logic for DiscoveryOS: system versions, updates, settings
+//! carry-over, keyboards, the app catalog and file history.
+
+pub mod ai;
+pub mod android;
+pub mod apparmor;
+pub mod claude;
+pub mod backup;
+pub mod bootcfg;
+pub mod bug;
+pub mod careful;
+pub mod catalog;
+pub mod deploy;
+pub mod display;
+pub mod drivehealth;
+pub mod drives;
+pub mod etcmerge;
+pub mod health;
+pub mod homesnap;
+pub mod icons;
+pub mod keyboard;
+pub mod mouse;
+pub mod names;
+pub mod online;
+pub mod layout;
+pub mod policy;
+pub mod progress;
+pub mod readonly;
+pub mod recovery;
+pub mod release;
+pub mod secure;
+pub mod settings;
+pub mod setup;
+pub mod space;
+pub mod undo;
+pub mod unlock;
+pub mod util;
+pub mod zen;
+
+/// What `discovery help` prints. The helpers read it too, so their answers
+/// name real commands.
+pub const HELP: &str = "\
+DiscoveryOS
+
+  discovery                 Show which system versions are on this computer
+  discovery update          Get updates, with a progress screen. They start being used at the next restart
+  discovery back            Go back to the version before this one
+  discovery undo            Undo the last thing installed or removed with pacman
+  discovery undo settings   Put system settings (/etc) back as they were at an earlier good start
+  discovery history FILE    List earlier copies of a file or folder in your home
+  discovery restore FILE    Bring back an earlier copy (asks which one)
+  discovery apps            Show how the set-up of your apps is going
+  discovery backup          A copy of your files on a USB or second drive (choose, now, skip FOLDER, off)
+  discovery space           Room on the drive and what can be cleared; 'discovery space free' clears it
+  discovery doctor          Check that everything is in order
+  discovery fix             Fixes for known problems (the doctor says when one applies)
+  discovery upgrade [FILE]  Install the newest DiscoveryOS build from GitHub (signed), or the upgrade file in Downloads (--check, --online, --offline)
+  discovery recovery        The recovery menu (also in the startup menu)
+  discovery failed-update   An update did not start? What happened and what to do next
+  discovery read-only       Whether system files and the startup partition are read-only (on, off, or unlock until restart)
+  really COMMAND            Run a command Discovery stopped to ask about (dd, mkfs or rm -r aimed at the system)
+  discovery apparmor        Whether AppArmor guards network services (on or off)
+  discovery boxes           Dev boxes: Ubuntu, Fedora, Debian and AUR apps without touching the system
+
+Updates:
+  discovery update --latest      Use today's packages instead of waiting three days
+  discovery update --date DATE   Use packages from one day, for example 2026-12-01
+  discovery update --ask         Let the package manager ask its questions
+  discovery update --cancel      Throw away an update that is waiting for a restart
+  discovery update --add FILE    Also unpack a newer set of DiscoveryOS files
+  discovery hotspot-updates on|off   Let background updates use a phone hotspot (off at first)
+  discovery weekly-updates on|off    Prepare an update by itself each week (on at first)
+
+Versions:
+  discovery back 2               Go back two versions (or give a version's name)
+  discovery undo 2               Undo the change before the last one
+  discovery undo --list          Show what can be undone
+  discovery pin [NAME]           Keep the version running now for good, with an optional name
+  discovery unpin                List pinned versions; 'discovery unpin 2' releases the second
+  discovery cleanup              Remove versions that are no longer needed
+  discovery added                List what was added on top of the system as installed
+  discovery added --export FILE  Save that list, to set up another computer the same way
+  discovery added --use FILE     Add everything on a saved list to this computer
+  discovery reset                Go back to the system as installed (your files stay)
+  discovery firmware update      Install firmware updates from the computer's maker
+
+Switches:
+  discovery secureboot           Turn on Secure Boot with this computer's own keys
+  discovery pin-unlock on|off    Unlock the drive with a short PIN (needs Secure Boot)
+  discovery fingerprint on|off   Accept a fingerprint for sign-in and administrator prompts
+  discovery sign-in-once on|off  After unlocking the drive, go straight to your desktop
+  discovery scheduler on|off     The LAVD scheduler that keeps the desktop responsive
+  discovery power-saver on|off   Switch to Power Saver on battery, and back when plugged in
+  discovery adaptive-refresh on|off  Let the screen slow down when nothing moves (off by default)
+  discovery unlock-screen        Show or change the design of the startup unlock screen
+  discovery icons starlight|nebula|cosmic   Choose the icons
+  discovery icons add FILE       Add an icon set you downloaded (.tar.xz, .zip or a folder)
+  discovery zen-menu short|full  A shorter right-click menu in Zen, or the full one
+
+Extras:
+  discovery ask \"QUESTION\"       Ask Claude (or Local AI) about this computer. It never runs anything
+  COMMAND | discovery ask        Explain what a command printed
+  discovery ask --last           Why did the last command fail?
+  discovery ask --think \"...\"     The strongest model, for a hard question
+  discovery ask --local \"...\"     Ask Local AI; nothing leaves the laptop
+  discovery ask more \"...\"        A follow-up to the last answer
+  discovery ask setup            Add or remove your Claude key, the monthly limit, who answers
+  discovery ai                   Show how the Local AI extra is set up
+  discovery ai on|off            Start or stop the chat page for your account
+  discovery ai folders           Show which folders the assistant may look in
+  discovery ai share FOLDER      Let it look in a folder (unshare takes it back, never keeps one off limits)
+  discovery ai edit on|off       Let it change files in those folders, or only read them
+  discovery ai models FOLDER     Keep downloaded models in another folder
+  discovery dictate              Start or stop dictation (the Dictation extra; also Super + H)
+  discovery android              Folders Android (Waydroid) can see
+  discovery android share FOLDER Let Android apps open a folder (in Android's Files, under Computer)
+  discovery android unshare FOLDER   Take it back. The folder itself is untouched
+  discovery mouse                What the extra buttons of an MX Master 3 or 4, or a Pebble, do
+  discovery mouse set MOUSE BUTTON ACTION   Change one, e.g. 'discovery mouse set mx3 back Ctrl+Insert'
+  discovery mouse restart        Start Solaar over (custom buttons stopped after a dock or receiver change)
+  discovery recovery --restart   Restart straight into the recovery menu
+  discovery windows              Restart into Windows once (when it shares this computer)
+  discovery power                Battery, power profile, screen, memory and the busiest programs
+  discovery deck-steam on|off    On a Steam Deck: Steam opens full-screen (Big Picture) when you sign in
+  discovery drives               Other drives inside the computer; 'discovery drives open NAME' opens one at every startup
+  discovery about                The build of DiscoveryOS and what is new in it
+  discovery about --all          What changed in every build
+";
+
+/// Shown in `discovery help` only when an AI is set up (claude::ai_set_up).
+pub const HELP_BUG: &str = "\
+  discovery bug \"WHAT WENT WRONG\"   Gather and clean the logs, have the AI write a report, save it in Downloads
+  discovery bug --last           Add the command you just ran (and its exit status)
+  discovery bug --screenshot     Add a screenshot (taken in 3 seconds; never sent to the AI)
+  discovery bug --no-ai          Save the cleaned logs only; nothing goes online
+  discovery bug list             Your reports, and which build fixed them
+";

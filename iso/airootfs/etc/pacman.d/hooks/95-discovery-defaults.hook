@@ -1,0 +1,13 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = filesystem
+Target = pacman
+Target = pacman-mirrorlist
+Target = bash
+
+[Action]
+Description = Applying DiscoveryOS defaults...
+When = PostTransaction
+Exec = /usr/lib/discovery/bin/apply-defaults

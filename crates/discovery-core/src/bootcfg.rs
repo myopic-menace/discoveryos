@@ -1,0 +1,147 @@
+//! The few files that tell one system version who it is and how to start.
+
+use crate::bail;
+use crate::deploy;
+use crate::util::{self, Day, Result};
+use std::fs;
+use std::path::Path;
+
+/// Kernel command line for a version.
+pub fn cmdline(luks_uuid: Option<&str>, fs_uuid: &str, id: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(u) = luks_uuid {
+        parts.push(format!("rd.luks.name={u}=discovery"));
+        parts.push(format!("rd.luks.options={u}=discard"));
+    }
+    parts.push(format!("root=UUID={fs_uuid}"));
+    parts.push(format!("rootflags=subvol=@sys/{id}"));
+    // plymouth.use-simpledrm: draw the unlock screen on the display the firmware
+    // set up, instead of waiting for the graphics driver. Without it the
+    // password is often asked for before the driver is ready, and the plain
+    // text prompt appears in place of the designed screen.
+    // plymouth.ignore-serial-consoles: a serial port that the kernel also
+    // writes its messages to (common in virtual machines) otherwise forces
+    // the plain text screen.
+    parts.push("rw quiet splash plymouth.use-simpledrm plymouth.ignore-serial-consoles loglevel=3 rd.udev.log_level=3 systemd.show_status=auto vt.global_cursor_default=0".into());
+    parts.join(" ") + "\n"
+}
+
+/// Point an existing command line at another version, leaving everything else alone.
+pub fn retarget_cmdline(text: &str, id: &str) -> Result<String> {
+    let mut found = false;
+    let tokens: Vec<String> = text
+        .split_whitespace()
+        .map(|tok| {
+            if let Some(flags) = tok.strip_prefix("rootflags=") {
+                let new: Vec<String> = flags
+                    .split(',')
+                    .map(|f| {
+                        if f.starts_with("subvol=") {
+                            found = true;
+                            format!("subvol=@sys/{id}")
+                        } else {
+                            f.to_string()
+                        }
+                    })
+                    .collect();
+                format!("rootflags={}", new.join(","))
+            } else {
+                tok.to_string()
+            }
+        })
+        .collect();
+    if !found {
+        bail!("the startup settings have no 'rootflags=subvol=' entry to update");
+    }
+    Ok(tokens.join(" ") + "\n")
+}
+
+/// Add or remove one unlock option (such as "tpm2-device=auto") for the
+/// locked drive, leaving the rest of the startup settings alone.
+pub fn set_luks_option(text: &str, option: &str, on: bool) -> Result<String> {
+    let mut found = false;
+    let tokens: Vec<String> = text
+        .split_whitespace()
+        .map(|tok| {
+            let Some(rest) = tok.strip_prefix("rd.luks.options=") else { return tok.to_string() };
+            let Some((uuid, opts)) = rest.split_once('=') else { return tok.to_string() };
+            found = true;
+            let mut list: Vec<&str> = opts.split(',').filter(|o| !o.is_empty() && *o != option).collect();
+            if on {
+                list.insert(0, option);
+            }
+            format!("rd.luks.options={uuid}={}", list.join(","))
+        })
+        .collect();
+    if !found {
+        bail!("the startup settings have no locked drive to change");
+    }
+    Ok(tokens.join(" ") + "\n")
+}
+
+/// The name and version the boot menu shows and sorts by.
+pub fn os_release_boot(id: &str) -> String {
+    format!(
+        "NAME=\"DiscoveryOS\"\nPRETTY_NAME=\"DiscoveryOS ({})\"\nID=discovery\nID_LIKE=arch\nVERSION_ID={id}\nIMAGE_ID=discovery\nIMAGE_VERSION={id}\n",
+        deploy::id_when(id)
+    )
+}
+
+/// Write everything that differs between two versions of the same install.
+pub fn write_identity(root: &Path, id: &str, pin: Day) -> Result<()> {
+    let etc = root.join("etc");
+    fs::create_dir_all(etc.join("discovery"))?;
+    util::write_atomic(&etc.join("discovery/version"), format!("{id}\n").as_bytes(), 0o644)?;
+    util::write_atomic(&etc.join("discovery/pin"), format!("{}\n", pin.slash()).as_bytes(), 0o644)?;
+    util::write_atomic(&etc.join("discovery/os-release-boot"), os_release_boot(id).as_bytes(), 0o644)?;
+    util::write_atomic(&etc.join("pacman.d/mirrorlist"), deploy::mirrorlist_for(pin).as_bytes(), 0o644)?;
+    let cl = etc.join("kernel/cmdline");
+    let text = fs::read_to_string(&cl).map_err(|e| format!("cannot read {}: {e}", cl.display()))?;
+    // AppArmor follows the new version's own packages and switch (build 5.1).
+    let text = crate::apparmor::cmdline_for(root, &retarget_cmdline(&text, id)?);
+    util::write_atomic(&cl, text.as_bytes(), 0o644)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cmdline_forms() {
+        let c = cmdline(Some("1111-2222"), "aaaa-bbbb", "20261203.141502");
+        assert!(c.starts_with("rd.luks.name=1111-2222=discovery rd.luks.options=1111-2222=discard root=UUID=aaaa-bbbb rootflags=subvol=@sys/20261203.141502 rw quiet"));
+        let plain = cmdline(None, "aaaa-bbbb", "20261203.141502");
+        assert!(plain.starts_with("root=UUID=aaaa-bbbb rootflags=subvol=@sys/20261203.141502 "));
+    }
+
+    #[test]
+    fn retarget() {
+        let c = cmdline(Some("u"), "f", "20261203.141502");
+        let r = retarget_cmdline(&c, "20270101.000000").unwrap();
+        assert!(r.contains("rootflags=subvol=@sys/20270101.000000 "));
+        assert!(!r.contains("20261203"));
+        assert!(r.contains("rd.luks.name=u=discovery"));
+        let multi = retarget_cmdline("root=UUID=f rootflags=compress=zstd,subvol=@sys/20261203.141502,noatime rw", "20270101.000000").unwrap();
+        assert_eq!(multi, "root=UUID=f rootflags=compress=zstd,subvol=@sys/20270101.000000,noatime rw\n");
+        assert!(retarget_cmdline("root=/dev/sda2 rw", "x").is_err());
+    }
+
+    #[test]
+    fn unlock_options() {
+        let c = cmdline(Some("u"), "f", "20261203.141502");
+        let on = set_luks_option(&c, "tpm2-device=auto", true).unwrap();
+        assert!(on.contains("rd.luks.options=u=tpm2-device=auto,discard "));
+        assert_eq!(set_luks_option(&on, "tpm2-device=auto", true).unwrap(), on);
+        assert_eq!(set_luks_option(&on, "tpm2-device=auto", false).unwrap(), c);
+        assert!(set_luks_option("root=UUID=f rw", "tpm2-device=auto", true).is_err());
+    }
+
+    #[test]
+    fn boot_name() {
+        let o = os_release_boot("20261203.141502");
+        assert!(o.contains("IMAGE_VERSION=20261203.141502\n"));
+        assert!(o.contains("ID=discovery\n"));
+        assert!(o.contains("PRETTY_NAME=\"DiscoveryOS ("));
+    }
+}

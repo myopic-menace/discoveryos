@@ -1,0 +1,6 @@
+[Unit]
+Description=DiscoveryOS recovery menu
+Documentation=man:systemd.special(7)
+Requires=sysinit.target discovery-recovery.service
+After=sysinit.target discovery-recovery.service
+AllowIsolate=yes

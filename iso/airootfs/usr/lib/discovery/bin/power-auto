@@ -1,0 +1,89 @@
+#!/bin/bash
+# DiscoveryOS: Power Saver on battery (build 5.12).
+# Unplugged: switch to Power Saver. Plugged in: put back the profile that was
+# in use before (Balanced, unless Performance was picked).
+# Build 5.31: the LAVD scheduler is no longer switched between modes here.
+# Each switch restarted the scheduler, also right after waking from sleep;
+# its own Auto mode already saves power when the computer is quiet.
+# Acts only when the power source changes, so a profile picked by hand in
+# COSMIC's settings stays until the next plug or unplug.
+# Off with: discovery power-saver off (writes "off" to /etc/discovery/power-saver).
+set -u
+ROOT="${DISCOVERY_ROOT:-}"
+SWITCH="$ROOT/etc/discovery/power-saver"
+STATE="${DISCOVERY_POWER_STATE:-$ROOT/var/lib/discovery/power-auto}"
+BOOTED="${DISCOVERY_POWER_RUN:-/run/discovery/power-auto}"   # gone after each restart
+PS="${DISCOVERY_POWER_SUPPLY:-/sys/class/power_supply}"
+log() { echo "power-auto: $*"; }
+
+[ "$(cat "$SWITCH" 2>/dev/null)" = off ] && exit 0
+# Game handhelds (Steam Deck): games set their own limits in Steam, and Power
+# Saver would slow every game on battery. Only when switched on by hand
+# ('discovery power-saver on' writes "on"). Build 5.32.
+DMI="${DISCOVERY_DMI:-/sys/class/dmi/id}"
+if [ "$(cat "$DMI/sys_vendor" 2>/dev/null)" = Valve ] && [ "$(cat "$SWITCH" 2>/dev/null)" != on ]; then
+    exit 0
+fi
+
+# Same rule as 'discovery background-ok': the computer's own battery, and no
+# mains or USB-C supply online. Mice and headsets (scope Device) don't count.
+battery=0; mains=""; draining=0
+for d in "$PS"/*; do
+    [ -r "$d/type" ] || continue
+    case "$(cat "$d/type")" in
+        # Every kind of charger the kernel names (USB-C ones say USB, USB_C or USB_PD).
+        Mains|USB*|Wireless|BrickID) [ "$(cat "$d/online" 2>/dev/null)" = 1 ] && mains=1 || mains="${mains:-0}" ;;
+        Battery)
+            if [ "$(cat "$d/scope" 2>/dev/null)" != Device ]; then
+                battery=1
+                [ "$(cat "$d/status" 2>/dev/null)" = Discharging ] && draining=1
+            fi ;;
+    esac
+done
+[ "$battery" = 1 ] || exit 0   # a desktop: nothing to do
+# No charger online, or (when no charger is listed at all) a battery that is
+# running down, means battery power.
+if [ "$mains" = 0 ] || { [ -z "$mains" ] && [ "$draining" = 1 ]; }; then now=battery; else now=ac; fi
+
+last=""; ac_profile=balanced
+if [ -r "$STATE" ]; then
+    last="$(sed -n 's/^source=//p' "$STATE")"
+    p="$(sed -n 's/^ac_profile=//p' "$STATE")"
+    case "$p" in balanced|performance|power-saver) ac_profile="$p" ;; esac
+fi
+# The profile is remembered by power-profiles-daemon itself, so after a
+# restart nothing needs setting again unless the power source changed.
+if [ "$now" = "$last" ]; then
+    [ -e "$BOOTED" ] && exit 0
+fi
+
+ppc() { if [ -n "${DISCOVERY_TEST_PPC:-}" ]; then "$DISCOVERY_TEST_PPC" "$@"; else powerprofilesctl "$@"; fi; }
+current="$(ppc get 2>/dev/null)"
+if [ -z "$current" ]; then
+    log "power-profiles-daemon is not answering; nothing changed"
+    exit 0
+fi
+
+
+if [ "$now" = battery ]; then
+    if [ "$last" != battery ]; then
+        # What was in use on mains comes back when plugged in again, also
+        # when that was Power Saver picked by hand.
+        case "$current" in balanced|performance|power-saver) ac_profile="$current" ;; esac
+        if [ "$current" != power-saver ]; then
+            # Not recorded when it fails, so the next power event tries again.
+            ppc set power-saver || { log "Power Saver could not be set; trying again at the next change"; exit 0; }
+            log "on battery: Power Saver (was $current)"
+        fi
+    fi
+else
+    # Only undo our own change: a profile picked by hand on battery stays.
+    if [ "$current" = power-saver ] && [ "$last" = battery ] && [ "$ac_profile" != power-saver ]; then
+        ppc set "$ac_profile" || { log "$ac_profile could not be set; trying again at the next change"; exit 0; }
+        log "plugged in: $ac_profile again"
+    fi
+fi
+
+mkdir -p "$(dirname "$STATE")" "$(dirname "$BOOTED")"
+: > "$BOOTED"
+printf 'source=%s\nac_profile=%s\n' "$now" "$ac_profile" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"

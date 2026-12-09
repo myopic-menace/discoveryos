@@ -1,0 +1,17 @@
+{
+  "models": { "explain": "claude-haiku-5-5", "ask": "claude-sonnet-5-5", "think": "claude-opus-5-5" },
+  "effort": { "explain": "low", "ask": "medium", "think": "high" },
+  "prices": {
+    "claude-haiku-5-5": [0.10, 0.50],
+    "claude-sonnet-5-5": [2.0, 10.0],
+    "claude-opus-5-5": [4.0, 20.0]
+  },
+  "names": {
+    "claude-haiku-5-5": "Claude Haiku 5.5",
+    "claude-sonnet-5-5": "Claude Sonnet 5.5",
+    "claude-opus-5-5": "Claude Opus 5.5"
+  },
+  "who": "claude",
+  "monthly_limit": 10,
+  "local_model": ""
+}

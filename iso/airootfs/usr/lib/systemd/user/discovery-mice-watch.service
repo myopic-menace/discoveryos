@@ -1,0 +1,15 @@
+[Unit]
+Description=Discovery: start Solaar over when a Logitech mouse comes back over Bluetooth
+Documentation=man:solaar(1)
+# A Bluetooth mouse switched to another computer and back keeps its input
+# device, so udev sees nothing; this watches Bluetooth itself (5.30).
+ConditionPathExists=/usr/bin/solaar
+ConditionPathExists=/usr/bin/gdbus
+
+[Service]
+ExecStart=/usr/bin/discovery mouse watch
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

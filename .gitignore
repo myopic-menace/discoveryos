@@ -1,0 +1,6 @@
+/target/
+/out/
+__pycache__/
+# Never commit a signing key (it lives in ~/.config/discovery-os).
+*.key
+discovery-os.key*

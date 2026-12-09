@@ -1,0 +1,98 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@200;300;400&display=swap" rel="stylesheet">
+<style>html,body{margin:0;background:transparent}svg{position:fixed;inset:0;width:100vw;height:100vh}</style></head>
+<body><svg id="s" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice"></svg><script>
+// Layers of the Koi unlock screen (the "Moonlit ink" Scaled koi, "Stars drift home").
+// tools/make-koi-art.py opens this page once per layer (?layer=NAME) at 1920 x 1200
+// and saves each as a transparent picture. ?layer=data prints the star positions.
+{
+const CX=800,CY=400,R=255,W=R*.34;
+const f1=x=>x.toFixed(1);
+// a fish whose spine curls around the centre: head near the middle, tail out at the rim
+function makeFish(rot){
+ const th0=(200+rot)*Math.PI/180,span=210*Math.PI/180;
+ const sp=s=>{const th=th0+s*span,rho=R*(.40+.52*Math.pow(Math.max(s,0),.8));return [CX+rho*Math.cos(th),CY+rho*Math.sin(th)]};
+ const nrm=s=>{const a=sp(s-.004),b=sp(s+.004),dx=b[0]-a[0],dy=b[1]-a[1],L=Math.hypot(dx,dy);let nx=-dy/L,ny=dx/L;const p=sp(s);if((p[0]-CX)*nx+(p[1]-CY)*ny<0){nx=-nx;ny=-ny}return [nx,ny]};// outward
+ const wid=s=>W*1.75*Math.pow(s,.5)*Math.pow(1-s*.955,1.3);
+ const at=(s,k)=>{const p=sp(s),n=nrm(s),w=wid(s)*k;return [p[0]+n[0]*w,p[1]+n[1]*w]};
+ const S=[];for(let i=0;i<=48;i++)S.push(i/48*.97);
+ const outer=S.map(s=>at(s,1)),inner=S.map(s=>at(s,-1));
+ // forked tail
+ const tb=sp(.97),tn=nrm(.97);
+ const tip=(s,k)=>{const p=sp(s),n=nrm(s);return [p[0]+n[0]*W*k,p[1]+n[1]*W*k]};
+ const tailO=tip(1.17,1.05),tailI=tip(1.17,-.9),notch=tip(1.04,.06);
+ const body='M'+outer.map(p=>f1(p[0])+' '+f1(p[1])).join('L')+'L'+[...inner].reverse().map(p=>f1(p[0])+' '+f1(p[1])).join('L')+'Z';
+ const c=(a,b,k)=>{const m=[(a[0]+b[0])/2,(a[1]+b[1])/2];return m};
+ const ob=at(.9,1),ib=at(.9,-1),mo=tip(1.0,.75),mi=tip(1.0,-.65);
+ const tail=`M${f1(ob[0])} ${f1(ob[1])}Q${f1(mo[0])} ${f1(mo[1])} ${f1(tailO[0])} ${f1(tailO[1])}Q${f1(tip(1.09,.42)[0])} ${f1(tip(1.09,.42)[1])} ${f1(notch[0])} ${f1(notch[1])}Q${f1(tip(1.09,-.36)[0])} ${f1(tip(1.09,-.36)[1])} ${f1(tailI[0])} ${f1(tailI[1])}Q${f1(mi[0])} ${f1(mi[1])} ${f1(ib[0])} ${f1(ib[1])}Z`;
+ let trays='';for(let k=-.8;k<=.95;k+=.25){const a=tip(.95,k*.15),b=tip(1.15-Math.abs(k)*.0-(Math.abs(k)<.3?.07:0),k*.98);trays+=`M${f1(a[0])} ${f1(a[1])}Q${f1(tip(1.06,k*.6)[0])} ${f1(tip(1.06,k*.6)[1])} ${f1(b[0])} ${f1(b[1])}`}
+ // dorsal fin on the outer side, a sheer veil
+ const dS=[];for(let i=0;i<=20;i++)dS.push(.28+i/20*.36);
+ const dOut=dS.map((s,i)=>{const h=Math.sin(i/20*Math.PI)**.9*W*.6*(1-i/40);const p=at(s,1),n=nrm(s);return [p[0]+n[0]*h,p[1]+n[1]*h]});
+ const dIn=dS.map(s=>at(s,.92));
+ const dorsal='M'+dIn.map(p=>f1(p[0])+' '+f1(p[1])).join('L')+'L'+[...dOut].reverse().map(p=>f1(p[0])+' '+f1(p[1])).join('L')+'Z';
+ let drays='';for(let i=2;i<=19;i+=2){const a=dIn[i],b=dOut[Math.min(20,i+1)];drays+=`M${f1(a[0])} ${f1(a[1])}L${f1(b[0])} ${f1(b[1])}`}
+ // pectoral fins: one each side behind the head, sweeping back
+ const pec=(k)=>{const a=at(.19,k*.9),b=at(.3,k*.8),p=sp(.36),n=nrm(.36),t=[p[0]+n[0]*W*1.25*k,p[1]+n[1]*W*1.25*k],c1=at(.24,k*1.35),c2=at(.31,k*1.0);return {d:`M${f1(a[0])} ${f1(a[1])}Q${f1(c1[0])} ${f1(c1[1])} ${f1(t[0])} ${f1(t[1])}Q${f1(c2[0])} ${f1(c2[1])} ${f1(b[0])} ${f1(b[1])}Z`,t}};
+ const pecO=pec(1),pecI=pec(-1);
+ // gill line and eye
+ const g0=at(.17,.8),g1=at(.17,-.8),gm=at(.205,0);
+ const gill=`M${f1(g0[0])} ${f1(g0[1])}Q${f1(gm[0])} ${f1(gm[1])} ${f1(g1[0])} ${f1(g1[1])}`;
+ const eye=at(.075,.28);
+ // flowing lines along the body
+ let flow='';[-.66,-.33,0,.33,.66].forEach(k=>{flow+='M'+S.filter(s=>s>.06).map(s=>{const p=at(s,k);return f1(p[0])+' '+f1(p[1])}).join('L')});
+ const head=sp(0),tailEnd=sp(1);
+ // star homes: along the outline, fin tips, eye
+ const homes=[];[0,8,16,24,32,40].forEach(i=>homes.push({p:outer[i],m:4.7}));[6,14,22,30,38].forEach(i=>homes.push({p:inner[i],m:4.8}));
+ homes.push({p:tailO,m:4.3},{p:tailI,m:4.5},{p:dOut[10],m:4.5},{p:pecO.t,m:4.9},{p:eye,m:3.2});
+ return {body,tail,trays,dorsal,drays,pec:pecO.d+pecI.d,gill,eye,flow,head,tailEnd,homes};
+}
+
+
+const F=[makeFish(0),makeFish(180)];
+// Moonlit ink: darkest ink, pearl rim and soft lavender glow
+const c={ink:['#0b0c22','#16183a'],op:1,fade:0,rim:['#f4efff'],rw:2.4,halo:.6,sky:.25,sc:['#d9d2ff',.5]};
+let seed=11;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
+const field=()=>{seed=11;let s='';for(let i=0;i<110;i++)s+=`<circle cx="${(rnd()*1600)|0}" cy="${(rnd()*1000)|0}" r="${(rnd()*1.5+.4).toFixed(1)}" fill="#fff" opacity="${(rnd()*.4+.06).toFixed(2)}"/>`;return s};
+const grad=(id,f,stops,op,fade)=>`<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${f1(f.head[0])}" y1="${f1(f.head[1])}" x2="${f1(f.tailEnd[0])}" y2="${f1(f.tailEnd[1])}">${(stops.length>1?stops:[stops[0],stops[0]]).map((c,i,a)=>`<stop offset="${i/(a.length-1)}" stop-color="${c}" stop-opacity="${(op*(1-fade*i/(a.length-1))).toFixed(2)}"/>`).join('')}</linearGradient>`;
+const PE=['#fbf7ff','#d9d3f2'];
+const pat=(pid,t)=>`<pattern id="${pid}" width="26" height="16" patternUnits="userSpaceOnUse"><path d="M0 16A13 13 0 0 1 26 16M-13 8A13 13 0 0 1 13 8M13 8A13 13 0 0 1 39 8" fill="none" stroke="${t[0]}" stroke-opacity="${t[1]}" stroke-width="1.1"/></pattern>`;
+const defs=`<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#070a1a"/><stop offset=".33" stop-color="#0d1236"/><stop offset=".66" stop-color="#1a1846"/><stop offset="1" stop-color="#2b1d52"/></linearGradient>
+ <radialGradient id="vig" cx=".5" cy=".42" r=".75"><stop offset=".6" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".35"/></radialGradient>
+ ${grad('f0',F[0],c.ink,c.op,c.fade)}${grad('f1',F[1],PE,.9,.45)}${grad('l0',F[0],c.rim,1,0)}${grad('l1',F[1],PE,1,0)}
+ ${pat('s0',c.sc)}${pat('s1',['#c9c4ff',.45])}
+ <radialGradient id="sg"><stop offset="0" stop-color="#e9e2ff" stop-opacity=".85"/><stop offset="1" stop-color="#b9a8f0" stop-opacity="0"/></radialGradient>
+ <radialGradient id="halo"><stop offset=".3" stop-color="#b9a8f0" stop-opacity="${(.2+c.sky*.6).toFixed(2)}"/><stop offset="1" stop-color="#b9a8f0" stop-opacity="0"/></radialGradient>
+ <filter id="bl" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="14"/></filter></defs>`;
+const fish=k=>{const f=F[k],ink=k==0,fill=`url(#f${k})`,ln=`url(#l${k})`,sc=`url(#s${k})`,rw=ink?c.rw:2.6;
+ return (ink?`<g filter="url(#bl)" opacity="${c.halo}"><path d="${f.body}" fill="none" stroke="#b9a8f0" stroke-width="22"/><path d="${f.tail}" fill="#b9a8f0" opacity=".5"/></g>`:'')+
+ `<path d="${f.dorsal}" fill="${fill}" opacity="${ink?.55:.3}"/><path d="${f.tail}" fill="${fill}" opacity="${ink?.75:.5}"/><path d="${f.pec}" fill="${ink?fill:'none'}" stroke="${ln}" stroke-width="1.6"/><path d="${f.trays+f.drays}" fill="none" stroke="${ln}" stroke-width="1.5"/>
+ <path d="${f.body}" fill="${fill}" opacity="${ink?1:.7}"/><path d="${f.body}" fill="${sc}"/><path d="${f.gill}" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="2"/><path d="${f.body}" fill="none" stroke="${ln}" stroke-width="${rw}" stroke-linejoin="round"/>`};
+const txt=(y,size,weight,op,s,extra='')=>`<text x="800" y="${y}" text-anchor="middle" font-size="${size}" font-weight="${weight}" fill="#fff" fill-opacity="${op}" font-family="Outfit,sans-serif" ${extra}>${s}</text>`;
+const MSG=820;
+const layer=new URLSearchParams(location.search).get('layer')||'all';
+const svg=document.getElementById('s');
+let body='';
+if(layer=='bg')body=`<rect width="1600" height="1000" fill="url(#bg)"/><rect width="1600" height="1000" fill="url(#vig)"/>${field()}`;
+else if(layer=='halo')body=`<circle cx="${CX}" cy="${CY}" r="${R+190}" fill="url(#halo)"/>`;
+else if(layer=='fish')body=fish(0)+fish(1);
+else if(layer.startsWith('outline-')){const k=+layer.slice(8)/8;
+ body=[0,1].map(i=>`<path class="o" d="${F[i].body}" fill="none" stroke="url(#l${i})" stroke-width="${i?2.6:c.rw}" stroke-linejoin="round" stroke-linecap="round" data-k="${k}"/>`).join('');}
+else if(layer=='pisces')body=`<text x="800" y="778" text-anchor="middle" font-size="20" letter-spacing="8" font-weight="300" fill="#fff" fill-opacity=".75" font-family="Outfit,sans-serif">PISCES</text>`;
+else if(layer=='msg-type')body=txt(MSG,30,300,.8,'Type your password');
+else if(layer=='msg-type-pin')body=txt(MSG,30,300,.8,'Type your PIN');
+else if(layer=='msg-enter')body=txt(MSG,30,300,.8,'Press Enter to unlock');
+else if(layer=='msg-unlocking')body=txt(MSG,30,300,.8,'Unlocking…');
+else if(layer=='msg-wrong')body=txt(MSG,30,300,1,'That didn’t work. Try again.','fill="#ffb3c0"');
+else if(layer=='msg-starting')body=txt(MSG,30,300,.8,'Starting DiscoveryOS');
+else if(layer=='star-glow')body=`<circle cx="800" cy="500" r="40" fill="url(#sg)"/>`;
+else if(layer=='star-core')body=`<circle cx="800" cy="500" r="8" fill="#fffaf0"/>`;
+svg.innerHTML=defs+body;
+svg.querySelectorAll('.o').forEach(p=>{const L=p.getTotalLength();p.setAttribute('stroke-dasharray',`${L*p.dataset.k*1.02} ${L*1.1+10}`)});
+// Star homes along the two fish, where each starts in the sky, and the order they come home.
+const stars=[...F[0].homes,...F[1].homes];const N=stars.length;
+seed=5;const order=[...Array(N).keys()].sort(()=>rnd()-.5);const rank=[];order.forEach((s,i)=>rank[s]=i);
+const from=stars.map(()=>[60+rnd()*1480,50+rnd()*680]);
+window.KOI={stars:stars.map((s,i)=>({x:+s.p[0].toFixed(1),y:+s.p[1].toFixed(1),r:+(3+(5.3-s.m)*2.6).toFixed(2),eye:s.m<3.5?1:0,fx:+from[i][0].toFixed(1),fy:+from[i][1].toFixed(1),rank:rank[i]}))};
+}
+</script></body></html>

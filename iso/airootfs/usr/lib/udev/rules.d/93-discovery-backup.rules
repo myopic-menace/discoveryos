@@ -1,0 +1,4 @@
+# DiscoveryOS: when a drive with a file system is plugged in, see whether it
+# is the chosen backup drive and a backup is due (discovery-backup.service
+# does nothing at all unless a backup drive has been chosen).
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_FS_UUID}=="?*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="discovery-backup.service"

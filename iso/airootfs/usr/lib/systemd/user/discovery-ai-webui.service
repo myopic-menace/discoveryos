@@ -1,0 +1,17 @@
+[Unit]
+Description=DiscoveryOS: local AI chat page (Open WebUI)
+After=discovery-ai-files.service
+Wants=discovery-ai-files.service
+ConditionPathExists=/var/lib/discovery-ai/bin/open-webui
+
+[Service]
+# Makes this account's settings on first use (a secret token and the starting options).
+ExecStartPre=/usr/bin/discovery ai-prepare
+EnvironmentFile=-%h/.config/discovery/ai-webui.env
+ExecStart=/var/lib/discovery-ai/bin/open-webui serve --host 127.0.0.1 --port 8080
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

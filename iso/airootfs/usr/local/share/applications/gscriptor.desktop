@@ -1,0 +1,7 @@
+# DiscoveryOS: this smart card tool arrives with the smart card support.
+# It is kept installed but left out of the app list.
+[Desktop Entry]
+Type=Application
+Name=Gscriptor
+Hidden=true
+NoDisplay=true

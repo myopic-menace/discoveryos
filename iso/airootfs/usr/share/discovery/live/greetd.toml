@@ -1,0 +1,11 @@
+# USB session only: open the desktop as "live" without asking.
+[terminal]
+vt = 1
+
+[default_session]
+command = "agreety --cmd start-cosmic"
+user = "greeter"
+
+[initial_session]
+command = "start-cosmic"
+user = "live"

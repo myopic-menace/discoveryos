@@ -1,0 +1,10 @@
+[Unit]
+Description=DiscoveryOS: hide the Android apps not picked in Ground Control
+ConditionPathExists=/usr/bin/waydroid
+
+# Started by device events, which come in bursts (a charger, a dock, a
+# drive, Waydroid writing its app list): never give up after a burst (5.31).
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery android tidy

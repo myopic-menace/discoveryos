@@ -1,0 +1,12 @@
+#!/bin/bash
+# Runs one Discovery command inside a terminal window and keeps the window
+# open until Enter is pressed, so the result can be read. Used by the app
+# launcher's Discovery actions and Ground Control.
+"$@"
+status=$?
+echo
+if [ $status -ne 0 ]; then
+    echo "It did not finish (code $status). Nothing was changed unless it says otherwise above."
+fi
+read -r -p "Press Enter to close this window. " _
+exit $status

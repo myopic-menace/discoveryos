@@ -1,0 +1,16 @@
+[Unit]
+Description=DiscoveryOS: lock the startup partition once this start has been recorded
+ConditionPathExists=/etc/discovery/version
+# The boot loader's own services write to the startup partition while the
+# computer starts (marking the start as good, updating the boot loader, its
+# random seed). This runs after all of them; from then on only Discovery's
+# commands and pacman open it.
+After=efi.mount local-fs.target systemd-bless-boot.service systemd-boot-update.service systemd-boot-random-seed.service discovery-health.service discovery-readonly.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/discovery read-only --lock-startup
+
+[Install]
+WantedBy=multi-user.target

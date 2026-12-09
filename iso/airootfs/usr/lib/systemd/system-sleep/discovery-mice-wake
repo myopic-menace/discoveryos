@@ -1,0 +1,17 @@
+#!/bin/sh
+# After waking from sleep, Solaar starts over in each signed-in account, so
+# custom mouse buttons keep working (Discovery 5.25, reworked in 5.34).
+#
+# Never talk to an account's own service manager from here: systemd keeps
+# user.slice (every account, the desktop included) frozen until all of these
+# hooks have finished, so a call into it waits until the hook is killed. In
+# 5.25-5.30 that held the desktop frozen for 90 seconds after every wake.
+# Instead the system's service manager (never frozen) is asked to do it a few
+# seconds from now, in its own unit, after the desktop is back.
+[ "$1" = post ] || exit 0
+[ -x /usr/bin/solaar ] || exit 0
+[ -x /usr/lib/discovery/bin/mice-after-sleep ] || exit 0
+timeout 5 systemd-run --no-block --quiet --collect --on-active=4 \
+    --description="Discovery: start Solaar over after waking" \
+    /usr/lib/discovery/bin/mice-after-sleep >/dev/null 2>&1 || true
+exit 0

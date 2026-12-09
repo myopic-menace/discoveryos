@@ -1,0 +1,8 @@
+[Unit]
+Description=DiscoveryOS: check that Flathub is ready, once per startup
+
+[Timer]
+OnBootSec=2min
+
+[Install]
+WantedBy=timers.target

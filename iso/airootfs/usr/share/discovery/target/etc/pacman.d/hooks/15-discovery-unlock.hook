@@ -1,0 +1,18 @@
+# DiscoveryOS: system files are read-only. Unlock them for this package
+# change, after the undo copy has been taken (10-discovery-guard.hook).
+# Only installed systems get it (the installer copies usr/share/discovery/target
+# into the new system; upgrades bring it too). It must never be in the ISO's
+# own hook folders: while the ISO is built, pacman reads those inside the new
+# root before any program can run there, and this hook stopped the build.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Unlocking the system files for this change...
+When = PreTransaction
+Exec = /usr/bin/discovery read-only --unlock-for-pacman
+AbortOnFail

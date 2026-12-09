@@ -1,0 +1,17 @@
+[Unit]
+Description=DiscoveryOS: AppArmor guards network services and only watches other programs
+Documentation=man:apparmor(7)
+ConditionSecurity=apparmor
+ConditionPathExists=!/etc/discovery/apparmor-off
+# Wants, not Requires: one broken profile must not leave everything enforcing.
+Wants=apparmor.service
+After=apparmor.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=/usr/bin/discovery apparmor --apply
+
+[Install]
+WantedBy=multi-user.target

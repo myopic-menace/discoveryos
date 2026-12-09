@@ -1,0 +1,13 @@
+# DiscoveryOS: lock the startup partition again. Sorted after every other
+# hook on purpose: the Secure Boot signing hook (zz-sbctl) writes there.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Locking the startup partition again...
+When = PostTransaction
+Exec = /usr/bin/discovery read-only --relock-startup

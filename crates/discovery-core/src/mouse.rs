@@ -1,0 +1,1369 @@
+//! Mouse buttons (5.25): what the extra buttons of a mouse do, for the mice
+//! Discovery knows how to draw: the Logitech MX Master 3 and MX Master 4
+//! (through Solaar's rules) and the Logitech Pebble (through keyd).
+//!
+//! Ground Control › Settings › Mouse buttons and `discovery mouse` both work
+//! from one small file, ~/.config/discovery/mouse.conf. Applying it:
+//! - MX mice: Discovery's button rules are written into Solaar's own
+//!   ~/.config/solaar/rules.yaml (any other rules there are kept as they are),
+//!   each changed button is diverted with `solaar config`, and Solaar is
+//!   restarted hidden so it reads them. Nothing needs the password.
+//! - Pebble: /etc/keyd/pebble.conf, as root (`discovery mouse keyd ...`).
+//!
+//! The first time, the file is made from what is already there: the rules
+//! in rules.yaml and /etc/keyd/pebble.conf, so nothing changes until the
+//! person changes it.
+
+use crate::util::{self, Result};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub const CONF: &str = ".config/discovery/mouse.conf";
+pub const RULES: &str = ".config/solaar/rules.yaml";
+pub const KEYD_CONF: &str = "/etc/keyd/pebble.conf";
+const SOLAAR: &str = "/usr/bin/solaar";
+
+/// The mice Discovery can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Model {
+    Mx3,
+    Mx4,
+    Pebble,
+}
+
+pub const MODELS: [Model; 3] = [Model::Mx3, Model::Mx4, Model::Pebble];
+
+/// One button that can be changed: its id in mouse.conf, its name, where it
+/// is (as on the picture), and Solaar's name for it (MX mice).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Button {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub place: &'static str,
+    pub solaar: &'static str,
+    /// Can be held and moved for four more actions (Solaar's Mouse Gestures).
+    pub gestures: bool,
+}
+
+const fn b(id: &'static str, name: &'static str, place: &'static str, solaar: &'static str, gestures: bool) -> Button {
+    Button { id, name, place, solaar, gestures }
+}
+
+const MX3_BUTTONS: [Button; 5] = [
+    b("middle", "Wheel click", "Press the scroll wheel", "Middle Button", false),
+    b("shift", "SmartShift button", "The small button behind the wheel", "Smart Shift", false),
+    b("fwd", "Forward button", "Side, the front one of the pair", "Forward Button", false),
+    b("back", "Back button", "Side, the back one of the pair", "Back Button", false),
+    b("gesture", "Gesture button", "Press down on the thumb rest", "Mouse Gesture Button", true),
+];
+const MX4_BUTTONS: [Button; 5] = [
+    b("middle", "Wheel click", "Press the scroll wheel", "Middle Button", false),
+    b("shift", "SmartShift button", "The small button behind the wheel", "Smart Shift", false),
+    b("gesture", "Gesture button", "Side, the front one of the three small buttons", "Mouse Gesture Button", true),
+    b("fwd", "Forward button", "Side, the middle small button", "Forward Button", false),
+    b("back", "Back button", "Side, the back small button", "Back Button", false),
+];
+const PEBBLE_BUTTONS: [Button; 1] = [b("middle", "Wheel click", "Press the scroll wheel", "middlemouse", false)];
+
+impl Model {
+    pub fn id(self) -> &'static str {
+        match self {
+            Model::Mx3 => "mx3",
+            Model::Mx4 => "mx4",
+            Model::Pebble => "pebble",
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Model::Mx3 => "MX Master 3",
+            Model::Mx4 => "MX Master 4",
+            Model::Pebble => "Pebble",
+        }
+    }
+    pub fn from_id(s: &str) -> Option<Model> {
+        MODELS.into_iter().find(|m| m.id() == s.trim().to_lowercase() || m.name().eq_ignore_ascii_case(s.trim()))
+    }
+    pub fn solaar(self) -> bool {
+        matches!(self, Model::Mx3 | Model::Mx4)
+    }
+    /// The buttons that can be changed, in the order of the numbers on the picture.
+    pub fn buttons(self) -> Vec<Button> {
+        match self {
+            Model::Mx3 => MX3_BUTTONS.to_vec(),
+            Model::Mx4 => MX4_BUTTONS.to_vec(),
+            Model::Pebble => PEBBLE_BUTTONS.to_vec(),
+        }
+    }
+    pub fn button(self, id: &str) -> Option<Button> {
+        self.buttons().into_iter().find(|b| b.id == id)
+    }
+    /// Which model a Logitech product id is (lowercase hex, as in
+    /// /proc/bus/input/devices). A mouse on a Unifying or Bolt receiver has
+    /// its own wireless id there, not the receiver's. Used when the kernel
+    /// could not read the mouse's name and calls it "Logitech Wireless
+    /// Device PID:4082" (5.35).
+    pub fn from_product_id(vendor: &str, product: &str) -> Option<Model> {
+        if !vendor.eq_ignore_ascii_case("046d") {
+            return None;
+        }
+        match product.to_lowercase().as_str() {
+            // MX Master 3 (receiver, Bluetooth), 3 for Mac (receiver, Bluetooth), 3S.
+            "4082" | "b023" | "4093" | "b028" | "b034" => Some(Model::Mx3),
+            "b042" => Some(Model::Mx4),
+            "b021" => Some(Model::Pebble),
+            _ => None,
+        }
+    }
+
+    /// Which model a device name (from the kernel or Solaar) is.
+    pub fn from_device_name(name: &str) -> Option<Model> {
+        // Spaces left out: the MX Master 3 for Mac calls itself "MX Master3 Mac".
+        let n: String = name.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+        if n.contains("mxmaster4") {
+            Some(Model::Mx4)
+        } else if n.contains("mxmaster3") {
+            Some(Model::Mx3)
+        } else if n.contains("pebble") {
+            Some(Model::Pebble)
+        } else {
+            None
+        }
+    }
+}
+
+// ---------------------------------------------------------------- actions
+
+/// What a button does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// What it does out of the box.
+    Default,
+    /// Press these keys together, written "Ctrl+Super+Down".
+    Keys(String),
+    /// Start or stop dictation (`discovery dictate`).
+    Dictate,
+    /// Dictate while held: starts on press, stops on release (Solaar only).
+    DictateHold,
+    /// Hold the button and move the mouse: up, down, left, right.
+    Gestures(Vec<Action>),
+}
+
+/// Ready-made actions: what people see, and the keys. Copy and Paste use the
+/// Insert keys, which also work in the terminal (the owner's choice).
+pub const PRESETS: [(&str, &str); 19] = [
+    ("Copy", "Ctrl+Insert"),
+    ("Paste", "Shift+Insert"),
+    ("Undo", "Ctrl+Z"),
+    ("Enter", "Enter"),
+    ("Back, in a browser or Files", "Alt+Left"),
+    ("Forward, in a browser or Files", "Alt+Right"),
+    ("Next workspace", "Ctrl+Super+Down"),
+    ("Previous workspace", "Ctrl+Super+Up"),
+    ("Move window to the next workspace", "Ctrl+Super+Shift+Down"),
+    ("Move window to the previous workspace", "Ctrl+Super+Shift+Up"),
+    ("Workspaces overview", "Super+W"),
+    ("App launcher", "Super"),
+    ("Close the window", "Super+Q"),
+    ("Play or pause", "Play"),
+    ("Next track", "Next"),
+    ("Mute", "Mute"),
+    ("Volume up", "VolumeUp"),
+    ("Volume down", "VolumeDown"),
+    ("Screenshot", "Print"),
+];
+
+pub const DIRECTIONS: [&str; 4] = ["Up", "Down", "Left", "Right"];
+
+impl Action {
+    /// A short name for people.
+    pub fn label(&self) -> String {
+        match self {
+            Action::Default => "What it does normally".into(),
+            Action::Keys(k) => match PRESETS.iter().find(|p| p.1 == k) {
+                Some((name, _)) => (*name).to_string(),
+                None => k.clone(),
+            },
+            Action::Dictate => "Dictation, press to start and stop".into(),
+            Action::DictateHold => "Dictation, hold to talk".into(),
+            Action::Gestures(_) => "Gestures: hold and move".into(),
+        }
+    }
+
+    /// As written in mouse.conf.
+    pub fn to_conf(&self) -> String {
+        match self {
+            Action::Default => "default".into(),
+            Action::Keys(k) => format!("keys {k}"),
+            Action::Dictate => "dictate".into(),
+            Action::DictateHold => "dictate-hold".into(),
+            Action::Gestures(g) => format!("gestures {}", g.iter().map(|a| a.to_conf()).collect::<Vec<_>>().join(" ; ")),
+        }
+    }
+
+    pub fn from_conf(s: &str) -> Option<Action> {
+        let s = s.trim();
+        let (word, rest) = s.split_once(' ').map(|(a, b)| (a, b.trim())).unwrap_or((s, ""));
+        Some(match word {
+            "default" => Action::Default,
+            "dictate" => Action::Dictate,
+            "dictate-hold" => Action::DictateHold,
+            "keys" => Action::Keys(normalize(rest)?),
+            "gestures" => {
+                let mut g: Vec<Action> = rest.split(';').map(|p| Action::from_conf(p).filter(|a| !matches!(a, Action::Gestures(_))).unwrap_or(Action::Default)).collect();
+                g.resize(4, Action::Default);
+                g.truncate(4);
+                Action::Gestures(g)
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// One key Discovery knows: how people write it, X11's name (Solaar) and keyd's name.
+struct Key {
+    name: &'static str,
+    x11: &'static str,
+    keyd: &'static str,
+}
+
+const MODS: [Key; 4] = [
+    Key { name: "Ctrl", x11: "Control_L", keyd: "C" },
+    Key { name: "Super", x11: "Super_L", keyd: "M" },
+    Key { name: "Shift", x11: "Shift_L", keyd: "S" },
+    Key { name: "Alt", x11: "Alt_L", keyd: "A" },
+];
+
+const KEYS: [Key; 26] = [
+    Key { name: "Up", x11: "Up", keyd: "up" },
+    Key { name: "Down", x11: "Down", keyd: "down" },
+    Key { name: "Left", x11: "Left", keyd: "left" },
+    Key { name: "Right", x11: "Right", keyd: "right" },
+    Key { name: "Enter", x11: "Return", keyd: "enter" },
+    Key { name: "Insert", x11: "Insert", keyd: "insert" },
+    Key { name: "Delete", x11: "Delete", keyd: "delete" },
+    Key { name: "Home", x11: "Home", keyd: "home" },
+    Key { name: "End", x11: "End", keyd: "end" },
+    Key { name: "PageUp", x11: "Prior", keyd: "pageup" },
+    Key { name: "PageDown", x11: "Next", keyd: "pagedown" },
+    Key { name: "Tab", x11: "Tab", keyd: "tab" },
+    Key { name: "Esc", x11: "Escape", keyd: "esc" },
+    Key { name: "Space", x11: "space", keyd: "space" },
+    Key { name: "Backspace", x11: "BackSpace", keyd: "backspace" },
+    Key { name: "Print", x11: "Print", keyd: "sysrq" },
+    Key { name: "Play", x11: "XF86AudioPlay", keyd: "playpause" },
+    Key { name: "Next", x11: "XF86AudioNext", keyd: "nextsong" },
+    Key { name: "Previous", x11: "XF86AudioPrev", keyd: "previoussong" },
+    Key { name: "Mute", x11: "XF86AudioMute", keyd: "mute" },
+    Key { name: "VolumeUp", x11: "XF86AudioRaiseVolume", keyd: "volumeup" },
+    Key { name: "VolumeDown", x11: "XF86AudioLowerVolume", keyd: "volumedown" },
+    Key { name: "Minus", x11: "minus", keyd: "minus" },
+    Key { name: "Plus", x11: "plus", keyd: "equal" },
+    Key { name: "Comma", x11: "comma", keyd: "comma" },
+    Key { name: "Period", x11: "period", keyd: "dot" },
+];
+
+/// One part of a combo: a modifier, a named key, a letter or digit, or F1 to F12.
+fn part(p: &str) -> Option<(String, String, String, bool)> {
+    let p = p.trim();
+    let low = p.to_lowercase();
+    let alias = match low.as_str() {
+        "control" => "ctrl",
+        "meta" | "win" | "logo" => "super",
+        "return" => "enter",
+        "escape" => "esc",
+        "ins" => "insert",
+        "del" => "delete",
+        "printscreen" | "prtsc" => "print",
+        "playpause" => "play",
+        other => other,
+    };
+    if let Some(k) = MODS.iter().find(|k| k.name.to_lowercase() == alias) {
+        return Some((k.name.into(), k.x11.into(), k.keyd.into(), true));
+    }
+    if let Some(k) = KEYS.iter().find(|k| k.name.to_lowercase() == alias) {
+        return Some((k.name.into(), k.x11.into(), k.keyd.into(), false));
+    }
+    if alias.len() == 1 && alias.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Some((alias.to_uppercase(), alias.to_string(), alias.to_string(), false));
+    }
+    if let Some(n) = alias.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=12).contains(n)) {
+        return Some((format!("F{n}"), format!("F{n}"), format!("f{n}"), false));
+    }
+    None
+}
+
+/// Tidy a combo as people type it ("ctrl + super+down" -> "Ctrl+Super+Down"):
+/// modifiers first, in a fixed order, then one key. None if it isn't one.
+pub fn normalize(combo: &str) -> Option<String> {
+    let parts: Vec<_> = combo.split('+').map(str::trim).filter(|p| !p.is_empty()).map(part).collect::<Option<Vec<_>>>()?;
+    let mods: Vec<&str> = MODS.iter().map(|m| m.name).filter(|m| parts.iter().any(|p| p.3 && p.0 == *m)).collect();
+    let keys: Vec<&String> = parts.iter().filter(|p| !p.3).map(|p| &p.0).collect();
+    match (mods.len(), keys.len()) {
+        (0, 0) | (_, 2..) => None,
+        // A modifier on its own (Super opens the launcher).
+        (1, 0) => Some(mods[0].to_string()),
+        (_, 0) => None,
+        _ => Some(mods.iter().map(|m| m.to_string()).chain([keys[0].clone()]).collect::<Vec<_>>().join("+")),
+    }
+}
+
+/// X11 key names for Solaar's KeyPress.
+fn x11(combo: &str) -> Vec<String> {
+    combo.split('+').filter_map(part).map(|p| p.1).collect()
+}
+
+/// keyd's way of writing it: "C-M-down", "enter", "leftmeta".
+pub fn keyd(combo: &str) -> Option<String> {
+    let parts: Vec<_> = combo.split('+').map(part).collect::<Option<Vec<_>>>()?;
+    let keys: Vec<&(String, String, String, bool)> = parts.iter().filter(|p| !p.3).collect();
+    let mods: Vec<&str> = MODS.iter().filter(|m| parts.iter().any(|p| p.3 && p.0 == m.name)).map(|m| m.keyd).collect();
+    match keys.first() {
+        None if mods.len() == 1 => Some(match mods[0] {
+            "C" => "leftcontrol",
+            "M" => "leftmeta",
+            "S" => "leftshift",
+            _ => "leftalt",
+        }
+        .into()),
+        None => None,
+        Some(k) => Some(mods.iter().map(|m| format!("{m}-")).collect::<String>() + &k.2),
+    }
+}
+
+/// Back from keyd's form to Discovery's ("C-M-down" -> "Ctrl+Super+Down").
+fn from_keyd(v: &str) -> Option<String> {
+    let v = v.trim();
+    let mut parts: Vec<&str> = v.split('-').collect();
+    let key = parts.pop()?;
+    let mut out = Vec::new();
+    for m in parts {
+        out.push(MODS.iter().find(|k| k.keyd == m)?.name.to_string());
+    }
+    let k = KEYS.iter().find(|k| k.keyd == key).map(|k| k.name.to_string()).or_else(|| match key {
+        "leftmeta" => Some("Super".into()),
+        "leftcontrol" => Some("Ctrl".into()),
+        "leftshift" => Some("Shift".into()),
+        "leftalt" => Some("Alt".into()),
+        k if k.len() == 1 => Some(k.to_uppercase()),
+        k if k.starts_with('f') && k[1..].parse::<u8>().is_ok() => Some(k.to_uppercase()),
+        _ => None,
+    })?;
+    out.push(k);
+    normalize(&out.join("+"))
+}
+
+// ---------------------------------------------------------------- the settings file
+
+/// Every mouse Discovery has seen, and what each of its buttons does.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Conf {
+    pub mice: BTreeMap<Model, BTreeMap<String, Action>>,
+}
+
+impl Conf {
+    pub fn get(&self, m: Model, button: &str) -> Action {
+        self.mice.get(&m).and_then(|b| b.get(button)).cloned().unwrap_or(Action::Default)
+    }
+
+    pub fn set(&mut self, m: Model, button: &str, a: Action) {
+        self.mice.entry(m).or_default().insert(button.to_string(), a);
+    }
+
+    /// Know about a mouse (so its rules are written), with every button as it is.
+    pub fn add(&mut self, m: Model) {
+        let e = self.mice.entry(m).or_default();
+        for b in m.buttons() {
+            e.entry(b.id.to_string()).or_insert(Action::Default);
+        }
+    }
+
+    pub fn parse(text: &str) -> Conf {
+        let mut c = Conf::default();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let Some((m, btn)) = k.trim().split_once('.') else { continue };
+            let (Some(m), Some(a)) = (Model::from_id(m), Action::from_conf(v)) else { continue };
+            if m.button(btn.trim()).is_some() {
+                c.set(m, btn.trim(), a);
+            }
+        }
+        c
+    }
+
+    pub fn render(&self) -> String {
+        let mut s = String::from("# What the mouse buttons do. Ground Control › Settings › Mouse buttons writes\n# this file, and 'discovery mouse' reads it.\n");
+        for (m, buttons) in &self.mice {
+            for b in m.buttons() {
+                let a = buttons.get(b.id).cloned().unwrap_or(Action::Default);
+                s.push_str(&format!("{}.{} = {}\n", m.id(), b.id, a.to_conf()));
+            }
+        }
+        s
+    }
+
+    /// The saved settings, or None when there are none yet.
+    pub fn load(home: &Path) -> Option<Conf> {
+        util::read_opt(&home.join(CONF)).map(|t| Conf::parse(&t))
+    }
+
+    /// Save, keeping the settings before as the one step Undo goes back to.
+    pub fn save(&self, home: &Path) -> Result<()> {
+        let f = home.join(CONF);
+        if let Some(dir) = f.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        if f.exists() {
+            let _ = std::fs::copy(&f, f.with_extension("conf.before"));
+        }
+        util::write_atomic(&f, self.render().as_bytes(), 0o644)
+    }
+}
+
+/// The settings to show: the saved ones, or (the first time) what Solaar's
+/// rules and keyd already do, for every mouse that is connected now.
+pub fn current(home: &Path, connected: &[Model]) -> Conf {
+    let mut c = Conf::load(home).unwrap_or_else(|| import(home));
+    for m in connected {
+        if !c.mice.contains_key(m) {
+            // A mouse seen for the first time: the other MX mouse's buttons, when there is one.
+            let twin = match m {
+                Model::Mx3 => c.mice.get(&Model::Mx4).cloned(),
+                Model::Mx4 => c.mice.get(&Model::Mx3).cloned(),
+                Model::Pebble => None,
+            };
+            if let Some(t) = twin {
+                for (k, v) in t {
+                    if m.button(&k).is_some() {
+                        c.set(*m, &k, v);
+                    }
+                }
+            }
+            c.add(*m);
+        }
+    }
+    c
+}
+
+// ---------------------------------------------------------------- finding mice
+
+/// The supported mice connected now, with the name the kernel gives each,
+/// and the Pebble's id for keyd ("046d:b021").
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Found {
+    pub mice: Vec<(Model, String)>,
+    pub pebble_id: Option<String>,
+}
+
+pub fn find() -> Found {
+    parse_devices(&util::read_opt(Path::new("/proc/bus/input/devices")).unwrap_or_default())
+}
+
+fn parse_devices(text: &str) -> Found {
+    let mut f = Found::default();
+    for block in text.split("\n\n") {
+        let name = block.lines().find_map(|l| l.strip_prefix("N: Name=")).map(|n| n.trim().trim_matches('"').to_string());
+        let Some(name) = name else { continue };
+        // Solaar's own pretend keyboard, and keyd's, are not mice.
+        if name.to_lowercase().contains("solaar") || name.to_lowercase().contains("keyd") {
+            continue;
+        }
+        let ids = block.lines().find(|l| l.starts_with("I:")).and_then(|i| {
+            let get = |k: &str| i.split_whitespace().find_map(|w| w.strip_prefix(k)).map(|s| s.to_lowercase());
+            Some((get("Vendor=")?, get("Product=")?))
+        });
+        // By name first; then by id, for a mouse whose name the kernel
+        // could not read (it is then shown and given to Solaar by its model name).
+        let by_name = Model::from_device_name(&name);
+        let Some(m) = by_name.or_else(|| ids.as_ref().and_then(|(v, p)| Model::from_product_id(v, p))) else { continue };
+        if m == Model::Pebble && f.pebble_id.is_none() {
+            if let Some((v, p)) = &ids {
+                f.pebble_id = Some(format!("{v}:{p}"));
+            }
+        }
+        if !f.mice.iter().any(|(x, _)| *x == m) {
+            let shown = if by_name.is_some() { name.trim_start_matches("Logitech ").trim_end_matches(" Mouse").trim().to_string() } else { m.name().to_string() };
+            f.mice.push((m, shown));
+        }
+    }
+    f.mice.sort_by_key(|(m, _)| *m);
+    f
+}
+
+pub fn solaar_installed() -> bool {
+    Path::new(SOLAAR).exists()
+}
+
+pub fn keyd_installed() -> bool {
+    Path::new("/usr/bin/keyd").exists()
+}
+
+// ---------------------------------------------------------------- Solaar's rules
+
+/// One rule document of rules.yaml, as lines: "Key: [Back Button, pressed]".
+type Doc = Vec<String>;
+
+/// Split rules.yaml into documents, each a list of its items ("- Name: value",
+/// with any indented lines under it joined on). The header is left out.
+fn docs(text: &str) -> Vec<(Doc, String)> {
+    let mut out = Vec::new();
+    let mut cur: Option<(Doc, String)> = None;
+    for line in text.lines() {
+        let t = line.trim_end();
+        if t == "---" {
+            if let Some(d) = cur.take() {
+                out.push(d);
+            }
+            cur = Some((Vec::new(), String::new()));
+            continue;
+        }
+        if t == "..." {
+            if let Some(d) = cur.take() {
+                out.push(d);
+            }
+            continue;
+        }
+        let Some((items, raw)) = cur.as_mut() else { continue };
+        raw.push_str(line);
+        raw.push('\n');
+        if let Some(item) = t.strip_prefix("- ") {
+            items.push(item.trim().to_string());
+        } else if !t.trim().is_empty() {
+            if let Some(last) = items.last_mut() {
+                last.push(' ');
+                last.push_str(t.trim());
+            }
+        }
+    }
+    if let Some(d) = cur.take() {
+        out.push(d);
+    }
+    out.retain(|(items, raw)| !items.is_empty() || !raw.trim().is_empty());
+    out
+}
+
+/// The scalars in a value: "[Back Button, pressed]" -> ["Back Button", "pressed"];
+/// block-style "- [Control_L, Insert] - click" works too.
+fn scalars(v: &str) -> Vec<String> {
+    v.replace(['[', ']'], ",")
+        .split([',', '\n'])
+        .map(|s| s.trim().trim_start_matches("- ").trim().trim_matches(|c| c == '\'' || c == '"').to_string())
+        .filter(|s| !s.is_empty() && s != "-")
+        .collect()
+}
+
+/// What one rule does, when it is one Discovery writes or understands.
+#[derive(Debug, Clone, PartialEq)]
+struct Known {
+    device: Option<String>,
+    /// A button's Solaar name, or a gesture ("Mouse Up").
+    trigger: String,
+    released: bool,
+    action: RuleAction,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum RuleAction {
+    Keys(String),
+    Dictate,
+}
+
+fn known(items: &Doc) -> Option<Known> {
+    let mut device = None;
+    let mut trigger = None;
+    let mut released = false;
+    let mut action = None;
+    for it in items {
+        let (name, value) = it.split_once(':').map(|(a, b)| (a.trim(), b.trim()))?;
+        match name {
+            "Device" => device = scalars(value).first().cloned(),
+            "Key" => {
+                let v = scalars(value);
+                trigger = Some(v.first()?.clone());
+                released = v.get(1).map(|s| s == "released").unwrap_or(false);
+                if v.get(1).map(|s| s != "pressed" && s != "released").unwrap_or(true) {
+                    return None;
+                }
+            }
+            "MouseGesture" => {
+                let v = scalars(value);
+                if v.len() != 1 || !v[0].starts_with("Mouse ") {
+                    return None;
+                }
+                trigger = Some(v[0].clone());
+            }
+            "KeyPress" => {
+                let mut v = scalars(value);
+                if v.last().map(|s| s == "click").unwrap_or(false) {
+                    v.pop();
+                }
+                let names: Vec<String> = v.iter().map(|x| from_x11(x)).collect::<Option<Vec<_>>>()?;
+                action = Some(RuleAction::Keys(normalize(&names.join("+"))?));
+            }
+            "Execute" => {
+                let v = scalars(value);
+                if v.len() == 2 && v[0].ends_with("discovery") && v[1] == "dictate" {
+                    action = Some(RuleAction::Dictate);
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(Known { device, trigger: trigger?, released, action: action? })
+}
+
+fn from_x11(k: &str) -> Option<String> {
+    let k = k.trim();
+    for m in &MODS {
+        if m.x11 == k || m.x11.replace("_L", "_R") == k {
+            return Some(m.name.into());
+        }
+    }
+    if let Some(x) = KEYS.iter().find(|x| x.x11 == k) {
+        return Some(x.name.into());
+    }
+    if k.len() == 1 || (k.starts_with('F') && k[1..].parse::<u8>().is_ok()) {
+        return Some(k.to_uppercase());
+    }
+    None
+}
+
+const GESTURE_NAMES: [&str; 4] = ["Mouse Up", "Mouse Down", "Mouse Left", "Mouse Right"];
+
+/// Make the settings from what is already set up (the first time only).
+pub fn import(home: &Path) -> Conf {
+    let mut c = Conf::default();
+    if let Some(text) = util::read_opt(&home.join(RULES)) {
+        import_rules(&mut c, &text);
+    }
+    if let Some(text) = util::read_opt(Path::new(KEYD_CONF)) {
+        if let Some(a) = import_keyd(&text) {
+            c.add(Model::Pebble);
+            c.set(Model::Pebble, "middle", a);
+        }
+    }
+    c
+}
+
+fn import_rules(c: &mut Conf, text: &str) {
+    let rules: Vec<Known> = docs(text).iter().filter_map(|(d, _)| known(d)).collect();
+    if rules.is_empty() {
+        return;
+    }
+    for m in [Model::Mx3, Model::Mx4] {
+        let mine = |r: &&Known| r.device.as_deref().map(|d| Model::from_device_name(d) == Some(m)).unwrap_or(true);
+        let mut any = false;
+        for btn in m.buttons() {
+            let press = rules.iter().filter(mine).find(|r| r.trigger == btn.solaar && !r.released);
+            let release = rules.iter().filter(mine).find(|r| r.trigger == btn.solaar && r.released);
+            let a = match (press.map(|r| &r.action), release.map(|r| &r.action)) {
+                (Some(RuleAction::Dictate), Some(RuleAction::Dictate)) => Action::DictateHold,
+                (Some(RuleAction::Dictate), _) => Action::Dictate,
+                (Some(RuleAction::Keys(k)), _) => Action::Keys(k.clone()),
+                _ => Action::Default,
+            };
+            if a != Action::Default {
+                any = true;
+                c.set(m, btn.id, a);
+            }
+            if btn.gestures && c.get(m, btn.id) == Action::Default {
+                let g: Vec<Action> = GESTURE_NAMES
+                    .iter()
+                    .map(|n| match rules.iter().filter(mine).find(|r| r.trigger == *n).map(|r| &r.action) {
+                        Some(RuleAction::Keys(k)) => Action::Keys(k.clone()),
+                        Some(RuleAction::Dictate) => Action::Dictate,
+                        None => Action::Default,
+                    })
+                    .collect();
+                if g.iter().any(|a| *a != Action::Default) {
+                    any = true;
+                    c.set(m, btn.id, Action::Gestures(g));
+                }
+            }
+        }
+        if any {
+            c.add(m);
+        }
+    }
+}
+
+fn import_keyd(text: &str) -> Option<Action> {
+    let mut main = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            main = line == "[main]";
+            continue;
+        }
+        if !main {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim() == "middlemouse" {
+                let k = from_keyd(v)?;
+                return Some(if k == "Super+H" { Action::Dictate } else { Action::Keys(k) });
+            }
+        }
+    }
+    None
+}
+
+/// The rule documents for the MX mice. A button set the same way on both
+/// mice gets one rule for any mouse (as Solaar rules usually are); one set
+/// differently gets a rule for each, naming the mouse.
+pub fn rules(c: &Conf) -> Vec<String> {
+    let mx: Vec<Model> = [Model::Mx3, Model::Mx4].into_iter().filter(|m| c.mice.contains_key(m)).collect();
+    let mut out = Vec::new();
+    let mut ids: Vec<(&'static str, &'static str)> = Vec::new();
+    for m in &mx {
+        for b in m.buttons() {
+            if !ids.iter().any(|(id, _)| *id == b.id) {
+                ids.push((b.id, b.solaar));
+            }
+        }
+    }
+    for (id, solaar) in ids {
+        let acts: Vec<(Model, Action)> = mx.iter().filter(|m| m.button(id).is_some()).map(|m| (*m, c.get(*m, id))).collect();
+        let same = acts.windows(2).all(|w| w[0].1 == w[1].1);
+        for (i, (m, a)) in acts.iter().enumerate() {
+            if same && i > 0 {
+                break;
+            }
+            let device = if same { None } else { Some(m.name()) };
+            out.extend(rule_docs(device, solaar, a));
+        }
+    }
+    out
+}
+
+fn rule_docs(device: Option<&str>, solaar: &str, a: &Action) -> Vec<String> {
+    let head = |trigger: String| -> String {
+        let mut d = String::new();
+        if let Some(dev) = device {
+            d.push_str(&format!("- Device: {dev}\n"));
+        }
+        d.push_str(&trigger);
+        d
+    };
+    let act = |a: &Action| -> Option<String> {
+        match a {
+            Action::Keys(k) => Some(format!("- KeyPress: [{}]\n", x11(k).join(", "))),
+            Action::Dictate | Action::DictateHold => Some("- Execute: [discovery, dictate]\n".into()),
+            _ => None,
+        }
+    };
+    match a {
+        Action::Default => vec![],
+        Action::Keys(_) | Action::Dictate => act(a).map(|x| vec![head(format!("- Key: [{solaar}, pressed]\n")) + &x]).unwrap_or_default(),
+        Action::DictateHold => {
+            let x = act(a).unwrap_or_default();
+            vec![head(format!("- Key: [{solaar}, pressed]\n")) + &x, head(format!("- Key: [{solaar}, released]\n")) + &x]
+        }
+        Action::Gestures(g) => g
+            .iter()
+            .zip(GESTURE_NAMES)
+            .filter_map(|(a, n)| act(a).map(|x| head(format!("- MouseGesture: {n}\n")) + &x))
+            .collect(),
+    }
+}
+
+/// rules.yaml with Discovery's rules in place of the button rules it
+/// understands; every other rule stays exactly as it was, after them.
+pub fn merged_rules(old: &str, c: &Conf) -> String {
+    let mut s = String::from("%YAML 1.3\n");
+    for d in rules(c) {
+        s.push_str("---\n");
+        s.push_str(&d);
+        s.push_str("...\n");
+    }
+    for (items, raw) in docs(old) {
+        if known(&items).is_some() {
+            continue;
+        }
+        s.push_str("---\n");
+        s.push_str(raw.trim_end_matches('\n'));
+        s.push_str("\n...\n");
+    }
+    s
+}
+
+/// What Solaar's Key/Button Diversion should be for each button.
+fn diversion(a: &Action) -> &'static str {
+    match a {
+        Action::Default => "Regular",
+        Action::Gestures(_) => "Mouse Gestures",
+        _ => "Diverted",
+    }
+}
+
+/// Write the MX mice's rules, divert their buttons and restart Solaar so it
+/// reads them. Returns what was done, for people. Needs no password.
+pub fn apply_solaar(home: &Path, c: &Conf, found: &Found) -> Result<String> {
+    if ![Model::Mx3, Model::Mx4].iter().any(|m| c.mice.contains_key(m)) {
+        return Ok(String::new());
+    }
+    if !solaar_installed() {
+        crate::bail!("Solaar isn't installed. Add it in Ground Control: Change your apps, Solaar");
+    }
+    let file = home.join(RULES);
+    let old = util::read_opt(&file).unwrap_or_default();
+    let new = merged_rules(&old, c);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    if !old.is_empty() {
+        let first = file.with_extension("yaml.before-discovery");
+        if !first.exists() {
+            let _ = std::fs::write(&first, &old);
+        }
+        let _ = std::fs::write(file.with_extension("yaml.before"), &old);
+    }
+    util::write_atomic(&file, new.as_bytes(), 0o644)?;
+    // Solaar reads its rules when it starts, and keeps its settings while it
+    // runs, so it is stopped while the buttons are diverted, then started hidden.
+    stop_solaar();
+    let mut missed = Vec::new();
+    // Each MX mouse in the settings, by the name the kernel gives it when it
+    // is connected (Solaar is asked anyway when it isn't seen there).
+    for m in [Model::Mx3, Model::Mx4].into_iter().filter(|m| c.mice.contains_key(m)) {
+        let seen = found.mice.iter().find(|(x, _)| *x == m).map(|(_, n)| n.clone());
+        // The kernel's name first, then the model name, in case Solaar spells
+        // it differently ("MX Master3 Mac" from the receiver) (5.35).
+        let mut names = vec![seen.clone().unwrap_or_else(|| m.name().to_string())];
+        if names[0] != m.name() {
+            names.push(m.name().to_string());
+        }
+        for b in m.buttons() {
+            let want = diversion(&c.get(m, b.id));
+            let ok = names.iter().any(|name| util::run(&[SOLAAR, "config", name, "divert-keys", b.solaar, want]).map(|o| o.code == 0).unwrap_or(false));
+            if !ok && seen.is_some() {
+                missed.push(format!("{} on the {}", b.name, m.name()));
+            }
+        }
+    }
+    restart_solaar(false)?;
+    Ok(if missed.is_empty() { "Saved. The buttons work the new way now.".into() } else { format!("Saved, but Solaar could not change {} (is the mouse on?).", missed.join(", ")) })
+}
+
+/// This account's processes: (pid, command line).
+fn my_processes() -> Vec<(u32, String)> {
+    use std::os::unix::fs::MetadataExt;
+    let me = unsafe { libc::getuid() };
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/proc") else { return out };
+    for e in rd.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        if e.metadata().map(|m| m.uid() != me).unwrap_or(true) {
+            continue;
+        }
+        if let Ok(raw) = std::fs::read(e.path().join("cmdline")) {
+            out.push((pid, String::from_utf8_lossy(&raw).replace('\0', " ").trim().to_string()));
+        }
+    }
+    out
+}
+
+fn solaar_pids() -> Vec<u32> {
+    my_processes().into_iter().filter(|(_, c)| c.split_whitespace().take(2).any(|w| w.ends_with("bin/solaar") || w == "solaar")).map(|(p, _)| p).collect()
+}
+
+pub fn solaar_running() -> bool {
+    !solaar_pids().is_empty()
+}
+
+fn stop_solaar() {
+    let pids = solaar_pids();
+    for p in &pids {
+        unsafe { libc::kill(*p as i32, libc::SIGTERM) };
+    }
+    for _ in 0..30 {
+        if solaar_pids().is_empty() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    for p in solaar_pids() {
+        unsafe { libc::kill(p as i32, libc::SIGKILL) };
+    }
+}
+
+/// The desktop's settings (display, session bus) that Solaar needs, taken
+/// from a program of the signed-in desktop. Started by udev or after sleep,
+/// Discovery itself runs outside the desktop and lacks them.
+fn session_env() -> Option<Vec<(String, String)>> {
+    const WANT: [&str; 6] = ["WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP"];
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return Some(WANT.iter().filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v))).collect());
+    }
+    for name in ["cosmic-panel", "cosmic-comp", "cosmic-session", "cosmic-launcher"] {
+        for (pid, cmd) in my_processes() {
+            if !cmd.split_whitespace().next().map(|w| w.ends_with(name)).unwrap_or(false) {
+                continue;
+            }
+            let Ok(raw) = std::fs::read(format!("/proc/{pid}/environ")) else { continue };
+            let env: Vec<(String, String)> = raw
+                .split(|b| *b == 0)
+                .filter_map(|kv| std::str::from_utf8(kv).ok()?.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+                .filter(|(k, _)| WANT.contains(&k.as_str()))
+                .collect();
+            if env.iter().any(|(k, _)| k == "WAYLAND_DISPLAY") {
+                return Some(env);
+            }
+        }
+    }
+    None
+}
+
+// ------------------------------------------------- Bluetooth mice without ids
+
+/// A Bluetooth mouse that arrived without its maker's ids: a BlueZ bug (5.88,
+/// github.com/bluez/bluez/issues/2940) gives Bluetooth LE mice vendor and
+/// product 0000:0000 on their first connection after pairing. Solaar then
+/// skips the mouse, may not open it, and keyd's Pebble id no longer matches.
+/// Disconnecting and connecting again once gives it the right ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nameless {
+    pub name: String,
+    /// The mouse's Bluetooth address, when the kernel was told it.
+    pub address: Option<String>,
+}
+
+/// Mice worth reconnecting: Logitech's names, as the kernel shows them.
+fn looks_logitech(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["mx master", "mx anywhere", "mx ergo", "mx vertical", "pebble", "logi", "lift"].iter().any(|w| n.contains(w))
+}
+
+fn parse_hid_uevent(text: &str) -> Option<Nameless> {
+    let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string());
+    let id = get("HID_ID=")?.to_uppercase();
+    if id != "0005:00000000:00000000" {
+        return None;
+    }
+    let name = get("HID_NAME=")?;
+    if !looks_logitech(&name) {
+        return None;
+    }
+    let address = get("HID_UNIQ=").map(|a| a.to_uppercase()).filter(|a| a.len() == 17 && a.matches(':').count() == 5);
+    Some(Nameless { name, address })
+}
+
+/// Bluetooth mice connected now without their ids.
+pub fn nameless_bluetooth() -> Vec<Nameless> {
+    let mut out: Vec<Nameless> = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/sys/class/hidraw") else { return out };
+    for e in rd.flatten() {
+        if let Some(n) = util::read_opt(&e.path().join("device/uevent")).as_deref().and_then(parse_hid_uevent) {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
+    out
+}
+
+/// The address of a connected Bluetooth device with this name, from bluetoothctl.
+fn address_by_name(name: &str) -> Option<String> {
+    let o = util::run(&["bluetoothctl", "devices", "Connected"]).ok()?;
+    parse_bt_devices(&o.out, name)
+}
+
+fn parse_bt_devices(text: &str, name: &str) -> Option<String> {
+    let want = name.to_lowercase();
+    text.lines().find_map(|l| {
+        let mut w = l.splitn(3, ' ');
+        (w.next()? == "Device").then_some(())?;
+        let addr = w.next()?.to_uppercase();
+        let n = w.next().unwrap_or("").trim().to_lowercase();
+        (n == want || n.contains(&want) || want.contains(&n) && !n.is_empty()).then_some(addr)
+    })
+}
+
+/// True once a Bluetooth device with this name (or the MX Master's short
+/// name) is back with Logitech's id.
+fn logitech_bluetooth_back(name: &str) -> bool {
+    let Ok(rd) = std::fs::read_dir("/sys/class/hidraw") else { return false };
+    rd.flatten().any(|e| util::read_opt(&e.path().join("device/uevent")).map(|t| logitech_bt_named(&t, name)).unwrap_or(false))
+}
+
+fn logitech_bt_named(text: &str, name: &str) -> bool {
+    let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_lowercase());
+    let (Some(id), Some(n)) = (get("HID_ID="), get("HID_NAME=")) else { return false };
+    let want = name.to_lowercase();
+    id.starts_with("0005:0000046d:") && (n.contains(&want) || want.contains(&n))
+}
+
+/// Reconnected recently: address and time, one per line, so a mouse that
+/// keeps coming back without ids is tried once every ten minutes at most.
+fn reconnect_log() -> Option<PathBuf> {
+    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| Path::new(&h).join(".local/state/discovery/mouse-reconnect"))
+}
+
+fn tried_recently(log: &str, addr: &str, now: i64) -> bool {
+    log.lines().any(|l| {
+        let mut w = l.split_whitespace();
+        w.next() == Some(addr) && w.next().and_then(|t| t.parse::<i64>().ok()).map(|t| now - t < 600).unwrap_or(false)
+    })
+}
+
+/// Disconnect and connect each Bluetooth mouse that arrived without its ids,
+/// so it comes back as itself. With `force`, also mice tried in the last ten
+/// minutes. Says what it did, one line per mouse; empty when nothing needed it.
+pub fn reconnect_nameless(force: bool) -> Vec<String> {
+    let mut said = Vec::new();
+    let log_path = reconnect_log();
+    let mut log = log_path.as_deref().and_then(util::read_opt).unwrap_or_default();
+    for n in nameless_bluetooth() {
+        let Some(addr) = n.address.clone().or_else(|| address_by_name(&n.name)) else {
+            said.push(format!("The {} arrived over Bluetooth without its ids, and its address could not be found. Turn it off and on again.", n.name));
+            continue;
+        };
+        let now = util::now_unix();
+        if !force && tried_recently(&log, &addr, now) {
+            continue;
+        }
+        log = log.lines().filter(|l| !l.starts_with(&addr)).map(|l| format!("{l}\n")).collect::<String>() + &format!("{addr} {now}\n");
+        if let Some(p) = &log_path {
+            if let Some(d) = p.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let _ = std::fs::write(p, &log);
+        }
+        let _ = util::run(&["bluetoothctl", "disconnect", &addr]);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let _ = util::run(&["bluetoothctl", "connect", &addr]);
+        let mut fixed = false;
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            if logitech_bluetooth_back(&n.name) {
+                fixed = true;
+                break;
+            }
+        }
+        util::log(&format!("mouse: reconnected {} ({addr}) for its ids: {}", n.name, if fixed { "fixed" } else { "not yet" }));
+        said.push(if fixed {
+            format!("Reconnected the {} over Bluetooth, so it now shows up as a Logitech mouse.", n.name)
+        } else {
+            format!("Reconnected the {} over Bluetooth, but it still has no ids. Turn it off and on, or remove and pair it again in Settings › Bluetooth.", n.name)
+        });
+    }
+    said
+}
+
+// ------------------------------------------- mice coming back over Bluetooth
+
+/// A Bluetooth mouse coming back from another computer (Easy-Switch to a
+/// desktop's receiver and back) gives no sign Solaar or udev can see: BlueZ
+/// keeps the mouse's input device while it is away (HoG), so nothing is
+/// "added". The mouse has forgotten its diverted buttons meanwhile. So
+/// Discovery watches Bluetooth itself and starts Solaar over when a Logitech
+/// mouse reconnects. The address of a device that just connected, from one
+/// line of `gdbus monitor --system --dest org.bluez`.
+pub fn bluez_connected(line: &str) -> Option<String> {
+    let (path, rest) = line.split_once(": ")?;
+    if !rest.contains("PropertiesChanged ('org.bluez.Device1'") {
+        return None;
+    }
+    if !(rest.contains("'Connected': <true>") || rest.contains("'ServicesResolved': <true>")) {
+        return None;
+    }
+    let dev = path.trim().rsplit('/').next()?.strip_prefix("dev_")?;
+    let addr = dev.replace('_', ":").to_uppercase();
+    (addr.len() == 17).then_some(addr)
+}
+
+fn bt_name(addr: &str) -> Option<String> {
+    let o = util::run(&["bluetoothctl", "info", addr]).ok()?;
+    o.out.lines().find_map(|l| l.trim().strip_prefix("Name:").map(|n| n.trim().to_string()))
+}
+
+/// Runs until Bluetooth monitoring can't start (then the service tries again).
+pub fn watch_bluetooth() -> Result<()> {
+    use std::io::BufRead;
+    let mut child = std::process::Command::new("gdbus")
+        .args(["monitor", "--system", "--dest", "org.bluez"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let out = child.stdout.take().ok_or("gdbus gave no output")?;
+    let mut last: BTreeMap<String, std::time::Instant> = BTreeMap::new();
+    for line in std::io::BufReader::new(out).lines() {
+        let Ok(line) = line else { break };
+        let Some(addr) = bluez_connected(&line) else { continue };
+        // Connected and ServicesResolved come a moment apart: act once.
+        if last.get(&addr).map(|t| t.elapsed().as_secs() < 20).unwrap_or(false) {
+            continue;
+        }
+        let Some(name) = bt_name(&addr) else { continue };
+        if !looks_logitech(&name) {
+            continue;
+        }
+        last.insert(addr.clone(), std::time::Instant::now());
+        // Let the mouse finish connecting before Solaar talks to it.
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        util::log(&format!("mouse: {name} ({addr}) came back over Bluetooth, starting Solaar over"));
+        if let Err(e) = restart_solaar(false) {
+            util::log(&format!("mouse: {}", e.0));
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    crate::bail!("Bluetooth monitoring stopped")
+}
+
+/// Start Solaar over, hidden, so it finds every receiver and mouse afresh
+/// and uses the button rules again. With `only_if_missing`, only start it
+/// when it isn't running. Waits up to half a minute for the desktop (when
+/// started at sign-in, before the desktop is up). Nothing to do without Solaar.
+pub fn restart_solaar(only_if_missing: bool) -> Result<()> {
+    // A Bluetooth mouse without its ids would be skipped: reconnect it first.
+    for line in reconnect_nameless(false) {
+        util::log(&format!("mouse: {line}"));
+    }
+    if !solaar_installed() {
+        return Ok(());
+    }
+    if let Some(h) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+        ensure_autostart(Path::new(&h));
+    }
+    let mut env = session_env();
+    for _ in 0..30 {
+        if env.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        env = session_env();
+    }
+    let Some(env) = env else { crate::bail!("the desktop isn't running, so Solaar was left alone") };
+    if only_if_missing && solaar_running() {
+        return Ok(());
+    }
+    stop_solaar();
+    let mut cmd = std::process::Command::new("setsid");
+    cmd.args(["-f", SOLAAR, "--window=hide"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let st = cmd.status()?;
+    if !st.success() {
+        crate::bail!("Solaar could not be started");
+    }
+    Ok(())
+}
+
+/// Solaar starts hidden at sign-in, with no window: this account's own entry,
+/// which takes the place of the package's (that one may open the window).
+fn ensure_autostart(home: &Path) {
+    let f = home.join(".config/autostart/solaar.desktop");
+    let want = "[Desktop Entry]\nType=Application\nName=Solaar\nComment=Mouse buttons, hidden in the background (Discovery)\nExec=solaar --window=hide\nIcon=solaar\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n";
+    if util::read_opt(&f).as_deref() == Some(want) {
+        return;
+    }
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(&f, want);
+}
+
+// ---------------------------------------------------------------- keyd (Pebble)
+
+/// What the Pebble's keyd file holds: its id, and its wheel click.
+pub fn keyd_text(id: &str, a: &Action) -> Option<String> {
+    let v = match a {
+        Action::Keys(k) => keyd(k)?,
+        // keyd runs as root, so dictation goes through its shortcut, Super + H.
+        Action::Dictate | Action::DictateHold => "M-h".into(),
+        _ => return None,
+    };
+    Some(format!("# The Pebble's wheel click. Written by Discovery: Ground Control › Settings ›\n# Mouse buttons, or 'discovery mouse'.\n[ids]\nm:{id}\n\n[main]\nmiddlemouse = {v}\n"))
+}
+
+/// The id in the keyd file already there.
+pub fn keyd_id(text: &str) -> Option<String> {
+    text.lines().map(str::trim).find_map(|l| l.strip_prefix("m:")).map(|s| s.trim().to_string())
+}
+
+/// As root: write (or remove) /etc/keyd/pebble.conf and reload keyd.
+pub fn apply_keyd(a: &Action, found: &Found) -> Result<String> {
+    let path = Path::new(KEYD_CONF);
+    if *a == Action::Default {
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+        if keyd_installed() {
+            let _ = util::run(&["systemctl", "restart", "keyd.service"]);
+        }
+        return Ok("The Pebble's wheel click is back to a normal middle click.".into());
+    }
+    let id = found.pebble_id.clone().or_else(|| util::read_opt(path).and_then(|t| keyd_id(&t)));
+    let Some(id) = id else { crate::bail!("turn the Pebble on first, so Discovery can find it") };
+    let Some(text) = keyd_text(&id, a) else { crate::bail!("that can't be done with the Pebble") };
+    if !keyd_installed() {
+        let o = util::run(&["pacman", "-S", "--needed", "--noconfirm", "keyd"])?;
+        if o.code != 0 {
+            crate::bail!("keyd could not be installed: {}", o.err.lines().last().unwrap_or("").trim());
+        }
+    }
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    util::write_atomic(path, text.as_bytes(), 0o644)?;
+    let _ = util::run(&["systemctl", "enable", "keyd.service"]);
+    let _ = util::run(&["systemctl", "restart", "keyd.service"]);
+    Ok(format!("The Pebble's wheel click now does: {}.", a.label()))
+}
+
+/// Undo: the settings and rules from before the last save.
+pub fn previous(home: &Path) -> Option<Conf> {
+    util::read_opt(&home.join(CONF).with_extension("conf.before")).map(|t| Conf::parse(&t))
+}
+
+pub fn conf_path(home: &Path) -> PathBuf {
+    home.join(CONF)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bluetooth_reconnect_lines() {
+        let on = "/org/bluez/hci0/dev_F1_E2_D3_C4_B5_A6: org.freedesktop.DBus.Properties.PropertiesChanged ('org.bluez.Device1', {'Connected': <true>}, @as [])";
+        assert_eq!(bluez_connected(on).as_deref(), Some("F1:E2:D3:C4:B5:A6"));
+        let ready = "/org/bluez/hci0/dev_f1_e2_d3_c4_b5_a6: org.freedesktop.DBus.Properties.PropertiesChanged ('org.bluez.Device1', {'ServicesResolved': <true>}, @as [])";
+        assert_eq!(bluez_connected(ready).as_deref(), Some("F1:E2:D3:C4:B5:A6"));
+        let off = "/org/bluez/hci0/dev_F1_E2_D3_C4_B5_A6: org.freedesktop.DBus.Properties.PropertiesChanged ('org.bluez.Device1', {'Connected': <false>}, @as [])";
+        assert_eq!(bluez_connected(off), None);
+        let battery = "/org/bluez/hci0/dev_F1_E2_D3_C4_B5_A6: org.freedesktop.DBus.Properties.PropertiesChanged ('org.bluez.Battery1', {'Percentage': <byte 0x50>}, @as [])";
+        assert_eq!(bluez_connected(battery), None);
+        assert_eq!(bluez_connected("/org/bluez/hci0: org.freedesktop.DBus.Properties.PropertiesChanged ('org.bluez.Device1', {'Connected': <true>}, @as [])"), None);
+    }
+
+    #[test]
+    fn bluetooth_mouse_without_ids_is_found() {
+        let bad = "DRIVER=hid-generic\nHID_ID=0005:00000000:00000000\nHID_NAME=MX Master 4\nHID_PHYS=aa:bb:cc:dd:ee:ff\nHID_UNIQ=f1:e2:d3:c4:b5:a6\n";
+        assert_eq!(parse_hid_uevent(bad), Some(Nameless { name: "MX Master 4".into(), address: Some("F1:E2:D3:C4:B5:A6".into()) }));
+        let good = "HID_ID=0005:0000046D:0000B042\nHID_NAME=MX Master 4\n";
+        assert_eq!(parse_hid_uevent(good), None);
+        let other = "HID_ID=0005:00000000:00000000\nHID_NAME=Some Headphones\n";
+        assert_eq!(parse_hid_uevent(other), None);
+        let no_addr = "HID_ID=0005:00000000:00000000\nHID_NAME=Pebble M350\nHID_UNIQ=\n";
+        assert_eq!(parse_hid_uevent(no_addr).unwrap().address, None);
+    }
+
+    #[test]
+    fn bluetooth_address_by_name_and_recent_tries() {
+        let list = "Device F1:E2:D3:C4:B5:A6 MX Master 4\nDevice 11:22:33:44:55:66 Pebble M350\n";
+        assert_eq!(parse_bt_devices(list, "MX Master 4").as_deref(), Some("F1:E2:D3:C4:B5:A6"));
+        assert_eq!(parse_bt_devices(list, "pebble m350").as_deref(), Some("11:22:33:44:55:66"));
+        assert_eq!(parse_bt_devices(list, "MX Keys"), None);
+        let log = "F1:E2:D3:C4:B5:A6 1000\n";
+        assert!(tried_recently(log, "F1:E2:D3:C4:B5:A6", 1300));
+        assert!(!tried_recently(log, "F1:E2:D3:C4:B5:A6", 1700));
+        assert!(!tried_recently(log, "11:22:33:44:55:66", 1300));
+        assert!(logitech_bt_named("HID_ID=0005:0000046D:0000B042\nHID_NAME=MX Master 4\n", "MX Master 4"));
+        assert!(!logitech_bt_named("HID_ID=0005:00000000:00000000\nHID_NAME=MX Master 4\n", "MX Master 4"));
+    }
+
+    use super::*;
+
+    #[test]
+    fn combos_are_tidied_and_translated() {
+        assert_eq!(normalize("super + ctrl+down").as_deref(), Some("Ctrl+Super+Down"));
+        assert_eq!(normalize("Ctrl+Insert").as_deref(), Some("Ctrl+Insert"));
+        assert_eq!(normalize("super").as_deref(), Some("Super"));
+        assert_eq!(normalize("a+b"), None);
+        assert_eq!(normalize("Ctrl+Shift"), None);
+        assert_eq!(normalize("Ctrl+Bogus"), None);
+        assert_eq!(keyd("Ctrl+Super+Down").as_deref(), Some("C-M-down"));
+        assert_eq!(keyd("Super").as_deref(), Some("leftmeta"));
+        assert_eq!(from_keyd("C-M-down").as_deref(), Some("Ctrl+Super+Down"));
+        assert_eq!(x11("Ctrl+Super+Shift+Down"), vec!["Control_L", "Super_L", "Shift_L", "Down"]);
+    }
+
+    #[test]
+    fn conf_round_trips() {
+        let mut c = Conf::default();
+        c.add(Model::Mx3);
+        c.set(Model::Mx3, "back", Action::Keys("Ctrl+Insert".into()));
+        c.set(Model::Mx3, "middle", Action::DictateHold);
+        c.set(Model::Mx3, "gesture", Action::Gestures(vec![Action::Keys("Super+W".into()), Action::Default, Action::Dictate, Action::Default]));
+        let back = Conf::parse(&c.render());
+        assert_eq!(back, c);
+    }
+
+    // The owner's laptop (2026-12-07), as Solaar writes it.
+    const EV_RULES: &str = "%YAML 1.3\n---\n- Key: [Back Button, pressed]\n- KeyPress: [Control_L, Insert]\n...\n---\n- Key: [Forward Button, pressed]\n- KeyPress: [Shift_L, Insert]\n...\n---\n- Key: [Smart Shift, pressed]\n- KeyPress: [Control_L, Super_L, Down]\n...\n---\n- Key: [Mouse Gesture Button, pressed]\n- KeyPress:\n  - [Control_L, Super_L, Shift_L, Down]\n  - click\n...\n---\n- Key: [Middle Button, pressed]\n- Execute: [discovery, dictate]\n...\n---\n- Key: [Middle Button, released]\n- Execute: [discovery, dictate]\n...\n---\n- Rule: [Test: thumb_wheel_up, KeyPress: XF86_AudioRaiseVolume]\n...\n";
+
+    #[test]
+    fn evs_rules_are_brought_in_and_written_back_the_same() {
+        let mut c = Conf::default();
+        import_rules(&mut c, EV_RULES);
+        for m in [Model::Mx3, Model::Mx4] {
+            assert_eq!(c.get(m, "back"), Action::Keys("Ctrl+Insert".into()));
+            assert_eq!(c.get(m, "fwd"), Action::Keys("Shift+Insert".into()));
+            assert_eq!(c.get(m, "shift"), Action::Keys("Ctrl+Super+Down".into()));
+            assert_eq!(c.get(m, "gesture"), Action::Keys("Ctrl+Super+Shift+Down".into()));
+            assert_eq!(c.get(m, "middle"), Action::DictateHold);
+        }
+        let out = merged_rules(EV_RULES, &c);
+        // Same on both mice: one rule each, for any mouse; the rule Discovery doesn't know stays.
+        assert!(!out.contains("Device:"), "{out}");
+        assert_eq!(out.matches("Key: [Back Button, pressed]").count(), 1, "{out}");
+        assert_eq!(out.matches("Execute: [discovery, dictate]").count(), 2, "{out}");
+        assert!(out.contains("- Rule: [Test: thumb_wheel_up, KeyPress: XF86_AudioRaiseVolume]"), "{out}");
+        assert!(out.starts_with("%YAML 1.3\n---\n"));
+        // Reading it again gives the same settings.
+        let mut again = Conf::default();
+        import_rules(&mut again, &out);
+        assert_eq!(again, c);
+    }
+
+    #[test]
+    fn different_buttons_on_each_mouse_name_the_mouse() {
+        let mut c = Conf::default();
+        c.add(Model::Mx3);
+        c.add(Model::Mx4);
+        c.set(Model::Mx3, "back", Action::Keys("Ctrl+Insert".into()));
+        c.set(Model::Mx4, "gesture", Action::Gestures(vec![Action::Keys("Ctrl+Super+Up".into()), Action::Keys("Ctrl+Super+Down".into()), Action::Default, Action::Default]));
+        let out = merged_rules("", &c);
+        assert!(out.contains("---\n- Device: MX Master 3\n- Key: [Back Button, pressed]\n- KeyPress: [Control_L, Insert]\n...\n"), "{out}");
+        assert!(out.contains("- Device: MX Master 4\n- MouseGesture: Mouse Up\n- KeyPress: [Control_L, Super_L, Up]\n"), "{out}");
+        assert!(!out.contains("Mouse Left"));
+        let mut again = Conf::default();
+        import_rules(&mut again, &out);
+        assert_eq!(again.get(Model::Mx3, "back"), Action::Keys("Ctrl+Insert".into()));
+        assert_eq!(again.get(Model::Mx4, "back"), Action::Default);
+        assert_eq!(again.get(Model::Mx4, "gesture"), c.get(Model::Mx4, "gesture"));
+        assert_eq!(diversion(&c.get(Model::Mx4, "gesture")), "Mouse Gestures");
+    }
+
+    #[test]
+    fn the_pebble_file_is_read_and_written() {
+        let ev = "[ids]\nm:046d:b021\n\n[main]\nmiddlemouse = C-M-down\n";
+        assert_eq!(import_keyd(ev), Some(Action::Keys("Ctrl+Super+Down".into())));
+        assert_eq!(keyd_id(ev).as_deref(), Some("046d:b021"));
+        let t = keyd_text("046d:b021", &Action::Dictate).unwrap();
+        assert!(t.contains("[ids]\nm:046d:b021\n") && t.contains("middlemouse = M-h"), "{t}");
+        assert_eq!(import_keyd(&t), Some(Action::Dictate));
+    }
+
+    #[test]
+    fn mice_are_found_by_name() {
+        let dev = "I: Bus=0003 Vendor=046d Product=c548 Version=0111\nN: Name=\"Logitech MX Master 3\"\nH: Handlers=mouse0 event5\n\nI: Bus=0005 Vendor=046d Product=B021 Version=0001\nN: Name=\"Logitech Pebble\"\n\nI: Bus=0006 Vendor=0000 Product=0000\nN: Name=\"solaar-keyboard\"\n\nI: Bus=0005 Vendor=046d Product=b042\nN: Name=\"MX Master 4 Mouse\"\n";
+        let f = parse_devices(dev);
+        assert_eq!(f.mice, vec![(Model::Mx3, "MX Master 3".to_string()), (Model::Mx4, "MX Master 4".to_string()), (Model::Pebble, "Pebble".to_string())]);
+        assert_eq!(f.pebble_id.as_deref(), Some("046d:b021"));
+    }
+
+    #[test]
+    fn mice_without_a_name_are_found_by_id() {
+        let dev = "I: Bus=0003 Vendor=046d Product=4082 Version=0111\nN: Name=\"Logitech Wireless Device PID:4082\"\n\nI: Bus=0003 Vendor=046d Product=c52b Version=0111\nN: Name=\"Logitech USB Receiver\"\n";
+        let f = parse_devices(dev);
+        assert_eq!(f.mice, vec![(Model::Mx3, "MX Master 3".to_string())]);
+        let bt = "I: Bus=0005 Vendor=046d Product=b023 Version=0013\nN: Name=\"Logitech Mouse\"\n";
+        assert_eq!(parse_devices(bt).mice, vec![(Model::Mx3, "MX Master 3".to_string())]);
+        // A tester's mouse, on the receiver (5.35).
+        let mac = "I: Bus=0003 Vendor=046d Product=4082 Version=0111\nN: Name=\"Logitech MX Master3 Mac\"\n";
+        assert_eq!(parse_devices(mac).mice, vec![(Model::Mx3, "MX Master3 Mac".to_string())]);
+    }
+}

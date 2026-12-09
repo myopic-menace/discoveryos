@@ -1,0 +1,23 @@
+#!/bin/sh
+# Runs in the startup image before the unlock screen appears. Ground Control
+# leaves the chosen design's folder name in a small file on the boot
+# partition; systemd-boot hands it over as /.extra/global_credentials/.
+# Anything unexpected leaves the built-in design alone.
+f=/.extra/global_credentials/discovery-unlock.cred
+conf=/etc/plymouth/plymouthd.conf
+[ -r "$f" ] || exit 0
+read -r name < "$f" || [ -n "$name" ] || exit 0
+case "$name" in discovery | discovery-[a-z]*) ;; *) exit 0 ;; esac
+case "$name" in *[!a-z-]*) exit 0 ;; esac
+[ -f "/usr/share/plymouth/themes/$name/$name.plymouth" ] || exit 0
+mkdir -p /etc/plymouth
+{
+    printf '[Daemon]\nTheme=%s\n' "$name"
+    if [ -r "$conf" ]; then
+        # Keep the other settings (ShowDelay and so on).
+        while IFS= read -r line; do
+            case "$line" in "[Daemon]" | Theme=*) ;; *) printf '%s\n' "$line" ;; esac
+        done < "$conf"
+    fi
+} > "$conf.new" && mv "$conf.new" "$conf"
+exit 0

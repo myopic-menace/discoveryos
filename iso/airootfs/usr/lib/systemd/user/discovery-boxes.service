@@ -1,0 +1,9 @@
+[Unit]
+Description=DiscoveryOS: keep dev boxes up to date and tidy
+ConditionPathExists=%h/.local/share/discovery-boxes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/discovery/bin/box --update-all
+Nice=10
+IOSchedulingClass=idle

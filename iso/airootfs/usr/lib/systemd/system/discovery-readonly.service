@@ -1,0 +1,16 @@
+[Unit]
+Description=DiscoveryOS: make the system files read-only (settings stay writable)
+ConditionPathExists=/etc/discovery/version
+# Runs even when read-only is switched off: it also moves the sign-in
+# settings over before the sign-in screen starts (at_boot checks the switch).
+DefaultDependencies=no
+After=sysinit.target
+Before=basic.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/discovery read-only --at-boot
+
+[Install]
+WantedBy=basic.target

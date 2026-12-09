@@ -1,0 +1,15 @@
+[Unit]
+Description=DiscoveryOS: switch to a prepared update at shutdown
+ConditionPathExists=/etc/discovery/version
+RequiresMountsFor=/efi /var
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStop=/usr/bin/discovery finalize
+TimeoutStopSec=180
+
+[Install]
+WantedBy=multi-user.target

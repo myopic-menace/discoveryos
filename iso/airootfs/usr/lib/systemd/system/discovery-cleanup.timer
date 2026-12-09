@@ -1,0 +1,8 @@
+[Unit]
+Description=DiscoveryOS: tidy up a while after starting
+
+[Timer]
+OnBootSec=10min
+
+[Install]
+WantedBy=timers.target

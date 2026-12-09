@@ -1,0 +1,6 @@
+[Default Applications]
+x-scheme-handler/http=app.zen_browser.zen.desktop;firefox.desktop;
+x-scheme-handler/https=app.zen_browser.zen.desktop;firefox.desktop;
+text/html=app.zen_browser.zen.desktop;firefox.desktop;
+application/xhtml+xml=app.zen_browser.zen.desktop;firefox.desktop;
+application/vnd.android.package-archive=org.discoveryos.ApkInstall.desktop

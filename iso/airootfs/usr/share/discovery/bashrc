@@ -1,0 +1,210 @@
+# DiscoveryOS: colours and short names for the terminal.
+# Read by every interactive bash (see the line added to /etc/bash.bashrc).
+# To go back to the plain look, put   DISCOVERY_PLAIN=1   in your ~/.bashrc.
+[[ $- == *i* ]] || return 0
+
+alias update='discovery update'
+alias ls='ls --color=auto'
+alias ll='ls -lh --color=auto'
+alias la='ls -lAh --color=auto'
+alias grep='grep --color=auto'
+alias diff='diff --color=auto'
+alias ip='ip -color=auto'
+
+# Coloured manual pages and paging.
+export LESS="${LESS:--R}"
+export MANPAGER="${MANPAGER:-less -R --use-color -Dd+c -Du+b}"
+export MANROFFOPT="${MANROFFOPT:--c}"
+
+# A coloured prompt in the Noctilucent colours: name@computer, folder, and
+# a marker that turns red when the last command failed. It replaces only
+# the stock prompt, so a prompt you set yourself is left alone.
+__discovery_prompt() {
+    local status=$?
+    __discovery_last_status=$status
+    [[ -n ${DISCOVERY_PLAIN:-} ]] && return
+    # Only when the prompt is the stock one, or the one set here last time.
+    [[ $PS1 == '[\u@\h \W]\$ ' || $PS1 == "${__discovery_ps1:-}" ]] || return
+    local who where mark off='\[\e[0m\]'
+    if [[ ${COLORTERM:-} == truecolor || ${COLORTERM:-} == 24bit ]]; then
+        who='\[\e[38;2;168;228;242m\]' where='\[\e[38;2;191;210;255m\]'
+        if ((status == 0)); then mark='\[\e[38;2;134;220;203m\]'; else mark='\[\e[38;2;255;160;154m\]'; fi
+    else
+        who='\[\e[1;36m\]' where='\[\e[1;34m\]'
+        if ((status == 0)); then mark='\[\e[1;32m\]'; else mark='\[\e[1;31m\]'; fi
+    fi
+    PS1="${who}\u@\h${off} ${where}\w${off} ${mark}\\\$${off} "
+    __discovery_ps1=$PS1
+}
+case ";${PROMPT_COMMAND:-};" in
+    *";__discovery_prompt;"*) ;;
+    *) PROMPT_COMMAND="__discovery_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
+esac
+
+# 'discovery ask --last' explains the command before it: hand over that
+# command and how it ended (a program cannot read the shell's history itself).
+discovery() {
+    if [[ ( ${1:-} == ask || ${1:-} == bug ) && " $* " == *" --last "* ]]; then
+        DISCOVERY_LAST_CMD="$(HISTTIMEFORMAT='' builtin fc -ln -1 -1 2>/dev/null)" \
+            DISCOVERY_LAST_STATUS="${__discovery_last_status:-}" command discovery "$@"
+    else
+        command discovery "$@"
+    fi
+}
+
+# Command-line tools from dev boxes and the AUR go in ~/.local/bin.
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac
+
+# AUR helpers live in the Arch box: 'paru -S NAME' or 'yay -S NAME' works as
+# usual and goes through 'aur', which puts the app in your apps.
+for __h in paru yay; do
+    command -v "$__h" >/dev/null 2>&1 || eval "$__h() { aur \"\$@\"; }"
+done
+unset __h
+
+# Dev boxes: a command made for Ubuntu or Fedora (apt, dnf …) is offered to
+# run in that Linux's box instead of failing. The whole pasted line runs
+# there, once. Type 'ubuntu', 'debian' or 'fedora' in front of any command to
+# choose yourself. To turn this off, put   DISCOVERY_NO_BOXES=1   in ~/.bashrc.
+__discovery_box_for() {
+    case "$1" in
+        apt|apt-get|apt-cache|apt-key|dpkg|add-apt-repository|snap) echo ubuntu ;;
+        dnf|dnf5|yum|rpm) echo fedora ;;
+    esac
+}
+command_not_found_handle() {
+    local box line num
+    box="$(__discovery_box_for "$1")"
+    if [[ -z $box || -n ${DISCOVERY_NO_BOXES:-} || ! -t 0 ]] || ! command -v "$box" >/dev/null; then
+        printf 'bash: %s: command not found\n' "$1" >&2
+        return 127
+    fi
+    # The whole line as typed or pasted (falls back to just this command).
+    line="$(HISTTIMEFORMAT='' history 1 2>/dev/null)"
+    num="${line%%[!0-9 ]*}"; num="${num// /}"
+    line="$(sed 's/^ *[0-9]* *//' <<<"$line")"
+    # Only the line being run: with ignorespace or history off, history 1 is an older one.
+    [[ $line == *"$*"* ]] || { line="$*"; num=""; }
+    # Already sent to a box: the rest of this line went with it.
+    if [[ -n $num && $num == "${__discovery_boxed:-}" ]]; then
+        return 0
+    fi
+    printf '\033[1m%s\033[0m is a command for %s, not for DiscoveryOS (Arch).\n' "$1" "${box^}" >&2
+    printf 'Run this line in the %s box? It changes nothing on your system. [Y/n] ' "${box^}" >&2
+    local answer
+    read -r answer
+    [[ $answer == [nN]* ]] && return 127
+    __discovery_boxed="$num"
+    "$box" bash -c "$line"
+    # The whole line ran in the box; stop the rest of it running here too.
+    kill -s INT $$
+}
+# A second look before the few commands that can stop this computer from
+# starting or empty a home folder: dd, mkfs, wipefs and the partition tools
+# aimed at the drive DiscoveryOS is on, and recursive rm, chmod, chown or a
+# mv aimed at a whole system folder. Anything else runs untouched. To run one
+# anyway, put the word 'really' in front:   really sudo dd if=… of=/dev/sdX
+# Only commands typed here are looked at, never scripts. To turn this off,
+# put   DISCOVERY_NO_GUARD=1   in your ~/.bashrc.
+__discovery_careful_words=' dd mkfs mkswap mke2fs mkntfs mkdosfs wipefs blkdiscard shred badblocks cryptsetup nvme hdparm fdisk gdisk cfdisk cgdisk sfdisk sgdisk parted rm chmod chown chgrp mv '
+__discovery_careful() {
+    [[ -n ${DISCOVERY_REALLY:-} || -n ${DISCOVERY_NO_GUARD:-} ]] && return 0
+    local w seen=
+    for w in "$@"; do
+        # A guarded command by name, or a whole line handed to 'sh -c'.
+        if [[ $w == *[[:space:]]* ]]; then seen=1; break; fi
+        w=${w##*/}
+        if [[ $__discovery_careful_words == *" ${w%%.*} "* ]]; then seen=1; break; fi
+    done
+    [[ -n $seen ]] || return 0
+    case "${1##*/}" in
+        # Everyday use of these never needs the question.
+        rm) [[ " $* " == *' -'[!-\ ]*[rR]* || " $* " == *' -'[rR]* || " $* " == *' --recursive '* ]] || return 0 ;;
+        chmod|chown|chgrp) [[ " $* " == *' -'[!-\ ]*R* || " $* " == *' -R'* || " $* " == *' --recursive '* ]] || return 0 ;;
+    esac
+    command discovery careful -- "$@"
+}
+really() {
+    if (($# == 0)); then
+        echo "really COMMAND: run a command that DiscoveryOS would stop to ask about (for example: really sudo dd if=x of=/dev/sdX)." >&2
+        return 2
+    fi
+    DISCOVERY_REALLY=1 "$@"
+}
+for __c in dd mkfs mkfs.btrfs mkfs.ext4 mkfs.ext3 mkfs.ext2 mkfs.vfat mkfs.fat mkfs.exfat mkfs.ntfs mkfs.xfs mkfs.f2fs mkswap mke2fs wipefs blkdiscard shred cryptsetup nvme hdparm fdisk gdisk cfdisk cgdisk sfdisk sgdisk parted rm chmod chown chgrp mv; do
+    eval "$__c() { __discovery_careful $__c \"\$@\" || return 1; command $__c \"\$@\"; }"
+done
+unset __c
+
+# Commands that write to the system files or the startup partition, which are
+# read-only day to day (sbctl, bootctl, mkinitcpio …, typed from a guide):
+# ask once, then run that one command with both open; they lock again as soon
+# as it finishes (build 5.31). Updates, pacman and firmware updates open them
+# by themselves and never ask.
+__discovery_unlock_words=' sbctl bootctl mkinitcpio ukify kernel-install dkms locale-gen grub-install grub-mkconfig '
+__discovery_ro() {
+    awk -v m="$1" '$2 == m { o = $4 } END { exit !(o ~ /(^|,)ro(,|$)/) }' /proc/self/mounts 2>/dev/null
+}
+__discovery_wants_unlock() {
+    [[ -n ${DISCOVERY_NO_GUARD:-} ]] && return 1
+    [[ $__discovery_unlock_words == *" ${1##*/} "* ]] || return 1
+    # Looking, not changing: no question.
+    case " ${*:2} " in
+        *' -h '*|*' --help '*|*' --version '*|' status '*|' list '*|' list-files '*|' list-bundles '*|' list-keys '*|' verify '*|' is-installed '*|' inspect '*|' -L '*|' '*' -L '*) return 1 ;;
+    esac
+    [[ ${1##*/} == bootctl && $# -eq 1 ]] && return 1
+    __discovery_ro / || __discovery_ro /efi || return 1
+    local answer
+    printf '\033[1m%s\033[0m changes system files, which are locked day to day.\n' "${1##*/}" >&2
+    printf 'Unlock them just for this command? A copy is saved first, and they lock again afterwards. [Y/n] ' >&2
+    read -r answer
+    [[ $answer != [nN]* ]]
+}
+for __c in sbctl bootctl mkinitcpio ukify kernel-install dkms locale-gen grub-install grub-mkconfig; do
+    eval "$__c() { if ((EUID == 0)) && __discovery_wants_unlock $__c \"\$@\"; then command discovery read-only --run -- $__c \"\$@\"; else command $__c \"\$@\"; fi; }"
+done
+unset __c
+# After a command run with sudo fails while the system files are locked, say
+# how to change them by hand, in case that is why it failed.
+__discovery_ro_hint() {
+    local code=$1
+    case "${2##*/}" in pacman|discovery|systemctl|journalctl|'') return "$code" ;; esac
+    if __discovery_ro / || __discovery_ro /efi; then
+        printf '\nIf it said "Read-only file system": system files are locked day to day. To change them by hand until the next restart:\n    sudo discovery read-only unlock\n' >&2
+    fi
+    return "$code"
+}
+
+# 'sudo apt …' never reaches the handler (sudo itself exists), so look first.
+sudo() {
+    if [[ -n $(__discovery_box_for "${1:-}") ]] && ! command -v "$1" >/dev/null; then
+        command_not_found_handle "$@"
+        return
+    fi
+    __discovery_careful sudo "$@" || return 1
+    if __discovery_wants_unlock "$@"; then
+        command sudo discovery read-only --run -- "$@"
+        return
+    fi
+    command sudo "$@" || __discovery_aur_hint $? "$@" || __discovery_ro_hint $? "$@"
+}
+# After 'pacman -S NAME' fails: names that are not in Arch's own packages
+# may be in the AUR, which has its own command here.
+__discovery_aur_hint() {
+    local code=$1 a missing=()
+    shift
+    [[ ${1:-} == pacman ]] && shift
+    [[ ${1:-} == -S || ${1:-} == -S[!iscgl]* ]] || return "$code"
+    shift
+    for a in "$@"; do
+        [[ $a == -* ]] && continue
+        command pacman -Si -- "$a" >/dev/null 2>&1 || command pacman -Sg -- "$a" >/dev/null 2>&1 || missing+=("$a")
+    done
+    if ((${#missing[@]})) && command -v aur >/dev/null; then
+        printf '\n\033[1m%s\033[0m is not in Arch'"'"'s own packages. If it is from the AUR:\n    aur install %s\n' "${missing[*]}" "${missing[*]}" >&2
+    fi
+    return "$code"
+}
+pacman() {
+    command pacman "$@" || __discovery_aur_hint $? pacman "$@"
+}

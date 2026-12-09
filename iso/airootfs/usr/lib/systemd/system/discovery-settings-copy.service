@@ -1,0 +1,15 @@
+[Unit]
+Description=DiscoveryOS: keep the settings as they were at this start
+ConditionPathExists=/etc/discovery/version
+# 'discovery undo settings' and the recovery menu go back to this copy. Taken
+# before anyone has signed in; it only counts once this start proved good.
+After=local-fs.target discovery-readonly.service
+RequiresMountsFor=/var
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery settings-copy
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

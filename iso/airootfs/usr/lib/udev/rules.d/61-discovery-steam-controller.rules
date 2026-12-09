@@ -1,0 +1,5 @@
+# DiscoveryOS: Valve controllers, including the 2026 Steam Controller and its
+# Puck dongle. Lets the person signed in at the computer (and Steam, native or
+# Flatpak) open the controller, so Steam can take it over and the sticks work.
+KERNEL=="hidraw*", ATTRS{idVendor}=="28de", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", KERNELS=="*28DE:*", MODE="0660", TAG+="uaccess"

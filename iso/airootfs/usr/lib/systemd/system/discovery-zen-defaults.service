@@ -1,0 +1,13 @@
+[Unit]
+Description=DiscoveryOS: Zen's default settings, refreshed from this version
+# The copy in /usr is the master and arrives with every upgrade; Zen's Flatpak
+# reads it from /var. Defaults only: anything changed in Zen itself stays.
+RequiresMountsFor=/var
+
+[Service]
+Type=oneshot
+Environment=TO=/var/lib/flatpak/extension/app.zen_browser.zen.systemconfig/x86_64/stable/defaults/pref/discovery.js
+ExecStart=/bin/sh -c 'cmp -s /usr/share/discovery/zen/discovery.js "$TO" || install -Dm644 /usr/share/discovery/zen/discovery.js "$TO"'
+
+[Install]
+WantedBy=multi-user.target

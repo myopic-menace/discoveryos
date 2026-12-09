@@ -1,0 +1,29 @@
+#!/bin/bash
+# Opens an Android .apk file with a double-click when the Android extra is
+# installed. Since 5.26 it first asks "Install into Android?", so it is clear
+# the app goes into Android (Waydroid) and not into the computer's own apps.
+set -u
+note() { notify-send -a "DiscoveryOS" "$1" "$2" 2>/dev/null || echo "$1: $2"; }
+[ -n "${1:-}" ] || exit 2
+if ! command -v waydroid >/dev/null; then
+    note "Android isn't set up" "Android apps need the Android apps extra. Add it in Ground Control › Change your apps."
+    exit 1
+fi
+# --yes skips the question (used when Discovery itself installs app stores).
+if [ "${2:-}" != "--yes" ] && [ -x /usr/bin/discovery-installer ]; then
+    /usr/bin/discovery-installer --apk-confirm "$1" || exit 0
+fi
+if ! waydroid status 2>/dev/null | grep -q "Session:.*RUNNING"; then
+    note "Starting Android" "$(basename "$1") goes in as soon as Android is running."
+    (waydroid session start >/dev/null 2>&1 &)
+    for _ in $(seq 1 90); do
+        waydroid status 2>/dev/null | grep -q "Session:.*RUNNING" && break
+        sleep 1
+    done
+fi
+if waydroid app install "$1"; then
+    note "Installed into Android" "$(basename "$1") is in Android's app list. To add it to your own app list, switch it on in Ground Control › Android."
+else
+    note "The Android app could not be installed" "$(basename "$1") could not go into Android. Is it an app for phones (an .apk)?"
+    exit 1
+fi

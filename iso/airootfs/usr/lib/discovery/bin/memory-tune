@@ -1,0 +1,14 @@
+#!/bin/bash
+# DiscoveryOS: memory settings for compressed memory (zram), as Fedora,
+# Pop!_OS and SteamOS use them. Only when zram is the only swap: with a swap
+# file on the drive these would send too much to the (USB) drive.
+set -u
+grep -q '^/dev/zram' /proc/swaps 2>/dev/null || exit 0
+if grep -v '^/dev/zram' /proc/swaps | tail -n +2 | grep -q .; then exit 0; fi
+# Moving idle memory into zram is cheap, so do it before dropping file cache.
+sysctl -q -w vm.swappiness=180
+# zram has no seek time: read one page at a time instead of eight.
+sysctl -q -w vm.page-cluster=0
+# Free memory a little earlier and in steadier steps, so apps rarely stall.
+sysctl -q -w vm.watermark_boost_factor=0
+sysctl -q -w vm.watermark_scale_factor=125

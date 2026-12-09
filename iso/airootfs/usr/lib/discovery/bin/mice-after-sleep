@@ -1,0 +1,12 @@
+#!/bin/sh
+# Discovery OS (5.34): start Solaar over in each signed-in account after the
+# computer woke up. Run a few seconds after waking by the sleep hook
+# /usr/lib/systemd/system-sleep/discovery-mice-wake, once the desktop is back.
+for d in /run/user/*; do
+    [ -d "$d" ] || continue
+    uid="${d##*/}"
+    user="$(id -nu "$uid" 2>/dev/null)" || continue
+    # Straight to that account's service manager: no sign-in session is opened.
+    timeout 10 systemctl --user --machine="$user@" --no-block start discovery-mice.service >/dev/null 2>&1 || true
+done
+exit 0

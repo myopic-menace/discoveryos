@@ -1,0 +1,669 @@
+//! The Local AI extra: its settings, and the small local service that lets
+//! a chat model look at (and, if allowed, change) files in chosen folders.
+//!
+//! The service speaks plain HTTP on this computer only (127.0.0.1) and
+//! describes itself with an OpenAPI document, which is what Open WebUI's
+//! "tool servers" understand. Every request must carry a secret token, so a
+//! web page open in the browser cannot use it. It runs as the person who is
+//! signed in, and can never reach anything they could not open themselves.
+
+use crate::util::{self, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Component, Path, PathBuf};
+
+pub const FILES_PORT: u16 = 8087;
+pub const WEBUI_PORT: u16 = 8080;
+/// Where the installer's choices are kept for every account on the computer.
+pub const SYSTEM_SETTINGS: &str = "/var/lib/discovery/ai.json";
+/// Longest file content handed to a model in one go.
+const MAX_READ: usize = 120_000;
+const MAX_BODY: usize = 2 << 20;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    /// Folders the model may look in, relative to the home folder ("Documents") or absolute.
+    #[serde(default)]
+    pub folders: Vec<String>,
+    /// May the model change and create files there?
+    #[serde(default)]
+    pub edit: bool,
+    /// Folders inside the allowed ones that stay off limits.
+    #[serde(default)]
+    pub never: Vec<String>,
+    /// Where downloaded models are kept. Empty means the usual place.
+    #[serde(default)]
+    pub models: String,
+    /// Speech in and out, done on this computer.
+    #[serde(default = "yes")]
+    pub voice: bool,
+    /// Whether file access is switched on at all.
+    #[serde(default = "yes")]
+    pub files: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { folders: Vec::new(), edit: false, never: Vec::new(), models: String::new(), voice: true, files: true }
+    }
+}
+
+impl Settings {
+    pub fn load(path: &Path) -> Option<Settings> {
+        serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+    }
+    pub fn save(&self, path: &Path) -> Result<()> {
+        util::write_atomic(path, serde_json::to_string_pretty(self)?.as_bytes(), 0o644)
+    }
+    /// The person's own copy if they have one, else what the installer chose.
+    pub fn for_user(home: &Path) -> Settings {
+        Settings::load(&home.join(".config/discovery/ai.json")).or_else(|| Settings::load(Path::new(SYSTEM_SETTINGS))).unwrap_or_default()
+    }
+}
+
+/// The folders a model is allowed into, as real paths.
+pub struct Guard {
+    allowed: Vec<PathBuf>,
+    never: Vec<PathBuf>,
+    pub edit: bool,
+}
+
+fn under(home: &Path, name: &str) -> PathBuf {
+    let p = Path::new(name);
+    if p.is_absolute() { p.to_path_buf() } else { home.join(p) }
+}
+
+/// The shared folder that still contains `name`, if any (names as the
+/// settings hold them: relative to the home folder, or full paths).
+pub fn covered_by(folders: &[String], home: &Path, name: &str) -> Option<String> {
+    let target = under(home, name);
+    let target = fs::canonicalize(&target).unwrap_or(target);
+    folders.iter().find(|f| {
+        let a = under(home, f);
+        let a = fs::canonicalize(&a).unwrap_or(a);
+        target != a && target.starts_with(&a)
+    }).cloned()
+}
+
+impl Guard {
+    pub fn new(s: &Settings, home: &Path) -> Guard {
+        let real = |name: &String| fs::canonicalize(under(home, name)).ok();
+        // With file access switched off nothing is allowed, even for a
+        // service that was started while it was still on.
+        let allowed = if s.files { s.folders.iter().filter_map(real).collect() } else { Vec::new() };
+        Guard { allowed, never: s.never.iter().filter_map(real).collect(), edit: s.edit }
+    }
+
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.allowed
+    }
+
+    fn inside(&self, real: &Path) -> bool {
+        self.allowed.iter().any(|a| real.starts_with(a)) && !self.never.iter().any(|n| real.starts_with(n))
+    }
+
+    /// Hidden files and folders (names starting with a dot) hold settings and keys.
+    fn hidden(&self, real: &Path) -> bool {
+        let below = self.allowed.iter().find_map(|a| real.strip_prefix(a).ok());
+        below.map(|rest| rest.components().any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')))).unwrap_or(true)
+    }
+
+    /// Turn what the model asked for into a real path, or say why not.
+    /// Links are followed first, so a link cannot lead out of the folders.
+    pub fn existing(&self, asked: &str, home: &Path) -> std::result::Result<PathBuf, String> {
+        let real = fs::canonicalize(under(home, asked)).map_err(|_| format!("There is nothing at {asked}."))?;
+        if !self.inside(&real) || self.hidden(&real) {
+            return Err(format!("{asked} is outside the folders you have shared with the assistant."));
+        }
+        Ok(real)
+    }
+
+    /// A path for a file that may not exist yet: its folder must exist and be allowed.
+    pub fn writable(&self, asked: &str, home: &Path) -> std::result::Result<PathBuf, String> {
+        if !self.edit {
+            return Err("The assistant may only read files. Changing them is switched off.".into());
+        }
+        let want = under(home, asked);
+        let name = want.file_name().ok_or("That is not a file name.")?.to_owned();
+        if name.to_string_lossy().starts_with('.') {
+            return Err("Hidden files cannot be changed by the assistant.".into());
+        }
+        let parent = fs::canonicalize(want.parent().ok_or("That is not a file name.")?).map_err(|_| "The folder for that file does not exist.".to_string())?;
+        let real = parent.join(name);
+        if !self.inside(&real) || self.hidden(&real) {
+            return Err(format!("{asked} is outside the folders you have shared with the assistant."));
+        }
+        // An existing link could point anywhere.
+        if fs::symlink_metadata(&real).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+            return Err("That name is a link to somewhere else, so it is left alone.".into());
+        }
+        Ok(real)
+    }
+}
+
+fn looks_like_text(bytes: &[u8]) -> bool {
+    let sample = &bytes[..bytes.len().min(4096)];
+    if sample.contains(&0) {
+        return false;
+    }
+    let broken = String::from_utf8_lossy(sample).chars().filter(|c| *c == '\u{fffd}').count();
+    broken * 20 < sample.len().max(1)
+}
+
+fn entry(p: &Path) -> Option<Value> {
+    let m = fs::metadata(p).ok()?;
+    let when = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| util::fmt_time(d.as_secs() as i64, "%Y-%m-%d %H:%M", true)).unwrap_or_default();
+    Some(json!({ "path": p.display().to_string(), "kind": if m.is_dir() { "folder" } else { "file" }, "size": m.len(), "changed": when }))
+}
+
+fn visible(name: &std::ffi::OsStr) -> bool {
+    !name.to_string_lossy().starts_with('.')
+}
+
+/// Walk the allowed folders, calling `each` for every visible file until it says stop.
+fn walk(dir: &Path, g: &Guard, budget: &mut usize, each: &mut dyn FnMut(&Path) -> bool) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else { return true };
+    let mut items: Vec<PathBuf> = rd.flatten().filter(|e| visible(&e.file_name())).map(|e| e.path()).collect();
+    items.sort();
+    for p in items {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let Ok(m) = fs::symlink_metadata(&p) else { continue };
+        if m.file_type().is_symlink() {
+            continue;
+        }
+        if m.is_dir() {
+            if !g.never.iter().any(|n| p.starts_with(n)) && !walk(&p, g, budget, each) {
+                return false;
+            }
+        } else if !each(&p) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Carry out one request. Returns (HTTP status, JSON answer).
+pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) {
+    let text = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let fail = |status: u16, why: String| (status, json!({ "error": why }));
+    match path {
+        "/folders" => (200, json!({ "folders": g.roots().iter().map(|p| p.display().to_string()).collect::<Vec<_>>(), "can_change_files": g.edit })),
+        "/list" => {
+            let asked = text("folder");
+            if asked.is_empty() {
+                return (200, json!({ "entries": g.roots().iter().filter_map(|p| entry(p)).collect::<Vec<_>>() }));
+            }
+            let dir = match g.existing(&asked, home) {
+                Ok(d) => d,
+                Err(e) => return fail(403, e),
+            };
+            let Ok(rd) = fs::read_dir(&dir) else { return fail(400, format!("{asked} is not a folder.")) };
+            let mut names: Vec<PathBuf> = rd.flatten().filter(|e| visible(&e.file_name())).map(|e| e.path()).collect();
+            names.sort();
+            let total = names.len();
+            let entries: Vec<Value> = names.iter().take(500).filter(|p| !g.never.iter().any(|n| p.starts_with(n))).filter_map(|p| entry(p)).collect();
+            (200, json!({ "folder": dir.display().to_string(), "entries": entries, "more": total.saturating_sub(500) }))
+        }
+        "/search" => {
+            let words: Vec<String> = text("query").to_lowercase().split_whitespace().map(|w| w.to_string()).collect();
+            if words.is_empty() {
+                return fail(400, "Give some words to look for.".into());
+            }
+            let inside = body.get("inside_files").and_then(|v| v.as_bool()).unwrap_or(false);
+            let roots: Vec<PathBuf> = match text("folder").as_str() {
+                "" => g.roots().to_vec(),
+                f => match g.existing(f, home) {
+                    Ok(d) => vec![d],
+                    Err(e) => return fail(403, e),
+                },
+            };
+            let mut hits: Vec<Value> = Vec::new();
+            let mut budget = 60_000usize;
+            for root in roots {
+                walk(&root, g, &mut budget, &mut |p| {
+                    let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                    let mut hit = words.iter().all(|w| name.contains(w));
+                    let mut line = String::new();
+                    if !hit && inside {
+                        if let Ok(m) = fs::metadata(p) {
+                            if m.len() <= 1_000_000 {
+                                if let Ok(bytes) = fs::read(p) {
+                                    if looks_like_text(&bytes) {
+                                        let t = String::from_utf8_lossy(&bytes);
+                                        if let Some(l) = t.lines().find(|l| {
+                                            let low = l.to_lowercase();
+                                            words.iter().all(|w| low.contains(w))
+                                        }) {
+                                            hit = true;
+                                            line = l.trim().chars().take(200).collect();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if hit {
+                        let mut e = entry(p).unwrap_or(json!({}));
+                        if !line.is_empty() {
+                            e["line"] = json!(line);
+                        }
+                        hits.push(e);
+                    }
+                    hits.len() < 50
+                });
+            }
+            (200, json!({ "matches": hits, "stopped_early": budget == 0 }))
+        }
+        "/read" => {
+            let p = match g.existing(&text("path"), home) {
+                Ok(p) => p,
+                Err(e) => return fail(403, e),
+            };
+            // Read only as much as can be shown (4 bytes per character at most),
+            // so a huge log file does not fill the memory.
+            let Ok(file) = fs::File::open(&p) else { return fail(400, "That is a folder, or it cannot be opened.".into()) };
+            let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+            let mut bytes = Vec::new();
+            use std::io::Read as _;
+            if !p.is_file() || file.take(MAX_READ as u64 * 4).read_to_end(&mut bytes).is_err() {
+                return fail(400, "That is a folder, or it cannot be opened.".into());
+            }
+            if !looks_like_text(&bytes) {
+                return (200, json!({ "path": p.display().to_string(), "size": size, "note": "This is not a text file (a picture, music, or a document in a packed format), so its contents cannot be shown as text." }));
+            }
+            let all = String::from_utf8_lossy(&bytes);
+            let shown: String = all.chars().take(MAX_READ).collect();
+            let cut = shown.len() < all.len() || (bytes.len() as u64) < size;
+            (200, json!({ "path": p.display().to_string(), "text": shown, "cut_short": cut }))
+        }
+        "/write" => {
+            let p = match g.writable(&text("path"), home) {
+                Ok(p) => p,
+                Err(e) => return fail(403, e),
+            };
+            let content = text("content");
+            // Keep what was there, so that any change can be taken back.
+            let mut kept = String::new();
+            if p.is_file() {
+                let stamp = util::fmt_time(util::now_unix(), "%Y-%m-%d_%H-%M-%S", true);
+                let rel = p.strip_prefix("/").unwrap_or(&p);
+                let copy = home.join(".local/share/discovery/ai-changes").join(stamp).join(rel);
+                if let Some(parent) = copy.parent() {
+                    if fs::create_dir_all(parent).is_err() || fs::copy(&p, &copy).is_err() {
+                        return fail(500, "The file's earlier contents could not be kept safe first, so nothing was changed.".into());
+                    }
+                }
+                kept = copy.display().to_string();
+            }
+            match util::write_atomic(&p, content.as_bytes(), 0o644) {
+                Ok(()) => (200, json!({ "path": p.display().to_string(), "saved": true, "earlier_copy": kept })),
+                Err(e) => fail(500, format!("The file could not be saved: {e}")),
+            }
+        }
+        _ => fail(404, "No such action.".into()),
+    }
+}
+
+/// The description Open WebUI reads to learn what this service can do.
+pub fn openapi(edit: bool) -> Value {
+    let op = |id: &str, summary: &str, props: Value, required: Vec<&str>| {
+        json!({ "post": {
+            "operationId": id, "summary": summary,
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "properties": props, "required": required } } } },
+            "responses": { "200": { "description": "Result", "content": { "application/json": { "schema": { "type": "object" } } } } }
+        }})
+    };
+    let s = |d: &str| json!({ "type": "string", "description": d });
+    let mut paths = serde_json::Map::new();
+    paths.insert("/folders".into(), op("shared_folders", "List the folders on this computer the person has shared with you.", json!({}), vec![]));
+    paths.insert("/list".into(), op("list_folder", "List the files and folders inside a shared folder.", json!({ "folder": s("Full path of the folder. Leave empty for the shared folders themselves.") }), vec![]));
+    paths.insert(
+        "/search".into(),
+        op(
+            "search_files",
+            "Find files by name, and optionally by words inside text files.",
+            json!({ "query": s("Words to look for"), "folder": s("Only look in this folder (optional)"), "inside_files": { "type": "boolean", "description": "Also look inside text files" } }),
+            vec!["query"],
+        ),
+    );
+    paths.insert("/read".into(), op("read_file", "Read a text file from a shared folder.", json!({ "path": s("Full path of the file") }), vec!["path"]));
+    if edit {
+        paths.insert(
+            "/write".into(),
+            op("write_file", "Create a text file or replace its contents. The earlier contents are kept so the change can be undone.", json!({ "path": s("Full path of the file"), "content": s("The complete new contents") }), vec!["path", "content"]),
+        );
+    }
+    json!({
+        "openapi": "3.1.0",
+        "info": { "title": "Your files", "version": "1", "description": "Files in the folders the person chose to share on this computer." },
+        "servers": [{ "url": format!("http://127.0.0.1:{FILES_PORT}") }],
+        "paths": paths,
+        "components": { "securitySchemes": { "token": { "type": "http", "scheme": "bearer" } } },
+        "security": [{ "token": [] }]
+    })
+}
+
+fn respond(mut s: &TcpStream, status: u16, body: &Value) {
+    let text = body.to_string();
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        413 => "Payload Too Large",
+        _ => "Error",
+    };
+    let _ = write!(s, "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n{text}", text.len());
+}
+
+/// Constant-time comparison, so the token cannot be guessed a letter at a time.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn serve_one(stream: TcpStream, g: &Guard, home: &Path, token: &str) {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(15)));
+    let mut reader = BufReader::new(&stream);
+    let mut first = String::new();
+    if reader.read_line(&mut first).is_err() {
+        return;
+    }
+    let mut parts = first.split_whitespace();
+    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let path = target.split('?').next().unwrap_or("").to_string();
+    let (mut length, mut auth, mut host, mut origin) = (0usize, String::new(), String::new(), String::new());
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let v = v.trim();
+            match k.trim().to_ascii_lowercase().as_str() {
+                "content-length" => length = v.parse().unwrap_or(0),
+                "authorization" => auth = v.to_string(),
+                "host" => host = v.to_string(),
+                "origin" => origin = v.to_string(),
+                _ => {}
+            }
+        }
+    }
+    // Read the body before answering anything: closing the connection with
+    // unread data makes the caller's side lose the answer (a reset).
+    if length > MAX_BODY {
+        respond(&stream, 413, &json!({ "error": "That is too much to save in one go." }));
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let _ = std::io::copy(&mut reader.take(length as u64), &mut std::io::sink());
+        return;
+    }
+    let mut raw = vec![0u8; length];
+    if reader.read_exact(&mut raw).is_err() {
+        return;
+    }
+    // Only this computer, by its own name: a web page that tricks the browser
+    // into calling here arrives with another site's name and is turned away.
+    let host_only = host.split(':').next().unwrap_or("");
+    if !matches!(host_only, "127.0.0.1" | "localhost") || !(origin.is_empty() || origin.starts_with("http://127.0.0.1:") || origin.starts_with("http://localhost:")) {
+        return respond(&stream, 403, &json!({ "error": "Only this computer may ask." }));
+    }
+    if method == "GET" && path == "/openapi.json" {
+        return respond(&stream, 200, &openapi(g.edit));
+    }
+    if !same(auth.strip_prefix("Bearer ").unwrap_or(""), token) {
+        return respond(&stream, 401, &json!({ "error": "The secret token is missing or wrong." }));
+    }
+    if method != "POST" {
+        return respond(&stream, 404, &json!({ "error": "No such action." }));
+    }
+    let body: Value = if raw.is_empty() { json!({}) } else { serde_json::from_slice(&raw).unwrap_or(json!({})) };
+    let (status, answer) = handle(g, home, &path, &body);
+    respond(&stream, status, &answer);
+}
+
+/// Run the service until stopped.
+pub fn serve(home: &Path, port: u16, token: &str) -> Result<()> {
+    // Nothing to offer yet: wait quietly (so the service does not restart in
+    // a loop) until file access is switched on, then start answering.
+    while !Settings::for_user(home).files {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    for stream in listener.incoming().flatten() {
+        // The guard is rebuilt per request so that changed settings apply without a restart.
+        let g = Guard::new(&Settings::for_user(home), home);
+        let (home, token) = (home.to_path_buf(), token.to_string());
+        std::thread::spawn(move || serve_one(stream, &g, &home, &token));
+    }
+    Ok(())
+}
+
+/// A long random token, from the kernel.
+pub fn new_token() -> String {
+    let mut bytes = [0u8; 32];
+    if let Ok(mut f) = fs::File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut bytes);
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Make sure this account has its token and the settings file Open WebUI
+/// starts with. Returns the token. Run before either service starts.
+pub fn prepare(home: &Path) -> Result<String> {
+    let dir = home.join(".config/discovery");
+    fs::create_dir_all(&dir)?;
+    let token_file = dir.join("ai-files.token");
+    let token = match fs::read_to_string(&token_file) {
+        Ok(t) if t.trim().len() >= 32 => t.trim().to_string(),
+        _ => {
+            let t = new_token();
+            util::write_atomic(&token_file, t.as_bytes(), 0o600)?;
+            t
+        }
+    };
+    let s = Settings::for_user(home);
+    util::write_atomic(&dir.join("ai-webui.env"), webui_env(&s, home, &token).as_bytes(), 0o600)?;
+    Ok(token)
+}
+
+/// The environment Open WebUI starts with. It reads these the first time it
+/// runs; after that its own settings pages take over.
+pub fn webui_env(s: &Settings, home: &Path, token: &str) -> String {
+    let mut out = format!(
+        "DATA_DIR={}/.local/share/open-webui\nOLLAMA_BASE_URL=http://127.0.0.1:11434\nENABLE_OPENAI_API=False\nPORT={WEBUI_PORT}\nSCARF_NO_ANALYTICS=true\nDO_NOT_TRACK=true\nANONYMIZED_TELEMETRY=false\n",
+        home.display()
+    );
+    if s.voice {
+        // Speech to text with Whisper and spoken replies, both on this computer.
+        out.push_str("WHISPER_MODEL=base\nAUDIO_TTS_ENGINE=transformers\n");
+    }
+    if s.files {
+        let conn = json!([{
+            "url": format!("http://127.0.0.1:{FILES_PORT}"), "path": "openapi.json", "auth_type": "bearer", "key": token,
+            "config": { "enable": true, "access_control": null },
+            "info": { "name": "Your files", "description": "Files in the folders you chose to share" }
+        }]);
+        // Single quotes keep the double quotes inside for systemd's settings-file reader.
+        out.push_str(&format!("TOOL_SERVER_CONNECTIONS='{conn}'\n"));
+    }
+    out
+}
+
+/// What the graphics memory found is good for, in plain words.
+pub fn vram_words(mb: u64) -> &'static str {
+    match mb {
+        0 => "It will show which models fit when you pick one.",
+        1..=5_000 => "This computer's graphics memory suits small models.",
+        5_001..=13_000 => "This computer's graphics memory is enough for mid-size models.",
+        _ => "This computer's graphics memory is enough for large models.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn scratch(name: &str) -> PathBuf {
+        let t = std::env::temp_dir().join(format!("discovery-ai-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        for d in ["Documents/Taxes", "Documents/Private", "Pictures", "Downloads", ".ssh", "Documents/.hidden"] {
+            fs::create_dir_all(t.join(d)).unwrap();
+        }
+        fs::write(t.join("Documents/notes.txt"), "Buy cat food\nCall the vet about Juniper\n").unwrap();
+        fs::write(t.join("Documents/Taxes/2025.txt"), "refund expected").unwrap();
+        fs::write(t.join("Documents/Private/diary.txt"), "secret").unwrap();
+        fs::write(t.join("Documents/.hidden/key"), "secret").unwrap();
+        fs::write(t.join("Downloads/installer.txt"), "not shared").unwrap();
+        fs::write(t.join(".ssh/id_ed25519"), "PRIVATE KEY").unwrap();
+        fs::write(t.join("Pictures/cat.jpg"), [0xFFu8, 0xD8, 0, 0, 1, 2, 3]).unwrap();
+        symlink(t.join(".ssh/id_ed25519"), t.join("Documents/link-to-key")).unwrap();
+        symlink(t.join("Downloads"), t.join("Documents/link-to-downloads")).unwrap();
+        t
+    }
+
+    fn settings(edit: bool) -> Settings {
+        Settings { folders: vec!["Documents".into(), "Pictures".into()], edit, never: vec!["Documents/Private".into()], ..Default::default() }
+    }
+
+    #[test]
+    fn only_shared_folders_can_be_read() {
+        let home = scratch("read");
+        let g = Guard::new(&settings(false), &home);
+        let ask = |path: &str, body: Value| handle(&g, &home, path, &body);
+        let docs = home.join("Documents").display().to_string();
+        let (st, v) = ask("/read", json!({ "path": format!("{docs}/notes.txt") }));
+        assert_eq!(st, 200);
+        assert!(v["text"].as_str().unwrap().contains("Juniper"));
+        // Relative to the home folder works too.
+        assert_eq!(ask("/read", json!({ "path": "Documents/Taxes/2025.txt" })).0, 200);
+        // Everything else is refused: other folders, hidden things, the off-limits folder,
+        // links that lead out, and climbing out with "..".
+        for bad in [
+            format!("{}/Downloads/installer.txt", home.display()),
+            format!("{}/.ssh/id_ed25519", home.display()),
+            format!("{docs}/Private/diary.txt"),
+            format!("{docs}/.hidden/key"),
+            format!("{docs}/link-to-key"),
+            format!("{docs}/link-to-downloads/installer.txt"),
+            format!("{docs}/../.ssh/id_ed25519"),
+            "/etc/passwd".to_string(),
+        ] {
+            let (st, v) = ask("/read", json!({ "path": bad }));
+            assert_eq!(st, 403, "{bad}: {v}");
+        }
+        // A picture is recognised as not being text.
+        let (st, v) = ask("/read", json!({ "path": "Pictures/cat.jpg" }));
+        assert_eq!(st, 200);
+        assert!(v.get("text").is_none() && v["note"].as_str().unwrap().contains("not a text file"));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn listing_and_searching_stay_inside() {
+        let home = scratch("list");
+        let g = Guard::new(&settings(false), &home);
+        let ask = |path: &str, body: Value| handle(&g, &home, path, &body);
+        let (_, v) = ask("/list", json!({}));
+        assert_eq!(v["entries"].as_array().unwrap().len(), 2);
+        let (_, v) = ask("/list", json!({ "folder": "Documents" }));
+        let names: Vec<String> = v["entries"].as_array().unwrap().iter().map(|e| e["path"].as_str().unwrap().rsplit('/').next().unwrap().to_string()).collect();
+        assert!(names.contains(&"notes.txt".to_string()) && names.contains(&"Taxes".to_string()));
+        assert!(!names.contains(&"Private".to_string()) && !names.contains(&".hidden".to_string()), "{names:?}");
+        assert_eq!(ask("/list", json!({ "folder": "Downloads" })).0, 403);
+        let (_, v) = ask("/search", json!({ "query": "2025" }));
+        assert_eq!(v["matches"].as_array().unwrap().len(), 1);
+        let (_, v) = ask("/search", json!({ "query": "vet juniper", "inside_files": true }));
+        assert_eq!(v["matches"][0]["line"], "Call the vet about Juniper");
+        // Nothing from the off-limits folder, hidden folders, or through links.
+        for q in ["diary", "key", "installer", "secret"] {
+            let (_, v) = ask("/search", json!({ "query": q, "inside_files": true }));
+            assert!(v["matches"].as_array().unwrap().is_empty(), "{q}: {v}");
+        }
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn changing_files_needs_permission_and_keeps_a_copy() {
+        let home = scratch("write");
+        let read_only = Guard::new(&settings(false), &home);
+        let (st, _) = handle(&read_only, &home, "/write", &json!({ "path": "Documents/notes.txt", "content": "x" }));
+        assert_eq!(st, 403);
+        assert!(fs::read_to_string(home.join("Documents/notes.txt")).unwrap().contains("Juniper"));
+        assert!(openapi(false)["paths"].get("/write").is_none() && openapi(true)["paths"].get("/write").is_some());
+
+        let g = Guard::new(&settings(true), &home);
+        let (st, v) = handle(&g, &home, "/write", &json!({ "path": "Documents/notes.txt", "content": "New list" }));
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(fs::read_to_string(home.join("Documents/notes.txt")).unwrap(), "New list");
+        let kept = v["earlier_copy"].as_str().unwrap();
+        assert!(fs::read_to_string(kept).unwrap().contains("Juniper"), "the earlier contents are kept");
+        assert_eq!(handle(&g, &home, "/write", &json!({ "path": "Documents/new.txt", "content": "hello" })).0, 200);
+        for bad in ["Downloads/x.txt", ".bashrc", "Documents/.hidden/x", "Documents/Private/x.txt", "Documents/link-to-key", "Documents/link-to-downloads/x.txt", "Documents/../.bashrc", "Documents/nowhere/x.txt"] {
+            let (st, v) = handle(&g, &home, "/write", &json!({ "path": bad, "content": "x" }));
+            assert_eq!(st, 403, "{bad}: {v}");
+        }
+        assert_eq!(fs::read_to_string(home.join(".ssh/id_ed25519")).unwrap(), "PRIVATE KEY");
+        assert!(!home.join("Downloads/x.txt").exists() && !home.join(".bashrc").exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_service_needs_the_token_and_a_local_caller() {
+        let home = scratch("serve");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let h = home.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let g = Guard::new(&settings(false), &h);
+                serve_one(stream, &g, &h, "sesame-sesame-sesame-sesame-sesame");
+            }
+        });
+        let ask = |head: &str, body: &str| {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(s, "{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).unwrap();
+            out
+        };
+        let body = r#"{"path":"Documents/notes.txt"}"#;
+        let good = ask("POST /read HTTP/1.1\r\nHost: 127.0.0.1:8087\r\nAuthorization: Bearer sesame-sesame-sesame-sesame-sesame", body);
+        assert!(good.starts_with("HTTP/1.1 200") && good.contains("Juniper"), "{good}");
+        assert!(ask("POST /read HTTP/1.1\r\nHost: 127.0.0.1:8087", body).starts_with("HTTP/1.1 401"));
+        assert!(ask("POST /read HTTP/1.1\r\nHost: 127.0.0.1:8087\r\nAuthorization: Bearer wrong", body).starts_with("HTTP/1.1 401"));
+        // A web page elsewhere that reaches this port through the browser is refused even with the token.
+        assert!(ask("POST /read HTTP/1.1\r\nHost: evil.example\r\nAuthorization: Bearer sesame-sesame-sesame-sesame-sesame", body).starts_with("HTTP/1.1 403"));
+        assert!(ask("POST /read HTTP/1.1\r\nHost: 127.0.0.1:8087\r\nOrigin: https://evil.example\r\nAuthorization: Bearer sesame-sesame-sesame-sesame-sesame", body).starts_with("HTTP/1.1 403"));
+        let api = ask("GET /openapi.json HTTP/1.1\r\nHost: localhost:8087", "");
+        assert!(api.contains("read_file") && !api.contains("write_file"));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn first_run_settings() {
+        let home = scratch("prepare");
+        let token = prepare(&home).unwrap();
+        assert_eq!(token.len(), 64);
+        assert_eq!(prepare(&home).unwrap(), token, "the token is made once");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(home.join(".config/discovery/ai-files.token")).unwrap().permissions().mode() & 0o777, 0o600);
+        let env = fs::read_to_string(home.join(".config/discovery/ai-webui.env")).unwrap();
+        assert!(env.contains("OLLAMA_BASE_URL=http://127.0.0.1:11434") && env.contains(&token) && env.contains("AUDIO_TTS_ENGINE=transformers"));
+        let quiet = Settings { voice: false, files: false, ..Default::default() };
+        let env = webui_env(&quiet, &home, &token);
+        assert!(!env.contains("TOOL_SERVER") && !env.contains("AUDIO_TTS"));
+        assert_eq!(vram_words(8_000), "This computer's graphics memory is enough for mid-size models.");
+        let _ = fs::remove_dir_all(&home);
+    }
+}

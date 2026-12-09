@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Noting the settings after this change...
+When = PostTransaction
+Exec = /usr/bin/discovery guard --after

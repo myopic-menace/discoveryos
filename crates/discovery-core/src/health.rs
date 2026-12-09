@@ -1,0 +1,352 @@
+//! The health check in plain words. `discovery doctor` works out each line;
+//! a system service saves the result where Ground Control can read it
+//! without a password.
+
+use crate::layout::Layout;
+use crate::util::{self, Result};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    /// All good (green).
+    Good,
+    /// Worth knowing, nothing is broken (amber).
+    Note,
+    /// Needs attention (red).
+    Problem,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Check {
+    pub level: Level,
+    /// One plain sentence: "Updates are working".
+    pub title: String,
+    /// What it means, or what to do. May be empty.
+    #[serde(default)]
+    pub detail: String,
+    /// A fix that `discovery fix NAME` can apply, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+}
+
+impl Check {
+    pub fn good(title: impl Into<String>) -> Check {
+        Check { level: Level::Good, title: title.into(), detail: String::new(), fix: None }
+    }
+    pub fn note(title: impl Into<String>, detail: impl Into<String>) -> Check {
+        Check { level: Level::Note, title: title.into(), detail: detail.into(), fix: None }
+    }
+    pub fn problem(title: impl Into<String>, detail: impl Into<String>) -> Check {
+        Check { level: Level::Problem, title: title.into(), detail: detail.into(), fix: None }
+    }
+    pub fn with_fix(mut self, name: &str) -> Check {
+        self.fix = Some(name.to_string());
+        self
+    }
+    /// Good or problem depending on `ok`.
+    pub fn either(ok: bool, good: impl Into<String>, bad: impl Into<String>, detail: impl Into<String>) -> Check {
+        if ok { Check::good(good) } else { Check::problem(bad, detail) }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Report {
+    /// Seconds since 1970 when the check ran.
+    pub when: i64,
+    pub checks: Vec<Check>,
+}
+
+impl Report {
+    pub fn file(l: &Layout) -> PathBuf {
+        l.state.join("health.json")
+    }
+    pub fn load(l: &Layout) -> Option<Report> {
+        util::read_opt(&Self::file(l)).and_then(|t| serde_json::from_str(&t).ok())
+    }
+    /// Saved readable by everyone: it holds nothing private.
+    pub fn save(&self, l: &Layout) -> Result<()> {
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        util::write_atomic(&Self::file(l), text.as_bytes(), 0o644)
+    }
+    pub fn worst(&self) -> Level {
+        if self.checks.iter().any(|c| c.level == Level::Problem) {
+            Level::Problem
+        } else if self.checks.iter().any(|c| c.level == Level::Note) {
+            Level::Note
+        } else {
+            Level::Good
+        }
+    }
+    pub fn problems(&self) -> usize {
+        self.checks.iter().filter(|c| c.level == Level::Problem).count()
+    }
+}
+
+// ------------------------------------------------------------------ fixes
+
+/// The fixes `discovery fix` knows: (name, what it does, how to undo it).
+pub const FIXES: &[(&str, &str, &str)] = &[
+    (
+        "usb-wait",
+        "Use plain USB storage mode for the system drive, so the unlock screen no longer waits 30 seconds, and rebuild the startup image (about a minute).",
+        "sudo discovery fix usb-wait --undo",
+    ),
+    (
+        "boot-entry",
+        "Put the \"DiscoveryOS\" entry back in the computer's startup menu.",
+        "Nothing to undo: it only adds the entry.",
+    ),
+    (
+        "desktop-session",
+        "Sign in to the desktop through Discovery's own sign-in rules, so the system knows it is a desktop (the Lock Screen button and automatic locking then work). Takes effect at the next restart.",
+        "sudo discovery sign-in-once off (then on again) puts the sign-in settings back as they were.",
+    ),
+    (
+        "app-store",
+        "Repair the app store's downloaded files (flatpak repair), bring its apps up to date, and try the apps that could not be set up again.",
+        "Nothing to undo: it only checks and repairs the store's files.",
+    ),
+    (
+        "android-store",
+        "Swap Android's microG for its small bundle, which takes Google Play Store, Aurora Droid and Aurora Services out of your apps (microG keeps working). Android restarts.",
+        "Nothing to undo: microG stays, only the extra apps go.",
+    ),
+    (
+        "steam-twice",
+        "Remove the store (Flatpak) copy of Steam and keep the system one, which Game Mode, the frame-rate overlay and the Steam Controller are set up for. Its saved data stays in ~/.var/app/com.valvesoftware.Steam.",
+        "sudo discovery fix steam-twice --undo installs the store copy again.",
+    ),
+    (
+        "mouse",
+        "Reconnect a Bluetooth mouse that arrived without its maker's ids (a Bluetooth bug on the first connection after pairing), so Solaar sees it, then start Solaar over and put your mouse buttons back. Run it as yourself, without sudo.",
+        "Nothing to undo: it only reconnects the mouse.",
+    ),
+    (
+        "sleep",
+        "For a laptop that doesn't wake from sleep: turn off Discovery's idle power for internal chips (from the next restart), then look for a firmware (BIOS) update and fetch it (the charger must be plugged in; it installs at the next restart).",
+        "sudo discovery fix sleep --undo turns the idle power for internal chips back on. A firmware update stays.",
+    ),
+    (
+        "drive-names",
+        "Name the system drive \"DiscoveryOS\" as new installs do (it was \"Discovery OS\" or \"discovery\"). Repair mode then needs a USB stick from build 4.2 or later.",
+        "sudo discovery fix drive-names --undo",
+    ),
+];
+
+/// The store copy of Steam: (whether it is installed for everyone, the
+/// accounts that installed it for themselves). Used when the system Steam
+/// (the Games use case) is there too, so the app drawer shows two Steams.
+pub const STEAM_FLATPAK: &str = "com.valvesoftware.Steam";
+
+pub fn steam_flatpaks(root: &std::path::Path) -> (bool, Vec<String>) {
+    let system = root.join("var/lib/flatpak/app").join(STEAM_FLATPAK).is_dir();
+    let mut users = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(root.join("home")) {
+        for e in rd.flatten() {
+            if e.path().join(".local/share/flatpak/app").join(STEAM_FLATPAK).is_dir() {
+                users.push(e.file_name().to_string_lossy().to_string());
+            }
+        }
+    }
+    users.sort();
+    (system, users)
+}
+
+/// One session as logind lists it: (user, class, type).
+pub type Session = (String, String, String);
+
+/// People whose desktop is running but registered as a text console (or
+/// not at all), which leaves the Lock Screen button and automatic locking
+/// with nothing to lock. `desktop_users` are the owners of a running
+/// desktop (cosmic-comp), the sign-in screen's own account left out.
+pub fn desktops_registered_wrong(sessions: &[Session], desktop_users: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for u in desktop_users {
+        if u == "cosmic-greeter" || u == "greeter" || out.contains(u) {
+            continue;
+        }
+        let graphical = sessions.iter().any(|(su, class, ty)| su == u && class == "user" && (ty == "wayland" || ty == "x11"));
+        if !graphical {
+            out.push(u.clone());
+        }
+    }
+    out
+}
+
+/// Where an override switches off Discovery's idle power for internal chips
+/// (91-discovery-pci-pm.rules); `discovery fix sleep` writes it (5.30).
+pub const PCI_PM_OFF: &str = "etc/udev/rules.d/91-discovery-pci-pm.rules";
+
+/// True when the previous start ended while the computer was asleep: in the
+/// end of its journal, the last "Performing sleep operation" has no line after
+/// it saying that the computer woke up (or that sleep failed). That is a
+/// laptop that hung in sleep and was switched off by holding the power button.
+pub fn missed_wake(journal_tail: &str) -> bool {
+    let lines: Vec<&str> = journal_tail.lines().collect();
+    let Some(at) = lines.iter().rposition(|l| l.contains("Performing sleep operation")) else { return false };
+    !lines[at + 1..].iter().any(|l| {
+        l.contains("returned from sleep")
+            || l.contains("System resumed")
+            || l.contains("Failed to put system to sleep")
+            || l.contains("PM: suspend exit")
+            || l.contains("System is powering down")
+            || l.contains("System is rebooting")
+    })
+}
+
+/// Firmware known to hang in sleep on Linux: the Framework Laptop 13 Pro
+/// (Intel Core Ultra Series 3) before BIOS 03.04, whose sleep fixes owners
+/// report (Framework community and issue tracker, 2026).
+pub fn sleep_firmware_old(vendor: &str, product: &str, bios: &str) -> bool {
+    if !vendor.contains("Framework") || !product.contains("13 Pro") {
+        return false;
+    }
+    let mut parts = bios.trim().split('.').map(|p| p.trim().parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) < (3, 4),
+        _ => false,
+    }
+}
+
+pub fn fix_about(name: &str) -> Option<(&'static str, &'static str)> {
+    FIXES.iter().find(|(n, _, _)| *n == name).map(|(_, what, undo)| (*what, *undo))
+}
+
+/// Where the USB storage setting for the system drive is kept.
+pub const USB_QUIRK_FILE: &str = "etc/modprobe.d/discovery-usb-drive.conf";
+
+/// The modprobe line that makes one USB drive use plain storage mode.
+pub fn usb_quirk_conf(id: &str, by: &str) -> String {
+    format!("# Written by {by}: the system drive is on USB and\n# uses plain USB storage mode (some drives hang for 30 seconds in UAS mode).\noptions usb-storage quirks={id}:u\n")
+}
+
+/// True when a modprobe setting already covers this vendor:product.
+pub fn quirk_covers(conf: &str, id: &str) -> bool {
+    conf.lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#') && l.contains("usb-storage") && l.contains("quirks="))
+        .any(|l| l.split("quirks=").nth(1).map(|q| q.split([',', ' ']).any(|e| e.to_lowercase().starts_with(&format!("{}:", id.to_lowercase())))).unwrap_or(false))
+}
+
+/// The USB vendor:product of the drive that holds the given block device
+/// (a partition or a whole disk, such as "nvme0n1p2" or "sda2"), if it is on USB.
+pub fn usb_id_of(dev: &str) -> Option<String> {
+    let name = std::path::Path::new(dev).file_name()?.to_str()?;
+    let part_sys = std::fs::canonicalize(format!("/sys/class/block/{name}")).ok()?;
+    let disk_sys = if part_sys.join("device").exists() { part_sys } else { part_sys.parent()?.to_path_buf() };
+    let mut p = std::fs::canonicalize(disk_sys.join("device")).ok()?;
+    loop {
+        if let (Ok(v), Ok(d)) = (std::fs::read_to_string(p.join("idVendor")), std::fs::read_to_string(p.join("idProduct"))) {
+            return Some(format!("{}:{}", v.trim(), d.trim()));
+        }
+        if !p.pop() || p.as_os_str() == "/" {
+            return None;
+        }
+    }
+}
+
+/// The block device the system lives on: under the drive lock when there is one.
+pub fn system_device() -> Option<String> {
+    if let Ok(o) = util::run(&["cryptsetup", "status", "discovery"]) {
+        if let Some(d) = o.out.lines().find_map(|l| l.trim().strip_prefix("device:").map(|d| d.trim().to_string())) {
+            return Some(d);
+        }
+    }
+    let o = util::run(&["findmnt", "-no", "SOURCE", "/"]).ok()?;
+    let src = o.out.trim().split('[').next().unwrap_or("").to_string();
+    // /dev/mapper/discovery → its backing partition.
+    if src.starts_with("/dev/mapper/") {
+        let dm = std::fs::canonicalize(&src).ok()?;
+        let slaves = std::fs::read_dir(format!("/sys/class/block/{}/slaves", dm.file_name()?.to_str()?)).ok()?;
+        return slaves.flatten().next().map(|e| format!("/dev/{}", e.file_name().to_string_lossy()));
+    }
+    (!src.is_empty()).then_some(src)
+}
+
+/// True when the firmware's startup menu has an entry named "DiscoveryOS"
+/// (or "Discovery OS", as installs before 5.33 named it).
+/// None when it cannot be read (not started in UEFI mode, or no efibootmgr).
+pub fn has_boot_entry(efibootmgr_out: &str) -> bool {
+    efibootmgr_out.lines().any(|l| l.starts_with("Boot") && (l.contains("DiscoveryOS") || l.contains("Discovery OS")))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn desktop_registered_as_console() {
+        let s = |u: &str, c: &str, t: &str| (u.to_string(), c.to_string(), t.to_string());
+        let users = vec!["cosmic-greeter".to_string(), "al".to_string()];
+        // One 5.4 laptop: the desktop came up as a text console.
+        let bad = vec![s("al", "user", "tty"), s("al", "manager", "unspecified")];
+        assert_eq!(desktops_registered_wrong(&bad, &users), vec!["al".to_string()]);
+        let good = vec![s("al", "user", "wayland"), s("al", "user", "tty"), s("al", "manager", "unspecified")];
+        assert!(desktops_registered_wrong(&good, &users).is_empty());
+        assert!(desktops_registered_wrong(&bad, &["cosmic-greeter".to_string()]).is_empty());
+    }
+
+    use super::*;
+
+    #[test]
+    fn quirk_is_recognised() {
+        let conf = usb_quirk_conf("32ac:0005", "the DiscoveryOS installer");
+        assert!(quirk_covers(&conf, "32ac:0005"));
+        assert!(quirk_covers(&conf, "32AC:0005"));
+        assert!(!quirk_covers(&conf, "1234:5678"));
+        assert!(quirk_covers("options usb-storage quirks=1111:2222:u,32ac:0005:u\n", "32ac:0005"));
+        assert!(!quirk_covers("# options usb-storage quirks=32ac:0005:u\n", "32ac:0005"));
+    }
+
+    #[test]
+    fn boot_entry_is_found() {
+        let out = "BootCurrent: 0001\nBootOrder: 0001,0000\nBoot0000* Fedora\tHD(1,GPT)\nBoot0001* DiscoveryOS\tHD(1,GPT)\n";
+        assert!(has_boot_entry(out));
+        assert!(has_boot_entry("Boot0001* Discovery OS\tHD(1,GPT)\n"));
+        assert!(!has_boot_entry("BootCurrent: 0000\nBoot0000* Fedora\n"));
+    }
+
+    #[test]
+    fn report_round_trips() {
+        let r = Report { when: 1, checks: vec![Check::good("Updates are working"), Check::problem("x", "y").with_fix("usb-wait")] };
+        let back: Report = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(back.worst(), Level::Problem);
+        assert_eq!(back.checks[1].fix.as_deref(), Some("usb-wait"));
+        assert!(fix_about("usb-wait").is_some() && fix_about("nope").is_none());
+    }
+
+    #[test]
+    fn steam_twice_is_found() {
+        let root = std::env::temp_dir().join(format!("disc-steam-{}", std::process::id()));
+        assert_eq!(steam_flatpaks(&root), (false, vec![]));
+        std::fs::create_dir_all(root.join("var/lib/flatpak/app/com.valvesoftware.Steam")).unwrap();
+        std::fs::create_dir_all(root.join("home/al/.local/share/flatpak/app/com.valvesoftware.Steam")).unwrap();
+        assert_eq!(steam_flatpaks(&root), (true, vec!["al".to_string()]));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missed_wake_reads_the_end_of_a_start() {
+        let hung = "Dec 07 16:51:07 systemd-sleep[19511]: Successfully froze unit 'user.slice'.\nDec 07 16:51:07 systemd-sleep[19511]: Performing sleep operation 'suspend'...\nDec 07 16:51:07 kernel: PM: suspend entry (s2idle)\n";
+        assert!(missed_wake(hung));
+        let woke = format!("{hung}Dec 07 17:30:00 kernel: PM: suspend exit\nDec 07 17:30:01 systemd-sleep[19511]: System returned from sleep operation 'suspend'.\n");
+        assert!(!missed_wake(&woke));
+        let woke_then_slept = format!("{woke}Dec 07 18:00:00 systemd-sleep[2]: Performing sleep operation 'suspend'...\n");
+        assert!(missed_wake(&woke_then_slept));
+        assert!(!missed_wake("Dec 07 systemd[1]: Reached target Power-Off.\n"));
+        assert!(!missed_wake(""));
+        assert!(!missed_wake("systemd-sleep[1]: Performing sleep operation 'suspend'...\nsystemd-sleep[1]: Failed to put system to sleep. System resumed again: Device or resource busy\n"));
+    }
+
+    #[test]
+    fn sleep_firmware_old_knows_the_framework_13_pro() {
+        let p = "Laptop 13 Pro (Intel Core Ultra Series 3)";
+        assert!(sleep_firmware_old("Framework", p, "03.02"));
+        assert!(sleep_firmware_old("Framework", p, "03.02\n"));
+        assert!(!sleep_firmware_old("Framework", p, "03.04"));
+        assert!(!sleep_firmware_old("Framework", p, "03.10"));
+        assert!(!sleep_firmware_old("Framework", "Laptop 13 (AMD Ryzen 7040Series)", "03.02"));
+        assert!(!sleep_firmware_old("LENOVO", p, "03.02"));
+        assert!(!sleep_firmware_old("Framework", p, "unknown"));
+    }
+}

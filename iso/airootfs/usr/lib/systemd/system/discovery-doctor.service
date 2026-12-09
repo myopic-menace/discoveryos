@@ -1,0 +1,10 @@
+[Unit]
+Description=DiscoveryOS: health check for Ground Control
+ConditionPathExists=/etc/discovery/version
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery doctor --save
+Nice=10
+IOSchedulingClass=idle

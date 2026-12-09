@@ -1,0 +1,16 @@
+[Unit]
+Description=DiscoveryOS: check that this version started properly
+Documentation=man:systemd-bless-boot.service(8)
+# Only runs while the boot loader is still counting attempts for a new version.
+# If it fails, the attempt is not marked good; after three, the previous version starts.
+After=display-manager.service
+Before=boot-complete.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/discovery health
+TimeoutStartSec=300
+
+[Install]
+RequiredBy=boot-complete.target

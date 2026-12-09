@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=DiscoveryOS: Orbit
+Description=A ring on a dark sky. Each key pressed adds a dot around the ring.
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/discovery-orbit
+ScriptFile=/usr/share/plymouth/themes/discovery-orbit/discovery-orbit.script

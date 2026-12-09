@@ -1,0 +1,192 @@
+//! Secure Boot with the owner's own keys, and unlocking the drive with a PIN
+//! held by the computer's security chip (TPM). The signing itself is done by
+//! `sbctl`; this module decides what to sign and when.
+
+use crate::deploy;
+use crate::layout::Layout;
+use crate::util::{self, Context, Result};
+use crate::bail;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const EFI_GLOBAL: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
+/// Programs inside a system version that the boot loader or firmware updater
+/// install from. A copy named "<file>.signed" is used when it exists.
+const LOADER_COPIES: [&str; 2] = ["usr/lib/systemd/boot/efi/systemd-bootx64.efi", "usr/lib/fwupd/efi/fwupdx64.efi"];
+/// The boot loader's places on the boot partition.
+const LOADERS_ON_ESP: [&str; 2] = ["EFI/systemd/systemd-bootx64.efi", "EFI/BOOT/BOOTX64.EFI"];
+
+fn sbctl() -> String {
+    std::env::var("DISCOVERY_SBCTL").unwrap_or_else(|_| "sbctl".to_string())
+}
+
+pub fn keys_dir() -> PathBuf {
+    std::env::var_os("DISCOVERY_SBKEYS").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/lib/sbctl/keys"))
+}
+
+/// True once this computer has its own Secure Boot keys. From then on every
+/// startup image is signed.
+pub fn keys_exist() -> bool {
+    keys_dir().join("db/db.key").is_file()
+}
+
+/// The value of an on/off firmware setting: four attribute bytes, then one data byte.
+pub fn efi_flag(bytes: &[u8]) -> Option<bool> {
+    bytes.get(4).map(|b| *b == 1)
+}
+
+fn efi_var(name: &str) -> Option<bool> {
+    fs::read(format!("/sys/firmware/efi/efivars/{name}-{EFI_GLOBAL}")).ok().and_then(|b| efi_flag(&b))
+}
+
+/// The firmware accepts new Secure Boot keys only in "setup mode".
+pub fn setup_mode() -> Option<bool> {
+    efi_var("SetupMode")
+}
+
+pub fn secure_boot_on() -> Option<bool> {
+    efi_var("SecureBoot")
+}
+
+pub fn sign(file: &Path) -> Result<()> {
+    util::run_ok(&[&sbctl(), "sign", util::path_str(file)]).map(|_| ())
+}
+
+/// Make signed copies of the boot loader and firmware updater inside one
+/// system version. Missing files are skipped; failures are only logged,
+/// because the copy already on the boot partition keeps working.
+pub fn sign_loader_copies(root: &Path) {
+    for rel in LOADER_COPIES {
+        let src = root.join(rel);
+        if !src.is_file() {
+            continue;
+        }
+        let out = PathBuf::from(format!("{}.signed", src.display()));
+        if let Err(e) = util::run_ok(&[&sbctl(), "sign", "-o", util::path_str(&out), util::path_str(&src)]) {
+            util::log(&format!("could not make a signed copy of /{rel}: {e}"));
+        }
+    }
+}
+
+/// Every file on the boot partition that the firmware starts or may start.
+pub fn boot_files(l: &Layout) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = LOADERS_ON_ESP.iter().map(|r| l.esp.join(r)).filter(|p| p.is_file()).collect();
+    v.extend(deploy::entries(l).into_iter().map(|e| e.file));
+    v
+}
+
+/// Sign everything that takes part in starting the computer.
+pub fn sign_everything(l: &Layout) -> Result<usize> {
+    let files = boot_files(l);
+    // Nothing to sign means the boot partition is not what it should be;
+    // saying "all signed" (or handing keys to the firmware) would be wrong.
+    if !LOADERS_ON_ESP.iter().any(|r| l.esp.join(r).is_file()) {
+        bail!("the boot loader was not found on the boot partition, so nothing was signed. 'sudo discovery fix boot-entry' puts it back");
+    }
+    if deploy::entries(l).iter().all(|e| e.staged) {
+        bail!("no startup image was found on the boot partition, so nothing was signed");
+    }
+    for f in &files {
+        sign(f).ctx("a startup file could not be signed")?;
+    }
+    for id in deploy::list_ids(l) {
+        sign_loader_copies(&l.version_root(&id));
+    }
+    Ok(files.len())
+}
+
+/// Startup files that are not signed with this computer's keys.
+pub fn unsigned(l: &Layout) -> Vec<PathBuf> {
+    let mut bad = Vec::new();
+    for f in boot_files(l) {
+        let ok = util::run(&[&sbctl(), "verify", util::path_str(&f)])
+            .map(|o| o.code == 0 && !format!("{}{}", o.out, o.err).contains("is not signed"))
+            .unwrap_or(false);
+        if !ok {
+            bad.push(f);
+        }
+    }
+    bad
+}
+
+/// Create this computer's keys (once), give them to the firmware together
+/// with Microsoft's, and sign everything. The firmware must be in setup mode.
+pub fn enroll(l: &Layout, say: &mut dyn FnMut(&str)) -> Result<usize> {
+    if setup_mode() != Some(true) {
+        bail!("the computer's firmware is not in Secure Boot setup mode");
+    }
+    if !keys_exist() {
+        say("Creating this computer's Secure Boot keys");
+        util::run_ok(&[&sbctl(), "create-keys"]).ctx("the keys could not be created")?;
+    }
+    // Some firmware marks its key storage read-only until told otherwise.
+    if let Ok(rd) = fs::read_dir("/sys/firmware/efi/efivars") {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if ["PK-", "KEK-", "db-"].iter().any(|p| name.starts_with(p)) {
+                let _ = util::run(&["chattr", "-i", util::path_str(&e.path())]);
+            }
+        }
+    }
+    // Sign first: once the firmware has the keys it may refuse anything
+    // unsigned, so a failed signature must stop the work before that.
+    say("Signing the startup files");
+    let n = sign_everything(l)?;
+    say("Giving the keys to the firmware (with Microsoft's, which some graphics cards and docks need)");
+    util::run_ok(&[&sbctl(), "enroll-keys", "-m"]).ctx("the firmware did not accept the keys")?;
+    Ok(n)
+}
+
+// ------------------------------------------------------------------ PIN unlock
+
+/// A version 2 security chip is needed for PIN unlock.
+pub fn tpm_present() -> bool {
+    fs::read_to_string("/sys/class/tpm/tpm0/tpm_version_major").map(|s| s.trim() == "2").unwrap_or(false)
+}
+
+/// The locked drive section, found from the startup settings.
+pub fn locked_device(cmdline: &str) -> Option<String> {
+    cmdline
+        .split_whitespace()
+        .find_map(|t| t.strip_prefix("rd.luks.name="))
+        .and_then(|rest| rest.split('=').next())
+        .map(|uuid| format!("/dev/disk/by-uuid/{uuid}"))
+}
+
+/// Add a PIN, kept by the security chip, as a second way to unlock the
+/// drive. The password keeps working. Tied to the Secure Boot state, so a
+/// tampered startup makes the chip refuse and the password is asked for.
+pub fn enroll_pin(device: &str, password: &str, pin: &str) -> Result<()> {
+    let o = util::run_env(
+        &["systemd-cryptenroll", "--wipe-slot=tpm2", "--tpm2-device=auto", "--tpm2-with-pin=yes", "--tpm2-pcrs=7", device],
+        &[("PASSWORD", password), ("NEWPIN", pin)],
+        None,
+    )?;
+    if o.code != 0 {
+        bail!("the PIN could not be set up: {}", o.err.trim().lines().last().unwrap_or("unknown reason"));
+    }
+    Ok(())
+}
+
+pub fn remove_pin(device: &str) -> Result<()> {
+    util::run_ok(&["systemd-cryptenroll", "--wipe-slot=tpm2", device]).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn firmware_flags() {
+        assert_eq!(efi_flag(&[6, 0, 0, 0, 1]), Some(true));
+        assert_eq!(efi_flag(&[6, 0, 0, 0, 0]), Some(false));
+        assert_eq!(efi_flag(&[6, 0, 0]), None);
+    }
+
+    #[test]
+    fn finds_the_locked_device() {
+        let c = "rd.luks.name=1111-2222=discovery rd.luks.options=1111-2222=discard root=UUID=f rootflags=subvol=@sys/x rw";
+        assert_eq!(locked_device(c).as_deref(), Some("/dev/disk/by-uuid/1111-2222"));
+        assert_eq!(locked_device("root=UUID=f rw"), None);
+    }
+}

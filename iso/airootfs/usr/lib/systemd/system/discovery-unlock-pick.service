@@ -1,0 +1,11 @@
+# Only used inside the startup image (added by the 'discovery' mkinitcpio hook).
+[Unit]
+Description=DiscoveryOS: use the unlock screen design picked in Ground Control
+DefaultDependencies=no
+Before=plymouth-start.service systemd-ask-password-plymouth.path sysinit.target
+ConditionPathExists=/etc/initrd-release
+ConditionPathExists=/.extra/global_credentials/discovery-unlock.cred
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/discovery/initrd/unlock-pick

@@ -1,0 +1,8 @@
+# DiscoveryOS: the kernel, its startup image and the startup settings are
+# built into one file per system version. 'discovery' puts it on the boot
+# partition (see /etc/initcpio/post/discovery-publish).
+ALL_kver="/boot/vmlinuz-linux"
+PRESETS=('default')
+ALL_cmdline="/etc/kernel/cmdline"
+default_uki="/boot/discovery.efi"
+default_options="--osrelease /etc/discovery/os-release-boot"

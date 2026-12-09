@@ -1,0 +1,196 @@
+# DiscoveryOS startup and unlock screen.
+#
+# All text is a picture (see tools/make-art.py), so nothing here depends on
+# fonts being available this early. keyboard.png is redrawn by the installer
+# with the name of the keyboard layout that was chosen.
+
+Window.SetBackgroundTopColor(0.031, 0.051, 0.094);
+Window.SetBackgroundBottomColor(0.102, 0.110, 0.212);
+
+sw = Window.GetWidth();
+sh = Window.GetHeight();
+ox = Window.GetX();
+oy = Window.GetY();
+
+# Pictures are drawn at twice their size for a 900-pixel-high screen.
+k = sh / 1800;
+if (k < 0.5) k = 0.5;
+if (k > 1.5) k = 1.5;
+
+fun Scaled(name) {
+    img = Image(name);
+    return img.Scale(Math.Int(img.GetWidth() * global.k), Math.Int(img.GetHeight() * global.k));
+}
+
+fun Centre(sprite, image, cx, cy) {
+    sprite.SetX(global.ox + cx - image.GetWidth() / 2);
+    sprite.SetY(global.oy + cy - image.GetHeight() / 2);
+}
+
+# Background, scaled to cover the screen with the horizon staying in the middle.
+bg.image = Image("background.png");
+bg.ratio = bg.image.GetWidth() / bg.image.GetHeight();
+if (sw / sh > bg.ratio) {
+    bg.w = sw;
+    bg.h = sw / bg.ratio;
+} else {
+    bg.h = sh;
+    bg.w = sh * bg.ratio;
+}
+bg.scaled = bg.image.Scale(Math.Int(bg.w), Math.Int(bg.h));
+bg.sprite = Sprite(bg.scaled);
+bg.sprite.SetX(ox + (sw - bg.w) / 2);
+bg.sprite.SetY(oy + (sh - bg.h) / 2);
+bg.sprite.SetZ(-100);
+
+wordmark.image = Scaled("wordmark.png");
+wordmark.sprite = Sprite(wordmark.image);
+Centre(wordmark.sprite, wordmark.image, sw / 2, sh * 0.24);
+
+star.image = Scaled("star.png");
+star.sprite = Sprite(star.image);
+star.y = sh * 0.5;
+star.target = sh * 0.5;
+Centre(star.sprite, star.image, sw / 2, star.y);
+star.sprite.SetZ(10);
+
+prompt.image = Scaled("prompt.png");
+prompt.sprite = Sprite(prompt.image);
+Centre(prompt.sprite, prompt.image, sw / 2, sh * 0.61);
+# With PIN unlock the question is for a PIN, so the line of text changes with it.
+prompt.pin_image = Scaled("prompt-pin.png");
+prompt.x = sw / 2;
+prompt.y = sh * 0.61;
+prompt.is_pin = 0;
+
+fun AsksForPin(text) {
+    if (!text) return 0;
+    for (i = 0; i < 80; i++) {
+        c = text.CharAt(i);
+        if (c == "") return 0;
+        if (c == "P" && text.CharAt(i + 1) == "I" && text.CharAt(i + 2) == "N") return 1;
+    }
+    return 0;
+}
+prompt.sprite.SetOpacity(0);
+
+starting.image = Scaled("starting.png");
+starting.sprite = Sprite(starting.image);
+Centre(starting.sprite, starting.image, sw / 2, sh * 0.61);
+starting.sprite.SetOpacity(0);
+
+field.image = Scaled("field.png");
+field.wrong_image = Scaled("field-wrong.png");
+field.sprite = Sprite(field.image);
+field.cy = sh * 0.61 + 78 * k * 2;
+Centre(field.sprite, field.image, sw / 2, field.cy);
+field.sprite.SetOpacity(0);
+
+wrong.image = Scaled("wrong.png");
+wrong.sprite = Sprite(wrong.image);
+Centre(wrong.sprite, wrong.image, sw / 2, field.cy + 62 * k * 2);
+wrong.sprite.SetOpacity(0);
+
+keyboard.image = Scaled("keyboard.png");
+keyboard.sprite = Sprite(keyboard.image);
+keyboard.sprite.SetX(ox + sw * 0.04);
+keyboard.sprite.SetY(oy + sh * 0.955 - keyboard.image.GetHeight());
+keyboard.sprite.SetOpacity(0);
+
+caps.image = Scaled("capslock.png");
+caps.sprite = Sprite(caps.image);
+caps.sprite.SetX(ox + sw * 0.96 - caps.image.GetWidth());
+caps.sprite.SetY(oy + sh * 0.955 - caps.image.GetHeight());
+caps.sprite.SetOpacity(0);
+
+bullet.image = Scaled("bullet.png");
+bullet.max = 22;
+for (i = 0; i < bullet.max; i++) {
+    bullet.sprite[i] = Sprite(bullet.image);
+    bullet.sprite[i].SetOpacity(0);
+    bullet.sprite[i].SetZ(20);
+}
+
+asking = 0;       # the password field is on screen
+submitted = 0;    # Enter was pressed and the screen went back to normal
+wrong_shown = 0;
+
+fun ShowBullets(count) {
+    if (count > global.bullet.max) count = global.bullet.max;
+    gap = global.bullet.image.GetWidth() * 1.8;
+    start = global.sw / 2 - (count - 1) * gap / 2;
+    for (i = 0; i < global.bullet.max; i++) {
+        if (i < count) {
+            Centre(global.bullet.sprite[i], global.bullet.image, start + i * gap, global.field.cy);
+            global.bullet.sprite[i].SetOpacity(1);
+        } else {
+            global.bullet.sprite[i].SetOpacity(0);
+        }
+    }
+}
+
+fun DisplayPassword(prompt_text, bullets) {
+    pin = AsksForPin(prompt_text);
+    if (pin != global.prompt.is_pin) {
+        global.prompt.is_pin = pin;
+        if (pin) shown = global.prompt.pin_image; else shown = global.prompt.image;
+        global.prompt.sprite.SetImage(shown);
+        Centre(global.prompt.sprite, shown, global.prompt.x, global.prompt.y);
+    }
+    # A password request that arrives after one was already sent means the
+    # last one was wrong.
+    if (global.submitted) {
+        global.wrong_shown = 1;
+        global.submitted = 0;
+    }
+    if (bullets > 0) global.wrong_shown = 0;
+    global.asking = 1;
+    global.star.target = global.sh * 0.5;
+    global.starting.sprite.SetOpacity(0);
+    global.prompt.sprite.SetOpacity(1);
+    global.keyboard.sprite.SetOpacity(1);
+    if (global.wrong_shown) {
+        global.field.sprite.SetImage(global.field.wrong_image);
+        global.wrong.sprite.SetOpacity(1);
+    } else {
+        global.field.sprite.SetImage(global.field.image);
+        global.wrong.sprite.SetOpacity(0);
+    }
+    global.field.sprite.SetOpacity(1);
+    ShowBullets(bullets);
+}
+
+fun DisplayNormal() {
+    if (global.asking) {
+        global.submitted = 1;
+        global.starting.sprite.SetOpacity(1);
+        # The star rises off the horizon while the system starts.
+        global.star.target = global.sh * 0.42;
+    }
+    global.asking = 0;
+    global.prompt.sprite.SetOpacity(0);
+    global.field.sprite.SetOpacity(0);
+    global.wrong.sprite.SetOpacity(0);
+    global.keyboard.sprite.SetOpacity(0);
+    global.caps.sprite.SetOpacity(0);
+    ShowBullets(0);
+}
+
+fun Refresh() {
+    if (global.star.y != global.star.target) {
+        global.star.y = global.star.y + (global.star.target - global.star.y) * 0.06;
+        if (Math.Abs(global.star.y - global.star.target) < 0.5) global.star.y = global.star.target;
+        Centre(global.star.sprite, global.star.image, global.sw / 2, global.star.y);
+    }
+    if (global.asking) {
+        if (Plymouth.GetCapslockState()) {
+            global.caps.sprite.SetOpacity(1);
+        } else {
+            global.caps.sprite.SetOpacity(0);
+        }
+    }
+}
+
+Plymouth.SetDisplayPasswordFunction(DisplayPassword);
+Plymouth.SetDisplayNormalFunction(DisplayNormal);
+Plymouth.SetRefreshFunction(Refresh);

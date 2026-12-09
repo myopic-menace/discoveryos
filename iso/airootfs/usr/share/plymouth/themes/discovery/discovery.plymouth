@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=DiscoveryOS
+Description=A night sky with a star on the horizon. Shows the password field for a locked drive.
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/discovery
+ScriptFile=/usr/share/plymouth/themes/discovery/discovery.script
