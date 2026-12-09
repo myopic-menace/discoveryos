@@ -1,18 +1,16 @@
-# Builds a release when a tag like v5.27 is pushed (the number must match
-# data/release.json). It makes the upgrade file and the ISO, and puts them
-# in a DRAFT release with SHA256SUMS. Nothing is public yet: the owner signs
-# SHA256SUMS on their own computer with tools/sign-release.sh, which also
-# publishes the release. The signing key never comes here.
+# Builds a release whenever data/release.json gets a new version on main (or
+# by hand from the Actions tab). It makes the upgrade file and the ISO, and
+# puts them in a DRAFT release vX.Y with SHA256SUMS. Nothing is public yet:
+# the owner signs SHA256SUMS on their own computer with
+# tools/sign-release.sh, which also publishes the release (and so makes the
+# tag). The signing key never comes here.
 name: Release build
 
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths: ['data/release.json']
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Tag to build, e.g. v5.27 (must already exist)'
-        required: true
 
 permissions:
   contents: read
@@ -20,30 +18,40 @@ permissions:
 jobs:
   version:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     outputs:
       tag: ${{ steps.v.outputs.tag }}
       version: ${{ steps.v.outputs.version }}
+      build: ${{ steps.v.outputs.build }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag || github.ref }}
       - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="${{ inputs.tag || github.ref_name }}"
           version="$(jq -r .version data/release.json)"
-          [ "$tag" = "v$version" ] || { echo "Tag $tag does not match data/release.json ($version)"; exit 1; }
+          tag="v$version"
+          # A published release is never rebuilt: bump the version instead.
+          state="$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || echo none)"
+          if [ "$state" = false ]; then
+            echo "$tag is already published; nothing to build."
+            echo "build=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=yes" >> "$GITHUB_OUTPUT"
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   upgrade:
     needs: version
+    if: needs.version.outputs.build == 'yes'
     runs-on: ubuntu-24.04   # glibc 2.39, the same as every upgrade so far
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.version.outputs.tag }}
       - name: Compile and test
         run: |
           cargo build --release --locked
@@ -59,6 +67,7 @@ jobs:
 
   iso:
     needs: version
+    if: needs.version.outputs.build == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
@@ -69,7 +78,6 @@ jobs:
           df -h /
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.version.outputs.tag }}
       - name: Build the ISO (unsigned)
         env:
           DISCOVERY_NO_SIGN: '1'
@@ -96,7 +104,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.version.outputs.tag }}
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -135,5 +142,5 @@ jobs:
             true) gh release delete "$tag" --yes ;;
             false) echo "$tag is already published; bump the version instead"; exit 1 ;;
           esac
-          gh release create "$tag" --draft --verify-tag \
+          gh release create "$tag" --draft --target "${{ github.sha }}" \
             --title "DiscoveryOS ${{ needs.version.outputs.version }}" --notes-file notes.md "${files[@]}"

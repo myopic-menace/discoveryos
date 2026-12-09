@@ -35,7 +35,9 @@ draft="$(gh release view "$TAG" -R "$REPO" --json isDraft -q .isDraft)" \
     || fail "there is no release $TAG yet. Has the Release build finished?"
 [ "$draft" = true ] || fail "$TAG is already published."
 gh release download "$TAG" -R "$REPO" -p SHA256SUMS -p 'discovery-upgrade-build*.tar.gz'
-gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO/contents/keys/discovery-os.pub?ref=$TAG" > discovery-os.pub \
+# A draft has no tag yet (publishing makes it): read the key from the commit it was built from.
+commit="$(gh release view "$TAG" -R "$REPO" --json targetCommitish -q .targetCommitish)"
+gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO/contents/keys/discovery-os.pub?ref=$commit" > discovery-os.pub \
     || fail "keys/discovery-os.pub is missing from the repository."
 
 say "2/4  Checking the files against SHA256SUMS"

@@ -20,14 +20,11 @@ public half.
    and update the guide, `data/guide.html` (`bash tools/make-guide-html.sh
    GUIDE.md RULES.json`, made from the private guide with the private rules
    file) and the roadmap, as for every build.
-2. **Push and tag.**
-
-       git push
-       git tag v5.37 && git push origin v5.37
-
+2. **Push to main.** A new version in `data/release.json` starts
+   `Release build` by itself (it can also be started from the Actions tab).
 3. **Wait for `Release build`** (Actions tab, about 1 to 2 hours). It tests,
-   makes the upgrade file and the ISO, and leaves a **draft** release that
-   nobody else can see.
+   makes the upgrade file and the ISO, and leaves a **draft** release
+   `v5.37` that nobody else can see. Publishing it makes the tag.
 4. **Sign and publish, on the owner's computer:**
 
        bash tools/sign-release.sh 5.37
@@ -41,12 +38,9 @@ public half.
 
 ## If something goes wrong
 
-- **The tag does not match:** `Release build` stops if the tag is not the
-  version in `data/release.json`. Delete the tag (`git push origin :v5.37`),
-  fix, tag again.
-- **A build failed:** fix, then run `Release build` again from the Actions
-  tab with the same tag. It replaces the draft and never touches a
-  published release.
+- **A build failed:** fix and push again (or run `Release build` from the
+  Actions tab). It replaces the draft and never touches a published
+  release; a version that is already published is skipped.
 - **The ISO is over 2 GiB:** it is not attached to the release. Download it
   from the `Release build` run's files (the `iso` artifact, kept 30 days).
 - **A published release is bad:** never replace its files. Publish the next
