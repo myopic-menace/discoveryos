@@ -1,4 +1,4 @@
-# Builds a release whenever data/release.json, build.sh, keys/ or this file change on main (or
+# Builds a release whenever data/release.json, keys/ or this file change on main (or
 # by hand from the Actions tab). It makes the upgrade file and the ISO, and
 # puts them in a DRAFT release vX.Y with SHA256SUMS. Nothing is public yet:
 # the owner signs SHA256SUMS on their own computer with
@@ -9,8 +9,13 @@ name: Release build
 on:
   push:
     branches: [main]
-    paths: ['data/release.json', '.github/workflows/release.yml', 'build.sh', 'keys/**']
+    paths: ['data/release.json', '.github/workflows/release.yml', 'keys/**']
   workflow_dispatch:
+
+# One release build at a time: a newer push replaces one still running.
+concurrency:
+  group: release-build
+  cancel-in-progress: true
 
 permissions:
   contents: read

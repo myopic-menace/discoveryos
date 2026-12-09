@@ -407,7 +407,7 @@ show_progress() {
             old=${expect[i]}; new=${took[i]:-}
             if [ -n "$new" ]; then out+="$i $(((old + 2 * new) / 3))"$'\n'; else out+="$i $old"$'\n'; fi
         done
-        mkdir -p "$(dirname "$TIMES_FILE")" 2>/dev/null && printf '%s' "$out" > "$TIMES_FILE" 2>/dev/null || true
+        if mkdir -p "$(dirname "$TIMES_FILE")" 2>/dev/null; then printf '%s' "$out" > "$TIMES_FILE" 2>/dev/null || true; fi
     }
     handle() {
         local l="$1"
