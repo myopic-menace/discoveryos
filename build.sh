@@ -251,7 +251,16 @@ inside() {
     # Older ISOs may sit in the out folder: only one written by this run counts.
     local stamp="$work/build-started"
     : > "$stamp"
-    mkarchiso -v -w "$work/archiso" -o "$out" "$work/profile" || fail "mkarchiso did not finish. The messages above say why."
+    # A slow or busy package archive can stop a download; packages already
+    # fetched stay in pacman's cache, so a second or third try goes quicker.
+    local try
+    for try in 1 2 3; do
+        if mkarchiso -v -w "$work/archiso" -o "$out" "$work/profile"; then break; fi
+        [ "$try" != 3 ] || fail "mkarchiso did not finish three times. The messages above say why."
+        echo "  mkarchiso stopped (often the package archive being slow); trying again in a minute ($try of 3)."
+        rm -rf "$work/archiso"
+        sleep 60
+    done
 
     say "6/6  Finishing"
     local iso="" f
