@@ -169,7 +169,7 @@ inside() {
     say "2/6  Compiling the installer and the system tools"
     rm -rf "$work/src" "$work/profile" "$work/archiso"
     mkdir -p "$work/src" "$work/target" "$out"
-    cp -a "$src/Cargo.toml" "$src/Cargo.lock" "$src/crates" "$src/vendor" "$src/data" "$src/assets" "$work/src/"
+    cp -a "$src/Cargo.toml" "$src/Cargo.lock" "$src/crates" "$src/vendor" "$src/data" "$src/assets" "$src/keys" "$work/src/"
     # Each step is chained with && so a failed compile can never be hidden by
     # a later step that succeeds (set -e does not apply to the left of ||).
     (
