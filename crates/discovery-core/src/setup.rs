@@ -41,6 +41,9 @@ pub struct Status {
     pub done: usize,
     pub total: usize,
     pub failed: Vec<String>,
+    /// Big downloads left for a Wi-Fi network that isn't a phone hotspot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred: Vec<String>,
 }
 
 impl Status {
@@ -51,6 +54,7 @@ impl Status {
             done: q.jobs.iter().filter(|j| j.done).count(),
             total: q.jobs.len(),
             failed: q.jobs.iter().filter(|j| !j.done && j.attempts >= MAX_ATTEMPTS).map(|j| j.name.clone()).collect(),
+            deferred: Vec::new(),
         }
     }
     pub fn load(l: &Layout) -> Option<Status> {
@@ -97,7 +101,12 @@ pub fn ensure_flathub() -> Result<bool> {
     Ok(has_flathub())
 }
 
+/// Run a step that must succeed. Package changes take turns and wait for
+/// any other pacman (see pkg.rs).
 fn step(argv: &[&str]) -> Result<()> {
+    if argv.first() == Some(&"pacman") {
+        return crate::pkg::run_ok(argv).map(|_| ());
+    }
     util::run_ok(argv).map(|_| ())
 }
 
@@ -362,7 +371,7 @@ fn handy(q: &Queue) -> Result<()> {
     let _ = util::run(&["systemctl", "--global", "enable", "discovery-ydotoold.service"]);
     // Handy tries wtype before ydotool, so the 5.10 to 5.22 copy goes.
     if util::run(&["pacman", "-Q", "wtype"]).map(|o| o.code == 0).unwrap_or(false) {
-        let _ = util::run(&["pacman", "-R", "--noconfirm", "wtype"]);
+        let _ = crate::pkg::run(&["pacman", "-R", "--noconfirm", "wtype"]);
     }
     if !q.user.is_empty() {
         let home = home_of(&q.user)?;
@@ -720,7 +729,7 @@ fn aur_host(pkg: &str) -> Result<()> {
         }
         let mut argv = vec!["pacman", "-Rns", "--noconfirm"];
         argv.extend(ours);
-        let _ = util::run(&argv);
+        let _ = crate::pkg::run(&argv);
     }
     let _ = std::fs::remove_dir_all(&work);
     Ok(())
@@ -785,7 +794,7 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
         "nvidia-extras" => {
             // The 32-bit half of the driver, for games. Needs the multilib
             // list of packages; without it games fall back to slower drawing.
-            if util::run(&["pacman", "-S", "--needed", "--noconfirm", "lib32-nvidia-utils"]).map(|o| o.code != 0).unwrap_or(true) {
+            if crate::pkg::run(&["pacman", "-S", "--needed", "--noconfirm", "lib32-nvidia-utils"]).map(|o| o.code != 0).unwrap_or(true) {
                 util::log("the 32-bit NVIDIA libraries could not be installed");
             }
             Ok(())
@@ -793,14 +802,14 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
         "ai-engine" => {
             // Use the graphics card when there is one Ollama can drive.
             let nvidia = Path::new("/usr/bin/nvidia-smi").exists();
-            if nvidia && util::run(&["pacman", "-S", "--needed", "--noconfirm", "ollama-cuda"]).map(|o| o.code != 0).unwrap_or(true) {
+            if nvidia && crate::pkg::run(&["pacman", "-S", "--needed", "--noconfirm", "ollama-cuda"]).map(|o| o.code != 0).unwrap_or(true) {
                 util::log("local AI: the NVIDIA build of Ollama could not be installed; the processor is used instead");
             }
             // AMD (and Intel Arc) graphics with their own memory: Ollama's Vulkan
             // build (build 5.32). Much smaller than ROCm, which matters on a
             // phone hotspot, and it drives every Radeon Mesa supports.
             if !nvidia && big_gpu(Path::new("/sys/class/drm")) {
-                if util::run(&["pacman", "-S", "--needed", "--noconfirm", "ollama-vulkan"]).map(|o| o.code == 0).unwrap_or(false) {
+                if crate::pkg::run(&["pacman", "-S", "--needed", "--noconfirm", "ollama-vulkan"]).map(|o| o.code == 0).unwrap_or(false) {
                     let conf = "# DiscoveryOS: run local AI models on the graphics card.\n[Service]\nEnvironment=OLLAMA_VULKAN=1\n";
                     let _ = util::write_atomic(Path::new("/etc/systemd/system/ollama.service.d/discovery-gpu.conf"), conf.as_bytes(), 0o644);
                     let _ = util::run(&["systemctl", "daemon-reload"]);
@@ -918,23 +927,141 @@ pub fn repair_flatpak_store() {
     }
 }
 
-/// A set-up error in plain words for Ground Control. The full message stays
-/// in the log and in `discovery apps`.
+/// A set-up error in plain words for Ground Control: always a sentence a
+/// person can read, never a command or its output (5.42). The full message
+/// stays in the log and in `discovery apps`.
 pub fn plain_error(raw: &str) -> String {
     if raw == STORE_DAMAGED || flatpak_store_damaged(raw) {
         return STORE_DAMAGED.to_string();
     }
     let l = raw.to_lowercase();
-    if ["could not resolve", "unable to connect", "timed out", "timeout was reached", "could not reach", "network is unreachable", "temporary failure in name resolution"].iter().any(|s| l.contains(s)) {
+    if crate::pkg::is_lock_error(raw) || l.contains("another app is still being installed") {
+        return "another install was running at the same time. It is tried again by itself".to_string();
+    }
+    if is_offline_error(raw) {
         return "it could not be downloaded (is the computer online?). It is tried again by itself".to_string();
     }
-    if l.contains("no space left") {
-        return "the drive is full. Free some space, then try again".to_string();
+    if l.contains("no space left") || (l.contains("needs") && l.contains("free and the drive has")) {
+        return "the drive is too full for it. Free some space and it is tried again".to_string();
     }
-    if raw.starts_with('\'') && raw.contains("failed (exit") {
-        return "the installer for it stopped with an error. 'discovery apps' in a terminal shows the details".to_string();
+    if l.contains("android isn't set up yet") || l.contains("android is not set up") {
+        return "it needs Android, which isn't ready yet. It is tried again by itself".to_string();
+    }
+    if l.contains("android support in the kernel") {
+        return "this computer's system doesn't support Android".to_string();
+    }
+    // Anything that quotes a command, a path or a program's own output.
+    let technical = raw.contains('\'') || raw.contains('/') || raw.contains('|') || l.contains("exit ") || l.contains("error:");
+    if technical || raw.trim().is_empty() {
+        return "its installer stopped with an error. Try again fixes most of these".to_string();
     }
     raw.to_string()
+}
+
+/// The computer is offline, or a server could not be reached.
+fn is_offline_error(raw: &str) -> bool {
+    let l = raw.to_lowercase();
+    [
+        "could not resolve",
+        "unable to connect",
+        "timed out",
+        "timeout was reached",
+        "could not reach",
+        "network is unreachable",
+        "temporary failure in name resolution",
+        "failed retrieving file",
+        "connection reset",
+        "operation too slow",
+        "could not be downloaded",
+        "the list of offline copies could not be read",
+    ]
+    .iter()
+    .any(|s| l.contains(s))
+}
+
+/// Errors that say nothing about the app itself: another install held the
+/// package database, or the internet dropped. They are tried again without
+/// using up one of the job's tries, up to TRANSIENT_LIMIT times.
+pub fn is_transient(raw: &str) -> bool {
+    crate::pkg::is_lock_error(raw) || raw.contains("another app is still being installed") || is_offline_error(raw)
+}
+const TRANSIENT_LIMIT: u32 = 30;
+
+/// A rough download size in MB, to set up small things first so progress
+/// shows straight away and a phone hotspot isn't tied up by one big file.
+pub fn estimate_mb(job: &Job) -> u64 {
+    let a = &job.actions;
+    let mut mb: u64 = 0;
+    for p in &a.pacman {
+        mb += match p.as_str() {
+            "steam" => 600,
+            "qemu-desktop" | "qemu-full" => 300,
+            "emacs-wayland" | "docker" | "jellyfin-server" | "ardour" | "zed" | "ollama" => 150,
+            "lib32-vulkan-radeon" | "lib32-vulkan-intel" | "firefox" | "podman" | "libvirt" | "base-devel" | "openai-codex" | "gemini-cli" => 60,
+            _ => 15,
+        };
+    }
+    mb += 200 * a.flatpak.len() as u64;
+    for r in &a.run {
+        mb += match r.as_str() {
+            "waydroid-init" => 1000,
+            "ai-webui" => 1500,
+            "ai-engine" => 300,
+            "android-arm" => 300,
+            "nvidia-extras" => 300,
+            "claude-code" | "handy" => 80,
+            "firmware-updates" => 30,
+            x if x.starts_with("aur:") => 500,
+            x if x.starts_with("android-app:") => 30,
+            x if x.starts_with("zim:") => zim_mb(x),
+            _ => 0,
+        };
+    }
+    mb
+}
+
+fn zim_mb(step: &str) -> u64 {
+    const KNOWN: [(&str, u64); 9] = [
+        ("archlinux_en_all", 30),
+        ("wikipedia_en_medicine", 2_000),
+        ("wikipedia_en_top", 4_000),
+        ("ifixit_en_all", 3_000),
+        ("askubuntu.com", 3_000),
+        ("superuser.com", 3_000),
+        ("wikipedia_en_all_nopic", 50_000),
+        ("gutenberg_en_all", 70_000),
+        ("wikipedia_en_all_maxi", 110_000),
+    ];
+    KNOWN.iter().find(|(k, _)| step.contains(k)).map(|(_, mb)| *mb).unwrap_or(5_000)
+}
+
+/// The part a job can't work without, when that part was picked too.
+fn needs_first(id: &str) -> Option<&'static str> {
+    if id.starts_with("android/") && id != "android/waydroid" {
+        return Some("android/waydroid");
+    }
+    if id == "ai/voice" {
+        return Some("ai/local");
+    }
+    None
+}
+
+/// The order to try jobs in: smallest first, a job always after what it
+/// needs, and the built-in apps (Zen, Calculator) before everything.
+pub fn work_order(q: &Queue) -> Vec<String> {
+    let key = |j: &Job| -> u64 {
+        if j.id.starts_with("always/") {
+            return 0;
+        }
+        let mut k = estimate_mb(j) + 1;
+        if let Some(base) = needs_first(&j.id).and_then(|b| q.jobs.iter().find(|x| x.id == b)) {
+            k += estimate_mb(base) + 1;
+        }
+        k
+    };
+    let mut jobs: Vec<&Job> = q.jobs.iter().collect();
+    jobs.sort_by_key(|j| key(j)); // stable: equal sizes keep the catalog's order
+    jobs.into_iter().map(|j| j.id.clone()).collect()
 }
 
 /// Set-up steps that work without the internet.
@@ -988,10 +1115,20 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
     let update_waiting = State::load(l).staged.is_some();
     let mut online_now: Option<bool> = None;
     let mut skipped: Vec<String> = Vec::new();
+    let mut deferred: Vec<String> = Vec::new();
     let (mut synced, mut flathub) = (false, false);
     loop {
         // Re-read each round: apps added meanwhile are picked up, never lost.
-        let Some(job) = q.jobs.iter().find(|j| !j.done && j.attempts < MAX_ATTEMPTS && !skipped.contains(&j.id)).cloned() else { break };
+        // Smallest first (5.42), so progress shows early.
+        let order = work_order(&q);
+        let Some(job) = order
+            .iter()
+            .filter_map(|id| q.jobs.iter().find(|j| &j.id == id))
+            .find(|j| !j.done && j.attempts < MAX_ATTEMPTS && !skipped.contains(&j.id))
+            .cloned()
+        else {
+            break;
+        };
         let wait = if update_waiting && (!job.actions.pacman.is_empty() || job.actions.run.iter().any(|r| r.starts_with("aur:"))) {
             // System packages wait until the prepared update has been restarted into.
             true
@@ -1003,6 +1140,7 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
             // unless background downloads on hotspots were allowed. Waiting
             // does not use up one of the job's tries.
             util::log(&format!("{}: on a phone hotspot or metered connection, left for ordinary Wi-Fi", job.name));
+            deferred.push(job.name.clone());
             true
         } else {
             needs_network(&job) && !*online_now.get_or_insert_with(online)
@@ -1012,7 +1150,7 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
             continue;
         }
         skipped.push(job.id.clone()); // one attempt per job per run
-        Status::of(&q, "working", &job.name).save(l);
+        Status { deferred: deferred.clone(), ..Status::of(&q, "working", &job.name) }.save(l);
         util::log(&format!("setting up: {}", job.name));
         let result = do_job(&job, &q, &mut synced, &mut flathub);
         if let Err(e) = &result {
@@ -1024,6 +1162,11 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
                     Ok(()) => {
                         j.done = true;
                         j.error = None;
+                    }
+                    Err(e) if is_transient(&e.0) && j.waits < TRANSIENT_LIMIT => {
+                        // Not the app's fault: tried again later, without using up a try.
+                        j.waits += 1;
+                        j.error = Some(e.to_string());
                     }
                     Err(e) => {
                         j.attempts += 1;
@@ -1041,7 +1184,7 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
     } else {
         "attention"
     };
-    let s = Status::of(&q, state, "");
+    let s = Status { deferred, ..Status::of(&q, state, "") };
     s.save(l);
     Ok(s)
 }
@@ -1092,7 +1235,7 @@ mod tests {
         assert_eq!(plain_error(ev), STORE_DAMAGED);
         assert!(!flatpak_store_damaged("Error: Nothing matches com.example.Nope in remote flathub"));
         assert!(plain_error("'flatpak install x' failed (exit 1): Error: Unable to connect to dl.flathub.org").contains("online"));
-        assert!(plain_error("'pacman -S x' failed (exit 1): error: target not found: x").contains("discovery apps"));
+        assert!(plain_error("'pacman -S x' failed (exit 1): error: target not found: x").contains("Try again"));
         assert_eq!(plain_error("could not add the Flathub app source"), "could not add the Flathub app source");
     }
 
@@ -1164,6 +1307,44 @@ mod tests {
         let net = Job::new("y", "y", Actions { flatpak: vec!["org.x".into()], ..Default::default() });
         assert!(!needs_network(&local));
         assert!(needs_network(&net));
+    }
+
+    #[test]
+    fn smallest_first_and_android_after_its_base() {
+        use crate::catalog::Actions;
+        let run = |r: &[&str]| Actions { run: r.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        let pac = |p: &[&str]| Actions { pacman: p.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        let q = Queue {
+            user: "pat".into(),
+            jobs: vec![
+                Job::new("library/wtop", "Wikipedia", run(&["zim:wikipedia/wikipedia_en_top_maxi"])),
+                Job::new("library/archwiki", "Arch Wiki", run(&["zim:other/archlinux_en_all_maxi"])),
+                Job::new("games/steam", "Steam", pac(&["lib32-vulkan-radeon", "steam"])),
+                Job::new("android/clipboard", "Copy and paste", pac(&["python-pyclip", "wl-clipboard"])),
+                Job::new("android/waydroid", "Android", Actions { pacman: vec!["waydroid".into()], run: vec!["waydroid-init".into()], ..Default::default() }),
+                Job::new("dev/helix", "Helix", pac(&["helix"])),
+                Job::new("always/zen", "Zen", Actions { flatpak: vec!["app.zen_browser.zen".into()], ..Default::default() }),
+            ],
+        };
+        let o = work_order(&q);
+        let pos = |id: &str| o.iter().position(|x| x == id).unwrap();
+        assert_eq!(o[0], "always/zen");
+        assert!(pos("dev/helix") < pos("games/steam"));
+        assert!(pos("library/archwiki") < pos("games/steam"));
+        assert!(pos("games/steam") < pos("library/wtop"));
+        assert!(pos("android/waydroid") < pos("android/clipboard"), "{o:?}");
+    }
+
+    #[test]
+    fn lock_and_network_errors_are_transient_and_plain() {
+        let lock = "could not refresh the package list: 'pacman -Sy --noconfirm' failed (exit 1): error: failed to synchronize all databases (unable to lock database)";
+        assert!(is_transient(lock));
+        assert!(plain_error(lock).starts_with("another install was running"));
+        assert!(!is_transient("'pacman -S x' failed (exit 1): error: target not found: x"));
+        for raw in [lock, "the build tools could not be installed: 'pacman -S --needed base-devel git' failed (exit 1): error: could not lock database: File exists | if you're sure a package manager is not already running, you can remove /usr/lib/discovery/pacman/db.lck"] {
+            let p = plain_error(raw);
+            assert!(!p.contains('\'') && !p.contains('/') && !p.contains("pacman"), "{p}");
+        }
     }
 
     #[test]

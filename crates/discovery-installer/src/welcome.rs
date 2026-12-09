@@ -1075,19 +1075,44 @@ struct SetupJob {
     done: bool,
     failed: bool,
     error: Option<String>,
+    /// Being set up right now.
+    now: bool,
+    /// Left for Wi-Fi that isn't a phone hotspot (a big download).
+    deferred: bool,
 }
 
+/// The apps being set up, in the order they are worked on (smallest first).
 fn read_jobs() -> Vec<SetupJob> {
-    let q = discovery_core::catalog::Queue::load(&discovery_core::setup::queue_file(&Layout::from_env()));
-    q.map(|q| {
-        q.jobs
-            .iter()
-            .filter(|j| !j.id.starts_with("always/"))
-            .map(|j| SetupJob { id: j.id.clone(), name: j.name.clone(), done: j.done, failed: !j.done && j.attempts >= discovery_core::setup::MAX_ATTEMPTS, error: j.error.clone() })
-            .collect()
-    })
-    .unwrap_or_default()
+    let l = Layout::from_env();
+    let Some(q) = discovery_core::catalog::Queue::load(&discovery_core::setup::queue_file(&l)) else { return Vec::new() };
+    let st = discovery_core::setup::Status::load(&l).unwrap_or_default();
+    let working = st.state == "working";
+    discovery_core::setup::work_order(&q)
+        .iter()
+        .filter_map(|id| q.jobs.iter().find(|j| &j.id == id))
+        .filter(|j| !j.id.starts_with("always/"))
+        .map(|j| SetupJob {
+            id: j.id.clone(),
+            name: j.name.clone(),
+            done: j.done,
+            failed: !j.done && j.attempts >= discovery_core::setup::MAX_ATTEMPTS,
+            error: j.error.clone(),
+            now: working && !j.done && st.current == j.name,
+            deferred: !j.done && st.deferred.contains(&j.name),
+        })
+        .collect()
 }
+
+/// "a, b and c", or "a, b, c and 4 more" past `max` names.
+fn name_list(names: &[&str], max: usize) -> String {
+    match names.len() {
+        0 => String::new(),
+        1 => names[0].to_string(),
+        n if n <= max => format!("{} and {}", names[..n - 1].join(", "), names[n - 1]),
+        n => format!("{} and {} more", names[..max].join(", "), n - max),
+    }
+}
+
 
 /// Online assistants from the AI use case: (part, name, command typed in a terminal).
 const ASSISTANTS: [(&str, &str, &str); 3] = [("ai/claudecode", "Claude Code", "claude"), ("ai/codex", "OpenAI Codex", "codex"), ("ai/gemini", "Gemini CLI", "gemini")];
@@ -3476,7 +3501,9 @@ impl Welcome {
 
     // ---------------------------------------------------------------- local AI
 
-    /// Apps still downloading in the background, or that could not be set up.
+    /// Apps still downloading in the background, or that could not be set
+    /// up (5.42: what is happening now in one plain line, smallest first,
+    /// failures grouped by their plain reason with one Try again button).
     fn setup_progress(&self) -> Option<Element<'_, Msg>> {
         let waiting: Vec<&SetupJob> = self.jobs.iter().filter(|j| !j.done && !j.failed).collect();
         let failed: Vec<&SetupJob> = self.jobs.iter().filter(|j| j.failed).collect();
@@ -3494,11 +3521,40 @@ impl Welcome {
                     border: bordered(Color::TRANSPARENT, 0.0, 99.0),
                 }),
             );
-            let names: Vec<&str> = waiting.iter().map(|j| j.name.as_str()).collect();
-            col = col.push(text(format!("{done} of {} ready. Still downloading: {}. They appear in your apps when ready; this needs the internet.", self.jobs.len(), names.join(", "))).size(13.5).color(MUTED));
+            let now = waiting.iter().find(|j| j.now);
+            let line = match now {
+                Some(j) => format!("Setting up {}. {done} of {total} ready.", j.name),
+                None => format!("{done} of {total} ready. The rest set themselves up while the computer is online."),
+            };
+            col = col.push(text(line).size(13.5).color(MUTED));
+            let next: Vec<&str> = waiting.iter().filter(|j| !j.now && !j.deferred).map(|j| j.name.as_str()).collect();
+            if !next.is_empty() {
+                col = col.push(text(format!("Up next: {}.", name_list(&next, 3))).size(13.5).color(MUTED));
+            }
+            let later: Vec<&str> = waiting.iter().filter(|j| j.deferred).map(|j| j.name.as_str()).collect();
+            if !later.is_empty() {
+                col = col.push(text(format!("Big downloads wait for Wi-Fi that isn't a phone hotspot: {}.", name_list(&later, 3))).size(13.5).color(MUTED));
+            }
         }
-        for j in failed {
-            col = col.push(text(format!("{} could not be set up{}.", j.name, j.error.as_deref().map(|e| format!(": {}", discovery_core::setup::plain_error(e))).unwrap_or_default())).size(13.5).color(AMBER));
+        if !failed.is_empty() {
+            // One line per plain reason, so a shared cause is said once.
+            let mut reasons: Vec<(String, Vec<&str>)> = Vec::new();
+            for j in &failed {
+                let why = j.error.as_deref().map(discovery_core::setup::plain_error).unwrap_or_else(|| "its installer stopped with an error. Try again fixes most of these".into());
+                match reasons.iter_mut().find(|(r, _)| *r == why) {
+                    Some((_, names)) => names.push(j.name.as_str()),
+                    None => reasons.push((why, vec![j.name.as_str()])),
+                }
+            }
+            let mut lines = Column::new().spacing(4);
+            for (why, names) in reasons {
+                lines = lines.push(text(format!("{} couldn't be set up: {why}.", name_list(&names, 4))).size(13.5).color(AMBER));
+            }
+            col = col.push(
+                row![lines.width(Length::Fill), btn("Try again", self.free().then(|| Msg::Fix("apps".into())))]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+            );
         }
         Some(section("Setting up apps", col))
     }

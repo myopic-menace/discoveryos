@@ -244,20 +244,22 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.41, December 9, 2026. Covers builds 5.41 (any text in
-Ground Control can be selected and copied), 5.40 (AI helpers as a normal
-chat: past chats, a model picker, Copy chat and Delete chat, answers you
-can select and copy, and a helper that knows this computer's dictation
-and mouse buttons), 5.39 (the Local AI and Claude tiles in AI helpers
-always the same height, with the key field opened by Add key), 5.38 (an
-ISO build that shows how far along it is and how long is left, and
-downloads faster), 5.37 (new builds come straight from GitHub, signed),
-5.36 (sturdier updates and going back, and clearer Ground Control
-messages), 5.35 (the MX Master 3 for Mac found by Mouse buttons), 5.34
-(no more frozen desktop for up to 90 seconds after waking or docking),
-5.33 (the name is written DiscoveryOS, with no space, everywhere), 5.32
-(ready for the desktop and the Steam Deck: the system drive listed
-first, other drives of files kept and opened at startup with
+<p><em>Version 5.42, December 9, 2026. Covers builds 5.42 (calmer,
+sturdier app set-up after installing: smallest downloads first, installs
+take turns, plain words and Try again), 5.41 (any text in Ground Control
+can be selected and copied), 5.40 (AI helpers as a normal chat: past
+chats, a model picker, Copy chat and Delete chat, answers you can select
+and copy, and a helper that knows this computer's dictation and mouse
+buttons), 5.39 (the Local AI and Claude tiles in AI helpers always the
+same height, with the key field opened by Add key), 5.38 (an ISO build
+that shows how far along it is and how long is left, and downloads
+faster), 5.37 (new builds come straight from GitHub, signed), 5.36
+(sturdier updates and going back, and clearer Ground Control messages),
+5.35 (the MX Master 3 for Mac found by Mouse buttons), 5.34 (no more
+frozen desktop for up to 90 seconds after waking or docking), 5.33 (the
+name is written DiscoveryOS, with no space, everywhere), 5.32 (ready for
+the desktop and the Steam Deck: the system drive listed first, other
+drives of files kept and opened at startup with
 <code>discovery drives</code>, Local AI on Radeon graphics cards, and
 Steam Deck tweaks), 5.31 (guide commands that change system files ask
 once and unlock just for that command, firmware updates in Ground
@@ -603,6 +605,55 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-542">What's new in build 5.42</h2>
+<p>App set-up after installing is calmer and no longer trips over
+itself.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Small things first</strong></td>
+<td>Apps and extras download smallest first, so most of them are ready
+within minutes and big ones (Wikipedia, Android, Local AI) come last.
+Something an app needs (Android itself, before Android's extras) still
+comes first</td>
+</tr>
+<tr class="even">
+<td><strong>Installs take turns</strong></td>
+<td>Every install DiscoveryOS makes waits for any other one to finish,
+including one you started yourself, instead of failing with "unable to
+lock database". A lock left behind by an install that was stopped (a
+power cut) is cleared by itself, only when no install is running.
+Updates clear it too</td>
+</tr>
+<tr class="odd">
+<td><strong>Tried again by itself</strong></td>
+<td>An app that stopped because the internet dropped or another install
+was running is tried again without using up one of its three tries</td>
+</tr>
+<tr class="even">
+<td><strong>Plain words only</strong></td>
+<td>Home's <strong>Setting up apps</strong> says what is being set up
+now, what is next, and which big downloads wait for Wi-Fi that isn't a
+phone hotspot. Anything that couldn't be set up is listed once per
+reason, in a plain sentence, with a <strong>Try again</strong> button
+(<code>sudo discovery fix apps</code> in a terminal).
+<code>discovery apps</code> still shows the full message</td>
+</tr>
+<tr class="odd">
+<td><strong>No false alarms</strong></td>
+<td>"System files are writable right now" and "The startup partition is
+writable right now" are no longer shown while app set-up, an update or
+an install is running, since those open them on purpose and lock them
+again when done</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-541">What's new in build 5.41</h2>
 <table>
 <thead>
@@ -3903,9 +3954,12 @@ Switch it off if you'd rather use <code>fwupdmgr</code> yourself.</li>
 <p><strong>Adding a use case later:</strong> use the terminal:
 <code>discovery apps --add games/steam games/tune library/ifixit</code>
 (names are <em>use case/part</em>; it asks for your password).
-<code>discovery apps</code> shows progress, and
-<code>discovery apps --retry</code> tries again if a download failed.
-Removing one is done with <code>sudo pacman -Rns</code> or
+<code>discovery apps</code> shows progress. Downloads go smallest first,
+and one that fails because the internet dropped or another install was
+running is tried again by itself. If something still couldn't be set up,
+<strong>Try again</strong> on Home's Setting up apps (or
+<code>sudo discovery fix apps</code>) tries it once more. Removing one
+is done with <code>sudo pacman -Rns</code> or
 <code>flatpak uninstall</code>, so ask first.</p>
 <h3 id="76-setup-codes">7.6 Setup codes</h3>
 <p>The installer's <strong>"Share or use a saved setup"</strong> makes a
@@ -5970,28 +6024,34 @@ href="#117-the-unlock-screen">11.7</a>)</td>
 <td><code>discovery apps</code></td>
 </tr>
 <tr class="odd">
+<td>Home says an app couldn't be set up</td>
+<td>It stopped with an error three times</td>
+<td><strong>Try again</strong> under Setting up apps, or
+<code>sudo discovery fix apps</code></td>
+</tr>
+<tr class="even">
 <td>Update notification never comes</td>
 <td>Metered connection</td>
 <td><code>update</code> manually, or
 <code>discovery hotspot-updates on</code></td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td>Everything feels slow</td>
 <td>Background update or file copy</td>
 <td>Wait; <code>discovery scheduler off</code> to test if the scheduler
 is involved</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td>A <code>.pacnew</code> warning</td>
 <td>New default settings file</td>
 <td>Fine to leave (<a href="#183-pacnew-files">18.3</a>)</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td>Steam game won't start</td>
 <td>Proton version</td>
 <td><a href="#138-common-steam-problems">13.8</a></td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td>CAC not working</td>
 <td>Several possibilities</td>
 <td><a href="#154-cac-weirdness-and-fixes">15.4</a></td>
