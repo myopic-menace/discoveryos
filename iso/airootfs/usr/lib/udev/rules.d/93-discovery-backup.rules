@@ -2,3 +2,9 @@
 # is the chosen backup drive and a backup is due (discovery-backup.service
 # does nothing at all unless a backup drive has been chosen).
 ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_FS_UUID}=="?*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="discovery-backup.service"
+# A drive with its own lock (LUKS) counts too: with its password remembered,
+# the backup unlocks it, copies and locks it again by itself (5.43).
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_USAGE}=="crypto", ENV{ID_FS_TYPE}=="crypto_LUKS", ENV{ID_FS_UUID}=="?*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="discovery-backup.service"
+# While a backup has the lock open, the desktop leaves it alone: it does not
+# show up in Files and nothing else keeps it open, so it locks again cleanly.
+SUBSYSTEM=="block", ENV{DM_NAME}=="discovery-backup", ENV{UDISKS_IGNORE}="1"

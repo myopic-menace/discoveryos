@@ -1,6 +1,16 @@
 {
-  "version": "5.42",
+  "version": "5.43",
   "history": [
+    {
+      "version": "5.43",
+      "date": "2026-12-09",
+      "changes": [
+        "A backup drive with a password (an encrypted drive) can be picked while it's locked: type its password once",
+        "Let DiscoveryOS remember the password and the drive unlocks, backs up and locks again by itself whenever it's plugged in; the Backup finished note says when to unplug",
+        "Without a remembered password, Back up now asks for it, and a note says when the drive is plugged in but locked",
+        "discovery backup forget-password and remember-password"
+      ]
+    },
     {
       "version": "5.42",
       "date": "2026-12-09",

@@ -16,6 +16,13 @@
 //! looks hourly, and plugging the drive in looks at once). It copies from
 //! the newest file-history snapshot, so files changing meanwhile cannot
 //! leave it half-and-half.
+//!
+//! A drive with its own lock (LUKS, build 5.43) can be picked while it is
+//! still locked. Its password is asked once; when the owner lets this
+//! computer remember it, a random key is added to the drive's lock and kept
+//! in /var/lib/discovery/backup-keys (readable by root only, on the system
+//! drive). From then on a backup unlocks the drive, copies and locks it
+//! again by itself, so it is safe to unplug as soon as it is done.
 
 use crate::careful::Drives;
 use crate::layout::Layout;
@@ -27,6 +34,10 @@ use std::path::{Path, PathBuf};
 
 pub const FOLDER: &str = "Discovery backup";
 const MOUNT_AT: &str = "/run/discovery/backup-drive";
+/// The name a drive lock is opened under for a backup. The desktop is told
+/// to leave it alone (93-discovery-backup.rules), so it never shows up in
+/// Files or holds the drive open.
+pub const MAPPER: &str = "discovery-backup";
 /// A backup is due when the last good one is older than this (20 hours).
 pub const EVERY: i64 = 20 * 3600;
 
@@ -64,6 +75,9 @@ pub struct Config {
     /// Something worth knowing about the last good backup ("3 files could not be copied").
     #[serde(default)]
     pub last_note: String,
+    /// The drive lock's id, when the file system is behind one (5.43).
+    #[serde(default)]
+    pub luks_uuid: String,
 }
 
 impl Config {
@@ -100,18 +114,33 @@ pub struct Drive {
     pub model: String,
     /// Behind a drive lock (LUKS), so the copy cannot be read without its password.
     pub locked: bool,
+    /// The drive lock's id, or empty.
+    pub luks_uuid: String,
+    /// Still locked: `uuid` is the lock's own id and nothing inside can be read yet.
+    pub closed: bool,
+    pub partlabel: String,
 }
 
 impl Drive {
     pub fn title(&self) -> String {
         let name = if !self.label.is_empty() {
             self.label.clone()
+        } else if !self.partlabel.is_empty() {
+            self.partlabel.clone()
         } else if !self.model.is_empty() {
             self.model.clone()
         } else {
             self.path.clone()
         };
+        if self.closed {
+            return format!("{name} ({}, locked)", util::human_size(self.size));
+        }
         format!("{name} ({}, {})", util::human_size(self.size), self.fstype)
+    }
+
+    /// A name to show for it: its label, else its partition name, else its model.
+    pub fn name(&self) -> String {
+        [&self.label, &self.partlabel, &self.model].into_iter().find(|x| !x.is_empty()).cloned().unwrap_or_else(|| self.path.clone())
     }
 }
 
@@ -125,7 +154,7 @@ fn usable(fstype: &str) -> bool {
 }
 
 /// Drives a backup could go to, from `lsblk -J -b -l -o
-/// PATH,KNAME,PKNAME,UUID,LABEL,FSTYPE,SIZE,MOUNTPOINT,TYPE,MODEL`. Anything
+/// PATH,KNAME,PKNAME,UUID,LABEL,FSTYPE,SIZE,MOUNTPOINT,TYPE,MODEL,PARTLABEL`. Anything
 /// on the drive the system itself is on is left out: a copy there is lost
 /// together with the original.
 pub fn parse_drives(lsblk_json: &str, system: &Drives) -> Vec<Drive> {
@@ -139,11 +168,15 @@ pub fn parse_drives(lsblk_json: &str, system: &Drives) -> Vec<Drive> {
     for r in &rows {
         let (path, fstype) = (s(r, "path"), s(r, "fstype"));
         let size = r["size"].as_u64().or_else(|| r["size"].as_str().and_then(|x| x.parse().ok())).unwrap_or(0);
-        if !usable(&fstype) || s(r, "uuid").is_empty() || size < (2u64 << 30) {
+        // A drive lock that is still locked: offered as itself. Once it is
+        // open, the file system inside stands for it instead.
+        let closed = fstype == "crypto_LUKS" && !rows.iter().any(|c| c["pkname"].as_str() == Some(s(r, "kname").as_str()));
+        if !(usable(&fstype) || closed) || s(r, "uuid").is_empty() || size < (2u64 << 30) {
             continue;
         }
         // Walk up to the whole drive.
-        let (mut on_system, mut model, mut locked) = (system.disks.contains(&path) || system.parts.contains(&path), s(r, "model"), s(r, "type") == "crypt");
+        let (mut on_system, mut model, mut locked) = (system.disks.contains(&path) || system.parts.contains(&path), s(r, "model"), s(r, "type") == "crypt" || closed);
+        let (mut luks_uuid, mut partlabel) = (if closed { s(r, "uuid") } else { String::new() }, s(r, "partlabel"));
         let mut up = s(r, "pkname");
         for _ in 0..6 {
             if up.is_empty() {
@@ -158,19 +191,25 @@ pub fn parse_drives(lsblk_json: &str, system: &Drives) -> Vec<Drive> {
                 model = s(&p, "model");
             }
             locked = locked || s(&p, "type") == "crypt" || s(&p, "fstype") == "crypto_LUKS";
+            if luks_uuid.is_empty() && s(&p, "fstype") == "crypto_LUKS" {
+                luks_uuid = s(&p, "uuid");
+                if partlabel.is_empty() {
+                    partlabel = s(&p, "partlabel");
+                }
+            }
             up = s(&p, "pkname");
         }
         let mp = s(r, "mountpoint");
         if on_system || mp == "/" || mp == "[SWAP]" || out.iter().any(|d: &Drive| d.uuid == s(r, "uuid")) {
             continue;
         }
-        out.push(Drive { path, uuid: s(r, "uuid"), label: s(r, "label"), fstype, size, mountpoint: (!mp.is_empty()).then_some(mp), model: model.trim().to_string(), locked });
+        out.push(Drive { path, uuid: s(r, "uuid"), label: s(r, "label"), fstype, size, mountpoint: (!mp.is_empty()).then_some(mp), model: model.trim().to_string(), locked, luks_uuid, closed, partlabel });
     }
     out
 }
 
 pub fn drives(system: &Drives) -> Vec<Drive> {
-    let Ok(o) = util::run(&["lsblk", "-J", "-b", "-l", "-o", "PATH,KNAME,PKNAME,UUID,LABEL,FSTYPE,SIZE,MOUNTPOINT,TYPE,MODEL"]) else {
+    let Ok(o) = util::run(&["lsblk", "-J", "-b", "-l", "-o", "PATH,KNAME,PKNAME,UUID,LABEL,FSTYPE,SIZE,MOUNTPOINT,TYPE,MODEL,PARTLABEL"]) else {
         return Vec::new();
     };
     // lsblk reads what the system noted when the drive appeared. Where that
@@ -387,13 +426,153 @@ pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], now: i64
     }
 }
 
-/// Back up now to the chosen drive. The drive must be plugged in (and, when
-/// it has its own lock, unlocked).
-pub fn run(l: &Layout, cfg: &mut Config, system: &Drives, interactive: bool) -> Result<Outcome> {
+// ---------------------------------------------------------------- drive locks (5.43)
+
+fn safe_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+fn lock_dev(luks_uuid: &str) -> Result<String> {
+    if !safe_id(luks_uuid) {
+        crate::bail!("the drive lock's id looks wrong");
+    }
+    Ok(format!("/dev/disk/by-uuid/{luks_uuid}"))
+}
+
+/// Where the remembered key for a drive lock is kept.
+pub fn key_path(l: &Layout, luks_uuid: &str) -> PathBuf {
+    l.state.join("backup-keys").join(format!("{}.key", luks_uuid.replace(['/', '.'], "")))
+}
+
+pub fn has_key(l: &Layout, luks_uuid: &str) -> bool {
+    safe_id(luks_uuid) && key_path(l, luks_uuid).is_file()
+}
+
+/// How a drive lock is opened.
+pub enum Secret<'a> {
+    Password(&'a str),
+    Key(PathBuf),
+}
+
+fn opened_ok(o: &util::Output, what: &str) -> Result<()> {
+    match o.code {
+        0 => Ok(()),
+        // cryptsetup: 2 = no key slot takes this password or key.
+        2 => crate::bail!("{what} did not open the drive"),
+        5 => crate::bail!("the drive is already open somewhere (lock it in Files first)"),
+        c => crate::bail!("the drive could not be unlocked (cryptsetup {c}: {})", o.err.trim().lines().last().unwrap_or("")),
+    }
+}
+
+/// Does this password or key open the lock? Opens nothing.
+pub fn check(luks_uuid: &str, secret: &Secret) -> Result<()> {
+    let dev = lock_dev(luks_uuid)?;
+    let o = match secret {
+        Secret::Password(p) => util::run_env(&["cryptsetup", "open", "--test-passphrase", "--key-file=-", &dev], &[], Some(p.as_bytes()))?,
+        Secret::Key(k) => util::run(&["cryptsetup", "open", "--test-passphrase", "--key-file", util::path_str(k), &dev])?,
+    };
+    opened_ok(&o, if matches!(secret, Secret::Password(_)) { "that password" } else { "the remembered password" })
+}
+
+/// Open the drive lock as MAPPER, then wait for the file system inside to show.
+pub fn unlock(luks_uuid: &str, secret: &Secret) -> Result<()> {
+    let dev = lock_dev(luks_uuid)?;
+    let _ = util::run(&["cryptsetup", "close", MAPPER]); // left over from a stop halfway
+    let o = match secret {
+        Secret::Password(p) => util::run_env(&["cryptsetup", "open", "--type", "luks", "--key-file=-", &dev, MAPPER], &[], Some(p.as_bytes()))?,
+        Secret::Key(k) => util::run(&["cryptsetup", "open", "--type", "luks", "--key-file", util::path_str(k), &dev, MAPPER])?,
+    };
+    opened_ok(&o, if matches!(secret, Secret::Password(_)) { "that password" } else { "the remembered password" })?;
+    let _ = util::run(&["udevadm", "settle", "--timeout=10"]);
+    Ok(())
+}
+
+/// Lock the drive again (after a backup that opened it). Tries for a few
+/// seconds, as the system may still be looking at the drive.
+pub fn relock() -> bool {
+    if !Path::new("/dev/mapper").join(MAPPER).exists() {
+        return true;
+    }
+    for _ in 0..10 {
+        if util::run(&["cryptsetup", "close", MAPPER]).map(|o| o.code == 0).unwrap_or(false) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    false
+}
+
+/// Remember the password on this computer: a random key is added to the
+/// drive's lock (the password keeps working) and kept here, readable by
+/// root only. The key is long and random, so it needs no slow hashing and
+/// unlocking takes a moment.
+pub fn remember(l: &Layout, luks_uuid: &str, password: &str) -> Result<()> {
+    let dev = lock_dev(luks_uuid)?;
+    let key = key_path(l, luks_uuid);
+    let dir = key.parent().unwrap_or(Path::new("/"));
+    fs::create_dir_all(dir)?;
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    if key.is_file() && check(luks_uuid, &Secret::Key(key.clone())).is_ok() {
+        return Ok(());
+    }
+    let mut bytes = [0u8; 64];
+    {
+        use std::io::Read as _;
+        fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    }
+    util::write_atomic(&key, &bytes, 0o400)?;
+    let o = util::run_env(
+        &["cryptsetup", "luksAddKey", "--key-file=-", "--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000", &dev, util::path_str(&key)],
+        &[],
+        Some(password.as_bytes()),
+    )?;
+    if let Err(e) = opened_ok(&o, "that password") {
+        let _ = fs::remove_file(&key);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Forget the remembered password: the key is taken off the drive's lock
+/// when the drive is plugged in, and the copy here is removed either way
+/// (without it, the key left on the drive opens nothing).
+pub fn forget_key(l: &Layout, luks_uuid: &str) -> bool {
+    let key = key_path(l, luks_uuid);
+    if !key.is_file() {
+        return false;
+    }
+    if present(luks_uuid) {
+        if let Ok(dev) = lock_dev(luks_uuid) {
+            let _ = util::run(&["cryptsetup", "luksRemoveKey", "--key-file", util::path_str(&key), &dev]);
+        }
+    }
+    let _ = fs::remove_file(&key);
+    true
+}
+
+/// Plugged in, locked or not.
+pub fn plugged_in(cfg: &Config) -> bool {
+    present(&cfg.uuid) || (!cfg.luks_uuid.is_empty() && present(&cfg.luks_uuid))
+}
+
+/// Plugged in but locked, and its password is not remembered here (or no
+/// longer opens it): a backup needs someone to type it.
+pub fn needs_password(l: &Layout, cfg: &Config) -> bool {
+    if cfg.luks_uuid.is_empty() || present(&cfg.uuid) || !present(&cfg.luks_uuid) {
+        return false;
+    }
+    !has_key(l, &cfg.luks_uuid) || check(&cfg.luks_uuid, &Secret::Key(key_path(l, &cfg.luks_uuid))).is_err()
+}
+
+/// Back up now to the chosen drive. The drive must be plugged in. When it
+/// has its own lock, it is opened with `password`, or else with the key
+/// remembered on this computer, and locked again afterwards.
+pub fn run(l: &Layout, cfg: &mut Config, system: &Drives, interactive: bool, password: Option<&str>) -> Result<Outcome> {
     let _lock = util::Lock::take(&l.run.join("backup.lock")).ctx("a backup is already running")?;
     let now = util::now_unix();
     cfg.last_try = now;
-    let r = run_inner(l, cfg, system, now, interactive);
+    let r = run_inner(l, cfg, system, now, interactive, password);
     match &r {
         Ok(o) => {
             cfg.last_ok = now;
@@ -406,10 +585,47 @@ pub fn run(l: &Layout, cfg: &mut Config, system: &Drives, interactive: bool) -> 
     r
 }
 
-fn run_inner(l: &Layout, cfg: &Config, system: &Drives, now: i64, interactive: bool) -> Result<Outcome> {
-    let Some(d) = drives(system).into_iter().find(|d| d.uuid == cfg.uuid) else {
-        crate::bail!("{} is not plugged in (or is still locked: open it in Files first)", cfg.name());
+fn run_inner(l: &Layout, cfg: &mut Config, system: &Drives, now: i64, interactive: bool, password: Option<&str>) -> Result<Outcome> {
+    let mut found = drives(system).into_iter().find(|d| d.uuid == cfg.uuid && !d.closed);
+    let mut opened = false;
+    if found.is_none() && !cfg.luks_uuid.is_empty() && present(&cfg.luks_uuid) {
+        let secret = match password {
+            Some(p) => Secret::Password(p),
+            None if has_key(l, &cfg.luks_uuid) => Secret::Key(key_path(l, &cfg.luks_uuid)),
+            None => crate::bail!("{} is locked and its password is not remembered on this computer. Press Back up now in Ground Control to type it", cfg.name()),
+        };
+        unlock(&cfg.luks_uuid, &secret)?;
+        opened = true;
+        for _ in 0..20 {
+            found = drives(system).into_iter().find(|d| d.uuid == cfg.uuid && !d.closed);
+            if found.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        if found.is_none() {
+            relock();
+            crate::bail!("{} opened, but the backup's file system is not on it (was the drive formatted again? Choose it again)", cfg.name());
+        }
+    }
+    let Some(d) = found else {
+        crate::bail!("{} is not plugged in", cfg.name());
     };
+    // Picked before 5.43 while open in Files: note its lock now, so later
+    // backups can open it by themselves.
+    if cfg.luks_uuid.is_empty() && !d.luks_uuid.is_empty() {
+        cfg.luks_uuid = d.luks_uuid.clone();
+    }
+    let r = run_open(l, cfg, &d, now, interactive);
+    let unplug_after = opened && relock();
+    let mut o = r?;
+    if opened {
+        o.unplug_ok = unplug_after;
+    }
+    Ok(o)
+}
+
+fn run_open(l: &Layout, cfg: &Config, d: &Drive, now: i64, interactive: bool) -> Result<Outcome> {
     // From the newest file-history snapshot when there is one.
     let _ = crate::deploy::ensure_top(l);
     let source = crate::homesnap::list(l).last().map(|x| x.1.clone()).filter(|p| p.is_dir()).unwrap_or_else(|| PathBuf::from("/home"));
@@ -474,7 +690,11 @@ mod tests {
       {"path":"/dev/sdb1","kname":"sdb1","pkname":"sdb","uuid":"5555-6666","label":"","fstype":"exfat","size":63999000000,"mountpoint":null,"type":"part","model":null},
       {"path":"/dev/sdc","kname":"sdc","pkname":null,"uuid":"2026-12-07-00","label":"DISCOVERY_INSTALL","fstype":"iso9660","size":4000000000,"mountpoint":null,"type":"disk","model":"Stick"},
       {"path":"/dev/sdd1","kname":"sdd1","pkname":"sdd","uuid":"7777","label":"Vault","fstype":"crypto_LUKS","size":500000000000,"mountpoint":null,"type":"part","model":null},
-      {"path":"/dev/mapper/luks-7777","kname":"dm-1","pkname":"sdd1","uuid":"8888","label":"Vault","fstype":"btrfs","size":499000000000,"mountpoint":null,"type":"crypt","model":null}
+      {"path":"/dev/mapper/luks-7777","kname":"dm-1","pkname":"sdd1","uuid":"8888","label":"Vault","fstype":"btrfs","size":499000000000,"mountpoint":null,"type":"crypt","model":null},
+      {"path":"/dev/sde","kname":"sde","pkname":null,"uuid":null,"label":null,"fstype":null,"size":256000000000,"mountpoint":null,"type":"disk","model":"Flash Drive"},
+      {"path":"/dev/sde1","kname":"sde1","pkname":"sde","uuid":"AB12-CD34","label":"STICK-OPEN","fstype":"vfat","size":8000000000,"mountpoint":null,"type":"part","model":null,"partlabel":"STICK-OPEN"},
+      {"path":"/dev/sde2","kname":"sde2","pkname":"sde","uuid":"9999","label":"","fstype":"crypto_LUKS","size":248000000000,"mountpoint":null,"type":"part","model":null,"partlabel":"STICK-CRYPT"},
+      {"path":"/dev/sdf1","kname":"sdf1","pkname":"sdf","uuid":"tiny","label":"","fstype":"crypto_LUKS","size":1000000000,"mountpoint":null,"type":"part","model":null}
     ]}"#;
 
     fn system() -> Drives {
@@ -485,10 +705,16 @@ mod tests {
     fn offers_other_drives_only() {
         let d = parse_drives(LSBLK, &system());
         let ids: Vec<&str> = d.iter().map(|x| x.uuid.as_str()).collect();
-        assert_eq!(ids, vec!["4444", "5555-6666", "8888"], "nothing on the system's own drive, no installer stick, no locked drive itself");
+        assert_eq!(ids, vec!["4444", "5555-6666", "8888", "AB12-CD34", "9999"], "nothing on the system's own drive, no installer stick, an open lock only through what is inside, nothing tiny");
         assert_eq!(d[0].model, "Portable SSD T7");
         assert_eq!(d[0].mountpoint.as_deref(), Some("/run/media/al/Backups"));
         assert!(!d[0].locked && d[2].locked, "the copy on Vault is behind its own lock");
+        assert_eq!((d[2].luks_uuid.as_str(), d[2].closed), ("7777", false), "an open lock: the file system inside, with the lock's id");
+        let stick = &d[4];
+        assert!(stick.closed && stick.locked && stick.luks_uuid == "9999" && stick.fstype == "crypto_LUKS");
+        assert_eq!(stick.name(), "STICK-CRYPT");
+        assert!(stick.title().ends_with(", locked)"), "{}", stick.title());
+        assert_eq!(d[0].luks_uuid, "");
         assert!(d[1].title().starts_with("Ultra ("));
         assert!(parse_drives("nonsense", &system()).is_empty());
     }
@@ -544,6 +770,9 @@ mod tests {
     fn due_once_a_day_and_patient_after_a_failure() {
         let now = 1_800_000_000;
         let never = Config { uuid: "x".into(), ..Default::default() };
+        assert!(!plugged_in(&never));
+        let old_file: Config = serde_json::from_str(r#"{"uuid":"x","label":"STICK-OLD","fstype":"ext4"}"#).unwrap();
+        assert_eq!(old_file.luks_uuid, "", "a choice saved before 5.43 still reads");
         assert!(due(&never, now));
         let fresh = Config { uuid: "x".into(), last_ok: now - 3600, last_try: now - 3600, ..Default::default() };
         assert!(!due(&fresh, now));
@@ -555,6 +784,16 @@ mod tests {
         assert_eq!(ago(now - 5 * 3600, now), "today");
         assert_eq!(ago(now - 30 * 3600, now), "yesterday");
         assert_eq!(ago(now - 5 * 86_400, now), "5 days ago");
+    }
+
+    #[test]
+    fn keys_stay_in_their_folder() {
+        let l = Layout { state: PathBuf::from("/var/lib/discovery"), ..Layout::from_env() };
+        assert_eq!(key_path(&l, "9999-aaaa"), PathBuf::from("/var/lib/discovery/backup-keys/9999-aaaa.key"));
+        assert_eq!(key_path(&l, "../../etc/x"), PathBuf::from("/var/lib/discovery/backup-keys/etcx.key"));
+        assert!(!safe_id("../x") && !safe_id("") && safe_id("0f8e-11"));
+        assert!(lock_dev("a b").is_err());
+        assert!(!has_key(&l, "../x"));
     }
 
     #[test]

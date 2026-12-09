@@ -244,32 +244,33 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.42, December 9, 2026. Covers builds 5.42 (calmer,
-sturdier app set-up after installing: smallest downloads first, installs
-take turns, plain words and Try again), 5.41 (any text in Ground Control
-can be selected and copied), 5.40 (AI helpers as a normal chat: past
-chats, a model picker, Copy chat and Delete chat, answers you can select
-and copy, and a helper that knows this computer's dictation and mouse
-buttons), 5.39 (the Local AI and Claude tiles in AI helpers always the
-same height, with the key field opened by Add key), 5.38 (an ISO build
-that shows how far along it is and how long is left, and downloads
-faster), 5.37 (new builds come straight from GitHub, signed), 5.36
-(sturdier updates and going back, and clearer Ground Control messages),
-5.35 (the MX Master 3 for Mac found by Mouse buttons), 5.34 (no more
-frozen desktop for up to 90 seconds after waking or docking), 5.33 (the
-name is written DiscoveryOS, with no space, everywhere), 5.32 (ready for
-the desktop and the Steam Deck: the system drive listed first, other
-drives of files kept and opened at startup with
-<code>discovery drives</code>, Local AI on Radeon graphics cards, and
-Steam Deck tweaks), 5.31 (guide commands that change system files ask
-once and unlock just for that command, firmware updates in Ground
-Control › Updates, and a sweep of tuning and services that could hang or
-trip up the computer), 5.30 (a laptop that hangs in sleep: a health
-check with a Fix button, <code>discovery fix sleep</code>, safer idle
-power for internal chips, firmware updates that can write to the startup
-partition again, and Logitech mice that keep their buttons after
-Easy-Switch), 5.29 (a Bluetooth mouse that arrives without its ids is
-reconnected by itself, and <code>discovery fix mouse</code>), 5.28
+<p><em>Version 5.43, December 9, 2026. Covers builds 5.43 (a backup
+drive with a password: type it once, and from then on it unlocks, backs
+up and locks again by itself), 5.42 (calmer, sturdier app set-up after
+installing: smallest downloads first, installs take turns, plain words
+and Try again), 5.41 (any text in Ground Control can be selected and
+copied), 5.40 (AI helpers as a normal chat: past chats, a model picker,
+Copy chat and Delete chat, answers you can select and copy, and a helper
+that knows this computer's dictation and mouse buttons), 5.39 (the Local
+AI and Claude tiles in AI helpers always the same height, with the key
+field opened by Add key), 5.38 (an ISO build that shows how far along it
+is and how long is left, and downloads faster), 5.37 (new builds come
+straight from GitHub, signed), 5.36 (sturdier updates and going back,
+and clearer Ground Control messages), 5.35 (the MX Master 3 for Mac
+found by Mouse buttons), 5.34 (no more frozen desktop for up to 90
+seconds after waking or docking), 5.33 (the name is written DiscoveryOS,
+with no space, everywhere), 5.32 (ready for the desktop and the Steam
+Deck: the system drive listed first, other drives of files kept and
+opened at startup with <code>discovery drives</code>, Local AI on Radeon
+graphics cards, and Steam Deck tweaks), 5.31 (guide commands that change
+system files ask once and unlock just for that command, firmware updates
+in Ground Control › Updates, and a sweep of tuning and services that
+could hang or trip up the computer), 5.30 (a laptop that hangs in sleep:
+a health check with a Fix button, <code>discovery fix sleep</code>,
+safer idle power for internal chips, firmware updates that can write to
+the startup partition again, and Logitech mice that keep their buttons
+after Easy-Switch), 5.29 (a Bluetooth mouse that arrives without its ids
+is reconnected by itself, and <code>discovery fix mouse</code>), 5.28
 (seven guards against breaking the computer by mistake: undo for
 settings, a backup on another drive, a second look before commands that
 would wipe the system, a read-only startup partition, more protected
@@ -415,8 +416,8 @@ href="#85-put-settings-back">8.5</a>)</td>
 <td><strong>Back up my files to a USB or second drive</strong></td>
 <td>Ground Control → <strong>Back up your files</strong> →
 <strong>Choose a drive…</strong>, or
-<code>discovery backup choose</code> (<a
-href="#9-getting-files-back">Section 9</a>)</td>
+<code>discovery backup choose</code>. A drive with a password works too
+(<a href="#9-getting-files-back">Section 9</a>)</td>
 </tr>
 <tr class="even">
 <td><strong>Free up space</strong></td>
@@ -605,6 +606,42 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-543">What's new in build 5.43</h2>
+<p>A backup drive with a password (an encrypted, or LUKS, drive) works
+on its own now.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Pick it while it's locked</strong></td>
+<td><strong>Ground Control › Back up your files › Choose a
+drive</strong> lists a locked drive too. Pick it and type its password
+once</td>
+</tr>
+<tr class="even">
+<td><strong>Remembered, if you like</strong></td>
+<td>Say yes to <strong>Remember it?</strong> and the drive unlocks,
+backs up and locks again by itself whenever it's plugged in. The
+<strong>Backup finished</strong> note says when it's safe to unplug. Say
+no and <strong>Back up now</strong> asks for the password each time</td>
+</tr>
+<tr class="odd">
+<td><strong>Locks again</strong></td>
+<td>A drive the backup unlocked is locked again as soon as the copy is
+done. One you opened yourself in Files is left open</td>
+</tr>
+<tr class="even">
+<td><strong>A clear note</strong></td>
+<td>Plugged in, locked and the password not remembered: one note says
+so, instead of a silent skip</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-542">What's new in build 5.42</h2>
 <p>App set-up after installing is calmer and no longer trips over
 itself.</p>
@@ -4493,6 +4530,35 @@ they are.</li>
 <p>The copy is not encrypted unless the drive is. For a drive that
 leaves the house, format it as an encrypted drive first (<a
 href="#124-make-it-yours-new-or-empty-drives-only">12.4</a>).</p>
+<h4 id="a-drive-with-a-password-build-543">A drive with a password
+(build 5.43)</h4>
+<p>An encrypted (LUKS) drive can be picked while it's still locked:
+<strong>Choose a drive</strong> shows it as <em>locked</em> and asks for
+its password once.</p>
+<ul>
+<li><strong>Remember it?</strong> Yes (the usual answer): a long random
+key is added to the drive's lock and kept on this computer, readable
+only by the system (in <code>/var/lib/discovery/backup-keys/</code>, on
+this computer's own drive, which is itself locked when you chose a
+password at install). The drive's password keeps working everywhere
+else. From then on, plugging the drive in unlocks it, backs up and locks
+it again, with no window and no password. Wait for the <strong>Backup
+finished</strong> note, then unplug.</li>
+<li><strong>No:</strong> nothing is kept. <strong>Back up now</strong>
+asks for the password each time, and a note says so when the drive is
+plugged in but locked.</li>
+<li>A drive you open yourself in Files stays open after the backup;
+eject it in Files as usual. A drive the backup opened is locked again by
+itself and never shows up in Files meanwhile.</li>
+<li><code>discovery backup forget-password</code> takes the key off the
+drive (when it's plugged in) and off this computer.
+<code>discovery backup remember-password</code> adds it later.
+<code>discovery backup off</code> and choosing another drive forget it
+too.</li>
+<li>If a drive has two parts, such as an open part for other computers
+and a locked part, pick the locked one. The open part is never
+touched.</li>
+</ul>
 <p>Copying to Proton Drive isn't built: the only Linux tool for it is
 unmaintained and unreliable. It stays on the roadmap.</p>
 <hr />
@@ -4834,8 +4900,10 @@ drive in Files, and wait for it to disappear.</li>
 <li>To erase or reformat a stick: <strong>Disks</strong> → select it →
 menu → <strong>Format Disk</strong>, then add a partition (exFAT for
 sharing with Windows/Mac).</li>
-<li>Encrypted backup drives prompt for their password when plugged
-in.</li>
+<li>An encrypted drive asks for its password when you open it in Files.
+If it's your backup drive and you let DiscoveryOS remember its password,
+you don't need to open it: plugging it in is enough (<a
+href="#9-getting-files-back">Section 9</a>).</li>
 </ul>
 <hr />
 <h2 id="13-steam-and-gaming">13. Steam and gaming</h2>

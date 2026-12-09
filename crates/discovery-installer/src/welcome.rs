@@ -3907,11 +3907,14 @@ impl Welcome {
         match backup::load(&Layout::from_env()) {
             None => vec![list_row(
                 "Back up to a USB or second drive",
-                "File history lives on this drive, so it is lost together with it. Plug in another drive and pick it once: from then on a full copy of your files goes there about once a day whenever it is plugged in.",
+                "File history lives on this drive, so it is lost together with it. Plug in another drive and pick it once: from then on a full copy of your files goes there about once a day whenever it is plugged in. A drive with a password works too: it unlocks, backs up and locks again by itself.",
                 Some(btn_q("Choose a drive", Some(Msg::Tool(TOOL_BACKUP_CHOOSE))).into()),
             )],
             Some(c) => {
-                let plugged = backup::present(&c.uuid);
+                let l = Layout::from_env();
+                let plugged = backup::plugged_in(&c);
+                let locked = !c.luks_uuid.is_empty();
+                let remembered = locked && backup::has_key(&l, &c.luks_uuid);
                 let (title, color) = if c.last_ok == 0 {
                     (format!("No backup on {} yet", c.name()), AMBER)
                 } else if now - c.last_ok > 14 * 86_400 {
@@ -3919,10 +3922,13 @@ impl Welcome {
                 } else {
                     (format!("Backed up to {} {}", c.name(), backup::ago(c.last_ok, now)), GREEN)
                 };
-                let mut about = if plugged {
-                    "The drive is plugged in. A backup runs by itself about once a day.".to_string()
-                } else {
-                    "Plug the drive in and a backup runs by itself, about once a day.".to_string()
+                let mut about = match (plugged, locked, remembered) {
+                    (true, true, false) if !backup::present(&c.uuid) => "The drive is plugged in and locked. Back up now asks for its password, and can remember it so backups run by themselves.".to_string(),
+                    (true, true, true) => "The drive is plugged in. About once a day it unlocks, backs up and locks again by itself.".to_string(),
+                    (false, true, true) => "Plug the drive in and it unlocks, backs up and locks again by itself, about once a day. Unplug it when the \u{201c}Backup finished\u{201d} note shows.".to_string(),
+                    (false, true, false) => "Plug the drive in and press Back up now to type its password.".to_string(),
+                    (true, _, _) => "The drive is plugged in. A backup runs by itself about once a day.".to_string(),
+                    (false, _, _) => "Plug the drive in and a backup runs by itself, about once a day.".to_string(),
                 };
                 if !c.last_error.is_empty() && c.last_try > c.last_ok {
                     about = format!("The last try did not work: {}. {about}", c.last_error);

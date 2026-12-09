@@ -885,7 +885,21 @@ fn backup_status(l: &Layout) {
             println!("\nPlug in a USB or second drive and type: discovery backup choose");
         }
         Some(c) => {
-            println!("Backup drive: {}{}", c.name(), if backup::present(&c.uuid) { " (plugged in)" } else { " (not plugged in)" });
+            let state = if backup::present(&c.uuid) {
+                " (plugged in)"
+            } else if backup::plugged_in(&c) {
+                " (plugged in, locked)"
+            } else {
+                " (not plugged in)"
+            };
+            println!("Backup drive: {}{state}", c.name());
+            if !c.luks_uuid.is_empty() {
+                if backup::has_key(l, &c.luks_uuid) {
+                    println!("Password:     remembered on this computer, so it unlocks, backs up and locks again by itself");
+                } else {
+                    println!("Password:     asked each time (Back up now)");
+                }
+            }
             if c.last_ok > 0 {
                 println!("Last backup:  {} ({})", backup::ago(c.last_ok, now), util::fmt_time(c.last_ok, "%a %-d %b, %H:%M", true));
             } else {
@@ -905,6 +919,9 @@ fn backup_status(l: &Layout) {
             println!("  discovery backup skip FOLDER  Leave a folder out (unskip puts it back)");
             println!("  discovery backup choose       Use another drive");
             println!("  discovery backup off          Stop backing up (the copies on the drive stay)");
+            if !c.luks_uuid.is_empty() && backup::has_key(l, &c.luks_uuid) {
+                println!("  discovery backup forget-password  Ask for the drive's password each time instead");
+            }
             println!("\nTo get a file back, open the drive in Files: {}/{}/", backup::FOLDER, backup::host());
         }
     }
@@ -915,15 +932,15 @@ fn backup_choose(l: &Layout, want: Option<&str>) -> Result<u8> {
     let found = backup::drives(&system);
     if found.is_empty() {
         println!("No drive to back up to was found. Plug in a USB or second drive and try again.");
-        println!("A drive with its own lock shows up once you have opened it in Files. A drive with nothing on it yet needs formatting first (COSMIC Disks).");
+        println!("A drive with nothing on it yet needs formatting first (COSMIC Disks).");
         return Ok(1);
     }
     let pick = match want {
-        Some(w) => found.iter().position(|d| d.uuid == w || d.label == w || d.path == w).or_else(|| w.parse::<usize>().ok().filter(|n| *n >= 1 && *n <= found.len()).map(|n| n - 1)).ok_or_else(|| format!("no drive called '{w}' was found. Try: discovery backup choose"))?,
+        Some(w) => found.iter().position(|d| d.uuid == w || d.label == w || d.path == w).or_else(|| found.iter().position(|d| d.partlabel == w)).or_else(|| w.parse::<usize>().ok().filter(|n| *n >= 1 && *n <= found.len()).map(|n| n - 1)).ok_or_else(|| format!("no drive called '{w}' was found. Try: discovery backup choose"))?,
         None => {
             println!("Drives a backup can go to:\n");
             for (n, d) in found.iter().enumerate() {
-                println!("  {}. {}{}", n + 1, d.title(), if d.locked { ", has its own lock" } else { "" });
+                println!("  {}. {}{}", n + 1, d.title(), if d.locked && !d.closed { ", has its own lock" } else { "" });
             }
             let a = read_line("\nType a number and press Enter (q to leave): ");
             match a.trim().parse::<usize>() {
@@ -935,15 +952,50 @@ fn backup_choose(l: &Layout, want: Option<&str>) -> Result<u8> {
             }
         }
     };
-    let d = &found[pick];
-    let mut c = backup::load(l).filter(|c| c.uuid == d.uuid).unwrap_or_default();
-    let skip = backup::load(l).map(|c| c.skip).unwrap_or_default();
+    let mut d = found[pick].clone();
+    // A locked drive: its password, once, to see what is inside.
+    let mut password: Option<String> = None;
+    if d.closed {
+        println!("\n{} is locked. Type its password once to open it.", d.name());
+        for left in (0..3).rev() {
+            let p = read_password(&format!("Password for {}: ", d.name()));
+            match backup::unlock(&d.luks_uuid, &backup::Secret::Password(&p)) {
+                Ok(()) => {
+                    password = Some(p);
+                    break;
+                }
+                Err(e) if left > 0 && e.to_string().contains("did not open") => println!("That password did not open it. Try again."),
+                Err(e) => return Err(e),
+            }
+        }
+        let inside = (0..20).find_map(|_| {
+            let f = backup::drives(&system).into_iter().find(|x| x.luks_uuid == d.luks_uuid && !x.closed);
+            if f.is_none() {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            f
+        });
+        backup::relock();
+        match inside {
+            Some(x) => d = x,
+            None => bail!("{} opened, but no file system that can hold a backup is inside. Format it first (COSMIC Disks)", d.name()),
+        }
+    }
+    let old = backup::load(l);
+    if let Some(o) = old.as_ref().filter(|o| !o.luks_uuid.is_empty() && o.luks_uuid != d.luks_uuid) {
+        backup::forget_key(l, &o.luks_uuid);
+    }
+    let mut c = old.clone().filter(|c| c.uuid == d.uuid).unwrap_or_default();
     c.uuid = d.uuid.clone();
-    c.label = if d.label.is_empty() { d.model.clone() } else { d.label.clone() };
+    c.label = d.name();
     c.fstype = d.fstype.clone();
-    c.skip = skip;
+    c.skip = old.map(|c| c.skip).unwrap_or_default();
+    c.luks_uuid = d.luks_uuid.clone();
     backup::save(l, &c)?;
     println!("\nBackups go to {} from now on: about once a day while it is plugged in, into the folder \"{}\". Nothing else on the drive is touched.", c.name(), backup::FOLDER);
+    if !c.luks_uuid.is_empty() && !backup::has_key(l, &c.luks_uuid) && stdin_is_tty() {
+        offer_remember(l, &c, password.as_deref());
+    }
     if !d.locked {
         println!("This drive has no lock of its own, so anyone holding it can read the copy. Keep it somewhere safe.");
     }
@@ -954,15 +1006,53 @@ fn backup_choose(l: &Layout, want: Option<&str>) -> Result<u8> {
     Ok(0)
 }
 
+/// Offer to remember a locked drive's password on this computer, so backups
+/// unlock it by themselves. `known`: the password, when it was just typed.
+fn offer_remember(l: &Layout, c: &backup::Config, known: Option<&str>) {
+    println!("\nRemember the password on this computer? Then {} unlocks, backs up and locks", c.name());
+    println!("again by itself whenever it is plugged in. (The key stays on this computer only.)");
+    let a = read_line("Remember it? [Y/n] ");
+    if a.to_lowercase().starts_with('n') {
+        println!("Fine: Back up now will ask for it each time.");
+        return;
+    }
+    let typed;
+    let p = match known {
+        Some(p) => p,
+        None => {
+            typed = read_password(&format!("Password for {}: ", c.name()));
+            &typed
+        }
+    };
+    match backup::remember(l, &c.luks_uuid, p) {
+        Ok(()) => println!("Remembered. Plug it in and it backs up and locks again by itself."),
+        Err(e) => println!("It could not be remembered ({e}). Back up now will ask for it instead."),
+    }
+}
+
 fn backup_now(l: &Layout, interactive: bool) -> Result<u8> {
     let Some(mut c) = backup::load(l) else {
         bail!("no backup drive is chosen yet. Try: discovery backup choose");
     };
     let system = discovery_core::careful::system_drives(&l.esp);
+    let mut password: Option<String> = None;
+    if interactive && backup::needs_password(l, &c) {
+        for left in (0..3).rev() {
+            let p = read_password(&format!("{} is locked. Its password: ", c.name()));
+            match backup::check(&c.luks_uuid, &backup::Secret::Password(&p)) {
+                Ok(()) => {
+                    password = Some(p);
+                    break;
+                }
+                Err(e) if left > 0 && e.to_string().contains("did not open") => println!("That password did not open it. Try again."),
+                Err(e) => return Err(e),
+            }
+        }
+    }
     if interactive {
         println!("Backing up your files to {}. You can keep using the computer.\n", c.name());
     }
-    match backup::run(l, &mut c, &system, interactive) {
+    match backup::run(l, &mut c, &system, interactive, password.as_deref()) {
         Ok(o) => {
             util::log(&format!("backup: finished to {} ({})", c.name(), o.folder));
             if interactive {
@@ -971,12 +1061,15 @@ fn backup_now(l: &Layout, interactive: bool) -> Result<u8> {
                     println!("{}", o.note);
                 }
                 if o.unplug_ok {
-                    println!("The drive can be unplugged.");
+                    println!("{}The drive can be unplugged.", if password.is_some() || backup::has_key(l, &c.luks_uuid) { "It is locked again. " } else { "" });
+                }
+                if !c.luks_uuid.is_empty() && !backup::has_key(l, &c.luks_uuid) && stdin_is_tty() {
+                    offer_remember(l, &c, password.as_deref());
                 }
             } else {
                 let mut body = format!("Your files were copied to {}.", c.name());
                 if o.unplug_ok {
-                    body.push_str(" It can be unplugged.");
+                    body.push_str(if c.luks_uuid.is_empty() { " It can be unplugged." } else { " It is locked again and can be unplugged." });
                 }
                 if !o.note.is_empty() {
                     body.push(' ');
@@ -1024,7 +1117,18 @@ fn backup_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                 // Give the desktop a moment to open the drive itself first.
                 std::thread::sleep(Duration::from_secs(20));
             }
-            if !backup::due(&c, util::now_unix()) || !backup::present(&c.uuid) {
+            if !backup::due(&c, util::now_unix()) || !backup::plugged_in(&c) {
+                return Ok(0);
+            }
+            if backup::needs_password(l, &c) {
+                // Say it once per plug-in, not every hour.
+                let marker = l.run.join("backup-locked-noted");
+                let stale = marker.metadata().and_then(|m| m.modified()).map(|t| t.elapsed().unwrap_or_default() > Duration::from_secs(600)).unwrap_or(true);
+                let plugged_now = rest.iter().any(|a| a == "--plugged");
+                if !marker.exists() || (plugged_now && stale) {
+                    tell_everyone("discovery-backup-note", false, "drive-removable-media", "Backup drive is locked", &format!("{} is plugged in but locked, so no backup was made. Ground Control \u{203a} Back up your files \u{203a} Back up now asks for its password (and can remember it).", c.name()));
+                    let _ = std::fs::write(&marker, b"");
+                }
                 return Ok(0);
             }
             backup_now(l, false)
@@ -1034,11 +1138,31 @@ fn backup_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
         Some("off") => as_root(args, || {
             match backup::load(l) {
                 Some(c) => {
+                    if !c.luks_uuid.is_empty() {
+                        backup::forget_key(l, &c.luks_uuid);
+                    }
                     backup::forget(l);
                     println!("Backups to {} are off. The copies already on the drive stay there.", c.name());
                 }
                 None => println!("No backup drive was chosen. Nothing changed."),
             }
+            Ok(0)
+        }),
+        Some("forget-password") => as_root(args, || {
+            match backup::load(l).filter(|c| !c.luks_uuid.is_empty()) {
+                Some(c) if backup::forget_key(l, &c.luks_uuid) => println!("Forgotten. Back up now asks for the password of {} each time.", c.name()),
+                _ => println!("No drive password is remembered on this computer. Nothing changed."),
+            }
+            Ok(0)
+        }),
+        Some("remember-password") => as_root(args, || {
+            let Some(c) = backup::load(l).filter(|c| !c.luks_uuid.is_empty()) else {
+                bail!("the backup drive has no lock of its own, so there is no password to remember");
+            };
+            if !backup::plugged_in(&c) {
+                bail!("plug {} in first", c.name());
+            }
+            offer_remember(l, &c, None);
             Ok(0)
         }),
         Some(w @ ("skip" | "unskip")) => {
@@ -4016,6 +4140,15 @@ fn stdin_is_tty() -> bool {
 
 /// Read a line without showing it on screen (for the key).
 fn read_secret(prompt: &str) -> String {
+    read_hidden(prompt).trim().to_string()
+}
+
+/// A drive password: hidden, and kept exactly as typed apart from the Enter.
+fn read_password(prompt: &str) -> String {
+    read_hidden(prompt).trim_end_matches(['\n', '\r']).to_string()
+}
+
+fn read_hidden(prompt: &str) -> String {
     use std::io::Write as _;
     eprint!("{prompt}");
     let _ = std::io::stderr().flush();
@@ -4032,7 +4165,7 @@ fn read_secret(prompt: &str) -> String {
         unsafe { libc::tcsetattr(0, libc::TCSANOW, &old) };
         eprintln!();
     }
-    line.trim().to_string()
+    line
 }
 
 fn read_line(prompt: &str) -> String {
