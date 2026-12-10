@@ -853,7 +853,13 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
                 if q.has("android/play") {
                     argv.extend_from_slice(&["-s", "GAPPS"]);
                 }
-                step(&argv).ctx("Android could not be set up (this needs Android support in the kernel)")?;
+                // Waydroid downloads Android's image (about 1 GB) itself and
+                // sets no time limit: on a connection that went silent it
+                // waited for ever, and every app after it with it. Stopped
+                // when nothing has arrived for ten minutes; tried again later
+                // without using up a try (5.53).
+                util::run_ok_while_moving(&argv, Path::new("/var/lib/waydroid"), std::time::Duration::from_secs(600), std::time::Duration::from_secs(10))
+                    .map_err(|e| if e.0.contains("timed out") { e } else { util::Error(format!("Android could not be set up (this needs Android support in the kernel): {}", e.0)) })?;
                 // Each app in its own window, like the computer's own apps (5.28).
                 let _ = android_own_windows(true);
             }
@@ -1263,6 +1269,11 @@ fn do_job(job: &Job, q: &Queue, synced: &mut bool, flathub: &mut bool, have_apps
 }
 
 /// Work through the list. Safe to run again at any time.
+/// Apps on the list that a run could still set up: not done, tries left.
+pub fn left_to_try(l: &Layout) -> usize {
+    Queue::read(&queue_file(l)).ok().flatten().map(|q| q.pending()).unwrap_or(0)
+}
+
 pub fn run_queue(l: &Layout) -> Result<Status> {
     let path = queue_file(l);
     let Some(mut q) = Queue::read(&path)? else {

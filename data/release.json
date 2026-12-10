@@ -1,6 +1,19 @@
 {
-  "version": "5.52",
+  "version": "5.53",
   "history": [
+    {
+      "version": "5.53",
+      "date": "2026-12-10",
+      "changes": [
+        "A laptop whose battery ran out while asleep is no longer told that it didn't wake from sleep",
+        "After days switched off, the health check no longer shows a red \"No new earlier copy of your files\" in the minutes before the hourly copy catches up",
+        "The health check's line about room on the drive follows the same limits as the notices, so a small drive with a normal amount free is no longer red",
+        "Weekly updates switched off on purpose show as a note, not as a fault",
+        "Android's image download can no longer hold up app set-up for good when the connection goes silent",
+        "The tidy-up after a start waits for a running update instead of skipping that start",
+        "An app added at the moment set-up finishes is set up right away"
+      ]
+    },
     {
       "version": "5.52",
       "date": "2026-12-10",

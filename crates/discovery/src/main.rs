@@ -1955,7 +1955,7 @@ fn power_report() -> Result<u8> {
 
     // A start that ended asleep (5.30): the laptop hung in sleep.
     if let Some(tail) = util::run(&["journalctl", "-b", "-1", "-n", "80", "-q", "-o", "cat", "--no-pager"]).ok().filter(|o| o.code == 0) {
-        if health::missed_wake(&tail.out) {
+        if health::missed_wake(&tail.out) && !battery_ran_out_asleep(&Layout::from_env()) {
             println!("  The last start ended while asleep: the computer didn't wake up. Fix it with: sudo discovery fix sleep");
         }
     }
@@ -2231,8 +2231,14 @@ fn pin_unlock(l: &Layout, rest: &[String]) -> Result<u8> {
 }
 
 fn cleanup(l: &Layout, rest: &[String]) -> Result<u8> {
-    let _lock = Lock::take(&l.lock_file())?;
-    if rest.first().map(|s| s.as_str()) == Some("--after-boot") {
+    let after_boot = rest.first().map(|s| s.as_str()) == Some("--after-boot");
+    // The tidy-up ten minutes after a start runs once per start. When an
+    // update was busy at that moment (Update now pressed soon after signing
+    // in, or the weekly one catching up) it gave up, and this start was never
+    // noted as a good one: no tidy-up, no settings copy for 'undo settings',
+    // an older recovery entry. It now waits for the update (5.53).
+    let _lock = if after_boot { Lock::take_wait(&l.lock_file(), 3600)? } else { Lock::take(&l.lock_file())? };
+    if after_boot {
         upgrade_sign_in_once();
         // Only tidy up once the running version has proven itself.
         let booted = deploy::booted_id()?;
@@ -2543,7 +2549,17 @@ fn apps(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
     match rest.first().map(|s| s.as_str()) {
         Some("--run") => internal(l, || {
             let _lock = Lock::take(&l.run.join("setup.lock"))?;
-            let s = setup::run_queue(l)?;
+            let mut s = setup::run_queue(l)?;
+            // An app added in the moment the last one finished: the request
+            // to start this job found it still running, and it is about to
+            // say "done" and stop its timer. Look at the list once more, so
+            // that app does not wait for the next restart (5.53).
+            for _ in 0..3 {
+                if s.state == "waiting" || setup::left_to_try(l) == 0 {
+                    break;
+                }
+                s = setup::run_queue(l)?;
+            }
             util::log(&format!("apps set-up: {} ({} of {})", s.state, s.done, s.total));
             // Nothing left that another try could finish: the retry timer stops,
             // so it doesn't wake the computer every 10 minutes (build 5.20).
@@ -2877,12 +2893,19 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     }
     let timer = unit_is("is-active", "discovery-auto-update.timer", "active");
     let hotspot = policy::hotspot_updates(Path::new("/"));
-    out.push(Check::either(
-        timer,
-        format!("Updates are working: they prepare themselves each week{}", if hotspot { ", also over a phone hotspot" } else { ", except over a phone hotspot" }),
-        "Weekly background updates are not scheduled",
-        "Updating by hand with 'discovery update' still works. Restarting usually puts the schedule back.",
-    ));
+    out.push(if !timer && unit_is("is-enabled", "discovery-auto-update.timer", "disabled") {
+        // Switched off on purpose (Ground Control › Updates, or 'discovery
+        // weekly-updates off'): a choice, not a fault. Before 5.53 this was a
+        // red line that said restarting would put the schedule back.
+        Check::note("Weekly background updates are switched off", "Updates happen when you start them in Ground Control \u{203a} Updates. The switch \"Prepare updates every week\" there turns them back on.")
+    } else {
+        Check::either(
+            timer,
+            format!("Updates are working: they prepare themselves each week{}", if hotspot { ", also over a phone hotspot" } else { ", except over a phone hotspot" }),
+            "Weekly background updates are not scheduled",
+            "Updating by hand with 'discovery update' still works. Restarting usually puts the schedule back.",
+        )
+    });
 
     // App set-up, an update or a package change unlocks the files for as long
     // as it runs. That is expected, so it is not mentioned (5.42).
@@ -3000,13 +3023,11 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     }
 
     // Space and files.
-    let free = util::free_bytes(&l.top).unwrap_or(0);
-    out.push(Check::either(
-        free > (10u64 << 30),
-        format!("The system drive has room ({} free)", util::human_size(free)),
-        format!("The system drive is nearly full ({} free)", util::human_size(free)),
-        "Updates need room. 'discovery space free' clears old versions, downloaded packages and old logs (Fix a problem has the same button).",
-    ));
+    // The same numbers as 'discovery space' and the notices (5.53).
+    out.push(match space::free_and_total(&l.top) {
+        Some((free, total)) => health::room_check(free, total),
+        None => health::room_check(util::free_bytes(&l.top).unwrap_or(0), u64::MAX),
+    });
     // The drive itself (build 5.28): what it reports, the errors counted on
     // it, and the monthly read-through.
     let disks = discovery_core::careful::system_drives(&l.esp).disks;
@@ -3034,17 +3055,15 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     let snap_list = homesnap::list(l);
     let snaps = snap_list.len();
     let newest = snap_list.last().map(|x| x.0).unwrap_or(0);
-    out.push(if snaps > 0 && util::now_unix() - newest > 2 * 86_400 && unit_is("is-active", "discovery-home-snapshot.timer", "active") {
-        // Scheduled, yet nothing new for two days: usually a nearly full drive.
-        Check::problem(
-            format!("No new earlier copy of your files since {}", util::fmt_time(newest, "%A %-d %B", true)),
-            "File history stops taking copies when the drive is nearly full. Free some room and it carries on by itself.",
-        )
-    } else if snaps > 0 {
-        Check::good(format!("Earlier copies of your files are kept ({snaps} so far, the newest from {})", util::fmt_time(newest, "%a %-d %b, %H:%M", true)))
-    } else {
-        Check::note("No earlier copies of your files yet", "One is taken every hour while the computer is on.")
-    });
+    let stale = snaps > 0 && util::now_unix() - newest > 2 * 86_400;
+    out.push(health::history_check(
+        snaps,
+        newest,
+        util::now_unix(),
+        !stale || unit_is("is-active", "discovery-home-snapshot.timer", "active"),
+        stale && homesnap::short_of_room(l),
+        stale && unit_is("is-failed", "discovery-home-snapshot.service", "failed"),
+    ));
     // A copy on another drive (build 5.28). No line at all when none is chosen.
     if let Some(c) = backup::load(l) {
         let now = util::now_unix();
@@ -3117,7 +3136,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     // A laptop that hung in sleep (5.30): the previous start ended asleep.
     // Only shown until the computer has slept and woken fine since.
     if let Some(tail) = util::run(&["journalctl", "-b", "-1", "-n", "80", "-q", "-o", "cat", "--no-pager"]).ok().filter(|o| o.code == 0) {
-        if health::missed_wake(&tail.out) && !slept_fine_this_start() {
+        if health::missed_wake(&tail.out) && !slept_fine_this_start() && !battery_ran_out_asleep(l) {
             out.push(
                 Check::problem(
                     "The computer didn't wake from sleep last time",
@@ -3191,6 +3210,24 @@ fn calling_user() -> Option<String> {
         let f: Vec<&str> = l.split(':').collect();
         (f.len() > 2 && f[2] == uid && f[0] != "root").then(|| f[0].to_string())
     })
+}
+
+/// The previous start ended asleep, and this one began on an empty battery:
+/// it ran out, it did not hang. Judged in the first minutes of a start and
+/// remembered for the rest of it (a note in /run), since the battery fills
+/// up again afterwards.
+fn battery_ran_out_asleep(l: &Layout) -> bool {
+    let marker = l.run.join("sleep-ended-flat");
+    if marker.exists() {
+        return true;
+    }
+    let uptime = util::read_opt(Path::new("/proc/uptime")).and_then(|u| u.split('.').next().and_then(|s| s.trim().parse::<u64>().ok())).unwrap_or(u64::MAX);
+    if health::start_began_flat(uptime, policy::battery_percent()) {
+        let _ = std::fs::create_dir_all(&l.run);
+        let _ = std::fs::write(&marker, b"");
+        return true;
+    }
+    false
 }
 
 /// True when this start has already slept and woken up again.

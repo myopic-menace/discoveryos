@@ -68,6 +68,11 @@ fn free_fraction(path: &Path) -> f64 {
     1.0
 }
 
+/// True when the drive is so full that no new copies are taken (see `take`).
+pub fn short_of_room(l: &Layout) -> bool {
+    free_fraction(&l.home_subvol()) < MIN_FREE_FRACTION
+}
+
 fn delete(path: &Path) {
     let _ = util::run(&["btrfs", "subvolume", "delete", util::path_str(path)]);
 }

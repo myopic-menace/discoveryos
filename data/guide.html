@@ -244,7 +244,9 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.52, December 10, 2026. Covers builds 5.52 (fifth polish
+<p><em>Version 5.53, December 10, 2026. Covers builds 5.53 (sixth polish
+pass: false alarms taken out of the health check, and Android's big
+download can no longer hold up app set-up for good), 5.52 (fifth polish
 pass: backup notes that came back every hour or were plain wrong, set-up
 that a stalled connection could hold up), 5.51 (fourth polish pass: less
 work after every wake from sleep), 5.50 (third polish pass: a download
@@ -634,6 +636,76 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-553">What's new in build 5.53</h2>
+<p>The sixth polish pass: lines in the health check that turned red when
+nothing was wrong, and two jobs that could be left waiting. No new
+features and nothing to set.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>A battery that ran out is not a hang</strong></td>
+<td>A laptop left asleep until its battery was empty looked, the next
+time it started, exactly like one that had hung in sleep: the health
+check said <strong>The computer didn't wake from sleep last
+time</strong> in red and offered a fix that costs some battery life.
+Now, when a start begins on an all but empty battery, that line is left
+out</td>
+</tr>
+<tr class="even">
+<td><strong>No red line after a weekend off</strong></td>
+<td>"No new earlier copy of your files since …" is meant for a drive too
+full to keep file history going. It was shown purely by age, so after
+two days switched off or asleep it could turn up red when the health
+check happened to run in the few minutes before the hourly copy caught
+up (about one start in five). It now needs a cause: the drive short of
+room, or an hourly copy that did not work</td>
+</tr>
+<tr class="odd">
+<td><strong>Room on the drive, one set of numbers</strong></td>
+<td>The health check called anything under 10 GB free "nearly full" in
+red, also on a small drive where that is a normal amount and no notice
+had been shown. It now follows the notices: fine, then a note when the
+"getting full" notice would show (under 8 GB, or a tenth of a small
+drive), and red when the drive is nearly full or updates can no longer
+run (they need 5 GB)</td>
+</tr>
+<tr class="even">
+<td><strong>Weekly updates switched off is a choice</strong></td>
+<td>With <strong>Prepare updates every week</strong> switched off in
+Ground Control › Updates, the health check showed a red "not scheduled"
+line and said restarting would put the schedule back (it would not). It
+is now a plain note that says where the switch is</td>
+</tr>
+<tr class="odd">
+<td><strong>Android's download can't hang set-up</strong></td>
+<td>Setting up Android downloads its image (about 1 GB) with Android's
+own tool, which sets no time limit. On a connection that went silent it
+waited for ever, and every app queued behind it waited too, until the
+next restart. Now it is stopped when nothing has arrived for ten minutes
+and tried again later, like the other downloads</td>
+</tr>
+<tr class="even">
+<td><strong>The tidy-up after a start waits its turn</strong></td>
+<td>Ten minutes after a good start, old system versions are tidied and
+this start's settings are kept for <strong>Put settings back</strong>.
+If an update was running at that moment (<strong>Update now</strong>
+pressed soon after signing in) the tidy-up gave up for that whole start.
+It now waits for the update to finish</td>
+</tr>
+<tr class="odd">
+<td><strong>An app added at the last moment</strong></td>
+<td>An app added in Change your apps at the very moment the set-up job
+was finishing could be left waiting until the next restart. The job now
+looks at the list once more before it stops</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-552">What's new in build 5.52</h2>
 <p>The fifth polish pass: notes about backups that were shown too often
 or were wrong, and a few places where one stalled connection could hold
@@ -1652,7 +1724,9 @@ account while the computer is still waking</td>
 was switched off with the power button), the health check says
 <strong>The computer didn't wake from sleep last time</strong> with a
 <strong>Fix</strong> button. It goes away once the computer has slept
-and woken fine. <code>discovery power</code> says it too (<a
+and woken fine. A start that begins on an all but empty battery is taken
+as "the battery ran out while asleep", and nothing is said (5.53).
+<code>discovery power</code> says it too (<a
 href="#169-framework-laptops-and-firmware">16.9</a>)</td>
 </tr>
 <tr class="even">
@@ -7180,6 +7254,14 @@ laptop:</strong></p>
 <ul>
 <li>The lock button with sign-in once (5.2), read-only system files and
 dev boxes (5), AppArmor (5.1), the recovery menu and Flathub (4.2).</li>
+</ul>
+<p><strong>Build 5.53, tested in the workspace only:</strong></p>
+<ul>
+<li>The health check lines were tested for their rules with made-up
+ages, drive sizes and battery levels; none has been watched on a laptop
+coming back from an empty battery or a weekend off. Stopping a silent
+download was tried with stand-in programs, not with Android's real
+download.</li>
 </ul>
 <p><strong>Build 5.52, tested in the workspace only:</strong></p>
 <ul>

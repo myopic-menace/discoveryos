@@ -51,6 +51,53 @@ impl Check {
     }
 }
 
+/// The line about earlier copies of your files (file history).
+///
+/// Nothing new for two days counts as a problem only with a cause in sight:
+/// the drive is short of room (copies stop then), or the last hourly try did
+/// not work. Before 5.53 the age alone did, so a computer that had been off
+/// or asleep over a weekend showed a red line whenever the health check ran
+/// in the few minutes before the first hourly copy caught up.
+pub fn history_check(snaps: usize, newest: i64, now: i64, scheduled: bool, short_of_room: bool, last_try_failed: bool) -> Check {
+    let stale = snaps > 0 && now - newest > 2 * 86_400 && scheduled;
+    if stale && short_of_room {
+        Check::problem(
+            format!("No new earlier copy of your files since {}", util::fmt_time(newest, "%A %-d %B", true)),
+            "File history stops taking copies when the drive is nearly full. Free some room and it carries on by itself.",
+        )
+    } else if stale && last_try_failed {
+        Check::problem(
+            format!("No new earlier copy of your files since {}", util::fmt_time(newest, "%A %-d %B", true)),
+            "The hourly copy did not work the last time it was tried. Restarting usually fixes this; if it comes back, Report a bug in Ground Control sends what is needed.",
+        )
+    } else if snaps > 0 {
+        Check::good(format!("Earlier copies of your files are kept ({snaps} so far, the newest from {})", util::fmt_time(newest, "%a %-d %b, %H:%M", true)))
+    } else {
+        Check::note("No earlier copies of your files yet", "One is taken every hour while the computer is on.")
+    }
+}
+
+/// The line about room on the system drive. A problem when updates can no
+/// longer run (they need 5 GB) or the drive is nearly full; a note from the
+/// point where the "getting full" notice is shown (`space::level`); fine
+/// otherwise. Before 5.53 anything under 10 GB was a problem, also on a
+/// small drive where that is a normal amount and no notice had been shown.
+pub fn room_check(free: u64, total: u64) -> Check {
+    let left = util::human_size(free);
+    let how = "Updates need 5 GB of room. 'discovery space free' clears old versions, downloaded packages and old logs (Fix a problem has the same button).";
+    let level = crate::space::level(free, total);
+    if free < UPDATE_ROOM || level == crate::space::Level::Full {
+        Check::problem(format!("The system drive is nearly full ({left} free)"), how)
+    } else if level == crate::space::Level::Low {
+        Check::note(format!("The system drive is getting full ({left} free)"), how)
+    } else {
+        Check::good(format!("The system drive has room ({left} free)"))
+    }
+}
+
+/// Room an update needs on the system drive before it starts.
+pub const UPDATE_ROOM: u64 = 5 << 30;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Report {
     /// Seconds since 1970 when the check ran.
@@ -201,6 +248,15 @@ pub fn missed_wake(journal_tail: &str) -> bool {
     })
 }
 
+/// True when this start began on an all but empty battery: seen in its
+/// first minutes, before the charger has put much back. Then a previous
+/// start that ended asleep most likely ended because the battery ran out
+/// (a laptop left asleep for days), not because it hung. Before 5.53 that
+/// was reported as "didn't wake from sleep", with a fix that costs battery.
+pub fn start_began_flat(uptime_secs: u64, battery_percent: Option<u32>) -> bool {
+    uptime_secs < 600 && battery_percent.is_some_and(|p| p <= 20)
+}
+
 /// Firmware known to hang in sleep on Linux: the Framework Laptop 13 Pro
 /// (Intel Core Ultra Series 3) before BIOS 03.04, whose sleep fixes owners
 /// report (Framework community and issue tracker, 2026).
@@ -279,6 +335,49 @@ pub fn has_boot_entry(efibootmgr_out: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_battery_that_ran_out_asleep_is_not_a_hang() {
+        use super::start_began_flat;
+        assert!(start_began_flat(200, Some(4)), "just started, nearly empty: it ran out");
+        assert!(!start_began_flat(200, Some(63)), "plenty left: the sleep itself went wrong");
+        assert!(!start_began_flat(4 * 3600, Some(4)), "hours into this start, a low battery says nothing about how it began");
+        assert!(!start_began_flat(200, None), "a desktop has no battery to run out");
+    }
+
+    #[test]
+    fn file_history_is_a_problem_only_with_a_cause() {
+        use super::{history_check, Level};
+        let (now, day) = (1_796_307_302, 86_400);
+        // Off over a long weekend, checked before the first hourly copy: fine.
+        assert_eq!(history_check(40, now - 3 * day, now, true, false, false).level, Level::Good);
+        // The same age with the drive short of room, or after a failed try: say so.
+        let full = history_check(40, now - 3 * day, now, true, true, false);
+        assert_eq!(full.level, Level::Problem);
+        assert!(full.detail.contains("nearly full"));
+        let failed = history_check(40, now - 3 * day, now, true, false, true);
+        assert_eq!(failed.level, Level::Problem);
+        assert!(failed.detail.contains("did not work"));
+        // A recent copy is fine whatever else; none yet is a note.
+        assert_eq!(history_check(40, now - 3600, now, true, true, true).level, Level::Good);
+        assert_eq!(history_check(0, 0, now, true, false, false).level, Level::Note);
+        // Not scheduled: the line about the schedule says so, not this one.
+        assert_eq!(history_check(40, now - 3 * day, now, false, true, true).level, Level::Good);
+    }
+
+    #[test]
+    fn room_on_the_drive_matches_the_notices_and_what_updates_need() {
+        use super::{room_check, Level};
+        let gb = 1u64 << 30;
+        // A large drive: a note under 8 GB (when the notice shows), a problem under 5 GB (updates stop).
+        assert_eq!(room_check(9 * gb, 1000 * gb).level, Level::Good);
+        assert_eq!(room_check(7 * gb, 1000 * gb).level, Level::Note);
+        assert_eq!(room_check(4 * gb, 1000 * gb).level, Level::Problem);
+        // A 64 GB drive: 7 GB free is ordinary there.
+        assert_eq!(room_check(7 * gb, 64 * gb).level, Level::Good);
+        assert_eq!(room_check(6 * gb, 64 * gb).level, Level::Note);
+        assert_eq!(room_check(4 * gb, 64 * gb).level, Level::Problem);
+    }
+
     #[test]
     fn desktop_registered_as_console() {
         let s = |u: &str, c: &str, t: &str| (u.to_string(), c.to_string(), t.to_string());

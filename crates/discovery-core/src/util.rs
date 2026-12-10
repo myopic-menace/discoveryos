@@ -161,6 +161,63 @@ fn check(argv: &[&str], o: Output) -> Result<String> {
     Ok(o.out)
 }
 
+/// Every byte in the files under a folder, a few levels deep.
+pub fn tree_bytes(p: &Path, depth: u32) -> u64 {
+    let Ok(rd) = fs::read_dir(p) else { return 0 };
+    rd.flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() && depth > 0 => tree_bytes(&e.path(), depth - 1),
+            Ok(t) if t.is_file() => e.metadata().map(|m| m.len()).unwrap_or(0),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Run a program that downloads by itself and has no time limit of its own.
+/// It must succeed, like `run_ok`. While it runs, the size of everything
+/// under `watch` is looked at every `poll`; when that has not changed for
+/// `quiet`, the program is stopped and the error says the download timed
+/// out (5.53: such a program used to wait for ever on a connection that
+/// went silent, and everything queued behind it waited too).
+pub fn run_ok_while_moving(argv: &[&str], watch: &Path, quiet: std::time::Duration, poll: std::time::Duration) -> Result<()> {
+    use std::io::Read;
+    use std::process::Stdio;
+    log(&format!("run (watched): {}", describe(argv)));
+    let mut child = Command::new(argv[0]).args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| Error(format!("could not start '{}': {e}", argv[0])))?;
+    // Read as it goes, so a talkative program never waits on a full pipe.
+    let reader = |pipe: Option<Box<dyn Read + Send>>| {
+        pipe.map(|mut p| {
+            std::thread::spawn(move || {
+                let mut s = Vec::new();
+                let _ = p.read_to_end(&mut s);
+                String::from_utf8_lossy(&s).into_owned()
+            })
+        })
+    };
+    let out = reader(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err = reader(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let (mut last, mut since) = (tree_bytes(watch, 4), std::time::Instant::now());
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        std::thread::sleep(poll);
+        let now = tree_bytes(watch, 4);
+        if now != last {
+            last = now;
+            since = std::time::Instant::now();
+        } else if since.elapsed() >= quiet {
+            let _ = child.kill();
+            let _ = child.wait();
+            // Its helpers may still hold the pipes: what it said is not waited for.
+            log(&format!("  stopped: nothing new under {} for {} s", watch.display(), quiet.as_secs()));
+            bail!("'{}' stalled: its download timed out", describe(argv));
+        }
+    };
+    let (out, err) = (out.and_then(|h| h.join().ok()).unwrap_or_default(), err.and_then(|h| h.join().ok()).unwrap_or_default());
+    check(argv, Output { code: status.code().unwrap_or(-1), out, err }).map(|_| ())
+}
+
 /// Run a command attached to the terminal. Returns its exit code.
 pub fn run_tty(argv: &[&str], env: &[(&str, &str)]) -> Result<i32> {
     log(&format!("run (terminal): {}", describe(argv)));
@@ -544,6 +601,30 @@ pub fn join(base: &Path, rel: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_that_goes_silent_is_stopped() {
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("discovery-moving-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("cache")).unwrap();
+        let (quiet, poll) = (Duration::from_millis(400), Duration::from_millis(50));
+        // Writes nothing: stopped after the quiet time, long before it would end.
+        let began = Instant::now();
+        let e = run_ok_while_moving(&["sh", "-c", "sleep 30"], &dir, quiet, poll).unwrap_err().to_string();
+        assert!(e.contains("timed out"), "{e}");
+        assert!(began.elapsed() < Duration::from_secs(10));
+        // Keeps writing, then ends well: left alone.
+        let f = dir.join("cache/file");
+        let script = format!("for i in 1 2 3 4 5 6 7 8; do echo more >> '{}'; sleep 0.1; done", f.display());
+        // (A generous quiet time here: a busy test machine must not make this one fail.)
+        run_ok_while_moving(&["sh", "-c", &script], &dir, Duration::from_secs(20), poll).unwrap();
+        assert_eq!(tree_bytes(&dir, 4), 40);
+        // Ends badly by itself: its own words come back, as with run_ok.
+        let e = run_ok_while_moving(&["sh", "-c", "echo no such image >&2; exit 3"], &dir, quiet, poll).unwrap_err().to_string();
+        assert!(e.contains("exit 3") && e.contains("no such image"), "{e}");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_download_carries_on_until_it_is_whole() {

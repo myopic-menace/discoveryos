@@ -78,6 +78,22 @@ pub fn on_battery_at(dir: &Path) -> bool {
 /// (read by /usr/lib/discovery/bin/power-auto).
 pub const POWER_SAVER_FILE: &str = "etc/discovery/power-saver";
 
+/// How full the computer's own battery is, in percent (the emptiest one
+/// when there are two). None without a battery.
+pub fn battery_percent() -> Option<u32> {
+    battery_percent_at(Path::new("/sys/class/power_supply"))
+}
+
+pub fn battery_percent_at(dir: &Path) -> Option<u32> {
+    fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| fs::read_to_string(e.path().join("type")).map(|t| t.trim() == "Battery").unwrap_or(false))
+        .filter(|e| fs::read_to_string(e.path().join("scope")).map(|s| s.trim() != "Device").unwrap_or(true))
+        .filter_map(|e| fs::read_to_string(e.path().join("capacity")).ok()?.trim().parse::<u32>().ok())
+        .min()
+}
+
 /// Does this computer have a battery of its own (not a mouse's or headset's)?
 pub fn has_battery() -> bool {
     let Ok(rd) = fs::read_dir("/sys/class/power_supply") else { return false };

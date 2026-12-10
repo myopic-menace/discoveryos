@@ -906,7 +906,7 @@ fn make_room(l: &Layout) -> Result<()> {
     if util::free_bytes(&l.esp)? < need_esp {
         bail!("not enough room on the boot partition for another system version. Unpinning a version frees room: discovery unpin");
     }
-    if util::free_bytes(&l.top)? < (5u64 << 30) {
+    if util::free_bytes(&l.top)? < crate::health::UPDATE_ROOM {
         bail!("less than 5 GB is free on the system drive. Free some space, then try again.");
     }
     Ok(())
