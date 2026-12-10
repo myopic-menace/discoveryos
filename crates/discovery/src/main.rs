@@ -4811,8 +4811,7 @@ fn bug_cmd(rest: &[String]) -> Result<u8> {
         let mut a = String::new();
         let _ = std::io::stdin().read_line(&mut a);
         if a.trim().eq_ignore_ascii_case("n") || a.trim().eq_ignore_ascii_case("no") {
-            let _ = std::fs::remove_file(&made.path);
-            let _ = std::fs::remove_file(&made.copy);
+            made.discard()?;
             println!("Thrown away.");
             return Ok(0);
         }
