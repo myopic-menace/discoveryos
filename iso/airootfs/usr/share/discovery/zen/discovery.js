@@ -27,3 +27,6 @@ pref("media.ffmpeg.vaapi.enabled", true); // decode video with VA-API (the graph
 pref("media.hardware-video-decoding.enabled", true); // the master switch for hardware video decoding
 // Downloads (build 5.26)
 pref("browser.download.useDownloadDir", false); // ask where to save every download
+// Extensions button (build 5.57): keep the puzzle-piece button in the toolbar,
+// so an add-on can always be pinned from its menu.
+pref("extensions.unifiedExtensions.button.always_visible", true);

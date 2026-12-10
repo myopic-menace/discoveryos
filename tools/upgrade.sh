@@ -64,6 +64,23 @@ asroot() { if [ "$DRY" = 1 ]; then printf '  would run as admin: %s\n' "$*"; els
 # The first "version" in a release file is that build's number.
 build_of() { sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -n1; }
 
+# On the way out, however this ends: the helper below stops, the unpacked
+# copy goes, and the last lines are on the screen before anything that
+# follows this script. (They pass through the copy to the log, which ran a
+# moment behind: "Done" could land below the next line or prompt; 5.57.)
+TEE_PID="" KEEP_SUDO="" WORK=""
+finish() {
+    [ -z "$KEEP_SUDO" ] || kill "$KEEP_SUDO" 2>/dev/null || true
+    [ -z "$WORK" ] || rm -rf "$WORK"
+    if [ -n "$TEE_PID" ]; then
+        exec >&- 2>&-
+        # Up to five seconds, not for ever: a helper program that is still
+        # running could hold the other end open.
+        for _ in $(seq 1 50); do kill -0 "$TEE_PID" 2>/dev/null || break; sleep 0.1; done
+    fi
+}
+trap finish EXIT
+
 if [ "$DRY" = 0 ]; then
     tidy_home
     # The log of every upgrade so far; past 2 MB it starts afresh (5.56) and
@@ -72,6 +89,7 @@ if [ "$DRY" = 0 ]; then
         mv -f "$LOG" "$KEEP/upgrade-old.log" 2>/dev/null || true
     fi
     exec > >(tee -a "$LOG") 2>&1
+    TEE_PID=$!
     echo "=== $(date) ==="
 fi
 
@@ -85,7 +103,6 @@ for f in overlay.tar SHA256SUMS; do [ -f "$HERE/$f" ] || stop "$f is missing fro
 (cd "$HERE" && sha256sum --quiet -c SHA256SUMS) || stop "the upgrade is damaged (its checksums do not match). Download it again."
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/discovery-upgrade-run.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
 tar -xf "$HERE/overlay.tar" -C "$WORK" usr/share/discovery/release.json usr/share/discovery/enable-units.txt
 tar -xf "$HERE/overlay.tar" -C "$WORK" usr/share/discovery/upgrade-packages.txt usr/bin/discovery 2>/dev/null || true
 BUILD="$(build_of "$WORK/usr/share/discovery/release.json")"
@@ -103,6 +120,17 @@ if [ "$have" = "$BUILD" ]; then
 fi
 
 [ "$DRY" = 1 ] || sudo -v || stop "administrator rights are needed."
+# sudo remembers the password for five minutes. Preparing the new version
+# can take longer (a week of package updates comes along), and the steps
+# after it then asked for the password a second time, or, with nobody there
+# to answer, gave up: the upgrade ended with "did not leave a new version
+# waiting" although one was, without its new services switched on. So the
+# sign-in is kept fresh for as long as this runs (5.57).
+if [ "$DRY" = 0 ]; then
+    ( trap 'kill "$!" 2>/dev/null; exit 0' TERM
+      while kill -0 "$$" 2>/dev/null; do sleep "${DISCOVERY_TEST_SUDO_EVERY:-50}" & wait "$!"; sudo -n -v 2>/dev/null || true; done ) >/dev/null 2>&1 &
+    KEEP_SUDO=$!
+fi
 state_json() { if [ "$DRY" = 1 ]; then cat "$STATE/state.json" 2>/dev/null || true; else sudo cat "$STATE/state.json" 2>/dev/null || true; fi; }
 staged_id() { state_json | sed -n 's/.*"staged": *"\([0-9.]*\)".*/\1/p'; }
 # How the version with this name came to be: "update" (an update or an

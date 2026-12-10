@@ -76,6 +76,7 @@ check "Manage Printing is left out of the app list, whatever its file is called"
 check "the default wallpaper for new accounts is shipped" 'f=$(sed -n "s/.*Path(\"\(.*\)\").*/\1/p" iso/airootfs/etc/skel/.config/cosmic/com.system76.CosmicBackground/v1/all); [ -s "iso/airootfs$f" ]'
 check "new accounts' Zen profile is marked as this install's, so Zen uses it instead of making its own" 'grep -qx "LastPlatformDir=/app/zen" iso/airootfs/etc/skel/.var/app/app.zen_browser.zen/config/zen/discovery.default/compatibility.ini'
 check "new accounts get Discovery's Zen settings written into whatever Zen profile they use" '[ -e iso/airootfs/etc/skel/.local/state/discovery/zen-defaults ]'
+check "Zen keeps the Extensions button in its toolbar" 'grep -q "pref(\"extensions.unifiedExtensions.button.always_visible\", true);" iso/airootfs/usr/share/discovery/zen/discovery.js'
 check "Zen asks where to save every download" 'grep -q "pref(\"browser.download.useDownloadDir\", false);" iso/airootfs/usr/share/discovery/zen/discovery.js'
 check "Zen gets uBlock Origin on new installs" 'python3 -c "import json,sys; p=json.load(open(sys.argv[1]))[\"policies\"][\"ExtensionSettings\"]; assert \"uBlock0@raymondhill.net\" in p" iso/airootfs/var/lib/flatpak/extension/app.zen_browser.zen.systemconfig/x86_64/stable/policies/policies.json'
 echo; echo "All $pass checks passed."

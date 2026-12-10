@@ -1,6 +1,15 @@
 {
-  "version": "5.56",
+  "version": "5.57",
   "history": [
+    {
+      "version": "5.57",
+      "date": "2026-12-10",
+      "changes": [
+        "An upgrade that takes longer than five minutes no longer asks for the password a second time, or gives up with \"nothing was changed\" when nobody is there to answer",
+        "The closing lines of an upgrade (Done, and where its log is) stay the last thing on the screen",
+        "Zen keeps the Extensions button (the puzzle piece) in its toolbar, so an add-on such as a password manager can always be pinned"
+      ]
+    },
     {
       "version": "5.56",
       "date": "2026-12-10",

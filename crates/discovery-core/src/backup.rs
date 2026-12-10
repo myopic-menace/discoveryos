@@ -806,7 +806,7 @@ mod tests {
         // (see util::lock_held; always so in /run, where the real one is).
         let seen = busy(&l);
         drop(held);
-        assert!(!busy(&l), "seen while it ran: {seen}");
+        assert!(util::tests::gone_soon(|| !busy(&l)), "seen while it ran: {seen}");
         let _ = fs::remove_dir_all(&base);
     }
 

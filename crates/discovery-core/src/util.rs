@@ -680,7 +680,7 @@ pub fn join(base: &Path, rel: &str) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -743,6 +743,21 @@ mod tests {
         assert_eq!(o.out, "C|unset");
     }
 
+    /// True once `gone` says so, looked at for up to five seconds. A program
+    /// that another test starts at this very instant holds a copy of every
+    /// open file, a lock among them, for the moment until it takes over; a
+    /// lock just let go can therefore still be listed for that moment (this
+    /// failed one run in some dozens on GitHub, 2026-12-10).
+    pub(crate) fn gone_soon(gone: impl Fn() -> bool) -> bool {
+        (0..500).any(|_| {
+            let yes = gone();
+            if !yes {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            yes
+        })
+    }
+
     #[test]
     fn a_held_lock_is_seen_without_taking_it() {
         let list = "1: POSIX  ADVISORY  WRITE 812 00:1a:977 0 EOF\n2: FLOCK  ADVISORY  WRITE 4411 00:1a:1056 0 EOF\n3: OFDLCK ADVISORY  READ -1 00:06:1028 0 EOF\n";
@@ -758,7 +773,7 @@ mod tests {
         // The real lock files are in /run, a plain memory file system.)
         if lock_held(&path) {
             drop(lock);
-            assert!(!lock_held(&path));
+            assert!(gone_soon(|| !lock_held(&path)));
         }
         let _ = fs::remove_file(&path);
     }
@@ -782,7 +797,8 @@ mod tests {
         run_ok_while_moving(&["sh", "-c", &script], &dir, Duration::from_secs(20), poll).unwrap();
         assert_eq!(tree_bytes(&dir, 4), 40);
         // Ends badly by itself: its own words come back, as with run_ok.
-        let e = run_ok_while_moving(&["sh", "-c", "echo no such image >&2; exit 3"], &dir, quiet, poll).unwrap_err().to_string();
+        // (It ends at once; the long quiet time only keeps a busy test machine from stopping it first.)
+        let e = run_ok_while_moving(&["sh", "-c", "echo no such image >&2; exit 3"], &dir, Duration::from_secs(20), poll).unwrap_err().to_string();
         assert!(e.contains("exit 3") && e.contains("no such image"), "{e}");
         let _ = fs::remove_dir_all(&dir);
     }

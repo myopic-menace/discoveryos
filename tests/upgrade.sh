@@ -25,6 +25,8 @@ echo '{"versions": []}' > "$T/state/state.json"
 cat > "$T/bin/sudo" <<'EOF'
 #!/bin/bash
 [ "$1" = -v ] && exit 0
+# Keeping the sign-in fresh (upgrade.sh asks every so often while it runs).
+if [ "$1" = -n ] && [ "$2" = -v ]; then echo kept >> "$TESTDIR/sudo-kept.log"; exit 0; fi
 exec "$@"
 EOF
 cat > "$T/bin/systemctl" <<'EOF'
@@ -37,6 +39,7 @@ cat > "$T/bin/discovery" <<'EOF'
 case "$1 $2" in
     "help "*) echo "  discovery update --add FILE    Also unpack a newer set of DiscoveryOS files" ;;
     "update --add")
+        [ -z "${SLOW_ADD:-}" ] || sleep "$SLOW_ADD"
         new=20261204.120000
         mkdir -p "$DISCOVERY_TOP/@sys/$new"
         cp -a "$DISCOVERY_TOP/@sys/20261201.100000/." "$DISCOVERY_TOP/@sys/$new/"
@@ -118,6 +121,12 @@ check "a waiting change the person chose stops the upgrade" '[ "$r" = 1 ] && gre
 state_with update
 bash "$dir/upgrade.sh" --yes > "$T/over.log" 2>&1 || { cat "$T/over.log"; false; }
 check "a waiting update is replaced by the upgrade" 'grep -q "takes its place" "$T/over.log" && [ -x "$T/top/@sys/20261204.120000/usr/bin/discovery" ]'
+# Preparing that takes longer than sudo remembers the password: the sign-in is kept fresh, and the helper stops with the script.
+state_with update; rm -rf "$T/top/@sys/20261204.120000"
+SLOW_ADD=1.5 DISCOVERY_TEST_SUDO_EVERY=0.3 bash "$dir/upgrade.sh" --yes > "$T/slow.log" 2>&1 || { cat "$T/slow.log"; false; }
+n1="$(wc -l < "$T/sudo-kept.log" 2>/dev/null || echo 0)"; sleep 1; n2="$(wc -l < "$T/sudo-kept.log" 2>/dev/null || echo 0)"
+check "the administrator sign-in is kept fresh while a long upgrade runs, and not after it" '[ "$n1" -ge 2 ] && [ "$n1" = "$n2" ]'
+check "the last line of the upgrade is the last thing on the screen" '[ "$(tail -n1 "$T/slow.log")" = "  A log of this run is in $HOME/.local/state/discovery/upgrade.log" ]'
 # A program that could not replace it leaves the old one waiting: that is not "prepared".
 state_with update
 sed -i 's/^        new=20261204.120000$/        exit 0/' "$T/bin/discovery"
