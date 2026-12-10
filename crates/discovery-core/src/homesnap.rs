@@ -62,14 +62,8 @@ pub fn list(l: &Layout) -> Vec<(i64, PathBuf)> {
 
 fn free_fraction(path: &Path) -> f64 {
     // statvfs on Btrfs is an estimate, which is good enough for a safety margin.
-    let out = util::run(&["df", "--output=avail,size", "-B1", util::path_str(path)]);
-    if let Ok(o) = out {
-        if let Some(line) = o.out.lines().nth(1) {
-            let n: Vec<f64> = line.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-            if n.len() == 2 && n[1] > 0.0 {
-                return n[0] / n[1];
-            }
-        }
+    if let Some((avail, total)) = util::avail_and_total(path) {
+        return avail as f64 / total as f64;
     }
     1.0
 }

@@ -90,6 +90,12 @@ rm -f "$T/flatpak.log"; fup
 check "they run at most once a day (plugging in again does nothing)" '[ ! -e "$T/flatpak.log" ]'
 touch -d "25 hours ago" "$T/stamp"; fup
 check "a day later they run again" 'grep -q "^update --system" "$T/flatpak.log"'
+printf '#!/bin/sh\necho none\n' > "$B/nmcli"; chmod 755 "$B/nmcli"
+touch -d "25 hours ago" "$T/stamp"; rm -f "$T/flatpak.log"
+check "offline: they wait quietly instead of failing" 'fup && [ ! -e "$T/flatpak.log" ] && [ -n "$(find "$T/stamp" -mmin +1200)" ]'
+printf '#!/bin/sh\necho full\n' > "$B/nmcli"; fup
+check "back online they run" 'grep -q "^update --system" "$T/flatpak.log"'
+rm -f "$B/nmcli"
 # shellcheck disable=SC2016
 check "the charger rule also starts app updates" 'grep -q "ATTR{online}==\"1\".*discovery-flatpak-update.service" iso/airootfs/usr/lib/udev/rules.d/90-discovery-power.rules'
 # shellcheck disable=SC2016

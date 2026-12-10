@@ -1,6 +1,20 @@
 {
-  "version": "5.48",
+  "version": "5.49",
   "history": [
+    {
+      "version": "5.49",
+      "date": "2026-12-10",
+      "changes": [
+        "A backup that was cut short (the drive pulled out, the computer shut down) carries on from what it had already copied instead of starting over, and half-made backup folders no longer stay on the drive",
+        "Back up now makes room on a full backup drive the same way the automatic backup does",
+        "A Logitech mouse coming back over Bluetooth or after sleep starts Solaar over once, instead of two or three times in a row",
+        "Ground Control opens, and comes back to the front, without waiting on helper programs",
+        "The daily store-app update waits quietly while offline instead of failing, and the weekly update waits out a short task instead of putting itself off for hours",
+        "The free-space checks that run every few minutes no longer start a helper program",
+        "discovery only mentions an update that did not start while that still matters",
+        "Small wording fixes in the health check, discovery power and two notices"
+      ]
+    },
     {
       "version": "5.48",
       "date": "2026-12-10",

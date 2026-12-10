@@ -336,6 +336,16 @@ fn dated(dir: &Path) -> Vec<String> {
     v
 }
 
+/// Folders of backups that did not finish ("2026-12-07_2145.part"), newest first.
+fn unfinished(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .map(|d| d.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.strip_suffix(".part").is_some_and(|x| x.len() >= 15 && is_stamp(&x[..15])) && dir.join(n).is_dir()).collect())
+        .unwrap_or_default();
+    v.sort();
+    v.reverse();
+    v
+}
+
 fn rsync(args: &[String], interactive: bool) -> Result<(i32, String)> {
     let argv: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     if interactive {
@@ -366,11 +376,32 @@ pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], now: i64
     if posix(fstype) {
         let name = stamp(now);
         let part = root.join(format!("{name}.part"));
+        // An attempt cut short in this very minute: keep what it copied, under another name.
+        if part.is_dir() && fs::rename(&part, root.join(format!("{name}.0.part"))).is_err() {
+            let _ = fs::remove_dir_all(&part);
+        }
         for attempt in 0..2 {
             let _ = fs::remove_dir_all(&part);
             let before = dated(&root);
+            // Backups that were cut short (the drive unplugged, the computer
+            // shut down): what they already copied is linked into this one
+            // instead of being copied again. Only the newest two are kept.
+            let stale = unfinished(&root);
+            for old in stale.iter().skip(2) {
+                let _ = fs::remove_dir_all(root.join(old));
+            }
             let link = before.last().map(|p| format!("../{p}"));
-            let (code, said) = rsync(&rsync_args(true, &src, util::path_str(&part), link.as_deref(), None, skip, interactive), interactive)?;
+            let mut args = rsync_args(true, &src, util::path_str(&part), link.as_deref(), None, skip, interactive);
+            if let Some(at) = args.iter().position(|a| a == "--one-file-system") {
+                for s in stale.iter().take(2).rev() {
+                    args.insert(at, format!("--link-dest=../{s}"));
+                }
+            }
+            let (code, said) = rsync(&args, interactive)?;
+            // With its progress shown, rsync's own words are not read here:
+            // an input/output stop on a drive with no room left is a full drive.
+            let full_unsaid = said.is_empty() && matches!(code, 11 | 12 | 23) && crate::space::free_and_total(&root).is_some_and(|(free, _)| free < (16 << 20));
+            let said = if full_unsaid { "No space left on device".to_string() } else { said };
             match rsync_result(code, &said) {
                 Ok(note) => {
                     let done = root.join(&name);
@@ -382,18 +413,32 @@ pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], now: i64
                     for old in to_prune(&dated(&root)) {
                         let _ = fs::remove_dir_all(root.join(old));
                     }
+                    for old in unfinished(&root) {
+                        let _ = fs::remove_dir_all(root.join(old));
+                    }
                     if !said.trim().is_empty() {
                         util::log(&format!("backup: rsync said: {}", said.lines().take(20).collect::<Vec<_>>().join(" | ")));
                     }
                     return Ok((format!("{FOLDER}/{}/{name}", host()), note));
                 }
                 Err(why) => {
-                    let _ = fs::remove_dir_all(&part);
-                    // A full drive: let the oldest backup go and try once more.
-                    if why.contains("full") && attempt == 0 && before.len() > 1 {
-                        let _ = fs::remove_dir_all(root.join(&before[0]));
-                        continue;
+                    if why.contains("full") {
+                        // A full drive: let go of this attempt, of what earlier
+                        // unfinished ones left, and of the oldest backup, and
+                        // try once more.
+                        let _ = fs::remove_dir_all(&part);
+                        if attempt == 0 && (!stale.is_empty() || before.len() > 1) {
+                            for old in &stale {
+                                let _ = fs::remove_dir_all(root.join(old));
+                            }
+                            if before.len() > 1 {
+                                let _ = fs::remove_dir_all(root.join(&before[0]));
+                            }
+                            continue;
+                        }
                     }
+                    // Otherwise what was copied stays (as NAME.part), and the
+                    // next backup carries on from it.
                     crate::bail!("{why}");
                 }
             }
@@ -837,6 +882,25 @@ mod tests {
         assert_eq!(fs::read_to_string(first.join("al/Documents/a.txt")).unwrap(), "one", "the earlier backup is untouched");
         assert!(first.join("al/Documents/b.txt").exists() && !second.join("al/Documents/b.txt").exists());
         assert_eq!(fs::read_link(drive.join(FOLDER).join(host()).join("latest")).unwrap(), PathBuf::from(stamp(t0 + 86_400)));
+        // A backup cut short (the drive pulled out) left its folder behind:
+        // the next one links in what was already copied and tidies up.
+        let root = drive.join(FOLDER).join(host());
+        let cut = root.join(format!("{}.part", stamp(t0 + 2 * 86_400)));
+        fs::create_dir_all(cut.join("al/Documents")).unwrap();
+        fs::write(src.join("al/Documents/new.bin"), vec![7u8; 4096]).unwrap();
+        let st = std::process::Command::new("rsync").args(["-aHAX"]).arg(src.join("al/Documents/new.bin")).arg(cut.join("al/Documents/")).status().unwrap();
+        assert!(st.success());
+        fs::write(cut.join("al/Documents/gone-since.txt"), "deleted before the next backup").unwrap();
+        fs::create_dir_all(root.join(format!("{}.part", stamp(t0 + 86_400 + 60)))).unwrap();
+        fs::create_dir_all(root.join(format!("{}.part", stamp(t0 + 86_400 + 120)))).unwrap();
+        let (folder3, _) = copy(&src, &drive, "ext4", &skip, t0 + 3 * 86_400, false).unwrap();
+        let third = drive.join(&folder3);
+        use std::os::unix::fs::MetadataExt as _;
+        assert_eq!(fs::read(third.join("al/Documents/new.bin")).unwrap(), vec![7u8; 4096]);
+        assert!(!third.join("al/Documents/gone-since.txt").exists(), "only what is in the home folder now");
+        assert_eq!(fs::metadata(third.join("al/Documents/a.txt")).unwrap().ino(), fs::metadata(second.join("al/Documents/a.txt")).unwrap().ino(), "unchanged files are still shared with the backup before");
+        assert!(unfinished(&root).is_empty(), "the unfinished folders are gone once a backup finishes");
+        assert!(second.is_dir() && first.is_dir());
         // The other kind of drive: one folder, and what changed is set aside.
         let plain = base.join("plain");
         fs::create_dir_all(&plain).unwrap();

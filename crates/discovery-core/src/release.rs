@@ -67,7 +67,8 @@ impl Release {
 /// Where a downloaded upgrade is looked for: the Downloads folder as the
 /// desktop names it (it can be renamed or translated), ~/Downloads and home.
 pub fn download_dirs(home: &Path) -> Vec<PathBuf> {
-    let xdg = crate::util::run(&["xdg-user-dir", "DOWNLOAD"]).ok().map(|o| PathBuf::from(o.out.trim())).filter(|p| p.is_dir() && p != home);
+    let conf = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"));
+    let xdg = std::fs::read_to_string(conf.join("user-dirs.dirs")).ok().and_then(|t| named_downloads(&t, home)).filter(|p| p.is_dir() && p != home);
     let mut dirs: Vec<PathBuf> = xdg.into_iter().collect();
     for d in [home.join("Downloads"), home.to_path_buf()] {
         if !dirs.contains(&d) {
@@ -75,6 +76,18 @@ pub fn download_dirs(home: &Path) -> Vec<PathBuf> {
         }
     }
     dirs
+}
+
+/// The Downloads folder named in the desktop's `user-dirs.dirs`: the line
+/// `XDG_DOWNLOAD_DIR="$HOME/Téléchargements"`. Read here, the way the
+/// `xdg-user-dir` script reads it, so no program is started for it.
+pub fn named_downloads(user_dirs: &str, home: &Path) -> Option<PathBuf> {
+    let value = user_dirs.lines().rev().find_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR=")).map(|v| v.trim().trim_matches('"').replace("\\\"", "\""))?;
+    let path = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(&value),
+    };
+    path.is_absolute().then_some(path)
 }
 
 /// The build number in an upgrade's file name: "discovery-upgrade-build5.14.tar.gz" gives "5.14".
@@ -117,6 +130,17 @@ pub fn upgrade_waiting(home: &Path, current: &str) -> Option<(PathBuf, String)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_downloads_folder_is_read_from_the_desktops_own_file() {
+        let home = Path::new("/home/sam");
+        let file = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/T\u{e9}l\u{e9}chargements\"\n";
+        assert_eq!(named_downloads(file, home), Some(PathBuf::from("/home/sam/T\u{e9}l\u{e9}chargements")));
+        assert_eq!(named_downloads("XDG_DOWNLOAD_DIR=\"/data/dl\"\n", home), Some(PathBuf::from("/data/dl")));
+        assert_eq!(named_downloads("XDG_DOWNLOAD_DIR=\"$HOME/\"\n", home), Some(home.to_path_buf()), "home itself, which the caller leaves out");
+        assert_eq!(named_downloads("XDG_DOWNLOAD_DIR=\"relative\"\n", home), None);
+        assert_eq!(named_downloads("XDG_MUSIC_DIR=\"$HOME/Music\"\n", home), None);
+    }
 
     #[test]
     fn built_in_release_reads() {

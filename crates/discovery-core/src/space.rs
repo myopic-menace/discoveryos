@@ -113,9 +113,7 @@ pub fn release_reserve(l: &Layout) -> bool {
 
 /// Free and total bytes of the filesystem holding `path`.
 pub fn free_and_total(path: &Path) -> Option<(u64, u64)> {
-    let o = util::run(&["df", "--output=avail,size", "-B1", util::path_str(path)]).ok()?;
-    let n: Vec<u64> = o.out.lines().nth(1)?.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-    (n.len() == 2 && n[1] > 0).then(|| (n[0], n[1]))
+    util::avail_and_total(path)
 }
 
 /// Size of everything under a folder, staying on its filesystem.

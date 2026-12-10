@@ -14,6 +14,14 @@ if ! "${DISCOVERY_CMD:-/usr/bin/discovery}" background-ok; then
     echo "App updates wait until the charger is plugged in (or the connection is not metered)."
     exit 0
 fi
+# Not online (just woken, Wi-Fi still connecting, a sign-in page): that is
+# not a failure. The next start of this job, or plugging in, tries again.
+case "$(nmcli -t -f CONNECTIVITY general 2>/dev/null)" in
+    none | portal)
+        echo "App updates wait until the computer is online."
+        exit 0
+        ;;
+esac
 if ! flatpak update --system --noninteractive; then
     echo "App updates did not finish (offline, or Flathub could not be reached). They are tried again later."
     exit 1

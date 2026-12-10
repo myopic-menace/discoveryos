@@ -419,6 +419,18 @@ pub fn free_bytes(path: &Path) -> Result<u64> {
     Ok(st.f_bfree as u64 * st.f_frsize as u64)
 }
 
+/// Room left for ordinary programs and the size of the filesystem holding
+/// `path`, in bytes: what `df` prints as "avail" and "size", asked of the
+/// system directly instead of starting df.
+pub fn avail_and_total(path: &Path) -> Option<(u64, u64)> {
+    let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: c is a valid C string and st is a valid out-pointer.
+    let r = unsafe { libc::statvfs(c.as_ptr(), &mut st) };
+    let total = st.f_blocks as u64 * st.f_frsize as u64;
+    (r == 0 && total > 0).then(|| (st.f_bavail as u64 * st.f_frsize as u64, total))
+}
+
 pub fn is_root() -> bool {
     // SAFETY: geteuid has no preconditions.
     unsafe { libc::geteuid() == 0 }
@@ -496,6 +508,21 @@ pub fn join(base: &Path, rel: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn room_left_is_what_df_says() {
+        let dir = std::env::temp_dir();
+        let (avail, total) = avail_and_total(&dir).expect("the temp folder is on a filesystem");
+        assert!(total > 0 && avail <= total);
+        assert!(avail_and_total(Path::new("/nonexistent/discovery-test")).is_none());
+        let Ok(o) = run(&["df", "--output=avail,size", "-B1", path_str(&dir)]) else { return };
+        let n: Vec<u64> = o.out.lines().nth(1).unwrap_or("").split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        if n.len() == 2 {
+            assert_eq!(total, n[1], "the same size df prints");
+            // Other programs write meanwhile: within 64 MB of df's answer.
+            assert!(avail.abs_diff(n[0]) < (64 << 20), "{avail} against df's {}", n[0]);
+        }
+    }
 
     #[test]
     fn enabled_units_and_installed_apps_are_read_from_their_folders() {

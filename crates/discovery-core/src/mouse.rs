@@ -1040,7 +1040,7 @@ pub fn reconnect_nameless(force: bool) -> Vec<String> {
                 break;
             }
         }
-        util::log(&format!("mouse: reconnected {} ({addr}) for its ids: {}", n.name, if fixed { "fixed" } else { "not yet" }));
+        say(&format!("reconnected {} ({addr}) for its ids: {}", n.name, if fixed { "fixed" } else { "not yet" }));
         said.push(if fixed {
             format!("Reconnected the {} over Bluetooth, so it now shows up as a Logitech mouse.", n.name)
         } else {
@@ -1077,6 +1077,17 @@ fn bt_name(addr: &str) -> Option<String> {
     o.out.lines().find_map(|l| l.trim().strip_prefix("Name:").map(|n| n.trim().to_string()))
 }
 
+/// A line about what was done for a mouse. The automatic starts run from
+/// the account's own services, which have no log file: there (systemd sets
+/// JOURNAL_STREAM) the line goes to the journal, where Report a bug finds
+/// it. Anywhere else it stays out of the way.
+fn say(msg: &str) {
+    util::log(&format!("mouse: {msg}"));
+    if std::env::var_os("JOURNAL_STREAM").is_some() {
+        eprintln!("mouse: {msg}");
+    }
+}
+
 /// Runs until Bluetooth monitoring can't start (then the service tries again).
 pub fn watch_bluetooth() -> Result<()> {
     use std::io::BufRead;
@@ -1091,6 +1102,7 @@ pub fn watch_bluetooth() -> Result<()> {
     for line in std::io::BufReader::new(out).lines() {
         let Ok(line) = line else { break };
         let Some(addr) = bluez_connected(&line) else { continue };
+        let seen = std::time::SystemTime::now();
         // Connected and ServicesResolved come a moment apart: act once.
         if last.get(&addr).map(|t| t.elapsed().as_secs() < 20).unwrap_or(false) {
             continue;
@@ -1102,9 +1114,11 @@ pub fn watch_bluetooth() -> Result<()> {
         last.insert(addr.clone(), std::time::Instant::now());
         // Let the mouse finish connecting before Solaar talks to it.
         std::thread::sleep(std::time::Duration::from_secs(3));
-        util::log(&format!("mouse: {name} ({addr}) came back over Bluetooth, starting Solaar over"));
-        if let Err(e) = restart_solaar(false) {
-            util::log(&format!("mouse: {}", e.0));
+        say(&format!("{name} ({addr}) came back over Bluetooth, starting Solaar over"));
+        // The mouse's own arrival (udev) may have started Solaar over in
+        // the meantime: once is enough.
+        if let Err(e) = restart_solaar_since(false, Some(seen)) {
+            say(&e.0);
         }
     }
     let _ = child.kill();
@@ -1117,9 +1131,31 @@ pub fn watch_bluetooth() -> Result<()> {
 /// when it isn't running. Waits up to half a minute for the desktop (when
 /// started at sign-in, before the desktop is up). Nothing to do without Solaar.
 pub fn restart_solaar(only_if_missing: bool) -> Result<()> {
+    restart_solaar_since(only_if_missing, None)
+}
+
+/// Where the moment Solaar was last started over is noted: in this
+/// account's run folder, which is emptied at sign-out.
+fn started_note() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(|d| PathBuf::from(d).join("discovery-solaar-started"))
+}
+
+/// Was Solaar started over after `since`? Then it has already found
+/// everything that was connected at `since`.
+pub fn started_after(note: &Path, since: std::time::SystemTime) -> bool {
+    std::fs::metadata(note).and_then(|m| m.modified()).map(|t| t > since).unwrap_or(false)
+}
+
+/// Like `restart_solaar`, for the automatic starts (a mouse or receiver
+/// appeared at `since`): one mouse coming back over Bluetooth is noticed
+/// twice, by its device appearing and by Bluetooth itself, and waking from
+/// sleep adds a third. When Solaar was already started over after `since`
+/// and is running, it is left alone instead of being stopped mid-way
+/// through setting the mouse up (build 5.49).
+pub fn restart_solaar_since(only_if_missing: bool, since: Option<std::time::SystemTime>) -> Result<()> {
     // A Bluetooth mouse without its ids would be skipped: reconnect it first.
     for line in reconnect_nameless(false) {
-        util::log(&format!("mouse: {line}"));
+        say(&line);
     }
     if !solaar_installed() {
         return Ok(());
@@ -1139,7 +1175,17 @@ pub fn restart_solaar(only_if_missing: bool) -> Result<()> {
     if only_if_missing && solaar_running() {
         return Ok(());
     }
+    let note = started_note();
+    if let (Some(t), Some(n)) = (since, &note) {
+        if started_after(n, t) && solaar_running() {
+            say("Solaar was already started over a moment ago, left as it is");
+            return Ok(());
+        }
+    }
     stop_solaar();
+    if let Some(n) = &note {
+        let _ = std::fs::write(n, b"");
+    }
     let mut cmd = std::process::Command::new("setsid");
     cmd.args(["-f", SOLAAR, "--window=hide"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     for (k, v) in env {
@@ -1149,6 +1195,7 @@ pub fn restart_solaar(only_if_missing: bool) -> Result<()> {
     if !st.success() {
         crate::bail!("Solaar could not be started");
     }
+    say("Solaar started over");
     Ok(())
 }
 
@@ -1225,6 +1272,19 @@ pub fn conf_path(home: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_start_over_a_moment_ago_counts_for_what_was_connected_before_it() {
+        let note = std::env::temp_dir().join(format!("discovery-solaar-note-{}", std::process::id()));
+        let _ = std::fs::remove_file(&note);
+        let before = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
+        assert!(!started_after(&note, before), "never started over: nothing to count");
+        std::fs::write(&note, b"").unwrap();
+        assert!(started_after(&note, before), "started over after the mouse appeared: once is enough");
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        assert!(!started_after(&note, later), "a mouse that appears afterwards still gets its own start");
+        let _ = std::fs::remove_file(&note);
+    }
+
     #[test]
     fn bluetooth_reconnect_lines() {
         let on = "/org/bluez/hci0/dev_F1_E2_D3_C4_B5_A6: org.freedesktop.DBus.Properties.PropertiesChanged ('org.bluez.Device1', {'Connected': <true>}, @as [])";

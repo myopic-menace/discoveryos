@@ -247,6 +247,7 @@ pub enum Msg {
     BoxesRead(Boxes),
     /// A newer DiscoveryOS build on GitHub (or none).
     OnlineChecked(Option<discovery_core::online::Latest>),
+    NextWeekly(String),
     BoxOpen(&'static str),
     BoxRemove(String),
     AiFolder(String, bool),
@@ -790,13 +791,19 @@ impl Updates {
             })
             .collect();
         versions.sort_by(|a, b| b.id.cmp(&a.id));
-        let next = util::run(&["systemctl", "show", WEEKLY_TIMER, "-p", "NextElapseUSecRealtime", "--value"]).map(|o| weekday_name(&o.out)).unwrap_or_default();
         Updates {
             packages,
             waiting: st.staged.as_deref().map(deploy::id_when),
             versions,
-            next_weekly: next,
+            // Asked for in the background (next_weekly_day), so the window
+            // never waits on another program to open or to come back.
+            next_weekly: String::new(),
         }
+    }
+
+    /// The weekday the weekly update next prepares itself, or "" when unknown.
+    fn next_weekly_day() -> String {
+        util::run(&["systemctl", "show", WEEKLY_TIMER, "-p", "NextElapseUSecRealtime", "--value"]).map(|o| weekday_name(&o.out)).unwrap_or_default()
     }
 }
 
@@ -1533,10 +1540,11 @@ impl Welcome {
         let stale = self.report.as_ref().map(|r| util::now_unix() - r.when > 24 * 3600).unwrap_or(true);
         let boxes = Task::perform(async { read_boxes() }, Msg::BoxesRead);
         let online = self.check_online();
+        let weekly = Task::perform(async { Updates::next_weekly_day() }, Msg::NextWeekly);
         if stale {
-            Task::batch([Task::done(Msg::CheckQuietly), boxes, online])
+            Task::batch([Task::done(Msg::CheckQuietly), boxes, online, weekly])
         } else {
-            Task::batch([boxes, online])
+            Task::batch([boxes, online, weekly])
         }
     }
 
@@ -1554,7 +1562,9 @@ impl Welcome {
         let l = Layout::from_env();
         self.rollback = deploy::rollback(&l);
         self.settings = Settings::read();
+        let next_weekly = std::mem::take(&mut self.updates.next_weekly);
         self.updates = Updates::read();
+        self.updates.next_weekly = next_weekly;
         if let Some(rep) = Report::load(&l) {
             self.report = Some(rep);
         }
@@ -1719,6 +1729,10 @@ impl Welcome {
                     Ok(t) => (page, if t.is_empty() { "Done.".into() } else { t }, true),
                     Err(t) => (page, t, false),
                 });
+                // A switch may have turned the weekly timer on or off.
+                if page == Page::Settings || page == Page::Updates {
+                    return Task::perform(async { Updates::next_weekly_day() }, Msg::NextWeekly);
+                }
             }
             Msg::Tool(i) => {
                 if let Some((_, _, _, args)) = TOOL_LIST.get(i) {
@@ -1732,6 +1746,7 @@ impl Welcome {
                 return self.check_online();
             }
             Msg::OnlineChecked(l) => self.online = l,
+            Msg::NextWeekly(day) => self.updates.next_weekly = day,
             Msg::Firmware => {
                 return self.run_admin(Page::Updates, "Looking for firmware updates\u{2026}", vec!["firmware".into(), "update".into()]);
             }

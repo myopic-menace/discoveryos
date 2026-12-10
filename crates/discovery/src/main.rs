@@ -624,7 +624,10 @@ fn status(l: &Layout) -> Result<u8> {
             println!("At the next restart the computer goes back to the version from {}.", deploy::id_when(c));
         }
     }
-    if !st.failed.is_empty() {
+    // Only while it still matters: once a newer version runs, an update that
+    // did not start long ago is history (the record itself is never emptied).
+    let running = versions.iter().find(|v| v.running).map(|v| v.id.as_str()).unwrap_or("");
+    if st.failed.iter().any(|id| id.as_str() > running) {
         println!("An earlier update did not start properly, so the computer kept using the version before it.");
     }
     let earlier = versions.iter().filter(|v| !v.running && !v.waiting && !v.failed).count();
@@ -673,8 +676,9 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
     // a start (short), or the weekly update in the background (long). A
     // person waits out the short one; the long one is named for what it is
     // instead of "could not be prepared" (build 5.48). The weekly run itself
+    // waits out a short task too (nobody is waiting for it), and otherwise
     // looks again in a few hours rather than losing its week.
-    let _lock = match Lock::take_wait(&l.lock_file(), if background { 0 } else { 15 }) {
+    let _lock = match Lock::take_wait(&l.lock_file(), if background { 120 } else { 15 }) {
         Ok(lock) => lock,
         Err(e) => {
             if background {
@@ -1918,7 +1922,7 @@ fn power_report() -> Result<u8> {
     }
     let dma = util::run(&["journalctl", "-k", "-b", "-q", "-o", "cat", "--grep", "dma error"]).map(|o| o.out.lines().count()).unwrap_or(0);
     if dma > 0 {
-        println!("  Sound driver: {dma} \"dma error\" message(s) since startup (a known kernel issue; harmless unless sound crackles)");
+        println!("  Sound driver: {dma} \"dma error\" {} since startup (a known kernel issue; harmless unless sound crackles)", if dma == 1 { "message" } else { "messages" });
     }
 
     // A start that ended asleep (5.30): the laptop hung in sleep.
@@ -2674,7 +2678,7 @@ fn notify(l: &Layout) -> Result<u8> {
     // After an upgrade that brought the Discovery icons, use them (once per account).
     if let Ok(home) = home_dir() {
         if discovery_core::icons::first_time_default(&home, Path::new("/")) {
-            note_once("icons-discovery", "Discovery's own icons are on", "Prefer COSMIC's? Ground Control \u{203a} Settings \u{203a} Icons switches back.");
+            note_once("icons-discovery", "Discovery's own icons are on", "Prefer COSMIC's? Ground Control \u{203a} Personalization switches back.");
         }
         discovery_core::icons::cursor_first_time(&home, Path::new("/"));
         // Shorter app names ("Settings", not "COSMIC Settings"), kept in step
@@ -2726,7 +2730,7 @@ fn notify(l: &Layout) -> Result<u8> {
         note_once("wish-secureboot", "Finish turning on Secure Boot", "Open a terminal and type: discovery secureboot");
     }
     if l.state.join("wish-pin").exists() {
-        note_once("wish-pin", "Finish setting up PIN unlock", "Once Secure Boot is on, open a terminal and type: discovery pin-unlock on");
+        note_once("wish-pin", "Finish setting up PIN unlock", "Once Secure Boot is on, switch on PIN unlock in Ground Control \u{203a} Settings.");
     }
     // Follow the app set-up until it settles (at most about two hours).
     let mut last = String::new();
@@ -2808,7 +2812,8 @@ fn doctor(l: &Layout, rest: &[String]) -> Result<u8> {
     if problems == 0 {
         println!("Everything is in order.");
     } else {
-        println!("{problems} thing(s) need attention. Details are in {}/discovery.log", l.logdir.display());
+        let things = if problems == 1 { "1 thing needs".to_string() } else { format!("{problems} things need") };
+        println!("{things} attention. Details are in {}/discovery.log", l.logdir.display());
     }
     Ok(if problems == 0 { 0 } else { 1 })
 }
@@ -4805,7 +4810,18 @@ fn mouse_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         // sleep, and Reconnect mice in Ground Control).
         Some("restart") => {
             let quiet = words.iter().any(|w| w == "--quiet");
-            match mouse::restart_solaar(words.iter().any(|w| w == "--if-missing")) {
+            // "--after 2" (the automatic starts): wait for a burst of
+            // devices to finish arriving, and skip it when Solaar has been
+            // started over in the meantime anyway.
+            let since = match words.iter().position(|w| w == "--after").and_then(|i| words.get(i + 1)).and_then(|n| n.parse::<u64>().ok()) {
+                Some(secs) => {
+                    let seen = std::time::SystemTime::now();
+                    std::thread::sleep(Duration::from_secs(secs.min(30)));
+                    Some(seen)
+                }
+                None => None,
+            };
+            match mouse::restart_solaar_since(words.iter().any(|w| w == "--if-missing"), since) {
                 Ok(()) => {
                     if !quiet {
                         println!("Solaar started over, hidden.");
