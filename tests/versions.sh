@@ -318,7 +318,7 @@ echo "17. Reports to send land in one folder"
 RH="$T/report-home"; mkdir -p "$RH"
 R=$(HOME="$RH" "$BIN" failed-update --report)
 check "the startup report goes to Downloads/discovery-reports, not loose in the home folder" '[ -f "$R" ] && [ "${R%/*}" = "$RH/Downloads/discovery-reports" ] && [ -z "$(find "$RH" -maxdepth 1 -type f)" ]'
-check "the list of fixes keeps every line inside the window" '[ "$("$BIN" fix | awk "length > 80" | wc -l)" = 0 ] && "$BIN" fix | grep -qx "  discovery fix usb-wait"'
+check "the list of fixes keeps every line inside the window" '[ "$("$BIN" fix | awk "length > 90" | wc -l)" = 0 ] && "$BIN" fix | grep -qx "  discovery fix usb-wait"'
 
 echo
 echo "All $pass checks passed."

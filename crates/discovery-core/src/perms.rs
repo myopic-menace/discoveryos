@@ -520,20 +520,39 @@ fn sound_busy() -> bool {
 /// use the microphone open without the sound server at all (see
 /// `launch_args`), and this is tried again a minute later.
 pub fn apply_sound_rules(home: &Path) {
+    apply_sound_rules_from(home, false)
+}
+
+/// `retry`: this is the minute-later try itself (`permissions apply-sound`).
+pub fn apply_sound_rules_from(home: &Path, retry: bool) {
     if cfg!(test) {
         return;
     }
     let waiting = home.join(SOUND_WAITING);
     if sound_busy() {
+        // One line of retries at a time: each try touches the note, so a
+        // note under a minute and a half old means a try is on its way.
+        let on_its_way = retry_pending(&waiting, std::time::SystemTime::now());
         if let Some(d) = waiting.parent() {
             let _ = fs::create_dir_all(d);
         }
         let _ = fs::write(&waiting, b"");
-        let _ = util::run(&["systemd-run", "--user", "--quiet", "--collect", "--on-active=60", "--unit=discovery-mic-rules", "/usr/bin/discovery", "permissions", "apply-sound"]);
+        // No fixed unit name (5.52): the retry runs inside the unit of that
+        // name, so its own next try was refused, and with music playing the
+        // rule (and the app's sound) waited for the hourly check instead.
+        if retry || !on_its_way {
+            let _ = util::run(&["systemd-run", "--user", "--quiet", "--collect", "--on-active=60", "/usr/bin/discovery", "permissions", "apply-sound"]);
+        }
         return;
     }
     let _ = util::run(&["systemctl", "--user", "try-restart", "pipewire-pulse.service"]);
     let _ = fs::remove_file(&waiting);
+}
+
+/// Whether a retry is already on its way: the note was touched less than a
+/// minute and a half before `now`.
+fn retry_pending(note: &Path, now: std::time::SystemTime) -> bool {
+    fs::metadata(note).and_then(|m| m.modified()).ok().and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age.as_secs() < 90)
 }
 
 /// Keep the portal's camera answer the same as ours.
@@ -913,6 +932,18 @@ mod tests {
         assert!(c.contains("Exec=/usr/bin/discovery app-open org.a.B -- /usr/bin/flatpak run org.a.B --new\n"));
         assert!(!c.contains("DBusActivatable"));
         assert!(!c.contains("shorter name"));
+    }
+
+    #[test]
+    fn one_line_of_retries_for_the_sound_rules() {
+        let note = std::env::temp_dir().join(format!("discovery-mic-note-{}", std::process::id()));
+        let _ = fs::remove_file(&note);
+        let now = std::time::SystemTime::now();
+        assert!(!retry_pending(&note, now), "no note: nothing on its way");
+        fs::write(&note, b"").unwrap();
+        assert!(retry_pending(&note, now + std::time::Duration::from_secs(30)), "touched just now: a try is coming");
+        assert!(!retry_pending(&note, now + std::time::Duration::from_secs(200)), "an old note (signed out meanwhile): start again");
+        let _ = fs::remove_file(&note);
     }
 
     #[test]

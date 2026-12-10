@@ -402,7 +402,7 @@ fn handy(q: &Queue) -> Result<()> {
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work)?;
         // The newest release's AppImage for this kind of processor.
-        let o = util::run(&["curl", "-fsSL", "--connect-timeout", "30", "-H", "Accept: application/vnd.github+json", "https://api.github.com/repos/cjpais/Handy/releases/latest"])?;
+        let o = util::run(&["curl", "-fsSL", "--connect-timeout", "30", "--max-time", "60", "-H", "Accept: application/vnd.github+json", "https://api.github.com/repos/cjpais/Handy/releases/latest"])?;
         if o.code != 0 {
             return Err("could not reach GitHub to download Handy; it is tried again later".into());
         }
@@ -563,7 +563,7 @@ fn android_app(id: &str) -> Result<()> {
         return Ok(());
     }
     // The version F-Droid suggests, then that file from its repository.
-    let o = util::run(&["curl", "-fsSL", "--connect-timeout", "30", &format!("https://f-droid.org/api/v1/packages/{id}")])?;
+    let o = util::run(&["curl", "-fsSL", "--connect-timeout", "30", "--max-time", "60", &format!("https://f-droid.org/api/v1/packages/{id}")])?;
     if o.code != 0 {
         return Err(format!("could not reach F-Droid for {id}; it is tried again later").into());
     }
@@ -784,7 +784,9 @@ fn aur_host(pkg: &str) -> Result<()> {
     let src = work.join("src");
     let url = format!("https://aur.archlinux.org/{pkg}.git");
     let as_nobody = |dir: &Path, cmd: &[&str]| -> Result<String> {
-        let mut argv = vec!["runuser", "-u", "nobody", "--", "env", "-C", util::path_str(dir), home.as_str()];
+        // git gives up on a download that stalls for a minute (5.52). It has no
+        // limit of its own, and a stalled one held up every app still waiting.
+        let mut argv = vec!["runuser", "-u", "nobody", "--", "env", "-C", util::path_str(dir), home.as_str(), "GIT_HTTP_LOW_SPEED_LIMIT=1000", "GIT_HTTP_LOW_SPEED_TIME=60"];
         argv.extend_from_slice(cmd);
         util::run_ok(&argv)
     };

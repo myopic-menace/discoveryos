@@ -1200,6 +1200,8 @@ fn backup_now(l: &Layout, interactive: bool) -> Result<u8> {
     match backup::run(l, &mut c, &system, interactive, password.as_deref()) {
         Ok(o) => {
             util::log(&format!("backup: finished to {} ({})", c.name(), o.folder));
+            // A later failure is news again (5.52).
+            let _ = std::fs::remove_file(l.run.join("backup-failure-noted"));
             if interactive {
                 println!("\nDone. The copy is on the drive in: {}", o.folder);
                 if !o.note.is_empty() {
@@ -1258,21 +1260,47 @@ fn backup_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                 return Ok(0);
             }
             let Some(c) = backup::load(l) else { return Ok(0) };
-            if rest.iter().any(|a| a == "--plugged") {
+            // Not due yet (most of the day), or the backup drive is not here:
+            // leave. Before 5.52 every hourly look and every drive plugged in
+            // waited 20 seconds first.
+            if !backup::due(&c, util::now_unix()) {
+                return Ok(0);
+            }
+            let plugged = rest.iter().any(|a| a == "--plugged");
+            if !backup::plugged_in(&c) {
+                // The parts of one drive show up a moment apart, and this may
+                // have been started for the first of them: one more look.
+                if plugged {
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+                if !backup::plugged_in(&c) {
+                    return Ok(0);
+                }
+            }
+            if plugged {
                 // Give the desktop a moment to open the drive itself first.
                 std::thread::sleep(Duration::from_secs(20));
             }
-            if !backup::due(&c, util::now_unix()) || !backup::plugged_in(&c) {
+            if !backup::plugged_in(&c) {
+                return Ok(0);
+            }
+            // Back up now is already copying (it may take hours the first
+            // time): leave it to finish. Before 5.52 this look tried too, was
+            // turned away and said "The backup did not work".
+            if backup::busy(l) {
                 return Ok(0);
             }
             if backup::needs_password(l, &c) {
-                // Say it once per plug-in, not every hour.
+                // Say it once per plug-in, not every hour: the note file
+                // holds which plug-in it was said for. (Before 5.52 the hourly
+                // look counted as a plug-in, so the note came back every hour
+                // for as long as the locked drive stayed in.)
                 let marker = l.run.join("backup-locked-noted");
-                let stale = marker.metadata().and_then(|m| m.modified()).map(|t| t.elapsed().unwrap_or_default() > Duration::from_secs(600)).unwrap_or(true);
-                let plugged_now = rest.iter().any(|a| a == "--plugged");
-                if !marker.exists() || (plugged_now && stale) {
+                let mark = backup::plug_mark(&c.luks_uuid);
+                if util::read_opt(&marker).map(|m| m.trim() != mark).unwrap_or(true) {
                     tell_everyone("discovery-backup-note", false, "drive-removable-media", "Backup drive is locked", &format!("{} is plugged in but locked, so no backup was made. Ground Control \u{203a} Back up your files \u{203a} Back up now asks for its password (and can remember it).", c.name()));
-                    let _ = std::fs::write(&marker, b"");
+                    let _ = std::fs::create_dir_all(&l.run);
+                    let _ = std::fs::write(&marker, &mark);
                 }
                 return Ok(0);
             }
@@ -2783,7 +2811,7 @@ fn doctor(l: &Layout, rest: &[String]) -> Result<u8> {
     readonly::relock();
     let checks = match doctor_checks(l) {
         Ok(c) => c,
-        Err(e) => vec![Check::problem("The check could not finish", e.to_string())],
+        Err(e) => vec![Check::problem("The check could not finish", sentence(&e.to_string()))],
     };
     let report = Report { when: util::now_unix(), checks };
     if let Err(e) = report.save(l) {
@@ -4419,7 +4447,7 @@ fn permissions_cmd(rest: &[String]) -> Result<u8> {
             Ok(0)
         }
         ["apply-sound"] => {
-            perms::apply_sound_rules(&home);
+            perms::apply_sound_rules_from(&home, true);
             Ok(0)
         }
         [app] => {

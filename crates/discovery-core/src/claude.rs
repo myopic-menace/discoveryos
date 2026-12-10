@@ -650,7 +650,11 @@ pub fn claude_body(s: &Settings, kind: Kind, system: &str, turns: &[Turn]) -> Va
 /// A private temporary file for the request body (it holds the question, never the key).
 fn private_file(data: &[u8]) -> Result<PathBuf> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
-    let path = dir.join(format!("discovery-ask-{}-{}.json", std::process::id(), util::now_unix()));
+    // A counter in the name: two questions sent in the same second by one
+    // window (a chat and "Explain this") each get their own file (5.52).
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = dir.join(format!("discovery-ask-{}-{}-{seq}.json", std::process::id(), util::now_unix()));
     let mut f = fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&path)?;
     f.write_all(data)?;
     Ok(path)

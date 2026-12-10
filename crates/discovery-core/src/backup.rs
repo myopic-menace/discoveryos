@@ -208,6 +208,23 @@ pub fn parse_drives(lsblk_json: &str, system: &Drives) -> Vec<Drive> {
     out
 }
 
+/// The rows of lsblk's list that have no file system noted and could hold
+/// one: those are asked directly. A drive that is divided into partitions
+/// holds none itself, and neither does an empty slot (a card reader with no
+/// card, an unused loop device), so those are not asked (5.52: before, the
+/// hourly look for the backup drive asked every one of them each time).
+fn unnoted(list: &Value) -> Vec<String> {
+    let Some(rows) = list["blockdevices"].as_array() else { return Vec::new() };
+    let s = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();
+    let parents: Vec<String> = rows.iter().map(|r| s(r, "pkname")).filter(|p| !p.is_empty()).collect();
+    rows.iter()
+        .filter(|r| s(r, "fstype").is_empty() && !s(r, "path").is_empty())
+        .filter(|r| !parents.contains(&s(r, "kname")))
+        .filter(|r| r["size"].as_u64().or_else(|| r["size"].as_str().and_then(|x| x.parse().ok())) != Some(0))
+        .map(|r| s(r, "path"))
+        .collect()
+}
+
 pub fn drives(system: &Drives) -> Vec<Drive> {
     let Ok(o) = util::run(&["lsblk", "-J", "-b", "-l", "-o", "PATH,KNAME,PKNAME,UUID,LABEL,FSTYPE,SIZE,MOUNTPOINT,TYPE,MODEL,PARTLABEL"]) else {
         return Vec::new();
@@ -217,9 +234,13 @@ pub fn drives(system: &Drives) -> Vec<Drive> {
     let Ok(mut v) = serde_json::from_str::<Value>(&o.out) else {
         return Vec::new();
     };
+    let ask = unnoted(&v);
     if let Some(rows) = v["blockdevices"].as_array_mut() {
-        for r in rows.iter_mut().filter(|r| r["fstype"].as_str().unwrap_or("").is_empty() && r["path"].as_str().is_some()) {
+        for r in rows.iter_mut() {
             let path = r["path"].as_str().unwrap_or("").to_string();
+            if !ask.contains(&path) {
+                continue;
+            }
             let Ok(b) = util::run(&["blkid", "-o", "export", &path]) else { continue };
             for line in b.out.lines() {
                 match line.split_once('=') {
@@ -610,6 +631,11 @@ pub fn needs_password(l: &Layout, cfg: &Config) -> bool {
     !has_key(l, &cfg.luks_uuid) || check(&cfg.luks_uuid, &Secret::Key(key_path(l, &cfg.luks_uuid))).is_err()
 }
 
+/// True while a backup is being made (by Back up now, or by itself).
+pub fn busy(l: &Layout) -> bool {
+    util::Lock::take(&l.run.join("backup.lock")).is_err()
+}
+
 /// Back up now to the chosen drive. The drive must be plugged in. When it
 /// has its own lock, it is opened with `password`, or else with the key
 /// remembered on this computer, and locked again afterwards.
@@ -709,6 +735,28 @@ pub fn present(uuid: &str) -> bool {
     !uuid.is_empty() && uuid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && Path::new("/dev/disk/by-uuid").join(uuid).exists()
 }
 
+/// A word that is different each time this drive is plugged in: its device
+/// name and the number the kernel gives every drive as it appears. Empty
+/// when the drive is not here. (5.52: the note about a locked backup drive is
+/// said once per plug-in by this; before, it came back every hour.)
+pub fn plug_mark(uuid: &str) -> String {
+    plug_mark_in(Path::new("/dev/disk/by-uuid"), Path::new("/sys/class/block"), uuid)
+}
+
+fn plug_mark_in(by_uuid: &Path, sys_block: &Path, uuid: &str) -> String {
+    if uuid.is_empty() || !uuid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return String::new();
+    }
+    let Ok(dev) = fs::canonicalize(by_uuid.join(uuid)) else { return String::new() };
+    let name = dev.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // A part has no number of its own; the drive it is on (one folder up) has.
+    let seq = fs::canonicalize(sys_block.join(&name))
+        .ok()
+        .and_then(|sys| util::read_opt(&sys.join("diskseq")).or_else(|| sys.parent().and_then(|p| util::read_opt(&p.join("diskseq")))))
+        .unwrap_or_default();
+    format!("{name} {}", seq.trim()).trim().to_string()
+}
+
 /// "today", "yesterday", "5 days ago".
 pub fn ago(then: i64, now: i64) -> String {
     match (now - then).max(0) / 86_400 {
@@ -744,6 +792,60 @@ mod tests {
 
     fn system() -> Drives {
         Drives { disks: vec!["/dev/nvme0n1".into()], parts: vec!["/dev/nvme0n1p1".into(), "/dev/nvme0n1p2".into(), "/dev/dm-0".into()] }
+    }
+
+    #[test]
+    fn a_running_backup_is_seen() {
+        let base = std::env::temp_dir().join(format!("discovery-backup-busy-{}", std::process::id()));
+        let l = Layout { top: base.join("top"), esp: base.join("efi"), state: base.join("state"), logdir: base.join("log"), run: base.join("run") };
+        assert!(!busy(&l));
+        let held = util::Lock::take(&l.run.join("backup.lock")).unwrap();
+        assert!(busy(&l), "the hourly look leaves a backup that is running alone");
+        drop(held);
+        assert!(!busy(&l));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn each_plug_in_has_its_own_mark() {
+        let t = std::env::temp_dir().join(format!("discovery-plug-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let (dev, by, sys) = (t.join("dev"), t.join("dev/disk/by-uuid"), t.join("sys/class/block"));
+        let drive = t.join("sys/devices/usb1/block/sde");
+        fs::create_dir_all(&by).unwrap();
+        fs::create_dir_all(&sys).unwrap();
+        fs::create_dir_all(drive.join("sde2")).unwrap();
+        fs::write(dev.join("sde2"), b"").unwrap();
+        std::os::unix::fs::symlink("../../sde2", by.join("9999")).unwrap();
+        std::os::unix::fs::symlink(drive.join("sde2"), sys.join("sde2")).unwrap();
+        fs::write(drive.join("diskseq"), "7\n").unwrap();
+        assert_eq!(plug_mark_in(&by, &sys, "9999"), "sde2 7");
+        // Pulled out and plugged in again: same name, a new number.
+        fs::write(drive.join("diskseq"), "12\n").unwrap();
+        assert_eq!(plug_mark_in(&by, &sys, "9999"), "sde2 12");
+        // A kernel without the number: the name alone, never nothing.
+        fs::remove_file(drive.join("diskseq")).unwrap();
+        assert_eq!(plug_mark_in(&by, &sys, "9999"), "sde2");
+        assert_eq!(plug_mark_in(&by, &sys, "0000"), "", "not plugged in");
+        assert_eq!(plug_mark_in(&by, &sys, "../9999"), "");
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn only_rows_that_could_hold_files_are_asked_directly() {
+        let v: Value = serde_json::from_str(LSBLK).unwrap();
+        assert!(unnoted(&v).is_empty(), "drives divided into partitions hold no file system themselves: {:?}", unnoted(&v));
+        let fresh: Value = serde_json::from_str(
+            r#"{"blockdevices":[
+              {"path":"/dev/sda","kname":"sda","pkname":null,"fstype":null,"size":64000000000,"type":"disk"},
+              {"path":"/dev/sda1","kname":"sda1","pkname":"sda","fstype":null,"size":"63000000000","type":"part"},
+              {"path":"/dev/sdb","kname":"sdb","pkname":null,"fstype":null,"size":0,"type":"disk"},
+              {"path":"/dev/loop3","kname":"loop3","pkname":null,"fstype":null,"size":"0","type":"loop"},
+              {"path":"/dev/sdc","kname":"sdc","pkname":null,"fstype":null,"size":32000000000,"type":"disk"}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(unnoted(&fresh), vec!["/dev/sda1", "/dev/sdc"], "a part plugged in this second and a drive with no parts; no empty slots");
     }
 
     #[test]

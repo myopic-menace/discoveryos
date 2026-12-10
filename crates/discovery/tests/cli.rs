@@ -7,9 +7,12 @@ use std::process::{Command, Stdio};
 /// `head` has what it wanted.
 fn pipe_with_no_reader() -> OwnedFd {
     let mut fds = [0i32; 2];
-    // SAFETY: plain pipe(2) into a two-element array; both ends are owned from here on.
+    // SAFETY: plain pipe2(2) into a two-element array; both ends are owned from here on.
+    // Close-on-exec: a program started by another test at this very moment
+    // must not inherit the reading end, or the pipe has a reader after all
+    // (seen once as exit status 0 instead of 141).
     unsafe {
-        assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
+        assert_eq!(libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC), 0);
         libc::close(fds[0]);
         OwnedFd::from_raw_fd(fds[1])
     }

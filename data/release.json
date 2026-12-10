@@ -1,6 +1,18 @@
 {
-  "version": "5.51",
+  "version": "5.52",
   "history": [
+    {
+      "version": "5.52",
+      "date": "2026-12-10",
+      "changes": [
+        "The note that a plugged-in backup drive is locked shows once each time the drive is plugged in, instead of coming back every hour",
+        "Pressing Back up now soon after plugging the drive in, or a first backup that takes over an hour, no longer brings a false \"The backup did not work\" note",
+        "The hourly look for a due backup leaves at once when none is due, instead of waiting 20 seconds every time",
+        "A connection that goes silent can no longer hold up app set-up at Dictation, the Android app stores or AUR apps: each step gives up after a minute and is tried again later",
+        "Saying no to the microphone for an app settles within a minute after sound stops playing, instead of up to an hour later",
+        "A health check that could not finish reads like the other lines; two AI questions in the same second no longer collide"
+      ]
+    },
     {
       "version": "5.51",
       "date": "2026-12-10",
