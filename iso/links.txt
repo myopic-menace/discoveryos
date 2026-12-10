@@ -14,6 +14,7 @@ usr/bin/fedora -> ../lib/discovery/bin/box
 usr/lib/systemd/user/timers.target.wants/discovery-boxes.timer -> ../discovery-boxes.timer
 usr/lib/systemd/user/default.target.wants/discovery-android-launchers.path -> ../discovery-android-launchers.path
 usr/lib/systemd/user/default.target.wants/discovery-mice-watch.service -> ../discovery-mice-watch.service
+usr/lib/systemd/user/default.target.wants/discovery-app-permissions.path -> ../discovery-app-permissions.path
 usr/bin/aur -> ../lib/discovery/bin/box
 # --- Discovery cursor aliases (written by tools/add-cursors.py) ---
 usr/share/icons/Discovery/cursors/00000000000000020006000e7e9ffc3f -> progress

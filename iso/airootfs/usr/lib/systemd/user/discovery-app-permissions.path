@@ -1,0 +1,9 @@
+[Unit]
+Description=DiscoveryOS: new App Store apps ask about permissions the first time they open
+
+[Path]
+PathChanged=/var/lib/flatpak/exports/share/applications
+PathChanged=%h/.local/share/flatpak/exports/share/applications
+
+[Install]
+WantedBy=default.target

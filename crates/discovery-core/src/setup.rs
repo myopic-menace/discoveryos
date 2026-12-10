@@ -1171,6 +1171,10 @@ fn small_batch(jobs: &[&Job], synced: &mut bool, flathub: &mut bool) -> Vec<Stri
         util::log(if ok { "small apps: system packages installed together" } else { "small apps: installing them together did not work; each one installs by itself" });
     }
     let mut done = Vec::new();
+    if with_apps >= 2 {
+        // Picked knowingly: their first opening asks nothing (perms.rs).
+        let _ = crate::perms::mark_picked(Path::new("/"), &apps.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    }
     if with_apps >= 2 && (*flathub || ensure_flathub().unwrap_or(false)) {
         *flathub = true;
         let mut argv = vec!["flatpak", "install", "--system", "--noninteractive", "--or-update", "flathub"];
@@ -1186,6 +1190,12 @@ fn small_batch(jobs: &[&Job], synced: &mut bool, flathub: &mut bool) -> Vec<Stri
 
 fn do_job(job: &Job, q: &Queue, synced: &mut bool, flathub: &mut bool, have_apps: &[String]) -> Result<()> {
     let a = &job.actions;
+    // Picked in the installer or in Change your apps: their first opening
+    // asks nothing about permissions (perms.rs). Noted before they install,
+    // so the check that runs when apps change already knows.
+    if !a.flatpak.is_empty() {
+        let _ = crate::perms::mark_picked(Path::new("/"), &a.flatpak);
+    }
     let store: Vec<&String> = a.flatpak.iter().filter(|id| !have_apps.contains(id)).collect();
     if !store.is_empty() && !*flathub {
         if !ensure_flathub().ctx("could not add the Flathub app source")? {

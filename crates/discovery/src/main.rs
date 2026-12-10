@@ -119,6 +119,9 @@ fn run(args: &[String]) -> Result<u8> {
         "doctor" => doctor(&l, rest),
         "fix" => fix_cmd(&l, args, rest),
         "android" => android_cmd(args, rest),
+        "permissions" => permissions_cmd(rest),
+        // What an app's desktop file runs while it still has questions (perms.rs).
+        "app-open" => app_open(rest),
         "upgrade" => upgrade_cmd(rest),
         "failed-update" => rollback_cmd(&l, args, rest),
         "read-only" => read_only_cmd(&l, args, rest),
@@ -352,7 +355,7 @@ fn run(args: &[String]) -> Result<u8> {
 const COMMANDS: &[&str] = &[
     "status", "update", "back", "undo", "history", "restore", "apps", "backup", "space", "doctor", "fix", "upgrade", "recovery", "failed-update", "read-only", "apparmor", "boxes",
     "hotspot-updates", "weekly-updates", "pin", "unpin", "cleanup", "added", "reset", "firmware", "secureboot", "pin-unlock", "fingerprint", "sign-in-once", "scheduler", "power-saver",
-    "adaptive-refresh", "unlock-screen", "icons", "zen-menu", "ask", "bug", "ai", "dictate", "android", "mouse", "windows", "power", "deck-steam", "drives", "about", "changelog",
+    "adaptive-refresh", "unlock-screen", "icons", "zen-menu", "ask", "bug", "ai", "dictate", "android", "mouse", "windows", "power", "deck-steam", "drives", "permissions", "about", "changelog",
     "version", "help",
 ];
 
@@ -2627,6 +2630,8 @@ fn notify(l: &Layout) -> Result<u8> {
         // Shorter app names ("Settings", not "COSMIC Settings"), kept in step
         // with the apps' own desktop files (5.26).
         let _ = discovery_core::names::apply_default(&home);
+        // App permissions: new App Store apps ask first (5.47).
+        let _ = discovery_core::perms::refresh(Path::new("/"), &home);
         // An icon set that is no longer here (Borealis after 5.19): back to Starlight.
         if discovery_core::icons::fix_missing(&home, Path::new("/")) {
             discovery_core::icons::refresh_desktop();
@@ -4243,6 +4248,123 @@ fn newest_download() -> Option<PathBuf> {
         }
     }
     best.map(|(_, p)| p)
+}
+
+/// `discovery app-open APP -- COMMAND…`: what an App Store app's desktop file
+/// runs while the app still has questions (5.47). Asks them in a small window
+/// first, then opens the app with COMMAND. Closing the window without
+/// answering opens nothing; anything else that goes wrong opens the app as it
+/// would have opened without this.
+fn app_open(rest: &[String]) -> Result<u8> {
+    use discovery_core::perms;
+    use std::os::unix::process::CommandExt;
+    let id = rest.first().cloned().unwrap_or_default();
+    let mut argv: Vec<String> = match rest.iter().position(|a| a == "--") {
+        Some(i) => rest[i + 1..].to_vec(),
+        None => Vec::new(),
+    };
+    if argv.is_empty() {
+        argv = vec!["/usr/bin/flatpak".into(), "run".into(), id.clone()];
+    }
+    if let (true, Ok(home)) = (perms::valid_id(&id), home_dir()) {
+        let root = Path::new("/");
+        let graphical = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
+        let run_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        // Opened twice quickly: one window, the second waits for its answers.
+        let lock = util::Lock::take_wait(&run_dir.join(format!("discovery-ask-{id}.lock")), 600).ok();
+        if graphical && perms::questions(root, &home, &id).is_some() {
+            match std::process::Command::new("discovery-installer").args(["--ask-permissions", &id]).status().ok().and_then(|s| s.code()) {
+                Some(3) => return Ok(0),
+                Some(0) => {}
+                other => util::log(&format!("app-open {id}: the question window ended with {other:?}; opening as usual")),
+            }
+        }
+        drop(lock);
+        argv = perms::launch_args(&home, &id, &argv);
+    }
+    let err = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
+    bail!("{} could not be opened: {err}", argv[0])
+}
+
+/// `discovery permissions [list | APP | APP WHAT allow|deny | refresh]`.
+fn permissions_cmd(rest: &[String]) -> Result<u8> {
+    use discovery_core::perms::{self, Kind};
+    let home = home_dir()?;
+    let root = Path::new("/");
+    let words: Vec<&str> = rest.iter().map(|s| s.as_str()).collect();
+    let find = |name: &str| -> Result<perms::AppView> {
+        let all = perms::list(root, &home);
+        let n = name.to_lowercase();
+        let hits: Vec<_> = all.iter().filter(|a| a.id.to_lowercase() == n || a.name.to_lowercase() == n).cloned().collect();
+        let hits = if hits.is_empty() { all.iter().filter(|a| a.name.to_lowercase().contains(&n) || a.id.to_lowercase().contains(&n)).cloned().collect() } else { hits };
+        match hits.as_slice() {
+            [one] => Ok(one.clone()),
+            [] => bail!("no App Store app called '{name}' asks for anything ('discovery permissions' lists them)"),
+            many => bail!("'{name}' could be {}: use its full name", many.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")),
+        }
+    };
+    match words.as_slice() {
+        [] | ["list"] => {
+            let _ = perms::refresh(root, &home);
+            let all = perms::list(root, &home);
+            if all.is_empty() {
+                println!("No App Store app asks for the internet, camera, microphone or your files.");
+                return Ok(0);
+            }
+            println!("What App Store apps may use (change: discovery permissions APP camera off):\n");
+            for a in &all {
+                println!("  {:<24} {}", a.name, perms::summary(a));
+            }
+            Ok(0)
+        }
+        ["refresh"] => {
+            let r = perms::refresh(root, &home)?;
+            for id in &r.asking {
+                util::log(&format!("permissions: {id} asks first"));
+            }
+            Ok(0)
+        }
+        ["apply-sound"] => {
+            perms::apply_sound_rules(&home);
+            Ok(0)
+        }
+        [app] => {
+            let a = find(app)?;
+            println!("{} ({})", a.name, a.id);
+            for k in a.wants.kinds() {
+                let what = match k {
+                    Kind::Net => "Internet".to_string(),
+                    Kind::Camera => "Camera".into(),
+                    Kind::Mic => "Microphone".into(),
+                    Kind::Files => perms::files_words(&a.wants.files).replacen("See ", "Files: ", 1),
+                };
+                let state = match (k, a.answers.get(k)) {
+                    (_, None) => "asks the next time it opens",
+                    (Kind::Files, Some(false)) => "only files you pick",
+                    (_, Some(false)) => "not allowed",
+                    (_, Some(true)) => "allowed",
+                };
+                println!("  {what:<40} {state}");
+            }
+            Ok(0)
+        }
+        [app, what, choice] => {
+            let a = find(app)?;
+            let Some(k) = Kind::from_word(what) else { bail!("'{what}' is not one of: internet, camera, microphone, files") };
+            if !a.wants.has(k) {
+                bail!("{} doesn't ask for the {}", a.name, k.word());
+            }
+            let allow = match choice.to_lowercase().as_str() {
+                "allow" | "on" | "yes" => true,
+                "deny" | "off" | "no" | "pick" => false,
+                other => bail!("'{other}' is neither allow nor deny"),
+            };
+            perms::answer(root, &home, &a.id, &[(k, allow)])?;
+            println!("{}: {} {}. It applies the next time {} opens.", a.name, k.word(), if allow { "allowed" } else if k == Kind::Files { "limited to files you pick" } else { "not allowed" }, a.name);
+            Ok(0)
+        }
+        _ => bail!("usage: discovery permissions [APP [internet|camera|microphone|files allow|deny]]"),
+    }
 }
 
 fn home_dir() -> Result<PathBuf> {

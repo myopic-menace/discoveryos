@@ -1,0 +1,9 @@
+[Unit]
+Description=DiscoveryOS: get newly installed App Store apps ready to ask about permissions
+ConditionPathExists=/usr/bin/flatpak
+
+# App installs and updates change many files at once: never give up after a burst.
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery permissions refresh

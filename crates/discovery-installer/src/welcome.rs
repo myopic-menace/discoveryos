@@ -298,6 +298,8 @@ pub enum Msg {
     /// Fold or unfold: 0 more fixes, 1 every check, 2 older versions,
     /// 3 Claude settings, 4 Local AI settings.
     Fold(u8),
+    /// Settings › App permissions: allow or not (5.47).
+    PermSet(String, discovery_core::perms::Kind, bool),
     /// Open COSMIC Settings at a page ("wallpaper", "appearance").
     CosmicSettings(&'static str),
     UpgradeNow,
@@ -971,6 +973,9 @@ pub struct Welcome {
     claude_settings: bool,
     /// Settings › Android is open (5.27).
     android_open: bool,
+    /// Settings › App permissions is open, and its apps (5.47).
+    perm_open: bool,
+    perms: Vec<discovery_core::perms::AppView>,
     /// The Android page (5.28).
     android: AndroidUi,
     android_reset_ask: bool,
@@ -1452,6 +1457,8 @@ impl Welcome {
             old_versions: false,
             claude_settings: false,
             android_open: false,
+            perm_open: false,
+            perms: Vec::new(),
             android: AndroidUi::default(),
             android_reset_ask: false,
             local_settings: false,
@@ -1897,6 +1904,25 @@ impl Welcome {
             Msg::Fold(3) => self.claude_settings = !self.claude_settings,
             Msg::Fold(4) => self.local_settings = !self.local_settings,
             Msg::Fold(6) => self.android_open = !self.android_open,
+            Msg::Fold(7) => {
+                self.perm_open = !self.perm_open;
+                if self.perm_open {
+                    if let Some(h) = home() {
+                        let _ = discovery_core::perms::refresh(Path::new("/"), &h);
+                        self.perms = discovery_core::perms::list(Path::new("/"), &h);
+                    }
+                }
+            }
+            Msg::PermSet(id, k, v) => {
+                if let Some(h) = home() {
+                    let name = self.perms.iter().find(|a| a.id == id).map(|a| a.name.clone()).unwrap_or_else(|| id.clone());
+                    self.note = Some(match discovery_core::perms::answer(Path::new("/"), &h, &id, &[(k, v)]) {
+                        Ok(()) => (Page::Settings, format!("Saved. It applies the next time {name} opens."), true),
+                        Err(e) => (Page::Settings, format!("That could not be changed: {e}"), false),
+                    });
+                    self.perms = discovery_core::perms::list(Path::new("/"), &h);
+                }
+            }
             Msg::Fold(_) => self.all_checks = !self.all_checks,
             Msg::CosmicSettings(page) => spawn("cosmic-settings", &[page]),
             Msg::Upd(UpdEv::Line(l)) => self.upd.line(&l),
@@ -2950,6 +2976,9 @@ impl Welcome {
         if !self.mouse.found.mice.is_empty() || !self.mouse.conf.mice.is_empty() {
             page = page.push(self.fold("Mouse buttons", "What the extra buttons of your mouse do".into(), self.mouse.open, 5, self.mouse_section()));
         }
+        if Path::new("/usr/bin/flatpak").exists() {
+            page = page.push(self.fold("App permissions", "What App Store apps may use: internet, camera, microphone, files".into(), self.perm_open, 7, self.perm_section()));
+        }
         if launch_keyboard_plugged() {
             let (about, action): (&str, Element<'_, Msg>) = match launch_configurator() {
                 Some(id) => ("Change its keys, lights and firmware in Keyboard Configurator. Settings are saved on the keyboard itself.", btn_q("Open", Some(Msg::LaunchOpen(id))).into()),
@@ -3053,6 +3082,42 @@ impl Welcome {
             col = col.push(list(rows));
         }
         col.push(row![btn_q("Share a folder\u{2026}", free.then_some(Msg::AndroidPick))]).into()
+    }
+
+    /// Settings › App permissions (5.47): each App Store app that asks for
+    /// something, with a switch for each thing it asked for.
+    fn perm_section(&self) -> Element<'_, Msg> {
+        use discovery_core::perms::{self, Kind};
+        let mut col = Column::new().spacing(14).push(small("New apps from the App Store ask the first time they open. Apps that came with DiscoveryOS or the system can't be limited this way; Android apps ask in Android."));
+        if let Some((Page::Settings, t, ok)) = &self.note {
+            col = col.push(text(t.clone()).size(14).color(if *ok { GREEN } else { AMBER }));
+        }
+        if self.perms.is_empty() {
+            return col.push(small("No App Store app asks for the internet, camera, microphone or your files.")).into();
+        }
+        let mut rows: Vec<Element<'_, Msg>> = Vec::new();
+        for a in &self.perms {
+            let mut items: Vec<Element<'_, Msg>> = Vec::new();
+            for k in a.wants.kinds() {
+                let what = match k {
+                    Kind::Net => "Internet".to_string(),
+                    Kind::Camera => "Camera".into(),
+                    Kind::Mic => "Microphone".into(),
+                    Kind::Files => perms::files_words(&a.wants.files).replacen("See ", "", 1).replacen("your ", "Your ", 1).replacen("all Your", "All your", 1),
+                };
+                let state = match (k, a.answers.get(k)) {
+                    (_, None) => "Asks when it opens",
+                    (Kind::Files, Some(false)) => "Only files you pick",
+                    (_, Some(false)) => "Not allowed",
+                    (_, Some(true)) => "Allowed",
+                };
+                let id = a.id.clone();
+                let t = toggler(a.answers.get(k) == Some(true)).size(22).style(style::switch).on_toggle(move |v| Msg::PermSet(id.clone(), k, v));
+                items.push(row![column![text(what).font(BOLD).size(14), small(state)].spacing(2).width(Length::Fill), t].spacing(10).align_y(Alignment::Center).into());
+            }
+            rows.push(column![text(a.name.clone()).font(DISPLAY).size(16).color(TEXT), grid(items, self.cols(220.0).min(4), 12.0)].spacing(10).into());
+        }
+        col.push(list(rows)).into()
     }
 
     /// Settings › Mouse buttons: the mouse's picture, numbered, and a choice
@@ -4210,6 +4275,8 @@ mod tests {
             old_versions: false,
             claude_settings: false,
             android_open: false,
+            perm_open: false,
+            perms: Vec::new(),
             android: AndroidUi::default(),
             android_reset_ask: false,
             local_settings: false,

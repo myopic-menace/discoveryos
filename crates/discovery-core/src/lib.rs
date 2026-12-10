@@ -23,6 +23,7 @@ pub mod keyboard;
 pub mod mouse;
 pub mod names;
 pub mod online;
+pub mod perms;
 pub mod layout;
 pub mod pkg;
 pub mod policy;
@@ -114,6 +115,8 @@ Extras:
   discovery ai edit on|off       Let it change files in those folders, or only read them
   discovery ai models FOLDER     Keep downloaded models in another folder
   discovery dictate              Start or stop dictation (the Dictation extra; also Super + H)
+  discovery permissions          What App Store apps may use: internet, camera, microphone, files
+  discovery permissions APP camera off   Change one (allow or deny; files deny = only files you pick)
   discovery android              Folders Android (Waydroid) can see
   discovery android share FOLDER Let Android apps open a folder (in Android's Files, under Computer)
   discovery android unshare FOLDER   Take it back. The folder itself is untouched

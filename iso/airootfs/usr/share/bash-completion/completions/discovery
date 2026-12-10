@@ -4,7 +4,7 @@
 # (the test "tab_completion_knows_every_command"): keep one word per choice.
 _discovery() {
     local cur=${COMP_WORDS[COMP_CWORD]} cmd=${COMP_WORDS[1]:-} sub=${COMP_WORDS[2]:-} words=""
-    local commands="status update back undo history restore apps backup space doctor fix upgrade recovery failed-update read-only apparmor boxes hotspot-updates weekly-updates pin unpin cleanup added reset firmware secureboot pin-unlock fingerprint sign-in-once scheduler power-saver adaptive-refresh unlock-screen icons zen-menu ask bug ai dictate android mouse windows power deck-steam drives about changelog version help"
+    local commands="status update back undo history restore apps backup space doctor fix upgrade recovery failed-update read-only apparmor boxes hotspot-updates weekly-updates pin unpin cleanup added reset firmware secureboot pin-unlock fingerprint sign-in-once scheduler power-saver adaptive-refresh unlock-screen icons zen-menu ask bug ai dictate android mouse windows power deck-steam drives permissions about changelog version help"
     local fixes="usb-wait boot-entry desktop-session steam-twice app-store apps android-store mouse sleep drive-names"
     local designs="orbit horizon koi"
     if ((COMP_CWORD == 1)); then
@@ -33,10 +33,12 @@ _discovery() {
             drives) words="open close" ;;
             about) words="--all" ;;
             apps) words="--retry" ;;
+            permissions) words="list" ;;
         esac
     elif ((COMP_CWORD == 3)); then
         case "$cmd $sub" in
             "fix usb-wait"|"fix steam-twice"|"fix sleep"|"fix drive-names") words="--undo" ;;
+            "permissions "*) [[ $sub != list ]] && words="internet camera microphone files" ;;
             "ai edit"|"android clipboard"|"android autostop"|"android windows") words="on off" ;;
             "android arm") words="on other off" ;;
             "mouse set") words="mx3 mx4 pebble" ;;

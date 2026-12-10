@@ -1,6 +1,17 @@
 {
-  "version": "5.46",
+  "version": "5.47",
   "history": [
+    {
+      "version": "5.47",
+      "date": "2026-12-10",
+      "changes": [
+        "Apps from the App Store ask first, like on a phone: the first time a new one opens, a small card asks whether it may use the internet, the camera, the microphone and your files, listing only what that app wants",
+        "For files you can answer Only what I pick: the app then sees just the files you open in it",
+        "Saying no to the microphone stops an app recording; its sound still plays",
+        "Ground Control › Settings › App permissions changes the answers later, and so does discovery permissions in the terminal",
+        "Apps you already have, and apps picked in the installer or in Change your apps, keep working as before and never show the card"
+      ]
+    },
     {
       "version": "5.46",
       "date": "2026-12-10",

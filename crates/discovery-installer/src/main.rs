@@ -2,6 +2,7 @@
 //! helper (`--backend`) that prepares the drive.
 
 mod apk;
+mod ask;
 mod backend;
 mod disk;
 mod probe;
@@ -95,6 +96,12 @@ fn main() -> ExitCode {
                 }
             }
         }
+        // The first opening of a new App Store app: may it use the internet,
+        // camera, microphone, files? (5.47, run by 'discovery app-open').
+        Some("--ask-permissions") => match args.get(1) {
+            Some(id) if discovery_core::perms::valid_id(id) => ExitCode::from(ask::run(id)),
+            _ => ExitCode::from(4),
+        },
         Some("--apk-confirm") => match args.get(1) {
             Some(f) if apk::run(f) => ExitCode::SUCCESS,
             _ => ExitCode::FAILURE,
