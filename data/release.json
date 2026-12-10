@@ -1,6 +1,13 @@
 {
-  "version": "5.75",
+  "version": "5.76",
   "history": [
+    {
+      "version": "5.76",
+      "date": "2026-12-10",
+      "changes": [
+        "New installs start with COSMIC Settings › Appearance › Apply current theme to GNOME apps switched on, so GNOME apps such as Disks, Text Editor and Calculator match the desktop's colours, light or dark, from the first sign-in. Computers already set up keep their own choice"
+      ]
+    },
     {
       "version": "5.75",
       "date": "2026-12-10",
