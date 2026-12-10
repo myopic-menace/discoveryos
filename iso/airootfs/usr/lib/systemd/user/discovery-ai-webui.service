@@ -11,6 +11,10 @@ EnvironmentFile=-%h/.config/discovery/ai-webui.env
 ExecStart=/var/lib/discovery-ai/bin/open-webui serve --host 127.0.0.1 --port 8080
 Restart=on-failure
 RestartSec=10
+# When it cannot start at all (its port is taken, say, by a second person
+# signed in), try less and less often instead of every few seconds for good.
+RestartSteps=5
+RestartMaxDelaySec=10min
 NoNewPrivileges=yes
 
 [Install]

@@ -2909,7 +2909,10 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
 
     // App set-up, an update or a package change unlocks the files for as long
     // as it runs. That is expected, so it is not mentioned (5.42).
+    // (5.54: also an update or upgrade started by hand, which holds the
+    // system lock; the check itself never takes it.)
     let change_running = discovery_core::pkg::busy()
+        || util::lock_held(&l.lock_file())
         || ["discovery-setup.service", "discovery-auto-update.service", "discovery-finalize.service", "discovery-flatpak-update.service"]
             .iter()
             .any(|u| unit_is("is-active", u, "activating")); // one-shot jobs are "activating" while they run

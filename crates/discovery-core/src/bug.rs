@@ -255,8 +255,10 @@ pub struct Section {
 }
 
 fn out_of(argv: &[&str]) -> String {
-    Command::new(argv[0])
-        .args(&argv[1..])
+    let mut c = Command::new(argv[0]);
+    // A report reads the same whatever language the computer is set to.
+    util::plain_words(&mut c);
+    c.args(&argv[1..])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()

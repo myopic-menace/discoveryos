@@ -104,12 +104,29 @@ pub fn run(argv: &[&str]) -> Result<Output> {
     run_env(argv, &[], None)
 }
 
+/// A program whose output is read, not shown, says it in English whatever
+/// language the computer was set up in (5.54). Its messages are recognised
+/// by their wording ("unable to lock database", "failed retrieving file",
+/// pacman's progress lines); in German or Japanese none of that matched, so
+/// an install that only had to wait its turn counted as failed and the
+/// update screen's bar stood still. Only the wording changes: letters,
+/// number formats and the languages that apps are installed in stay as the
+/// person chose them.
+pub fn plain_words(c: &mut Command) {
+    // LC_ALL would win over LC_MESSAGES: hand its choice to LANG instead.
+    if let Some(all) = std::env::var_os("LC_ALL").filter(|v| !v.is_empty()) {
+        c.env_remove("LC_ALL").env("LANG", all);
+    }
+    c.env("LC_MESSAGES", "C").env_remove("LANGUAGE");
+}
+
 pub fn run_env(argv: &[&str], env: &[(&str, &str)], input: Option<&[u8]>) -> Result<Output> {
     if argv.is_empty() {
         bail!("empty command");
     }
     log(&format!("run: {}", describe(argv)));
     let mut c = Command::new(argv[0]);
+    plain_words(&mut c);
     c.args(&argv[1..]).stdout(Stdio::piped()).stderr(Stdio::piped());
     c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
     for (k, v) in env {
@@ -183,7 +200,9 @@ pub fn run_ok_while_moving(argv: &[&str], watch: &Path, quiet: std::time::Durati
     use std::io::Read;
     use std::process::Stdio;
     log(&format!("run (watched): {}", describe(argv)));
-    let mut child = Command::new(argv[0]).args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| Error(format!("could not start '{}': {e}", argv[0])))?;
+    let mut c = Command::new(argv[0]);
+    plain_words(&mut c);
+    let mut child = c.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| Error(format!("could not start '{}': {e}", argv[0])))?;
     // Read as it goes, so a talkative program never waits on a full pipe.
     let reader = |pipe: Option<Box<dyn Read + Send>>| {
         pipe.map(|mut p| {
@@ -590,6 +609,28 @@ impl Lock {
     }
 }
 
+/// True when some program holds the lock on this lock file right now. Only
+/// looks (in the kernel's list of locks); it never takes the lock itself, so
+/// asking can't get in the way of a task that is just starting.
+pub fn lock_held(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(m) = fs::metadata(path) else { return false };
+    let Ok(list) = fs::read_to_string("/proc/locks") else { return false };
+    lock_listed(&list, libc::major(m.dev()) as u64, libc::minor(m.dev()) as u64, m.ino())
+}
+
+/// One line of /proc/locks: "3: FLOCK  ADVISORY  WRITE 1234 00:1a:1056 0 EOF"
+/// (who, then device and file number in hex:hex:decimal).
+fn lock_listed(list: &str, major: u64, minor: u64, ino: u64) -> bool {
+    list.lines().any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        let Some(at) = f.iter().position(|w| *w == "FLOCK") else { return false };
+        let Some(id) = f.get(at + 4) else { return false };
+        let p: Vec<&str> = id.split(':').collect();
+        p.len() == 3 && u64::from_str_radix(p[0], 16).ok() == Some(major) && u64::from_str_radix(p[1], 16).ok() == Some(minor) && p[2].parse::<u64>().ok() == Some(ino)
+    })
+}
+
 pub fn path_str(p: &Path) -> &str {
     p.to_str().unwrap_or("")
 }
@@ -601,6 +642,43 @@ pub fn join(base: &Path, rel: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_that_are_read_speak_english() {
+        let mut c = Command::new("true");
+        plain_words(&mut c);
+        let set: Vec<(String, Option<String>)> = c.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect();
+        assert!(set.contains(&("LC_MESSAGES".to_string(), Some("C".to_string()))), "{set:?}");
+        // LANGUAGE would win over LC_MESSAGES for the wording.
+        assert!(set.contains(&("LANGUAGE".to_string(), None)), "{set:?}");
+        // The rest of the language choice (letters, app languages) stays.
+        if std::env::var_os("LC_ALL").is_none() {
+            assert!(!set.iter().any(|(k, _)| k == "LANG"), "{set:?}");
+        }
+        // And it reaches programs started through run().
+        let o = run(&["sh", "-c", "printf '%s|%s' \"$LC_MESSAGES\" \"${LANGUAGE-unset}\""]).unwrap();
+        assert_eq!(o.out, "C|unset");
+    }
+
+    #[test]
+    fn a_held_lock_is_seen_without_taking_it() {
+        let list = "1: POSIX  ADVISORY  WRITE 812 00:1a:977 0 EOF\n2: FLOCK  ADVISORY  WRITE 4411 00:1a:1056 0 EOF\n3: OFDLCK ADVISORY  READ -1 00:06:1028 0 EOF\n";
+        assert!(lock_listed(list, 0, 0x1a, 1056));
+        assert!(!lock_listed(list, 0, 0x1a, 977), "another kind of lock on another file");
+        assert!(!lock_listed(list, 0, 0x1b, 1056), "the same number on another drive");
+        // For real, where the kernel shows its list (it does on any Linux).
+        let path = std::env::temp_dir().join(format!("discovery-held-{}.lock", std::process::id()));
+        assert!(!lock_held(&path), "no such file");
+        let lock = Lock::take(&path).unwrap();
+        // (Some layered file systems in build containers number their files
+        // differently in that list; there only the made-up list above counts.
+        // The real lock files are in /run, a plain memory file system.)
+        if lock_held(&path) {
+            drop(lock);
+            assert!(!lock_held(&path));
+        }
+        let _ = fs::remove_file(&path);
+    }
 
     #[test]
     fn a_download_that_goes_silent_is_stopped() {

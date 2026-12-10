@@ -669,6 +669,8 @@ fn in_stage_watched(root: &Path, argv: &[&str], kind: Watch) -> Result<i32> {
     full.extend_from_slice(argv);
     util::log(&format!("run (watched): {}", full.join(" ")));
     let mut c = Command::new("sh");
+    // The bar follows pacman's own lines, which it must say in English.
+    util::plain_words(&mut c);
     c.arg("-c").arg("exec \"$@\" 2>&1").arg("sh").args(&full);
     c.env("DISCOVERY_STAGING", "1")
         .stdin(Stdio::null())

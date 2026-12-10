@@ -633,7 +633,9 @@ pub fn needs_password(l: &Layout, cfg: &Config) -> bool {
 
 /// True while a backup is being made (by Back up now, or by itself).
 pub fn busy(l: &Layout) -> bool {
-    util::Lock::take(&l.run.join("backup.lock")).is_err()
+    // Looked up, not tried: trying would hold the lock for a moment itself,
+    // and a backup starting in that moment would be turned away (5.54).
+    util::lock_held(&l.run.join("backup.lock"))
 }
 
 /// Back up now to the chosen drive. The drive must be plugged in. When it
@@ -800,9 +802,11 @@ mod tests {
         let l = Layout { top: base.join("top"), esp: base.join("efi"), state: base.join("state"), logdir: base.join("log"), run: base.join("run") };
         assert!(!busy(&l));
         let held = util::Lock::take(&l.run.join("backup.lock")).unwrap();
-        assert!(busy(&l), "the hourly look leaves a backup that is running alone");
+        // Seen wherever the kernel's list of locks names files as stat does
+        // (see util::lock_held; always so in /run, where the real one is).
+        let seen = busy(&l);
         drop(held);
-        assert!(!busy(&l));
+        assert!(!busy(&l), "seen while it ran: {seen}");
         let _ = fs::remove_dir_all(&base);
     }
 

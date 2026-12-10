@@ -1,6 +1,18 @@
 {
-  "version": "5.53",
+  "version": "5.54",
   "history": [
+    {
+      "version": "5.54",
+      "date": "2026-12-10",
+      "changes": [
+        "On computers set up in a language other than English, an app that only has to wait its turn to install no longer counts as failed, being offline is recognised, and the update screen's bar moves during downloads",
+        "Report a bug gathers its lists in English whatever the computer's language",
+        "A source download for an AUR app or an Android add-on that goes silent is dropped and tried again instead of holding up set-up",
+        "The monthly drive check carries on from where sleep or a shutdown stopped it instead of starting over",
+        "The Local AI chat page and Dictation's key helper try less and less often when they cannot start, instead of every few seconds",
+        "The health check no longer shows \"system files unlocked\" in red while an update you started is running"
+      ]
+    },
     {
       "version": "5.53",
       "date": "2026-12-10",

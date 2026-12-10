@@ -158,8 +158,14 @@ pub fn scrub_due(last: Option<&Scrub>, now: i64) -> bool {
 
 /// Read everything on the system drive once and note the result.
 pub fn scrub(l: &Layout, at: &str) -> Result<Scrub> {
-    // -B: wait for it; -d: per device; idle I/O so the desktop never notices.
-    let run = util::run(&["btrfs", "scrub", "start", "-B", "-c", "3", at])?;
+    // -B: wait for it; idle I/O so the desktop never notices. One that sleep
+    // or a shutdown cut short is carried on from where it stopped (5.54;
+    // exit code 2 says there is none to carry on with), so a big, slow drive
+    // gets read through over several sittings instead of never.
+    let mut run = util::run(&["btrfs", "scrub", "resume", "-B", "-c", "3", at])?;
+    if run.code == 2 {
+        run = util::run(&["btrfs", "scrub", "start", "-B", "-c", "3", at])?;
+    }
     let status = util::run(&["btrfs", "scrub", "status", "-R", at]).map(|o| o.out).unwrap_or_default();
     let mut s = parse_scrub(&status, util::now_unix());
     // Exit code 3 means it finished and found errors that could not be corrected.

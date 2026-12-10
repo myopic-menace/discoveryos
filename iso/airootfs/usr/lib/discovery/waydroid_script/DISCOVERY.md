@@ -21,3 +21,7 @@ Only x86_64 is shipped, since Discovery runs only there.
 
 Also used since then: "-a 11|13 install libhoudini|libndk" for apps made
 only for phone chips (setup::android_arm).
+
+Changed in 5.54: tools/helper.py download_file passes timeout=(30, 120) to
+requests.get, so a download on a connection that went silent ends with
+"timed out" instead of waiting for ever.

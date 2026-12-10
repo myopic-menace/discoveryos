@@ -9,6 +9,10 @@ ConditionPathExists=/usr/bin/ydotoold
 ExecStart=/usr/bin/ydotoold
 Restart=on-failure
 RestartSec=5
+# When it cannot start at all (its port is taken, say, by a second person
+# signed in), try less and less often instead of every few seconds for good.
+RestartSteps=5
+RestartMaxDelaySec=10min
 
 [Install]
 WantedBy=default.target

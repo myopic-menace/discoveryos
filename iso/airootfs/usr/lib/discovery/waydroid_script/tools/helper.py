@@ -91,7 +91,11 @@ def shell(arg: str, env: Optional[str] = None):
 
 def download_file(url, f_name):
     md5 = ""
-    response = requests.get(url, stream=True)
+    # DiscoveryOS (5.54): give up when the server cannot be reached in 30
+    # seconds or sends nothing for two minutes. Without a limit, a connection
+    # that went silent kept this script (and the app set-up behind it) waiting
+    # for ever. The error says "timed out", so set-up tries again later.
+    response = requests.get(url, stream=True, timeout=(30, 120))
     total_size_in_bytes = int(response.headers.get('content-length', 0))
     block_size = 1024  # 1 Kibibyte
     progress_bar = tqdm(total=total_size_in_bytes, unit='iB', unit_scale=True)

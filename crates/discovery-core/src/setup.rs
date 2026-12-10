@@ -251,7 +251,9 @@ fn zim(what: &str, q: &Queue) -> Result<()> {
 fn download_watched(argv: &[&str], file: &Path, total: Option<u64>) -> Result<(i32, String)> {
     use std::process::{Command, Stdio};
     util::log(&format!("run (watched): {}", argv.join(" ")));
-    let mut child = Command::new(argv[0]).args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().ctx(format!("could not start '{}'", argv[0]))?;
+    let mut c = Command::new(argv[0]);
+    util::plain_words(&mut c);
+    let mut child = c.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().ctx(format!("could not start '{}'", argv[0]))?;
     let status = loop {
         if let Some(st) = child.try_wait()? {
             break st;
@@ -760,6 +762,22 @@ fn installed_packages() -> Vec<String> {
     util::run(&["pacman", "-Qq"]).map(|o| o.out.lines().map(|l| l.trim().to_string()).collect()).unwrap_or_default()
 }
 
+/// Read by makepkg for the build account (its HOME is the work folder):
+/// a source download that stalls for a minute is dropped, and makepkg's own
+/// retries take it up again. Its downloads otherwise have no limit, and one
+/// on a silent connection held the build, and every app after it, for ever
+/// (5.54). Added to whatever download commands the system's makepkg.conf
+/// names, so a newer makepkg keeps its own.
+pub const MAKEPKG_STALL_CONF: &str = r#"# DiscoveryOS: drop a source download that stalls for a minute.
+for _i in "${!DLAGENTS[@]}"; do
+    case "${DLAGENTS[$_i]}" in
+        http::*curl\ *|https::*curl\ *|ftp::*curl\ *)
+            DLAGENTS[$_i]="${DLAGENTS[$_i]/curl /curl --connect-timeout 30 --speed-limit 1024 --speed-time 60 }" ;;
+    esac
+done
+unset _i
+"#;
+
 /// An app from the AUR, built and installed on the system itself (5.26). For
 /// apps a box can't hold, such as System76's Keyboard Configurator, which runs
 /// a helper with the password. The recipe is built by the account with no
@@ -780,6 +798,7 @@ fn aur_host(pkg: &str) -> Result<()> {
     util::run_ok(&["chmod", "755", AUR_WORK])?;
     step(&["pacman", "-S", "--needed", "--noconfirm", "--asdeps", "base-devel", "git"]).ctx("the build tools could not be installed")?;
     util::run_ok(&["chown", "nobody:nobody", util::path_str(&work)])?;
+    let _ = std::fs::write(work.join(".makepkg.conf"), MAKEPKG_STALL_CONF);
     let home = format!("HOME={}", work.display());
     let src = work.join("src");
     let url = format!("https://aur.archlinux.org/{pkg}.git");
@@ -1392,6 +1411,24 @@ pub fn big_gpu(drm: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_downloads_for_aur_builds_get_a_stall_limit() {
+        // makepkg reads the file with bash after its own makepkg.conf.
+        let script = format!(
+            r#"DLAGENTS=('file::/usr/bin/curl -qgC - -o %o %u' 'https::/usr/bin/curl -qgb "" -fLC - --retry 3 --retry-delay 3 -o %o %u' 'rsync::/usr/bin/rsync --no-motd -z %u %o')
+set -eu
+{MAKEPKG_STALL_CONF}
+printf '%s\n' "${{DLAGENTS[@]}}"; echo "left over: ${{_i-none}}""#
+        );
+        let Ok(o) = util::run(&["bash", "-c", &script]) else { return };
+        assert_eq!(o.code, 0, "{}", o.err);
+        let lines: Vec<&str> = o.out.lines().collect();
+        assert_eq!(lines[0], "file::/usr/bin/curl -qgC - -o %o %u", "a local file needs no limit");
+        assert_eq!(lines[1], r#"https::/usr/bin/curl --connect-timeout 30 --speed-limit 1024 --speed-time 60 -qgb "" -fLC - --retry 3 --retry-delay 3 -o %o %u"#);
+        assert_eq!(lines[2], "rsync::/usr/bin/rsync --no-motd -z %u %o");
+        assert_eq!(lines[3], "left over: none");
+    }
 
     #[test]
     fn a_radeon_with_its_own_memory_runs_local_ai() {
