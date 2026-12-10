@@ -260,6 +260,11 @@ pub enum Msg {
     /// Bring a file back: choose a file (false) or a folder (true).
     RestorePick(bool),
     RestorePicked(Option<PathBuf>),
+    /// Back up your files › What goes on the drive (5.67).
+    BackupFolder(String, bool),
+    BackupEverything(bool),
+    BackupPick,
+    BackupPicked(Option<PathBuf>),
     AiNever(String),
     AiEdit(bool),
     AiOpen,
@@ -996,6 +1001,8 @@ pub struct Welcome {
     android: AndroidUi,
     android_reset_ask: bool,
     local_settings: bool,
+    /// This account's choice of folders for the backup drive (5.67).
+    backup_pick: discovery_core::backup::Choice,
 }
 
 fn home() -> Option<PathBuf> {
@@ -1479,6 +1486,7 @@ impl Welcome {
             android: AndroidUi::default(),
             android_reset_ask: false,
             local_settings: false,
+            backup_pick: home().map(|h| discovery_core::backup::Choice::for_home(&h)).unwrap_or_default(),
         }
         .with_upgrade()
     }
@@ -1533,6 +1541,15 @@ impl Welcome {
     }
 
     /// Keep a Local AI change. The file helper reads it again for every question.
+    fn save_backup_pick(&mut self) {
+        let saved = home().map(|h| self.backup_pick.save(&h).is_ok()).unwrap_or(false);
+        self.note = Some(if saved {
+            (Page::Backup, format!("Saved. The next backup copies {}.", self.backup_pick.words()), true)
+        } else {
+            (Page::Backup, "That could not be saved.".into(), false)
+        });
+    }
+
     fn save_ai(&mut self) {
         if let (Some(s), Some(f)) = (&self.ai, ai_file()) {
             let saved = f.parent().map(|d| std::fs::create_dir_all(d).is_ok()).unwrap_or(false) && s.save(&f).is_ok();
@@ -2215,6 +2232,35 @@ impl Welcome {
             Msg::RestorePick(folder) => {
                 let title = if folder { "The folder to bring back an earlier copy of" } else { "The file to bring back an earlier copy of" };
                 return Task::perform(pick_path(title, folder), Msg::RestorePicked);
+            }
+            Msg::BackupFolder(f, on) => {
+                let p = &mut self.backup_pick;
+                p.folders.retain(|x| x != &f);
+                if on {
+                    p.folders.push(f);
+                }
+                p.everything = false;
+                self.save_backup_pick();
+            }
+            Msg::BackupEverything(on) => {
+                self.backup_pick.everything = on;
+                self.save_backup_pick();
+            }
+            Msg::BackupPick => return Task::perform(pick_path("A folder to back up", true), Msg::BackupPicked),
+            Msg::BackupPicked(None) => {}
+            Msg::BackupPicked(Some(path)) => {
+                let Some(h) = home() else { return Task::none() };
+                let rel = path.strip_prefix(&h).ok().map(|r| r.to_string_lossy().to_string());
+                match rel.as_deref().and_then(discovery_core::backup::clean_folder) {
+                    Some(f) => {
+                        if !self.backup_pick.folders.contains(&f) {
+                            self.backup_pick.folders.push(f);
+                        }
+                        self.backup_pick.everything = false;
+                        self.save_backup_pick();
+                    }
+                    None => self.note = Some((Page::Backup, "Pick a folder inside your home folder. Other drives are never backed up.".into(), false)),
+                }
             }
             Msg::RestorePicked(Some(path)) => {
                 // The terminal lists the earlier copies and asks which one;
@@ -4042,6 +4088,7 @@ impl Welcome {
                 ),
             ]),
             section("A copy on another drive", list(self.backup_rows())),
+            section("What goes on the drive", self.backup_folders()),
         ]
         .spacing(24)
         .into()
@@ -4055,7 +4102,7 @@ impl Welcome {
         match backup::load(&Layout::from_env()) {
             None => vec![list_row(
                 "Back up to a USB or second drive",
-                "File history lives on this drive, so it is lost together with it. Plug in another drive and pick it once: from then on a full copy of your files goes there about once a day whenever it is plugged in. A drive with a password works too: it unlocks, backs up and locks again by itself.",
+                "File history lives on this drive, so it is lost together with it. Plug in another drive and pick it once: from then on the folders you choose below are copied there about once a day whenever it is plugged in. A drive with a password works too: it unlocks, backs up and locks again by itself.",
                 Some(btn_q("Choose a drive", Some(Msg::Tool(TOOL_BACKUP_CHOOSE))).into()),
             )],
             Some(c) => {
@@ -4099,6 +4146,53 @@ impl Welcome {
                 ]
             }
         }
+    }
+
+    /// Which of this account's folders the backup drive gets (5.67). Kept
+    /// in the account's own settings, so ticking needs no password.
+    fn backup_folders(&self) -> Element<'_, Msg> {
+        use discovery_core::backup::QUICK_FOLDERS;
+        let p = &self.backup_pick;
+        let mut col = Column::new().spacing(12);
+        let mut quick = Row::new().spacing(16);
+        for f in QUICK_FOLDERS {
+            let on = !p.everything && p.folders.iter().any(|x| x == f);
+            let mut b = checkbox(*f, on || p.everything).size(18).spacing(8).text_size(14.5).style(style::tick);
+            if !p.everything {
+                b = b.on_toggle(move |v| Msg::BackupFolder(f.to_string(), v));
+            }
+            quick = quick.push(b);
+        }
+        col = col.push(quick.wrap());
+        let added: Vec<&String> = p.folders.iter().filter(|f| !QUICK_FOLDERS.contains(&f.as_str())).collect();
+        if !added.is_empty() && !p.everything {
+            let mut chips = Row::new().spacing(6);
+            for f in added {
+                chips = chips.push(
+                    container(row![text(f.clone()).size(13.5), button(text("\u{00d7}").size(15)).padding([0, 6]).style(style::ghost).on_press(Msg::BackupFolder(f.clone(), false))].spacing(2).align_y(Alignment::Center))
+                        .padding(iced::Padding { top: 3.0, right: 4.0, bottom: 3.0, left: 11.0 })
+                        .style(style::chip),
+                );
+            }
+            col = col.push(chips.wrap());
+        }
+        col = col.push(
+            row![
+                btn_q("Add a folder", (!p.everything).then_some(Msg::BackupPick)),
+                checkbox("Everything in my home folder", p.everything).on_toggle(Msg::BackupEverything).size(18).spacing(8).text_size(14.5).style(style::tick),
+            ]
+            .spacing(16)
+            .align_y(Alignment::Center)
+            .wrap(),
+        );
+        col = col.push(small(if p.everything {
+            "Your whole home folder, apart from caches, the wastebasket and games that download again. Other drives are never copied, even when you see one in your home folder."
+        } else if p.folders.is_empty() {
+            "Nothing of yours is copied right now. Tick a folder to start."
+        } else {
+            "Only these folders are copied. Other drives are never copied, even when you see one in your home folder."
+        }));
+        container(col).padding([14, 16]).width(Length::Fill).style(card_style).into()
     }
 
     fn help_page(&self) -> Element<'_, Msg> {
@@ -4289,6 +4383,7 @@ pub fn run(first: bool, page: Option<String>) -> iced::Result {
                 Some("personalization") | Some("personal") => Some(Page::Personal),
                 Some("help") | Some("bug") => Some(Page::Help),
                 Some("android") => Some(Page::Android),
+                Some("backup") => Some(Page::Backup),
                 _ => None,
             };
             if let Some(p) = open {
@@ -4355,6 +4450,7 @@ mod tests {
             android: AndroidUi::default(),
             android_reset_ask: false,
             local_settings: false,
+            backup_pick: Default::default(),
             close_after: false,
         }
     }

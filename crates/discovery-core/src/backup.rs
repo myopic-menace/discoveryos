@@ -55,6 +55,168 @@ pub const DEFAULT_SKIP: &[&str] = &[
     "lost+found",
 ];
 
+// ---------------------------------------------------------------- which folders (5.67)
+
+/// What goes on the backup drive when an account has not chosen: the files
+/// people make and keep. Videos, Downloads and the rest are a tick away.
+pub const DEFAULT_FOLDERS: &[&str] = &["Documents", "Pictures", "Music"];
+/// The folders Ground Control offers as ticks.
+pub const QUICK_FOLDERS: &[&str] = &["Documents", "Pictures", "Music", "Videos", "Desktop", "Downloads"];
+
+/// One account's choice of what is backed up, kept in its own
+/// ~/.config/discovery/backup.json, so choosing needs no password.
+/// Other drives are never copied, whatever is chosen: a link to one in the
+/// home folder is copied as a link, and rsync never crosses into another
+/// file system.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    /// Folders in the home folder, by name ("Documents", "Projects/site").
+    #[serde(default)]
+    pub folders: Vec<String>,
+    /// The whole home folder (the only way before 5.67).
+    #[serde(default)]
+    pub everything: bool,
+}
+
+impl Default for Choice {
+    fn default() -> Self {
+        Choice { folders: DEFAULT_FOLDERS.iter().map(|s| s.to_string()).collect(), everything: false }
+    }
+}
+
+impl Choice {
+    pub fn file(home: &Path) -> PathBuf {
+        home.join(".config/discovery/backup.json")
+    }
+
+    /// The account's choice, or the default when it has made none.
+    pub fn for_home(home: &Path) -> Choice {
+        let Some(t) = util::read_opt(&Self::file(home)) else { return Choice::default() };
+        let Ok(mut c) = serde_json::from_str::<Choice>(&t) else { return Choice::default() };
+        let mut clean: Vec<String> = Vec::new();
+        for f in c.folders.iter().filter_map(|f| clean_folder(f)) {
+            if !clean.contains(&f) {
+                clean.push(f);
+            }
+        }
+        c.folders = clean;
+        c
+    }
+
+    pub fn save(&self, home: &Path) -> Result<()> {
+        let f = Self::file(home);
+        if let Some(d) = f.parent() {
+            fs::create_dir_all(d)?;
+        }
+        util::write_atomic(&f, serde_json::to_string_pretty(self)?.as_bytes(), 0o644)
+    }
+
+    /// "Documents, Pictures and Music", "your whole home folder", "nothing".
+    pub fn words(&self) -> String {
+        if self.everything {
+            return "your whole home folder".into();
+        }
+        match self.folders.len() {
+            0 => "nothing yet".into(),
+            1 => self.folders[0].clone(),
+            n => format!("{} and {}", self.folders[..n - 1].join(", "), self.folders[n - 1]),
+        }
+    }
+}
+
+/// A folder as kept in a choice: a plain path inside the home folder, or
+/// None. Nothing that could reach outside it or act as an rsync pattern.
+pub fn clean_folder(f: &str) -> Option<String> {
+    let f = f.trim().trim_matches('/');
+    if f.is_empty() || f.len() > 300 || f.chars().any(|c| c.is_control() || matches!(c, '*' | '?' | '[' | ']' | '\\')) {
+        return None;
+    }
+    if f.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+        return None;
+    }
+    Some(f.to_string())
+}
+
+/// The account's own name for a standard folder, when its language calls
+/// it something else (XDG_PICTURES_DIR="$HOME/Bilder").
+fn local_name(home: &Path, folder: &str) -> String {
+    let key = match folder {
+        "Documents" => "XDG_DOCUMENTS_DIR",
+        "Pictures" => "XDG_PICTURES_DIR",
+        "Music" => "XDG_MUSIC_DIR",
+        "Videos" => "XDG_VIDEOS_DIR",
+        "Desktop" => "XDG_DESKTOP_DIR",
+        "Downloads" => "XDG_DOWNLOAD_DIR",
+        _ => return folder.to_string(),
+    };
+    let dirs = util::read_opt(&home.join(".config/user-dirs.dirs")).unwrap_or_default();
+    for line in dirs.lines() {
+        if let Some(v) = line.trim().strip_prefix(key).and_then(|r| r.trim().strip_prefix('=')) {
+            let v = v.trim().trim_matches('"');
+            if let Some(name) = v.strip_prefix("$HOME/").and_then(clean_folder) {
+                return name;
+            }
+        }
+    }
+    folder.to_string()
+}
+
+/// Each account in a folder of homes (`/home` or a file-history snapshot of
+/// it) with its choice, read from the live /home (the snapshot may be an hour old).
+pub fn homes_in(source: &Path) -> Vec<(String, Choice)> {
+    let mut v: Vec<(String, Choice)> = fs::read_dir(source)
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| n != "lost+found" && !n.starts_with('.'))
+                .map(|n| {
+                    let live = Path::new("/home").join(&n);
+                    let mut c = Choice::for_home(&live);
+                    c.folders = c.folders.iter().map(|f| local_name(&live, f)).collect();
+                    (n, c)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+
+/// rsync filter rules that copy only the chosen folders of each account
+/// (and nothing else in the folder of homes).
+pub fn scope_filters(homes: &[(String, Choice)]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |r: String| {
+        if !out.contains(&r) {
+            out.push(r);
+        }
+    };
+    for (user, c) in homes {
+        if user.is_empty() || !user.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')) || user.starts_with('.') {
+            continue;
+        }
+        if c.everything {
+            add(format!("--include=/{user}/***"));
+            continue;
+        }
+        let folders: Vec<String> = c.folders.iter().filter_map(|f| clean_folder(f)).collect();
+        if folders.is_empty() {
+            continue;
+        }
+        add(format!("--include=/{user}/"));
+        for f in folders {
+            let parts: Vec<&str> = f.split('/').collect();
+            for i in 1..parts.len() {
+                add(format!("--include=/{user}/{}/", parts[..i].join("/")));
+            }
+            add(format!("--include=/{user}/{f}/***"));
+        }
+    }
+    out.push("--exclude=*".into());
+    out
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     /// The chosen drive's file system id.
@@ -294,7 +456,7 @@ pub fn to_prune(names: &[String]) -> Vec<String> {
 
 /// rsync's arguments. `link_dest`: the previous dated folder (Linux file
 /// systems). `changed`: where replaced and deleted files go (other drives).
-pub fn rsync_args(posix: bool, src: &str, dest: &str, link_dest: Option<&str>, changed: Option<&str>, skip: &[String], progress: bool) -> Vec<String> {
+pub fn rsync_args(posix: bool, src: &str, dest: &str, link_dest: Option<&str>, changed: Option<&str>, skip: &[String], scope: &[String], progress: bool) -> Vec<String> {
     let mut a: Vec<String> = vec!["rsync".into()];
     if posix {
         a.extend(["-aHAX", "--numeric-ids"].map(String::from));
@@ -322,6 +484,8 @@ pub fn rsync_args(posix: bool, src: &str, dest: &str, link_dest: Option<&str>, c
             a.push(format!("--exclude=/{s}/"));
         }
     }
+    // Which folders of each home (scope_filters); after the skips, so those still apply inside.
+    a.extend(scope.iter().cloned());
     a.push(format!("{}/", src.trim_end_matches('/')));
     a.push(format!("{}/", dest.trim_end_matches('/')));
     a
@@ -390,7 +554,7 @@ pub fn rsync_result(code: i32, said: &str) -> std::result::Result<String, String
 
 /// Copy `source` (a folder holding everyone's home) to the backup folder at
 /// `mount` now. Split from `run` so it can be tried on any two folders.
-pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], now: i64, interactive: bool) -> Result<(String, String)> {
+pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], scope: &[String], now: i64, interactive: bool) -> Result<(String, String)> {
     let root = mount.join(FOLDER).join(host());
     fs::create_dir_all(&root).ctx("the backup folder could not be made on the drive (is it read-only?)")?;
     let src = util::path_str(source).to_string();
@@ -412,7 +576,7 @@ pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], now: i64
                 let _ = fs::remove_dir_all(root.join(old));
             }
             let link = before.last().map(|p| format!("../{p}"));
-            let mut args = rsync_args(true, &src, util::path_str(&part), link.as_deref(), None, skip, interactive);
+            let mut args = rsync_args(true, &src, util::path_str(&part), link.as_deref(), None, skip, scope, interactive);
             if let Some(at) = args.iter().position(|a| a == "--one-file-system") {
                 for s in stale.iter().take(2).rev() {
                     args.insert(at, format!("--link-dest=../{s}"));
@@ -470,7 +634,7 @@ pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], now: i64
     let latest = root.join("latest");
     fs::create_dir_all(&latest)?;
     let changed = root.join("changed").join(&name);
-    let (code, said) = rsync(&rsync_args(false, &src, util::path_str(&latest), None, Some(util::path_str(&changed)), skip, interactive), interactive)?;
+    let (code, said) = rsync(&rsync_args(false, &src, util::path_str(&latest), None, Some(util::path_str(&changed)), skip, scope, interactive), interactive)?;
     // Earlier versions are kept for about two months.
     let old = stamp(now - 60 * 86_400);
     if let Ok(rd) = fs::read_dir(root.join("changed")) {
@@ -716,7 +880,8 @@ fn run_open(l: &Layout, cfg: &Config, d: &Drive, now: i64, interactive: bool) ->
             (PathBuf::from(MOUNT_AT), true)
         }
     };
-    let r = copy(&source, &mount, &d.fstype, &cfg.skip, now, interactive);
+    let scope = scope_filters(&homes_in(&source));
+    let r = copy(&source, &mount, &d.fstype, &cfg.skip, &scope, now, interactive);
     let _ = util::run(&["sync", "-f", util::path_str(&mount)]);
     let mut unplug_ok = false;
     if ours {
@@ -896,13 +1061,13 @@ mod tests {
 
     #[test]
     fn rsync_is_told_the_right_things() {
-        let a = rsync_args(true, "/run/discovery/top/@home-history/x", "/mnt/b/2026.part", Some("../2026-12-06_0900"), None, &["al/Videos/raw/".into()], false);
+        let a = rsync_args(true, "/run/discovery/top/@home-history/x", "/mnt/b/2026.part", Some("../2026-12-06_0900"), None, &["al/Videos/raw/".into()], &[], false);
         assert_eq!(a[0], "rsync");
         assert!(a.contains(&"-aHAX".to_string()) && a.contains(&"--link-dest=../2026-12-06_0900".to_string()));
         assert!(a.contains(&"--exclude=/*/.cache/".to_string()) && a.contains(&"--exclude=/al/Videos/raw/".to_string()));
         assert!(!a.iter().any(|x| x == "--delete"), "a fresh dated folder needs no deleting");
         assert_eq!(&a[a.len() - 2..], &["/run/discovery/top/@home-history/x/".to_string(), "/mnt/b/2026.part/".to_string()]);
-        let b = rsync_args(false, "/home", "/mnt/b/latest", None, Some("/mnt/b/changed/2026-12-07_0900"), &[], true);
+        let b = rsync_args(false, "/home", "/mnt/b/latest", None, Some("/mnt/b/changed/2026-12-07_0900"), &[], &[], true);
         assert!(b.contains(&"-rt".to_string()) && b.contains(&"--delete".to_string()) && b.contains(&"--backup-dir=/mnt/b/changed/2026-12-07_0900".to_string()) && b.contains(&"--info=progress2".to_string()));
         assert!(!b.iter().any(|x| x.starts_with("-a")));
     }
@@ -948,6 +1113,53 @@ mod tests {
     }
 
     #[test]
+    fn only_the_chosen_folders_and_never_another_drive() {
+        assert_eq!(Choice::default().folders, vec!["Documents", "Pictures", "Music"]);
+        assert_eq!(Choice::default().words(), "Documents, Pictures and Music");
+        assert_eq!(clean_folder("/Projects/site/"), Some("Projects/site".into()));
+        for bad in ["", "..", "a/../b", "*", "Pic[t]ures", "a//b", "./x"] {
+            assert_eq!(clean_folder(bad), None, "{bad}");
+        }
+        let al = Choice { folders: vec!["Documents".into(), "Projects/site".into(), "BigDrive".into()], everything: false };
+        let f = scope_filters(&[("al".into(), al.clone()), ("bo".into(), Choice { folders: vec![], everything: true }), ("../x".into(), Choice::default())]);
+        assert_eq!(
+            f,
+            vec!["--include=/al/", "--include=/al/Documents/***", "--include=/al/Projects/", "--include=/al/Projects/site/***", "--include=/al/BigDrive/***", "--include=/bo/***", "--exclude=*"]
+        );
+        assert_eq!(scope_filters(&[]), vec!["--exclude=*"], "nobody chose anything: nothing is copied");
+
+        if !util::have("rsync") {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("discovery-backup-scope-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (src, drive, big) = (base.join("home"), base.join("drive"), base.join("bigdrive"));
+        for d in ["al/Documents", "al/Videos", "al/Projects/site", "al/Projects/other", "al/.config"] {
+            fs::create_dir_all(src.join(d)).unwrap();
+        }
+        fs::create_dir_all(&drive).unwrap();
+        fs::create_dir_all(big.join("Films")).unwrap();
+        fs::write(big.join("Films/huge.mkv"), "lots").unwrap();
+        std::os::unix::fs::symlink(&big, src.join("al/BigDrive")).unwrap();
+        for (f, t) in [("al/Documents/a.txt", "a"), ("al/Videos/v.mp4", "v"), ("al/Projects/site/i.html", "i"), ("al/Projects/other/o", "o"), ("al/.config/x", "x"), ("al/top.txt", "t")] {
+            fs::write(src.join(f), t).unwrap();
+        }
+        let scope = scope_filters(&[("al".into(), al)]);
+        let (folder, _) = copy(&src, &drive, "ext4", &[], &scope, 1_800_000_000, false).unwrap();
+        let got = drive.join(folder).join("al");
+        assert!(got.join("Documents/a.txt").exists() && got.join("Projects/site/i.html").exists());
+        assert!(!got.join("Videos").exists() && !got.join("Projects/other").exists() && !got.join(".config").exists() && !got.join("top.txt").exists());
+        assert!(fs::symlink_metadata(got.join("BigDrive")).is_err(), "a link to another drive is not followed, even when picked");
+        // With the whole home folder, the link goes along as a link and the drive behind it stays behind.
+        let (f2, _) = copy(&src, &drive, "ext4", &[], &scope_filters(&[("al".into(), Choice { folders: vec![], everything: true })]), 1_800_090_000, false).unwrap();
+        let all = drive.join(f2).join("al");
+        assert!(all.join("Videos/v.mp4").exists() && all.join("top.txt").exists());
+        assert!(fs::symlink_metadata(all.join("BigDrive")).unwrap().file_type().is_symlink());
+        assert!(!all.join("BigDrive").canonicalize().unwrap().starts_with(&drive), "nothing from the other drive was copied");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn skip_entries_are_paths_under_home() {
         assert_eq!(skip_entry("Videos/raw", Path::new("/home/al")).as_deref(), Some("al/Videos/raw"));
         assert_eq!(skip_entry("/home/al/VMs/", Path::new("/")).as_deref(), Some("al/VMs"));
@@ -973,7 +1185,7 @@ mod tests {
         fs::write(src.join("al/Videos/raw/clip"), "huge").unwrap();
         let skip = vec!["al/Videos/raw".to_string()];
         let t0 = 1_800_000_000;
-        let (folder, note) = copy(&src, &drive, "ext4", &skip, t0, false).unwrap();
+        let (folder, note) = copy(&src, &drive, "ext4", &skip, &[], t0, false).unwrap();
         assert!(note.is_empty(), "{note}");
         let first = drive.join(&folder);
         assert_eq!(fs::read_to_string(first.join("al/Documents/a.txt")).unwrap(), "one");
@@ -981,7 +1193,7 @@ mod tests {
         // A day later one file changed and one was deleted.
         fs::write(src.join("al/Documents/a.txt"), "two!").unwrap();
         fs::remove_file(src.join("al/Documents/b.txt")).unwrap();
-        let (folder2, _) = copy(&src, &drive, "ext4", &skip, t0 + 86_400, false).unwrap();
+        let (folder2, _) = copy(&src, &drive, "ext4", &skip, &[], t0 + 86_400, false).unwrap();
         let second = drive.join(&folder2);
         assert_ne!(first, second);
         assert_eq!(fs::read_to_string(second.join("al/Documents/a.txt")).unwrap(), "two!");
@@ -999,7 +1211,7 @@ mod tests {
         fs::write(cut.join("al/Documents/gone-since.txt"), "deleted before the next backup").unwrap();
         fs::create_dir_all(root.join(format!("{}.part", stamp(t0 + 86_400 + 60)))).unwrap();
         fs::create_dir_all(root.join(format!("{}.part", stamp(t0 + 86_400 + 120)))).unwrap();
-        let (folder3, _) = copy(&src, &drive, "ext4", &skip, t0 + 3 * 86_400, false).unwrap();
+        let (folder3, _) = copy(&src, &drive, "ext4", &skip, &[], t0 + 3 * 86_400, false).unwrap();
         let third = drive.join(&folder3);
         use std::os::unix::fs::MetadataExt as _;
         assert_eq!(fs::read(third.join("al/Documents/new.bin")).unwrap(), vec![7u8; 4096]);
@@ -1010,9 +1222,9 @@ mod tests {
         // The other kind of drive: one folder, and what changed is set aside.
         let plain = base.join("plain");
         fs::create_dir_all(&plain).unwrap();
-        copy(&src, &plain, "exfat", &skip, t0, false).unwrap();
+        copy(&src, &plain, "exfat", &skip, &[], t0, false).unwrap();
         fs::write(src.join("al/Documents/a.txt"), "three").unwrap();
-        let (f3, _) = copy(&src, &plain, "exfat", &skip, t0 + 86_400, false).unwrap();
+        let (f3, _) = copy(&src, &plain, "exfat", &skip, &[], t0 + 86_400, false).unwrap();
         assert!(f3.ends_with("/latest"));
         let root = plain.join(FOLDER).join(host());
         assert_eq!(fs::read_to_string(root.join("latest/al/Documents/a.txt")).unwrap(), "three");

@@ -1154,11 +1154,15 @@ fn backup_status(l: &Layout) {
             if !c.last_error.is_empty() && c.last_try > c.last_ok {
                 println!("Last try:     {} did not work: {}", util::fmt_time(c.last_try, "%a %-d %b, %H:%M", true), c.last_error);
             }
+            if let Ok(h) = home_dir() {
+                println!("Your folders: {} (other drives never)", backup::Choice::for_home(&h).words());
+            }
             if !c.skip.is_empty() {
                 println!("Left out:     {}", c.skip.iter().map(|s| format!("/home/{s}")).collect::<Vec<_>>().join(", "));
             }
             println!("\nA backup runs by itself about once a day while the drive is plugged in.");
             println!("  discovery backup now          Back up now");
+            println!("  discovery backup folders      Which of your folders go on the drive");
             println!("  discovery backup skip FOLDER  Leave a folder out (unskip puts it back)");
             println!("  discovery backup choose       Use another drive");
             println!("  discovery backup off          Stop backing up (the copies on the drive stay)");
@@ -1340,6 +1344,55 @@ fn backup_now(l: &Layout, interactive: bool) -> Result<u8> {
     }
 }
 
+/// `discovery backup folders [add F | remove F | everything | default]`.
+fn backup_folders(rest: &[String]) -> Result<u8> {
+    if util::is_root() && std::env::var_os("SUDO_USER").is_some() {
+        bail!("run this without sudo: it changes your own choice");
+    }
+    let h = home_dir()?;
+    let mut c = backup::Choice::for_home(&h);
+    let cwd = std::env::current_dir().unwrap_or_else(|_| h.clone());
+    let named = |p: &str| -> Result<String> {
+        let abs = discovery_core::careful::tidy(p, &cwd);
+        let rel = Path::new(&abs).strip_prefix(&h).map(|r| r.to_string_lossy().to_string()).unwrap_or_else(|_| p.to_string());
+        backup::clean_folder(&rel).ok_or_else(|| format!("'{p}' is not a folder in your home folder").into())
+    };
+    match rest.first().map(|s| s.as_str()) {
+        None => {
+            println!("Copied to the backup drive: {}.", c.words());
+            println!("Other drives are never copied, even when a link to one is in your home folder.\n");
+            println!("  discovery backup folders add FOLDER     Add a folder (Videos, Projects/site, ~/Notes)");
+            println!("  discovery backup folders remove FOLDER  Take one out");
+            println!("  discovery backup folders everything     Your whole home folder (caches left out)");
+            println!("  discovery backup folders default        Documents, Pictures and Music");
+            return Ok(0);
+        }
+        Some("add") | Some("remove") if rest.len() < 2 => bail!("name a folder, for example: discovery backup folders add Videos"),
+        Some("add") => {
+            for p in &rest[1..] {
+                let f = named(p)?;
+                if !c.folders.contains(&f) {
+                    c.folders.push(f);
+                }
+            }
+            c.everything = false;
+        }
+        Some("remove") => {
+            for p in &rest[1..] {
+                let f = named(p)?;
+                c.folders.retain(|x| x != &f);
+            }
+            c.everything = false;
+        }
+        Some("everything") => c.everything = true,
+        Some("default") => c = backup::Choice::default(),
+        Some(o) => bail!("'{o}' is not a folders option. Try: discovery backup folders"),
+    }
+    c.save(&h)?;
+    println!("From the next backup on: {}.", c.words());
+    Ok(0)
+}
+
 /// `discovery backup`: a copy of your files on a USB or second drive.
 fn backup_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
     match rest.first().map(|s| s.as_str()) {
@@ -1419,6 +1472,8 @@ fn backup_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             }
             Ok(0)
         }),
+        // Each account's own choice, in its own settings: no password (5.67).
+        Some("folders") => backup_folders(&rest[1..]),
         Some("forget-password") => as_root(args, || {
             match backup::load(l).filter(|c| !c.luks_uuid.is_empty()) {
                 Some(c) if backup::forget_key(l, &c.luks_uuid) => println!("Forgotten. Back up now asks for the password of {} each time.", c.name()),

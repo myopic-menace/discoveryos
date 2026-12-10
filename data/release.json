@@ -1,6 +1,16 @@
 {
-  "version": "5.66",
+  "version": "5.70",
   "history": [
+    {
+      "version": "5.70",
+      "date": "2026-12-10",
+      "changes": [
+        "The backup drive gets only the folders you pick: Documents, Pictures and Music to start with",
+        "Ground Control › Back up your files › What goes on the drive: tick more folders, add any folder, or choose everything in your home folder; no password asked",
+        "Another drive that shows up in your home folder is never copied to the backup drive",
+        "discovery backup folders"
+      ]
+    },
     {
       "version": "5.66",
       "date": "2026-12-10",
