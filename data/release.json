@@ -12,6 +12,15 @@
       ]
     },
     {
+      "version": "5.69",
+      "date": "2026-12-10",
+      "changes": [
+        "Local AI can read some folders and edit others: Ground Control › AI helpers › Local AI: folders and models lists each shared folder with its own Only read or Read and edit choice. A new folder starts as Only read, and an earlier Read and edit still covers every folder you shared",
+        "Change your apps has an Open the COSMIC Store button under Change apps and use cases, for apps that aren't in the list",
+        "The dish in Ground Control's top corner is the same picture as Ground Control in your apps (Nebula's with Nebula), without the dark square behind it"
+      ]
+    },
+    {
       "version": "5.66",
       "date": "2026-12-10",
       "changes": [

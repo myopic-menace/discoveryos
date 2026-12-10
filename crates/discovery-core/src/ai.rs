@@ -28,9 +28,16 @@ pub struct Settings {
     /// Folders the model may look in, relative to the home folder ("Documents") or absolute.
     #[serde(default)]
     pub folders: Vec<String>,
-    /// May the model change and create files there?
+    /// May the model change and create files in every shared folder? Kept
+    /// for builds before 5.69, which read only this: it is true only when
+    /// every shared folder may be changed. `editable` is what counts.
     #[serde(default)]
     pub edit: bool,
+    /// The shared folders it may also change and create files in (5.69:
+    /// a choice per folder). None in a file from an older build, where
+    /// `edit` said it for all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable: Option<Vec<String>>,
     /// Folders inside the allowed ones that stay off limits.
     #[serde(default)]
     pub never: Vec<String>,
@@ -51,7 +58,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { folders: Vec::new(), edit: false, never: Vec::new(), models: String::new(), voice: true, files: true }
+        Settings { folders: Vec::new(), edit: false, editable: None, never: Vec::new(), models: String::new(), voice: true, files: true }
     }
 }
 
@@ -60,7 +67,42 @@ impl Settings {
         serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
     }
     pub fn save(&self, path: &Path) -> Result<()> {
-        util::write_atomic(path, serde_json::to_string_pretty(self)?.as_bytes(), 0o644)
+        let mut s = self.clone();
+        s.tidy();
+        util::write_atomic(path, serde_json::to_string_pretty(&s)?.as_bytes(), 0o644)
+    }
+    /// The shared folders it may change files in.
+    pub fn editable(&self) -> Vec<String> {
+        match &self.editable {
+            Some(e) => self.folders.iter().filter(|f| e.contains(f)).cloned().collect(),
+            None if self.edit => self.folders.clone(),
+            None => Vec::new(),
+        }
+    }
+    pub fn can_edit(&self, folder: &str) -> bool {
+        self.editable().iter().any(|f| f == folder)
+    }
+    /// Let it change files in one shared folder, or only read there.
+    pub fn set_edit(&mut self, folder: &str, on: bool) {
+        let mut e = self.editable();
+        e.retain(|f| f != folder);
+        if on && self.folders.iter().any(|f| f == folder) {
+            e.push(folder.to_string());
+        }
+        self.editable = Some(e);
+        self.tidy();
+    }
+    /// The same choice for every shared folder (`discovery ai edit on|off`).
+    pub fn set_edit_all(&mut self, on: bool) {
+        self.editable = Some(if on { self.folders.clone() } else { Vec::new() });
+        self.tidy();
+    }
+    /// Only shared folders can be changed; `edit` is true only when all can,
+    /// so an older build after Go back never allows more than was chosen.
+    fn tidy(&mut self) {
+        let e = self.editable();
+        self.edit = !self.folders.is_empty() && e.len() == self.folders.len();
+        self.editable = Some(e);
     }
     /// The person's own copy if they have one, else what the installer chose.
     pub fn for_user(home: &Path) -> Settings {
@@ -71,7 +113,10 @@ impl Settings {
 /// The folders a model is allowed into, as real paths.
 pub struct Guard {
     allowed: Vec<PathBuf>,
+    /// The shared folders it may also change files in.
+    editable: Vec<PathBuf>,
     never: Vec<PathBuf>,
+    /// May it change files anywhere at all (decides whether it is told it can).
     pub edit: bool,
 }
 
@@ -129,12 +174,18 @@ impl Guard {
         let real = |name: &String| fs::canonicalize(under(home, name)).ok();
         // With file access switched off nothing is allowed, even for a
         // service that was started while it was still on.
-        let allowed = if s.files { s.folders.iter().filter_map(real).collect() } else { Vec::new() };
-        Guard { allowed, never: s.never.iter().filter_map(real).collect(), edit: s.edit }
+        let allowed: Vec<PathBuf> = if s.files { s.folders.iter().filter_map(real).collect() } else { Vec::new() };
+        let editable: Vec<PathBuf> = if s.files { s.editable().iter().filter_map(real).collect() } else { Vec::new() };
+        Guard { allowed, edit: !editable.is_empty(), editable, never: s.never.iter().filter_map(real).collect() }
     }
 
     pub fn roots(&self) -> &[PathBuf] {
         &self.allowed
+    }
+
+    /// The shared folders whose files it may change.
+    pub fn editable_roots(&self) -> &[PathBuf] {
+        &self.editable
     }
 
     fn inside(&self, real: &Path) -> bool {
@@ -171,6 +222,9 @@ impl Guard {
         let real = parent.join(name);
         if !self.inside(&real) || self.hidden(&real) {
             return Err(format!("{asked} is outside the folders you have shared with the assistant."));
+        }
+        if !self.editable.iter().any(|a| real.starts_with(a)) {
+            return Err(format!("{asked} is in a folder the assistant may only read. Changing files is allowed only in: {}.", self.editable.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")));
         }
         // An existing link could point anywhere.
         if fs::symlink_metadata(&real).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
@@ -229,7 +283,10 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
     let text = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let fail = |status: u16, why: String| (status, json!({ "error": why }));
     match path {
-        "/folders" => (200, json!({ "folders": g.roots().iter().map(|p| p.display().to_string()).collect::<Vec<_>>(), "can_change_files": g.edit })),
+        "/folders" => {
+            let shown = |l: &[PathBuf]| l.iter().map(|p| p.display().to_string()).collect::<Vec<_>>();
+            (200, json!({ "folders": shown(g.roots()), "can_change_files": g.edit, "can_change_files_in": shown(&g.editable) }))
+        }
         "/list" => {
             let asked = text("folder");
             if asked.is_empty() {
@@ -357,7 +414,7 @@ pub fn openapi(edit: bool) -> Value {
     };
     let s = |d: &str| json!({ "type": "string", "description": d });
     let mut paths = serde_json::Map::new();
-    paths.insert("/folders".into(), op("shared_folders", "List the folders on this computer the person has shared with you.", json!({}), vec![]));
+    paths.insert("/folders".into(), op("shared_folders", "List the folders on this computer the person has shared with you, and the ones among them whose files you may change.", json!({}), vec![]));
     paths.insert("/list".into(), op("list_folder", "List the files and folders inside a shared folder.", json!({ "folder": s("Full path of the folder. Leave empty for the shared folders themselves.") }), vec![]));
     paths.insert(
         "/search".into(),
@@ -372,7 +429,7 @@ pub fn openapi(edit: bool) -> Value {
     if edit {
         paths.insert(
             "/write".into(),
-            op("write_file", "Create a text file or replace its contents. The earlier contents are kept so the change can be undone.", json!({ "path": s("Full path of the file"), "content": s("The complete new contents") }), vec!["path", "content"]),
+            op("write_file", "Create a text file or replace its contents, only in the folders shared_folders lists under can_change_files_in. The earlier contents are kept so the change can be undone.", json!({ "path": s("Full path of the file"), "content": s("The complete new contents") }), vec!["path", "content"]),
         );
     }
     json!({
@@ -747,6 +804,49 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(home.join(".ssh/id_ed25519")).unwrap(), "PRIVATE KEY");
         assert!(!home.join("Downloads/x.txt").exists() && !home.join(".bashrc").exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn each_folder_has_its_own_choice() {
+        let home = scratch("per-folder");
+        fs::create_dir_all(home.join("Documents/Notes")).unwrap();
+        let mut s = settings(false);
+        s.folders.push("Documents/Notes".into());
+        s.set_edit("Pictures", true);
+        s.set_edit("Downloads", true); // not shared: no effect
+        assert_eq!(s.editable(), vec!["Pictures".to_string()]);
+        assert!(!s.edit, "older builds read edit: only true when every folder may be changed");
+        let g = Guard::new(&s, &home);
+        assert!(g.edit);
+        assert_eq!(handle(&g, &home, "/write", &json!({ "path": "Pictures/list.txt", "content": "x" })).0, 200);
+        let (st, v) = handle(&g, &home, "/write", &json!({ "path": "Documents/notes.txt", "content": "x" }));
+        assert_eq!(st, 403, "{v}");
+        assert!(v["error"].as_str().unwrap().contains("may only read"));
+        assert!(fs::read_to_string(home.join("Documents/notes.txt")).unwrap().contains("Juniper"));
+        // A folder inside a read-only one can be changed when it is shared on its own as editable.
+        s.set_edit("Documents/Notes", true);
+        let g = Guard::new(&s, &home);
+        assert_eq!(handle(&g, &home, "/write", &json!({ "path": "Documents/Notes/a.txt", "content": "x" })).0, 200);
+        assert_eq!(handle(&g, &home, "/write", &json!({ "path": "Documents/b.txt", "content": "x" })).0, 403);
+        let (_, f) = handle(&g, &home, "/folders", &json!({}));
+        assert_eq!(f["can_change_files_in"].as_array().unwrap().len(), 2, "{f}");
+        // Saved and read back; a folder no longer shared is no longer editable.
+        let file = home.join("ai.json");
+        s.folders.retain(|f| f != "Pictures");
+        s.save(&file).unwrap();
+        let back = Settings::load(&file).unwrap();
+        assert_eq!(back.editable(), vec!["Documents/Notes".to_string()]);
+        // A file from an older build: edit on meant every folder.
+        fs::write(&file, r#"{"folders":["Documents","Pictures"],"edit":true}"#).unwrap();
+        let old = Settings::load(&file).unwrap();
+        assert!(old.can_edit("Documents") && old.can_edit("Pictures"));
+        fs::write(&file, r#"{"folders":["Documents"],"edit":false}"#).unwrap();
+        assert!(Settings::load(&file).unwrap().editable().is_empty());
+        let mut all = old.clone();
+        all.set_edit_all(true);
+        all.save(&file).unwrap();
+        assert!(Settings::load(&file).unwrap().edit);
         let _ = fs::remove_dir_all(&home);
     }
 

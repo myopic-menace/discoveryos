@@ -266,7 +266,7 @@ pub enum Msg {
     BackupPick,
     BackupPicked(Option<PathBuf>),
     AiNever(String),
-    AiEdit(bool),
+    AiEdit(String, bool),
     AiOpen,
     JobsTick,
     AssistantOpen(&'static str),
@@ -1371,6 +1371,21 @@ fn list<'a>(rows: Vec<Element<'a, Msg>>) -> Element<'a, Msg> {
     container(col).width(Length::Fill).style(card_style).into()
 }
 
+/// The Local AI fold's summary: how many folders, and what it may do there.
+fn ai_shared_words(a: &discovery_core::ai::Settings) -> String {
+    if !a.files || a.folders.is_empty() {
+        return "No folders shared".to_string();
+    }
+    let n = a.folders.len();
+    let e = a.editable().len();
+    let what = match e {
+        0 => "read only".to_string(),
+        _ if e == n => "read and edit".to_string(),
+        _ => format!("{e} of them read and edit"),
+    };
+    format!("{} shared, {what}", plural(n, "folder", "folders"))
+}
+
 /// A row of a list: a bold line and a quieter one, and something on the right.
 fn list_row<'a>(title: impl Into<String>, about: impl Into<String>, right: Option<Element<'a, Msg>>) -> Element<'a, Msg> {
     let mut r = Row::new().spacing(14).align_y(Alignment::Center).push(column![text(title.into()).font(BOLD).size(14.5), small(about)].spacing(3).width(Length::Fill));
@@ -2215,11 +2230,19 @@ impl Welcome {
                 }
                 self.save_ai();
             }
-            Msg::AiEdit(on) => {
+            Msg::AiEdit(f, on) => {
+                let mut flipped = false;
                 if let Some(s) = &mut self.ai {
-                    s.edit = on;
+                    let before = !s.editable().is_empty();
+                    s.set_edit(&f, on);
+                    flipped = before != !s.editable().is_empty();
                 }
                 self.save_ai();
+                // The chat page learns whether it may change files at all
+                // when the files service starts (as `discovery ai edit`).
+                if flipped {
+                    spawn("systemctl", &["--user", "try-restart", "discovery-ai-files.service", "discovery-ai-webui.service"]);
+                }
             }
             Msg::ModelsPick => return Task::perform(pick_path("A folder to keep AI models in", true), Msg::ModelsPicked),
             Msg::ModelsPicked(Some(path)) => {
@@ -2823,7 +2846,11 @@ impl Welcome {
         let ai = match &self.ai {
             _ if self.claude.has_key => format!("Claude \u{00b7} {}", self.claude.spent),
             None => "Add Claude or Local AI".to_string(),
-            Some(a) if a.files && !a.folders.is_empty() => format!("{} {}", if a.edit { "Reads and edits" } else { "Reads" }, a.folders.join(", ")),
+            Some(a) if a.files && !a.folders.is_empty() => match a.editable().len() {
+                0 => format!("Reads {}", a.folders.join(", ")),
+                n if n == a.folders.len() => format!("Reads and edits {}", a.folders.join(", ")),
+                n => format!("Reads {} folders, edits {n}", a.folders.len()),
+            },
             Some(_) => "Can't see your files".to_string(),
         };
         // Four tiles; Dev boxes joins them once there is one.
@@ -4004,21 +4031,39 @@ impl Welcome {
                 .style(style::chip)
         };
 
-        let mut folders = Column::new().spacing(12).push(text("Folders it may look in").font(BOLD).size(14.5).color(TEXT));
-        let mut quick = Row::new().spacing(16);
-        for f in AI_FOLDERS {
-            let on = a.folders.iter().any(|x| x == f);
-            quick = quick.push(checkbox(f, on).on_toggle(move |v| Msg::AiFolder(f.to_string(), v)).size(18).spacing(8).text_size(14.5).style(style::tick));
-        }
-        folders = folders.push(quick.wrap());
-        let typed: Vec<&String> = a.folders.iter().filter(|f| !AI_FOLDERS.contains(&f.as_str())).collect();
-        if !typed.is_empty() {
-            let mut chips = Row::new().spacing(6);
-            for f in typed {
-                chips = chips.push(remove(f.clone(), Msg::AiFolder(f.clone(), false)));
+        // One row per shared folder, each with its own choice: only read,
+        // or read and edit (5.69; before, one choice for all of them).
+        let narrow = self.narrow();
+        let mut folders = Column::new().spacing(12).push(column![
+            text("Folders it may look in").font(BOLD).size(14.5).color(TEXT),
+            small("For each folder: only read, or read and edit. When it changes a file, the earlier copy is kept.")
+        ]
+        .spacing(4));
+        if a.folders.is_empty() {
+            folders = folders.push(small("No folders shared yet. Add one below."));
+        } else {
+            let mut rows: Vec<Element<'_, Msg>> = Vec::new();
+            for f in &a.folders {
+                let edit = a.can_edit(f);
+                let choice = row![chip("Only read".into(), !edit, Msg::AiEdit(f.clone(), false)), chip("Read and edit".into(), edit, Msg::AiEdit(f.clone(), true))].spacing(6);
+                let stop = button(text("Stop sharing").size(13.5).color(MUTED)).padding([6, 8]).style(style::ghost).on_press(Msg::AiFolder(f.clone(), false));
+                let name = text(f.clone()).font(BOLD).size(14.5).color(TEXT);
+                rows.push(if narrow {
+                    column![name, row![choice, Space::with_width(Length::Fill), stop].align_y(Alignment::Center)].spacing(8).into()
+                } else {
+                    row![name.width(Length::Fill), choice, stop].spacing(12).align_y(Alignment::Center).into()
+                });
             }
-            folders = folders.push(chips.wrap());
+            folders = folders.push(list(rows));
         }
+        let missing: Vec<&str> = AI_FOLDERS.iter().copied().filter(|f| !a.folders.iter().any(|x| x == f)).collect();
+        let mut add = Row::new().spacing(8).align_y(Alignment::Center);
+        for f in missing {
+            add = add.push(button(text(format!("+ {f}")).size(14)).padding([7, 13]).style(style::pick(false)).on_press(Msg::AiFolder(f.to_string(), true)));
+        }
+        // The desktop's file chooser, instead of typing a path (5.15).
+        add = add.push(btn_q("Add another folder", Some(Msg::AiPick(false)))).push(btn_q("Never look in a folder", Some(Msg::AiPick(true))));
+        folders = folders.push(add.wrap());
         if !a.never.is_empty() {
             let mut chips = Row::new().spacing(6).push(text("Never looks in:").size(13.5).color(MUTED));
             for f in &a.never {
@@ -4026,14 +4071,6 @@ impl Welcome {
             }
             folders = folders.push(chips.align_y(Alignment::Center).wrap());
         }
-        // The desktop's file chooser, instead of typing a path (5.15).
-        folders = folders.push(row![btn_q("Add a folder", Some(Msg::AiPick(false))), btn_q("Never look in a folder", Some(Msg::AiPick(true)))].spacing(8).wrap());
-        let may = column![
-            text("What it may do there").font(BOLD).size(14.5).color(TEXT),
-            row![chip("Only read".into(), !a.edit, Msg::AiEdit(false)), chip("Read and edit".into(), a.edit, Msg::AiEdit(true))].spacing(8),
-            small(if a.edit { "It can change and create files. Your hourly file history keeps earlier copies." } else { "It can open and search files but never change them." })
-        ]
-        .spacing(8);
         let models = column![
             text("Where models are kept").font(BOLD).size(14.5).color(TEXT),
             row![
@@ -4044,8 +4081,8 @@ impl Welcome {
             .align_y(Alignment::Center)
         ]
         .spacing(8);
-        let shared = if !a.files || a.folders.is_empty() { "No folders shared".to_string() } else { format!("{} shared, {}", plural(a.folders.len(), "folder", "folders"), if a.edit { "read and edit" } else { "read only" }) };
-        page = page.push(self.fold("Local AI: folders and models", shared, self.local_settings, 4, column![folders, may, models].spacing(18).into()));
+        let shared = ai_shared_words(a);
+        page = page.push(self.fold("Local AI: folders and models", shared, self.local_settings, 4, column![folders, models].spacing(18).into()));
         page.into()
     }
 
@@ -4060,7 +4097,8 @@ impl Welcome {
                     "Games, AI assistants, developer tools, creative and office apps, and more. New picks download in the background.",
                     Some(btn("Change apps and use cases", Some(Msg::Apps)).into())
                 ),
-                list_row("Anything else", "The COSMIC Store has thousands more apps from Flathub.", None),
+                // Right under Change apps and use cases (5.69).
+                list_row("Anything else", "The COSMIC Store has thousands more apps from Flathub.", Some(btn_q("Open the COSMIC Store", Some(Msg::LaunchOpen("com.system76.CosmicStore".into()))).into())),
             ])
         ]
         .spacing(24)
@@ -4384,6 +4422,7 @@ pub fn run(first: bool, page: Option<String>) -> iced::Result {
                 Some("help") | Some("bug") => Some(Page::Help),
                 Some("android") => Some(Page::Android),
                 Some("backup") => Some(Page::Backup),
+                Some("apps") => Some(Page::Apps),
                 _ => None,
             };
             if let Some(p) = open {

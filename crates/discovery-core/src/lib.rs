@@ -116,7 +116,8 @@ Extras:
   discovery ai on|off            Start or stop the chat page for your account
   discovery ai folders           Show which folders the assistant may look in
   discovery ai share FOLDER      Let it look in a folder (unshare takes it back, never keeps one off limits)
-  discovery ai edit on|off       Let it change files in those folders, or only read them
+  discovery ai edit on|off       Let it change files in every shared folder, or only read them
+  discovery ai edit on|off FOLDER   The same for one shared folder
   discovery ai models FOLDER     Keep downloaded models in another folder
   discovery dictate              Start or stop dictation (the Dictation extra; also Super + H)
   discovery permissions          What App Store apps may use: internet, camera, microphone, files

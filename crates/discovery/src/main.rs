@@ -5509,9 +5509,9 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             if !s.files {
                 println!("The assistant has no access to your files.");
             } else {
-                println!("The assistant may {} files in:", if s.edit { "read and change" } else { "only read" });
+                println!("The assistant may look in:");
                 for f in &s.folders {
-                    println!("  {f}");
+                    println!("  {f}  ({})", if s.can_edit(f) { "read and edit" } else { "only read" });
                 }
                 for f in &s.never {
                     println!("  never: {f}");
@@ -5558,16 +5558,32 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             Ok(0)
         }
         "edit" => {
-            s.edit = match rest.get(1).map(|s| s.as_str()) {
+            // `edit on|off` for every shared folder, `edit on|off FOLDER` for one (5.69).
+            let on = match rest.get(1).map(|s| s.as_str()) {
                 Some("on") => true,
                 Some("off") => false,
-                _ => bail!("use: discovery ai edit on   or   discovery ai edit off"),
+                _ => bail!("use: discovery ai edit on|off   (every shared folder)   or   discovery ai edit on|off FOLDER"),
             };
+            let before = !s.editable().is_empty();
+            let folder = rest.get(2).map(|f| f.trim_end_matches('/').to_string());
+            match &folder {
+                Some(f) if !s.folders.contains(f) => bail!("{f} is not shared with the assistant. Share it first: discovery ai share {f}"),
+                Some(f) => s.set_edit(f, on),
+                None => s.set_edit_all(on),
+            }
             std::fs::create_dir_all(own.parent().unwrap())?;
             s.save(&own)?;
-            // The chat page learns what the service can do when it starts.
-            let _ = util::run(&["systemctl", "--user", "try-restart", units[0], units[1]]);
-            println!("{}", if s.edit { "The assistant may now change files in the shared folders. Earlier contents are kept in ~/.local/share/discovery/ai-changes." } else { "The assistant may only read files now." });
+            // The chat page learns whether it may change files when it starts.
+            if before != !s.editable().is_empty() {
+                let _ = util::run(&["systemctl", "--user", "try-restart", units[0], units[1]]);
+            }
+            let kept = " Earlier contents are kept in ~/.local/share/discovery/ai-changes.";
+            match (folder, on) {
+                (Some(f), true) => println!("The assistant may now change files in {f}.{kept}"),
+                (Some(f), false) => println!("The assistant may only read files in {f} now."),
+                (None, true) => println!("The assistant may now change files in the shared folders.{kept}"),
+                (None, false) => println!("The assistant may only read files now."),
+            }
             Ok(0)
         }
         _ => bail!("unknown choice. See: discovery help"),

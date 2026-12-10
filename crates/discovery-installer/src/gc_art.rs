@@ -13,7 +13,18 @@ use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector};
 use std::f32::consts::{PI, TAU};
 use std::sync::LazyLock;
 
-pub static ICON: LazyLock<Handle> = LazyLock::new(|| Handle::from_bytes(include_bytes!("../../../assets/icons/ground-control-128.png").as_slice()));
+/// The dish in the side bar's corner: the same picture as in the app list
+/// (5.69; it was still the old dish on a dark tile). Starlight's is built in;
+/// with Nebula chosen, Nebula's own.
+pub static ICON: LazyLock<Handle> = LazyLock::new(|| {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let theme = home.map(|h| discovery_core::icons::current(&h)).unwrap_or_default();
+    let own = std::path::Path::new("/usr/share/icons").join(&theme).join("128x128/apps/org.discoveryos.Welcome.png");
+    if theme == discovery_core::icons::NEBULA && own.is_file() {
+        return Handle::from_path(own);
+    }
+    Handle::from_bytes(include_bytes!("../../../assets/icons/ground-control-128.png").as_slice())
+});
 static NIGHT_BACK: LazyLock<Handle> = LazyLock::new(|| Handle::from_bytes(include_bytes!("../../../assets/tour/night-back.jpg").as_slice()));
 static NIGHT_FRONT: LazyLock<Handle> = LazyLock::new(|| Handle::from_bytes(include_bytes!("../../../assets/tour/night-front.png").as_slice()));
 
