@@ -192,6 +192,12 @@ fn find_sets(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn archive_suffix(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    [".tar.xz", ".tar.gz", ".tar.zst", ".tar.bz2", ".tgz", ".txz", ".tbz2", ".tar", ".zip"]
+        .into_iter().find(|suffix| lower.ends_with(suffix))
+}
+
 /// Add an icon set from a downloaded file (.tar.xz, .tar.gz, .tar.zst,
 /// .tar.bz2, .tar or .zip) or a folder. Everything stays in this account's
 /// ~/.local/share/icons; a set with the same folder name is replaced. Gives
@@ -215,14 +221,15 @@ pub fn add_from(home: &Path, from: &Path) -> Result<Vec<String>> {
                 }
             }
         } else {
-            let lower = from.to_string_lossy().to_lowercase();
-            let status = if lower.ends_with(".zip") {
+            let name = from.file_name().unwrap_or_default().to_string_lossy();
+            let Some(suffix) = archive_suffix(&name) else {
+                return Err("choose an icon archive (.tar, compressed tar or .zip), or a folder".into());
+            };
+            let status = if suffix == ".zip" {
                 std::process::Command::new("unzip").arg("-q").arg("-o").arg(from).arg("-d").arg(&stage).status()?
-            } else if [".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tar.bz2", ".tbz2"].iter().any(|x| lower.ends_with(x)) {
+            } else {
                 // GNU tar works out the compression, drops leading "/" and refuses "..".
                 std::process::Command::new("tar").arg("-xf").arg(from).arg("-C").arg(&stage).args(["--no-same-owner", "--no-same-permissions"]).status()?
-            } else {
-                return Err("choose a .tar.xz, .tar.gz, .tar.zst or .zip file, or a folder".into());
             };
             if !status.success() {
                 return Err("that file could not be unpacked".into());
@@ -235,7 +242,14 @@ pub fn add_from(home: &Path, from: &Path) -> Result<Vec<String>> {
         }
         let mut names = Vec::new();
         for s in sets {
-            let id = s.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let id = if s == stage {
+                // A flat archive has index.theme at its root and no enclosing theme folder.
+                let name = from.file_name().unwrap_or_default().to_string_lossy();
+                let suffix = archive_suffix(&name).unwrap_or("");
+                name[..name.len() - suffix.len()].to_owned()
+            } else {
+                s.file_name().unwrap().to_string_lossy().into_owned()
+            };
             if id.is_empty() || reserved(&id) || id.starts_with('.') || names.contains(&id) {
                 continue;
             }
@@ -302,11 +316,14 @@ pub fn icon_downloads(home: &Path) -> Vec<PathBuf> {
         .flatten()
         .filter_map(|e| {
             let n = e.file_name().to_string_lossy().to_lowercase();
-            let archive = [".tar.xz", ".tar.gz", ".tgz", ".txz", ".tar.zst", ".tar.bz2", ".tar", ".zip"].iter().any(|x| n.ends_with(x));
-            if !archive || !n.contains("icon") {
+            if archive_suffix(&n).is_none() || !n.contains("icon") {
                 return None;
             }
-            let m = e.metadata().ok()?.modified().ok()?;
+            let meta = e.path().metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let m = meta.modified().ok()?;
             (m >= recent).then(|| (m, e.path()))
         })
         .collect();
@@ -467,6 +484,23 @@ mod tests {
     }
 
     #[test]
+    fn imports_an_archive_with_index_theme_at_the_root() {
+        let t = std::env::temp_dir().join(format!("icons-flat-{}", std::process::id()));
+        let src = t.join("src");
+        let home = t.join("home");
+        fs::create_dir_all(src.join("48x48/apps")).unwrap();
+        fs::write(src.join("index.theme"), "[Icon Theme]\nName=Evening\nDirectories=48x48/apps\n").unwrap();
+        let archive = t.join("Evening-icons.TAR");
+        assert!(std::process::Command::new("tar").arg("-cf").arg(&archive).arg("-C").arg(&src).arg(".").status().unwrap().success());
+        assert_eq!(add_from(&home, &archive).unwrap(), ["Evening-icons"]);
+        assert_eq!(added(&home)[0].name, "Evening");
+        let reserved = t.join("Discovery.tar");
+        fs::rename(&archive, &reserved).unwrap();
+        assert!(add_from(&home, &reserved).is_err());
+        fs::remove_dir_all(t).unwrap();
+    }
+
+    #[test]
     fn adds_lists_and_removes_an_icon_set() {
         let t = std::env::temp_dir().join(format!("icons-add-{}", std::process::id()));
         let _ = fs::remove_dir_all(&t);
@@ -521,9 +555,12 @@ mod tests {
         fs::write(dl.join("Papirus-icons.tar.xz"), b"x").unwrap();
         fs::write(dl.join("holiday.zip"), b"x").unwrap();
         fs::write(dl.join("icon-notes.txt"), b"x").unwrap();
+        fs::create_dir(dl.join("Extracted-icons.zip")).unwrap();
+        fs::write(dl.join("Older-icons.tbz2"), b"x").unwrap();
         let found = icon_downloads(&home);
-        assert_eq!(found.len(), 1);
-        assert!(found[0].ends_with("Papirus-icons.tar.xz"));
+        assert_eq!(found.len(), 2);
+        assert!(found.contains(&dl.join("Papirus-icons.tar.xz")));
+        assert!(found.contains(&dl.join("Older-icons.tbz2")));
         assert_eq!(display_name(&home, "Neat-Dark"), "Neat Dark");
         assert_eq!(added(&home).len(), 1);
         let _ = fs::remove_dir_all(&t);
