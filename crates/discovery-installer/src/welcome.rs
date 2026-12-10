@@ -309,6 +309,13 @@ pub enum Msg {
     Fold(u8),
     /// Settings › App permissions: allow or not (5.47).
     PermSet(String, discovery_core::perms::Kind, bool),
+    /// Open or close an app's folder chooser (5.67).
+    PermFolders(String),
+    /// What an app may do with some of its folders.
+    PermFolder(String, Vec<String>, discovery_core::perms::Mode),
+    /// Give an app a folder it did not ask for: the file chooser, then its answer.
+    PermAdd(String),
+    PermAdded(String, Option<PathBuf>),
     /// Open COSMIC Settings at a page ("wallpaper", "appearance").
     CosmicSettings(&'static str),
     UpgradeNow,
@@ -996,6 +1003,8 @@ pub struct Welcome {
     android_open: bool,
     /// Settings › App permissions is open, and its apps (5.47).
     perm_open: bool,
+    /// The app whose folder chooser is open.
+    perm_folders: Option<String>,
     perms: Vec<discovery_core::perms::AppView>,
     /// The Android page (5.28).
     android: AndroidUi,
@@ -1497,6 +1506,7 @@ impl Welcome {
             claude_settings: false,
             android_open: false,
             perm_open: false,
+            perm_folders: None,
             perms: Vec::new(),
             android: AndroidUi::default(),
             android_reset_ask: false,
@@ -1988,16 +1998,15 @@ impl Welcome {
                     }
                 }
             }
-            Msg::PermSet(id, k, v) => {
-                if let Some(h) = home() {
-                    let name = self.perms.iter().find(|a| a.id == id).map(|a| a.name.clone()).unwrap_or_else(|| id.clone());
-                    self.note = Some(match discovery_core::perms::answer(Path::new("/"), &h, &id, &[(k, v)]) {
-                        Ok(()) => (Page::Settings, format!("Saved. It applies the next time {name} opens."), true),
-                        Err(e) => (Page::Settings, format!("That could not be changed: {e}"), false),
-                    });
-                    self.perms = discovery_core::perms::list(Path::new("/"), &h);
-                }
-            }
+            Msg::PermSet(id, k, v) => self.perm_change(&id, |h| discovery_core::perms::answer(Path::new("/"), h, &id, &[(k, v)])),
+            Msg::PermFolders(id) => self.perm_folders = if self.perm_folders.as_deref() == Some(id.as_str()) { None } else { Some(id) },
+            Msg::PermFolder(id, entries, mode) => self.perm_change(&id, |h| discovery_core::perms::set_folders(Path::new("/"), h, &id, &entries, mode)),
+            Msg::PermAdd(id) => return Task::perform(pick_path("A folder this app may open", true), move |p| Msg::PermAdded(id.clone(), p)),
+            Msg::PermAdded(_, None) => {}
+            Msg::PermAdded(id, Some(path)) => self.perm_change(&id, |h| {
+                let e = discovery_core::perms::folder_entry(h, &path)?;
+                discovery_core::perms::set_folders(Path::new("/"), h, &id, &[e], discovery_core::perms::Mode::See)
+            }),
             Msg::Fold(_) => self.all_checks = !self.all_checks,
             Msg::CosmicSettings(page) => spawn("cosmic-settings", &[page]),
             Msg::Upd(UpdEv::Line(l)) => self.upd.line(&l),
@@ -3121,7 +3130,7 @@ impl Welcome {
             page = page.push(self.fold("Mouse buttons", "What the extra buttons of your mouse do".into(), self.mouse.open, 5, self.mouse_section()));
         }
         if Path::new("/usr/bin/flatpak").exists() {
-            page = page.push(self.fold("App permissions", "What App Store apps may use: internet, camera, microphone, files".into(), self.perm_open, 7, self.perm_section()));
+            page = page.push(self.fold("App permissions", "What each App Store app may use".into(), self.perm_open, 7, self.perm_section()));
         }
         if launch_keyboard_plugged() {
             let (about, action): (&str, Element<'_, Msg>) = match launch_configurator() {
@@ -3228,40 +3237,123 @@ impl Welcome {
         col.push(row![btn_q("Share a folder\u{2026}", free.then_some(Msg::AndroidPick))]).into()
     }
 
-    /// Settings › App permissions (5.47): each App Store app that asks for
-    /// something, with a switch for each thing it asked for.
+    /// Change an app's permissions, say how it went, and read the list again.
+    fn perm_change(&mut self, id: &str, f: impl FnOnce(&Path) -> discovery_core::util::Result<()>) {
+        let Some(h) = home() else { return };
+        let name = self.perms.iter().find(|a| a.id == id).map(|a| a.name.clone()).unwrap_or_else(|| id.to_string());
+        self.note = Some(match f(&h) {
+            Ok(()) => (Page::Settings, format!("Saved. It applies the next time {name} opens."), true),
+            Err(e) => (Page::Settings, format!("That could not be changed: {e}"), false),
+        });
+        self.perms = discovery_core::perms::list(Path::new("/"), &h);
+    }
+
+    /// Settings › App permissions: one line for each App Store app that asks
+    /// for something, its switches in four columns that line up (5.67; a
+    /// grid of labelled switches from 5.47). Files are said in plain words,
+    /// never as paths; "Choose folders" opens a choice for each folder.
     fn perm_section(&self) -> Element<'_, Msg> {
-        use discovery_core::perms::{self, Kind};
-        let mut col = Column::new().spacing(14).push(small("New apps from the App Store ask the first time they open. Apps that came with DiscoveryOS or the system can't be limited this way; Android apps ask in Android."));
-        if let Some((Page::Settings, t, ok)) = &self.note {
-            col = col.push(text(t.clone()).size(14).color(if *ok { GREEN } else { AMBER }));
-        }
+        use discovery_core::perms::{self, Kind, Mode, KINDS};
+        const CELL: f32 = 92.0;
+        // The four columns need room beside the names; without it each app
+        // gets its switches in a row under its name.
+        let narrow = self.narrow() || self.size.width - SIDE_W - 72.0 < 760.0;
+        let mut col = Column::new().spacing(12);
         if self.perms.is_empty() {
-            return col.push(small("No App Store app asks for the internet, camera, microphone or your files.")).into();
+            col = col.push(small("No App Store app asks for the internet, camera, microphone or your files."));
+            return col.into();
         }
-        let mut rows: Vec<Element<'_, Msg>> = Vec::new();
-        for a in &self.perms {
-            let mut items: Vec<Element<'_, Msg>> = Vec::new();
-            for k in a.wants.kinds() {
-                let what = match k {
-                    Kind::Net => "Internet".to_string(),
-                    Kind::Camera => "Camera".into(),
-                    Kind::Mic => "Microphone".into(),
-                    Kind::Files => perms::files_words(&a.wants.files).replacen("See ", "", 1).replacen("your ", "Your ", 1).replacen("all Your", "All your", 1),
-                };
-                let state = match (k, a.answers.get(k)) {
-                    (_, None) => "Asks when it opens",
-                    (Kind::Files, Some(false)) => "Only files you pick",
-                    (_, Some(false)) => "Not allowed",
-                    (_, Some(true)) => "Allowed",
-                };
-                let id = a.id.clone();
-                let t = toggler(a.answers.get(k) == Some(true)).size(22).style(style::switch).on_toggle(move |v| Msg::PermSet(id.clone(), k, v));
-                items.push(row![column![text(what).font(BOLD).size(14), small(state)].spacing(2).width(Length::Fill), t].spacing(10).align_y(Alignment::Center).into());
+        let label = |k: Kind| match k {
+            Kind::Net => "Internet",
+            Kind::Camera => "Camera",
+            Kind::Mic => "Microphone",
+            Kind::Files => "Files",
+        };
+        let line = || container(Space::new(Length::Fill, 1)).style(edge_line);
+        let mut card = Column::new();
+        if !narrow {
+            let mut head = Row::new().align_y(Alignment::Center).push(text("App").font(BOLD).size(12.5).color(MUTED).width(Length::Fill));
+            for k in KINDS {
+                head = head.push(text(label(k)).font(BOLD).size(12.5).color(MUTED).width(CELL).align_x(Alignment::Center));
             }
-            rows.push(column![text(a.name.clone()).font(DISPLAY).size(16).color(TEXT), grid(items, self.cols(220.0).min(4), 12.0)].spacing(10).into());
+            card = card.push(container(head).padding([9, 16]).width(Length::Fill));
         }
-        col.push(list(rows)).into()
+        // Apps that still have a question come first.
+        let asking = |a: &perms::AppView| KINDS.into_iter().any(|k| a.wants.has(k) && a.answers.get(k).is_none());
+        let mut apps: Vec<&perms::AppView> = self.perms.iter().collect();
+        apps.sort_by_key(|a| !asking(a));
+        for (i, a) in apps.into_iter().enumerate() {
+            if i > 0 || !narrow {
+                card = card.push(line());
+            }
+            let open = self.perm_folders.as_deref() == Some(a.id.as_str());
+            let asks = asking(a);
+            let mut who = Column::new().spacing(2).width(Length::Fill);
+            let mut name = Row::new().spacing(10).align_y(Alignment::Center).push(text(a.name.clone()).font(DISPLAY).size(15.5).color(TEXT));
+            if asks {
+                name = name.push(text("New, asks when it opens").font(BOLD).size(12).color(AMBER));
+            }
+            who = who.push(name);
+            if a.wants.has(Kind::Files) {
+                let words = format!("Files: {}.", perms::files_now(&a.wants, &a.answers));
+                let id = a.id.clone();
+                let choose = button(text(if open { "Done" } else { "Choose folders" }).font(BOLD).size(13.5)).padding([0, 2]).style(style::link).on_press(Msg::PermFolders(id));
+                if narrow || words.chars().count() > 60 {
+                    who = who.push(small(words)).push(choose);
+                } else {
+                    who = who.push(row![small(words), choose].spacing(6).align_y(Alignment::Center));
+                }
+            }
+            let mut cells: Vec<Element<'_, Msg>> = Vec::new();
+            for k in KINDS {
+                let control: Element<'_, Msg> = if a.wants.has(k) {
+                    let id = a.id.clone();
+                    toggler(a.answers.get(k) == Some(true)).size(22).style(style::switch).on_toggle(move |v| Msg::PermSet(id.clone(), k, v)).into()
+                } else {
+                    // The app never asked for this.
+                    container(container(Space::new(6, 6)).style(|_: &Theme| container::Style { background: Some(style::DIVIDER.into()), border: bordered(Color::TRANSPARENT, 0.0, 3.0), ..Default::default() })).height(22).align_y(Alignment::Center).into()
+                };
+                cells.push(if narrow {
+                    column![control, text(label(k)).size(11.5).color(MUTED)].spacing(4).align_x(Alignment::Center).width(Length::FillPortion(1)).into()
+                } else {
+                    container(control).width(CELL).align_x(Alignment::Center).into()
+                });
+            }
+            let body: Element<'_, Msg> = if narrow {
+                column![who, Row::with_children(cells)].spacing(10).into()
+            } else {
+                let mut r = Row::new().align_y(Alignment::Center).push(who);
+                for c in cells {
+                    r = r.push(c);
+                }
+                r.into()
+            };
+            let mut block = Column::new().spacing(12).push(body);
+            if open && a.wants.has(Kind::Files) {
+                let mut rows: Vec<Element<'_, Msg>> = Vec::new();
+                for g in perms::file_groups(&a.wants, &a.answers) {
+                    let about = if g.added { "Added by you".to_string() } else { g.detail.join(", ") };
+                    let (id, entries) = (a.id.clone(), g.entries.clone());
+                    let pick = pick_list(Mode::ALL.to_vec(), Some(g.mode), move |m| Msg::PermFolder(id.clone(), entries.clone(), m)).padding([7, 12]).text_size(14.0).style(style::select).menu_style(style::dropdown);
+                    let mut what = Column::new().spacing(3).width(Length::Fill).push(text(g.label).font(BOLD).size(14.5));
+                    if !about.is_empty() {
+                        what = what.push(small(about));
+                    }
+                    rows.push(row![what, pick].spacing(14).align_y(Alignment::Center).into());
+                }
+                rows.push(row![button(text("Add a folder\u{2026}").font(BOLD).size(14)).padding([2, 2]).style(style::link).on_press(Msg::PermAdd(a.id.clone()))].into());
+                let mut inner = Column::new();
+                for (j, r) in rows.into_iter().enumerate() {
+                    if j > 0 {
+                        inner = inner.push(line());
+                    }
+                    inner = inner.push(container(r).padding([9, 12]).width(Length::Fill));
+                }
+                block = block.push(container(inner).width(Length::Fill).style(style::inset));
+            }
+            card = card.push(container(block).padding([11, 16]).width(Length::Fill));
+        }
+        col.push(container(card).width(Length::Fill).style(card_style)).push(small("New apps ask the first time they open. Apps that came with DiscoveryOS are not listed.")).into()
     }
 
     /// Settings › Mouse buttons: the mouse's picture, numbered, and a choice
@@ -4485,6 +4577,7 @@ mod tests {
             claude_settings: false,
             android_open: false,
             perm_open: false,
+            perm_folders: None,
             perms: Vec::new(),
             android: AndroidUi::default(),
             android_reset_ask: false,

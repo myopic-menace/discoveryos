@@ -1,6 +1,15 @@
 {
-  "version": "5.71",
+  "version": "5.72",
   "history": [
+    {
+      "version": "5.72",
+      "date": "2026-12-10",
+      "changes": [
+        "App permissions in Ground Control is one tidy list: a line for each app, with its Internet, Camera, Microphone and Files switches lined up in columns. Apps that still have a question for you come first",
+        "Files are said in plain words instead of folder paths, for example Downloads, Desktop and a few settings files, or The folders of your game apps (Steam, Lutris). The card a new app shows the first time it opens uses the same words",
+        "Choose folders under an app sets each folder to See and change, See only or Off, and Add a folder gives the app a folder it never asked for. From the terminal: discovery permissions APP folder FOLDER change, see or off"
+      ]
+    },
     {
       "version": "5.71",
       "date": "2026-12-10",

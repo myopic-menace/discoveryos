@@ -104,6 +104,11 @@ pub struct Answers {
     pub mic: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<bool>,
+    /// A choice for single folders (5.67): the folder as Flatpak writes it
+    /// ("xdg-download", "~/Notes") to "rw", "ro" or "off". Folders the app
+    /// asked for that are not here stay as asked; others are ones you added.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folders: BTreeMap<String, String>,
     /// The override entries written for these answers ("shared=!network"),
     /// so exactly those can be taken out again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -284,46 +289,194 @@ pub fn wants(root: &Path, id: &str, metadata: &Path) -> Wants {
 
 /// "See all your files", "See your Music and Pictures folders"…
 pub fn files_words(files: &[String]) -> String {
-    if files.iter().any(|f| matches!(bare(f), "host" | "home" | "~" | "/home" | "/var/home")) {
-        return "See all your files".into();
-    }
-    let mut folders: Vec<String> = Vec::new();
-    let mut drives = false;
-    for f in files {
-        let e = bare(f);
-        let name = if let Some(x) = e.strip_prefix("xdg-") {
-            let (first, rest) = x.split_once('/').unwrap_or((x, ""));
-            let base = match first {
-                "desktop" => "Desktop",
-                "documents" => "Documents",
-                "download" => "Downloads",
-                "music" => "Music",
-                "pictures" => "Pictures",
-                "public-share" => "Public",
-                "videos" => "Videos",
-                "templates" => "Templates",
-                _ => continue,
+    match FileParts::of(files) {
+        None => "See all your files".into(),
+        Some(p) => {
+            let folders = match p.folders.len() {
+                0 => None,
+                1 => Some(format!("your {} folder", p.folders[0])),
+                n => Some(format!("your {} and {} folders", p.folders[..n - 1].join(", "), p.folders[n - 1])),
             };
-            if rest.is_empty() { base.to_string() } else { format!("{base}/{rest}") }
-        } else if let Some(x) = e.strip_prefix("~/") {
-            x.trim_end_matches('/').to_string()
-        } else {
-            drives = true;
-            continue;
-        };
-        if !folders.contains(&name) {
-            folders.push(name);
+            let only_drives = folders.is_none() && p.apps.is_empty() && !p.settings;
+            let mut parts: Vec<String> = folders.into_iter().collect();
+            parts.extend(p.apps_words());
+            if p.settings {
+                parts.push("a few settings files".into());
+            }
+            if p.drives || parts.is_empty() {
+                parts.push(if only_drives || parts.is_empty() { "your other drives" } else { "other drives" }.into());
+            }
+            format!("See {}", and_list(&parts))
         }
     }
-    let joined = match folders.len() {
-        0 => String::new(),
-        1 => format!("your {} folder", folders[0]),
-        n => format!("your {} and {} folders", folders[..n - 1].join(", "), folders[n - 1]),
+}
+
+/// The same in a few words for a list: "Downloads, Desktop and a few settings
+/// files", "All your files". Never a path (5.67): the folders of other apps
+/// are named by app, hidden folders are "a few settings files".
+pub fn files_short(files: &[String]) -> String {
+    let Some(p) = FileParts::of(files) else { return "All your files".into() };
+    let mut parts = p.folders.clone();
+    parts.extend(p.apps_words());
+    if p.settings {
+        parts.push("a few settings files".into());
+    }
+    if p.drives || parts.is_empty() {
+        parts.push("other drives".into());
+    }
+    let t = and_list(&parts);
+    let mut c = t.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => t,
+    }
+}
+
+/// The exact folders behind those words, for "Show folders": one line each,
+/// as plain as they can be written ("Downloads", ".config/lutris").
+pub fn files_detail(files: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in files {
+        let e = bare(f);
+        let line = match e {
+            "host" | "home" | "~" | "/home" | "/var/home" => "Your whole home folder".to_string(),
+            _ => match xdg_name(e) {
+                Some(Some(n)) => n,
+                Some(None) => continue,
+                None => e.strip_prefix("~/").unwrap_or(e).trim_end_matches('/').to_string(),
+            },
+        };
+        if !line.is_empty() && !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
+}
+
+/// "xdg-download/x" → Some(Some("Downloads/x")); other xdg-* entries that are
+/// settings → handled by the caller; xdg-run and the like → Some(None).
+fn xdg_name(e: &str) -> Option<Option<String>> {
+    let x = e.strip_prefix("xdg-")?;
+    let (first, rest) = x.split_once('/').unwrap_or((x, ""));
+    let base = match first {
+        "desktop" => "Desktop",
+        "documents" => "Documents",
+        "download" => "Downloads",
+        "music" => "Music",
+        "pictures" => "Pictures",
+        "public-share" => "Public",
+        "videos" => "Videos",
+        "templates" => "Templates",
+        "config" => ".config",
+        "data" => ".local/share",
+        "cache" => ".cache",
+        _ => return Some(None),
     };
-    match (joined.is_empty(), drives) {
-        (true, _) => "See your other drives".into(),
-        (false, true) => format!("See {joined} and other drives"),
-        (false, false) => format!("See {joined}"),
+    Some(Some(if rest.is_empty() { base.to_string() } else { format!("{base}/{rest}") }))
+}
+
+/// Apps whose folders other apps ask for, by a word in the path.
+const KNOWN_APPS: [(&str, &str, bool); 6] = [("steam", "Steam", true), ("lutris", "Lutris", true), ("heroic", "Heroic", true), ("bottles", "Bottles", true), ("minecraft", "Minecraft", true), ("firefox", "Firefox", false)];
+
+fn and_list(parts: &[String]) -> String {
+    match parts.len() {
+        0 => String::new(),
+        1 => parts[0].clone(),
+        n => format!("{} and {}", parts[..n - 1].join(", "), parts[n - 1]),
+    }
+}
+
+/// The kind of thing one folder entry is, in words a person knows.
+enum Class {
+    All,
+    /// Not files (a socket under xdg-run).
+    Skip,
+    Folder(String),
+    /// Another app's own folders (its name, whether it is a game app).
+    App(String, bool),
+    Settings,
+    Drives,
+}
+
+fn classify(e: &str) -> Class {
+    if matches!(e, "host" | "home" | "~" | "/home" | "/var/home") {
+        return Class::All;
+    }
+    let path = match xdg_name(e) {
+        Some(Some(n)) => n,
+        Some(None) => return Class::Skip,
+        None => match e.strip_prefix("~/") {
+            Some(x) => x.trim_end_matches('/').to_string(),
+            None => return Class::Drives,
+        },
+    };
+    if path.is_empty() {
+        return Class::Skip;
+    }
+    if !path.starts_with('.') && !path.starts_with("snap/") {
+        return Class::Folder(path);
+    }
+    let low = path.to_lowercase();
+    if let Some((_, n, g)) = KNOWN_APPS.iter().find(|(w, _, _)| low.contains(w)) {
+        return Class::App(n.to_string(), *g);
+    }
+    match path.strip_prefix(".var/app/").and_then(|x| x.split('/').next()).and_then(|id| id.rsplit('.').next()).filter(|s| !s.is_empty()) {
+        Some(last) => Class::App(last.to_string(), false),
+        None => Class::Settings,
+    }
+}
+
+/// What a list of Flatpak folder entries comes to, in kinds a person knows.
+#[derive(Debug, Default)]
+struct FileParts {
+    /// Folders with a name: Downloads, Music/Podcasts, Games.
+    folders: Vec<String>,
+    /// Other apps whose own folders it reads (name, is a game app).
+    apps: Vec<(String, bool)>,
+    /// Hidden folders that belong to no app we can name.
+    settings: bool,
+    /// Anything outside the home folder.
+    drives: bool,
+}
+
+impl FileParts {
+    /// None when the app sees every file anyway.
+    fn of(files: &[String]) -> Option<FileParts> {
+        if files.iter().any(|f| matches!(bare(f), "host" | "home" | "~" | "/home" | "/var/home")) {
+            return None;
+        }
+        let mut p = FileParts::default();
+        for f in files {
+            match classify(bare(f)) {
+                Class::All | Class::Skip => {}
+                Class::Folder(n) => {
+                    if !p.folders.contains(&n) {
+                        p.folders.push(n);
+                    }
+                }
+                Class::App(n, game) => {
+                    if !p.apps.iter().any(|(x, _)| *x == n) {
+                        p.apps.push((n, game));
+                    }
+                }
+                Class::Settings => p.settings = true,
+                Class::Drives => p.drives = true,
+            }
+        }
+        Some(p)
+    }
+
+    /// "the folders of your game apps (Steam, Lutris)".
+    fn apps_words(&self) -> Option<String> {
+        if self.apps.is_empty() {
+            return None;
+        }
+        let mut names: Vec<&str> = self.apps.iter().take(4).map(|(n, _)| n.as_str()).collect();
+        if self.apps.len() > 4 {
+            names.push("others");
+        }
+        let kind = if self.apps.iter().all(|(_, g)| *g) { "your game apps" } else { "other apps" };
+        Some(format!("the folders of {kind} ({})", names.join(", ")))
     }
 }
 
@@ -388,8 +541,198 @@ pub fn entries_for(w: &Wants, a: &Answers) -> Vec<String> {
         for f in &w.files {
             out.push(format!("filesystems=!{}", bare(f)));
         }
+    } else {
+        // Folder by folder (5.67). An entry for a folder replaces the app's own.
+        for f in &w.files {
+            let e = bare(f);
+            match (a.folders.get(e).map(String::as_str), asked_mode(f)) {
+                (Some("off"), _) => out.push(format!("filesystems=!{e}")),
+                (Some("ro"), Mode::Change) => out.push(format!("filesystems={e}:ro")),
+                (Some("rw"), Mode::See) => out.push(format!("filesystems={e}")),
+                _ => {}
+            }
+        }
+        for (e, m) in &a.folders {
+            if w.files.iter().any(|f| bare(f) == e) || !entry_ok(e) {
+                continue;
+            }
+            match m.as_str() {
+                "rw" => out.push(format!("filesystems={e}")),
+                "ro" => out.push(format!("filesystems={e}:ro")),
+                _ => {}
+            }
+        }
     }
     out
+}
+
+// ---------------------------------------------------------------- folder by folder
+
+/// What an app may do with one folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Change,
+    See,
+    Off,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Change, Mode::See, Mode::Off];
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Change => "See and change",
+            Mode::See => "See only",
+            Mode::Off => "Off",
+        }
+    }
+    fn word(self) -> &'static str {
+        match self {
+            Mode::Change => "rw",
+            Mode::See => "ro",
+            Mode::Off => "off",
+        }
+    }
+    pub fn from_word(w: &str) -> Option<Mode> {
+        Some(match w.to_lowercase().as_str() {
+            "rw" | "change" | "allow" | "on" | "yes" => Mode::Change,
+            "ro" | "see" | "read" => Mode::See,
+            "off" | "deny" | "no" => Mode::Off,
+            _ => return None,
+        })
+    }
+}
+
+impl std::fmt::Display for Mode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+fn asked_mode(entry: &str) -> Mode {
+    if entry.ends_with(":ro") { Mode::See } else { Mode::Change }
+}
+
+/// A folder entry that is safe to write into an override file.
+fn entry_ok(e: &str) -> bool {
+    !e.is_empty() && e.len() < 1024 && (e.starts_with("~/") || e.starts_with('/')) && !e.chars().any(|c| c == ';' || c == '\\' || c.is_control()) && !e.split('/').any(|p| p == "..")
+}
+
+/// One line of the folder chooser: a folder, or a handful that belong
+/// together (an app's folders, "a few settings files").
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileGroup {
+    pub label: String,
+    /// The exact folders, as plain as they can be written.
+    pub detail: Vec<String>,
+    /// The same as Flatpak writes them; what `set_folders` takes.
+    pub entries: Vec<String>,
+    pub mode: Mode,
+    /// A folder you added, not one the app asked for.
+    pub added: bool,
+}
+
+/// The folder chooser of an app: what it asked for, grouped and in plain
+/// words, then the folders you added.
+pub fn file_groups(w: &Wants, a: &Answers) -> Vec<FileGroup> {
+    let all_off = a.files == Some(false);
+    let mode_of = |e: &str, asked: Mode| if all_off { Mode::Off } else { a.folders.get(e).and_then(|m| Mode::from_word(m)).unwrap_or(asked) };
+    let mut out: Vec<FileGroup> = Vec::new();
+    for f in &w.files {
+        let e = bare(f);
+        let label = match classify(e) {
+            Class::Skip => continue,
+            Class::All => "All your files".to_string(),
+            Class::Folder(n) => n,
+            Class::App(n, _) => format!("{n}\u{2019}{} folders", if n.ends_with('s') { "" } else { "s" }),
+            Class::Settings => "A few settings files".into(),
+            Class::Drives => "Other drives".into(),
+        };
+        let m = mode_of(e, asked_mode(f));
+        let detail = files_detail(&[e.to_string()]);
+        match out.iter_mut().find(|g| g.label == label) {
+            Some(g) => {
+                g.entries.push(e.to_string());
+                g.detail.extend(detail.into_iter().filter(|d| *d != label));
+                // Shown as the most it may do anywhere in the group.
+                let rank = |m: Mode| Mode::ALL.iter().position(|x| *x == m).unwrap_or(0);
+                if rank(m) < rank(g.mode) {
+                    g.mode = m;
+                }
+            }
+            None => out.push(FileGroup { detail: detail.into_iter().filter(|d| *d != label).collect(), label, entries: vec![e.to_string()], mode: m, added: false }),
+        }
+    }
+    for (e, m) in &a.folders {
+        if w.files.iter().any(|f| bare(f) == e) || !entry_ok(e) {
+            continue;
+        }
+        let Some(m) = Mode::from_word(m) else { continue };
+        let label = e.strip_prefix("~/").unwrap_or(e).to_string();
+        out.push(FileGroup { label, detail: Vec::new(), entries: vec![e.clone()], mode: if all_off { Mode::Off } else { m }, added: true });
+    }
+    // Folders with a name first, then other apps' folders, settings, drives; yours last.
+    let rank = |g: &FileGroup| if g.added { 5 } else if g.label.starts_with("A few") { 3 } else if g.label.starts_with("Other drives") { 4 } else if g.label.ends_with(" folders") { 2 } else { 1 };
+    out.sort_by_key(rank);
+    out
+}
+
+/// "Downloads, Desktop and a few settings files" from what is switched on
+/// now; "Only files you pick" when nothing is.
+pub fn files_now(w: &Wants, a: &Answers) -> String {
+    // Nothing changed: the short way to say what it asked for.
+    if a.files != Some(false) && a.folders.is_empty() {
+        return files_short(&w.files);
+    }
+    let on: Vec<String> = file_groups(w, a).into_iter().filter(|g| g.mode != Mode::Off).enumerate().map(|(i, g)| if i > 0 && (g.label.starts_with("A few") || g.label.starts_with("All your") || g.label.starts_with("Other")) { let mut c = g.label.chars(); c.next().map(|f| f.to_lowercase().collect::<String>() + c.as_str()).unwrap_or_default() } else { g.label }).collect();
+    if on.is_empty() { "Only files you pick".into() } else { and_list(&on) }
+}
+
+/// A folder picked in a file chooser, as Flatpak writes it ("~/Notes").
+pub fn folder_entry(home: &Path, path: &Path) -> Result<String> {
+    let e = match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => crate::bail!("That is your whole home folder. Pick a folder inside it."),
+        Ok(rest) => format!("~/{}", rest.to_string_lossy()),
+        Err(_) => path.to_string_lossy().to_string(),
+    };
+    let e = e.trim_end_matches('/').to_string();
+    let outside = !e.starts_with("~/") && !["/mnt/", "/media/", "/run/media/"].iter().any(|p| e.starts_with(p));
+    if outside || !entry_ok(&e) {
+        crate::bail!("Apps can only be given folders of yours or on your drives.");
+    }
+    Ok(e)
+}
+
+/// Set folders of an app (entries as `file_groups` gives them, or one from
+/// `folder_entry`) to a mode. Off on a folder you added takes it away.
+pub fn set_folders(root: &Path, home: &Path, id: &str, entries: &[String], mode: Mode) -> Result<()> {
+    if let Some(bad) = entries.iter().find(|e| e.chars().any(|c| c == ';' || c == '\\' || c.is_control()) || (!entry_ok(e) && !is_yours(e))) {
+        crate::bail!("'{bad}' is not a folder an app can be given");
+    }
+    change(root, home, id, |w, a| {
+        // Coming from "only files you pick": the others stay off.
+        if a.files == Some(false) {
+            for f in &w.files {
+                a.folders.insert(bare(f).to_string(), "off".into());
+            }
+        }
+        for e in entries {
+            let asked = w.files.iter().find(|f| bare(f) == e).map(|f| asked_mode(f));
+            match (asked, mode) {
+                (None, Mode::Off) => {
+                    a.folders.remove(e);
+                }
+                // As asked, and never more than the app asked for itself.
+                (Some(m), _) if m == mode || (m == Mode::See && mode == Mode::Change) => {
+                    a.folders.remove(e);
+                }
+                _ => {
+                    a.folders.insert(e.clone(), mode.word().into());
+                }
+            }
+        }
+        let any_on = w.files.iter().any(|f| a.folders.get(bare(f)).map(String::as_str) != Some("off")) || a.folders.iter().any(|(e, m)| m != "off" && !w.files.iter().any(|f| bare(f) == e));
+        a.files = Some(any_on);
+    })
 }
 
 /// Change the account's override file of an app: take out `old` entries,
@@ -734,14 +1077,34 @@ pub fn answer(root: &Path, home: &Path, id: &str, given: &[(Kind, bool)]) -> Res
     let Some(meta) = installed(root, home).remove(id) else {
         crate::bail!("{id} is not installed");
     };
+    let _ = meta;
+    change(root, home, id, |w, a| {
+        for (k, v) in given {
+            a.set(*k, Some(*v));
+            // The Files switch back on with every folder off: as asked again.
+            if *k == Kind::Files && *v && w.files.iter().all(|f| a.folders.get(bare(f)).map(String::as_str) == Some("off")) {
+                for f in &w.files {
+                    a.folders.remove(bare(f));
+                }
+            }
+        }
+    })
+}
+
+/// Change an app's answers and write what follows from them.
+fn change(root: &Path, home: &Path, id: &str, edit: impl FnOnce(&Wants, &mut Answers)) -> Result<()> {
+    if !valid_id(id) {
+        crate::bail!("'{id}' is not an app id");
+    }
+    let Some(meta) = installed(root, home).remove(id) else {
+        crate::bail!("{id} is not installed");
+    };
     let w = wants(root, id, &meta);
     let lock = store_lock(home);
     let mut store = load(home).unwrap_or_default();
     let a = store.apps.entry(id.to_string()).or_default();
     let camera_before = a.camera;
-    for (k, v) in given {
-        a.set(*k, Some(*v));
-    }
+    edit(&w, a);
     if a.asked.is_empty() {
         a.asked = util::fmt_time(util::now_unix(), "%Y-%m-%d", true);
     }
@@ -821,10 +1184,14 @@ pub fn summary(v: &AppView) -> String {
     for k in v.wants.kinds() {
         let word = match k {
             Kind::Files => {
-                if v.answers.files == Some(false) {
+                let now = files_now(&v.wants, &v.answers);
+                if now == "Only files you pick" {
                     "only files you pick".to_string()
+                } else if ["All your", "A few", "The folders", "Other drives"].iter().any(|p| now.starts_with(p)) {
+                    let mut c = now.chars();
+                    format!("files: {}", c.next().map(|f| f.to_lowercase().collect::<String>() + c.as_str()).unwrap_or_default())
                 } else {
-                    files_words(&v.wants.files).trim_start_matches("See ").to_string()
+                    format!("files: {now}")
                 }
             }
             _ => k.word().to_string(),
@@ -882,6 +1249,40 @@ mod tests {
         assert_eq!(files_words(&["xdg-pictures".into()]), "See your Pictures folder");
         assert_eq!(files_words(&["xdg-music".into(), "/run/media".into()]), "See your Music folder and other drives");
         assert_eq!(files_words(&["/media".into()]), "See your other drives");
+        // 5.67: never a path. Other apps' folders by app name, hidden folders as settings.
+        let pu: Vec<String> = ["~/.var/app/com.valvesoftware.Steam/data/Steam:create", "~/.local/share/lutris/runners", "~/.var/app/net.lutris.Lutris/data/lutris/pga.db", "~/.var/app/com.heroicgameslauncher.hgl/config/heroic", "~/.var/app/com.usebottles.bottles/data/bottles/runners", "~/snap/steam", "~/.steam"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(files_words(&pu), "See the folders of your game apps (Steam, Lutris, Heroic, Bottles)");
+        assert_eq!(files_short(&pu), "The folders of your game apps (Steam, Lutris, Heroic, Bottles)");
+        let br: Vec<String> = ["~/.config/kioslaverc:ro", "xdg-download", "xdg-desktop", "~/.local/share/icons", "xdg-config/dconf:ro", "xdg-run/pipewire-0"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(files_words(&br), "See your Downloads and Desktop folders and a few settings files");
+        assert_eq!(files_short(&br), "Downloads, Desktop and a few settings files");
+        assert_eq!(files_detail(&br), [".config/kioslaverc", "Downloads", "Desktop", ".local/share/icons", ".config/dconf"]);
+        assert_eq!(files_short(&["~/.cert/nm-openvpn".into()]), "A few settings files");
+        assert_eq!(files_short(&["~/.var/app/org.x.Notes/data".into(), "~/.steam".into()]), "The folders of other apps (Notes, Steam)");
+        assert_eq!(files_short(&["home".into()]), "All your files");
+        assert_eq!(files_short(&["/media".into()]), "Other drives");
+
+        // Folder by folder.
+        let w = Wants { files: br.clone(), ..Default::default() };
+        let mut a = Answers { files: Some(true), ..Default::default() };
+        let g = file_groups(&w, &a);
+        assert_eq!(g.iter().map(|g| (g.label.as_str(), g.mode)).collect::<Vec<_>>(), [("Downloads", Mode::Change), ("Desktop", Mode::Change), ("A few settings files", Mode::Change)]);
+        assert_eq!(g[2].entries, ["~/.config/kioslaverc", "~/.local/share/icons", "xdg-config/dconf"]);
+        assert!(entries_for(&w, &a).is_empty(), "as asked writes nothing");
+        a.folders.insert("xdg-desktop".into(), "off".into());
+        a.folders.insert("xdg-download".into(), "ro".into());
+        a.folders.insert("~/Notes".into(), "rw".into());
+        a.folders.insert("~/bad;x".into(), "rw".into());
+        assert_eq!(entries_for(&w, &a), ["filesystems=xdg-download:ro", "filesystems=!xdg-desktop", "filesystems=~/Notes"]);
+        assert_eq!(files_now(&w, &a), "Downloads, a few settings files and Notes");
+        a.files = Some(false);
+        assert_eq!(files_now(&w, &a), "Only files you pick");
+        assert_eq!(entries_for(&w, &a).len(), 6, "everything asked for is off, the added folder is not given");
+        let home = Path::new("/home/x");
+        assert_eq!(folder_entry(home, Path::new("/home/x/Documents/Work/")).unwrap(), "~/Documents/Work");
+        assert_eq!(folder_entry(home, Path::new("/mnt/Big/Films")).unwrap(), "/mnt/Big/Films");
+        assert!(folder_entry(home, Path::new("/etc")).is_err());
+        assert!(folder_entry(home, home).is_err());
         let none = wants_from(&context("[Context]\nsockets=wayland;\nfilesystems=xdg-config/foo;\ndevices=dri;\n"));
         assert!(none.kinds().is_empty(), "nothing to ask: opens without a question");
     }
@@ -1011,6 +1412,22 @@ mod tests {
         let o = fs::read_to_string(home.join(".local/share/flatpak/overrides/org.signal.Signal")).unwrap();
         assert_eq!(o, "[Context]\nfilesystems=!xdg-download;\n");
         assert!(!home.join(MIC_CONF).exists());
+        // Folder by folder (5.67): a folder of its own, read only, while Downloads stays off.
+        let sid = "org.signal.Signal";
+        let ov = || fs::read_to_string(home.join(".local/share/flatpak/overrides/org.signal.Signal")).unwrap_or_default();
+        set_folders(&root, &home, sid, &["~/Notes".into()], Mode::See).unwrap();
+        assert_eq!(ov(), "[Context]\nfilesystems=!xdg-download;~/Notes:ro;\n");
+        set_folders(&root, &home, sid, &["xdg-download".into()], Mode::See).unwrap();
+        assert_eq!(ov(), "[Context]\nfilesystems=xdg-download:ro;~/Notes:ro;\n");
+        set_folders(&root, &home, sid, &["~/Notes".into()], Mode::Off).unwrap();
+        set_folders(&root, &home, sid, &["xdg-download".into()], Mode::Change).unwrap();
+        assert_eq!(ov().replace("[Context]\n", ""), "", "as asked again: nothing of ours is left");
+        assert!(set_folders(&root, &home, sid, &["~/a;b".into()], Mode::See).is_err());
+        set_folders(&root, &home, sid, &["xdg-download".into()], Mode::Off).unwrap();
+        assert_eq!(load(&home).unwrap().apps[sid].files, Some(false), "nothing on is the same as only files you pick");
+        answer(&root, &home, sid, &[(Kind::Files, true)]).unwrap();
+        assert_eq!(ov().replace("[Context]\n", ""), "", "the switch back on gives what it asked for");
+        answer(&root, &home, sid, &[(Kind::Files, false)]).unwrap();
         let v = list(&root, &home);
         let sig = v.iter().find(|a| a.id == "org.signal.Signal").unwrap();
         assert_eq!(sig.name, "App org.signal.Signal");

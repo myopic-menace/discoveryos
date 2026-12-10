@@ -38,7 +38,7 @@ _discovery() {
     elif ((COMP_CWORD == 3)); then
         case "$cmd $sub" in
             "fix usb-wait"|"fix steam-twice"|"fix sleep"|"fix drive-names") words="--undo" ;;
-            "permissions "*) [[ $sub != list ]] && words="internet camera microphone files" ;;
+            "permissions "*) [[ $sub != list ]] && words="internet camera microphone files folder" ;;
             "ai edit"|"android clipboard"|"android autostop"|"android windows") words="on off" ;;
             "android arm") words="on other off" ;;
             "mouse set") words="mx3 mx4 pebble" ;;

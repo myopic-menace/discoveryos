@@ -4773,7 +4773,7 @@ fn permissions_cmd(rest: &[String]) -> Result<u8> {
                     Kind::Net => "Internet".to_string(),
                     Kind::Camera => "Camera".into(),
                     Kind::Mic => "Microphone".into(),
-                    Kind::Files => perms::files_words(&a.wants.files).replacen("See ", "Files: ", 1),
+                    Kind::Files => format!("Files: {}", perms::files_now(&a.wants, &a.answers)),
                 };
                 let state = match (k, a.answers.get(k)) {
                     (_, None) => "asks the next time it opens",
@@ -4782,6 +4782,12 @@ fn permissions_cmd(rest: &[String]) -> Result<u8> {
                     (_, Some(true)) => "allowed",
                 };
                 println!("  {what:<40} {state}");
+            }
+            if a.wants.has(Kind::Files) {
+                println!("\nFolder by folder (discovery permissions {} folder FOLDER change|see|off):", app);
+                for g in perms::file_groups(&a.wants, &a.answers) {
+                    println!("  {:<40} {}", g.label, g.mode.label().to_lowercase());
+                }
             }
             Ok(0)
         }
@@ -4800,7 +4806,30 @@ fn permissions_cmd(rest: &[String]) -> Result<u8> {
             println!("{}: {} {}. It applies the next time {} opens.", a.name, k.word(), if allow { "allowed" } else if k == Kind::Files { "limited to files you pick" } else { "not allowed" }, a.name);
             Ok(0)
         }
-        _ => bail!("usage: discovery permissions [APP [internet|camera|microphone|files allow|deny]]"),
+        [app, "folder", folder, choice] => {
+            let a = find(app)?;
+            if !a.wants.has(Kind::Files) {
+                bail!("{} doesn't ask for your files: it only opens the ones you pick", a.name);
+            }
+            let Some(mode) = perms::Mode::from_word(choice) else { bail!("'{choice}' is not one of: change, see, off") };
+            // A folder from its list by name ("Downloads"), or any folder of yours by its path.
+            let groups = perms::file_groups(&a.wants, &a.answers);
+            let entries = match groups.iter().find(|g| g.label.to_lowercase() == folder.to_lowercase()) {
+                Some(g) => g.entries.clone(),
+                None => {
+                    let p = Path::new(folder);
+                    let p = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir()?.join(p) };
+                    if !p.is_dir() {
+                        bail!("'{folder}' is neither a folder nor one of: {}", groups.iter().map(|g| g.label.as_str()).collect::<Vec<_>>().join(", "));
+                    }
+                    vec![perms::folder_entry(&home, &p)?]
+                }
+            };
+            perms::set_folders(root, &home, &a.id, &entries, mode)?;
+            println!("{}: {} is now '{}'. It applies the next time {} opens.", a.name, folder, mode.label().to_lowercase(), a.name);
+            Ok(0)
+        }
+        _ => bail!("usage: discovery permissions [APP [internet|camera|microphone|files allow|deny]] or APP folder FOLDER change|see|off"),
     }
 }
 
