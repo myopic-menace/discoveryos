@@ -1,6 +1,15 @@
 {
-  "version": "5.70",
+  "version": "5.71",
   "history": [
+    {
+      "version": "5.71",
+      "date": "2026-12-10",
+      "changes": [
+        "Updates start sooner: the list of Arch's packages now comes from GitHub, which is quick everywhere. It used to come from one Arch server that on a slow day took six minutes over it, with the bar standing still",
+        "The lists are Arch's own files, copied each day and checked before use, so every package is the same as before. If a day is missing on GitHub, the list comes from Arch's server as it always did",
+        "If Arch's package updates can't be fetched while a new DiscoveryOS build is being added, the build goes in without them and says so. They follow with the weekly update"
+      ]
+    },
     {
       "version": "5.70",
       "date": "2026-12-10",

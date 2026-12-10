@@ -37,9 +37,12 @@ cat > "$T/bin/discovery" <<'EOF'
 #!/bin/bash
 # Stand-in: 'update --add FILE' unpacks into a new version and marks it waiting.
 case "$1 $2" in
-    "help "*) echo "  discovery update --add FILE    Also unpack a newer set of DiscoveryOS files" ;;
+    "help "*) echo "  discovery update --add FILE    Also unpack a newer set of DiscoveryOS files"
+              echo "  discovery update --add FILE --files-only   The same, leaving the packages as they are" ;;
     "update --add")
         echo "$*" >> "$TESTDIR/add.log"
+        # Arch's packages cannot be fetched: only an upgrade without them works.
+        if [ -n "${FAIL_PACKAGES:-}" ] && [ "${4:-}" != --files-only ]; then echo "error: failed retrieving file"; exit 1; fi
         [ -z "${SLOW_ADD:-}" ] || sleep "$SLOW_ADD"
         new=20261204.120000
         mkdir -p "$DISCOVERY_TOP/@sys/$new"
@@ -147,6 +150,12 @@ state_with update; rm -rf "$T/top/@sys/20261204.120000"; : > "$T/add.log"
 DISCOVERY_TEST_ARCHIVE_SLOW=1 bash "$dir/upgrade.sh" --yes > "$T/slowarch.log" 2>&1 || { cat "$T/slowarch.log"; false; }
 check "with Arch's server slow the build does not wait for it" 'grep -q -- "--files-only" "$T/add.log" && grep -q "very slow right now" "$T/slowarch.log" && [ -x "$T/top/@sys/20261204.120000/usr/bin/discovery" ]'
 check "and with it answering the packages come along" '! grep -q -- "--files-only" <(head -n0 "$T/add.log"; : > "$T/add.log"; state_with update; rm -rf "$T/top/@sys/20261204.120000"; bash "$dir/upgrade.sh" --yes >/dev/null 2>&1; cat "$T/add.log") && [ -s "$T/add.log" ]'
+state_with update; rm -rf "$T/top/@sys/20261204.120000"; : > "$T/add.log"
+FAIL_PACKAGES=1 DISCOVERY_TEST_LISTS=1 bash "$dir/upgrade.sh" --yes > "$T/nopk.log" 2>&1 || { cat "$T/nopk.log"; false; }
+check "when Arch's packages cannot be fetched the build is added without them" '[ "$(wc -l < "$T/add.log")" = 2 ] && tail -n1 "$T/add.log" | grep -q -- "--files-only" && grep -q "added without them" "$T/nopk.log" && [ -x "$T/top/@sys/20261204.120000/usr/bin/discovery" ]'
+state_with update; rm -rf "$T/top/@sys/20261204.120000"; : > "$T/add.log"
+DISCOVERY_TEST_LISTS=1 DISCOVERY_TEST_ARCHIVE_DOWN=1 bash "$dir/upgrade.sh" --yes > "$T/lists.log" 2>&1 || { cat "$T/lists.log"; false; }
+check "with the package lists on GitHub the archive is not waited for" '! grep -q -- "--files-only" "$T/add.log" && ! grep -q "not answering" "$T/lists.log"'
 
 # A program that could not replace it leaves the old one waiting: that is not "prepared".
 state_with update

@@ -1,0 +1,48 @@
+# Copies each day's Arch package lists to the package-lists branch, where
+# DiscoveryOS computers fetch them (quick everywhere; Arch's dated archive is
+# one server with slow days). See tools/package-lists.sh.
+name: Package lists
+
+on:
+  schedule:
+    # Twice a day: the archive's folder for yesterday appears during the night (UTC).
+    - cron: "23 5,17 * * *"
+  push:
+    branches: [main]
+    paths: [tools/package-lists.sh, .github/workflows/package-lists.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: package-lists
+  cancel-in-progress: false
+
+jobs:
+  copy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: What is published already
+        run: |
+          mkdir lists
+          if git ls-remote --exit-code origin refs/heads/package-lists >/dev/null 2>&1; then
+              git fetch --depth 1 origin package-lists
+              git archive FETCH_HEAD | tar -x -C lists
+              echo "BEFORE=$(git rev-parse 'FETCH_HEAD^{tree}')" >> "$GITHUB_ENV"
+          fi
+      - name: Copy the days that are missing
+        run: bash tools/package-lists.sh "$PWD/lists"
+      - name: Publish
+        run: |
+          cd lists
+          git init -q -b package-lists
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Arch package lists, $(tail -n1 days.txt) and the days before"
+          # Nothing new and nothing removed: the branch stays as it is.
+          if [ -n "${BEFORE:-}" ] && [ "$(git rev-parse 'HEAD^{tree}')" = "$BEFORE" ]; then echo "No change."; exit 0; fi
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" package-lists

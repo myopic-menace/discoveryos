@@ -244,15 +244,22 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.66, December 10, 2026. Covers builds 5.66 (an upgrade
-that is ready can no longer be lost before the restart: it offers the
-restart itself, a second upgrade or check leaves it alone, and it no
-longer waits on Arch's package server when that is slow), 5.64 (the last
-20 app icons that sat on a square or a disc are redrawn as the thing
-itself), 5.63 (the offline library keeps itself up to date, and Local AI
-can look things up in it), 5.62 (a new computer sets itself up without
-help: Android apps install again, what couldn't be set up is tried again
-by itself, Local AI finishes its answers, the monthly drive check runs),
+<p><em>Version 5.71, December 10, 2026. Covers builds 5.71 (updates
+fetch Arch's package list from GitHub, which is quick everywhere,
+instead of waiting on Arch's slow archive server; an upgrade whose
+packages can't be fetched goes in without them), 5.70 (backups copy only
+the folders you pick, Documents, Pictures and Music to start with, and
+never another drive), 5.69 (Local AI can read some folders and edit
+others, an Open the COSMIC Store button in Change your apps, and Ground
+Control's corner icon matches its app icon), 5.66 (an upgrade that is
+ready can no longer be lost before the restart: it offers the restart
+itself, a second upgrade or check leaves it alone, and it no longer
+waits on Arch's package server when that is slow), 5.64 (the last 20 app
+icons that sat on a square or a disc are redrawn as the thing itself),
+5.63 (the offline library keeps itself up to date, and Local AI can look
+things up in it), 5.62 (a new computer sets itself up without help:
+Android apps install again, what couldn't be set up is tried again by
+itself, Local AI finishes its answers, the monthly drive check runs),
 5.61 (27 app icons redrawn as free shapes, with no tile behind them),
 5.60 (Claude Code's Open button in AI helpers works on every computer,
 and sets Claude Code up first when it is missing), 5.59 (every app the
@@ -663,6 +670,116 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-571">What's new in build 5.71</h2>
+<p>Updates no longer start by waiting on Arch's slowest server. Nothing
+new to learn.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>Where it shows</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>The package list comes from GitHub</strong></td>
+<td>Every update begins by fetching the list of that day's Arch
+packages, about 9 MB. It came from Arch's dated archive, one server that
+on a slow day took six minutes over it. A daily job now copies each
+day's lists to DiscoveryOS's place on GitHub, and updates take them from
+there in a few seconds. The copies are the archive's own files, each one
+checked against its checksum, so every package is the same version as
+before and is still checked against Arch's signatures</td>
+</tr>
+<tr class="even">
+<td><strong>The archive is the fallback</strong></td>
+<td>A day that isn't on GitHub, a file that doesn't match, GitHub not
+answering: the list comes from the archive as it always did. To always
+use the archive, put the word <code>off</code> in
+<code>/etc/discovery/package-lists</code> (<a
+href="#225-pacmans-records-and-the-dated-mirror">22.5</a>)</td>
+</tr>
+<tr class="odd">
+<td><strong>An upgrade that can't fetch Arch's packages still goes
+in</strong></td>
+<td>If Arch's package updates can't be brought in while a new
+DiscoveryOS build is being added (the server stops answering half-way),
+the build is added without them and says so. They follow with the weekly
+update</td>
+</tr>
+<tr class="even">
+<td><strong>Less waiting before an upgrade starts</strong></td>
+<td>With the lists on GitHub, the upgrade no longer tests Arch's server
+first</td>
+</tr>
+</tbody>
+</table>
+<h2 id="whats-new-in-build-570">What's new in build 5.70</h2>
+<p>The backup drive gets only the folders you pick.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Your folders, not everything</strong></td>
+<td><strong>Ground Control › Back up your files › What goes on the
+drive</strong>: Documents, Pictures and Music are ticked to start with.
+Tick Videos, Desktop or Downloads, <strong>Add a folder</strong> for any
+other, or <strong>Everything in my home folder</strong></td>
+</tr>
+<tr class="even">
+<td><strong>Never another drive</strong></td>
+<td>A second drive you see in your home folder (such as a 4 TB drive of
+files) is never copied, whatever you tick</td>
+</tr>
+<tr class="odd">
+<td><strong>No password</strong></td>
+<td>It's your own choice, kept with your settings, so ticking asks for
+nothing. Each account on the computer picks its own. Also
+<code>discovery backup folders</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="whats-new-in-build-569">What's new in build 5.69</h2>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>Where it shows</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Read or edit, folder by folder</strong></td>
+<td><strong>Ground Control › AI helpers › Local AI: folders and
+models</strong> lists each shared folder with its own <strong>Only
+read</strong> / <strong>Read and edit</strong> choice, so Local AI can
+change files in one folder and only look in another. <strong>+
+Pictures</strong>, <strong>+ Music</strong> and so on share a usual
+folder; <strong>Add another folder</strong> picks any other;
+<strong>Stop sharing</strong> takes one back. A new folder starts as
+<strong>Only read</strong>. Your earlier choice carries over: if it was
+<strong>Read and edit</strong>, every folder you shared still is (<a
+href="#77-local-ai">7.7</a>)</td>
+</tr>
+<tr class="even">
+<td><strong>Open the COSMIC Store</strong></td>
+<td><strong>Change your apps</strong> has an <strong>Open the COSMIC
+Store</strong> button under <strong>Change apps and use cases</strong>,
+for the thousands of Flathub apps that aren't in the list</td>
+</tr>
+<tr class="odd">
+<td><strong>Ground Control's icon</strong></td>
+<td>The dish in Ground Control's top corner is the same picture as
+Ground Control in your apps (Nebula's when you use Nebula), without the
+dark square behind it</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-566">What's new in build 5.66</h2>
 <p>An upgrade that finished could be lost again before the restart, and
 a slow day at Arch's package server made it look stuck. Nothing new to
@@ -2441,10 +2558,10 @@ href="#85-put-settings-back">8.5</a>)</td>
 <tr class="even">
 <td><strong>A backup on another drive</strong></td>
 <td>Pick a USB or second drive once under <strong>Ground Control › Back
-up your files</strong>. A full copy of everyone's files goes there about
-once a day whenever the drive is plugged in, with earlier days kept.
-Also <code>discovery backup</code> (<a
-href="#9-getting-files-back">Section 9</a>)</td>
+up your files</strong>. The folders you pick (Documents, Pictures and
+Music to start with) go there about once a day whenever the drive is
+plugged in, with earlier days kept. Also <code>discovery backup</code>
+(<a href="#9-getting-files-back">Section 9</a>)</td>
 </tr>
 <tr class="odd">
 <td><strong>A second look before a wipe</strong></td>
@@ -2721,9 +2838,8 @@ href="#710-dictation">7.10</a></td>
 <tr class="even">
 <td><strong>Which shortcut</strong></td>
 <td>Handy's own Ctrl + Alt + Space can't work on COSMIC (Wayland apps
-can't grab keys for themselves). Use <strong>Super + H</strong>, a mouse
-button set to <code>discovery dictate</code>, or the Handy tray
-icon</td>
+can't grab keys for themselves). Use <strong>Super + H</strong>, or a
+mouse button set to <code>discovery dictate</code></td>
 </tr>
 </tbody>
 </table>
@@ -4868,7 +4984,8 @@ or edit, and where models are kept</td>
 <tr class="even">
 <td><strong>Change your apps</strong></td>
 <td>The installer's app picker again, with what you already have ticked.
-Tick more to add them</td>
+Tick more to add them. <strong>Open the COSMIC Store</strong> below it
+for anything else</td>
 </tr>
 <tr class="odd">
 <td><strong>Back up your files</strong></td>
@@ -5147,9 +5264,12 @@ files. Only the things that app asked for are listed; an app that asks
 for none of them opens without a question. Closing the card opens
 nothing.</li>
 <li><strong>Files:</strong> <strong>Allow</strong> lets it see the
-folders it asked for (it says which: "your Downloads folder", "all your
-files"). <strong>Only what I pick</strong> means it sees a file only
-when you open that file in it or choose it in its Open window.</li>
+folders it asked for, said in plain words: "your Downloads folder", "all
+your files", "the folders of your game apps (Steam, Lutris)", "a few
+settings files" (hidden files in your home folder that some apps read,
+for themes and the like). <strong>Only what I pick</strong> means it
+sees a file only when you open that file in it or choose it in its Open
+window.</li>
 <li><strong>Camera:</strong> <strong>Don't allow</strong> also takes
 away the app's direct access to devices (the graphics chip and game
 controllers stay). An app that turns the camera on the modern way would
@@ -5160,20 +5280,35 @@ recording; it can still play sound. The sound system takes up a change
 when nothing is playing, so music never cuts out; until then that app
 opens without sound.</li>
 <li><strong>Change any of it later</strong> in Ground Control › Settings
-› <strong>App permissions</strong>, or in the terminal:
+› <strong>App permissions</strong>. Each app is one line with its four
+switches in columns; a dot means the app never asked for that. Or in the
+terminal:
 <div class="sourceCode" id="cb8"><pre
 class="sourceCode bash"><code class="sourceCode bash"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="ex">discovery</span> permissions                          <span class="co"># what each app may use</span></span>
-<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a><span class="ex">discovery</span> permissions Signal                   <span class="co"># one app</span></span>
-<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a><span class="ex">discovery</span> permissions Signal camera off        <span class="co"># change one: internet, camera, microphone or files; on or off</span></span></code></pre></div>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a><span class="ex">discovery</span> permissions Signal                   <span class="co"># one app, with its folders</span></span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a><span class="ex">discovery</span> permissions Signal camera off        <span class="co"># change one: internet, camera, microphone or files; on or off</span></span>
+<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a><span class="ex">discovery</span> permissions Brave folder Downloads see    <span class="co"># one folder: change, see or off</span></span>
+<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a><span class="ex">discovery</span> permissions Brave folder ~/Documents see  <span class="co"># give it a folder it didn&#39;t ask for</span></span></code></pre></div>
 A change applies the next time the app opens.</li>
+<li><strong>Folder by folder (5.72):</strong> <strong>Choose
+folders</strong> under an app lists what it asked for: folders by name,
+another app's folders as "Steam's folders", and the rest as "A few
+settings files" with the exact names in small print. Each has
+<strong>See and change</strong>, <strong>See only</strong> or
+<strong>Off</strong>. <strong>Add a folder…</strong> gives the app a
+folder of yours, or one on another drive, that it never asked for; it
+starts as See only, and Off takes it away again. An app is never given
+more than it asked for itself in a folder it asked to only see. With
+every folder off, the app sees only the files you pick.</li>
 <li><strong>What isn't asked:</strong> apps that were already installed
 when this arrived, and apps picked in the installer or in Change your
 apps, count as allowed (you can still limit them). Programs from the
 system (pacman) and the AUR aren't sandboxed, so they can't be limited
 this way. Android apps ask in Android, as on a phone.</li>
 <li><strong>When an app "can't find" a folder or drive</strong>, it's
-usually the sandbox. Allow its files on the App permissions page, or
-give it one more folder:
+usually the sandbox. Allow its files on the App permissions page, give
+it the folder there with <strong>Add a folder…</strong>, or use
+Flatpak's own command:
 <div class="sourceCode" id="cb9"><pre
 class="sourceCode bash"><code class="sourceCode bash"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="ex">flatpak</span> override <span class="at">--user</span> <span class="at">--filesystem</span><span class="op">=</span>/mnt/data APP.ID   <span class="co"># give access to a folder or drive</span></span>
 <span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a><span class="ex">flatpak</span> override <span class="at">--user</span> <span class="at">--show</span> APP.ID                      <span class="co"># see what&#39;s been changed</span></span></code></pre></div>
@@ -5364,11 +5499,12 @@ example) it says so in plain words, and what happened is saved in
 <strong>Downloads › discovery-reports</strong>.</p>
 <p>It can't see any of your files until you choose folders. Do that in
 <strong>Ground Control › AI helpers</strong> (under Local AI settings):
-open <strong>Local AI: folders and models</strong>, tick Documents,
-Pictures and so on or pick another folder with <strong>Choose…</strong>,
-add folders it must never look in, choose <strong>Only read</strong> or
-<strong>Read and edit</strong>, and set where models are kept. Changes
-apply to the next question you ask.</p>
+open <strong>Local AI: folders and models</strong>, share Documents,
+Pictures and so on with their <strong>+</strong> buttons or pick another
+folder with <strong>Add another folder</strong>, add folders it must
+never look in, and for each shared folder choose <strong>Only
+read</strong> or <strong>Read and edit</strong>, and set where models
+are kept. Changes apply to the next question you ask.</p>
 <ul>
 <li><strong>Open it:</strong> <strong>Local AI</strong> in your apps, or
 go to <code>http://localhost:8080</code>. The first visit asks you to
@@ -5401,9 +5537,11 @@ Tools</strong>, add <code>http://127.0.0.1:8087</code>, choose
 <strong>Bearer</strong>, and paste the contents of
 <code>~/.config/discovery/ai-files.token</code>.</li>
 </ul></li>
-<li><strong>If it may edit:</strong> the earlier contents of every file
-it changes are kept in <code>~/.local/share/discovery/ai-changes</code>.
-Reading only is the default.</li>
+<li><strong>If it may edit:</strong> only in the folders set to
+<strong>Read and edit</strong>; in the others it can only read. The
+earlier contents of every file it changes are kept in
+<code>~/.local/share/discovery/ai-changes</code>. Reading only is the
+default.</li>
 <li><strong>Offline library:</strong> when there are Kiwix files on the
 computer (in your folders or on a drive inside it), the <strong>Offline
 library</strong> tool lets the model search them and read the pages,
@@ -5447,9 +5585,14 @@ the way (<code>discovery library update</code> looks now)</td>
 </tr>
 <tr class="odd">
 <td><code>discovery ai edit on</code> / <code>off</code></td>
-<td>Allow changes, or reading only</td>
+<td>Allow changes in every shared folder, or reading only</td>
 </tr>
 <tr class="even">
+<td><code>discovery ai edit on Documents/Notes</code></td>
+<td>Allow changes in one shared folder (<code>off</code> for reading
+only there)</td>
+</tr>
+<tr class="odd">
 <td><code>discovery ai models /mnt/big/AI-models</code></td>
 <td>Keep models on another drive</td>
 </tr>
@@ -5667,10 +5810,14 @@ that had Dictation before 5.23, this one line sets it up:</p>
 <p>If text lands in the wrong place, check <strong>Handy › Settings ›
 Advanced › Paste Method</strong> is a clipboard method (Shift + Insert
 or Ctrl + V).</p>
-<p>Handy waits quietly in the background from sign-in.
-<code>discovery dictate</code> does the same as Super + H, which is what
-a mouse button can be set to (<strong>Ground Control › Settings › Mouse
-buttons</strong>, <a
+<p>Handy waits quietly in the background from sign-in, with no window
+and no icon in the panel (since 5.68); if it isn't running, Super + H
+starts it hidden. Nothing on screen shows that it is listening: the
+words appear when you stop. To change its settings (voice model, paste
+method, sounds when it starts and stops listening), open
+<strong>Handy</strong> from your apps. <code>discovery dictate</code>
+does the same as Super + H, which is what a mouse button can be set to
+(<strong>Ground Control › Settings › Mouse buttons</strong>, <a
 href="#167-logitech-mice-and-mouse-buttons">16.7</a>). Super + H used to
 move the focus to the window on the left; <strong>Super + ←</strong>
 still does that. To use another key, change "discovery dictate" in
@@ -5864,10 +6011,21 @@ cloud service.</li>
 <strong>Ground Control › Back up your files › Choose a drive…</strong>
 (or <code>discovery backup choose</code>). From then on:</p>
 <ul>
-<li>A full copy of every account's home folder goes to the folder
+<li>The folders each account picks go to the folder
 <code>Discovery backup/</code> on that drive, about once a day, by
-itself, whenever the drive is plugged in. Plugging it in starts a copy
-if one is due. <strong>Back up now</strong>
+itself, whenever the drive is plugged in. To start with that's
+Documents, Pictures and Music (build 5.70; before, the whole home
+folder). Change it under <strong>What goes on the drive</strong>: tick
+Videos, Desktop or Downloads, <strong>Add a folder</strong> for any
+folder in your home folder, or tick <strong>Everything in my home
+folder</strong>. Each account picks its own, and no password is asked.
+In a terminal: <code>discovery backup folders</code>
+(<code>add FOLDER</code>, <code>remove FOLDER</code>,
+<code>everything</code>, <code>default</code>).</li>
+<li>Other drives are never copied. A drive of files that shows up in
+your home folder (a link to <code>/mnt/NAME</code>) stays behind even
+when you tick it or choose everything. Plugging it in starts a copy if
+one is due. <strong>Back up now</strong>
 (<code>discovery backup now</code>) doesn't wait.</li>
 <li>On a Linux-formatted drive (ext4, Btrfs, XFS) each day is its own
 dated folder that looks complete, and unchanged files take no extra
@@ -7806,6 +7964,18 @@ and the dated mirror</h3>
 pacman back. <code>/var/lib/pacman</code> points there.</li>
 <li>The pin date lives in <code>/etc/discovery/pin</code>.
 <code>update</code> manages it.</li>
+<li><strong>The package lists from GitHub (5.71):</strong> the lists
+themselves (<code>core.db</code>, <code>extra.db</code>,
+<code>multilib.db</code> for the pinned day) are fetched from the
+<code>package-lists</code> branch of the DiscoveryOS repository on
+GitHub, where a daily job copies them from the archive for the last 12
+days. Each is checked against the day's <code>SHA256SUMS</code> and all
+three are swapped in together, so pacman needn't fetch them. If the day
+isn't there, a file doesn't match, or you've added another package
+source to <code>pacman.conf</code>, pacman fetches the lists from the
+archive as before. Put <code>off</code> in
+<code>/etc/discovery/package-lists</code> to always use the
+archive.</li>
 <li><strong>The fast mirror (5.46):</strong>
 <code>/etc/pacman.d/mirrorlist</code> has a <code>CacheServer</code>
 line (<code>https://geo.mirror.pkgbuild.com</code>, Arch's own mirror
@@ -7894,8 +8064,12 @@ because an app with open questions gets a copy of its desktop file in
 <code>discovery app-open APP -- …</code> first; the copy goes once it's
 answered. <code>discovery-app-permissions.path</code> (your account)
 notices installs and updates; apps Discovery's set-up installs are
-listed in <code>/var/lib/discovery/apps-picked</code>. If anything in
-this fails, the app opens as it would have without it</li>
+listed in <code>/var/lib/discovery/apps-picked</code>. A choice for a
+single folder (5.72) is kept in the same file under <code>folders</code>
+(<code>"xdg-download": "ro"</code>) and written as one more override
+entry (<code>xdg-download:ro</code>, <code>!xdg-desktop</code>,
+<code>~/Notes:ro</code>). If anything in this fails, the app opens as it
+would have without it</li>
 <li><strong>Firewall:</strong> firewalld, letting in only what's needed
 to get a network address (DHCPv6) and to find printers and devices by
 name (mDNS).</li>

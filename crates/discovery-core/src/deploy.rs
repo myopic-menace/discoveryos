@@ -291,6 +291,11 @@ pub fn archive_base() -> String {
 }
 
 pub fn archive_has(day: Day) -> bool {
+    // The day's package lists on GitHub (5.71) say as much, and answer
+    // quickly also on the archive's slow days.
+    if crate::lists::has(Path::new("/"), day) {
+        return true;
+    }
     let url = format!("{}/{}/core/os/x86_64/core.db", archive_base(), day.slash());
     util::run(&["curl", "-fsIL", "--max-time", "25", "-o", "/dev/null", &url]).map(|o| o.code == 0).unwrap_or(false)
 }
@@ -1124,7 +1129,15 @@ fn build_stage(l: &Layout, plan: &Plan, id: &str, new_root: &Path, say: &mut dyn
         }
         Work::Update(o) => {
             say("Downloading and installing updates");
-            let code = in_stage_watched(&stage, &["pacman", "-Sy", "--noconfirm", "--needed", "archlinux-keyring"], Watch::Refresh)?;
+            // The day's package lists from GitHub when they are there (5.71);
+            // otherwise the package manager fetches them from the archive.
+            progress::within(0.01, "fetching the package list");
+            let refresh: &[&str] = if crate::lists::place(new_root, plan.pin) {
+                &["pacman", "-S", "--noconfirm", "--needed", "archlinux-keyring"]
+            } else {
+                &["pacman", "-Sy", "--noconfirm", "--needed", "archlinux-keyring"]
+            };
+            let code = in_stage_watched(&stage, refresh, Watch::Refresh)?;
             if code != 0 {
                 bail!("could not refresh the package list (the package manager returned {code})");
             }

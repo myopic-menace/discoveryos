@@ -26,6 +26,7 @@ pub mod online;
 pub mod perms;
 pub mod layout;
 pub mod library;
+pub mod lists;
 pub mod pkg;
 pub mod policy;
 pub mod progress;

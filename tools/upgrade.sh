@@ -211,6 +211,13 @@ else
     stop "a change ($waiting) is already waiting for a restart. Restart first, or drop it with: sudo discovery update --cancel"
 fi
 
+# The new build's own discovery program does the work, so its fixes to how
+# upgrades are put together already apply to this one.
+NEW_DISCOVERY=discovery
+if [ -z "${DISCOVERY_TEST_USE_INSTALLED:-}" ] && [ -x "$WORK/usr/bin/discovery" ] && grep -q -- '--add FILE' <("$WORK/usr/bin/discovery" help 2>/dev/null); then
+    NEW_DISCOVERY="$WORK/usr/bin/discovery"
+fi
+
 # Arch's packages come from its dated archive, one server that has slow
 # days and days it does not answer at all. One 15-second try used to decide
 # "not online" and stop, also with a working connection (the upgrade itself
@@ -236,9 +243,24 @@ archive_is_slow() {
     # the whole list takes over a minute. Any other trouble is not judged here.
     [ "$rc" = 28 ] && [ "${got:-0}" -lt 1000000 ] 2>/dev/null
 }
-can_skip_archive() { [ -x "$WORK/usr/bin/discovery" ] && grep -q -- '--files-only' <("$WORK/usr/bin/discovery" help 2>/dev/null); }
+can_skip_archive() { grep -q -- '--files-only' <("$NEW_DISCOVERY" help 2>/dev/null); }
+# From 5.71 the package lists come from GitHub, where a daily job copies them
+# (the package-lists branch). When a recent day is there, the archive's mood
+# does not matter for the lists, so it is not tested at all.
+lists_ready() {
+    [ -z "${DISCOVERY_TEST_LISTS:-}" ] || return 0
+    [ -z "${DISCOVERY_TEST_OFFLINE_OK:-}${DISCOVERY_TEST_ARCHIVE_DOWN:-}${DISCOVERY_TEST_ARCHIVE_SLOW:-}" ] || return 1
+    can_skip_archive || return 1
+    ! grep -qsx 'off' /etc/discovery/package-lists || return 1
+    local newest
+    newest="$(curl -fsSL --connect-timeout 10 --max-time 15 https://raw.githubusercontent.com/myopic-menace/discoveryos/package-lists/days.txt 2>/dev/null | tail -n1)" || return 1
+    # A day from the last nine: what an update would pick.
+    [[ "$newest" =~ ^[0-9]{4}/[0-9]{2}/[0-9]{2}$ ]] && [[ ! "$newest" < "$(date -u -d '9 days ago' +%Y/%m/%d)" ]]
+}
 FILES_ONLY=""
-if archive_answers && can_skip_archive && archive_is_slow; then
+if lists_ready; then
+    ok "online (the upgrade also brings in any waiting Arch package updates)"
+elif archive_answers && can_skip_archive && archive_is_slow; then
     FILES_ONLY=--files-only
     note "Arch's package server (archive.archlinux.org) is very slow right now. That is their server, not your connection."
     note "Build $BUILD is added now without waiting for it. Arch's own package updates follow with the next weekly update."
@@ -281,21 +303,33 @@ fi
 
 # ------------------------------------------------------------------ the new version
 bold "1/2  Preparing build $BUILD (a few minutes)"
-# The new build's own discovery program does the work, so its fixes to how
-# upgrades are put together already apply to this one.
-NEW_DISCOVERY=discovery
-if [ -z "${DISCOVERY_TEST_USE_INSTALLED:-}" ] && [ -x "$WORK/usr/bin/discovery" ] && grep -q -- '--add FILE' <("$WORK/usr/bin/discovery" help 2>/dev/null); then
-    NEW_DISCOVERY="$WORK/usr/bin/discovery"
-fi
 # Builds since 5.6 draw a progress screen on the terminal themselves; their
 # detailed output then goes only to the log, so the screen stays tidy.
 if [ "$DRY" = 0 ] && [ "$NEW_DISCOVERY" != discovery ] && ( : >/dev/tty ) 2>/dev/null && [ -z "${DISCOVERY_PLAIN:-}" ] && grep -q "progress screen" <("$NEW_DISCOVERY" help 2>/dev/null); then
-    # shellcheck disable=SC2024  # the log is yours, so it is written as you
-    # shellcheck disable=SC2024,SC2086  # the log is yours; the option is one word or none
-    sudo "$NEW_DISCOVERY" update --add "$HERE/overlay.tar" $FILES_ONLY >>"$LOG"
+    FANCY=1
 else
-    # shellcheck disable=SC2086  # one word or none
-    asroot "$NEW_DISCOVERY" update --add "$HERE/overlay.tar" $FILES_ONLY
+    FANCY=0
+fi
+prepare() { # [--files-only]
+    if [ "$FANCY" = 1 ]; then
+        # shellcheck disable=SC2024  # the log is yours, so it is written as you
+        sudo "$NEW_DISCOVERY" update --add "$HERE/overlay.tar" "$@" >>"$LOG"
+    else
+        asroot "$NEW_DISCOVERY" update --add "$HERE/overlay.tar" "$@"
+    fi
+}
+# shellcheck disable=SC2086  # one word or none
+if ! prepare $FILES_ONLY; then
+    # Arch's packages could not be brought in (its server stopped answering
+    # half-way, a file that is nowhere to be had today). The build itself
+    # does not need them, so it is added without, and they follow with the
+    # weekly update (5.71). Anything else that went wrong fails again here.
+    if [ "$DRY" = 0 ] && [ -z "$FILES_ONLY" ] && can_skip_archive; then
+        note "Arch's package updates could not be brought in just now. Build $BUILD is added without them; they follow with the next weekly update."
+        prepare --files-only || stop "the new build could not be prepared. The messages above and $LOG say why; nothing was changed."
+    else
+        stop "the new build could not be prepared. The messages above and $LOG say why; nothing was changed."
+    fi
 fi
 if [ "$DRY" = 1 ]; then
     new="20261204.999999"

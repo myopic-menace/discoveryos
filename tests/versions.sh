@@ -55,7 +55,8 @@ cat > "$T/fake-chroot" <<'FAKE'
 root="$1"; shift
 [ -n "${DISCOVERY_STAGING:-}" ] || { echo "fake-chroot: DISCOVERY_STAGING not set" >&2; exit 9; }
 case "$*" in
-  "pacman -Sy --noconfirm --needed archlinux-keyring") exit 0 ;;
+  "pacman -Sy --noconfirm --needed archlinux-keyring") echo refreshed >> "$root/usr/lib/list-source"; exit 0 ;;
+  "pacman -S --noconfirm --needed archlinux-keyring") echo given >> "$root/usr/lib/list-source"; exit 0 ;;
   "pacman -Su --noconfirm"|"pacman -Su")
     [ -z "${FAKE_FAIL:-}" ] || { echo "error: failed to commit transaction" >&2; exit 1; }
     n=$(cat "$root/usr/lib/release" 2>/dev/null || echo 0); echo $((n + 1)) > "$root/usr/lib/release"
@@ -349,6 +350,25 @@ check "with --files-only it is prepared all the same" 'DISCOVERY_ARCHIVE="file:/
 F=$(staged)
 check "it carries the new build" 'grep -q 99.2 "$T/top/@sys/$F/usr/share/discovery/release.json" && [ -f "$E/discovery-$F.efi.staged" ]'
 check "its packages and their date are the running version's" 'cmp -s "$RUNNING/usr/lib/release" "$T/top/@sys/$F/usr/lib/release" && cmp -s "$RUNNING/etc/discovery/pin" "$T/top/@sys/$F/etc/discovery/pin"'
+"$BIN" update --cancel > /dev/null
+
+echo "20. Package lists from GitHub"
+# The running version gets real package sources and a list folder; a pretend GitHub holds one day.
+printf '[options]\n[core]\n[extra]\n[multilib]\n' > "$RUNNING/etc/pacman.conf"
+mkdir -p "$RUNNING/usr/lib/discovery/pacman/sync"
+for r in core extra multilib; do echo "old $r" > "$RUNNING/usr/lib/discovery/pacman/sync/$r.db"; done
+LD="$T/lists/$(date -u -d "@$((TODAY - 86400))" +%Y/%m/%d)"; mkdir -p "$LD"
+for r in core extra multilib; do echo "new $r" > "$LD/$r.db"; done
+(cd "$LD" && sha256sum core.db extra.db multilib.db > SHA256SUMS)
+sleep 1
+# The archive has nothing at all: the day is known from GitHub alone.
+check "an update is prepared with the lists from GitHub" 'DISCOVERY_ARCHIVE="file://$T/no-archive" DISCOVERY_LISTS="file://$T/lists" "$BIN" update --latest --force > "$T/out20" 2>&1 && [ -n "$(staged)" ]'
+L=$(staged)
+check "the package manager was handed the lists and did not fetch them" '[ "$(tail -n1 "$T/top/@sys/$L/usr/lib/list-source")" = given ] && [ "$(cat "$T/top/@sys/$L/usr/lib/discovery/pacman/sync/extra.db")" = "new extra" ]'
+check "the running version's lists were not touched" '[ "$(cat "$RUNNING/usr/lib/discovery/pacman/sync/extra.db")" = "old extra" ]'
+"$BIN" update --cancel > /dev/null
+echo "damaged" > "$LD/extra.db"; sleep 1
+check "a list that does not match its checksum is not used: the package manager fetches as before" 'DISCOVERY_LISTS="file://$T/lists" "$BIN" update --latest --force > "$T/out20b" 2>&1 && L=$(staged) && [ "$(tail -n1 "$T/top/@sys/$L/usr/lib/list-source")" = refreshed ] && [ "$(cat "$T/top/@sys/$L/usr/lib/discovery/pacman/sync/extra.db")" = "old extra" ]'
 "$BIN" update --cancel > /dev/null
 
 echo
