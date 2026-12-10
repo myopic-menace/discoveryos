@@ -88,4 +88,6 @@ check "Zen gets uBlock Origin on new installs" 'python3 -c "import json,sys; p=j
 H="$T/var/lib/discovery-handy/app/usr/lib/Handy/resources"; mkdir -p "$H"
 printf white > "$H/tray_idle.png"; printf pink > "$H/handy.png"; printf white-rec > "$H/tray_recording.png"; printf keep > "$T/precious"; ln -s "$T/precious" "$H/recording.png"; run
 check "Handy's tray picture turns white, and a link inside the download is never written through" '[ "$(cat "$H/handy.png")" = white ] && [ "$(cat "$T/precious")" = keep ]'
+mkdir -p "$T/etc/plymouth"; printf '[Daemon]\nTheme=discovery-koi\nShowDelay=0\n' > "$T/etc/plymouth/plymouthd.conf"; run; run
+check "unlock screens drawn at the screen's own pixels, once, keeping the chosen design" '[ "$(grep -c "^DeviceScale=1$" "$T/etc/plymouth/plymouthd.conf")" = 1 ] && grep -qx "Theme=discovery-koi" "$T/etc/plymouth/plymouthd.conf" && grep -qx "DeviceScale=1" iso/airootfs/usr/share/discovery/target/etc/plymouth/plymouthd.conf'
 echo; echo "All $pass checks passed."

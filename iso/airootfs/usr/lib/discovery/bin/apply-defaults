@@ -128,6 +128,17 @@ pc="$R/etc/plymouth/plymouthd.conf"
 if [ -f "$pc" ] && grep -qx 'Theme=discovery-glass' "$pc" && [ ! -f "$R/usr/share/plymouth/themes/discovery-glass/discovery-glass.plymouth" ]; then
     sed -i 's/^Theme=discovery-glass$/Theme=discovery-orbit/' "$pc"
 fi
+# Unlock screens drawn at the screen's own pixels (5.79). On a sharp laptop
+# screen Plymouth otherwise draws everything at half size and doubles it on
+# the processor every frame, which made the animation lag. The designs size
+# themselves to the screen, so they look the same, only sharper.
+if [ -f "$pc" ] && ! grep -q '^DeviceScale=' "$pc"; then
+    if grep -qx '\[Daemon\]' "$pc"; then
+        sed -i '/^\[Daemon\]$/a DeviceScale=1' "$pc"
+    else
+        printf '[Daemon]\nDeviceScale=1\n' >> "$pc"
+    fi
+fi
 # Launchers left out of the app list (5.11), found by their name so the file's
 # own name doesn't matter: CUPS' web page (Print Settings does the same) and
 # Gscriptor (comes with smart card support).

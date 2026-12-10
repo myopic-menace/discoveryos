@@ -66,6 +66,7 @@ for (i = 0; i < mark.steps; i++) {
     mark.big[i] = mark.image.Scale(Math.Int(mark.image.GetWidth() * f), Math.Int(mark.image.GetHeight() * f));
 }
 mark.bump = 0;
+mark.b = 0;      # the size shown, so the picture is only changed when it changes
 
 # A brighter ring laid over the ring for a moment when a dot lands.
 ring.bright = Scaled("ring-bright.png");
@@ -73,6 +74,9 @@ ring.glow = Sprite(ring.bright);
 Centre(ring.glow, ring.bright, cx, cy);
 ring.glow.SetOpacity(0);
 ring.pulse = 0;
+# The glow is as big as the ring, the largest thing redrawn while typing, so
+# it fades in seven steps (one every other frame) rather than fourteen.
+ring.glow_level = 0;
 
 prompt.image = Scaled("prompt.png");
 prompt.sprite = Sprite(prompt.image);
@@ -139,7 +143,39 @@ for (i = 0; i < dot.max; i++) {
     dot.n[i] = -1;       # the size last drawn, so an unchanged dot is not redrawn
 }
 
-# Timing, in frames (50 a second).
+# Timing, in frames (50 a second). Plymouth waits a fiftieth of a second
+# after drawing each frame, so the more a frame costs to draw, the slower the
+# animation would run. It keeps to the clock instead: Plymouth also calls
+# Tick 30 times a second, and when the frames fall behind those ticks, the
+# next frame moves the animation on by two or three steps (dt) at once.
+dt = 1;          # steps the current frame moves on by
+ticks = 0;       # Plymouth's ticks so far (30 a second)
+steps = 0;       # steps taken so far
+
+fun Tick(duration, progress) {
+    global.ticks++;
+}
+
+# How many steps this frame should take to keep up with the clock.
+fun Pace() {
+    if (global.ticks == 0) return 1;     # no clock: one step a frame, as before
+    lag = global.ticks * 50 / 30 - global.steps;
+    if (lag < -2) {
+        # Running ahead (the ticks came late): never pause, just stop counting it.
+        global.steps = global.ticks * 50 / 30 + 2;
+        lag = -2;
+    }
+    if (lag > 15) {
+        # A long stall (a disk being opened, say): carry on from here rather
+        # than racing through what was missed.
+        global.steps = global.ticks * 50 / 30 - 1;
+        return 1;
+    }
+    if (lag > 4) return 3;
+    if (lag > 2) return 2;
+    return 1;
+}
+
 FLY = 7;         # centre to ring (short, so the dot keeps up with typing)
 POP = 12;        # the bounce on landing
 RIPPLE = 20;     # the ring that spreads from the landing
@@ -165,6 +201,7 @@ for (s = 0; s < fx.slots; s++) {
     fx.ripple[s] = Sprite(ripple.at[0]);
     fx.ripple[s].SetOpacity(0);
     fx.ripple[s].SetZ(18);
+    fx.ripple_f[s] = -1;   # the ripple picture shown, so it is only changed when it changes
 }
 
 asking = 0;        # waiting for the password
@@ -190,6 +227,7 @@ fun HideEffects(i) {
     s = i % global.fx.slots;
     for (j = 0; j < global.fx.tail_len; j++) global.fx.tail[s * global.fx.tail_len + j].SetOpacity(0);
     global.fx.ripple[s].SetOpacity(0);
+    global.fx.ripple_f[s] = -1;
 }
 
 # Put dot number i on the ring at rest. `turn` rotates all dots; `out` pushes them outward.
@@ -222,10 +260,11 @@ fun ShowDots(n, turn, out, opacity) {
 
 # One frame of a new dot's flight and landing.
 fun AnimateDot(i) {
-    age = global.dot.age[i];
+    age = global.dot.age[i];   # moved on by dt before each frame
     # After the landing, only the bright copy is still fading: change nothing else,
     # so that a fast typist's earlier dots cost almost nothing to draw.
-    if (age > global.FLY + global.RIPPLE && age > global.FLY + global.POP) {
+    last = age - global.dt;   # the age drawn on the frame before
+    if (last > global.FLY + global.RIPPLE && last > global.FLY + global.POP) {
         if (age >= global.FRESH) {
             global.dot.age[i] = -1;
             global.dot.n[i] = -1;
@@ -233,7 +272,6 @@ fun AnimateDot(i) {
             PlaceDot(i, 0, 0, 1);
         } else {
             global.dot.hot[i].SetOpacity(1 - age / global.FRESH);
-            global.dot.age[i] = age + 1;
         }
         return 0;
     }
@@ -267,7 +305,7 @@ fun AnimateDot(i) {
         global.dot.hot[i].SetImage(global.dot.hot_at[n]);
         global.dot.n[i] = n;
     }
-    if (age <= global.FLY + global.POP) {
+    if (last <= global.FLY + global.POP) {
         Centre(global.dot.sprite[i], global.dot.at[n], x, y);
         Centre(global.dot.hot[i], global.dot.hot_at[n], x, y);
     }
@@ -277,7 +315,7 @@ fun AnimateDot(i) {
     global.dot.hot[i].SetOpacity(fresh);
 
     # The tail trails back toward the centre and fades as the dot arrives.
-    if (age <= global.FLY + 1) {
+    if (last <= global.FLY) {
         for (j = 0; j < global.fx.tail_len; j++) {
             t = global.fx.tail[s * global.fx.tail_len + j];
             if (left > 0.02) {
@@ -294,21 +332,24 @@ fun AnimateDot(i) {
     rip = (age - global.FLY) / global.RIPPLE;
     if (rip >= 0 && rip < 1) {
         f = Math.Int(rip * global.ripple.frames);
-        global.fx.ripple[s].SetImage(global.ripple.at[f]);
-        Centre(global.fx.ripple[s], global.ripple.at[f], global.cx + ca * rest, global.cy + sa * rest);
+        # A new picture is drawn afresh even when it is the same one, so only change it when it changes.
+        if (f != global.fx.ripple_f[s]) {
+            global.fx.ripple[s].SetImage(global.ripple.at[f]);
+            Centre(global.fx.ripple[s], global.ripple.at[f], global.cx + ca * rest, global.cy + sa * rest);
+            global.fx.ripple_f[s] = f;
+        }
         global.fx.ripple[s].SetOpacity(0.7 * (1 - rip));
     } else {
         global.fx.ripple[s].SetOpacity(0);
+        global.fx.ripple_f[s] = -1;
     }
 
-    if (age == global.FLY) global.ring.pulse = 14;
+    if (age >= global.FLY && last < global.FLY) global.ring.pulse = 14;
 
     if (age >= global.FRESH) {
         global.dot.age[i] = -1;
         HideEffects(i);
         PlaceDot(i, 0, 0, 1);
-    } else {
-        global.dot.age[i] = age + 1;
     }
 }
 
@@ -316,8 +357,10 @@ fun StillCentre() {
     global.mark.bump = 0;
     global.ring.pulse = 0;
     global.ring.glow.SetOpacity(0);
+    global.ring.glow_level = 0;
     global.mark.sprite.SetImage(global.mark.image);
     Centre(global.mark.sprite, global.mark.image, global.cx, global.cy);
+    global.mark.b = 0;
 }
 
 fun DisplayPassword(prompt_text, bullets) {
@@ -368,7 +411,8 @@ fun DisplayPassword(prompt_text, bullets) {
         global.dot.sprite[i].SetOpacity(0);
         global.dot.hot[i].SetOpacity(0);
     }
-    # New dots are thrown from the centre.
+    # New dots are thrown from the centre, each drawn at its first step.
+    global.dt = 1;
     for (i = before; i < bullets; i++) {
         global.dot.age[i] = 0;
         AnimateDot(i);
@@ -392,13 +436,19 @@ fun DisplayNormal() {
 }
 
 fun Refresh() {
+    global.dt = Pace();
+    global.steps = global.steps + global.dt;
     if (global.asking) {
         if (global.flash > 0) {
-            global.flash--;
-            if (global.flash == 0) global.ring.sprite.SetImage(global.ring.image);
+            global.flash = global.flash - global.dt;
+            if (global.flash <= 0) {
+                global.flash = 0;
+                global.ring.sprite.SetImage(global.ring.image);
+            }
         }
         if (global.scatter > 0) {
-            global.scatter--;
+            global.scatter = global.scatter - global.dt;
+            if (global.scatter < 0) global.scatter = 0;
             t = 1 - global.scatter / 30;
             ShowDots(global.scatter_count, t * 0.6, t * global.ring.radius * 0.9, 1 - t);
             if (global.scatter == 0) ShowDots(global.count, 0, 0, 1);
@@ -406,19 +456,31 @@ fun Refresh() {
             n = global.count;
             if (n > global.dot.max) n = global.dot.max;
             for (i = 0; i < n; i++) {
-                if (global.dot.age[i] >= 0) AnimateDot(i);
+                if (global.dot.age[i] >= 0) {
+                    global.dot.age[i] = global.dot.age[i] + global.dt;
+                    AnimateDot(i);
+                }
             }
         }
         if (global.mark.bump > 0) {
-            global.mark.bump--;
+            global.mark.bump = global.mark.bump - global.dt;
+            if (global.mark.bump < 0) global.mark.bump = 0;
             b = Math.Int(Math.Sin(Math.Pi * global.mark.bump / 10) * (global.mark.steps - 1) + 0.5);
-            global.mark.sprite.SetImage(global.mark.big[b]);
-            Centre(global.mark.sprite, global.mark.big[b], global.cx, global.cy);
+            if (b != global.mark.b) {
+                global.mark.sprite.SetImage(global.mark.big[b]);
+                Centre(global.mark.sprite, global.mark.big[b], global.cx, global.cy);
+                global.mark.b = b;
+            }
         }
         if (global.ring.pulse > 0) {
-            global.ring.pulse--;
-            if (global.flash > 0) global.ring.glow.SetOpacity(0);
-            else global.ring.glow.SetOpacity(0.9 * global.ring.pulse / 14);
+            global.ring.pulse = global.ring.pulse - global.dt;
+            if (global.ring.pulse < 0) global.ring.pulse = 0;
+            level = Math.Int((global.ring.pulse + 1) / 2);
+            if (global.flash > 0) level = 0;
+            if (level != global.ring.glow_level) {
+                global.ring.glow.SetOpacity(0.9 * level / 7);
+                global.ring.glow_level = level;
+            }
         }
         if (Plymouth.GetCapslockState()) {
             global.caps.sprite.SetOpacity(1);
@@ -427,7 +489,7 @@ fun Refresh() {
         }
     } else if (global.submitted) {
         # Unlocking: the dots circle the ring.
-        global.spin = global.spin + 0.07;
+        global.spin = global.spin + 0.07 * global.dt;
         ShowDots(global.count, global.spin, 0, 1);
     }
 }
@@ -435,3 +497,4 @@ fun Refresh() {
 Plymouth.SetDisplayPasswordFunction(DisplayPassword);
 Plymouth.SetDisplayNormalFunction(DisplayNormal);
 Plymouth.SetRefreshFunction(Refresh);
+Plymouth.SetBootProgressFunction(Tick);

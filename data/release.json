@@ -1,6 +1,13 @@
 {
-  "version": "5.78",
+  "version": "5.79",
   "history": [
+    {
+      "version": "5.79",
+      "date": "2026-12-10",
+      "changes": [
+        "The Orbit unlock screen is as quick and smooth on a laptop with a sharp screen as on a desktop. Unlock screens are drawn at the screen's own pixels instead of being doubled every frame, so they are sharper too, and the comets keep the same pace on every computer: a late frame is caught up by the next"
+      ]
+    },
     {
       "version": "5.78",
       "date": "2026-12-10",
