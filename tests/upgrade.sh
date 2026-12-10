@@ -39,6 +39,7 @@ cat > "$T/bin/discovery" <<'EOF'
 case "$1 $2" in
     "help "*) echo "  discovery update --add FILE    Also unpack a newer set of DiscoveryOS files" ;;
     "update --add")
+        echo "$*" >> "$TESTDIR/add.log"
         [ -z "${SLOW_ADD:-}" ] || sleep "$SLOW_ADD"
         new=20261204.120000
         mkdir -p "$DISCOVERY_TOP/@sys/$new"
@@ -51,7 +52,7 @@ chmod +x "$T/bin/"*
 LIST="$(cd "$(dirname "$0")/.." && pwd)/tools/upgrade-etc.txt"
 export TESTDIR="$T" HOME="$T/home" PATH="$T/bin:$PATH" DISCOVERY_TOP="$T/top" DISCOVERY_STATE="$T/state" \
     DISCOVERY_OS_RELEASE="$T/os-release" DISCOVERY_CMDLINE="$T/cmdline" DISCOVERY_RELEASE="$T/release.json" \
-    DISCOVERY_TEST_OFFLINE_OK=1 DISCOVERY_TEST_USE_INSTALLED=1 DISCOVERY_RELEASES_URL=http://127.0.0.1:9/no-github
+    DISCOVERY_TEST_OFFLINE_OK=1 DISCOVERY_TEST_USE_INSTALLED=1 DISCOVERY_TEST_NO_GC=1 DISCOVERY_RELEASES_URL=http://127.0.0.1:9/no-github
 
 echo "1. The upgrade file"
 mkdir "$T/x"
@@ -127,6 +128,26 @@ SLOW_ADD=1.5 DISCOVERY_TEST_SUDO_EVERY=0.3 bash "$dir/upgrade.sh" --yes > "$T/sl
 n1="$(wc -l < "$T/sudo-kept.log" 2>/dev/null || echo 0)"; sleep 1; n2="$(wc -l < "$T/sudo-kept.log" 2>/dev/null || echo 0)"
 check "the administrator sign-in is kept fresh while a long upgrade runs, and not after it" '[ "$n1" -ge 2 ] && [ "$n1" = "$n2" ]'
 check "the last line of the upgrade is the last thing on the screen" '[ "$(tail -n1 "$T/slow.log")" = "  A log of this run is in $HOME/.local/state/discovery/upgrade.log" ]'
+
+echo "8. The same build already prepared, the restart, and Arch's server not answering"
+# The upgrade just prepared is waiting. Running the upgrade again must not start over (5.66).
+: > "$T/add.log"; : > "$T/systemctl.log"
+bash "$dir/upgrade.sh" --yes > "$T/twice.log" 2>&1 || { cat "$T/twice.log"; false; }
+check "a second run says the build is already prepared and prepares nothing" 'grep -q "Build $B is already prepared" "$T/twice.log" && [ ! -s "$T/add.log" ] && [ -x "$T/top/@sys/20261204.120000/usr/bin/discovery" ]'
+check "and does not restart unasked" '! grep -qx reboot "$T/systemctl.log"'
+bash "$dir/upgrade.sh" --yes --restart > "$T/twice2.log" 2>&1 || { cat "$T/twice2.log"; false; }
+check "with --restart it restarts into the prepared build" 'grep -qx reboot "$T/systemctl.log" && [ ! -s "$T/add.log" ]'
+state_with update; rm -rf "$T/top/@sys/20261204.120000"; : > "$T/systemctl.log"
+bash "$dir/upgrade.sh" --yes --restart > "$T/restart.log" 2>&1 || { cat "$T/restart.log"; false; }
+check "--restart restarts once the new build is prepared" '[ -x "$T/top/@sys/20261204.120000/usr/bin/discovery" ] && [ "$(tail -n1 "$T/systemctl.log")" = reboot ]'
+state_with update; rm -rf "$T/top/@sys/20261204.120000"; : > "$T/add.log"
+DISCOVERY_TEST_ARCHIVE_DOWN=1 DISCOVERY_TEST_ARCHIVE_WAIT=0 bash "$dir/upgrade.sh" --yes > "$T/down.log" 2>&1 || { cat "$T/down.log"; false; }
+check "with Arch's server silent the build is added without it, and says whose server it is" 'grep -q -- "--files-only" "$T/add.log" && grep -q "not your connection" "$T/down.log" && [ -x "$T/top/@sys/20261204.120000/usr/bin/discovery" ]'
+state_with update; rm -rf "$T/top/@sys/20261204.120000"; : > "$T/add.log"
+DISCOVERY_TEST_ARCHIVE_SLOW=1 bash "$dir/upgrade.sh" --yes > "$T/slowarch.log" 2>&1 || { cat "$T/slowarch.log"; false; }
+check "with Arch's server slow the build does not wait for it" 'grep -q -- "--files-only" "$T/add.log" && grep -q "very slow right now" "$T/slowarch.log" && [ -x "$T/top/@sys/20261204.120000/usr/bin/discovery" ]'
+check "and with it answering the packages come along" '! grep -q -- "--files-only" <(head -n0 "$T/add.log"; : > "$T/add.log"; state_with update; rm -rf "$T/top/@sys/20261204.120000"; bash "$dir/upgrade.sh" --yes >/dev/null 2>&1; cat "$T/add.log") && [ -s "$T/add.log" ]'
+
 # A program that could not replace it leaves the old one waiting: that is not "prepared".
 state_with update
 sed -i 's/^        new=20261204.120000$/        exit 0/' "$T/bin/discovery"

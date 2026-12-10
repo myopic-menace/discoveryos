@@ -11,16 +11,19 @@
 #
 # Options:
 #     --dry-run   show what would happen, change nothing
-#     --yes       do not ask before starting
+#     --yes       do not ask before starting (and do not offer the restart)
+#     --restart   restart by itself when the new build is ready
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DRY=0
 ASK=1
+RESTART=0
 for a in "$@"; do
     case "$a" in
         --dry-run) DRY=1 ;;
         --yes) ASK=0 ;;
+        --restart) RESTART=1 ;;
         --keep) ;;  # for 'discovery upgrade': keep the downloaded file
         -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $a (try --help)"; exit 2 ;;
@@ -136,7 +139,65 @@ staged_id() { state_json | sed -n 's/.*"staged": *"\([0-9.]*\)".*/\1/p'; }
 # How the version with this name came to be: "update" (an update or an
 # earlier upgrade), "reset" or "undo" (something you chose).
 origin_of() { state_json | tr -d '\n' | tr '{}' '\n' | sed -n "s/.*\"id\": *\"$1\".*\"origin\": *\"\([a-z]*\)\".*/\1/p" | head -n1; }
+# Version numbers compared as numbers: 5.9 is older than 5.10.
+at_least() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" = "$1" ]; }
+# The build carried by a version waiting for a restart, if it can be read.
+build_waiting() {
+    local f="$TOP/@sys/$1/usr/share/discovery/release.json"
+    if [ "$DRY" = 1 ]; then build_of "$f"; else sudo cat "$f" 2>/dev/null | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' | head -n1; fi
+}
+# Ground Control from before 5.56 does not notice that an upgrade was
+# prepared in the terminal: it goes on saying "You're up to date", with its
+# "Check for updates" and "Upgrade now" buttons, and pressing either threw
+# the prepared build away (the old program replaced it with a plain update;
+# a second upgrade started over). People pressed them, restarted, and were
+# still on the old build. So an old Ground Control that is open is opened
+# afresh on its Updates page, where it reads the record and shows "An update
+# is ready" with only Restart now, Later and Don't use it.
+refresh_ground_control() {
+    [ "$DRY" = 0 ] || return 0
+    [ -z "${DISCOVERY_TEST_NO_GC:-}" ] || return 0
+    if [ -n "$have" ] && at_least "$have" 5.56; then return 0; fi
+    local pids
+    pids="$(pgrep -u "$(id -u)" -f 'discovery-installer --welcome' 2>/dev/null || true)"
+    [ -n "$pids" ] || return 0
+    # shellcheck disable=SC2086  # one word per process
+    kill $pids 2>/dev/null || true
+    command -v discovery-installer >/dev/null || return 0
+    (setsid -f discovery-installer --welcome --page updates >/dev/null 2>&1 </dev/null &) 2>/dev/null || true
+}
+# The last step: the new build only starts after a restart, and the minutes
+# before it are when a prepared build got lost (see above). So the restart is
+# offered right here, where the person is looking.
+offer_restart() {
+    [ "$DRY" = 0 ] || return 0
+    local reply=""
+    if [ "$RESTART" = 0 ]; then
+        { [ "$ASK" = 1 ] && [ -t 0 ]; } || return 0
+        printf '\n  Restart now to start build %s? Save your work first. [Y/n] ' "$1"
+        read -r reply || return 0
+    fi
+    case "$reply" in
+        [nN]*) echo "  Build $1 starts at your next restart. It is ready: nothing more to do in Updates." ;;
+        *)
+            echo "  Restarting…"
+            systemctl reboot || note "the computer could not restart just now. Restart from the power button in the panel."
+            ;;
+    esac
+}
 waiting="$(staged_id)"
+if [ -n "$waiting" ]; then
+    ready="$(build_waiting "$waiting" || true)"
+    if [ -n "$ready" ] && at_least "$ready" "$BUILD"; then
+        # Preparing it again would only throw the finished work away and
+        # take the same minutes once more (before 5.66 it did just that).
+        bold "Build $ready is already prepared"
+        echo "  It is waiting for a restart. Nothing more needs doing here."
+        refresh_ground_control
+        offer_restart "$ready"
+        exit 0
+    fi
+fi
 if [ -z "$waiting" ]; then
     ok "no other update is waiting"
 elif [ "$(origin_of "$waiting")" = update ]; then
@@ -150,10 +211,55 @@ else
     stop "a change ($waiting) is already waiting for a restart. Restart first, or drop it with: sudo discovery update --cancel"
 fi
 
-if [ -n "${DISCOVERY_TEST_OFFLINE_OK:-}" ] || curl -fsSI --max-time 15 https://archive.archlinux.org/ >/dev/null 2>&1; then
+# Arch's packages come from its dated archive, one server that has slow
+# days and days it does not answer at all. One 15-second try used to decide
+# "not online" and stop, also with a working connection (the upgrade itself
+# had just come from GitHub). Now it is asked a few times, and if it stays
+# silent the build is added without it: the packages stay as they are and
+# the next weekly update brings them (5.66).
+archive_answers() {
+    [ -z "${DISCOVERY_TEST_ARCHIVE_DOWN:-}" ] || return 1
+    [ -n "${DISCOVERY_TEST_OFFLINE_OK:-}" ] || curl -fsSI --max-time 25 https://archive.archlinux.org/ >/dev/null 2>&1
+}
+# Answering is not enough: on a slow day its package list (9 MB) took six
+# minutes to arrive, every time, with the bar standing still. So a piece of
+# the list is fetched for a few seconds first. Too slow means the same as
+# silent: the build goes on without it.
+archive_is_slow() {
+    [ -z "${DISCOVERY_TEST_ARCHIVE_SLOW:-}" ] || return 0
+    [ -z "${DISCOVERY_TEST_OFFLINE_OK:-}" ] || return 1
+    local got rc=0 day
+    # A day that is certainly there (today's folder appears during the day).
+    day="$(date -u -d '3 days ago' +%Y/%m/%d)"
+    got="$(curl -fsSL --max-time 8 -r 0-999999 -o /dev/null -w '%{size_download}' "https://archive.archlinux.org/repos/$day/extra/os/x86_64/extra.db" 2>/dev/null)" || rc=$?
+    # Slow means: time ran out (28) with under 1 MB arrived, at which rate
+    # the whole list takes over a minute. Any other trouble is not judged here.
+    [ "$rc" = 28 ] && [ "${got:-0}" -lt 1000000 ] 2>/dev/null
+}
+can_skip_archive() { [ -x "$WORK/usr/bin/discovery" ] && grep -q -- '--files-only' <("$WORK/usr/bin/discovery" help 2>/dev/null); }
+FILES_ONLY=""
+if archive_answers && can_skip_archive && archive_is_slow; then
+    FILES_ONLY=--files-only
+    note "Arch's package server (archive.archlinux.org) is very slow right now. That is their server, not your connection."
+    note "Build $BUILD is added now without waiting for it. Arch's own package updates follow with the next weekly update."
+elif archive_answers; then
     ok "online (the upgrade also brings in any waiting Arch package updates)"
 else
-    stop "not online. The upgrade needs the internet to check Arch's packages. Connect (the phone hotspot is fine) and run this again."
+    echo "  Arch's package server is not answering. Trying again for a minute…"
+    for _ in 1 2 3; do
+        sleep "${DISCOVERY_TEST_ARCHIVE_WAIT:-20}"
+        if archive_answers; then FILES_ONLY=no; break; fi
+    done
+    if [ "$FILES_ONLY" = no ]; then
+        FILES_ONLY=""
+        ok "online (the upgrade also brings in any waiting Arch package updates)"
+    elif can_skip_archive; then
+        FILES_ONLY=--files-only
+        note "Arch's package server (archive.archlinux.org) is still not answering. That is their server, not your connection."
+        note "Build $BUILD is added now without it. Arch's own package updates follow with the next weekly update."
+    else
+        stop "Arch's package server (archive.archlinux.org) is not answering, and the upgrade needs it. If your internet works otherwise, it is their server: run this again in a little while."
+    fi
 fi
 
 # ------------------------------------------------------------------ what will happen
@@ -185,9 +291,11 @@ fi
 # detailed output then goes only to the log, so the screen stays tidy.
 if [ "$DRY" = 0 ] && [ "$NEW_DISCOVERY" != discovery ] && ( : >/dev/tty ) 2>/dev/null && [ -z "${DISCOVERY_PLAIN:-}" ] && grep -q "progress screen" <("$NEW_DISCOVERY" help 2>/dev/null); then
     # shellcheck disable=SC2024  # the log is yours, so it is written as you
-    sudo "$NEW_DISCOVERY" update --add "$HERE/overlay.tar" >>"$LOG"
+    # shellcheck disable=SC2024,SC2086  # the log is yours; the option is one word or none
+    sudo "$NEW_DISCOVERY" update --add "$HERE/overlay.tar" $FILES_ONLY >>"$LOG"
 else
-    asroot "$NEW_DISCOVERY" update --add "$HERE/overlay.tar"
+    # shellcheck disable=SC2086  # one word or none
+    asroot "$NEW_DISCOVERY" update --add "$HERE/overlay.tar" $FILES_ONLY
 fi
 if [ "$DRY" = 1 ]; then
     new="20261204.999999"
@@ -244,3 +352,5 @@ cat <<EOF
   Until you restart, installing packages with pacman is blocked.
   A log of this run is in $LOG
 EOF
+refresh_ground_control
+offer_restart "$BUILD"

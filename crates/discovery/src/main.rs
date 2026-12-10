@@ -709,7 +709,7 @@ fn status(l: &Layout) -> Result<u8> {
 // ------------------------------------------------------------------ update
 
 fn update(l: &Layout, rest: &[String]) -> Result<u8> {
-    let mut o = UpdateOpts { date: DateChoice::Delayed, interactive: false, force: false, overlay: None };
+    let mut o = UpdateOpts { date: DateChoice::Delayed, interactive: false, force: false, overlay: None, files_only: false };
     let mut cancel = false;
     let mut background = false;
     let mut lines = false;
@@ -718,6 +718,8 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
         match rest[i].as_str() {
             "--latest" => o.date = DateChoice::Latest,
             "--ask" => o.interactive = true,
+            // With --add, when the package archive does not answer (upgrade.sh).
+            "--files-only" => o.files_only = true,
             "--force" => o.force = true,
             "--cancel" => cancel = true,
             "--background" => background = true,

@@ -586,6 +586,11 @@ pub struct UpdateOpts {
     pub force: bool,
     /// Extra files to unpack into the new version (a newer DiscoveryOS tool set).
     pub overlay: Option<PathBuf>,
+    /// With `overlay`: add the files and leave the packages as they are,
+    /// without asking the package archive anything (5.66). For an upgrade on
+    /// a day when the archive is slow or does not answer; the next update
+    /// brings the packages.
+    pub files_only: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -653,6 +658,17 @@ fn dir_size(dir: &Path) -> u64 {
     total
 }
 
+/// What the bar says while the package list downloads: how much has arrived,
+/// and after half a minute that a long wait is normal. The bar creeps a
+/// little (to 5% of this step) so that it is seen to be alive.
+pub fn refresh_words(bytes: u64, secs: u64) -> (f64, String) {
+    // The three lists are about 9 MB together.
+    let f = 0.01 + 0.04 * (bytes as f64 / 9e6).min(1.0);
+    let got = if bytes >= 100_000 { format!("downloading the package list, {} so far", progress::mb(bytes)) } else { "downloading the package list".to_string() };
+    let d = if secs >= 30 { format!("{got} (this can take several minutes; it is working)") } else { got };
+    (f, d)
+}
+
 /// Like in_stage, but while the update screen is on, the output is read
 /// instead of shown, and turned into the progress bar. Nothing is asked
 /// (stdin is empty): only commands that never ask come here.
@@ -698,6 +714,15 @@ fn in_stage_watched(root: &Path, argv: &[&str], kind: Watch) -> Result<i32> {
     let cache = Path::new("/var/cache/pacman/pkg");
     let mut cache_before: Option<u64> = None;
     let mut hooks_run = 0usize;
+    // The package list comes from the dated archive, one far-away server:
+    // on some days it takes minutes (six, on one laptop, each of five tries
+    // in a row), and the bar stood still at "refreshing the package list"
+    // the whole time. It looked stuck, so the upgrade was started again, or
+    // the computer restarted, and the work was lost. Now the bar says how
+    // much has arrived and that the wait is expected (5.66).
+    let lists = root.join("usr/lib/discovery/pacman/sync");
+    let lists_before = if kind == Watch::Refresh { dir_size(&lists) } else { 0 };
+    let started = std::time::Instant::now();
     if kind == Watch::Refresh {
         progress::within(0.01, "refreshing the package list");
     }
@@ -745,6 +770,12 @@ fn in_stage_watched(root: &Path, argv: &[&str], kind: Watch) -> Result<i32> {
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
+                if kind == Watch::Refresh {
+                    let got = dir_size(&lists).saturating_sub(lists_before);
+                    let (f, d) = refresh_words(got, started.elapsed().as_secs());
+                    progress::within(f, &d);
+                    continue;
+                }
                 if let (Some(before), true) =
                     (cache_before, watch.phase == progress::Phase::Downloading)
                 {
@@ -999,8 +1030,11 @@ pub fn stage_update(l: &Layout, o: &UpdateOpts, say: &mut dyn FnMut(&str)) -> Re
     }
     let from = read_pin(&cur_root).ok_or("the running system has no package date recorded (/etc/discovery/pin)")?;
 
-    say("Checking for updates");
-    let to = pick_day(o.date)?;
+    let files_only = o.files_only && o.overlay.is_some();
+    if !files_only {
+        say("Checking for updates");
+    }
+    let to = if files_only { from } else { pick_day(o.date)? };
     if to <= from && !o.force && o.overlay.is_none() {
         return Ok(Staged::UpToDate(from));
     }
@@ -1018,6 +1052,45 @@ pub fn stage_reset(l: &Layout, remove: Vec<String>, say: &mut dyn FnMut(&str)) -
     let pin = read_pin(&cur_root).ok_or("the running system has no package date recorded (/etc/discovery/pin)")?;
     let plan = Plan { source: cur_root, pin, origin: "reset", etc_base: EtcBase::AsCopied, work: Work::Remove(remove) };
     stage_version(l, &plan, say)
+}
+
+/// Unpack the upgrade's files into the new version, and what goes with that.
+fn add_overlay(new_root: &Path, o: &UpdateOpts, say: &mut dyn FnMut(&str)) -> Result<()> {
+    let Some(tar) = &o.overlay else { return Ok(()) };
+    {
+        say("Adding the DiscoveryOS files you supplied");
+        // The unlock screens name this computer's keyboard layout (drawn by
+        // the installer); the upgrade file only has the default label.
+        let labels = keyboard_labels(new_root);
+        util::run_ok(&["tar", "--no-same-owner", "-xf", util::path_str(tar), "-C", util::path_str(new_root)])?;
+        for (path, bytes) in labels {
+            let _ = fs::write(path, bytes);
+        }
+        // Then drawn afresh from the layout the unlock screen really
+        // types with (build 5.15), which also covers designs that are
+        // new in this build and a label that had fallen behind.
+        let drawer = new_root.join("usr/bin/discovery-installer");
+        if drawer.exists() {
+            match util::run(&[util::path_str(&drawer), "--keyboard-labels", util::path_str(new_root)]) {
+                Ok(o) if o.code == 0 => util::log(&format!("unlock screens: {}", o.out.trim())),
+                Ok(o) => util::log(&format!("unlock screens: the keyboard label could not be redrawn: {}", o.err.trim())),
+                Err(e) => util::log(&format!("unlock screens: the keyboard label could not be redrawn: {e}")),
+            }
+        }
+        // Files earlier builds had and this one no longer does (an overlay
+        // only adds). Only Discovery's own files under /usr are listed.
+        remove_obsolete(new_root);
+        // Settings that live in files Arch packages own (and the icon picker),
+        // as the package manager's hook would have set them.
+        let defaults = new_root.join("usr/lib/discovery/bin/apply-defaults");
+        if defaults.exists() {
+            let _ = util::run_env(&["bash", util::path_str(&defaults)], &[("DISCOVERY_ROOT", util::path_str(new_root))], None);
+        }
+        // pacman's own hook may have built the startup image already, before
+        // these files (unlock screens, startup hooks) were in place.
+        let _ = fs::remove_file(new_root.join(UKI_IN_ROOT));
+    }
+    Ok(())
 }
 
 fn build_stage(l: &Layout, plan: &Plan, id: &str, new_root: &Path, say: &mut dyn FnMut(&str)) -> Result<()> {
@@ -1045,6 +1118,10 @@ fn build_stage(l: &Layout, plan: &Plan, id: &str, new_root: &Path, say: &mut dyn
 
     let stage = stage_mount(l, id)?;
     match &plan.work {
+        Work::Update(o) if o.files_only && o.overlay.is_some() => {
+            util::log("the package archive is left alone: only the DiscoveryOS files are added");
+            add_overlay(new_root, o, say)?;
+        }
         Work::Update(o) => {
             say("Downloading and installing updates");
             let code = in_stage_watched(&stage, &["pacman", "-Sy", "--noconfirm", "--needed", "archlinux-keyring"], Watch::Refresh)?;
@@ -1062,39 +1139,7 @@ fn build_stage(l: &Layout, plan: &Plan, id: &str, new_root: &Path, say: &mut dyn
                      Running 'discovery update --ask' lets you answer its questions yourself."
                 );
             }
-            if let Some(tar) = &o.overlay {
-                say("Adding the DiscoveryOS files you supplied");
-                // The unlock screens name this computer's keyboard layout (drawn by
-                // the installer); the upgrade file only has the default label.
-                let labels = keyboard_labels(new_root);
-                util::run_ok(&["tar", "--no-same-owner", "-xf", util::path_str(tar), "-C", util::path_str(new_root)])?;
-                for (path, bytes) in labels {
-                    let _ = fs::write(path, bytes);
-                }
-                // Then drawn afresh from the layout the unlock screen really
-                // types with (build 5.15), which also covers designs that are
-                // new in this build and a label that had fallen behind.
-                let drawer = new_root.join("usr/bin/discovery-installer");
-                if drawer.exists() {
-                    match util::run(&[util::path_str(&drawer), "--keyboard-labels", util::path_str(new_root)]) {
-                        Ok(o) if o.code == 0 => util::log(&format!("unlock screens: {}", o.out.trim())),
-                        Ok(o) => util::log(&format!("unlock screens: the keyboard label could not be redrawn: {}", o.err.trim())),
-                        Err(e) => util::log(&format!("unlock screens: the keyboard label could not be redrawn: {e}")),
-                    }
-                }
-                // Files earlier builds had and this one no longer does (an overlay
-                // only adds). Only Discovery's own files under /usr are listed.
-                remove_obsolete(new_root);
-                // Settings that live in files Arch packages own (and the icon picker),
-                // as the package manager's hook would have set them.
-                let defaults = new_root.join("usr/lib/discovery/bin/apply-defaults");
-                if defaults.exists() {
-                    let _ = util::run_env(&["bash", util::path_str(&defaults)], &[("DISCOVERY_ROOT", util::path_str(new_root))], None);
-                }
-                // pacman's own hook may have built the startup image already, before
-                // these files (unlock screens, startup hooks) were in place.
-                let _ = fs::remove_file(new_root.join(UKI_IN_ROOT));
-            }
+            add_overlay(new_root, o, say)?;
         }
         Work::Remove(pkgs) => {
             if !pkgs.is_empty() {
@@ -1634,6 +1679,16 @@ mod tests {
         assert_eq!(note_switch_failure(&l, a, "x"), 1);
         clear_switch_failures(&l);
         assert_eq!(switch_set_aside(&l), None);
+    }
+
+    #[test]
+    fn the_package_list_download_is_seen_to_move() {
+        let (f0, d0) = refresh_words(0, 2);
+        assert_eq!(d0, "downloading the package list");
+        let (f1, d1) = refresh_words(4_500_000, 20);
+        assert!(f1 > f0 && d1.contains("so far") && !d1.contains("minutes"), "{d1}");
+        let (f2, d2) = refresh_words(40_000_000, 200);
+        assert!(f2 > f1 && f2 <= 0.05 + 1e-9 && d2.contains("several minutes"), "{d2}");
     }
 
     #[test]

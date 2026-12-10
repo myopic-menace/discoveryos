@@ -338,5 +338,18 @@ check "an update by hand leaves a waiting newer build alone, and says so" '"$BIN
 "$BIN" update --cancel > /dev/null
 check "and it can still be dropped" '[ -z "$(staged)" ] && [ ! -d "$T/top/@sys/$U" ]'
 
+echo "19. An upgrade on a day the package archive does not answer"
+mkdir -p "$T/ov/usr/share/discovery"; echo '{"version": "99.2", "changes": ["x"]}' > "$T/ov/usr/share/discovery/release.json"
+tar -cf "$T/ov.tar" -C "$T/ov" usr
+RUNNING="$T/top/@sys/$DISCOVERY_BOOTED"
+sleep 1
+check "without the archive an upgrade cannot bring packages" '! DISCOVERY_ARCHIVE="file://$T/no-archive" "$BIN" update --add "$T/ov.tar" > "$T/out19a" 2>&1 && [ -z "$(staged)" ]'
+sleep 1
+check "with --files-only it is prepared all the same" 'DISCOVERY_ARCHIVE="file://$T/no-archive" "$BIN" update --add "$T/ov.tar" --files-only > "$T/out19" 2>&1 && [ -n "$(staged)" ]'
+F=$(staged)
+check "it carries the new build" 'grep -q 99.2 "$T/top/@sys/$F/usr/share/discovery/release.json" && [ -f "$E/discovery-$F.efi.staged" ]'
+check "its packages and their date are the running version's" 'cmp -s "$RUNNING/usr/lib/release" "$T/top/@sys/$F/usr/lib/release" && cmp -s "$RUNNING/etc/discovery/pin" "$T/top/@sys/$F/etc/discovery/pin"'
+"$BIN" update --cancel > /dev/null
+
 echo
 echo "All $pass checks passed."

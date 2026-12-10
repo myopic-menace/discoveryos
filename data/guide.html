@@ -244,8 +244,11 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.64, December 10, 2026. Covers builds 5.64 (the last 20
-app icons that sat on a square or a disc are redrawn as the thing
+<p><em>Version 5.66, December 10, 2026. Covers builds 5.66 (an upgrade
+that is ready can no longer be lost before the restart: it offers the
+restart itself, a second upgrade or check leaves it alone, and it no
+longer waits on Arch's package server when that is slow), 5.64 (the last
+20 app icons that sat on a square or a disc are redrawn as the thing
 itself), 5.63 (the offline library keeps itself up to date, and Local AI
 can look things up in it), 5.62 (a new computer sets itself up without
 help: Android apps install again, what couldn't be set up is tried again
@@ -660,6 +663,65 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-566">What's new in build 5.66</h2>
+<p>An upgrade that finished could be lost again before the restart, and
+a slow day at Arch's package server made it look stuck. Nothing new to
+learn.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>Where it shows</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>The upgrade offers the restart</strong></td>
+<td>When the new build is ready, the terminal window asks "Restart now
+to start build …? [Y/n]". Enter restarts; <strong>n</strong> leaves it
+for your next restart. <code>discovery upgrade --restart</code> restarts
+without asking (<a
+href="#65-moving-an-installed-computer-to-a-newer-build">6.5</a>)</td>
+</tr>
+<tr class="even">
+<td><strong>A build that is ready stays ready</strong></td>
+<td>Pressing <strong>Upgrade now</strong> or running
+<code>discovery upgrade</code> a second time used to start over and
+throw the finished build away. Now it says "Build … is already prepared"
+and offers the restart</td>
+</tr>
+<tr class="odd">
+<td><strong>Ground Control from an older build is brought up to
+date</strong></td>
+<td>Ground Control before 5.56 went on saying "You're up to date" after
+an upgrade finished in the terminal, and its <strong>Check for
+updates</strong> button replaced the new build with a plain update, so
+the restart brought the old build again. The upgrade now opens such a
+Ground Control afresh on Updates, where it shows "An update is ready"
+and <strong>Restart now</strong></td>
+</tr>
+<tr class="even">
+<td><strong>No waiting on Arch's package server</strong></td>
+<td>Arch's dated package archive has slow days: its package list took
+six minutes to arrive, with the bar standing still at 8%. The upgrade
+now tries it for a few seconds first. If it is slow or silent, the new
+build is added straight away with the packages you have, and says whose
+server it is. Arch's own package updates follow with the weekly
+update</td>
+</tr>
+<tr class="odd">
+<td><strong>"Not online" only when you are</strong></td>
+<td>One slow answer from that server used to stop the upgrade with "not
+online". It is now asked again for a minute, and the upgrade goes ahead
+without it if it stays silent</td>
+</tr>
+<tr class="even">
+<td><strong>A bar that moves</strong></td>
+<td>While the package list downloads, the bar says how much has arrived
+and, after half a minute, that the wait is expected</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-564">What's new in build 5.64</h2>
 <p>The 20 remaining app icons that sat on a square or a disc are redrawn
 as the thing itself, in Starlight and Nebula. With 5.61's 27, no
@@ -5010,6 +5072,16 @@ and deletes the download when it's done.
 › Check for updates</strong> spots a newer upgrade file in Downloads
 (from 5.37 also a newer build on GitHub) and offers <strong>Upgrade
 now</strong>, which runs the same command in a terminal window.</p>
+<p>From 5.66 the upgrade ends by asking "Restart now to start build …?
+[Y/n]": press Enter to restart, or <strong>n</strong> to carry on and
+restart later (<code>discovery upgrade --restart</code> restarts without
+asking). Once a build is ready there is nothing more to do in Updates:
+running the upgrade again says "Build … is already prepared" and offers
+the restart. If Arch's package server is slow or not answering, the
+upgrade says so and adds the new build without it; Arch's own package
+updates follow with the weekly update
+(<code>discovery update --add FILE --files-only</code> is what it
+runs).</p>
 <p>If an update is already waiting for a restart (the weekly one, or an
 upgrade you have not restarted into yet), the upgrade takes its place
 from 5.56: no restart is needed in between. Only a reset or an undo you

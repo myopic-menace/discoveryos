@@ -74,6 +74,7 @@ Updates:
   discovery update --ask         Let the package manager ask its questions
   discovery update --cancel      Throw away an update that is waiting for a restart
   discovery update --add FILE    Also unpack a newer set of DiscoveryOS files
+  discovery update --add FILE --files-only   The same, leaving the packages as they are
   discovery hotspot-updates on|off   Let background updates use a phone hotspot (off at first)
   discovery weekly-updates on|off    Prepare an update by itself each week (on at first)
 

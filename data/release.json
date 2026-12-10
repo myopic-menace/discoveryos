@@ -1,6 +1,16 @@
 {
-  "version": "5.64",
+  "version": "5.66",
   "history": [
+    {
+      "version": "5.66",
+      "date": "2026-12-10",
+      "changes": [
+        "An upgrade that is ready can no longer be lost before the restart. The upgrade offers the restart itself when it is done, and pressing Upgrade now a second time says the build is already prepared instead of starting over",
+        "On computers with an older build, Ground Control went on saying You're up to date after an upgrade finished, and its Check for updates button then replaced the new build, so the restart brought the old one again. The upgrade now opens Ground Control afresh, where it shows the update is ready",
+        "Upgrades no longer wait on Arch's package server. When it is slow or not answering, the new build is added straight away with the packages you have, and Arch's own updates follow with the weekly update. Before, the bar stood at 8% for minutes, or the upgrade stopped with not online",
+        "While the package list downloads, the bar moves and says how much has arrived"
+      ]
+    },
     {
       "version": "5.64",
       "date": "2026-12-10",
