@@ -948,6 +948,24 @@ fn parse_hid_uevent(text: &str) -> Option<Nameless> {
     Some(Nameless { name, address })
 }
 
+/// Whether a Logitech mouse, keyboard or receiver is connected right now
+/// (over USB or Bluetooth), or a Bluetooth mouse that arrived without its
+/// ids. The same devices the udev rule 92-discovery-mice.rules reacts to.
+pub fn logitech_connected() -> bool {
+    logitech_in(Path::new("/sys/class/hidraw"))
+}
+
+fn logitech_in(hidraw: &Path) -> bool {
+    // When the list cannot be read, act as before.
+    let Ok(rd) = std::fs::read_dir(hidraw) else { return true };
+    rd.flatten().any(|e| {
+        let Some(text) = util::read_opt(&e.path().join("device/uevent")) else { return false };
+        // HID_ID=BUS:VENDOR:PRODUCT, each in capitals, the vendor eight digits long.
+        let vendor = text.lines().find_map(|l| l.strip_prefix("HID_ID=")).and_then(|id| id.split(':').nth(1).map(|v| v.trim().to_uppercase()));
+        vendor.as_deref() == Some("0000046D") || parse_hid_uevent(&text).is_some()
+    })
+}
+
 /// Bluetooth mice connected now without their ids.
 pub fn nameless_bluetooth() -> Vec<Nameless> {
     let mut out: Vec<Nameless> = Vec::new();
@@ -1272,6 +1290,29 @@ pub fn conf_path(home: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_connected_logitech_device_is_seen_without_asking_anything() {
+        let d = std::env::temp_dir().join(format!("discovery-hidraw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let put = |name: &str, uevent: &str| {
+            std::fs::create_dir_all(d.join(name).join("device")).unwrap();
+            std::fs::write(d.join(name).join("device/uevent"), uevent).unwrap();
+        };
+        put("hidraw0", "DRIVER=hid-generic\nHID_ID=0018:000093A:00000274\nHID_NAME=PIXA3854:00 093A:0274\n");
+        put("hidraw1", "HID_ID=0003:00003384:00000001\nHID_NAME=System76 Launch Configurable Keyboard\n");
+        assert!(!logitech_in(&d), "a touchpad and another maker's keyboard");
+        put("hidraw2", "HID_ID=0003:0000046D:0000C52B\nHID_NAME=Logitech USB Receiver\n");
+        assert!(logitech_in(&d), "a Unifying receiver");
+        std::fs::remove_dir_all(d.join("hidraw2")).unwrap();
+        put("hidraw3", "HID_ID=0005:0000046D:0000B034\nHID_NAME=MX Master 3S\n");
+        assert!(logitech_in(&d), "a Bluetooth mouse");
+        std::fs::remove_dir_all(d.join("hidraw3")).unwrap();
+        put("hidraw4", "HID_ID=0005:00000000:00000000\nHID_NAME=MX Master 3S\nHID_UNIQ=aa:bb:cc:dd:ee:ff\n");
+        assert!(logitech_in(&d), "a Bluetooth mouse that arrived without its ids");
+        assert!(logitech_in(&d.join("missing")), "when it cannot be read, as before");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_start_over_a_moment_ago_counts_for_what_was_connected_before_it() {
         let note = std::env::temp_dir().join(format!("discovery-solaar-note-{}", std::process::id()));

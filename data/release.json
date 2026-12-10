@@ -1,6 +1,14 @@
 {
-  "version": "5.50",
+  "version": "5.51",
   "history": [
+    {
+      "version": "5.51",
+      "date": "2026-12-10",
+      "changes": [
+        "Once your apps are set up, waking from sleep, changing Wi-Fi or docking no longer starts the set-up job to find nothing to do",
+        "After waking, Solaar is only started over when a Logitech mouse or receiver is connected"
+      ]
+    },
     {
       "version": "5.50",
       "date": "2026-12-10",

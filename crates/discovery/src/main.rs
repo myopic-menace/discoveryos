@@ -4847,6 +4847,13 @@ fn mouse_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 Some(secs) => {
                     let seen = std::time::SystemTime::now();
                     std::thread::sleep(Duration::from_secs(secs.min(30)));
+                    // After every wake from sleep this runs on every computer. With
+                    // no Logitech mouse or receiver connected there is nothing for
+                    // Solaar to pick up again, so it is not started over for nothing
+                    // (5.51); one that connects later starts this again by itself.
+                    if !mouse::logitech_connected() {
+                        return Ok(0);
+                    }
                     Some(seen)
                 }
                 None => None,

@@ -101,6 +101,35 @@ check "the charger rule also starts app updates" 'grep -q "ATTR{online}==\"1\".*
 # shellcheck disable=SC2016
 check "idle power never touches USB, USB4/Thunderbolt, storage, network, graphics, sound, PCIe bridges or the management engine" 'grep -q "ATTR{class}==\"0x01\*|0x02\*|0x03\*|0x04\*|0x0604\*|0x0780\*|0x0c03\*|0x0c0a\*\", GOTO=\"discovery_pci_pm_end\"" iso/airootfs/usr/lib/udev/rules.d/91-discovery-pci-pm.rules'
 check "the setup timer has no fixed wake-up at startup and is stopped by the run" '! grep -q OnBootSec iso/airootfs/usr/lib/systemd/system/discovery-setup.timer && grep -q "stop\", \"discovery-setup.timer\"" crates/discovery/src/main.rs'
+# 5.50: the network hook starts the set-up job only while there is work left.
+NH=iso/airootfs/usr/lib/NetworkManager/dispatcher.d/50-discovery-setup
+NR="$T/nm-root"; mkdir -p "$NR/var/lib/discovery" "$NR/etc/discovery" "$NR/run/discovery"
+: > "$NR/var/lib/discovery/setup-queue.json"; : > "$NR/etc/discovery/version"
+printf '#!/bin/sh\n[ "$1" = is-active ] && exit 3\necho "$*" >> "%s/systemctl.log"\n' "$T" > "$B/systemctl"; chmod 755 "$B/systemctl"
+nmhook() { rm -f "$T/systemctl.log"; DISCOVERY_ROOT="$NR" PATH="$B:$PATH" sh "$NH" wlan0 "$1"; }
+nmhook up
+check "getting online starts the app set-up when it has not run since startup" 'grep -q "^start --no-block discovery-setup.timer discovery-setup.service" "$T/systemctl.log"'
+printf '{"state":"waiting","current":"","done":3,"total":5,"failed":[],"deferred":[],"detail":""}' > "$NR/run/discovery/setup-status.json"; nmhook up
+check "and while apps are still waiting" '[ -s "$T/systemctl.log" ]'
+printf '{"state":"done","current":"","done":5,"total":5,"failed":[],"deferred":[],"detail":""}' > "$NR/run/discovery/setup-status.json"; nmhook up
+check "once everything is set up, waking or changing Wi-Fi starts nothing" '[ ! -e "$T/systemctl.log" ]'
+printf '{"state":"attention","current":"","done":4,"total":5,"failed":["x"],"deferred":[],"detail":""}' > "$NR/run/discovery/setup-status.json"; nmhook connectivity-change
+check "nor when what is left needs a person" '[ ! -e "$T/systemctl.log" ]'
+rm -f "$B/systemctl"
+check "the note the hook reads is written the way it expects" 'grep -q "serde_json::to_string(self)" crates/discovery-core/src/setup.rs && grep -q "setup-status.json" crates/discovery-core/src/setup.rs'
+# 5.51: after waking, accounts are only asked to start Solaar over when a Logitech device is connected.
+MA=iso/airootfs/usr/lib/discovery/bin/mice-after-sleep
+HR="$T/hidraw"; mkdir -p "$HR/hidraw0/device" "$T/run-user/0"
+printf 'DRIVER=hid-generic\nHID_ID=0018:0000093A:00000274\nHID_NAME=PIXA3854:00 093A:0274\n' > "$HR/hidraw0/device/uevent"
+printf '#!/bin/sh\necho "$*" >> "%s/systemctl.log"\n' "$T" > "$B/systemctl"; chmod 755 "$B/systemctl"
+woke() { rm -f "$T/systemctl.log"; DISCOVERY_HIDRAW="$HR" DISCOVERY_RUN_USER="$T/run-user" PATH="$B:$PATH" sh "$MA"; }
+woke
+check "waking with no Logitech mouse or receiver asks no account anything" '[ ! -e "$T/systemctl.log" ]'
+mkdir -p "$HR/hidraw1/device"; printf 'HID_ID=0003:0000046D:0000C52B\nHID_NAME=Logitech USB Receiver\n' > "$HR/hidraw1/device/uevent"; woke
+check "with a receiver connected, each account starts Solaar over" 'grep -q -- "--user --machine=root@ --no-block start discovery-mice.service" "$T/systemctl.log"'
+printf 'HID_ID=0005:00000000:00000000\nHID_NAME=MX Master 3S\n' > "$HR/hidraw1/device/uevent"; woke
+check "also for a Bluetooth mouse that arrived without its ids" '[ -s "$T/systemctl.log" ]'
+rm -f "$B/systemctl"
 # 5.34: user.slice is frozen while sleep hooks run, so a hook that waits on an
 # account (runuser, su, systemctl --user) holds the desktop frozen after waking.
 check "no sleep hook talks to a frozen account" '! grep -lE "runuser|(^|[^a-z])su |systemctl[^#]*--user|--machine" iso/airootfs/usr/lib/systemd/system-sleep/* && for h in iso/airootfs/usr/lib/systemd/system-sleep/*; do sh -n "$h" || exit 1; done'

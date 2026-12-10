@@ -2,15 +2,27 @@
 # DiscoveryOS (5.44): start setting up the picked apps the moment the
 # computer gets online, instead of waiting for the next 10-minute try.
 # Does nothing once everything is set up (the list is gone or finished).
+# (R is only set when this script is tested.)
+R="${DISCOVERY_ROOT:-}"
 case "$2" in
     up|connectivity-change) ;;
     *) exit 0 ;;
 esac
-[ -f /var/lib/discovery/setup-queue.json ] || exit 0
-[ -f /etc/discovery/version ] || exit 0
+[ -f "$R/var/lib/discovery/setup-queue.json" ] || exit 0
+[ -f "$R/etc/discovery/version" ] || exit 0
 if [ "$2" = connectivity-change ] && [ "${CONNECTIVITY_STATE:-FULL}" != FULL ]; then
     exit 0
 fi
+# Finished, or what is left needs a person (5.50): nothing to start. The
+# list stays on the computer for good, so until now every wake from sleep
+# and every change of Wi-Fi started the set-up job to find nothing to do.
+# The note is from this start of the computer; adding apps starts the job
+# itself, and the note then says there is work again.
+st=""
+[ -r "$R/run/discovery/setup-status.json" ] && read -r st < "$R/run/discovery/setup-status.json"
+case "$st" in
+    *'"state":"done"'* | *'"state":"attention"'*) exit 0 ;;
+esac
 systemctl is-active --quiet discovery-setup.service && exit 0
 systemctl start --no-block discovery-setup.timer discovery-setup.service
 exit 0

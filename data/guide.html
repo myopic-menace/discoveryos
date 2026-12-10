@@ -244,7 +244,8 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.50, December 10, 2026. Covers builds 5.50 (third polish
+<p><em>Version 5.51, December 10, 2026. Covers builds 5.51 (fourth
+polish pass: less work after every wake from sleep), 5.50 (third polish
 pass: a download that drops or stalls carries on from where it stopped,
 for upgrades, the offline library, Dictation and the Android app stores;
 reports to send land in one folder; small faults in Report a bug,
@@ -631,6 +632,36 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-551">What's new in build 5.51</h2>
+<p>The fourth polish pass, a small one: two jobs that ran after every
+wake from sleep without anything to do. No new features and nothing to
+set.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>App set-up stays quiet once it is done</strong></td>
+<td>Since 5.44 the set-up of your picked apps starts the moment the
+computer gets online. The list of apps stays on the computer for good,
+so every wake from sleep, every change of Wi-Fi and every docking
+started that job again, only for it to find nothing left to do. It now
+starts only while apps are still waiting</td>
+</tr>
+<tr class="even">
+<td><strong>Solaar isn't started over for nothing</strong></td>
+<td>After every wake, Solaar (the program behind the extra buttons of
+Logitech mice) was stopped and started again, also on a laptop with no
+Logitech mouse or receiver connected: a second or two of work right
+after waking. Now that only happens when one is connected. A mouse that
+connects later starts it over by itself, as before</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-550">What's new in build 5.50</h2>
 <p>The third polish pass. No new features and nothing to set.</p>
 <table>
@@ -5984,7 +6015,8 @@ If buttons ever stop anyway, press <strong>Reconnect mice</strong> on
 the page, or run <code>discovery mouse restart</code>. When one mouse is
 noticed more than once within a few seconds (Bluetooth does that, and so
 does waking from sleep), Solaar is started over once, not each time
-(5.49).</p>
+(5.49). After waking with no Logitech mouse or receiver connected it is
+left alone (5.51).</p>
 <p><strong>A Bluetooth mouse missing from Solaar</strong> (since 5.29):
 a Bluetooth bug can hand a mouse over without its maker's ids on its
 first connection after pairing, so Solaar skips it. Discovery reconnects
@@ -7079,6 +7111,12 @@ laptop:</strong></p>
 <ul>
 <li>The lock button with sign-in once (5.2), read-only system files and
 dev boxes (5), AppArmor (5.1), the recovery menu and Flathub (4.2).</li>
+</ul>
+<p><strong>Build 5.51, tested in the workspace only:</strong></p>
+<ul>
+<li>The network hook was run with pretend status notes; the Logitech
+check with made-up device lists. Neither has been watched on a real wake
+from sleep yet.</li>
 </ul>
 <p><strong>Build 5.50, tested in the workspace only:</strong></p>
 <ul>

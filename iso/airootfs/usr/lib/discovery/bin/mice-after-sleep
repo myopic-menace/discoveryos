@@ -2,7 +2,24 @@
 # Discovery OS (5.34): start Solaar over in each signed-in account after the
 # computer woke up. Run a few seconds after waking by the sleep hook
 # /usr/lib/systemd/system-sleep/discovery-mice-wake, once the desktop is back.
-for d in /run/user/*; do
+# (The two settings below are only set when this script is tested.)
+HIDRAW="${DISCOVERY_HIDRAW:-/sys/class/hidraw}"
+RUN_USER="${DISCOVERY_RUN_USER:-/run/user}"
+# Only when a Logitech mouse, keyboard or receiver is connected (5.51), or a
+# Bluetooth mouse that arrived without its ids: otherwise there is nothing
+# for Solaar to pick up again, and no account needs to be asked. A mouse
+# that connects later starts Solaar over through its own rule.
+found=0
+for u in "$HIDRAW"/*/device/uevent; do
+    [ -r "$u" ] || continue
+    while IFS= read -r line; do
+        case "$line" in
+            HID_ID=*:0000046[Dd]:* | HID_ID=0005:00000000:00000000) found=1 ;;
+        esac
+    done < "$u"
+done
+[ "$found" = 1 ] || exit 0
+for d in "$RUN_USER"/*; do
     [ -d "$d" ] || continue
     uid="${d##*/}"
     user="$(id -nu "$uid" 2>/dev/null)" || continue
