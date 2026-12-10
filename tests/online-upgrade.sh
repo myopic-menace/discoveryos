@@ -106,5 +106,40 @@ check "and removes it afterwards" '[ -z "$(ls "$T/home/Downloads")" ]'
 DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" run --online
 check "--online alone stops with a plain message" '[ "$r" = 1 ] && grep -q "could not be reached" "$T/out.log"'
 
+echo "7. A download that drops half-way carries on"
+# A pretend server that hangs up in the middle of the upgrade file each time
+# it is asked from the start, and can carry on from the middle when asked to.
+port2=$((port + 1))
+python3 -I - "$T/www/$name" "$port2" "$T/asked.log" >/dev/null 2>&1 <<'PY' &
+import http.server, sys
+data, port, log = open(sys.argv[1], "rb").read(), int(sys.argv[2]), sys.argv[3]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        rng = self.headers.get("Range")
+        open(log, "a").write((rng or "from the start") + "\n")
+        start = int(rng.split("=")[1].split("-")[0]) if rng else 0
+        part = data[start:]
+        self.send_response(206 if rng else 200)
+        if rng:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, len(data) - 1, len(data)))
+        self.send_header("Content-Length", str(len(part)))
+        self.end_headers()
+        # From the start: half of it, then the line goes dead.
+        self.wfile.write(part if rng else part[: len(part) // 2])
+    def log_message(self, *a):
+        pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+PY
+srv2=$!
+trap '[ -z "$srv" ] || kill "$srv" 2>/dev/null; kill "$srv2" 2>/dev/null; rm -rf "$T"' EXIT
+for _ in $(seq 50); do curl -s -o /dev/null -r 0-0 "http://127.0.0.1:$port2/x" && break; sleep 0.1; done
+: > "$T/asked.log"
+api 1; cp "$T/sig-good" "$T/www/SHA256SUMS.minisig"
+sed -i "s#http://127.0.0.1:$port/$name#http://127.0.0.1:$port2/$name#" "$T/www/latest"
+rm -f "$T/home/Downloads/"*
+run --online --yes
+check "the upgrade still goes in" 'grep -q "Signature and checksum are good" "$T/out.log" && grep -q "UPGRADE RAN --yes" "$T/ran.log"'
+check "by asking for the rest, not for all of it again" '[ "$(grep -c "from the start" "$T/asked.log")" = 1 ] && grep -q "^bytes=[1-9]" "$T/asked.log"'
+
 echo
 if [ "$fail" = 0 ]; then echo "All $pass checks passed."; else echo "$fail of $((pass + fail)) checks failed."; exit 1; fi

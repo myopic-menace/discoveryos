@@ -208,7 +208,13 @@ pub fn arm_layer(root: &Path) -> Option<String> {
 /// Copy and paste between Android and the desktop: Waydroid does it by
 /// itself when pyclip (and wl-clipboard) are installed.
 pub fn clipboard_on() -> bool {
-    Path::new("/usr/bin/wl-copy").exists() && util::run(&["pacman", "-Q", "python-pyclip"]).map(|o| o.code == 0).unwrap_or(false)
+    Path::new("/usr/bin/wl-copy").exists() && crate::pkg::installed("python-pyclip")
+}
+
+/// Whether Android is running right now. Waydroid is only asked (which
+/// starts Python, half a second) when one of its programs is there at all.
+pub fn running() -> bool {
+    may_be_running(Path::new("/proc")) && util::run(&["waydroid", "status"]).map(|o| o.out.contains("RUNNING") && o.out.contains("Session")).unwrap_or(false)
 }
 
 pub fn autostop(root: &Path) -> bool {

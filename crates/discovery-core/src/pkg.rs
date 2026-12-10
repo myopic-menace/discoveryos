@@ -30,6 +30,21 @@ pub fn db_lock() -> PathBuf {
     Path::new(PACMAN_DB).join("db.lck")
 }
 
+/// Whether a system package is installed, read from pacman's own list (one
+/// folder per package, named name-version-release) without starting pacman
+/// for it (5.50): asked each time Ground Control's Android page is drawn.
+pub fn installed_in(db: &Path, name: &str) -> bool {
+    let Ok(rd) = std::fs::read_dir(db.join("local")) else { return false };
+    // The name is what stands before the last two dashes.
+    rd.flatten().any(|e| e.file_name().to_string_lossy().rsplitn(3, '-').nth(2) == Some(name))
+}
+
+pub fn installed(name: &str) -> bool {
+    // The USB session keeps the list in pacman's usual place.
+    let db = [Path::new(PACMAN_DB), Path::new("/var/lib/pacman")].into_iter().find(|d| d.join("local").is_dir());
+    db.is_some_and(|d| installed_in(d, name))
+}
+
 /// True when pacman says its database is locked by someone else.
 pub fn is_lock_error(text: &str) -> bool {
     let t = text.to_lowercase();
@@ -137,6 +152,19 @@ pub fn run_tty(argv: &[&str]) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_packages_are_read_from_pacmans_list() {
+        let d = std::env::temp_dir().join(format!("discovery-pkgdb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for p in ["python-pyclip-0.7.0-5", "python-3.13.1-1", "wl-clipboard-1:2.2.1-2", "ALPM_DB_VERSION"] {
+            std::fs::create_dir_all(d.join("local").join(p)).unwrap();
+        }
+        assert!(installed_in(&d, "python-pyclip") && installed_in(&d, "python") && installed_in(&d, "wl-clipboard"));
+        assert!(!installed_in(&d, "python-py") && !installed_in(&d, "pyclip") && !installed_in(&d, "wl"));
+        assert!(!installed_in(&d.join("missing"), "python"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn lock_errors_are_recognised() {

@@ -314,5 +314,11 @@ check "snapshots are taken and read-only" '[ "$(ls $T/top/@home-history | wc -l)
 # history/restore work on /home paths; point a symlink-free copy at the scratch home
 check "history refuses paths outside home" '! "$BIN" history /etc/passwd 2>/dev/null'
 
+echo "17. Reports to send land in one folder"
+RH="$T/report-home"; mkdir -p "$RH"
+R=$(HOME="$RH" "$BIN" failed-update --report)
+check "the startup report goes to Downloads/discovery-reports, not loose in the home folder" '[ -f "$R" ] && [ "${R%/*}" = "$RH/Downloads/discovery-reports" ] && [ -z "$(find "$RH" -maxdepth 1 -type f)" ]'
+check "the list of fixes keeps every line inside the window" '[ "$("$BIN" fix | awk "length > 80" | wc -l)" = 0 ] && "$BIN" fix | grep -qx "  discovery fix usb-wait"'
+
 echo
 echo "All $pass checks passed."

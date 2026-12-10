@@ -1,6 +1,21 @@
 {
-  "version": "5.49",
+  "version": "5.50",
   "history": [
+    {
+      "version": "5.50",
+      "date": "2026-12-10",
+      "changes": [
+        "An upgrade download that drops half-way (a phone hotspot, a weak signal) carries on from where it stopped instead of failing, and a stalled one is taken up again by itself",
+        "The offline library keeps what it has downloaded when the connection stalls, instead of fetching hours of a big copy again",
+        "Dictation and the Android app stores carry on a dropped download the same way",
+        "Bug reports and the startup report after a failed update land in one folder, Downloads/discovery-reports, instead of loose in Downloads and the home folder",
+        "Report a bug no longer stops, or leaves part of a password showing, when a log line holds certain letters",
+        "A folder shared with Android that was deleted since can be taken out of the list",
+        "Ground Control's Android page opens without starting Android's helper programs, and its Show switches answer at once",
+        "An app-permission answer can no longer be written over by the tidy-up that runs when another app is installed",
+        "discovery fix lists each fix on its own lines; discovery pin-unlock says what it is for in the USB session"
+      ]
+    },
     {
       "version": "5.49",
       "date": "2026-12-10",

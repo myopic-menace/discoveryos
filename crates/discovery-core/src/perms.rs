@@ -158,6 +158,14 @@ fn store_path(home: &Path) -> PathBuf {
     home.join(".config/discovery/app-permissions.json")
 }
 
+/// Held while the answers are read, changed and saved, so that a tidy-up
+/// started by an app being installed and an answer given on the card at the
+/// same moment can't write over each other (5.50). Never waits long, and
+/// carries on without it rather than not opening an app.
+fn store_lock(home: &Path) -> Option<util::Lock> {
+    util::Lock::take_wait(&home.join(".local/state/discovery/app-permissions.lock"), 5).ok()
+}
+
 fn override_path(home: &Path, id: &str) -> PathBuf {
     home.join(".local/share/flatpak/overrides").join(id)
 }
@@ -643,6 +651,7 @@ pub struct Refresh {
 pub fn refresh(root: &Path, home: &Path) -> Result<Refresh> {
     let apps = installed(root, home);
     let mut r = Refresh::default();
+    let _lock = store_lock(home);
     let mut store = match load(home) {
         Some(s) => s,
         None => {
@@ -707,6 +716,7 @@ pub fn answer(root: &Path, home: &Path, id: &str, given: &[(Kind, bool)]) -> Res
         crate::bail!("{id} is not installed");
     };
     let w = wants(root, id, &meta);
+    let lock = store_lock(home);
     let mut store = load(home).unwrap_or_default();
     let a = store.apps.entry(id.to_string()).or_default();
     let camera_before = a.camera;
@@ -731,6 +741,7 @@ pub fn answer(root: &Path, home: &Path, id: &str, given: &[(Kind, bool)]) -> Res
     if write_mic_rules(home, &store)? {
         apply_sound_rules(home);
     }
+    drop(lock);
     let _ = refresh(root, home);
     Ok(())
 }

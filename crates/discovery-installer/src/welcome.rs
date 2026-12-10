@@ -1064,7 +1064,7 @@ impl AndroidUi {
             })
             .unwrap_or_default();
         AndroidUi {
-            running: util::run(&["waydroid", "status"]).map(|o| o.out.contains("RUNNING") && o.out.contains("Session")).unwrap_or(false),
+            running: a::running(),
             arm: a::arm_layer(root),
             clipboard: a::clipboard_on(),
             autostop: a::autostop(root),
@@ -1809,10 +1809,12 @@ impl Welcome {
             Msg::AndroidPick => return Task::perform(pick_path("A folder Android apps may open", true), Msg::AndroidPicked),
             Msg::AndroidRead(a) => self.android = a,
             Msg::AndroidShow(file, on) => {
+                // Only the list changes: the rest is not asked again (asking a
+                // running Android takes half a second, which the switch waited on).
                 if let Some(h) = home() {
                     let _ = discovery_core::android::set_shown(&h, &file, on);
+                    self.android.apps = discovery_core::android::launchers(&h, Path::new("/usr/share/applications"));
                 }
-                self.android = AndroidUi::read();
             }
             Msg::AndroidRun(args) => return self.run_admin(Page::Android, "Changing Android\u{2026} (it restarts, which takes a minute or two)", args),
             Msg::AndroidUser(what, arg) => {
@@ -2072,7 +2074,7 @@ impl Welcome {
             }
             Msg::BugOpen => {
                 if let Some(h) = home() {
-                    spawn("xdg-open", &[util::path_str(&discovery_core::bug::downloads(&h))]);
+                    spawn("xdg-open", &[util::path_str(&discovery_core::bug::reports_dir(&h))]);
                 }
             }
             Msg::Build(i) => self.build_open = if self.build_open == Some(i) { None } else { Some(i) },
@@ -4101,7 +4103,7 @@ impl Welcome {
     fn bug_section(&self) -> Element<'_, Msg> {
         let b = &self.bug;
         let mut col = Column::new().spacing(10);
-        col = col.push(small("Say what went wrong in one sentence. Discovery gathers the logs that match, removes your name, computer name, Wi-Fi names, addresses and serial numbers here on this computer, then the AI writes a short report. It is saved in Downloads, ready to drop into the Discovery project."));
+        col = col.push(small("Say what went wrong in one sentence. Discovery gathers the logs that match, removes your name, computer name, Wi-Fi names, addresses and serial numbers here on this computer, then the AI writes a short report. It is saved in Downloads, in the folder discovery-reports, ready to drop into the Discovery project."));
         let can = !b.busy && !b.input.trim().is_empty();
         col = col.push(
             iced::widget::text_input("The Wi-Fi drops after the laptop wakes up\u{2026}", &b.input).on_input(Msg::BugInput).on_submit(Msg::BugSend).padding(10).size(14.5).style(style::input),
@@ -4121,7 +4123,7 @@ impl Welcome {
                 if !summary.is_empty() {
                     done = done.push(answer_text(summary));
                 }
-                done = done.push(small(by.clone())).push(btn_q("Show in Downloads", Some(Msg::BugOpen)));
+                done = done.push(small(by.clone())).push(btn_q("Show the file", Some(Msg::BugOpen)));
                 col = col.push(container(done).padding([12, 14]).width(Length::Fill).style(card_style));
             }
             Some(Err(e)) => col = col.push(text(e.clone()).size(14).color(AMBER)),

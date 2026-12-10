@@ -111,7 +111,7 @@ pub fn sum_for(sums: &str, name: &str) -> Option<String> {
 fn fetch(url: &str, dest: &Path, progress: bool) -> Result<()> {
     let d = util::path_str(dest);
     let ok = if progress {
-        util::run_tty(&["curl", "-fL", "--retry", "3", "--progress-bar", "-o", d, url], &[])? == 0
+        fetch_carrying_on(url, dest)?
     } else {
         util::run(&["curl", "-fsSL", "--retry", "3", "--max-time", "60", "-o", d, url])?.code == 0
     };
@@ -119,6 +119,18 @@ fn fetch(url: &str, dest: &Path, progress: bool) -> Result<()> {
         crate::bail!("the download from GitHub stopped (internet connection?). Nothing was changed; try again");
     }
     Ok(())
+}
+
+/// The big download (5.50). A connection that drops half-way (a phone
+/// hotspot, a train) carries on from where it stopped instead of failing the
+/// upgrade; one that stalls for a minute is dropped and taken up again the
+/// same way.
+fn fetch_carrying_on(url: &str, dest: &Path) -> Result<bool> {
+    let d = util::path_str(dest);
+    let code = util::download_carrying_on(dest, 2, true, || {
+        util::run_tty(&["curl", "-fL", "-C", "-", "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60", "--progress-bar", "-o", d, url], &[])
+    })?;
+    Ok(code == 0)
 }
 
 /// Download release `l` into folder `work`, check its signature and

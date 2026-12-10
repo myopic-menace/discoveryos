@@ -407,6 +407,42 @@ fn read_full(f: &mut File, buf: &mut [u8]) -> io::Result<usize> {
     Ok(filled)
 }
 
+/// Keep a download going until the file is whole (5.50). `once` runs one
+/// `curl -C -` (which carries on from what `dest` already holds) and gives
+/// its exit code; this runs it again, after `pause_secs`, for as long as each
+/// run brings more of the file, and stops after two runs in a row that
+/// brought nothing (offline: say so soon). curl's own --retry is not used
+/// for this: it throws away what the run had fetched and starts that over.
+/// 22 (the server said no) and 33/36 (it cannot carry on from the middle):
+/// with `restart_ok`, the part is dropped and fetched once from the start;
+/// otherwise the part is kept and the code given back.
+/// Returns 0 when the file is whole, else curl's last exit code.
+pub fn download_carrying_on(dest: &Path, pause_secs: u64, restart_ok: bool, mut once: impl FnMut() -> Result<i32>) -> Result<i32> {
+    let size = || fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+    let (mut idle, mut from_start, mut last) = (0, false, 0);
+    for _ in 0..50 {
+        let before = size();
+        last = once()?;
+        if last == 0 {
+            return Ok(0);
+        }
+        if matches!(last, 22 | 33 | 36) {
+            if !restart_ok || before == 0 || from_start {
+                return Ok(last);
+            }
+            let _ = fs::remove_file(dest);
+            from_start = true;
+            continue;
+        }
+        idle = if size() > before { 0 } else { idle + 1 };
+        if idle >= 2 {
+            return Ok(last);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(pause_secs));
+    }
+    Ok(last)
+}
+
 /// Free bytes available to root on the filesystem holding `path`.
 pub fn free_bytes(path: &Path) -> Result<u64> {
     let c = CString::new(path.as_os_str().as_bytes()).map_err(|_| Error("bad path".into()))?;
@@ -508,6 +544,44 @@ pub fn join(base: &Path, rel: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_carries_on_until_it_is_whole() {
+        let f = std::env::temp_dir().join(format!("discovery-dl-{}", std::process::id()));
+        let _ = fs::remove_file(&f);
+        let add = |n: usize| {
+            use std::io::Write;
+            fs::OpenOptions::new().create(true).append(true).open(&f).unwrap().write_all(&vec![7u8; n]).unwrap();
+        };
+        // Three runs that each bring some, then the rest: four runs, whole file.
+        let mut runs = 0;
+        let code = download_carrying_on(&f, 0, false, || {
+            runs += 1;
+            add(10);
+            Ok(if runs < 4 { 18 } else { 0 })
+        })
+        .unwrap();
+        assert_eq!((code, runs, fs::metadata(&f).unwrap().len()), (0, 4, 40));
+        // Offline: two runs that bring nothing, and that is the answer. The part stays.
+        let mut runs = 0;
+        assert_eq!(download_carrying_on(&f, 0, false, || { runs += 1; Ok(6) }).unwrap(), 6);
+        assert_eq!((runs, fs::metadata(&f).unwrap().len()), (2, 40));
+        // The server says no: a big part is kept (a mirror having a bad day)…
+        let mut runs = 0;
+        assert_eq!(download_carrying_on(&f, 0, false, || { runs += 1; Ok(22) }).unwrap(), 22);
+        assert!(runs == 1 && f.exists());
+        // …and where starting over is cheap, it is fetched once from the start.
+        let mut runs = 0;
+        let code = download_carrying_on(&f, 0, true, || {
+            runs += 1;
+            if runs == 1 { return Ok(33); }
+            add(5);
+            Ok(0)
+        })
+        .unwrap();
+        assert_eq!((code, runs, fs::metadata(&f).unwrap().len()), (0, 2, 5));
+        let _ = fs::remove_file(&f);
+    }
 
     #[test]
     fn room_left_is_what_df_says() {

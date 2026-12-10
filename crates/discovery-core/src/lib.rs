@@ -134,7 +134,7 @@ Extras:
 
 /// Shown in `discovery help` only when an AI is set up (claude::ai_set_up).
 pub const HELP_BUG: &str = "\
-  discovery bug \"WHAT WENT WRONG\"   Gather and clean the logs, have the AI write a report, save it in Downloads
+  discovery bug \"WHAT WENT WRONG\"   Gather and clean the logs, have the AI write a report, save it in Downloads/discovery-reports
   discovery bug --last           Add the command you just ran (and its exit status)
   discovery bug --screenshot     Add a screenshot (taken in 3 seconds; never sent to the AI)
   discovery bug --no-ai          Save the cleaned logs only; nothing goes online

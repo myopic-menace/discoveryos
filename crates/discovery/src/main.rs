@@ -2153,7 +2153,7 @@ fn ask_secret(prompt: &str) -> Result<String> {
 
 fn pin_unlock(l: &Layout, rest: &[String]) -> Result<u8> {
     let cl_path = Path::new("/etc/kernel/cmdline");
-    let cmdline = std::fs::read_to_string(cl_path)?;
+    let Ok(cmdline) = std::fs::read_to_string(cl_path) else { bail!("PIN unlock is for an installed DiscoveryOS (this system's startup settings were not found)") };
     let Some(device) = secure::locked_device(&cmdline) else { bail!("the drive of this computer is not locked, so there is nothing to unlock with a PIN") };
     let is_on = cmdline.contains("tpm2-device=auto");
     let on = match rest.first().map(|s| s.as_str()) {
@@ -3180,11 +3180,32 @@ fn firmware_ids() -> (String, String, String) {
 
 // ------------------------------------------------------------------ fixes
 
+/// Text folded at `width` letters a line, each line starting with `indent`.
+fn folded(text: &str, indent: &str, width: usize) -> String {
+    let (mut out, mut line) = (String::new(), String::new());
+    for w in text.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + w.chars().count() > width {
+            out.push_str(&format!("{indent}{line}\n"));
+            line.clear();
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(w);
+    }
+    if !line.is_empty() {
+        out.push_str(&format!("{indent}{line}\n"));
+    }
+    out
+}
+
 fn fix_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
     let Some(name) = rest.first().map(|s| s.as_str()) else {
         println!("Fixes for known problems ('discovery doctor' says when one applies):\n");
+        // Each on its own lines: the names differ in length and the
+        // explanations are long, so one line each ran off the window (5.50).
         for (n, what, _) in health::FIXES {
-            println!("  discovery fix {:<12} {}", n, what);
+            print!("  discovery fix {n}\n{}", folded(what, "      ", 72));
         }
         return Ok(0);
     };
@@ -3400,7 +3421,12 @@ fn android_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         Some(verb @ ("share" | "unshare")) => {
             let Some(folder) = rest.get(1) else { bail!("Which folder? For example: discovery android {verb} ~/Documents") };
             // Make the path whole before sudo, which keeps the folder we are in.
-            let abs = std::fs::canonicalize(folder).map_err(|_| util::Error(format!("{folder} is not a folder here")))?;
+            // A shared folder that was deleted since can still be taken out (5.50).
+            let abs = match std::fs::canonicalize(folder) {
+                Ok(p) => p,
+                Err(_) if verb == "unshare" => std::path::absolute(folder).map_err(|_| util::Error(format!("{folder} is not a folder here")))?,
+                Err(_) => bail!("{folder} is not a folder here"),
+            };
             let mut again: Vec<String> = vec!["android".into(), verb.into(), abs.to_string_lossy().to_string()];
             again.extend(rest.iter().skip(2).cloned());
             let _ = args;
@@ -3537,8 +3563,7 @@ fn android_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             }
             let since = root.join(android::IDLE_SINCE);
             // Asking Waydroid starts Python: only while one of its programs runs (5.46).
-            let running = android::may_be_running(Path::new("/proc"))
-                && util::run(&["waydroid", "status"]).map(|o| o.out.contains("RUNNING") && o.out.contains("Session")).unwrap_or(false);
+            let running = android::running();
             if !android::autostop(root) || !running {
                 let _ = std::fs::remove_file(&since);
                 return Ok(0);
@@ -4134,7 +4159,12 @@ fn rollback_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
         Some("--report") => {
             let file = match rest.get(1) {
                 Some(f) => PathBuf::from(f),
-                None => home_dir()?.join(format!("Discovery-startup-report-{}.txt", util::fmt_time(util::now_unix(), "%Y-%m-%d_%H-%M", true))),
+                // With the other reports to send, not loose in the home folder (5.50).
+                None => {
+                    let dir = discovery_core::bug::reports_dir(&home_dir()?);
+                    std::fs::create_dir_all(&dir)?;
+                    dir.join(format!("startup-report-{}.txt", util::fmt_time(util::now_unix(), "%Y-%m-%d_%H-%M", true)))
+                }
             };
             rollback_report(l, &file)?;
             println!("{}", file.display());
@@ -4643,7 +4673,7 @@ fn bug_cmd(rest: &[String]) -> Result<u8> {
             println!("{:02}  {}  {}{}", r.number, r.when, r.title, fixed);
         }
         if !l.is_empty() {
-            println!("\nReports are kept in {} (and copied to Downloads when made).", bug::bugs_dir(&home).display());
+            println!("\nReports are kept in {} (and copied to {} when made).", bug::bugs_dir(&home).display(), bug::reports_dir(&home).display());
         }
         return Ok(0);
     }

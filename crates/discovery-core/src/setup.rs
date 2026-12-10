@@ -223,11 +223,24 @@ fn zim(what: &str, q: &Queue) -> Result<()> {
         }
     }
     // -C - carries on where an earlier try stopped, so big copies are never started over.
-    // A download that stalls for five minutes stops (and is tried again later).
+    // A download that stalls for five minutes stops and is taken up again from
+    // where it was. (Until 5.50 curl's own --retry did that, which throws away
+    // everything the run had fetched: hours of a big copy on a slow line.)
     let total = remote_size(&url);
-    download_watched(&["curl", "-fsSL", "--retry", "5", "--retry-delay", "20", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "300", "-C", "-", "-o", util::path_str(&part), &url], &part, total)
-        .ctx(format!("{file} could not be downloaded"))?;
     let done = folder.join(&file);
+    // All of it is here already (stopped just before it was given its name).
+    let whole = total.is_some_and(|t| t > 0 && std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0) == t);
+    if !whole {
+        let mut said = String::new();
+        let code = util::download_carrying_on(&part, 20, false, || {
+            let (code, err) = download_watched(&["curl", "-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "300", "-C", "-", "-o", util::path_str(&part), &url], &part, total)?;
+            said = err;
+            Ok(code)
+        })?;
+        if code != 0 {
+            return Err(format!("{file} could not be downloaded: 'curl' failed (exit {code}): {said}").into());
+        }
+    }
     std::fs::rename(&part, &done)?;
     give(&done, &q.user);
     Ok(())
@@ -235,7 +248,7 @@ fn zim(what: &str, q: &Queue) -> Result<()> {
 
 /// Run a download, telling Ground Control how far along the file is every
 /// few seconds (5.44), so a big download never looks stuck.
-fn download_watched(argv: &[&str], file: &Path, total: Option<u64>) -> Result<()> {
+fn download_watched(argv: &[&str], file: &Path, total: Option<u64>) -> Result<(i32, String)> {
     use std::process::{Command, Stdio};
     util::log(&format!("run (watched): {}", argv.join(" ")));
     let mut child = Command::new(argv[0]).args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().ctx(format!("could not start '{}'", argv[0]))?;
@@ -252,14 +265,30 @@ fn download_watched(argv: &[&str], file: &Path, total: Option<u64>) -> Result<()
     };
     report_detail("");
     if status.success() {
-        return Ok(());
+        return Ok((0, String::new()));
     }
     let mut err = String::new();
     if let Some(mut e) = child.stderr.take() {
         use std::io::Read;
         let _ = e.read_to_string(&mut err);
     }
-    Err(format!("'{}' failed (exit {}): {}", argv[0], status.code().unwrap_or(-1), err.trim().lines().last().unwrap_or("")).into())
+    Ok((status.code().unwrap_or(-1), err.trim().lines().last().unwrap_or("").to_string()))
+}
+
+/// One file from the web. A connection that drops carries on from where it
+/// stopped instead of failing the whole app (5.50); a stalled one is dropped
+/// after two minutes and taken up again the same way.
+fn fetch_file(url: &str, dest: &Path) -> Result<()> {
+    let mut said = String::new();
+    let code = util::download_carrying_on(dest, 5, true, || {
+        let o = util::run(&["curl", "-fsSL", "-C", "-", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "120", "-o", util::path_str(dest), url])?;
+        said = o.err.trim().lines().last().unwrap_or("").to_string();
+        Ok(o.code)
+    })?;
+    if code != 0 {
+        return Err(format!("'curl' failed (exit {code}): {said}").into());
+    }
+    Ok(())
 }
 
 /// Room left free after an offline copy is downloaded.
@@ -384,7 +413,7 @@ fn handy(q: &Queue) -> Result<()> {
             .ok_or_else(|| util::Error("Handy's newest release has no AppImage for this computer".into()))?
             .to_string();
         let image = work.join("Handy.AppImage");
-        step(&["curl", "-fL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "120", "-o", util::path_str(&image), &url]).ctx("Handy could not be downloaded")?;
+        fetch_file(&url, &image).ctx("Handy could not be downloaded")?;
         util::run_ok(&["chmod", "755", util::path_str(&image)])?;
         // Unpack it, so it runs without FUSE. Unpacking means running the
         // downloaded file once, so that is done as the account with no rights
@@ -541,7 +570,9 @@ fn android_app(id: &str) -> Result<()> {
     let v: serde_json::Value = serde_json::from_str(&o.out).map_err(|_| util::Error(format!("F-Droid's answer about {id} could not be read")))?;
     let code = v["suggestedVersionCode"].as_u64().or_else(|| v["packages"][0]["versionCode"].as_u64()).ok_or_else(|| util::Error(format!("F-Droid has no version of {id}")))?;
     let part = dir.join(format!("{id}.apk.part"));
-    step(&["curl", "-fL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "120", "-o", util::path_str(&part), &format!("https://f-droid.org/repo/{id}_{code}.apk")]).ctx("an Android app store could not be downloaded")?;
+    // A part left by an earlier try may be of an older version: never carried on from.
+    let _ = std::fs::remove_file(&part);
+    fetch_file(&format!("https://f-droid.org/repo/{id}_{code}.apk"), &part).ctx("an Android app store could not be downloaded")?;
     std::fs::rename(&part, &apk)?;
     util::run_ok(&["chmod", "-R", "a+rX", ANDROID_PENDING])?;
     // At sign-in, wait for Android to be opened and put the app in.

@@ -129,7 +129,9 @@ pub fn clean(text: &str, p: &Private) -> String {
 /// (sk-...), "Bearer ..." tokens, and whatever follows password= / token= /
 /// "password " and the like.
 pub fn hide_secrets(line: &str) -> String {
-    let lower = line.to_lowercase();
+    // ASCII only: to_lowercase() can change how long a letter is ("İ", "K"),
+    // and the places found in it are used on the line itself.
+    let lower = line.to_ascii_lowercase();
     let mut cut: Vec<(usize, usize)> = Vec::new();
     let end_of = |from: usize| line[from..].find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == '&' || c == ';').map(|i| from + i).unwrap_or(line.len());
     for key in ["password=", "passwd=", "passphrase=", "token=", "secret=", "api_key=", "api-key=", "apikey=", "password ", "passphrase ", "bearer ", "x-api-key: ", "authorization: "] {
@@ -368,6 +370,12 @@ pub fn downloads(home: &Path) -> PathBuf {
     home.join("Downloads")
 }
 
+/// Where reports to send are put: Downloads/discovery-reports, easy to
+/// find, upload and delete afterwards (5.50; before, loose in Downloads).
+pub fn reports_dir(home: &Path) -> PathBuf {
+    downloads(home).join("discovery-reports")
+}
+
 /// The next report number (01, 02, ...).
 pub fn next_number(home: &Path) -> u32 {
     list(home).iter().map(|r| r.number).max().unwrap_or(0) + 1
@@ -447,7 +455,7 @@ pub fn make(home: &Path, sentence: &str, last: Option<(String, String)>, use_ai:
     fs::create_dir_all(&dir)?;
     let path = dir.join(&name);
     util::write_atomic(&path, text.as_bytes(), 0o600)?;
-    let dl = downloads(home);
+    let dl = reports_dir(home);
     let _ = fs::create_dir_all(&dl);
     let copy = dl.join(&name);
     // Private like the original: only the owner can read it.
@@ -520,6 +528,9 @@ mod tests {
         assert_eq!(hide_secrets(concat!("key sk-ant", "-api03-AAAAAAAAAAAAAAAAAAAAAAAA used")), "key [hidden] used");
         assert_eq!(hide_secrets("mount -o password=abc,ro //nas/x"), "mount -o password=[hidden] //nas/x");
         assert_eq!(hide_secrets("nothing secret here"), "nothing secret here");
+        // Letters that change length in lower case used to shift the cut (and could stop the report).
+        assert_eq!(hide_secrets("\u{130}stanbul \u{212a} password=\u{e9}t\u{e9} ok"), "\u{130}stanbul \u{212a} password=[hidden] ok");
+        assert_eq!(hide_secrets("\u{1e9e} PASSWORD=abc"), "\u{1e9e} PASSWORD=[hidden]");
         let two = Private { user: "al".into(), home: "/home/al".into(), host: "ALLT".into(), wifi: vec![], serials: vec![] };
         assert_eq!(clean("al@ALLT ran all alerts in /home/al/x", &two), "[user]@[computer] ran all alerts in ~/x");
     }
@@ -557,6 +568,17 @@ mod tests {
         assert_eq!(topics("the update failed again"), vec!["Updates and upgrades"]);
         assert_eq!(topics("something odd"), vec!["General"]);
         assert!(topics("Pebble buttons stopped working").contains(&"Mouse, keyboard and touchpad"));
+    }
+
+    #[test]
+    fn reports_go_to_one_folder_in_downloads() {
+        let home = std::env::temp_dir().join(format!("discovery-bug-dir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        assert_eq!(reports_dir(&home), home.join("Downloads/discovery-reports"));
+        fs::create_dir_all(home.join(".config")).unwrap();
+        fs::write(home.join(".config/user-dirs.dirs"), "XDG_DOWNLOAD_DIR=\"$HOME/Hentet\"\n").unwrap();
+        assert_eq!(reports_dir(&home), home.join("Hentet/discovery-reports"));
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
