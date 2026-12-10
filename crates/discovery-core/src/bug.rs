@@ -397,11 +397,25 @@ pub struct Made {
     pub number: u32,
     pub path: PathBuf,
     pub copy: PathBuf,
+    screenshots: Vec<PathBuf>,
     pub text: String,
     /// "Claude Sonnet 5.5", "Local AI (...)" or "" without an AI.
     pub by: String,
     /// Why the AI part is missing, when it is.
     pub note: Option<String>,
+}
+
+impl Made {
+    /// Remove exactly the files saved for this report, including its attachments.
+    pub fn discard(self) -> Result<()> {
+        for file in self.screenshots.iter().chain([&self.copy, &self.path]) {
+            match fs::remove_file(file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Gather, clean, write up and save. `use_ai` false saves the cleaned logs only.
@@ -441,9 +455,7 @@ pub fn make(home: &Path, sentence: &str, last: Option<(String, String)>, use_ai:
         text.push_str(&format!(" \u{b7} written up by {by}"));
     }
     text.push_str("\n\n");
-    if let Some(s) = &screenshot {
-        text.push_str(&format!("Screenshot beside this file: {} (never sent to an AI).\n\n", s.file_name().and_then(|n| n.to_str()).unwrap_or("")));
-    }
+    let attachment_position = text.len();
     if !ai_text.is_empty() {
         text.push_str(&ai_text);
         text.push_str("\n\n");
@@ -456,23 +468,36 @@ pub fn make(home: &Path, sentence: &str, last: Option<(String, String)>, use_ai:
     let dir = bugs_dir(home);
     fs::create_dir_all(&dir)?;
     let path = dir.join(&name);
-    util::write_atomic(&path, text.as_bytes(), 0o600)?;
     let dl = reports_dir(home);
-    let _ = fs::create_dir_all(&dl);
     let copy = dl.join(&name);
-    // Private like the original: only the owner can read it.
-    util::write_atomic(&copy, text.as_bytes(), 0o600)?;
-    if let Some(s) = screenshot {
-        let ext = s.extension().and_then(|e| e.to_str()).unwrap_or("png").to_string();
-        let shot = dl.join(format!("discovery-bug-{number:02}.{ext}"));
-        if fs::copy(&s, &shot).is_ok() {
-            let _ = fs::copy(&s, dir.join(format!("discovery-bug-{number:02}.{ext}")));
-            if s.starts_with(std::env::temp_dir()) || s.to_string_lossy().contains("discovery-shot") {
-                let _ = fs::remove_file(&s);
-            }
+    let mut screenshots = Vec::new();
+    let mut save = |report: &Path, folder: &Path| -> Result<String> {
+        let mut body = text.clone();
+        if let Some(source) = &screenshot {
+            let ext = source.extension().and_then(|e| e.to_str()).unwrap_or("png");
+            let filename = format!("discovery-bug-{number:02}.{ext}");
+            let target = folder.join(&filename);
+            let message = if fs::copy(source, &target).is_ok() {
+                screenshots.push(target);
+                format!("Screenshot beside this file: {filename} (never sent to an AI).\n\n")
+            } else {
+                "The screenshot could not be saved beside this report.\n\n".into()
+            };
+            body.insert_str(attachment_position, &message);
+        }
+        util::write_atomic(report, body.as_bytes(), 0o600)?;
+        Ok(body)
+    };
+    let saved = save(&path, &dir)?;
+    fs::create_dir_all(&dl)?;
+    save(&copy, &dl)?;
+    if let Some(source) = screenshot {
+        let capture_dir = std::env::temp_dir().join(format!("discovery-shot-{}", std::process::id()));
+        if screenshots.len() == 2 && source.parent() == Some(capture_dir.as_path()) {
+            let _ = fs::remove_file(source);
         }
     }
-    Ok(Made { number, path, copy, text, by, note })
+    Ok(Made { number, path, copy, screenshots, text: saved, by, note })
 }
 
 /// Take a screenshot of the whole screen in a few seconds (COSMIC's own tool).
@@ -596,5 +621,25 @@ mod tests {
         assert_eq!(l[0].when, "2026-12-05 21:00");
         assert_eq!(next_number(&home), 4);
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn discarded_reports_take_their_screenshots_with_them() {
+        let home = std::env::temp_dir().join(format!("discovery-bug-shot-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let original = home.join("capture.png");
+        fs::write(&original, b"fixture").unwrap();
+        let made = make(&home, "screenshot test", None, false, Some(original.clone())).unwrap();
+        let files = [made.path.clone(), made.copy.clone()];
+        for report in &files {
+            let attachment = report.with_extension("png");
+            assert_eq!(fs::read(&attachment).unwrap(), b"fixture");
+            let caption = format!("Screenshot beside this file: {}", attachment.file_name().unwrap().to_string_lossy());
+            assert!(fs::read_to_string(report).unwrap().contains(&caption));
+        }
+        made.discard().unwrap();
+        assert!(files.iter().all(|p| !p.exists() && !p.with_extension("png").exists()));
+        assert!(original.exists());
+        fs::remove_dir_all(home).unwrap();
     }
 }
