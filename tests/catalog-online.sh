@@ -13,6 +13,9 @@
 # container: .github/workflows/catalog.yml). Run as root: bash tests/catalog-online.sh
 # CATALOG_REPORT_ONLY=1 lists what is missing without failing.
 # shellcheck disable=SC2086,SC2013
+# A whole answer is always read before it is searched (grep -c, never -q): a
+# search that stops at the first match closes the pipe on curl, and pipefail
+# then counts a name that is there as missing.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 bad=0
@@ -27,6 +30,8 @@ out = []
 def walk(o):
     if isinstance(o, dict):
         for k, v in o.items():
+            if k == "flatpak" and o.get("aur"):
+                continue  # built from the AUR instead; the Flathub name only finds its icon
             if k == want:
                 out.extend(v if isinstance(v, list) else [v])
             else:
@@ -65,7 +70,7 @@ echo "  $n names asked"
 
 echo "== AUR recipes"
 for p in $(names aur) bindfs; do
-    get "https://aur.archlinux.org/rpc/v5/info?arg[]=$p" 2>/dev/null | grep -q '"resultcount":1' || miss "AUR recipe $p"
+    get "https://aur.archlinux.org/rpc/v5/info?arg[]=$p" 2>/dev/null | grep -c '"resultcount":1' >/dev/null || miss "AUR recipe $p"
 done
 
 echo "== Flathub apps"
@@ -76,19 +81,19 @@ done
 echo "== offline copies (Kiwix)"
 for z in $(names run | sed -n 's/^zim://p'); do
     dir="${z%%/*}"; prefix="${z#*/}"
-    get "https://download.kiwix.org/zim/$dir/" 2>/dev/null | grep -Eq "href=\"${prefix//./\\.}_[0-9]{4}-[0-9]{2}\.zim\"" || miss "offline copy $z"
+    get "https://download.kiwix.org/zim/$dir/" 2>/dev/null | grep -Ec "href=\"${prefix//./\\.}_[0-9]{4}-[0-9]{2}\.zim\"" >/dev/null || miss "offline copy $z"
 done
 
 echo "== Android app stores (F-Droid)"
 for a in $(names run | sed -n 's/^android-app://p'); do
-    get "https://f-droid.org/api/v1/packages/$a" 2>/dev/null | grep -q 'suggestedVersionCode' || miss "F-Droid app $a"
+    get "https://f-droid.org/api/v1/packages/$a" 2>/dev/null | grep -c 'suggestedVersionCode' >/dev/null || miss "F-Droid app $a"
 done
 
 echo "== files from other places"
 for u in $(grep -ohE 'https://github\.com/[^"]+\.zip' iso/airootfs/usr/lib/discovery/waydroid_script/stuff/microg.py iso/airootfs/usr/lib/discovery/waydroid_script/stuff/houdini.py iso/airootfs/usr/lib/discovery/waydroid_script/stuff/ndk.py | sort -u); do
     get -o /dev/null -r 0-0 "$u" 2>/dev/null || miss "Android add-on $u"
 done
-get -H "Accept: application/vnd.github+json" "https://api.github.com/repos/cjpais/Handy/releases/latest" 2>/dev/null | grep -Eq 'browser_download_url.*(amd64|x86_64)[^"]*\.AppImage"' || miss "Handy's AppImage (Dictation)"
+get -H "Accept: application/vnd.github+json" "https://api.github.com/repos/cjpais/Handy/releases/latest" 2>/dev/null | grep -Ec 'browser_download_url.*(amd64|x86_64)[^"]*\.AppImage"' >/dev/null || miss "Handy's AppImage (Dictation)"
 get -o /dev/null "https://claude.ai/install.sh" 2>/dev/null || miss "Claude Code's installer"
 for j in system/lineage/waydroid_x86_64/VANILLA system/lineage/waydroid_x86_64/GAPPS vendor/waydroid_x86_64/MAINLINE; do
     get "https://ota.waydro.id/$j.json" 2>/dev/null | python3 -I -c 'import json,sys; r=json.load(sys.stdin)["response"][0]; assert r["url"].startswith("https://") and len(r["id"])==64 and r["datetime"]>0 and r["filename"]' 2>/dev/null || miss "Android's image list $j"
