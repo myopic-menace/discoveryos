@@ -15,7 +15,8 @@
 //! A backup runs about once a day when the drive is plugged in (a timer
 //! looks hourly, and plugging the drive in looks at once). It copies from
 //! the newest file-history snapshot, so files changing meanwhile cannot
-//! leave it half-and-half.
+//! leave it half-and-half (or from the home folders themselves when file
+//! history has nothing recent).
 //!
 //! A drive with its own lock (LUKS, build 5.43) can be picked while it is
 //! still locked. Its password is asked once; when the owner lets this
@@ -38,6 +39,7 @@ const MOUNT_AT: &str = "/run/discovery/backup-drive";
 /// to leave it alone (93-discovery-backup.rules), so it never shows up in
 /// Files or holds the drive open.
 pub const MAPPER: &str = "discovery-backup";
+const NOT_FINISHED: &str = "the drive stopped answering before the copy was finished (was it unplugged?)";
 /// A backup is due when the last good one is older than this (20 hours).
 pub const EVERY: i64 = 20 * 3600;
 
@@ -531,10 +533,26 @@ fn unfinished(dir: &Path) -> Vec<String> {
     v
 }
 
+/// Is everything written under `path` really on the drive? Only a clear
+/// "no" from the drive counts (it was unplugged, or is failing).
+fn flushed(path: &Path) -> bool {
+    util::run(&["sync", "-f", util::path_str(path)]).map(|o| o.code == 0).unwrap_or(true)
+}
+
 fn rsync(args: &[String], interactive: bool) -> Result<(i32, String)> {
     let argv: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     if interactive {
-        return Ok((util::run_tty(&argv, &[])?, String::new()));
+        // Progress goes straight to the terminal. What rsync complains about
+        // is read here as well, so a full or read-only drive is known for
+        // what it is, then shown.
+        util::log(&format!("run (terminal): {}", argv.join(" ")));
+        let o = std::process::Command::new(argv[0]).args(&argv[1..]).stdout(std::process::Stdio::inherit()).stderr(std::process::Stdio::piped()).output().ctx("could not start 'rsync'")?;
+        let (code, said) = (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stderr).into_owned());
+        if code != 0 {
+            util::log(&format!("  exit {code}: {}", said.trim()));
+        }
+        eprint!("{said}");
+        return Ok((code, said));
     }
     let o = util::run(&argv)?;
     Ok((o.code, o.err))
@@ -543,9 +561,13 @@ fn rsync(args: &[String], interactive: bool) -> Result<(i32, String)> {
 /// What rsync's exit code means for a backup: Ok(note) or Err(why).
 pub fn rsync_result(code: i32, said: &str) -> std::result::Result<String, String> {
     let full = said.contains("No space left on device");
+    // Only the backup drive is written to, so only it can answer this. Each
+    // file then fails by itself, which would otherwise read as "some files".
+    let read_only = said.contains("Read-only file system");
     match code {
         0 | 24 => Ok(String::new()),
         _ if full => Err("the backup drive is full".to_string()),
+        _ if read_only => Err("the backup drive can only be read, not written to".to_string()),
         23 => Ok("Some files could not be copied (the details are in /var/log/discovery/discovery.log).".to_string()),
         20 => Err("it was stopped".to_string()),
         c => Err(format!("copying stopped with an error (rsync {c})")),
@@ -555,6 +577,11 @@ pub fn rsync_result(code: i32, said: &str) -> std::result::Result<String, String
 /// Copy `source` (a folder holding everyone's home) to the backup folder at
 /// `mount` now. Split from `run` so it can be tried on any two folders.
 pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], scope: &[String], now: i64, interactive: bool) -> Result<(String, String)> {
+    // No home folders to read (not mounted, say) is not the same as
+    // everything having been deleted: never copy that over a good backup.
+    if fs::read_dir(source).map(|mut d| d.next().is_none()).unwrap_or(true) {
+        crate::bail!("the home folders could not be read, so nothing was copied");
+    }
     let root = mount.join(FOLDER).join(host());
     fs::create_dir_all(&root).ctx("the backup folder could not be made on the drive (is it read-only?)")?;
     let src = util::path_str(source).to_string();
@@ -589,13 +616,21 @@ pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], scope: &
             let said = if full_unsaid { "No space left on device".to_string() } else { said };
             match rsync_result(code, &said) {
                 Ok(note) => {
+                    // A dated folder is a complete copy: it gets its name, and
+                    // older ones go, only once all of it is on the drive.
+                    if !flushed(&part) {
+                        let _ = fs::remove_dir_all(&part);
+                        crate::bail!("{NOT_FINISHED}");
+                    }
                     let done = root.join(&name);
                     let _ = fs::remove_dir_all(&done);
                     fs::rename(&part, &done).ctx("the finished backup could not be put in place")?;
                     let latest = root.join("latest");
                     let _ = fs::remove_file(&latest);
                     let _ = std::os::unix::fs::symlink(&name, &latest);
-                    for old in to_prune(&dated(&root)) {
+                    // Never the one just made, whatever the clock said when
+                    // the others were (a clock set back sorts it as the oldest).
+                    for old in to_prune(&dated(&root)).into_iter().filter(|o| *o != name) {
                         let _ = fs::remove_dir_all(root.join(old));
                     }
                     for old in unfinished(&root) {
@@ -818,8 +853,35 @@ pub fn run(l: &Layout, cfg: &mut Config, system: &Drives, interactive: bool, pas
         }
         Err(e) => cfg.last_error = e.to_string(),
     }
-    let _ = save(l, cfg);
+    keep_outcome(l, cfg);
     r
+}
+
+/// Write down how a backup ended. The copy can take hours, and meanwhile
+/// backups may have been turned off, another drive chosen or a folder left
+/// out: only the outcome is added to the choices as they are now.
+fn keep_outcome(l: &Layout, cfg: &Config) {
+    let Some(mut kept) = load(l).filter(|c| c.uuid == cfg.uuid) else { return };
+    (kept.last_ok, kept.last_try) = (cfg.last_ok, cfg.last_try);
+    (kept.last_error, kept.last_note) = (cfg.last_error.clone(), cfg.last_note.clone());
+    // Noted during this backup (a drive picked before 5.43 while open in Files).
+    if kept.luks_uuid.is_empty() {
+        kept.luks_uuid = cfg.luks_uuid.clone();
+    }
+    let _ = save(l, &kept);
+}
+
+/// File history takes a snapshot every hour; one older than this no longer
+/// shows the files as they are.
+const FRESH: i64 = 2 * 3600;
+
+/// Where to copy from: the newest file-history snapshot, so files changing
+/// meanwhile cannot leave the copy half-and-half, but only while it is
+/// recent. File history pauses when the system's drive is nearly full, and a
+/// backup must not go on copying the files of weeks ago and call that done.
+/// Without a recent snapshot the home folders themselves are copied.
+pub fn pick_source(snapshots: &[(i64, PathBuf)], now: i64) -> PathBuf {
+    snapshots.last().filter(|(t, p)| (-300..=FRESH).contains(&(now - t)) && p.is_dir()).map(|(_, p)| p.clone()).unwrap_or_else(|| PathBuf::from("/home"))
 }
 
 fn run_inner(l: &Layout, cfg: &mut Config, system: &Drives, now: i64, interactive: bool, password: Option<&str>) -> Result<Outcome> {
@@ -863,9 +925,13 @@ fn run_inner(l: &Layout, cfg: &mut Config, system: &Drives, now: i64, interactiv
 }
 
 fn run_open(l: &Layout, cfg: &Config, d: &Drive, now: i64, interactive: bool) -> Result<Outcome> {
-    // From the newest file-history snapshot when there is one.
+    // From the newest file-history snapshot when there is a recent one.
     let _ = crate::deploy::ensure_top(l);
-    let source = crate::homesnap::list(l).last().map(|x| x.1.clone()).filter(|p| p.is_dir()).unwrap_or_else(|| PathBuf::from("/home"));
+    let snapshots = crate::homesnap::list(l);
+    let source = pick_source(&snapshots, now);
+    if !snapshots.is_empty() && !source.starts_with(l.home_history()) {
+        util::log("backup: file history has no recent snapshot, so the home folders are copied as they are now");
+    }
     let (mount, ours) = match &d.mountpoint {
         Some(m) => (PathBuf::from(m), false),
         None => {
@@ -882,20 +948,29 @@ fn run_open(l: &Layout, cfg: &Config, d: &Drive, now: i64, interactive: bool) ->
     };
     let scope = scope_filters(&homes_in(&source));
     let r = copy(&source, &mount, &d.fstype, &cfg.skip, &scope, now, interactive);
-    let _ = util::run(&["sync", "-f", util::path_str(&mount)]);
+    let on_drive = flushed(&mount);
     let mut unplug_ok = false;
     if ours {
         unplug_ok = util::run(&["umount", MOUNT_AT]).map(|o| o.code == 0).unwrap_or(false);
     }
-    let (folder, note) = r?;
+    let (folder, note) = match r {
+        Ok(x) if on_drive => x,
+        Ok(_) => crate::bail!("{NOT_FINISHED}"),
+        // The usual reason for a copy that stops: the drive was pulled out.
+        Err(_) if !present(&cfg.uuid) => crate::bail!("{} was unplugged before the copy was finished", cfg.name()),
+        Err(e) => return Err(e),
+    };
     Ok(Outcome { folder, note, unplug_ok })
 }
 
 /// Should the hourly look start a backup?
 pub fn due(cfg: &Config, now: i64) -> bool {
     // After a failure wait an hour before trying again, never a whole day.
-    let waited = if cfg.last_try > cfg.last_ok { now - cfg.last_try >= 3600 } else { true };
-    now - cfg.last_ok >= EVERY && waited
+    let waited = if cfg.last_try > cfg.last_ok { (now - cfg.last_try).abs() >= 3600 } else { true };
+    // A time well ahead of the clock was written while the clock was wrong
+    // (or it is wrong now): that must not put backups off for good.
+    let since = now - cfg.last_ok;
+    (since >= EVERY || since <= -EVERY) && waited
 }
 
 pub fn present(uuid: &str) -> bool {
@@ -1080,6 +1155,79 @@ mod tests {
         assert_eq!(rsync_result(11, "rsync: write failed: No space left on device (28)"), Err("the backup drive is full".to_string()));
         assert_eq!(rsync_result(23, "No space left on device"), Err("the backup drive is full".to_string()));
         assert!(rsync_result(12, "").is_err());
+        // Every file fails by itself on a drive that went read-only: that is not "some files".
+        let ro = "rsync: [receiver] mkstemp \"/run/media/guest/USB/Discovery backup/pc/latest/guest/.a.txt.Xy12Zw\" failed: Read-only file system (30)\nrsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1338) [sender=3.4.1]";
+        assert!(rsync_result(23, ro).unwrap_err().contains("only be read"));
+        assert_eq!(rsync_result(0, ro), Ok(String::new()), "a clean ending stays one");
+    }
+
+    #[test]
+    fn nothing_to_read_is_not_a_backup() {
+        let base = std::env::temp_dir().join(format!("discovery-backup-empty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (src, drive) = (base.join("home"), base.join("drive"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&drive).unwrap();
+        for (from, kind) in [(&src, "ext4"), (&src, "exfat"), (&base.join("not-there"), "exfat")] {
+            let e = copy(from, &drive, kind, &[], &[], 1_800_000_000, false).unwrap_err();
+            assert!(e.to_string().contains("could not be read"), "{e}");
+        }
+        assert!(fs::read_dir(&drive).unwrap().next().is_none(), "the drive is not touched");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn copies_from_a_snapshot_only_while_it_is_recent() {
+        let base = std::env::temp_dir().join(format!("discovery-backup-source-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (old, new) = (base.join("20261201-090000"), base.join("20261210-090000"));
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        let now = 1_800_000_000;
+        let home = PathBuf::from("/home");
+        let snaps = vec![(now - 9 * 86_400, old.clone()), (now - 1800, new.clone())];
+        assert_eq!(pick_source(&snaps, now), new, "the newest, taken within the hour");
+        assert_eq!(pick_source(&snaps, now - 1805), new, "taken a moment after the backup began");
+        // File history stood still for nine days (a nearly full drive): the
+        // files as they are now are copied, not those of nine days ago.
+        assert_eq!(pick_source(&snaps[..1], now), home);
+        assert_eq!(pick_source(&snaps, now + 3 * 3600), home);
+        assert_eq!(pick_source(&snaps, now - 86_400), home, "a clock set back: its age is not known");
+        assert_eq!(pick_source(&[(now - 60, base.join("gone"))], now), home);
+        assert_eq!(pick_source(&[], now), home);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_outcome_is_added_to_the_choices_as_they_are_now() {
+        let base = std::env::temp_dir().join(format!("discovery-backup-outcome-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let l = Layout { top: base.join("top"), esp: base.join("efi"), state: base.join("state"), logdir: base.join("log"), run: base.join("run") };
+        let began = Config { uuid: "4444".into(), label: "Backups".into(), ..Default::default() };
+        save(&l, &began).unwrap();
+        assert!(!busy(&l));
+        // While the copy ran, a folder was left out.
+        let mut meanwhile = began.clone();
+        meanwhile.skip.push("guest/Videos/raw".into());
+        save(&l, &meanwhile).unwrap();
+        let ended = Config { last_ok: 1_800_000_000, last_try: 1_800_000_000, last_note: "note".into(), ..began.clone() };
+        {
+            let _held = util::Lock::take(&l.run.join("backup.lock")).unwrap();
+            assert!(busy(&l));
+            keep_outcome(&l, &ended);
+        }
+        let kept = load(&l).unwrap();
+        assert_eq!(kept.skip, vec!["guest/Videos/raw".to_string()], "the folder stays left out");
+        assert_eq!((kept.last_ok, kept.last_note.as_str()), (1_800_000_000, "note"));
+        // Another drive was chosen meanwhile: its record is not touched.
+        save(&l, &Config { uuid: "5555".into(), ..Default::default() }).unwrap();
+        keep_outcome(&l, &ended);
+        assert_eq!(load(&l).unwrap().last_ok, 0);
+        // Backups were turned off meanwhile: they stay off.
+        forget(&l);
+        keep_outcome(&l, &ended);
+        assert!(load(&l).is_none());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1096,6 +1244,13 @@ mod tests {
         assert!(due(&old, now));
         let just_failed = Config { uuid: "x".into(), last_ok: now - 2 * 86_400, last_try: now - 600, ..Default::default() };
         assert!(!due(&just_failed, now));
+        // Times written while the clock was wrong must not stop backups for good.
+        let years_ahead = Config { uuid: "x".into(), last_ok: now + 400 * 86_400, last_try: now + 400 * 86_400, ..Default::default() };
+        assert!(due(&years_ahead, now));
+        let an_hour_ahead = Config { uuid: "x".into(), last_ok: now + 3600, last_try: now + 3600, ..Default::default() };
+        assert!(!due(&an_hour_ahead, now) && due(&an_hour_ahead, now + 3600 + EVERY));
+        let failed_ahead = Config { uuid: "x".into(), last_ok: now - 2 * 86_400, last_try: now + 400 * 86_400, ..Default::default() };
+        assert!(due(&failed_ahead, now));
         assert_eq!(ago(now - 100, now), "just now");
         assert_eq!(ago(now - 5 * 3600, now), "today");
         assert_eq!(ago(now - 30 * 3600, now), "yesterday");
@@ -1200,7 +1355,7 @@ mod tests {
         assert_eq!(fs::read_to_string(first.join("al/Documents/a.txt")).unwrap(), "one", "the earlier backup is untouched");
         assert!(first.join("al/Documents/b.txt").exists() && !second.join("al/Documents/b.txt").exists());
         assert_eq!(fs::read_link(drive.join(FOLDER).join(host()).join("latest")).unwrap(), PathBuf::from(stamp(t0 + 86_400)));
-        // A backup cut short (the drive pulled out) left its folder behind:
+        // A backup that was cut short (the drive pulled out) left its folder behind:
         // the next one links in what was already copied and tidies up.
         let root = drive.join(FOLDER).join(host());
         let cut = root.join(format!("{}.part", stamp(t0 + 2 * 86_400)));
@@ -1219,6 +1374,11 @@ mod tests {
         assert_eq!(fs::metadata(third.join("al/Documents/a.txt")).unwrap().ino(), fs::metadata(second.join("al/Documents/a.txt")).unwrap().ino(), "unchanged files are still shared with the backup before");
         assert!(unfinished(&root).is_empty(), "the unfinished folders are gone once a backup finishes");
         assert!(second.is_dir() && first.is_dir());
+        // The clock has gone back two minutes since the last one (same day,
+        // earlier name): the backup just made is never the one thinned out.
+        let (folder4, _) = copy(&src, &drive, "ext4", &skip, &[], t0 + 3 * 86_400 - 120, false).unwrap();
+        assert!(drive.join(&folder4).is_dir(), "the backup just made is never the one thinned out");
+        assert_eq!(fs::read_link(root.join("latest")).unwrap(), PathBuf::from(stamp(t0 + 3 * 86_400 - 120)));
         // The other kind of drive: one folder, and what changed is set aside.
         let plain = base.join("plain");
         fs::create_dir_all(&plain).unwrap();

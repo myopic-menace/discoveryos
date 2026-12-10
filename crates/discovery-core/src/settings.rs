@@ -485,6 +485,31 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_that_cannot_be_made_leaves_nothing_half_done() {
+        let (l, live) = scratch("cut");
+        at_start(&l, "v1", &live).unwrap();
+        start_was_good(&l, "v1", &["v1".to_string()]);
+        let copy = list(&l, "v1").remove(0);
+        // The power went while a later start was taking its copy.
+        let vdir = dir(&l).join("v1");
+        fs::create_dir_all(vdir.join(".1800000000.part/etc")).unwrap();
+        fs::write(vdir.join(".1800000000.part/etc/fstab"), "ha").unwrap();
+        assert_eq!(all(&l, "v1").len(), 1, "half a copy is never offered");
+        at_start(&l, "v1", &live).unwrap();
+        assert!(!vdir.join(".1800000000.part").exists(), "and is cleared at the next start");
+        // Settings that cannot be read: an error, and no half copy stays behind.
+        assert!(new_copy(&l, "v1", &live.join("not-there"), "", true).is_err());
+        assert_eq!(names(&vdir), vec![copy.time.to_string()]);
+        // When the settings as they are now cannot be kept first, nothing is put back.
+        fs::write(live.join("fstab"), "broken\n").unwrap();
+        fs::write(dir(&l).join("v9"), "in the way").unwrap();
+        let e = put_back(&l, "v9", &copy, &live, None).unwrap_err();
+        assert!(e.to_string().contains("nothing was changed"), "{e}");
+        assert_eq!(fs::read_to_string(live.join("fstab")).unwrap(), "broken\n");
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
     fn knows_when_sudo_itself_is_broken() {
         assert!(sudo_is_broken("/etc/sudoers:12:25: syntax error\nsudo: no valid sudoers sources found, quitting"));
         assert!(sudo_is_broken("sudo: /etc/sudoers is world writable"));

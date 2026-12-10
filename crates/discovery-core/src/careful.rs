@@ -143,7 +143,8 @@ pub fn unwrap_command(argv: &[String]) -> &[String] {
             "time" | "command" | "exec" | "nohup" | "pkexec" | "really" | "builtin" => &[],
             _ => return a,
         };
-        let is_env = base(first) == "env";
+        // `env A=1 cmd`, and sudo's own `sudo A=1 cmd`.
+        let is_env = matches!(base(first), "env" | "sudo");
         a = &a[1..];
         while let Some(w) = a.first() {
             if w == "--" {
@@ -373,6 +374,8 @@ mod tests {
         assert!(verdict(&argv, &s).is_some(), "looks inside sh -c after a semicolon");
         let argv: Vec<String> = vec!["sh".into(), "-ec".into(), "cd /tmp\nchmod -R 777 /etc".into()];
         assert!(verdict(&argv, &s).is_some(), "and on a later line");
+        let argv: Vec<String> = vec!["sudo".into(), "--".into(), "sh".into(), "-c".into(), "rm -rf /usr".into()];
+        assert!(verdict(&argv, &s).is_some(), "and behind sudo --");
     }
 
     #[test]
@@ -407,6 +410,10 @@ mod tests {
         for line in [
             "sudo rm -rf /usr",
             "sudo rm -rf --no-preserve-root /",
+            // `rm -rf /*` and `rm -rf $EMPTY/*` arrive as the list of what is in /.
+            "sudo rm -rf /bin /boot /dev /efi /etc /home /lib /opt /usr /var",
+            "sudo rm -rf -- /usr",
+            "sudo LANG=C rm -rf /usr",
             "sudo rm -fr /etc/",
             "sudo rm -r /efi/EFI/Linux",
             "rm -rf /home/al",
@@ -455,6 +462,10 @@ mod tests {
         assert_eq!(unwrap_command(&a)[0], "dd");
         let b: Vec<String> = "sudo -- rm -rf /usr".split(' ').map(|s| s.to_string()).collect();
         assert_eq!(unwrap_command(&b)[0], "rm");
+        let c: Vec<String> = "sudo LANG=C rm -rf /usr".split(' ').map(|s| s.to_string()).collect();
+        assert_eq!(unwrap_command(&c)[0], "rm");
+        let d: Vec<String> = "sudo dd if=x of=y".split(' ').map(|s| s.to_string()).collect();
+        assert_eq!(unwrap_command(&d)[0], "dd", "dd's own words are not sudo's");
     }
 
     #[test]
