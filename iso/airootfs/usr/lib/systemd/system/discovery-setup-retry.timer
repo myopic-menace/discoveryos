@@ -1,0 +1,14 @@
+[Unit]
+Description=DiscoveryOS: once a day, see whether an app that could not be set up is due another try
+# The set-up job itself decides what is due (a day, three days, then weekly
+# after its tries ran out) and does nothing at all when nothing is.
+ConditionPathExists=/var/lib/discovery/setup-queue.json
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=2h
+Unit=discovery-setup.service
+
+[Install]
+WantedBy=timers.target

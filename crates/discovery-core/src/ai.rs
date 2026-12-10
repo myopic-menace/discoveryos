@@ -505,7 +505,74 @@ pub fn prepare(home: &Path) -> Result<String> {
     };
     let s = Settings::for_user(home);
     util::write_atomic(&dir.join("ai-webui.env"), webui_env(&s, home, &token).as_bytes(), 0o600)?;
+    if let Err(e) = light_chat_once(home) {
+        util::log(&format!("local AI: the chat page's built-in tools were left as they are: {e}"));
+    }
     Ok(token)
+}
+
+/// Open WebUI's starting choice for every model: without its built-in tools
+/// (notes, calendar, automations, memory and more). Their descriptions alone
+/// are about 7,000 tokens in front of every question, which fills a local
+/// model's memory so replies stop mid-sentence, and a small model then offers
+/// tools it cannot really use (5.58, a 16 GB card). "Your files" is not one of
+/// them and stays. One model at a time, Workspace > Models > Builtin Tools in
+/// the chat page turns them back on.
+pub const WEBUI_MODEL_DEFAULTS: &str = r#"{"capabilities":{"builtin_tools":false}}"#;
+
+const LIGHT_CHAT_PY: &str = r#"
+import json, sqlite3, sys, time
+db = sqlite3.connect(sys.argv[1], timeout=10)
+cols = [r[1] for r in db.execute("pragma table_info(config)")]
+if "key" not in cols or "value" not in cols:
+    sys.exit(3)
+row = db.execute("select value from config where key = 'models.default_metadata'").fetchone()
+meta = json.loads(row[0]) if row and row[0] else {}
+if not isinstance(meta, dict):
+    sys.exit(0)
+caps = meta.get("capabilities")
+if not isinstance(caps, dict):
+    caps = {}
+if "builtin_tools" not in caps:
+    caps["builtin_tools"] = False
+    meta["capabilities"] = caps
+    db.execute(
+        "insert into config (key, value, updated_at) values ('models.default_metadata', ?, ?) "
+        "on conflict(key) do update set value = excluded.value, updated_at = excluded.updated_at",
+        (json.dumps(meta), int(time.time())),
+    )
+    db.commit()
+"#;
+
+/// A chat page set up before 5.62 keeps its settings in its own store and no
+/// longer reads the starting options, so the same choice is noted there, once,
+/// before the page starts (nothing else has the store open then). A choice
+/// somebody already made for built-in tools is kept. A store laid out in a way
+/// this does not know is left alone and looked at again next time.
+pub fn light_chat_once(home: &Path) -> Result<()> {
+    let marker = home.join(".local/state/discovery/chat-built-in-tools-off");
+    if marker.exists() {
+        return Ok(());
+    }
+    let db = home.join(".local/share/open-webui/webui.db");
+    if db.exists() {
+        // The system's Python, or else the chat page's own, which is always there with it.
+        const OWN_PYTHON: &str = "/var/lib/discovery-ai/tools/open-webui/bin/python";
+        let python = if Path::new("/usr/bin/python3").exists() || !Path::new(OWN_PYTHON).exists() { "python3" } else { OWN_PYTHON };
+        let o = util::run(&[python, "-I", "-c", LIGHT_CHAT_PY, &db.to_string_lossy()])?;
+        if o.code == 3 {
+            return Ok(());
+        }
+        if o.code != 0 {
+            crate::bail!("{}", o.err.lines().last().unwrap_or("python3 stopped").trim());
+        }
+        util::log("local AI: chat page's built-in tools are off unless a model asks for them");
+    }
+    if let Some(d) = marker.parent() {
+        fs::create_dir_all(d)?;
+    }
+    util::write_atomic(&marker, b"", 0o644)?;
+    Ok(())
 }
 
 /// The environment Open WebUI starts with. It reads these the first time it
@@ -515,6 +582,8 @@ pub fn webui_env(s: &Settings, home: &Path, token: &str) -> String {
         "DATA_DIR={}/.local/share/open-webui\nOLLAMA_BASE_URL=http://127.0.0.1:11434\nENABLE_OPENAI_API=False\nPORT={WEBUI_PORT}\nSCARF_NO_ANALYTICS=true\nDO_NOT_TRACK=true\nANONYMIZED_TELEMETRY=false\n",
         home.display()
     );
+    // Single quotes keep the double quotes inside for systemd's settings-file reader.
+    out.push_str(&format!("DEFAULT_MODEL_METADATA='{WEBUI_MODEL_DEFAULTS}'\n"));
     if s.voice {
         // Speech to text with Whisper and spoken replies, both on this computer.
         out.push_str("WHISPER_MODEL=base\nAUDIO_TTS_ENGINE=transformers\n");
@@ -708,6 +777,45 @@ mod tests {
     }
 
     #[test]
+    fn an_older_chat_page_drops_its_built_in_tools_once() {
+        let home = scratch("light-chat");
+        let dir = home.join(".local/share/open-webui");
+        fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("webui.db");
+        let py = |code: &str| {
+            let o = util::run(&["python3", "-I", "-c", code, &db.to_string_lossy()]).unwrap();
+            assert_eq!(o.code, 0, "{}", o.err);
+            o.out.trim().to_string()
+        };
+        const READ: &str = "import sqlite3,sys\nprint(sqlite3.connect(sys.argv[1]).execute(\"select value from config where key='models.default_metadata'\").fetchone()[0])";
+        // As Open WebUI 0.14 leaves it after its first start.
+        py("import sqlite3,sys\nd=sqlite3.connect(sys.argv[1])\nd.execute('create table config (key text primary key, value json not null, updated_at bigint)')\nd.execute(\"insert into config values ('models.default_metadata','{}',1)\")\nd.execute(\"insert into config values ('notes.enable','true',1)\")\nd.commit()");
+        light_chat_once(&home).unwrap();
+        assert_eq!(py(READ), r#"{"capabilities": {"builtin_tools": false}}"#);
+        assert!(home.join(".local/state/discovery/chat-built-in-tools-off").exists());
+        // Turned back on in the chat page later: not touched a second time.
+        py("import sqlite3,sys\nd=sqlite3.connect(sys.argv[1])\nd.execute(\"update config set value='{}' where key='models.default_metadata'\")\nd.commit()");
+        light_chat_once(&home).unwrap();
+        assert_eq!(py(READ), "{}");
+        // Somebody's own choice, and their other defaults, are kept.
+        fs::remove_file(home.join(".local/state/discovery/chat-built-in-tools-off")).unwrap();
+        py("import sqlite3,sys\nd=sqlite3.connect(sys.argv[1])\nd.execute(\"update config set value='{\\\"capabilities\\\": {\\\"builtin_tools\\\": true, \\\"vision\\\": false}}' where key='models.default_metadata'\")\nd.commit()");
+        light_chat_once(&home).unwrap();
+        assert_eq!(py(READ), r#"{"capabilities": {"builtin_tools": true, "vision": false}}"#);
+        // A store laid out differently (before 0.14) is left alone, and looked at again later.
+        fs::remove_file(home.join(".local/state/discovery/chat-built-in-tools-off")).unwrap();
+        fs::remove_file(&db).unwrap();
+        py("import sqlite3,sys\nd=sqlite3.connect(sys.argv[1])\nd.execute('create table config (id integer primary key, data json, version integer)')\nd.commit()");
+        light_chat_once(&home).unwrap();
+        assert!(!home.join(".local/state/discovery/chat-built-in-tools-off").exists());
+        // No chat page yet: the starting options do it, nothing to note later.
+        fs::remove_file(&db).unwrap();
+        light_chat_once(&home).unwrap();
+        assert!(home.join(".local/state/discovery/chat-built-in-tools-off").exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn first_run_settings() {
         let home = scratch("prepare");
         let token = prepare(&home).unwrap();
@@ -720,6 +828,7 @@ mod tests {
         let quiet = Settings { voice: false, files: false, ..Default::default() };
         let env = webui_env(&quiet, &home, &token);
         assert!(!env.contains("TOOL_SERVER") && !env.contains("AUDIO_TTS"));
+        assert!(env.contains(r#"DEFAULT_MODEL_METADATA='{"capabilities":{"builtin_tools":false}}'"#), "{env}");
         assert_eq!(vram_words(8_000), "This computer's graphics memory is enough for mid-size models.");
         let _ = fs::remove_dir_all(&home);
     }

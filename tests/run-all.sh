@@ -59,6 +59,8 @@ echo "== defaults script"
 bash tests/defaults.sh | tail -1
 echo "== Power Saver on battery"
 bash tests/power.sh | tail -1
+echo "== apps set up in the background (stand-in programs)"
+bash tests/setup-queue.sh target/debug/discovery | tail -1
 echo "== updates, going back, clean-up (scratch Btrfs)"
 bash tests/versions.sh target/debug/discovery | tail -1
 echo "== installer disk work (scratch devices)"

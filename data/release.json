@@ -1,6 +1,20 @@
 {
-  "version": "5.61",
+  "version": "5.62",
   "history": [
+    {
+      "version": "5.62",
+      "date": "2026-12-10",
+      "changes": [
+        "Android apps set up again on new computers: since 5.27 their set-up asked for a part that Arch does not offer, so it failed every time",
+        "Android's big download carries on after a dropped connection and shows how far along it is",
+        "An app that couldn't be set up is tried again by itself: after a day, then three days, then weekly, and straight after every update",
+        "A short connection hiccup, common on a phone hotspot, no longer ends an install",
+        "Local AI: long questions are no longer refused and answers no longer stop mid-sentence. Models get a working memory sized to the computer, and the chat page's built-in tools are off unless you turn them on for a model",
+        "The monthly drive check runs again (it stopped at once with \"Read-only file system\")",
+        "A second drive that is in the computer but didn't open is noticed, with a Fix button",
+        "Every app and package name DiscoveryOS can install is now checked against the real download places each week"
+      ]
+    },
     {
       "version": "5.61",
       "date": "2026-12-10",

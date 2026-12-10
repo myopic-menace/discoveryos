@@ -98,8 +98,24 @@ impl Status {
     }
 }
 
+/// Sites the downloads come from. Being online means reaching any one of
+/// them (until 5.62 only the first counted, so a day when Flathub was down
+/// or blocked left every download waiting, the system's own included).
+const ONLINE_PROBES: [&str; 3] = [FLATHUB, "https://geo.mirror.pkgbuild.com/lastsync", "https://github.com/robots.txt"];
+
+/// NetworkManager's own verdict, when it says the network wants a sign-in
+/// page first (a hotel or guest Wi-Fi) or reaches nothing.
+pub fn behind_sign_in_page(nmcli_connectivity: &str) -> bool {
+    matches!(nmcli_connectivity.trim(), "portal" | "none")
+}
+
 pub fn online() -> bool {
-    util::run(&["curl", "-fsS", "--max-time", "12", "-o", "/dev/null", FLATHUB]).map(|o| o.code == 0).unwrap_or(false)
+    // A Wi-Fi that shows a sign-in page answers every address with that
+    // page: downloads would start and fail in odd ways, using up tries.
+    if util::have("nmcli") && util::run(&["nmcli", "-t", "networking", "connectivity"]).map(|o| o.code == 0 && behind_sign_in_page(&o.out)).unwrap_or(false) {
+        return false;
+    }
+    ONLINE_PROBES.iter().any(|u| util::run(&["curl", "-fsS", "--max-time", "12", "-o", "/dev/null", u]).map(|o| o.code == 0).unwrap_or(false))
 }
 
 /// True when the system-wide Flathub source is set up and switched on, so
@@ -136,6 +152,34 @@ fn step(argv: &[&str]) -> Result<()> {
         return crate::pkg::run_ok(argv).map(|_| ());
     }
     util::run_ok(argv).map(|_| ())
+}
+
+/// Errors a second go a moment later usually gets past: the server's name
+/// could not be looked up for a moment (a phone hotspot), or a package file
+/// arrived damaged (pacman has thrown it away and fetches it again).
+fn worth_another_go(raw: &str) -> bool {
+    let l = raw.to_lowercase();
+    is_offline_error(raw) || l.contains("invalid or corrupted package") || l.contains("failed to commit transaction (invalid or corrupted")
+}
+
+/// Install system packages, going again twice after a short pause when the
+/// connection hiccuped (5.62). What one go downloaded is kept, so each go
+/// has less left to fetch. On a 5.55 desktop behind a phone hotspot one
+/// failed name look-up ended the install of Steam until the next try, ten
+/// minutes later.
+fn pacman_patiently(argv: &[&str]) -> Result<()> {
+    let mut last = step(argv);
+    for pause in [20, 40] {
+        match &last {
+            Err(e) if worth_another_go(&e.0) && !crate::pkg::is_lock_error(&e.0) => {
+                util::log(&format!("  the connection hiccuped; going again in {pause} s"));
+                std::thread::sleep(std::time::Duration::from_secs(if std::env::var_os("DISCOVERY_TEST_NO_PAUSE").is_some() { 0 } else { pause }));
+                last = step(argv);
+            }
+            _ => break,
+        }
+    }
+    last
 }
 
 fn ensure_group(group: &str, user: &str) -> Result<()> {
@@ -248,7 +292,7 @@ fn zim(what: &str, q: &Queue) -> Result<()> {
 
 /// Run a download, telling Ground Control how far along the file is every
 /// few seconds (5.44), so a big download never looks stuck.
-fn download_watched(argv: &[&str], file: &Path, total: Option<u64>) -> Result<(i32, String)> {
+pub(crate) fn download_watched(argv: &[&str], file: &Path, total: Option<u64>) -> Result<(i32, String)> {
     use std::process::{Command, Stdio};
     util::log(&format!("run (watched): {}", argv.join(" ")));
     let mut c = Command::new(argv[0]);
@@ -297,7 +341,7 @@ fn fetch_file(url: &str, dest: &Path) -> Result<()> {
 const ZIM_KEEP_FREE: u64 = 20 << 30;
 
 /// The size of a file on a web server, if it says.
-fn remote_size(url: &str) -> Option<u64> {
+pub(crate) fn remote_size(url: &str) -> Option<u64> {
     let head = util::run(&["curl", "-fsSIL", "--max-time", "60", url]).ok()?;
     head.out
         .lines()
@@ -654,7 +698,7 @@ fn waydroid_script(args: &[&str]) -> Result<()> {
 /// (some apps work with only one of them). Off takes it out again.
 pub fn android_arm(on: bool, other: bool) -> Result<()> {
     let root = Path::new("/");
-    if !Path::new("/var/lib/waydroid/images/system.img").exists() {
+    if !crate::waydroid::ready(root) {
         return Err("Android isn't set up yet; it is tried again later".into());
     }
     let ver = android_version_now();
@@ -786,7 +830,7 @@ unset _i
 /// rights at all ("nobody"), never as the administrator; only the finished
 /// package is installed, with pacman (so 'discovery undo' takes it back). The
 /// build tools it needed are removed again afterwards.
-fn aur_host(pkg: &str) -> Result<()> {
+pub fn aur_host(pkg: &str) -> Result<()> {
     if !pkg.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+@".contains(c)) || pkg.is_empty() {
         return Err(format!("not a package name: {pkg}").into());
     }
@@ -869,20 +913,46 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
         "claude-code" => claude_code(q),
         "handy" => handy(q),
         "waydroid-init" => {
-            if !Path::new("/var/lib/waydroid/images/system.img").exists() {
-                let mut argv = vec!["waydroid", "init"];
-                if q.has("android/play") {
+            // Ready means all of it (5.62): a set-up cut short by a restart
+            // left one image file, which used to count as done.
+            if !crate::waydroid::ready(Path::new("/")) {
+                let gapps = q.has("android/play");
+                // The images (about 1 GB) are fetched here, carrying on after
+                // a dropped connection and showing how far they are. What
+                // that can't do, Waydroid's own download below still does.
+                // Three failed tries here, of whatever kind, and Waydroid's
+                // own download gets its turn, so a server that does not suit
+                // this way of fetching can never keep Android from arriving.
+                let tries_file = Path::new("/var/lib/discovery/android-image-tries");
+                let tries: u32 = util::read_opt(tries_file).and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+                if tries < 3 {
+                    match crate::waydroid::prefetch(gapps) {
+                        Ok(()) => {
+                            let _ = std::fs::remove_file(tries_file);
+                        }
+                        Err(e) if e.0.contains("free and the drive has") => return Err(e),
+                        Err(e) if is_transient(&e.0) && tries < 2 => {
+                            let _ = util::write_atomic(tries_file, format!("{}\n", tries + 1).as_bytes(), 0o644);
+                            return Err(e);
+                        }
+                        Err(e) => {
+                            let _ = util::write_atomic(tries_file, b"3\n", 0o644);
+                            util::log(&format!("Android: fetching the images ahead did not work ({e}); Waydroid downloads them itself"));
+                        }
+                    }
+                }
+                let mut argv = vec!["waydroid", "init", "-f"];
+                if gapps {
                     argv.extend_from_slice(&["-s", "GAPPS"]);
                 }
-                // Waydroid downloads Android's image (about 1 GB) itself and
-                // sets no time limit: on a connection that went silent it
-                // waited for ever, and every app after it with it. Stopped
+                // Waydroid sets no time limit on its own download: stopped
                 // when nothing has arrived for ten minutes; tried again later
                 // without using up a try (5.53).
                 util::run_ok_while_moving(&argv, Path::new("/var/lib/waydroid"), std::time::Duration::from_secs(600), std::time::Duration::from_secs(10))
-                    .map_err(|e| if e.0.contains("timed out") { e } else { util::Error(format!("Android could not be set up (this needs Android support in the kernel): {}", e.0)) })?;
+                    .map_err(|e| util::Error(crate::waydroid::init_error(&e.0, crate::waydroid::kernel_can())))?;
                 // Each app in its own window, like the computer's own apps (5.28).
                 let _ = android_own_windows(true);
+                crate::waydroid::draw_without_the_card_if_needed();
             }
             if q.has("android/microg") && !q.has("android/play") {
                 microg()?;
@@ -949,6 +1019,7 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
                     }
                 }
             }
+            let _ = ollama_context(false);
             let _ = util::run(&["systemctl", "restart", "ollama.service"]);
             Ok(())
         }
@@ -1065,15 +1136,32 @@ pub fn plain_error(raw: &str) -> String {
     if l.contains("android isn't set up yet") || l.contains("android is not set up") {
         return "it needs Android, which isn't ready yet. It is tried again by itself".to_string();
     }
+    if l.starts_with("it needs ") && l.ends_with("which isn't set up yet") {
+        return format!("{raw}. It is tried again by itself");
+    }
     if l.contains("android support in the kernel") {
         return "this computer's system doesn't support Android".to_string();
+    }
+    if is_not_offered(raw) {
+        return "one of its parts isn't offered for download right now. It is tried again after the next DiscoveryOS update".to_string();
     }
     // Anything that quotes a command, a path or a program's own output.
     let technical = raw.contains('\'') || raw.contains('/') || raw.contains('|') || l.contains("exit ") || l.contains("error:");
     if technical || raw.trim().is_empty() {
-        return "its installer stopped with an error. Try again fixes most of these".to_string();
+        return GENERIC_ERROR.to_string();
     }
     raw.to_string()
+}
+
+/// What Ground Control says when there is nothing more exact to say.
+pub const GENERIC_ERROR: &str = "its installer stopped with an error. It is tried again by itself, and Try again does it now";
+
+/// The package or app is not in the place it is asked from (a name that
+/// changed, or one taken out). Trying again does not help; a newer catalog
+/// does, and that comes with a DiscoveryOS update.
+pub fn is_not_offered(raw: &str) -> bool {
+    let l = raw.to_lowercase();
+    ["target not found", "no remote refs found", "nothing matches", "no offline copy called", "has no version of", "has no appimage"].iter().any(|s| l.contains(s))
 }
 
 /// The computer is offline, or a server could not be reached.
@@ -1092,6 +1180,27 @@ fn is_offline_error(raw: &str) -> bool {
         "operation too slow",
         "could not be downloaded",
         "the list of offline copies could not be read",
+        // pacman, when its one server could not be found for a moment.
+        "invalid url for server",
+        "download library error",
+        "failed to retrieve some files",
+        "failed to synchronize",
+        // Python downloads (microG, the layer for phone-chip apps).
+        "max retries exceeded",
+        "connectionerror",
+        "connection aborted",
+        "connection refused",
+        "incompleteread",
+        "urlopen error",
+        "name or service not known",
+        "something went wrong while downloading",
+        // uv (the Local AI chat page) and curl.
+        "error sending request",
+        "failed to fetch",
+        "failed to download",
+        "ssl connect error",
+        "returned error: 5",
+        "returned error: 429",
     ]
     .iter()
     .any(|s| l.contains(s))
@@ -1265,12 +1374,12 @@ fn do_job(job: &Job, q: &Queue, synced: &mut bool, flathub: &mut bool, have_apps
     }
     if !a.pacman.is_empty() {
         if !*synced {
-            step(&["pacman", "-Sy", "--noconfirm"]).ctx("could not refresh the package list")?;
+            pacman_patiently(&["pacman", "-Sy", "--noconfirm"]).ctx("could not refresh the package list")?;
             *synced = true;
         }
         let mut argv = vec!["pacman", "-S", "--needed", "--noconfirm"];
         argv.extend(a.pacman.iter().map(|s| s.as_str()));
-        step(&argv)?;
+        pacman_patiently(&argv)?;
     }
     for id in store {
         flatpak_install(id)?;
@@ -1289,6 +1398,64 @@ fn do_job(job: &Job, q: &Queue, synced: &mut bool, flathub: &mut bool, have_apps
     Ok(())
 }
 
+/// How long after its tries ran out an app is tried again by itself: a
+/// day, then three days, then weekly for as long as it is on the list.
+pub const RETRY_AFTER: [i64; 3] = [86_400, 3 * 86_400, 7 * 86_400];
+
+/// Before each run (5.62), so that nothing stays failed until a person
+/// presses a button:
+/// - What an app needs is read from today's catalog. A list written by an
+///   older build kept that build's package names for ever, so a fix in a
+///   newer build never reached an app that had already failed.
+/// - A newer DiscoveryOS build tries everything that failed once more.
+/// - Otherwise a failed app is tried again after a day, three days, a week.
+/// Returns true when the list changed.
+pub fn revive(q: &mut Queue, c: &crate::catalog::Catalog, build: &str, now: i64) -> bool {
+    let mut changed = false;
+    let new_build = !build.is_empty() && q.build != build;
+    for j in q.jobs.iter_mut().filter(|j| !j.done) {
+        let mut again = false;
+        if let Some(a) = c.actions_for(&j.id) {
+            if a != j.actions {
+                j.actions = a;
+                again = j.attempts > 0;
+                changed = true;
+            }
+        }
+        if j.attempts >= MAX_ATTEMPTS {
+            if j.failed_at == 0 {
+                j.failed_at = now; // it failed under a build that kept no time
+                changed = true;
+            }
+            let wait = RETRY_AFTER[(j.rounds as usize).min(RETRY_AFTER.len() - 1)];
+            // A clock set back since then must not keep it waiting for years.
+            if now - j.failed_at >= wait || now < j.failed_at {
+                j.rounds += 1;
+                again = true;
+            }
+        }
+        if again || (new_build && j.attempts > 0) {
+            if new_build {
+                j.rounds = 0;
+            }
+            j.attempts = 0;
+            j.waits = 0;
+            j.failed_at = 0;
+            changed = true;
+        }
+    }
+    if new_build {
+        q.build = build.to_string();
+        changed = true;
+    }
+    changed
+}
+
+/// When the next failed app is due to be tried again by itself, if any.
+pub fn next_retry(q: &Queue) -> Option<i64> {
+    q.jobs.iter().filter(|j| !j.done && j.attempts >= MAX_ATTEMPTS && j.failed_at > 0).map(|j| j.failed_at + RETRY_AFTER[(j.rounds as usize).min(RETRY_AFTER.len() - 1)]).min()
+}
+
 /// Work through the list. Safe to run again at any time.
 /// Apps on the list that a run could still set up: not done, tries left.
 pub fn left_to_try(l: &Layout) -> usize {
@@ -1297,9 +1464,19 @@ pub fn left_to_try(l: &Layout) -> usize {
 
 pub fn run_queue(l: &Layout) -> Result<Status> {
     let path = queue_file(l);
-    let Some(mut q) = Queue::read(&path)? else {
+    if Queue::read(&path)?.is_none() {
         return Ok(Status { state: "done".into(), ..Default::default() });
-    };
+    }
+    // Computers set up before 5.62 get the Local AI context too.
+    let _ = ollama_context(true);
+    let catalog = crate::catalog::Catalog::load();
+    let build = crate::release::Release::load().version;
+    let mut q = edit_queue(l, |disk| {
+        if revive(disk, &catalog, &build, util::now_unix()) {
+            util::log("apps set-up: the list was refreshed (what failed before is tried again)");
+        }
+        Ok(disk.clone())
+    })?;
     let update_waiting = State::load(l).staged.is_some();
     let mut online_now: Option<bool> = None;
     let mut skipped: Vec<String> = Vec::new();
@@ -1331,6 +1508,25 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
         else {
             break;
         };
+        // What it can't work without isn't ready (Android for its extras,
+        // Local AI for its voice): it waits, without using up a try. If that
+        // part has failed, this fails with it and comes back with it.
+        let base = needs_first(&job.id).and_then(|b| q.jobs.iter().find(|x| x.id == b && !x.done)).cloned();
+        if let Some(base) = &base {
+            skipped.push(job.id.clone());
+            if base.attempts >= MAX_ATTEMPTS {
+                q = edit_queue(l, |disk| {
+                    if let Some(j) = disk.jobs.iter_mut().find(|j| j.id == job.id) {
+                        j.attempts = MAX_ATTEMPTS;
+                        j.failed_at = base.failed_at;
+                        j.rounds = base.rounds;
+                        j.error = Some(format!("it needs {}, which isn't set up yet", base.name));
+                    }
+                    Ok(disk.clone())
+                })?;
+            }
+            continue;
+        }
         let wait = if update_waiting && (!job.actions.pacman.is_empty() || job.actions.run.iter().any(|r| r.starts_with("aur:"))) {
             // System packages wait until the prepared update has been restarted into.
             true
@@ -1375,6 +1571,9 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
                     Err(e) => {
                         j.attempts += 1;
                         j.error = Some(e.to_string());
+                        if j.attempts >= MAX_ATTEMPTS {
+                            j.failed_at = util::now_unix();
+                        }
                     }
                 }
             }
@@ -1393,6 +1592,65 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
     Ok(s)
 }
 
+/// How much a local AI model may keep in mind at once (its "context"), in
+/// tokens, for this computer's memory. Ollama's own default is 4096 on any
+/// graphics card under 24 GB, and it refuses a longer prompt outright. The
+/// chat page's own instructions (with "Your files" on) are longer than
+/// that, so on a 16 GB card a plain "Hello" was answered with "the prompt is
+/// longer than the context length" (5.58). `vram`: the biggest card's own
+/// memory, 0 without one; `ram`: the computer's memory.
+pub fn ollama_context_for(vram: u64, ram: u64) -> u32 {
+    const GIB: u64 = 1 << 30;
+    if vram >= 22 * GIB || (vram >= 10 * GIB && ram >= 30 * GIB) {
+        // The second case: what does not fit the card spills into plenty of memory.
+        32_768
+    } else if vram >= 10 * GIB || (vram < 4 * GIB && ram >= 30 * GIB) {
+        16_384
+    } else {
+        8_192
+    }
+}
+
+const OLLAMA_CONTEXT_CONF: &str = "/etc/systemd/system/ollama.service.d/discovery-context.conf";
+
+/// Give Ollama a context that fits the computer (see ollama_context_for).
+/// Written once: a file that is there already, changed by hand or not, is
+/// left alone. `restart`: take it into use now if Ollama is running.
+pub fn ollama_context(restart: bool) -> Result<()> {
+    let conf = Path::new(OLLAMA_CONTEXT_CONF);
+    if conf.exists() || !Path::new("/usr/bin/ollama").exists() {
+        return Ok(());
+    }
+    let mut vram = max_vram(Path::new("/sys/class/drm"));
+    if vram == 0 {
+        // NVIDIA's driver does not say in /sys; its own tool does (in MiB).
+        vram = util::run(&["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"]).ok().filter(|o| o.code == 0).and_then(|o| o.out.lines().filter_map(|l| l.trim().parse::<u64>().ok()).max()).unwrap_or(0) << 20;
+    }
+    let ram = util::read_opt(Path::new("/proc/meminfo")).and_then(|t| t.lines().find_map(|l| l.strip_prefix("MemTotal:")).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())).unwrap_or(0) << 10;
+    let n = ollama_context_for(vram, ram);
+    let text = format!("# DiscoveryOS: how much a local AI model keeps in mind at once, sized to this\n# computer's memory. Change the number, or delete this file for Ollama's own choice.\n[Service]\nEnvironment=OLLAMA_CONTEXT_LENGTH={n}\n");
+    util::write_atomic(conf, text.as_bytes(), 0o644)?;
+    util::log(&format!("local AI: context set to {n} tokens"));
+    let _ = util::run(&["systemctl", "daemon-reload"]);
+    if restart {
+        let _ = util::run(&["systemctl", "try-restart", "ollama.service"]);
+    }
+    Ok(())
+}
+
+/// The most memory of its own any graphics card reports (AMD and Intel).
+pub fn max_vram(drm: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(drm) else { return 0 };
+    rd.flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name.starts_with("card") && !name.contains('-')
+        })
+        .filter_map(|e| std::fs::read_to_string(e.path().join("device/mem_info_vram_total")).ok().and_then(|v| v.trim().parse::<u64>().ok()))
+        .max()
+        .unwrap_or(0)
+}
+
 /// A graphics card with at least 4 GB of its own memory that Mesa's Vulkan
 /// drives (AMD 0x1002, Intel 0x8086). Integrated graphics report only a
 /// small slice of shared memory and are left to the processor.
@@ -1406,7 +1664,7 @@ pub fn big_gpu(drm: &Path) -> bool {
         let dev = e.path().join("device");
         let vendor = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
         let vram = std::fs::read_to_string(dev.join("mem_info_vram_total")).ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
-        matches!(vendor.trim(), "0x1002" | "0x8086") && vram >= 4 << 30
+        matches!(vendor.trim(), "0x1002" | "0x8086") && vram >= 4u64 << 30
     })
 }
 
@@ -1457,7 +1715,8 @@ printf '%s\n' "${{DLAGENTS[@]}}"; echo "left over: ${{_i-none}}""#
         assert_eq!(plain_error(ev), STORE_DAMAGED);
         assert!(!flatpak_store_damaged("Error: Nothing matches com.example.Nope in remote flathub"));
         assert!(plain_error("'flatpak install x' failed (exit 1): Error: Unable to connect to dl.flathub.org").contains("online"));
-        assert!(plain_error("'pacman -S x' failed (exit 1): error: target not found: x").contains("Try again"));
+        assert!(plain_error("'pacman -S x' failed (exit 1): error: target not found: x").contains("after the next DiscoveryOS update"));
+        assert!(plain_error("'pacman -S x' failed (exit 1): error: failed to commit transaction (conflicting files)").contains("Try again"));
         assert_eq!(plain_error("could not add the Flathub app source"), "could not add the Flathub app source");
     }
 
@@ -1524,6 +1783,81 @@ printf '%s\n' "${{DLAGENTS[@]}}"; echo "left over: ${{_i-none}}""#
     }
 
     #[test]
+    fn local_ai_context_fits_the_memory() {
+        const G: u64 = 1 << 30;
+        assert_eq!(ollama_context_for(16 * G, 91 * G), 32_768); // a 16 GB card in a desktop with plenty of memory
+        assert_eq!(ollama_context_for(12 * G, 16 * G), 16_384);
+        assert_eq!(ollama_context_for(24 * G, 64 * G), 32_768);
+        assert_eq!(ollama_context_for(8 * G, 16 * G), 8_192);
+        assert_eq!(ollama_context_for(0, 16 * G), 8_192); // a laptop, on the processor
+        assert_eq!(ollama_context_for(0, 64 * G), 16_384);
+        assert!(ollama_context_for(0, 0) > 4_096, "never Ollama's 4096, which the chat page's own instructions overflow");
+    }
+
+    fn failed(id: &str, pacman: &[&str], at: i64) -> Job {
+        let mut j = Job::new(id, id, Actions { pacman: pacman.iter().map(|s| s.to_string()).collect(), ..Default::default() });
+        j.attempts = MAX_ATTEMPTS;
+        j.failed_at = at;
+        j.error = Some("x".into());
+        j
+    }
+
+    #[test]
+    fn what_failed_comes_back_by_itself() {
+        let c = crate::catalog::Catalog::built_in();
+        let day = 86_400;
+        // A list written by 5.55: Android asked for bindfs, which pacman never has.
+        let mut old = failed("android/waydroid", &["waydroid", "python-requests", "python-tqdm", "bindfs"], 0);
+        old.actions.run = vec!["waydroid-init".into()];
+        let mut q = Queue { user: "pat".into(), jobs: vec![old, failed("x/unknown", &["nothing"], 0)], build: String::new() };
+        assert!(revive(&mut q, &c, "5.59", 1000));
+        let a = &q.jobs[0];
+        assert!(!a.actions.pacman.contains(&"bindfs".to_string()), "today's catalog replaces the old package names");
+        assert_eq!((a.attempts, a.failed_at, q.build.as_str()), (0, 0, "5.59"));
+        assert_eq!(q.jobs[1].attempts, 0, "a new build tries everything once more");
+        // Same build: nothing until a day has passed, then three days, then a week.
+        let mut q = Queue { user: "pat".into(), jobs: vec![failed("x/unknown", &["nothing"], 1000)], build: "5.59".into() };
+        assert!(!revive(&mut q, &c, "5.59", 1000 + day - 1));
+        assert_eq!(next_retry(&q), Some(1000 + day));
+        assert!(revive(&mut q, &c, "5.59", 1000 + day));
+        assert_eq!((q.jobs[0].attempts, q.jobs[0].rounds), (0, 1));
+        q.jobs[0].attempts = MAX_ATTEMPTS;
+        q.jobs[0].failed_at = 5000;
+        assert!(!revive(&mut q, &c, "5.59", 5000 + 2 * day));
+        assert!(revive(&mut q, &c, "5.59", 5000 + 3 * day));
+        // A clock that jumped back does not leave it waiting for years.
+        q.jobs[0].attempts = MAX_ATTEMPTS;
+        q.jobs[0].failed_at = 9_000_000;
+        assert!(revive(&mut q, &c, "5.59", 100));
+        // Finished apps and apps that never failed are left as they are.
+        let mut done = failed("y", &["p"], 0);
+        done.done = true;
+        let mut q = Queue { user: "pat".into(), jobs: vec![done, Job::new("z", "z", Actions::default())], build: "5.59".into() };
+        assert!(!revive(&mut q, &c, "5.59", 99 * day));
+    }
+
+    #[test]
+    fn errors_say_what_happens_next() {
+        // The 5.55 desktop: one package pacman does not have.
+        let p = plain_error("'pacman -S --needed --noconfirm waydroid python-requests python-tqdm bindfs' failed (exit 1): warning: python-requests-2.34.2-1 is up to date -- skipping | error: target not found: bindfs");
+        assert!(p.contains("isn't offered") && !p.contains("Try again"), "{p}");
+        // Its hotspot: the server's name could not be looked up for a moment.
+        for raw in [
+            "'pacman -S x' failed (exit 1): error: failed retrieving file 'steam.pkg.tar.zst' from archive.archlinux.org : Resolving timed out after 10005 milliseconds",
+            "'pacman -S x' failed (exit 1): warning: fatal error from archive.archlinux.org, skipping for the remainder of this transaction | error: failed to commit transaction (invalid url for server)",
+            "microG could not be added to Android; it is tried again later: 'env python3 main.py' failed (exit 1): requests.exceptions.ConnectionError: HTTPSConnectionPool(host='github.com', port=443): Max retries exceeded",
+            "the chat page (Open WebUI) could not be downloaded: 'uv tool install' failed (exit 2): error: Failed to fetch: `https://pypi.org/simple/open-webui/`",
+        ] {
+            assert!(is_transient(raw), "{raw}");
+            assert!(worth_another_go(raw));
+        }
+        assert!(worth_another_go("error: failed to commit transaction (invalid or corrupted package)"));
+        assert!(!worth_another_go("error: target not found: bindfs"));
+        assert!(plain_error("it needs Android, which isn't set up yet").ends_with("tried again by itself"));
+        assert!(behind_sign_in_page("portal\n") && !behind_sign_in_page("full\n") && !behind_sign_in_page("limited\n"));
+    }
+
+    #[test]
     fn only_some_steps_need_the_internet() {
         let local = Job::new("x", "x", Actions { run: vec!["solaar-buttons".into()], enable: vec!["a.service".into()], ..Default::default() });
         let net = Job::new("y", "y", Actions { flatpak: vec!["org.x".into()], ..Default::default() });
@@ -1547,6 +1881,7 @@ printf '%s\n' "${{DLAGENTS[@]}}"; echo "left over: ${{_i-none}}""#
                 Job::new("dev/helix", "Helix", pac(&["helix"])),
                 Job::new("always/zen", "Zen", Actions { flatpak: vec!["app.zen_browser.zen".into()], ..Default::default() }),
             ],
+            build: String::new(),
         };
         let o = work_order(&q);
         let pos = |id: &str| o.iter().position(|x| x == id).unwrap();
@@ -1571,7 +1906,7 @@ printf '%s\n' "${{DLAGENTS[@]}}"; echo "left over: ${{_i-none}}""#
 
     #[test]
     fn status_counts() {
-        let mut q = Queue { user: "al".into(), jobs: vec![] };
+        let mut q = Queue { user: "al".into(), jobs: vec![], build: String::new() };
         for (i, n) in ["Zen", "Steam", "Kiwix"].iter().enumerate() {
             let mut j = Job::new(&format!("j{i}"), n, Actions::default());
             j.done = i == 0;

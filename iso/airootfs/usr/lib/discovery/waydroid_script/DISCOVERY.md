@@ -25,3 +25,7 @@ only for phone chips (setup::android_arm).
 Changed in 5.54: tools/helper.py download_file passes timeout=(30, 120) to
 requests.get, so a download on a connection that went silent ends with
 "timed out" instead of waiting for ever.
+
+Changed in 5.62: stuff/general.py download() stops after three downloads
+whose checksum is wrong ("could not be downloaded") instead of looping for
+ever, so set-up tries again later.

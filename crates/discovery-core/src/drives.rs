@@ -188,6 +188,28 @@ pub fn listed(fstab: &str) -> Vec<String> {
         .collect()
 }
 
+/// Drives Discovery opens at startup: (UUID, where, kind of filesystem).
+pub fn ours(fstab: &str) -> Vec<(String, String, String)> {
+    fstab
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.ends_with(MARK) && !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let uuid = f.next()?.strip_prefix("UUID=")?.trim_matches('"').to_string();
+            Some((uuid, f.next()?.replace("\\040", " "), f.next()?.to_string()))
+        })
+        .collect()
+}
+
+/// Of those, the ones that are in the computer but not open (5.62). They
+/// open with `nofail`, so a drive that could not be opened (left "in use"
+/// by Windows, or not shut down cleanly) just leaves an empty folder and
+/// says nothing. A drive that was taken out is not a problem and not listed.
+pub fn not_open(fstab: &str, present: &dyn Fn(&str) -> bool, open: &dyn Fn(&str) -> bool) -> Vec<(String, String, String)> {
+    ours(fstab).into_iter().filter(|(uuid, at, _)| present(uuid) && !open(at)).collect()
+}
+
 /// Where a line of Discovery's opens a drive, if there is one.
 pub fn opened_at(fstab: &str, uuid: &str) -> Option<String> {
     let key = format!("UUID={uuid} ");
@@ -261,5 +283,14 @@ mod tests {
         assert_eq!(back, tab);
         assert_eq!(listed(tab), vec!["2222", "1111-aaaa"]);
         assert_eq!(opened_at(&added, "1111-aaaa").as_deref(), Some("/mnt/mine"));
+    }
+
+    #[test]
+    fn a_drive_that_is_here_but_not_open_is_noticed() {
+        let tab = format!("UUID=AAAA  /  btrfs  rw  0 0\nUUID=1111  /mnt/Films  ext4  defaults,nofail  0 2  {MARK}\nUUID=2222  /mnt/My\\040Games  ntfs3  defaults,nofail  0 0  {MARK}\nUUID=3333  /mnt/Gone  ext4  defaults,nofail  0 2  {MARK}\n");
+        assert_eq!(ours(&tab).len(), 3);
+        let present = |u: &str| u != "3333";
+        let open = |at: &str| at == "/mnt/Films";
+        assert_eq!(not_open(&tab, &present, &open), vec![("2222".to_string(), "/mnt/My Games".to_string(), "ntfs3".to_string())]);
     }
 }

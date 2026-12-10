@@ -244,32 +244,35 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.61, December 10, 2026. Covers builds 5.61 (27 app icons
-redrawn as free shapes, with no tile behind them), 5.60 (Claude Code's
-Open button in AI helpers works on every computer, and sets Claude Code
-up first when it is missing), 5.59 (every app the installer can set up
-has its own Starlight and Nebula icon), 5.58 (Steam games that all
-failed with "Compatibility tool failed" are put right by themselves, and
-Steam no longer leaves an icon on the desktop), 5.57 (a long upgrade no
-longer asks for the password twice or gives up when nobody answers, its
-last lines stay last on the screen, and Zen keeps its Extensions
-button), 5.56 (ninth polish pass: an upgrade takes the place of an
-update that is waiting instead of asking for a restart first, a weekly
-update cut short gets a second go the same day, a power cut during a
-package change no longer leaves the package manager locked, and
-DiscoveryOS's own logs stop growing), 5.55 (eighth polish pass: coming
-back after time away no longer clears the earlier copies of your files,
-a desktop that lost power while asleep is not told it hung, Local AI
-finds your folders under their translated names), 5.54 (seventh polish
-pass: computers set up in a language other than English now wait their
-turn, see that they are offline and show update progress as English ones
-do; the last downloads without a time limit got one), 5.53 (sixth polish
-pass: false alarms taken out of the health check, and Android's big
-download can no longer hold up app set-up for good), 5.52 (fifth polish
-pass: backup notes that came back every hour or were plain wrong, set-up
-that a stalled connection could hold up), 5.51 (fourth polish pass: less
-work after every wake from sleep), 5.50 (third polish pass: a download
-that drops or stalls carries on from where it stopped, for upgrades, the
+<p><em>Version 5.62, December 10, 2026. Covers builds 5.62 (a new
+computer sets itself up without help: Android apps install again, what
+couldn't be set up is tried again by itself, Local AI finishes its
+answers, the monthly drive check runs), 5.61 (27 app icons redrawn as
+free shapes, with no tile behind them), 5.60 (Claude Code's Open button
+in AI helpers works on every computer, and sets Claude Code up first
+when it is missing), 5.59 (every app the installer can set up has its
+own Starlight and Nebula icon), 5.58 (Steam games that all failed with
+"Compatibility tool failed" are put right by themselves, and Steam no
+longer leaves an icon on the desktop), 5.57 (a long upgrade no longer
+asks for the password twice or gives up when nobody answers, its last
+lines stay last on the screen, and Zen keeps its Extensions button),
+5.56 (ninth polish pass: an upgrade takes the place of an update that is
+waiting instead of asking for a restart first, a weekly update cut short
+gets a second go the same day, a power cut during a package change no
+longer leaves the package manager locked, and DiscoveryOS's own logs
+stop growing), 5.55 (eighth polish pass: coming back after time away no
+longer clears the earlier copies of your files, a desktop that lost
+power while asleep is not told it hung, Local AI finds your folders
+under their translated names), 5.54 (seventh polish pass: computers set
+up in a language other than English now wait their turn, see that they
+are offline and show update progress as English ones do; the last
+downloads without a time limit got one), 5.53 (sixth polish pass: false
+alarms taken out of the health check, and Android's big download can no
+longer hold up app set-up for good), 5.52 (fifth polish pass: backup
+notes that came back every hour or were plain wrong, set-up that a
+stalled connection could hold up), 5.51 (fourth polish pass: less work
+after every wake from sleep), 5.50 (third polish pass: a download that
+drops or stalls carries on from where it stopped, for upgrades, the
 offline library, Dictation and the Android app stores; reports to send
 land in one folder; small faults in Report a bug, Android and app
 permissions removed), 5.49 (second polish pass: a backup that was cut
@@ -655,6 +658,122 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-562">What's new in build 5.62</h2>
+<p>A new computer sets itself up without help. Android apps install
+again, and anything that can't be set up at first is tried again by
+itself. Nothing to set.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Android apps set up again</strong></td>
+<td>Since 5.27, setting up Android asked Arch for a folder-sharing
+helper (bindfs) that Arch's own package list doesn't have, so the whole
+request was refused on every new computer and <strong>Try again</strong>
+could never fix it. The helper is no longer part of Android's set-up; it
+is built the first time you share a folder with Android (once, a few
+minutes)</td>
+</tr>
+<tr class="even">
+<td><strong>Android's big download carries on</strong></td>
+<td>Android's system (about 1 GB) is now downloaded the way the other
+big downloads are: a connection that drops carries on from where it
+stopped instead of starting the gigabyte over, and Ground Control shows
+how far it is. If that way of downloading fails three times, Android's
+own tool downloads it as before</td>
+</tr>
+<tr class="odd">
+<td><strong>What failed is tried again by itself</strong></td>
+<td>An app that couldn't be set up used to stay failed until someone
+pressed <strong>Try again</strong>. Now it is tried again by itself
+after a day, then three days, then weekly, and straight after every
+DiscoveryOS upgrade, using the upgrade's fixes. <strong>Try
+again</strong> still does it at once</td>
+</tr>
+<tr class="even">
+<td><strong>A hiccup doesn't end an install</strong></td>
+<td>When the connection can't find the download server for a moment
+(common on a phone hotspot), the install goes again after 20 and 40
+seconds instead of waiting ten minutes for the next round. What was
+already downloaded is kept</td>
+</tr>
+<tr class="odd">
+<td><strong>Extras wait for what they need</strong></td>
+<td>Android's extras (apps for phone chips, copy and paste, the app
+stores) wait for Android itself without using up their tries, and Local
+AI's voice waits for Local AI</td>
+</tr>
+<tr class="even">
+<td><strong>Honest reasons</strong></td>
+<td>Ground Control's Home page no longer says "Try again fixes most of
+these" for things it can't fix. A part that isn't offered for download
+says so, and that it comes back with the next DiscoveryOS update. A
+failed Android download is no longer blamed on the computer ("doesn't
+support Android")</td>
+</tr>
+<tr class="odd">
+<td><strong>Half a set-up is finished properly</strong></td>
+<td>If the computer was restarted while Android was being unpacked, the
+half-done set-up used to count as done. It is now recognised and
+completed</td>
+</tr>
+<tr class="even">
+<td><strong>Wi-Fi with a sign-in page</strong></td>
+<td>On a hotel or guest Wi-Fi that wants a sign-in first, set-up waits
+instead of failing in odd ways. Being online no longer depends on one
+website answering</td>
+</tr>
+<tr class="odd">
+<td><strong>Local AI answers, and finishes its answers</strong></td>
+<td>On graphics cards under 24 GB, the first "Hello" in Local AI could
+be answered with <em>the prompt is longer than the context length</em>,
+and with a little more room every reply stopped mid-sentence. Two
+causes, both fixed. Local AI now gives models a working memory sized to
+the computer (8,000 to 32,000 tokens; 32,000 on a card of 10 GB or more
+beside 30 GB of memory). And the chat page no longer puts its built-in
+tools (notes, calendar, automations and more) in front of every
+question: their descriptions alone were about 7,000 tokens, and small
+models offered tools they could not really use. <strong>Your
+files</strong> still works. Computers already set up get both at the
+next start; <strong>Workspace › Models › Builtin Tools</strong> in the
+chat page turns the tools back on for one model (<a
+href="#77-local-ai">7.7</a>)</td>
+</tr>
+<tr class="even">
+<td><strong>The monthly drive check runs</strong></td>
+<td>The monthly read-through of the system drive ended at once with
+"Read-only file system" on every computer, because it was started at the
+protected system folder. It now starts where the same drive can be
+written, so it also repairs what it finds</td>
+</tr>
+<tr class="odd">
+<td><strong>A second drive that didn't open</strong></td>
+<td>A drive of files that is in the computer but couldn't be opened at
+startup (often one Windows used last) used to leave an empty folder and
+say nothing. The health check now says so, with a <strong>Fix</strong>
+button that checks the drive and opens it
+(<code>discovery fix drive-open</code>)</td>
+</tr>
+<tr class="even">
+<td><strong>Android on NVIDIA-only computers</strong></td>
+<td>Android can't draw through NVIDIA's driver. On a computer whose only
+graphics card is NVIDIA, Android is set to draw with the processor, so
+its windows aren't black</td>
+</tr>
+<tr class="odd">
+<td><strong>Every download name is checked</strong></td>
+<td>Each time DiscoveryOS changes, and every Monday, every app and
+package name it can install is checked against the real download places
+(Arch, the AUR, Flathub, Kiwix, F-Droid, GitHub), so a name that goes
+away is caught before a new computer meets it</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-561">What's new in build 5.61</h2>
 <p>27 app icons are redrawn so that the picture is the app's own logo
 shape, or the thing itself, instead of a mark on a square or a disc.
@@ -5021,6 +5140,11 @@ reader is found</td>
 </tr>
 </tbody>
 </table>
+<p><strong>If something couldn't be set up:</strong> nothing to do. It
+is tried again by itself after a day, then three days, then weekly, and
+straight after every DiscoveryOS update. <strong>Try again</strong> on
+Ground Control's Home page does it now. Extras wait for what they need
+(Android's extras for Android, Local AI's voice for Local AI).</p>
 <p><strong>Found in this computer</strong> sits above them as one line.
 Open it for:</p>
 <ul>
@@ -5093,6 +5217,17 @@ make an account; it stays on this computer.</li>
 click the model box, type a model's name (for example
 <code>llama3.2</code> or <code>qwen2.5</code>), and choose to pull it.
 Bigger models need more graphics memory.</li>
+<li><strong>How much a model keeps in mind:</strong> set for you from
+the computer's memory (8,000 to 32,000 tokens), so long questions aren't
+refused and answers aren't cut short. To change it, edit the number in
+<code>/etc/systemd/system/ollama.service.d/discovery-context.conf</code>
+and restart.</li>
+<li><strong>Built-in tools are off:</strong> Open WebUI's own tools
+(notes, calendar, automations, memory and more) take about 7,000 tokens
+in front of every question, too much for most models that fit a home
+computer. To use them with a large model: <strong>Workspace ›
+Models</strong>, pick the model, tick <strong>Builtin Tools</strong>.
+<strong>Your files</strong> is separate and works either way.</li>
 <li><strong>Voice:</strong> the microphone button in the chat. The first
 use downloads the speech model.</li>
 <li><strong>Your files:</strong> the assistant can look in the folders
@@ -7664,6 +7799,23 @@ laptop:</strong></p>
 <ul>
 <li>The lock button with sign-in once (5.2), read-only system files and
 dev boxes (5), AppArmor (5.1), the recovery menu and Flathub (4.2).</li>
+</ul>
+<p><strong>Build 5.62, tested in the workspace only:</strong></p>
+<ul>
+<li>App set-up was rehearsed with stand-in programs (a list written by
+5.55 with the bindfs request, a part that is missing, a server name that
+can't be looked up twice). Android's download was run against a stand-in
+download site (fresh, a second run, carrying on from a part); it has not
+been run against Android's real servers or handed to the real
+<code>waydroid init</code>, whose reading of the settings file was
+checked by reading its code. If that hand-over is not as expected,
+Android's own tool downloads the images as before. The Local AI context,
+the drive check's starting place, the second-drive fix and the NVIDIA
+setting were tested for their rules, not watched on a computer.</li>
+<li>The chat page's built-in tools: the starting option and the place it
+is kept on computers already set up were taken from Open WebUI 0.14's
+code and rehearsed on a stand-in settings store; not run against a real
+chat page.</li>
 </ul>
 <p><strong>Build 5.58, tested in the workspace only:</strong></p>
 <ul>
