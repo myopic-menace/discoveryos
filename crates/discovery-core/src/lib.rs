@@ -35,6 +35,7 @@ pub mod secure;
 pub mod settings;
 pub mod setup;
 pub mod space;
+pub mod steam;
 pub mod undo;
 pub mod unlock;
 pub mod util;

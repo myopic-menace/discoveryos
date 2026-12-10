@@ -1,0 +1,13 @@
+[Unit]
+Description=DiscoveryOS: move aside the copies of Proton and the Steam Linux Runtime Steam can't read
+ConditionPathIsDirectory=%h/.local/share/Steam/steamapps
+# Steam writes its log in bursts: never give up after one (as 5.31).
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=/usr/bin/discovery steam-tools
+
+[Install]
+WantedBy=default.target

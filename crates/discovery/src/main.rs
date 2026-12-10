@@ -310,6 +310,8 @@ fn run(args: &[String]) -> Result<u8> {
             Ok(0)
         }),
         "notify" => notify(&l),
+        // At sign-in and when Steam's log closes (discovery-steam-tools.service).
+        "steam-tools" => steam_tools(false),
         "careful" => careful_cmd(&l, rest),
         "space-check" => space_check(&l),
         "scrub" => scrub_cmd(&l, rest),
@@ -3311,6 +3313,10 @@ fn fix_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
     if name == "mouse" {
         return fix_mouse();
     }
+    // Steam's tools are in your own folders, so this one runs as you as well.
+    if name == "steam" {
+        return steam_tools(true);
+    }
     as_root(args, || {
         let code = match (name, undo) {
             ("usb-wait", false) => fix_usb_wait()?,
@@ -3407,6 +3413,55 @@ fn fix_sleep(undo: bool) -> Result<u8> {
         println!("If no update came, get it from Framework's support site (BIOS and drivers) or ask their support.");
     }
     println!("\nRestart for the change to take effect. To undo the idle power part: sudo discovery fix sleep --undo");
+    Ok(0)
+}
+
+/// Steam's copies of Proton and its runtime that it can no longer read go
+/// aside, so it downloads fresh ones (5.58, discovery_core::steam). By hand
+/// (`discovery fix steam`) it closes Steam first and says what it did; in
+/// the background it waits for Steam to be closed and says nothing.
+fn steam_tools(by_hand: bool) -> Result<u8> {
+    use discovery_core::steam;
+    if util::is_root() {
+        bail!("run it as yourself, without sudo: discovery fix steam");
+    }
+    let home = home_dir()?;
+    let uid = unsafe { libc::getuid() };
+    if steam::running(uid) {
+        if !by_hand {
+            return Ok(0);
+        }
+        println!("Closing Steam\u{2026}");
+        let _ = std::process::Command::new("steam").arg("-shutdown").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        for _ in 0..60 {
+            if !steam::running(uid) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        if steam::running(uid) {
+            bail!("Steam is still open. Quit it (Steam menu \u{203a} Exit) and try again");
+        }
+    }
+    let r = steam::tidy(&home)?;
+    if !by_hand {
+        // The service's lines go to the journal.
+        if !r.set_aside.is_empty() {
+            println!("Set aside Steam tools it could not read: {}", r.set_aside.join(", "));
+        }
+        if r.removed > 0 {
+            println!("Removed {} old Steam tool copies that Steam has replaced", r.removed);
+        }
+    } else {
+        if r.set_aside.is_empty() {
+            println!("Steam has no Proton or runtime copies it can't read. Nothing changed.");
+        } else {
+            println!("Set aside: {}.\nOpen Steam and start a game: Steam downloads fresh copies first.", r.set_aside.join(", "));
+        }
+        if r.removed > 0 {
+            println!("Removed {} old copies that Steam has replaced.", r.removed);
+        }
+    }
     Ok(0)
 }
 

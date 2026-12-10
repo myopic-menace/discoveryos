@@ -1,0 +1,8 @@
+[Unit]
+Description=DiscoveryOS: replace Steam tools it can't read once Steam closes
+
+[Path]
+PathChanged=%h/.local/share/Steam/logs/console_log.txt
+
+[Install]
+WantedBy=default.target

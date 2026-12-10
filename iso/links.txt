@@ -15,6 +15,10 @@ usr/lib/systemd/user/timers.target.wants/discovery-boxes.timer -> ../discovery-b
 usr/lib/systemd/user/default.target.wants/discovery-android-launchers.path -> ../discovery-android-launchers.path
 usr/lib/systemd/user/default.target.wants/discovery-mice-watch.service -> ../discovery-mice-watch.service
 usr/lib/systemd/user/default.target.wants/discovery-app-permissions.path -> ../discovery-app-permissions.path
+usr/lib/systemd/user/default.target.wants/discovery-steam-desktop.path -> ../discovery-steam-desktop.path
+usr/lib/systemd/user/default.target.wants/discovery-steam-desktop.service -> ../discovery-steam-desktop.service
+usr/lib/systemd/user/default.target.wants/discovery-steam-tools.path -> ../discovery-steam-tools.path
+usr/lib/systemd/user/default.target.wants/discovery-steam-tools.service -> ../discovery-steam-tools.service
 usr/bin/aur -> ../lib/discovery/bin/box
 # --- Discovery cursor aliases (written by tools/add-cursors.py) ---
 usr/share/icons/Discovery/cursors/00000000000000020006000e7e9ffc3f -> progress

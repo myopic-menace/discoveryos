@@ -1,0 +1,11 @@
+[Unit]
+Description=DiscoveryOS: take away the Steam icon Steam's first start puts on the desktop
+ConditionPathExists=/usr/bin/steam
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/discovery/bin/steam-desktop-icon
+
+[Install]
+WantedBy=default.target

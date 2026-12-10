@@ -1,6 +1,14 @@
 {
-  "version": "5.57",
+  "version": "5.58",
   "history": [
+    {
+      "version": "5.58",
+      "date": "2026-12-10",
+      "changes": [
+        "Steam games that all ended with \"Compatibility tool failed\" start again: when Steam closes, the copies of Proton and the Steam Linux Runtime it can't read (often on a game drive from another system) are moved aside, and Steam downloads fresh ones at the next game. discovery fix steam does it at once",
+        "Steam's first start no longer leaves a Steam icon on the desktop"
+      ]
+    },
     {
       "version": "5.57",
       "date": "2026-12-10",

@@ -1,0 +1,8 @@
+[Unit]
+Description=DiscoveryOS: no Steam icon on the desktop after Steam's first start
+
+[Path]
+PathChanged=%h/Desktop
+
+[Install]
+WantedBy=default.target

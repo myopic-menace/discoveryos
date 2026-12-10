@@ -171,6 +171,11 @@ pub const FIXES: &[(&str, &str, &str)] = &[
         "sudo discovery fix steam-twice --undo installs the store copy again.",
     ),
     (
+        "steam",
+        "When every Steam game ends with \"Compatibility tool failed\": close Steam and move aside the copies of Proton and the Steam Linux Runtime that Steam says it can't read (often from a game drive carried over from another system), so it downloads fresh ones. Your games stay. Run it as yourself, without sudo. DiscoveryOS also does this by itself when Steam is closed.",
+        "Nothing to undo: the old copies wait in old-steam-tools in the same Steam library until Steam has fresh ones.",
+    ),
+    (
         "mouse",
         "Reconnect a Bluetooth mouse that arrived without its maker's ids (a Bluetooth bug on the first connection after pairing), so Solaar sees it, then start Solaar over and put your mouse buttons back. Run it as yourself, without sudo.",
         "Nothing to undo: it only reconnects the mouse.",

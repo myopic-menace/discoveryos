@@ -1,0 +1,16 @@
+#!/bin/sh
+# DiscoveryOS (build 5.58): Steam's first start copies its launcher onto the
+# desktop. Take that copy away, once per account: a Steam icon put back on
+# the desktop by hand afterwards stays. Steam is still in the app list.
+# Runs at sign-in and whenever the desktop folder changes
+# (discovery-steam-desktop.path).
+desk=$(xdg-user-dir DESKTOP 2>/dev/null)
+[ -n "$desk" ] && [ "$desk" != "$HOME" ] || desk="$HOME/Desktop"
+icon="$desk/steam.desktop"
+mark="${XDG_STATE_HOME:-$HOME/.local/state}/discovery/steam-desktop-removed"
+[ -e "$mark" ] && exit 0
+[ -f "$icon" ] || exit 0
+# Only Steam's own launcher, not some other file that happens to share the name.
+grep -q '^Exec=.*steam' "$icon" || exit 0
+rm -f "$icon" || exit 0
+mkdir -p "${mark%/*}" && : > "$mark"
