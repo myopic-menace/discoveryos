@@ -25,7 +25,46 @@ pub const KEEP: usize = 6;
 const THIS_START: &str = "settings-copy";
 
 /// Files that change by themselves, or must never go back.
-const SKIP: &[&str] = &["ld.so.cache", ".updated", "adjtime", "mtab", ".pwd.lock", "resolv.conf", "machine-id", "pacman.d/gnupg"];
+const SKIP: &[&str] = &[
+    "ld.so.cache",
+    ".updated",
+    "adjtime",
+    "mtab",
+    ".pwd.lock",
+    "resolv.conf",
+    "machine-id",
+    "pacman.d/gnupg",
+    // The print service's own bookkeeping (5.56): who is listening for
+    // printer news, and its previous copy of each list. It rewrites these
+    // by itself, so every start looked like "settings changed": a fresh
+    // copy of everything each time, and the six kept copies went back six
+    // starts instead of six changes.
+    "cups/subscriptions.conf",
+    "cups/subscriptions.conf.O",
+    "cups/printers.conf.O",
+    "cups/classes.conf.O",
+];
+
+/// The print service's lists of printers also hold each printer's state
+/// of the moment (idle or printing, since when, ink levels), rewritten as
+/// it changes. Those lines are not settings.
+const PRINTER_LISTS: &[&str] = &["cups/printers.conf", "cups/classes.conf"];
+const PRINTER_STATE: &[&str] = &["State ", "StateTime ", "StateMessage", "Reason ", "Attribute marker-", "# Written by cupsd"];
+
+fn printer_settings(text: &[u8]) -> Vec<&[u8]> {
+    text.split(|b| *b == b'\n').filter(|l| !PRINTER_STATE.iter().any(|p| l.starts_with(p.as_bytes()))).collect()
+}
+
+/// Do two files hold the same settings? Byte for byte, except for the
+/// printer lists, where only the lines that are settings count.
+fn same_file(rel: &str, a: &Path, b: &Path, same_len: bool) -> bool {
+    if PRINTER_LISTS.contains(&rel) {
+        if let (Ok(x), Ok(y)) = (fs::read(a), fs::read(b)) {
+            return printer_settings(&x) == printer_settings(&y);
+        }
+    }
+    same_len && util::same_bytes(a, b)
+}
 
 fn skipped(rel: &str) -> bool {
     SKIP.iter().any(|s| rel == *s || rel.starts_with(&format!("{s}/")))
@@ -156,7 +195,7 @@ fn walk(copy: &Path, live: &Path, rel: &str, out: &mut Vec<Change>) {
                         out.push(Change { rel: r, kind: Kind::Changed });
                     }
                 } else if ta.is_file() && tb.is_file() {
-                    if a.len() != b.len() || !same_access(&a, &b) || !util::same_bytes(&c, &v) {
+                    if !same_access(&a, &b) || !same_file(&r, &c, &v, a.len() == b.len()) {
                         out.push(Change { rel: r, kind: Kind::Changed });
                     }
                 } else {
@@ -330,6 +369,28 @@ mod tests {
         std::os::unix::fs::symlink("/usr/share/zoneinfo/America/Denver", live.join("localtime")).unwrap();
         let l = Layout { top: base.join("top"), esp: base.join("efi"), state: base.join("state"), logdir: base.join("log"), run: base.join("run") };
         (l, live)
+    }
+
+    #[test]
+    fn the_print_service_keeping_its_books_is_not_a_change() {
+        let (l, live) = scratch("cups");
+        fs::create_dir_all(live.join("cups")).unwrap();
+        let list = |state: &str, uri: &str| format!("# Printer configuration file for CUPS v2.4.14\n# Written by cupsd\n<DefaultPrinter Office>\nUUID urn:uuid:1\nInfo Office\nDeviceURI {uri}\nState Idle\nStateTime {state}\nAttribute marker-levels 80,60\nAccepting Yes\n</DefaultPrinter>\n");
+        fs::write(live.join("cups/printers.conf"), list("1796300000", "ipp://office.local/ipp/print")).unwrap();
+        fs::write(live.join("cups/subscriptions.conf"), "NextSubscriptionId 4\n").unwrap();
+        let first = at_start(&l, "v1", &live).unwrap();
+        start_was_good(&l, "v1", &["v1".to_string()]);
+        // The next start: the service counted on and noted the printer's state.
+        fs::write(live.join("cups/subscriptions.conf"), "NextSubscriptionId 5\n").unwrap();
+        fs::write(live.join("cups/subscriptions.conf.O"), "NextSubscriptionId 4\n").unwrap();
+        fs::write(live.join("cups/printers.conf"), list("1796399999", "ipp://office.local/ipp/print")).unwrap();
+        assert_eq!(at_start(&l, "v1", &live).unwrap(), first, "no second copy");
+        assert!(changes(&first.join("etc"), &live).is_empty());
+        // A printer pointed somewhere else is a change like any other.
+        fs::write(live.join("cups/printers.conf"), list("1796399999", "ipp://elsewhere.local/ipp/print")).unwrap();
+        let c = changes(&first.join("etc"), &live);
+        assert_eq!(c.len(), 1);
+        assert_eq!((c[0].rel.as_str(), c[0].kind), ("cups/printers.conf", Kind::Changed));
     }
 
     #[test]

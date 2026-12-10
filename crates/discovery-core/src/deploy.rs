@@ -840,6 +840,14 @@ pub fn add_to_staged(l: &Layout, pkgs: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// The DiscoveryOS build carried by the version waiting for a restart
+/// ("5.56"), when one waits and its release file can be read.
+pub fn waiting_build(l: &Layout) -> Option<String> {
+    let id = State::load(l).staged?;
+    let text = util::read_opt(&l.version_root(&id).join("usr/share/discovery/release.json"))?;
+    crate::release::Release::parse(&text).map(|r| r.version)
+}
+
 /// Throw away a prepared update that has not been switched to yet.
 pub fn cancel_staged(l: &Layout) -> Result<Option<String>> {
     ensure_top(l)?;

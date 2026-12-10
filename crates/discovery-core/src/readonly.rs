@@ -260,9 +260,29 @@ pub fn unlock_for_pacman() -> Result<()> {
     unlock()
 }
 
+/// Remove pacman's lock file when no pacman is running. True when one was removed.
+pub fn clear_stale_package_lock(lock: &Path, pacman_running: bool) -> bool {
+    if pacman_running || !lock.exists() {
+        return false;
+    }
+    let gone = fs::remove_file(lock).is_ok();
+    if gone {
+        util::log(&format!("{} was left over from a package change that was stopped; removed it at startup", lock.display()));
+    }
+    gone
+}
+
 /// At startup: keep /etc writable, then make the rest of the system read-only.
 pub fn at_boot() -> Result<()> {
-    if !wanted() || elsewhere() {
+    if elsewhere() {
+        return Ok(());
+    }
+    // A package lock found at startup was left by a pacman that a power cut
+    // or a frozen computer stopped: nothing can be holding it this early.
+    // Cleared here (5.56), so the next `pacman` typed by hand does not stop
+    // at "unable to lock database" and ask for a file to be deleted.
+    clear_stale_package_lock(&root().join(PACMAN_DB.trim_start_matches('/')).join("db.lck"), crate::pkg::pacman_running());
+    if !wanted() {
         return Ok(());
     }
     let conf = root().join("etc/pacman.conf");
@@ -354,7 +374,10 @@ fn relock_inner(how: Relock) {
     }
     // A package change run by hand holds pacman's lock (its unlock hook holds
     // nothing open); its own lock hooks lock again when it is done.
-    if how == Relock::All && Path::new(PACMAN_DB).join("db.lck").exists() {
+    // (A lock file with no pacman running is left over from one that was
+    // stopped: it holds nothing open. Before 5.56 it kept the files writable
+    // after every Discovery command until the next restart.)
+    if how == Relock::All && Path::new(PACMAN_DB).join("db.lck").exists() && crate::pkg::pacman_running() {
         return;
     }
     let Ok(f) = open_holders() else {
@@ -441,6 +464,21 @@ pub fn set(on: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_package_lock_left_at_startup_is_cleared() {
+        let d = std::env::temp_dir().join(format!("discovery-dblck-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let lock = d.join("db.lck");
+        assert!(!clear_stale_package_lock(&lock, false)); // none there
+        fs::write(&lock, "").unwrap();
+        assert!(!clear_stale_package_lock(&lock, true)); // a pacman is running: its own
+        assert!(lock.exists());
+        assert!(clear_stale_package_lock(&lock, false));
+        assert!(!lock.exists());
+        let _ = fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn a_hold_ends_with_the_command_it_belongs_to() {

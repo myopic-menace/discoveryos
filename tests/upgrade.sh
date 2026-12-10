@@ -107,5 +107,22 @@ bash -c "$one" > "$T/one.log" 2>&1 || { cat "$T/one.log"; false; }
 check "it prepared the new version" '[ -x "$T/top/@sys/20261204.120000/usr/bin/discovery" ]'
 check "and removed the download, even with a space in its name" '[ -z "$(ls "$T/home/Downloads")" ]'
 
+echo "7. An update already waiting for a restart"
+rm -rf "$T/top/@sys/20261204.120000" "$T/home/Downloads/"*
+echo '{"version": "3"}' > "$T/release.json"
+# As the real program writes it: one field a line.
+state_with() { printf '{\n  "versions": [\n    {\n      "id": "20261201.100000",\n      "created": 1,\n      "pin": "2026/12/01",\n      "parent": null,\n      "origin": "install"\n    },\n    {\n      "id": "20261203.090000",\n      "created": 2,\n      "pin": "2026/12/01",\n      "parent": "20261201.100000",\n      "origin": "%s"\n    }\n  ],\n  "staged": "20261203.090000"\n}\n' "$1" > "$T/state/state.json"; }
+state_with reset
+if bash "$dir/upgrade.sh" --yes > "$T/reset.log" 2>&1; then r=0; else r=1; fi
+check "a waiting change the person chose stops the upgrade" '[ "$r" = 1 ] && grep -q "Restart first" "$T/reset.log" && [ ! -d "$T/top/@sys/20261204.120000" ]'
+state_with update
+bash "$dir/upgrade.sh" --yes > "$T/over.log" 2>&1 || { cat "$T/over.log"; false; }
+check "a waiting update is replaced by the upgrade" 'grep -q "takes its place" "$T/over.log" && [ -x "$T/top/@sys/20261204.120000/usr/bin/discovery" ]'
+# A program that could not replace it leaves the old one waiting: that is not "prepared".
+state_with update
+sed -i 's/^        new=20261204.120000$/        exit 0/' "$T/bin/discovery"
+if bash "$dir/upgrade.sh" --yes > "$T/stuck.log" 2>&1; then r=0; else r=1; fi
+check "the old waiting update is never taken for the new build" '[ "$r" = 1 ] && grep -q "did not leave a new version waiting" "$T/stuck.log"'
+
 echo
 if [ "$fail" = 0 ]; then echo "All $pass checks passed."; else echo "$fail of $((pass + fail)) checks failed."; exit 1; fi

@@ -736,18 +736,46 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
             }
         }
     }
+    // A newer DiscoveryOS build prepared by an upgrade and not restarted into
+    // yet: an update by hand used to take its place without a word (it is
+    // made from the running system), and the restart then brought the old
+    // build again (5.56). The upgrade already holds the packages of its day.
+    if !background && o.overlay.is_none() {
+        let _ = deploy::ensure_top(l);
+        let running = discovery_core::release::Release::load().version;
+        if let Some(b) = deploy::waiting_build(l).filter(|b| discovery_core::release::newer(b, &running)) {
+            println!("DiscoveryOS {b} is waiting for a restart, and it came with the updates of its day.");
+            println!("Restart to start using it; updating carries on from there. Nothing was changed.");
+            if !lines {
+                println!("(To drop it instead: sudo discovery update --cancel)");
+            }
+            return Ok(0);
+        }
+    }
     let fancy = if lines { progress::start_lines() } else { !background && progress::start(if o.overlay.is_some() { "Upgrade" } else { "Update" }) };
     if !fancy || (!lines && unsafe { libc::isatty(1) } != 1) {
         println!("DiscoveryOS update\n");
     }
     let mut say = |m: &str| progress::step(m);
+    let retried = l.run.join("background-update-retried");
     let result = match deploy::stage_update(l, &o, &mut say) {
         Ok(r) => r,
         Err(e) => {
             progress::finish(false);
+            // The weekly run, cut short by a connection that dropped or a lid
+            // closed mid-download: once more in three hours (answer 75),
+            // instead of losing the week (5.56). A failure that repeats ends there.
+            if background && policy::retry_once(&retried, util::now_unix()) {
+                util::log(&format!("background update did not finish ({e}); it is tried once more in a few hours"));
+                println!("Not finished: {e}\nIt is tried once more in a few hours.");
+                return Ok(75);
+            }
             return Err(e);
         }
     };
+    if background {
+        let _ = std::fs::remove_file(&retried);
+    }
 
     // Apps from Flathub are separate from the system and update right away.
     // They are named as people know them ("Zen"), not by their IDs.

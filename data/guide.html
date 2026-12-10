@@ -244,92 +244,96 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.55, December 10, 2026. Covers builds 5.55 (eighth
-polish pass: coming back after time away no longer clears the earlier
-copies of your files, a desktop that lost power while asleep is not told
-it hung, Local AI finds your folders under their translated names), 5.54
-(seventh polish pass: computers set up in a language other than English
-now wait their turn, see that they are offline and show update progress
-as English ones do; the last downloads without a time limit got one),
-5.53 (sixth polish pass: false alarms taken out of the health check, and
-Android's big download can no longer hold up app set-up for good), 5.52
-(fifth polish pass: backup notes that came back every hour or were plain
-wrong, set-up that a stalled connection could hold up), 5.51 (fourth
-polish pass: less work after every wake from sleep), 5.50 (third polish
-pass: a download that drops or stalls carries on from where it stopped,
-for upgrades, the offline library, Dictation and the Android app stores;
-reports to send land in one folder; small faults in Report a bug,
-Android and app permissions removed), 5.49 (second polish pass: a backup
-that was cut short carries on instead of starting over, a mouse coming
-back starts Solaar over once instead of three times, Ground Control
-opens without waiting on helper programs, quieter background jobs), 5.48
-(a polish pass with nothing new to learn: an update that can't be
-switched on no longer waits forever, sturdier going back and clean-up,
-small wrong states in Ground Control put right, lighter waking from
-sleep), 5.47 (apps from the App Store ask first, phone style, whether
-they may use the internet, the camera, the microphone and your files),
-5.46 (quicker all round: the sign-in screen comes up sooner at every
-start, updates and app set-up download faster, shutting down never waits
-long on a stuck program, Ground Control opens sooner, and
-<code>discovery</code> commands complete with Tab), 5.45 (the unlock
-screen appears once at startup, instead of flashing and going dark
-first), 5.44 (a faster, steadier first start: small apps download
-together, set-up starts the moment the computer is online, updates wait
-for it, big downloads show how far along they are), 5.43 (a backup drive
-with a password: type it once, and from then on it unlocks, backs up and
-locks again by itself), 5.42 (calmer, sturdier app set-up after
-installing: smallest downloads first, installs take turns, plain words
-and Try again), 5.41 (any text in Ground Control can be selected and
-copied), 5.40 (AI helpers as a normal chat: past chats, a model picker,
-Copy chat and Delete chat, answers you can select and copy, and a helper
-that knows this computer's dictation and mouse buttons), 5.39 (the Local
-AI and Claude tiles in AI helpers always the same height, with the key
-field opened by Add key), 5.38 (an ISO build that shows how far along it
-is and how long is left, and downloads faster), 5.37 (new builds come
-straight from GitHub, signed), 5.36 (sturdier updates and going back,
-and clearer Ground Control messages), 5.35 (the MX Master 3 for Mac
-found by Mouse buttons), 5.34 (no more frozen desktop for up to 90
-seconds after waking or docking), 5.33 (the name is written DiscoveryOS,
-with no space, everywhere), 5.32 (ready for the desktop and the Steam
-Deck: the system drive listed first, other drives of files kept and
-opened at startup with <code>discovery drives</code>, Local AI on Radeon
-graphics cards, and Steam Deck tweaks), 5.31 (guide commands that change
-system files ask once and unlock just for that command, firmware updates
-in Ground Control › Updates, and a sweep of tuning and services that
-could hang or trip up the computer), 5.30 (a laptop that hangs in sleep:
-a health check with a Fix button, <code>discovery fix sleep</code>,
-safer idle power for internal chips, firmware updates that can write to
-the startup partition again, and Logitech mice that keep their buttons
-after Easy-Switch), 5.29 (a Bluetooth mouse that arrives without its ids
-is reconnected by itself, and <code>discovery fix mouse</code>), 5.28
-(seven guards against breaking the computer by mistake: undo for
-settings, a backup on another drive, a second look before commands that
-would wipe the system, a read-only startup partition, more protected
-packages, a full-drive notice and drive health; Android round 2; 29 more
-app icons), 5.27 (Android: only the app stores you picked, a clear
-question before an APK goes in, folders shared into Android), 5.26 (the
-Launch keyboard's configurator set up for you, Stremio in the app list,
-shorter app names), 5.25 (Mouse buttons in Ground Control, and Logitech
-mice that keep working after a dock change or sleep), 5.24 (a damaged
-app store repairs itself), 5.23 (Dictation types again on COSMIC), 5.22
-(the ISO builds again), 5.21 (a first try at that fix), 5.20 (battery:
-Zen video on the graphics chip, store updates on the charger, quieter
-background, sleep report), 5.19 (Find more icon sets; Borealis out of
-the build again), 5.18 (Starlight and Nebula icon sets), 5.17 (adding an
-icon set you downloaded), 5.16 (the same apps in both icon previews),
-5.15 (the fixes from three outside reviews, file windows instead of
-pasted paths, a shorter right-click menu in Zen, a tidier AI helpers
-page), 5.14 (a calmer Ground Control with Fix a problem and
-Personalization, upgrades found by Check for updates, a warning when
-Steam is installed twice, Android app stores and microG, real
-Accessibility choices, Nova Music), 5.13 (every app icon in the new
-design, brand apps included), 5.12 (new app icons in one design
-language, Power Saver on battery, Handy's icon, an honest Icons switch),
-5.11 (softer app colours, closed folders and new file type icons, Local
-AI and assistant downloads you can follow, fewer wallpapers, Glass
-retired), 5.10 (the Dart cursors, Zen set up the Discovery way with
-uBlock Origin on new installs, new wallpapers, Report a bug, Dictation),
-5.9 (Discovery's own icons), 5.8 (Claude helpers:
+<p><em>Version 5.56, December 10, 2026. Covers builds 5.56 (ninth polish
+pass: an upgrade takes the place of an update that is waiting instead of
+asking for a restart first, a weekly update cut short gets a second go
+the same day, a power cut during a package change no longer leaves the
+package manager locked, and DiscoveryOS's own logs stop growing), 5.55
+(eighth polish pass: coming back after time away no longer clears the
+earlier copies of your files, a desktop that lost power while asleep is
+not told it hung, Local AI finds your folders under their translated
+names), 5.54 (seventh polish pass: computers set up in a language other
+than English now wait their turn, see that they are offline and show
+update progress as English ones do; the last downloads without a time
+limit got one), 5.53 (sixth polish pass: false alarms taken out of the
+health check, and Android's big download can no longer hold up app
+set-up for good), 5.52 (fifth polish pass: backup notes that came back
+every hour or were plain wrong, set-up that a stalled connection could
+hold up), 5.51 (fourth polish pass: less work after every wake from
+sleep), 5.50 (third polish pass: a download that drops or stalls carries
+on from where it stopped, for upgrades, the offline library, Dictation
+and the Android app stores; reports to send land in one folder; small
+faults in Report a bug, Android and app permissions removed), 5.49
+(second polish pass: a backup that was cut short carries on instead of
+starting over, a mouse coming back starts Solaar over once instead of
+three times, Ground Control opens without waiting on helper programs,
+quieter background jobs), 5.48 (a polish pass with nothing new to learn:
+an update that can't be switched on no longer waits forever, sturdier
+going back and clean-up, small wrong states in Ground Control put right,
+lighter waking from sleep), 5.47 (apps from the App Store ask first,
+phone style, whether they may use the internet, the camera, the
+microphone and your files), 5.46 (quicker all round: the sign-in screen
+comes up sooner at every start, updates and app set-up download faster,
+shutting down never waits long on a stuck program, Ground Control opens
+sooner, and <code>discovery</code> commands complete with Tab), 5.45
+(the unlock screen appears once at startup, instead of flashing and
+going dark first), 5.44 (a faster, steadier first start: small apps
+download together, set-up starts the moment the computer is online,
+updates wait for it, big downloads show how far along they are), 5.43 (a
+backup drive with a password: type it once, and from then on it unlocks,
+backs up and locks again by itself), 5.42 (calmer, sturdier app set-up
+after installing: smallest downloads first, installs take turns, plain
+words and Try again), 5.41 (any text in Ground Control can be selected
+and copied), 5.40 (AI helpers as a normal chat: past chats, a model
+picker, Copy chat and Delete chat, answers you can select and copy, and
+a helper that knows this computer's dictation and mouse buttons), 5.39
+(the Local AI and Claude tiles in AI helpers always the same height,
+with the key field opened by Add key), 5.38 (an ISO build that shows how
+far along it is and how long is left, and downloads faster), 5.37 (new
+builds come straight from GitHub, signed), 5.36 (sturdier updates and
+going back, and clearer Ground Control messages), 5.35 (the MX Master 3
+for Mac found by Mouse buttons), 5.34 (no more frozen desktop for up to
+90 seconds after waking or docking), 5.33 (the name is written
+DiscoveryOS, with no space, everywhere), 5.32 (ready for the desktop and
+the Steam Deck: the system drive listed first, other drives of files
+kept and opened at startup with <code>discovery drives</code>, Local AI
+on Radeon graphics cards, and Steam Deck tweaks), 5.31 (guide commands
+that change system files ask once and unlock just for that command,
+firmware updates in Ground Control › Updates, and a sweep of tuning and
+services that could hang or trip up the computer), 5.30 (a laptop that
+hangs in sleep: a health check with a Fix button,
+<code>discovery fix sleep</code>, safer idle power for internal chips,
+firmware updates that can write to the startup partition again, and
+Logitech mice that keep their buttons after Easy-Switch), 5.29 (a
+Bluetooth mouse that arrives without its ids is reconnected by itself,
+and <code>discovery fix mouse</code>), 5.28 (seven guards against
+breaking the computer by mistake: undo for settings, a backup on another
+drive, a second look before commands that would wipe the system, a
+read-only startup partition, more protected packages, a full-drive
+notice and drive health; Android round 2; 29 more app icons), 5.27
+(Android: only the app stores you picked, a clear question before an APK
+goes in, folders shared into Android), 5.26 (the Launch keyboard's
+configurator set up for you, Stremio in the app list, shorter app
+names), 5.25 (Mouse buttons in Ground Control, and Logitech mice that
+keep working after a dock change or sleep), 5.24 (a damaged app store
+repairs itself), 5.23 (Dictation types again on COSMIC), 5.22 (the ISO
+builds again), 5.21 (a first try at that fix), 5.20 (battery: Zen video
+on the graphics chip, store updates on the charger, quieter background,
+sleep report), 5.19 (Find more icon sets; Borealis out of the build
+again), 5.18 (Starlight and Nebula icon sets), 5.17 (adding an icon set
+you downloaded), 5.16 (the same apps in both icon previews), 5.15 (the
+fixes from three outside reviews, file windows instead of pasted paths,
+a shorter right-click menu in Zen, a tidier AI helpers page), 5.14 (a
+calmer Ground Control with Fix a problem and Personalization, upgrades
+found by Check for updates, a warning when Steam is installed twice,
+Android app stores and microG, real Accessibility choices, Nova Music),
+5.13 (every app icon in the new design, brand apps included), 5.12 (new
+app icons in one design language, Power Saver on battery, Handy's icon,
+an honest Icons switch), 5.11 (softer app colours, closed folders and
+new file type icons, Local AI and assistant downloads you can follow,
+fewer wallpapers, Glass retired), 5.10 (the Dart cursors, Zen set up the
+Discovery way with uBlock Origin on new installs, new wallpapers, Report
+a bug, Dictation), 5.9 (Discovery's own icons), 5.8 (Claude helpers:
 <code>discovery ask</code>, Explain this, the AI helpers page and ask in
 the launcher; plain app names in updates), 5.7 (Ground Control
 redesigned with updates inside it, the illustrated tour, focus follows
@@ -642,6 +646,74 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-556">What's new in build 5.56</h2>
+<p>The ninth polish pass: updates and upgrades meeting each other, jobs
+stopped half-way, and things that grow over the years. No new features
+and nothing to set.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>An upgrade when an update is already waiting</strong></td>
+<td>When the weekly update, or an earlier upgrade, was prepared and
+waiting for a restart, <strong>Upgrade now</strong> stopped and asked
+for a restart first, so two builds in a row meant two restarts. The
+upgrade now takes the waiting update's place: it is made from the system
+you are running and brings the current packages itself. Something you
+chose yourself that is waiting (a reset, an undo) still stops it</td>
+</tr>
+<tr class="even">
+<td><strong>An upgrade is not lost to an update</strong></td>
+<td>The other way round, <code>discovery update</code> typed after an
+upgrade and before the restart quietly replaced the new build with a
+plain update, and the restart brought the old build again. It now says
+the new build is waiting and changes nothing</td>
+</tr>
+<tr class="odd">
+<td><strong>Ground Control names what is waiting</strong></td>
+<td>After an upgrade, Updates says "DiscoveryOS 5.56 is ready" over
+<strong>Restart now</strong> instead of "An update is ready", and no
+longer offers the same upgrade again beside it</td>
+</tr>
+<tr class="even">
+<td><strong>A weekly update cut short gets a second go</strong></td>
+<td>A background update stopped by a dropped connection, or by a lid
+closed while it downloaded, waited a whole week for its next try. It is
+now tried once more about three hours later, and what was already
+downloaded is kept. A failure that repeats waits for next week as
+before</td>
+</tr>
+<tr class="odd">
+<td><strong>A power cut during a package change</strong></td>
+<td>A power cut while packages were being installed left the package
+manager's lock file behind. <code>pacman</code> then said "unable to
+lock database" until an update happened to clear it, and system files
+stayed writable after every DiscoveryOS command. A leftover lock is now
+cleared at startup</td>
+</tr>
+<tr class="even">
+<td><strong>Settings history that reaches back</strong></td>
+<td>The print service rewrites its own bookkeeping files in
+<code>/etc</code> at most starts. Each start then looked like "settings
+changed" and took a full new copy, so the six copies kept for
+<strong>undo settings</strong> could all be from the last few days.
+Bookkeeping is no longer counted; a printer you add, remove or change
+still is</td>
+</tr>
+<tr class="odd">
+<td><strong>Nothing piles up over the years</strong></td>
+<td>DiscoveryOS's own log and the upgrade log grew for ever; they now
+start afresh at 4 MB and 2 MB and keep the one before. Small temporary
+files left behind when a command is stopped at the wrong instant are
+cleared the next time the same file is written</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-555">What's new in build 5.55</h2>
 <p>The eighth polish pass: what happens after time away, on a desktop,
 and in another language. No new features and nothing to set.</p>
@@ -4545,6 +4617,12 @@ and deletes the download when it's done.
 › Check for updates</strong> spots a newer upgrade file in Downloads
 (from 5.37 also a newer build on GitHub) and offers <strong>Upgrade
 now</strong>, which runs the same command in a terminal window.</p>
+<p>If an update is already waiting for a restart (the weekly one, or an
+upgrade you have not restarted into yet), the upgrade takes its place
+from 5.56: no restart is needed in between. Only a reset or an undo you
+chose yourself and have not restarted into makes it stop and ask. Until
+you restart, <code>discovery update</code> leaves the waiting build
+alone and says so.</p>
 <p>The new build behaves like any update: if it fails to start three
 times the computer goes back by itself, and <code>discovery back</code>
 returns to the build before.</p>
@@ -6750,7 +6828,9 @@ desktop."</li>
 </table>
 <p>View one with <code>less /var/log/discovery/discovery.log</code>
 (<strong>q</strong> quits, <strong>/</strong> searches,
-<strong>G</strong> jumps to the end).</p>
+<strong>G</strong> jumps to the end). From 5.56 this log starts afresh
+once it reaches 4 MB; the one before is kept beside it as
+<code>discovery.log.1</code>.</p>
 <h3 id="193-the-computer-wont-start">19.3 The computer won't start</h3>
 <ol type="1">
 <li>Restart and hold <strong>Space</strong> for the startup menu. Pick
@@ -7379,6 +7459,18 @@ laptop:</strong></p>
 <ul>
 <li>The lock button with sign-in once (5.2), read-only system files and
 dev boxes (5), AppArmor (5.1), the recovery menu and Flathub (4.2).</li>
+</ul>
+<p><strong>Build 5.56, tested in the workspace only:</strong></p>
+<ul>
+<li>On a pretend system an update was stopped at 250 random moments, the
+shutdown switch, going back and the clean-up at 80 more, and six
+commands were started at once for 40 rounds: every time the next command
+put things right. The upgrade taking a waiting update's place and the
+second go for a weekly update were run there too, with stand-in
+programs. None of it has been watched on a real computer: not a real
+power cut during <code>pacman</code>, not the print service's files over
+real starts, not Ground Control's "DiscoveryOS 5.56 is ready" after a
+real upgrade.</li>
 </ul>
 <p><strong>Build 5.55, tested in the workspace only:</strong></p>
 <ul>

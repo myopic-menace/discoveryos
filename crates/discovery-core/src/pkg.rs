@@ -66,8 +66,11 @@ pub fn pacman_running() -> bool {
 
 /// True while a package change is under way (for the health check, which
 /// should not call files "writable" while one is running).
+/// A lock file alone is not one (5.56): without a pacman it is left over
+/// from a run that was stopped, and the files it "explained" as writable
+/// would go unmentioned until the next restart.
 pub fn busy() -> bool {
-    pacman_running() || db_lock().exists()
+    pacman_running()
 }
 
 /// Wait until `lock` is free. Removes it when no pacman has run for

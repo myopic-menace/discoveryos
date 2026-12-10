@@ -147,6 +147,22 @@ pub fn background_blocker(root: &Path) -> Option<&'static str> {
     None
 }
 
+/// A background update that did not finish (the connection dropped, the lid
+/// was closed while it downloaded) gets one more go a few hours later
+/// instead of waiting a week (5.56). True when this failure is the one to
+/// try again after; `marker` remembers it, so a failure that repeats is
+/// left for next week's run. Packages already downloaded are kept, so the
+/// second go only fetches what is missing.
+pub fn retry_once(marker: &Path, now: i64) -> bool {
+    const AGAIN_AFTER: i64 = 5 * 86_400;
+    let before = std::fs::read_to_string(marker).ok().and_then(|t| t.trim().parse::<i64>().ok());
+    if before.is_some_and(|t| now >= t && now - t < AGAIN_AFTER) {
+        return false;
+    }
+    // A marker that cannot be written means no second go, never an endless row of them.
+    crate::util::write_atomic(marker, format!("{now}\n").as_bytes(), 0o644).is_ok()
+}
+
 /// True while picked apps (not the big offline library copies, which can
 /// take a day) still wait to be set up (5.44). Background updates and
 /// store updates then wait, so a new computer's first hours go to its apps
@@ -319,6 +335,22 @@ pub fn set_fingerprint(root: &Path, on: bool) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_background_update_that_fails_is_tried_once_more_not_for_ever() {
+        let dir = std::env::temp_dir().join(format!("discovery-retry-once-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("background-update-retried");
+        let now = 1_800_000_000;
+        assert!(super::retry_once(&marker, now), "the first failure is tried again");
+        assert!(!super::retry_once(&marker, now + 3 * 3600), "the second, three hours later, is left for next week");
+        assert!(!super::retry_once(&marker, now + 4 * 86_400));
+        assert!(super::retry_once(&marker, now + 7 * 86_400), "next week's run gets its own second go");
+        std::fs::write(&marker, "not a time").unwrap();
+        assert!(super::retry_once(&marker, now), "a damaged marker counts as none");
+        assert!(!super::retry_once(&dir.join("no/such/../\0folder/marker"), now), "a marker that cannot be kept means no second go");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn background_updates_wait_for_picked_apps_but_not_for_offline_library_copies() {
         use crate::catalog::{Actions, Job, Queue};

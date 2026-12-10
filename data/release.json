@@ -1,6 +1,19 @@
 {
-  "version": "5.55",
+  "version": "5.56",
   "history": [
+    {
+      "version": "5.56",
+      "date": "2026-12-10",
+      "changes": [
+        "Upgrade now no longer stops with \"restart first\" when an update is already waiting: the upgrade takes its place, so two builds in a row need one restart",
+        "An update started by hand no longer quietly replaces a newer build that is waiting for a restart",
+        "Ground Control › Updates names the build that is waiting (\"DiscoveryOS 5.56 is ready\") and stops offering the same upgrade again",
+        "A weekly background update cut short by a dropped connection or a closed lid is tried once more a few hours later instead of waiting a week",
+        "A power cut during a package change no longer leaves the package manager locked and system files writable: the leftover lock is cleared at startup",
+        "The print service's own bookkeeping no longer counts as changed settings, so the copies kept for undo settings reach back further",
+        "DiscoveryOS's own logs start afresh once they are big instead of growing for ever, and leftover temporary files are cleared"
+      ]
+    },
     {
       "version": "5.55",
       "date": "2026-12-10",

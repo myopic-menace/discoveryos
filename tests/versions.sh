@@ -129,6 +129,15 @@ mkday "$(date -u -d "@$((TODAY - 2 * 86400))" +%Y/%m/%d)"
 before="$(versions)"
 check "the failure is reported" '! FAKE_FAIL=1 "$BIN" update --latest > "$T/out4" 2>&1 && grep -q "Nothing was changed" "$T/out4"'
 check "no half-made version remains" '[ "$(versions)" = "$before" ] && [ -z "$(staged)" ] && ! ls $E | grep -q staged && [ -z "$(ls $T/state/etc-base 2>/dev/null)" ]'
+# The weekly run in the background, cut short the same way (5.56).
+if FAKE_FAIL=1 "$BIN" update --latest --background > "$T/out4b" 2>&1; then rc4=0; else rc4=$?; fi
+if grep -q "^Skipped" "$T/out4b"; then
+    echo "  (on battery or a metered connection here: the weekly-update checks are left out)"
+else
+    check "a weekly update cut short asks for one more go" '[ "$rc4" = 75 ] && grep -q "tried once more" "$T/out4b"'
+    if FAKE_FAIL=1 "$BIN" update --latest --background > /dev/null 2>&1; then rc4=0; else rc4=$?; fi
+    check "a second failure is left for next week" '[ "$rc4" = 1 ] && [ "$(versions)" = "$before" ] && [ -z "$(staged)" ]'
+fi
 
 echo "5. More updates: earlier versions are kept as fallbacks"
 sleep 1; "$BIN" update --latest > /dev/null 2>&1 || fail "second update"
@@ -319,6 +328,15 @@ RH="$T/report-home"; mkdir -p "$RH"
 R=$(HOME="$RH" "$BIN" failed-update --report)
 check "the startup report goes to Downloads/discovery-reports, not loose in the home folder" '[ -f "$R" ] && [ "${R%/*}" = "$RH/Downloads/discovery-reports" ] && [ -z "$(find "$RH" -maxdepth 1 -type f)" ]'
 check "the list of fixes keeps every line inside the window" '[ "$("$BIN" fix | awk "length > 90" | wc -l)" = 0 ] && "$BIN" fix | grep -qx "  discovery fix usb-wait"'
+
+echo "18. An upgrade waiting for a restart"
+sleep 1; "$BIN" update --force > /dev/null 2>&1 || fail "update before the waiting-upgrade check"
+U=$(staged)
+mkdir -p "$T/top/@sys/$U/usr/share/discovery"; echo '{"version": "99.1", "changes": ["x"]}' > "$T/top/@sys/$U/usr/share/discovery/release.json"
+sleep 1
+check "an update by hand leaves a waiting newer build alone, and says so" '"$BIN" update --force > "$T/out18" 2>&1 && [ "$(staged)" = "$U" ] && grep -q "DiscoveryOS 99.1 is waiting for a restart" "$T/out18"'
+"$BIN" update --cancel > /dev/null
+check "and it can still be dropped" '[ -z "$(staged)" ] && [ ! -d "$T/top/@sys/$U" ]'
 
 echo
 echo "All $pass checks passed."

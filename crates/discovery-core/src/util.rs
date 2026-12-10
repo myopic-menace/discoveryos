@@ -66,9 +66,24 @@ pub fn log_to(path: &Path) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
+    set_aside_big_log(path, LOG_LIMIT);
     let f = OpenOptions::new().create(true).append(true).mode(0o640).open(path)?;
     *LOG.lock().unwrap() = Some(f);
     Ok(())
+}
+
+/// How big the log may grow. It was added to for ever (about a line every
+/// ten minutes the computer is on, more with each update); from 5.56 a log
+/// past this size becomes NAME.1, replacing the one before, and a new one
+/// starts. A program still writing to the old one simply finishes there.
+const LOG_LIMIT: u64 = 4 << 20;
+
+fn set_aside_big_log(path: &Path, limit: u64) {
+    if fs::metadata(path).map(|m| m.is_file() && m.len() > limit).unwrap_or(false) {
+        let mut old = path.as_os_str().to_owned();
+        old.push(".1");
+        let _ = fs::rename(path, PathBuf::from(old));
+    }
 }
 
 pub fn log(msg: &str) {
@@ -418,8 +433,33 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     })();
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
+    } else {
+        drop_stale_tmp(dir, path, Path::new("/proc"));
     }
     res
+}
+
+/// A program stopped between writing its temporary copy and putting it in
+/// place (a power cut, a kill) leaves ".NAME.tmpPID-N" behind, and nothing
+/// ever removed those (5.56; stopping an update at 250 random moments left
+/// four beside the update record). After a good write, the ones for the
+/// same file whose program is gone are removed. One that belongs to a
+/// program still running is its write in progress and is left alone.
+fn drop_stale_tmp(dir: &Path, path: &Path, proc: &Path) {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return };
+    let prefix = format!(".{name}.tmp");
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let file = e.file_name();
+        let Some(rest) = file.to_str().and_then(|f| f.strip_prefix(&prefix)) else { continue };
+        let Some((pid, seq)) = rest.split_once('-') else { continue };
+        if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) || seq.is_empty() || !seq.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if !proc.join(pid).exists() {
+            let _ = fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Copy a big file onto a FAT partition safely: temp name, flush, then rename.
@@ -642,6 +682,49 @@ pub fn join(base: &Path, rel: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_starts_afresh_once_it_is_big() {
+        let dir = std::env::temp_dir().join(format!("discovery-log-cap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (log, before) = (dir.join("discovery.log"), dir.join("discovery.log.1"));
+        set_aside_big_log(&log, 100);
+        assert!(!log.exists() && !before.exists(), "no log yet: nothing to do");
+        fs::write(&log, vec![b'a'; 100]).unwrap();
+        set_aside_big_log(&log, 100);
+        assert!(log.is_file() && !before.exists(), "a log within the limit is added to");
+        fs::write(&log, vec![b'b'; 101]).unwrap();
+        fs::write(&before, b"the one before").unwrap();
+        set_aside_big_log(&log, 100);
+        assert!(!log.exists(), "a big one makes way for a new one");
+        assert_eq!(fs::read(&before).unwrap(), vec![b'b'; 101], "and is kept, in place of the one before");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn temporary_copies_left_by_a_stopped_program_are_removed() {
+        let d = std::env::temp_dir().join(format!("discovery-staletmp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let proc = d.join("proc");
+        fs::create_dir_all(proc.join("4242")).unwrap();
+        let f = d.join("state.json");
+        for left in [".state.json.tmp999999-3", ".state.json.tmp4242-0", ".state.json.tmpx-1", ".other.json.tmp999999-0", "state.json.tmp999999-0"] {
+            fs::write(d.join(left), "half").unwrap();
+        }
+        drop_stale_tmp(&d, &f, &proc);
+        let mut names: Vec<String> = fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != "proc").collect();
+        names.sort();
+        // Gone: the one whose program (999999) no longer runs. Kept: a running
+        // program's, another file's, and names that are not ours.
+        assert_eq!(names, [".other.json.tmp999999-0", ".state.json.tmp4242-0", ".state.json.tmpx-1", "state.json.tmp999999-0"]);
+        // And a real write tidies up after itself.
+        fs::write(d.join(".state.json.tmp4294967295-9"), "half").unwrap();
+        write_atomic(&f, b"{}", 0o644).unwrap();
+        assert!(!d.join(".state.json.tmp4294967295-9").exists());
+        assert_eq!(fs::read_to_string(&f).unwrap(), "{}");
+        let _ = fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn programs_that_are_read_speak_english() {

@@ -741,6 +741,9 @@ struct Version {
 struct Updates {
     packages: String,
     waiting: Option<String>,
+    /// The DiscoveryOS build the waiting version carries ("5.56"), when it
+    /// can be read. An upgrade already prepared is then not offered again.
+    waiting_build: Option<String>,
     /// Newest first.
     versions: Vec<Version>,
     /// The day the next weekly update is due, such as "Sunday".
@@ -794,6 +797,7 @@ impl Updates {
         Updates {
             packages,
             waiting: st.staged.as_deref().map(deploy::id_when),
+            waiting_build: deploy::waiting_build(&l),
             versions,
             // Asked for in the background (next_weekly_day), so the window
             // never waits on another program to open or to come back.
@@ -2823,7 +2827,11 @@ impl Welcome {
             ),
             UpdState::Preparing => ("Updating your apps".into(), "Apps from the store update right away and need no restart.".into()),
             UpdState::Ready => (
-                "An update is ready".into(),
+                // After an upgrade, say which build is waiting (5.56).
+                match u.waiting_build.as_deref().filter(|b| discovery_core::release::newer(b, ver)) {
+                    Some(b) => format!("DiscoveryOS {b} is ready"),
+                    None => "An update is ready".into(),
+                },
                 format!(
                     "Prepared {}. Restart when it suits you. If it ever gives trouble, the computer goes back to this version by itself.",
                     u.waiting.clone().unwrap_or_default()
@@ -2916,7 +2924,10 @@ impl Welcome {
             .push(container(hero).padding(if n { [20, 16] } else { [24, 28] }).width(Length::Fill).style(hero_style));
         // A newer DiscoveryOS build downloaded (Check for updates looks for one too).
         let from_file = self.upgrade.as_ref().filter(|(_, v)| self.online.as_ref().map(|o| !discovery_core::release::newer(&o.version, v)).unwrap_or(true));
-        let ready: Option<(String, String)> = match (from_file, &self.online) {
+        // Not when the version waiting for a restart already carries that
+        // build (5.56: the card stayed after an upgrade, beside "Restart now").
+        let prepared = |v: &str| u.waiting_build.as_deref().map(|w| !discovery_core::release::newer(v, w)).unwrap_or(false);
+        let ready: Option<(String, String)> = match (from_file.filter(|(_, v)| !prepared(v)), self.online.as_ref().filter(|o| !prepared(&o.version))) {
             (Some((file, v)), _) => {
                 let name = file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
                 Some((v.clone(), format!("Found in your downloads: {name}. It checks the file, shows its progress, and tells you when to restart. Your files, apps and settings stay.")))

@@ -66,6 +66,11 @@ build_of() { sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head
 
 if [ "$DRY" = 0 ]; then
     tidy_home
+    # The log of every upgrade so far; past 2 MB it starts afresh (5.56) and
+    # the one before stays as upgrade-old.log.
+    if [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 2000000 ]; then
+        mv -f "$LOG" "$KEEP/upgrade-old.log" 2>/dev/null || true
+    fi
     exec > >(tee -a "$LOG") 2>&1
     echo "=== $(date) ==="
 fi
@@ -100,9 +105,22 @@ fi
 [ "$DRY" = 1 ] || sudo -v || stop "administrator rights are needed."
 state_json() { if [ "$DRY" = 1 ]; then cat "$STATE/state.json" 2>/dev/null || true; else sudo cat "$STATE/state.json" 2>/dev/null || true; fi; }
 staged_id() { state_json | sed -n 's/.*"staged": *"\([0-9.]*\)".*/\1/p'; }
+# How the version with this name came to be: "update" (an update or an
+# earlier upgrade), "reset" or "undo" (something you chose).
+origin_of() { state_json | tr -d '\n' | tr '{}' '\n' | sed -n "s/.*\"id\": *\"$1\".*\"origin\": *\"\([a-z]*\)\".*/\1/p" | head -n1; }
 waiting="$(staged_id)"
-[ -z "$waiting" ] || stop "an update ($waiting) is already waiting for a restart. Restart first, or drop it with: sudo discovery update --cancel"
-ok "no other update is waiting"
+if [ -z "$waiting" ]; then
+    ok "no other update is waiting"
+elif [ "$(origin_of "$waiting")" = update ]; then
+    # An update, or an earlier upgrade, prepared but not restarted into yet.
+    # Packages cannot be installed while one waits, so it holds nothing this
+    # upgrade does not bring: the upgrade is built from the running system
+    # and takes its place (5.56; before, this stopped and asked for a
+    # restart first, so two builds in a row meant two restarts).
+    ok "an update was waiting for a restart; this upgrade takes its place"
+else
+    stop "a change ($waiting) is already waiting for a restart. Restart first, or drop it with: sudo discovery update --cancel"
+fi
 
 if [ -n "${DISCOVERY_TEST_OFFLINE_OK:-}" ] || curl -fsSI --max-time 15 https://archive.archlinux.org/ >/dev/null 2>&1; then
     ok "online (the upgrade also brings in any waiting Arch package updates)"
@@ -147,7 +165,9 @@ if [ "$DRY" = 1 ]; then
     new="20261204.999999"
 else
     new="$(staged_id)"
-    [ -n "$new" ] || stop "the update did not leave a new version waiting. The messages above say why; nothing was changed."
+    if [ -z "$new" ] || [ "$new" = "$waiting" ]; then
+        stop "the update did not leave a new version waiting. The messages above say why; nothing was changed."
+    fi
 fi
 ok "new version $new prepared"
 
