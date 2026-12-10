@@ -55,6 +55,11 @@ for t in Discovery Discovery-Nebula Cosmic Pop Adwaita hicolor; do mkdir -p "$T/
 mkdir -p "$T/usr/local/share/applications"; printf '[Desktop Entry]\nName=Local AI\nIcon=applications-science\n' > "$T/usr/local/share/applications/org.discoveryos.LocalAI.desktop"
 run; run
 check "only Discovery's two sets and COSMIC's icons are offered; others are hidden once, not removed" 'for t in Discovery Discovery-Nebula Cosmic; do ! grep -q Hidden=true "$T/usr/share/icons/$t/index.theme" || exit 1; done && for t in Pop Adwaita hicolor; do [ "$(grep -c "^Hidden=true" "$T/usr/share/icons/$t/index.theme")" = 1 ] && sed -n 2p "$T/usr/share/icons/$t/index.theme" | grep -qx "Hidden=true" || exit 1; done'
+mkdir -p "$T/etc/xdg/autostart" "$T/usr/local/share/applications"
+printf '[Desktop Entry]\nName=Handy (dictation)\nExec=handy --start-hidden\n' > "$T/etc/xdg/autostart/org.discoveryos.Handy.desktop"
+printf '[Desktop Entry]\nName=Handy\nExec=handy\nIcon=x\n' > "$T/usr/local/share/applications/org.discoveryos.Handy.desktop"
+run; run
+check "Handy runs unseen: no tray icon, and it starts hidden at sign-in (once)" 'grep -qx "Exec=handy --start-hidden --no-tray" "$T/etc/xdg/autostart/org.discoveryos.Handy.desktop" && grep -qx "Exec=handy --no-tray" "$T/usr/local/share/applications/org.discoveryos.Handy.desktop"'
 check "Local AI's app entry gets its Discovery icon" 'grep -qx "Icon=org.discoveryos.LocalAI" "$T/usr/local/share/applications/org.discoveryos.LocalAI.desktop"'
 check "every Discovery app entry has an icon in the theme and in hicolor" 'for f in iso/airootfs/usr/share/applications/org.discoveryos.*.desktop; do i=$(sed -n "s/^Icon=//p" "$f"); [ -e "iso/airootfs/usr/share/icons/Discovery/48x48/apps/$i.png" ] || grep -q "Discovery/48x48/apps/$i.png ->" iso/links.txt || exit 1; ls iso/airootfs/usr/share/icons/hicolor/*/apps/"$i".* >/dev/null 2>&1 || exit 1; done'
 check "every app the installer can set up has a Discovery icon in Starlight and Nebula" "python3 tests/app-icons.py"

@@ -142,6 +142,10 @@ done
 # one copied from the AppImage, which often didn't show).
 hd="$R/usr/local/share/applications/org.discoveryos.Handy.desktop"
 [ -f "$hd" ] && sed -i 's/^Icon=.*/Icon=org.discoveryos.Handy/' "$hd"
+# Handy runs unseen (5.68): no tray icon, and the sign-in copy starts hidden.
+[ -f "$hd" ] && sed -i 's/^Exec=handy$/Exec=handy --no-tray/' "$hd"
+ha="$R/etc/xdg/autostart/org.discoveryos.Handy.desktop"
+[ -f "$ha" ] && sed -i 's/^Exec=handy --start-hidden$/Exec=handy --start-hidden --no-tray/' "$ha"
 # Handy's tray icon in white like the rest of the panel (5.14): its white
 # pictures go over the coloured ones (setup does the same after each download).
 if [ -d "$R/var/lib/discovery-handy/app" ]; then

@@ -1,6 +1,14 @@
 {
-  "version": "5.72",
+  "version": "5.74",
   "history": [
+    {
+      "version": "5.74",
+      "date": "2026-12-10",
+      "changes": [
+        "Dictation stays out of sight: Super + H and the mouse button no longer open Handy's window, even when Handy wasn't running",
+        "Handy has no tray icon; open it from your apps to change its settings"
+      ]
+    },
     {
       "version": "5.72",
       "date": "2026-12-10",

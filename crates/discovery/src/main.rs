@@ -5147,9 +5147,55 @@ fn dictate() -> Result<u8> {
         }
         return Ok(1);
     }
-    // Handy starts itself (and begins listening) when it isn't running yet.
-    let st = std::process::Command::new(handy).arg("--toggle-transcription").stdin(std::process::Stdio::null()).status()?;
-    Ok(if st.success() { 0 } else { 1 })
+    // One press at a time: with hold-to-talk, the release can come while
+    // the press is still starting Handy, and must then wait for it.
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let _lock = Lock::take_wait(&runtime.join("discovery-dictate.lock"), 20).ok();
+    if handy_listening() {
+        let st = std::process::Command::new(handy).arg("--toggle-transcription").stdin(std::process::Stdio::null()).status()?;
+        return Ok(if st.success() { 0 } else { 1 });
+    }
+    // Not running: start it hidden, with no tray icon, already listening.
+    // Started plainly, Handy opens its window (5.68: the mouse button opened it).
+    std::process::Command::new("setsid")
+        .args(["-f", "/usr/local/bin/handy", "--start-hidden", "--no-tray", "--toggle-transcription"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()?;
+    // Hold the lock until it answers, so a second press goes to it instead of
+    // starting a second Handy.
+    for _ in 0..150 {
+        if handy_listening() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(0)
+}
+
+/// True when a Handy is running for this person and takes commands: it has
+/// its single-instance name on the session bus (com.pais.handy.SingleInstance,
+/// sometimes with a version after it).
+fn handy_listening() -> bool {
+    util::run(&["busctl", "--user", "list", "--no-legend", "--acquired"])
+        .map(|o| handy_on_bus(&o.out))
+        .unwrap_or(false)
+}
+
+fn handy_on_bus(list: &str) -> bool {
+    list.lines().any(|l| l.split_whitespace().next().is_some_and(|n| n.starts_with("com.pais.handy.SingleInstance")))
+}
+
+#[cfg(test)]
+mod dictate_tests {
+    #[test]
+    fn handy_is_found_on_the_session_bus() {
+        assert!(super::handy_on_bus("org.freedesktop.Notifications 1234 cosmic-notifi alex :1.20 user@1000.service - -\ncom.pais.handy.SingleInstance 5678 handy alex :1.44 app-handy.scope - -\n"));
+        assert!(super::handy_on_bus("com.pais.handy.SingleInstance_v0_8 5678 handy alex :1.44 - - -"));
+        assert!(!super::handy_on_bus("org.freedesktop.Notifications 1234 cosmic-notifi alex :1.20 - - -\n"));
+        assert!(!super::handy_on_bus(""));
+    }
 }
 
 // ---------------------------------------------------------------- mouse buttons

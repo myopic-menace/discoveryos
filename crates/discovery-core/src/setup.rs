@@ -562,10 +562,11 @@ fn handy(q: &Queue) -> Result<()> {
     // Its picture comes with Discovery (the icon theme and hicolor), so it shows
     // with either icon choice.
     let icon_name = "org.discoveryos.Handy";
-    let entry = format!("[Desktop Entry]\nType=Application\nName=Handy\nGenericName=Dictation\nComment=Speak and your words are typed, worked out on this computer. Super + H starts and stops it\nExec=handy\nIcon={icon_name}\nCategories=Utility;Accessibility;\nKeywords=dictation;speech;voice;whisper;\n");
+    let entry = format!("[Desktop Entry]\nType=Application\nName=Handy\nGenericName=Dictation\nComment=Speak and your words are typed, worked out on this computer. Super + H starts and stops it\nExec=handy --no-tray\nIcon={icon_name}\nCategories=Utility;Accessibility;\nKeywords=dictation;speech;voice;whisper;\n");
     util::write_atomic(Path::new("/usr/local/share/applications/org.discoveryos.Handy.desktop"), entry.as_bytes(), 0o644)?;
     // Waiting in the background from sign-in, so the first Super + H is quick.
-    let auto = format!("[Desktop Entry]\nType=Application\nName=Handy (dictation)\nExec=handy --start-hidden\nIcon={icon_name}\nNoDisplay=true\n");
+    // No window and no tray icon (5.68): dictation should just work, unseen.
+    let auto = format!("[Desktop Entry]\nType=Application\nName=Handy (dictation)\nExec=handy --start-hidden --no-tray\nIcon={icon_name}\nNoDisplay=true\n");
     util::write_atomic(Path::new("/etc/xdg/autostart/org.discoveryos.Handy.desktop"), auto.as_bytes(), 0o644)?;
     // Handy pastes by pressing the paste keys. wtype can't do that on COSMIC
     // (5.23: words were heard but never typed), so ydotool presses them through
