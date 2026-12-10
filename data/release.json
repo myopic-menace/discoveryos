@@ -1,6 +1,14 @@
 {
-  "version": "5.60",
+  "version": "5.61",
   "history": [
+    {
+      "version": "5.61",
+      "date": "2026-12-10",
+      "changes": [
+        "27 app icons are redrawn as the app's own logo shape, or the thing itself, with no square or disc behind them, in Starlight and Nebula: RetroDECK, Virtual Machine Manager, Helix, Wordbook, Zed, Heroic, Neovim, VSCodium, OrcaSlicer, PrusaSlicer, FreeCAD, F-Droid, Aurora Store, Obtainium, Google Play, AppFlowy, Joplin, Plex, RustDesk, Slack, Zoom and VS Code",
+        "Music, Protontricks and Teams lose their tile too: the notes, the wine glass and the two people stand on their own"
+      ]
+    },
     {
       "version": "5.60",
       "date": "2026-12-10",
