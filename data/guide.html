@@ -244,9 +244,13 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.43, December 9, 2026. Covers builds 5.43 (a backup
-drive with a password: type it once, and from then on it unlocks, backs
-up and locks again by itself), 5.42 (calmer, sturdier app set-up after
+<p><em>Version 5.45, December 10, 2026. Covers builds 5.45 (the unlock
+screen appears once at startup, instead of flashing and going dark
+first), 5.44 (a faster, steadier first start: small apps download
+together, set-up starts the moment the computer is online, updates wait
+for it, big downloads show how far along they are), 5.43 (a backup drive
+with a password: type it once, and from then on it unlocks, backs up and
+locks again by itself), 5.42 (calmer, sturdier app set-up after
 installing: smallest downloads first, installs take turns, plain words
 and Try again), 5.41 (any text in Ground Control can be selected and
 copied), 5.40 (AI helpers as a normal chat: past chats, a model picker,
@@ -606,6 +610,71 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-545">What's new in build 5.45</h2>
+<p>The unlock screen shows up once at startup.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>No flash, no dark gap</strong></td>
+<td>Before, the ring flashed for a moment, the screen went dark for a
+few seconds, then the ring came back. On AMD and Intel graphics the
+graphics driver now starts first and the unlock screen waits for it, so
+the ring is drawn once. Other computers keep the old way (<a
+href="#117-the-unlock-screen">11.7</a>)</td>
+</tr>
+<tr class="even">
+<td><strong>Arrives with the update</strong></td>
+<td>Nothing to set: the next update or upgrade sets it up for the
+graphics in that computer</td>
+</tr>
+<tr class="odd">
+<td><strong>Screen logs in Report a bug</strong></td>
+<td>A report about the screen, a dock or the unlock screen now includes
+the list of screens and the graphics driver's messages</td>
+</tr>
+</tbody>
+</table>
+<h2 id="whats-new-in-build-544">What's new in build 5.44</h2>
+<p>A new computer's first hour is quicker and steadier.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Small apps together</strong></td>
+<td>The smaller apps you picked download together, in one go, instead of
+one at a time. Home says "Setting up N smaller apps together". If that
+doesn't work for some reason, each one simply installs by itself as
+before</td>
+</tr>
+<tr class="even">
+<td><strong>Starts as soon as you're online</strong></td>
+<td>App set-up starts the moment the computer connects to the internet,
+and its first try is 20 seconds after starting instead of 90</td>
+</tr>
+<tr class="odd">
+<td><strong>Apps come first</strong></td>
+<td>Weekly updates and daily store updates wait until the apps you
+picked are set up, so they never compete for a phone hotspot or each
+other. Big offline library copies don't hold updates back</td>
+</tr>
+<tr class="even">
+<td><strong>How far along</strong></td>
+<td>Big downloads (Wikipedia and the other offline library copies) show
+how far along they are on Home, such as "1.2 GB of 4.1 GB"</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-543">What's new in build 5.43</h2>
 <p>A backup drive with a password (an encrypted, or LUKS, drive) works
 on its own now.</p>
@@ -4783,6 +4852,13 @@ class="sourceCode bash"><code class="sourceCode bash"><span id="cb22-1"><a href=
 <span id="cb22-2"><a href="#cb22-2" aria-hidden="true" tabindex="-1"></a><span class="ex">discovery</span> unlock-screen horizon    <span class="co"># a star on the horizon under night clouds</span></span>
 <span id="cb22-3"><a href="#cb22-3" aria-hidden="true" tabindex="-1"></a><span class="ex">discovery</span> unlock-screen koi        <span class="co"># stars drift home as you type; two koi once it unlocks</span></span></code></pre></div>
 Or pick one in Ground Control under <strong>Settings</strong>.</li>
+<li><strong>It appears once (5.45).</strong> On AMD and Intel graphics
+the graphics driver starts first and the unlock screen waits for it, so
+the ring doesn't flash, go dark and come back. Other graphics (NVIDIA's
+own driver, virtual machines) still show the ring on the screen the
+firmware left on, so the designed screen is always there even if the
+driver is slow; on those the ring can still blink once when the driver
+takes over.</li>
 <li><strong>A long pause before the unlock screen</strong> on a computer
 that runs from a USB drive: see <a
 href="#1610-running-from-a-usb-drive-or-expansion-card">16.10</a>.</li>
@@ -5292,6 +5368,13 @@ option, or check whether the app has a newer version.</li>
 Thunderbolt docks work. <strong>DisplayLink docks don't</strong> (they
 need a closed driver Discovery doesn't include). If a dock says
 "DisplayLink" on the box, it won't drive monitors.</li>
+<li><strong>A blink when docking:</strong> plugging into a dock with two
+monitors, the screens can light up, go dark for a second or two and come
+back. That is the dock finding its monitors one after another and COSMIC
+setting them up again for the second one. If it ever stays dark for more
+than a few seconds, use <strong>Report a bug</strong> right after
+docking: it includes the screen list and the graphics driver's
+messages.</li>
 <li><strong>Monitor not detected:</strong> try another cable and port,
 check the monitor's input setting, then unplug and replug. DisplayPort
 cables vary a lot in quality.</li>

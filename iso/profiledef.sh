@@ -18,6 +18,7 @@ file_permissions=(
   ["/usr/bin/discovery"]="0:0:755"
   ["/usr/bin/discovery-installer"]="0:0:755"
   ["/usr/lib/discovery/bin/"]="0:0:755"
+  ["/usr/lib/NetworkManager/dispatcher.d/50-discovery-setup"]="0:0:755"
   ["/usr/lib/discovery/initrd/"]="0:0:755"
   ["/usr/lib/systemd/system-sleep/discovery-power"]="0:0:755"
   ["/usr/lib/systemd/system-sleep/discovery-mice-wake"]="0:0:755"

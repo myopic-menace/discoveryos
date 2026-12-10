@@ -1,0 +1,16 @@
+#!/bin/sh
+# DiscoveryOS (5.44): start setting up the picked apps the moment the
+# computer gets online, instead of waiting for the next 10-minute try.
+# Does nothing once everything is set up (the list is gone or finished).
+case "$2" in
+    up|connectivity-change) ;;
+    *) exit 0 ;;
+esac
+[ -f /var/lib/discovery/setup-queue.json ] || exit 0
+[ -f /etc/discovery/version ] || exit 0
+if [ "$2" = connectivity-change ] && [ "${CONNECTIVITY_STATE:-FULL}" != FULL ]; then
+    exit 0
+fi
+systemctl is-active --quiet discovery-setup.service && exit 0
+systemctl start --no-block discovery-setup.timer discovery-setup.service
+exit 0

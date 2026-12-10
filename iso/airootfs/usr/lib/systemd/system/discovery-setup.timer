@@ -6,7 +6,7 @@ Description=DiscoveryOS: keep trying the app downloads until they are done
 ConditionPathExists=/var/lib/discovery/setup-queue.json
 
 [Timer]
-OnActiveSec=90s
+OnActiveSec=20s
 OnUnitInactiveSec=10min
 
 [Install]

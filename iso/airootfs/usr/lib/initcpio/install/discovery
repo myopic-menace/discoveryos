@@ -18,6 +18,12 @@ build() {
         [[ -d $d ]] && add_full_dir "$d"
     done
     [[ -e /usr/lib/plymouth/script.so ]] && add_file /usr/lib/plymouth/script.so
+    # The graphics driver starts first on AMD and Intel computers (5.44), and
+    # the unlock screen waits for it, so it does not flash and go dark.
+    if [[ -s /etc/mkinitcpio.conf.d/discovery-gpu.conf && -f /usr/lib/discovery/initrd/plymouth-after-gpu.conf ]]; then
+        add_file /usr/lib/discovery/initrd/plymouth-after-gpu.conf \
+            /usr/lib/systemd/system/plymouth-start.service.d/discovery-gpu.conf
+    fi
     if [[ -x /usr/lib/discovery/initrd/unlock-pick ]] && declare -F add_systemd_unit >/dev/null; then
         add_file /usr/lib/discovery/initrd/unlock-pick
         add_systemd_unit discovery-unlock-pick.service

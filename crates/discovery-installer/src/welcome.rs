@@ -1079,6 +1079,8 @@ struct SetupJob {
     now: bool,
     /// Left for Wi-Fi that isn't a phone hotspot (a big download).
     deferred: bool,
+    /// How far its download is, while it is the one being set up.
+    detail: String,
 }
 
 /// The apps being set up, in the order they are worked on (smallest first).
@@ -1097,8 +1099,11 @@ fn read_jobs() -> Vec<SetupJob> {
             done: j.done,
             failed: !j.done && j.attempts >= discovery_core::setup::MAX_ATTEMPTS,
             error: j.error.clone(),
-            now: working && !j.done && st.current == j.name,
+            now: working
+                && !j.done
+                && (st.current == j.name || (st.current == discovery_core::setup::SMALL_BATCH && j.attempts < discovery_core::setup::MAX_ATTEMPTS && discovery_core::setup::estimate_mb(j) < discovery_core::setup::SMALL_MB)),
             deferred: !j.done && st.deferred.contains(&j.name),
+            detail: if st.current == j.name { st.detail.clone() } else { String::new() },
         })
         .collect()
 }
@@ -3521,10 +3526,12 @@ impl Welcome {
                     border: bordered(Color::TRANSPARENT, 0.0, 99.0),
                 }),
             );
-            let now = waiting.iter().find(|j| j.now);
-            let line = match now {
-                Some(j) => format!("Setting up {}. {done} of {total} ready.", j.name),
-                None => format!("{done} of {total} ready. The rest set themselves up while the computer is online."),
+            let now: Vec<&&SetupJob> = waiting.iter().filter(|j| j.now).collect();
+            let line = match now.as_slice() {
+                [j] if !j.detail.is_empty() => format!("Setting up {} ({}). {done} of {total} ready.", j.name, j.detail),
+                [j] => format!("Setting up {}. {done} of {total} ready.", j.name),
+                [] => format!("{done} of {total} ready. The rest set themselves up while the computer is online."),
+                many => format!("Setting up {} smaller apps together. {done} of {total} ready.", many.len()),
             };
             col = col.push(text(line).size(13.5).color(MUTED));
             let next: Vec<&str> = waiting.iter().filter(|j| !j.now && !j.deferred).map(|j| j.name.as_str()).collect();

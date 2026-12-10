@@ -14,6 +14,7 @@ pub mod deploy;
 pub mod display;
 pub mod drivehealth;
 pub mod drives;
+pub mod gpu;
 pub mod etcmerge;
 pub mod health;
 pub mod homesnap;

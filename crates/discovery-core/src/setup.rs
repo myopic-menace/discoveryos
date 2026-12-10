@@ -44,6 +44,33 @@ pub struct Status {
     /// Big downloads left for a Wi-Fi network that isn't a phone hotspot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred: Vec<String>,
+    /// How far the current download is, in words ("1.2 GB of 4.1 GB").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
+/// The name Status.current carries while the small apps download together.
+pub const SMALL_BATCH: &str = "@small";
+
+/// Where the worker's status goes while one long download reports progress.
+static LIVE: std::sync::Mutex<Option<(PathBuf, Status)>> = std::sync::Mutex::new(None);
+
+fn live_status(l: &Layout, s: &Status) {
+    if let Ok(mut g) = LIVE.lock() {
+        *g = Some((status_file(l), s.clone()));
+    }
+}
+
+/// Say how far the current download is (written at most every few seconds).
+fn report_detail(text: &str) {
+    if let Ok(g) = LIVE.lock() {
+        if let Some((path, s)) = g.as_ref() {
+            let s = Status { detail: text.to_string(), ..s.clone() };
+            if let Ok(t) = serde_json::to_string(&s) {
+                let _ = util::write_atomic(path, t.as_bytes(), 0o644);
+            }
+        }
+    }
 }
 
 impl Status {
@@ -55,6 +82,7 @@ impl Status {
             total: q.jobs.len(),
             failed: q.jobs.iter().filter(|j| !j.done && j.attempts >= MAX_ATTEMPTS).map(|j| j.name.clone()).collect(),
             deferred: Vec::new(),
+            detail: String::new(),
         }
     }
     pub fn load(l: &Layout) -> Option<Status> {
@@ -196,12 +224,42 @@ fn zim(what: &str, q: &Queue) -> Result<()> {
     }
     // -C - carries on where an earlier try stopped, so big copies are never started over.
     // A download that stalls for five minutes stops (and is tried again later).
-    step(&["curl", "-fL", "--retry", "5", "--retry-delay", "20", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "300", "-C", "-", "-o", util::path_str(&part), &url])
+    let total = remote_size(&url);
+    download_watched(&["curl", "-fsSL", "--retry", "5", "--retry-delay", "20", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "300", "-C", "-", "-o", util::path_str(&part), &url], &part, total)
         .ctx(format!("{file} could not be downloaded"))?;
     let done = folder.join(&file);
     std::fs::rename(&part, &done)?;
     give(&done, &q.user);
     Ok(())
+}
+
+/// Run a download, telling Ground Control how far along the file is every
+/// few seconds (5.44), so a big download never looks stuck.
+fn download_watched(argv: &[&str], file: &Path, total: Option<u64>) -> Result<()> {
+    use std::process::{Command, Stdio};
+    util::log(&format!("run (watched): {}", argv.join(" ")));
+    let mut child = Command::new(argv[0]).args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().ctx(format!("could not start '{}'", argv[0]))?;
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        let have = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
+        report_detail(&match total {
+            Some(t) if t > 0 => format!("{} of {}", util::human_size(have.min(t)), util::human_size(t)),
+            _ => format!("{} so far", util::human_size(have)),
+        });
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    };
+    report_detail("");
+    if status.success() {
+        return Ok(());
+    }
+    let mut err = String::new();
+    if let Some(mut e) = child.stderr.take() {
+        use std::io::Read;
+        let _ = e.read_to_string(&mut err);
+    }
+    Err(format!("'{}' failed (exit {}): {}", argv[0], status.code().unwrap_or(-1), err.trim().lines().last().unwrap_or("")).into())
 }
 
 /// Room left free after an offline copy is downloaded.
@@ -1072,9 +1130,64 @@ fn needs_network(job: &Job) -> bool {
     !a.pacman.is_empty() || !a.flatpak.is_empty() || a.run.iter().any(|r| !LOCAL_STEPS.contains(&r.as_str()) && !r.starts_with("firewall:"))
 }
 
-fn do_job(job: &Job, q: &Queue, synced: &mut bool, flathub: &mut bool) -> Result<()> {
+/// The pending small jobs (under SMALL_MB) that the run can try together.
+pub const SMALL_MB: u64 = 300;
+
+/// Download the small apps' system packages in one go and their store apps
+/// in one go (5.44): one package transaction instead of one per app (each
+/// takes an undo copy and runs the system's hooks), parallel downloads, and
+/// shared store runtimes resolved once. If a batch fails, nothing is lost:
+/// each job then installs its own part as before. Returns the store apps
+/// that were installed.
+fn small_batch(jobs: &[&Job], synced: &mut bool, flathub: &mut bool) -> Vec<String> {
+    let mut pkgs: Vec<&str> = Vec::new();
+    let mut apps: Vec<&str> = Vec::new();
+    let (mut with_pkgs, mut with_apps) = (0, 0);
+    for j in jobs {
+        if !j.actions.pacman.is_empty() {
+            with_pkgs += 1;
+        }
+        if !j.actions.flatpak.is_empty() {
+            with_apps += 1;
+        }
+        for p in &j.actions.pacman {
+            if !pkgs.contains(&p.as_str()) {
+                pkgs.push(p);
+            }
+        }
+        for a in &j.actions.flatpak {
+            if !apps.contains(&a.as_str()) {
+                apps.push(a);
+            }
+        }
+    }
+    if with_pkgs >= 2 {
+        let ok = (*synced || step(&["pacman", "-Sy", "--noconfirm"]).is_ok()) && {
+            *synced = true;
+            let mut argv = vec!["pacman", "-S", "--needed", "--noconfirm"];
+            argv.extend(pkgs.iter().copied());
+            step(&argv).is_ok()
+        };
+        util::log(if ok { "small apps: system packages installed together" } else { "small apps: installing them together did not work; each one installs by itself" });
+    }
+    let mut done = Vec::new();
+    if with_apps >= 2 && (*flathub || ensure_flathub().unwrap_or(false)) {
+        *flathub = true;
+        let mut argv = vec!["flatpak", "install", "--system", "--noninteractive", "--or-update", "flathub"];
+        argv.extend(apps.iter().copied());
+        if util::run_ok(&argv).is_ok() {
+            done = apps.iter().map(|s| s.to_string()).collect();
+        } else {
+            util::log("small apps: store apps did not install together; each one installs by itself");
+        }
+    }
+    done
+}
+
+fn do_job(job: &Job, q: &Queue, synced: &mut bool, flathub: &mut bool, have_apps: &[String]) -> Result<()> {
     let a = &job.actions;
-    if !a.flatpak.is_empty() && !*flathub {
+    let store: Vec<&String> = a.flatpak.iter().filter(|id| !have_apps.contains(id)).collect();
+    if !store.is_empty() && !*flathub {
         if !ensure_flathub().ctx("could not add the Flathub app source")? {
             return Err("the Flathub app source could not be switched on".into());
         }
@@ -1089,7 +1202,7 @@ fn do_job(job: &Job, q: &Queue, synced: &mut bool, flathub: &mut bool) -> Result
         argv.extend(a.pacman.iter().map(|s| s.as_str()));
         step(&argv)?;
     }
-    for id in &a.flatpak {
+    for id in store {
         flatpak_install(id)?;
     }
     for unit in &a.enable {
@@ -1117,6 +1230,20 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
     let mut skipped: Vec<String> = Vec::new();
     let mut deferred: Vec<String> = Vec::new();
     let (mut synced, mut flathub) = (false, false);
+    let mut have_apps: Vec<String> = Vec::new();
+    {
+        let small: Vec<&Job> = q
+            .jobs
+            .iter()
+            .filter(|j| !j.done && j.attempts < MAX_ATTEMPTS && estimate_mb(j) < SMALL_MB)
+            .filter(|j| !(update_waiting && !j.actions.pacman.is_empty()))
+            .collect();
+        if small.len() >= 2 && *online_now.get_or_insert_with(online) {
+            let s = Status::of(&q, "working", SMALL_BATCH);
+            s.save(l);
+            have_apps = small_batch(&small, &mut synced, &mut flathub);
+        }
+    }
     loop {
         // Re-read each round: apps added meanwhile are picked up, never lost.
         // Smallest first (5.42), so progress shows early.
@@ -1150,9 +1277,11 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
             continue;
         }
         skipped.push(job.id.clone()); // one attempt per job per run
-        Status { deferred: deferred.clone(), ..Status::of(&q, "working", &job.name) }.save(l);
+        let now = Status { deferred: deferred.clone(), ..Status::of(&q, "working", &job.name) };
+        now.save(l);
+        live_status(l, &now);
         util::log(&format!("setting up: {}", job.name));
-        let result = do_job(&job, &q, &mut synced, &mut flathub);
+        let result = do_job(&job, &q, &mut synced, &mut flathub, &have_apps);
         if let Err(e) = &result {
             util::log(&format!("  failed: {e}"));
         }

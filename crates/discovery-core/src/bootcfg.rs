@@ -18,7 +18,10 @@ pub fn cmdline(luks_uuid: Option<&str>, fs_uuid: &str, id: &str) -> String {
     // plymouth.use-simpledrm: draw the unlock screen on the display the firmware
     // set up, instead of waiting for the graphics driver. Without it the
     // password is often asked for before the driver is ready, and the plain
-    // text prompt appears in place of the designed screen.
+    // text prompt appears in place of the designed screen. On AMD and Intel
+    // computers write_identity takes it out again and starts the driver
+    // first instead (gpu.rs, 5.44): the hand-over from the firmware display
+    // made the ring flash and the screen go dark for a few seconds.
     // plymouth.ignore-serial-consoles: a serial port that the kernel also
     // writes its messages to (common in virtual machines) otherwise forces
     // the plain text screen.
@@ -99,6 +102,10 @@ pub fn write_identity(root: &Path, id: &str, pin: Day) -> Result<()> {
     let text = fs::read_to_string(&cl).map_err(|e| format!("cannot read {}: {e}", cl.display()))?;
     // AppArmor follows the new version's own packages and switch (build 5.1).
     let text = crate::apparmor::cmdline_for(root, &retarget_cmdline(&text, id)?);
+    // The graphics driver starts first where it can, so the unlock screen
+    // does not flash and go dark (5.44). Follows this computer's graphics.
+    let sys = std::env::var_os("DISCOVERY_SYS").map(std::path::PathBuf::from).unwrap_or_else(|| "/sys".into());
+    let text = crate::gpu::apply(root, &sys, &text)?;
     util::write_atomic(&cl, text.as_bytes(), 0o644)?;
     Ok(())
 }

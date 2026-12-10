@@ -1,6 +1,24 @@
 {
-  "version": "5.43",
+  "version": "5.45",
   "history": [
+    {
+      "version": "5.45",
+      "date": "2026-12-10",
+      "changes": [
+        "The unlock screen shows up once when the computer starts: no more ring flashing for a moment, the screen going dark, then the ring coming back (AMD and Intel graphics)",
+        "Report a bug includes the list of screens and the graphics driver's messages when the report is about the screen, a dock or the unlock screen"
+      ]
+    },
+    {
+      "version": "5.44",
+      "date": "2026-12-10",
+      "changes": [
+        "The smaller apps picked for a new computer download together in one go, so the first set-up finishes much sooner",
+        "App set-up starts the moment the computer connects to the internet",
+        "Weekly updates and store updates wait until the picked apps are set up, so they never compete for the connection",
+        "Big offline library downloads show how far along they are on Home"
+      ]
+    },
     {
       "version": "5.43",
       "date": "2026-12-09",

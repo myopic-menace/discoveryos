@@ -27,7 +27,7 @@ const TOPICS: &[Topic] = &[
     Topic { name: "Updates and upgrades", words: &["update", "upgrade", "rollback", "roll back", "version", "pacman", "package"], units: &["discovery-update", "discovery-finalize"], grep: &["discovery"] },
     Topic { name: "Apps and the store", words: &["app", "flatpak", "store", "flathub", "zen", "browser", "steam"], units: &["flatpak-system-helper"], grep: &["flatpak"] },
     Topic { name: "Mouse, keyboard and touchpad", words: &["mouse", "keyboard", "touchpad", "trackpad", "button", "scroll", "cursor", "pebble", "mx master", "key"], units: &["keyd"], grep: &["input", "libinput", "hid", "logitech", "solaar"] },
-    Topic { name: "Display and desktop", words: &["display", "screen", "monitor", "panel", "dock", "desktop", "wallpaper", "icon", "window", "flicker", "brightness", "cosmic"], units: &[], grep: &["cosmic", "amdgpu", "i915", "drm"] },
+    Topic { name: "Display and desktop", words: &["display", "screen", "monitor", "panel", "dock", "desktop", "wallpaper", "icon", "window", "flicker", "brightness", "cosmic"], units: &[], grep: &["cosmic", "amdgpu", "i915", "xe ", "drm", "hotplug", "connector", "plymouth"] },
     Topic { name: "Sound", words: &["sound", "audio", "speaker", "microphone", "mic", "headphone", "volume", "dictation"], units: &[], grep: &["pipewire", "wireplumber", "snd", "alsa"] },
     Topic { name: "Bluetooth", words: &["bluetooth", "earbuds", "airpods", "controller", "pair"], units: &["bluetooth"], grep: &["bluetooth"] },
     Topic { name: "Battery, sleep and power", words: &["battery", "sleep", "suspend", "wake", "power", "charging", "hibernate", "lid", "fan", "hot"], units: &["power-profiles-daemon", "upower", "systemd-logind"], grep: &["suspend", "PM:", "ACPI"] },
@@ -56,6 +56,11 @@ pub fn topics(sentence: &str) -> Vec<&'static str> {
     };
     let found: Vec<&'static str> = TOPICS.iter().filter(|t| t.words.iter().any(|w| hit(w))).map(|t| t.name).collect();
     if found.is_empty() { vec!["General"] } else { found }
+}
+
+fn names_display(sentence: &str) -> bool {
+    let t = topics(sentence);
+    t.contains(&"Display and desktop") || t.contains(&"Start-up, unlock and sign-in")
 }
 
 // ---------------------------------------------------------------- cleaning
@@ -274,6 +279,15 @@ pub fn gather(home: &Path, sentence: &str, last: Option<(String, String)>) -> Ve
     if !pkgs.is_empty() {
         v.push_str(&pkgs);
         v.push('\n');
+    }
+    if names_display(sentence) {
+        v.push_str(&format!("Unlock screen: {}\n", crate::gpu::describe(Path::new("/sys"))));
+        let screens = out_of(&["cosmic-randr", "list"]);
+        if !screens.is_empty() {
+            v.push_str("Screens:\n");
+            v.push_str(&screens);
+            v.push('\n');
+        }
     }
     out.push(Section { title: "Versions".into(), body: v });
 

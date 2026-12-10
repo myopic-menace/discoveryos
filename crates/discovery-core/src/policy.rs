@@ -125,7 +125,19 @@ pub fn background_blocker(root: &Path) -> Option<&'static str> {
     if on_metered_connection() && !hotspot_updates(root) {
         return Some("the connection is a phone hotspot or otherwise metered (allow it with: discovery hotspot-updates on)");
     }
+    if apps_still_setting_up(root) {
+        return Some("the apps picked for this computer are still being set up, and they come first");
+    }
     None
+}
+
+/// True while picked apps (not the big offline library copies, which can
+/// take a day) still wait to be set up (5.44). Background updates and
+/// store updates then wait, so a new computer's first hours go to its apps
+/// and two installs never compete for the connection.
+pub fn apps_still_setting_up(root: &Path) -> bool {
+    let Some(q) = crate::catalog::Queue::load(&root.join("var/lib/discovery/setup-queue.json")) else { return false };
+    q.jobs.iter().any(|j| !j.done && j.attempts < crate::setup::MAX_ATTEMPTS && !j.actions.run.iter().any(|r| r.starts_with("zim:")))
 }
 
 // ------------------------------------------------------------------ signing in once
@@ -291,6 +303,28 @@ pub fn set_fingerprint(root: &Path, on: bool) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn background_updates_wait_for_picked_apps_but_not_for_offline_library_copies() {
+        use crate::catalog::{Actions, Job, Queue};
+        let root = std::env::temp_dir().join(format!("discovery-apps-first-{}", std::process::id()));
+        let dir = root.join("var/lib/discovery");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!apps_still_setting_up(&root), "no list: nothing to wait for");
+        let zim = Job::new("library/wtop", "Wikipedia", Actions { run: vec!["zim:wikipedia/wikipedia_en_top_maxi".into()], ..Default::default() });
+        let mut steam = Job::new("games/steam", "Steam", Actions { pacman: vec!["steam".into()], ..Default::default() });
+        let write = |jobs: Vec<Job>| std::fs::write(dir.join("setup-queue.json"), serde_json::to_string(&Queue { user: String::new(), jobs }).unwrap()).unwrap();
+        write(vec![zim.clone(), steam.clone()]);
+        assert!(apps_still_setting_up(&root));
+        steam.done = true;
+        write(vec![zim.clone(), steam.clone()]);
+        assert!(!apps_still_setting_up(&root), "only a big offline copy is left");
+        steam.done = false;
+        steam.attempts = crate::setup::MAX_ATTEMPTS;
+        write(vec![zim, steam]);
+        assert!(!apps_still_setting_up(&root), "a failed app doesn't hold updates back");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     use super::*;
 
     #[test]

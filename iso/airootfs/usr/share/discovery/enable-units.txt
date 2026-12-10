@@ -1,5 +1,6 @@
 # Services switched on for an installed system. One per line.
 NetworkManager.service
+NetworkManager-dispatcher.service
 bluetooth.service
 cups.socket
 avahi-daemon.service
