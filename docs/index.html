@@ -155,13 +155,17 @@ nav{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:20px;pa
 .inst{margin-top:36px;border-radius:20px;overflow:hidden;border:1px solid var(--edge);background:linear-gradient(180deg,#0B1220 0%,#1A2440 100%)}
 .sky{position:relative;height:170px;overflow:hidden}
 .sky>svg{position:absolute;inset:0;width:100%;height:100%}
-.steps{position:absolute;left:0;right:0;bottom:12px;display:flex;justify-content:space-between;padding:0 clamp(12px,3vw,40px);overflow-x:auto;scrollbar-width:none}
-.steps button{flex:1 0 76px;background:none;border:0;color:var(--mut);font:500 13.5px Inter,sans-serif;display:grid;justify-items:center;gap:8px;cursor:pointer;padding:6px 2px;min-height:44px}
-.steps button i{width:9px;height:9px;border-radius:50%;background:#2B3A58;border:1.5px solid var(--div)}
-.steps button.done i{background:var(--aqua);border-color:var(--aqua)}
+.steps{position:absolute;inset:0}
+.steps button{position:absolute;width:88px;margin-left:-44px;background:none;border:0;color:var(--mut);font:500 13.5px Inter,sans-serif;display:grid;justify-items:center;gap:4px;cursor:pointer;padding:0 0 4px;min-height:44px;white-space:nowrap}
+.steps button i{width:22px;height:22px;display:grid;place-items:center}
+.steps button i::before{content:"";width:9px;height:9px;border-radius:50%;background:#2B3A58;border:1.5px solid var(--div);box-sizing:border-box}
+.steps button.done i::before{background:var(--aqua);border-color:var(--aqua)}
 .steps button.on{color:var(--ink)}
-.steps button.on i{width:22px;height:22px;border:0;border-radius:0;background:none;margin:-6px 0 -7px}
+.steps button.on i::before{display:none}
 .steps button.on i svg{width:22px;height:22px;filter:drop-shadow(0 0 6px rgba(168,228,242,.8))}
+.steps.compact button{width:44px;margin-left:-22px}
+.steps.compact button span{display:none}
+.stepd .n{font:600 12px Inter,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:var(--aqua);margin-bottom:6px}
 .stepd{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;padding:26px clamp(18px,3vw,36px) 30px;border-top:1px solid var(--faint)}
 .stepd h3{font-size:24px}
 .stepd p{color:var(--t2);margin-top:8px}
@@ -635,12 +639,20 @@ const steps = [
 let cur = 5;
 const sw = document.getElementById('steps'), sd = document.getElementById('stepd');
 const drawSteps = () => {
-  sw.innerHTML = steps.map((s,i) => `<button type="button" role="tab" aria-selected="${i===cur}" class="${i===cur?'on':i<cur?'done':''}" data-k="${i}"><i>${i===cur?'<svg><use href="#star4"/></svg>':''}</i>${s[0]}</button>`).join('');
+  sw.innerHTML = steps.map((s,i) => `<button type="button" role="tab" aria-selected="${i===cur}" aria-label="${s[0]}" class="${i===cur?'on':i<cur?'done':''}" data-k="${i}"><i>${i===cur?'<svg><use href="#star4"/></svg>':''}</i><span>${s[0]}</span></button>`).join('');
   const s = steps[cur];
-  sd.innerHTML = `<div><h3>${s[0]}</h3><p>${s[1]}</p></div><ul>${s[2].map(x=>`<li>${x}</li>`).join('')}</ul>`;
-  const on = sw.querySelector('.on'); if (on && sw.scrollWidth > sw.clientWidth) sw.scrollLeft = on.offsetLeft - sw.clientWidth / 2 + on.offsetWidth / 2;
+  sd.innerHTML = `<div><p class="n">Step ${cur+1} of ${steps.length}</p><h3>${s[0]}</h3><p>${s[1]}</p></div><ul>${s[2].map(x=>`<li>${x}</li>`).join('')}</ul>`;
+  placeSteps();
+};
+/* Each step sits on the horizon: the arc is y = 132 - 72t(1-t) in the 1000x170 sky. */
+const placeSteps = () => {
+  const W = sw.clientWidth, H = sw.clientHeight; if (!W) return;
+  const pad = Math.max(26, W * 0.06), gap = (W - 2 * pad) / (steps.length - 1);
+  sw.classList.toggle('compact', gap < 86);
+  [...sw.children].forEach((b, i) => { const x = pad + i * gap, t = x / W; b.style.left = x + 'px'; b.style.top = ((132 - 72 * t * (1 - t)) / 170 * H - 11) + 'px'; });
 };
 sw.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { cur = +b.dataset.k; drawSteps(); } });
+if (window.ResizeObserver) new ResizeObserver(placeSteps).observe(sw); else addEventListener('resize', placeSteps);
 drawSteps();
 const sky = document.getElementById('skysvg');
 let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;

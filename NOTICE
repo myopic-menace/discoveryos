@@ -1,0 +1,21 @@
+DiscoveryOS tooling
+Copyright (C) 2026
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See <https://www.gnu.org/licenses/> for the full text.
+
+The full text of the GPL is in LICENSE.
+
+Third-party parts keep their own licences:
+  assets/fonts/           SIL Open Font License 1.1 (see the OFL files there)
+  vendor/iced_graphics/   MIT (see vendor/iced_graphics/LICENSE); its fonts/
+                          folder holds Fira Sans (OFL 1.1) and Iced-Icons
+                          from the iced project
+App icons for other projects' apps are redrawings of those projects' logos;
+the logos and names remain their owners' trademarks.

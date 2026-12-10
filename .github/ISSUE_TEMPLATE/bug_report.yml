@@ -1,0 +1,56 @@
+name: Bug report
+description: Something doesn't work the way it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. On DiscoveryOS, **Ground Control › Report a bug** (or `discovery bug`) gathers the details into `~/Downloads/discovery-reports/`; attaching that file helps most.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen again?
+      placeholder: |
+        1. Open Ground Control
+        2. Go to …
+        3. …
+  - type: input
+    id: version
+    attributes:
+      label: DiscoveryOS build
+      description: Shown under the Ground Control name, or run `discovery about`.
+      placeholder: "5.66"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where is the problem?
+      options:
+        - Installer or live USB
+        - Updates or upgrades
+        - Ground Control
+        - Apps, the App Store or use cases
+        - Android apps
+        - Hardware (Wi-Fi, sleep, battery, mouse, screen…)
+        - AI helpers
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Computer
+      description: Make and model, if it might matter.
+  - type: textarea
+    id: report
+    attributes:
+      label: Report file or logs
+      description: Drag the report from ~/Downloads/discovery-reports/ here, or paste the relevant lines. Check it first for anything you'd rather keep private.

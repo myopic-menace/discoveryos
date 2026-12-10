@@ -1,0 +1,25 @@
+name: Feature request
+description: An idea that would make DiscoveryOS better.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        DiscoveryOS favours ideas that take work away from people rather than adding options. Describing the problem you ran into helps more than describing a solution.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What were you trying to do?
+      description: The situation and what got in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: How you imagine it working, if you have an idea.
+  - type: textarea
+    id: other
+    attributes:
+      label: Anything else
+      description: Other systems that do this well, screenshots, links.
