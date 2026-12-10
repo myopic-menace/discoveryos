@@ -75,9 +75,41 @@ pub struct Guard {
     pub edit: bool,
 }
 
+/// The usual home folders by the names the settings and Ground Control
+/// use for them, and the key the desktop keeps their real place under.
+const USUAL_FOLDERS: [(&str, &str); 6] = [("Documents", "DOCUMENTS"), ("Pictures", "PICTURES"), ("Music", "MUSIC"), ("Desktop", "DESKTOP"), ("Downloads", "DOWNLOAD"), ("Videos", "VIDEOS")];
+
+/// Where "Pictures" really is on a computer set up in another language
+/// ("Images", "Bilder"): the desktop's own note of it. Only a folder
+/// strictly inside the home folder counts (the desktop points a deleted
+/// one at the home folder itself, which must never be shared that way).
+fn usual_folder(home: &Path, english: &str) -> Option<PathBuf> {
+    let key = USUAL_FOLDERS.iter().find(|(n, _)| *n == english)?.1;
+    let text = fs::read_to_string(home.join(".config/user-dirs.dirs")).ok()?;
+    let value = text.lines().rev().find_map(|l| l.trim().strip_prefix(&format!("XDG_{key}_DIR=")))?.trim().trim_matches('"').to_string();
+    let path = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(value),
+    };
+    (path != home && path.starts_with(home) && path.is_dir()).then_some(path)
+}
+
 fn under(home: &Path, name: &str) -> PathBuf {
     let p = Path::new(name);
-    if p.is_absolute() { p.to_path_buf() } else { home.join(p) }
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    // "Pictures" chosen in the installer or in Ground Control, on a computer
+    // whose folder is called "Images": it shared nothing (5.55).
+    let mut parts = p.components();
+    if let Some(Component::Normal(first)) = parts.next() {
+        if !home.join(first).exists() {
+            if let Some(real) = first.to_str().and_then(|f| usual_folder(home, f)) {
+                return real.join(parts.as_path());
+            }
+        }
+    }
+    home.join(p)
 }
 
 /// The shared folder that still contains `name`, if any (names as the
@@ -534,6 +566,31 @@ mod tests {
 
     fn settings(edit: bool) -> Settings {
         Settings { folders: vec!["Documents".into(), "Pictures".into()], edit, never: vec!["Documents/Private".into()], ..Default::default() }
+    }
+
+    #[test]
+    fn usual_folders_are_found_under_their_translated_names() {
+        let home = std::env::temp_dir().join(format!("discovery-ai-names-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        for d in ["Images", ".config", "Musik"] {
+            fs::create_dir_all(home.join(d)).unwrap();
+        }
+        fs::write(home.join("Images/chat.jpg"), [0xFFu8, 0xD8, 0, 0]).unwrap();
+        fs::write(home.join("notes.txt"), "not shared").unwrap();
+        // Documents was deleted: the desktop then points it at the home folder.
+        fs::write(home.join(".config/user-dirs.dirs"), "# made by xdg-user-dirs-update\nXDG_PICTURES_DIR=\"$HOME/Images\"\nXDG_DOCUMENTS_DIR=\"$HOME/\"\nXDG_MUSIC_DIR=\"/somewhere/else\"\n").unwrap();
+        let s = Settings { folders: vec!["Pictures".into(), "Documents".into(), "Music".into()], ..Default::default() };
+        let g = Guard::new(&s, &home);
+        let images = fs::canonicalize(home.join("Images")).unwrap();
+        // Only the pictures folder: not the home folder, not a place outside it.
+        assert_eq!(g.roots(), &[images.clone()]);
+        assert_eq!(g.existing("Pictures/chat.jpg", &home).unwrap(), images.join("chat.jpg"));
+        assert!(g.existing("notes.txt", &home).is_err());
+        assert!(g.existing("Documents/notes.txt", &home).is_err());
+        // A folder really called Pictures wins over the note.
+        fs::create_dir_all(home.join("Pictures")).unwrap();
+        assert_eq!(Guard::new(&s, &home).roots(), &[fs::canonicalize(home.join("Pictures")).unwrap()]);
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

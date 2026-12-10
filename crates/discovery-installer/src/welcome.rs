@@ -2252,7 +2252,9 @@ impl Welcome {
                     _ => self.note = Some((Page::Ai, "That choice could not be saved. Nothing was changed.".into(), false)),
                 }
             }
-            Msg::LimitInput(v) => self.claude.limit_input = v.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect(),
+            // A comma is how much of the world writes the decimal point: "2,50"
+            // used to lose it and become 250 (5.55).
+            Msg::LimitInput(v) => self.claude.limit_input = v.chars().map(|c| if c == ',' { '.' } else { c }).filter(|c| c.is_ascii_digit() || *c == '.').collect(),
             Msg::LimitSave => {
                 // "1.2.3" is not an amount: say so instead of quietly removing the limit.
                 let typed = self.claude.limit_input.trim();

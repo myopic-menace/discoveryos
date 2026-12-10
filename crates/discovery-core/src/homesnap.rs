@@ -24,22 +24,27 @@ pub fn parse_name(name: &str) -> Option<i64> {
 }
 
 /// Decide which snapshots to drop: keep everything from the last 12 hours,
-/// then the newest of each day for a week.
+/// then the newest of each day for the last seven days that have one.
+/// Days are counted, not the calendar (5.55): by the calendar, the first
+/// hour back from ten days away dropped every earlier copy at once, just
+/// when a file changed before leaving might be wanted back.
 pub fn to_drop(mut times: Vec<i64>, now: i64) -> Vec<i64> {
     times.sort();
     times.reverse();
     let mut drop = Vec::new();
     let mut last_day = None;
+    let mut days_kept = 0;
     for t in times {
         let age = now - t;
         if age <= KEEP_HOURLY {
             continue;
         }
         let day = t.div_euclid(86_400);
-        if age > KEEP_DAILY_DAYS * 86_400 || last_day == Some(day) {
+        if last_day == Some(day) || days_kept >= KEEP_DAILY_DAYS {
             drop.push(t);
         } else {
             last_day = Some(day);
+            days_kept += 1;
         }
     }
     drop
@@ -158,13 +163,33 @@ mod tests {
         let kept: Vec<i64> = times.iter().copied().filter(|t| !drop.contains(t)).collect();
         // all 13 from the last 12 hours
         assert_eq!(kept.iter().filter(|t| now - **t <= 12 * h).count(), 13);
-        // nothing older than a week
-        assert!(kept.iter().all(|t| now - *t <= 7 * 86_400));
+        // used every day, that is nothing older than a week or so
+        assert!(kept.iter().all(|t| now - *t <= 8 * 86_400));
         // at most one per day beyond the hourly window
         let mut days: Vec<i64> = kept.iter().filter(|t| now - **t > 12 * h).map(|t| t.div_euclid(86_400)).collect();
         let n = days.len();
         days.dedup();
         assert_eq!(n, days.len());
-        assert!(n >= 6 && n <= 8, "{n}");
+        assert_eq!(n, 7);
+    }
+
+    #[test]
+    fn time_away_does_not_clear_the_copies() {
+        let (h, d) = (3600, 86_400);
+        // Used for five days (a copy every hour), then switched off for a month.
+        let left = 1_796_307_302;
+        let before: Vec<i64> = (0..120).map(|i| left - i * h).collect();
+        let back = left + 30 * d;
+        let drop = to_drop(before.clone(), back);
+        let kept: Vec<i64> = before.iter().copied().filter(|t| !drop.contains(t)).collect();
+        // One for each day before leaving, the last one taken among them.
+        assert!(kept.contains(&left));
+        assert!((5..=6).contains(&kept.len()), "{}", kept.len());
+        // A week of use later, the days before the time away have made room.
+        let mut all = before.clone();
+        all.extend((0..8 * 24).map(|i| back + i * h));
+        let now = back + 8 * d;
+        let drop = to_drop(all.clone(), now);
+        assert!(all.iter().filter(|t| !drop.contains(t)).all(|t| *t >= back));
     }
 }

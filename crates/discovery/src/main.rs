@@ -1956,7 +1956,11 @@ fn power_report() -> Result<u8> {
     // A start that ended asleep (5.30): the laptop hung in sleep.
     if let Some(tail) = util::run(&["journalctl", "-b", "-1", "-n", "80", "-q", "-o", "cat", "--no-pager"]).ok().filter(|o| o.code == 0) {
         if health::missed_wake(&tail.out) && !battery_ran_out_asleep(&Layout::from_env()) {
-            println!("  The last start ended while asleep: the computer didn't wake up. Fix it with: sudo discovery fix sleep");
+            if policy::has_battery() {
+                println!("  The last start ended while asleep: the computer didn't wake up. Fix it with: sudo discovery fix sleep");
+            } else {
+                println!("  The last start ended while asleep (its power was cut, or it didn't wake up). If it didn't wake up: sudo discovery fix sleep");
+            }
         }
     }
     // The last sleep (written by /usr/lib/systemd/system-sleep/discovery-power, build 5.20).
@@ -3140,13 +3144,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     // Only shown until the computer has slept and woken fine since.
     if let Some(tail) = util::run(&["journalctl", "-b", "-1", "-n", "80", "-q", "-o", "cat", "--no-pager"]).ok().filter(|o| o.code == 0) {
         if health::missed_wake(&tail.out) && !slept_fine_this_start() && !battery_ran_out_asleep(l) {
-            out.push(
-                Check::problem(
-                    "The computer didn't wake from sleep last time",
-                    "It hung while asleep and had to be switched off. The fix turns off Discovery's idle power for internal chips and looks for a firmware (BIOS) update; plug in the charger first.",
-                )
-                .with_fix("sleep"),
-            );
+            out.push(health::missed_wake_check(policy::has_battery()));
         }
     }
     if android::microg_bundle_old(Path::new("/")) {
@@ -5070,7 +5068,7 @@ fn ask_setup(home: &Path, rest: &[String]) -> Result<u8> {
     }
     let s = claude::Settings::load(home);
     let lim = read_line(&format!("\nMonthly limit in dollars [{}] (0 for none): ", s.limit()));
-    if let Ok(d) = lim.trim_start_matches('$').parse::<f64>() {
+    if let Ok(d) = lim.trim_start_matches('$').replace(',', ".").parse::<f64>() {
         claude::set_setting(home, "monthly_limit", serde_json::json!(d.max(0.0)))?;
     }
     println!("\nWho answers?\n  1  Always Claude\n  2  Always Local AI (nothing leaves the laptop)\n  3  Local AI when plugged in, Claude on battery");

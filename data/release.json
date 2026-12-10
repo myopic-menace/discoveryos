@@ -1,6 +1,17 @@
 {
-  "version": "5.54",
+  "version": "5.55",
   "history": [
+    {
+      "version": "5.55",
+      "date": "2026-12-10",
+      "changes": [
+        "Coming back after a week or more away no longer clears the earlier copies of your files in the first hour: the daily copies cover the last seven days the computer was used",
+        "The newest undo copy of a package change stays for as long as its system version is kept",
+        "A desktop whose power was cut while it slept is no longer told in red that it didn't wake from sleep",
+        "Local AI finds Pictures, Music and the other usual folders under the names your language gives them",
+        "A monthly limit typed with a comma (2,50) is read as an amount instead of losing the comma"
+      ]
+    },
     {
       "version": "5.54",
       "date": "2026-12-10",

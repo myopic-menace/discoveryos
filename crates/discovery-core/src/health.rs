@@ -231,6 +231,28 @@ pub fn desktops_registered_wrong(sessions: &[Session], desktop_users: &[String])
 /// (91-discovery-pci-pm.rules); `discovery fix sleep` writes it (5.30).
 pub const PCI_PM_OFF: &str = "etc/udev/rules.d/91-discovery-pci-pm.rules";
 
+/// The health check's line for a previous start that ended asleep. On a
+/// laptop that is a hang: its battery keeps it asleep (and one that ran
+/// empty is told apart, see `start_began_flat`). A computer without a
+/// battery ends the same way whenever its power is cut or switched off
+/// at the wall while it sleeps, so there it is a note that says both
+/// (5.55), not a red line that names a fault.
+pub fn missed_wake_check(has_battery: bool) -> Check {
+    if has_battery {
+        Check::problem(
+            "The computer didn't wake from sleep last time",
+            "It hung while asleep and had to be switched off. The fix turns off Discovery's idle power for internal chips and looks for a firmware (BIOS) update; plug in the charger first.",
+        )
+        .with_fix("sleep")
+    } else {
+        Check::note(
+            "The last start ended while the computer was asleep",
+            "If its power was cut or switched off while it slept, nothing is wrong. If it would not wake up and had to be switched off, the fix turns off Discovery's idle power for internal chips and looks for a firmware (BIOS) update.",
+        )
+        .with_fix("sleep")
+    }
+}
+
 /// True when the previous start ended while the computer was asleep: in the
 /// end of its journal, the last "Performing sleep operation" has no line after
 /// it saying that the computer woke up (or that sleep failed). That is a
@@ -335,6 +357,17 @@ pub fn has_boot_entry(efibootmgr_out: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_desktop_that_lost_power_asleep_is_not_called_a_hang() {
+        let laptop = missed_wake_check(true);
+        assert_eq!(laptop.level, Level::Problem);
+        let desktop = missed_wake_check(false);
+        assert_eq!(desktop.level, Level::Note);
+        assert!(desktop.detail.contains("power was cut"));
+        // The fix stays one press away for the case that it did hang.
+        assert_eq!((laptop.fix.as_deref(), desktop.fix.as_deref()), (Some("sleep"), Some("sleep")));
+    }
+
     #[test]
     fn a_battery_that_ran_out_asleep_is_not_a_hang() {
         use super::start_began_flat;

@@ -64,12 +64,14 @@ fn drop_point(l: &Layout, id: &str) {
 }
 
 /// Which copies to remove: beyond the newest KEEP, older than KEEP_DAYS, or
-/// belonging to a version that no longer exists.
+/// belonging to a version that no longer exists. The newest one does not
+/// go by age (5.55): after two weeks away, the last change made before
+/// leaving can still be undone for as long as its system version is kept.
 pub fn expired(points: &[Point], versions: &[String], now: i64) -> Vec<String> {
     points
         .iter()
         .enumerate()
-        .filter(|(n, p)| *n >= KEEP || now - p.time > KEEP_DAYS * 86_400 || !versions.contains(&p.version))
+        .filter(|(n, p)| *n >= KEEP || (*n > 0 && now - p.time > KEEP_DAYS * 86_400) || !versions.contains(&p.version))
         .map(|(_, p)| p.id.clone())
         .collect()
 }
@@ -176,5 +178,10 @@ mod tests {
         points[2].version = "gone".into();
         assert_eq!(expired(&points, &versions, now), vec!["id01", "id02"]);
         assert!(expired(&points[..1], &versions, now).is_empty());
+        // The newest stays however old it is, until its version goes.
+        points[0].time = now - 40 * 86_400;
+        assert_eq!(expired(&points, &versions, now), vec!["id01", "id02"]);
+        points[0].version = "gone".into();
+        assert_eq!(expired(&points, &versions, now), vec!["id00", "id01", "id02"]);
     }
 }

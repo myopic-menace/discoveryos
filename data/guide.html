@@ -244,11 +244,14 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.54, December 10, 2026. Covers builds 5.54 (seventh
-polish pass: computers set up in a language other than English now wait
-their turn, see that they are offline and show update progress as
-English ones do; the last downloads without a time limit got one), 5.53
-(sixth polish pass: false alarms taken out of the health check, and
+<p><em>Version 5.55, December 10, 2026. Covers builds 5.55 (eighth
+polish pass: coming back after time away no longer clears the earlier
+copies of your files, a desktop that lost power while asleep is not told
+it hung, Local AI finds your folders under their translated names), 5.54
+(seventh polish pass: computers set up in a language other than English
+now wait their turn, see that they are offline and show update progress
+as English ones do; the last downloads without a time limit got one),
+5.53 (sixth polish pass: false alarms taken out of the health check, and
 Android's big download can no longer hold up app set-up for good), 5.52
 (fifth polish pass: backup notes that came back every hour or were plain
 wrong, set-up that a stalled connection could hold up), 5.51 (fourth
@@ -639,6 +642,54 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-555">What's new in build 5.55</h2>
+<p>The eighth polish pass: what happens after time away, on a desktop,
+and in another language. No new features and nothing to set.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Time away doesn't clear file history</strong></td>
+<td>Earlier copies of your files were kept "for a week" by the calendar.
+The first hour back from ten days away, every copy from before the trip
+was dropped at once, just when a file changed before leaving might be
+wanted back. The daily copies now cover the last seven days the computer
+was used, so they make room one day at a time as you use it again</td>
+</tr>
+<tr class="even">
+<td><strong>The last package change can still be undone</strong></td>
+<td>The same for <code>discovery undo</code>: its copies went after two
+weeks by the calendar. The newest one now stays for as long as its
+system version is kept</td>
+</tr>
+<tr class="odd">
+<td><strong>A desktop that lost power is not a hang</strong></td>
+<td>A desktop whose power was cut or switched off at the wall while it
+slept looked like one that hung in sleep, and the health check said so
+in red. On a computer without a battery it is now a plain note that
+names both, with the fix still one press away</td>
+</tr>
+<tr class="even">
+<td><strong>Local AI finds your folders in any language</strong></td>
+<td>Ticking <strong>Pictures</strong> or <strong>Music</strong> for
+Local AI (in the installer or in Ground Control) shared nothing on a
+computer where those folders are called <em>Images</em> or
+<em>Musik</em>. The usual folders are now found under the names your
+language gives them</td>
+</tr>
+<tr class="odd">
+<td><strong>A comma in the monthly limit</strong></td>
+<td>Typing the Claude monthly limit as "2,50" dropped the comma and
+saved 250. A comma is now read as the decimal point, in Ground Control
+and in <code>discovery ask setup</code></td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-554">What's new in build 5.54</h2>
 <p>The seventh polish pass: computers set up in another language, the
 last downloads that could wait for ever, and background jobs that kept
@@ -1795,7 +1846,9 @@ was switched off with the power button), the health check says
 <strong>The computer didn't wake from sleep last time</strong> with a
 <strong>Fix</strong> button. It goes away once the computer has slept
 and woken fine. A start that begins on an all but empty battery is taken
-as "the battery ran out while asleep", and nothing is said (5.53).
+as "the battery ran out while asleep", and nothing is said (5.53). On a
+computer without a battery, where a power cut during sleep looks the
+same, it is a note that says so instead of a red line (5.55).
 <code>discovery power</code> says it too (<a
 href="#169-framework-laptops-and-firmware">16.9</a>)</td>
 </tr>
@@ -5113,7 +5166,8 @@ class="sourceCode bash"><code class="sourceCode bash"><span id="cb12-1"><a href=
 <code>discovery update --cancel</code> calls it off.</li>
 <li>Settings you changed after that package change are carried
 over.</li>
-<li>The last 10 copies are kept, for up to two weeks.</li>
+<li>The last 10 copies are kept, for up to two weeks; the newest one
+stays for as long as its system version does.</li>
 <li>pacman is locked between <code>undo</code> and the restart.</li>
 </ul>
 <h3 id="82-go-back-versions">8.2 Go back versions</h3>
@@ -5208,7 +5262,8 @@ instead. Putting settings back is itself undone the same way: the
 "before settings were put back" copy is in the list.</p>
 <h2 id="9-getting-files-back">9. Getting files back</h2>
 <p>Your home folder is copied every <strong>hour</strong>, kept hourly
-for 12 hours and then daily for a week. The copies are read-only, so
+for 12 hours and then one a day for the last seven days the computer was
+used (so time away does not clear them). The copies are read-only, so
 nothing can damage them.</p>
 <div class="sourceCode" id="cb17"><pre
 class="sourceCode bash"><code class="sourceCode bash"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a><span class="ex">discovery</span> history Documents/notes.md      <span class="co"># list earlier copies with dates and sizes</span></span>
@@ -7324,6 +7379,13 @@ laptop:</strong></p>
 <ul>
 <li>The lock button with sign-in once (5.2), read-only system files and
 dev boxes (5), AppArmor (5.1), the recovery menu and Flathub (4.2).</li>
+</ul>
+<p><strong>Build 5.55, tested in the workspace only:</strong></p>
+<ul>
+<li>The keeping rules for file history and undo copies were tested with
+made-up dates, the folder names with a made-up home folder in another
+language; none has been watched on a computer coming back from real time
+away or on a desktop after a power cut.</li>
 </ul>
 <p><strong>Build 5.54, tested in the workspace only:</strong></p>
 <ul>
