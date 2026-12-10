@@ -800,14 +800,16 @@ fn ask_kiwix(path_and_query: &str) -> std::result::Result<String, String> {
     write!(s, "GET {path_and_query} HTTP/1.0\r\nHost: 127.0.0.1:{KIWIX_PORT}\r\nAccept-Encoding: identity\r\n\r\n").map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
     s.read_to_end(&mut raw).map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&raw).to_string();
-    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("The offline library returned an incomplete response.")?;
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let body = &raw[split + 4..];
     let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
-    if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
-        return Ok(unchunk(body));
-    }
     match status {
-        200 => Ok(body.to_string()),
+        200 if head.to_ascii_lowercase().contains("transfer-encoding: chunked") => {
+            let decoded = unchunk(body).ok_or("The offline library returned an incomplete response.")?;
+            Ok(String::from_utf8_lossy(&decoded).into_owned())
+        }
+        200 => Ok(String::from_utf8_lossy(body).into_owned()),
         301 | 302 => {
             let loc = head.lines().find_map(|l| l.strip_prefix("Location: ").or_else(|| l.strip_prefix("location: "))).unwrap_or("").trim().to_string();
             let loc = loc.strip_prefix(&format!("http://127.0.0.1:{KIWIX_PORT}")).unwrap_or(&loc).to_string();
@@ -822,18 +824,20 @@ fn ask_kiwix(path_and_query: &str) -> std::result::Result<String, String> {
     }
 }
 
-fn unchunk(body: &str) -> String {
-    let mut out = String::new();
-    let mut rest = body;
-    while let Some((size, after)) = rest.split_once("\r\n") {
-        let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
-        if n == 0 || after.len() < n {
-            break;
+fn unchunk(mut body: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let line_end = body.windows(2).position(|w| w == b"\r\n")?;
+        let size_line = std::str::from_utf8(&body[..line_end]).ok()?;
+        let size = size_line.split(';').next()?.trim();
+        let n = usize::from_str_radix(size, 16).ok()?;
+        if n == 0 {
+            return Some(out);
         }
-        out.push_str(&after[..n]);
-        rest = after[n..].trim_start_matches("\r\n");
+        let (chunk, remaining) = body[line_end + 2..].split_at_checked(n)?;
+        body = remaining.strip_prefix(b"\r\n")?;
+        out.extend_from_slice(chunk);
     }
-    out
 }
 
 fn query_escape(s: &str) -> String {
@@ -1345,7 +1349,13 @@ mod tests {
         assert!(o["paths"]["/look_up"]["post"]["summary"].as_str().unwrap().contains("Wikipedia, iFixit"));
         assert_eq!(connection("t")["info"]["id"], TOOL_ID);
         assert_eq!(query_escape("moon landing & co"), "moon+landing+%26+co");
-        assert_eq!(unchunk("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"), "hello world");
+    }
+
+    #[test]
+    fn chunk_boundaries_can_split_a_utf8_character() {
+        let page = b"4\r\nCaf\xc3\r\n1;part=last\r\n\xa9\r\n0\r\n\r\n";
+        assert_eq!(unchunk(page).unwrap(), "Café".as_bytes());
+        assert!(unchunk(b"5\r\nhi").is_none());
     }
 
     /// With a real kiwix-serve and real ZIM files (made with python-libzim):
