@@ -124,7 +124,7 @@ jobs:
           echo "split=$split" >> "$GITHUB_ENV"
           (cd dist && sha256sum discovery-upgrade-build*.tar.gz discovery-os-*.iso* > SHA256SUMS && cat SHA256SUMS)
           if [ "$split" = 1 ]; then
-            get="download every \`$iso.part\` file into one folder, join them with \`cat $iso.part* > $iso\` (on Windows: \`copy /b $iso.part0 + $iso.part1 $iso\`), then write \`$iso\` to a USB stick (for example with Impression or Fedora Media Writer)."
+            get="download the ISO as one file from the [website](https://myopic-menace.github.io/discoveryos/#get) and write it to a USB stick (for example with Impression or Fedora Media Writer). The \`.part\` files here are the same ISO in pieces, for GitHub's 2 GiB limit."
           else
             get="download \`$iso\` and write it to a USB stick (for example with Impression or Fedora Media Writer)."
           fi

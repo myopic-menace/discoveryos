@@ -43,6 +43,35 @@ One-time set-up of the secret, on the owner's computer (gh signed in):
    One-time set-up: `sudo pacman -S --needed minisign github-cli`, then
    `gh auth login`.
 
+## The one-file ISO on SourceForge
+
+GitHub takes files up to 2 GiB, so the 3 GB ISO is in parts on each release.
+The website's Download button gives people one whole ISO from SourceForge
+instead (`https://sourceforge.net/projects/discoveryos/files/latest/download`).
+
+After every `Release build`, the `Mirror the ISO` workflow downloads the
+newest published release, checks its signature and sums exactly as an
+installed computer would, joins the parts, uploads the ISO with `SHA256SUMS`
+and `SHA256SUMS.minisig` to a folder per version on SourceForge, and makes it
+the default download. A failed upload only leaves a warning: the website then
+still offers the build before. Run `Mirror the ISO` from the Actions tab to
+retry, or to mirror one version by number.
+
+One-time set-up, by the owner:
+
+1. Make a SourceForge account, then a project named **DiscoveryOS** whose
+   web address is `sourceforge.net/projects/discoveryos`.
+2. On your computer (gh signed in), store your SourceForge user name and a
+   new upload key on GitHub, and print the key's public half:
+
+        read -rp "SourceForge user name: " u && ssh-keygen -q -t ed25519 -N "" -C discoveryos-mirror -f ~/.config/discovery-os/sourceforge && gh secret set SOURCEFORGE_USER -R myopic-menace/discoveryos --body "$u" && gh secret set SOURCEFORGE_SSH_KEY -R myopic-menace/discoveryos < ~/.config/discovery-os/sourceforge && cat ~/.config/discovery-os/sourceforge.pub
+
+3. Paste that public key into SourceForge › Account Settings › SSH Settings.
+4. In SourceForge › Account Settings, generate a **Releases API key**, then
+   store it and mirror the current release:
+
+        gh secret set SOURCEFORGE_API_KEY -R myopic-menace/discoveryos && gh workflow run mirror.yml -R myopic-menace/discoveryos
+
 ## If something goes wrong
 
 - **A build failed:** fix and push again (or run `Release build` from the
@@ -51,7 +80,8 @@ One-time set-up of the secret, on the owner's computer (gh signed in):
 - **The ISO is over 2 GiB:** it goes up as `….iso.part0`, `….iso.part1`;
   `cat discovery-os-X.Y-x86_64.iso.part* > discovery-os-X.Y-x86_64.iso`
   joins them, and `SHA256SUMS` lists the whole ISO and each part. The
-  whole ISO is also in the `Release build` run's files (`iso`, kept 30 days).
+  whole ISO is also in the `Release build` run's files (`iso`, kept 30 days),
+  and on SourceForge once `Mirror the ISO` has run.
 - **A published release is bad:** never replace its files. Publish the next
   version with the fix. Computers never go back to an older build by
   themselves.
