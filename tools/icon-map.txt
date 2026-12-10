@@ -100,7 +100,7 @@ thunderbird             apps  org.mozilla.Thunderbird thunderbird
 tweaks-for-cosmic       apps  dev.edfloreshz.CosmicTweaks
 usb-flasher             apps  io.gitlab.adhami3310.Impression org.fedoraproject.MediaWriter com.system76.Popsicle popsicle
 protonup                apps  net.davidotek.pupgui2
-visual-studio-code      apps  com.visualstudio.code code com.vscodium.codium vscodium
+visual-studio-code      apps  com.visualstudio.code code
 vlc                     apps  org.videolan.VLC vlc
 waydroid                apps  waydroid Waydroid
 weather                 apps  org.gnome.Weather
@@ -168,7 +168,7 @@ librewolf               apps  io.gitlab.librewolf-community librewolf
 mullvad-browser         apps  net.mullvad.MullvadBrowser mullvad-browser
 google-chrome           apps  com.google.Chrome google-chrome
 vivaldi                 apps  com.vivaldi.Vivaldi vivaldi
-collabora-office        apps  com.collaboraoffice.Office
+collabora-office        apps  com.collaboraoffice.Office.startcenter com.collaboraoffice.Office collaboraoffice-startcenter
 onlyoffice              apps  org.onlyoffice.desktopeditors onlyoffice-desktopeditors
 proton-mail             apps  me.proton.Mail proton-mail
 geary                   apps  org.gnome.Geary geary
@@ -186,6 +186,8 @@ joplin                  apps  net.cozic.joplin_desktop joplin
 bitwarden               apps  com.bitwarden.desktop bitwarden
 proton-pass             apps  me.proton.Pass proton-pass
 calibre                 apps  com.calibre_ebook.calibre calibre calibre-gui
+calibre-viewer          apps  com.calibre_ebook.calibre.ebook-viewer calibre-viewer calibre-ebook-viewer calibre-lrfviewer
+calibre-editor          apps  com.calibre_ebook.calibre.ebook-edit calibre-ebook-edit
 anki                    apps  net.ankiweb.Anki anki
 stellarium              apps  org.stellarium.Stellarium stellarium
 gcompris                apps  org.kde.gcompris gcompris-qt
@@ -193,3 +195,31 @@ rustdesk                apps  com.rustdesk.RustDesk rustdesk
 czkawka                 apps  com.github.qarmin.czkawka
 fragments               apps  de.haeckerfelix.Fragments
 bottles                 apps  com.usebottles.bottles
+# Everything else the installer can set up (icon thread, 2026-12-10, 5.58). The names are
+# the Icon= values the apps really use (checked in their Flathub manifests or packages):
+# Collabora's is com.collaboraoffice.Office.startcenter, RetroDECK's second app ends .configurator.
+kiwix                   apps  org.kiwix.desktop kiwix-desktop kiwix
+retrodeck               apps  net.retrodeck.retrodeck retrodeck
+retrodeck-configurator  apps  net.retrodeck.retrodeck.configurator net.retrodeck.retrodeck.Configurator
+heroic                  apps  com.heroicgameslauncher.hgl heroic
+lact                    apps  io.github.ilya_zlobintsev.LACT lact
+ardour                  apps  ardour ardour8 ardour9 ardour10 Ardour
+wordbook                apps  dev.mufeed.Wordbook wordbook
+zed                     apps  zed dev.zed.Zed zed-editor
+vscodium                apps  com.vscodium.codium vscodium codium
+helix                   apps  helix Helix
+neovim                  apps  nvim neovim
+vim                     apps  gvim vim
+emacs                   apps  emacs emacs-wayland
+virt-manager            apps  virt-manager
+orcaslicer              apps  com.orcaslicer.OrcaSlicer OrcaSlicer orca-slicer
+prusaslicer             apps  com.prusa3d.PrusaSlicer PrusaSlicer prusa-slicer
+prusa-gcode-viewer      apps  com.prusa3d.PrusaSlicer.GCodeViewer PrusaSlicer-gcodeviewer
+cura                    apps  com.ultimaker.cura cura
+freecad                 apps  org.freecad.FreeCAD freecad
+openscad                apps  org.openscad.OpenSCAD openscad
+# Android app stores (Waydroid launchers; Discovery sets these Icon= names, see android::STORE_ICONS)
+fdroid                  apps  waydroid.org.fdroid.fdroid
+aurora-store            apps  waydroid.com.aurora.store
+obtainium               apps  waydroid.dev.imranr.obtainium waydroid.dev.imranr.obtainium.fdroid
+google-play             apps  waydroid.com.android.vending

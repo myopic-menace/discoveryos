@@ -408,6 +408,51 @@ pub fn launchers(home: &Path, system_apps: &Path) -> Vec<(String, String, bool)>
     out
 }
 
+/// The Android app stores the installer offers, and the icon name Discovery
+/// gives their launchers (5.59). Waydroid points Icon= at a picture file in
+/// its own folder, which no icon set can change; these names are in the
+/// Starlight and Nebula sets (and hicolor, for the plain COSMIC icons).
+pub const STORE_ICONS: [(&str, &str); 5] = [
+    ("waydroid.org.fdroid.fdroid.desktop", "waydroid.org.fdroid.fdroid"),
+    ("waydroid.com.aurora.store.desktop", "waydroid.com.aurora.store"),
+    ("waydroid.dev.imranr.obtainium.desktop", "waydroid.dev.imranr.obtainium"),
+    ("waydroid.dev.imranr.obtainium.fdroid.desktop", "waydroid.dev.imranr.obtainium"),
+    ("waydroid.com.android.vending.desktop", "waydroid.com.android.vending"),
+];
+
+/// The text with its [Desktop Entry] Icon= set to `icon`, or None when it already is.
+pub fn with_icon(text: &str, icon: &str) -> Option<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut in_entry = false;
+    let mut done = false;
+    let mut changed = false;
+    for l in text.lines() {
+        let t = l.trim();
+        if t.starts_with('[') {
+            if in_entry && !done {
+                out.push(format!("Icon={icon}"));
+                done = true;
+                changed = true;
+            }
+            in_entry = t == "[Desktop Entry]";
+        }
+        if in_entry && !done && t.starts_with("Icon=") {
+            done = true;
+            if t != format!("Icon={icon}") {
+                changed = true;
+                out.push(format!("Icon={icon}"));
+                continue;
+            }
+        }
+        out.push(l.to_string());
+    }
+    if in_entry && !done {
+        out.push(format!("Icon={icon}"));
+        changed = true;
+    }
+    changed.then(|| out.join("\n") + "\n")
+}
+
 /// Hide every Android launcher the person hasn't chosen, and show the ones
 /// they have (5.28: nothing from Android is in the app list unless picked in
 /// Ground Control › Android). Run when the applications folder changes.
@@ -422,7 +467,9 @@ pub fn tidy_launchers(home: &Path, system_apps: &Path) {
             }
             let Some(text) = util::read_opt(&e.path()) else { continue };
             let new = if shown.contains(&f) { unhide_text(&text) } else { hide_text(&text) };
-            if let Some(n) = new {
+            // The app stores get Discovery's own icons (5.59).
+            let icon = STORE_ICONS.iter().find(|(file, _)| *file == f).and_then(|(_, icon)| with_icon(new.as_deref().unwrap_or(&text), icon));
+            if let Some(n) = icon.or(new) {
                 let _ = util::write_atomic(&e.path(), n.as_bytes(), 0o644);
             }
         }
@@ -447,6 +494,36 @@ pub fn tidy_launchers(home: &Path, system_apps: &Path) {
 #[cfg(test)]
 mod round2_tests {
     use super::*;
+
+    #[test]
+    fn app_stores_get_discovery_icons() {
+        let w = "[Desktop Entry]\nType=Application\nName=F-Droid\nExec=waydroid app launch org.fdroid.fdroid\nIcon=/home/a/.local/share/waydroid/data/icons/org.fdroid.fdroid.png\n\n[Desktop Action app_settings]\nName=App Settings\nIcon=x\n";
+        let n = with_icon(w, "waydroid.org.fdroid.fdroid").unwrap();
+        assert!(n.contains("\nIcon=waydroid.org.fdroid.fdroid\n\n[Desktop Action app_settings]\nName=App Settings\nIcon=x\n"));
+        assert!(!n.contains("data/icons"));
+        // Already set: nothing to write, so the folder watch doesn't run again.
+        assert_eq!(with_icon(&n, "waydroid.org.fdroid.fdroid"), None);
+        // No Icon= line at all: one is added to the entry, not to the action.
+        let a = with_icon("[Desktop Entry]\nName=x\n[Desktop Action a]\nName=y\n", "i").unwrap();
+        assert_eq!(a, "[Desktop Entry]\nName=x\nIcon=i\n[Desktop Action a]\nName=y\n");
+        assert_eq!(with_icon("[Desktop Entry]\nName=x\n", "i").unwrap(), "[Desktop Entry]\nName=x\nIcon=i\n");
+        // Hiding and the icon go together.
+        let dir = std::env::temp_dir().join(format!("discovery-store-icons-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let apps = dir.join(".local/share/applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::write(apps.join("waydroid.org.fdroid.fdroid.desktop"), w).unwrap();
+        std::fs::write(apps.join("waydroid.com.example.desktop"), "[Desktop Entry]\nName=E\nIcon=/p.png\n").unwrap();
+        tidy_launchers(&dir, &dir.join("none"));
+        let f = std::fs::read_to_string(apps.join("waydroid.org.fdroid.fdroid.desktop")).unwrap();
+        assert!(f.contains("Icon=waydroid.org.fdroid.fdroid\n") && f.contains(HIDDEN_MARK));
+        let e = std::fs::read_to_string(apps.join("waydroid.com.example.desktop")).unwrap();
+        assert!(e.contains("Icon=/p.png") && e.contains(HIDDEN_MARK));
+        set_shown(&dir, "waydroid.org.fdroid.fdroid.desktop", true).unwrap();
+        let f = std::fs::read_to_string(apps.join("waydroid.org.fdroid.fdroid.desktop")).unwrap();
+        assert!(f.contains("Icon=waydroid.org.fdroid.fdroid\n") && !f.contains(HIDDEN_MARK));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn android_in_use_is_seen_without_asking_waydroid() {

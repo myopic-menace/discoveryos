@@ -220,7 +220,9 @@ def main():
             picture(src, pic, s, ctx).save(out, optimize=True)
             for alias in names[1:]:
                 links.append(f"usr/share/icons/Discovery/{s}x{s}/{ctx}/{alias}.png -> {names[0]}.png")
-        if names[0].startswith("org.discoveryos.") and names[0] not in HICOLOR_HAS:
+        # Discovery's own apps, and the Android store launchers Discovery points at these names
+        # (5.59), get hicolor copies too, so they keep a picture under the plain COSMIC icons.
+        if names[0].startswith(("org.discoveryos.", "waydroid.")) and names[0] not in HICOLOR_HAS:
             for s in (48, 64, 128, 256):
                 out = HICOLOR / f"{s}x{s}/apps/{names[0]}.png"
                 out.parent.mkdir(parents=True, exist_ok=True)

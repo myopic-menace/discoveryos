@@ -244,13 +244,14 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.58, December 10, 2026. Covers builds 5.58 (Steam games
-that all failed with "Compatibility tool failed" are put right by
-themselves, and Steam no longer leaves an icon on the desktop), 5.57 (a
-long upgrade no longer asks for the password twice or gives up when
-nobody answers, its last lines stay last on the screen, and Zen keeps
-its Extensions button), 5.56 (ninth polish pass: an upgrade takes the
-place of an update that is waiting instead of asking for a restart
+<p><em>Version 5.59, December 10, 2026. Covers builds 5.59 (every app
+the installer can set up has its own Starlight and Nebula icon), 5.58
+(Steam games that all failed with "Compatibility tool failed" are put
+right by themselves, and Steam no longer leaves an icon on the desktop),
+5.57 (a long upgrade no longer asks for the password twice or gives up
+when nobody answers, its last lines stay last on the screen, and Zen
+keeps its Extensions button), 5.56 (ninth polish pass: an upgrade takes
+the place of an update that is waiting instead of asking for a restart
 first, a weekly update cut short gets a second go the same day, a power
 cut during a package change no longer leaves the package manager locked,
 and DiscoveryOS's own logs stop growing), 5.55 (eighth polish pass:
@@ -651,6 +652,39 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-559">What's new in build 5.59</h2>
+<p>Every app you can pick in the installer, or later in Change your
+apps, now has its own icon in Starlight and Nebula. Nothing to set.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>26 more app icons</strong></td>
+<td>Kiwix, RetroDECK and its Configurator, Heroic, Wordbook, Zed,
+VSCodium, Helix, Neovim, Vim, Emacs, Virtual Machine Manager, LACT,
+Ardour, OrcaSlicer, PrusaSlicer and its G-code viewer, UltiMaker Cura,
+FreeCAD, OpenSCAD, Calibre's e-book viewer and editor, and the Android
+app stores (F-Droid, Aurora Store, Obtainium, Google Play) are drawn in
+the same style as the rest (<a href="#24-icons">2.4</a>)</td>
+</tr>
+<tr class="even">
+<td><strong>Collabora Office's icon</strong></td>
+<td>Collabora's app names its icon differently from its app id, so it
+showed its own logo instead of the Starlight one. It now gets the
+Discovery icon</td>
+</tr>
+<tr class="odd">
+<td><strong>Android app stores</strong></td>
+<td>The app stores you show from Android (Ground Control › Android) use
+Discovery's icons instead of the picture Android gives them</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-558">What's new in build 5.58</h2>
 <p>Two Steam fixes, found on a desktop with a game drive carried over
 from another system. Nothing to set.</p>
@@ -3822,8 +3856,12 @@ torrents.</p>
 described above, with COSMIC's for everything else. (Before 5.18 it was
 simply called Discovery.)</li>
 <li><strong>Nebula</strong>: Starlight's colourful sibling. The folders,
-file types and devices are the same; about 90 app icons are livelier and
-more colourful.</li>
+file types and devices are the same; about 150 app icons are livelier
+and more colourful.</li>
+</ul>
+<p>Every app the installer and Change your apps can set up has its own
+icon in both sets.</p>
+<ul>
 <li><strong>COSMIC</strong>: the plain icons COSMIC comes with, as on
 any COSMIC desktop.</li>
 </ul>
