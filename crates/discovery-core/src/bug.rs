@@ -359,17 +359,7 @@ pub fn bugs_dir(home: &Path) -> PathBuf {
 
 /// The Downloads folder (XDG's name for it, when set).
 pub fn downloads(home: &Path) -> PathBuf {
-    if let Some(dirs) = util::read_opt(&home.join(".config/user-dirs.dirs")) {
-        for l in dirs.lines() {
-            if let Some(v) = l.strip_prefix("XDG_DOWNLOAD_DIR=") {
-                let v = v.trim().trim_matches('"').replace("$HOME", &home.to_string_lossy());
-                if v.starts_with('/') {
-                    return PathBuf::from(v);
-                }
-            }
-        }
-    }
-    home.join("Downloads")
+    crate::release::configured_downloads(home).unwrap_or_else(|| home.join("Downloads"))
 }
 
 /// Where reports to send are put: Downloads/discovery-reports, easy to
@@ -570,17 +560,6 @@ mod tests {
         assert_eq!(topics("the update failed again"), vec!["Updates and upgrades"]);
         assert_eq!(topics("something odd"), vec!["General"]);
         assert!(topics("Pebble buttons stopped working").contains(&"Mouse, keyboard and touchpad"));
-    }
-
-    #[test]
-    fn reports_go_to_one_folder_in_downloads() {
-        let home = std::env::temp_dir().join(format!("discovery-bug-dir-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&home);
-        assert_eq!(reports_dir(&home), home.join("Downloads/discovery-reports"));
-        fs::create_dir_all(home.join(".config")).unwrap();
-        fs::write(home.join(".config/user-dirs.dirs"), "XDG_DOWNLOAD_DIR=\"$HOME/Hentet\"\n").unwrap();
-        assert_eq!(reports_dir(&home), home.join("Hentet/discovery-reports"));
-        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

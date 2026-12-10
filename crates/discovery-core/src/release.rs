@@ -64,11 +64,17 @@ impl Release {
     }
 }
 
+/// The configured Downloads folder, even when it has not been created yet.
+pub(crate) fn configured_downloads(home: &Path) -> Option<PathBuf> {
+    let conf = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"));
+    let text = std::fs::read_to_string(conf.join("user-dirs.dirs")).ok()?;
+    named_downloads(&text, home)
+}
+
 /// Where a downloaded upgrade is looked for: the Downloads folder as the
 /// desktop names it (it can be renamed or translated), ~/Downloads and home.
 pub fn download_dirs(home: &Path) -> Vec<PathBuf> {
-    let conf = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"));
-    let xdg = std::fs::read_to_string(conf.join("user-dirs.dirs")).ok().and_then(|t| named_downloads(&t, home)).filter(|p| p.is_dir() && p != home);
+    let xdg = configured_downloads(home).filter(|p| p.is_dir() && p != home);
     let mut dirs: Vec<PathBuf> = xdg.into_iter().collect();
     for d in [home.join("Downloads"), home.to_path_buf()] {
         if !dirs.contains(&d) {
@@ -83,9 +89,10 @@ pub fn download_dirs(home: &Path) -> Vec<PathBuf> {
 /// `xdg-user-dir` script reads it, so no program is started for it.
 pub fn named_downloads(user_dirs: &str, home: &Path) -> Option<PathBuf> {
     let value = user_dirs.lines().rev().find_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR=")).map(|v| v.trim().trim_matches('"').replace("\\\"", "\""))?;
-    let path = match value.strip_prefix("$HOME") {
-        Some(rest) => home.join(rest.trim_start_matches('/')),
-        None => PathBuf::from(&value),
+    let path = match value.as_str() {
+        "$HOME" => home.to_owned(),
+        v if v.starts_with("$HOME/") => home.join(v[6..].trim_start_matches('/')),
+        v => PathBuf::from(v),
     };
     path.is_absolute().then_some(path)
 }

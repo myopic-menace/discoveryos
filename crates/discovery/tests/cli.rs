@@ -38,3 +38,26 @@ fn a_mistyped_command_is_answered_with_the_nearest_one() {
     let out = Command::new(env!("CARGO_BIN_EXE_discovery")).arg("xyzzy").output().unwrap();
     assert!(String::from_utf8_lossy(&out.stderr).contains("Try: discovery help"));
 }
+
+#[test]
+fn startup_report_uses_the_desktops_downloads_directory() {
+    let home = std::env::temp_dir().join(format!("discovery-report-xdg-{}", std::process::id()));
+    let check = |config: &std::path::Path, expected: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_discovery"))
+            .args(["failed-update", "--report"])
+            .env("HOME", &home).env("XDG_CONFIG_HOME", config)
+            .env("PATH", "").output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let output = String::from_utf8(out.stdout).unwrap();
+        let saved = std::path::Path::new(output.trim());
+        assert_eq!(saved.parent().unwrap(), home.join(expected).join("discovery-reports"));
+        assert!(saved.is_file());
+    };
+    check(std::path::Path::new(""), "Downloads");
+    for (config, folder) in [(home.join(".config"), "Hentet"), (home.join("desktop settings"), "My Downloads")] {
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("user-dirs.dirs"), format!("XDG_DOWNLOAD_DIR=\"$HOME/{folder}\"\n")).unwrap();
+        check(&config, folder);
+    }
+    std::fs::remove_dir_all(home).unwrap();
+}
