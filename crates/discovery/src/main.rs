@@ -13,6 +13,7 @@ use std::time::Duration;
 
 
 fn main() -> ExitCode {
+    quiet_when_output_is_cut_short();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(code) => ExitCode::from(code),
@@ -22,6 +23,23 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// `discovery help | head`, or a pager closed before the end: whoever was
+/// reading the output has gone. Other commands then simply stop; this one
+/// used to crash with a long message (and leave a crash record) the next time
+/// it printed a line. Now it stops quietly, with the exit status a shell
+/// expects for it (5.46).
+fn quiet_when_output_is_cut_short() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let said = info.payload().downcast_ref::<String>().map(String::as_str).or_else(|| info.payload().downcast_ref::<&str>().copied()).unwrap_or("");
+        // "failed printing to stdout: Broken pipe (os error 32)"
+        if said.starts_with("failed printing to std") && said.contains("os error 32") {
+            std::process::exit(141);
+        }
+        usual(info);
+    }));
 }
 
 fn run(args: &[String]) -> Result<u8> {
@@ -320,8 +338,104 @@ fn run(args: &[String]) -> Result<u8> {
             Ok(0)
         }),
         other => {
-            eprintln!("'{other}' is not something discovery knows. Try: discovery help");
+            match closest_command(other) {
+                Some(c) => eprintln!("'{other}' is not something discovery knows. Did you mean: discovery {c}\n(discovery help lists everything.)"),
+                None => eprintln!("'{other}' is not something discovery knows. Try: discovery help"),
+            }
             Ok(2)
+        }
+    }
+}
+
+/// The commands people type (the ones `discovery help` shows). Tab completion
+/// offers exactly these, and a mistyped word is matched against them.
+const COMMANDS: &[&str] = &[
+    "status", "update", "back", "undo", "history", "restore", "apps", "backup", "space", "doctor", "fix", "upgrade", "recovery", "failed-update", "read-only", "apparmor", "boxes",
+    "hotspot-updates", "weekly-updates", "pin", "unpin", "cleanup", "added", "reset", "firmware", "secureboot", "pin-unlock", "fingerprint", "sign-in-once", "scheduler", "power-saver",
+    "adaptive-refresh", "unlock-screen", "icons", "zen-menu", "ask", "bug", "ai", "dictate", "android", "mouse", "windows", "power", "deck-steam", "drives", "about", "changelog",
+    "version", "help",
+];
+
+/// How many single-letter changes turn one word into the other.
+fn letters_apart(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut last = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let here = row[j + 1];
+            row[j + 1] = if ca == cb { last } else { 1 + last.min(here).min(row[j]) };
+            last = here;
+        }
+    }
+    row[b.len()]
+}
+
+/// The command a mistyped word most likely meant: the only one it begins, or
+/// the nearest one within a letter or two. None when nothing is close.
+fn closest_command(word: &str) -> Option<&'static str> {
+    let w = word.trim_start_matches('-').to_lowercase();
+    if w.len() < 2 {
+        return None;
+    }
+    let begins: Vec<&&str> = COMMANDS.iter().filter(|c| c.starts_with(&w)).collect();
+    if begins.len() == 1 {
+        return Some(begins[0]);
+    }
+    let allowed = if w.len() <= 4 { 1 } else { 2 };
+    let mut near: Vec<(usize, &str)> = COMMANDS.iter().map(|c| (letters_apart(&w, c), *c)).filter(|(d, _)| *d <= allowed).collect();
+    near.sort();
+    match near.as_slice() {
+        [(_, c)] => Some(c),
+        // Two equally near words: no guess.
+        [(d1, c), (d2, _), ..] if d1 < d2 => Some(c),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod command_words {
+    use super::*;
+
+    #[test]
+    fn a_mistyped_command_gets_the_nearest_one() {
+        assert_eq!(closest_command("updte"), Some("update"));
+        assert_eq!(closest_command("upate"), Some("update"));
+        assert_eq!(closest_command("docter"), Some("doctor"));
+        assert_eq!(closest_command("staus"), Some("status"));
+        assert_eq!(closest_command("--status"), Some("status"));
+        assert_eq!(closest_command("Backup"), Some("backup"));
+        assert_eq!(closest_command("fingerprnt"), Some("fingerprint"));
+        // The only command a word begins.
+        assert_eq!(closest_command("doc"), Some("doctor"));
+        assert_eq!(closest_command("andr"), Some("android"));
+        // Nothing close, or more than one equally close: no guess.
+        assert_eq!(closest_command("install"), None);
+        assert_eq!(closest_command("xyzzy"), None);
+        assert_eq!(closest_command("p"), None);
+        assert_eq!(closest_command("up"), None, "update and upgrade both begin with it");
+        assert_eq!(letters_apart("kitten", "sitting"), 3);
+        assert_eq!(letters_apart("", "abc"), 3);
+    }
+
+    #[test]
+    fn tab_completion_knows_every_command() {
+        let script = include_str!("../../../iso/airootfs/usr/share/bash-completion/completions/discovery");
+        let list = |name: &str| -> Vec<String> {
+            let line = script.lines().find(|l| l.trim_start().starts_with(&format!("local {name}=\""))).unwrap_or_else(|| panic!("no list called {name}"));
+            line.split('"').nth(1).unwrap().split_whitespace().map(String::from).collect()
+        };
+        let sorted = |mut v: Vec<String>| {
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(list("commands")), sorted(COMMANDS.iter().map(|c| c.to_string()).collect()));
+        assert_eq!(sorted(list("fixes")), sorted(health::FIXES.iter().map(|f| f.0.to_string()).collect()));
+        assert_eq!(sorted(list("designs")), sorted(discovery_core::unlock::DESIGNS.iter().map(|d| d.0.to_string()).collect()));
+        // Every word offered first really is a command (not the "not something discovery knows" answer).
+        for c in COMMANDS {
+            assert_eq!(closest_command(c), Some(*c));
         }
     }
 }
@@ -3351,7 +3465,9 @@ fn android_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 bail!("this is run by the system and needs administrator rights");
             }
             let since = root.join(android::IDLE_SINCE);
-            let running = util::run(&["waydroid", "status"]).map(|o| o.out.contains("RUNNING") && o.out.contains("Session")).unwrap_or(false);
+            // Asking Waydroid starts Python: only while one of its programs runs (5.46).
+            let running = android::may_be_running(Path::new("/proc"))
+                && util::run(&["waydroid", "status"]).map(|o| o.out.contains("RUNNING") && o.out.contains("Session")).unwrap_or(false);
             if !android::autostop(root) || !running {
                 let _ = std::fs::remove_file(&since);
                 return Ok(0);

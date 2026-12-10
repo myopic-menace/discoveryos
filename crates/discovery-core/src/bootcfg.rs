@@ -97,7 +97,7 @@ pub fn write_identity(root: &Path, id: &str, pin: Day) -> Result<()> {
     util::write_atomic(&etc.join("discovery/version"), format!("{id}\n").as_bytes(), 0o644)?;
     util::write_atomic(&etc.join("discovery/pin"), format!("{}\n", pin.slash()).as_bytes(), 0o644)?;
     util::write_atomic(&etc.join("discovery/os-release-boot"), os_release_boot(id).as_bytes(), 0o644)?;
-    util::write_atomic(&etc.join("pacman.d/mirrorlist"), deploy::mirrorlist_for(pin).as_bytes(), 0o644)?;
+    util::write_atomic(&etc.join("pacman.d/mirrorlist"), deploy::mirrorlist_for(pin, deploy::fast_mirror(root).as_deref()).as_bytes(), 0o644)?;
     let cl = etc.join("kernel/cmdline");
     let text = fs::read_to_string(&cl).map_err(|e| format!("cannot read {}: {e}", cl.display()))?;
     // AppArmor follows the new version's own packages and switch (build 5.1).

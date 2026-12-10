@@ -2,6 +2,8 @@
 # Checks the script that re-applies DiscoveryOS defaults after package changes.
 # shellcheck disable=SC2016
 set -euo pipefail
+# shellcheck source=tests/whole-grep.sh
+. "$(dirname "$0")/whole-grep.sh"
 cd "$(dirname "$0")/.."
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 pass=0
@@ -32,6 +34,23 @@ printf 'NAME="Arch Linux"\n' > "$T/usr/lib/os-release"; run
 check "the name is restored after the Arch package overwrites it" 'grep -q "DiscoveryOS" "$T/usr/lib/os-release"'
 echo "garbage" > "$T/etc/discovery/pin"; cp "$T/etc/pacman.d/mirrorlist" "$T/m"; run
 check "a damaged date file is ignored" 'cmp -s "$T/m" "$T/etc/pacman.d/mirrorlist"'
+# A nearby mirror is asked first for package files (5.46).
+echo "2026/12/05" > "$T/etc/discovery/pin"
+check "a nearby mirror is asked first, once, before the dated archive" '[ "$(grep -c "^CacheServer = " "$T/etc/pacman.d/mirrorlist")" = 1 ] && [ "$(grep -v "^#" "$T/etc/pacman.d/mirrorlist" | head -n1)" = "CacheServer = https://geo.mirror.pkgbuild.com/\$repo/os/\$arch" ] && [ "$(grep -v "^#" "$T/etc/pacman.d/mirrorlist" | tail -n1)" = "Server = https://archive.archlinux.org/repos/2026/12/05/\$repo/os/\$arch" ]'
+echo "2026/12/08" > "$T/etc/discovery/pin"; run
+check "a new package date keeps the nearby mirror" 'grep -q "repos/2026/12/08/" "$T/etc/pacman.d/mirrorlist" && [ "$(grep -c "^CacheServer = https://geo.mirror.pkgbuild.com/" "$T/etc/pacman.d/mirrorlist")" = 1 ] && [ "$(grep -vc "^#" "$T/etc/pacman.d/mirrorlist")" = 2 ]'
+printf '# closer to home\nhttps://mirror.example.org/archlinux/\n' > "$T/etc/discovery/fast-mirror"; run
+check "another mirror can be named" '[ "$(grep "^CacheServer" "$T/etc/pacman.d/mirrorlist")" = "CacheServer = https://mirror.example.org/archlinux/\$repo/os/\$arch" ]'
+printf 'https://x.example.org/a\nServer = https://evil.example.org\n' > "$T/etc/discovery/fast-mirror"; printf 'http://plain.example.org\n' > "$T/etc/discovery/fast-mirror"; run
+check "an address that is not plain https is not used" '[ "$(grep "^CacheServer" "$T/etc/pacman.d/mirrorlist")" = "CacheServer = https://geo.mirror.pkgbuild.com/\$repo/os/\$arch" ] && ! grep -q plain "$T/etc/pacman.d/mirrorlist"'
+echo off > "$T/etc/discovery/fast-mirror"; run
+check "the word off takes the nearby mirror out and leaves the archive" '! grep -q "^CacheServer" "$T/etc/pacman.d/mirrorlist" && grep -q "^Server = https://archive.archlinux.org/repos/2026/12/08/" "$T/etc/pacman.d/mirrorlist"'
+rm "$T/etc/discovery/fast-mirror"; run
+check "without the file the nearby mirror is back" '[ "$(grep -c "^CacheServer = https://geo.mirror.pkgbuild.com/" "$T/etc/pacman.d/mirrorlist")" = 1 ]'
+cp "$T/etc/pacman.d/mirrorlist" "$T/m"; cp "$T/etc/discovery/pin" "$T/pin"; rm "$T/etc/discovery/pin"
+printf 'Server = https://mirror.example.org/$repo/os/$arch\n' > "$T/etc/pacman.d/mirrorlist"; run
+check "a mirror list that is not the dated archive is left alone" '[ "$(cat "$T/etc/pacman.d/mirrorlist")" = "Server = https://mirror.example.org/\$repo/os/\$arch" ]'
+cp "$T/m" "$T/etc/pacman.d/mirrorlist"; cp "$T/pin" "$T/etc/discovery/pin"
 for t in Discovery Discovery-Nebula Cosmic Pop Adwaita hicolor; do mkdir -p "$T/usr/share/icons/$t"; printf '[Icon Theme]\nName=%s\nInherits=hicolor\n' "$t" > "$T/usr/share/icons/$t/index.theme"; done
 mkdir -p "$T/usr/local/share/applications"; printf '[Desktop Entry]\nName=Local AI\nIcon=applications-science\n' > "$T/usr/local/share/applications/org.discoveryos.LocalAI.desktop"
 run; run

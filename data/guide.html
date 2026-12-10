@@ -244,37 +244,41 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.45, December 10, 2026. Covers builds 5.45 (the unlock
-screen appears once at startup, instead of flashing and going dark
-first), 5.44 (a faster, steadier first start: small apps download
-together, set-up starts the moment the computer is online, updates wait
-for it, big downloads show how far along they are), 5.43 (a backup drive
-with a password: type it once, and from then on it unlocks, backs up and
-locks again by itself), 5.42 (calmer, sturdier app set-up after
-installing: smallest downloads first, installs take turns, plain words
-and Try again), 5.41 (any text in Ground Control can be selected and
-copied), 5.40 (AI helpers as a normal chat: past chats, a model picker,
-Copy chat and Delete chat, answers you can select and copy, and a helper
-that knows this computer's dictation and mouse buttons), 5.39 (the Local
-AI and Claude tiles in AI helpers always the same height, with the key
-field opened by Add key), 5.38 (an ISO build that shows how far along it
-is and how long is left, and downloads faster), 5.37 (new builds come
-straight from GitHub, signed), 5.36 (sturdier updates and going back,
-and clearer Ground Control messages), 5.35 (the MX Master 3 for Mac
-found by Mouse buttons), 5.34 (no more frozen desktop for up to 90
-seconds after waking or docking), 5.33 (the name is written DiscoveryOS,
-with no space, everywhere), 5.32 (ready for the desktop and the Steam
-Deck: the system drive listed first, other drives of files kept and
-opened at startup with <code>discovery drives</code>, Local AI on Radeon
-graphics cards, and Steam Deck tweaks), 5.31 (guide commands that change
-system files ask once and unlock just for that command, firmware updates
-in Ground Control › Updates, and a sweep of tuning and services that
-could hang or trip up the computer), 5.30 (a laptop that hangs in sleep:
-a health check with a Fix button, <code>discovery fix sleep</code>,
-safer idle power for internal chips, firmware updates that can write to
-the startup partition again, and Logitech mice that keep their buttons
-after Easy-Switch), 5.29 (a Bluetooth mouse that arrives without its ids
-is reconnected by itself, and <code>discovery fix mouse</code>), 5.28
+<p><em>Version 5.46, December 10, 2026. Covers builds 5.46 (quicker all
+round: the sign-in screen comes up sooner at every start, updates and
+app set-up download faster, shutting down never waits long on a stuck
+program, Ground Control opens sooner, and <code>discovery</code>
+commands complete with Tab), 5.45 (the unlock screen appears once at
+startup, instead of flashing and going dark first), 5.44 (a faster,
+steadier first start: small apps download together, set-up starts the
+moment the computer is online, updates wait for it, big downloads show
+how far along they are), 5.43 (a backup drive with a password: type it
+once, and from then on it unlocks, backs up and locks again by itself),
+5.42 (calmer, sturdier app set-up after installing: smallest downloads
+first, installs take turns, plain words and Try again), 5.41 (any text
+in Ground Control can be selected and copied), 5.40 (AI helpers as a
+normal chat: past chats, a model picker, Copy chat and Delete chat,
+answers you can select and copy, and a helper that knows this computer's
+dictation and mouse buttons), 5.39 (the Local AI and Claude tiles in AI
+helpers always the same height, with the key field opened by Add key),
+5.38 (an ISO build that shows how far along it is and how long is left,
+and downloads faster), 5.37 (new builds come straight from GitHub,
+signed), 5.36 (sturdier updates and going back, and clearer Ground
+Control messages), 5.35 (the MX Master 3 for Mac found by Mouse
+buttons), 5.34 (no more frozen desktop for up to 90 seconds after waking
+or docking), 5.33 (the name is written DiscoveryOS, with no space,
+everywhere), 5.32 (ready for the desktop and the Steam Deck: the system
+drive listed first, other drives of files kept and opened at startup
+with <code>discovery drives</code>, Local AI on Radeon graphics cards,
+and Steam Deck tweaks), 5.31 (guide commands that change system files
+ask once and unlock just for that command, firmware updates in Ground
+Control › Updates, and a sweep of tuning and services that could hang or
+trip up the computer), 5.30 (a laptop that hangs in sleep: a health
+check with a Fix button, <code>discovery fix sleep</code>, safer idle
+power for internal chips, firmware updates that can write to the startup
+partition again, and Logitech mice that keep their buttons after
+Easy-Switch), 5.29 (a Bluetooth mouse that arrives without its ids is
+reconnected by itself, and <code>discovery fix mouse</code>), 5.28
 (seven guards against breaking the computer by mistake: undo for
 settings, a backup on another drive, a second look before commands that
 would wipe the system, a read-only startup partition, more protected
@@ -445,106 +449,111 @@ href="#182-things-not-to-do-on-any-arch-system">18.2</a>)</td>
 <code>discovery fix</code> to list fixes</td>
 </tr>
 <tr class="even">
+<td><strong>Find a <code>discovery</code> command</strong></td>
+<td>Type <code>discovery </code> and press <strong>Tab</strong> twice,
+or <code>discovery help</code></td>
+</tr>
+<tr class="odd">
 <td><strong>Install a normal app</strong></td>
 <td>The <strong>COSMIC Store</strong> app, or <strong>Change your
 apps</strong> in Ground Control</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><strong>Install a system program</strong></td>
 <td><code>sudo pacman -S NAME</code></td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><strong>Run a command made for Ubuntu, Debian or
 Fedora</strong></td>
 <td>Paste it and say yes, or type <code>ubuntu</code>,
 <code>debian</code> or <code>fedora</code> (<a
 href="#whats-new-in-build-5">What's new in build 5</a>)</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><strong>Remove a system program</strong></td>
 <td><code>sudo pacman -Rns NAME</code></td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><strong>Search for a system program</strong></td>
 <td><code>pacman -Ss WORD</code></td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><strong>See what I've added since installing</strong></td>
 <td><code>discovery added</code></td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><strong>Start over with a clean system (keep my files)</strong></td>
 <td><code>discovery reset</code>, then restart</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><strong>Keep a version forever</strong></td>
 <td><code>discovery pin</code> (optionally with a name)</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><strong>Let updates use the phone hotspot</strong></td>
 <td><code>discovery hotspot-updates on</code> (or <code>off</code>)</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><strong>Turn on Secure Boot</strong></td>
 <td><code>discovery secureboot</code> (see <a
 href="#10-secure-boot">Section 10</a>)</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><strong>Use the fingerprint reader</strong></td>
 <td><code>discovery fingerprint on</code></td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><strong>Start Windows once</strong> (if it shares the computer)</td>
 <td><strong>Restart into Windows</strong> in your apps, or
 <code>discovery windows</code></td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><strong>Chat with a local AI</strong></td>
 <td>Open <strong>Local AI</strong> in your apps (Local AI extra, <a
 href="#77-local-ai">Section 7.7</a>)</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><strong>Ask about something on the laptop</strong></td>
 <td><code>discovery ask "your question"</code>, or pipe output in:
 <code>COMMAND 2&gt;&amp;1 | discovery ask</code> (needs a Claude key or
 Local AI, <a href="#78-claude-helpers">7.8</a>)</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><strong>Report a bug</strong></td>
 <td>Ground Control › Get help › Report a bug, or
 <code>discovery bug "what went wrong"</code> (once an AI is set up, <a
 href="#79-report-a-bug">7.9</a>)</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><strong>Dictate</strong></td>
 <td><strong>Super + H</strong>, speak, <strong>Super + H</strong> again
 (the Dictation choice in AI assistants, <a
 href="#710-dictation">7.10</a>)</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><strong>Get remote help from someone</strong></td>
 <td>Ground Control → <strong>Get help from someone</strong></td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><strong>See which build I'm on</strong></td>
 <td><code>discovery about</code> (<code>--all</code> for every build),
 or Ground Control's <strong>What's changed</strong></td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><strong>Bring in a new DiscoveryOS build</strong> (no
 reinstall)</td>
 <td>Ground Control › Updates › <strong>Upgrade now</strong>, or
 <code>discovery upgrade</code>: it comes from GitHub (<a
 href="#65-moving-an-installed-computer-to-a-newer-build">6.5</a>)</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><strong>Change sign-in, hotspot updates, fingerprint or the unlock
 screen</strong></td>
 <td>Ground Control → <strong>Settings</strong>, and
 <strong>Personalization</strong> for the unlock screen and icons (the
 same as the <code>discovery</code> switches)</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><strong>Find out what went wrong</strong></td>
 <td><code>discovery doctor</code>, then
 <code>journalctl -b -p err</code></td>
@@ -610,6 +619,75 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-546">What's new in build 5.46</h2>
+<p>Quicker all round. Nothing to set; it all arrives with the
+upgrade.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Sign-in screen sooner, every start</strong></td>
+<td>The sign-in screen waits for the security profiles (AppArmor). They
+used to be prepared again at every start, a few seconds of work. Now
+they are prepared once and kept; a start only loads them. After an
+update that changes them, or a new kernel, they are prepared once more,
+by themselves (<a
+href="#226-performance-and-security-settings">22.6</a>)</td>
+</tr>
+<tr class="even">
+<td><strong>Faster updates and app set-up</strong></td>
+<td>Each package is first asked for at a fast Arch mirror near you, and
+only then at the dated archive, which is one slow server for the whole
+world. Which versions get installed doesn't change: the dated list still
+decides, and every file is checked against it (<a
+href="#32-dated-packages">3.2</a>)</td>
+</tr>
+<tr class="odd">
+<td><strong>Shutting down doesn't hang</strong></td>
+<td>A program that won't close used to hold up shutting down or
+restarting for up to 90 seconds. Now it gets 45. Finishing an update at
+shutdown still gets all the time it needs</td>
+</tr>
+<tr class="even">
+<td><strong>Ground Control opens sooner</strong></td>
+<td>It no longer asks five other programs what is switched on and
+installed before it shows; it reads that itself</td>
+</tr>
+<tr class="odd">
+<td><strong>Quieter in the background</strong></td>
+<td>The Android idle check only asks Android when Android is running,
+the charger switch does its work without starting other programs, and
+both stay out of the log unless something goes wrong. The log itself
+never grows past 1 GB</td>
+</tr>
+<tr class="even">
+<td><strong>Tab in the Terminal</strong></td>
+<td>Type <code>discovery </code> and press <strong>Tab</strong> twice to
+see every command; type a few letters and press <strong>Tab</strong> to
+finish the word. It works for the second word too
+(<code>discovery fix </code>,
+<code>discovery unlock-screen </code>…)</td>
+</tr>
+<tr class="odd">
+<td><strong>"Did you mean"</strong></td>
+<td>A mistyped command names the nearest one:
+<code>discovery docter</code> answers "Did you mean: discovery
+doctor"</td>
+</tr>
+<tr class="even">
+<td><strong>No error from <code>head</code> and
+<code>less</code></strong></td>
+<td><code>discovery changelog | head</code> and leaving
+<code>less</code> early used to end with a long error. Now they just
+stop</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-545">What's new in build 5.45</h2>
 <p>The unlock screen shows up once at startup.</p>
 <table>
@@ -2768,10 +2846,16 @@ the Terminal (plain Ctrl+C means "stop")</td>
 in the rest</td>
 </tr>
 <tr class="even">
+<td>A <code>discovery</code> command you half remember</td>
+<td>Type <code>discovery </code> and press <strong>Tab</strong> twice
+for the list, or a few letters and <strong>Tab</strong> to finish it
+(5.46). A mistyped one suggests the nearest</td>
+</tr>
+<tr class="odd">
 <td>A name has spaces</td>
 <td>Put it in quotes: <code>cd "My Folder"</code></td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td>You see a lot of scary text</td>
 <td>Usually fine. Look at the last few lines; they say whether it
 worked</td>
@@ -3157,6 +3241,14 @@ now (a driver, an urgent fix).</li>
 avoids Arch's classic "partial upgrade" breakage.</li>
 <li>The trade-off: system security fixes reach you up to 3 days late.
 Store (Flatpak) apps aren't delayed.</li>
+<li><strong>Faster downloads (5.46):</strong> the archive is one server
+for the whole world and can be slow. So each package file is first asked
+for at a regular, fast Arch mirror near you; if that mirror no longer
+has that exact version, the file comes from the archive as before. The
+list of what to install always comes from the archive, and every file is
+checked against it, so the mirror can only make things faster, never
+different (<a
+href="#225-pacmans-records-and-the-dated-mirror">22.5</a>).</li>
 </ul>
 <hr />
 <h2 id="4-how-it-compares-arch-fedora-atomic-bazzite">4. How it
@@ -6489,6 +6581,15 @@ and the dated mirror</h3>
 pacman back. <code>/var/lib/pacman</code> points there.</li>
 <li>The pin date lives in <code>/etc/discovery/pin</code>.
 <code>update</code> manages it.</li>
+<li><strong>The fast mirror (5.46):</strong>
+<code>/etc/pacman.d/mirrorlist</code> has a <code>CacheServer</code>
+line (<code>https://geo.mirror.pkgbuild.com</code>, Arch's own mirror
+that picks a server near you) above the archive's <code>Server</code>
+line. pacman asks a cache server only for package files, never for the
+package lists, and moves on to the archive when a file isn't there. To
+use another mirror, put its address (starting <code>https://</code>) in
+<code>/etc/discovery/fast-mirror</code>; put <code>off</code> there to
+use only the archive. The next update picks it up.</li>
 </ul>
 <h3 id="226-performance-and-security-settings">22.6 Performance and
 security settings</h3>
@@ -6538,6 +6639,22 @@ drive's own report (SMART; not for drives on USB since 5.31, because
 some USB adapters reset when asked) and Btrfs's error counters. A
 monthly check on mains power reads every file and compares it with its
 checksum (<code>discovery scrub</code>).</li>
+<li><strong>AppArmor at startup (5.46):</strong> every profile outside
+Discovery's enforced few is loaded in watch-only mode before the sign-in
+screen. The watch-only copies are prepared once and kept in
+<code>/var/cache/discovery/apparmor-watch</code>; a start loads them as
+they are. They are made again, once, whenever the kernel, AppArmor
+itself, any file in <code>/etc/apparmor.d</code> or your own enforce
+list changes. If the kept copies ever can't be loaded, that computer
+goes back to preparing them at every start, as before 5.46.</li>
+<li><strong>Shutting down (5.46):</strong> a service or program that
+doesn't stop when asked is given 45 seconds, not systemd's 90 (the value
+Fedora uses). Services with their own, longer limit keep it: finishing
+an update at shutdown has 3 minutes.</li>
+<li><strong>The log (5.46):</strong> the system log is capped at 1 GB
+(it could grow to 4 GB). Routine "started, finished" lines of the
+Android idle check and the free-space check are left out; their errors
+are still logged.</li>
 <li><strong>Firewall:</strong> firewalld, letting in only what's needed
 to get a network address (DHCPv6) and to find printers and devices by
 name (mDNS).</li>
@@ -6613,6 +6730,14 @@ laptop:</strong></p>
 <ul>
 <li>The lock button with sign-in once (5.2), read-only system files and
 dev boxes (5), AppArmor (5.1), the recovery menu and Flathub (4.2).</li>
+</ul>
+<p><strong>Build 5.46, tested in the workspace only:</strong></p>
+<ul>
+<li>The kept AppArmor copies were prepared and checked with the real
+AppArmor tools; loading them into a running kernel at startup, the
+faster mirror on a home connection and the shorter shutdown wait haven't
+been seen on a real computer yet. Each falls back to the old way by
+itself if it doesn't work.</li>
 </ul>
 <p><strong>Build 5.28, tested in the workspace only:</strong></p>
 <ul>

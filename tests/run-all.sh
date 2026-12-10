@@ -41,6 +41,7 @@ if command -v shellcheck >/dev/null; then
     shellcheck build.sh tests/*.sh iso/profiledef.sh iso/airootfs/usr/lib/discovery/bin/* \
         iso/airootfs/usr/share/discovery/target/etc/initcpio/post/discovery-publish
     shellcheck -s bash -e SC2148 iso/airootfs/usr/lib/initcpio/install/discovery iso/airootfs/etc/profile.d/discovery.sh
+    shellcheck -s bash -e SC2148 iso/airootfs/usr/share/bash-completion/completions/discovery
     bash -n iso/airootfs/usr/share/discovery/bashrc
     echo "  ok"
 else

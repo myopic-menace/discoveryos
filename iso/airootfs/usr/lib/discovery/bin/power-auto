@@ -16,12 +16,18 @@ BOOTED="${DISCOVERY_POWER_RUN:-/run/discovery/power-auto}"   # gone after each r
 PS="${DISCOVERY_POWER_SUPPLY:-/sys/class/power_supply}"
 log() { echo "power-auto: $*"; }
 
-[ "$(cat "$SWITCH" 2>/dev/null)" = off ] && exit 0
+# The first line of a small file, without starting a program for it: chargers
+# report every change, and this runs for each one (5.46).
+line() { REPLY=""; [ -r "$1" ] && IFS= read -r REPLY < "$1" 2>/dev/null; :; }
+
+line "$SWITCH"; switch="$REPLY"
+[ "$switch" = off ] && exit 0
 # Game handhelds (Steam Deck): games set their own limits in Steam, and Power
 # Saver would slow every game on battery. Only when switched on by hand
 # ('discovery power-saver on' writes "on"). Build 5.32.
 DMI="${DISCOVERY_DMI:-/sys/class/dmi/id}"
-if [ "$(cat "$DMI/sys_vendor" 2>/dev/null)" = Valve ] && [ "$(cat "$SWITCH" 2>/dev/null)" != on ]; then
+line "$DMI/sys_vendor"
+if [ "$REPLY" = Valve ] && [ "$switch" != on ]; then
     exit 0
 fi
 
@@ -30,13 +36,15 @@ fi
 battery=0; mains=""; draining=0
 for d in "$PS"/*; do
     [ -r "$d/type" ] || continue
-    case "$(cat "$d/type")" in
+    line "$d/type"
+    case "$REPLY" in
         # Every kind of charger the kernel names (USB-C ones say USB, USB_C or USB_PD).
-        Mains|USB*|Wireless|BrickID) [ "$(cat "$d/online" 2>/dev/null)" = 1 ] && mains=1 || mains="${mains:-0}" ;;
+        Mains|USB*|Wireless|BrickID) line "$d/online"; [ "$REPLY" = 1 ] && mains=1 || mains="${mains:-0}" ;;
         Battery)
-            if [ "$(cat "$d/scope" 2>/dev/null)" != Device ]; then
+            line "$d/scope"
+            if [ "$REPLY" != Device ]; then
                 battery=1
-                [ "$(cat "$d/status" 2>/dev/null)" = Discharging ] && draining=1
+                line "$d/status"; [ "$REPLY" = Discharging ] && draining=1
             fi ;;
     esac
 done
@@ -47,9 +55,12 @@ if [ "$mains" = 0 ] || { [ -z "$mains" ] && [ "$draining" = 1 ]; }; then now=bat
 
 last=""; ac_profile=balanced
 if [ -r "$STATE" ]; then
-    last="$(sed -n 's/^source=//p' "$STATE")"
-    p="$(sed -n 's/^ac_profile=//p' "$STATE")"
-    case "$p" in balanced|performance|power-saver) ac_profile="$p" ;; esac
+    while IFS='=' read -r k v; do
+        case "$k" in
+            source) last="$v" ;;
+            ac_profile) case "$v" in balanced|performance|power-saver) ac_profile="$v" ;; esac ;;
+        esac
+    done < "$STATE"
 fi
 # The profile is remembered by power-profiles-daemon itself, so after a
 # restart nothing needs setting again unless the power source changed.

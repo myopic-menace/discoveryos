@@ -4,5 +4,9 @@ ConditionPathExists=/etc/discovery/version
 
 [Service]
 Type=oneshot
+# Runs every ten minutes: its routine "Starting" and "Finished" lines stay out of
+# the system's log (5.46). Anything that goes wrong is still written there.
+LogLevelMax=notice
+SyslogLevel=notice
 ExecStart=/usr/bin/discovery space-check
 Nice=10

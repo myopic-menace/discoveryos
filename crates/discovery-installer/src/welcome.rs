@@ -690,8 +690,10 @@ struct Settings {
     designs: Vec<&'static str>,
 }
 
+/// Read from systemd's own folders: opening Ground Control starts no
+/// programs to ask (5.46).
 fn unit_enabled(unit: &str) -> bool {
-    util::run(&["systemctl", "is-enabled", unit]).map(|o| o.out.trim() == "enabled").unwrap_or(false)
+    util::unit_enabled(unit)
 }
 
 impl Settings {
@@ -1123,7 +1125,7 @@ fn name_list(names: &[&str], max: usize) -> String {
 const ASSISTANTS: [(&str, &str, &str); 3] = [("ai/claudecode", "Claude Code", "claude"), ("ai/codex", "OpenAI Codex", "codex"), ("ai/gemini", "Gemini CLI", "gemini")];
 
 fn flatpak_has(id: &str) -> bool {
-    util::run(&["flatpak", "info", id]).map(|o| o.code == 0).unwrap_or(false)
+    util::flatpak_app_installed(Path::new("/"), home().as_deref(), id)
 }
 
 /// Run `discovery ARGS` with administrator rights, asking for the password

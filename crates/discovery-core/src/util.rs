@@ -182,6 +182,35 @@ pub fn have(program: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether a service or timer is switched on to start by itself, read
+/// straight from the folders systemd keeps that in (what `systemctl
+/// is-enabled` answers with "enabled"), without starting a program to ask.
+pub fn unit_enabled_in(root: &Path, unit: &str) -> bool {
+    let dir = root.join("etc/systemd/system");
+    // Masked (a link to /dev/null): never starts, whatever else is there.
+    if fs::read_link(dir.join(unit)).map(|t| t == Path::new("/dev/null")).unwrap_or(false) {
+        return false;
+    }
+    let Ok(rd) = fs::read_dir(&dir) else { return false };
+    rd.flatten().any(|e| {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        (name.ends_with(".wants") || name.ends_with(".requires")) && fs::symlink_metadata(e.path().join(unit)).is_ok()
+    })
+}
+
+pub fn unit_enabled(unit: &str) -> bool {
+    unit_enabled_in(Path::new("/"), unit)
+}
+
+/// Whether a Flatpak app is installed, for everyone or for the account whose
+/// home this is, read from Flatpak's own folders (asking `flatpak` takes a
+/// good part of a second).
+pub fn flatpak_app_installed(root: &Path, home: Option<&Path>, id: &str) -> bool {
+    let at = |base: PathBuf| base.join("app").join(id).join("current").exists();
+    at(root.join("var/lib/flatpak")) || home.is_some_and(|h| at(h.join(".local/share/flatpak")))
+}
+
 // ---------------------------------------------------------------- time
 
 pub fn now_unix() -> i64 {
@@ -467,6 +496,34 @@ pub fn join(base: &Path, rel: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enabled_units_and_installed_apps_are_read_from_their_folders() {
+        let r = std::env::temp_dir().join(format!("discovery-units-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&r);
+        let sys = r.join("etc/systemd/system");
+        fs::create_dir_all(sys.join("timers.target.wants")).unwrap();
+        fs::create_dir_all(sys.join("multi-user.target.wants")).unwrap();
+        assert!(!unit_enabled_in(&r, "discovery-auto-update.timer"));
+        std::os::unix::fs::symlink("/usr/lib/systemd/system/discovery-auto-update.timer", sys.join("timers.target.wants/discovery-auto-update.timer")).unwrap();
+        std::os::unix::fs::symlink("/usr/lib/systemd/system/scx_loader.service", sys.join("multi-user.target.wants/scx_loader.service")).unwrap();
+        assert!(unit_enabled_in(&r, "discovery-auto-update.timer"));
+        assert!(unit_enabled_in(&r, "scx_loader.service"));
+        assert!(!unit_enabled_in(&r, "discovery-home-snapshot.timer"));
+        // Masked wins over a link that was left behind.
+        std::os::unix::fs::symlink("/dev/null", sys.join("scx_loader.service")).unwrap();
+        assert!(!unit_enabled_in(&r, "scx_loader.service"));
+        assert!(!unit_enabled_in(&r.join("nowhere"), "x.service"));
+
+        let home = r.join("home/al");
+        assert!(!flatpak_app_installed(&r, Some(&home), "com.rustdesk.RustDesk"));
+        fs::create_dir_all(home.join(".local/share/flatpak/app/com.rustdesk.RustDesk/current")).unwrap();
+        assert!(flatpak_app_installed(&r, Some(&home), "com.rustdesk.RustDesk"));
+        assert!(!flatpak_app_installed(&r, None, "com.rustdesk.RustDesk"));
+        fs::create_dir_all(r.join("var/lib/flatpak/app/org.example.App/current")).unwrap();
+        assert!(flatpak_app_installed(&r, None, "org.example.App"));
+        let _ = fs::remove_dir_all(&r);
+    }
 
     #[test]
     fn day_round_trip() {

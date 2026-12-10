@@ -45,6 +45,9 @@ Packages are always the exact versions of the dated archive. Because the
 archive is slow, each file is first asked for at a regular Arch mirror
 (`DISCOVERY_FAST_MIRROR`, default `https://geo.mirror.pkgbuild.com`; set it
 empty to use only the archive).
+Installed computers do the same from build 5.46 (a `CacheServer` line in
+`/etc/pacman.d/mirrorlist`; `/etc/discovery/fast-mirror` holds another mirror
+or `off`).
 
 `bash build.sh 2026-12-01` builds from one particular day's packages.
 
@@ -221,7 +224,7 @@ Fixes from three outside audits of 5.13 (verdicts in the project's `Build/Audit-
 
 | Command | What it does |
 | --- | --- |
-| `discovery apparmor` | AppArmor (`crates/discovery-core/src/apparmor.rs`). Enforces only avahi-daemon and dnsmasq; `discovery-apparmor.service` puts every other profile in complain mode, and AppArmor 4's allow-only (unconfined) profiles stay as shipped. `lsm=` is added in the next version's command line only (`bootcfg::write_identity`), so the automatic fallback covers it. `on`, `off` (`/etc/discovery/apparmor-off`). |
+| `discovery apparmor` | AppArmor (`crates/discovery-core/src/apparmor.rs`). Enforces only avahi-daemon and dnsmasq; `discovery-apparmor.service` puts every other profile in complain mode (the compiled complain-mode copies are kept in `/var/cache/discovery/apparmor-watch` and only loaded at later starts; they are made again when the kernel, the parser or anything under `/etc/apparmor.d` changes), and AppArmor 4's allow-only (unconfined) profiles stay as shipped. `lsm=` is added in the next version's command line only (`bootcfg::write_identity`), so the automatic fallback covers it. `on`, `off` (`/etc/discovery/apparmor-off`). |
 
 ## Added in build 5
 

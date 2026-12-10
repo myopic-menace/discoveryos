@@ -7,6 +7,8 @@
 #     bash tests/online-upgrade.sh target/debug/discovery
 # shellcheck disable=SC2016,SC2034  # checks are strings evaluated later
 set -euo pipefail
+# shellcheck source=tests/whole-grep.sh
+. "$(dirname "$0")/whole-grep.sh"
 BIN="$(realpath "${1:?a test build of discovery}")"
 [ "$(id -u)" != 0 ] || { echo "run this as a normal user"; exit 2; }
 python3 -c 'import cryptography' 2>/dev/null || { echo "python3 cryptography is missing; skipped"; exit 0; }

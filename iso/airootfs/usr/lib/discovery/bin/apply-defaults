@@ -19,15 +19,44 @@ if [ -f "$D/pacman.conf" ] && ! grep -q 'discovery-options.conf' "$R/etc/pacman.
 fi
 [ -e "$R/etc/pacman.d/discovery-options.conf" ] || echo "# Filled in by the installer." > "$R/etc/pacman.d/discovery-options.conf"
 
-# The dated package source.
+# The dated package source. A nearby regular mirror is asked first for the
+# very same package files (5.46): the dated archive is one slow, far-away
+# server. The archive's lists still decide every version and its signatures
+# check every file; a file the mirror no longer has comes from the archive.
+# /etc/discovery/fast-mirror holds the word off, or another mirror's address.
+fast="https://geo.mirror.pkgbuild.com"
+if [ -r "$R/etc/discovery/fast-mirror" ]; then
+    f="$(grep -v '^[[:space:]]*#' "$R/etc/discovery/fast-mirror" | grep -m1 . | tr -d '[:space:]')"
+    if [ "$f" = off ] || [ "$f" = no ]; then
+        fast=""
+    elif [[ "$f" =~ ^https://[A-Za-z0-9._~:/-]+$ ]]; then
+        fast="${f%/}"
+    fi
+fi
+ml="$R/etc/pacman.d/mirrorlist"
 if [ -r "$R/etc/discovery/pin" ]; then
     pin="$(tr -d '[:space:]' < "$R/etc/discovery/pin")"
-    if [[ "$pin" =~ ^[0-9]{4}/[0-9]{2}/[0-9]{2}$ ]] && ! grep -q "^Server = .*/repos/$pin/" "$R/etc/pacman.d/mirrorlist" 2>/dev/null; then
+    if [[ "$pin" =~ ^[0-9]{4}/[0-9]{2}/[0-9]{2}$ ]] && ! grep -q "^Server = .*/repos/$pin/" "$ml" 2>/dev/null; then
         {
             echo "## DiscoveryOS uses packages as they were on ${pin//\//-}."
             echo "## 'discovery update' moves this date forward. Please do not edit it by hand."
             echo "Server = https://archive.archlinux.org/repos/$pin/\$repo/os/\$arch"
-        } > "$R/etc/pacman.d/mirrorlist"
+        } > "$ml"
+    fi
+fi
+# Only in a list that uses the dated archive (Discovery's own): the mirror's
+# line is added, changed or taken out to match the choice.
+if grep -q '^Server = https://archive\.archlinux\.org/repos/[0-9]' "$ml" 2>/dev/null; then
+    want=""
+    [ -n "$fast" ] && want="CacheServer = $fast/\$repo/os/\$arch"
+    have="$(grep -m1 '^CacheServer = ' "$ml" || true)"
+    if [ "$have" != "$want" ]; then
+        sed -i '/^CacheServer = /d' "$ml"
+        if [ -n "$want" ]; then
+            # Before the archive's line: pacman asks in the order written.
+            awk -v line="$want" '!done && /^Server = / { print line; done = 1 } { print }' "$ml" > "$ml.new" && cat "$ml.new" > "$ml"
+            rm -f "$ml.new"
+        fi
     fi
 fi
 

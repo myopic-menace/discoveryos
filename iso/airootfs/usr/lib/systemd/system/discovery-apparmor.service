@@ -7,10 +7,14 @@ ConditionPathExists=!/etc/discovery/apparmor-off
 Wants=apparmor.service
 After=apparmor.service
 Before=display-manager.service
+# The watch-only copies of the profiles are kept in /var/cache/discovery, so
+# a start loads them instead of compiling them again (build 5.46).
+RequiresMountsFor=/var
 
 [Service]
 Type=oneshot
-Nice=10
+# Not niced: the sign-in screen waits for this, so it should not queue behind
+# background work (5.46).
 ExecStart=/usr/bin/discovery apparmor --apply
 
 [Install]

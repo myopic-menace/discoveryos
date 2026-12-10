@@ -5,6 +5,8 @@
 # sgdisk and ntfs-3g. Nothing outside the scratch folder is touched.
 # shellcheck disable=SC2016,SC2034,SC2086,SC2317,SC2329,SC2015,SC2001
 set -euo pipefail
+# shellcheck source=tests/whole-grep.sh
+. "$(dirname "$0")/whole-grep.sh"
 BIN="$(readlink -f "${1:-$(dirname "$0")/../target/debug/discovery-installer}")"
 for tool in sfdisk sgdisk ntfsresize mkntfs; do
   command -v "$tool" >/dev/null || { echo "  skipped: $tool is not installed here"; exit 0; }

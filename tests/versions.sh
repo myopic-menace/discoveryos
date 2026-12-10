@@ -5,6 +5,8 @@
 # The checks are small shell expressions kept in single quotes and run later.
 # shellcheck disable=SC2016,SC2034,SC2002,SC2012,SC2015,SC2046,SC2086,SC2317,SC2329
 set -euo pipefail
+# shellcheck source=tests/whole-grep.sh
+. "$(dirname "$0")/whole-grep.sh"
 
 BIN="${1:-$(dirname "$0")/../target/debug/discovery}"
 BIN="$(readlink -f "$BIN")"

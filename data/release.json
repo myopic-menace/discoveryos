@@ -1,6 +1,19 @@
 {
-  "version": "5.45",
+  "version": "5.46",
   "history": [
+    {
+      "version": "5.46",
+      "date": "2026-12-10",
+      "changes": [
+        "The sign-in screen comes up a few seconds sooner at every start: the security profiles are prepared once and kept, instead of being prepared again each time",
+        "Updates and app set-up download faster: packages come from a fast mirror near you, while the dated list still decides exactly which versions are installed",
+        "Shutting down or restarting waits at most 45 seconds for a program that will not close (it was 90)",
+        "Ground Control opens sooner",
+        "Quieter in the background: the Android idle check and the charger switch do less work, and the system log is capped at 1 GB",
+        "Terminal: Tab completes discovery commands, and a mistyped command suggests the nearest one",
+        "Piping a discovery command into head or less no longer ends with an error"
+      ]
+    },
     {
       "version": "5.45",
       "date": "2026-12-10",

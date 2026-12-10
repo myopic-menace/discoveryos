@@ -5,5 +5,9 @@ ConditionPathExists=!/etc/discovery/android-autostop-off
 
 [Service]
 Type=oneshot
+# Runs every two minutes: its routine "Starting" and "Finished" lines stay out of
+# the system's log (5.46). Anything that goes wrong is still written there.
+LogLevelMax=notice
+SyslogLevel=notice
 ExecStart=/usr/bin/discovery android idle-check
 Nice=10

@@ -273,6 +273,46 @@ pub fn is_idle(dumpsys: &str) -> bool {
     }
 }
 
+/// Whether these program arguments belong to Android in use: Waydroid's own
+/// program doing anything but its always-on container service, or the
+/// container itself (`lxc-start … -n waydroid`).
+pub fn is_android_process(argv: &[&str]) -> bool {
+    let base = |s: &str| s.rsplit('/').next().unwrap_or("").to_string();
+    let Some(first) = argv.first() else { return false };
+    if base(first) == "lxc-start" {
+        return argv.iter().any(|a| *a == "waydroid");
+    }
+    // The program is Python running /usr/bin/waydroid: look at the first few words.
+    match argv.iter().take(3).position(|a| base(a) == "waydroid") {
+        // Its first word after any options says what it is doing.
+        Some(at) => argv[at + 1..].iter().find(|a| !a.starts_with('-')).is_some_and(|what| *what != "container"),
+        None => false,
+    }
+}
+
+/// A quick look, without starting anything, whether Android may be in use
+/// (5.46). The idle check runs every two minutes on every computer that has
+/// Android set up; asking Waydroid itself starts Python each time, which is
+/// only worth it while one of its programs is actually running.
+pub fn may_be_running(proc: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(proc) else { return true };
+    for e in rd.flatten() {
+        if !e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(raw) = std::fs::read(e.path().join("cmdline")) else { continue };
+        if raw.is_empty() || !raw.windows(8).any(|w| w == b"waydroid") {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&raw);
+        let argv: Vec<&str> = text.split('\0').filter(|a| !a.is_empty()).collect();
+        if is_android_process(&argv) {
+            return true;
+        }
+    }
+    false
+}
+
 /// A desktop file's text with Discovery's hiding added, or None when it is
 /// already hidden.
 pub fn hide_text(text: &str) -> Option<String> {
@@ -401,6 +441,40 @@ pub fn tidy_launchers(home: &Path, system_apps: &Path) {
 #[cfg(test)]
 mod round2_tests {
     use super::*;
+
+    #[test]
+    fn android_in_use_is_seen_without_asking_waydroid() {
+        // The always-on container service alone is not Android in use.
+        assert!(!is_android_process(&["/usr/bin/python3", "/usr/bin/waydroid", "-w", "container", "start"]));
+        assert!(!is_android_process(&["/usr/bin/python3", "/usr/bin/waydroid", "container", "start"]));
+        // A session, however it was started, and the container itself are.
+        assert!(is_android_process(&["python3", "/usr/bin/waydroid", "session", "start"]));
+        assert!(is_android_process(&["/usr/bin/python3", "/usr/bin/waydroid", "app", "launch", "org.fdroid.fdroid"]));
+        assert!(is_android_process(&["waydroid", "show-full-ui"]));
+        assert!(is_android_process(&["lxc-start", "-P", "/var/lib/waydroid/lxc", "-F", "-n", "waydroid", "--", "/init"]));
+        // Other programs that only mention it are not.
+        assert!(!is_android_process(&["lxc-start", "-n", "ubuntu"]));
+        assert!(!is_android_process(&["/usr/bin/discovery", "android", "idle-check"]));
+        assert!(!is_android_process(&["nano", "/var/lib/waydroid/waydroid.cfg"]));
+        assert!(!is_android_process(&["journalctl", "-u", "waydroid-container", "-f", "waydroid"]));
+        assert!(!is_android_process(&[]));
+
+        let p = std::env::temp_dir().join(format!("discovery-proc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        for (pid, cmd) in [("1", "/sbin/init\0"), ("411", "/usr/bin/python3\0/usr/bin/waydroid\0-w\0container\0start\0"), ("977", "cosmic-comp\0")] {
+            std::fs::create_dir_all(p.join(pid)).unwrap();
+            std::fs::write(p.join(pid).join("cmdline"), cmd).unwrap();
+        }
+        std::fs::create_dir_all(p.join("self")).unwrap();
+        std::fs::write(p.join("self/cmdline"), "waydroid\0session\0start\0").unwrap();
+        assert!(!may_be_running(&p), "only the container service: nothing to ask");
+        std::fs::create_dir_all(p.join("1502")).unwrap();
+        std::fs::write(p.join("1502/cmdline"), "/usr/bin/python3\0/usr/bin/waydroid\0session\0start\0").unwrap();
+        assert!(may_be_running(&p));
+        // When the list of programs cannot be read at all, ask as before.
+        assert!(may_be_running(&p.join("missing")));
+        let _ = std::fs::remove_dir_all(&p);
+    }
 
     #[test]
     fn hiding_launchers() {

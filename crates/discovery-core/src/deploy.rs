@@ -295,12 +295,58 @@ pub fn archive_has(day: Day) -> bool {
     util::run(&["curl", "-fsIL", "--max-time", "25", "-o", "/dev/null", &url]).map(|o| o.code == 0).unwrap_or(false)
 }
 
-pub fn mirrorlist_for(day: Day) -> String {
+/// A regular Arch mirror, asked first for package files (build 5.46). The
+/// dated archive is one far-away server and is slow; a regular mirror is close
+/// and fast, and still has most of the very same files. The archive's package
+/// lists decide every version and its signatures check every file, so
+/// nothing else changes: a file the mirror no longer has, or the mirror not
+/// answering, simply comes from the archive.
+pub const FAST_MIRROR: &str = "https://geo.mirror.pkgbuild.com";
+/// One line: `off`, or the address of another mirror (https://…).
+pub const FAST_MIRROR_FILE: &str = "etc/discovery/fast-mirror";
+
+/// A mirror address that is safe to write into pacman's settings.
+fn mirror_ok(url: &str) -> bool {
+    url.strip_prefix("https://").is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || "._~:/-".contains(c)))
+}
+
+/// What a choice (the file's text, or DISCOVERY_FAST_MIRROR) means.
+pub fn fast_mirror_from(choice: Option<&str>, custom_archive: bool) -> Option<String> {
+    let line = choice.and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string));
+    match line.as_deref() {
+        Some("off") | Some("no") => None,
+        Some(url) if mirror_ok(url) => Some(url.trim_end_matches('/').to_string()),
+        // Another package archive (a test, a private copy) has its own files.
+        _ if custom_archive => None,
+        _ => Some(FAST_MIRROR.to_string()),
+    }
+}
+
+/// The mirror to ask first on the system at `root`, if any.
+pub fn fast_mirror(root: &Path) -> Option<String> {
+    let custom = std::env::var_os("DISCOVERY_ARCHIVE").is_some();
+    match std::env::var("DISCOVERY_FAST_MIRROR") {
+        Ok(v) if v.trim().is_empty() => None,
+        Ok(v) => fast_mirror_from(Some(&v), custom),
+        Err(_) => fast_mirror_from(util::read_opt(&root.join(FAST_MIRROR_FILE)).as_deref(), custom),
+    }
+}
+
+pub fn mirrorlist_for(day: Day, fast: Option<&str>) -> String {
+    let first = match fast {
+        Some(m) => format!(
+            "## Package files are asked for at a nearby mirror first; the dated archive\n\
+             ## below decides every version and checks every file. To stop that, put the\n\
+             ## word off in /etc/discovery/fast-mirror.\n\
+             CacheServer = {m}/$repo/os/$arch\n"
+        ),
+        None => String::new(),
+    };
     format!(
         "## DiscoveryOS uses packages as they were on {}.\n\
          ## 'discovery update' moves this date forward. Please do not edit it by hand:\n\
          ## a date that does not match the installed system leads to broken installs.\n\
-         Server = {}/{}/$repo/os/$arch\n",
+         {first}Server = {}/{}/$repo/os/$arch\n",
         day.dash(),
         archive_base(),
         day.slash()
@@ -1561,8 +1607,30 @@ mod tests {
 
     #[test]
     fn mirrorlist() {
-        let m = mirrorlist_for(Day { y: 2026, m: 11, d: 30 });
+        let day = Day { y: 2026, m: 11, d: 30 };
+        let m = mirrorlist_for(day, None);
         assert!(m.contains("Server = https://archive.archlinux.org/repos/2026/11/30/$repo/os/$arch\n"));
+        assert!(!m.contains("CacheServer"));
+        // The nearby mirror is asked first, so its line comes before the archive's.
+        let m = mirrorlist_for(day, Some(FAST_MIRROR));
+        let (fast, dated) = (m.find("CacheServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n").unwrap(), m.find("Server = https://archive.archlinux.org/repos/2026/11/30/").unwrap());
+        assert!(fast < dated);
+        assert_eq!(m.lines().filter(|l| !l.starts_with('#')).count(), 2);
+    }
+
+    #[test]
+    fn fast_mirror_choice() {
+        assert_eq!(fast_mirror_from(None, false).as_deref(), Some(FAST_MIRROR));
+        assert_eq!(fast_mirror_from(Some("off\n"), false), None);
+        assert_eq!(fast_mirror_from(Some("# my note\n\noff\n"), false), None);
+        assert_eq!(fast_mirror_from(Some("https://mirror.example.org/archlinux/\n"), false).as_deref(), Some("https://mirror.example.org/archlinux"));
+        // Nothing that is not a plain https address reaches pacman's settings.
+        assert_eq!(fast_mirror_from(Some("http://plain.example.org"), false).as_deref(), Some(FAST_MIRROR));
+        assert_eq!(fast_mirror_from(Some("https://x.org/a b\nServer = evil"), false).as_deref(), Some(FAST_MIRROR));
+        assert_eq!(fast_mirror_from(Some(""), false).as_deref(), Some(FAST_MIRROR));
+        // A private archive has its own files: no public mirror unless one is named.
+        assert_eq!(fast_mirror_from(None, true), None);
+        assert_eq!(fast_mirror_from(Some("https://mirror.example.org"), true).as_deref(), Some("https://mirror.example.org"));
     }
 
     #[test]

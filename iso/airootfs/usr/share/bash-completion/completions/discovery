@@ -1,0 +1,61 @@
+# DiscoveryOS: Tab finishes the words of the 'discovery' command (build 5.46).
+# Type   discovery up<Tab>   or   discovery fix <Tab><Tab>   to see the choices.
+# The lists are checked against the program itself whenever it is built
+# (the test "tab_completion_knows_every_command"): keep one word per choice.
+_discovery() {
+    local cur=${COMP_WORDS[COMP_CWORD]} cmd=${COMP_WORDS[1]:-} sub=${COMP_WORDS[2]:-} words=""
+    local commands="status update back undo history restore apps backup space doctor fix upgrade recovery failed-update read-only apparmor boxes hotspot-updates weekly-updates pin unpin cleanup added reset firmware secureboot pin-unlock fingerprint sign-in-once scheduler power-saver adaptive-refresh unlock-screen icons zen-menu ask bug ai dictate android mouse windows power deck-steam drives about changelog version help"
+    local fixes="usb-wait boot-entry desktop-session steam-twice app-store apps android-store mouse sleep drive-names"
+    local designs="orbit horizon koi"
+    if ((COMP_CWORD == 1)); then
+        words=$commands
+    elif ((COMP_CWORD == 2)); then
+        case "$cmd" in
+            update) words="--latest --date --ask --cancel --add" ;;
+            undo) words="settings --list" ;;
+            backup) words="choose now skip off status forget-password remember-password" ;;
+            space) words="free" ;;
+            fix) words=$fixes ;;
+            upgrade) words="--check --online --offline" ;;
+            recovery) words="--restart" ;;
+            read-only) words="on off unlock" ;;
+            hotspot-updates|weekly-updates|apparmor|pin-unlock|fingerprint|sign-in-once|scheduler|power-saver|adaptive-refresh|deck-steam) words="on off" ;;
+            added) words="--export --use" ;;
+            firmware) words="update" ;;
+            unlock-screen) words=$designs ;;
+            icons) words="starlight nebula cosmic add remove" ;;
+            zen-menu) words="short full" ;;
+            ask) words="--last --think --local more setup" ;;
+            bug) words="--last --screenshot --no-ai list" ;;
+            ai) words="on off folders share unshare never edit models" ;;
+            android) words="start stop apps open remove share unshare arm clipboard autostop windows reset" ;;
+            mouse) words="set restart undo" ;;
+            drives) words="open close" ;;
+            about) words="--all" ;;
+            apps) words="--retry" ;;
+        esac
+    elif ((COMP_CWORD == 3)); then
+        case "$cmd $sub" in
+            "fix usb-wait"|"fix steam-twice"|"fix sleep"|"fix drive-names") words="--undo" ;;
+            "ai edit"|"android clipboard"|"android autostop"|"android windows") words="on off" ;;
+            "android arm") words="on other off" ;;
+            "mouse set") words="mx3 mx4 pebble" ;;
+            "space free") words="--trash" ;;
+            "undo settings") words="--list" ;;
+        esac
+    fi
+    # Words that take a file or a folder: let Tab finish its name.
+    if [[ -z $words ]]; then
+        case "$cmd" in
+            history|restore|upgrade|update|added|icons|backup|ai|android) compopt -o default 2>/dev/null ;;
+        esac
+        COMPREPLY=()
+        return 0
+    fi
+    # shellcheck disable=SC2207  # one word per choice, never with spaces
+    COMPREPLY=($(compgen -W "$words" -- "$cur"))
+    # A file can follow these as well (discovery upgrade FILE, discovery icons add FILE).
+    case "$cmd" in upgrade|icons) ((${#COMPREPLY[@]})) || compopt -o default 2>/dev/null ;; esac
+    return 0
+}
+complete -F _discovery discovery
