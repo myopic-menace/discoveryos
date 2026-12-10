@@ -601,33 +601,41 @@ fn accessibility(what: &str, q: &Queue) -> Result<()> {
 pub const ANDROID_PENDING: &str = "/var/lib/discovery/android-apps";
 
 fn android_app(id: &str) -> Result<()> {
+    queue_android_app(
+        id,
+        Path::new(ANDROID_PENDING),
+        Path::new("/etc/xdg/autostart/org.discoveryos.AndroidApps.desktop"),
+    )?;
+    kick_android_pending();
+    Ok(())
+}
+
+fn queue_android_app(id: &str, dir: &Path, autostart: &Path) -> Result<()> {
     if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
         return Err(format!("'{id}' is not an Android app name").into());
     }
-    let dir = Path::new(ANDROID_PENDING);
     std::fs::create_dir_all(dir)?;
     let apk = dir.join(format!("{id}.apk"));
-    if apk.exists() {
-        return Ok(());
+    if !apk.exists() {
+        // The version F-Droid suggests, then that file from its repository.
+        let o = util::run(&["curl", "-fsSL", "--connect-timeout", "30", "--max-time", "60", &format!("https://f-droid.org/api/v1/packages/{id}")])?;
+        if o.code != 0 {
+            return Err(format!("could not reach F-Droid for {id}; it is tried again later").into());
+        }
+        let v: serde_json::Value = serde_json::from_str(&o.out).map_err(|_| util::Error(format!("F-Droid's answer about {id} could not be read")))?;
+        let code = v["suggestedVersionCode"].as_u64().or_else(|| v["packages"][0]["versionCode"].as_u64()).ok_or_else(|| util::Error(format!("F-Droid has no version of {id}")))?;
+        let part = dir.join(format!("{id}.apk.part"));
+        // A part left by an earlier try may be of an older version: never carried on from.
+        let _ = std::fs::remove_file(&part);
+        fetch_file(&format!("https://f-droid.org/repo/{id}_{code}.apk"), &part).ctx("an Android app store could not be downloaded")?;
+        std::fs::rename(&part, &apk)?;
     }
-    // The version F-Droid suggests, then that file from its repository.
-    let o = util::run(&["curl", "-fsSL", "--connect-timeout", "30", "--max-time", "60", &format!("https://f-droid.org/api/v1/packages/{id}")])?;
-    if o.code != 0 {
-        return Err(format!("could not reach F-Droid for {id}; it is tried again later").into());
-    }
-    let v: serde_json::Value = serde_json::from_str(&o.out).map_err(|_| util::Error(format!("F-Droid's answer about {id} could not be read")))?;
-    let code = v["suggestedVersionCode"].as_u64().or_else(|| v["packages"][0]["versionCode"].as_u64()).ok_or_else(|| util::Error(format!("F-Droid has no version of {id}")))?;
-    let part = dir.join(format!("{id}.apk.part"));
-    // A part left by an earlier try may be of an older version: never carried on from.
-    let _ = std::fs::remove_file(&part);
-    fetch_file(&format!("https://f-droid.org/repo/{id}_{code}.apk"), &part).ctx("an Android app store could not be downloaded")?;
-    std::fs::rename(&part, &apk)?;
-    util::run_ok(&["chmod", "-R", "a+rX", ANDROID_PENDING])?;
+    // A previous run may have downloaded the APK but stopped before this setup.
+    util::run_ok(&["chmod", "a+rx", util::path_str(dir)])?;
+    util::run_ok(&["chmod", "a+r", util::path_str(&apk)])?;
     // At sign-in, wait for Android to be opened and put the app in.
     let auto = "[Desktop Entry]\nType=Application\nName=Android app stores\nComment=Puts the app stores picked when installing into Android the first time it runs\nExec=/usr/lib/discovery/bin/android-pending\nNoDisplay=true\n";
-    util::write_atomic(Path::new("/etc/xdg/autostart/org.discoveryos.AndroidApps.desktop"), auto.as_bytes(), 0o644)?;
-    kick_android_pending();
-    Ok(())
+    util::write_atomic(autostart, auto.as_bytes(), 0o644)
 }
 
 /// microG in Android, by waydroid_script (vendored in /usr/lib/discovery/waydroid_script,
@@ -1671,6 +1679,31 @@ pub fn big_gpu(drm: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_store_retry_finishes_setup_with_an_existing_download() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("discovery-android-store-retry-{}", std::process::id()));
+        let pending = root.join("pending");
+        let autostart = root.join("autostart/AndroidApps.desktop");
+        let apk = pending.join("org.example.store.apk");
+        std::fs::create_dir_all(&pending).unwrap();
+        std::fs::write(&apk, b"already downloaded").unwrap();
+        std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&apk, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::create_dir_all(autostart.parent().unwrap()).unwrap();
+        std::fs::create_dir(&autostart).unwrap();
+        assert!(queue_android_app("org.example.store", &pending, &autostart).is_err());
+        std::fs::remove_dir(&autostart).unwrap();
+
+        queue_android_app("org.example.store", &pending, &autostart).unwrap();
+        assert_eq!(std::fs::read(&apk).unwrap(), b"already downloaded");
+        assert_eq!(std::fs::metadata(&pending).unwrap().permissions().mode() & 0o055, 0o055);
+        assert_eq!(std::fs::metadata(&apk).unwrap().permissions().mode() & 0o044, 0o044);
+        assert!(std::fs::read_to_string(&autostart).unwrap().contains("Exec=/usr/lib/discovery/bin/android-pending"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn source_downloads_for_aur_builds_get_a_stall_limit() {
