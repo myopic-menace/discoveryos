@@ -14,3 +14,5 @@ etc/pacman.d/hooks/zzz-discovery-lock-startup.hook
 etc/xdg/autostart/org.discoveryos.DeckSteam.desktop
 # 5.60: ~/.local/bin (Claude Code) on the path for login shells too.
 etc/profile.d/discovery.sh
+# 5.75: sudo shows a dot for each letter of the password.
+etc/sudoers.d/20-discovery-password-dots

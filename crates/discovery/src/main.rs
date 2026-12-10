@@ -6,7 +6,7 @@ use discovery_core::layout::{self, Layout, KEEP_OTHERS};
 use discovery_core::util::{self, Day, Lock, Result};
 use discovery_core::health::{self, has_boot_entry, Check, Level, Report};
 use discovery_core::HELP;
-use discovery_core::{android, apparmor, backup, claude, bail, bootcfg, drivehealth, homesnap, policy, progress, readonly, recovery, secure, settings, setup, space, undo, unlock};
+use discovery_core::{android, apparmor, backup, claude, bail, bootcfg, drivehealth, flair, homesnap, policy, progress, readonly, recovery, secure, settings, setup, space, undo, unlock};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -180,6 +180,15 @@ fn run(args: &[String]) -> Result<u8> {
         "version" | "--version" => {
             let r = discovery_core::release::Release::load();
             println!("DiscoveryOS {}", r.title());
+            // Only for someone looking: a script reading the version gets one line.
+            if flair::is_tty(1) {
+                let today = util::fmt_time(util::now_unix(), "%m %d", true);
+                let mut md = today.split(' ').filter_map(|n| n.parse::<u32>().ok());
+                if let Some(line) = md.next().zip(md.next()).and_then(|(m, d)| flair::on_this_day(m, d)) {
+                    let (dim, off) = if flair::colour(1) { ("\x1b[2m", "\x1b[0m") } else { ("", "") };
+                    println!("{dim}{line}{off}");
+                }
+            }
             Ok(0)
         }
         "about" | "changelog" => {
@@ -349,6 +358,47 @@ fn run(args: &[String]) -> Result<u8> {
             }
             Ok(0)
         }),
+        "animations" => animations_cmd(args, rest),
+        "sky" | "stars" => Ok(show_piece(flair::sky(util::now_unix()), "The night sky needs a terminal window to draw in (and animations on). Try: discovery moon")),
+        "orbit" => Ok(show_piece(flair::orbit(), "Orbit needs a terminal window to draw in (and animations on).")),
+        "moon" => {
+            flair::moon(util::now_unix());
+            Ok(0)
+        }
+        "liftoff" | "launch" => {
+            flair::liftoff();
+            flair::shine("Liftoff. DiscoveryOS has cleared the tower.");
+            Ok(0)
+        }
+        "warp" | "engage" => {
+            flair::warp();
+            flair::shine("Warp complete. You are exactly where you started, only sooner.");
+            Ok(0)
+        }
+        "42" => {
+            println!("That is the answer. The question is still being worked out.");
+            Ok(0)
+        }
+        "plugh" | "plover" => {
+            println!("Nothing happens.");
+            Ok(0)
+        }
+        "hello" | "hi" | "houston" => {
+            flair::shine("Ground Control here. We read you loud and clear.");
+            Ok(0)
+        }
+        "open" if rest.join(" ").to_lowercase().contains("pod bay door") => {
+            println!("Opening them now. This computer does what you ask.");
+            Ok(0)
+        }
+        "make" if rest.join(" ").to_lowercase().contains("sandwich") => {
+            println!("{}", if util::is_root() { "Okay." } else { "What? Make it yourself." });
+            Ok(0)
+        }
+        "beam" | "scotty" => {
+            println!("Energizing. (Only data travels this way so far.)");
+            Ok(0)
+        }
         other => {
             match closest_command(other) {
                 Some(c) => eprintln!("'{other}' is not something discovery knows. Did you mean: discovery {c}\n(discovery help lists everything.)"),
@@ -359,13 +409,76 @@ fn run(args: &[String]) -> Result<u8> {
     }
 }
 
+/// A full-window piece ran (true), or could not: say why in one plain line.
+fn show_piece(ran: bool, otherwise: &str) -> u8 {
+    if !ran {
+        println!("{otherwise}");
+    }
+    0
+}
+
+/// `discovery animations on|off`: whether the terminal's progress screens
+/// and finishing touches move. Colours stay either way (NO_COLOR is the
+/// usual way to switch those off). One setting for the whole computer.
+fn animations_cmd(args: &[String], rest: &[String]) -> Result<u8> {
+    let file = Path::new(flair::SETTING_FILE);
+    let on = match rest.first().map(|s| s.as_str()) {
+        Some("on") => true,
+        Some("off") => false,
+        None | Some("status") => {
+            let off = flair::setting_is_off(std::fs::read_to_string(file).ok().as_deref());
+            println!("Animations in the terminal are {}.", if off { "off" } else { "on" });
+            println!("They only ever run in a terminal window: never in a log, a pipe or a script.");
+            println!("Change it with: discovery animations {}", if off { "on" } else { "off" });
+            return Ok(0);
+        }
+        // What an update looks like, without updating anything.
+        Some("preview") | Some("show") => {
+            let fancy = progress::start("Preview");
+            let run = |label: &str, ms: u64, words: &[&str]| {
+                progress::step(label);
+                let n = ms / 40;
+                for i in 0..=n {
+                    let at = (i as usize * words.len() / (n as usize + 1)).min(words.len().saturating_sub(1));
+                    progress::within(i as f64 / n as f64, words.get(at).copied().unwrap_or(""));
+                    std::thread::sleep(Duration::from_millis(if fancy { 40 } else { 0 }));
+                }
+            };
+            run("Checking for updates", 500, &[]);
+            run("Downloading and installing updates", 2600, &["412 MB of 1,204 MB", "803 MB of 1,204 MB", "1,204 MB of 1,204 MB", "installing 38 of 112", "installing 97 of 112"]);
+            run("Building the startup image", 700, &[]);
+            progress::finish(true);
+            flair::shine("\nThat was only a preview: nothing on this computer was changed.");
+            return Ok(0);
+        }
+        Some(other) => bail!("'{other}' is not a choice here. Use: discovery animations on, off or preview"),
+    };
+    as_root(args, || {
+        if on {
+            match std::fs::remove_file(file) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            flair::shine("Animations are on.");
+        } else {
+            if let Some(dir) = file.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            util::write_atomic(file, b"off\n", 0o644)?;
+            println!("Animations are off. Progress screens still show, without the moving light.");
+        }
+        Ok(0)
+    })
+}
+
 /// The commands people type (the ones `discovery help` shows). Tab completion
 /// offers exactly these, and a mistyped word is matched against them.
 const COMMANDS: &[&str] = &[
     "status", "update", "back", "undo", "history", "restore", "apps", "backup", "space", "doctor", "fix", "upgrade", "recovery", "failed-update", "read-only", "apparmor", "boxes",
     "hotspot-updates", "weekly-updates", "pin", "unpin", "cleanup", "added", "reset", "firmware", "secureboot", "pin-unlock", "fingerprint", "sign-in-once", "scheduler", "power-saver",
     "adaptive-refresh", "unlock-screen", "icons", "zen-menu", "ask", "bug", "ai", "dictate", "android", "mouse", "windows", "power", "deck-steam", "drives", "permissions", "about", "changelog",
-    "version", "help",
+    "version", "help", "animations", "sky", "orbit", "moon",
 ];
 
 /// How many single-letter changes turn one word into the other.
@@ -872,11 +985,11 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
 
     match result {
         Staged::UpToDate(day) => {
-            println!("\nThe system is up to date (packages from {}).", day_words(day));
+            flair::shine(&format!("\nThe system is up to date (packages from {}).", day_words(day)));
             println!("Updates arrive three days after they are published. 'discovery update --latest' skips the wait.");
         }
         Staged::Ready { from, to, .. } => {
-            println!("\nUpdate ready: packages from {} replace those from {}.", day_words(to), day_words(from));
+            flair::shine(&format!("\nUpdate ready: packages from {} replace those from {}.", day_words(to), day_words(from)));
             println!("Restart the computer to start using it. Until then nothing has changed.");
             println!("If the new version has trouble starting, the computer returns to this one by itself.");
         }
@@ -1305,7 +1418,7 @@ fn backup_now(l: &Layout, interactive: bool) -> Result<u8> {
             // A later failure is news again (5.52).
             let _ = std::fs::remove_file(l.run.join("backup-failure-noted"));
             if interactive {
-                println!("\nDone. The copy is on the drive in: {}", o.folder);
+                flair::shine(&format!("\nDone. The copy is on the drive in: {}", o.folder));
                 if !o.note.is_empty() {
                     println!("{}", o.note);
                 }
@@ -2324,7 +2437,7 @@ fn secureboot(l: &Layout) -> Result<u8> {
     let mut say = |m: &str| println!("\x1b[1m{m}\x1b[0m");
     let n = secure::enroll(l, &mut say)?;
     let _ = std::fs::remove_file(l.state.join("wish-secureboot"));
-    println!("\nDone: {n} startup files are signed, and every update will sign its own from now on.");
+    flair::shine(&format!("\nDone: {n} startup files are signed, and every update will sign its own from now on."));
     println!("Restart the computer. Most firmware turns Secure Boot on by itself after this; if 'discovery doctor'");
     println!("still says it is off, turn it on in the firmware settings.");
     println!("\nGood to know:");
@@ -2695,7 +2808,7 @@ fn unlock_screen(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
         }
         // A file left from a quicker switch would otherwise override this choice.
         let _ = unlock::pick_at_startup(&l.esp, want);
-        println!("\nDone. You will see it the next time the computer starts.");
+        flair::shine("\nDone. You will see it the next time the computer starts.");
         Ok(0)
     })
 }
@@ -3002,11 +3115,14 @@ fn doctor(l: &Layout, rest: &[String]) -> Result<u8> {
         return Ok(0);
     }
     println!("DiscoveryOS check\n");
+    let (green, yellow, red, off) = if flair::colour(1) { ("\x1b[32m", "\x1b[33m", "\x1b[31m", "\x1b[0m") } else { ("", "", "", "") };
+    // Read out like a pre-flight list: one line after another, quickly.
+    let roll = flair::motion(1);
     for c in &report.checks {
         let mark = match c.level {
-            Level::Good => "\x1b[32mok  \x1b[0m",
-            Level::Note => "\x1b[33mnote\x1b[0m",
-            Level::Problem => "\x1b[31mFIX \x1b[0m",
+            Level::Good => format!("{green}ok  {off}"),
+            Level::Note => format!("{yellow}note{off}"),
+            Level::Problem => format!("{red}FIX {off}"),
         };
         println!("  {mark} {}", c.title);
         if c.level != Level::Good && !c.detail.is_empty() {
@@ -3015,11 +3131,14 @@ fn doctor(l: &Layout, rest: &[String]) -> Result<u8> {
         if let Some(f) = &c.fix {
             println!("       Fix it with: discovery fix {f}");
         }
+        if roll {
+            std::thread::sleep(Duration::from_millis(14));
+        }
     }
     println!();
     let problems = report.problems();
     if problems == 0 {
-        println!("Everything is in order.");
+        flair::shine("Everything is in order. All systems go.");
     } else {
         let things = if problems == 1 { "1 thing needs".to_string() } else { format!("{problems} things need") };
         println!("{things} attention. Details are in {}/discovery.log", l.logdir.display());
@@ -3470,7 +3589,7 @@ fn fix_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                     if util::run_tty(&["mkinitcpio", "-P"], &[])? != 0 {
                         bail!("the startup image could not be rebuilt");
                     }
-                    println!("\nUndone. It takes effect at the next restart.");
+                    flair::shine("\nUndone. It takes effect at the next restart.");
                 } else {
                     println!("The USB setting was not there. Nothing changed.");
                 }
@@ -3659,7 +3778,7 @@ fn fix_usb_wait() -> Result<u8> {
         }
         bail!("the startup image could not be rebuilt, so the setting was taken back out");
     }
-    println!("\nDone. At the next restart the unlock screen should answer within a few seconds.");
+    flair::shine("\nDone. At the next restart the unlock screen should answer within a few seconds.");
     println!("To undo: sudo discovery fix usb-wait --undo");
     Ok(0)
 }
@@ -3683,7 +3802,7 @@ fn fix_android_store() -> Result<u8> {
         }
     }
     setup::kick_android_pending();
-    println!("\nDone. Google Play Store, Aurora Droid and Aurora Services are gone from your apps; microG stays.");
+    flair::shine("\nDone. Google Play Store, Aurora Droid and Aurora Services are gone from your apps; microG stays.");
     Ok(0)
 }
 
@@ -4122,7 +4241,7 @@ fn fix_steam_twice(undo: bool) -> Result<u8> {
             bail!("the store copy of Steam for {u} could not be removed");
         }
     }
-    println!("\nDone. One Steam is left: the system one. Games installed through the store copy are still in");
+    flair::shine("\nDone. One Steam is left: the system one. Games installed through the store copy are still in");
     println!("~/.var/app/com.valvesoftware.Steam/.local/share/Steam: add that folder in Steam's Settings, Storage, to keep playing them.");
     Ok(0)
 }
@@ -4660,6 +4779,10 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool) -> Result
     if code == 10 {
         return Ok(0);
     }
+    // A new build is in: one shooting star to mark it (a terminal only).
+    if code == 0 && !pass.iter().any(|a| a == "--dry-run") && flair::motion(1) {
+        flair::shooting_star(&mut std::io::stdout(), flair::size(1).0);
+    }
     if code == 0 && remove_after && !pass.iter().any(|a| a == "--dry-run" || a == "--keep") {
         match std::fs::remove_file(file) {
             Ok(()) => println!("\nThe downloaded file was removed (it is no longer needed)."),
@@ -4863,24 +4986,10 @@ fn read_password(prompt: &str) -> String {
     read_hidden(prompt).trim_end_matches(['\n', '\r']).to_string()
 }
 
+/// Nothing typed is shown, but every letter adds a dot (5.75): a prompt that
+/// did not move at all looked as if the keyboard had stopped working.
 fn read_hidden(prompt: &str) -> String {
-    use std::io::Write as _;
-    eprint!("{prompt}");
-    let _ = std::io::stderr().flush();
-    let mut old: libc::termios = unsafe { std::mem::zeroed() };
-    let tty = stdin_is_tty() && unsafe { libc::tcgetattr(0, &mut old) } == 0;
-    if tty {
-        let mut quiet = old;
-        quiet.c_lflag &= !libc::ECHO;
-        unsafe { libc::tcsetattr(0, libc::TCSANOW, &quiet) };
-    }
-    let mut line = String::new();
-    let _ = std::io::stdin().read_line(&mut line);
-    if tty {
-        unsafe { libc::tcsetattr(0, libc::TCSANOW, &old) };
-        eprintln!();
-    }
-    line
+    discovery_core::flair::read_masked(prompt)
 }
 
 fn read_line(prompt: &str) -> String {
@@ -4894,7 +5003,7 @@ fn read_line(prompt: &str) -> String {
 
 /// Print an answer, with the command lines picked out in colour.
 fn print_answer(text: &str) {
-    let colour = unsafe { libc::isatty(1) } == 1 && std::env::var_os("NO_COLOR").is_none();
+    let colour = flair::colour(1);
     for line in text.lines() {
         let cmd = (line.starts_with("  ") || line.starts_with('\t')) && !line.trim().is_empty();
         if colour && cmd {
@@ -5004,10 +5113,11 @@ fn ask_cmd(rest: &[String]) -> Result<u8> {
     } else {
         claude::Question { kind, turns: vec![claude::Turn { user: true, text }], local, pick: None }
     };
-    if unsafe { libc::isatty(2) } == 1 {
-        eprintln!("\x1b[2mThinking\u{2026}\x1b[0m");
-    }
-    match claude::answer(&home, &q, HELP) {
+    // Gone again before the answer or an error is printed.
+    let waiting = flair::Spinner::start(&["Thinking", "Reading the star charts", "Listening for an answer", "Plotting a course"]);
+    let answered = claude::answer(&home, &q, HELP);
+    waiting.stop();
+    match answered {
         Ok(a) => {
             print_answer(&a.text);
             let s = claude::Settings::load(&home);
@@ -5019,7 +5129,7 @@ fn ask_cmd(rest: &[String]) -> Result<u8> {
                 }
             }
             foot.push_str(" \u{b7} follow up: discovery ask more \"...\"");
-            let (dim, off) = if unsafe { libc::isatty(2) } == 1 { ("\x1b[2m", "\x1b[0m") } else { ("", "") };
+            let (dim, off) = if flair::colour(2) { ("\x1b[2m", "\x1b[0m") } else { ("", "") };
             if let Some(n) = &a.note {
                 eprintln!("\n{dim}{n}{off}");
             }
@@ -5374,7 +5484,7 @@ fn ask_setup(home: &Path, rest: &[String]) -> Result<u8> {
         }
         Some("--key") => {
             // The key comes in on standard input, never on the command line.
-            let k = read_secret("Paste your Claude API key (it won't show): ");
+            let k = read_secret("Paste your Claude API key (it shows as dots): ");
             claude::save_key(home, &k)?;
             println!("Saved, readable only by you.");
             return Ok(0);
@@ -5410,14 +5520,14 @@ fn ask_setup(home: &Path, rest: &[String]) -> Result<u8> {
                 return Ok(0);
             }
             "r" => {
-                let k = read_secret("Paste the new key (it won't show): ");
+                let k = read_secret("Paste the new key (it shows as dots): ");
                 claude::save_key(home, &k)?;
                 println!("Saved.");
             }
             _ => {}
         }
     } else {
-        let k = read_secret("Paste your Claude API key (it won't show), or press Enter to skip: ");
+        let k = read_secret("Paste your Claude API key (it shows as dots), or press Enter to skip: ");
         if k.is_empty() {
             println!("No key added. Local AI can still answer if you choose it below.");
         } else {
@@ -5441,7 +5551,7 @@ fn ask_setup(home: &Path, rest: &[String]) -> Result<u8> {
     if let Some(w) = who {
         claude::set_setting(home, "who", serde_json::json!(w.key()))?;
     }
-    println!("\nDone. Try:  discovery ask \"what does discovery back do?\"");
+    flair::shine("\nDone. Try:  discovery ask \"what does discovery back do?\"");
     Ok(0)
 }
 

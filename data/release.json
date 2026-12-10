@@ -1,6 +1,22 @@
 {
-  "version": "5.74",
+  "version": "5.75",
   "history": [
+    {
+      "version": "5.75",
+      "date": "2026-12-10",
+      "changes": [
+        "Typing your password in a terminal shows a dot for each letter, instead of nothing moving at all. The same goes for a backup drive's password and your Claude key",
+        "discovery update and discovery upgrade are drawn in the desktop's colours: a bar that runs from sky blue to pink with a small light travelling along it, and a shooting star when everything is done",
+        "Good news catches the light: the last line of a job that worked has a glint run across it once. Errors look exactly as before",
+        "discovery sky fills the terminal window with stars and tonight's real moon. discovery orbit and discovery moon are there too, and a few more words are left to find",
+        "All of it only in a terminal window: logs, scripts and Ground Control get the same plain lines as before. discovery animations off stops the motion, and NO_COLOR=1 stops the colours as well",
+        "Ctrl+C in the middle of a progress screen no longer leaves the cursor hidden",
+        "Mouse buttons in Ground Control draws the MX Master 3 and MX Master 4 from photos of the real mice: the wheel near the middle, the wide palm side on the right, and the thumb button inside the thumb rest. Your button choices stay as they are",
+        "Backups: copies only from a recent snapshot, refuse an empty home, clear message for a read-only drive, a clock set back no longer deletes the newest backup, Stop during a backup is no longer undone",
+        "Installer: names with a dash or underscore accepted, BitLocker manual path can finish, drives and chargers plugged in later are seen",
+        "App set-up: downloads flushed before they count as done, going offline doesn't use up a try, icon sets replaced safely, setup lists leave out AUR-built packages"
+      ]
+    },
     {
       "version": "5.74",
       "date": "2026-12-10",

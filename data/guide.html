@@ -244,96 +244,101 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.74, December 10, 2026. Covers builds 5.74 (dictation
-works unseen: the mouse button no longer opens Handy's window, and Handy
-has no tray icon), 5.72 (App permissions on one tidy page: a line for
-each app with its switches in columns, files said in plain words instead
-of folder paths, and a choice for each folder), 5.71 (updates fetch
-Arch's package list from GitHub, which is quick everywhere, instead of
-waiting on Arch's slow archive server; an upgrade whose packages can't
-be fetched goes in without them), 5.70 (backups copy only the folders
-you pick, Documents, Pictures and Music to start with, and never another
-drive), 5.69 (Local AI can read some folders and edit others, an Open
-the COSMIC Store button in Change your apps, and Ground Control's corner
-icon matches its app icon), 5.66 (an upgrade that is ready can no longer
-be lost before the restart: it offers the restart itself, a second
-upgrade or check leaves it alone, and it no longer waits on Arch's
-package server when that is slow), 5.64 (the last 20 app icons that sat
-on a square or a disc are redrawn as the thing itself), 5.63 (the
-offline library keeps itself up to date, and Local AI can look things up
-in it), 5.62 (a new computer sets itself up without help: Android apps
-install again, what couldn't be set up is tried again by itself, Local
-AI finishes its answers, the monthly drive check runs), 5.61 (27 app
-icons redrawn as free shapes, with no tile behind them), 5.60 (Claude
-Code's Open button in AI helpers works on every computer, and sets
-Claude Code up first when it is missing), 5.59 (every app the installer
-can set up has its own Starlight and Nebula icon), 5.58 (Steam games
-that all failed with "Compatibility tool failed" are put right by
-themselves, and Steam no longer leaves an icon on the desktop), 5.57 (a
-long upgrade no longer asks for the password twice or gives up when
-nobody answers, its last lines stay last on the screen, and Zen keeps
-its Extensions button), 5.56 (ninth polish pass: an upgrade takes the
-place of an update that is waiting instead of asking for a restart
-first, a weekly update cut short gets a second go the same day, a power
-cut during a package change no longer leaves the package manager locked,
-and DiscoveryOS's own logs stop growing), 5.55 (eighth polish pass:
-coming back after time away no longer clears the earlier copies of your
-files, a desktop that lost power while asleep is not told it hung, Local
-AI finds your folders under their translated names), 5.54 (seventh
-polish pass: computers set up in a language other than English now wait
-their turn, see that they are offline and show update progress as
-English ones do; the last downloads without a time limit got one), 5.53
-(sixth polish pass: false alarms taken out of the health check, and
-Android's big download can no longer hold up app set-up for good), 5.52
-(fifth polish pass: backup notes that came back every hour or were plain
-wrong, set-up that a stalled connection could hold up), 5.51 (fourth
-polish pass: less work after every wake from sleep), 5.50 (third polish
-pass: a download that drops or stalls carries on from where it stopped,
-for upgrades, the offline library, Dictation and the Android app stores;
-reports to send land in one folder; small faults in Report a bug,
-Android and app permissions removed), 5.49 (second polish pass: a backup
-that was cut short carries on instead of starting over, a mouse coming
-back starts Solaar over once instead of three times, Ground Control
-opens without waiting on helper programs, quieter background jobs), 5.48
-(a polish pass with nothing new to learn: an update that can't be
-switched on no longer waits forever, sturdier going back and clean-up,
-small wrong states in Ground Control put right, lighter waking from
-sleep), 5.47 (apps from the App Store ask first, phone style, whether
-they may use the internet, the camera, the microphone and your files),
-5.46 (quicker all round: the sign-in screen comes up sooner at every
-start, updates and app set-up download faster, shutting down never waits
-long on a stuck program, Ground Control opens sooner, and
-<code>discovery</code> commands complete with Tab), 5.45 (the unlock
-screen appears once at startup, instead of flashing and going dark
-first), 5.44 (a faster, steadier first start: small apps download
-together, set-up starts the moment the computer is online, updates wait
-for it, big downloads show how far along they are), 5.43 (a backup drive
-with a password: type it once, and from then on it unlocks, backs up and
-locks again by itself), 5.42 (calmer, sturdier app set-up after
-installing: smallest downloads first, installs take turns, plain words
-and Try again), 5.41 (any text in Ground Control can be selected and
-copied), 5.40 (AI helpers as a normal chat: past chats, a model picker,
-Copy chat and Delete chat, answers you can select and copy, and a helper
-that knows this computer's dictation and mouse buttons), 5.39 (the Local
-AI and Claude tiles in AI helpers always the same height, with the key
-field opened by Add key), 5.38 (an ISO build that shows how far along it
-is and how long is left, and downloads faster), 5.37 (new builds come
-straight from GitHub, signed), 5.36 (sturdier updates and going back,
-and clearer Ground Control messages), 5.35 (the MX Master 3 for Mac
-found by Mouse buttons), 5.34 (no more frozen desktop for up to 90
-seconds after waking or docking), 5.33 (the name is written DiscoveryOS,
-with no space, everywhere), 5.32 (ready for the desktop and the Steam
-Deck: the system drive listed first, other drives of files kept and
-opened at startup with <code>discovery drives</code>, Local AI on Radeon
-graphics cards, and Steam Deck tweaks), 5.31 (guide commands that change
-system files ask once and unlock just for that command, firmware updates
-in Ground Control › Updates, and a sweep of tuning and services that
-could hang or trip up the computer), 5.30 (a laptop that hangs in sleep:
-a health check with a Fix button, <code>discovery fix sleep</code>,
-safer idle power for internal chips, firmware updates that can write to
-the startup partition again, and Logitech mice that keep their buttons
-after Easy-Switch), 5.29 (a Bluetooth mouse that arrives without its ids
-is reconnected by itself, and <code>discovery fix mouse</code>), 5.28
+<p><em>Version 5.75, December 10, 2026. Covers builds 5.75 (typing a
+password in the terminal shows a dot for each letter; the terminal's
+progress screens are drawn in the desktop's colours, with a few
+surprises to find; the MX Master 3 and MX Master 4 drawings in Mouse
+buttons are redrawn from photos of the real mice; backups, the installer
+and app set-up made sturdier), 5.74 (dictation works unseen: the mouse
+button no longer opens Handy's window, and Handy has no tray icon), 5.72
+(App permissions on one tidy page: a line for each app with its switches
+in columns, files said in plain words instead of folder paths, and a
+choice for each folder), 5.71 (updates fetch Arch's package list from
+GitHub, which is quick everywhere, instead of waiting on Arch's slow
+archive server; an upgrade whose packages can't be fetched goes in
+without them), 5.70 (backups copy only the folders you pick, Documents,
+Pictures and Music to start with, and never another drive), 5.69 (Local
+AI can read some folders and edit others, an Open the COSMIC Store
+button in Change your apps, and Ground Control's corner icon matches its
+app icon), 5.66 (an upgrade that is ready can no longer be lost before
+the restart: it offers the restart itself, a second upgrade or check
+leaves it alone, and it no longer waits on Arch's package server when
+that is slow), 5.64 (the last 20 app icons that sat on a square or a
+disc are redrawn as the thing itself), 5.63 (the offline library keeps
+itself up to date, and Local AI can look things up in it), 5.62 (a new
+computer sets itself up without help: Android apps install again, what
+couldn't be set up is tried again by itself, Local AI finishes its
+answers, the monthly drive check runs), 5.61 (27 app icons redrawn as
+free shapes, with no tile behind them), 5.60 (Claude Code's Open button
+in AI helpers works on every computer, and sets Claude Code up first
+when it is missing), 5.59 (every app the installer can set up has its
+own Starlight and Nebula icon), 5.58 (Steam games that all failed with
+"Compatibility tool failed" are put right by themselves, and Steam no
+longer leaves an icon on the desktop), 5.57 (a long upgrade no longer
+asks for the password twice or gives up when nobody answers, its last
+lines stay last on the screen, and Zen keeps its Extensions button),
+5.56 (ninth polish pass: an upgrade takes the place of an update that is
+waiting instead of asking for a restart first, a weekly update cut short
+gets a second go the same day, a power cut during a package change no
+longer leaves the package manager locked, and DiscoveryOS's own logs
+stop growing), 5.55 (eighth polish pass: coming back after time away no
+longer clears the earlier copies of your files, a desktop that lost
+power while asleep is not told it hung, Local AI finds your folders
+under their translated names), 5.54 (seventh polish pass: computers set
+up in a language other than English now wait their turn, see that they
+are offline and show update progress as English ones do; the last
+downloads without a time limit got one), 5.53 (sixth polish pass: false
+alarms taken out of the health check, and Android's big download can no
+longer hold up app set-up for good), 5.52 (fifth polish pass: backup
+notes that came back every hour or were plain wrong, set-up that a
+stalled connection could hold up), 5.51 (fourth polish pass: less work
+after every wake from sleep), 5.50 (third polish pass: a download that
+drops or stalls carries on from where it stopped, for upgrades, the
+offline library, Dictation and the Android app stores; reports to send
+land in one folder; small faults in Report a bug, Android and app
+permissions removed), 5.49 (second polish pass: a backup that was cut
+short carries on instead of starting over, a mouse coming back starts
+Solaar over once instead of three times, Ground Control opens without
+waiting on helper programs, quieter background jobs), 5.48 (a polish
+pass with nothing new to learn: an update that can't be switched on no
+longer waits forever, sturdier going back and clean-up, small wrong
+states in Ground Control put right, lighter waking from sleep), 5.47
+(apps from the App Store ask first, phone style, whether they may use
+the internet, the camera, the microphone and your files), 5.46 (quicker
+all round: the sign-in screen comes up sooner at every start, updates
+and app set-up download faster, shutting down never waits long on a
+stuck program, Ground Control opens sooner, and <code>discovery</code>
+commands complete with Tab), 5.45 (the unlock screen appears once at
+startup, instead of flashing and going dark first), 5.44 (a faster,
+steadier first start: small apps download together, set-up starts the
+moment the computer is online, updates wait for it, big downloads show
+how far along they are), 5.43 (a backup drive with a password: type it
+once, and from then on it unlocks, backs up and locks again by itself),
+5.42 (calmer, sturdier app set-up after installing: smallest downloads
+first, installs take turns, plain words and Try again), 5.41 (any text
+in Ground Control can be selected and copied), 5.40 (AI helpers as a
+normal chat: past chats, a model picker, Copy chat and Delete chat,
+answers you can select and copy, and a helper that knows this computer's
+dictation and mouse buttons), 5.39 (the Local AI and Claude tiles in AI
+helpers always the same height, with the key field opened by Add key),
+5.38 (an ISO build that shows how far along it is and how long is left,
+and downloads faster), 5.37 (new builds come straight from GitHub,
+signed), 5.36 (sturdier updates and going back, and clearer Ground
+Control messages), 5.35 (the MX Master 3 for Mac found by Mouse
+buttons), 5.34 (no more frozen desktop for up to 90 seconds after waking
+or docking), 5.33 (the name is written DiscoveryOS, with no space,
+everywhere), 5.32 (ready for the desktop and the Steam Deck: the system
+drive listed first, other drives of files kept and opened at startup
+with <code>discovery drives</code>, Local AI on Radeon graphics cards,
+and Steam Deck tweaks), 5.31 (guide commands that change system files
+ask once and unlock just for that command, firmware updates in Ground
+Control › Updates, and a sweep of tuning and services that could hang or
+trip up the computer), 5.30 (a laptop that hangs in sleep: a health
+check with a Fix button, <code>discovery fix sleep</code>, safer idle
+power for internal chips, firmware updates that can write to the startup
+partition again, and Logitech mice that keep their buttons after
+Easy-Switch), 5.29 (a Bluetooth mouse that arrives without its ids is
+reconnected by itself, and <code>discovery fix mouse</code>), 5.28
 (seven guards against breaking the computer by mistake: undo for
 settings, a backup on another drive, a second look before commands that
 would wipe the system, a read-only startup partition, more protected
@@ -674,6 +679,125 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-575">What's new in build 5.75</h2>
+<p>Passwords you can see arriving, a terminal that looks like the rest
+of the desktop, new mouse pictures, and a round of fixes.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Dots when you type a password</strong></td>
+<td>When <code>sudo</code> asks for your password in a terminal, each
+letter shows as a dot, and Backspace takes one away. Before, nothing
+moved, which looked as if the keyboard had stopped. The same goes for
+DiscoveryOS's own questions: a backup drive's password and your Claude
+key</td>
+</tr>
+<tr class="even">
+<td><strong>Where it was already so</strong></td>
+<td>The unlock screen at startup, the sign-in and lock screens, the
+installer and every password window on the desktop already showed
+dots</td>
+</tr>
+<tr class="odd">
+<td><strong>Where it can't be done</strong></td>
+<td><code>su</code>, <code>passwd</code>, <code>ssh</code> and
+<code>cryptsetup</code> typed by hand still show nothing: those programs
+have no setting for it. Type anyway and press Enter</td>
+</tr>
+<tr class="even">
+<td><strong>A progress screen in the desktop's colours</strong></td>
+<td><code>discovery update</code> and <code>discovery upgrade</code>
+draw their heading and bar from sky blue through violet to pink, with a
+small light travelling along the bar while it works. When everything is
+done, a shooting star crosses the line once and is gone</td>
+</tr>
+<tr class="odd">
+<td><strong>Good news catches the light</strong></td>
+<td>The last line of a job that worked ("Update ready", "Done",
+"Everything is in order") has a glint run across it once. Errors are
+never animated and look exactly as before</td>
+</tr>
+<tr class="even">
+<td><strong><code>discovery ask</code> shows it is
+thinking</strong></td>
+<td>A turning moon and a soft light through the word, gone the moment
+the answer arrives</td>
+</tr>
+<tr class="odd">
+<td><strong><code>discovery doctor</code> reads like a pre-flight
+list</strong></td>
+<td>The lines arrive one after another, quickly, and end with "All
+systems go" when nothing is wrong</td>
+</tr>
+<tr class="even">
+<td><strong>The night sky</strong></td>
+<td><code>discovery sky</code> fills the terminal window with stars, a
+band of the Milky Way, shooting stars and tonight's real moon.
+<code>discovery orbit</code> is a small solar system turning.
+<code>discovery moon</code> shows tonight's moon and when the next full
+one is. Any key comes back</td>
+</tr>
+<tr class="odd">
+<td><strong>A few more to find</strong></td>
+<td>There are a handful of other words <code>discovery</code> answers
+to. Two of them count down and go fast</td>
+</tr>
+<tr class="even">
+<td><strong>Only where it belongs</strong></td>
+<td>All of this runs only in a terminal window. A log, a pipe, a script
+and Ground Control get the same plain lines as before.
+<code>NO_COLOR=1</code> switches colour and motion off (also for
+commands run with <code>sudo</code>, from this build).
+<code>discovery animations off</code> keeps the colours and stops the
+motion; <code>discovery animations preview</code> shows what an update
+looks like without changing anything</td>
+</tr>
+<tr class="odd">
+<td><strong>Ctrl+C leaves the terminal tidy</strong></td>
+<td>Stopping a command in the middle of a progress screen used to leave
+the cursor hidden. It comes back now</td>
+</tr>
+<tr class="even">
+<td><strong>Mice that look like the real ones</strong></td>
+<td>Ground Control › Settings › <strong>Mouse buttons</strong> draws the
+MX Master 3 and MX Master 4 from photos of the real mice. The wheel sits
+near the middle, the left and right buttons reach a third of the way
+down, and the wide palm side is on the right. Your button choices stay
+as they are</td>
+</tr>
+<tr class="odd">
+<td><strong>The thumb rest belongs to the mouse</strong></td>
+<td>The gesture button of the MX Master 3 and the haptic pad of the MX
+Master 4 sit inside the thumb rest instead of hanging over its edge. The
+numbers point at the same buttons as before</td>
+</tr>
+<tr class="even">
+<td><strong>Sturdier backups</strong></td>
+<td>A backup copies only from a recent snapshot of your files, refuses
+to treat an empty home folder as the truth, and says clearly when the
+drive is read-only. A clock that was set back no longer deletes the
+newest backup, and Stop during a backup is no longer undone</td>
+</tr>
+<tr class="odd">
+<td><strong>Installer</strong></td>
+<td>Names with a dash or an underscore are accepted, the manual path for
+a BitLocker drive can finish, and drives and chargers plugged in after
+the installer opened are seen</td>
+</tr>
+<tr class="even">
+<td><strong>App set-up</strong></td>
+<td>A download is written fully to the drive before it counts as done,
+going offline doesn't use up a try, icon sets are replaced safely, and
+the set-up lists leave out packages built from the AUR</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-574">What's new in build 5.74</h2>
 <table>
 <thead>
@@ -4108,29 +4232,36 @@ the Terminal (plain Ctrl+C means "stop")</td>
 <td>Press <strong>Ctrl+C</strong></td>
 </tr>
 <tr class="odd">
-<td>Password shows nothing as you type</td>
-<td>Normal. Type it anyway and press Enter</td>
+<td>Typing a password</td>
+<td>Each letter shows as a dot (since 5.75). A few older tools
+(<code>su</code>, <code>passwd</code>, <code>ssh</code>) show nothing at
+all as you type: that's normal, type it anyway and press Enter</td>
 </tr>
 <tr class="even">
+<td>Something to look at</td>
+<td><code>discovery sky</code>, <code>discovery orbit</code> and
+<code>discovery moon</code> (5.75). Any key comes back</td>
+</tr>
+<tr class="odd">
 <td>Repeat or edit a previous command</td>
 <td>Press the <strong>Up arrow</strong></td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td>Long file or folder names</td>
 <td>Type the first few letters and press <strong>Tab</strong>. It fills
 in the rest</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td>A <code>discovery</code> command you half remember</td>
 <td>Type <code>discovery </code> and press <strong>Tab</strong> twice
 for the list, or a few letters and <strong>Tab</strong> to finish it
 (5.46). A mistyped one suggests the nearest</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td>A name has spaces</td>
 <td>Put it in quotes: <code>cd "My Folder"</code></td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td>You see a lot of scary text</td>
 <td>Usually fine. Look at the last few lines; they say whether it
 worked</td>
@@ -4315,7 +4446,9 @@ window)</td>
 <tr class="odd">
 <td><strong>Appearance</strong></td>
 <td>Light or dark mode, accent color, theme, icons (Starlight, Nebula or
-COSMIC, <a href="#24-icons">2.4</a>)</td>
+COSMIC, <a href="#24-icons">2.4</a>). <strong>Apply current theme to
+GNOME apps</strong> is on from the start on new installs (5.76), so
+GNOME apps match the desktop</td>
 </tr>
 <tr class="even">
 <td><strong>Desktop → Wallpaper</strong></td>
@@ -7104,7 +7237,16 @@ the page, or run <code>discovery mouse restart</code>. When one mouse is
 noticed more than once within a few seconds (Bluetooth does that, and so
 does waking from sleep), Solaar is started over once, not each time
 (5.49). After waking with no Logitech mouse or receiver connected it is
-left alone (5.51).</p>
+left alone (5.51). Since 5.77 Discovery also checks every few seconds
+that Solaar is running and has set up each MX mouse: a mouse that was
+asleep as Solaar started (Solaar then misses its buttons) gets Solaar
+started over, often at first and then every two minutes, until it is set
+up; moving the mouse wakes it. It also checks Solaar's own saved
+settings: an MX mouse Solaar has met (an MX Master 4 on a Bolt receiver
+may never show up by name for Discovery) gets the buttons of your other
+MX mouse, and one whose buttons Solaar has saved as normal while yours
+say otherwise is set up again. What it did is in the account's journal
+(lines starting with <code>mouse:</code>).</p>
 <p><strong>A Bluetooth mouse missing from Solaar</strong> (since 5.29):
 a Bluetooth bug can hand a mouse over without its maker's ids on its
 first connection after pairing, so Solaar skips it. Discovery reconnects
@@ -8122,6 +8264,25 @@ an update at shutdown has 3 minutes.</li>
 (it could grow to 4 GB). Routine "started, finished" lines of the
 Android idle check and the free-space check are left out; their errors
 are still logged.</li>
+<li><strong>Password dots and the terminal's look (5.75):</strong> the
+dots come from one line, <code>Defaults pwfeedback</code>, in
+<code>/etc/sudoers.d/20-discovery-password-dots</code> (delete the line
+to go back to nothing showing). The same file lets
+<code>NO_COLOR</code>, <code>COLORTERM</code>,
+<code>DISCOVERY_PLAIN</code> and <code>DISCOVERY_ANIMATIONS</code>
+through to commands run with <code>sudo</code>. An upgrade checks the
+file with the new system's own <code>visudo</code> and leaves it out if
+that sudo can't read it, since one unreadable file would stop sudo for
+everyone. DiscoveryOS's own prompts read the keys one at a time and
+print a dot for each letter. The colours and motion are in one place
+(<code>flair.rs</code>): they are drawn only when the output is a
+terminal, never with <code>NO_COLOR</code>, <code>DISCOVERY_PLAIN</code>
+or <code>TERM=dumb</code>, and not on the text console (Ctrl+Alt+F3),
+which has too few colours. <code>discovery animations off</code> writes
+<code>off</code> to <code>/etc/discovery/animations</code>. Every
+animation ends as the plain line a log would get, the longest takes
+under half a second, and the moon's phase is worked out from the date,
+with nothing fetched.</li>
 <li><strong>App permissions (5.47):</strong> the answers are kept per
 account in <code>~/.config/discovery/app-permissions.json</code> and put
 into effect as Flatpak's own per-account overrides

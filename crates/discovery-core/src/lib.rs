@@ -14,6 +14,7 @@ pub mod deploy;
 pub mod display;
 pub mod drivehealth;
 pub mod drives;
+pub mod flair;
 pub mod gpu;
 pub mod etcmerge;
 pub mod health;
@@ -132,6 +133,8 @@ Extras:
   discovery recovery --restart   Restart straight into the recovery menu
   discovery windows              Restart into Windows once (when it shares this computer)
   discovery power                Battery, power profile, screen, memory and the busiest programs
+  discovery animations on|off    The moving light on progress screens in the terminal (on at first; preview shows it)
+  discovery sky                  The night sky with tonight's moon, in the terminal (also: orbit, moon)
   discovery deck-steam on|off    On a Steam Deck: Steam opens full-screen (Big Picture) when you sign in
   discovery drives               Other drives inside the computer; 'discovery drives open NAME' opens one at every startup
   discovery library              Your offline library (Kiwix files): editions, and newer ones on the way

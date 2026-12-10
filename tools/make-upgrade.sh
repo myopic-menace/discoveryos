@@ -45,7 +45,9 @@ while IFS= read -r f; do
     # Files only installed systems have live under usr/share/discovery/target.
     from="$HERE/iso/airootfs/$f"
     [ -f "$from" ] || from="$HERE/iso/airootfs/usr/share/discovery/target/$f"
-    install -Dm644 "$from" "$files/$f"
+    # sudo's own settings files are kept unreadable to others, as sudo likes them.
+    case "$f" in etc/sudoers.d/*) mode=440 ;; *) mode=644 ;; esac
+    install -Dm"$mode" "$from" "$files/$f"
 done < "$HERE/tools/upgrade-etc.txt"
 
 install -Dm755 "$BIN/discovery" "$files/usr/bin/discovery"

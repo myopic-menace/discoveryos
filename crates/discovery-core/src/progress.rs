@@ -6,6 +6,7 @@
 //! terminal (the weekly background update, Ground Control) it is off, and the
 //! steps are printed as plain lines instead.
 
+use crate::flair;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::sync::Mutex;
@@ -23,16 +24,62 @@ struct Screen {
     detail: String,
     step_started: Instant,
     drawn: String,
+    /// Colours, and whether the light on the bar moves (see flair.rs).
+    pal: Pal,
+    motion: bool,
+    began: Instant,
 }
 
 static SCREEN: Mutex<Option<Screen>> = Mutex::new(None);
 
-const ACCENT: &str = "\x1b[38;2;125;211;252m"; // sky blue, as in the logo
-const SOFT: &str = "\x1b[38;2;148;163;184m";
-const GOOD: &str = "\x1b[38;2;134;239;172m";
-const TRACK: &str = "\x1b[38;2;51;65;85m";
-const BOLD: &str = "\x1b[1m";
-const OFF: &str = "\x1b[0m";
+/// The colours of the screen; all empty when colour was switched off
+/// (NO_COLOR), so the same lines are drawn without any.
+#[derive(Clone, Default)]
+struct Pal {
+    accent: String, // sky blue, as in the logo
+    soft: String,
+    good: String,
+    bad: String,
+    track: String,
+    bold: &'static str,
+    off: &'static str,
+    on: bool,
+}
+
+fn pal() -> Pal {
+    if flair::plain_env() {
+        return Pal::default();
+    }
+    Pal { accent: flair::fg(flair::SKY), soft: flair::fg(flair::SOFT), good: flair::fg(flair::MINT), bad: "\x1b[31m".into(), track: flair::fg(flair::TRACK), bold: "\x1b[1m", off: "\x1b[0m", on: true }
+}
+
+/// The heading: a box whose edge runs from sky blue through violet to pink,
+/// the colours of the desktop.
+fn heading(p: &Pal, title: &str) -> String {
+    let width = 46;
+    let edge = |left: char, right: char| -> String {
+        if !p.on || flair::basic() {
+            return format!("{}{left}{}{right}{}", p.accent, "─".repeat(width), p.off);
+        }
+        let mut s = String::new();
+        for (i, ch) in std::iter::once(left).chain(std::iter::repeat('─').take(width)).chain(std::iter::once(right)).enumerate() {
+            s.push_str(&flair::fg(flair::gradient(i as f64 / (width + 1) as f64)));
+            s.push(ch);
+        }
+        s + p.off
+    };
+    let (l, r) = if p.on && !flair::basic() { (flair::fg(flair::gradient(0.0)), flair::fg(flair::gradient(1.0))) } else { (p.accent.clone(), p.accent.clone()) };
+    format!(
+        "\n  {top}\n  {l}│{off}  {accent}✦{off}  {bold}DiscoveryOS{off}  {soft}·{off}  {title:<w$}{r}│{off}\n  {bottom}\n\n",
+        top = edge('╭', '╮'),
+        bottom = edge('╰', '╯'),
+        off = p.off,
+        accent = p.accent,
+        bold = p.bold,
+        soft = p.soft,
+        w = width - 21,
+    )
+}
 
 /// How much of the whole update each step takes, roughly, in percent.
 const STEPS: &[(&str, f64, f64)] = &[
@@ -63,18 +110,17 @@ pub fn start(title: &str) -> bool {
     let Ok(mut tty) = OpenOptions::new().write(true).open("/dev/tty") else {
         return false;
     };
-    let width = 46;
+    let pal = pal();
+    let motion = pal.on && flair::motion_allowed() && !flair::basic();
     if !title.is_empty() {
-        let _ = write!(
-        tty,
-        "\n  {ACCENT}╭{line}╮{OFF}\n  {ACCENT}│{OFF}  {ACCENT}✦{OFF}  {BOLD}DiscoveryOS{OFF}  {SOFT}·{OFF}  {title:<w$}{ACCENT}│{OFF}\n  {ACCENT}╰{line}╯{OFF}\n\n",
-        line = "─".repeat(width),
-        w = width - 22,
-    );
+        let _ = write!(tty, "{}", heading(&pal, title));
     }
     let _ = write!(tty, "\x1b[?25l"); // hide the cursor while the bar moves
-    std::thread::spawn(|| loop {
-        std::thread::sleep(std::time::Duration::from_millis(250));
+    // Ctrl+C puts the cursor back before the program stops.
+    flair::cursor_hidden(true);
+    let every = std::time::Duration::from_millis(if motion { 90 } else { 250 });
+    std::thread::spawn(move || loop {
+        std::thread::sleep(every);
         if !active() {
             break;
         }
@@ -90,6 +136,9 @@ pub fn start(title: &str) -> bool {
         detail: String::new(),
         step_started: Instant::now(),
         drawn: String::new(),
+        pal,
+        motion,
+        began: Instant::now(),
     });
     true
 }
@@ -113,6 +162,9 @@ pub fn start_lines() -> bool {
         detail: String::new(),
         step_started: Instant::now(),
         drawn: String::new(),
+        pal: Pal::default(),
+        motion: false,
+        began: Instant::now(),
     });
     true
 }
@@ -140,12 +192,7 @@ fn close_step(s: &mut Screen) {
         s.pct = s.pct.max(s.to);
         return;
     }
-    let _ = write!(
-        s.tty,
-        "\r\x1b[2K  {GOOD}✓{OFF} {:<44} {SOFT}{}{OFF}\n",
-        s.label,
-        secs(s.step_started)
-    );
+    let _ = write!(s.tty, "\r\x1b[2K  {}✓{} {:<44} {}{}{}\n", s.pal.good, s.pal.off, s.label, s.pal.soft, secs(s.step_started), s.pal.off);
     s.drawn.clear();
     s.pct = s.pct.max(s.to);
 }
@@ -183,15 +230,31 @@ fn draw(s: &mut Screen) {
     let cols = columns(&s.tty);
     let w: usize = if cols >= 100 { 26 } else { 16 };
     let pct = s.pct.clamp(0.0, 100.0);
-    // A thin line: the part done in the accent colour on a dim track.
+    let Pal { accent, soft, track, bold, off, .. } = s.pal.clone();
+    // A thin line: the part done runs from sky blue towards pink on a dim
+    // track, and a small light travels along it while the work goes on.
     let halves = ((pct / 100.0) * w as f64 * 2.0).round() as usize;
-    let mut bar = format!("{ACCENT}{}", "━".repeat(halves / 2));
-    let mut used = halves / 2;
-    if halves % 2 == 1 {
-        bar.push('╸');
-        used += 1;
+    let used = halves / 2 + halves % 2;
+    let mut bar = String::new();
+    if s.pal.on && !flair::basic() {
+        let glint = (s.began.elapsed().as_millis() / 55) as usize % (used + 14);
+        for i in 0..used {
+            let mut c = flair::gradient(i as f64 / w as f64 * 0.8);
+            let d = glint.abs_diff(i);
+            if s.motion && d < 3 {
+                c = flair::mix(c, (255, 255, 255), 0.75 - d as f64 * 0.25);
+            }
+            bar.push_str(&flair::fg(c));
+            bar.push(if i + 1 == used && halves % 2 == 1 { '╸' } else { '━' });
+        }
+    } else {
+        bar.push_str(&accent);
+        bar.push_str(&"━".repeat(halves / 2));
+        if halves % 2 == 1 {
+            bar.push('╸');
+        }
     }
-    bar.push_str(&format!("{TRACK}{}{OFF}", "━".repeat(w.saturating_sub(used))));
+    bar.push_str(&format!("{track}{}{off}", "━".repeat(w.saturating_sub(used))));
     // "  ◐ label ▕bar▏ 100%  detail", kept to one line so it can be redrawn.
     let label_w = s
         .label
@@ -209,7 +272,7 @@ fn draw(s: &mut Screen) {
         } else {
             String::new()
         };
-        format!("  {ACCENT}{spin}{OFF} {label}  {SOFT}{detail}{OFF}")
+        format!("  {accent}{spin}{off} {label}  {soft}{detail}{off}")
     } else {
         let room = cols.saturating_sub(1 + 4 + label_w + 1 + w + 2 + 5 + 2);
         let detail = if room >= 8 {
@@ -217,7 +280,7 @@ fn draw(s: &mut Screen) {
         } else {
             String::new()
         };
-        format!("  {ACCENT}{spin}{OFF} {label:<label_w$} {bar} {BOLD}{:>3}%{OFF}  {SOFT}{detail}{OFF}", pct as u32)
+        format!("  {accent}{spin}{off} {label:<label_w$} {bar} {bold}{:>3}%{off}  {soft}{detail}{off}", pct as u32)
     };
     if line != s.drawn {
         let _ = write!(s.tty, "\r\x1b[2K{line}");
@@ -232,7 +295,11 @@ pub fn step(label: &str) {
     // Plain lines go to the program's output unless that is the very terminal
     // the screen draws on (they would only repeat it). Logs keep them.
     if g.is_none() || (!stdout_is_tty() && !g.as_ref().map(|s| s.lines).unwrap_or(false)) {
-        println!("\x1b[1m{label}\x1b[0m");
+        if flair::colour(1) {
+            println!("\x1b[1m{label}\x1b[0m");
+        } else {
+            println!("{label}");
+        }
     }
     let Some(s) = g.as_mut() else { return };
     close_step(s);
@@ -296,11 +363,18 @@ pub fn finish(ok: bool) {
     if ok {
         s.pct = 100.0;
         close_step(&mut s);
+        // The work is done: a shooting star crosses the next line and is
+        // gone (a quarter of a second, and never after something failed).
+        if s.motion {
+            let cols = columns(&s.tty);
+            flair::shooting_star(&mut s.tty, cols);
+        }
     } else if !s.label.is_empty() {
-        let _ = write!(s.tty, "\r\x1b[2K  \x1b[31m✗{OFF} {}\n", s.label);
+        let _ = write!(s.tty, "\r\x1b[2K  {}✗{} {}\n", s.pal.bad, s.pal.off, s.label);
     }
     let _ = write!(s.tty, "\x1b[?25h");
     let _ = s.tty.flush();
+    flair::cursor_hidden(false);
     drop(g);
     drop_typed_keys();
 }

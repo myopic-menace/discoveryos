@@ -1082,6 +1082,17 @@ fn add_overlay(new_root: &Path, o: &UpdateOpts, say: &mut dyn FnMut(&str)) -> Re
                 Err(e) => util::log(&format!("unlock screens: the keyboard label could not be redrawn: {e}")),
             }
         }
+        // sudo refuses to work at all when one of its settings files does
+        // not read. Ours (password dots, 5.75) is checked with the sudo that
+        // will read it, and left out if that sudo cannot.
+        let dots = new_root.join("etc/sudoers.d/20-discovery-password-dots");
+        if dots.exists() && new_root.join("usr/bin/visudo").exists() {
+            let checked = util::run(&["chroot", util::path_str(new_root), "/usr/bin/visudo", "-cf", "/etc/sudoers.d/20-discovery-password-dots"]);
+            if matches!(&checked, Ok(o) if o.code != 0) {
+                util::log("sudo could not read the password-dots setting; it was left out");
+                let _ = fs::remove_file(&dots);
+            }
+        }
         // Files earlier builds had and this one no longer does (an overlay
         // only adds). Only Discovery's own files under /usr are listed.
         remove_obsolete(new_root);

@@ -35,6 +35,19 @@ echo "  ok"
 last="$(printf '%s\n' zz-sbctl.hook iso/airootfs/usr/share/discovery/target/etc/pacman.d/hooks/*.hook | sed 's|.*/||' | LC_ALL=C sort | tail -n1)"
 [ "$last" = zzz-discovery-lock-startup.hook ] || { echo "  the startup partition would be locked before $last runs"; exit 1; }
 echo "  ok"
+echo "== sudo can read its settings files"
+# One file sudo cannot read stops sudo for everyone. Each must end up in new
+# installs (with its mode in profiledef.sh) and, when new, in upgrades.
+for f in iso/airootfs/etc/sudoers.d/*; do
+    n="${f##*/}"
+    case "$n" in *.*|*~) echo "  $n: sudo skips names with a dot or a tilde"; exit 1 ;; esac
+    grep -q "\[\"/etc/sudoers.d/$n\"\]=\"0:0:440\"" iso/profiledef.sh || { echo "  $n has no 0:0:440 line in iso/profiledef.sh"; exit 1; }
+    [ -z "$(tail -c1 "$f")" ] || { echo "  $n does not end with a new line"; exit 1; }
+    if command -v visudo >/dev/null; then visudo -cf "$f" >/dev/null || { echo "  sudo cannot read $n"; exit 1; }; fi
+done
+grep -qx 'Defaults pwfeedback' iso/airootfs/etc/sudoers.d/20-discovery-password-dots || { echo "  the password dots line is gone"; exit 1; }
+grep -qx 'etc/sudoers.d/20-discovery-password-dots' tools/upgrade-etc.txt || { echo "  the password dots file is not in tools/upgrade-etc.txt"; exit 1; }
+echo "  ok"
 echo "== service lists agree"
 for u in $(grep '^enable ' iso/airootfs/usr/lib/systemd/system-preset/50-discovery.preset | awk '{print $2}'); do
     grep -qx "$u" iso/airootfs/usr/share/discovery/enable-units.txt || { echo "  $u is in the live preset but not the installed list"; exit 1; }
