@@ -660,7 +660,7 @@ impl App {
             Some("Type a sign-in name using small letters and numbers.")
         } else if !crate::backend::valid_username(&self.user) {
             Some("Use small letters and numbers only, starting with a letter.")
-        } else if self.taken.iter().any(|t| t == &self.user) || probe::username_from(&self.user, &self.taken) != self.user {
+        } else if probe::username_taken(&self.user, &self.taken) {
             Some("That name is used by the system. Choose another.")
         } else {
             None
@@ -796,6 +796,22 @@ impl App {
         Task::perform(async move { probe::disk(&path) }, move |d| Msg::Probed(i, d))
     }
 
+    /// The charger may have been plugged in (or pulled out) since the window
+    /// opened, so what is said about it is looked up again when it is shown.
+    fn check_power(&mut self) {
+        self.hw.on_battery = probe::on_battery_at(std::path::Path::new("/sys/class/power_supply"));
+    }
+
+    /// A drive plugged in after the window opened (an external drive, a dock)
+    /// is found when the drive step is reached. Once a drive is picked the
+    /// list stays as it is, so the pick cannot move.
+    fn look_for_drives(&mut self) {
+        if self.step == Step::Drive && self.drive.is_none() && !self.demo {
+            self.drives = probe::drives();
+            self.disks.clear();
+        }
+    }
+
     /// The drives of files that stay when drive `i` is picked.
     fn other_drives(&self, i: usize) -> Vec<discovery_core::drives::DataDrive> {
         use discovery_core::drives;
@@ -818,8 +834,15 @@ impl App {
         match msg {
             Msg::Start => self.step = Step::Keyboard,
             Msg::Leave => return iced::exit(),
-            Msg::Back => self.step = self.step.shift(-1),
-            Msg::Goto(s) => self.step = s,
+            Msg::Back => {
+                self.step = self.step.shift(-1);
+                self.look_for_drives();
+                self.check_power();
+            }
+            Msg::Goto(s) => {
+                self.step = s;
+                self.look_for_drives();
+            }
             Msg::Next => match self.step {
                 Step::Drive if self.drive_problem().is_some() => self.strict_drive = true,
                 Step::Account if !self.account_ok() => self.strict = true,
@@ -829,6 +852,7 @@ impl App {
                         self.strict_drive = true;
                         self.step = Step::Drive;
                     } else {
+                        self.check_power();
                         self.run += 1;
                         self.progress = 0.0;
                         self.log_tail.clear();
@@ -837,7 +861,10 @@ impl App {
                         self.step = Step::Installing;
                     }
                 }
-                _ => self.step = self.step.shift(1),
+                _ => {
+                    self.step = self.step.shift(1);
+                    self.look_for_drives();
+                }
             },
             Msg::Zone(z) => {
                 self.zone_time = probe::time_in(&z.id);
@@ -901,7 +928,13 @@ impl App {
             Msg::BitlockerOk(on) => self.bitlocker_ok = on,
             Msg::ManRole(i, role) => self.manual.set_role(i, role),
             Msg::ManErase(i, on) => self.manual.set_erase(i, on),
-            Msg::ManDelete(i) => self.manual.delete(i),
+            Msg::ManDelete(i) => {
+                // A size typed for this partition must not show again in the next one made in its place.
+                if let Some(start) = self.manual.slots.get(i).map(|s| s.start) {
+                    self.man_sizes.remove(&start);
+                }
+                self.manual.delete(i);
+            }
             Msg::ManCreate(i) => {
                 let size = self.manual.slots.get(i).map(|s| s.size).unwrap_or(0);
                 self.manual.create(i, size);
@@ -934,9 +967,10 @@ impl App {
                     self.step = Step::Drive;
                 }
                 if !self.demo {
+                    let was = self.drive.and_then(|i| self.drives.get(i)).cloned();
                     self.drives = probe::drives();
                     self.disks.clear();
-                    let keep = self.drive.filter(|i| self.drives.get(*i).map(|d| d.usable).unwrap_or(false));
+                    let keep = same_drive(was.as_ref(), &self.drives);
                     self.drive = keep;
                     self.mode = None;
                     if let Some(i) = keep {
@@ -944,7 +978,10 @@ impl App {
                     }
                 }
             }
-            Msg::Checks => self.checks_open = !self.checks_open,
+            Msg::Checks => {
+                self.checks_open = !self.checks_open;
+                self.check_power();
+            }
             Msg::Booted(online, zone) => {
                 self.online = online;
                 if let (Some(id), false) = (zone, self.zone_edited) {
@@ -1095,7 +1132,11 @@ impl App {
                         self.rep.opened = Some(o);
                         self.rep.error.clear();
                     }
-                    Err(why) => self.rep.error = why,
+                    Err(why) => {
+                        // "Start this one" says it worked before the answer is in: take that back.
+                        self.rep.note.clear();
+                        self.rep.error = why;
+                    }
                 }
             }
             Msg::RepStart(id) => {
@@ -1262,6 +1303,7 @@ impl App {
                 Event::Progress { percent, stage } => {
                     self.progress = percent.clamp(0.0, 100.0);
                     self.stage = stage;
+                    self.check_power();
                     if self.details {
                         self.read_log();
                     }
@@ -2163,9 +2205,20 @@ impl App {
     }
 }
 
+/// Where the drive that was picked sits in a list that was read again.
+/// A drive plugged in or pulled out moves the others up or down the list, so
+/// the pick is followed by its path and size, never by its place.
+fn same_drive(was: Option<&Drive>, now: &[Drive]) -> Option<usize> {
+    let was = was?;
+    now.iter().position(|d| d.usable && d.path == was.path && d.size == was.size)
+}
+
+/// "Main drive" reads "main drive" inside a sentence. Initials stay as they
+/// are: "USB drive".
 fn lower_first(s: &str) -> String {
     let mut c = s.chars();
     match c.next() {
+        Some(_) if c.clone().next().is_some_and(|second| second.is_uppercase()) => s.to_string(),
         Some(f) => f.to_lowercase().collect::<String>() + c.as_str(),
         None => String::new(),
     }
@@ -2411,5 +2464,70 @@ mod tests {
         assert_eq!(stopped_message("", Some(101)), "The installer stopped unexpectedly (it ended with code 101).");
         assert!(stopped_message("", None).contains("out of memory"));
         assert!(stopped_message("warn\nthread main panicked at x\n", Some(134)).ends_with("thread main panicked at x"));
+        // The other two ways sudo says no.
+        assert!(stopped_message("live is not in the sudoers file.\n", Some(1)).contains("administrator rights"));
+        assert!(stopped_message("Sorry, user live is not allowed to execute that as root.\n", Some(1)).contains("administrator rights"));
+        // Words that are not recognised (another tool, another language) are passed on, cut to a readable length.
+        let other = stopped_message("sudo: se requiere una contrase\u{f1}a\n", Some(1));
+        assert_eq!(other, "The installer stopped unexpectedly (it ended with code 1): sudo: se requiere una contrase\u{f1}a");
+        let long = stopped_message(&"x".repeat(5000), Some(1));
+        assert!(long.chars().count() < 280, "{}", long.chars().count());
+    }
+
+    #[test]
+    fn a_build_that_could_not_be_picked_is_not_announced() {
+        let mut a = App::new();
+        a.rep.note = "That build starts the next time this computer starts. Take out the USB stick when you restart.".into();
+        let _ = a.update(Msg::RepOpened(Err("That build is no longer on the drive.".into())));
+        assert_eq!(a.rep.note, "");
+        assert_eq!(a.rep.error, "That build is no longer on the drive.");
+    }
+
+    #[test]
+    fn a_reread_list_keeps_the_same_drive() {
+        let old = probe::demo_drives();
+        // A USB drive was plugged in to save the log: everything after it moves down one place.
+        let mut now = old.clone();
+        now.insert(1, Drive { path: "/dev/sdx".into(), title: "USB drive 2, 64 GB".into(), detail: "Empty.".into(), size: 64_000_000_000, usable: true });
+        assert_eq!(same_drive(Some(&old[1]), &now), Some(2));
+        assert_eq!(same_drive(Some(&old[0]), &now), Some(0));
+        // Pulled out, swapped for one of another size, or no longer usable: nothing stays picked.
+        assert_eq!(same_drive(Some(&old[1]), &now[..2]), None);
+        now[2].size += 512;
+        assert_eq!(same_drive(Some(&old[1]), &now), None);
+        assert_eq!(same_drive(Some(&old[2]), &old), None, "the stick it started from");
+        assert_eq!(same_drive(None, &old), None);
+    }
+
+    #[test]
+    fn drive_names_inside_a_sentence() {
+        assert_eq!(lower_first("Main drive"), "main drive");
+        assert_eq!(lower_first("Second drive"), "second drive");
+        assert_eq!(lower_first("Memory card"), "memory card");
+        assert_eq!(lower_first("Drive 3"), "drive 3");
+        assert_eq!(lower_first("USB drive"), "USB drive");
+        assert_eq!(lower_first("USB drive 2"), "USB drive 2");
+        assert_eq!(lower_first(""), "");
+    }
+
+    #[test]
+    fn sign_in_names_are_checked_for_the_right_reason() {
+        let mut a = App::new();
+        a.taken = vec!["live".into(), "sam".into()];
+        let mut says = |name: &str| {
+            a.user = name.into();
+            a.user_problem().unwrap_or("")
+        };
+        assert!(says("").starts_with("Type a sign-in name"));
+        for odd in ["9lives", "Sam", "sam rivera", "jos\u{e9}", "-sam", "a-name-that-is-longer-than-thirty-two-letters"] {
+            assert!(says(odd).starts_with("Use small letters"), "{odd}");
+        }
+        for used in ["root", "sam", "live", "games", "systemd-coredump"] {
+            assert!(says(used).starts_with("That name is used by the system"), "{used}");
+        }
+        // Names the system accepts are not called taken (a dash, an underscore, a long one).
+        for fine in ["robin", "sam2", "mary-ann", "j_smith", "sam-with-quite-a-long-name-123"] {
+            assert_eq!(says(fine), "", "{fine}");
+        }
     }
 }

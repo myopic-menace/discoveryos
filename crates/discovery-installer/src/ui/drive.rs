@@ -76,6 +76,13 @@ pub fn bar<'a>(segs: &[Seg]) -> Element<'a, Msg> {
     column![line, key.wrap()].spacing(7).into()
 }
 
+/// The line under the choices on a drive that holds another Linux system.
+/// More options is only pointed to when it has a way to keep that system.
+fn linux_note(name: &str, other_ways: bool) -> String {
+    let keep = if other_ways { "look under More options" } else { "use another drive" };
+    format!("Installing next to {name} isn't possible yet. To keep it, {keep}.")
+}
+
 impl App {
     /// What was read from the drive that is picked.
     pub(super) fn disk(&self) -> Option<&Disk> {
@@ -158,8 +165,11 @@ impl App {
         }
         if let Some(w) = d.windows_part() {
             let name = d.windows_name();
-            let why = if w.bitlocker() {
-                format!("{name} on this drive is locked with BitLocker, so it can only be made smaller from inside Windows. In Windows, open Disk Management, right-click the Windows drive, choose Shrink Volume and free at least 25 GB. Then come back: a choice to use that space appears under More options.")
+            let why = if w.bitlocker() && disk::plan_free(d).is_some() {
+                // Room was already made from inside Windows: say where to go, not how to make it.
+                format!("{name} on this drive is locked with BitLocker, so it cannot be made smaller from here. This drive already has unused space: pick \u{201c}Use the unused space on this drive\u{201d} under More options.")
+            } else if w.bitlocker() {
+                format!("{name} on this drive is locked with BitLocker, so it can only be made smaller from inside Windows. In Windows, open Disk Management, right-click the Windows drive, choose Shrink Volume and free at least 30 GB. Then come back: a choice to use that space appears under More options.")
             } else if !w.problem.is_empty() {
                 w.problem.clone()
             } else if self.windows_range().is_none() {
@@ -279,7 +289,7 @@ impl App {
         col = self.choice_rows(col, self.choices());
         if let Some(d) = self.disk() {
             if let (Some(name), None) = (d.linux_name(), d.windows_part()) {
-                col = col.push(small(format!("Installing next to {name} isn't possible yet. To keep it, look under More options."), MUTED));
+                col = col.push(small(linux_note(&name, !self.more_choices().is_empty()), MUTED));
             }
         }
 
@@ -357,20 +367,24 @@ impl App {
             Mode::Manual => return None,
         }
         if d.has_bitlocker() {
-            col = col.push(
-                container(
-                    column![
-                        text("This drive uses BitLocker. After the startup setup changes, Windows may ask for your BitLocker recovery key the next time it starts.").size(14),
-                        checkbox("I have my recovery key, or I've turned BitLocker off", self.bitlocker_ok).on_toggle(Msg::BitlockerOk).size(18).spacing(10).text_size(14.5).style(style::tick)
-                    ]
-                    .spacing(8),
-                )
-                .padding(12)
-                .width(Length::Fill)
-                .style(style::warn),
-            );
+            col = col.push(self.bitlocker_box());
         }
         Some(col.into())
+    }
+
+    /// The tick asked for before anything but a full erase on a drive with BitLocker.
+    fn bitlocker_box(&self) -> Element<'_, Msg> {
+        container(
+            column![
+                text("This drive uses BitLocker. After the startup setup changes, Windows may ask for your BitLocker recovery key the next time it starts.").size(14),
+                checkbox("I have my recovery key, or I've turned BitLocker off", self.bitlocker_ok).on_toggle(Msg::BitlockerOk).size(18).spacing(10).text_size(14.5).style(style::tick)
+            ]
+            .spacing(8),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(style::warn)
+        .into()
     }
 
     fn more_options(&self) -> Element<'_, Msg> {
@@ -490,6 +504,10 @@ impl App {
             checks = checks.push(row![text(mark).font(BOLD).size(14).color(color).width(16), text(words).size(14).color(if level == Level::Bad { RED } else { TEXT2 })].spacing(8));
         }
         col = col.push(checks);
+        // The drive step waits for this tick here too, so it has to be shown here too.
+        if d.has_bitlocker() {
+            col = col.push(self.bitlocker_box());
+        }
         col = col.push(small("The USB stick you started from is never listed. DiscoveryOS and the startup partition are the only two that are needed.", MUTED));
         col = col.push(
             row![
@@ -560,5 +578,146 @@ impl App {
             );
         }
         col.push(lines).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window with its made-up drives: Windows on the first, files on the second.
+    fn app() -> App {
+        let mut a = App::new();
+        a.demo = true;
+        a.drives = crate::probe::demo_drives();
+        a.disks.clear();
+        for i in 0..2 {
+            let d = disk::demo_disk(&a.drives[i].path, a.drives[i].size, i == 0);
+            a.disks.insert(i, d);
+        }
+        a.drive = None;
+        a.mode = None;
+        a
+    }
+
+    #[test]
+    fn why_the_drive_step_cannot_be_left() {
+        let mut a = app();
+        assert_eq!(a.drive_problem(), Some("Pick a drive to continue."));
+        let _ = a.update(Msg::Drive(0));
+        assert_eq!(a.drive_problem(), Some("Choose what should happen to the drive."));
+        a.probing = Some(0);
+        assert!(a.drive_problem().unwrap().starts_with("Still looking"));
+        a.probing = None;
+        for mode in [Mode::Erase, Mode::Alongside, Mode::Free] {
+            let _ = a.update(Msg::Mode(mode));
+            assert_eq!(a.drive_problem(), None, "{mode:?}");
+        }
+        // Replace waits for a partition; by hand waits for the two that are needed.
+        let _ = a.update(Msg::Mode(Mode::Replace));
+        assert_eq!(a.drive_problem(), Some("Pick the part of the drive to replace."));
+        let _ = a.update(Msg::Replace(4));
+        assert_eq!(a.drive_problem(), None);
+        let _ = a.update(Msg::Mode(Mode::Manual));
+        assert!(a.drive_problem().unwrap().starts_with("Finish setting up the partitions"));
+        // A drive of files with no room left has no unused space to install into.
+        let _ = a.update(Msg::Drive(1));
+        let _ = a.update(Msg::Mode(Mode::Free));
+        assert_eq!(a.drive_problem(), Some("That choice is not possible on this drive. Pick another."));
+    }
+
+    #[test]
+    fn bitlocker_asks_for_its_tick_unless_everything_is_erased() {
+        let mut a = app();
+        let _ = a.update(Msg::Drive(0));
+        // The second Windows partition is locked; the first can still be made smaller.
+        a.disks.get_mut(&0).unwrap().parts[3].fstype = "BitLocker".into();
+        let _ = a.update(Msg::Mode(Mode::Alongside));
+        assert_eq!(a.drive_problem(), Some("Tick the box about your BitLocker recovery key to continue."));
+        let _ = a.update(Msg::BitlockerOk(true));
+        assert_eq!(a.drive_problem(), None);
+        let _ = a.update(Msg::BitlockerOk(false));
+        let _ = a.update(Msg::Mode(Mode::Erase));
+        assert_eq!(a.drive_problem(), None, "nothing of Windows is left to ask about");
+    }
+
+    #[test]
+    fn bitlocker_by_hand_has_a_box_to_tick() {
+        let mut a = app();
+        let _ = a.update(Msg::Drive(0));
+        a.disks.get_mut(&0).unwrap().parts[3].fstype = "BitLocker".into();
+        let _ = a.update(Msg::More);
+        let _ = a.update(Msg::Mode(Mode::Manual));
+        // Startup and DiscoveryOS in the unused space: everything by hand is in order.
+        let free = a.manual.slots.iter().position(|s| s.kind == SlotKind::Free).unwrap();
+        a.manual.create(free, 2 * GIB);
+        a.manual.set_role(free, Role::Esp);
+        let free = a.manual.slots.iter().position(|s| s.kind == SlotKind::Free).unwrap();
+        let _ = a.update(Msg::ManCreate(free));
+        a.manual.set_role(free, Role::Root);
+        assert!(a.manual.ready(), "{:?}", a.manual.checks());
+        // What is left is the tick, which this screen now shows (it used to be asked for and never shown).
+        assert_eq!(a.drive_problem(), Some("Tick the box about your BitLocker recovery key to continue."));
+        let _ = a.drive_step();
+        let _ = a.update(Msg::BitlockerOk(true));
+        assert_eq!(a.drive_problem(), None);
+    }
+
+    #[test]
+    fn locked_windows_with_room_already_made_points_to_it() {
+        let mut a = app();
+        let _ = a.update(Msg::Drive(0));
+        let d = a.disks.get_mut(&0).unwrap();
+        d.parts[2].fstype = "BitLocker".into();
+        let why = |a: &App| a.choices()[1].4.clone();
+        assert!(why(&a).contains("already has unused space") && !why(&a).contains("Shrink Volume"), "{}", why(&a));
+        // With no unused space yet, it says how to make some, with a margin over the 25 GiB that is needed.
+        let d = a.disks.get_mut(&0).unwrap();
+        d.parts[3].size = d.parts[4].start - d.parts[3].start;
+        assert!(disk::plan_free(d).is_none());
+        assert!(why(&a).contains("Shrink Volume and free at least 30 GB"), "{}", why(&a));
+    }
+
+    #[test]
+    fn a_drive_that_could_not_be_read_can_only_be_erased() {
+        let mut a = app();
+        a.drive = Some(1);
+        let _ = a.update(Msg::Probed(1, None));
+        assert_eq!(a.mode, Some(Mode::Erase));
+        assert_eq!(a.drive_problem(), None);
+        assert_eq!(a.install_button(), ("Erase drive and install", true));
+    }
+
+    #[test]
+    fn a_typed_size_goes_with_its_partition() {
+        let mut a = app();
+        let _ = a.update(Msg::Drive(0));
+        let _ = a.update(Msg::Mode(Mode::Manual));
+        let free = a.manual.slots.iter().position(|s| s.kind == SlotKind::Free).unwrap();
+        let (start, whole) = (a.manual.slots[free].start, a.manual.slots[free].size);
+        let _ = a.update(Msg::ManCreate(free));
+        let _ = a.update(Msg::ManSize(free, "20".into()));
+        assert_eq!(a.manual.slots[free].size, disk::down(20_000_000_000));
+        // Text that is not a size changes nothing.
+        let _ = a.update(Msg::ManSize(free, "lots".into()));
+        assert_eq!(a.manual.slots[free].size, disk::down(20_000_000_000));
+        // More than there is room for stops at the room there is.
+        let _ = a.update(Msg::ManSize(free, "99999".into()));
+        assert_eq!(a.manual.slots[free].size, whole);
+        // Taken back and made again: the box starts from the new partition's own size.
+        let _ = a.update(Msg::ManDelete(free));
+        let _ = a.update(Msg::ManCreate(free));
+        assert_eq!(a.manual.slots[free].start, start);
+        assert_eq!(a.man_sizes.get(&start), None);
+    }
+
+    #[test]
+    fn another_linux_is_only_sent_to_more_options_when_they_help() {
+        assert_eq!(linux_note("Fedora Linux", true), "Installing next to Fedora Linux isn't possible yet. To keep it, look under More options.");
+        assert_eq!(linux_note("Ubuntu", false), "Installing next to Ubuntu isn't possible yet. To keep it, use another drive.");
+        // One Linux partition filling the drive: nothing under More options keeps it.
+        let mut a = app();
+        let _ = a.update(Msg::Drive(1));
+        assert!(a.more_choices().is_empty());
     }
 }

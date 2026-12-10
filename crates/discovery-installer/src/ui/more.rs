@@ -340,7 +340,7 @@ impl App {
             let mut list = Column::new().spacing(8);
             for (i, f) in r.found.iter().enumerate() {
                 let line = row![
-                    column![text(format!("DiscoveryOS on the {} drive", f.drive)).font(BOLD).size(15), text(if f.locked { "Locked. Type its password to open it." } else { "Not locked." }).size(14).color(TEXT2)].spacing(2).width(Length::Fill),
+                    column![text(format!("DiscoveryOS ({})", f.drive)).font(BOLD).size(15), text(if f.locked { "Locked. Type its password to open it." } else { "Not locked." }).size(14).color(TEXT2)].spacing(2).width(Length::Fill),
                 ];
                 list = list.push(button(line).padding([12, 14]).width(Length::Fill).style(style::row_card(r.pick == i)).on_press(Msg::RepPick(i)));
             }

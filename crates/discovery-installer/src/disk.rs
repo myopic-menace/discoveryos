@@ -1185,6 +1185,26 @@ mod tests {
     }
 
     #[test]
+    fn a_small_windows_still_gets_a_sound_slider() {
+        // The slider on the drive step moves in whole GiB from least to most,
+        // rounded down, so its low end is only right while this holds.
+        assert_eq!(MIN_SPACE % GIB, 0);
+        let mut d = windows_disk();
+        // Windows can spare 25 GiB and a little: the slider has a single stop.
+        d.parts[2].ntfs_min = d.parts[2].size - WINDOWS_ROOM - MIN_SPACE - 300 * MIB;
+        let (least, most) = alongside_range(&d.parts[2]).unwrap();
+        assert_eq!((least / GIB, most / GIB), (25, 25));
+        let plan = plan_alongside(&d, 3, 25 * GIB).unwrap();
+        validate(&d, &plan).unwrap();
+        assert_eq!(plan.root_size() + GIB, 25 * GIB);
+        assert!(plan.shrink.unwrap().new_size >= d.parts[2].ntfs_min + WINDOWS_ROOM);
+        // A little less to spare and it is not offered at all, rather than offered and refused.
+        d.parts[2].ntfs_min += 301 * MIB;
+        assert!(alongside_range(&d.parts[2]).is_none());
+        assert!(plan_alongside(&d, 3, 25 * GIB).is_none());
+    }
+
+    #[test]
     fn windows_that_cannot_shrink() {
         let mut d = windows_disk();
         d.parts[2].ntfs_min = d.parts[2].size - 30 * GIB;

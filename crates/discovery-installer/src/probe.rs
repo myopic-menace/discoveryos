@@ -338,6 +338,11 @@ fn fold(ch: char) -> Option<char> {
     Some(c)
 }
 
+/// A sign-in name the system keeps for itself, or that is already in use.
+pub fn username_taken(name: &str, taken: &[String]) -> bool {
+    RESERVED.contains(&name) || name.starts_with("systemd-") || taken.iter().any(|t| t == name)
+}
+
 /// A sign-in name made from the first word of someone's name.
 pub fn username_from(full_name: &str, taken: &[String]) -> String {
     let first = full_name.split_whitespace().next().unwrap_or("");
@@ -348,7 +353,7 @@ pub fn username_from(full_name: &str, taken: &[String]) -> String {
     if u.as_bytes()[0].is_ascii_digit() {
         u.insert(0, 'u');
     }
-    let clash = |n: &str| RESERVED.contains(&n) || n.starts_with("systemd-") || taken.iter().any(|t| t == n);
+    let clash = |n: &str| username_taken(n, taken);
     if clash(&u) {
         let base = u.clone();
         let mut n = 1;
@@ -367,7 +372,10 @@ pub fn system_users() -> Vec<String> {
 }
 
 pub fn hostname_from(username: &str) -> String {
-    if username.is_empty() { String::new() } else { format!("{username}-computer") }
+    // An underscore is fine in a sign-in name but not in a computer's name.
+    let u = username.replace('_', "-");
+    let u = u.trim_matches('-');
+    if u.is_empty() { String::new() } else { format!("{u}-computer") }
 }
 
 // ------------------------------------------------------------------ hardware hints
@@ -704,6 +712,18 @@ mod tests {
         assert_eq!(username_from("Al", &["al".to_string(), "al1".to_string()]), "al2");
         assert_eq!(username_from("O'Brien-Smith", &none), "obriensmith");
         assert_eq!(hostname_from("al"), "al-computer");
+        assert_eq!(hostname_from("j_smith"), "j-smith-computer");
+        assert_eq!(hostname_from("_"), "");
+    }
+
+    #[test]
+    fn names_the_system_keeps() {
+        let taken = vec!["live".to_string(), "sddm".to_string()];
+        assert!(username_taken("root", &taken) && username_taken("sddm", &taken) && username_taken("systemd-network", &taken));
+        // A dash, an underscore or a long name is not a name the system uses.
+        for free in ["mary-ann", "j_smith", "al", "al-with-quite-a-long-name-1234"] {
+            assert!(!username_taken(free, &taken), "{free}");
+        }
     }
 
     #[test]
