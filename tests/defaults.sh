@@ -9,7 +9,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 pass=0
 check() { if eval "$2"; then pass=$((pass + 1)); printf '  ok   %s\n' "$1"; else printf '  FAIL %s\n' "$1"; exit 1; fi; }
 mkdir -p "$T"/{etc/pacman.d,etc/discovery,usr/lib,usr/share/discovery}
-cp -r iso/airootfs/usr/share/discovery/defaults "$T/usr/share/discovery/"
+cp -R iso/airootfs/usr/share/discovery/defaults "$T/usr/share/discovery/"
 # What Arch's own packages put there.
 printf 'NAME="Arch Linux"\nID=arch\n' > "$T/usr/lib/os-release"
 printf '[options]\nHoldPkg = pacman glibc\n[core]\nInclude = /etc/pacman.d/mirrorlist\n' > "$T/etc/pacman.conf"
@@ -80,4 +80,7 @@ check "new accounts get Discovery's Zen settings written into whatever Zen profi
 check "Zen keeps the Extensions button in its toolbar" 'grep -q "pref(\"extensions.unifiedExtensions.button.always_visible\", true);" iso/airootfs/usr/share/discovery/zen/discovery.js'
 check "Zen asks where to save every download" 'grep -q "pref(\"browser.download.useDownloadDir\", false);" iso/airootfs/usr/share/discovery/zen/discovery.js'
 check "Zen gets uBlock Origin on new installs" 'python3 -c "import json,sys; p=json.load(open(sys.argv[1]))[\"policies\"][\"ExtensionSettings\"]; assert \"uBlock0@raymondhill.net\" in p" iso/airootfs/var/lib/flatpak/extension/app.zen_browser.zen.systemconfig/x86_64/stable/policies/policies.json'
+H="$T/var/lib/discovery-handy/app/usr/lib/Handy/resources"; mkdir -p "$H"
+printf white > "$H/tray_idle.png"; printf pink > "$H/handy.png"; printf white-rec > "$H/tray_recording.png"; printf keep > "$T/precious"; ln -s "$T/precious" "$H/recording.png"; run
+check "Handy's tray picture turns white, and a link inside the download is never written through" '[ "$(cat "$H/handy.png")" = white ] && [ "$(cat "$T/precious")" = keep ]'
 echo; echo "All $pass checks passed."

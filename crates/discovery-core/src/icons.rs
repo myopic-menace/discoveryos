@@ -192,6 +192,24 @@ fn find_sets(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The working folder used while a set is added: this name, then the number
+/// of the program adding it.
+const STAGE: &str = ".discovery-adding-";
+
+/// Working folders left by an add that was cut short (the window closed or
+/// the power went half-way) are removed, so they never pile up unseen. One
+/// whose program is still running is left alone.
+fn clear_old_stages(icons: &Path) {
+    let Ok(rd) = std::fs::read_dir(icons) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(pid) = name.strip_prefix(STAGE).and_then(|p| p.parse::<u32>().ok()) else { continue };
+        if pid != std::process::id() && !Path::new("/proc").join(pid.to_string()).exists() {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 /// Add an icon set from a downloaded file (.tar.xz, .tar.gz, .tar.zst,
 /// .tar.bz2, .tar or .zip) or a folder. Everything stays in this account's
 /// ~/.local/share/icons; a set with the same folder name is replaced. Gives
@@ -200,7 +218,8 @@ fn find_sets(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
 pub fn add_from(home: &Path, from: &Path) -> Result<Vec<String>> {
     let icons = home.join(".local/share/icons");
     std::fs::create_dir_all(&icons)?;
-    let stage = icons.join(format!(".discovery-adding-{}", std::process::id()));
+    clear_old_stages(&icons);
+    let stage = icons.join(format!("{STAGE}{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage)?;
     let result = (|| -> Result<Vec<String>> {
@@ -240,10 +259,20 @@ pub fn add_from(home: &Path, from: &Path) -> Result<Vec<String>> {
                 continue;
             }
             let dest = icons.join(&id);
-            if dest.exists() {
-                std::fs::remove_dir_all(&dest)?;
+            // A set of that name is moved aside, not deleted first: it goes
+            // only once the new one is in its place (with the working folder,
+            // below), and comes back if the new one cannot be put there.
+            let old = stage.join(format!(".replaced-{}", names.len()));
+            let had = std::fs::symlink_metadata(&dest).is_ok();
+            if had {
+                std::fs::rename(&dest, &old)?;
             }
-            std::fs::rename(&s, &dest)?;
+            if let Err(e) = std::fs::rename(&s, &dest) {
+                if had {
+                    let _ = std::fs::rename(&old, &dest);
+                }
+                return Err(e.into());
+            }
             names.push(id);
         }
         if names.is_empty() {
@@ -285,8 +314,10 @@ pub fn fix_missing(home: &Path, root: &Path) -> bool {
     if now == COSMIC || now.eq_ignore_ascii_case("cosmic") {
         return false;
     }
+    // /usr/local/share/icons too: COSMIC draws sets put there by hand.
     let here = root.join("usr/share/icons").join(&now).join("index.theme").exists()
         || root.join("usr/share/icons").join(&now).is_dir()
+        || root.join("usr/local/share/icons").join(&now).is_dir()
         || user_dirs(home).iter().any(|d| d.join(&now).is_dir());
     !here && set(home, DISCOVERY).is_ok()
 }
@@ -464,6 +495,47 @@ mod tests {
         fs::write(&f, "[Icon Theme]\nInherits=Adwaita\n").unwrap();
         assert!(!cursor_first_time(&home, &root));
         fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn replacing_a_set_keeps_nothing_old_and_leaves_no_working_folders() {
+        let t = std::env::temp_dir().join(format!("icons-replace-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let home = t.join("home");
+        let icons = home.join(".local/share/icons");
+        let make = |dir: &Path, picture: &str| {
+            fs::create_dir_all(dir.join("48x48/apps")).unwrap();
+            fs::write(dir.join("index.theme"), "[Icon Theme]\nName=Neat\nDirectories=48x48/apps\n").unwrap();
+            fs::write(dir.join("48x48/apps").join(picture), b"png").unwrap();
+        };
+        make(&t.join("v1/Neat"), "old.png");
+        make(&t.join("v2/Neat"), "new.png");
+        assert_eq!(add_from(&home, &t.join("v1/Neat")).unwrap(), vec!["Neat".to_string()]);
+        // An add that was cut short earlier left its working folder behind
+        // (no program has that number), and another is still at work (this one's parent).
+        let dead = icons.join(format!("{STAGE}4999999"));
+        let busy = icons.join(format!("{STAGE}{}", std::os::unix::process::parent_id()));
+        fs::create_dir_all(dead.join("Half/48x48")).unwrap();
+        fs::create_dir_all(&busy).unwrap();
+        assert_eq!(add_from(&home, &t.join("v2/Neat")).unwrap(), vec!["Neat".to_string()]);
+        assert!(icons.join("Neat/48x48/apps/new.png").exists());
+        assert!(!icons.join("Neat/48x48/apps/old.png").exists(), "the old set is gone, not mixed in");
+        assert!(!dead.exists(), "the leftover is cleared");
+        assert!(busy.exists(), "another add still running is left alone");
+        fs::remove_dir_all(&busy).unwrap();
+        assert_eq!(fs::read_dir(&icons).unwrap().count(), 1, "only the set itself is left");
+        // Something that is not a folder under that name is replaced too.
+        fs::remove_dir_all(icons.join("Neat")).unwrap();
+        fs::write(icons.join("Neat"), b"not a folder").unwrap();
+        assert_eq!(add_from(&home, &t.join("v1/Neat")).unwrap(), vec!["Neat".to_string()]);
+        assert!(icons.join("Neat/48x48/apps/old.png").exists());
+        // A set put in /usr/local/share/icons by hand is not "missing".
+        let root = t.join("root");
+        fs::create_dir_all(root.join("usr/local/share/icons/Handmade")).unwrap();
+        set(&home, "Handmade").unwrap();
+        assert!(!fix_missing(&home, &root));
+        assert_eq!(current(&home), "Handmade");
+        let _ = fs::remove_dir_all(&t);
     }
 
     #[test]

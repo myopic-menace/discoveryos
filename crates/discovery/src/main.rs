@@ -1832,9 +1832,16 @@ fn added(l: &Layout, rest: &[String]) -> Result<u8> {
             Ok(0)
         }
         (Some("--export"), Some(file)) => {
-            let packages = added_packages(l)?.ok_or("this computer has no record of what it started with, so the list cannot be made")?;
-            let installed = installed_app_ids();
-            let apps: Vec<String> = c.apps().filter(|a| installed.contains(&a.flatpak)).map(|a| a.id.clone()).collect();
+            let mut packages = added_packages(l)?.ok_or("this computer has no record of what it started with, so the list cannot be made")?;
+            let lines = |argv: &[&str]| -> Vec<String> { util::run(argv).map(|o| o.out.split_whitespace().map(|s| s.to_string()).collect()).unwrap_or_default() };
+            // Apps that install as packages (Solaar, the Keyboard Configurator)
+            // travel in the apps code like the rest, so they are set up fully.
+            let apps = c.apps_present(&installed_app_ids(), &lines(&["pacman", "-Qq"]));
+            // Packages built on this computer (from the AUR) are not in the
+            // package list another computer installs from, and one such name
+            // makes the package manager refuse the whole list there.
+            let built_here = lines(&["pacman", "-Qqm"]);
+            packages.retain(|p| !built_here.contains(p));
             let text = format!(
                 "# DiscoveryOS setup list. Use it on another computer with: discovery added --use THIS-FILE\napps: {}\npackages: {}\n",
                 c.setup_code(&apps),

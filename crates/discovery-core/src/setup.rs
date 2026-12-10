@@ -205,13 +205,55 @@ const KIWIX_SITE: &str = "https://download.kiwix.org/zim";
 /// The newest file in a Kiwix download listing for `prefix`, such as
 /// wikipedia_en_top_maxi_2026-10.zim. Names are only ever prefix_YYYY-MM.zim.
 pub fn latest_zim(listing: &str, prefix: &str) -> Option<String> {
-    let dated = |name: &str| -> bool {
-        let Some(rest) = name.strip_prefix(prefix).and_then(|r| r.strip_prefix('_')).and_then(|r| r.strip_suffix(".zim")) else { return false };
-        let b = rest.as_bytes();
-        b.len() == 7 && b[4] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || c.is_ascii_digit())
-    };
-    listing.split("href=\"").skip(1).filter_map(|r| r.split('"').next()).filter(|n| dated(n)).max().map(str::to_string)
+    listing.split("href=\"").skip(1).filter_map(|r| r.split('"').next()).filter(|n| zim_of(n, prefix)).max().map(str::to_string)
 }
+
+/// True for PREFIX_YYYY-MM.zim: one month's file of the offline copy `prefix`,
+/// and never of another copy whose name only starts the same way.
+fn zim_of(name: &str, prefix: &str) -> bool {
+    let Some(rest) = name.strip_prefix(prefix).and_then(|r| r.strip_prefix('_')).and_then(|r| r.strip_suffix(".zim")) else { return false };
+    let b = rest.as_bytes();
+    b.len() == 7 && b[4] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || c.is_ascii_digit())
+}
+
+/// An unfinished download (….zim.part) of the offline copy `prefix`.
+fn zim_part_of(name: &str, prefix: &str) -> bool {
+    name.strip_suffix(".part").is_some_and(|zim| zim_of(zim, prefix))
+}
+
+/// The file to fetch for the offline copy `prefix`: a month that is already
+/// part-way here (`here` holds the folder's file names and sizes) and still
+/// offered, so its progress is kept when a newer month comes out meanwhile;
+/// otherwise the newest.
+fn zim_to_fetch(listing: &str, prefix: &str, here: &[(String, u64)]) -> Option<String> {
+    let offered = |zim: &str| listing.contains(&format!("href=\"{zim}\""));
+    here.iter()
+        .filter(|(name, size)| *size >= DOWNLOAD_PROGRESS && zim_part_of(name, prefix))
+        .filter_map(|(name, _)| name.strip_suffix(".part"))
+        .filter(|zim| offered(zim))
+        .max()
+        .map(str::to_string)
+        .or_else(|| latest_zim(listing, prefix))
+}
+
+/// Give a finished download its real name, once it is safely on the drive: a
+/// power cut straight afterwards must not leave a short or empty file under
+/// the finished name, which would count as done from then on.
+fn finish_download(part: &Path, done: &Path) -> Result<()> {
+    std::fs::File::open(part)?.sync_all()?;
+    std::fs::rename(part, done)?;
+    if let Some(dir) = done.parent() {
+        util::sync_dir(dir);
+    }
+    Ok(())
+}
+
+/// How an error ends when a big download stopped part-way but got further:
+/// it carries on from there next time, and that is not one of the job's tries.
+pub const CARRIES_ON: &str = "the rest downloads by itself";
+
+/// A stopped download counts as having got further when it grew by this much.
+const DOWNLOAD_PROGRESS: u64 = 1 << 20;
 
 /// Give a folder and what is in it to the person.
 fn give(path: &Path, user: &str) {
@@ -240,14 +282,17 @@ fn zim(what: &str, q: &Queue) -> Result<()> {
         return Ok(());
     }
     let listing = util::run_ok(&["curl", "-fsSL", "--max-time", "60", &format!("{KIWIX_SITE}/{dir}/")]).ctx("the list of offline copies could not be read")?;
-    let Some(file) = latest_zim(&listing, prefix) else { return Err(format!("no offline copy called {prefix} is offered right now").into()) };
+    let here: Vec<(String, u64)> = std::fs::read_dir(&folder)
+        .map(|rd| rd.flatten().map(|e| (e.file_name().to_string_lossy().to_string(), e.metadata().map(|m| m.len()).unwrap_or(0))).collect())
+        .unwrap_or_default();
+    let Some(file) = zim_to_fetch(&listing, prefix, &here) else { return Err(format!("no offline copy called {prefix} is offered right now").into()) };
     let part = folder.join(format!("{file}.part"));
     let url = format!("{KIWIX_SITE}/{dir}/{file}");
-    // Unfinished downloads of an older month's copy are no longer needed.
+    // Unfinished downloads of any other month's copy are no longer needed.
     if let Ok(rd) = std::fs::read_dir(&folder) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with(&format!("{prefix}_")) && name.ends_with(".part") && e.path() != part {
+            if zim_part_of(&name, prefix) && e.path() != part {
                 let _ = std::fs::remove_file(e.path());
             }
         }
@@ -285,7 +330,7 @@ fn zim(what: &str, q: &Queue) -> Result<()> {
             return Err(format!("{file} could not be downloaded: 'curl' failed (exit {code}): {said}").into());
         }
     }
-    std::fs::rename(&part, &done)?;
+    finish_download(&part, &done)?;
     give(&done, &q.user);
     Ok(())
 }
@@ -403,9 +448,12 @@ fn white_tray_icons(dir: &Path, depth: u32) {
         ("tray_transcribing.png", "transcribing.png"),
         ("tray_idle_warning.png", "handy_warning.png"),
     ];
-    if dir.join("tray_idle.png").is_file() && dir.join("handy.png").is_file() {
+    // Real files only, never links: this runs as the administrator on a
+    // download, and copying onto a link would write wherever it points.
+    let plain = |name: &str| std::fs::symlink_metadata(dir.join(name)).map(|m| m.is_file()).unwrap_or(false);
+    if plain("tray_idle.png") && plain("handy.png") {
         for (white, coloured) in SWAP {
-            if dir.join(white).is_file() && dir.join(coloured).is_file() {
+            if plain(white) && plain(coloured) {
                 let _ = std::fs::copy(dir.join(white), dir.join(coloured));
             }
         }
@@ -435,6 +483,21 @@ mod handy_tray_tests {
         super::white_tray_icons(&t, 0);
         assert_eq!(std::fs::read_to_string(r.join("handy.png")).unwrap(), "white");
         assert_eq!(std::fs::read_to_string(r.join("recording.png")).unwrap(), "white-rec");
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_link_in_the_download_is_never_written_through() {
+        let t = std::env::temp_dir().join(format!("handy-tray-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let r = t.join("app/resources");
+        std::fs::create_dir_all(&r).unwrap();
+        // A file elsewhere on the computer, and a "coloured picture" that is a link to it.
+        std::fs::write(t.join("precious"), "keep me").unwrap();
+        std::fs::write(r.join("tray_idle.png"), "white").unwrap();
+        std::os::unix::fs::symlink(t.join("precious"), r.join("handy.png")).unwrap();
+        super::white_tray_icons(&t.join("app"), 0);
+        assert_eq!(std::fs::read_to_string(t.join("precious")).unwrap(), "keep me");
         let _ = std::fs::remove_dir_all(&t);
     }
 }
@@ -477,12 +540,17 @@ fn handy(q: &Queue) -> Result<()> {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()?;
-        if !st.success() || !work.join("squashfs-root/AppRun").exists() {
+        // A real folder, not a link to somewhere else.
+        let unpacked = std::fs::symlink_metadata(work.join("squashfs-root")).map(|m| m.is_dir()).unwrap_or(false);
+        if !st.success() || !unpacked || !work.join("squashfs-root/AppRun").exists() {
             return Err("Handy could not be unpacked".into());
         }
         // The unpacked app belongs to the system from here on.
         util::run_ok(&["chown", "-R", "-h", "root:root", util::path_str(&work)])?;
         util::run_ok(&["chmod", "-R", "go-w", util::path_str(&work)])?;
+        // On the drive before it takes its place: once app/AppRun is there it
+        // is never fetched again, so a power cut must not leave it half-written.
+        let _ = util::run(&["sync", "-f", util::path_str(&work)]);
         let _ = std::fs::remove_dir_all(&app);
         std::fs::rename(work.join("squashfs-root"), &app)?;
         let _ = std::fs::remove_dir_all(&work);
@@ -607,21 +675,22 @@ fn android_app(id: &str) -> Result<()> {
     let dir = Path::new(ANDROID_PENDING);
     std::fs::create_dir_all(dir)?;
     let apk = dir.join(format!("{id}.apk"));
-    if apk.exists() {
-        return Ok(());
+    // Only the download is skipped when the file is already here: a run that
+    // stopped right after it must still leave the sign-in step below in place.
+    if !apk.exists() {
+        // The version F-Droid suggests, then that file from its repository.
+        let o = util::run(&["curl", "-fsSL", "--connect-timeout", "30", "--max-time", "60", &format!("https://f-droid.org/api/v1/packages/{id}")])?;
+        if o.code != 0 {
+            return Err(format!("could not reach F-Droid for {id}; it is tried again later").into());
+        }
+        let v: serde_json::Value = serde_json::from_str(&o.out).map_err(|_| util::Error(format!("F-Droid's answer about {id} could not be read")))?;
+        let code = v["suggestedVersionCode"].as_u64().or_else(|| v["packages"][0]["versionCode"].as_u64()).ok_or_else(|| util::Error(format!("F-Droid has no version of {id}")))?;
+        let part = dir.join(format!("{id}.apk.part"));
+        // A part left by an earlier try may be of an older version: never carried on from.
+        let _ = std::fs::remove_file(&part);
+        fetch_file(&format!("https://f-droid.org/repo/{id}_{code}.apk"), &part).ctx("an Android app store could not be downloaded")?;
+        finish_download(&part, &apk)?;
     }
-    // The version F-Droid suggests, then that file from its repository.
-    let o = util::run(&["curl", "-fsSL", "--connect-timeout", "30", "--max-time", "60", &format!("https://f-droid.org/api/v1/packages/{id}")])?;
-    if o.code != 0 {
-        return Err(format!("could not reach F-Droid for {id}; it is tried again later").into());
-    }
-    let v: serde_json::Value = serde_json::from_str(&o.out).map_err(|_| util::Error(format!("F-Droid's answer about {id} could not be read")))?;
-    let code = v["suggestedVersionCode"].as_u64().or_else(|| v["packages"][0]["versionCode"].as_u64()).ok_or_else(|| util::Error(format!("F-Droid has no version of {id}")))?;
-    let part = dir.join(format!("{id}.apk.part"));
-    // A part left by an earlier try may be of an older version: never carried on from.
-    let _ = std::fs::remove_file(&part);
-    fetch_file(&format!("https://f-droid.org/repo/{id}_{code}.apk"), &part).ctx("an Android app store could not be downloaded")?;
-    std::fs::rename(&part, &apk)?;
     util::run_ok(&["chmod", "-R", "a+rX", ANDROID_PENDING])?;
     // At sign-in, wait for Android to be opened and put the app in.
     let auto = "[Desktop Entry]\nType=Application\nName=Android app stores\nComment=Puts the app stores picked when installing into Android the first time it runs\nExec=/usr/lib/discovery/bin/android-pending\nNoDisplay=true\n";
@@ -1456,6 +1525,13 @@ pub fn next_retry(q: &Queue) -> Option<i64> {
     q.jobs.iter().filter(|j| !j.done && j.attempts >= MAX_ATTEMPTS && j.failed_at > 0).map(|j| j.failed_at + RETRY_AFTER[(j.rounds as usize).min(RETRY_AFTER.len() - 1)]).min()
 }
 
+/// Whether a failed job used up one of its tries. Not when the computer went
+/// offline while it ran, and not when a big download stopped but got further:
+/// both are simply carried on with later, like a job that had to wait.
+fn counts_as_try(error: &str, online_after: bool) -> bool {
+    online_after && !error.ends_with(CARRIES_ON)
+}
+
 /// Work through the list. Safe to run again at any time.
 /// Apps on the list that a run could still set up: not done, tries left.
 pub fn left_to_try(l: &Layout) -> usize {
@@ -1527,7 +1603,10 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
             }
             continue;
         }
-        let wait = if update_waiting && (!job.actions.pacman.is_empty() || job.actions.run.iter().any(|r| r.starts_with("aur:"))) {
+        let system_packages = !job.actions.pacman.is_empty() || job.actions.run.iter().any(|r| r.starts_with("aur:"));
+        // Looked up for each such job, not once: an update can finish
+        // preparing while an earlier job (a big download) was still running.
+        let wait = if system_packages && State::load(l).staged.is_some() {
             // System packages wait until the prepared update has been restarted into.
             true
         } else if job.actions.run.iter().any(|r| r == "firmware-updates") && crate::policy::on_battery() {
@@ -1553,8 +1632,14 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
         live_status(l, &now);
         util::log(&format!("setting up: {}", job.name));
         let result = do_job(&job, &q, &mut synced, &mut flathub, &have_apps);
+        let mut counted = false;
         if let Err(e) = &result {
             util::log(&format!("  failed: {e}"));
+            // Look again whether the computer is still online: the connection
+            // may have gone part-way (a closed lid, Wi-Fi dropping). Then this
+            // was not a real try, and the jobs after it wait too.
+            let online_after = !needs_network(&job) || *online_now.insert(online());
+            counted = counts_as_try(&e.0, online_after);
         }
         q = edit_queue(l, |disk| {
             if let Some(j) = disk.jobs.iter_mut().find(|j| j.id == job.id) {
@@ -1569,7 +1654,9 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
                         j.error = Some(e.to_string());
                     }
                     Err(e) => {
-                        j.attempts += 1;
+                        if counted {
+                            j.attempts += 1;
+                        }
                         j.error = Some(e.to_string());
                         if j.attempts >= MAX_ATTEMPTS {
                             j.failed_at = util::now_unix();
@@ -1745,6 +1832,61 @@ printf '%s\n' "${{DLAGENTS[@]}}"; echo "left over: ${{_i-none}}""#
         assert_eq!(latest_zim(listing, "wikipedia_en_top_maxi").as_deref(), Some("wikipedia_en_top_maxi_2026-02.zim"));
         assert_eq!(latest_zim(listing, "wikipedia_en_top"), None, "a shorter name never matches a longer one");
         assert_eq!(latest_zim(listing, "gutenberg_en_all"), None);
+    }
+
+    #[test]
+    fn only_this_copys_unfinished_downloads_are_cleared() {
+        // A copy with a shorter name never takes a longer-named one's half-finished file.
+        assert!(zim_part_of("wikipedia_en_all_2026-02.zim.part", "wikipedia_en_all"));
+        assert!(!zim_part_of("wikipedia_en_all_maxi_2026-02.zim.part", "wikipedia_en_all"));
+        assert!(!zim_part_of("wikipedia_en_all_nopic_2026-02.zim.part", "wikipedia_en_all"));
+        assert!(zim_part_of("wikipedia_en_all_maxi_2026-02.zim.part", "wikipedia_en_all_maxi"));
+        // Finished copies and other files are never touched.
+        assert!(!zim_part_of("wikipedia_en_all_2026-02.zim", "wikipedia_en_all"));
+        assert!(!zim_part_of("wikipedia_en_all_notes.part", "wikipedia_en_all"));
+    }
+
+    #[test]
+    fn a_copy_part_way_here_is_carried_on_with_when_a_newer_month_comes_out() {
+        let listing = r#"<a href="wikipedia_en_all_maxi_2026-02.zim">x</a> <a href="wikipedia_en_all_maxi_2026-05.zim">x</a>"#;
+        let p = "wikipedia_en_all_maxi";
+        let here = |name: &str, size: u64| vec![(name.to_string(), size), ("notes.txt".to_string(), 9 << 30)];
+        // Nothing here yet: the newest.
+        assert_eq!(zim_to_fetch(listing, p, &[]).as_deref(), Some("wikipedia_en_all_maxi_2026-05.zim"));
+        // 60 GB of February is here and February is still offered: keep going with it.
+        assert_eq!(zim_to_fetch(listing, p, &here("wikipedia_en_all_maxi_2026-02.zim.part", 60 << 30)).as_deref(), Some("wikipedia_en_all_maxi_2026-02.zim"));
+        // A month no longer offered, or one barely begun, gives way to the newest.
+        assert_eq!(zim_to_fetch(listing, p, &here("wikipedia_en_all_maxi_2025-11.zim.part", 60 << 30)).as_deref(), Some("wikipedia_en_all_maxi_2026-05.zim"));
+        assert_eq!(zim_to_fetch(listing, p, &here("wikipedia_en_all_maxi_2026-02.zim.part", 4096)).as_deref(), Some("wikipedia_en_all_maxi_2026-05.zim"));
+        // Another copy's unfinished file is not this one's.
+        assert_eq!(zim_to_fetch(listing, "wikipedia_en_all", &here("wikipedia_en_all_maxi_2026-02.zim.part", 60 << 30)), None);
+    }
+
+    #[test]
+    fn a_finished_download_takes_its_real_name() {
+        let d = std::env::temp_dir().join(format!("discovery-finish-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (part, done) = (d.join("a.zim.part"), d.join("a.zim"));
+        std::fs::write(&part, b"all of it").unwrap();
+        finish_download(&part, &done).unwrap();
+        assert_eq!(std::fs::read(&done).unwrap(), b"all of it");
+        assert!(!part.exists());
+        // Nothing to finish is an error, and makes no empty file.
+        assert!(finish_download(&part, &d.join("b.zim")).is_err());
+        assert!(!d.join("b.zim").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn going_offline_or_getting_further_is_not_a_failed_try() {
+        assert!(counts_as_try("'pacman -S x' failed (exit 1): error: target not found: x", true));
+        // The connection went while it ran (a closed lid): tried again, not counted.
+        assert!(!counts_as_try("'pacman -S x' failed (exit 1): error: failed retrieving file", false));
+        // A big download that stopped but grew carries on next time.
+        let partly = format!("wikipedia_en_all_maxi_2026-02.zim: 41 GB so far; {CARRIES_ON}");
+        assert!(!counts_as_try(&partly, true));
+        assert_eq!(plain_error(&partly), partly, "shown as it is");
     }
 
     #[test]

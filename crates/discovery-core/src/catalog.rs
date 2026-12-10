@@ -186,6 +186,20 @@ impl Catalog {
         v
     }
 
+    /// The catalog apps that are on this computer, given its store apps and
+    /// its packages. An app that installs as packages (Solaar, or the AUR's
+    /// Keyboard Configurator) is here when all of them are; its `flatpak`
+    /// only finds its icon.
+    pub fn apps_present(&self, flatpaks: &[String], packages: &[String]) -> Vec<String> {
+        self.apps()
+            .filter(|a| {
+                let mut pkgs = a.pacman.iter().chain(a.aur.iter()).peekable();
+                if pkgs.peek().is_none() { flatpaks.contains(&a.flatpak) } else { pkgs.all(|p| packages.contains(p)) }
+            })
+            .map(|a| a.id.clone())
+            .collect()
+    }
+
     pub fn setup_code(&self, picked: &[String]) -> String {
         let bits: Vec<bool> = self.code_apps().iter().map(|a| !a.fixed && picked.contains(&a.id)).collect();
         let mut out = String::from(CODE_PREFIX);
@@ -388,7 +402,7 @@ mod tests {
     #[test]
     fn solaar_installs_as_a_regular_package() {
         let c = Catalog::built_in();
-        let q = c.queue("sam", &["solaar".to_string(), "firefox".to_string()], &[]);
+        let q = c.queue("guest", &["solaar".to_string(), "firefox".to_string()], &[]);
         let solaar = q.jobs.iter().find(|j| j.id == "app/solaar").unwrap();
         assert_eq!(solaar.actions.pacman, vec!["solaar".to_string()]);
         assert!(solaar.actions.flatpak.is_empty());
@@ -452,6 +466,41 @@ mod tests {
         assert!(kb.actions.flatpak.is_empty() && kb.actions.pacman.is_empty());
         let st = q.jobs.iter().find(|j| j.id == "app/stremio").unwrap();
         assert_eq!(st.actions.flatpak, vec!["com.stremio.Stremio".to_string()]);
+    }
+
+    /// Codes are written down, sent to friends and kept in 'discovery added
+    /// --export' files, so the order they count apps in must never change. A
+    /// new app goes in data/catalog.json with "added": "BUILD" and at the END
+    /// of this list; nothing here is ever moved, renamed or taken out.
+    #[test]
+    fn setup_code_order_never_changes() {
+        let c = Catalog::built_in();
+        let order: Vec<&str> = c.code_apps().iter().map(|a| a.id.as_str()).collect();
+        let pinned = [
+            "zen", "firefox", "librewolf", "mullvad", "brave", "chrome", "vivaldi", "collabora", "libreoffice", "onlyoffice", "thunderbird", "protonmail", "geary", "signal", "discord", "zoom", "slack",
+            "telegram", "fractal", "nova", "vlc", "spotify", "amberol", "shortwave", "jellyfin", "plex", "gimp", "krita", "inkscape", "darktable", "kdenlive", "audacity", "obs", "blender", "obsidian",
+            "appflowy", "joplin", "bitwarden", "protonpass", "keepassxc", "foliate", "calibre", "anki", "stellarium", "gcompris", "pika", "syncthing", "rustdesk", "missioncenter", "czkawka", "fragments",
+            "flatseal", "bottles", "solaar", "cosmictweaks", "protonvpn", "scanner", "stremio", "keyboardconfig",
+        ];
+        assert_eq!(order, pinned, "the setup-code order changed: old codes would now mean other apps");
+        // One written-down code, letter for letter.
+        let picks: Vec<String> = ["firefox", "signal", "keyboardconfig"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(c.setup_code(&picks), "DOS1-8020-0000-0002");
+        assert_eq!(c.read_setup_code("DOS1-8020-0000-0002"), Some(picks));
+    }
+
+    #[test]
+    fn apps_on_this_computer_for_a_setup_list() {
+        let c = Catalog::built_in();
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+        // Store apps by their store name; package apps by their packages, all of them.
+        let here = c.apps_present(&s(&["org.videolan.VLC", "io.github.pwr_solaar.solaar"]), &s(&["sane", "system76-keyboard-configurator", "htop"]));
+        assert_eq!(here, s(&["vlc", "keyboardconfig"]), "Solaar's store name alone is not Solaar; one of the scanner's three packages is not the scanner");
+        let here = c.apps_present(&[], &s(&["solaar", "sane", "sane-airscan", "simple-scan"]));
+        assert_eq!(here, s(&["solaar", "scanner"]));
+        // And the code made from them queues them the way they install.
+        let back = c.read_setup_code(&c.setup_code(&s(&["vlc", "keyboardconfig"]))).unwrap();
+        assert_eq!(back, s(&["vlc", "keyboardconfig"]));
     }
 
     #[test]

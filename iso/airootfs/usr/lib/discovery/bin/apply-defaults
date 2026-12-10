@@ -148,7 +148,8 @@ if [ -d "$R/var/lib/discovery-handy/app" ]; then
     find "$R/var/lib/discovery-handy/app" -maxdepth 6 -name tray_idle.png 2>/dev/null | while read -r w; do
         d="${w%/*}"
         for pair in tray_idle:handy tray_recording:recording tray_transcribing:transcribing tray_idle_warning:handy_warning; do
-            if [ -f "$d/${pair%%:*}.png" ] && [ -f "$d/${pair##*:}.png" ]; then cp -f "$d/${pair%%:*}.png" "$d/${pair##*:}.png"; fi
+            # Real files only: copying onto a link would write wherever it points.
+            if [ -f "$d/${pair%%:*}.png" ] && [ ! -L "$d/${pair%%:*}.png" ] && [ -f "$d/${pair##*:}.png" ] && [ ! -L "$d/${pair##*:}.png" ]; then cp -f "$d/${pair%%:*}.png" "$d/${pair##*:}.png"; fi
         done
     done
 fi
