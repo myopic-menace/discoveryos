@@ -1859,7 +1859,7 @@ impl Welcome {
                 if !dir.starts_with('/') || dir.contains("..") {
                     return Task::none();
                 }
-                return self.run_admin(Page::Android, "Sharing the folder with Android\u{2026}", vec!["android".into(), "share".into(), dir]);
+                return self.run_admin(Page::Android, "Sharing the folder with Android\u{2026} (the first time takes a few minutes)", vec!["android".into(), "share".into(), dir]);
             }
             Msg::AndroidUnshare(path) => {
                 return self.run_admin(Page::Android, "Taking the folder back from Android\u{2026}", vec!["android".into(), "unshare".into(), path.to_string_lossy().to_string()]);
@@ -3679,7 +3679,7 @@ impl Welcome {
             // One line per plain reason, so a shared cause is said once.
             let mut reasons: Vec<(String, Vec<&str>)> = Vec::new();
             for j in &failed {
-                let why = j.error.as_deref().map(discovery_core::setup::plain_error).unwrap_or_else(|| "its installer stopped with an error. Try again fixes most of these".into());
+                let why = j.error.as_deref().map(discovery_core::setup::plain_error).unwrap_or_else(|| discovery_core::setup::GENERIC_ERROR.into());
                 match reasons.iter_mut().find(|(r, _)| *r == why) {
                     Some((_, names)) => names.push(j.name.as_str()),
                     None => reasons.push((why, vec![j.name.as_str()])),

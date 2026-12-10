@@ -256,7 +256,17 @@ impl Catalog {
                 }
             }
         }
-        Queue { user: user.to_string(), jobs }
+        Queue { user: user.to_string(), jobs, build: String::new() }
+    }
+
+    /// What the catalog says today about one job on the list ("app/vlc",
+    /// "android/waydroid", "always/zen"), or None for a name it no longer has.
+    pub fn actions_for(&self, id: &str) -> Option<Actions> {
+        let (apps, parts): (Vec<String>, Vec<String>) = match id.strip_prefix("app/") {
+            Some(a) => (vec![a.to_string()], vec![]),
+            None => (vec![], vec![id.to_string()]),
+        };
+        self.queue("", &apps, &parts).jobs.into_iter().find(|j| j.id == id).map(|j| j.actions)
     }
 }
 
@@ -276,15 +286,24 @@ pub struct Job {
     pub waits: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// When its tries ran out (5.62), so it is tried again by itself later.
+    #[serde(default, skip_serializing_if = "is_zero64")]
+    pub failed_at: i64,
+    /// How many times it has been brought back by itself since.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rounds: u32,
 }
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
+fn is_zero64(n: &i64) -> bool {
+    *n == 0
+}
 
 impl Job {
     pub fn new(id: &str, name: &str, actions: Actions) -> Job {
-        Job { id: id.into(), name: name.into(), actions, done: false, attempts: 0, waits: 0, error: None }
+        Job { id: id.into(), name: name.into(), actions, done: false, attempts: 0, waits: 0, error: None, failed_at: 0, rounds: 0 }
     }
 }
 
@@ -292,6 +311,10 @@ impl Job {
 pub struct Queue {
     pub user: String,
     pub jobs: Vec<Job>,
+    /// The DiscoveryOS build that last worked on the list (5.62): a newer
+    /// build tries what failed once more, with its own fixes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub build: String,
 }
 
 impl Queue {
@@ -327,6 +350,9 @@ impl Queue {
                     existing.attempts = 0;
                     existing.waits = 0;
                     existing.error = None;
+                    existing.failed_at = 0;
+                    existing.rounds = 0;
+                    existing.actions = j.actions;
                 }
                 Some(_) => {}
                 None => self.jobs.push(j),
@@ -338,6 +364,26 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Packages that Arch's own package list does not have (they are in the
+    /// AUR). pacman refuses a whole request that names one, so a single such
+    /// name made Android fail on every new computer from 5.27 to 5.58. The
+    /// names in the catalog are also checked against the real lists when the
+    /// source is pushed (tests/catalog-online.sh).
+    #[test]
+    fn no_job_asks_pacman_for_a_package_only_the_aur_has() {
+        const AUR_ONLY: [&str; 6] = ["bindfs", "system76-keyboard-configurator", "handy", "open-webui", "waydroid-script-git", "libhoudini"];
+        let c = Catalog::built_in();
+        let apps: Vec<String> = c.apps().map(|a| a.id.clone()).collect();
+        let parts: Vec<String> = c.extras.iter().flat_map(|e| e.parts.iter().map(move |p| format!("{}/{}", e.id, p.id))).collect();
+        for j in c.queue("pat", &apps, &parts).jobs {
+            for p in &j.actions.pacman {
+                assert!(!AUR_ONLY.contains(&p.as_str()), "{} asks pacman for {p}, which only the AUR has", j.id);
+            }
+            assert_eq!(c.actions_for(&j.id).as_ref(), Some(&j.actions), "{}", j.id);
+        }
+        assert!(c.actions_for("android/nothing").is_none());
+    }
 
     #[test]
     fn solaar_installs_as_a_regular_package() {

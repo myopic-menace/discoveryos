@@ -156,15 +156,60 @@ pub fn scrub_due(last: Option<&Scrub>, now: i64) -> bool {
     }
 }
 
+/// Where to start the read-through of the filesystem mounted at `at`.
+/// A check that also repairs must be started through a place that can be
+/// written to. DiscoveryOS keeps "/" itself read-only (the same filesystem
+/// stays writable at /home, /var and so on), and started there every check
+/// ended at once with "Read-only file system" (seen on a 5.55 desktop), so
+/// the drive was never checked. Gives another place the same filesystem is
+/// mounted writable, or `at` and true when there is none: then the check
+/// only reads (it still finds damage, it can't repair it).
+pub fn scrub_place(mountinfo: &str, at: &str) -> (String, bool) {
+    // "36 1 0:31 /@sys/5 / ro,relatime shared:1 - btrfs /dev/nvme0n1p2 rw,ssd"
+    let rows: Vec<(String, bool, String, String)> = mountinfo
+        .lines()
+        .filter_map(|l| {
+            let (left, right) = l.split_once(" - ")?;
+            let f: Vec<&str> = left.split_whitespace().collect();
+            let mut r = right.split_whitespace();
+            let (fstype, source, sb) = (r.next()?, r.next()?, r.next().unwrap_or(""));
+            let rw = |opts: &str| opts.split(',').any(|o| o == "rw");
+            Some((f.get(4)?.to_string(), rw(f.get(5)?) && rw(sb), fstype.to_string(), source.to_string()))
+        })
+        .collect();
+    // The last row for a place is the one in use.
+    let Some((_, writable, fstype, source)) = rows.iter().rev().find(|r| r.0 == at).cloned() else { return (at.to_string(), false) };
+    if writable {
+        return (at.to_string(), false);
+    }
+    let same = |r: &&(String, bool, String, String)| r.1 && r.2 == fstype && r.3 == source && !r.0.contains("\\");
+    for want in ["/home", "/var", "/root"] {
+        if rows.iter().any(|r| same(&r) && r.0 == want) {
+            return (want.to_string(), false);
+        }
+    }
+    match rows.iter().find(same) {
+        Some(r) => (r.0.clone(), false),
+        None => (at.to_string(), true),
+    }
+}
+
 /// Read everything on the system drive once and note the result.
 pub fn scrub(l: &Layout, at: &str) -> Result<Scrub> {
+    let (place, read_only) = scrub_place(&util::read_opt(std::path::Path::new("/proc/self/mountinfo")).unwrap_or_default(), at);
+    let at = place.as_str();
     // -B: wait for it; idle I/O so the desktop never notices. One that sleep
     // or a shutdown cut short is carried on from where it stopped (5.54;
     // exit code 2 says there is none to carry on with), so a big, slow drive
     // gets read through over several sittings instead of never.
     let mut run = util::run(&["btrfs", "scrub", "resume", "-B", "-c", "3", at])?;
     if run.code == 2 {
-        run = util::run(&["btrfs", "scrub", "start", "-B", "-c", "3", at])?;
+        let mut argv = vec!["btrfs", "scrub", "start", "-B", "-c", "3"];
+        if read_only {
+            argv.push("-r");
+        }
+        argv.push(at);
+        run = util::run(&argv)?;
     }
     let status = util::run(&["btrfs", "scrub", "status", "-R", at]).map(|o| o.out).unwrap_or_default();
     let mut s = parse_scrub(&status, util::now_unix());
@@ -196,6 +241,25 @@ pub fn scrub_check(s: &Scrub) -> Option<Check> {
 mod tests {
     use super::*;
     use crate::health::Level;
+
+    #[test]
+    fn the_drive_check_starts_where_the_drive_can_be_written() {
+        let mi = "36 1 0:31 /@sys/5 / ro,relatime shared:1 - btrfs /dev/nvme0n1p2 rw,ssd,subvol=/@sys/5\n\
+40 36 0:33 /@home /home rw,relatime shared:5 - btrfs /dev/nvme0n1p2 rw,ssd,subvol=/@home\n\
+41 36 0:34 /@var /var rw,relatime shared:6 - btrfs /dev/nvme0n1p2 rw,ssd\n\
+50 36 8:1 / /mnt/Films rw,relatime - ext4 /dev/sda1 rw\n\
+51 36 259:1 / /efi ro,relatime - vfat /dev/nvme0n1p1 rw\n";
+        assert_eq!(scrub_place(mi, "/"), ("/home".to_string(), false));
+        // "/" writable (the protection is off): started there as before.
+        assert_eq!(scrub_place(&mi.replace("/ ro,relatime shared:1", "/ rw,relatime shared:1"), "/"), ("/".to_string(), false));
+        // Nowhere to write: a check that only reads.
+        let only = mi.lines().next().unwrap();
+        assert_eq!(scrub_place(only, "/"), ("/".to_string(), true));
+        // Another drive's filesystem is never used for this one.
+        let other = format!("{only}\n50 36 0:40 / /mnt/x rw - btrfs /dev/sda1 rw\n");
+        assert_eq!(scrub_place(&other, "/"), ("/".to_string(), true));
+        assert_eq!(scrub_place("", "/"), ("/".to_string(), false));
+    }
 
     #[test]
     fn reads_an_nvme_drive() {

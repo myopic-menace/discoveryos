@@ -1,0 +1,29 @@
+# Asks Arch, the AUR, Flathub, Kiwix, F-Droid and GitHub whether everything
+# DiscoveryOS installs by name is still offered (tests/catalog-online.sh).
+# On each push that changes the catalog, and weekly, since names go away.
+name: Catalog check
+
+on:
+  push:
+    branches: [main]
+    paths: [data/catalog.json, tests/catalog-online.sh, .github/workflows/catalog.yml, iso/packages.x86_64]
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  names:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container: archlinux:latest
+    steps:
+      - name: Tools
+        run: pacman -Sy --noconfirm --needed git python curl
+      - uses: actions/checkout@v4
+      - name: Everything named can be downloaded
+        env:
+          CATALOG_REPORT_ONLY: "1"
+        run: bash tests/catalog-online.sh

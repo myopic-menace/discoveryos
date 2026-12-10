@@ -39,6 +39,7 @@ pub mod steam;
 pub mod undo;
 pub mod unlock;
 pub mod util;
+pub mod waydroid;
 pub mod zen;
 
 /// What `discovery help` prints. The helpers read it too, so their answers

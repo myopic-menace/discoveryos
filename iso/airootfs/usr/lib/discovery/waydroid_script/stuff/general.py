@@ -39,11 +39,20 @@ class General:
             with open(self.download_loc, "rb") as f:
                 bytes = f.read()
                 loc_md5 = hashlib.md5(bytes).hexdigest()
+        # DiscoveryOS (5.62): three goes, then stop. Upstream loops for as
+        # long as the checksum is wrong, so a network that answers with
+        # something else (a Wi-Fi sign-in page, an error page) kept this
+        # script, and the app set-up behind it, downloading for ever.
+        tries = 0
         while not os.path.isfile(self.download_loc) or loc_md5 != self.act_md5:
             if os.path.isfile(self.download_loc):
                 os.remove(self.download_loc)
                 Logger.warning(
                     "md5 mismatches, redownloading now ....")
+            if tries >= 3:
+                raise ValueError(
+                    "{} could not be downloaded: what arrived was not the expected file".format(self.dl_file_name))
+            tries += 1
             loc_md5 = download_file(self.dl_link, self.download_loc)
 
     def remove(self):

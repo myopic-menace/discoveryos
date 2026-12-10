@@ -2830,9 +2830,10 @@ fn notify(l: &Layout) -> Result<u8> {
                 "attention" => {
                     note_once(
                         &format!("setup-attention-{batch}-{}", s.failed.join("_").replace(' ', "")),
-                        "Some apps could not be installed",
-                        // Ground Control's Home lists them with a Try again button (5.42).
-                        &format!("{}. Open Ground Control and choose Try again.", s.failed.join(", ")),
+                        "Some apps are not set up yet",
+                        // They are tried again by themselves (5.62); Ground
+                        // Control's Home says why and has Try again.
+                        &format!("{}. They are tried again by themselves. Ground Control's Home page says more.", s.failed.join(", ")),
                     );
                     break;
                 }
@@ -3069,6 +3070,17 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     // it, and the monthly read-through.
     let disks = discovery_core::careful::system_drives(&l.esp).disks;
     let smart = disks.first().map(|d| drivehealth::read_smart(d)).unwrap_or_default();
+    // A second drive that is in the computer but did not open at startup.
+    for (_, at, _) in drives_not_open() {
+        let name = at.rsplit('/').next().unwrap_or("").to_string();
+        out.push(
+            Check::problem(
+                format!("The drive \"{name}\" is in the computer but could not be opened"),
+                "Its folder is empty until it opens; the files on it are untouched. This happens when a drive was not shut down cleanly, most often one that Windows used last. The fix checks the drive and opens it.",
+            )
+            .with_fix("drive-open"),
+        );
+    }
     let smart_line = drivehealth::smart_check(&smart);
     if let Some(c) = &smart_line {
         // Say it once when the drive starts failing, not only in the list.
@@ -3196,7 +3208,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
         out.push(if bad > 0 {
             Check::problem(
                 if bad == 1 { "1 app could not be set up".to_string() } else { format!("{bad} apps could not be set up") },
-                "Ground Control's Home page lists them. Try again usually finishes them.",
+                "Ground Control's Home page lists them and says why. They are tried again by themselves; Try again does it now.",
             )
             .with_fix("apps")
         } else if done < q.jobs.len() {
@@ -3340,6 +3352,7 @@ fn fix_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             ("steam-twice", undo) => fix_steam_twice(undo)?,
             ("app-store", _) => fix_app_store(l)?,
             ("apps", _) => fix_apps(l)?,
+            ("drive-open", _) => fix_drive_open()?,
             ("android-store", _) => fix_android_store()?,
             ("sleep", undo) => fix_sleep(undo)?,
             _ => 2,
@@ -3606,8 +3619,16 @@ fn android_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 if list.iter().any(|s| s.user == user && android::name_in_android(&s.path) == name) {
                     bail!("another folder called {name} is already shared. Stop sharing that one first, or rename one of them");
                 }
-                if !util::have("bindfs") && discovery_core::pkg::run_tty(&["pacman", "-S", "--needed", "--noconfirm", "bindfs"])? != 0 {
-                    bail!("bindfs, which shares the folder, could not be installed (is the computer online?)");
+                // The helper that shares a folder (bindfs) is not among the
+                // system's own packages: it is built from the AUR the first
+                // time a folder is shared (5.62; until then it was asked for
+                // with pacman, which never has it).
+                if !util::have("bindfs") {
+                    println!("Getting the folder-sharing helper (once; a few minutes, needs the internet)");
+                    if let Err(e) = setup::aur_host("bindfs") {
+                        util::log(&format!("bindfs: {e}"));
+                        bail!("the folder-sharing helper could not be set up just now (is the computer online?). Nothing was changed; try again later");
+                    }
                 }
                 let sh = android::Share { user: user.clone(), path: abs.clone() };
                 android::mount(&sh)?;
@@ -3896,6 +3917,56 @@ fn fix_apps(l: &Layout) -> Result<u8> {
         start_setup();
     }
     println!("{}", if n == 0 { "Nothing had failed. Apps still waiting carry on in the background.".to_string() } else { format!("Trying {n} again in the background. Ground Control shows how it is going.") });
+    Ok(0)
+}
+
+/// Drives DiscoveryOS opens at startup that are plugged in but not open.
+fn drives_not_open() -> Vec<(String, String, String)> {
+    let tab = util::read_opt(Path::new("/etc/fstab")).unwrap_or_default();
+    discovery_core::drives::not_open(&tab, &|uuid| Path::new("/dev/disk/by-uuid").join(uuid).exists(), &|at| util::run(&["mountpoint", "-q", at]).map(|o| o.code == 0).unwrap_or(true))
+}
+
+/// Open a second drive that did not open at startup (5.62). First simply
+/// tried again; then the drive's own check is run in its careful mode (it
+/// only clears the "in use" mark Windows leaves, or replays an unfinished
+/// write, and never deletes files), and it is tried once more.
+fn fix_drive_open() -> Result<u8> {
+    let list = drives_not_open();
+    if list.is_empty() {
+        println!("Every drive is open. Nothing to do.");
+        return Ok(0);
+    }
+    let mut left = 0;
+    for (uuid, at, kind) in list {
+        let name = at.rsplit('/').next().unwrap_or("").to_string();
+        let dev = format!("/dev/disk/by-uuid/{uuid}");
+        let _ = std::fs::create_dir_all(&at);
+        let open = |at: &str| util::run(&["mount", at]).map(|o| o.code == 0).unwrap_or(false);
+        if !open(&at) {
+            println!("Checking the drive \"{name}\"");
+            match kind.as_str() {
+                "ntfs3" | "ntfs" => {
+                    let _ = util::run(&["ntfsfix", "-d", &dev]);
+                }
+                "ext4" => {
+                    let _ = util::run(&["e2fsck", "-p", &dev]);
+                }
+                "exfat" => {
+                    let _ = util::run(&["fsck.exfat", "-p", &dev]);
+                }
+                _ => {}
+            }
+            if !open(&at) {
+                left += 1;
+                eprintln!("The drive \"{name}\" still could not be opened.");
+                continue;
+            }
+        }
+        println!("The drive \"{name}\" is open again.");
+    }
+    if left > 0 {
+        bail!("a drive still could not be opened. Its files were not changed. If Windows used it last, it may need Windows to shut it down fully; otherwise the drive may be failing (Ground Control \u{203a} Get help)");
+    }
     Ok(0)
 }
 

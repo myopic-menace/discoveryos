@@ -360,7 +360,7 @@ mod tests {
         assert!(!apps_still_setting_up(&root), "no list: nothing to wait for");
         let zim = Job::new("library/wtop", "Wikipedia", Actions { run: vec!["zim:wikipedia/wikipedia_en_top_maxi".into()], ..Default::default() });
         let mut steam = Job::new("games/steam", "Steam", Actions { pacman: vec!["steam".into()], ..Default::default() });
-        let write = |jobs: Vec<Job>| std::fs::write(dir.join("setup-queue.json"), serde_json::to_string(&Queue { user: String::new(), jobs }).unwrap()).unwrap();
+        let write = |jobs: Vec<Job>| std::fs::write(dir.join("setup-queue.json"), serde_json::to_string(&Queue { user: String::new(), jobs, build: String::new() }).unwrap()).unwrap();
         write(vec![zim.clone(), steam.clone()]);
         assert!(apps_still_setting_up(&root));
         steam.done = true;

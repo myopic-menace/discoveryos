@@ -23,6 +23,7 @@ discovery-apparmor.service
 discovery-flathub.timer
 discovery-flatpak-update.timer
 discovery-setup.timer
+discovery-setup-retry.timer
 discovery-auto-update.timer
 scx_loader.service
 discovery-power.service
