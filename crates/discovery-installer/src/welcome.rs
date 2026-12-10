@@ -39,6 +39,7 @@ const REMOTE_HELP: &str = "com.rustdesk.RustDesk";
 const DISCOVERY: &str = "/usr/bin/discovery";
 const GUIDE: &str = "/usr/share/doc/discovery/guide.html";
 const RUN_IN_WINDOW: &str = "/usr/lib/discovery/bin/run-in-window";
+const OPEN_ASSISTANT: &str = "/usr/lib/discovery/bin/open-assistant";
 const WEEKLY_TIMER: &str = "discovery-auto-update.timer";
 
 /// The pages, in the side bar's order.
@@ -2226,7 +2227,12 @@ impl Welcome {
                     self.ai = Some(home().map(|h| discovery_core::ai::Settings::for_user(&h)).unwrap_or_default());
                 }
             }
-            Msg::AssistantOpen(cmd) => spawn("cosmic-term", &["-e", "bash", "-lc", &format!("{cmd}; exec bash")]),
+            // open-assistant finds tools in ~/.local/bin (a plain `bash -lc`
+            // didn't, 5.60) and sets Claude Code up first when it is missing.
+            Msg::AssistantOpen(cmd) => {
+                let name = ASSISTANTS.iter().find(|a| a.2 == cmd).map(|a| a.1).unwrap_or(cmd);
+                spawn("cosmic-term", &["-e", OPEN_ASSISTANT, name, cmd])
+            }
             Msg::AiOpen => spawn("xdg-open", &[&format!("http://localhost:{}", discovery_core::ai::WEBUI_PORT)]),
             Msg::KeyInput(k) => self.claude.key_input = k,
             Msg::KeyOpen(open) => {
@@ -3885,6 +3891,9 @@ impl Welcome {
             let Some(j) = self.jobs.iter().find(|j| j.id == part) else { continue };
             tools.push(if j.done {
                 list_row(name, format!("Opens in a terminal (or type {cmd} in one)."), Some(btn_q("Open", Some(Msg::AssistantOpen(cmd))).into()))
+            } else if cmd == "claude" {
+                // Open installs Claude Code itself when it isn't there yet.
+                list_row(name, "Not downloaded yet: Open sets it up first, in a minute or two.".to_string(), Some(btn_q("Open", Some(Msg::AssistantOpen(cmd))).into()))
             } else if j.failed {
                 list_row(name, format!("Could not be set up{}.", j.error.as_deref().map(|e| format!(": {}", discovery_core::setup::plain_error(e))).unwrap_or_default()), None)
             } else {

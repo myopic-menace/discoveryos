@@ -244,14 +244,16 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.59, December 10, 2026. Covers builds 5.59 (every app
-the installer can set up has its own Starlight and Nebula icon), 5.58
-(Steam games that all failed with "Compatibility tool failed" are put
-right by themselves, and Steam no longer leaves an icon on the desktop),
-5.57 (a long upgrade no longer asks for the password twice or gives up
-when nobody answers, its last lines stay last on the screen, and Zen
-keeps its Extensions button), 5.56 (ninth polish pass: an upgrade takes
-the place of an update that is waiting instead of asking for a restart
+<p><em>Version 5.60, December 10, 2026. Covers builds 5.60 (Claude
+Code's Open button in AI helpers works on every computer, and sets
+Claude Code up first when it is missing), 5.59 (every app the installer
+can set up has its own Starlight and Nebula icon), 5.58 (Steam games
+that all failed with "Compatibility tool failed" are put right by
+themselves, and Steam no longer leaves an icon on the desktop), 5.57 (a
+long upgrade no longer asks for the password twice or gives up when
+nobody answers, its last lines stay last on the screen, and Zen keeps
+its Extensions button), 5.56 (ninth polish pass: an upgrade takes the
+place of an update that is waiting instead of asking for a restart
 first, a weekly update cut short gets a second go the same day, a power
 cut during a package change no longer leaves the package manager locked,
 and DiscoveryOS's own logs stop growing), 5.55 (eighth polish pass:
@@ -652,6 +654,34 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-560">What's new in build 5.60</h2>
+<p>Claude Code opens from Ground Control on every computer. Nothing to
+set.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Open finds Claude Code</strong></td>
+<td><strong>AI helpers › Claude Code › Open</strong> could say
+<code>claude: command not found</code> even though Claude Code was
+installed, because its folder wasn't on the path the button used. It now
+is, for every login shell too</td>
+</tr>
+<tr class="even">
+<td><strong>Open sets it up when it's missing</strong></td>
+<td>If Claude Code's download hasn't finished, failed, or it was
+removed, <strong>Open</strong> installs it first in the same window,
+with a timer, then starts it. If it can't, it says why in plain words
+and saves the details in <strong>Downloads › discovery-reports</strong>
+(<a href="#77-local-ai">7.7</a>)</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-559">What's new in build 5.59</h2>
 <p>Every app you can pick in the installer, or later in Change your
 apps, now has its own icon in Starlight and Nebula. Nothing to set.</p>
@@ -2872,7 +2902,8 @@ switched on</td>
 <td><strong>Open your AI tools</strong></td>
 <td><strong>AI helpers</strong> shows Local AI as downloading until it's
 ready, then <strong>Open</strong>. Claude Code, Codex and Gemini CLI get
-an <strong>Open</strong> button that starts them in a terminal (<a
+an <strong>Open</strong> button that starts them in a terminal; Claude
+Code's sets itself up first if it's missing (<a
 href="#77-local-ai">7.7</a>)</td>
 </tr>
 <tr class="even">
@@ -5008,7 +5039,12 @@ assistants use case) run in a terminal. Once one is ready, <strong>AI
 helpers</strong> shows it with an <strong>Open</strong> button that
 starts it in a terminal, or type <code>claude</code>, <code>codex</code>
 or <code>gemini</code> in any terminal. Each asks you to sign in to its
-own account the first time.</p>
+own account the first time. Claude Code's <strong>Open</strong> works
+even before its download has finished, or if it was removed: it sets
+Claude Code up first in that terminal window (about 200 MB, a minute or
+two), showing how long it has been going. If it can't (no internet, for
+example) it says so in plain words, and what happened is saved in
+<strong>Downloads › discovery-reports</strong>.</p>
 <p>It can't see any of your files until you choose folders. Do that in
 <strong>Ground Control › AI helpers</strong> (under Local AI settings):
 open <strong>Local AI: folders and models</strong>, tick Documents,

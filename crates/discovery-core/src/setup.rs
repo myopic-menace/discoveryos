@@ -318,7 +318,9 @@ fn claude_code(q: &Queue) -> Result<()> {
             "-l",
             &q.user,
             "-c",
-            "set -o pipefail; curl -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 120 https://claude.ai/install.sh | bash",
+            // The lock is shared with AI helpers' Open (open-assistant), which
+            // installs it too when it is missing: one install at a time.
+            "set -o pipefail; s=\"${XDG_STATE_HOME:-$HOME/.local/state}/discovery\"; mkdir -p \"$s\"; exec 9>\"$s/claude-code.lock\"; flock 9; [ -x \"$HOME/.local/bin/claude\" ] || curl -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 120 https://claude.ai/install.sh | bash",
         ])
         .ctx("Claude Code could not be installed")?;
         if !home.join(".local/bin/claude").exists() {

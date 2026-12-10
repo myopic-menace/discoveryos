@@ -12,3 +12,5 @@ etc/pacman.d/hooks/zz-discovery-lock.hook
 etc/pacman.d/hooks/zzz-discovery-lock-startup.hook
 # 5.32: Steam full-screen at sign-in, only on a Steam Deck.
 etc/xdg/autostart/org.discoveryos.DeckSteam.desktop
+# 5.60: ~/.local/bin (Claude Code) on the path for login shells too.
+etc/profile.d/discovery.sh

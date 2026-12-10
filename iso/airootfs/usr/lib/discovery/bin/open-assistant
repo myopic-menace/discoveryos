@@ -1,0 +1,92 @@
+#!/bin/bash
+# DiscoveryOS (build 5.60): Ground Control › AI helpers › Open. Starts an
+# online assistant (claude, codex or gemini) in this terminal window, and the
+# terminal stays open afterwards for typing.
+#
+# Claude Code lives in ~/.local/bin, which only interactive shells add to the
+# command path, so it is added here. When Claude Code is missing (its set-up
+# was cut short, or it was removed), it is installed first the way Anthropic
+# recommends, with plain progress; what its installer printed goes to a log,
+# never on the screen.
+#   open-assistant NAME COMMAND
+name=${1:-Claude Code}
+cmd=${2:-claude}
+
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac
+export PATH
+
+state=${XDG_STATE_HOME:-$HOME/.local/state}/discovery
+mkdir -p "$state"
+
+stay_open() {
+    # A terminal to keep using: the person's own shell, interactive.
+    exec bash
+}
+
+wait_enter() {
+    echo
+    read -r -p "Press Enter to close this window. " _
+    exit 1
+}
+
+# Where reports to send are kept (the same folder as discovery bug).
+reports_dir() {
+    local d
+    d=$(xdg-user-dir DOWNLOAD 2>/dev/null)
+    [ -n "$d" ] && [ "$d" != "$HOME" ] || d=$HOME/Downloads
+    echo "$d/discovery-reports"
+}
+
+install_claude() {
+    local log=$state/claude-code-install.log
+    echo "Setting up Claude Code. This is a download of about 200 MB and"
+    echo "usually takes a minute or two."
+    echo
+    # One install at a time: the first-start app set-up takes the same lock.
+    (
+        flock 9
+        [ -x "$HOME/.local/bin/claude" ] && exit 0
+        set -o pipefail
+        curl -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 120 \
+            https://claude.ai/install.sh | bash
+    ) 9>"$state/claude-code.lock" >"$log" 2>&1 &
+    local pid=$! secs=0
+    while kill -0 "$pid" 2>/dev/null; do
+        printf '\r  Downloading and installing... %d:%02d ' $((secs / 60)) $((secs % 60))
+        sleep 1
+        secs=$((secs + 1))
+    done
+    wait "$pid"
+    local status=$?
+    printf '\r%60s\r' ''
+    if [ "$status" -eq 0 ] && command -v claude >/dev/null 2>&1; then
+        echo "Claude Code is ready. The first time, it asks you to sign in to"
+        echo "your Claude account in the browser."
+        echo
+        return 0
+    fi
+    local keep
+    keep=$(reports_dir)
+    mkdir -p "$keep" && cp "$log" "$keep/claude-code-install-$(date +%Y-%m-%d-%H%M).log" 2>/dev/null
+    if ! curl -fsI --max-time 10 https://claude.ai >/dev/null 2>&1; then
+        echo "Claude Code could not be downloaded: this computer doesn't seem to"
+        echo "be online. Connect to the internet, then press Open again."
+    else
+        echo "Claude Code could not be set up right now. Press Open again in a"
+        echo "few minutes. What happened is saved in Downloads › discovery-reports."
+    fi
+    return 1
+}
+
+if ! command -v "$cmd" >/dev/null 2>&1; then
+    if [ "$cmd" = claude ]; then
+        install_claude || wait_enter
+    else
+        echo "$name isn't on this computer yet. Add it in Ground Control ›"
+        echo "Change your apps › AI assistants."
+        wait_enter
+    fi
+fi
+
+"$cmd"
+stay_open
