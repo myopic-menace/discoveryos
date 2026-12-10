@@ -117,25 +117,35 @@ pub fn places(homes: &[PathBuf]) -> Vec<(PathBuf, usize)> {
     out
 }
 
-/// Every Kiwix-named ZIM file in those places (no duplicates, links followed
-/// once). Hidden folders are skipped, apart from the Kiwix app's own.
+/// Every Kiwix-named ZIM file in those places, without duplicates. Revisit a
+/// directory only when another search path can reach deeper into it.
+/// Hidden folders are skipped, apart from the Kiwix app's own.
 pub fn find_in(places: &[(PathBuf, usize)]) -> Vec<Zim> {
-    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut visited = BTreeMap::new();
+    let mut seen_files = HashSet::new();
     let mut out = Vec::new();
     let mut budget = 40_000usize;
     for (root, depth) in places {
-        walk(root, *depth, &mut budget, &mut seen, &mut out);
+        walk(root, *depth, &mut budget, &mut visited, &mut seen_files, &mut out);
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     out
 }
 
-fn walk(dir: &Path, depth: usize, budget: &mut usize, seen: &mut HashSet<PathBuf>, out: &mut Vec<Zim>) {
+fn walk(
+    dir: &Path,
+    depth: usize,
+    budget: &mut usize,
+    visited: &mut BTreeMap<PathBuf, usize>,
+    seen_files: &mut HashSet<PathBuf>,
+    out: &mut Vec<Zim>,
+) {
     let Ok(real) = fs::canonicalize(dir) else { return };
-    if !seen.insert(real.clone()) {
+    if visited.get(&real).is_some_and(|&previous_depth| previous_depth >= depth) {
         return;
     }
     let Ok(rd) = fs::read_dir(&real) else { return };
+    visited.insert(real, depth);
     for e in rd.flatten() {
         if *budget == 0 {
             return;
@@ -146,11 +156,12 @@ fn walk(dir: &Path, depth: usize, budget: &mut usize, seen: &mut HashSet<PathBuf
         let Ok(meta) = fs::metadata(&p) else { continue };
         if meta.is_dir() {
             if depth > 1 && !(name.starts_with('.') || name == "lost+found" || name == "node_modules") {
-                walk(&p, depth - 1, budget, seen, out);
+                walk(&p, depth - 1, budget, visited, seen_files, out);
             }
-        } else if let Some((prefix, date)) = parse_name(&name) {
+        } else if meta.is_file() {
+            let Some((prefix, date)) = parse_name(&name) else { continue };
             let Ok(rp) = fs::canonicalize(&p) else { continue };
-            if seen.insert(rp.clone()) {
+            if seen_files.insert(rp.clone()) {
                 out.push(Zim { path: rp, prefix, date });
             }
         }
@@ -1227,6 +1238,25 @@ mod tests {
         let names: Vec<String> = found.iter().map(|z| z.path.file_name().unwrap().to_string_lossy().to_string()).collect();
         assert_eq!(names, vec!["gutenberg_en_all_2023-08.zim", "wikipedia_en_all_maxi_2024-01.zim"]);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_shallow_search_does_not_hide_books_from_a_deeper_search() {
+        let d = scratch("overlap");
+        let drive = d.join("drive");
+        let link = d.join("download-link");
+        let top = drive.join("gutenberg_en_all_2023-08.zim");
+        let nested = drive.join("Books/wikipedia_en_all_maxi_2024-01.zim");
+        fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        fs::write(&top, b"first book").unwrap();
+        fs::write(&nested, b"second book").unwrap();
+        std::os::unix::fs::symlink(&drive, &link).unwrap();
+
+        for roots in [[(link.clone(), 1), (drive.clone(), 3)], [(drive, 3), (link, 1)]] {
+            let found: Vec<PathBuf> = find_in(&roots).into_iter().map(|z| z.path).collect();
+            assert_eq!(found, [nested.clone(), top.clone()]);
+        }
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
