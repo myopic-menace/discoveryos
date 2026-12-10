@@ -1,6 +1,15 @@
 {
-  "version": "5.62",
+  "version": "5.63",
   "history": [
+    {
+      "version": "5.63",
+      "date": "2026-12-10",
+      "changes": [
+        "Your offline library keeps itself up to date: when a newer edition of a Kiwix file comes out (Wikipedia, iFixit, Gutenberg and the rest, on any drive), it downloads beside the old one over Wi-Fi, is checked, and takes its place when Kiwix is closed. You only hear about it when a drive needs more room",
+        "Local AI can look things up in your offline library: the Offline library tool in its chat page searches your Kiwix files on this computer and answers from the pages, naming them, with links that open them. It works without internet",
+        "discovery library lists your offline copies and any newer edition on the way; discovery library update looks now"
+      ]
+    },
     {
       "version": "5.62",
       "date": "2026-12-10",

@@ -1,0 +1,10 @@
+[Unit]
+Description=DiscoveryOS: look for newer editions of the offline library each day
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=3h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

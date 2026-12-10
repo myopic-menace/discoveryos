@@ -25,6 +25,7 @@ pub mod names;
 pub mod online;
 pub mod perms;
 pub mod layout;
+pub mod library;
 pub mod pkg;
 pub mod policy;
 pub mod progress;
@@ -130,6 +131,8 @@ Extras:
   discovery power                Battery, power profile, screen, memory and the busiest programs
   discovery deck-steam on|off    On a Steam Deck: Steam opens full-screen (Big Picture) when you sign in
   discovery drives               Other drives inside the computer; 'discovery drives open NAME' opens one at every startup
+  discovery library              Your offline library (Kiwix files): editions, and newer ones on the way
+  discovery library update       Look for newer editions now (they also come by themselves, over Wi-Fi)
   discovery about                The build of DiscoveryOS and what is new in it
   discovery about --all          What changed in every build
 ";

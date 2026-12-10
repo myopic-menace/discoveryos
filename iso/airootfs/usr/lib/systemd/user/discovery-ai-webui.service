@@ -1,7 +1,7 @@
 [Unit]
 Description=DiscoveryOS: local AI chat page (Open WebUI)
-After=discovery-ai-files.service
-Wants=discovery-ai-files.service
+After=discovery-ai-files.service discovery-ai-library.service
+Wants=discovery-ai-files.service discovery-ai-library.service
 ConditionPathExists=/var/lib/discovery-ai/bin/open-webui
 
 [Service]

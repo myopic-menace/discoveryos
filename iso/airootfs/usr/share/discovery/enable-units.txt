@@ -35,3 +35,4 @@ discovery-settings-copy.service
 discovery-space.timer
 discovery-scrub.timer
 discovery-backup.timer
+discovery-library-update.timer

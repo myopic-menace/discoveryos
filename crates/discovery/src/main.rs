@@ -71,6 +71,7 @@ fn run(args: &[String]) -> Result<u8> {
         }),
         "power" | "battery" => power_report(),
         "drives" => drives_cmd(args, rest),
+        "library" => library_cmd(args, rest),
         // Yours, not the system's: whether Steam opens full-screen at sign-in on a Steam Deck.
         "deck-steam" => {
             let file = home_dir()?.join(".config/discovery/deck-steam");
@@ -293,6 +294,12 @@ fn run(args: &[String]) -> Result<u8> {
             discovery_core::ai::prepare(&home_dir()?)?;
             Ok(0)
         }
+        "ai-library" => {
+            let home = home_dir()?;
+            let token = discovery_core::ai::prepare(&home)?;
+            discovery_core::library::serve(&home, &token)?;
+            Ok(0)
+        }
         "ai-files" => {
             let home = home_dir()?;
             let token = discovery_core::ai::prepare(&home)?;
@@ -453,6 +460,65 @@ mod command_words {
 
 /// `discovery drives`: other drives of files inside the computer, opened in
 /// the home folder at startup. `open NAME` / `close NAME` switch one.
+/// The offline library (Kiwix files): what there is, and newer editions.
+fn library_cmd(args: &[String], rest: &[String]) -> Result<u8> {
+    use discovery_core::library;
+    match rest.first().map(|s| s.as_str()) {
+        None | Some("list") => {
+            let zims = library::newest_only(&library::find_all());
+            if zims.is_empty() {
+                println!("No offline copies (Kiwix .zim files) were found in Kiwix, Downloads or on other drives.");
+                return Ok(0);
+            }
+            let st = library::State::load(Path::new(library::STATE));
+            for z in &zims {
+                let size = std::fs::metadata(&z.path).map(|m| util::human_size(m.len())).unwrap_or_default();
+                println!("{:<20} edition {}  {:>8}  {}", library::friendly(&z.prefix), z.date, size, z.path.display());
+                if let Some(rd) = z.path.parent().and_then(|d| std::fs::read_dir(d).ok()) {
+                    for e in rd.flatten() {
+                        let n = e.file_name().to_string_lossy().to_string();
+                        if n.starts_with(&format!("{}_", z.prefix)) && n.ends_with(".zim.part") {
+                            let have = e.metadata().map(|m| util::human_size(m.len())).unwrap_or_default();
+                            println!("{:<20} newer edition downloading: {have} so far", "");
+                        }
+                    }
+                }
+            }
+            for new in st.replace.values() {
+                println!("Ready, and swapped in once Kiwix is closed: {new}");
+            }
+            if st.last_check > 0 {
+                println!("Last looked for newer editions: {}", util::fmt_time(st.last_check, "%-d %b %Y %H:%M", true));
+            }
+            let ai = library::ai_ready(zims.len());
+            println!("Local AI can look things up in them: {}", if ai { "yes (the Offline library tool in the chat page)" } else { "no (needs Local AI)" });
+            Ok(0)
+        }
+        Some("update") => as_root(args, || {
+            let _lock = Lock::take(Path::new("/run/discovery/library.lock"))?;
+            let quiet = rest.iter().any(|a| a == "--background");
+            let r = library::update(Path::new(library::STATE), true)?;
+            if !quiet {
+                println!("Offline copies looked at: {}", r.checked);
+                for f in &r.replaced {
+                    println!("Updated: {f}");
+                }
+                for f in &r.waiting {
+                    println!("Ready, swapped in once Kiwix is closed: {f}");
+                }
+                for p in &r.problems {
+                    println!("Not yet: {p}");
+                }
+                if r.newer.is_empty() && r.replaced.is_empty() {
+                    println!("Everything is the newest edition (or this computer is on a phone hotspot; see 'discovery hotspot-updates').");
+                }
+            }
+            Ok(0)
+        }),
+        Some(other) => bail!("'{other}' is not a library command: 'discovery library' lists, 'discovery library update' looks for newer editions now"),
+    }
+}
+
 fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
     use discovery_core::drives;
     let tab = std::fs::read_to_string("/etc/fstab").unwrap_or_default();
@@ -5379,6 +5445,10 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             }
             let running = util::run(&["systemctl", "--user", "is-active", units[1]]).map(|o| o.out.trim() == "active").unwrap_or(false);
             println!("Local AI is {}.", if running { format!("running. Open it from your apps, or at http://localhost:{}", ai::WEBUI_PORT) } else { "installed but not running. Start it with: discovery ai on".to_string() });
+            let zims = discovery_core::library::newest_only(&discovery_core::library::find_in(&discovery_core::library::ai_places(&home))).len();
+            if discovery_core::library::ai_ready(zims) {
+                println!("It can look things up in your offline library ({zims} Kiwix files): the Offline library tool in the chat page.");
+            }
             if !s.files {
                 println!("The assistant has no access to your files.");
             } else {
@@ -5397,7 +5467,7 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 bail!("the Local AI extra is not installed");
             }
             let verb = if word == "on" { "enable" } else { "disable" };
-            util::run_ok(&["systemctl", "--user", verb, "--now", units[0], units[1]])?;
+            util::run_ok(&["systemctl", "--user", verb, "--now", units[0], units[1], "discovery-ai-library.service"])?;
             println!("{}", if word == "on" { format!("Local AI is starting. It takes a minute the first time; then open http://localhost:{}", ai::WEBUI_PORT) } else { "Local AI is stopped for your account.".to_string() });
             Ok(0)
         }

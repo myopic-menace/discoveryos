@@ -244,35 +244,36 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.62, December 10, 2026. Covers builds 5.62 (a new
-computer sets itself up without help: Android apps install again, what
-couldn't be set up is tried again by itself, Local AI finishes its
-answers, the monthly drive check runs), 5.61 (27 app icons redrawn as
-free shapes, with no tile behind them), 5.60 (Claude Code's Open button
-in AI helpers works on every computer, and sets Claude Code up first
-when it is missing), 5.59 (every app the installer can set up has its
-own Starlight and Nebula icon), 5.58 (Steam games that all failed with
-"Compatibility tool failed" are put right by themselves, and Steam no
-longer leaves an icon on the desktop), 5.57 (a long upgrade no longer
-asks for the password twice or gives up when nobody answers, its last
-lines stay last on the screen, and Zen keeps its Extensions button),
-5.56 (ninth polish pass: an upgrade takes the place of an update that is
-waiting instead of asking for a restart first, a weekly update cut short
-gets a second go the same day, a power cut during a package change no
-longer leaves the package manager locked, and DiscoveryOS's own logs
-stop growing), 5.55 (eighth polish pass: coming back after time away no
-longer clears the earlier copies of your files, a desktop that lost
-power while asleep is not told it hung, Local AI finds your folders
-under their translated names), 5.54 (seventh polish pass: computers set
-up in a language other than English now wait their turn, see that they
-are offline and show update progress as English ones do; the last
-downloads without a time limit got one), 5.53 (sixth polish pass: false
-alarms taken out of the health check, and Android's big download can no
-longer hold up app set-up for good), 5.52 (fifth polish pass: backup
-notes that came back every hour or were plain wrong, set-up that a
-stalled connection could hold up), 5.51 (fourth polish pass: less work
-after every wake from sleep), 5.50 (third polish pass: a download that
-drops or stalls carries on from where it stopped, for upgrades, the
+<p><em>Version 5.63, December 10, 2026. Covers builds 5.63 (the offline
+library keeps itself up to date, and Local AI can look things up in it),
+5.62 (a new computer sets itself up without help: Android apps install
+again, what couldn't be set up is tried again by itself, Local AI
+finishes its answers, the monthly drive check runs), 5.61 (27 app icons
+redrawn as free shapes, with no tile behind them), 5.60 (Claude Code's
+Open button in AI helpers works on every computer, and sets Claude Code
+up first when it is missing), 5.59 (every app the installer can set up
+has its own Starlight and Nebula icon), 5.58 (Steam games that all
+failed with "Compatibility tool failed" are put right by themselves, and
+Steam no longer leaves an icon on the desktop), 5.57 (a long upgrade no
+longer asks for the password twice or gives up when nobody answers, its
+last lines stay last on the screen, and Zen keeps its Extensions
+button), 5.56 (ninth polish pass: an upgrade takes the place of an
+update that is waiting instead of asking for a restart first, a weekly
+update cut short gets a second go the same day, a power cut during a
+package change no longer leaves the package manager locked, and
+DiscoveryOS's own logs stop growing), 5.55 (eighth polish pass: coming
+back after time away no longer clears the earlier copies of your files,
+a desktop that lost power while asleep is not told it hung, Local AI
+finds your folders under their translated names), 5.54 (seventh polish
+pass: computers set up in a language other than English now wait their
+turn, see that they are offline and show update progress as English ones
+do; the last downloads without a time limit got one), 5.53 (sixth polish
+pass: false alarms taken out of the health check, and Android's big
+download can no longer hold up app set-up for good), 5.52 (fifth polish
+pass: backup notes that came back every hour or were plain wrong, set-up
+that a stalled connection could hold up), 5.51 (fourth polish pass: less
+work after every wake from sleep), 5.50 (third polish pass: a download
+that drops or stalls carries on from where it stopped, for upgrades, the
 offline library, Dictation and the Android app stores; reports to send
 land in one folder; small faults in Report a bug, Android and app
 permissions removed), 5.49 (second polish pass: a backup that was cut
@@ -658,6 +659,51 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-563">What's new in build 5.63</h2>
+<p>Your offline library looks after itself, and Local AI can read it.
+Nothing to set.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Newer editions by themselves</strong></td>
+<td>Once a day DiscoveryOS looks for a newer edition of every Kiwix file
+it finds: in your <strong>Kiwix</strong> and <strong>Downloads</strong>
+folders, in the Kiwix app's own folder, and on other drives (under
+<code>/mnt</code>, <code>/media</code>). A newer one downloads beside
+the old one and carries on where it stopped. It waits while you're on a
+phone hotspot (unless <strong>Also over a phone hotspot</strong> is on
+in Ground Control › Updates), and only starts when the drive keeps 20 GB
+free. Every Kiwix file carries its own checksum, so the download is
+checked against it, then takes the old one's place the next time Kiwix
+is closed. Kiwix opens the new one as before</td>
+</tr>
+<tr class="even">
+<td><strong>Only when you're needed</strong></td>
+<td>The one message you can get: a newer edition needs more room on a
+drive. Everything else happens without a word.
+<code>discovery library</code> lists your offline copies and any
+download on the way; <code>discovery library update</code> looks
+now</td>
+</tr>
+<tr class="odd">
+<td><strong>Local AI looks things up</strong></td>
+<td>With Local AI set up, its chat page gets an <strong>Offline
+library</strong> tool. It searches your Kiwix files on this computer and
+answers from the best one or two pages, naming them, with a link that
+opens the page. It works without internet. It is switched on for every
+chat when every model you downloaded can use tools (Qwen 3, Llama 3.1
+and newer, Mistral and most new models); otherwise switch it on in a
+chat's <strong>+</strong> menu and pick such a model (<a
+href="#77-local-ai">7.7</a>)</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-562">What's new in build 5.62</h2>
 <p>A new computer sets itself up without help. Android apps install
 again, and anything that can't be set up at first is tried again by
@@ -5102,7 +5148,8 @@ User</strong>, <strong>iFixit</strong>, <strong>WikiMed</strong>, an
 <strong>English dictionary</strong> (Wordbook) and <strong>Project
 Gutenberg</strong> (about 70 GB). The newest copy of each is found when
 it downloads; a download that stops carries on where it left off. Open
-them from Kiwix</td>
+them from Kiwix. Newer editions come by themselves later, wherever you
+keep the files (build 5.63)</td>
 </tr>
 <tr class="even">
 <td><strong>Developer tools</strong></td>
@@ -5244,6 +5291,13 @@ Tools</strong>, add <code>http://127.0.0.1:8087</code>, choose
 <li><strong>If it may edit:</strong> the earlier contents of every file
 it changes are kept in <code>~/.local/share/discovery/ai-changes</code>.
 Reading only is the default.</li>
+<li><strong>Offline library:</strong> when there are Kiwix files on the
+computer (in your folders or on a drive inside it), the <strong>Offline
+library</strong> tool lets the model search them and read the pages,
+without internet (build 5.63). Files on USB drives are left out, so a
+USB drive can always be ejected. <code>discovery ai</code> says whether
+it's on. The small Kiwix server it uses is added by itself the first
+time both are there.</li>
 </ul>
 <table>
 <thead>
@@ -5258,26 +5312,31 @@ Reading only is the default.</li>
 <td>Show whether it's running and which folders are shared</td>
 </tr>
 <tr class="even">
+<td><code>discovery library</code></td>
+<td>Your offline library: each Kiwix file's edition, and newer ones on
+the way (<code>discovery library update</code> looks now)</td>
+</tr>
+<tr class="odd">
 <td><code>discovery ai on</code> / <code>off</code></td>
 <td>Start or stop the chat page for your account</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>discovery ai share Projects</code></td>
 <td>Share another folder</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>discovery ai unshare Music</code></td>
 <td>Stop sharing one</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>discovery ai never Documents/Private</code></td>
 <td>Keep a folder off limits</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><code>discovery ai edit on</code> / <code>off</code></td>
 <td>Allow changes, or reading only</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><code>discovery ai models /mnt/big/AI-models</code></td>
 <td>Keep models on another drive</td>
 </tr>

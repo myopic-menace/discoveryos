@@ -405,6 +405,12 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 fn serve_one(stream: TcpStream, g: &Guard, home: &Path, token: &str) {
+    serve_request(stream, token, &|| openapi(g.edit), &|path, body| handle(g, home, path, body));
+}
+
+/// One request to a local tool service: only from this computer, with the
+/// token, as JSON. Shared by "Your files" and the offline library (5.63).
+pub fn serve_request(stream: TcpStream, token: &str, spec: &dyn Fn() -> Value, answer: &dyn Fn(&str, &Value) -> (u16, Value)) {
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(15)));
     let mut reader = BufReader::new(&stream);
     let mut first = String::new();
@@ -450,7 +456,7 @@ fn serve_one(stream: TcpStream, g: &Guard, home: &Path, token: &str) {
         return respond(&stream, 403, &json!({ "error": "Only this computer may ask." }));
     }
     if method == "GET" && path == "/openapi.json" {
-        return respond(&stream, 200, &openapi(g.edit));
+        return respond(&stream, 200, &spec());
     }
     if !same(auth.strip_prefix("Bearer ").unwrap_or(""), token) {
         return respond(&stream, 401, &json!({ "error": "The secret token is missing or wrong." }));
@@ -459,8 +465,8 @@ fn serve_one(stream: TcpStream, g: &Guard, home: &Path, token: &str) {
         return respond(&stream, 404, &json!({ "error": "No such action." }));
     }
     let body: Value = if raw.is_empty() { json!({}) } else { serde_json::from_slice(&raw).unwrap_or(json!({})) };
-    let (status, answer) = handle(g, home, &path, &body);
-    respond(&stream, status, &answer);
+    let (status, reply) = answer(&path, &body);
+    respond(&stream, status, &reply);
 }
 
 /// Run the service until stopped.

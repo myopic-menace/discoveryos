@@ -1048,7 +1048,7 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
                 return Err("the chat page (Open WebUI) did not install properly".into());
             }
             // It runs for whoever is signed in, starting with their next sign-in.
-            step(&["systemctl", "--global", "enable", "discovery-ai-files.service", "discovery-ai-webui.service"])?;
+            step(&["systemctl", "--global", "enable", "discovery-ai-files.service", "discovery-ai-library.service", "discovery-ai-webui.service"])?;
             let entry = "[Desktop Entry]\nType=Application\nName=Local AI\nComment=Chat with AI models that run on this computer\nExec=xdg-open http://localhost:8080\nIcon=org.discoveryos.LocalAI\nCategories=Utility;\nKeywords=AI;chat;Ollama;assistant;\n";
             util::write_atomic(Path::new("/usr/local/share/applications/org.discoveryos.LocalAI.desktop"), entry.as_bytes(), 0o644)?;
             Ok(())

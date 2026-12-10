@@ -1,0 +1,18 @@
+[Unit]
+Description=DiscoveryOS: let the local AI look things up in your offline library
+# Started by the chat page. It waits quietly until Kiwix files and the small
+# Kiwix server are both there, and serves only this computer (127.0.0.1).
+ConditionPathExists=/var/lib/discovery-ai/bin/open-webui
+
+[Service]
+ExecStart=/usr/bin/discovery ai-library
+Restart=on-failure
+RestartSec=10
+RestartSteps=5
+RestartMaxDelaySec=10min
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

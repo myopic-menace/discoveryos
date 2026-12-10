@@ -1,0 +1,13 @@
+[Unit]
+Description=DiscoveryOS: newer editions of the offline library (Kiwix)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery library update --background
+# A new Wikipedia is 100 GB: it may take all day, and carries on next time
+# from where it stopped. Everything else on the computer comes first.
+TimeoutStartSec=infinity
+Nice=19
+IOSchedulingClass=idle
