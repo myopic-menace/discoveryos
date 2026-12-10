@@ -24,6 +24,4 @@ jobs:
         run: pacman -Sy --noconfirm --needed git python curl
       - uses: actions/checkout@v4
       - name: Everything named can be downloaded
-        env:
-          CATALOG_REPORT_ONLY: "1"
         run: bash tests/catalog-online.sh
