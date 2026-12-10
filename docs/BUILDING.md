@@ -78,6 +78,7 @@ If anything fails, these files say why:
     iso/                    archiso profile: packages, units, defaults, unlock screen
     assets/fonts/           Space Grotesk and Inter (SIL Open Font License)
     tools/make-art.py       draws the wallpaper and unlock-screen pictures
+    tools/make-mice.py      draws the mouse pictures of Mouse buttons (needs Chrome or Chromium)
     vendor/iced_graphics/   iced 0.13 with one crash fix from 0.14
     tests/                  see below
 
