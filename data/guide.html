@@ -244,7 +244,9 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.76, December 10, 2026. Covers builds 5.76 (on new
+<p><em>Version 5.77, December 10, 2026. Covers builds 5.77 (a second MX
+Master mouse gets your buttons by itself, and custom buttons come back
+by themselves when the mouse was asleep as Solaar started), 5.76 (on new
 installs, GNOME apps follow the COSMIC theme from the first sign-in),
 5.75 (typing a password in the terminal shows a dot for each letter; the
 terminal's progress screens are drawn in the desktop's colours, with a
@@ -680,6 +682,38 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-577">What's new in build 5.77</h2>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Your buttons on every MX mouse</strong></td>
+<td>Buttons set for one MX Master mouse used to stay with that mouse: an
+MX Master 4 connected later, for example on a Bolt receiver, did nothing
+special until its buttons were saved for it too. Now a newly met MX
+mouse gets the same buttons as your other one by itself, and a mouse
+whose buttons were never handed to Solaar is set up again within a few
+seconds (then every ten minutes if it is asleep or away). Change either
+mouse on its own in Ground Control › Settings › Mouse buttons</td>
+</tr>
+<tr class="even">
+<td><strong>Mouse buttons that stay set</strong></td>
+<td>The MX Master 4 (and 3) could lose its custom buttons when it was
+asleep at the moment Solaar started: at sign-in, after waking from
+sleep, or on a dock. Solaar then took it for a mouse without changeable
+buttons until it was started again (a Solaar bug). Discovery now notices
+and starts Solaar over by itself until the mouse is set up, usually as
+soon as you move it. Solaar is also started when it isn't running while
+your MX mouse has custom buttons, since the MX Master 4 keeps its
+buttons handed to Solaar and they do nothing without it</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-576">What's new in build 5.76</h2>
 <table>
 <thead>

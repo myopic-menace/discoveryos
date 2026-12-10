@@ -423,7 +423,19 @@ impl Conf {
 /// rules and keyd already do, for every mouse that is connected now.
 pub fn current(home: &Path, connected: &[Model]) -> Conf {
     let mut c = Conf::load(home).unwrap_or_else(|| import(home));
-    for m in connected {
+    // Also the MX mice Solaar has met: one on a Bolt receiver may never show
+    // up by name in the kernel's list, and was then left without its
+    // buttons (5.77). Only once some mouse has settings, so nothing changes
+    // for someone who never set any.
+    let mut all: Vec<Model> = connected.to_vec();
+    if !c.mice.is_empty() {
+        for m in solaar_known(home) {
+            if !all.contains(&m) {
+                all.push(m);
+            }
+        }
+    }
+    for m in &all {
         if !c.mice.contains_key(m) {
             // A mouse seen for the first time: the other MX mouse's buttons, when there is one.
             let twin = match m {
@@ -442,6 +454,95 @@ pub fn current(home: &Path, connected: &[Model]) -> Conf {
         }
     }
     c
+}
+
+// ------------------------------------------------- what Solaar has saved
+
+/// Solaar's own saved settings, with each device it has met.
+pub const SOLAAR_CONF: &str = ".config/solaar/config.yaml";
+
+/// One MX mouse in Solaar's config.yaml: which model, and what each button
+/// is set to there (HID++ control id -> 0 normal, 1 diverted, 2 gestures).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SolaarSaved {
+    pub mice: Vec<(Model, BTreeMap<u16, u8>)>,
+}
+
+/// The HID++ control id of each button Discovery can change.
+fn control_id(button: &str) -> Option<u16> {
+    Some(match button {
+        "middle" => 0x52,
+        "back" => 0x53,
+        "fwd" => 0x56,
+        "gesture" => 0xC3,
+        "shift" => 0xC4,
+        _ => return None,
+    })
+}
+
+pub fn parse_solaar_conf(text: &str) -> SolaarSaved {
+    let mut out = SolaarSaved::default();
+    // Devices are top-level list items ("- _NAME: ..."), their settings indented under them.
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    for line in text.lines() {
+        if line.starts_with("- ") {
+            blocks.push(vec![line.trim_start_matches("- ")]);
+        } else if line.starts_with("  ") {
+            if let Some(b) = blocks.last_mut() {
+                b.push(line.trim());
+            }
+        }
+    }
+    for b in blocks {
+        let get = |k: &str| b.iter().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().trim_matches(|c| c == '\'' || c == '"').to_string());
+        let by_id = get("_wpid:").and_then(|w| Model::from_product_id("046d", &w)).or_else(|| get("_modelId:").and_then(|m| m.get(..4).and_then(|p| Model::from_product_id("046d", p))));
+        let Some(m) = by_id.or_else(|| get("_NAME:").and_then(|n| Model::from_device_name(&n))).filter(|m| m.solaar()) else { continue };
+        let mut divert = BTreeMap::new();
+        if let Some(v) = get("divert-keys:") {
+            for kv in v.trim_matches(|c| c == '{' || c == '}').split(',') {
+                if let Some((k, v)) = kv.split_once(':') {
+                    if let (Ok(k), Ok(v)) = (k.trim().parse::<u16>(), v.trim().parse::<u8>()) {
+                        divert.insert(k, v);
+                    }
+                }
+            }
+        }
+        if !out.mice.iter().any(|(x, _)| *x == m) {
+            out.mice.push((m, divert));
+        }
+    }
+    out
+}
+
+fn solaar_saved(home: &Path) -> SolaarSaved {
+    util::read_opt(&home.join(SOLAAR_CONF)).map(|t| parse_solaar_conf(&t)).unwrap_or_default()
+}
+
+/// The MX mice Solaar has met on this account.
+pub fn solaar_known(home: &Path) -> Vec<Model> {
+    solaar_saved(home).mice.into_iter().map(|(m, _)| m).collect()
+}
+
+/// The MX mice whose buttons Solaar has saved differently from the settings
+/// (a mouse never set up, or set up while asleep). Buttons Solaar hasn't
+/// saved at all are left out: those it has never been able to read.
+pub fn not_set_up(c: &Conf, saved: &SolaarSaved) -> Vec<Model> {
+    saved
+        .mice
+        .iter()
+        .filter(|(m, divert)| {
+            c.mice.contains_key(m)
+                && m.buttons().iter().any(|b| {
+                    let want = match c.get(*m, b.id) {
+                        Action::Default => 0,
+                        Action::Gestures(_) => 2,
+                        _ => 1,
+                    };
+                    control_id(b.id).and_then(|id| divert.get(&id)).map(|have| *have != want).unwrap_or(false)
+                })
+        })
+        .map(|(m, _)| *m)
+        .collect()
 }
 
 // ---------------------------------------------------------------- finding mice
@@ -1144,6 +1245,144 @@ pub fn watch_bluetooth() -> Result<()> {
     crate::bail!("Bluetooth monitoring stopped")
 }
 
+// ------------------------------------------------ keeping Solaar ready (5.77)
+
+/// Whether any MX mouse button is set to do something other than normal:
+/// only then does Solaar need to be running and set up.
+pub fn needs_solaar(c: &Conf) -> bool {
+    [Model::Mx3, Model::Mx4].iter().any(|m| c.mice.get(m).map(|b| b.values().any(|a| *a != Action::Default)).unwrap_or(false))
+}
+
+/// The MX mouse Solaar could not set up because the mouse was asleep (or
+/// still waking) when Solaar first asked it about its buttons: Solaar then
+/// treats it as a mouse without changeable buttons until it is started over,
+/// and the buttons stay dead (Solaar 1.1.20, github.com/pwr-Solaar/Solaar/issues/3377;
+/// hit most by the MX Master 4 at sign-in, after sleep and after a dock).
+/// From the log Solaar keeps while it runs.
+pub fn missed_mx(log: &str) -> Option<Model> {
+    log.lines()
+        .filter(|l| l.contains("has no REPROG_CONTROLS"))
+        .find_map(|l| {
+            // "<Device(2,B042,MX Master 4,SERIAL)>": the name is "?" when the
+            // mouse was too sleepy to say it, so its id is looked at too.
+            let inner = l.split("<Device(").nth(1)?.split(")>").next()?;
+            let f: Vec<&str> = inner.split(',').map(str::trim).collect();
+            let by_name = f.get(2).and_then(|n| Model::from_device_name(n));
+            by_name.or_else(|| f.get(1).and_then(|id| Model::from_product_id("046d", id))).filter(|m| m.solaar())
+        })
+}
+
+/// The log of a running Solaar: it writes its warnings to a temporary file
+/// (/tmp/Solaar_...) that it keeps open, read here through the open file.
+fn solaar_log(pid: u32) -> Option<String> {
+    let rd = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
+    for e in rd.flatten() {
+        let Ok(target) = std::fs::read_link(e.path()) else { continue };
+        if target.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with("Solaar_")).unwrap_or(false) {
+            return std::fs::read(e.path()).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+        }
+    }
+    None
+}
+
+/// Solaar itself, running in the background: not a `solaar config` or
+/// `solaar show` that runs for a moment (Save in Ground Control runs those).
+fn solaar_app_pids() -> Vec<u32> {
+    const COMMANDS: [&str; 7] = ["show", "config", "probe", "pair", "unpair", "profiles", "rules"];
+    my_processes()
+        .into_iter()
+        .filter(|(_, c)| {
+            let w: Vec<&str> = c.split_whitespace().collect();
+            let Some(i) = w.iter().take(2).position(|x| x.ends_with("bin/solaar") || *x == "solaar") else { return false };
+            !w[i + 1..].iter().any(|x| COMMANDS.contains(x))
+        })
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// How long to wait before starting Solaar over again for a sleeping mouse:
+/// often at first (the mouse wakes as soon as it is touched), then less so.
+pub fn retry_wait(tries: u32) -> u64 {
+    match tries {
+        0..=5 => 20,
+        6..=15 => 60,
+        _ => 120,
+    }
+}
+
+/// Runs alongside `discovery mouse watch`: every few seconds, makes sure
+/// Solaar is running when an MX mouse has custom buttons and a Logitech
+/// mouse or receiver is connected (the MX Master 4 keeps its buttons
+/// diverted to Solaar, so without Solaar they do nothing), and starts it
+/// over when it missed a sleeping MX mouse. Never returns.
+pub fn keep_solaar_ready(home: PathBuf) {
+    let mut tries: u32 = 0;
+    let mut next = std::time::Instant::now();
+    let mut missing_since: Option<std::time::Instant> = None;
+    let mut last_apply: Option<std::time::Instant> = None;
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let wanted = Conf::load(&home).map(|c| needs_solaar(&c)).unwrap_or(false);
+        if !wanted || !solaar_installed() || !logitech_connected() || session_env().is_none() {
+            missing_since = None;
+            tries = 0;
+            continue;
+        }
+        let pids = solaar_app_pids();
+        if pids.is_empty() {
+            // Give a start that is under way (sign-in, a dock) time to finish.
+            let since = *missing_since.get_or_insert_with(std::time::Instant::now);
+            if since.elapsed().as_secs() >= 15 {
+                say("Solaar wasn't running, so the mouse buttons did nothing: starting it");
+                if let Err(e) = restart_solaar(true) {
+                    say(&e.0);
+                }
+                missing_since = None;
+            }
+            continue;
+        }
+        missing_since = None;
+        // A mouse that has no settings yet, or whose buttons Solaar has
+        // saved differently (it was never set up): the settings are saved
+        // with it and its buttons handed to Solaar (5.77). Again at most
+        // every ten minutes while it keeps failing (the mouse asleep or away).
+        let now_found = find();
+        let connected: Vec<Model> = now_found.mice.iter().map(|(m, _)| *m).collect();
+        let c = current(&home, &connected);
+        let saved = Conf::load(&home);
+        let behind = not_set_up(&c, &solaar_saved(&home));
+        if (saved.as_ref() != Some(&c) || !behind.is_empty()) && last_apply.map(|t| t.elapsed().as_secs() >= 600).unwrap_or(true) {
+            last_apply = Some(std::time::Instant::now());
+            let names: Vec<&str> = if behind.is_empty() { c.mice.keys().filter(|m| saved.as_ref().map(|s| !s.mice.contains_key(m)).unwrap_or(true)).map(|m| m.name()).collect() } else { behind.iter().map(|m| m.name()).collect() };
+            say(&format!("setting up the buttons of the {}", names.join(" and ")));
+            if saved.as_ref() != Some(&c) {
+                if let Err(e) = c.save(&home) {
+                    say(&e.0);
+                }
+            }
+            match apply_solaar(&home, &c, &now_found) {
+                Ok(m) => say(&m),
+                Err(e) => say(&e.0),
+            }
+            continue;
+        }
+        let missed = pids.iter().find_map(|p| solaar_log(*p).as_deref().and_then(missed_mx));
+        let Some(m) = missed else {
+            tries = 0;
+            continue;
+        };
+        if std::time::Instant::now() < next {
+            continue;
+        }
+        tries += 1;
+        next = std::time::Instant::now() + std::time::Duration::from_secs(retry_wait(tries));
+        say(&format!("the {} was asleep when Solaar started, so its buttons weren't set up: starting Solaar over (try {tries})", m.name()));
+        if let Err(e) = restart_solaar(false) {
+            say(&e.0);
+        }
+    }
+}
+
 /// Start Solaar over, hidden, so it finds every receiver and mouse afresh
 /// and uses the button rules again. With `only_if_missing`, only start it
 /// when it isn't running. Waits up to half a minute for the desktop (when
@@ -1290,6 +1529,76 @@ pub fn conf_path(home: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_sleeping_mx_mouse_missed_by_solaar_is_noticed() {
+        let log = "2026-12-10 08:01:02,123    ERROR [MainThread] logitech_receiver.hidpp20: Trying to read keys on device <Device(2,B042,MX Master 4,ABCD1234)> which has no REPROG_CONTROLS(_VX) support.\n";
+        assert_eq!(missed_mx(log), Some(Model::Mx4));
+        let mx3 = log.replace("B042,MX Master 4", "4082,MX Master3 Mac");
+        assert_eq!(missed_mx(&mx3), Some(Model::Mx3));
+        let kb = log.replace("B042,MX Master 4", "B35B,MX Keys");
+        assert_eq!(missed_mx(&kb), None, "another device that really has none");
+        let sleepy = log.replace("B042,MX Master 4", "B042,?");
+        assert_eq!(missed_mx(&sleepy), Some(Model::Mx4), "no name, known by its id");
+        assert_eq!(missed_mx("2026-12-10 08:01:02,123 WARNING [MainThread] solaar: MX Master 4: feature request failure\n"), None);
+        assert_eq!(retry_wait(1), 20);
+        assert_eq!(retry_wait(10), 60);
+        assert_eq!(retry_wait(40), 120);
+    }
+
+    const SOLAAR_CONF_SAMPLE: &str = "- 1.1.20
+- _NAME: Wireless Touch Keyboard K400 Plus
+  _absent: [hi-res-scroll, lowres-scroll-mode,
+    reprogrammable-keys]
+  _wpid: 404D
+  divert-keys: {1: 0, 2: 0, 3: 0}
+- _NAME: MX Master 3 Wireless Mouse
+  _absent: [hi-res-scroll, lowres-scroll-mode]
+  _modelId: B02340820000
+  divert-keys: {82: 1, 83: 1, 86: 1, 195: 1, 196: 1}
+  dpi: 1000
+- _NAME: MX Master 4
+  _modelId: B04200000000
+  _wpid: B042
+  divert-keys: {82: 0, 83: 0, 86: 0, 195: 0, 196: 0, 416: 0}
+  haptic-level: 60
+";
+
+    #[test]
+    fn an_mx_master_4_on_a_bolt_receiver_gets_the_mx_3s_buttons() {
+        let saved = parse_solaar_conf(SOLAAR_CONF_SAMPLE);
+        assert_eq!(saved.mice.iter().map(|(m, _)| *m).collect::<Vec<_>>(), vec![Model::Mx3, Model::Mx4]);
+        assert_eq!(saved.mice[1].1.get(&0xC3), Some(&0));
+        let d = std::env::temp_dir().join(format!("discovery-solaar-conf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(".config/solaar")).unwrap();
+        std::fs::create_dir_all(d.join(".config/discovery")).unwrap();
+        std::fs::write(d.join(SOLAAR_CONF), SOLAAR_CONF_SAMPLE).unwrap();
+        std::fs::write(d.join(CONF), "mx3.middle = dictate\nmx3.shift = keys Ctrl+Super+Up\nmx3.fwd = keys Shift+Insert\nmx3.back = keys Ctrl+Insert\nmx3.gesture = keys Enter\n").unwrap();
+        // The kernel lists no MX mouse (the MX 4's Bolt receiver gives it no device of its own).
+        let c = current(&d, &[]);
+        assert_eq!(c.get(Model::Mx4, "middle"), Action::Dictate);
+        assert_eq!(c.get(Model::Mx4, "gesture"), Action::Keys("Enter".into()));
+        assert_eq!(not_set_up(&c, &saved), vec![Model::Mx4], "the MX 3 is set up, the MX 4 isn't");
+        // Same buttons on both: one rule each, for any mouse.
+        assert!(!rules(&c).iter().any(|r| r.contains("Device")));
+        // Nothing saved yet: nothing is added.
+        std::fs::remove_file(d.join(CONF)).unwrap();
+        std::fs::remove_file(d.join(SOLAAR_CONF)).unwrap();
+        assert!(current(&d, &[]).mice.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn solaar_is_needed_only_for_changed_mx_buttons() {
+        let mut c = Conf::default();
+        c.add(Model::Mx4);
+        c.add(Model::Pebble);
+        c.set(Model::Pebble, "middle", Action::Dictate);
+        assert!(!needs_solaar(&c));
+        c.set(Model::Mx4, "back", Action::Keys("Ctrl+Insert".into()));
+        assert!(needs_solaar(&c));
+    }
+
     #[test]
     fn a_connected_logitech_device_is_seen_without_asking_anything() {
         let d = std::env::temp_dir().join(format!("discovery-hidraw-{}", std::process::id()));

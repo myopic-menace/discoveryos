@@ -1,8 +1,10 @@
 [Unit]
-Description=Discovery: start Solaar over when a Logitech mouse comes back over Bluetooth
+Description=Discovery: keep Solaar running and set up for custom mouse buttons
 Documentation=man:solaar(1)
 # A Bluetooth mouse switched to another computer and back keeps its input
 # device, so udev sees nothing; this watches Bluetooth itself (5.30).
+# From 5.77 it also starts Solaar when it isn't running, and starts it over
+# when an MX mouse was asleep as it started (its buttons are missed then).
 ConditionPathExists=/usr/bin/solaar
 ConditionPathExists=/usr/bin/gdbus
 

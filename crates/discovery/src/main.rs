@@ -5409,7 +5409,11 @@ fn mouse_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         }
         // Started at sign-in by discovery-mice-watch.service: starts Solaar
         // over when a Logitech mouse comes back over Bluetooth (5.30).
+        // From 5.77 it also keeps Solaar running and set up (a mouse that
+        // was asleep when Solaar started was otherwise missed).
         Some("watch") => {
+            let home = home_dir()?;
+            std::thread::spawn(move || mouse::keep_solaar_ready(home));
             mouse::watch_bluetooth()?;
             Ok(0)
         }

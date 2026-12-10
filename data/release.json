@@ -1,6 +1,15 @@
 {
-  "version": "5.76",
+  "version": "5.77",
   "history": [
+    {
+      "version": "5.77",
+      "date": "2026-12-10",
+      "changes": [
+        "Your mouse buttons reach every MX Master mouse: one connected later, such as an MX Master 4 on a Bolt receiver, gets the same buttons as your other MX mouse by itself, instead of doing nothing special until they were saved for it too",
+        "A mouse that was asleep when Solaar started (after signing in, waking from sleep or docking) no longer loses its custom buttons until the next restart: Discovery notices and sets it up again, usually as soon as you move it",
+        "Solaar is started again by itself if it isn't running while an MX mouse has custom buttons, since the MX Master 4 leaves those buttons to Solaar"
+      ]
+    },
     {
       "version": "5.76",
       "date": "2026-12-10",
