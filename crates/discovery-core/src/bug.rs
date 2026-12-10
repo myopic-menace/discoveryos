@@ -24,7 +24,7 @@ struct Topic {
 
 const TOPICS: &[Topic] = &[
     Topic { name: "Wi-Fi and network", words: &["wifi", "wi-fi", "internet", "network", "online", "offline", "hotspot", "vpn", "ethernet", "dns"], units: &["NetworkManager", "iwd", "wpa_supplicant", "systemd-resolved"], grep: &[] },
-    Topic { name: "Updates and upgrades", words: &["update", "upgrade", "rollback", "roll back", "version", "pacman", "package"], units: &["discovery-update", "discovery-finalize"], grep: &["discovery"] },
+    Topic { name: "Updates and upgrades", words: &["update", "upgrade", "rollback", "roll back", "version", "pacman", "package"], units: &["discovery-auto-update", "discovery-finalize", "discovery-cleanup", "discovery-flatpak-update"], grep: &["discovery"] },
     Topic { name: "Apps and the store", words: &["app", "flatpak", "store", "flathub", "zen", "browser", "steam"], units: &["flatpak-system-helper"], grep: &["flatpak"] },
     Topic { name: "Mouse, keyboard and touchpad", words: &["mouse", "keyboard", "touchpad", "trackpad", "button", "scroll", "cursor", "pebble", "mx master", "key"], units: &["keyd"], grep: &["input", "libinput", "hid", "logitech", "solaar"] },
     Topic { name: "Display and desktop", words: &["display", "screen", "monitor", "panel", "dock", "desktop", "wallpaper", "icon", "window", "flicker", "brightness", "cosmic"], units: &[], grep: &["cosmic", "amdgpu", "i915", "xe ", "drm", "hotplug", "connector", "plymouth"] },
@@ -80,8 +80,10 @@ impl Private {
         let mut p = Private { home: home.to_string_lossy().to_string(), ..Default::default() };
         p.user = home.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
         p.host = util::read_opt(Path::new("/etc/hostname")).map(|s| s.trim().to_string()).unwrap_or_default();
-        if let Ok(o) = util::run(&["nmcli", "-t", "-f", "NAME", "connection", "show"]) {
-            p.wifi = o.out.lines().map(|l| l.replace("\\:", ":").trim().to_string()).filter(|n| n.len() >= 3).collect();
+        // Wi-Fi networks only: "Wired connection 1" and the like say
+        // nothing about where the person is, and are useful in a report.
+        if let Ok(o) = util::run(&["nmcli", "-t", "-f", "TYPE,NAME", "connection", "show"]) {
+            p.wifi = wifi_names(&o.out);
         }
         for f in ["product_serial", "board_serial", "chassis_serial", "product_uuid"] {
             if let Some(s) = util::read_opt(&Path::new("/sys/class/dmi/id").join(f)) {
@@ -98,8 +100,27 @@ impl Private {
     }
 }
 
+/// The Wi-Fi names in `nmcli -t -f TYPE,NAME connection show`.
+fn wifi_names(out: &str) -> Vec<String> {
+    out.lines()
+        .filter_map(|l| l.strip_prefix("802-11-wireless:"))
+        .map(|n| n.replace("\\:", ":").replace("\\\\", "\\").trim().to_string())
+        .filter(|n| n.len() >= 3)
+        .collect()
+}
+
 /// Swap personal details for placeholders. Runs on the laptop, before any AI sees the text.
 pub fn clean(text: &str, p: &Private) -> String {
+    clean_as(text, p, true)
+}
+
+/// The person's own sentence: cleaned the same way, except that the word
+/// after "password" stays ("my password prompt freezes" is not a password).
+pub fn clean_sentence(text: &str, p: &Private) -> String {
+    clean_as(text, p, false)
+}
+
+fn clean_as(text: &str, p: &Private, logs: bool) -> String {
     let mut t = text.to_string();
     if p.home.len() > 1 {
         t = t.replace(&p.home, "~");
@@ -111,9 +132,12 @@ pub fn clean(text: &str, p: &Private) -> String {
     }
     names.sort_by_key(|(w, _)| std::cmp::Reverse(w.len()));
     for (w, with) in names {
-        if !w.is_empty() {
-            t = t.replace(w, with);
+        if w.is_empty() {
+            continue;
         }
+        // A short Wi-Fi name ("Home") only as a whole word, so it does not
+        // eat into other words of the log.
+        t = if with == "[wifi-name]" && w.len() < 5 { replace_word(&t, w, with) } else { t.replace(w, with) };
     }
     if p.host.len() >= 2 {
         t = replace_word(&t, &p.host, "[computer]");
@@ -122,23 +146,38 @@ pub fn clean(text: &str, p: &Private) -> String {
     if p.user.len() >= 2 {
         t = replace_word(&t, &p.user, "[user]");
     }
-    t.lines().map(|l| clean_line(&hide_secrets(l))).collect::<Vec<_>>().join("\n")
+    t.lines().map(|l| clean_line(&hide(l, logs))).collect::<Vec<_>>().join("\n")
 }
 
 /// Keys and passwords that show up in commands and logs: API keys
 /// (sk-...), "Bearer ..." tokens, and whatever follows password= / token= /
 /// "password " and the like.
 pub fn hide_secrets(line: &str) -> String {
+    hide(line, true)
+}
+
+fn hide(line: &str, after_bare_words: bool) -> String {
     // ASCII only: to_lowercase() can change how long a letter is ("İ", "K"),
     // and the places found in it are used on the line itself.
     let lower = line.to_ascii_lowercase();
     let mut cut: Vec<(usize, usize)> = Vec::new();
     let end_of = |from: usize| line[from..].find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == '&' || c == ';').map(|i| from + i).unwrap_or(line.len());
     for key in ["password=", "passwd=", "passphrase=", "token=", "secret=", "api_key=", "api-key=", "apikey=", "password ", "passphrase ", "bearer ", "x-api-key: ", "authorization: "] {
+        if !after_bare_words && (key == "password " || key == "passphrase ") {
+            continue;
+        }
         let mut at = 0;
         while let Some(i) = lower[at..].find(key) {
-            let start = at + i + key.len();
-            let end = end_of(start);
+            let mut start = at + i + key.len();
+            // password="two words": everything up to the closing quote.
+            let quote = if key.ends_with('=') { line[start..].chars().next().filter(|c| *c == '"' || *c == '\'') } else { None };
+            let end = match quote {
+                Some(q) => {
+                    start += 1;
+                    line[start..].find(q).map(|j| start + j).unwrap_or(line.len())
+                }
+                None => end_of(start),
+            };
             if end > start {
                 cut.push((start, end));
             }
@@ -227,6 +266,14 @@ fn clean_token(w: &str) -> String {
     } else {
         None
     };
+    // An address with a port (192.168.1.20:8080): the port stays.
+    if replaced.is_none() {
+        if let Some((ip, port)) = core.rsplit_once(':') {
+            if is_ipv4(ip) && !port.is_empty() && port.len() <= 5 && port.chars().all(|c| c.is_ascii_digit()) && !ip.starts_with("127.") && ip != "0.0.0.0" {
+                return format!("{head}[ip]:{port}{tail}");
+            }
+        }
+    }
     match replaced {
         Some(r) => format!("{head}{r}{tail}"),
         None => w.to_string(),
@@ -397,6 +444,8 @@ pub struct Made {
     pub number: u32,
     pub path: PathBuf,
     pub copy: PathBuf,
+    /// The screenshot's copies, beside the report and beside its copy.
+    pub shots: Vec<PathBuf>,
     pub text: String,
     /// "Claude Sonnet 5.5", "Local AI (...)" or "" without an AI.
     pub by: String,
@@ -411,7 +460,7 @@ pub fn make(home: &Path, sentence: &str, last: Option<(String, String)>, use_ai:
         crate::bail!("say what went wrong in a sentence");
     }
     let private = Private::find(home);
-    let sentence_clean = clean(sentence, &private);
+    let sentence_clean = clean_sentence(sentence, &private);
     let sections: Vec<Section> = gather(home, sentence, last)
         .into_iter()
         .map(|s| Section { title: s.title, body: clean(&s.body, &private) })
@@ -441,8 +490,9 @@ pub fn make(home: &Path, sentence: &str, last: Option<(String, String)>, use_ai:
         text.push_str(&format!(" \u{b7} written up by {by}"));
     }
     text.push_str("\n\n");
-    if let Some(s) = &screenshot {
-        text.push_str(&format!("Screenshot beside this file: {} (never sent to an AI).\n\n", s.file_name().and_then(|n| n.to_str()).unwrap_or("")));
+    let shot_name = screenshot.as_ref().map(|s| format!("discovery-bug-{number:02}.{}", s.extension().and_then(|e| e.to_str()).unwrap_or("png")));
+    if let Some(n) = &shot_name {
+        text.push_str(&format!("Screenshot beside this file: {n} (never sent to an AI).\n\n"));
     }
     if !ai_text.is_empty() {
         text.push_str(&ai_text);
@@ -462,17 +512,34 @@ pub fn make(home: &Path, sentence: &str, last: Option<(String, String)>, use_ai:
     let copy = dl.join(&name);
     // Private like the original: only the owner can read it.
     util::write_atomic(&copy, text.as_bytes(), 0o600)?;
-    if let Some(s) = screenshot {
-        let ext = s.extension().and_then(|e| e.to_str()).unwrap_or("png").to_string();
-        let shot = dl.join(format!("discovery-bug-{number:02}.{ext}"));
-        if fs::copy(&s, &shot).is_ok() {
-            let _ = fs::copy(&s, dir.join(format!("discovery-bug-{number:02}.{ext}")));
-            if s.starts_with(std::env::temp_dir()) || s.to_string_lossy().contains("discovery-shot") {
+    let mut shots = Vec::new();
+    if let (Some(s), Some(n)) = (screenshot, shot_name) {
+        use std::os::unix::fs::PermissionsExt;
+        // Private like the report: a screenshot shows whatever was open.
+        let private_copy = |to: &Path| {
+            let done = fs::copy(&s, to).is_ok();
+            if done {
+                let _ = fs::set_permissions(to, fs::Permissions::from_mode(0o600));
+            }
+            done
+        };
+        let shot = dl.join(&n);
+        if private_copy(&shot) {
+            shots.push(shot);
+            let kept = dir.join(&n);
+            if private_copy(&kept) {
+                shots.push(kept);
+            }
+            // Our own screenshot (bug::screenshot) goes, with its folder.
+            if s.parent().and_then(|d| d.file_name()).and_then(|d| d.to_str()).map_or(false, |d| d.starts_with("discovery-shot-")) {
                 let _ = fs::remove_file(&s);
+                if let Some(d) = s.parent() {
+                    let _ = fs::remove_dir(d);
+                }
             }
         }
     }
-    Ok(Made { number, path, copy, text, by, note })
+    Ok(Made { number, path, copy, shots, text, by, note })
 }
 
 /// Take a screenshot of the whole screen in a few seconds (COSMIC's own tool).
@@ -596,5 +663,20 @@ mod tests {
         assert_eq!(l[0].when, "2026-12-05 21:00");
         assert_eq!(next_number(&home), 4);
         let _ = fs::remove_dir_all(&home);
+    }
+
+    /// 5.78: the person's sentence keeps its words, quoted secrets go whole,
+    /// an address keeps only its port, and only Wi-Fi names are swapped.
+    #[test]
+    fn gemini_audit_cleaning() {
+        let p = Private { wifi: vec!["Home".into(), "Cafe Central".into()], ..Default::default() };
+        assert_eq!(clean_sentence("My password prompt freezes", &p), "My password prompt freezes");
+        assert_eq!(clean_sentence("it shows token=abc123 now", &p), "it shows token=[hidden] now");
+        assert_eq!(clean("login password hunter2 failed", &p), "login password [hidden] failed");
+        assert_eq!(hide_secrets("mount -o password=\"hunter 2\",rw x"), "mount -o password=\"[hidden]\",rw x");
+        assert_eq!(hide_secrets("x --token='a b' y"), "x --token='[hidden]' y");
+        assert_eq!(clean("connect to 192.168.1.20:8080 failed, 127.0.0.1:11434 fine", &p), "connect to [ip]:8080 failed, 127.0.0.1:11434 fine");
+        assert_eq!(clean("Homepage loaded on Home; Cafe Central joined", &p), "Homepage loaded on [wifi-name]; [wifi-name] joined");
+        assert_eq!(wifi_names("802-3-ethernet:Wired connection 1\n802-11-wireless:My\\:Net\nbridge:waydroid0\n802-11-wireless:ab\n"), vec!["My:Net".to_string()]);
     }
 }

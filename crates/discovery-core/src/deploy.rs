@@ -669,7 +669,8 @@ fn dir_size(dir: &Path) -> u64 {
 pub fn refresh_words(bytes: u64, secs: u64) -> (f64, String) {
     // The three lists are about 9 MB together.
     let f = 0.01 + 0.04 * (bytes as f64 / 9e6).min(1.0);
-    let got = if bytes >= 100_000 { format!("downloading the package list, {} so far", progress::mb(bytes)) } else { "downloading the package list".to_string() };
+    // From half a MB on, so it never reads "0 MB so far".
+    let got = if bytes >= 500_000 { format!("downloading the package list, {} so far", progress::mb(bytes)) } else { "downloading the package list".to_string() };
     let d = if secs >= 30 { format!("{got} (this can take several minutes; it is working)") } else { got };
     (f, d)
 }
@@ -1613,7 +1614,7 @@ pub fn status(l: &Layout) -> Result<(Vec<VersionInfo>, State)> {
         .staged
         .clone()
         .or_else(|| st.chosen.clone())
-        .or_else(|| ids.iter().rev().find(|id| ents.iter().any(|e| &e.id == *id && !e.failed())).cloned());
+        .or_else(|| ids.iter().rev().find(|id| ents.iter().any(|e| &e.id == *id && !e.staged && !e.failed())).cloned());
     let mut out: Vec<VersionInfo> = ids
         .iter()
         .map(|id| {

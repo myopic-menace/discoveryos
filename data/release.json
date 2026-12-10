@@ -1,6 +1,26 @@
 {
-  "version": "5.77",
+  "version": "5.78",
   "history": [
+    {
+      "version": "5.78",
+      "date": "2026-12-10",
+      "changes": [
+        "A polish build: more than 40 small fixes from an outside review of build 5.66 (the rest of its list was already fixed, not a fault, or is waiting; the roadmap has all of it)",
+        "Report a bug: your own sentence is no longer censored (\"my password prompt freezes\" lost a word), passwords written in quotes and addresses with a port are hidden, only Wi-Fi names are swapped out (not \"Wired connection 1\"), the screenshot is private and named in the report, and throwing a report away throws its screenshot away too",
+        "discovery ask --last hides any key or password in the command before it is sent, and so does Explain this",
+        "With no connection, the AI helpers say so plainly instead of \"something went wrong (HTTP 0)\"",
+        "Ground Control: what you typed for a bug report stays if the report can't be made; a question that got no answer goes back into the box instead of being sent twice; a monthly limit that isn't a number is refused",
+        "The launcher's ask works with Local AI alone, without a Claude key",
+        "Local AI: a models folder with a space in its name works; editing a file keeps it private or runnable as it was; listing a folder no longer shows links that lead outside what you shared",
+        "Offline library for Local AI: long pages are read part by part with nothing skipped, a page that moved is followed, and the tool is no longer offered to chats after the drive with the library is taken out",
+        "The second look before dangerous commands also catches parted /dev/... unit GB rm 2 and mv -t, and no longer stops mv -t /etc my.conf; mkntfs, mkdosfs and badblocks are covered",
+        "An app that may not use the microphone got no sound at all for as long as any paused video or song sat in another app; now only sound that is really playing holds that change back",
+        "Accessibility choices (screen reader, magnifier, bigger controls, mono sound) are applied straight away without waiting for the internet",
+        "A backup to a full FAT or exFAT drive says the drive is full instead of \"some files could not be copied\"",
+        "discovery restore brings a file back even when its folder was deleted too; Tab finishes discovery library, backup unskip, ask status and bug --yes",
+        "Change your apps: typing a set-up code no longer unticks what is already installed"
+      ]
+    },
     {
       "version": "5.77",
       "date": "2026-12-10",

@@ -261,7 +261,7 @@ fn check_one(argv: &[String], s: &Scene) -> Option<String> {
                 "fdisk" => has_flag(args, &['l', 'x'], &["list", "list-details"]),
                 "sfdisk" => has_flag(args, &['l', 'd', 'J', 'F', 's', 'V'], &["list", "dump", "json", "list-free", "show-size", "verify"]),
                 "sgdisk" => !args.is_empty() && args.iter().filter(|a| a.starts_with('-')).all(|a| ["-p", "--print", "-i", "-v", "--verify", "-P", "--pretend", "-O", "--print-mbr", "-D", "--display-alignment", "-E", "--end-of-largest", "-F", "--first-aligned-in-largest", "-L", "--list-types"].contains(&a.as_str()) || a.starts_with("--info") || a.starts_with("-i")),
-                "parted" => has_flag(args, &['l'], &["list"]) || plain_args(args).skip(1).all(|a| ["print", "p", "unit", "free", "all", "list", "devices"].contains(&a.as_str()) || a.chars().all(|c| c.is_ascii_alphanumeric() || c == '%')) && plain_args(args).nth(1).map(|a| a == "print" || a == "p" || a == "unit").unwrap_or(false),
+                "parted" => has_flag(args, &['l'], &["list"]) || parted_only_prints(&plain_args(args).skip(1).map(|a| a.as_str()).collect::<Vec<_>>()),
                 _ => false,
             };
             if looking {
@@ -297,15 +297,51 @@ fn check_one(argv: &[String], s: &Scene) -> Option<String> {
             Some(format!("{cmd} -R on {t} changes who may read and run the whole system; sign-in, sudo and the network stop working after it"))
         }
         "mv" => {
-            let plain: Vec<String> = plain_args(args).map(|a| tidy(a, s.cwd)).collect();
-            if plain.len() < 2 {
+            // `mv -t FOLDER things`: the folder comes first and everything
+            // else is moved; -S takes a word that is not a file either.
+            let (mut plain, mut all_moved, mut skip) = (Vec::new(), false, false);
+            for a in args {
+                if std::mem::take(&mut skip) {
+                    continue;
+                }
+                match a.as_str() {
+                    "-t" | "--target-directory" => (all_moved, skip) = (true, true),
+                    "-S" | "--suffix" => skip = true,
+                    _ if a.starts_with("--target-directory=") || (a.starts_with("-t") && !a.starts_with("--") && a.len() > 2) => all_moved = true,
+                    _ if a.starts_with('-') => {}
+                    _ => plain.push(tidy(a, s.cwd)),
+                }
+            }
+            let moved = if all_moved { plain.len() } else { plain.len().saturating_sub(1) };
+            if plain.len() < 2 && !all_moved {
                 return None;
             }
-            let t = plain[..plain.len() - 1].iter().find(|t| system_folder(t) || home_folder(t, "/nonexistent"))?;
+            let t = plain[..moved].iter().find(|t| system_folder(t) || home_folder(t, "/nonexistent"))?;
             Some(format!("mv would move {t} away from where the system looks for it"))
         }
         _ => None,
     }
+}
+
+/// After the drive's name, does parted only look? `print` (with what to
+/// print), and `unit X` before it. Anything else on the line is carried
+/// out too (`unit GB rm 2`, `print rm 2`), so it does not count as looking.
+fn parted_only_prints(words: &[&str]) -> bool {
+    let (mut i, mut printed) = (0, false);
+    while i < words.len() {
+        match words[i] {
+            "unit" if i + 1 < words.len() => i += 2,
+            "print" | "p" => {
+                printed = true;
+                i += 1;
+                if words.get(i).map_or(false, |w| ["free", "all", "list", "devices"].contains(w) || w.chars().all(|c| c.is_ascii_digit())) {
+                    i += 1;
+                }
+            }
+            _ => return false,
+        }
+    }
+    printed
 }
 
 /// A whole line, as given to `sh -c`: each command between ; && || | is checked.
@@ -481,5 +517,16 @@ mod tests {
         assert_eq!(tidy("../al/./x/..", Path::new("/home/al")), "/home/al");
         assert_eq!(tidy("/usr//lib/", Path::new("/")), "/usr/lib");
         assert_eq!(tidy(".", Path::new("/")), "/");
+    }
+
+    /// 5.78: `unit GB rm 2` is not looking, and `mv -t` names the folder first.
+    #[test]
+    fn parted_units_and_mv_targets_are_read_right() {
+        for line in ["sudo parted /dev/sda unit GB rm 2", "sudo parted /dev/sda print rm 2", "sudo parted /dev/sda unit GB", "mv -t /tmp /etc", "sudo mv --target-directory=/tmp /usr"] {
+            assert!(v(line).is_some(), "{line}");
+        }
+        for line in ["sudo parted /dev/sda unit GB print free", "sudo parted /dev/sda p", "sudo parted /dev/sda print 2", "sudo mv -t /etc my.conf", "mv -S .old a /etc", "mv a b"] {
+            assert!(v(line).is_none(), "{line}");
+        }
     }
 }

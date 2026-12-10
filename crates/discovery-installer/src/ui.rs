@@ -1250,6 +1250,8 @@ impl App {
             Msg::UseCode => match self.catalog.read_setup_code(&self.code) {
                 Some(ids) => {
                     self.apps = self.catalog.apps().filter(|a| a.fixed).map(|a| a.id.clone()).collect();
+                    // What is already on the computer stays ticked (5.78).
+                    self.apps.extend(self.have.iter().cloned());
                     self.apps.extend(ids);
                     self.show_picks = true;
                     self.refresh_code();

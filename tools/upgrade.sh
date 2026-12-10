@@ -49,7 +49,7 @@ tidy_home() {
     local old new
     for pair in "discovery-upgrade.log:upgrade-old.log" "discovery-state.txt:state.txt" "discovery-upgrade-backup:upgrade-backup"; do
         old="$HOME/${pair%%:*}"; new="$KEEP/${pair#*:}"
-        [ -e "$old" ] && [ ! -e "$new" ] && mv -n "$old" "$new" 2>/dev/null
+        if [ -e "$old" ] && [ ! -e "$new" ]; then mv -n "$old" "$new" 2>/dev/null || true; fi
     done
     local name list="$HOME/.hidden"
     for name in paru-bin Projects discovery-upgrade-backup discovery-state.txt discovery-upgrade.log; do

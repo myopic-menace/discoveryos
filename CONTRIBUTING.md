@@ -40,8 +40,8 @@ Everything DiscoveryOS adds is written in Rust, in three crates:
 | Folder | What it is |
 | --- | --- |
 | `crates/discovery-core/` | Versions, updates, settings carry-over, keyboards, the app catalog |
-| `crates/discovery/` | The `discovery` command and Ground Control |
-| `crates/discovery-installer/` | The installer window and its disk helper |
+| `crates/discovery/` | The `discovery` command |
+| `crates/discovery-installer/` | The installer window and its disk helper, and Ground Control |
 | `iso/` | The archiso profile: packages, services, defaults, the unlock screen |
 | `data/` | The app catalog, release notes and the offline guide |
 | `tools/`, `tests/` | Build helpers and the test scripts |

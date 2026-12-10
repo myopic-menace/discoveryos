@@ -54,7 +54,7 @@ fn view(a: &Ask) -> Element<'_, Msg> {
 
 pub fn run(file: &str) -> bool {
     let name = std::path::Path::new(file).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| file.to_string());
-    let first = !std::path::Path::new("/var/lib/waydroid/images/system.img").exists() || std::process::Command::new("waydroid").arg("status").output().map(|o| !String::from_utf8_lossy(&o.stdout).contains("RUNNING")).unwrap_or(true);
+    let first = !std::path::Path::new("/var/lib/waydroid/images/system.img").exists() || std::process::Command::new("waydroid").arg("status").output().map(|o| !discovery_core::android::session_running(&String::from_utf8_lossy(&o.stdout))).unwrap_or(true);
     let r = iced::application("Install into Android", update, view)
         .theme(|_| style::theme())
         .font(crate::textimg::INTER)

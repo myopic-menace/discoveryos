@@ -83,7 +83,7 @@ fn heading(p: &Pal, title: &str) -> String {
 
 /// How much of the whole update each step takes, roughly, in percent.
 const STEPS: &[(&str, f64, f64)] = &[
-    ("Waiting for the package manager", 0.0, 1.0),
+    ("Waiting for another install", 0.0, 1.0),
     ("Checking for updates", 0.0, 3.0),
     ("Making a copy of the system", 3.0, 8.0),
     ("Downloading and installing updates", 8.0, 82.0),

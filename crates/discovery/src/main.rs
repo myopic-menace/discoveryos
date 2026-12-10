@@ -478,7 +478,7 @@ const COMMANDS: &[&str] = &[
     "status", "update", "back", "undo", "history", "restore", "apps", "backup", "space", "doctor", "fix", "upgrade", "recovery", "failed-update", "read-only", "apparmor", "boxes",
     "hotspot-updates", "weekly-updates", "pin", "unpin", "cleanup", "added", "reset", "firmware", "secureboot", "pin-unlock", "fingerprint", "sign-in-once", "scheduler", "power-saver",
     "adaptive-refresh", "unlock-screen", "icons", "zen-menu", "ask", "bug", "ai", "dictate", "android", "mouse", "windows", "power", "deck-steam", "drives", "permissions", "about", "changelog",
-    "version", "help", "animations", "sky", "orbit", "moon",
+    "version", "help", "animations", "sky", "orbit", "moon", "library",
 ];
 
 /// How many single-letter changes turn one word into the other.
@@ -610,6 +610,10 @@ fn library_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         Some("update") => as_root(args, || {
             let _lock = Lock::take(Path::new("/run/discovery/library.lock"))?;
             let quiet = rest.iter().any(|a| a == "--background");
+            if !quiet && discovery_core::policy::on_metered_connection() && !discovery_core::policy::hotspot_updates(Path::new("/")) {
+                // Editions are many GB: said, not silently skipped (5.78).
+                println!("On a phone hotspot or metered connection: newer editions are left for ordinary Wi-Fi.");
+            }
             let r = library::update(Path::new(library::STATE), true)?;
             if !quiet {
                 println!("Offline copies looked at: {}", r.checked);
@@ -1563,8 +1567,12 @@ fn backup_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                 let mark = backup::plug_mark(&c.luks_uuid);
                 if util::read_opt(&marker).map(|m| m.trim() != mark).unwrap_or(true) {
                     tell_everyone("discovery-backup-note", false, "drive-removable-media", "Backup drive is locked", &format!("{} is plugged in but locked, so no backup was made. Ground Control \u{203a} Back up your files \u{203a} Back up now asks for its password (and can remember it).", c.name()));
-                    let _ = std::fs::create_dir_all(&l.run);
-                    let _ = std::fs::write(&marker, &mark);
+                    // No mark (the drive could not be read): nothing is
+                    // written, or an empty note would match every time.
+                    if !mark.is_empty() {
+                        let _ = std::fs::create_dir_all(&l.run);
+                        let _ = std::fs::write(&marker, &mark);
+                    }
                 }
                 return Ok(0);
             }
@@ -2184,7 +2192,7 @@ fn power_report() -> Result<u8> {
     if let Ok(rd) = std::fs::read_dir("/sys/class/backlight") {
         if let Some(d) = rd.flatten().next().map(|e| e.path()) {
             let (b, m) = (sys(&d, "brightness").and_then(|v| v.parse::<f64>().ok()), sys(&d, "max_brightness").and_then(|v| v.parse::<f64>().ok()));
-            if let (Some(b), Some(m)) = (b, m) {
+            if let (Some(b), Some(m)) = (b, m.filter(|m| *m > 0.0)) {
                 let pct = (b / m * 100.0).round();
                 println!("  Screen brightness: {pct}%{}", if on_battery && pct > 60.0 { "  (the screen is the biggest user of power: lowering it helps most)" } else { "" });
             }
@@ -2745,6 +2753,27 @@ fn restore(l: &Layout, rest: &[String]) -> Result<u8> {
     let dest = path.with_file_name(format!("{stem} (from {stamp}){ext}"));
     if dest.exists() {
         bail!("{} already exists", dest.display());
+    }
+    // The folder it was in may be gone too: it comes back first, owned as
+    // the kept copy's folder is (5.78; before, the copy stopped with an error).
+    if let (Some(to), Some(from)) = (dest.parent(), src.parent()) {
+        let mut missing: Vec<(&Path, &Path)> = Vec::new();
+        let (mut t, mut f) = (Some(to), Some(from));
+        while let (Some(td), Some(fd)) = (t, f) {
+            if td.exists() {
+                break;
+            }
+            missing.push((td, fd));
+            (t, f) = (td.parent(), fd.parent());
+        }
+        for (td, fd) in missing.into_iter().rev() {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::create_dir(td)?;
+            if let Ok(m) = std::fs::metadata(fd) {
+                let _ = std::os::unix::fs::chown(td, Some(m.uid()), Some(m.gid()));
+                let _ = std::fs::set_permissions(td, m.permissions());
+            }
+        }
     }
     util::run_ok(&["cp", "-a", "--reflink=auto", "--", util::path_str(src), util::path_str(&dest)])?;
     println!("Restored as {}", dest.display());
@@ -5063,6 +5092,9 @@ fn ask_cmd(rest: &[String]) -> Result<u8> {
             println!("settings) and try again, or pipe the command's output in:  COMMAND 2>&1 | discovery ask");
             return Ok(1);
         }
+        // The command goes out with the name, home folder and any key or
+        // password in it replaced (5.78), like piped-in output.
+        let cmd = claude::tidy(cmd.trim(), &home);
         let mut q = format!("I ran this command and it {}:\n  {}\n", if status == "0" || status.is_empty() { "didn't do what I expected" } else { "failed" }, cmd.trim());
         if !status.is_empty() && status != "0" {
             q.push_str(&format!("Its exit status was {status}.\n"));
@@ -5236,6 +5268,9 @@ fn bug_cmd(rest: &[String]) -> Result<u8> {
         if a.trim().eq_ignore_ascii_case("n") || a.trim().eq_ignore_ascii_case("no") {
             let _ = std::fs::remove_file(&made.path);
             let _ = std::fs::remove_file(&made.copy);
+            for s in &made.shots {
+                let _ = std::fs::remove_file(s);
+            }
             println!("Thrown away.");
             return Ok(0);
         }
@@ -5494,7 +5529,7 @@ fn ask_setup(home: &Path, rest: &[String]) -> Result<u8> {
             return Ok(0);
         }
         Some("--limit") => {
-            let d: f64 = rest.get(1).and_then(|v| v.trim_start_matches('$').parse().ok()).ok_or_else(|| util::Error("give a number of dollars, such as: discovery ask setup --limit 10 (0 for none)".into()))?;
+            let d: f64 = rest.get(1).and_then(|v| v.trim_start_matches('$').parse().ok()).filter(|d: &f64| d.is_finite()).ok_or_else(|| util::Error("give a number of dollars, such as: discovery ask setup --limit 10 (0 for none)".into()))?;
             claude::set_setting(home, "monthly_limit", serde_json::json!(d.max(0.0)))?;
             println!("{}", if d > 0.0 { format!("Claude stops answering after ${d} in a month.") } else { "No monthly limit.".into() });
             return Ok(0);
@@ -5541,7 +5576,7 @@ fn ask_setup(home: &Path, rest: &[String]) -> Result<u8> {
     }
     let s = claude::Settings::load(home);
     let lim = read_line(&format!("\nMonthly limit in dollars [{}] (0 for none): ", s.limit()));
-    if let Ok(d) = lim.trim_start_matches('$').replace(',', ".").parse::<f64>() {
+    if let Some(d) = lim.trim_start_matches('$').replace(',', ".").parse::<f64>().ok().filter(|d| d.is_finite()) {
         claude::set_setting(home, "monthly_limit", serde_json::json!(d.max(0.0)))?;
     }
     println!("\nWho answers?\n  1  Always Claude\n  2  Always Local AI (nothing leaves the laptop)\n  3  Local AI when plugged in, Claude on battery");
@@ -5591,14 +5626,14 @@ fn launcher_ask() -> Result<u8> {
             let q = q.trim_start();
             typed = q.strip_prefix("ask").unwrap_or(q).trim().to_string();
             if !claude::available(&home) {
-                send(row(0, "Add a Claude key in Ground Control", "AI helpers page, or in a terminal: discovery ask setup", "dialog-information"));
+                send(row(0, "Set up an AI helper in Ground Control", "AI helpers page, or in a terminal: discovery ask setup", "dialog-information"));
             } else if let Some((_, lines, cmds)) = answered.as_ref().filter(|a| a.0 == typed) {
                 for (i, l) in lines.iter().take(4).enumerate() {
                     send(row(10 + i as u32, l, copy_hint(l, cmds), "dialog-information"));
                 }
                 send(row(1, "Open full answer", "In Ground Control, where you can ask a follow-up", "go-next"));
             } else if typed.is_empty() {
-                send(row(0, "Ask Claude about this computer", "Type your question after \"ask\", then press Enter", "dialog-question"));
+                send(row(0, "Ask about this computer", "Type your question after \"ask\", then press Enter", "dialog-question"));
             } else {
                 send(row(0, &format!("Ask: {typed}"), "Press Enter to ask", "dialog-question"));
             }
@@ -5662,7 +5697,7 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
     // Where models are kept belongs to the whole computer, so it needs administrator rights.
     if word == "models" {
         let Some(dir) = rest.get(1) else { bail!("say which folder: discovery ai models /mnt/big/AI-models") };
-        if !dir.starts_with('/') || dir.contains("..") || dir.chars().any(|c| c.is_control() || c == '"') {
+        if !dir.starts_with('/') || dir.contains("..") || dir.chars().any(|c| c.is_control() || c == '"' || c == '\\' || c == '$' || c == '%') {
             bail!("give the full path of the folder, starting with /");
         }
         // The folder is handed to the AI service's own account, so it must
@@ -5675,7 +5710,7 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         return as_root(args, || {
             std::fs::create_dir_all(dir)?;
             util::run_ok(&["chown", "ollama:ollama", dir])?;
-            let conf = format!("# DiscoveryOS: where local AI models are kept.\n[Service]\nEnvironment=OLLAMA_MODELS={dir}\n");
+            let conf = claude::models_conf(dir);
             util::write_atomic(Path::new("/etc/systemd/system/ollama.service.d/discovery-models.conf"), conf.as_bytes(), 0o644)?;
             util::run_ok(&["systemctl", "daemon-reload"])?;
             util::run_ok(&["systemctl", "restart", "ollama.service"])?;

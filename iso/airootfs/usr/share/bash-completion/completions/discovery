@@ -4,7 +4,7 @@
 # (the test "tab_completion_knows_every_command"): keep one word per choice.
 _discovery() {
     local cur=${COMP_WORDS[COMP_CWORD]} cmd=${COMP_WORDS[1]:-} sub=${COMP_WORDS[2]:-} words=""
-    local commands="status update back undo history restore apps backup space doctor fix upgrade recovery failed-update read-only apparmor boxes hotspot-updates weekly-updates pin unpin cleanup added reset firmware secureboot pin-unlock fingerprint sign-in-once scheduler power-saver adaptive-refresh unlock-screen icons zen-menu ask bug ai dictate android mouse windows power deck-steam drives permissions about changelog version help animations sky orbit moon"
+    local commands="status update back undo history restore apps backup space doctor fix upgrade recovery failed-update read-only apparmor boxes hotspot-updates weekly-updates pin unpin cleanup added reset firmware secureboot pin-unlock fingerprint sign-in-once scheduler power-saver adaptive-refresh unlock-screen icons zen-menu ask bug ai dictate android mouse windows power deck-steam drives permissions about changelog version help animations sky orbit moon library"
     local fixes="usb-wait boot-entry desktop-session steam-twice steam app-store apps android-store mouse sleep drive-names"
     local designs="orbit horizon koi"
     if ((COMP_CWORD == 1)); then
@@ -13,7 +13,8 @@ _discovery() {
         case "$cmd" in
             update) words="--latest --date --ask --cancel --add" ;;
             undo) words="settings --list" ;;
-            backup) words="choose now skip off status forget-password remember-password" ;;
+            backup) words="choose now skip unskip off status forget-password remember-password" ;;
+            library) words="list update" ;;
             space) words="free" ;;
             fix) words=$fixes ;;
             upgrade) words="--check --online --offline" ;;
@@ -26,8 +27,8 @@ _discovery() {
             icons) words="starlight nebula cosmic add remove" ;;
             zen-menu) words="short full" ;;
             animations) words="on off preview" ;;
-            ask) words="--last --think --local more setup" ;;
-            bug) words="--last --screenshot --no-ai list" ;;
+            ask) words="--last --think --local more setup status" ;;
+            bug) words="--last --screenshot --no-ai --yes list" ;;
             ai) words="on off folders share unshare never edit models" ;;
             android) words="start stop apps open remove share unshare arm clipboard autostop windows reset" ;;
             mouse) words="set restart undo" ;;

@@ -102,7 +102,7 @@ pub fn places(homes: &[PathBuf]) -> Vec<(PathBuf, usize)> {
     let mut out = Vec::new();
     for h in homes {
         out.push((h.join("Kiwix"), 3));
-        out.push((h.join("Downloads"), 1));
+        out.push((crate::bug::downloads(h), 1));
         out.push((h.join(".var/app/org.kiwix.desktop/data"), 4));
         out.push((h.join(".local/share/kiwix-desktop"), 2));
     }
@@ -746,8 +746,27 @@ pub fn clip(text: &str, max: usize) -> (String, bool) {
         return (text.to_string(), false);
     }
     let cut: String = text.chars().take(max).collect();
-    let end = cut.rfind("\n\n").filter(|&i| i > max / 2).or_else(|| cut.rfind(". ").map(|i| i + 1)).unwrap_or(cut.len());
+    // Places in `cut` count bytes, so half-way is half its bytes.
+    let end = cut.rfind("\n\n").filter(|&i| i > cut.len() / 2).or_else(|| cut.rfind(". ").map(|i| i + 1)).unwrap_or(cut.len());
     (cut[..end].trim().to_string(), true)
+}
+
+/// One part of a long page: `per_page` characters from `from`, ending at a
+/// paragraph or sentence where it can, and where the next part starts (None
+/// at the end of the page). The next part starts where this one stopped, so
+/// nothing between two parts is skipped.
+pub fn page_part(text: &str, from: usize, per_page: usize) -> (String, Option<usize>) {
+    let rest: String = text.chars().skip(from).collect();
+    let body = rest.trim_start();
+    let lead = rest.chars().count() - body.chars().count();
+    let (mut part, more) = clip(body, per_page.max(1));
+    if !more {
+        return (part, None);
+    }
+    if part.is_empty() {
+        part = body.chars().take(per_page.max(1)).collect();
+    }
+    (part.clone(), Some(from.saturating_add(lead).saturating_add(part.chars().count())))
 }
 
 /// How much page text fits the model's memory (the context Discovery gave
@@ -793,6 +812,10 @@ pub fn rank(query: &str, per_book: Vec<(Book, Vec<Hit>)>) -> Vec<(Book, Hit)> {
 
 /// Ask the local kiwix-serve something; its answer as text.
 fn ask_kiwix(path_and_query: &str) -> std::result::Result<String, String> {
+    ask_kiwix_from(path_and_query, 0)
+}
+
+fn ask_kiwix_from(path_and_query: &str, hops: u8) -> std::result::Result<String, String> {
     use std::io::Write;
     use std::net::TcpStream;
     let mut s = TcpStream::connect(("127.0.0.1", KIWIX_PORT)).map_err(|_| "The offline library is not running right now.".to_string())?;
@@ -800,19 +823,14 @@ fn ask_kiwix(path_and_query: &str) -> std::result::Result<String, String> {
     write!(s, "GET {path_and_query} HTTP/1.0\r\nHost: 127.0.0.1:{KIWIX_PORT}\r\nAccept-Encoding: identity\r\n\r\n").map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
     s.read_to_end(&mut raw).map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&raw).to_string();
-    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
-    let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
-    if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
-        return Ok(unchunk(body));
-    }
+    let (status, location, body) = split_answer(&raw);
     match status {
-        200 => Ok(body.to_string()),
-        301 | 302 => {
-            let loc = head.lines().find_map(|l| l.strip_prefix("Location: ").or_else(|| l.strip_prefix("location: "))).unwrap_or("").trim().to_string();
-            let loc = loc.strip_prefix(&format!("http://127.0.0.1:{KIWIX_PORT}")).unwrap_or(&loc).to_string();
-            if loc.starts_with('/') && loc != path_and_query {
-                ask_kiwix(&loc)
+        200 => Ok(body),
+        301 | 302 | 303 | 307 | 308 => {
+            let loc = location.strip_prefix(&format!("http://127.0.0.1:{KIWIX_PORT}")).unwrap_or(&location).to_string();
+            // A few hops at most: two pages pointing at each other never end.
+            if loc.starts_with('/') && loc != path_and_query && hops < 5 {
+                ask_kiwix_from(&loc, hops + 1)
             } else {
                 Err("That page was not found.".into())
             }
@@ -822,16 +840,44 @@ fn ask_kiwix(path_and_query: &str) -> std::result::Result<String, String> {
     }
 }
 
-fn unchunk(body: &str) -> String {
-    let mut out = String::new();
+/// An HTTP answer as (status, where it points, body). The body is put
+/// together as bytes first: a letter of several bytes can sit across two
+/// chunks, and the status counts whether the answer came in chunks or not.
+fn split_answer(raw: &[u8]) -> (u16, String, String) {
+    let at = raw.windows(4).position(|w| w == b"\r\n\r\n");
+    let (head, body) = match at {
+        Some(i) => (&raw[..i], &raw[i + 4..]),
+        None => (raw, &raw[raw.len()..]),
+    };
+    let head = String::from_utf8_lossy(head).to_string();
+    let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let field = |name: &str| {
+        head.lines().skip(1).find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+        })
+    };
+    let chunked = field("transfer-encoding").map_or(false, |v| v.to_ascii_lowercase().contains("chunked"));
+    let body = if chunked { unchunk(body) } else { body.to_vec() };
+    (status, field("location").unwrap_or_default(), String::from_utf8_lossy(&body).to_string())
+}
+
+fn unchunk(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
     let mut rest = body;
-    while let Some((size, after)) = rest.split_once("\r\n") {
-        let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+    while let Some(i) = rest.windows(2).position(|w| w == b"\r\n") {
+        let size = String::from_utf8_lossy(&rest[..i]);
+        // "1a;name=value": only the number counts.
+        let n = usize::from_str_radix(size.split(';').next().unwrap_or("").trim(), 16).unwrap_or(0);
+        let after = &rest[i + 2..];
         if n == 0 || after.len() < n {
             break;
         }
-        out.push_str(&after[..n]);
-        rest = after[n..].trim_start_matches("\r\n");
+        out.extend_from_slice(&after[..n]);
+        rest = &after[n..];
+        if rest.starts_with(b"\r\n") {
+            rest = &rest[2..];
+        }
     }
     out
 }
@@ -925,10 +971,10 @@ pub fn handle(path: &str, body: &Value) -> (u16, Value) {
         "/read_page" => {
             let link = s("link");
             let from = body.get("from_character").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            match read_page(&link, from + per_page) {
-                Ok((text, more)) => {
-                    let part: String = text.chars().skip(from).collect();
-                    (200, json!({ "link": page_url(link.trim_start_matches(&format!("http://127.0.0.1:{KIWIX_PORT}"))), "text": part, "more_on_this_page": more, "next_from_character": if more { Some(from + per_page) } else { None } }))
+            match read_page(&link, usize::MAX) {
+                Ok((text, _)) => {
+                    let (part, next) = page_part(&text, from, per_page);
+                    (200, json!({ "link": page_url(link.trim_start_matches(&format!("http://127.0.0.1:{KIWIX_PORT}"))), "text": part, "more_on_this_page": next.is_some(), "next_from_character": next }))
                 }
                 Err(e) => (200, json!({ "error": e })),
             }
@@ -1163,6 +1209,12 @@ pub fn serve(home: &Path, token: &str) -> Result<()> {
                 util::log(&format!("library: picked for every chat: {}", if auto { "yes" } else { "no (a model that can't use tools is downloaded)" }));
                 last_auto = Some(auto);
             }
+        } else if last_auto == Some(true) {
+            // The offline copies went (a drive taken out): stop handing the
+            // tool to every chat, where it could only answer with an error.
+            sync_webui(home, token, false);
+            util::log("library: no offline copies to serve; no longer picked for every chat");
+            last_auto = Some(false);
         }
         std::thread::sleep(std::time::Duration::from_secs(if ready { 300 } else { 120 }));
     }
@@ -1345,7 +1397,49 @@ mod tests {
         assert!(o["paths"]["/look_up"]["post"]["summary"].as_str().unwrap().contains("Wikipedia, iFixit"));
         assert_eq!(connection("t")["info"]["id"], TOOL_ID);
         assert_eq!(query_escape("moon landing & co"), "moon+landing+%26+co");
-        assert_eq!(unchunk("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"), "hello world");
+        assert_eq!(unchunk(b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"), b"hello world");
+    }
+
+    /// 5.78: a letter cut in two by a chunk, a chunked "not found", and
+    /// header names in any case.
+    #[test]
+    fn answers_are_read_as_bytes_and_by_status() {
+        let e = "\u{e9}".as_bytes();
+        let mut raw = b"HTTP/1.1 200 OK\r\nTRANSFER-ENCODING: Chunked\r\n\r\n4\r\ncaf".to_vec();
+        raw.extend_from_slice(&e[..1]);
+        raw.extend_from_slice(b"\r\n1\r\n");
+        raw.extend_from_slice(&e[1..]);
+        raw.extend_from_slice(b"\r\n0\r\n\r\n");
+        assert_eq!(split_answer(&raw), (200, String::new(), "caf\u{e9}".to_string()));
+        let (status, _, _) = split_answer(b"HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nnope!\r\n0\r\n\r\n");
+        assert_eq!(status, 404);
+        let (status, loc, _) = split_answer(b"HTTP/1.1 302 Found\r\nLOCATION: /content/a/B\r\n\r\n");
+        assert_eq!((status, loc.as_str()), (302, "/content/a/B"));
+    }
+
+    /// 5.78: the next part of a page starts where the last one stopped.
+    #[test]
+    fn page_parts_join_up_with_nothing_skipped() {
+        let text = "One sentence here. ".repeat(40) + "\n\n" + &"Another one follows. ".repeat(40);
+        let (mut from, mut all, mut turns) = (0usize, String::new(), 0);
+        loop {
+            let (part, next) = page_part(&text, from, 130);
+            assert!(!part.is_empty());
+            all.push_str(&part);
+            turns += 1;
+            match next {
+                Some(n) => {
+                    assert!(n > from);
+                    from = n;
+                }
+                None => break,
+            }
+            assert!(turns < 100);
+        }
+        let squash = |s: &str| s.split_whitespace().collect::<String>();
+        assert_eq!(squash(&all), squash(&text));
+        assert_eq!(page_part("short", 0, usize::MAX), ("short".to_string(), None));
+        assert_eq!(page_part("short", usize::MAX, 10), (String::new(), None));
     }
 
     /// With a real kiwix-serve and real ZIM files (made with python-libzim):

@@ -299,8 +299,15 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
             let Ok(rd) = fs::read_dir(&dir) else { return fail(400, format!("{asked} is not a folder.")) };
             let mut names: Vec<PathBuf> = rd.flatten().filter(|e| visible(&e.file_name())).map(|e| e.path()).collect();
             names.sort();
+            // Left out before counting: folders never shared, and links that
+            // lead outside the shared folders (their size and date are not
+            // the assistant's to see).
+            names.retain(|p| {
+                let link = fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(true);
+                !g.never.iter().any(|n| p.starts_with(n)) && (!link || fs::canonicalize(p).map_or(false, |r| g.inside(&r) && !g.hidden(&r)))
+            });
             let total = names.len();
-            let entries: Vec<Value> = names.iter().take(500).filter(|p| !g.never.iter().any(|n| p.starts_with(n))).filter_map(|p| entry(p)).collect();
+            let entries: Vec<Value> = names.iter().take(500).filter_map(|p| entry(p)).collect();
             (200, json!({ "folder": dir.display().to_string(), "entries": entries, "more": total.saturating_sub(500) }))
         }
         "/search" => {
@@ -360,6 +367,10 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
             };
             // Read only as much as can be shown (4 bytes per character at most),
             // so a huge log file does not fill the memory.
+            // Looked at before opening: opening a pipe would wait for ever.
+            if !fs::metadata(&p).map_or(false, |m| m.is_file()) {
+                return fail(400, "That is a folder, or it cannot be opened.".into());
+            }
             let Ok(file) = fs::File::open(&p) else { return fail(400, "That is a folder, or it cannot be opened.".into()) };
             let size = file.metadata().map(|m| m.len()).unwrap_or(0);
             let mut bytes = Vec::new();
@@ -381,6 +392,14 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                 Err(e) => return fail(403, e),
             };
             let content = text("content");
+            if p.is_dir() {
+                return fail(400, "That is a folder, not a file.".into());
+            }
+            // A file that was private, or could be run, stays so.
+            let mode = {
+                use std::os::unix::fs::PermissionsExt;
+                fs::metadata(&p).ok().filter(|m| m.is_file()).map_or(0o644, |m| m.permissions().mode() & 0o777)
+            };
             // Keep what was there, so that any change can be taken back.
             let mut kept = String::new();
             if p.is_file() {
@@ -394,7 +413,7 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                 }
                 kept = copy.display().to_string();
             }
-            match util::write_atomic(&p, content.as_bytes(), 0o644) {
+            match util::write_atomic(&p, content.as_bytes(), mode) {
                 Ok(()) => (200, json!({ "path": p.display().to_string(), "saved": true, "earlier_copy": kept })),
                 Err(e) => fail(500, format!("The file could not be saved: {e}")),
             }

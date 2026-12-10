@@ -200,7 +200,8 @@ impl<Message> Widget<Message, Theme, Renderer> for SelText {
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => st.press = None,
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 let copy = match key.as_ref() {
-                    keyboard::Key::Character("c") => modifiers.command(),
+                    // Caps Lock or Shift held gives "C".
+                    keyboard::Key::Character(c) if c.eq_ignore_ascii_case("c") => modifiers.command(),
                     keyboard::Key::Named(keyboard::key::Named::Insert) => modifiers.command(),
                     _ => false,
                 };

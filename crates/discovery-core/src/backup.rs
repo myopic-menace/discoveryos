@@ -670,6 +670,10 @@ pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], scope: &
     fs::create_dir_all(&latest)?;
     let changed = root.join("changed").join(&name);
     let (code, said) = rsync(&rsync_args(false, &src, util::path_str(&latest), None, Some(util::path_str(&changed)), skip, scope, interactive), interactive)?;
+    // As above: with its progress shown rsync's words are not read here, so
+    // a drive with no room left is told by the room itself (5.78).
+    let full_unsaid = said.is_empty() && matches!(code, 11 | 12 | 23) && crate::space::free_and_total(&root).is_some_and(|(free, _)| free < (16 << 20));
+    let said = if full_unsaid { "No space left on device".to_string() } else { said };
     // Earlier versions are kept for about two months.
     let old = stamp(now - 60 * 86_400);
     if let Ok(rd) = fs::read_dir(root.join("changed")) {

@@ -58,7 +58,7 @@ if [ -f "$HERE/keys/discovery-os.pub" ]; then
     install -Dm644 "$HERE/keys/discovery-os.pub" "$files/usr/share/discovery/discovery-os.pub"
 fi
 install -Dm644 "$HERE/data/guide.html" "$files/usr/share/doc/discovery/guide.html"
-sed "0,/\"version\": \"\([^\"]*\)\",/s//\"version\": \"\1\", \"built\": \"$(date +%Y.%m.%d)\",/" "$HERE/data/release.json" > "$files/usr/share/discovery/release.json"
+sed "0,/\"version\": \"\([^\"]*\)\",/s//\"version\": \"\1\", \"built\": \"$(date -u +%Y.%m.%d)\",/" "$HERE/data/release.json" > "$files/usr/share/discovery/release.json"
 chmod 755 "$files"/usr/lib/pop-launcher/plugins/discovery-ask/discovery-ask "$files"/usr/lib/discovery/bin/* "$files"/usr/lib/NetworkManager/dispatcher.d/50-discovery-setup "$files"/usr/lib/systemd/system-sleep/discovery-power "$files"/usr/lib/systemd/system-sleep/discovery-mice-wake "$files/usr/share/discovery/target/etc/initcpio/post/discovery-publish"
 
 # Only files and links, owned by root, so existing folders keep their owners and modes.

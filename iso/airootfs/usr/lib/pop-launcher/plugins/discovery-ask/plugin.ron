@@ -1,5 +1,5 @@
 (
-    name: "Ask Claude about this computer",
+    name: "Ask about this computer",
     description: "Syntax: ask <question>, then Enter\nExample: ask why is my battery draining",
     query: (
         regex: "^ask( .*)?$",

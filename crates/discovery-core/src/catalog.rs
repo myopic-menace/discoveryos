@@ -254,7 +254,7 @@ impl Catalog {
                 let actions = if !a.aur.is_empty() {
                     Actions { run: a.aur.iter().map(|p| format!("aur:{p}")).chain(a.run.iter().cloned()).collect(), ..Default::default() }
                 } else if a.pacman.is_empty() {
-                    Actions { flatpak: vec![a.flatpak.clone()], ..Default::default() }
+                    Actions { flatpak: vec![a.flatpak.clone()], run: a.run.clone(), ..Default::default() }
                 } else {
                     Actions { pacman: a.pacman.clone(), run: a.run.clone(), ..Default::default() }
                 };

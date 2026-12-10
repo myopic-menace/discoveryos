@@ -383,7 +383,8 @@ pub fn tidy(text: &str, home: &Path) -> String {
             t = replace_word(&t, &host, "this-computer");
         }
     }
-    t
+    // Keys and passwords in a command or a log stay on the computer (5.78).
+    t.split('\n').map(crate::bug::hide_secrets).collect::<Vec<_>>().join("\n")
 }
 
 /// Replace whole words only, so "al" does not change "also".
@@ -605,6 +606,21 @@ pub fn ai_set_up(home: &Path) -> bool {
     has_key(home) || local_models_on_disk()
 }
 
+/// The models folder in Ollama's drop-in, written with quotes (5.78, so a
+/// folder with a space in its name works) or without (before).
+pub fn models_dir_in(conf: &str) -> Option<String> {
+    conf.lines().find_map(|l| {
+        let v = l.trim().strip_prefix("Environment=")?.trim();
+        let v = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v);
+        v.strip_prefix("OLLAMA_MODELS=").map(|d| d.trim().to_string())
+    })
+}
+
+/// The drop-in that tells Ollama where models are kept.
+pub fn models_conf(dir: &str) -> String {
+    format!("# DiscoveryOS: where local AI models are kept.\n[Service]\nEnvironment=\"OLLAMA_MODELS={dir}\"\n")
+}
+
 /// Has Local AI got at least one model downloaded? Read from disk, so it
 /// also works while Ollama is stopped.
 fn local_models_on_disk() -> bool {
@@ -614,8 +630,8 @@ fn local_models_on_disk() -> bool {
     let mut dirs = vec![PathBuf::from("/var/lib/ollama")];
     // A models folder chosen in the installer or with `discovery ai models`.
     if let Some(conf) = util::read_opt(Path::new("/etc/systemd/system/ollama.service.d/discovery-models.conf")) {
-        if let Some(d) = conf.lines().find_map(|l| l.trim().strip_prefix("Environment=OLLAMA_MODELS=")) {
-            dirs.insert(0, PathBuf::from(d.trim()));
+        if let Some(d) = models_dir_in(&conf) {
+            dirs.insert(0, PathBuf::from(d));
         }
     }
     fn any_file(p: &Path, depth: u32) -> bool {
@@ -675,15 +691,17 @@ fn post(url: &str, headers: &[String], body: &Value, secs: u32) -> Result<(u32, 
         }
         let o = child.wait_with_output()?;
         let out = String::from_utf8_lossy(&o.stdout).into_owned();
-        if !o.status.success() && out.trim().is_empty() {
+        let (text, code) = out.rsplit_once('\n').unwrap_or(("", out.as_str()));
+        let code: u32 = code.trim().parse().unwrap_or(0);
+        // curl always writes the status line, "000" when nothing answered.
+        if !o.status.success() && code == 0 {
             let err = String::from_utf8_lossy(&o.stderr);
             if o.status.code() == Some(28) {
                 bail!("no answer in time. Try again in a moment.");
             }
             bail!("couldn't reach the service. Are you online? ({})", err.trim().trim_start_matches("curl: "));
         }
-        let (text, code) = out.rsplit_once('\n').unwrap_or(("", out.as_str()));
-        Ok((code.trim().parse().unwrap_or(0), text.to_string()))
+        Ok((code, text.to_string()))
     })();
     let _ = fs::remove_file(&file);
     result
@@ -896,9 +914,10 @@ pub fn recent_turns(turns: &[Turn]) -> Vec<Turn> {
     turns[start..].to_vec()
 }
 
-/// Is any helper able to answer right now (a key, or Local AI chosen)?
+/// Is any helper able to answer right now (a key, Local AI chosen, or
+/// Local AI with a model: without a key it answers, see `route`)?
 pub fn available(home: &Path) -> bool {
-    has_key(home) || Settings::load(home).who() == Who::Local
+    has_key(home) || Settings::load(home).who() == Who::Local || local_models_on_disk()
 }
 
 /// The lines of an answer that are commands (indented by two spaces).
@@ -1050,5 +1069,17 @@ mod tests {
         assert_eq!(s.with_model(Kind::Ask, "claude-opus-5-5").model(Kind::Ask), "claude-opus-5-5");
         let names: Vec<String> = s.claude_models().into_iter().map(|m| m.1).collect();
         assert_eq!(names, ["Claude Haiku 5.5", "Claude Sonnet 5.5", "Claude Opus 5.5"]);
+    }
+
+    /// 5.78: a models folder with a space in its name, and secrets tidied away.
+    #[test]
+    fn models_folder_is_quoted_and_read_both_ways() {
+        let conf = models_conf("/mnt/My Drive/AI Models");
+        assert!(conf.contains("Environment=\"OLLAMA_MODELS=/mnt/My Drive/AI Models\"\n"));
+        assert_eq!(models_dir_in(&conf).as_deref(), Some("/mnt/My Drive/AI Models"));
+        assert_eq!(models_dir_in("[Service]\nEnvironment=OLLAMA_MODELS=/mnt/big/models\n").as_deref(), Some("/mnt/big/models"));
+        assert_eq!(models_dir_in("[Service]\nEnvironment=OLLAMA_VULKAN=1\n"), None);
+        let t = tidy("curl -H 'Authorization: Bearer abcdef123456' https://x\nnext", Path::new("/home/alex"));
+        assert!(!t.contains("abcdef123456") && t.ends_with("\nnext"), "{t}");
     }
 }

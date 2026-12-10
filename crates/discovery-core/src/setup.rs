@@ -1078,10 +1078,10 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
             // Models go where the installer was told, if that place can be used.
             if let Some(ai) = crate::ai::Settings::load(Path::new(crate::ai::SYSTEM_SETTINGS)) {
                 let dir = ai.models.trim().to_string();
-                if dir.starts_with('/') && !dir.contains("..") {
+                if dir.starts_with('/') && !dir.contains("..") && !dir.chars().any(|c| c.is_control() || c == '"' || c == '\\' || c == '$' || c == '%') {
                     let made = std::fs::create_dir_all(&dir).is_ok() && util::run(&["chown", "ollama:ollama", &dir]).map(|o| o.code == 0).unwrap_or(false);
                     if made {
-                        let conf = format!("# DiscoveryOS: where local AI models are kept.\n[Service]\nEnvironment=OLLAMA_MODELS={dir}\n");
+                        let conf = crate::claude::models_conf(&dir);
                         util::write_atomic(Path::new("/etc/systemd/system/ollama.service.d/discovery-models.conf"), conf.as_bytes(), 0o644)?;
                         let _ = util::run(&["systemctl", "daemon-reload"]);
                     } else {
@@ -1366,7 +1366,7 @@ const LOCAL_STEPS: [&str; 3] = ["solaar-buttons", "firefox-smartcard", "kiwix-fo
 
 fn needs_network(job: &Job) -> bool {
     let a = &job.actions;
-    !a.pacman.is_empty() || !a.flatpak.is_empty() || a.run.iter().any(|r| !LOCAL_STEPS.contains(&r.as_str()) && !r.starts_with("firewall:"))
+    !a.pacman.is_empty() || !a.flatpak.is_empty() || a.run.iter().any(|r| !LOCAL_STEPS.contains(&r.as_str()) && !r.starts_with("firewall:") && !r.starts_with("a11y:"))
 }
 
 /// The pending small jobs (under SMALL_MB) that the run can try together.

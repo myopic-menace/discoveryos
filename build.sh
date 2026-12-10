@@ -216,7 +216,7 @@ inside() {
     fi
     # The version and what is new in it, stamped with the day of this build.
     # Only the first "version" line is this build's; the rest is the change log.
-    sed "0,/\"version\": \"\([^\"]*\)\",/s//\"version\": \"\1\", \"built\": \"$(date +%Y.%m.%d)\",/" "$src/data/release.json" > "$root/usr/share/discovery/release.json"
+    sed "0,/\"version\": \"\([^\"]*\)\",/s//\"version\": \"\1\", \"built\": \"$(date -u +%Y.%m.%d)\",/" "$src/data/release.json" > "$root/usr/share/discovery/release.json"
     # The owner's guide, readable offline from Ground Control.
     install -Dm644 "$src/data/guide.html" "$root/usr/share/doc/discovery/guide.html"
     # Symbolic links are kept as a list (iso/links.txt) and made here.

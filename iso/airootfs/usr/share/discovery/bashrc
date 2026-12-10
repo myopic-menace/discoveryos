@@ -106,7 +106,7 @@ command_not_found_handle() {
 # anyway, put the word 'really' in front:   really sudo dd if=… of=/dev/sdX
 # Only commands typed here are looked at, never scripts. To turn this off,
 # put   DISCOVERY_NO_GUARD=1   in your ~/.bashrc.
-__discovery_careful_words=' dd mkfs mkswap mke2fs mkntfs mkdosfs wipefs blkdiscard shred badblocks cryptsetup nvme hdparm fdisk gdisk cfdisk cgdisk sfdisk sgdisk parted rm chmod chown chgrp mv '
+__discovery_careful_words=' dd mkfs mkswap mke2fs mkntfs mkdosfs mkexfatfs wipefs blkdiscard shred badblocks cryptsetup nvme hdparm fdisk gdisk cfdisk cgdisk sfdisk sgdisk parted rm chmod chown chgrp mv '
 __discovery_careful() {
     [[ -n ${DISCOVERY_REALLY:-} || -n ${DISCOVERY_NO_GUARD:-} ]] && return 0
     local w seen=
@@ -131,7 +131,7 @@ really() {
     fi
     DISCOVERY_REALLY=1 "$@"
 }
-for __c in dd mkfs mkfs.btrfs mkfs.ext4 mkfs.ext3 mkfs.ext2 mkfs.vfat mkfs.fat mkfs.exfat mkfs.ntfs mkfs.xfs mkfs.f2fs mkswap mke2fs wipefs blkdiscard shred cryptsetup nvme hdparm fdisk gdisk cfdisk cgdisk sfdisk sgdisk parted rm chmod chown chgrp mv; do
+for __c in dd mkfs mkfs.btrfs mkfs.ext4 mkfs.ext3 mkfs.ext2 mkfs.vfat mkfs.fat mkfs.exfat mkfs.ntfs mkfs.xfs mkfs.f2fs mkswap mke2fs mkntfs mkdosfs mkexfatfs badblocks wipefs blkdiscard shred cryptsetup nvme hdparm fdisk gdisk cfdisk cgdisk sfdisk sgdisk parted rm chmod chown chgrp mv; do
     eval "$__c() { __discovery_careful $__c \"\$@\" || return 1; command $__c \"\$@\"; }"
 done
 unset __c

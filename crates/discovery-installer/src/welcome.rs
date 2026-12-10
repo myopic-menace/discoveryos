@@ -925,7 +925,8 @@ fn run_update(tx: mpsc::UnboundedSender<UpdEv>) {
     let mut log = home().and_then(|h| {
         let d = h.join(".local/state/discovery");
         std::fs::create_dir_all(&d).ok()?;
-        std::fs::File::create(d.join("ground-control-update.log")).ok()
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(d.join("ground-control-update.log")).ok()
     });
     if let Some(out) = child.stdout.take() {
         for line in BufReader::new(out).lines().map_while(Result::ok) {
@@ -2115,8 +2116,10 @@ impl Welcome {
                 if r.is_ok() {
                     self.bug.input.clear();
                 }
+                // What was typed stays when the report could not be made (5.78).
+                let input = std::mem::take(&mut self.bug.input);
                 let made = Some(r);
-                self.bug = BugUi { made, no_ai: self.bug.no_ai, ..BugUi::read() };
+                self.bug = BugUi { made, input, no_ai: self.bug.no_ai, ..BugUi::read() };
             }
             Msg::BugOpen => {
                 if let Some(h) = home() {
@@ -2346,12 +2349,14 @@ impl Welcome {
             Msg::LimitSave => {
                 // "1.2.3" is not an amount: say so instead of quietly removing the limit.
                 let typed = self.claude.limit_input.trim();
-                let Ok(d) = (if typed.is_empty() { Ok(0.0) } else { typed.parse::<f64>() }) else {
+                let amount = if typed.is_empty() { Some(0.0) } else { typed.trim_start_matches('$').parse::<f64>().ok().filter(|d| d.is_finite() && *d >= 0.0) };
+                let Some(d) = amount else {
                     self.note = Some((Page::Ai, "That is not an amount. Type a number such as 10.".into(), false));
                     return Task::none();
                 };
-                if let Some(h) = home() {
-                    let _ = claude::set_setting(&h, "monthly_limit", serde_json::json!(d));
+                if let Some(Err(e)) = home().map(|h| claude::set_setting(&h, "monthly_limit", serde_json::json!(d))) {
+                    self.note = Some((Page::Ai, format!("The limit could not be saved: {e}"), false));
+                    return Task::none();
                 }
                 self.note = Some((Page::Ai, if d > 0.0 { format!("Claude stops answering after ${d} in a month.") } else { "No monthly limit.".into() }, true));
                 let input = self.claude.limit_input.clone();
@@ -2383,7 +2388,19 @@ impl Welcome {
                         self.claude.by = by;
                         self.save_chat();
                     }
-                    Err(e) => self.claude.error = Some(e),
+                    Err(e) => {
+                        // The question that got no answer goes back into the
+                        // box, so asking again does not send it twice (5.78).
+                        if self.claude.turns.last().map_or(false, |t| t.user) {
+                            if let Some(t) = self.claude.turns.pop() {
+                                self.claude.bys.pop();
+                                if self.claude.ask_input.trim().is_empty() {
+                                    self.claude.ask_input = t.text;
+                                }
+                            }
+                        }
+                        self.claude.error = Some(e);
+                    }
                 }
                 self.claude = std::mem::take(&mut self.claude).refreshed();
                 self.sync_answers();
@@ -2478,6 +2495,9 @@ impl Welcome {
             }
             Msg::IconsAddPicked(None) => {}
             Msg::IconsAddPicked(Some(path)) => {
+                if self.busy.is_some() {
+                    return Task::none();
+                }
                 self.busy = Some((Page::Personal, "Adding the icon set…".into()));
                 return Task::perform(
                     async move {
@@ -4679,6 +4699,19 @@ mod tests {
         assert!(w.note.is_none());
         let _ = w.update(Msg::UpdRestarted(false));
         assert!(matches!(&w.note, Some((Page::Updates, t, false)) if t.contains("could not restart")));
+    }
+
+    /// 5.78: asking again after a failure does not send the question twice.
+    #[test]
+    fn a_question_with_no_answer_goes_back_in_the_box() {
+        let mut w = blank();
+        w.tour = None;
+        w.claude.turns.push(claude::Turn { user: true, text: "why is it slow".into() });
+        w.claude.bys.push(String::new());
+        let _ = w.update(Msg::Answered(Err("offline".into())));
+        assert!(w.claude.turns.is_empty() && w.claude.bys.is_empty());
+        assert_eq!(w.claude.ask_input, "why is it slow");
+        assert!(w.claude.error.is_some());
     }
 
     #[test]

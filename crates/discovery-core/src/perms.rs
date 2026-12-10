@@ -184,7 +184,8 @@ pub fn valid_id(id: &str) -> bool {
 /// first, then the account's own installation.
 pub fn installed(root: &Path, home: &Path) -> BTreeMap<String, PathBuf> {
     let mut out = BTreeMap::new();
-    for base in [home.join(".local/share/flatpak/app"), root.join("var/lib/flatpak/app")] {
+    // The account's own comes last and so wins, as it does when the app is opened.
+    for base in [root.join("var/lib/flatpak/app"), home.join(".local/share/flatpak/app")] {
         let Ok(rd) = fs::read_dir(&base) else { continue };
         for e in rd.flatten() {
             let id = e.file_name().to_string_lossy().to_string();
@@ -855,7 +856,16 @@ fn sound_busy() -> bool {
     if !util::have("pactl") {
         return false;
     }
-    ["sink-inputs", "source-outputs"].iter().any(|what| util::run(&["pactl", "list", "short", what]).map(|o| o.code == 0 && !o.out.trim().is_empty()).unwrap_or(false))
+    ["sink-inputs", "source-outputs"].iter().any(|what| util::run(&["pactl", "list", what]).map(|o| o.code == 0 && any_stream_live(&o.out)).unwrap_or(false))
+}
+
+/// In `pactl list sink-inputs`: is any stream going? A paused one ("Corked:
+/// yes": a paused video in a browser tab stays that way for days) is not
+/// in the middle of anything, and used to hold the restart off for ever.
+/// A stream that does not say counts as going.
+pub fn any_stream_live(listing: &str) -> bool {
+    let mut blocks = listing.split("\n\n").map(str::trim).filter(|b| !b.is_empty()).peekable();
+    blocks.peek().is_some() && blocks.any(|b| !b.lines().any(|l| l.trim() == "Corked: yes"))
 }
 
 /// The sound server reads its rules when it starts: restart it, but never
@@ -1443,5 +1453,14 @@ mod tests {
         assert_eq!(r.forgotten, vec!["org.signal.Signal".to_string()]);
         assert!(!home.join(".local/share/flatpak/overrides/org.signal.Signal").exists());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// 5.78: a paused stream does not hold the sound server's restart off.
+    #[test]
+    fn paused_sound_is_not_sound_playing() {
+        assert!(!any_stream_live(""));
+        assert!(!any_stream_live("Sink Input #52\n\tDriver: PipeWire\n\tCorked: yes\n\tMute: no\n"));
+        assert!(any_stream_live("Sink Input #52\n\tCorked: yes\n\nSink Input #60\n\tDriver: PipeWire\n\tCorked: no\n"));
+        assert!(any_stream_live("Sink Input #7\n\tDriver: PipeWire\n"));
     }
 }

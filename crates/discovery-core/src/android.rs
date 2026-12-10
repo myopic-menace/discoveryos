@@ -214,7 +214,13 @@ pub fn clipboard_on() -> bool {
 /// Whether Android is running right now. Waydroid is only asked (which
 /// starts Python, half a second) when one of its programs is there at all.
 pub fn running() -> bool {
-    may_be_running(Path::new("/proc")) && util::run(&["waydroid", "status"]).map(|o| o.out.contains("RUNNING") && o.out.contains("Session")).unwrap_or(false)
+    may_be_running(Path::new("/proc")) && util::run(&["waydroid", "status"]).map(|o| session_running(&o.out)).unwrap_or(false)
+}
+
+/// `waydroid status` says "Session: RUNNING". The container's own line can
+/// say RUNNING while the session is stopped, which is not Android running.
+pub fn session_running(status: &str) -> bool {
+    status.lines().any(|l| l.trim_start().starts_with("Session:") && l.contains("RUNNING"))
 }
 
 pub fn autostop(root: &Path) -> bool {
@@ -624,5 +630,12 @@ mod tests {
         std::fs::write(d.join(MICROG_DONE), "microG (Minimal) added for Android 13\n").unwrap();
         assert!(!microg_bundle_old(&d));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_running_container_is_not_a_running_session() {
+        assert!(session_running("Session:\tRUNNING\nContainer:\tRUNNING\n"));
+        assert!(!session_running("Session:\tSTOPPED\nContainer:\tRUNNING\n"));
+        assert!(!session_running("Session:\tSTOPPED\n"));
     }
 }

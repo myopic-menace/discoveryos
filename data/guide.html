@@ -244,13 +244,16 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.77, December 10, 2026. Covers builds 5.77 (a second MX
-Master mouse gets your buttons by itself, and custom buttons come back
-by themselves when the mouse was asleep as Solaar started), 5.76 (on new
-installs, GNOME apps follow the COSMIC theme from the first sign-in),
-5.75 (typing a password in the terminal shows a dot for each letter; the
-terminal's progress screens are drawn in the desktop's colours, with a
-few surprises to find; the MX Master 3 and MX Master 4 drawings in Mouse
+<p><em>Version 5.78, December 10, 2026. Covers builds 5.78 (a polish
+build: more than 40 small fixes found by an outside review, in bug
+reports, the AI helpers, the offline library, backups and the second
+look before dangerous commands), 5.77 (a second MX Master mouse gets
+your buttons by itself, and custom buttons come back by themselves when
+the mouse was asleep as Solaar started), 5.76 (on new installs, GNOME
+apps follow the COSMIC theme from the first sign-in), 5.75 (typing a
+password in the terminal shows a dot for each letter; the terminal's
+progress screens are drawn in the desktop's colours, with a few
+surprises to find; the MX Master 3 and MX Master 4 drawings in Mouse
 buttons are redrawn from photos of the real mice; backups, the installer
 and app set-up made sturdier), 5.74 (dictation works unseen: the mouse
 button no longer opens Handy's window, and Handy has no tray icon), 5.72
@@ -682,6 +685,103 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-578">What's new in build 5.78</h2>
+<p>A polish build with no new features: more than 40 small faults found
+by an outside review of build 5.66, each checked against the current
+source first.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Bug reports that hide the right things</strong></td>
+<td>Your own sentence is kept as you wrote it ("my password prompt
+freezes" used to lose a word). Passwords written in quotes and addresses
+with a port (192.168.1.20:8080) are now hidden, only Wi-Fi names are
+swapped out (no longer "Wired connection 1"), a short Wi-Fi name no
+longer eats into other words, the screenshot is readable only by you and
+named correctly in the report, and throwing a report away throws its
+screenshot away too</td>
+</tr>
+<tr class="even">
+<td><strong>Nothing secret leaves with a question</strong></td>
+<td><code>discovery ask --last</code> and Explain this hide any key or
+password in the command or log before it is sent, along with your name
+and computer name</td>
+</tr>
+<tr class="odd">
+<td><strong>Plain words when offline</strong></td>
+<td>With no connection the AI helpers say they could not reach the
+service, instead of "something went wrong (HTTP 0)"</td>
+</tr>
+<tr class="even">
+<td><strong>Ground Control keeps what you typed</strong></td>
+<td>A bug description stays in its box when the report can't be made. A
+question that got no answer goes back into the box, so asking again
+doesn't send it twice. A monthly limit that isn't a number is refused
+instead of quietly becoming the usual one</td>
+</tr>
+<tr class="odd">
+<td><strong>Ask from the launcher with Local AI alone</strong></td>
+<td>Typing <code>ask</code> in the launcher works when Local AI is set
+up and there is no Claude key</td>
+</tr>
+<tr class="even">
+<td><strong>Local AI and your files</strong></td>
+<td>A models folder with a space in its name works. A file the assistant
+edits stays private, or runnable, as it was. Listing a folder leaves out
+links that lead outside the folders you shared, and reading something
+that is not a real file no longer hangs</td>
+</tr>
+<tr class="odd">
+<td><strong>Offline library in chats</strong></td>
+<td>Long pages are read part by part with nothing skipped between parts,
+a page that moved is followed, and the tool is no longer handed to every
+chat after the drive holding the library is taken out</td>
+</tr>
+<tr class="even">
+<td><strong>A sharper second look</strong></td>
+<td>The question before dangerous commands now also catches
+<code>parted /dev/… unit GB rm 2</code> and
+<code>mv -t /tmp /etc</code>, no longer stops the harmless
+<code>mv -t /etc my.conf</code>, and covers <code>mkntfs</code>,
+<code>mkdosfs</code>, <code>mkexfatfs</code> and
+<code>badblocks</code></td>
+</tr>
+<tr class="odd">
+<td><strong>Sound for apps without the microphone</strong></td>
+<td>An app that may not use the microphone opened with no sound at all
+for as long as any paused video or song sat in another app. Only sound
+that is really playing holds that change back now</td>
+</tr>
+<tr class="even">
+<td><strong>Accessibility without waiting</strong></td>
+<td>The screen reader, magnifier, bigger controls and mono sound picked
+in the installer are applied at once, without waiting for the
+internet</td>
+</tr>
+<tr class="odd">
+<td><strong>Backups</strong></td>
+<td>A full FAT or exFAT backup drive is reported as full, instead of
+"some files could not be copied"</td>
+</tr>
+<tr class="even">
+<td><strong>Small things</strong></td>
+<td><code>discovery restore</code> brings a file back even when its
+folder was deleted too. Tab finishes <code>discovery library</code>,
+<code>backup unskip</code>, <code>ask status</code> and
+<code>bug --yes</code>. Typing a set-up code in Change your apps no
+longer unticks what is already installed.
+<code>discovery library update</code> on a phone hotspot says that newer
+editions wait for ordinary Wi-Fi. Ctrl+C copies selected text in Ground
+Control with Caps Lock on</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-577">What's new in build 5.77</h2>
 <table>
 <thead>
