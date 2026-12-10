@@ -8,6 +8,13 @@ echo "== unit tests"
 cargo test --workspace --locked --quiet > /tmp/discovery-unit.log 2>&1 || { grep -E "FAILED|panicked|error" /tmp/discovery-unit.log; exit 1; }
 grep -E "^test result" /tmp/discovery-unit.log
 cargo build --quiet
+echo "== the programs compile from what the ISO build copies"
+# build.sh compiles from a copy holding only Cargo.toml, Cargo.lock, crates,
+# vendor, data, assets and keys: nothing else may be compiled in.
+if grep -rnE 'include_(str|bytes)!\("(\.\./)+(iso|tools|tests|docs|\.github)/' crates --include='*.rs'; then
+    echo "  the lines above build in a file the ISO build does not have (read it at run time instead)"; exit 1
+fi
+echo "  ok"
 echo "== files an installed system needs are in the source"
 for f in etc/mkinitcpio.d/linux.preset etc/initcpio/post/discovery-publish etc/plymouth/plymouthd.conf etc/pacman.d/hooks/10-discovery-guard.hook; do
     [ -f "iso/airootfs/usr/share/discovery/target/$f" ] || { echo "  missing: iso/airootfs/usr/share/discovery/target/$f"; exit 1; }

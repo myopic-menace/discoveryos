@@ -11,7 +11,7 @@
         "Ground Control opens sooner",
         "Quieter in the background: the Android idle check and the charger switch do less work, and the system log is capped at 1 GB",
         "Terminal: Tab completes discovery commands, and a mistyped command suggests the nearest one",
-        "Piping a discovery command into head or less no longer ends with an error"
+        "Sending a discovery command's output into head or less no longer ends with an error"
       ]
     },
     {
