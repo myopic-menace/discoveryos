@@ -1,6 +1,15 @@
 {
-  "version": "5.63",
+  "version": "5.64",
   "history": [
+    {
+      "version": "5.64",
+      "date": "2026-12-10",
+      "changes": [
+        "The last 20 app icons that sat on a square or a disc are redrawn as the thing itself, in Starlight and Nebula: the LibreOffice apps are pages with a folded corner, and Discovery's own tools (Check this computer, Repair the startup menu, Install Android app, Dev boxes, Undo, Go back) are a computer, a spanner, a robot, a box and two arrows",
+        "The Fonts icon shows the letters Aa. The old one, an A beside a text cursor, read as AI",
+        "Characters, Shotcut, Kdenlive, Connections, Remmina, LocalSend and Easy Effects are redrawn the same way"
+      ]
+    },
     {
       "version": "5.63",
       "date": "2026-12-10",
