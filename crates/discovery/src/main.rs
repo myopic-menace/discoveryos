@@ -669,7 +669,27 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
         }
         i += 1;
     }
-    let _lock = Lock::take(&l.lock_file())?;
+    // Another Discovery task may be at work: the clean-up a few minutes after
+    // a start (short), or the weekly update in the background (long). A
+    // person waits out the short one; the long one is named for what it is
+    // instead of "could not be prepared" (build 5.48). The weekly run itself
+    // looks again in a few hours rather than losing its week.
+    let _lock = match Lock::take_wait(&l.lock_file(), if background { 0 } else { 15 }) {
+        Ok(lock) => lock,
+        Err(e) => {
+            if background {
+                util::log("background update skipped: another DiscoveryOS task holds the lock");
+                println!("Skipped: another DiscoveryOS task is running. It is tried again in a few hours.");
+                return Ok(75);
+            }
+            let weekly = util::run(&["systemctl", "is-active", "discovery-auto-update.service"]).map(|o| o.out.trim() == "activating").unwrap_or(false);
+            if weekly && !cancel {
+                eprintln!("An update is already being prepared in the background. It will say when it is ready; there is nothing else to do.");
+                return Ok(75);
+            }
+            return Err(e);
+        }
+    };
     if cancel {
         match deploy::cancel_staged(l)? {
             Some(id) => println!("The waiting update ({}) was removed. Nothing else changed.", deploy::id_when(&id)),
@@ -2210,11 +2230,41 @@ fn cleanup(l: &Layout, rest: &[String]) -> Result<u8> {
 }
 
 fn finalize(l: &Layout) -> Result<u8> {
-    let _lock = Lock::take(&l.lock_file())?;
-    if let Some(id) = deploy::finalize(l)? {
-        util::log(&format!("update {id} will start at the next boot"));
+    // At shutdown another Discovery task (the clean-up ten minutes after a
+    // start, a background update) may still hold the lock for the moment it
+    // takes systemd to stop it. Giving up at once postponed the switch to
+    // the next shutdown; waiting a little lets it happen now (build 5.48).
+    let _lock = Lock::take_wait(&l.lock_file(), 30)?;
+    match deploy::finalize(l) {
+        Ok(Some(id)) => {
+            deploy::clear_switch_failures(l);
+            util::log(&format!("update {id} will start at the next boot"));
+            Ok(0)
+        }
+        Ok(None) => Ok(0),
+        Err(e) => {
+            // Still waiting: it is tried again at the next shutdown. An
+            // update that fails the same way at three shutdowns in a row is
+            // set aside, so that package changes work again and the weekly
+            // update can prepare a fresh one, and the health check says why
+            // (build 5.48; before, it was tried for good without a word).
+            if let Some(id) = State::load(l).staged {
+                let why = e.to_string();
+                let n = deploy::note_switch_failure(l, &id, &why);
+                util::log(&format!("update {id} could not be switched to (shutdown {n} of {}): {why}", deploy::SWITCH_TRIES));
+                if n >= deploy::SWITCH_TRIES {
+                    match deploy::cancel_staged(l) {
+                        Ok(_) => {
+                            deploy::mark_switch_set_aside(l, &id, &why);
+                            util::log(&format!("update {id} was set aside; the next weekly update prepares a fresh one"));
+                        }
+                        Err(e2) => util::log(&format!("update {id} could not be set aside: {e2}")),
+                    }
+                }
+            }
+            Err(e)
+        }
     }
-    Ok(0)
 }
 
 fn publish(l: &Layout) -> Result<u8> {
@@ -2699,7 +2749,8 @@ fn notify(l: &Layout) -> Result<u8> {
                     note_once(
                         &format!("setup-attention-{batch}-{}", s.failed.join("_").replace(' ', "")),
                         "Some apps could not be installed",
-                        &format!("{}. Open a terminal and type: discovery apps", s.failed.join(", ")),
+                        // Ground Control's Home lists them with a Try again button (5.42).
+                        &format!("{}. Open Ground Control and choose Try again.", s.failed.join(", ")),
                     );
                     break;
                 }
@@ -2778,6 +2829,12 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     });
     if let Some(s) = &st.staged {
         out.push(Check::note(format!("An update ({}) is ready", deploy::id_when(s)), "Restart the computer to start using it."));
+    }
+    if let Some((id, why)) = deploy::switch_set_aside(l) {
+        out.push(Check::note(
+            format!("The update from {} could not be switched on, so it was set aside", deploy::id_when(&id)),
+            format!("Nothing was lost, and the next weekly update prepares a fresh one. What stopped it at {} shutdowns in a row: {}", deploy::SWITCH_TRIES, sentence(&why)),
+        ));
     }
     if let Some(r) = deploy::rollback_of(&st, &deploy::entries(l), &booted).filter(|r| !r.answered) {
         out.push(Check::note(
@@ -4034,7 +4091,9 @@ fn firmware_update() -> Result<u8> {
     if policy::on_battery() {
         bail!("Plug in the charger first: firmware is only updated on mains power.");
     }
-    readonly::hold_esp("firmware")?;
+    // The hold is tied to this command: closing the window half-way no
+    // longer leaves the startup partition open until the next restart.
+    readonly::hold_esp_while_running("firmware")?;
     // A firmware updater started while the startup partition was locked
     // still sees it locked, so it starts over now that it is open.
     let _ = util::run(&["systemctl", "try-restart", "fwupd.service"]);

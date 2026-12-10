@@ -244,6 +244,23 @@ pub fn switch(_: &Theme, s: toggler::Status) -> toggler::Style {
     }
 }
 
+/// A switch that may be waiting (while a password command runs): iced's
+/// "disabled" state does not say whether the switch is on, so it was drawn
+/// as off. This keeps the on colour, dimmed, until it can be used again.
+pub fn switch_showing(on: bool) -> impl Fn(&Theme, toggler::Status) -> toggler::Style {
+    move |t, s| match s {
+        toggler::Status::Disabled if on => toggler::Style {
+            background: alpha(AQUA, 0.45),
+            background_border_width: 1.0,
+            background_border_color: alpha(AQUA, 0.45),
+            foreground: VOID,
+            foreground_border_width: 0.0,
+            foreground_border_color: Color::TRANSPARENT,
+        },
+        _ => switch(t, s),
+    }
+}
+
 pub fn tick(_: &Theme, s: checkbox::Status) -> checkbox::Style {
     let on = matches!(
         s,

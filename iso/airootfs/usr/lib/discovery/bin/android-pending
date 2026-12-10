@@ -20,7 +20,10 @@ left() {
 command -v waydroid >/dev/null || exit 0
 
 while :; do
-    if waydroid status 2>/dev/null | grep -q "Session:.*RUNNING"; then
+    # Asking Waydroid starts its Python client: only when Android's container
+    # is there at all (a quick look; 5.48). Before, an Android that was never
+    # opened had Python start once a minute for as long as you were signed in.
+    if pgrep -x lxc-start >/dev/null 2>&1 && waydroid status 2>/dev/null | grep -q "Session:.*RUNNING"; then
         sleep 20   # let Android finish starting
         while IFS= read -r f; do
             if waydroid app install "$f" >/dev/null 2>&1; then

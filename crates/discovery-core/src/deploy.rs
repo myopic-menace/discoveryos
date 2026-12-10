@@ -480,12 +480,38 @@ pub fn last_failed_pin(st: &State) -> Option<Day> {
 // ------------------------------------------------------------------ clean-up
 
 /// Remove versions that are no longer useful. Returns what was removed.
+/// Half-written startup images left on the boot partition by a copy that was
+/// cut short (a power cut, a full partition): about 150 MB each, and while
+/// they sit there the clean-up removes fallback versions it could have kept.
+/// Only ones untouched for an hour go, because a rebuild of the running
+/// version's image (after a kernel or driver change) may be writing one now.
+pub fn clear_stray_startup_files(l: &Layout, now: i64) -> Vec<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let mut gone = Vec::new();
+    let Ok(rd) = fs::read_dir(l.entries_dir()) else { return gone };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let stray = name == "discovery.tmp" || (name.starts_with('.') && name.ends_with(".new"));
+        if !stray {
+            continue;
+        }
+        let Ok(m) = e.metadata() else { continue };
+        if m.is_file() && now - m.mtime() > 3600 && fs::remove_file(e.path()).is_ok() {
+            util::log(&format!("clean-up: removed a half-written startup image ({name}, {})", util::human_size(m.len())));
+            gone.push(e.path());
+        }
+    }
+    gone
+}
+
 pub fn prune(l: &Layout, keep_others: usize) -> Result<Vec<String>> {
     let booted = booted_id()?;
     ensure_esp(l)?;
+    clear_stray_startup_files(l, util::now_unix());
     let mut st = State::read(l)?;
     let ents = read_entries(l)?;
     let mut removed = Vec::new();
+    let mut stuck = None;
     // A version without a startup entry is only treated as left over when the
     // list of entries is clearly complete: the running version must be in it.
     let entries_complete = ents.iter().any(|e| e.id == booted && !e.staged);
@@ -512,8 +538,16 @@ pub fn prune(l: &Layout, keep_others: usize) -> Result<Vec<String>> {
                     st.failed_pins.insert(id.clone(), pin);
                 }
             }
-            drop_version(l, &mut st, &id)?;
-            removed.push(id);
+            // One version that cannot be removed (a busy or failing drive)
+            // must not lose what was learnt about the others: the record is
+            // saved either way, and the error is reported at the end.
+            match drop_version(l, &mut st, &id) {
+                Ok(()) => removed.push(id),
+                Err(e) => {
+                    util::log(&format!("clean-up: {id} could not be removed: {e}"));
+                    stuck.get_or_insert(e);
+                }
+            }
         }
     }
     // Boot entries whose system copy is gone.
@@ -527,11 +561,19 @@ pub fn prune(l: &Layout, keep_others: usize) -> Result<Vec<String>> {
     others.sort();
     others.reverse(); // newest first
     for id in others.into_iter().skip(keep_others) {
-        drop_version(l, &mut st, &id)?;
-        removed.push(id);
+        match drop_version(l, &mut st, &id) {
+            Ok(()) => removed.push(id),
+            Err(e) => {
+                util::log(&format!("clean-up: {id} could not be removed: {e}"));
+                stuck.get_or_insert(e);
+            }
+        }
     }
     st.save(l)?;
-    Ok(removed)
+    match stuck {
+        Some(e) => Err(e),
+        None => Ok(removed),
+    }
 }
 
 // ------------------------------------------------------------------ preparing an update
@@ -1176,12 +1218,70 @@ pub fn finalize(l: &Layout) -> Result<Option<String>> {
 
     let mut st = State::read(l)?;
     st.staged = None;
-    if st.chosen.take().is_some() && !layout::no_efi_vars() {
-        // An earlier "go back" told the boot loader to prefer an old version.
+    st.chosen = None;
+    if !layout::no_efi_vars() {
+        // An earlier "go back" (or the USB stick's repair) told the boot
+        // loader to prefer an old version. The setting is cleared at every
+        // switch, also when the record has no trace of it (build 5.48): a
+        // setting that outlived its record would keep this update, and every
+        // later one, from ever starting.
         let _ = util::run(&["bootctl", "set-default", ""]);
     }
     st.save(l)?;
     Ok(Some(id))
+}
+
+// ------------------------------------------------------------------ a switch that keeps failing
+
+/// How many shutdowns in a row may fail to switch to the same prepared
+/// update before it is set aside.
+pub const SWITCH_TRIES: u32 = 3;
+
+fn switch_record(l: &Layout) -> PathBuf {
+    l.state.join("switch-failed")
+}
+
+/// A shutdown could not switch to the prepared update `id`. Returns how many
+/// shutdowns in a row that makes for this update.
+///
+/// Before build 5.48 nothing counted: an update that could not be switched to
+/// (a settings file that cannot be carried over, a drive that will not take
+/// the write) was tried again at every shutdown for good, with no sign of
+/// it, and while it waited package changes stayed refused and the weekly
+/// updates stopped.
+pub fn note_switch_failure(l: &Layout, id: &str, why: &str) -> u32 {
+    let n = match read_switch_record(l) {
+        Some((Some(n), old, _)) if old == id => n + 1,
+        _ => 1,
+    };
+    let _ = util::write_atomic(&switch_record(l), format!("{n}\n{id}\n{}\n", why.replace('\n', " ")).as_bytes(), 0o644);
+    n
+}
+
+/// The update was set aside after `SWITCH_TRIES` failed shutdowns (the
+/// health check says so until a later update is switched to).
+pub fn mark_switch_set_aside(l: &Layout, id: &str, why: &str) {
+    let _ = util::write_atomic(&switch_record(l), format!("set aside\n{id}\n{}\n", why.replace('\n', " ")).as_bytes(), 0o644);
+}
+
+pub fn clear_switch_failures(l: &Layout) {
+    let _ = fs::remove_file(switch_record(l));
+}
+
+/// (count, or None once set aside; the update; why).
+fn read_switch_record(l: &Layout) -> Option<(Option<u32>, String, String)> {
+    let t = fs::read_to_string(switch_record(l)).ok()?;
+    let mut lines = t.lines();
+    let (first, id, why) = (lines.next()?, lines.next()?, lines.next().unwrap_or(""));
+    Some((first.parse::<u32>().ok(), id.to_string(), why.to_string()))
+}
+
+/// The update that was set aside because it could not be switched to, and why.
+pub fn switch_set_aside(l: &Layout) -> Option<(String, String)> {
+    match read_switch_record(l)? {
+        (None, id, why) => Some((id, why)),
+        _ => None,
+    }
 }
 
 // ------------------------------------------------------------------ pinned versions
@@ -1325,7 +1425,11 @@ pub fn after_good_boot(l: &Layout) -> Result<()> {
         // Keep preferring it until the next update, but nothing more to do.
     }
     st.save(l)?;
-    prune(l, KEEP_OTHERS)?;
+    // An old version that will not go away is tried again at the next
+    // clean-up; the rest of what follows a good start still happens.
+    if let Err(e) = prune(l, KEEP_OTHERS) {
+        util::log(&format!("clean-up after a good start: {e}"));
+    }
     crate::undo::prune(l);
     if let Err(e) = sync_pinned_passwords(l) {
         util::log(&format!("could not bring passwords in pinned versions up to date: {e}"));
@@ -1359,8 +1463,13 @@ pub fn go_back(l: &Layout, target: Option<&str>) -> Result<String> {
     let booted = booted_id()?;
     let target = match target {
         Some(t) => {
-            if !entries(l).iter().any(|e| e.id == t && !e.staged) || !l.version_root(t).is_dir() {
+            let ents = entries(l);
+            if !ents.iter().any(|e| e.id == t && !e.staged) || !l.version_root(t).is_dir() {
                 bail!("there is no version named {t}");
+            }
+            // The same rule as going back without a name, and as keeping a version.
+            if ents.iter().any(|e| e.id == t && e.failed()) {
+                bail!("the version from {} did not start when it was last tried, so it cannot be gone back to", id_when(t));
             }
             t.to_string()
         }
@@ -1386,8 +1495,15 @@ pub fn go_back(l: &Layout, target: Option<&str>) -> Result<String> {
     }
     cancel_staged(l)?;
     let mut st = State::read(l)?;
-    if target < booted && !st.rejected.contains(&booted) {
+    // A version picked on purpose is wanted again, even if it was left
+    // earlier: it stays as a fallback instead of going at the next clean-up.
+    let wanted_again = st.rejected.contains(&target);
+    st.rejected.retain(|x| x != &target);
+    let leaving = target < booted && !st.rejected.contains(&booted);
+    if leaving {
         st.rejected.push(booted);
+    }
+    if wanted_again || leaving {
         st.save(l)?;
     }
     Ok(target)
@@ -1454,7 +1570,9 @@ pub fn publish_in_place(l: &Layout) -> Result<Option<PathBuf>> {
     if !uki.is_file() {
         bail!("the rebuilt startup image was not found at {}", uki.display());
     }
-    if !layout::scratch_mode() && !util::is_mountpoint(&l.esp) {
+    // Try to mount it first, as updates do: otherwise the old image would
+    // start next time with its kernel's modules gone.
+    if ensure_esp(l).is_err() {
         bail!("the boot partition is not mounted at {}; the new startup image was not put in place", l.esp.display());
     }
     let dest = entries(l)
@@ -1486,6 +1604,45 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(d.join("state")).unwrap();
         Layout { top: d.join("top"), esp: d.join("esp"), state: d.join("state"), logdir: d.join("log"), run: d.join("run") }
+    }
+
+    #[test]
+    fn an_update_that_cannot_be_switched_to_is_counted_then_set_aside() {
+        let l = scratch_layout("switch");
+        let (a, b) = ("20261201.100000", "20261208.100000");
+        assert_eq!(switch_set_aside(&l), None);
+        assert_eq!(note_switch_failure(&l, a, "a settings file could not be copied"), 1);
+        assert_eq!(note_switch_failure(&l, a, "a settings file could not be copied"), 2);
+        // Another update starts its own count.
+        assert_eq!(note_switch_failure(&l, b, "the drive is full"), 1);
+        assert_eq!(note_switch_failure(&l, b, "the drive\nis full"), 2);
+        assert_eq!(note_switch_failure(&l, b, "the drive is full"), SWITCH_TRIES);
+        assert_eq!(switch_set_aside(&l), None, "counting is not yet set aside");
+        mark_switch_set_aside(&l, b, "the drive is full");
+        assert_eq!(switch_set_aside(&l), Some((b.to_string(), "the drive is full".to_string())));
+        // A later failure of a new update counts from one again.
+        assert_eq!(note_switch_failure(&l, a, "x"), 1);
+        clear_switch_failures(&l);
+        assert_eq!(switch_set_aside(&l), None);
+    }
+
+    #[test]
+    fn half_written_startup_images_go_once_they_are_old() {
+        let l = scratch_layout("stray");
+        let dir = l.entries_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let keep = dir.join("discovery-20261101.090000.efi");
+        for f in ["discovery.tmp", ".discovery-20261101.090000.efi.new", "discovery-20261101.090000.efi", ".hidden"] {
+            fs::write(dir.join(f), "x").unwrap();
+        }
+        let now = util::now_unix();
+        // Just written: a rebuild may be using them.
+        assert!(clear_stray_startup_files(&l, now).is_empty());
+        // Untouched for more than an hour: gone, and nothing else is.
+        let mut gone = clear_stray_startup_files(&l, now + 3700);
+        gone.sort();
+        assert_eq!(gone, vec![dir.join(".discovery-20261101.090000.efi.new"), dir.join("discovery.tmp")]);
+        assert!(keep.is_file() && dir.join(".hidden").is_file());
     }
 
     #[test]

@@ -99,5 +99,26 @@ check "the setup timer has no fixed wake-up at startup and is stopped by the run
 # account (runuser, su, systemctl --user) holds the desktop frozen after waking.
 check "no sleep hook talks to a frozen account" '! grep -lE "runuser|(^|[^a-z])su |systemctl[^#]*--user|--machine" iso/airootfs/usr/lib/systemd/system-sleep/* && for h in iso/airootfs/usr/lib/systemd/system-sleep/*; do sh -n "$h" || exit 1; done'
 check "the mouse wake hook hands Solaar to the system manager, a few seconds later" 'grep -q "systemd-run --no-block" iso/airootfs/usr/lib/systemd/system-sleep/discovery-mice-wake && grep -q "on-active" iso/airootfs/usr/lib/systemd/system-sleep/discovery-mice-wake && sh -n iso/airootfs/usr/lib/discovery/bin/mice-after-sleep'
-check "the sleep hook records the last sleep" 'sh -n iso/airootfs/usr/lib/systemd/system-sleep/discovery-power && grep -q last-sleep iso/airootfs/usr/lib/systemd/system-sleep/discovery-power'
+check "the sleep hook records the last sleep" 'bash -n iso/airootfs/usr/lib/systemd/system-sleep/discovery-power && grep -q last-sleep iso/airootfs/usr/lib/systemd/system-sleep/discovery-power'
+# The hook itself, on a pretend laptop: 20 minutes asleep, 15 of them in the
+# deepest state, 0.4 Wh used.
+SS="$T/sleepsys"; mkdir -p "$SS/class/power_supply/BAT1" "$SS/class/power_supply/mouse" "$SS/devices/system/cpu/cpuidle"
+echo Battery > "$SS/class/power_supply/mouse/type"; echo Device > "$SS/class/power_supply/mouse/scope"; echo 5 > "$SS/class/power_supply/mouse/energy_now"
+echo Battery > "$SS/class/power_supply/BAT1/type"; echo 50000000 > "$SS/class/power_supply/BAT1/energy_now"
+echo 1000000 > "$SS/devices/system/cpu/cpuidle/low_power_idle_system_residency_us"
+hook() { DISCOVERY_SLEEP_SYS="$SS" DISCOVERY_SLEEP_PRE="$T/run/sleep-before" DISCOVERY_SLEEP_LAST="$T/last-sleep" bash iso/airootfs/usr/lib/systemd/system-sleep/discovery-power "$1"; }
+hook pre
+check "before sleep: the time, the deep-sleep counter and the battery are noted" 'grep -q "^res=1000000$" "$T/run/sleep-before" && grep -q "^energy=50000000$" "$T/run/sleep-before" && grep -Eq "^when=[0-9]+$" "$T/run/sleep-before"'
+sed -i "s/^when=.*/when=$(( $(date +%s) - 1200 ))/" "$T/run/sleep-before"
+echo 49600000 > "$SS/class/power_supply/BAT1/energy_now"; echo 901000000 > "$SS/devices/system/cpu/cpuidle/low_power_idle_system_residency_us"
+hook post
+check "after waking: how long, how deep and how much battery" 'grep -Eq "^seconds=120[0-9]$" "$T/last-sleep" && grep -q "^deep_us=900000000$" "$T/last-sleep" && grep -q "^used_uwh=400000$" "$T/last-sleep" && [ ! -e "$T/run/sleep-before" ]'
+# A battery that reports charge and voltage instead of energy.
+rm "$SS/class/power_supply/BAT1/energy_now"; echo 4000000 > "$SS/class/power_supply/BAT1/charge_now"; echo 15000000 > "$SS/class/power_supply/BAT1/voltage_now"
+hook pre
+check "a battery that reports charge: energy worked out from it" 'grep -q "^energy=60000000$" "$T/run/sleep-before"'
+# A desktop: no battery and no deep-sleep counter still gets its record.
+rm -rf "$SS/class/power_supply/BAT1" "$SS/devices/system/cpu/cpuidle/low_power_idle_system_residency_us" "$T/last-sleep"
+hook pre; hook post
+check "a computer without either still records how long it slept" 'grep -q "^seconds=" "$T/last-sleep" && ! grep -q "deep_us\|used_uwh" "$T/last-sleep"'
 echo "$pass checks passed"

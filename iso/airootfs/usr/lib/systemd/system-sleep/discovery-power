@@ -1,48 +1,73 @@
-#!/bin/sh
+#!/bin/bash
 # DiscoveryOS: power after sleep (build 5.20).
 # - The charger may have been plugged in or pulled out during sleep.
 # - How well the laptop slept: time spent in the deepest power state and the
 #   battery used, for 'discovery power'.
-PRE=/run/discovery/sleep-before
-LAST=/var/lib/discovery/last-sleep
+# Every account stays frozen until the sleep hooks have finished, so this
+# reads its files with the shell's own words and starts no other program on
+# the way (build 5.48; it used to start about twenty at each wake).
+PRE="${DISCOVERY_SLEEP_PRE:-/run/discovery/sleep-before}"
+LAST="${DISCOVERY_SLEEP_LAST:-/var/lib/discovery/last-sleep}"
+SYS="${DISCOVERY_SLEEP_SYS:-/sys}"
+
+# The first line of a small file into REPLY (empty when it cannot be read).
+line() { REPLY=""; [ -r "$1" ] && IFS= read -r REPLY < "$1" 2>/dev/null; :; }
 
 # Microseconds in the deepest sleep state (Intel: S0ix), if the computer says.
 residency() {
-    for f in /sys/devices/system/cpu/cpuidle/low_power_idle_system_residency_us /sys/kernel/debug/pmc_core/slp_s0_residency_usec; do
-        [ -r "$f" ] && { cat "$f" 2>/dev/null; return; }
+    local f
+    for f in "$SYS/devices/system/cpu/cpuidle/low_power_idle_system_residency_us" "$SYS/kernel/debug/pmc_core/slp_s0_residency_usec"; do
+        if [ -r "$f" ]; then line "$f"; return; fi
     done
-    echo ""
+    REPLY=""
 }
 # Battery energy now, in microwatt-hours (charge x voltage for batteries that report charge).
 energy() {
-    for d in /sys/class/power_supply/*; do
-        [ "$(cat "$d/type" 2>/dev/null)" = Battery ] || continue
-        [ "$(cat "$d/scope" 2>/dev/null)" = Device ] && continue
-        if [ -r "$d/energy_now" ]; then cat "$d/energy_now"; return; fi
+    local d charge
+    for d in "$SYS"/class/power_supply/*; do
+        line "$d/type"; [ "$REPLY" = Battery ] || continue
+        line "$d/scope"; [ "$REPLY" = Device ] && continue
+        if [ -r "$d/energy_now" ]; then line "$d/energy_now"; return; fi
         if [ -r "$d/charge_now" ] && [ -r "$d/voltage_now" ]; then
-            echo $(( $(cat "$d/charge_now") / 1000 * ($(cat "$d/voltage_now") / 1000) ))   # mAh x mV = µWh
+            line "$d/charge_now"; charge="$REPLY"
+            line "$d/voltage_now"
+            case "$charge$REPLY" in ''|*[!0-9]*) REPLY=""; return ;; esac
+            REPLY=$(( charge * REPLY / 1000000 ))   # uAh x uV, in uWh
             return
         fi
     done
-    echo ""
+    REPLY=""
 }
+# A whole number, or nothing.
+number() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
 
-case "$1" in
+case "${1:-}" in
     pre)
-        mkdir -p /run/discovery
-        printf 'when=%s\nres=%s\nenergy=%s\n' "$(date +%s)" "$(residency)" "$(energy)" > "$PRE"
+        mkdir -p "${PRE%/*}"
+        printf -v now '%(%s)T' -1
+        residency; res="$REPLY"
+        energy; en="$REPLY"
+        printf 'when=%s\nres=%s\nenergy=%s\n' "$now" "$res" "$en" > "$PRE"
         ;;
     post)
-        /usr/bin/systemctl --no-block start discovery-power.service
+        [ -n "${DISCOVERY_SLEEP_SYS:-}" ] || /usr/bin/systemctl --no-block start discovery-power.service
         if [ -r "$PRE" ]; then
-            when=$(sed -n 's/^when=//p' "$PRE"); res=$(sed -n 's/^res=//p' "$PRE"); en=$(sed -n 's/^energy=//p' "$PRE")
-            now=$(date +%s); res2=$(residency); en2=$(energy)
-            {
-                echo "ended=$now"
-                echo "seconds=$((now - when))"
-                [ -n "$res" ] && [ -n "$res2" ] && echo "deep_us=$((res2 - res))"
-                [ -n "$en" ] && [ -n "$en2" ] && echo "used_uwh=$((en - en2))"
-            } > "$LAST.tmp" && mv "$LAST.tmp" "$LAST"
+            when=""; res=""; en=""
+            while IFS='=' read -r k v; do
+                case "$k" in when) when="$v" ;; res) res="$v" ;; energy) en="$v" ;; esac
+            done < "$PRE"
+            printf -v now '%(%s)T' -1
+            residency; res2="$REPLY"
+            energy; en2="$REPLY"
+            if number "$when"; then
+                {
+                    echo "ended=$now"
+                    echo "seconds=$((now - when))"
+                    number "$res" && number "$res2" && echo "deep_us=$((res2 - res))"
+                    number "$en" && number "$en2" && echo "used_uwh=$((en - en2))"
+                    :   # a computer that reports neither still gets its record
+                } > "$LAST.tmp" && mv "$LAST.tmp" "$LAST"
+            fi
             rm -f "$PRE"
         fi
         ;;

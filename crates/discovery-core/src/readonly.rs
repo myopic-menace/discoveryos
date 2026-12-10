@@ -116,13 +116,41 @@ fn hold_name_ok(name: &str) -> bool {
 }
 
 pub fn esp_holders() -> Vec<String> {
-    let mut v: Vec<String> = fs::read_dir(ESP_HOLDS).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
+    esp_holders_in(Path::new(ESP_HOLDS), Path::new("/proc"))
+}
+
+/// The holds in `dir`. A hold that names the process it belongs to (see
+/// `hold_esp_while_running`) ends with that process: one left behind by a
+/// command that was closed or crashed is removed here, so the startup
+/// partition does not stay open until the next restart (build 5.48).
+pub fn esp_holders_in(dir: &Path, proc: &Path) -> Vec<String> {
+    let mut v = Vec::new();
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let owner = fs::read_to_string(e.path()).ok().and_then(|t| t.trim().parse::<u32>().ok());
+        if let Some(pid) = owner {
+            if !proc.join(pid.to_string()).exists() {
+                let _ = fs::remove_file(e.path());
+                continue;
+            }
+        }
+        v.push(e.file_name().to_string_lossy().to_string());
+    }
     v.sort();
     v
 }
 
 /// Keep the startup partition writable until `release_esp(name)`.
 pub fn hold_esp(name: &str) -> Result<()> {
+    hold_esp_as(name, b"")
+}
+
+/// The same, for a hold that belongs to the command now running: if that
+/// command ends without releasing it, the hold ends with it.
+pub fn hold_esp_while_running(name: &str) -> Result<()> {
+    hold_esp_as(name, std::process::id().to_string().as_bytes())
+}
+
+fn hold_esp_as(name: &str, owner: &[u8]) -> Result<()> {
     if !hold_name_ok(name) {
         crate::bail!("'{name}' is not a usable name");
     }
@@ -130,7 +158,17 @@ pub fn hold_esp(name: &str) -> Result<()> {
         return Ok(());
     }
     fs::create_dir_all(ESP_HOLDS)?;
-    fs::write(Path::new(ESP_HOLDS).join(name), b"")?;
+    // Shared with `relock_inner`, which holds this lock while it locks the
+    // partition and looks at the holds again once it has it: a lock-again at
+    // the same instant either sees this hold, or finishes first and is undone
+    // by the unlock below. (Without it, the partition could be locked under
+    // the firmware updater.)
+    let guard = open_holders().ok();
+    if let Some(f) = &guard {
+        // SAFETY: the descriptor is valid for the lifetime of `f`.
+        unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_SH) };
+    }
+    fs::write(Path::new(ESP_HOLDS).join(name), owner)?;
     unlock_esp();
     Ok(())
 }
@@ -326,6 +364,8 @@ fn relock_inner(how: Relock) {
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return; // another Discovery task still needs it unlocked
     }
+    // Looked at again now that nobody else can change it (see `hold_esp_as`).
+    let esp_open = esp_open && esp_lockable();
     if root_open {
         if let Err(e) = remount(true) {
             util::log(&format!("read-only: could not lock the system files again ({e}); they stay writable until the next restart"));
@@ -401,6 +441,24 @@ pub fn set(on: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hold_ends_with_the_command_it_belongs_to() {
+        let d = std::env::temp_dir().join(format!("discovery-holds-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (holds, proc) = (d.join("holds"), d.join("proc"));
+        fs::create_dir_all(&holds).unwrap();
+        fs::create_dir_all(proc.join("4242")).unwrap();
+        fs::write(holds.join("fwupd"), "").unwrap(); // held by a service: until it is released
+        fs::write(holds.join("firmware"), "4242").unwrap(); // its command still runs
+        fs::write(holds.join("gone"), "4343\n").unwrap(); // its command has ended
+        assert_eq!(esp_holders_in(&holds, &proc), vec!["firmware".to_string(), "fwupd".to_string()]);
+        assert!(!holds.join("gone").exists(), "the left-over hold is removed");
+        fs::remove_dir_all(proc.join("4242")).unwrap();
+        assert_eq!(esp_holders_in(&holds, &proc), vec!["fwupd".to_string()]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
 
     #[test]
     fn pacman_space_check_is_turned_off_once() {

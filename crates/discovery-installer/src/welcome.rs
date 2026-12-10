@@ -33,6 +33,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const APP_ID: &str = "org.discoveryos.Welcome";
+/// Whether this computer has a battery of its own (read once: it does not change).
+static HAS_BATTERY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(policy::has_battery);
 const REMOTE_HELP: &str = "com.rustdesk.RustDesk";
 const DISCOVERY: &str = "/usr/bin/discovery";
 const GUIDE: &str = "/usr/share/doc/discovery/guide.html";
@@ -131,7 +133,7 @@ fn read_boxes() -> Boxes {
 /// opens a terminal window that shows what happened.
 const TOOL_LIST: &[(Icon, &str, &str, &[&str])] = &[
     (Icon::Back, "Go back a version", "Start the version before this one at the next restart.", &["back"]),
-    (Icon::Tools, "Undo last package change", "Return to before the last pacman install or removal.", &["undo"]),
+    (Icon::Tools, "Undo last package change", "Return to before the last system program was installed or removed.", &["undo"]),
     (Icon::Shield, "Repair the startup menu", "Put DiscoveryOS back in the computer's startup menu.", &["fix", "boot-entry"]),
     (Icon::Home, "Reset to how it was installed", "Prepare a version without the packages added since installing. Your files and store apps stay; Go back undoes it.", &["reset"]),
     (Icon::Updates, "Restart into recovery", "Restart once into the recovery menu: go back, undo, check or repair before the desktop starts.", &["recovery", "--restart"]),
@@ -959,6 +961,8 @@ pub struct Welcome {
     tour_since: Instant,
     now: Instant,
     focused: bool,
+    /// When the state on disk was last read (see `Msg::Focus`).
+    read_at: Instant,
     size: Size,
     /// Close once the update being prepared has finished.
     close_after: bool,
@@ -1447,6 +1451,7 @@ impl Welcome {
             tour_since: now,
             now,
             focused: true,
+            read_at: Instant::now(),
             size: Size::new(980.0, 720.0),
             close_after: false,
             upgrade: None,
@@ -1545,6 +1550,7 @@ impl Welcome {
     }
 
     fn reread(&mut self) {
+        self.read_at = Instant::now();
         let l = Layout::from_env();
         self.rollback = deploy::rollback(&l);
         self.settings = Settings::read();
@@ -1615,6 +1621,12 @@ impl Welcome {
             Msg::Tick => self.now = Instant::now(),
             Msg::Focus(on) => {
                 self.focused = on;
+                // A window left open for days: when it is looked at again it
+                // shows what is true now (an update the weekly run prepared,
+                // a newer health check), not what was true when it opened.
+                if on && !self.upd.running && self.busy.is_none() && self.read_at.elapsed() > Duration::from_secs(30) {
+                    self.reread();
+                }
                 // Back from the browser: a set just downloaded can be offered.
                 if on && self.page == Page::Personal {
                     self.icon_downloads = home().map(|h| discovery_core::icons::icon_downloads(&h)).unwrap_or_default();
@@ -1680,7 +1692,16 @@ impl Welcome {
                 );
             }
             Msg::PreviewDone(why) => {
-                self.note = why.map(|t| (Page::Personal, t, false));
+                // Only the preview's own note is replaced: a result that
+                // arrived on another page while it played stays.
+                match why {
+                    Some(t) => self.note = Some((Page::Personal, t, false)),
+                    None => {
+                        if self.note.as_ref().is_some_and(|n| n.0 == Page::Personal && n.1.starts_with("Playing the preview")) {
+                            self.note = None;
+                        }
+                    }
+                }
             }
             Msg::UnlockDesign(name) => {
                 if self.settings.unlock != name {
@@ -1940,6 +1961,13 @@ impl Welcome {
                     126 | 127 => {
                         self.upd.failed = None;
                         self.note = Some((Page::Updates, "Cancelled. Nothing was changed.".into(), false));
+                    }
+                    // "Try again later": the weekly update is being prepared
+                    // in the background right now. Not a failure.
+                    75 => {
+                        self.upd.failed = None;
+                        let why = why.trim();
+                        self.note = Some((Page::Updates, if why.is_empty() { "An update is already being prepared in the background.".into() } else { why.to_string() }, true));
                     }
                     _ => {
                         let why = if why.is_empty() { self.upd.said.last().cloned().unwrap_or_default() } else { why };
@@ -2201,10 +2229,11 @@ impl Welcome {
                 self.claude = ClaudeUi::read();
             }
             Msg::Who(w) => {
-                if let Some(h) = home() {
-                    let _ = claude::set_setting(&h, "who", serde_json::json!(w.key()));
+                // The choice is shown only once it is saved.
+                match home().map(|h| claude::set_setting(&h, "who", serde_json::json!(w.key()))) {
+                    Some(Ok(_)) => self.claude.who = Some(w),
+                    _ => self.note = Some((Page::Ai, "That choice could not be saved. Nothing was changed.".into(), false)),
                 }
-                self.claude.who = Some(w);
             }
             Msg::LimitInput(v) => self.claude.limit_input = v.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect(),
             Msg::LimitSave => {
@@ -2611,8 +2640,10 @@ impl Welcome {
                     col = col.push(small(c.detail.clone()));
                 }
                 if let Some(f) = &c.fix {
-                    let what = health::fix_about(f).map(|(w, _)| w).unwrap_or("");
-                    col = col.push(row![small(format!("{what} It asks for your password and can be undone.")).width(Length::Fill), btn("Fix", free.then(|| Msg::Fix(f.clone())))].spacing(12).align_y(Alignment::Center));
+                    let (what, undo) = health::fix_about(f).unwrap_or(("", ""));
+                    // Only promise an undo where there is something to undo.
+                    let tail = if undo.starts_with("Nothing to undo") { "It asks for your password." } else { "It asks for your password and can be undone." };
+                    col = col.push(row![small(format!("{what} {tail}")).width(Length::Fill), btn("Fix", free.then(|| Msg::Fix(f.clone())))].spacing(12).align_y(Alignment::Center));
                 }
                 if let Some(e) = self.explain_ui(format!("check:{}", c.title), check_log(c)) {
                     col = col.push(e);
@@ -2662,7 +2693,9 @@ impl Welcome {
             Some(r) => {
                 let total = r.checks.len();
                 let fine = r.checks.iter().filter(|c| c.level == Level::Good).count();
-                let about = format!("Checked {}. {fine} of {total} checks look healthy: drive, startup, updates, battery and backups.", ago(r.when));
+                // A desktop has no battery to check.
+                let areas = if *HAS_BATTERY { "drive, startup, updates, battery and backups" } else { "drive, startup, updates and backups" };
+                let about = format!("Checked {}. {fine} of {total} checks look healthy: {areas}.", ago(r.when));
                 match r.worst() {
                     Level::Good => (Mark::Good, "Everything is in order".to_string(), about),
                     Level::Note => (Mark::Note, "All good, with a note or two".to_string(), about),
@@ -2699,6 +2732,8 @@ impl Welcome {
         let (upd_about, upd_color) = match &u.waiting {
             Some(_) => ("An update is ready: restart to use it".to_string(), GREEN),
             None if self.upd.running => ("Preparing an update\u{2026}".to_string(), AQUA),
+            // Not "Up to date" right after an update that did not finish.
+            None if self.upd.failed.is_some() => ("The last update did not finish".to_string(), AMBER),
             None => (format!("Up to date \u{00b7} build {}", self.release.version), MUTED),
         };
         let history = if self.file_history { ("A copy every hour, kept a week".to_string(), MUTED) } else { ("Not keeping copies right now".to_string(), AMBER) };
@@ -2830,7 +2865,7 @@ impl Welcome {
         };
 
         let s = &self.settings;
-        let switch = |on: bool, which: Switch| -> Element<'_, Msg> { toggler(on).size(24).style(style::switch).on_toggle_maybe(free.then_some(move |v| Msg::Set(which, v))).into() };
+        let switch = |on: bool, which: Switch| -> Element<'_, Msg> { toggler(on).size(24).style(style::switch_showing(on)).on_toggle_maybe(free.then_some(move |v| Msg::Set(which, v))).into() };
 
         // The version in use and one waiting are always shown; the ones kept
         // only to go back to are folded away (5.15).
@@ -2929,7 +2964,7 @@ impl Welcome {
         let card = |i: Icon, title: &'static str, about: String, state: Option<bool>, which: Switch| -> Element<'_, Msg> {
             let mut hd = Row::new().spacing(12).align_y(Alignment::Center).push(icon_tile(i, 34.0)).push(text(title).font(BOLD).size(15).width(Length::Fill));
             if let Some(on) = state {
-                hd = hd.push(toggler(on).size(24).style(style::switch).on_toggle_maybe(free.then_some(move |v| Msg::Set(which, v))));
+                hd = hd.push(toggler(on).size(24).style(style::switch_showing(on)).on_toggle_maybe(free.then_some(move |v| Msg::Set(which, v))));
             }
             container(column![hd, small(about)].spacing(10)).padding(16).width(Length::Fill).height(CARD_H).style(card_style).into()
         };
@@ -2958,11 +2993,11 @@ impl Welcome {
             s.pin,
             Switch::Pin,
         ));
-        cards.push(card(Icon::Shield, "Protect system files", "Keep the system read-only, so scripts and mistakes cannot change it. Updates and pacman still work and keep an undo copy.".into(), Some(s.read_only), Switch::ReadOnly));
+        cards.push(card(Icon::Shield, "Protect system files", "Keep the system read-only, so scripts and mistakes cannot change it. Updates and installing system programs still work and keep an undo copy.".into(), Some(s.read_only), Switch::ReadOnly));
         cards.push(card(
             Icon::Shield,
             "Guard network services",
-            "AppArmor holds printer discovery and the hotspot's address service to what they need. Apps and games are not limited.".into(),
+            "Printer discovery and the hotspot's address service may only do what they need, so a flaw in one cannot reach the rest of the computer. Apps and games are not limited.".into(),
             Some(s.apparmor),
             Switch::AppArmor,
         ));
@@ -3016,7 +3051,7 @@ impl Welcome {
         };
         page = page.push(list(vec![list_row(state, about, Some(buttons))]));
         let card = |title: &'static str, about: String, on: bool, set: Vec<String>, unset: Vec<String>| -> Element<'_, Msg> {
-            let t = toggler(on).size(24).style(style::switch).on_toggle_maybe(free.then_some(move |v: bool| Msg::AndroidRun(if v { set.clone() } else { unset.clone() })));
+            let t = toggler(on).size(24).style(style::switch_showing(on)).on_toggle_maybe(free.then_some(move |v: bool| Msg::AndroidRun(if v { set.clone() } else { unset.clone() })));
             let hd = Row::new().spacing(12).align_y(Alignment::Center).push(icon_tile(Icon::Phone, 34.0)).push(text(title).font(BOLD).size(15).width(Length::Fill)).push(t);
             container(column![hd, small(about)].spacing(10)).padding(16).width(Length::Fill).height(CARD_H).style(card_style).into()
         };
@@ -3429,7 +3464,7 @@ impl Welcome {
     /// rare ones and every check are folded away (calmer since 5.14).
     fn tools_page(&self) -> Element<'_, Msg> {
         let free = self.free();
-        let mut page = Column::new().spacing(24).push(self.heading("Fix a problem", "Each fix asks for your password when it needs it, and can be undone."));
+        let mut page = Column::new().spacing(24).push(self.heading("Fix a problem", "Each fix asks for your password when it needs it. One that changes a setting can be undone."));
         match (self.needs_look(), &self.report) {
             (Some(l), _) => page = page.push(l),
             (None, r) => {
@@ -3465,7 +3500,7 @@ impl Welcome {
             more.push(list_row(
                 "Responsive scheduler",
                 "Keeps the desktop smooth when the computer is busy. Turn it off only to see whether it is behind a game that stutters, and back on here.",
-                Some(toggler(on).size(24).style(style::switch).on_toggle_maybe(free.then_some(|v| Msg::Set(Switch::Scheduler, v))).into()),
+                Some(toggler(on).size(24).style(style::switch_showing(on)).on_toggle_maybe(free.then_some(|v| Msg::Set(Switch::Scheduler, v))).into()),
             ));
         }
         page = page.push(self.fold("More fixes", "Rarely needed".into(), self.more_fixes, 0, list(more)));
@@ -4261,6 +4296,7 @@ mod tests {
             tour_since: now,
             now,
             focused: true,
+            read_at: Instant::now(),
             size: Size::new(980.0, 720.0),
             icons: String::new(),
             icon_sets: Vec::new(),

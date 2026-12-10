@@ -244,36 +244,39 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.47, December 10, 2026. Covers builds 5.47 (apps from
-the App Store ask first, phone style, whether they may use the internet,
-the camera, the microphone and your files), 5.46 (quicker all round: the
-sign-in screen comes up sooner at every start, updates and app set-up
-download faster, shutting down never waits long on a stuck program,
-Ground Control opens sooner, and <code>discovery</code> commands
-complete with Tab), 5.45 (the unlock screen appears once at startup,
-instead of flashing and going dark first), 5.44 (a faster, steadier
-first start: small apps download together, set-up starts the moment the
-computer is online, updates wait for it, big downloads show how far
-along they are), 5.43 (a backup drive with a password: type it once, and
-from then on it unlocks, backs up and locks again by itself), 5.42
-(calmer, sturdier app set-up after installing: smallest downloads first,
-installs take turns, plain words and Try again), 5.41 (any text in
-Ground Control can be selected and copied), 5.40 (AI helpers as a normal
-chat: past chats, a model picker, Copy chat and Delete chat, answers you
-can select and copy, and a helper that knows this computer's dictation
-and mouse buttons), 5.39 (the Local AI and Claude tiles in AI helpers
-always the same height, with the key field opened by Add key), 5.38 (an
-ISO build that shows how far along it is and how long is left, and
-downloads faster), 5.37 (new builds come straight from GitHub, signed),
-5.36 (sturdier updates and going back, and clearer Ground Control
-messages), 5.35 (the MX Master 3 for Mac found by Mouse buttons), 5.34
-(no more frozen desktop for up to 90 seconds after waking or docking),
-5.33 (the name is written DiscoveryOS, with no space, everywhere), 5.32
-(ready for the desktop and the Steam Deck: the system drive listed
-first, other drives of files kept and opened at startup with
-<code>discovery drives</code>, Local AI on Radeon graphics cards, and
-Steam Deck tweaks), 5.31 (guide commands that change system files ask
-once and unlock just for that command, firmware updates in Ground
+<p><em>Version 5.48, December 10, 2026. Covers builds 5.48 (a polish
+pass with nothing new to learn: an update that can't be switched on no
+longer waits forever, sturdier going back and clean-up, small wrong
+states in Ground Control put right, lighter waking from sleep), 5.47
+(apps from the App Store ask first, phone style, whether they may use
+the internet, the camera, the microphone and your files), 5.46 (quicker
+all round: the sign-in screen comes up sooner at every start, updates
+and app set-up download faster, shutting down never waits long on a
+stuck program, Ground Control opens sooner, and <code>discovery</code>
+commands complete with Tab), 5.45 (the unlock screen appears once at
+startup, instead of flashing and going dark first), 5.44 (a faster,
+steadier first start: small apps download together, set-up starts the
+moment the computer is online, updates wait for it, big downloads show
+how far along they are), 5.43 (a backup drive with a password: type it
+once, and from then on it unlocks, backs up and locks again by itself),
+5.42 (calmer, sturdier app set-up after installing: smallest downloads
+first, installs take turns, plain words and Try again), 5.41 (any text
+in Ground Control can be selected and copied), 5.40 (AI helpers as a
+normal chat: past chats, a model picker, Copy chat and Delete chat,
+answers you can select and copy, and a helper that knows this computer's
+dictation and mouse buttons), 5.39 (the Local AI and Claude tiles in AI
+helpers always the same height, with the key field opened by Add key),
+5.38 (an ISO build that shows how far along it is and how long is left,
+and downloads faster), 5.37 (new builds come straight from GitHub,
+signed), 5.36 (sturdier updates and going back, and clearer Ground
+Control messages), 5.35 (the MX Master 3 for Mac found by Mouse
+buttons), 5.34 (no more frozen desktop for up to 90 seconds after waking
+or docking), 5.33 (the name is written DiscoveryOS, with no space,
+everywhere), 5.32 (ready for the desktop and the Steam Deck: the system
+drive listed first, other drives of files kept and opened at startup
+with <code>discovery drives</code>, Local AI on Radeon graphics cards,
+and Steam Deck tweaks), 5.31 (guide commands that change system files
+ask once and unlock just for that command, firmware updates in Ground
 Control › Updates, and a sweep of tuning and services that could hang or
 trip up the computer), 5.30 (a laptop that hangs in sleep: a health
 check with a Fix button, <code>discovery fix sleep</code>, safer idle
@@ -621,6 +624,94 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-548">What's new in build 5.48</h2>
+<p>A polish pass: no new features, nothing to set. Small faults found by
+reading the code closely, and removed.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>An update that can't be switched on doesn't wait
+forever</strong></td>
+<td>The switch to a prepared update happens at shutdown. If something
+stops it (a settings file it can't carry over, a full startup
+partition), it used to be tried again at every shutdown without ever
+saying so. Now, after <strong>three shutdowns in a row</strong>, the
+update is set aside, Fix a problem says in one sentence what stopped it,
+and the next weekly update prepares a fresh one. Nothing is lost, and
+the version you use is never touched (<a
+href="#62-manual-updates">6.2</a>)</td>
+</tr>
+<tr class="even">
+<td><strong>Sturdier going back and clean-up</strong></td>
+<td>A leftover "start this version next" choice is cleared at every
+switch, so the startup menu can't keep pointing at an old version.
+Half-written startup files left by a power cut are removed after an
+hour. One old version that can't be removed no longer stops the rest of
+the clean-up. A version that didn't start when it was last tried can't
+be gone back to by name (<a href="#82-go-back-versions">8.2</a>)</td>
+</tr>
+<tr class="odd">
+<td><strong>Check for updates while one is being prepared</strong></td>
+<td>Pressing <strong>Check for updates</strong> (or typing
+<code>update</code>) while the weekly update is already running in the
+background used to show an error. Now it says an update is already being
+prepared, and that it will say when it is ready</td>
+</tr>
+<tr class="even">
+<td><strong>Ground Control tells the truth in small places</strong></td>
+<td>Home no longer says <strong>Up to date</strong> after an update that
+didn't finish. A desktop computer isn't told about its battery. A switch
+that is waiting for your password keeps its colour instead of looking
+off. A window left open for a while reads everything again when you come
+back to it. A fix that has nothing to undo no longer says it can be
+undone</td>
+</tr>
+<tr class="odd">
+<td><strong>Plainer words</strong></td>
+<td>The notice for an app that couldn't be set up points to <strong>Try
+again</strong> in Ground Control instead of a terminal command, and a
+few descriptions lost their jargon</td>
+</tr>
+<tr class="even">
+<td><strong>Lighter waking from sleep</strong></td>
+<td>The note of how long the laptop slept and how much battery it used
+is now written without starting any other program, at the moment when
+the desktop is still frozen. A desktop computer gets the note too</td>
+</tr>
+<tr class="odd">
+<td><strong>Quieter Android helper</strong></td>
+<td>The helper that puts your Android app stores in place used to ask
+Android every minute whether it was running, starting a program each
+time. Now it looks first, and only asks when Android is really up</td>
+</tr>
+<tr class="even">
+<td><strong>Firmware updates and the startup partition</strong></td>
+<td>The startup partition is opened for a firmware update and closed
+afterwards. If the update was closed half-way (the window shut, the
+computer lost power), it could stay open until someone noticed. Now the
+opening belongs to the command, and ends with it</td>
+</tr>
+<tr class="odd">
+<td><strong>Container id ranges survive updates</strong></td>
+<td>A second id range you added for an account in
+<code>/etc/subuid</code> or <code>/etc/subgid</code> (for containers) is
+carried over to the new version. Only the first range per account used
+to be</td>
+</tr>
+<tr class="even">
+<td><strong>Kept security profiles are checked harder</strong></td>
+<td>The kept AppArmor copies from 5.46 are now only used when every one
+of them is whole (each copy's size is written down with the list); a
+copy cut short by a power loss means they are simply prepared again</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-547">What's new in build 5.47</h2>
 <p>App permissions like a phone's. Nothing to set; apps you already have
 keep working exactly as before.</p>
@@ -3941,6 +4032,19 @@ touches the version you are using</td>
 safeguard refuses <code>sudo pacman -S</code> and <code>-R</code> so the
 two can't collide. Restart first.</p>
 </blockquote>
+<blockquote>
+<p><strong>If the switch at shutdown can't be made (5.48).</strong> The
+computer shuts down as usual and keeps the version you were using; the
+switch is tried again at the next shutdown. After three shutdowns in a
+row the update is set aside, Fix a problem (and
+<code>discovery doctor</code>) says what stopped it, and the next weekly
+update prepares a fresh one.</p>
+</blockquote>
+<blockquote>
+<p><strong>"An update is already being prepared in the background"
+(5.48).</strong> The weekly update is running right now. There is
+nothing to do; a notification says when it is ready.</p>
+</blockquote>
 <h3 id="63-flatpak-store-app-updates">6.3 Flatpak (store app)
 updates</h3>
 <p>They update in the background on their own. To update them right now,
@@ -4640,6 +4744,9 @@ class="sourceCode bash"><code class="sourceCode bash"><span id="cb13-1"><a href=
 <span id="cb13-3"><a href="#cb13-3" aria-hidden="true" tabindex="-1"></a><span class="ex">discovery</span> back 3     <span class="co"># three back</span></span></code></pre></div>
 <p>Or restart, hold <strong>Space</strong> for the startup menu, and
 pick a version.</p>
+<p>A version that didn't start when it was last tried is marked in the
+list, and <code>discovery back</code> won't go to it by name (5.48): it
+would only fail again and come back here.</p>
 <h3 id="83-versions-kept-for-good">8.3 Versions kept for good</h3>
 <p>Besides the five most recent versions, up to three kinds are never
 cleaned up:</p>
@@ -6830,6 +6937,14 @@ laptop:</strong></p>
 <ul>
 <li>The lock button with sign-in once (5.2), read-only system files and
 dev boxes (5), AppArmor (5.1), the recovery menu and Flathub (4.2).</li>
+</ul>
+<p><strong>Build 5.48, tested in the workspace only:</strong></p>
+<ul>
+<li>Setting an update aside after three failed switches, the clean-up of
+half-written startup files, the sleep note and the carried-over id
+ranges were run in the workspace's tests (a pretend startup partition
+and pretend battery readings). The Ground Control changes were read,
+compiled and not yet looked at on a real screen.</li>
 </ul>
 <p><strong>Build 5.47, tested in the workspace only:</strong></p>
 <ul>

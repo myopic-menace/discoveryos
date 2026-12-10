@@ -234,7 +234,9 @@ pub fn merge_etc(base: &Path, old: &Path, new: &Path) -> Result<Report> {
                     // stopping the update from ever being switched to.
                     if let (Ok(old_txt), Ok(new_txt)) = (fs::read_to_string(&on.path), fs::read_to_string(&nn.path)) {
                         let base_txt = fs::read_to_string(base.join(rel)).unwrap_or_default();
-                        let merged = merge_keyed(&base_txt, &old_txt, &new_txt);
+                        // subuid and subgid may hold several ranges per name:
+                        // there each whole line is an entry of its own.
+                        let merged = if rel.starts_with("sub") { merge_lines(&base_txt, &old_txt, &new_txt) } else { merge_keyed(&base_txt, &old_txt, &new_txt) };
                         if merged != new_txt {
                             util::write_atomic(&nn.path, merged.as_bytes(), nn.mode)?;
                             std::os::unix::fs::chown(&nn.path, Some(nn.uid), Some(nn.gid))?;
@@ -276,7 +278,14 @@ pub fn merge_etc(base: &Path, old: &Path, new: &Path) -> Result<Report> {
                             // Both sides changed it: keep the update's version alongside.
                             if !same(&n, &b) && nn.kind == Kind::File {
                                 let keep = PathBuf::from(format!("{}.pacnew", target.display()));
-                                fs::rename(&target, &keep)?;
+                                // A carry-over that is repeated (the switch
+                                // did not finish last time) finds the
+                                // person's earlier copy here, and the
+                                // update's version already set aside: that
+                                // one is kept, not overwritten.
+                                if fs::symlink_metadata(&keep).is_err() {
+                                    fs::rename(&target, &keep)?;
+                                }
                                 report.conflicts.push(rel.clone());
                             }
                         }
@@ -316,12 +325,26 @@ fn key_of(line: &str) -> Option<&str> {
     t.split(':').next().filter(|k| !k.is_empty())
 }
 
-fn find<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    text.lines().find(|l| key_of(l) == Some(key))
+/// A whole line as its own entry (comments and empty lines are not entries).
+fn line_key(line: &str) -> Option<&str> {
+    let t = line.trim_end();
+    (!t.is_empty() && !t.starts_with('#')).then_some(t)
+}
+
+/// Three-way merge of files where every line stands for itself (subuid,
+/// subgid: `name:start:count`, several per name): lines the person added are
+/// added, lines the person removed are removed, the update's own stay.
+pub fn merge_lines(base: &str, old: &str, new: &str) -> String {
+    merge_by(base, old, new, line_key)
 }
 
 /// Three-way merge of files made of `name:...` lines (passwd, shadow, group...).
 pub fn merge_keyed(base: &str, old: &str, new: &str) -> String {
+    merge_by(base, old, new, key_of)
+}
+
+fn merge_by(base: &str, old: &str, new: &str, key_of: fn(&str) -> Option<&str>) -> String {
+    let find = |text: &str, key: &str| -> Option<String> { text.lines().find(|l| key_of(l) == Some(key)).map(str::to_string) };
     let mut keys: Vec<&str> = Vec::new();
     for l in base.lines().chain(old.lines()) {
         if let Some(k) = key_of(l) {
@@ -343,7 +366,7 @@ pub fn merge_keyed(base: &str, old: &str, new: &str) -> String {
             (Some(o), None) => lines.push(o.to_string()),
             (None, Some(i)) => {
                 // Removed by the person; drop it unless the update changed that entry.
-                if b == Some(lines[i].as_str()) {
+                if b.as_deref() == Some(lines[i].as_str()) {
                     lines.remove(i);
                 }
             }
@@ -567,4 +590,34 @@ mod tests {
         assert!(!n.join("shadow.pacnew").exists());
         let _ = fs::remove_dir_all(t);
     }
+    #[test]
+    fn extra_id_ranges_are_carried_over() {
+        // Two ranges for one name: the second one the person added must not be lost.
+        let base = "guest:100000:65536\n";
+        let old = "guest:100000:65536\nguest:300000:1000\n";
+        let new = "guest:100000:65536\nbuilder:200000:65536\n";
+        let m = merge_lines(base, old, new);
+        assert_eq!(m, "guest:100000:65536\nbuilder:200000:65536\nguest:300000:1000\n");
+        assert_eq!(merge_lines(base, old, &m), m, "the same again changes nothing");
+        // A range the person removed goes, unless the update changed it.
+        assert_eq!(merge_lines("a:1:1\nb:2:2\n", "a:1:1\n", "a:1:1\nb:2:2\n"), "a:1:1\n");
+    }
+
+    #[test]
+    fn a_repeated_carry_over_keeps_the_updates_version_aside() {
+        let d = tmp("repeat");
+        let (b, o, n) = (d.join("base"), d.join("old"), d.join("new"));
+        put(&b, "conf", "as shipped\n");
+        put(&o, "conf", "mine\n");
+        put(&n, "conf", "the update's\n");
+        let r = merge_etc(&b, &o, &n).unwrap();
+        assert_eq!(r.conflicts, vec!["conf".to_string()]);
+        assert_eq!(fs::read_to_string(n.join("conf.pacnew")).unwrap(), "the update's\n");
+        // The switch did not finish; the person changes the file again and it is carried over once more.
+        put(&o, "conf", "mine, changed again\n");
+        merge_etc(&b, &o, &n).unwrap();
+        assert_eq!(fs::read_to_string(n.join("conf")).unwrap(), "mine, changed again\n");
+        assert_eq!(fs::read_to_string(n.join("conf.pacnew")).unwrap(), "the update's\n", "still the update's version");
+    }
+
 }

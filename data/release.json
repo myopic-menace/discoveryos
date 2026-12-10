@@ -1,6 +1,20 @@
 {
-  "version": "5.47",
+  "version": "5.48",
   "history": [
+    {
+      "version": "5.48",
+      "date": "2026-12-10",
+      "changes": [
+        "An update that cannot be switched on at shutdown no longer waits forever: after three shutdowns in a row it is set aside, the health check says in one sentence what stopped it, and the next weekly update prepares a fresh one",
+        "Going back and clean-up are sturdier: a leftover \"start this version next\" choice is always cleared, half-written startup files left by a power cut are removed, one version that cannot be removed no longer stops the rest of the clean-up, and a version that did not start cannot be gone back to by name",
+        "Check for updates while the weekly update is already running says an update is being prepared, instead of showing an error",
+        "Ground Control: Home no longer says Up to date after an update that did not finish, a desktop computer is not told about its battery, a switch that is waiting keeps its colour, a window left open for a while shows what is true now, and a few messages are in plainer words",
+        "Waking from sleep is lighter: the sleep record is written without starting any other program",
+        "Android's app-store helper rests while Android is not running, instead of waking every minute",
+        "A firmware update closed half-way no longer leaves the startup partition open, and extra id ranges you added for containers are carried over by updates",
+        "When an app could not be set up, the notice points to Try again in Ground Control instead of a terminal command"
+      ]
+    },
     {
       "version": "5.47",
       "date": "2026-12-10",

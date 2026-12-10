@@ -290,6 +290,20 @@ check "unpin lists what is pinned" '"$BIN" unpin | grep -q "Pinned: before the b
 "$BIN" cleanup > /dev/null
 check "an unpinned old version is cleaned up like any other" '[ ! -d "$T/top/@sys/$V6" ] && ! pins | grep -q manual'
 
+echo "15b. An update that cannot be switched to"
+sleep 1; "$BIN" update --force > /dev/null 2>&1 || fail "update before the stuck switch"
+X=$(staged)
+# Something in the way of its startup entry: the switch fails at every shutdown.
+mkdir -p "$E/discovery-$X+3.efi/in-the-way"
+check "a failed switch keeps the update waiting" '! "$BIN" finalize 2>/dev/null && [ "$(staged)" = "$X" ]'
+check "also at the next shutdown" '! "$BIN" finalize 2>/dev/null && [ "$(staged)" = "$X" ] && grep -qx 2 <(head -n1 "$T/state/switch-failed")'
+check "after three shutdowns it is set aside, with the reason kept" '! "$BIN" finalize 2>/dev/null && [ -z "$(staged)" ] && [ ! -d "$T/top/@sys/$X" ] && grep -qx "set aside" <(head -n1 "$T/state/switch-failed") && grep -q "boot partition" "$T/state/switch-failed"'
+rm -rf "$E/discovery-$X+3.efi"
+sleep 1; "$BIN" update --force > /dev/null 2>&1 || fail "update after the stuck switch"
+X=$(staged); "$BIN" finalize
+check "the next update is switched to, and the note goes" '[ -f "$E/discovery-$X+3.efi" ] && [ ! -e "$T/state/switch-failed" ]'
+mv "$E/discovery-$X+3.efi" "$E/discovery-$X.efi"; export DISCOVERY_BOOTED="$X"; "$BIN" cleanup --after-boot
+
 echo "16. File history"
 mkdir -p "$T/top/@home/al/Documents"; echo "first draft" > "$T/top/@home/al/Documents/notes.md"
 "$BIN" home-snapshot; sleep 1

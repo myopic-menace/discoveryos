@@ -176,14 +176,49 @@ fn bin_name(profile: &Path) -> String {
     format!("{}.bin", profile.file_name().and_then(|n| n.to_str()).unwrap_or("profile"))
 }
 
+/// What separates the stamp from the list of copies in the `stamp` file.
+const COPIES_MARK: &str = "--copies--\n";
+
+/// The `stamp` file: what the copies were made from, then each copy's name
+/// and size. The sizes catch a copy cut short by a power cut right after it
+/// was made (a shortened copy could still load, with profiles missing).
+fn stamp_file_text(stamp: &str, dir: &Path, files: &[PathBuf]) -> String {
+    let mut out = format!("{stamp}{COPIES_MARK}");
+    for f in files {
+        let name = bin_name(f);
+        if let Ok(m) = fs::metadata(dir.join(&name)) {
+            if m.len() > 0 {
+                out.push_str(&format!("{name} {}\n", m.len()));
+            }
+        }
+    }
+    out
+}
+
 /// The compiled copies in `cache` for these profiles, when they were made
-/// from exactly what is there now. A profile that could not be compiled has
-/// no copy (it is left as AppArmor itself loaded it, as before).
+/// from exactly what is there now and are whole. A profile that could not be
+/// compiled has no copy (it is left as AppArmor itself loaded it, as before).
 pub fn cached_copies(cache: &Path, stamp: &str, files: &[PathBuf]) -> Option<Vec<PathBuf>> {
-    if fs::read_to_string(cache.join("stamp")).ok()? != stamp {
+    let text = fs::read_to_string(cache.join("stamp")).ok()?;
+    let (made_from, copies) = text.split_once(COPIES_MARK)?;
+    if made_from != stamp {
         return None;
     }
-    let bins: Vec<PathBuf> = files.iter().map(|f| cache.join(bin_name(f))).filter(|b| fs::metadata(b).map(|m| m.len() > 0).unwrap_or(false)).collect();
+    let mut bins = Vec::new();
+    for line in copies.lines() {
+        let (name, size) = line.rsplit_once(' ')?;
+        let size = size.parse::<u64>().ok()?;
+        // Only copies of the profiles asked for, and only whole ones: one
+        // that is not as it was written means making them all afresh.
+        if !files.iter().any(|f| bin_name(f) == name) {
+            return None;
+        }
+        let bin = cache.join(name);
+        if fs::metadata(&bin).map(|m| m.len()).ok()? != size {
+            return None;
+        }
+        bins.push(bin);
+    }
     (!bins.is_empty()).then_some(bins)
 }
 
@@ -285,7 +320,7 @@ pub fn apply() -> Result<()> {
     if made == 0 || !load_copies(&bins) {
         let _ = fs::remove_dir_all(&fresh);
         let _ = fs::create_dir_all(&cache);
-        let _ = fs::write(cache.join("failed"), &stamp);
+        let _ = util::write_atomic(&cache.join("failed"), stamp.as_bytes(), 0o600);
         let _ = fs::remove_file(cache.join("stamp"));
         util::log("apparmor: watch-only copies cannot be kept on this computer; compiling at every start, as before");
         return apply_uncached(&files);
@@ -293,10 +328,22 @@ pub fn apply() -> Result<()> {
     if made < files.len() {
         util::log(&format!("apparmor: {} of {} profiles could not be set to watch-only", files.len() - made, files.len()));
     }
-    let _ = fs::write(fresh.join("stamp"), &stamp);
+    // On the drive before they count: each copy, then the list that names them.
+    for b in &bins {
+        if let Ok(f) = fs::File::open(b) {
+            let _ = f.sync_all();
+        }
+    }
+    if util::write_atomic(&fresh.join("stamp"), stamp_file_text(&stamp, &fresh, &files).as_bytes(), 0o600).is_err() {
+        let _ = fs::remove_dir_all(&fresh);
+        return Ok(());
+    }
     let _ = fs::remove_dir_all(&cache);
     if fs::rename(&fresh, &cache).is_err() {
         let _ = fs::remove_dir_all(&fresh);
+    }
+    if let Some(parent) = cache.parent() {
+        util::sync_dir(parent);
     }
     Ok(())
 }
@@ -408,10 +455,16 @@ mod tests {
         // No copies yet, then copies made from exactly this.
         assert_eq!(cached_copies(&cache, &first, &files), None);
         fs::write(cache.join("stamp"), &first).unwrap();
-        assert_eq!(cached_copies(&cache, &first, &files), None, "a stamp without copies is not enough");
+        assert_eq!(cached_copies(&cache, &first, &files), None, "a stamp without its list of copies is not enough");
         fs::write(cache.join("bin.ping.bin"), "compiled").unwrap();
         fs::write(cache.join("usr.sbin.smbd.bin"), "").unwrap();
+        fs::write(cache.join("stamp"), stamp_file_text(&first, &cache, &files)).unwrap();
         assert_eq!(cached_copies(&cache, &first, &files), Some(vec![cache.join("bin.ping.bin")]), "an empty copy is one that did not compile");
+        // A copy cut short after it was listed (a power cut): none of them is used.
+        fs::write(cache.join("bin.ping.bin"), "comp").unwrap();
+        assert_eq!(cached_copies(&cache, &first, &files), None);
+        fs::write(cache.join("bin.ping.bin"), "compiled").unwrap();
+        assert!(cached_copies(&cache, &first, &files).is_some());
 
         // Another kernel, a changed include, a changed compiler or another keep list: made afresh.
         assert_ne!(stamp("Linux version 7.3.8", &[]), first);
