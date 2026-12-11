@@ -99,7 +99,11 @@ touch -d "25 hours ago" "$T/stamp"; rm -f "$T/flatpak.log" "$T/code"; fup || ech
 check "offline: nothing is tried, the day is not marked done, and it asks to be run again later" '[ ! -e "$T/flatpak.log" ] && [ -n "$(find "$T/stamp" -mmin +1200)" ] && [ "$(cat "$T/code" 2>/dev/null)" = 75 ]'
 printf '#!/bin/sh\necho full\n' > "$B/nmcli"; fup
 check "back online they run" 'grep -q "^update --system" "$T/flatpak.log" && [ -z "$(find "$T/stamp" -mmin +1200)" ]'
-rm -f "$B/nmcli"
+# The power source changes while the connectivity check is in progress.
+printf '#!/bin/sh\ntouch "%s/on-battery"\necho full\n' "$T" > "$B/nmcli"
+touch -d "25 hours ago" "$T/stamp"; rm -f "$T/flatpak.log"; fup
+check "unplugging while connectivity is checked defers the update" '[ ! -e "$T/flatpak.log" ] && [ -n "$(find "$T/stamp" -mmin +1200)" ]'
+rm -f "$T/on-battery" "$B/nmcli"
 check "the app update service looks again a few hours after being offline" 'grep -qx "Restart=on-failure" iso/airootfs/usr/lib/systemd/system/discovery-flatpak-update.service && grep -qx "RestartPreventExitStatus=1" iso/airootfs/usr/lib/systemd/system/discovery-flatpak-update.service'
 # shellcheck disable=SC2016
 check "the charger rule also starts app updates" 'grep -q "ATTR{online}==\"1|2\".*discovery-flatpak-update.service" iso/airootfs/usr/lib/udev/rules.d/90-discovery-power.rules'
