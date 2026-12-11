@@ -42,6 +42,13 @@ pub fn is_charger_type(kind: &str) -> bool {
     k == "Mains" || k.starts_with("USB") || k == "Wireless" || k == "BrickID"
 }
 
+/// A battery belonging to this computer, rather than a peripheral or an empty slot.
+pub fn system_battery_at(path: &Path) -> bool {
+    fs::read_to_string(path.join("type")).is_ok_and(|s| s.trim() == "Battery")
+        && !fs::read_to_string(path.join("scope")).is_ok_and(|s| s.trim() == "Device")
+        && !fs::read_to_string(path.join("present")).is_ok_and(|s| s.trim() == "0")
+}
+
 /// True when the computer has a battery and is not plugged in.
 pub fn on_battery() -> bool {
     on_battery_at(Path::new("/sys/class/power_supply"))
@@ -59,15 +66,19 @@ pub fn on_battery_at(dir: &Path) -> bool {
         let kind = fs::read_to_string(e.path().join("type")).unwrap_or_default();
         if is_charger_type(&kind) {
             // 1, or 2 for a USB-C charger whose voltage is being set to order (the kernel's "programmable").
-            let online = fs::read_to_string(e.path().join("online")).map(|s| matches!(s.trim(), "1" | "2")).unwrap_or(false);
-            mains = Some(mains.unwrap_or(false) || online);
-        } else if kind.trim() == "Battery" {
-            // Mice and headsets report batteries too; only the computer's own counts.
-            let scope = fs::read_to_string(e.path().join("scope")).unwrap_or_default();
-            if scope.trim() != "Device" {
-                battery = true;
-                draining |= fs::read_to_string(e.path().join("status")).map(|s| s.trim() == "Discharging").unwrap_or(false);
+            if fs::read_to_string(e.path().join("scope")).is_ok_and(|s| s.trim() == "Device") {
+                continue;
             }
+            if let Ok(value) = fs::read_to_string(e.path().join("online")) {
+                match value.trim() {
+                    "1" | "2" => mains = Some(true),
+                    "0" => mains = Some(mains.unwrap_or(false)),
+                    _ => {},
+                }
+            }
+        } else if system_battery_at(&e.path()) {
+            battery = true;
+            draining |= fs::read_to_string(e.path().join("status")).map(|s| s.trim() == "Discharging").unwrap_or(false);
         }
     }
     battery && (mains == Some(false) || (mains.is_none() && draining))
@@ -89,8 +100,7 @@ pub fn battery_percent_at(dir: &Path) -> Option<u32> {
     fs::read_dir(dir)
         .ok()?
         .flatten()
-        .filter(|e| fs::read_to_string(e.path().join("type")).map(|t| t.trim() == "Battery").unwrap_or(false))
-        .filter(|e| fs::read_to_string(e.path().join("scope")).map(|s| s.trim() != "Device").unwrap_or(true))
+        .filter(|e| system_battery_at(&e.path()))
         .filter_map(|e| fs::read_to_string(e.path().join("capacity")).ok()?.trim().parse::<u32>().ok())
         .min()
 }
@@ -98,10 +108,7 @@ pub fn battery_percent_at(dir: &Path) -> Option<u32> {
 /// Does this computer have a battery of its own (not a mouse's or headset's)?
 pub fn has_battery() -> bool {
     let Ok(rd) = fs::read_dir("/sys/class/power_supply") else { return false };
-    rd.flatten().any(|e| {
-        fs::read_to_string(e.path().join("type")).map(|t| t.trim() == "Battery").unwrap_or(false)
-            && fs::read_to_string(e.path().join("scope")).map(|s| s.trim() != "Device").unwrap_or(true)
-    })
+    rd.flatten().any(|e| system_battery_at(&e.path()))
 }
 
 /// Switch to Power Saver on battery, and back when plugged in? On unless turned off.
@@ -475,6 +482,14 @@ mod power_tests {
         mk("BAT1", &[("type", "Battery\n"), ("status", "Discharging\n")]);
         mk("hidpp_battery_0", &[("type", "Battery\n"), ("scope", "Device\n")]);
         assert!(on_battery_at(&t), "no charger listed, battery running down");
+        mk("usb-device", &[("type", "USB\n"), ("scope", "Device\n"), ("online", "1\n")]);
+        mk("empty-slot", &[("type", "Battery\n"), ("present", "0\n"), ("capacity", "0\n")]);
+        mk("BAT1", &[("capacity", "70\n")]);
+        assert!(on_battery_at(&t), "an external USB device is not a charger");
+        assert_eq!(battery_percent_at(&t), Some(70));
+        assert!(!system_battery_at(&t.join("empty-slot")));
+        mk("unknown-charger", &[("type", "Mains\n")]);
+        assert!(on_battery_at(&t), "missing online data falls back to discharging");
         mk("ucsi0", &[("type", "USB\n"), ("online", "0\n")]);
         assert!(on_battery_at(&t));
         mk("ucsi0", &[("type", "USB\n"), ("online", "1\n")]);
