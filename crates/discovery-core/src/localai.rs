@@ -518,12 +518,13 @@ impl Prefs {
     /// Is this tool group switched on?
     pub fn tool_on(&self, group: &str) -> bool {
         let g = if group == "web" { "search" } else { group };
-        !self.tools_off.iter().any(|x| x == g)
+        !self.tools_off.iter().any(|x| x == g || (g == "search" && x == "web"))
     }
     pub fn set_tool(&mut self, group: &str, on: bool) {
-        self.tools_off.retain(|x| x != group);
+        let g = if group == "web" { "search" } else { group };
+        self.tools_off.retain(|x| x != g && !(g == "search" && x == "web"));
         if !on {
-            self.tools_off.push(group.to_string());
+            self.tools_off.push(g.to_string());
         }
     }
 }
@@ -1628,6 +1629,18 @@ mod tests {
         let _ = fs::remove_dir_all(&h);
         fs::create_dir_all(&h).unwrap();
         h
+    }
+
+    #[test]
+    fn web_and_search_tool_preferences_are_consistent() {
+        let mut p = Prefs { tools_off: vec!["web".into(), "code".into()], ..Default::default() };
+        assert!(!p.tool_on("search") && !p.tool_on("web"));
+        p.set_tool("search", true);
+        assert!(p.tool_on("web") && p.tool_on("search"));
+        assert!(!p.tool_on("code"));
+        p.set_tool("web", false);
+        assert!(!p.tool_on("search") && !p.tool_on("web"));
+        assert_eq!(p.tools_off, vec!["code".to_string(), "search".to_string()]);
     }
 
     #[test]
