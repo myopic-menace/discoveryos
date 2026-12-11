@@ -801,7 +801,7 @@ pub fn auto_pick(models: &[Model], text: &str, effort: u8, pictures: bool, room:
     let tooled: Vec<&Model> = local.iter().copied().filter(|m| m.tools).collect();
     let pool = if tooled.is_empty() { local } else { tooled };
     let pick = if looks_hard(text, effort) { pool.first() } else { pool.last() };
-    pick.map(|m| (*m).clone()).or_else(|| models.first().cloned())
+    pick.map(|m| (*m).clone())
 }
 
 /// Room for a model: the graphics card's memory, else half the computer's.
@@ -1658,6 +1658,13 @@ mod tests {
         assert_eq!(auto_pick(&all, "hi", 2, false, 0).unwrap().id, "big");
         assert_eq!(auto_pick(&all, "Explain this picture", 1, true, 0).unwrap().id, "small");
         assert_eq!(auto_pick(&all, "Explain why", 1, false, 8 << 30).unwrap().id, "small");
+    }
+
+    #[test]
+    fn auto_never_falls_back_to_online_models() {
+        let online = Model { id: "claude".into(), online: true, ..Default::default() };
+        assert!(auto_pick(&[online], "hello", 1, false, 0).is_none());
+        assert!(auto_pick(&[], "hello", 1, false, 0).is_none());
     }
 
     #[test]
