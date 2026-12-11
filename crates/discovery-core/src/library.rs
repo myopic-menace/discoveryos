@@ -369,7 +369,7 @@ pub fn newer_edition(prefix: &str, date: &str, list: &mut dyn FnMut(&str) -> Opt
 /// file goes. Waits (returns false) while the Kiwix app is open.
 fn finish(old: &Path, new: &Path, homes: &[PathBuf]) -> bool {
     if !new.is_file() {
-        return true;
+        return false;
     }
     if kiwix_app_running() {
         return false;
@@ -406,6 +406,15 @@ pub fn update(state_path: &Path, quiet_for_hotspot: bool) -> Result<Report> {
     // Swaps left from an earlier run (the Kiwix app was open then).
     let pending: Vec<(String, String)> = st.replace.iter().map(|(a, b)| (a.clone(), b.clone())).collect();
     for (old, new) in pending {
+        if !Path::new(&new).is_file() {
+            if Path::new(&old).is_file() {
+                // The replacement disappeared, but the old edition is still
+                // here. Normal discovery can download it again.
+                st.replace.remove(&old);
+            }
+            // If both paths are missing, the drive may simply be unplugged.
+            continue;
+        }
         if finish(Path::new(&old), Path::new(&new), &homes) {
             st.replace.remove(&old);
             r.replaced.push(new);
@@ -1339,6 +1348,17 @@ mod tests {
         assert_eq!(folders_for("archlinux_en_all_maxi")[0], "other");
         assert_eq!(friendly("wikipedia_en_all_maxi"), "Wikipedia");
         assert_eq!(friendly("ifixit_en_all"), "iFixit");
+    }
+
+    #[test]
+    fn missing_replacement_is_not_a_completed_swap() {
+        let d = scratch("missing-replacement");
+        let old = d.join("old.zim");
+        let new = d.join("new.zim");
+        fs::write(&old, "old edition").unwrap();
+        assert!(!finish(&old, &new, &[]));
+        assert!(old.exists());
+        let _ = fs::remove_dir_all(d);
     }
 
     #[test]
