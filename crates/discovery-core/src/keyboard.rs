@@ -284,7 +284,7 @@ pub fn vconsole_conf(keymap: &str, layout: &str, variant: &str) -> String {
 /// XKBVARIANT from /etc/vconsole.conf (the first of each when several are listed).
 pub fn xkb_from_vconsole(text: &str) -> Option<(String, String)> {
     let value = |key: &str| {
-        text.lines().find_map(|l| l.trim().strip_prefix(key).and_then(|v| v.strip_prefix('='))).map(|v| v.trim().trim_matches('"').split(',').next().unwrap_or("").trim().to_string())
+        text.lines().rev().find_map(|l| l.trim().strip_prefix(key).and_then(|v| v.strip_prefix('='))).map(|v| v.trim().trim_matches('"').split(',').next().unwrap_or("").trim().to_string())
     };
     let layout = value("XKBLAYOUT").filter(|l| !l.is_empty())?;
     Some((layout, value("XKBVARIANT").unwrap_or_default()))
@@ -293,16 +293,19 @@ pub fn xkb_from_vconsole(text: &str) -> Option<(String, String)> {
 /// vconsole.conf with its KEYMAP set to `keymap`, or None when it already is.
 /// Every other line stays as it was.
 pub fn with_console_keymap(text: &str, keymap: &str) -> Option<String> {
-    let current = text.lines().find_map(|l| l.trim().strip_prefix("KEYMAP=")).map(|v| v.trim().trim_matches('"').to_string());
-    if current.as_deref() == Some(keymap) {
+    let mut maps = text.lines().filter_map(|l| l.trim().strip_prefix("KEYMAP="));
+    let current = maps.next().map(|v| v.trim().trim_matches('"').to_string());
+    if current.as_deref() == Some(keymap) && maps.next().is_none() {
         return None;
     }
     let mut out = String::new();
     let mut done = false;
     for line in text.lines() {
-        if !done && line.trim().starts_with("KEYMAP=") {
-            out.push_str(&format!("KEYMAP={keymap}\n"));
-            done = true;
+        if line.trim().starts_with("KEYMAP=") {
+            if !done {
+                out.push_str(&format!("KEYMAP={keymap}\n"));
+                done = true;
+            }
         } else {
             out.push_str(line);
             out.push('\n');
@@ -332,7 +335,7 @@ pub fn sync_console_keymap(root: &Path) -> Option<(String, String)> {
         return None;
     }
     let new = with_console_keymap(&text, &wanted)?;
-    let old = text.lines().find_map(|l| l.trim().strip_prefix("KEYMAP=")).unwrap_or("").trim().to_string();
+    let old = text.lines().rev().find_map(|l| l.trim().strip_prefix("KEYMAP=")).unwrap_or("").trim().to_string();
     crate::util::write_atomic(&path, new.as_bytes(), 0o644).ok()?;
     Some((old, wanted))
 }
@@ -459,6 +462,15 @@ mod tests {
         assert_eq!(xkb_from_vconsole("KEYMAP=colemak\nXKBLAYOUT=us\nXKBVARIANT=colemak_dh\n"), Some(("us".into(), "colemak_dh".into())));
         assert_eq!(xkb_from_vconsole("KEYMAP=fr\nXKBLAYOUT=\"fr,us\"\n"), Some(("fr".into(), String::new())));
         assert_eq!(xkb_from_vconsole("KEYMAP=us\n"), None);
+    }
+
+    #[test]
+    fn duplicate_keymaps_cannot_override_the_sync() {
+        let old = "KEYMAP=colemak\n# keep this\nKEYMAP=us\nXKBLAYOUT=us\nXKBVARIANT=colemak\n";
+        let new = with_console_keymap(old, "colemak").unwrap();
+        assert_eq!(new, "KEYMAP=colemak\n# keep this\nXKBLAYOUT=us\nXKBVARIANT=colemak\n");
+        assert!(with_console_keymap(&new, "colemak").is_none());
+        assert_eq!(xkb_from_vconsole("XKBLAYOUT=us\nXKBLAYOUT=fr\n"), Some(("fr".into(), String::new())));
     }
 
     #[test]
