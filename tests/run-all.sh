@@ -47,6 +47,12 @@ for f in iso/airootfs/etc/sudoers.d/*; do
 done
 grep -qx 'Defaults pwfeedback' iso/airootfs/etc/sudoers.d/20-discovery-password-dots || { echo "  the password dots line is gone"; exit 1; }
 grep -qx 'etc/sudoers.d/20-discovery-password-dots' tools/upgrade-etc.txt || { echo "  the password dots file is not in tools/upgrade-etc.txt"; exit 1; }
+# An upgrade file brings the unlock design picker without its "program" mark
+# (only the ISO build sets it): the startup image must not depend on it.
+if ! grep -q '\[\[ -f /usr/lib/discovery/initrd/unlock-pick \]\]' iso/airootfs/usr/lib/initcpio/install/discovery \
+    || ! grep -q 'chmod 755 .*BUILDROOT/usr/lib/discovery/initrd/unlock-pick' iso/airootfs/usr/lib/initcpio/install/discovery; then
+    echo "  the unlock design picker would be left out of the startup image after an upgrade"; exit 1
+fi
 echo "  ok"
 echo "== service lists agree"
 for u in $(grep '^enable ' iso/airootfs/usr/lib/systemd/system-preset/50-discovery.preset | awk '{print $2}'); do

@@ -9,5 +9,10 @@ StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 ExecStart=/usr/lib/discovery/bin/flatpak-auto-update
+# Offline it answers 75 (try again later): look again in three hours instead
+# of leaving it until tomorrow. A real failure (1) is not repeated.
+Restart=on-failure
+RestartSec=3h
+RestartPreventExitStatus=1
 Nice=10
 IOSchedulingClass=idle

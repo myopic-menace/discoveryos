@@ -216,7 +216,10 @@ inside() {
     fi
     # The version and what is new in it, stamped with the day of this build.
     # Only the first "version" line is this build's; the rest is the change log.
-    sed "0,/\"version\": \"\([^\"]*\)\",/s//\"version\": \"\1\", \"built\": \"$(date -u +%Y.%m.%d)\",/" "$src/data/release.json" > "$root/usr/share/discovery/release.json"
+    # One moment for this day and for the day in the ISO's name (step 5,
+    # iso/profiledef.sh), so the two agree when a build runs past midnight.
+    local epoch="${SOURCE_DATE_EPOCH:-$(date +%s)}"
+    sed "0,/\"version\": \"\([^\"]*\)\",/s//\"version\": \"\1\", \"built\": \"$(date --date="@$epoch" +%Y.%m.%d)\",/" "$src/data/release.json" > "$root/usr/share/discovery/release.json"
     # The owner's guide, readable offline from Ground Control.
     install -Dm644 "$src/data/guide.html" "$root/usr/share/doc/discovery/guide.html"
     # Symbolic links are kept as a list (iso/links.txt) and made here.
@@ -276,7 +279,7 @@ inside() {
     bundle_browser "$root" "$list" "$work"
 
     step 5 "Downloading packages and building the ISO"
-    export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(date +%s)}"
+    export SOURCE_DATE_EPOCH="$epoch"
     # Older ISOs may sit in the out folder: only one written by this run counts.
     local stamp="$work/build-started"
     : > "$stamp"

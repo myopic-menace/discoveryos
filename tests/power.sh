@@ -80,7 +80,9 @@ check "the power services are switched on for installed systems" 'for u in disco
 B="$T/bin"; mkdir -p "$B"
 printf '#!/bin/sh\necho "$*" >> "%s/flatpak.log"\ncase "$1 $2" in "info --system") exit 0 ;; esac\nexit 0\n' "$T" > "$B/flatpak"
 printf '#!/bin/sh\n[ -e "%s/on-battery" ] && exit 1\nexit 0\n' "$T" > "$B/discovery"
-chmod 755 "$B/flatpak" "$B/discovery"
+# No real waiting while "offline" below.
+printf '#!/bin/sh\nexit 0\n' > "$B/sleep"
+chmod 755 "$B/flatpak" "$B/discovery" "$B/sleep"
 fup() { PATH="$B:$PATH" DISCOVERY_CMD="$B/discovery" DISCOVERY_FLATPAK_STAMP="$T/stamp" bash iso/airootfs/usr/lib/discovery/bin/flatpak-auto-update >/dev/null; }
 touch "$T/on-battery"; rm -f "$T/flatpak.log"; fup
 check "app updates wait while on battery" '[ ! -e "$T/flatpak.log" ] && [ ! -e "$T/stamp" ]'
@@ -91,11 +93,12 @@ check "they run at most once a day (plugging in again does nothing)" '[ ! -e "$T
 touch -d "25 hours ago" "$T/stamp"; fup
 check "a day later they run again" 'grep -q "^update --system" "$T/flatpak.log"'
 printf '#!/bin/sh\necho none\n' > "$B/nmcli"; chmod 755 "$B/nmcli"
-touch -d "25 hours ago" "$T/stamp"; rm -f "$T/flatpak.log"
-check "offline: they wait quietly instead of failing" 'fup && [ ! -e "$T/flatpak.log" ] && [ -n "$(find "$T/stamp" -mmin +1200)" ]'
+touch -d "25 hours ago" "$T/stamp"; rm -f "$T/flatpak.log" "$T/code"; fup || echo "$?" > "$T/code"
+check "offline: nothing is tried, the day is not marked done, and it asks to be run again later" '[ ! -e "$T/flatpak.log" ] && [ -n "$(find "$T/stamp" -mmin +1200)" ] && [ "$(cat "$T/code" 2>/dev/null)" = 75 ]'
 printf '#!/bin/sh\necho full\n' > "$B/nmcli"; fup
-check "back online they run" 'grep -q "^update --system" "$T/flatpak.log"'
+check "back online they run" 'grep -q "^update --system" "$T/flatpak.log" && [ -z "$(find "$T/stamp" -mmin +1200)" ]'
 rm -f "$B/nmcli"
+check "the app update service looks again a few hours after being offline" 'grep -qx "Restart=on-failure" iso/airootfs/usr/lib/systemd/system/discovery-flatpak-update.service && grep -qx "RestartPreventExitStatus=1" iso/airootfs/usr/lib/systemd/system/discovery-flatpak-update.service'
 # shellcheck disable=SC2016
 check "the charger rule also starts app updates" 'grep -q "ATTR{online}==\"1\".*discovery-flatpak-update.service" iso/airootfs/usr/lib/udev/rules.d/90-discovery-power.rules'
 # shellcheck disable=SC2016

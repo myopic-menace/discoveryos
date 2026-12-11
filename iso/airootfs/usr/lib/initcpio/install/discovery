@@ -24,9 +24,13 @@ build() {
         add_file /usr/lib/discovery/initrd/plymouth-after-gpu.conf \
             /usr/lib/systemd/system/plymouth-start.service.d/discovery-gpu.conf
     fi
-    if [[ -x /usr/lib/discovery/initrd/unlock-pick ]] && declare -F add_systemd_unit >/dev/null; then
+    # -f, not -x: an upgrade file can bring the picker without its "program"
+    # mark. The copy inside the startup image is given the mark here, after
+    # everything that may have copied it in.
+    if [[ -f /usr/lib/discovery/initrd/unlock-pick ]] && declare -F add_systemd_unit >/dev/null; then
         add_file /usr/lib/discovery/initrd/unlock-pick
         add_systemd_unit discovery-unlock-pick.service
+        chmod 755 "$BUILDROOT/usr/lib/discovery/initrd/unlock-pick"
         add_symlink /usr/lib/systemd/system/sysinit.target.wants/discovery-unlock-pick.service \
             ../discovery-unlock-pick.service
         # Tells 'discovery unlock-screen' that this version's startup image
