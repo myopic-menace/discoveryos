@@ -411,6 +411,10 @@ impl App {
         let _ = std::process::Command::new("systemctl").args(["--user", "--no-block", "start", "discovery-ai-library.service"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
         // DISCOVERY_DEMO_* open a chat or a sheet straight away, to look at it.
         let mut t = Task::batch([Self::load_models(), window::get_oldest().and_then(window::get_size).map(Msg::Resized)]);
+        // A voice got with an older build whose engine changed: fetch the new engine (small) by itself.
+        if addons::needs_update(&a.home, "voice") && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
+            t = Task::batch([t, Task::done(Msg::AddonGet("voice"))]);
+        }
         // The morning brief, on the first opening of the day (the weather takes a moment).
         if extras::brief_due(&a.prefs) {
             let (h, p) = (a.home.clone(), a.prefs.clone());

@@ -49,7 +49,12 @@ impl Addon {
     }
 }
 
-const SHERPA: &str = "sherpa-onnx-v2.0.3-linux-x64-shared";
+/// sherpa-onnx 1.13.8, the last before 2.0: 2.0 dropped espeak-ng for
+/// Kokoro (its --kokoro-data-dir is ignored and English needs a lexicon or
+/// an outside phonemizer), so every sentence failed with "No lexicon
+/// available" (5.90, found on Ev's computers).
+const SHERPA_VERSION: &str = "v1.13.8";
+const SHERPA: &str = "sherpa-onnx-v1.13.8-linux-x64-shared";
 const SD: &str = "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-920-2f88688/sd-master-2f88688-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip";
 const HF: &str = "https://huggingface.co";
 
@@ -60,7 +65,7 @@ pub fn voice() -> Addon {
         key: "voice",
         name: "Voice",
         parts: vec![
-            Part { url: format!("{gh}/v2.0.3/{SHERPA}.tar.bz2"), sha256: "615b1bf0140bf09051c15fde6579e48543696352ebd477217d2e69b49d9aec13", bytes: 29_936_514, unpack: Unpack::Into("") },
+            Part { url: format!("{gh}/{SHERPA_VERSION}/{SHERPA}.tar.bz2"), sha256: "c0bdb7907d3a74bba1d55d22bf4d9fa75586cf1530614ebe88a27b9118e015c4", bytes: 28_156_791, unpack: Unpack::Into("") },
             Part { url: format!("{gh}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2"), sha256: "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714", bytes: 482_440_461, unpack: Unpack::Into("") },
             Part { url: format!("{gh}/tts-models/kokoro-int8-en-v0_19.tar.bz2"), sha256: "c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd", bytes: 103_248_205, unpack: Unpack::Into("") },
         ],
@@ -93,9 +98,21 @@ fn marker(home: &Path, key: &str) -> PathBuf {
     dir(home, key).join(".ready")
 }
 
-/// Downloaded, checked and unpacked.
+/// Downloaded, checked and unpacked, with the programs this build uses.
 pub fn ready(home: &Path, key: &str) -> bool {
-    marker(home, key).exists()
+    marker(home, key).exists() && (key != "voice" || voice_files(home).tts.exists())
+}
+
+/// Got before, but a newer build needs a different piece of it (the voice
+/// engine in 5.90): Get again fetches only what changed.
+pub fn needs_update(home: &Path, key: &str) -> bool {
+    marker(home, key).exists() && !ready(home, key)
+}
+
+/// The folder an archive unpacks to: its name without .tar.bz2.
+fn archive_stem(p: &Part) -> String {
+    let n = part_name(p);
+    n.strip_suffix(".tar.bz2").unwrap_or(&n).to_string()
 }
 
 /// Paths inside the voice add-on.
@@ -162,12 +179,14 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
             return Err(format!("There isn't room for it: it needs about {} free in your home folder.", util::human_size(need)));
         }
     }
+    // Got before: archives already unpacked stay as they are.
+    let had = marker(home, a.key).exists();
     let mut before = 0u64;
     for p in &a.parts {
         let file = parts_dir.join(part_name(p));
         let done_already = match &p.unpack {
             Unpack::Keep(n) => fs::metadata(d.join(n)).map(|m| m.len() == p.bytes).unwrap_or(false),
-            Unpack::Into(_) => false,
+            Unpack::Into(sub) => had && sub.is_empty() && d.join(archive_stem(p)).is_dir(),
         };
         if !done_already {
             let code = util::download_carrying_on(&file, 5, true, || fetch(&p.url, &file, stop, &mut |n| progress(before + n.min(p.bytes), total)).map_err(util::Error)).map_err(|e| e.0)?;
@@ -204,6 +223,17 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
         }
     }
     let _ = fs::remove_dir(&parts_dir);
+    // An older engine left from before goes.
+    if a.key == "voice" {
+        if let Ok(rd) = fs::read_dir(&d) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n.starts_with("sherpa-onnx-v") && n != SHERPA {
+                    let _ = fs::remove_dir_all(e.path());
+                }
+            }
+        }
+    }
     fs::write(marker(home, a.key), b"").map_err(|e| e.to_string())
 }
 
@@ -269,16 +299,48 @@ mod tests {
         fs::write(src.join("pack/bin/tool"), b"#!/bin/sh\n").unwrap();
         assert!(Command::new("tar").arg("-cjf").arg(src.join("pack.tar.bz2")).arg("-C").arg(&src).arg("pack").status().unwrap().success());
         let part = |f: &str, unpack| Part { url: format!("file://{}", src.join(f).display()), sha256: Box::leak(sha256(&src.join(f)).unwrap().into_boxed_str()), bytes: fs::metadata(src.join(f)).unwrap().len(), unpack };
-        let a = Addon { key: "voice", name: "Voice", parts: vec![part("model.bin", Unpack::Keep("model.bin")), part("pack.tar.bz2", Unpack::Into(""))] };
+        let a = Addon { key: "pictures", name: "Pictures", parts: vec![part("model.bin", Unpack::Keep("model.bin")), part("pack.tar.bz2", Unpack::Into(""))] };
         let home = tmp("home");
         let mut last = (0, 0);
         install(&home, &a, &AtomicBool::new(false), &mut |d, t| last = (d, t)).unwrap();
-        assert!(ready(&home, "voice"));
-        assert_eq!(fs::read(dir(&home, "voice").join("model.bin")).unwrap(), b"weights");
-        assert!(dir(&home, "voice").join("pack/bin/tool").exists());
+        assert!(ready(&home, "pictures"));
+        assert_eq!(fs::read(dir(&home, "pictures").join("model.bin")).unwrap(), b"weights");
+        assert!(dir(&home, "pictures").join("pack/bin/tool").exists());
         assert_eq!(last.0, last.1);
-        remove(&home, "voice");
-        assert!(!ready(&home, "voice"));
+        remove(&home, "pictures");
+        assert!(!ready(&home, "pictures"));
+    }
+
+    #[test]
+    fn a_new_voice_engine_comes_without_fetching_the_voices_again() {
+        // A voice got with 5.86: the old engine, the models, the marker.
+        let home = tmp("upgrade");
+        let d = dir(&home, "voice");
+        fs::create_dir_all(d.join("sherpa-onnx-v2.0.3-linux-x64-shared/bin")).unwrap();
+        fs::create_dir_all(d.join("kokoro-int8-en-v0_19")).unwrap();
+        fs::write(marker(&home, "voice"), b"").unwrap();
+        assert!(!ready(&home, "voice") && needs_update(&home, "voice"));
+        // The new engine as an archive; the models' address leads nowhere, so fetching them would fail.
+        let src = tmp("upsrc");
+        fs::create_dir_all(src.join(format!("{SHERPA}/bin"))).unwrap();
+        fs::write(src.join(format!("{SHERPA}/bin/sherpa-onnx-offline-tts")), b"#!/bin/sh\n").unwrap();
+        fs::write(src.join(format!("{SHERPA}/bin/sherpa-onnx-offline")), b"#!/bin/sh\n").unwrap();
+        let tarball = src.join(format!("{SHERPA}.tar.bz2"));
+        assert!(Command::new("tar").arg("-cjf").arg(&tarball).arg("-C").arg(&src).arg(SHERPA).status().unwrap().success());
+        let a = Addon {
+            key: "voice",
+            name: "Voice",
+            parts: vec![
+                Part { url: format!("file://{}", tarball.display()), sha256: Box::leak(sha256(&tarball).unwrap().into_boxed_str()), bytes: fs::metadata(&tarball).unwrap().len(), unpack: Unpack::Into("") },
+                Part { url: format!("file://{}/kokoro-int8-en-v0_19.tar.bz2", src.join("missing").display()), sha256: "00", bytes: 10, unpack: Unpack::Into("") },
+            ],
+        };
+        install(&home, &a, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        assert!(ready(&home, "voice"));
+        assert!(!d.join("sherpa-onnx-v2.0.3-linux-x64-shared").exists(), "the old engine is gone");
+        assert!(d.join("kokoro-int8-en-v0_19").exists());
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&src);
     }
 
     #[test]

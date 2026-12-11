@@ -1,6 +1,13 @@
 {
-  "version": "5.89",
+  "version": "5.90",
   "history": [
+    {
+      "version": "5.90",
+      "date": "2026-12-11",
+      "changes": [
+        "Local AI's voice speaks again: the voice engine is back on a version that reads English for the Kokoro voices. Computers that already have the voice fetch the new engine by themselves when Local AI opens (about 28 MB)"
+      ]
+    },
     {
       "version": "5.89",
       "date": "2026-12-11",
