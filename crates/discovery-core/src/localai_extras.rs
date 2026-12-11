@@ -319,14 +319,20 @@ pub fn run_jobs(home: &Path) -> usize {
             }
         }
         chat.updated = util::now_unix();
-        let _ = localai::save_chat(home, &chat);
+        if localai::save_chat(home, &chat).is_err() {
+            notify("An overnight job couldn't be saved", "Check that there is room on the drive. The job will be tried again later.");
+            break;
+        }
         let mut js = jobs(home);
         if let Some(j) = js.iter_mut().find(|j| j.id == job.id) {
             j.done = true;
             j.chat = chat.id.clone();
             j.error = err.clone().unwrap_or_default();
         }
-        let _ = save_jobs(home, &js);
+        if save_jobs(home, &js).is_err() {
+            notify("An overnight job couldn't be marked done", "Check that there is room on the drive.");
+            break;
+        }
         notify(if err.is_none() { "Done overnight" } else { "An overnight job didn't finish" }, &chat.title);
         n += 1;
     }
