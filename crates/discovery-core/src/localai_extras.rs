@@ -156,6 +156,7 @@ pub fn brief(home: &Path, prefs: &localai::Prefs) -> Brief {
 pub fn brief_seen(home: &Path, prefs: &mut localai::Prefs) {
     prefs.brief_day = today();
     let _ = localai::save_prefs(home, prefs);
+    let Ok(_lock) = job_lock(home) else { return };
     let mut js = jobs(home);
     for j in js.iter_mut().filter(|j| j.done) {
         j.told = true;
@@ -252,6 +253,10 @@ fn jobs_file(home: &Path) -> PathBuf {
     localai::data_dir(home).join("jobs.json")
 }
 
+pub(crate) fn job_lock(home: &Path) -> util::Result<util::Lock> {
+    util::Lock::take_wait(&localai::data_dir(home).join("jobs.lock"), 3)
+}
+
 pub fn jobs(home: &Path) -> Vec<Job> {
     fs::read(jobs_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
@@ -266,6 +271,7 @@ pub fn save_jobs(home: &Path, js: &[Job]) -> util::Result<()> {
 
 /// Put a job on tonight's list, and make sure the night timer is on.
 pub fn add_job(home: &Path, chat: &str, task: &str) -> util::Result<Job> {
+    let _lock = job_lock(home)?;
     let mut js = jobs(home);
     let j = Job { id: localai::new_id("j"), chat: chat.into(), task: task.trim().into(), made: util::now_unix(), ..Default::default() };
     js.push(j.clone());
@@ -277,13 +283,51 @@ pub fn add_job(home: &Path, chat: &str, task: &str) -> util::Result<Job> {
 }
 
 pub fn cancel_job(home: &Path, id: &str) {
+    let Ok(_lock) = job_lock(home) else {
+        notify("Couldn't cancel the job", "Try again in a moment.");
+        return;
+    };
     let js: Vec<Job> = jobs(home).into_iter().filter(|j| j.id != id).collect();
-    let _ = save_jobs(home, &js);
+    if save_jobs(home, &js).is_err() {
+        notify("Couldn't cancel the job", "Check that there is room on the drive.");
+    }
+}
+
+fn fallback_chat_id(job: &Job) -> String {
+    format!("overnight-{}", job.id)
+}
+
+/// Called with the queue lock held, before removing the chat itself.
+pub(crate) fn cancel_chat_jobs(home: &Path, id: &str) -> util::Result<()> {
+    let mut js = jobs(home);
+    let before = js.len();
+    js.retain(|j| j.chat != id && fallback_chat_id(j) != id);
+    if js.len() != before {
+        save_jobs(home, &js)?;
+    }
+    Ok(())
+}
+
+fn completed_job<'a>(chat: &'a Chat, job: &Job) -> Option<&'a Msg> {
+    chat.msgs.iter().find(|m| !m.user && m.overnight_job == job.id)
+}
+
+/// Called with the queue lock held; the durable chat is saved first.
+fn finish_job(home: &Path, job: &Job, chat: &Chat, error: &str) -> util::Result<()> {
+    let mut js = jobs(home);
+    if let Some(j) = js.iter_mut().find(|j| j.id == job.id) {
+        j.done = true;
+        j.chat = chat.id.clone();
+        j.error = error.to_string();
+    }
+    save_jobs(home, &js)
 }
 
 /// Do the jobs that are waiting, one after another (the night timer runs
 /// this). Each answer goes into the chat it was asked in.
 pub fn run_jobs(home: &Path) -> usize {
+    // Manual Run now and the timer must not execute the same job together.
+    let Ok(_runner) = util::Lock::take(&localai::data_dir(home).join("jobs-runner.lock")) else { return 0 };
     let prefs = localai::load_prefs(home);
     let models = localai::models(home, &prefs);
     // The most capable model here that runs on this computer, never an online one.
@@ -292,13 +336,26 @@ pub fn run_jobs(home: &Path) -> usize {
     let mut n = 0;
     loop {
         let Some(job) = jobs(home).into_iter().find(|j| !j.done) else { break };
-        let mut chat = localai::load_chat(home, &job.chat).unwrap_or_else(|| {
+        let fallback = fallback_chat_id(&job);
+        let mut chat = localai::load_chat(home, &fallback).or_else(|| localai::load_chat(home, &job.chat)).unwrap_or_else(|| {
             let mut c = Chat::new("", &model.id, 2);
+            c.id = fallback;
             c.title = localai::title_for(&job.task);
             c
         });
+        // If the answer reached disk but marking the queue done failed, finish
+        // the queue entry without generating or running tools again.
+        if let Some(answer) = completed_job(&chat, &job) {
+            let Ok(_lock) = job_lock(home) else { break };
+            if finish_job(home, &job, &chat, &answer.error).is_err() {
+                notify("An overnight job couldn't be marked done", "Check that there is room on the drive.");
+                break;
+            }
+            n += 1;
+            continue;
+        }
         chat.msgs.push(Msg { user: true, text: format!("{}\n\n(Asked to be done overnight.)", job.task), ..Default::default() });
-        chat.msgs.push(Msg { user: false, by: format!("{} \u{00b7} overnight", model.label()), ..Default::default() });
+        chat.msgs.push(Msg { user: false, by: format!("{} \u{00b7} overnight", model.label()), overnight_job: job.id.clone(), ..Default::default() });
         let mut ask = chat.clone();
         ask.msgs.pop();
         ask.effort = 2;
@@ -318,18 +375,24 @@ pub fn run_jobs(home: &Path) -> usize {
                 last.error = e.clone();
             }
         }
+        let Ok(_lock) = job_lock(home) else { break };
+        // A deleted chat or cancelled job must not be brought back by a
+        // generation that was already in progress.
+        if !jobs(home).iter().any(|j| j.id == job.id && !j.done) {
+            continue;
+        }
+        // Keep messages saved by the foreground app while the job ran.
+        if let Some(mut latest) = localai::load_chat(home, &chat.id) {
+            let pair = chat.msgs.split_off(chat.msgs.len() - 2);
+            latest.msgs.extend(pair);
+            chat = latest;
+        }
         chat.updated = util::now_unix();
         if localai::save_chat(home, &chat).is_err() {
             notify("An overnight job couldn't be saved", "Check that there is room on the drive. The job will be tried again later.");
             break;
         }
-        let mut js = jobs(home);
-        if let Some(j) = js.iter_mut().find(|j| j.id == job.id) {
-            j.done = true;
-            j.chat = chat.id.clone();
-            j.error = err.clone().unwrap_or_default();
-        }
-        if save_jobs(home, &js).is_err() {
+        if finish_job(home, &job, &chat, err.as_deref().unwrap_or("")).is_err() {
             notify("An overnight job couldn't be marked done", "Check that there is room on the drive.");
             break;
         }
@@ -492,6 +555,37 @@ mod tests {
         assert!(brief(&h, &p).done.is_empty());
         cancel_job(&h, &j.id);
         assert!(jobs(&h).is_empty());
+    }
+
+    #[test]
+    fn deleting_a_chat_cancels_only_its_jobs() {
+        let h = home("deleted-job-chat");
+        let a = add_job(&h, "c1", "first").unwrap();
+        let b = add_job(&h, "c2", "second").unwrap();
+        localai::delete_chat(&h, "c1");
+        assert_eq!(jobs(&h).iter().map(|j| &j.id).collect::<Vec<_>>(), vec![&b.id]);
+        assert!(jobs(&h).iter().all(|j| j.id != a.id));
+        localai::delete_chat(&h, &fallback_chat_id(&b));
+        assert!(jobs(&h).is_empty());
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_saved_overnight_answer_can_finish_its_queue_entry_without_rerunning() {
+        let h = home("saved-job-answer");
+        let j = add_job(&h, "c1", "first").unwrap();
+        let mut chat = Chat::new("", "m", 1);
+        chat.id = fallback_chat_id(&j);
+        chat.msgs.push(Msg { text: "answer".into(), overnight_job: j.id.clone(), ..Default::default() });
+        localai::save_chat(&h, &chat).unwrap();
+        let saved = localai::load_chat(&h, &chat.id).unwrap();
+        assert!(completed_job(&saved, &j).is_some());
+        assert!(!jobs(&h)[0].done);
+        let _lock = job_lock(&h).unwrap();
+        finish_job(&h, &j, &saved, "").unwrap();
+        assert!(jobs(&h)[0].done);
+        assert_eq!(jobs(&h)[0].chat, chat.id);
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]
