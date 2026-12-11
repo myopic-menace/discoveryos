@@ -9,8 +9,13 @@
 //! - Speaking: answers are cut into sentences as they arrive, each is made
 //!   into sound by Kokoro (sherpa-onnx-offline-tts) and played with pw-play,
 //!   the next one being made while the last one plays.
-//! - Talking over it: while it speaks, louder and longer speech than usual
-//!   counts (so its own voice from the speakers doesn't), and stops it.
+//! - Talking over it (5.93): in voice mode the microphone and the voice go
+//!   through PipeWire's echo cancelling (WebRTC, `module-echo-cancel`,
+//!   loaded only while voice mode is on), so its own voice is taken out of
+//!   what the microphone hears. While it speaks, and for a moment after,
+//!   only clearly louder, longer speech counts, measured against how loud
+//!   its own voice comes back; that pauses the voice, and a reply that turns
+//!   out to be its own words (or nothing) lets it carry on.
 
 use crate::localai_addons as addons;
 use std::fs;
@@ -18,7 +23,7 @@ use std::io::{ErrorKind, Read};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 pub const RATE: u32 = 16_000;
@@ -62,6 +67,16 @@ pub fn log_path(home: &Path) -> PathBuf {
 
 fn env_home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into()))
+}
+
+/// One line in the voice log.
+fn log_line(home: &Path, line: &str) {
+    let p = log_path(home);
+    if let Some(d) = p.parent() {
+        let _ = fs::create_dir_all(d);
+    }
+    let entry = format!("== {} {line}\n", crate::util::fmt_time(crate::util::now_unix(), "%Y-%m-%d %H:%M:%S", true));
+    let _ = fs::OpenOptions::new().create(true).append(true).open(&p).and_then(|mut f| std::io::Write::write_all(&mut f, entry.as_bytes()));
 }
 
 /// Keep what a failed run of the engine said (the last lines), and give
@@ -157,6 +172,8 @@ pub enum Heard {
     Started,
     /// They stopped: the speech, as a WAV file.
     Done(PathBuf),
+    /// What started was too short to be words (a cough, a knock, its own voice).
+    Nothing,
     /// The microphone couldn't be opened, in plain words.
     Failed(String),
 }
@@ -176,11 +193,19 @@ pub struct Turns {
     before: std::collections::VecDeque<i16>,
     /// Quiet this long ends a turn.
     pub end_after_ms: u32,
+    /// The microphone comes through echo cancelling.
+    pub echo_cancelled: bool,
+    /// How loud its own voice comes back while it speaks.
+    echo: f32,
+    /// Frames since it last spoke (its voice lingers in the room a moment).
+    since_spoke: u32,
+    /// Frames it has been speaking, this time.
+    spoke_for: u32,
 }
 
 impl Default for Turns {
     fn default() -> Turns {
-        Turns { floor: 300.0, talking: false, loud_frames: 0, quiet_frames: 0, voiced: 0, said: Vec::new(), before: std::collections::VecDeque::new(), end_after_ms: 700 }
+        Turns { floor: 300.0, talking: false, loud_frames: 0, quiet_frames: 0, voiced: 0, said: Vec::new(), before: std::collections::VecDeque::new(), end_after_ms: 700, echo_cancelled: false, echo: 0.0, since_spoke: 1000, spoke_for: 0 }
     }
 }
 
@@ -194,14 +219,36 @@ pub fn rms(frame: &[i16]) -> f32 {
 impl Turns {
     /// Take one frame. `over_speech`: it is speaking now, so only clearly
     /// louder, longer speech counts. Gives Started once, then the turn when it ends.
-    pub fn take(&mut self, frame: &[i16], over_speech: bool) -> Option<Heard> {
+    pub fn take(&mut self, frame: &[i16], speaking: bool) -> Option<Heard> {
         let level = rms(frame);
-        let (factor, min_ms) = if over_speech { (6.0, 260) } else { (3.0, 120) };
-        let loud = level > (self.floor * factor).max(if over_speech { 2500.0 } else { 150.0 });
+        self.since_spoke = if speaking { 0 } else { self.since_spoke.saturating_add(1) };
+        // Its voice still rings in the room for most of a second after it stops.
+        let over_speech = self.since_spoke * 20 < 800;
+        self.spoke_for = if over_speech { self.spoke_for.saturating_add(speaking as u32) } else { 0 };
+        if !over_speech {
+            self.echo *= 0.98;
+        }
+        let (bar, min_ms) = if !over_speech {
+            ((self.floor * 3.0).max(150.0), 120)
+        } else if self.echo_cancelled {
+            // What is left of its voice after echo cancelling is faint.
+            ((self.floor * 5.0).max(self.echo * 2.5).max(900.0), 240)
+        } else {
+            ((self.floor * 6.0).max(self.echo * 3.0).max(3000.0), 400)
+        };
+        let loud = level > bar;
+        if speaking && !self.talking && (self.spoke_for * 20 <= 600 || !loud) {
+            // How loud its own voice comes back: learnt from the start of
+            // what it says, then only from what isn't someone talking over it.
+            self.echo = if level > self.echo { self.echo * 0.7 + level * 0.3 } else { self.echo * 0.995 + level * 0.005 };
+        }
         if !self.talking {
-            // The hum follows the room slowly upward and quickly downward.
-            self.floor = if level < self.floor { self.floor * 0.9 + level * 0.1 } else { self.floor * 0.995 + level * 0.005 };
-            self.floor = self.floor.clamp(30.0, 4000.0);
+            // The hum follows the room slowly upward and quickly downward,
+            // but not from its own voice.
+            if !over_speech {
+                self.floor = if level < self.floor { self.floor * 0.9 + level * 0.1 } else { self.floor * 0.995 + level * 0.005 };
+                self.floor = self.floor.clamp(30.0, 4000.0);
+            }
             self.before.extend(frame.iter().copied());
             while self.before.len() > (RATE as usize * 3 / 10) {
                 self.before.pop_front();
@@ -229,7 +276,7 @@ impl Turns {
             let samples = std::mem::take(&mut self.said);
             // Too short to be words (a cough, a click).
             if self.voiced * 20 < 300 {
-                return None;
+                return Some(Heard::Nothing);
             }
             let p = work_dir().join(format!("heard-{}.wav", crate::util::now_unix_ms()));
             return Some(match write_wav(&p, &samples) {
@@ -245,14 +292,90 @@ impl Turns {
     }
 }
 
+const EC_SOURCE: &str = "discovery_ai_mic";
+const EC_SINK: &str = "discovery_ai_voice";
+/// The echo-cancelling module's number while voice mode is on (0: none).
+static EC_MODULE: AtomicU32 = AtomicU32::new(0);
+
+/// PipeWire's echo cancelling, for as long as this lives: the microphone is
+/// read from its source and the voice is played into its sink, so the voice
+/// it says is taken back out of what the microphone hears.
+pub struct EchoCancel(u32);
+
+impl EchoCancel {
+    pub fn start() -> Option<EchoCancel> {
+        if std::env::var_os("DISCOVERY_TEST_MIC").is_some() || !crate::util::have("pactl") {
+            return None;
+        }
+        // One left behind by a window that closed without tidying up.
+        if let Ok(o) = Command::new("pactl").args(["list", "short", "modules"]).output() {
+            for id in old_modules(&String::from_utf8_lossy(&o.stdout)) {
+                let _ = Command::new("pactl").args(["unload-module", &id.to_string()]).status();
+            }
+        }
+        let props = "priority.session=0 priority.driver=0";
+        for method in ["aec_method=webrtc", ""] {
+            let mut c = Command::new("pactl");
+            c.args(["load-module", "module-echo-cancel"]);
+            if !method.is_empty() {
+                c.arg(method);
+            }
+            c.arg(format!("source_name={EC_SOURCE}"))
+                .arg(format!("sink_name={EC_SINK}"))
+                .arg(format!("source_properties=\"{props}\""))
+                .arg(format!("sink_properties=\"{props}\""));
+            let Ok(o) = c.stderr(Stdio::piped()).output() else { return None };
+            if let Some(id) = String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok().filter(|_| o.status.success()) {
+                EC_MODULE.store(id, Ordering::Relaxed);
+                // Let PipeWire link the new source to the microphone.
+                std::thread::sleep(Duration::from_millis(250));
+                return Some(EchoCancel(id));
+            }
+            log_line(&env_home(), &format!("echo cancelling not available ({}): {}", if method.is_empty() { "default" } else { method }, String::from_utf8_lossy(&o.stderr).trim()));
+        }
+        None
+    }
+}
+
+impl Drop for EchoCancel {
+    fn drop(&mut self) {
+        let _ = EC_MODULE.compare_exchange(self.0, 0, Ordering::Relaxed, Ordering::Relaxed);
+        let _ = Command::new("pactl").args(["unload-module", &self.0.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+}
+
+/// Echo-cancel modules of ours in `pactl list short modules`.
+fn old_modules(list: &str) -> Vec<u32> {
+    list.lines()
+        .filter(|l| l.contains("module-echo-cancel") && l.contains(EC_SOURCE))
+        .filter_map(|l| l.split_whitespace().next()?.parse().ok())
+        .collect()
+}
+
+/// Whether what was heard is its own answer coming back from the speakers:
+/// most of its words are in what it has just been saying.
+pub fn is_echo(heard: &str, said: &str) -> bool {
+    let words = |t: &str| t.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).map(|w| w.to_lowercase()).collect::<Vec<_>>();
+    let h = words(heard);
+    if h.len() < 2 {
+        return false;
+    }
+    let s: std::collections::HashSet<String> = words(said).into_iter().collect();
+    let hits = h.iter().filter(|w| s.contains(*w)).count();
+    hits * 10 >= h.len() * 7
+}
+
 /// The microphone as 16 kHz mono 16-bit sound, from PipeWire.
-fn open_mic() -> std::io::Result<Child> {
+fn open_mic(echo_cancelled: bool) -> std::io::Result<Child> {
     if let Ok(cmd) = std::env::var("DISCOVERY_TEST_MIC") {
         return Command::new("sh").arg("-c").arg(cmd).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
     }
-    Command::new("parec")
-        .args(["--raw", "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=20", "--client-name=Local AI", "--stream-name=Listening"])
-        .stdout(Stdio::piped())
+    let mut c = Command::new("parec");
+    c.args(["--raw", "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=20", "--client-name=Local AI", "--stream-name=Listening"]);
+    if echo_cancelled {
+        c.arg(format!("--device={EC_SOURCE}"));
+    }
+    c.stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
 }
@@ -261,7 +384,9 @@ fn open_mic() -> std::io::Result<Child> {
 /// right now. `one_turn`: stop after the first stretch of speech (the
 /// microphone button) instead of listening on (voice mode).
 pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_after_ms: u32, on: &mut dyn FnMut(Heard)) {
-    let mut child = match open_mic() {
+    // Voice mode talks back, so its own voice has to be taken out of the microphone.
+    let ec = if one_turn { None } else { EchoCancel::start() };
+    let mut child = match open_mic(ec.is_some()) {
         Ok(c) => c,
         Err(e) => return on(Heard::Failed(format!("The microphone couldn't be opened ({e})."))),
     };
@@ -278,7 +403,7 @@ pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_afte
         let _ = child.wait();
         return on(Heard::Failed("The microphone couldn't be prepared. Try opening it again.".into()));
     }
-    let mut turns = Turns { end_after_ms, ..Default::default() };
+    let mut turns = Turns { end_after_ms, echo_cancelled: ec.is_some(), ..Default::default() };
     let mut buf = vec![0u8; FRAME * 2];
     let mut n = 0u32;
     let mut filled = 0usize;
@@ -433,16 +558,32 @@ pub fn say_to_file(home: &Path, text: &str, voice: &str, speed: f32) -> std::res
     Ok(out)
 }
 
-/// Play a sound file; stops early when `stop` is set. Removes the file after.
-pub fn play(wav: &Path, stop: &AtomicBool) -> std::result::Result<(), String> {
-    let player = if crate::util::have("pw-play") { "pw-play" } else { "paplay" };
+/// Play a sound file; stops early when `stop` is set, and holds still while
+/// `paused` is set. Removes the file after. In voice mode it plays into the
+/// echo-cancelling sink, so the microphone doesn't hear it.
+pub fn play(wav: &Path, stop: &AtomicBool, paused: &AtomicBool) -> std::result::Result<(), String> {
+    let pw = crate::util::have("pw-play");
+    let player = if pw { "pw-play" } else { "paplay" };
     let mut r = Ok(());
-    match Command::new(player).arg(wav).stdout(Stdio::null()).stderr(Stdio::piped()).spawn() {
+    let mut cmd = Command::new(player);
+    if EC_MODULE.load(Ordering::Relaxed) != 0 {
+        cmd.arg(if pw { format!("--target={EC_SINK}") } else { format!("--device={EC_SINK}") });
+    }
+    let mut held = false;
+    match cmd.arg(wav).stdout(Stdio::null()).stderr(Stdio::piped()).spawn() {
         Ok(mut c) => loop {
             if stop.load(Ordering::Relaxed) {
+                if held {
+                    unsafe { libc::kill(c.id() as i32, libc::SIGCONT) };
+                }
                 let _ = c.kill();
                 let _ = c.wait();
                 break;
+            }
+            let hold = paused.load(Ordering::Relaxed);
+            if hold != held {
+                unsafe { libc::kill(c.id() as i32, if hold { libc::SIGSTOP } else { libc::SIGCONT }) };
+                held = hold;
             }
             match c.try_wait() {
                 Ok(Some(st)) => {
@@ -529,7 +670,7 @@ mod tests {
         let h = feed(&mut t, &tone(5000, 160), false);
         let h2 = feed(&mut t, &tone(100, 900), false);
         assert_eq!(h, vec![Heard::Started]);
-        assert!(h2.is_empty(), "{h2:?}");
+        assert_eq!(h2, vec![Heard::Nothing]);
     }
 
     #[test]
@@ -539,8 +680,53 @@ mod tests {
         // Its own voice coming back from the speakers: moderate, steady.
         assert!(feed(&mut t, &tone(1500, 800), true).is_empty());
         let mut t = Turns::default();
-        feed(&mut t, &tone(100, 500), true);
-        assert_eq!(feed(&mut t, &tone(9000, 400), true), vec![Heard::Started]);
+        feed(&mut t, &tone(100, 1500), true);
+        assert_eq!(feed(&mut t, &tone(9000, 500), true), vec![Heard::Started]);
+    }
+
+    #[test]
+    fn loud_laptop_speakers_do_not_interrupt_it() {
+        // Speakers right beside the microphone: its own voice comes back loud.
+        let mut t = Turns::default();
+        feed(&mut t, &tone(100, 500), false);
+        assert!(feed(&mut t, &tone(4000, 3000), true).is_empty());
+        // Someone clearly louder than that does.
+        assert_eq!(feed(&mut t, &tone(16000, 600), true), vec![Heard::Started]);
+    }
+
+    #[test]
+    fn the_pause_between_sentences_and_the_rooms_ring_do_not_count() {
+        let mut t = Turns::default();
+        feed(&mut t, &tone(100, 500), false);
+        feed(&mut t, &tone(2000, 1000), true);
+        // It stopped a moment ago, its voice still ringing in the room.
+        assert!(feed(&mut t, &tone(1200, 400), false).is_empty());
+        // Well after, normal speech counts again.
+        feed(&mut t, &tone(100, 1000), false);
+        assert_eq!(feed(&mut t, &tone(1200, 400), false), vec![Heard::Started]);
+    }
+
+    #[test]
+    fn with_echo_cancelling_normal_speech_interrupts() {
+        let mut t = Turns { echo_cancelled: true, ..Default::default() };
+        feed(&mut t, &tone(100, 500), false);
+        // What is left of its voice after cancelling.
+        assert!(feed(&mut t, &tone(300, 1000), true).is_empty());
+        assert_eq!(feed(&mut t, &tone(2500, 400), true), vec![Heard::Started]);
+    }
+
+    #[test]
+    fn its_own_words_heard_back_are_known() {
+        let said = "Tomatoes like warm soil. Start them indoors in late March, then move them out.";
+        assert!(is_echo("start them indoors in late march", said));
+        assert!(!is_echo("stop", said));
+        assert!(!is_echo("what about peppers instead of those", said));
+    }
+
+    #[test]
+    fn our_left_over_echo_module_is_found() {
+        let list = "22\tmodule-echo-cancel\tsource_name=discovery_ai_mic sink_name=discovery_ai_voice\n23\tmodule-null-sink\tsink_name=x\n";
+        assert_eq!(old_modules(list), vec![22]);
     }
 
     #[test]

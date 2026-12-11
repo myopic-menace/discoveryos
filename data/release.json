@@ -1,6 +1,15 @@
 {
-  "version": "5.92",
+  "version": "5.93",
   "history": [
+    {
+      "version": "5.93",
+      "date": "2026-12-11",
+      "changes": [
+        "Local AI's voice mode no longer hears itself: while it talks, the microphone goes through echo cancelling, so its own voice from the speakers isn't taken for you",
+        "Talking over it pauses it; if it was only a cough or its own words, it carries on, and real words stop the answer so it answers those",
+        "The short gap between its sentences no longer lets it hear itself"
+      ]
+    },
     {
       "version": "5.92",
       "date": "2026-12-11",

@@ -15,7 +15,7 @@ use iced::widget::{button, column, container, image, markdown, mouse_area, opaqu
 use iced::{border, keyboard, window, Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Size, Subscription, Task, Theme};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 pub const APP_ID: &str = "org.discoveryos.LocalAI";
@@ -101,6 +101,9 @@ pub struct Voice {
     /// An answer is being said right now (talking over it stops it).
     speaking: Arc<AtomicBool>,
     pub phase: Phase,
+    /// What it was doing when someone started talking (to go back to it
+    /// when that was only a cough or its own voice).
+    before: Option<Phase>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -112,9 +115,25 @@ pub enum Phase {
 }
 
 /// Says sentences one after another, making the next while one plays.
+/// `speaking` stays on from the first sentence handed over until the last
+/// one has been said (not just while a sentence plays), so the gap while the
+/// next sentence is made doesn't let the microphone take its voice for a person.
 struct Speaker {
     tx: Option<std::sync::mpsc::Sender<String>>,
     stop: Arc<AtomicBool>,
+    /// Held still: someone may be talking over it.
+    paused: Arc<AtomicBool>,
+    /// Sentences handed over and not yet said.
+    pending: Arc<AtomicUsize>,
+    speaking: Arc<AtomicBool>,
+}
+
+/// One sentence said (or dropped): speaking ends with the last one.
+fn sentence_done(pending: &AtomicUsize, speaking: &AtomicBool, stop: &AtomicBool) {
+    let left = pending.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(1))).unwrap_or(1).saturating_sub(1);
+    if left == 0 && !stop.load(Ordering::Relaxed) {
+        speaking.store(false, Ordering::Relaxed);
+    }
 }
 
 impl Speaker {
@@ -123,7 +142,10 @@ impl Speaker {
         let (wav_tx, wav_rx) = std::sync::mpsc::sync_channel::<PathBuf>(2);
         let (done_tx, done_rx) = iced::futures::channel::mpsc::unbounded::<Option<String>>();
         let stop = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
+        let pending = Arc::new(AtomicUsize::new(0));
         let s1 = stop.clone();
+        let (p1, sp1) = (pending.clone(), speaking.clone());
         let fail_tx = done_tx.clone();
         std::thread::spawn(move || {
             let mut told = false;
@@ -138,38 +160,61 @@ impl Speaker {
                         }
                     }
                     // Say once what went wrong, rather than staying silent.
-                    Err(e) if !told => {
-                        told = true;
-                        let _ = fail_tx.unbounded_send(Some(e));
+                    Err(e) => {
+                        sentence_done(&p1, &sp1, &s1);
+                        if !told {
+                            told = true;
+                            let _ = fail_tx.unbounded_send(Some(e));
+                        }
                     }
-                    Err(_) => {}
                 }
             }
         });
-        let s2 = stop.clone();
+        let (s2, pa2, p2, sp2) = (stop.clone(), paused.clone(), pending.clone(), speaking.clone());
         std::thread::spawn(move || {
             while let Ok(w) = wav_rx.recv() {
                 if s2.load(Ordering::Relaxed) {
                     let _ = std::fs::remove_file(&w);
                     continue;
                 }
-                speaking.store(true, Ordering::Relaxed);
-                let r = voice::play(&w, &s2);
-                speaking.store(false, Ordering::Relaxed);
+                let r = voice::play(&w, &s2, &pa2);
+                sentence_done(&p2, &sp2, &s2);
                 if let Err(e) = r {
                     let _ = done_tx.unbounded_send(Some(e));
                 }
             }
             let _ = done_tx.unbounded_send(None);
         });
-        (Speaker { tx: Some(tx), stop }, done_rx)
+        (Speaker { tx: Some(tx), stop, paused, pending, speaking }, done_rx)
     }
     fn say(&self, t: &str) {
         let t = voice::speakable(t);
         if !t.is_empty() {
             if let Some(tx) = &self.tx {
-                let _ = tx.send(t);
+                self.pending.fetch_add(1, Ordering::Relaxed);
+                if !self.paused.load(Ordering::Relaxed) {
+                    self.speaking.store(true, Ordering::Relaxed);
+                }
+                if tx.send(t).is_err() {
+                    sentence_done(&self.pending, &self.speaking, &self.stop);
+                }
             }
+        }
+    }
+    /// Still has something to say.
+    fn busy(&self) -> bool {
+        self.pending.load(Ordering::Relaxed) > 0 && !self.stop.load(Ordering::Relaxed)
+    }
+    /// Hold still while someone may be talking over it.
+    fn pause(&self) {
+        self.paused.store(true, Ordering::Relaxed);
+        self.speaking.store(false, Ordering::Relaxed);
+    }
+    /// Carry on: it was only a cough, or its own voice.
+    fn resume(&self) {
+        self.paused.store(false, Ordering::Relaxed);
+        if self.busy() {
+            self.speaking.store(true, Ordering::Relaxed);
         }
     }
     /// Nothing more to say after what is queued.
@@ -178,6 +223,8 @@ impl Speaker {
     }
     fn hush(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.paused.store(false, Ordering::Relaxed);
+        self.speaking.store(false, Ordering::Relaxed);
         self.tx = None;
     }
 }
@@ -559,7 +606,7 @@ impl App {
                     t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Settings)), Task::done(Msg::SettingsTab(which))]);
                 }
                 Ok("voice") => {
-                    a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(true)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Listening });
+                    a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(true)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Listening, before: None });
                     a.level = 0.45;
                 }
                 _ => {}
@@ -723,6 +770,21 @@ impl App {
         Task::batch([Task::run(rx, Msg::Engine), speech])
     }
 
+    /// What started wasn't someone talking over it: go back to what it was doing.
+    fn carry_on_speaking(&mut self) {
+        let Some(v) = &mut self.voice else { return };
+        match v.before.take() {
+            Some(before) => {
+                let still = self.speaker.as_ref().map(|sp| sp.busy()).unwrap_or(false);
+                if let Some(sp) = &self.speaker {
+                    sp.resume();
+                }
+                v.phase = if before == Phase::Speaking && !still && self.busy.is_none() { Phase::Listening } else { before };
+            }
+            None => v.phase = Phase::Listening,
+        }
+    }
+
     fn voice_key(&self) -> String {
         if self.prefs.voice.is_empty() { voice::DEFAULT_VOICE.to_string() } else { self.prefs.voice.clone() }
     }
@@ -731,7 +793,7 @@ impl App {
     fn listen(&mut self, live: bool) -> Task<Msg> {
         let stop = Arc::new(AtomicBool::new(false));
         let speaking = Arc::new(AtomicBool::new(false));
-        self.voice = Some(Voice { live, stop: stop.clone(), speaking: speaking.clone(), phase: Phase::Listening });
+        self.voice = Some(Voice { live, stop: stop.clone(), speaking: speaking.clone(), phase: Phase::Listening, before: None });
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         std::thread::spawn(move || {
             voice::listen(&stop, &speaking, !live, if live { 700 } else { 1500 }, &mut |h| {
@@ -1354,20 +1416,20 @@ impl App {
             Msg::Heard(h) => match h {
                 Heard::Level(l) => self.level = self.level * 0.5 + l * 0.5,
                 Heard::Started => {
-                    // Talking over it: stop saying the answer, and stop writing it.
-                    let interrupt = self.voice.as_ref().map(|v| v.live && matches!(v.phase, Phase::Speaking | Phase::Thinking)).unwrap_or(false);
-                    if interrupt {
-                        if let Some(mut sp) = self.speaker.take() {
-                            sp.hush();
-                        }
-                        if let Some(b) = &self.busy {
-                            b.store(true, Ordering::Relaxed);
-                        }
-                    }
+                    // Maybe talking over it: hold the voice still and listen.
+                    // The answer is stopped only once real words come back
+                    // (HeardText), so a cough or its own voice can't cut it short.
                     if let Some(v) = &mut self.voice {
+                        if v.live && matches!(v.phase, Phase::Speaking | Phase::Thinking) {
+                            v.before = Some(v.phase);
+                            if let Some(sp) = &self.speaker {
+                                sp.pause();
+                            }
+                        }
                         v.phase = Phase::Listening;
                     }
                 }
+                Heard::Nothing => self.carry_on_speaking(),
                 Heard::Done(wav) => {
                     if let Some(v) = &mut self.voice {
                         v.phase = Phase::Hearing;
@@ -1413,13 +1475,22 @@ impl App {
                         }
                     }
                     Ok(t) => {
-                        if t.trim().is_empty() {
-                            if let Some(v) = &mut self.voice {
-                                v.phase = Phase::Listening;
-                            }
+                        // Nothing, or its own answer coming back from the speakers.
+                        let over_voice = self.voice.as_ref().map(|v| v.before.is_some()).unwrap_or(false);
+                        let said = self.chat.msgs.last().filter(|m| !m.user).map(|m| m.text.clone()).unwrap_or_default();
+                        if t.trim().is_empty() || (over_voice && voice::is_echo(&t, &said)) {
+                            self.carry_on_speaking();
                             return Task::none();
                         }
-                        if self.busy.is_some() {
+                        // Real words over it: stop saying the answer, and stop writing it.
+                        if let Some(v) = &mut self.voice {
+                            v.before = None;
+                        }
+                        if let Some(mut sp) = self.speaker.take() {
+                            sp.hush();
+                        }
+                        if let Some(b) = &self.busy {
+                            b.store(true, Ordering::Relaxed);
                             self.queued = Some(t);
                             return Task::none();
                         }
@@ -1433,6 +1504,9 @@ impl App {
             Msg::SpeechFailed(e) => self.notice = Some(e),
             Msg::SpeechDone => {
                 if let Some(v) = &mut self.voice {
+                    if v.before == Some(Phase::Speaking) {
+                        v.before = Some(Phase::Listening);
+                    }
                     if v.phase == Phase::Speaking || (v.phase == Phase::Thinking && self.busy.is_none()) {
                         v.phase = Phase::Listening;
                     }
@@ -3621,12 +3695,12 @@ mod tests {
     fn spoken_words_go_into_the_box_and_thumbs_are_kept() {
         let mut a = app("voice");
         // The microphone button: what was heard lands in the box, to check.
-        a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing });
+        a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing, before: None });
         let _ = a.update(Msg::HeardText(Ok("What's the weather tomorrow?".into())));
         assert!(a.voice.is_none());
         assert_eq!(a.draft.text().trim(), "What's the weather tomorrow?");
         // Voice mode draws its own panel.
-        a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Speaking });
+        a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Speaking, before: None });
         let _ = a.view();
         let _ = a.update(Msg::VoiceMode);
         assert!(a.voice.is_none(), "End leaves voice mode");

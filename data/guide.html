@@ -244,31 +244,33 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.92, December 11, 2026. Covers builds 5.92 (the ISO as
-one file of about 1.9 GB, straight from GitHub: Zen and the calculator
-download on first start, Firefox on the USB stick until then), 5.91
-(Local AI polished: a ⋯ menu on every chat, clearer model and effort
-menus, tools you can switch for one chat or in Settings with a page of
-choices each, files that come as a card with Open and Download, five
-picture models plus your own, a longer model list, and a catch for
-models that say they saved a file when they didn't), 5.90 (Local AI's
-voice speaks again: its engine is brought back to a version whose
-English pronunciation works, fetched by itself on computers that already
-have the voice), 5.89 (Local AI's voice says what went wrong instead of
-staying silent and hears quieter microphones, and dictation types into
-every box in Local AI), 5.88 (in Local AI you can drag over any text in
-a chat to copy it, dictation types into the question box, and a dash
-starts a list that Return carries on), 5.87 (the unlock screen waits as
-long as you need, the plain text password prompt types with your own
-keyboard layout, and plain choices instead of a locked emergency
-screen), 5.86 (Local AI talks and listens, makes and changes pictures,
-gives a morning brief you can switch on, keeps timers, runs overnight
-jobs, learns from thumbs up and down, says when an answer is a guess,
-and has a calmer Settings page), 5.85 (game controllers work in web
-pages: gamepad testers and browser games see them in Zen and the other
-store browsers), 5.84 (eight safety fixes, among them upgrade files in
-Downloads that must be signed), 5.83 (Local AI is its own app: one
-simple chat window much like Claude's, with Auto model and effort,
+<p><em>Version 5.93, December 11, 2026. Covers builds 5.93 (Local AI's
+voice mode no longer hears itself: echo cancelling while it talks, and
+it carries on when what it heard was only a cough or its own voice),
+5.92 (the ISO as one file of about 1.9 GB, straight from GitHub: Zen and
+the calculator download on first start, Firefox on the USB stick until
+then), 5.91 (Local AI polished: a ⋯ menu on every chat, clearer model
+and effort menus, tools you can switch for one chat or in Settings with
+a page of choices each, files that come as a card with Open and
+Download, five picture models plus your own, a longer model list, and a
+catch for models that say they saved a file when they didn't), 5.90
+(Local AI's voice speaks again: its engine is brought back to a version
+whose English pronunciation works, fetched by itself on computers that
+already have the voice), 5.89 (Local AI's voice says what went wrong
+instead of staying silent and hears quieter microphones, and dictation
+types into every box in Local AI), 5.88 (in Local AI you can drag over
+any text in a chat to copy it, dictation types into the question box,
+and a dash starts a list that Return carries on), 5.87 (the unlock
+screen waits as long as you need, the plain text password prompt types
+with your own keyboard layout, and plain choices instead of a locked
+emergency screen), 5.86 (Local AI talks and listens, makes and changes
+pictures, gives a morning brief you can switch on, keeps timers, runs
+overnight jobs, learns from thumbs up and down, says when an answer is a
+guess, and has a calmer Settings page), 5.85 (game controllers work in
+web pages: gamepad testers and browser games see them in Zen and the
+other store browsers), 5.84 (eight safety fixes, among them upgrade
+files in Downloads that must be signed), 5.83 (Local AI is its own app:
+one simple chat window much like Claude's, with Auto model and effort,
 projects, memory and tools that are always on, instead of the Open WebUI
 page), 5.81 (an upgrade is worth watching from its first second: the
 download and its checks have the same screen as the rest, a small ship
@@ -715,6 +717,40 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-593">What's new in build 5.93</h2>
+<p><strong>Voice mode no longer interrupts itself</strong> (<a
+href="#77-local-ai">7.7</a>). With speakers, the microphone used to hear
+Local AI's own voice and take it for you, so it kept cutting itself
+off.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works now</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Echo cancelling</strong></td>
+<td>While voice mode is on, the microphone and the voice go through
+PipeWire's echo cancelling, the same kind video calls use, so its own
+voice is taken out of what the microphone hears. It is switched off
+again when you end voice mode</td>
+</tr>
+<tr class="even">
+<td><strong>Talking over it</strong></td>
+<td>Still works. Speaking up pauses it at once; if what it heard was
+only a cough, a knock or its own words, it carries on from where it
+paused. Real words stop the answer and it answers those instead</td>
+</tr>
+<tr class="odd">
+<td><strong>Between sentences</strong></td>
+<td>It counts as talking from its first sentence to its last, and for a
+moment after, so the short gap while it makes the next sentence no
+longer lets it hear itself</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-592">What's new in build 5.92</h2>
 <p><strong>The ISO is one file again</strong> (<a
 href="#52-get-and-check-the-iso">5.2</a>). It was about 3.2 GB, too big
@@ -6570,10 +6606,12 @@ Get</strong> downloads the voice add-on once (about 0.6 GB: Parakeet to
 hear, Kokoro to speak). Then the <strong>mic</strong> by the question
 box writes what you say into the box, and the <strong>waves</strong>
 button starts <strong>voice mode</strong>: it answers out loud as soon
-as you stop, listens again, and stops talking when you talk over it
-(with speakers, speak up a little to cut in). Pick the voice and its
-speed in <strong>Settings › Voice</strong>. <strong>End</strong> or Esc
-leaves voice mode.</li>
+as you stop, listens again, and stops talking when you talk over it.
+Since 5.93 it uses echo cancelling while voice mode is on, so it doesn't
+hear its own voice from the speakers; speaking up pauses it, and if that
+was only a cough or its own words it carries on. Headphones still work
+best in a noisy room. Pick the voice and its speed in <strong>Settings ›
+Voice</strong>. <strong>End</strong> or Esc leaves voice mode.</li>
 <li><strong>Pictures (build 5.86):</strong> on a computer with a
 graphics chip and at least 16 GB of memory, <strong>Settings ›
 Pictures</strong> offers five picture models (build 5.91): FLUX.2 klein
