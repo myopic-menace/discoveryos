@@ -1585,11 +1585,16 @@ impl App {
         if !self.side_open || self.narrow() {
             r = r.push(icon_btn(Icon::Menu, Msg::ToggleSide, false));
         }
-        let mut picks: Vec<Pick> = self.models.iter().map(|m| Pick { id: m.id.clone(), label: m.label() }).collect();
+        let too_big = |m: &Model| !m.online && self.run_room > 0 && m.bytes > self.run_room;
+        let mut picks: Vec<Pick> = self.models.iter().map(|m| Pick {
+            id: m.id.clone(),
+            label: if too_big(m) { format!("{} (may not fit)", m.label()) } else { m.label() },
+        }).collect();
         if self.models.iter().filter(|m| !m.online).count() >= 2 {
-            picks.insert(0, Pick { id: "auto".into(), label: "Auto".into() });
+            let label = if self.models.iter().filter(|m| !m.online).all(too_big) { "Auto (models may not fit)" } else { "Auto" };
+            picks.insert(0, Pick { id: "auto".into(), label: label.into() });
         }
-        let cur = if self.auto() { picks.first().cloned() } else { self.model().map(|m| Pick { id: m.id.clone(), label: m.label() }) };
+        let cur = picks.iter().find(|p| p.id == self.chat.model).cloned();
         if picks.is_empty() {
             r = r.push(text(if self.loaded { "No models yet" } else { "Looking for models\u{2026}" }).size(14.5).color(MUTED));
         } else {
@@ -2179,7 +2184,10 @@ impl App {
         let mut c = column![heading("Models"), sub(&format!("Bigger models are cleverer and slower. This computer has room for about {} at full speed.", gb(room)))].spacing(10);
         c = c.push(text("On this computer").size(15));
         for m in self.models.iter().filter(|m| !m.online) {
-            c = c.push(list_row(&format!("{}  \u{00b7}  {}", m.label(), gb(m.bytes)), &m.about(), Some(icon_btn(Icon::Trash, Msg::RemoveModel(m.id.clone()), false))));
+            let about = if self.run_room > 0 && m.bytes > self.run_room {
+                format!("{} · May not fit in this computer's memory; try a smaller model.", m.about())
+            } else { m.about() };
+            c = c.push(list_row(&format!("{}  \u{00b7}  {}", m.label(), gb(m.bytes)), &about, Some(icon_btn(Icon::Trash, Msg::RemoveModel(m.id.clone()), false))));
         }
         if let Some((id, done, total, _)) = &self.pulling {
             let pct = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
