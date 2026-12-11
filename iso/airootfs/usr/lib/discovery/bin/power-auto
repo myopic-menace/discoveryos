@@ -44,6 +44,8 @@ for d in "$PS"/*; do
         Battery)
             line "$d/scope"
             if [ "$REPLY" != Device ]; then
+                # An empty battery bay (present 0) is not a battery.
+                line "$d/present"; [ "$REPLY" = 0 ] && continue
                 battery=1
                 line "$d/status"; [ "$REPLY" = Discharging ] && draining=1
             fi ;;
