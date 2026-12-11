@@ -138,17 +138,24 @@ fn in_use(profile: &Path) -> bool {
 /// yet and that was not put there before. `None` when nothing changes.
 pub fn with_defaults(prefs: &str, applied: &str, defaults: &[(String, String)]) -> Option<(String, String)> {
     let done: Vec<&str> = applied.lines().map(str::trim).collect();
+    let explicit: std::collections::BTreeSet<&str> = prefs.lines().filter_map(|line| {
+        let rest = line.trim_start().strip_prefix("user_pref")?.trim_start().strip_prefix('(')?.trim_start().strip_prefix('"')?;
+        let (name, after) = rest.split_once('"')?;
+        after.trim_start().starts_with(',').then_some(name)
+    }).collect();
     let mut prefs = prefs.to_string();
     let mut applied = applied.to_string();
     let mut changed = false;
     for (name, value) in defaults {
-        if done.contains(&name.as_str()) || prefs.contains(&format!("user_pref(\"{name}\",")) {
+        if done.contains(&name.as_str()) {
             continue;
         }
-        if !prefs.is_empty() && !prefs.ends_with('\n') {
-            prefs.push('\n');
+        if !explicit.contains(name.as_str()) {
+            if !prefs.is_empty() && !prefs.ends_with('\n') {
+                prefs.push('\n');
+            }
+            prefs.push_str(&format!("user_pref(\"{name}\", {value});\n"));
         }
-        prefs.push_str(&format!("user_pref(\"{name}\", {value});\n"));
         if !applied.is_empty() && !applied.ends_with('\n') {
             applied.push('\n');
         }
@@ -195,10 +202,21 @@ mod tests {
         let (prefs, applied) = with_defaults(mine, "", &d).unwrap();
         assert!(prefs.contains("user_pref(\"a.b\", true);") && prefs.contains("user_pref(\"n\", 30);"));
         assert!(prefs.contains("user_pref(\"c\", \"shift\");") && !prefs.contains("\"none\""), "the person's own value stays");
-        assert_eq!(applied, "a.b\nn\n");
+        assert_eq!(applied, "a.b\nc\nn\n");
         assert!(with_defaults(&prefs, &applied, &d).is_none(), "a second run changes nothing");
         // The person reset a.b in Zen, so it left prefs.js: it is not put back.
         assert!(with_defaults(mine, &applied, &d).is_none());
+    }
+
+    #[test]
+    fn existing_preferences_with_whitespace_are_not_overridden() {
+        let defaults = vec![("a".into(), "true".into()), ("b".into(), "true".into())];
+        let original = "user_pref ( \"a\" , false);\n// user_pref(\"b\", false);\n";
+        let (prefs, applied) = with_defaults(original, "", &defaults).unwrap();
+        assert!(prefs.starts_with(original));
+        assert!(!prefs.contains("user_pref(\"a\", true);"));
+        assert!(prefs.contains("user_pref(\"b\", true);"));
+        assert!(with_defaults("", &applied, &defaults).is_none());
     }
 
     #[test]
