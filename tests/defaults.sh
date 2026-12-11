@@ -91,4 +91,13 @@ printf white > "$H/tray_idle.png"; printf pink > "$H/handy.png"; printf white-re
 check "Handy's tray picture turns white, and a link inside the download is never written through" '[ "$(cat "$H/handy.png")" = white ] && [ "$(cat "$T/precious")" = keep ]'
 mkdir -p "$T/etc/plymouth"; printf '[Daemon]\nTheme=discovery-koi\nShowDelay=0\n' > "$T/etc/plymouth/plymouthd.conf"; run; run
 check "unlock screens drawn at the screen's own pixels, once, keeping the chosen design" '[ "$(grep -c "^DeviceScale=1$" "$T/etc/plymouth/plymouthd.conf")" = 1 ] && grep -qx "Theme=discovery-koi" "$T/etc/plymouth/plymouthd.conf" && grep -qx "DeviceScale=1" iso/airootfs/usr/share/discovery/target/etc/plymouth/plymouthd.conf'
+# Build 5.85: browsers from Flathub can read udev's notes, so web pages see game controllers.
+G="$T/gp"; mkdir -p "$G/bin" "$G/ov"
+printf '#!/bin/sh\necho "$*" >> "%s/flatpak.log"\nexit 0\n' "$G" > "$G/bin/flatpak"; chmod 755 "$G/bin/flatpak"
+printf '[Context]\nfilesystems=!/run/udev;\n' > "$G/ov/com.brave.Browser"
+gp() { PATH="$G/bin:$PATH" DISCOVERY_FLATPAK_OVERRIDES="$G/ov" sh iso/airootfs/usr/lib/discovery/bin/browser-gamepads; }
+gp
+check "Zen and Firefox may read udev's notes about controllers (read-only, for every account)" 'grep -qx "override --system --filesystem=/run/udev:ro app.zen_browser.zen" "$G/flatpak.log" && grep -qx "override --system --filesystem=/run/udev:ro org.mozilla.firefox" "$G/flatpak.log"'
+check "a browser that had it taken away by hand keeps it that way" '! grep -q com.brave.Browser "$G/flatpak.log"'
+check "the controller service is switched on for installed systems and upgrades" 'grep -qx discovery-browser-gamepads.service iso/airootfs/usr/share/discovery/enable-units.txt'
 echo; echo "All $pass checks passed."

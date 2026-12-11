@@ -1,0 +1,19 @@
+#!/bin/sh
+# DiscoveryOS (build 5.85): game controllers in web browsers. Browsers from
+# Flathub can open /dev/input, but they only treat a device as a gamepad when
+# udev's notes about it (/run/udev) say so, and most of them can't read
+# those notes. Firefox's own Flatpak added the folder in 2026; Zen, Brave and
+# the rest did not, so web games and gamepad testers saw nothing. Lets each
+# common browser read the folder (read-only), for every account. Runs at
+# start-up; a browser that isn't installed just gets the setting for later.
+# Someone who took the folder away with 'flatpak override' keeps it that way.
+dir="${DISCOVERY_FLATPAK_OVERRIDES:-/var/lib/flatpak/overrides}"
+for app in app.zen_browser.zen org.mozilla.firefox com.brave.Browser \
+    net.mullvad.MullvadBrowser io.gitlab.librewolf-community one.ablaze.floorp \
+    org.chromium.Chromium com.google.Chrome com.microsoft.Edge com.vivaldi.Vivaldi \
+    com.opera.Opera org.gnome.Epiphany; do
+    f="$dir/$app"
+    if [ -f "$f" ] && grep -q '^filesystems=.*/run/udev' "$f"; then continue; fi
+    flatpak override --system --filesystem=/run/udev:ro "$app" || true
+done
+exit 0

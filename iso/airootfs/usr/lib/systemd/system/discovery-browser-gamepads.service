@@ -1,0 +1,11 @@
+[Unit]
+Description=DiscoveryOS: game controllers work in web browsers
+After=local-fs.target
+RequiresMountsFor=/var
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/discovery/bin/browser-gamepads
+
+[Install]
+WantedBy=multi-user.target

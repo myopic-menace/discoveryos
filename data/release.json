@@ -1,6 +1,13 @@
 {
-  "version": "5.84",
+  "version": "5.85",
   "history": [
+    {
+      "version": "5.85",
+      "date": "2026-12-11",
+      "changes": [
+        "Game controllers work in web pages: gamepad testers and browser games see a PlayStation, Xbox or other controller in Zen, Firefox, Brave and the other App Store browsers. Before, only Steam saw it. Close the browser and open it again once after the update, then press a button with the page in front"
+      ]
+    },
     {
       "version": "5.84",
       "date": "2026-12-11",
