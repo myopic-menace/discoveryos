@@ -752,7 +752,18 @@ pub fn microg_to_minimal() -> Result<()> {
     step(&rm).ctx("the old microG bundle could not be taken out")?;
     let mut add: Vec<&str> = env.to_vec();
     add.extend_from_slice(&["DISCOVERY_MICROG_VARIANT=Minimal", "python3", WAYDROID_SCRIPT, "-a", ver, "install", "microg"]);
-    step(&add).ctx("microG could not be added again (is the computer online?)")?;
+    if let Err(e) = step(&add) {
+        // Most likely offline. Android must not be left with no microG at
+        // all: the old bundle goes back in from the download kept when it was
+        // first added (no network needed), so apps work as before and the fix
+        // is offered again.
+        let mut back: Vec<&str> = env.to_vec();
+        back.extend_from_slice(&["DISCOVERY_MICROG_VARIANT=Standard", "python3", WAYDROID_SCRIPT, "-a", ver, "install", "microg"]);
+        return Err(match step(&back) {
+            Ok(()) => "the small microG bundle could not be fetched (is the computer online?), so the old one was put back. Try again later".into(),
+            Err(_) => util::Error(format!("microG could not be added again (is the computer online?): {e}")),
+        });
+    }
     util::write_atomic(Path::new("/var/lib/discovery/microg-added"), format!("microG (Minimal) added for Android {ver}\n").as_bytes(), 0o644)?;
     Ok(())
 }

@@ -30,8 +30,8 @@ pub struct Share {
 }
 
 pub fn parse(text: &str) -> Vec<Share> {
+    // Lines are taken as they are: a folder's name may end in a space.
     text.lines()
-        .map(str::trim_end)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .filter_map(|l| l.split_once('\t'))
         .filter(|(u, p)| !u.is_empty() && p.starts_with('/'))
@@ -603,7 +603,12 @@ mod tests {
     fn shares_round_trip() {
         let l = vec![Share { user: "al".into(), path: "/home/al/Documents".into() }, Share { user: "al".into(), path: "/home/al/Books shelf".into() }];
         assert_eq!(parse(&format(&l)), l);
-        assert!(parse("# x\nbad line\nev\trelative\n").is_empty());
+        // A name that ends in a space comes back as it was, so the folder
+        // is still found at the next start and can be taken out again.
+        let odd = vec![Share { user: "guest".into(), path: "/home/guest/Scans ".into() }];
+        assert_eq!(parse(&format(&odd)), odd);
+        assert_eq!(parse("guest\t/home/guest/Music\r\n").len(), 1);
+        assert!(parse("# x\nbad line\nguest\trelative\n").is_empty());
     }
 
     #[test]

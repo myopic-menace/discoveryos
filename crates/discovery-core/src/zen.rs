@@ -73,6 +73,18 @@ pub fn with_block(text: &str, block: &str) -> String {
     out
 }
 
+/// A file's text, empty when the file is not there yet. `None` when it is
+/// there but cannot be read as text (not ours to open, or not plain text):
+/// such a file is the person's own and must never be written over with less
+/// than it held.
+fn text_of(file: &Path) -> Option<String> {
+    match fs::read_to_string(file) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        Err(_) => None,
+    }
+}
+
 pub fn is_short(profile: &Path) -> bool {
     fs::read_to_string(profile.join("chrome/userChrome.css")).map(|t| t.contains(BEGIN)).unwrap_or(false)
 }
@@ -83,7 +95,7 @@ pub fn set_short_menu(home: &Path, on: bool, block: &str) -> Result<usize> {
     let mut n = 0;
     for p in profiles(home) {
         let file = p.join("chrome/userChrome.css");
-        let old = fs::read_to_string(&file).unwrap_or_default();
+        let Some(old) = text_of(&file) else { continue };
         let new = if on { with_block(&old, block) } else { without_block(&old) };
         if new == old {
             continue;
@@ -160,8 +172,7 @@ pub fn apply_defaults(home: &Path, defaults_js: &Path) -> usize {
         if in_use(&p) {
             continue;
         }
-        let prefs = fs::read_to_string(p.join("prefs.js")).unwrap_or_default();
-        let applied = fs::read_to_string(p.join(APPLIED)).unwrap_or_default();
+        let (Some(prefs), Some(applied)) = (text_of(&p.join("prefs.js")), text_of(&p.join(APPLIED))) else { continue };
         if let Some((new_prefs, new_applied)) = with_defaults(&prefs, &applied, &defaults) {
             if util::write_atomic(&p.join("prefs.js"), new_prefs.as_bytes(), 0o644).is_ok() {
                 let _ = util::write_atomic(&p.join(APPLIED), new_applied.as_bytes(), 0o644);
@@ -204,6 +215,30 @@ mod tests {
         assert_eq!(apply_defaults(&home, &js), 1);
         assert!(fs::read_to_string(p.join("prefs.js")).unwrap().contains("user_pref(\"a\", true);"));
         assert_eq!(apply_defaults(&home, &js), 0);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_never_written_over() {
+        let home = std::env::temp_dir().join(format!("zen-unreadable-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let p = home.join(".zen/x.default");
+        fs::create_dir_all(p.join("chrome")).unwrap();
+        // The person's own files, saved in an older text encoding (not UTF-8).
+        let css = b"/* caf\xe9 */\n#tabs { color: red }\n".to_vec();
+        let prefs = b"user_pref(\"my.own\", \"caf\xe9\");\n".to_vec();
+        fs::write(p.join("chrome/userChrome.css"), &css).unwrap();
+        fs::write(p.join("prefs.js"), &prefs).unwrap();
+        let js = home.join("d.js");
+        fs::write(&js, "pref(\"a\", true);\n").unwrap();
+        assert_eq!(set_short_menu(&home, true, BLOCK).unwrap(), 0);
+        assert_eq!(fs::read(p.join("chrome/userChrome.css")).unwrap(), css);
+        assert_eq!(apply_defaults(&home, &js), 0);
+        assert_eq!(fs::read(p.join("prefs.js")).unwrap(), prefs);
+        assert!(!p.join(APPLIED).exists());
+        // A profile with no style sheet yet still gets one.
+        fs::remove_file(p.join("chrome/userChrome.css")).unwrap();
+        assert_eq!(set_short_menu(&home, true, BLOCK).unwrap(), 1);
         let _ = fs::remove_dir_all(&home);
     }
 

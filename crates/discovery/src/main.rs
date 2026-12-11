@@ -5864,6 +5864,11 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             }
             std::fs::create_dir_all(own.parent().unwrap())?;
             s.save(&own)?;
+            // A name typed from inside another folder points somewhere else
+            // than meant; a "never" that protects nothing must not pass unnoticed.
+            if word != "unshare" && !home.join(&f).exists() {
+                println!("Note: there is nothing called {f} in your home folder. Names count from your home folder (for example Documents/Notes); a full path works too.");
+            }
             Ok(0)
         }
         "edit" => {

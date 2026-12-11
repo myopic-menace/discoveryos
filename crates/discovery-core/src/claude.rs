@@ -387,23 +387,31 @@ pub fn tidy(text: &str, home: &Path) -> String {
     t.split('\n').map(crate::bug::hide_secrets).collect::<Vec<_>>().join("\n")
 }
 
-/// Replace whole words only, so "al" does not change "also".
-fn replace_word(text: &str, word: &str, with: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+/// Replace whole words only, so "ab" does not change "about". An end of
+/// the word that is not a letter or digit itself (a Wi-Fi name ending in
+/// "!") needs no gap beside it.
+pub(crate) fn replace_word(text: &str, word: &str, with: &str) -> String {
     let wordy = |c: char| c.is_alphanumeric() || c == '_';
-    while let Some(i) = rest.find(word) {
-        let before = rest[..i].chars().next_back();
-        let after = rest[i + word.len()..].chars().next();
-        out.push_str(&rest[..i]);
-        if before.map_or(true, |c| !wordy(c)) && after.map_or(true, |c| !wordy(c)) {
+    let Some(step) = word.chars().next().map(char::len_utf8) else { return text.to_string() };
+    let (first, last) = (word.chars().next().is_some_and(wordy), word.chars().next_back().is_some_and(wordy));
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(i) = text[pos..].find(word) {
+        let (a, b) = (pos + i, pos + i + word.len());
+        // Looked up in the whole text, so a letter that was part of the
+        // match just before still counts as standing in front.
+        let before = text[..a].chars().next_back();
+        let after = text[b..].chars().next();
+        out.push_str(&text[pos..a]);
+        if (!first || before.map_or(true, |c| !wordy(c))) && (!last || after.map_or(true, |c| !wordy(c))) {
             out.push_str(with);
+            pos = b;
         } else {
-            out.push_str(word);
+            out.push_str(&text[a..a + step]);
+            pos = a + step;
         }
-        rest = &rest[i + word.len()..];
     }
-    out.push_str(rest);
+    out.push_str(&text[pos..]);
     out
 }
 
@@ -690,21 +698,25 @@ fn post(url: &str, headers: &[String], body: &Value, secs: u32) -> Result<(u32, 
             stdin.write_all(cfg.as_bytes())?;
         }
         let o = child.wait_with_output()?;
-        let out = String::from_utf8_lossy(&o.stdout).into_owned();
-        let (text, code) = out.rsplit_once('\n').unwrap_or(("", out.as_str()));
-        let code: u32 = code.trim().parse().unwrap_or(0);
-        // curl always writes the status line, "000" when nothing answered.
-        if !o.status.success() && code == 0 {
-            let err = String::from_utf8_lossy(&o.stderr);
-            if o.status.code() == Some(28) {
-                bail!("no answer in time. Try again in a moment.");
-            }
-            bail!("couldn't reach the service. Are you online? ({})", err.trim().trim_start_matches("curl: "));
-        }
-        Ok((code, text.to_string()))
+        curl_answer(o.status.code(), &String::from_utf8_lossy(&o.stdout), &String::from_utf8_lossy(&o.stderr))
     })();
     let _ = fs::remove_file(&file);
     result
+}
+
+/// What curl came back with: the HTTP status and the reply. curl prints the
+/// status even when it fails ("000" when no reply came at all), so a failure
+/// shows in how curl ended, never in empty output.
+fn curl_answer(exit: Option<i32>, out: &str, err: &str) -> Result<(u32, String)> {
+    let (text, code) = out.rsplit_once('\n').unwrap_or(("", out));
+    let code: u32 = code.trim().parse().unwrap_or(0);
+    if exit == Some(28) {
+        bail!("no answer in time. Try again in a moment.");
+    }
+    if exit != Some(0) && code == 0 {
+        bail!("couldn't reach the service. Are you online? ({})", err.trim().trim_start_matches("curl: "));
+    }
+    Ok((code, text.to_string()))
 }
 
 /// Read Claude's reply: the text, and the tokens used.
@@ -1016,9 +1028,33 @@ mod tests {
     }
 
     #[test]
+    fn being_offline_is_said_plainly() {
+        // What curl really prints with no network: an empty reply and status 000.
+        let e = curl_answer(Some(6), "\n000", "curl: (6) Could not resolve host: api.anthropic.com").unwrap_err().0;
+        assert!(e.contains("Are you online?") && e.contains("Could not resolve host"), "{e}");
+        assert!(curl_answer(Some(7), "\n000", "curl: (7) Failed to connect").unwrap_err().0.contains("Are you online?"));
+        // Too slow, with or without the start of a reply.
+        assert!(curl_answer(Some(28), "\n000", "").unwrap_err().0.contains("in time"));
+        assert!(curl_answer(Some(28), "{\"content\":[\n200", "").unwrap_err().0.contains("in time"));
+        // A reply, good or bad, is handed on for read_reply to put into words.
+        assert_eq!(curl_answer(Some(0), "{\"a\":\n1}\n200", "").unwrap(), (200, "{\"a\":\n1}".to_string()));
+        assert_eq!(curl_answer(Some(0), "{}\n401", "").unwrap().0, 401);
+    }
+
+    #[test]
+    fn whole_words_only() {
+        assert_eq!(replace_word("guest and guests, guest2, a_guest; guest.", "guest", "you"), "you and guests, guest2, a_guest; you.");
+        // A word that ends in the name twice over is still another word.
+        assert_eq!(replace_word("banana for na", "na", "you"), "banana for you");
+        // A name with its own punctuation at the end needs no gap after it.
+        assert_eq!(replace_word("joined Cafe!now", "Cafe!", "[x]"), "joined [x]now");
+        assert_eq!(replace_word("abc", "", "x"), "abc");
+    }
+
+    #[test]
     fn tidies_logs() {
-        let t = tidy("error in /home/alex/x for alex; alexs stays", Path::new("/home/alex"));
-        assert_eq!(t, "error in ~/x for you; alexs stays");
+        let t = tidy("error in /home/guest/x for guest; guests stays", Path::new("/home/guest"));
+        assert_eq!(t, "error in ~/x for you; guests stays");
         assert!(clip(&"x".repeat(MAX_INPUT + 10)).starts_with("[earlier lines left out]"));
         assert_eq!(commands_in("Do this:\n  discovery update\nthen\n  $ flatpak list"), vec!["discovery update", "flatpak list"]);
     }

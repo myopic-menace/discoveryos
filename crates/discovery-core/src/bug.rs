@@ -213,18 +213,7 @@ fn hide(line: &str, after_bare_words: bool) -> String {
 }
 
 fn replace_word(text: &str, word: &str, with: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    let wordy = |c: char| c.is_alphanumeric() || c == '_';
-    while let Some(i) = rest.find(word) {
-        let before = rest[..i].chars().next_back();
-        let after = rest[i + word.len()..].chars().next();
-        out.push_str(&rest[..i]);
-        out.push_str(if before.map_or(true, |c| !wordy(c)) && after.map_or(true, |c| !wordy(c)) { with } else { word });
-        rest = &rest[i + word.len()..];
-    }
-    out.push_str(rest);
-    out
+    crate::claude::replace_word(text, word, with)
 }
 
 /// Addresses in one line: MAC addresses, IPv4 (except 127.x and 0.0.0.0) and IPv6.

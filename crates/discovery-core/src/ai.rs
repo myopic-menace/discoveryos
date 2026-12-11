@@ -14,6 +14,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub const FILES_PORT: u16 = 8087;
 pub const WEBUI_PORT: u16 = 8080;
@@ -22,6 +23,10 @@ pub const SYSTEM_SETTINGS: &str = "/var/lib/discovery/ai.json";
 /// Longest file content handed to a model in one go.
 const MAX_READ: usize = 120_000;
 const MAX_BODY: usize = 2 << 20;
+/// Longest request line and headers together; real callers send a few hundred bytes.
+const MAX_HEAD: u64 = 64 * 1024;
+/// Longest a caller may take to send one whole request.
+const REQUEST_TIME: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
@@ -174,9 +179,13 @@ impl Guard {
         let real = |name: &String| fs::canonicalize(under(home, name)).ok();
         // With file access switched off nothing is allowed, even for a
         // service that was started while it was still on.
-        let allowed: Vec<PathBuf> = if s.files { s.folders.iter().filter_map(real).collect() } else { Vec::new() };
+        let never: Vec<PathBuf> = s.never.iter().filter_map(real).collect();
+        let mut allowed: Vec<PathBuf> = if s.files { s.folders.iter().filter_map(real).collect() } else { Vec::new() };
+        // "Never" wins over "shared", also when one folder is on both lists
+        // under two spellings: it is not a place to list or search from.
+        allowed.retain(|a| !never.iter().any(|n| a.starts_with(n)));
         let editable: Vec<PathBuf> = if s.files { s.editable().iter().filter_map(real).collect() } else { Vec::new() };
-        Guard { allowed, edit: !editable.is_empty(), editable, never: s.never.iter().filter_map(real).collect() }
+        Guard { allowed, edit: !editable.is_empty(), editable, never }
     }
 
     pub fn roots(&self) -> &[PathBuf] {
@@ -254,6 +263,7 @@ fn visible(name: &std::ffi::OsStr) -> bool {
 }
 
 /// Walk the allowed folders, calling `each` for every visible file until it says stop.
+/// Only plain files count: reading a pipe or a device could wait for ever.
 fn walk(dir: &Path, g: &Guard, budget: &mut usize, each: &mut dyn FnMut(&Path) -> bool) -> bool {
     let Ok(rd) = fs::read_dir(dir) else { return true };
     let mut items: Vec<PathBuf> = rd.flatten().filter(|e| visible(&e.file_name())).map(|e| e.path()).collect();
@@ -271,7 +281,7 @@ fn walk(dir: &Path, g: &Guard, budget: &mut usize, each: &mut dyn FnMut(&Path) -
             if !g.never.iter().any(|n| p.starts_with(n)) && !walk(&p, g, budget, each) {
                 return false;
             }
-        } else if !each(&p) {
+        } else if m.is_file() && !each(&p) {
             return false;
         }
     }
@@ -374,8 +384,7 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
             let Ok(file) = fs::File::open(&p) else { return fail(400, "That is a folder, or it cannot be opened.".into()) };
             let size = file.metadata().map(|m| m.len()).unwrap_or(0);
             let mut bytes = Vec::new();
-            use std::io::Read as _;
-            if !p.is_file() || file.take(MAX_READ as u64 * 4).read_to_end(&mut bytes).is_err() {
+            if file.take(MAX_READ as u64 * 4).read_to_end(&mut bytes).is_err() {
                 return fail(400, "That is a folder, or it cannot be opened.".into());
             }
             if !looks_like_text(&bytes) {
@@ -391,7 +400,10 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                 Ok(p) => p,
                 Err(e) => return fail(403, e),
             };
-            let content = text("content");
+            // Contents that are missing, or are not text, must not empty the file.
+            let Some(content) = body.get("content").and_then(|v| v.as_str()) else {
+                return fail(400, "Give the complete new contents as text.".into());
+            };
             if p.is_dir() {
                 return fail(400, "That is a folder, not a file.".into());
             }
@@ -406,8 +418,13 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                 let stamp = util::fmt_time(util::now_unix(), "%Y-%m-%d_%H-%M-%S", true);
                 let rel = p.strip_prefix("/").unwrap_or(&p);
                 let copy = home.join(".local/share/discovery/ai-changes").join(stamp).join(rel);
-                if let Some(parent) = copy.parent() {
-                    if fs::create_dir_all(parent).is_err() || fs::copy(&p, &copy).is_err() {
+                // A second change in the same second keeps the first copy:
+                // that one holds the contents from before both.
+                if !copy.exists() {
+                    let made = copy.parent().is_some_and(|parent| fs::create_dir_all(parent).is_ok()) && fs::copy(&p, &copy).is_ok();
+                    if !made {
+                        // Half a copy must never pass for the earlier contents.
+                        let _ = fs::remove_file(&copy);
                         return fail(500, "The file's earlier contents could not be kept safe first, so nothing was changed.".into());
                     }
                 }
@@ -480,6 +497,22 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// The caller's side of a connection, read only until a set moment: a
+/// caller that sends a byte now and then cannot keep its thread for ever.
+struct Until<'a>(&'a TcpStream, Instant);
+
+impl Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.1.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.0.set_read_timeout(Some(left.min(Duration::from_secs(15))))?;
+        let mut stream = self.0;
+        stream.read(buf)
+    }
+}
+
 fn serve_one(stream: TcpStream, g: &Guard, home: &Path, token: &str) {
     serve_request(stream, token, &|| openapi(g.edit), &|path, body| handle(g, home, path, body));
 }
@@ -487,32 +520,49 @@ fn serve_one(stream: TcpStream, g: &Guard, home: &Path, token: &str) {
 /// One request to a local tool service: only from this computer, with the
 /// token, as JSON. Shared by "Your files" and the offline library (5.63).
 pub fn serve_request(stream: TcpStream, token: &str, spec: &dyn Fn() -> Value, answer: &dyn Fn(&str, &Value) -> (u16, Value)) {
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(15)));
-    let mut reader = BufReader::new(&stream);
-    let mut first = String::new();
-    if reader.read_line(&mut first).is_err() {
-        return;
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+    let mut reader = BufReader::new(Until(&stream, Instant::now() + REQUEST_TIME));
+    let (mut first, mut length, mut auth, mut host, mut origin) = (String::new(), 0usize, String::new(), String::new(), String::new());
+    {
+        // The request line and headers, as bytes and up to a fixed size: a
+        // line that is not valid text must not hide the lines after it (the
+        // Origin check reads one of them), and an endless one must not fill
+        // the memory.
+        let mut head = (&mut reader).take(MAX_HEAD);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            // Headers end with an empty line. A caller that goes away, stalls
+            // or sends too much before that gets no answer.
+            if head.read_until(b'\n', &mut line).is_err() || !line.ends_with(b"\n") {
+                return;
+            }
+            let text = String::from_utf8_lossy(&line);
+            if first.is_empty() {
+                first = text.trim().to_string();
+                if first.is_empty() {
+                    return;
+                }
+                continue;
+            }
+            if text.trim().is_empty() {
+                break;
+            }
+            if let Some((k, v)) = text.split_once(':') {
+                let v = v.trim();
+                match k.trim().to_ascii_lowercase().as_str() {
+                    "content-length" => length = v.parse().unwrap_or(0),
+                    "authorization" => auth = v.to_string(),
+                    "host" => host = v.to_string(),
+                    "origin" => origin = v.to_string(),
+                    _ => {}
+                }
+            }
+        }
     }
     let mut parts = first.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let path = target.split('?').next().unwrap_or("").to_string();
-    let (mut length, mut auth, mut host, mut origin) = (0usize, String::new(), String::new(), String::new());
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
-            break;
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            let v = v.trim();
-            match k.trim().to_ascii_lowercase().as_str() {
-                "content-length" => length = v.parse().unwrap_or(0),
-                "authorization" => auth = v.to_string(),
-                "host" => host = v.to_string(),
-                "origin" => origin = v.to_string(),
-                _ => {}
-            }
-        }
-    }
     // Read the body before answering anything: closing the connection with
     // unread data makes the caller's side lose the answer (a reset).
     if length > MAX_BODY {
@@ -550,14 +600,20 @@ pub fn serve(home: &Path, port: u16, token: &str) -> Result<()> {
     // Nothing to offer yet: wait quietly (so the service does not restart in
     // a loop) until file access is switched on, then start answering.
     while !Settings::for_user(home).files {
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        std::thread::sleep(Duration::from_secs(5));
     }
     let listener = TcpListener::bind(("127.0.0.1", port))?;
-    for stream in listener.incoming().flatten() {
+    for stream in listener.incoming() {
+        // Too many callers at once: wait a moment rather than spin.
+        let Ok(stream) = stream else {
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
+        };
         // The guard is rebuilt per request so that changed settings apply without a restart.
         let g = Guard::new(&Settings::for_user(home), home);
         let (home, token) = (home.to_path_buf(), token.to_string());
-        std::thread::spawn(move || serve_one(stream, &g, &home, &token));
+        // If no thread can be had, this caller is dropped; the service goes on.
+        let _ = std::thread::Builder::new().spawn(move || serve_one(stream, &g, &home, &token));
     }
     Ok(())
 }
@@ -695,7 +751,7 @@ pub fn vram_words(mb: u64) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     fn scratch(name: &str) -> PathBuf {
         let t = std::env::temp_dir().join(format!("discovery-ai-{name}-{}", std::process::id()));
@@ -870,6 +926,104 @@ mod tests {
     }
 
     #[test]
+    fn pipes_never_hold_a_request() {
+        let home = scratch("pipe");
+        let pipe = std::ffi::CString::new(home.join("Documents/feed").display().to_string()).unwrap();
+        // SAFETY: a valid path; mkfifo only makes the pipe.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o644) }, 0);
+        let g = Guard::new(&settings(false), &home);
+        // Nobody writes to the pipe: reading or searching it would wait for ever.
+        let (st, v) = handle(&g, &home, "/read", &json!({ "path": "Documents/feed" }));
+        assert_eq!(st, 400, "{v}");
+        let (st, v) = handle(&g, &home, "/search", &json!({ "query": "vet", "inside_files": true }));
+        assert_eq!(st, 200);
+        assert_eq!(v["matches"].as_array().unwrap().len(), 1, "{v}");
+        assert!(handle(&g, &home, "/search", &json!({ "query": "feed" })).1["matches"].as_array().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn never_wins_over_shared() {
+        let home = scratch("never");
+        // The same folder on both lists, once by its short name and once in full.
+        let s = Settings { folders: vec!["Documents".into(), "Documents/Private".into()], never: vec![home.join("Documents/Private").display().to_string()], ..Default::default() };
+        let g = Guard::new(&s, &home);
+        assert_eq!(g.roots().len(), 1);
+        for q in ["diary", "secret"] {
+            let (_, v) = handle(&g, &home, "/search", &json!({ "query": q, "inside_files": true }));
+            assert!(v["matches"].as_array().unwrap().is_empty(), "{q}: {v}");
+        }
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_change_keeps_the_file_as_it_was_in_every_other_way() {
+        let home = scratch("keep");
+        let g = Guard::new(&settings(true), &home);
+        let notes = home.join("Documents/notes.txt");
+        // A private file stays private (and a script stays runnable).
+        fs::set_permissions(&notes, fs::Permissions::from_mode(0o700)).unwrap();
+        // No contents, or contents that are not text, change nothing.
+        for body in [json!({ "path": "Documents/notes.txt" }), json!({ "path": "Documents/notes.txt", "content": { "list": ["a"] } })] {
+            let (st, v) = handle(&g, &home, "/write", &body);
+            assert_eq!(st, 400, "{v}");
+        }
+        assert!(fs::read_to_string(&notes).unwrap().contains("cat food"));
+        // Two changes straight after each other: the first copy kept still
+        // holds what the person wrote, not the assistant's first version.
+        let (st, first) = handle(&g, &home, "/write", &json!({ "path": "Documents/notes.txt", "content": "one" }));
+        assert_eq!(st, 200, "{first}");
+        let (st, second) = handle(&g, &home, "/write", &json!({ "path": "Documents/notes.txt", "content": "" }));
+        assert_eq!(st, 200, "{second}");
+        assert_eq!(fs::read_to_string(&notes).unwrap(), "");
+        assert!(fs::read_to_string(first["earlier_copy"].as_str().unwrap()).unwrap().contains("cat food"));
+        assert_eq!(fs::metadata(&notes).unwrap().permissions().mode() & 0o777, 0o700);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn odd_requests_are_dropped() {
+        let home = scratch("odd");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let h = home.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let g = Guard::new(&settings(false), &h);
+                serve_one(stream, &g, &h, "sesame-sesame-sesame-sesame-sesame");
+            }
+        });
+        let ask = |request: &[u8], then_stop: bool| {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            // The service may hang up while this is still being sent.
+            let _ = s.write_all(request);
+            if then_stop {
+                let _ = s.shutdown(std::net::Shutdown::Write);
+            }
+            let mut out = Vec::new();
+            let _ = s.read_to_end(&mut out);
+            String::from_utf8_lossy(&out).into_owned()
+        };
+        // A header that is not valid text does not hide the ones after it:
+        // another site's page is still turned away, token or not.
+        let mut odd = b"POST /read HTTP/1.1\r\nHost: 127.0.0.1:8087\r\nAccept: \xff\xfe\r\nOrigin: https://evil.example\r\n".to_vec();
+        odd.extend_from_slice(b"Authorization: Bearer sesame-sesame-sesame-sesame-sesame\r\nContent-Length: 0\r\n\r\n");
+        assert!(ask(&odd, false).starts_with("HTTP/1.1 403"));
+        // Headers without end get no answer, and at once (the caller stays
+        // connected here, as one trying to hold the service up would).
+        let mut long = b"POST /read HTTP/1.1\r\nHost: 127.0.0.1:8087\r\nX-Fill: ".to_vec();
+        long.resize(long.len() + 2 * MAX_HEAD as usize, b'a');
+        let started = Instant::now();
+        assert!(!ask(&long, false).starts_with("HTTP/"));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // A request cut off before its headers end is not carried out.
+        assert!(!ask(b"GET /openapi.json HTTP/1.1\r\nHost: localhost:8087\r\n", true).starts_with("HTTP/"));
+        // And the service still answers the next caller.
+        assert!(ask(b"GET /openapi.json HTTP/1.1\r\nHost: localhost:8087\r\n\r\n", false).starts_with("HTTP/1.1 200"));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn the_service_needs_the_token_and_a_local_caller() {
         let home = scratch("serve");
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -946,7 +1100,6 @@ mod tests {
         let token = prepare(&home).unwrap();
         assert_eq!(token.len(), 64);
         assert_eq!(prepare(&home).unwrap(), token, "the token is made once");
-        use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(home.join(".config/discovery/ai-files.token")).unwrap().permissions().mode() & 0o777, 0o600);
         let env = fs::read_to_string(home.join(".config/discovery/ai-webui.env")).unwrap();
         assert!(env.contains("OLLAMA_BASE_URL=http://127.0.0.1:11434") && env.contains(&token) && env.contains("AUDIO_TTS_ENGINE=transformers"));
