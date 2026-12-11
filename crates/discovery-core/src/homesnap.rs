@@ -78,8 +78,14 @@ pub fn short_of_room(l: &Layout) -> bool {
     free_fraction(&l.home_subvol()) < MIN_FREE_FRACTION
 }
 
-fn delete(path: &Path) {
-    let _ = util::run(&["btrfs", "subvolume", "delete", util::path_str(path)]);
+fn delete(path: &Path) -> bool {
+    match util::run_ok(&["btrfs", "subvolume", "delete", util::path_str(path)]) {
+        Ok(_) => true,
+        Err(e) => {
+            util::log(&format!("could not remove file-history snapshot {}: {e}", path.display()));
+            false
+        }
+    }
 }
 
 /// Take one snapshot and drop the ones that are no longer needed.
@@ -102,10 +108,13 @@ pub fn take(l: &Layout) -> Result<Option<PathBuf>> {
         // The newest copy always stays: a full drive must never take the
         // last way back to an earlier file with it.
         let have = list(l);
+        let mut removed = 0;
         for (_, p) in have.iter().take(have.len().saturating_sub(1).min(3)) {
-            delete(p);
+            if delete(p) {
+                removed += 1;
+            }
         }
-        util::log("drive nearly full: dropped the oldest file-history snapshots and skipped a new one");
+        util::log(&format!("drive nearly full: removed {removed} older file-history snapshots and skipped a new one"));
         return Ok(None);
     }
     let dest = hist.join(snapshot_name(now));
