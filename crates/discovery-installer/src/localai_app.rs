@@ -83,21 +83,31 @@ struct Speaker {
 }
 
 impl Speaker {
-    fn new(home: PathBuf, voice_key: String, speed: f32, speaking: Arc<AtomicBool>) -> (Speaker, iced::futures::channel::mpsc::UnboundedReceiver<()>) {
+    fn new(home: PathBuf, voice_key: String, speed: f32, speaking: Arc<AtomicBool>) -> (Speaker, iced::futures::channel::mpsc::UnboundedReceiver<Option<String>>) {
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         let (wav_tx, wav_rx) = std::sync::mpsc::sync_channel::<PathBuf>(2);
-        let (done_tx, done_rx) = iced::futures::channel::mpsc::unbounded();
+        let (done_tx, done_rx) = iced::futures::channel::mpsc::unbounded::<Option<String>>();
         let stop = Arc::new(AtomicBool::new(false));
         let s1 = stop.clone();
+        let fail_tx = done_tx.clone();
         std::thread::spawn(move || {
+            let mut told = false;
             while let Ok(t) = rx.recv() {
                 if s1.load(Ordering::Relaxed) {
                     break;
                 }
-                if let Ok(w) = voice::say_to_file(&home, &t, &voice_key, speed) {
-                    if wav_tx.send(w).is_err() {
-                        break;
+                match voice::say_to_file(&home, &t, &voice_key, speed) {
+                    Ok(w) => {
+                        if wav_tx.send(w).is_err() {
+                            break;
+                        }
                     }
+                    // Say once what went wrong, rather than staying silent.
+                    Err(e) if !told => {
+                        told = true;
+                        let _ = fail_tx.unbounded_send(Some(e));
+                    }
+                    Err(_) => {}
                 }
             }
         });
@@ -109,10 +119,13 @@ impl Speaker {
                     continue;
                 }
                 speaking.store(true, Ordering::Relaxed);
-                voice::play(&w, &s2);
+                let r = voice::play(&w, &s2);
                 speaking.store(false, Ordering::Relaxed);
+                if let Err(e) = r {
+                    let _ = done_tx.unbounded_send(Some(e));
+                }
             }
-            let _ = done_tx.unbounded_send(());
+            let _ = done_tx.unbounded_send(None);
         });
         (Speaker { tx: Some(tx), stop }, done_rx)
     }
@@ -180,6 +193,8 @@ pub enum Msg {
     PickEffort(&'static str),
     Draft(text_editor::Action),
     EnterKey,
+    ShiftInsert,
+    PasteField(Option<iced::advanced::widget::Id>, Option<String>),
     Send,
     Stop,
     Engine(Event),
@@ -240,6 +255,7 @@ pub enum Msg {
     Heard(Heard),
     HeardText(Result<String, String>),
     SpeechDone,
+    SpeechFailed(String),
     PrefVoice(VoicePick),
     PrefSpeed(f32),
     HearVoice,
@@ -553,7 +569,7 @@ impl App {
             let speaking = self.voice.as_ref().map(|v| v.speaking.clone()).unwrap_or_default();
             let (sp, done) = Speaker::new(self.home.clone(), self.voice_key(), self.prefs.speed, speaking);
             self.speaker = Some(sp);
-            speech = Task::run(done, |_| Msg::SpeechDone);
+            speech = Task::run(done, speaker_msg);
             if let Some(v) = &mut self.voice {
                 v.phase = Phase::Thinking;
             }
@@ -633,7 +649,7 @@ impl App {
         sp.say(words);
         sp.finish();
         self.speaker = Some(sp);
-        Task::run(done, |_| Msg::SpeechDone)
+        Task::run(done, speaker_msg)
     }
 
     fn save(&mut self) {
@@ -759,6 +775,38 @@ impl App {
                     }
                 }
             }
+            Msg::ShiftInsert => {
+                return iced::clipboard::read().then(|t| iced::advanced::widget::operate(FocusedField(None)).map(move |id| Msg::PasteField(id, t.clone())));
+            }
+            Msg::PasteField(Some(id), Some(t)) => {
+                let Some(name) = ["edit", "search", "about", "place", "tool-name", "tool-url", "proj-name", "pull-name"].into_iter().find(|n| id == iced::advanced::widget::Id::new(*n)) else { return Task::none() };
+                let is = |n: &'static str| name == n;
+                let add = |cur: &str| format!("{}{}", cur, t.trim_end_matches('\n'));
+                let m = if is("edit") {
+                    self.editing.as_ref().map(|(_, c)| Msg::EditText(add(c)))
+                } else if is("search") {
+                    Some(Msg::SearchText(add(&self.search)))
+                } else if is("about") {
+                    Some(Msg::PrefAbout(add(&self.prefs.about)))
+                } else if is("place") {
+                    Some(Msg::PlaceText(add(&self.place_text)))
+                } else if is("tool-name") {
+                    Some(Msg::ToolName(add(&self.tool_name)))
+                } else if is("tool-url") {
+                    Some(Msg::ToolUrl(add(&self.tool_url)))
+                } else if is("proj-name") {
+                    Some(Msg::ProjName(add(&self.proj_name)))
+                } else if is("pull-name") {
+                    Some(Msg::PullName(add(&self.pull_name)))
+                } else {
+                    None
+                };
+                if let Some(m) = m {
+                    let t = self.update(m);
+                    return Task::batch([t, text_input::move_cursor_to_end(text_input::Id::new(name))]);
+                }
+            }
+            Msg::PasteField(..) => {}
             Msg::EnterKey => {
                 // In a list, Return starts the next item; on an empty item it ends the list.
                 let (line, _) = self.draft.cursor_position();
@@ -1232,6 +1280,7 @@ impl App {
                     }
                 }
             }
+            Msg::SpeechFailed(e) => self.notice = Some(e),
             Msg::SpeechDone => {
                 if let Some(v) = &mut self.voice {
                     if v.phase == Phase::Speaking || (v.phase == Phase::Thinking && self.busy.is_none()) {
@@ -1402,6 +1451,8 @@ impl App {
             iced::Event::Window(window::Event::FileDropped(p)) => Some(Msg::Dropped(p)),
             iced::Event::Window(window::Event::Focused) => Some(Msg::Focus(true)),
             iced::Event::Window(window::Event::Unfocused) => Some(Msg::Focus(false)),
+            // Dictation pastes with Shift + Insert, which iced's one-line boxes take but ignore.
+            iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Insert), modifiers, .. }) if modifiers.shift() && !modifiers.command() => Some(Msg::ShiftInsert),
             _ => None,
         });
         let keys = keyboard::on_key_press(|k, m| match k.as_ref() {
@@ -1638,7 +1689,7 @@ impl App {
         if let Some((e, t)) = &self.editing {
             if *e == i {
                 return column![
-                    text_input("Your message", t).on_input(Msg::EditText).on_submit(Msg::EditSend).padding(12).size(15.5).style(style::input),
+                    text_input("Your message", t).id(text_input::Id::new("edit")).on_input(Msg::EditText).on_submit(Msg::EditSend).padding(12).size(15.5).style(style::input),
                     row![Space::with_width(Length::Fill), small_btn("Cancel", Msg::EditCancel), button(text("Send").font(BOLD).size(14)).padding([8, 16]).style(style::primary).on_press(Msg::EditSend)].spacing(8)
                 ]
                 .spacing(8)
@@ -1928,7 +1979,7 @@ impl App {
                 c = c.push(card(vec![column![
                     text("How it answers").size(15),
                     text("A sentence or two about you and how you like answers. Every chat starts with it.").size(13).color(MUTED),
-                    text_input("For example: I'm a gardener in Colorado; keep answers short and practical.", &self.prefs.about).on_input(Msg::PrefAbout).padding(10).size(14.5).style(style::input),
+                    text_input("For example: I'm a gardener in Colorado; keep answers short and practical.", &self.prefs.about).id(text_input::Id::new("about")).on_input(Msg::PrefAbout).padding(10).size(14.5).style(style::input),
                 ]
                 .spacing(6)
                 .padding([12, 0])
@@ -1937,7 +1988,7 @@ impl App {
                 brief.push(column![
                     text("Your town").size(15),
                     text("For the weather, in the brief and when you ask. Only the town's name is looked up (Open-Meteo, no account).").size(13).color(MUTED),
-                    row![text_input("Town, like Denver", &self.place_text).on_input(Msg::PlaceText).on_submit(Msg::PlaceFind).padding(9).size(14).style(style::input), small_btn("Set", Msg::PlaceFind)].spacing(6).align_y(Alignment::Center),
+                    row![text_input("Town, like Denver", &self.place_text).id(text_input::Id::new("place")).on_input(Msg::PlaceText).on_submit(Msg::PlaceFind).padding(9).size(14).style(style::input), small_btn("Set", Msg::PlaceFind)].spacing(6).align_y(Alignment::Center),
                 ]
                 .spacing(6)
                 .padding([12, 0])
@@ -2025,7 +2076,7 @@ impl App {
                 t.push(column![
                     text("Add a tool").size(15),
                     text("A tool server's address (the OpenAPI kind Open WebUI uses), or a tool file (.json with a description, parameters and a command).").size(13).color(MUTED),
-                    row![text_input("Name", &self.tool_name).on_input(Msg::ToolName).padding(9).size(14).width(110).style(style::input), text_input("http://localhost:9000", &self.tool_url).on_input(Msg::ToolUrl).on_submit(Msg::AddServer).padding(9).size(14).style(style::input), small_btn("Add", Msg::AddServer)].spacing(6).align_y(Alignment::Center),
+                    row![text_input("Name", &self.tool_name).id(text_input::Id::new("tool-name")).on_input(Msg::ToolName).padding(9).size(14).width(110).style(style::input), text_input("http://localhost:9000", &self.tool_url).id(text_input::Id::new("tool-url")).on_input(Msg::ToolUrl).on_submit(Msg::AddServer).padding(9).size(14).style(style::input), small_btn("Add", Msg::AddServer)].spacing(6).align_y(Alignment::Center),
                     small_btn("Add a tool file\u{2026}", Msg::AddToolFile),
                 ]
                 .spacing(8)
@@ -2099,7 +2150,7 @@ impl App {
     fn project_sheet(&self, id: &str) -> Element<'_, Msg> {
         let mut c = column![
             heading("Project"),
-            text_input("Name", &self.proj_name).on_input(Msg::ProjName).padding(10).size(16).style(style::input),
+            text_input("Name", &self.proj_name).id(text_input::Id::new("proj-name")).on_input(Msg::ProjName).padding(10).size(16).style(style::input),
             text("Instructions").size(15),
             sub("Every chat in this project starts with these."),
             container(text_editor(&self.proj_text).on_action(Msg::ProjText).placeholder("For example: I garden in zone 5b, raised beds, no pesticides.").height(140).padding(10).size(15)).style(|_: &Theme| container::Style { border: Border { color: DIVIDER, width: 1.0, radius: 8.0.into() }, ..Default::default() }),
@@ -2144,7 +2195,7 @@ impl App {
             };
             c = c.push(list_row(&format!("{}  \u{00b7}  {:.0} GB", o.name, o.gb), &format!("{} \u{00b7} {}", o.about, speed), Some(action)));
         }
-        c = c.push(row![text_input("Or type a model name from ollama.com, like qwen3:8b", &self.pull_name).on_input(Msg::PullName).on_submit(Msg::Pull(self.pull_name.clone())).padding(9).size(14).style(style::input), small_btn("Get", Msg::Pull(self.pull_name.clone()))].spacing(6).align_y(Alignment::Center));
+        c = c.push(row![text_input("Or type a model name from ollama.com, like qwen3:8b", &self.pull_name).id(text_input::Id::new("pull-name")).on_input(Msg::PullName).on_submit(Msg::Pull(self.pull_name.clone())).padding(9).size(14).style(style::input), small_btn("Get", Msg::Pull(self.pull_name.clone()))].spacing(6).align_y(Alignment::Center));
         if let Some(n) = &self.notice {
             c = c.push(text(n.clone()).size(13.5).color(AMBER));
         }
@@ -2415,6 +2466,30 @@ fn composer_keys(kp: text_editor::KeyPress) -> Option<text_editor::Binding<Msg>>
         keyboard::Key::Named(Named::Delete) if m.shift() && !m.command() => Some(text_editor::Binding::Cut),
         keyboard::Key::Character(c) if c.eq_ignore_ascii_case("v") && m.command() && !m.alt() => paste(),
         _ => text_editor::Binding::from_key_press(kp),
+    }
+}
+
+fn speaker_msg(n: Option<String>) -> Msg {
+    match n {
+        Some(e) => Msg::SpeechFailed(e),
+        None => Msg::SpeechDone,
+    }
+}
+
+/// Finds which one-line box has the keyboard, so a Shift + Insert paste lands there.
+struct FocusedField(Option<iced::advanced::widget::Id>);
+
+impl iced::advanced::widget::Operation<Option<iced::advanced::widget::Id>> for FocusedField {
+    fn container(&mut self, _id: Option<&iced::advanced::widget::Id>, _b: iced::Rectangle, children: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Option<iced::advanced::widget::Id>>)) {
+        children(self);
+    }
+    fn focusable(&mut self, state: &mut dyn iced::advanced::widget::operation::Focusable, id: Option<&iced::advanced::widget::Id>) {
+        if state.is_focused() {
+            self.0 = id.cloned();
+        }
+    }
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<Option<iced::advanced::widget::Id>> {
+        iced::advanced::widget::operation::Outcome::Some(self.0.clone())
     }
 }
 

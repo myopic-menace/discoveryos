@@ -54,6 +54,34 @@ fn work_dir() -> PathBuf {
     d
 }
 
+/// Where the voice engine's own words go when something fails, for a report.
+pub fn log_path(home: &Path) -> PathBuf {
+    home.join(".local/state/discovery/local-ai-voice.log")
+}
+
+fn env_home() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into()))
+}
+
+/// Keep what a failed run of the engine said (the last lines), and give
+/// back its last line for the notice.
+fn note_failure(home: &Path, what: &str, status: &std::process::ExitStatus, stderr: &[u8]) -> String {
+    let err = String::from_utf8_lossy(stderr);
+    let tail: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tail = &tail[tail.len().saturating_sub(30)..];
+    let p = log_path(home);
+    if let Some(d) = p.parent() {
+        let _ = fs::create_dir_all(d);
+    }
+    // Small: start over past 200 KB.
+    if fs::metadata(&p).map(|m| m.len() > 200_000).unwrap_or(false) {
+        let _ = fs::remove_file(&p);
+    }
+    let entry = format!("== {} {what} ({status})\n{}\n", crate::util::fmt_time(crate::util::now_unix(), "%Y-%m-%d %H:%M:%S", true), tail.join("\n"));
+    let _ = fs::OpenOptions::new().create(true).append(true).open(&p).and_then(|mut f| std::io::Write::write_all(&mut f, entry.as_bytes()));
+    tail.last().map(|l| l.trim().chars().take(160).collect()).unwrap_or_else(|| status.to_string())
+}
+
 fn threads() -> String {
     std::thread::available_parallelism().map(|n| n.get().clamp(2, 8)).unwrap_or(4).to_string()
 }
@@ -76,9 +104,14 @@ pub fn hear(home: &Path, wav: &Path) -> std::result::Result<String, String> {
         .output()
         .map_err(|e| format!("The voice add-on couldn't start ({e}). Remove it in Settings \u{203a} Voice and get it again."))?;
     if !o.status.success() {
-        return Err("Couldn't make out the words. Try again, a little closer to the microphone.".into());
+        let why = note_failure(home, "hearing", &o.status, &o.stderr);
+        return Err(format!("The voice add-on couldn't make out the words ({why}). Details are in ~/.local/state/discovery/local-ai-voice.log."));
     }
-    Ok(heard_text(&String::from_utf8_lossy(&o.stdout)))
+    let t = heard_text(&String::from_utf8_lossy(&o.stdout));
+    if t.is_empty() {
+        note_failure(home, "hearing: no words", &o.status, &[o.stdout.as_slice(), b"\n", o.stderr.as_slice()].concat());
+    }
+    Ok(t)
 }
 
 /// sherpa-onnx prints one JSON line per file, with the words under "text".
@@ -163,7 +196,7 @@ impl Turns {
     pub fn take(&mut self, frame: &[i16], over_speech: bool) -> Option<Heard> {
         let level = rms(frame);
         let (factor, min_ms) = if over_speech { (6.0, 260) } else { (3.0, 120) };
-        let loud = level > (self.floor * factor).max(if over_speech { 2500.0 } else { 700.0 });
+        let loud = level > (self.floor * factor).max(if over_speech { 2500.0 } else { 150.0 });
         if !self.talking {
             // The hum follows the room slowly upward and quickly downward.
             self.floor = if level < self.floor { self.floor * 0.9 + level * 0.1 } else { self.floor * 0.995 + level * 0.005 };
@@ -183,7 +216,7 @@ impl Turns {
             return None;
         }
         self.said.extend_from_slice(frame);
-        let still = level > self.floor * 2.0 && level > 500.0;
+        let still = level > self.floor * 2.0 && level > 120.0;
         self.quiet_frames = if still { 0 } else { self.quiet_frames + 1 };
         if still {
             self.voiced += 1;
@@ -247,6 +280,11 @@ pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_afte
         n += 1;
         if n % 3 == 0 {
             on(Heard::Level((rms(&frame) / 6000.0).min(1.0)));
+        }
+        // The microphone button heard nothing it could call speech: say so rather than wait forever.
+        if one_turn && !turns.talking() && started.elapsed() > Duration::from_secs(15) {
+            on(Heard::Failed("I didn't hear anything. Is the right microphone picked in Settings \u{203a} Sound, and turned up?".into()));
+            break;
         }
         if let Some(h) = turns.take(&frame, speaking.load(Ordering::Relaxed)) {
             let done = matches!(h, Heard::Done(_));
@@ -359,37 +397,68 @@ pub fn say_to_file(home: &Path, text: &str, voice: &str, speed: f32) -> std::res
         .arg(format!("--output-filename={}", out.display()))
         .arg(text)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| format!("The voice add-on couldn't start ({e})."))?;
-    if !o.success() || !out.exists() {
-        return Err("That couldn't be said out loud.".into());
+        .output()
+        .map_err(|e| format!("The voice add-on couldn't start ({e}). Remove it in Settings \u{203a} Voice and get it again."))?;
+    if !o.status.success() || !out.exists() {
+        let why = note_failure(home, "speaking", &o.status, &o.stderr);
+        return Err(format!("The voice add-on couldn't speak ({why}). Details are in ~/.local/state/discovery/local-ai-voice.log."));
     }
     Ok(out)
 }
 
 /// Play a sound file; stops early when `stop` is set. Removes the file after.
-pub fn play(wav: &Path, stop: &AtomicBool) {
+pub fn play(wav: &Path, stop: &AtomicBool) -> std::result::Result<(), String> {
     let player = if crate::util::have("pw-play") { "pw-play" } else { "paplay" };
-    if let Ok(mut c) = Command::new(player).arg(wav).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-        loop {
+    let mut r = Ok(());
+    match Command::new(player).arg(wav).stdout(Stdio::null()).stderr(Stdio::piped()).spawn() {
+        Ok(mut c) => loop {
             if stop.load(Ordering::Relaxed) {
                 let _ = c.kill();
                 let _ = c.wait();
                 break;
             }
             match c.try_wait() {
-                Ok(Some(_)) | Err(_) => break,
+                Ok(Some(st)) => {
+                    if !st.success() {
+                        let mut e = Vec::new();
+                        if let Some(mut x) = c.stderr.take() {
+                            let _ = x.read_to_end(&mut e);
+                        }
+                        let why = note_failure(&env_home(), player, &st, &e);
+                        r = Err(format!("The sound couldn't be played ({why})."));
+                    }
+                    break;
+                }
+                Err(_) => break,
                 Ok(None) => std::thread::sleep(Duration::from_millis(30)),
             }
-        }
+        },
+        Err(e) => r = Err(format!("The sound couldn't be played ({player}: {e}).")),
     }
     let _ = fs::remove_file(wav);
+    r
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_failing_voice_engine_says_why_and_keeps_its_words() {
+        let home = std::env::temp_dir().join(format!("voice-fail-{}", std::process::id()));
+        let f = addons::voice_files(&home);
+        fs::create_dir_all(f.tts.parent().unwrap()).unwrap();
+        fs::write(&f.tts, "#!/bin/sh\necho 'loading model' >&2\necho 'Errors in config!' >&2\nexit 1\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&f.tts, fs::Permissions::from_mode(0o755)).unwrap();
+        let e = say_to_file(&home, "Hello.", "af_bella", 1.0).unwrap_err();
+        assert!(e.contains("Errors in config!"), "{e}");
+        let log = fs::read_to_string(log_path(&home)).unwrap();
+        assert!(log.contains("speaking") && log.contains("loading model"));
+        // Missing altogether: a plain way out.
+        let e = hear(&home, Path::new("/nonexistent.wav")).unwrap_err();
+        assert!(e.contains("get it again"), "{e}");
+        let _ = fs::remove_dir_all(&home);
+    }
     use super::*;
 
     fn tone(level: i16, ms: usize) -> Vec<i16> {
@@ -398,6 +467,17 @@ mod tests {
 
     fn feed(t: &mut Turns, s: &[i16], over: bool) -> Vec<Heard> {
         s.chunks(FRAME).filter_map(|f| t.take(f, over)).collect()
+    }
+
+    #[test]
+    fn a_quiet_microphone_is_still_heard() {
+        // A desk or webcam microphone: a still room near 40, speech near 400.
+        let mut t = Turns::default();
+        let mut got = feed(&mut t, &tone(40, 1500), false);
+        got.extend(feed(&mut t, &tone(400, 900), false));
+        got.extend(feed(&mut t, &tone(40, 1000), false));
+        assert_eq!(got.first(), Some(&Heard::Started));
+        assert!(matches!(got.last(), Some(Heard::Done(_))), "{got:?}");
     }
 
     #[test]

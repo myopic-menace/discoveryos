@@ -1,6 +1,15 @@
 {
-  "version": "5.88",
+  "version": "5.89",
   "history": [
+    {
+      "version": "5.89",
+      "date": "2026-12-11",
+      "changes": [
+        "Local AI's voice says what went wrong instead of staying silent, and keeps the details in ~/.local/state/discovery/local-ai-voice.log",
+        "Quieter microphones are heard; if the microphone button hears nothing for 15 seconds it says so",
+        "Dictation (Handy) types into every box in Local AI: Edit, search and Settings too"
+      ]
+    },
     {
       "version": "5.88",
       "date": "2026-12-11",
