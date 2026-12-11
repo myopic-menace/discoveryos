@@ -107,6 +107,9 @@ pub struct Msg {
     pub error: String,
     #[serde(default)]
     pub stopped: bool,
+    /// Identity of a completed overnight job; survives a failed queue write.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub overnight_job: String,
     /// Thumbs up (true) or down (false) from the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub liked: Option<bool>,
@@ -203,6 +206,15 @@ pub fn load_chat(home: &Path, id: &str) -> Option<Chat> {
 }
 
 pub fn delete_chat(home: &Path, id: &str) {
+    // Coordinate deletion with the overnight worker's final save.
+    let Ok(_jobs_lock) = crate::localai_extras::job_lock(home) else {
+        crate::localai_extras::notify("Couldn't delete the chat", "Try again in a moment.");
+        return;
+    };
+    if crate::localai_extras::cancel_chat_jobs(home, id).is_err() {
+        crate::localai_extras::notify("Couldn't delete the chat", "Check that there is room on the drive, then try again.");
+        return;
+    }
     let _ = fs::remove_file(chats_dir(home).join(format!("{}.json", safe_id(id))));
     let _ = fs::remove_dir_all(attachments_dir(home, id));
     let _ = fs::remove_dir_all(outputs_dir(home, id));
