@@ -302,9 +302,9 @@ pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_afte
                 continue;
             }
             _ => {
-            if started.elapsed() < Duration::from_secs(2) {
-                on(Heard::Failed("The microphone couldn't be opened. Is one plugged in, and allowed in Settings \u{203a} Sound?".into()));
-            }
+                if started.elapsed() < Duration::from_secs(2) {
+                    on(Heard::Failed("The microphone couldn't be opened. Is one plugged in, and allowed in Settings \u{203a} Sound?".into()));
+                }
                 break;
             }
         }
