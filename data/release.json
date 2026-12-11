@@ -1,6 +1,15 @@
 {
-  "version": "5.87",
+  "version": "5.88",
   "history": [
+    {
+      "version": "5.88",
+      "date": "2026-12-11",
+      "changes": [
+        "Local AI: drag over any text in a chat, across paragraphs and messages, and copy it with Ctrl + C",
+        "Dictation (Handy) types into Local AI's question box",
+        "Lists in the question box: a dash and a space make a bullet, Return starts the next one, Return on an empty one ends the list. Your questions show their bullets once sent"
+      ]
+    },
     {
       "version": "5.87",
       "date": "2026-12-11",

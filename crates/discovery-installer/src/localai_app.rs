@@ -5,12 +5,13 @@
 //! top. All the work (models, tools, saving) is in discovery_core::localai.
 
 use crate::gc_art::{Icon, IconArt};
+use crate::sel_rich;
 use crate::style::{self, alpha, AQUA, BODY, BOLD, CARD, DIVIDER, EDGE, FAINT, GREEN, MUTED, NAVY, RAISED, RED, TEAL, TEXT, TEXT2, VOID, AMBER, PERI, VIOLET, ROSE};
 use discovery_core::localai::{self as ai, Chat, ChatInfo, Event, Model, Msg as Turn, Prefs, Project};
 use discovery_core::localai_addons as addons;
 use discovery_core::localai_extras as extras;
 use discovery_core::localai_voice::{self as voice, Heard};
-use iced::widget::{button, column, container, image, markdown, mouse_area, opaque, pick_list, rich_text, row, scrollable, slider, stack, text, text_editor, text_input, toggler, Canvas, Column, Row, Space};
+use iced::widget::{button, column, container, image, markdown, mouse_area, opaque, pick_list, row, scrollable, slider, stack, text, text_editor, text_input, toggler, Canvas, Column, Row, Space};
 use iced::{border, keyboard, window, Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Size, Subscription, Task, Theme};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -178,6 +179,7 @@ pub enum Msg {
     PickModel(Pick),
     PickEffort(&'static str),
     Draft(text_editor::Action),
+    EnterKey,
     Send,
     Stop,
     Engine(Event),
@@ -477,7 +479,7 @@ impl App {
     }
 
     fn reparse(&mut self) {
-        self.md = self.chat.msgs.iter().map(|m| if m.user { Vec::new() } else { markdown::parse(&m.text).collect() }).collect();
+        self.md = self.chat.msgs.iter().map(|m| md_parse(m)).collect();
     }
 
     fn reparse_last(&mut self) {
@@ -486,7 +488,7 @@ impl App {
             return self.reparse();
         }
         if let Some(m) = self.chat.msgs.last() {
-            self.md[n - 1] = if m.user { Vec::new() } else { markdown::parse(&m.text).collect() };
+            self.md[n - 1] = md_parse(m);
         }
     }
 
@@ -743,10 +745,40 @@ impl App {
                 self.chat.effort = EFFORTS.iter().position(|x| *x == e).unwrap_or(1) as u8;
             }
             Msg::Draft(a) => {
+                let typed_space = matches!(a, text_editor::Action::Edit(text_editor::Edit::Insert(' ')));
                 self.draft.perform(a);
+                if typed_space {
+                    // "- " or "* " at the start of a line becomes a bullet.
+                    let (line, col) = self.draft.cursor_position();
+                    let before = self.draft.line(line).map(|l| l.chars().take(col).collect::<String>()).unwrap_or_default();
+                    let t = before.trim_start();
+                    if (t == "- " || t == "* ") && before.len() == col {
+                        self.draft.perform(text_editor::Action::Edit(text_editor::Edit::Backspace));
+                        self.draft.perform(text_editor::Action::Edit(text_editor::Edit::Backspace));
+                        self.draft.perform(text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new("\u{2022} ".to_string()))));
+                    }
+                }
+            }
+            Msg::EnterKey => {
+                // In a list, Return starts the next item; on an empty item it ends the list.
+                let (line, _) = self.draft.cursor_position();
+                let here = self.draft.line(line).map(|l| l.to_string()).unwrap_or_default();
+                if let Some((indent, marker, rest)) = ai::list_line(&here) {
+                    if rest.trim().is_empty() {
+                        self.draft.perform(text_editor::Action::Move(text_editor::Motion::Home));
+                        self.draft.perform(text_editor::Action::Select(text_editor::Motion::End));
+                        self.draft.perform(text_editor::Action::Edit(text_editor::Edit::Backspace));
+                    } else {
+                        let next = format!("{indent}{}", ai::next_marker(marker));
+                        self.draft.perform(text_editor::Action::Edit(text_editor::Edit::Enter));
+                        self.draft.perform(text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new(next))));
+                    }
+                    return Task::none();
+                }
+                return self.update(Msg::Send);
             }
             Msg::Send => {
-                let q = self.draft.text().trim().to_string();
+                let q = ai::from_box(self.draft.text().trim());
                 if (q.is_empty() && self.pending.is_empty()) || self.busy.is_some() {
                     return Task::none();
                 }
@@ -1618,7 +1650,10 @@ impl App {
             b = b.push(row![ic(if a.image { Icon::Palette } else { Icon::File }, 16.0, AQUA), text(a.name.clone()).size(13.5).color(TEXT2)].spacing(8).align_y(Alignment::Center));
         }
         if !m.text.is_empty() {
-            b = b.push(text(m.text.clone()).size(15.5));
+            match self.md.get(i) {
+                Some(items) if !items.is_empty() => b = b.push(md_view(items, i, self.copied)),
+                _ => b = b.push(sel_rich::rich::<markdown::Url, Msg>(vec![iced::advanced::text::Span::new(m.text.clone())]).size(15.5)),
+            }
         }
         let bubble = container(b).padding([10, 14]).max_width(560).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { radius: border::Radius { top_left: 16.0, top_right: 16.0, bottom_right: 4.0, bottom_left: 16.0 }, ..Default::default() }, ..Default::default() });
         let acts = row![Space::with_width(Length::Fill), tiny_btn(if self.copied == Some(i) { "Copied" } else { "Copy" }, Some(Msg::CopyText(m.text.clone(), i))), tiny_btn("Edit", self.busy.is_none().then_some(Msg::EditStart(i)))].spacing(2);
@@ -1769,21 +1804,13 @@ impl App {
             }
             c = c.push(r.wrap());
         }
-        let send = Msg::Send;
         let editor = text_editor(&self.draft)
             .placeholder(if self.chat.msgs.is_empty() { "Ask anything" } else { "Reply" })
             .on_action(Msg::Draft)
             .size(16)
             .padding(6)
             .height(Length::Shrink)
-            .key_binding(move |kp| {
-                if let keyboard::Key::Named(keyboard::key::Named::Enter) = kp.key.as_ref() {
-                    if !kp.modifiers.shift() && kp.status == text_editor::Status::Focused {
-                        return Some(text_editor::Binding::Custom(send.clone()));
-                    }
-                }
-                text_editor::Binding::from_key_press(kp)
-            })
+            .key_binding(composer_keys)
             .style(|_: &Theme, _| text_editor::Style { background: Background::Color(Color::TRANSPARENT), border: Border::default(), icon: TEXT2, placeholder: Color::from_rgb8(0x7C, 0x8A, 0xA3), value: TEXT, selection: alpha(AQUA, 0.35) });
         c = c.push(container(editor).max_height(200));
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
@@ -2128,6 +2155,15 @@ impl App {
 
 // ---------------------------------------------------------------- Markdown
 
+/// A turn's Markdown. Your own questions keep their line breaks, as typed.
+fn md_parse(m: &Turn) -> Vec<markdown::Item> {
+    if m.user {
+        markdown::parse(&ai::hard_breaks(&m.text)).collect()
+    } else {
+        markdown::parse(&m.text).collect()
+    }
+}
+
 fn md_style() -> markdown::Style {
     markdown::Style { inline_code_highlight: iced::advanced::text::Highlight { background: alpha(iced::Color::WHITE, 0.08).into(), border: border::rounded(3) }, inline_code_padding: Padding::from([0, 3]), inline_code_color: TEXT, link_color: AQUA }
 }
@@ -2169,15 +2205,16 @@ fn md_item<'a>(it: &'a markdown::Item, key: usize, copied: Option<usize>) -> Ele
                 markdown::HeadingLevel::H2 => 19.0,
                 _ => 17.0,
             };
-            Element::from(rich_text(spans_of(t)).size(size).font(BOLD)).map(Msg::Link)
+            sel_rich::rich(spans_of(t)).size(size).font(BOLD).on_link(Msg::Link).into()
         }
-        markdown::Item::Paragraph(t) => Element::from(rich_text(spans_of(t)).size(15.5).line_height(1.45)).map(Msg::Link),
+        markdown::Item::Paragraph(t) => sel_rich::rich(spans_of(t)).size(15.5).line_height(1.45).on_link(Msg::Link).into(),
         markdown::Item::CodeBlock(t) => {
             let spans = t.spans(st);
             let raw: String = spans.iter().map(|s| s.text.as_ref()).collect();
             let label = if copied == Some(key) { "Copied" } else { "Copy" };
-            let code = Element::from(rich_text(spans).font(Font::MONOSPACE).size(13.5)).map(Msg::Link);
-            container(column![row![Space::with_width(Length::Fill), tiny_btn(label, Some(Msg::CopyText(raw.trim_end().to_string(), key)))], scrollable(container(code).padding(Padding { top: 0.0, bottom: 10.0, left: 4.0, right: 4.0 })).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::default().width(4).scroller_width(4)))].spacing(0))
+            // Long lines wrap rather than scroll sideways, so a drag can select across the whole chat.
+            let code: Element<Msg> = sel_rich::rich(spans.to_vec()).font(Font::MONOSPACE).size(13.5).wrapping(iced::widget::text::Wrapping::WordOrGlyph).on_link(Msg::Link).into();
+            container(column![row![Space::with_width(Length::Fill), tiny_btn(label, Some(Msg::CopyText(raw.trim_end().to_string(), key)))], container(code).padding(Padding { top: 0.0, bottom: 10.0, left: 4.0, right: 4.0 })].spacing(0))
                 .width(Length::Fill)
                 .padding([4, 10])
                 .style(|_: &Theme| container::Style { background: Some(VOID.into()), border: Border { color: alpha(DIVIDER, 0.6), width: 1.0, radius: 10.0.into() }, ..Default::default() })
@@ -2359,6 +2396,26 @@ fn gb(bytes: u64) -> String {
 
 fn open(target: &str) {
     let _ = std::process::Command::new("xdg-open").arg(target).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+}
+
+/// The question box's keys: Return sends (or carries on a list), Shift + Return
+/// starts a new line, and Shift + Insert pastes as well as Ctrl + V, since
+/// that is how dictation (Handy) types on Linux.
+fn composer_keys(kp: text_editor::KeyPress) -> Option<text_editor::Binding<Msg>> {
+    use keyboard::key::Named;
+    if kp.status != text_editor::Status::Focused {
+        return None;
+    }
+    let m = kp.modifiers;
+    let paste = || Some(text_editor::Binding::Sequence(vec![text_editor::Binding::Paste, text_editor::Binding::Custom(Msg::PasteImage)]));
+    match kp.key.as_ref() {
+        keyboard::Key::Named(Named::Enter) if !m.shift() => Some(text_editor::Binding::Custom(Msg::EnterKey)),
+        keyboard::Key::Named(Named::Insert) if m.shift() && !m.command() => paste(),
+        keyboard::Key::Named(Named::Insert) if m.command() && !m.shift() => Some(text_editor::Binding::Copy),
+        keyboard::Key::Named(Named::Delete) if m.shift() && !m.command() => Some(text_editor::Binding::Cut),
+        keyboard::Key::Character(c) if c.eq_ignore_ascii_case("v") && m.command() && !m.alt() => paste(),
+        _ => text_editor::Binding::from_key_press(kp),
+    }
 }
 
 fn text_editor_focus() -> Task<Msg> {
@@ -2577,6 +2634,40 @@ mod tests {
         let _ = a.update(Msg::Rate(1, Some(true)));
         assert_eq!(a.chat.msgs[1].liked, None);
         assert!(extras::ratings(&a.home).is_empty());
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn lists_carry_on_in_the_box_and_dictation_can_paste() {
+        let mut a = app("lists");
+        let typed = |a: &mut App, s: &str| {
+            for c in s.chars() {
+                let _ = a.update(Msg::Draft(text_editor::Action::Edit(text_editor::Edit::Insert(c))));
+            }
+        };
+        typed(&mut a, "Thoughts:");
+        let _ = a.update(Msg::Draft(text_editor::Action::Edit(text_editor::Edit::Enter)));
+        typed(&mut a, "- one");
+        assert_eq!(a.draft.text().trim_end(), "Thoughts:\n\u{2022} one", "a dash and a space become a bullet");
+        let _ = a.update(Msg::EnterKey);
+        typed(&mut a, "two");
+        assert_eq!(a.draft.text().trim_end(), "Thoughts:\n\u{2022} one\n\u{2022} two", "Return starts the next bullet");
+        let _ = a.update(Msg::EnterKey);
+        let _ = a.update(Msg::EnterKey);
+        assert_eq!(a.draft.text().trim_end(), "Thoughts:\n\u{2022} one\n\u{2022} two", "Return on an empty bullet ends the list");
+        assert!(a.busy.is_none(), "nothing was sent");
+        assert_eq!(discovery_core::localai::from_box(a.draft.text().trim()), "Thoughts:\n- one\n- two");
+        // A sent question with a list is drawn as one.
+        a.chat.msgs.push(Turn { user: true, text: "Thoughts:\n- one\n- two".into(), ..Default::default() });
+        a.reparse();
+        assert!(matches!(a.md[0].last(), Some(markdown::Item::List { .. })));
+        let _ = a.view();
+        // Handy pastes with Shift + Insert.
+        let kp = |key, modifiers| text_editor::KeyPress { key, modifiers, text: None, status: text_editor::Status::Focused };
+        let ins = keyboard::Key::Named(keyboard::key::Named::Insert);
+        assert!(matches!(composer_keys(kp(ins.clone(), keyboard::Modifiers::SHIFT)), Some(text_editor::Binding::Sequence(_))));
+        assert!(matches!(composer_keys(kp(keyboard::Key::Character("V".into()), keyboard::Modifiers::CTRL | keyboard::Modifiers::SHIFT)), Some(text_editor::Binding::Sequence(_))));
+        assert!(matches!(composer_keys(kp(keyboard::Key::Named(keyboard::key::Named::Enter), keyboard::Modifiers::SHIFT)), Some(text_editor::Binding::Enter)));
         let _ = std::fs::remove_dir_all(&a.home);
     }
 

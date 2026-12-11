@@ -16,6 +16,7 @@ mod welcome;
 mod svgpath;
 mod gc_art;
 mod even_row;
+mod sel_rich;
 mod sel_text;
 mod localai_app;
 

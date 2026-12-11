@@ -1395,8 +1395,93 @@ pub fn stream_lines(url: &str, headers: &[String], body: &Value, stop: &AtomicBo
     result
 }
 
+// ---------------------------------------------------------------- Lists in the question box
+
+/// A list line typed in the question box: its indent, its marker ("•", "-",
+/// "*", "3." or "3)") and what follows the marker.
+pub fn list_line(line: &str) -> Option<(&str, &str, &str)> {
+    let indent = &line[..line.len() - line.trim_start().len()];
+    let t = &line[indent.len()..];
+    for b in ["\u{2022} ", "- ", "* "] {
+        if let Some(rest) = t.strip_prefix(b) {
+            return Some((indent, &t[..b.len() - 1], rest));
+        }
+    }
+    let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+    if (1..=3).contains(&digits) {
+        let after = &t[digits..];
+        if after.starts_with(". ") || after.starts_with(") ") {
+            return Some((indent, &t[..digits + 1], &after[2..]));
+        }
+    }
+    None
+}
+
+/// What starts the next line of a list: the next number, or another bullet.
+pub fn next_marker(marker: &str) -> String {
+    let n: String = marker.chars().take_while(|c| c.is_ascii_digit()).collect();
+    match n.parse::<u64>() {
+        Ok(k) => format!("{}{} ", k + 1, &marker[n.len()..]),
+        Err(_) => "\u{2022} ".to_string(),
+    }
+}
+
+/// The question box shows bullets as "•"; the model and the chat get Markdown's "-".
+pub fn from_box(text: &str) -> String {
+    let mut fence = false;
+    text.split('\n')
+        .map(|l| {
+            if l.trim_start().starts_with("```") {
+                fence = !fence;
+            }
+            match list_line(l) {
+                Some((indent, "\u{2022}", rest)) if !fence => format!("{indent}- {rest}"),
+                _ => l.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Your own words keep the line breaks you typed when drawn as Markdown.
+pub fn hard_breaks(text: &str) -> String {
+    let text = from_box(text);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out = String::with_capacity(text.len() + lines.len() * 2);
+    let mut fence = false;
+    for (i, l) in lines.iter().enumerate() {
+        if l.trim_start().starts_with("```") {
+            fence = !fence;
+        }
+        out.push_str(l);
+        if i + 1 < lines.len() {
+            if !fence && !l.trim().is_empty() && !lines[i + 1].trim().is_empty() && !l.ends_with("  ") {
+                out.push_str("  ");
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lists_in_the_question_box_carry_on_and_become_markdown() {
+        assert_eq!(list_line("- milk"), Some(("", "-", "milk")));
+        assert_eq!(list_line("  \u{2022} "), Some(("  ", "\u{2022}", "")));
+        assert_eq!(list_line("12. eggs"), Some(("", "12.", "eggs")));
+        assert_eq!(list_line("3) eggs"), Some(("", "3)", "eggs")));
+        assert_eq!(list_line("-milk"), None);
+        assert_eq!(list_line("2026 was a year"), None);
+        assert_eq!(next_marker("-"), "\u{2022} ");
+        assert_eq!(next_marker("9."), "10. ");
+        assert_eq!(next_marker("2)"), "3) ");
+        assert_eq!(from_box("Thoughts:\n\u{2022} one\n  \u{2022} two\n```\n\u{2022} code\n```"), "Thoughts:\n- one\n  - two\n```\n\u{2022} code\n```");
+        assert_eq!(hard_breaks("a\nb\n\nc"), "a  \nb\n\nc");
+        assert_eq!(hard_breaks("```\nx\ny\n```"), "```\nx\ny\n```");
+    }
+
     use super::*;
 
     fn tmp_home(name: &str) -> PathBuf {
