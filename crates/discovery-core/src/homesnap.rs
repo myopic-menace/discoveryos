@@ -117,6 +117,19 @@ pub fn take(l: &Layout) -> Result<Option<PathBuf>> {
     Ok(Some(dest))
 }
 
+/// Whether `p` really lies in the snapshot `snap`. A folder on the way that
+/// is a link out of it (a second drive opened in the home folder) leads to
+/// the file as it is today, which must not be offered as an earlier copy.
+fn inside(snap: &Path, p: &Path) -> bool {
+    if p == snap {
+        return true;
+    }
+    match (fs::canonicalize(snap), p.parent().map(fs::canonicalize)) {
+        (Ok(root), Some(Ok(dir))) => dir.starts_with(root),
+        _ => false,
+    }
+}
+
 /// Earlier copies of one file or folder, newest first. `path` is under /home.
 pub fn versions_of(l: &Layout, path: &Path) -> Result<Vec<(i64, PathBuf)>> {
     crate::deploy::ensure_top(l)?;
@@ -126,6 +139,9 @@ pub fn versions_of(l: &Layout, path: &Path) -> Result<Vec<(i64, PathBuf)>> {
     for (t, snap) in list(l) {
         let p = snap.join(rel);
         let Ok(m) = fs::symlink_metadata(&p) else { continue };
+        if !inside(&snap, &p) {
+            continue;
+        }
         use std::os::unix::fs::MetadataExt;
         // Size and the full change time (to the nanosecond): two edits of the
         // same length within one second still show as two copies.
@@ -151,6 +167,27 @@ mod tests {
         assert_eq!(n, "20261203-141502");
         assert_eq!(parse_name(&n), Some(t));
         assert_eq!(parse_name("garbage"), None);
+    }
+
+    #[test]
+    fn a_link_out_of_the_snapshot_is_not_an_earlier_copy() {
+        let base = std::env::temp_dir().join(format!("discovery-homesnap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let snap = base.join("@home-history/20261203-141502");
+        fs::create_dir_all(snap.join("guest/Documents")).unwrap();
+        fs::write(snap.join("guest/Documents/notes.md"), "then").unwrap();
+        // A second drive, opened in the home folder through a link.
+        fs::create_dir_all(base.join("drive")).unwrap();
+        fs::write(base.join("drive/notes.md"), "now").unwrap();
+        std::os::unix::fs::symlink(base.join("drive"), snap.join("guest/Data")).unwrap();
+        // A link that stays inside the snapshot is still history.
+        std::os::unix::fs::symlink("Documents", snap.join("guest/Papers")).unwrap();
+        assert!(inside(&snap, &snap.join("guest/Documents/notes.md")));
+        assert!(inside(&snap, &snap.join("guest/Papers/notes.md")));
+        assert!(inside(&snap, &snap.join("guest/Data")), "the link itself was in the home folder then");
+        assert!(!inside(&snap, &snap.join("guest/Data/notes.md")), "today's file on the other drive");
+        assert!(inside(&snap, &snap));
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

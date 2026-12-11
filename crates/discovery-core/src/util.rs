@@ -68,7 +68,8 @@ pub fn log_to(path: &Path) -> Result<()> {
     }
     set_aside_big_log(path, LOG_LIMIT);
     let f = OpenOptions::new().create(true).append(true).mode(0o640).open(path)?;
-    *LOG.lock().unwrap() = Some(f);
+    // Like `log`: a lock left behind by a thread that stopped is still usable.
+    *LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     Ok(())
 }
 

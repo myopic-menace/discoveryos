@@ -769,8 +769,14 @@ fn as_root(args: &[String], f: impl FnOnce() -> Result<u8>) -> Result<u8> {
     let exe = std::env::current_exe()?;
     let mut argv: Vec<&str> = vec!["sudo", util::path_str(&exe)];
     argv.extend(args.iter().map(|s| s.as_str()));
-    let code = util::run_tty(&argv, &[])?;
-    Ok(code.clamp(0, 255) as u8)
+    Ok(child_code(util::run_tty(&argv, &[])?))
+}
+
+/// A command's exit code as our own. One that was stopped from outside
+/// (killed, or out of memory) has no code, -1 here: that is a failure, and
+/// must never read as 0, "all went well".
+fn child_code(code: i32) -> u8 {
+    u8::try_from(code).unwrap_or(1)
 }
 
 fn internal(l: &Layout, f: impl FnOnce() -> Result<u8>) -> Result<u8> {
@@ -1747,7 +1753,7 @@ fn settings_undo(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             let exe = std::env::current_exe()?;
             let mut argv: Vec<&str> = vec!["pkexec", util::path_str(&exe)];
             argv.extend(args.iter().map(|s| s.as_str()));
-            return Ok(util::run_tty(&argv, &[])?.clamp(0, 255) as u8);
+            return Ok(child_code(util::run_tty(&argv, &[])?));
         }
     }
     as_root(args, || settings_undo_root(l, rest))
@@ -1781,7 +1787,7 @@ fn settings_undo_root(l: &Layout, rest: &[String]) -> Result<u8> {
     } else {
         deploy::ensure_top(l)?;
         let p = l.version_root(&ver).join("etc");
-        if !p.is_dir() {
+        if !deploy::valid_id(&ver) || !p.is_dir() {
             bail!("there is no system version called '{ver}'. 'discovery' lists them, with the names in brackets");
         }
         p
@@ -1838,7 +1844,12 @@ fn settings_undo_root(l: &Layout, rest: &[String]) -> Result<u8> {
     let chosen: Vec<String> = if yes {
         found.iter().map(|c| c.rel.clone()).collect()
     } else {
-        let a = read_line("\nPress Enter to put all of these back, type numbers for only some (for example: 1 3), or q to leave everything as it is: ");
+        // Only a real Enter means "all of these": Ctrl-D, or no keyboard at
+        // all (a script without --yes), leaves everything as it is.
+        let Some(a) = read_answer("\nPress Enter to put all of these back, type numbers for only some (for example: 1 3), or q to leave everything as it is: ") else {
+            println!("\nNothing changed.");
+            return Ok(0);
+        };
         let a = a.trim();
         if a.eq_ignore_ascii_case("q") || a.eq_ignore_ascii_case("n") || a.eq_ignore_ascii_case("no") {
             println!("Nothing changed.");
@@ -2724,6 +2735,17 @@ fn home_path(arg: &str) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// The size shown beside an earlier copy. Most documents are well under a
+/// megabyte, and "0 MB" would read as a copy with nothing in it.
+fn copy_size(is_dir: bool, bytes: u64) -> String {
+    match bytes {
+        _ if is_dir => "folder".to_string(),
+        0 => "empty".to_string(),
+        b if b < 1_000_000 => format!("{} KB", b.div_ceil(1000)),
+        b => util::human_size(b),
+    }
+}
+
 fn history(l: &Layout, rest: &[String]) -> Result<u8> {
     let Some(arg) = rest.first() else { bail!("which file? For example: discovery history Documents/notes.md") };
     let path = home_path(arg)?;
@@ -2734,8 +2756,8 @@ fn history(l: &Layout, rest: &[String]) -> Result<u8> {
     }
     println!("Earlier copies of {}:\n", path.display());
     for (n, (t, p)) in versions.iter().enumerate() {
-        let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-        println!("  {:>2}. {}   {}", n + 1, util::fmt_time(*t, "%a %-d %b, %H:%M", true), util::human_size(size));
+        let size = std::fs::metadata(p).map(|m| copy_size(m.is_dir(), m.len())).unwrap_or_default();
+        println!("  {:>2}. {}   {}", n + 1, util::fmt_time(*t, "%a %-d %b, %H:%M", true), size);
     }
     println!("\nTo bring one back: discovery restore {arg}");
     Ok(0)
@@ -4834,7 +4856,7 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool) -> Result
         }
         let mut argv = vec!["bash", util::path_str(&script)];
         argv.extend(pass.iter().map(|s| s.as_str()));
-        Ok(util::run_tty(&argv, &[])?.clamp(0, 255) as u8)
+        Ok(child_code(util::run_tty(&argv, &[])?))
     })();
     let _ = std::fs::remove_dir_all(&work);
     let code = result?;
@@ -5053,12 +5075,21 @@ fn read_hidden(prompt: &str) -> String {
 }
 
 fn read_line(prompt: &str) -> String {
+    read_answer(prompt).unwrap_or_default()
+}
+
+/// Like `read_line`, but None when nothing could be read at all (Ctrl-D, or
+/// no keyboard), so that it is not taken for a bare Enter.
+fn read_answer(prompt: &str) -> Option<String> {
     use std::io::Write as _;
     eprint!("{prompt}");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
-    let _ = std::io::stdin().read_line(&mut line);
-    line.trim().to_string()
+    answer_from(std::io::stdin().read_line(&mut line), &line)
+}
+
+fn answer_from(read: std::io::Result<usize>, line: &str) -> Option<String> {
+    matches!(read, Ok(n) if n > 0).then(|| line.trim().to_string())
 }
 
 /// Print an answer, with the command lines picked out in colour.
@@ -5881,6 +5912,52 @@ mod extras_tests {
         let out = "BootCurrent: 0001\nTimeout: 0 seconds\nBootOrder: 0001,0003,2001\nBoot0001* DiscoveryOS\tHD(5,GPT,...)/File(\\EFI\\systemd\\systemd-bootx64.efi)\nBoot0003* Windows Boot Manager\tHD(1,GPT,...)/File(\\EFI\\Microsoft\\Boot\\bootmgfw.efi)\nBoot2001* EFI USB Device\tRC\n";
         assert_eq!(windows_entry(out), Some("0003".to_string()));
         assert_eq!(windows_entry("Boot0001* DiscoveryOS\nBootOrder: 0001\n"), None);
+    }
+}
+
+#[cfg(test)]
+mod exit_code_tests {
+    use super::*;
+
+    #[test]
+    fn a_command_that_was_killed_is_not_a_success() {
+        assert_eq!(child_code(0), 0);
+        assert_eq!(child_code(1), 1);
+        assert_eq!(child_code(75), 75, "'try again later' is passed on");
+        assert_eq!(child_code(255), 255);
+        assert_eq!(child_code(-1), 1, "ended by a signal");
+        assert_eq!(child_code(256), 1);
+    }
+
+    #[test]
+    fn end_of_input_is_not_a_bare_enter() {
+        assert_eq!(answer_from(Ok(1), "\n"), Some(String::new()), "Enter");
+        assert_eq!(answer_from(Ok(4), " 1 3\n"), Some("1 3".to_string()));
+        assert_eq!(answer_from(Ok(0), ""), None, "Ctrl-D, or no keyboard");
+        assert_eq!(answer_from(Err(std::io::Error::other("gone")), ""), None);
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn file_history_stays_in_the_home_folders() {
+        assert_eq!(home_path("/home/guest/Documents/notes.md").unwrap(), PathBuf::from("/home/guest/Documents/notes.md"));
+        assert_eq!(home_path("/home/guest/./Documents/../notes.md").unwrap(), PathBuf::from("/home/guest/notes.md"));
+        assert!(home_path("/home/guest/../../etc/passwd").is_err());
+        assert!(home_path("/homework/notes.md").is_err());
+        assert!(home_path("/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn a_small_copy_does_not_look_empty() {
+        assert_eq!(copy_size(false, 0), "empty");
+        assert_eq!(copy_size(false, 12), "1 KB");
+        assert_eq!(copy_size(false, 48_200), "49 KB");
+        assert_eq!(copy_size(false, 3_400_000), "3 MB");
+        assert_eq!(copy_size(true, 4096), "folder");
     }
 }
 
