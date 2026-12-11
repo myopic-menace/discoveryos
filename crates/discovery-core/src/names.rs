@@ -124,10 +124,11 @@ pub fn apply(home: &Path, sources: &[PathBuf]) -> Result<usize> {
         }
         taken.push(short.to_lowercase());
         let target = dest.join(&id);
-        if let Ok(old) = fs::read_to_string(&target) {
-            if !old.starts_with(MARK) {
-                continue; // someone's own file
-            }
+        match fs::read_to_string(&target) {
+            Ok(old) if old.starts_with(MARK) => {},
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                && matches!(fs::symlink_metadata(&target), Err(e) if e.kind() == std::io::ErrorKind::NotFound) => {},
+            _ => continue, // someone's own file, or ownership cannot be established
         }
         keep.push(id.clone());
         let new = renamed(&text, &path);
@@ -144,8 +145,8 @@ pub fn apply(home: &Path, sources: &[PathBuf]) -> Result<usize> {
             if keep.contains(&id) || !id.ends_with(".desktop") {
                 continue;
             }
-            if fs::read_to_string(e.path()).map(|t| t.starts_with(MARK)).unwrap_or(false) {
-                let _ = fs::remove_file(e.path());
+            if fs::read_to_string(e.path()).map(|t| t.starts_with(MARK)).unwrap_or(false)
+                && fs::remove_file(e.path()).is_ok() {
                 changed += 1;
             }
         }
@@ -171,6 +172,26 @@ mod tests {
         assert_eq!(shorter("System76 Keyboard Configurator").as_deref(), Some("Keyboard Configurator"));
         assert_eq!(shorter("COSMIC"), None);
         assert_eq!(shorter("Firefox"), None);
+    }
+
+    #[test]
+    fn unreadable_personal_launchers_are_left_alone() {
+        let d = std::env::temp_dir().join(format!("discovery-names-unreadable-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let sys = d.join("sys");
+        let home = d.join("home");
+        let dest = home.join(".local/share/applications");
+        fs::create_dir_all(&sys).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(sys.join("a.desktop"), "[Desktop Entry]\nName=COSMIC Settings\nExec=a\n").unwrap();
+        fs::write(sys.join("b.desktop"), "[Desktop Entry]\nName=COSMIC Terminal\nExec=b\n").unwrap();
+        let personal = b"# caf\xe9";
+        fs::write(dest.join("a.desktop"), personal).unwrap();
+        std::os::unix::fs::symlink("missing", dest.join("b.desktop")).unwrap();
+        assert_eq!(apply(&home, &[sys]).unwrap(), 0);
+        assert_eq!(fs::read(dest.join("a.desktop")).unwrap(), personal);
+        assert_eq!(fs::read_link(dest.join("b.desktop")).unwrap(), PathBuf::from("missing"));
+        let _ = fs::remove_dir_all(d);
     }
 
     #[test]
