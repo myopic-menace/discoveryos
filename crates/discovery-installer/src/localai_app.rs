@@ -603,8 +603,12 @@ impl App {
         self.prefs.text_scale as f64
     }
 
-    /// Leaving a private chat: its dropped files and made files go too.
-    fn leave_private(&mut self) {
+    /// Leaving a chat: discard unsent attachment copies. For private chats,
+    /// also remove the files that were used or made during the conversation.
+    fn leave_chat(&mut self) {
+        for a in self.pending.drain(..) {
+            let _ = std::fs::remove_file(a.path);
+        }
         if self.chat.temporary {
             let _ = std::fs::remove_dir_all(ai::attachments_dir(&self.home, &self.chat.id));
             let _ = std::fs::remove_dir_all(ai::outputs_dir(&self.home, &self.chat.id));
@@ -644,7 +648,7 @@ impl App {
     }
 
     fn start_chat(&mut self, project: &str) {
-        self.leave_private();
+        self.leave_chat();
         let model = self.new_chat_model();
         self.chat = Chat::new(project, &model, self.prefs.default_effort);
         self.in_project = (!project.is_empty()).then(|| project.to_string());
@@ -652,7 +656,6 @@ impl App {
         self.think_open.clear();
         self.editing = None;
         self.cut_short = false;
-        self.pending.clear();
     }
 
     /// Send the chat to the model; the answer streams into a new message.
@@ -827,7 +830,9 @@ impl App {
                     return Task::none();
                 }
                 if let Some(c) = ai::load_chat(&self.home, &id) {
-                    self.leave_private();
+                    if self.chat.id != c.id {
+                        self.leave_chat();
+                    }
                     self.chat = c;
                     self.in_project = None;
                     self.editing = None;
@@ -3521,6 +3526,27 @@ mod tests {
         a.models = vec![Model { id: "m:7b".into(), name: "M".into(), size: "7B".into(), think: true, tools: true, bytes: 4 << 30, ..Default::default() }];
         a.chat.model = "m:7b".into();
         a
+    }
+
+    #[test]
+    fn switching_chats_removes_only_unsent_attachment_copies() {
+        let mut a = app("pending-files");
+        let src = a.home.join("notes.txt");
+        std::fs::write(&src, "notes").unwrap();
+        let sent = ai::attach(&a.home, &a.chat.id, &src).unwrap();
+        let unsent = ai::attach(&a.home, &a.chat.id, &src).unwrap();
+        let sent_path = PathBuf::from(&sent.path);
+        let unsent_path = PathBuf::from(&unsent.path);
+        a.chat.msgs.push(Turn { user: true, attachments: vec![sent], ..Default::default() });
+        a.pending.push(unsent);
+        let mut other = Chat::new("", "m:7b", 1);
+        other.msgs.push(Turn { user: true, text: "other".into(), ..Default::default() });
+        ai::save_chat(&a.home, &other).unwrap();
+        let _ = a.update(Msg::OpenChat(other.id));
+        assert!(a.pending.is_empty());
+        assert!(!unsent_path.exists());
+        assert!(sent_path.exists() && src.exists());
+        let _ = std::fs::remove_dir_all(&a.home);
     }
 
     #[test]
