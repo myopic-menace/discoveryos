@@ -159,12 +159,9 @@ fn names(d: &Path) -> Vec<String> {
 
 fn walk(copy: &Path, live: &Path, rel: &str, out: &mut Vec<Change>) {
     let mut all = names(copy);
-    for n in names(live) {
-        if !all.contains(&n) {
-            all.push(n);
-        }
-    }
-    all.sort();
+    all.extend(names(live));
+    all.sort_unstable();
+    all.dedup();
     for n in all {
         let r = if rel.is_empty() { n.clone() } else { format!("{rel}/{n}") };
         if skipped(&r) {
