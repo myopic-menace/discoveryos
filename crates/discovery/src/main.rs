@@ -1705,7 +1705,7 @@ fn scrub_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
     }
     let s = drivehealth::scrub(l, "/")?;
     util::log(&format!("scrub: finished={} corrected={} uncorrectable={}", s.finished, s.corrected, s.uncorrectable));
-    if s.uncorrectable > 0 {
+    if s.uncorrectable > 0 || s.reported_uncorrectable {
         tell_everyone(
             "discovery-drive-note",
             true,
