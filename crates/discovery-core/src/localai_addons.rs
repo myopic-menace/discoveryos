@@ -512,7 +512,10 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
     for p in &a.parts {
         let file = parts_dir.join(part_name(p));
         let done_already = match &p.unpack {
-            Unpack::Keep(n) => fs::metadata(d.join(n)).map(|m| m.len() == p.bytes).unwrap_or(false),
+            Unpack::Keep(n) => {
+                let kept = d.join(n);
+                fs::metadata(&kept).map(|m| m.len() == p.bytes).unwrap_or(false) && sha256(&kept).as_deref() == Some(p.sha256)
+            }
             Unpack::Into(sub) => had && if sub.is_empty() { d.join(archive_stem(p)).is_dir() } else { d.join(sub).is_dir() },
         };
         if !done_already {
