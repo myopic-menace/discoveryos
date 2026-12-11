@@ -247,7 +247,7 @@ pub fn list_chats(home: &Path) -> Vec<ChatInfo> {
 
 /// Chats outside projects older than the person's limit go (0 = keep them all).
 pub fn tidy_old(home: &Path, keep_days: u32) {
-    if keep_days == 0 {
+    if keep_days == 0 || !prefs_readable(home) {
         return;
     }
     let cut = util::now_unix() - keep_days as i64 * 86_400;
@@ -546,6 +546,16 @@ fn year() -> u32 {
 impl Default for Prefs {
     fn default() -> Prefs {
         Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), search_results: 0, safe_search: false, code_seconds: 0, code_net: false }
+    }
+}
+
+/// Settings that are there but can't be read must not stand in for the
+/// person's own "keep chats" choice: damaged settings fall back to the
+/// defaults, and those would delete old chats someone chose to keep.
+fn prefs_readable(home: &Path) -> bool {
+    match fs::read(data_dir(home).join("prefs.json")) {
+        Ok(b) => serde_json::from_slice::<Prefs>(&b).is_ok(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
@@ -1790,6 +1800,21 @@ mod tests {
             }
         });
         assert!(error.unwrap().contains("can't see pictures"));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn damaged_settings_never_delete_old_chats() {
+        let h = tmp_home("damaged-prefs");
+        let mut chat = Chat::new("", "m", 1);
+        chat.msgs.push(Msg { user: true, text: "keep this".into(), ..Default::default() });
+        save_chat(&h, &chat).unwrap();
+        let mut old = load_chat(&h, &chat.id).unwrap();
+        old.updated = 1;
+        save_json(&chats_dir(&h).join(format!("{}.json", chat.id)), &old).unwrap();
+        fs::write(data_dir(&h).join("prefs.json"), "not json").unwrap();
+        tidy_old(&h, 365);
+        assert!(load_chat(&h, &chat.id).is_some());
         let _ = fs::remove_dir_all(&h);
     }
 
