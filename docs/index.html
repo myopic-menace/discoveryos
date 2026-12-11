@@ -703,6 +703,18 @@ bb.addEventListener('click', () => run('bad'));
 br.addEventListener('click', () => { clearTimeout(timer); bg.disabled = bb.disabled = false; idle(); });
 idle();
 
+// The Download button goes straight to the newest release's ISO, one file
+// (5.92). If GitHub can't be asked, it stays a link to the release page.
+fetch('https://api.github.com/repos/myopic-menace/discoveryos/releases/latest')
+  .then(r => r.ok ? r.json() : Promise.reject())
+  .then(rel => {
+    const iso = (rel.assets || []).find(a => /\.iso$/.test(a.name));
+    if (!iso) return;
+    const b = document.getElementById('download');
+    b.href = iso.browser_download_url;
+    b.textContent = `Download DiscoveryOS ${rel.tag_name.replace(/^v/, '')} (${(iso.size / 1e9).toFixed(1)} GB)`;
+  })
+  .catch(() => {});
 }
 </script>
 </body>

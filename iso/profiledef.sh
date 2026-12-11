@@ -13,7 +13,9 @@ bootmodes=('uefi.systemd-boot')
 arch="x86_64"
 pacman_conf="pacman.conf"
 airootfs_image_type="squashfs"
-airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '15' '-b' '1M')
+# xz with the x86 filter (5.92): about 200 MB smaller than zstd, so the ISO
+# fits GitHub's 2 GiB limit as one file. Only the USB stick reads it.
+airootfs_image_tool_options=('-comp' 'xz' '-Xbcj' 'x86' '-Xdict-size' '100%' '-b' '1M')
 file_permissions=(
   ["/usr/bin/discovery"]="0:0:755"
   ["/usr/bin/discovery-installer"]="0:0:755"

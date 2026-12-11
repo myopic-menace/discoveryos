@@ -1,6 +1,16 @@
 {
-  "version": "5.91",
+  "version": "5.92",
   "history": [
+    {
+      "version": "5.92",
+      "date": "2026-12-11",
+      "changes": [
+        "The ISO is one file again, about 1.9 GB, so it downloads straight from GitHub and the website's Download button gets it in one go",
+        "Zen and the calculator are no longer on the USB stick: they download by themselves the first time the installed computer is online. Firefox is the browser on the USB stick until then, and goes by itself once Zen is installed",
+        "The USB stick starts with the plain screen for a second or two, until the graphics driver loads; installed computers are unchanged",
+        "Fixed: a check in Local AI stopped 5.90 and 5.91 from being built, so their changes arrive with this one"
+      ]
+    },
     {
       "version": "5.91",
       "date": "2026-12-11",

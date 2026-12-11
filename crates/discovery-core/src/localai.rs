@@ -1819,7 +1819,10 @@ mod tests {
 
     #[test]
     fn the_model_list_parses_and_every_model_has_a_filter() {
-        let v: Vec<Offer> = serde_json::from_str(include_str!("../../../iso/airootfs/usr/share/discovery/local-ai-models.json")).unwrap();
+        // Read at run time: the ISO build compiles from a copy without iso/, so include_str! would stop it.
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../iso/airootfs/usr/share/discovery/local-ai-models.json");
+        let Ok(text) = std::fs::read_to_string(path) else { return };
+        let v: Vec<Offer> = serde_json::from_str(&text).unwrap();
         assert!(v.len() >= 15);
         assert!(v.iter().all(|o| ["everyday", "code", "sees", "thinking", "small"].contains(&o.kind.as_str()) && o.gb > 0.0 && !o.about.is_empty()), "every model has a filter");
     }

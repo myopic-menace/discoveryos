@@ -1,7 +1,7 @@
 # Releasing DiscoveryOS
 
 Code and releases live on GitHub (`myopic-menace/discoveryos`). Each release
-has the upgrade file, the ISO (in parts when it is over GitHub's 2 GiB limit),
+has the upgrade file, the ISO as one file (under GitHub's 2 GiB limit),
 `SHA256SUMS` and its signature `SHA256SUMS.minisig`.
 
 Computers running DiscoveryOS 5.37 or later find a new release by
@@ -27,7 +27,7 @@ One-time set-up of the secret, on the owner's computer (gh signed in):
    file) and the roadmap, as for every build.
 2. **Push to main.** A new version in `data/release.json` starts
    `Release build` by itself (it can also be started from the Actions tab).
-3. **Wait for `Release build`** (Actions tab, about 45 minutes). It tests,
+3. **Wait for `Release build`** (Actions tab, about 30 minutes). It tests,
    makes the upgrade file and the ISO, signs `SHA256SUMS` with the stored
    key, checks the signature against `keys/discovery-os.pub` and publishes
    `v5.37`. From that moment every DiscoveryOS computer is offered it.
@@ -43,45 +43,24 @@ One-time set-up of the secret, on the owner's computer (gh signed in):
    One-time set-up: `sudo pacman -S --needed minisign github-cli`, then
    `gh auth login`.
 
-## The one-file ISO on SourceForge
+## The ISO stays one file
 
-GitHub takes files up to 2 GiB, so the 3 GB ISO is in parts on each release.
-The website's Download button gives people one whole ISO from SourceForge
-instead (`https://sourceforge.net/projects/discoveryos/files/latest/download`).
-
-After every `Release build`, the `Mirror the ISO` workflow downloads the
-newest published release, checks its signature and sums exactly as an
-installed computer would, joins the parts, uploads the ISO with `SHA256SUMS`
-and `SHA256SUMS.minisig` to a folder per version on SourceForge, and makes it
-the default download. A failed upload only leaves a warning: the website then
-still offers the build before. Run `Mirror the ISO` from the Actions tab to
-retry, or to mirror one version by number.
-
-One-time set-up, by the owner:
-
-1. Make a SourceForge account, then a project named **DiscoveryOS** whose
-   web address is `sourceforge.net/projects/discoveryos`.
-2. On your computer (gh signed in), store your SourceForge user name and a
-   new upload key on GitHub, and print the key's public half:
-
-        read -rp "SourceForge user name: " u && ssh-keygen -q -t ed25519 -N "" -C discoveryos-mirror -f ~/.config/discovery-os/sourceforge && gh secret set SOURCEFORGE_USER -R myopic-menace/discoveryos --body "$u" && gh secret set SOURCEFORGE_SSH_KEY -R myopic-menace/discoveryos < ~/.config/discovery-os/sourceforge && cat ~/.config/discovery-os/sourceforge.pub
-
-3. Paste that public key into SourceForge › Account Settings › SSH Settings.
-4. In SourceForge › Account Settings, generate a **Releases API key**, then
-   store it and mirror the current release:
-
-        gh secret set SOURCEFORGE_API_KEY -R myopic-menace/discoveryos && gh workflow run mirror.yml -R myopic-menace/discoveryos
+GitHub takes release files up to 2 GiB, and the ISO goes up whole (5.92:
+about 1.9 GB). Zen and the calculator download on first start instead of
+riding on the ISO, the system image is packed with xz, and the USB stick's
+startup image leaves out graphics firmware. `build.sh` warns when an ISO
+comes within 150 MB of the limit, and `Release build` stops before the draft
+when it is over. Then move something big to a first-start download rather
+than splitting the ISO. The website's Download button links straight to the
+newest release's ISO.
 
 ## If something goes wrong
 
 - **A build failed:** fix and push again (or run `Release build` from the
   Actions tab). It replaces the draft and never touches a published
   release; a version that is already published is skipped.
-- **The ISO is over 2 GiB:** it goes up as `….iso.part0`, `….iso.part1`;
-  `cat discovery-os-X.Y-x86_64.iso.part* > discovery-os-X.Y-x86_64.iso`
-  joins them, and `SHA256SUMS` lists the whole ISO and each part. The
-  whole ISO is also in the `Release build` run's files (`iso`, kept 30 days),
-  and on SourceForge once `Mirror the ISO` has run.
+- **The ISO is over 2 GiB:** `Release build` stops at "Sums and release
+  notes" and makes no draft. See "The ISO stays one file" above.
 - **A published release is bad:** never replace its files. Publish the next
   version with the fix. Computers never go back to an older build by
   themselves.

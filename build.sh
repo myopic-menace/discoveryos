@@ -52,59 +52,26 @@ pick_date() {
     fail "the package archive (archive.archlinux.org) cannot be reached. Check the internet connection."
 }
 
-# Put the Zen browser on the ISO itself, so there is a browser in the USB
-# session and straight after installing, with no download. Zen comes from
-# Flathub (it is not an Arch package). If Flathub cannot be reached, Firefox
-# from the Arch repositories is added instead so there is always a browser.
-#
-# It travels as one image file. Files placed loose in the ISO's file tree
-# lose their "this is a program" mark during the build, which leaves every
-# app-store app unable to start.
-bundle_browser() {
-    local root="$1" list="$2" dir="$3/flatpak" image="$1/usr/share/discovery/flatpak.sfs"
-    rm -rf "$dir" "$image"
+# Zen and the calculator are not on the ISO (5.92): with their Flatpak
+# runtime they were 813 MB, the reason the ISO did not fit GitHub's 2 GiB
+# limit as one file. They download by themselves the first time the
+# installed computer is online (catalog.json "always"). Firefox from the
+# Arch repositories (iso/packages.x86_64) is the browser on the USB stick
+# and until Zen arrives; set-up removes it once Zen is installed
+# (setup::usb_firefox_goes). Only the installer's app icons come from the
+# app store here: its listing, not any app.
+installer_app_icons() {
+    local root="$1" dir="$2/flatpak"
+    rm -rf "$dir"
     pacman -S --noconfirm --needed flatpak >/dev/null 2>&1 || true
     mkdir -p "$dir"
     if command -v flatpak >/dev/null \
-        && FLATPAK_SYSTEM_DIR="$dir" flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo \
-        && FLATPAK_SYSTEM_DIR="$dir" flatpak install --system --noninteractive --assumeyes flathub app.zen_browser.zen \
-        && [ -d "$dir/app/app.zen_browser.zen" ] \
-        && bundle_calculator "$dir" \
-        && app_icons "$dir" "$root" \
-        && mksquashfs "$dir" "$image" -comp zstd -noappend -quiet -no-progress; then
-        note "Zen is on the ISO ($(du -sh "$image" | cut -f1))."
-        rm -rf "$dir"
+        && FLATPAK_SYSTEM_DIR="$dir" flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; then
+        app_icons "$dir" "$root"
     else
-        warn "Zen could not be fetched from Flathub, so Firefox goes on the ISO instead. Zen still downloads by itself on the installed computer the first time it is online."
-        rm -rf "$dir" "$image"
-        if grep -q '^# optional' "$list"; then
-            sed -i '0,/^# optional/s//firefox\n# optional/' "$list"
-        else
-            printf '\nfirefox\n' >> "$list"
-        fi
-        grep -qx firefox "$list" || fail "Zen could not be fetched and Firefox could not be added either, so the ISO would have no browser."
+        warn "The app store could not be reached, so the installer's app picker shows initials instead of icons."
     fi
-}
-
-# COSMIC's calculator comes as a Flatpak too. It goes on the ISO next to Zen
-# when that costs little; otherwise it downloads by itself the first time the
-# installed computer is online. Never fails the build.
-bundle_calculator() {
-    local dir="$1" before after
-    before="$(du -sm "$dir" | cut -f1)"
-    if FLATPAK_SYSTEM_DIR="$dir" flatpak install --system --noninteractive --assumeyes flathub dev.edfloreshz.Calculator >/dev/null 2>&1; then
-        after="$(du -sm "$dir" | cut -f1)"
-        if [ $((after - before)) -gt 500 ]; then
-            FLATPAK_SYSTEM_DIR="$dir" flatpak uninstall --system --noninteractive --assumeyes dev.edfloreshz.Calculator >/dev/null 2>&1 || true
-            FLATPAK_SYSTEM_DIR="$dir" flatpak uninstall --system --noninteractive --assumeyes --unused >/dev/null 2>&1 || true
-            note "The calculator would add $((after - before)) MB, so it downloads on first start instead."
-        else
-            note "The calculator is on the ISO (+$((after - before)) MB before compression)."
-        fi
-    else
-        note "The calculator could not be fetched; it downloads on first start instead."
-    fi
-    return 0
+    rm -rf "$dir"
 }
 
 # Copy the real icons of the apps the installer offers, so its app picker
@@ -245,6 +212,9 @@ inside() {
     done
     mkdir -p "$root/etc/discovery"
     echo "$date" > "$root/etc/discovery/pin"
+    # Marks the Firefox that comes from the USB stick, which set-up removes
+    # once Zen is installed (5.92). A Firefox installed later stays.
+    echo "Firefox came with the USB stick; it goes once Zen is installed." > "$root/etc/discovery/usb-firefox"
     printf 'built=%s\npackages=%s\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "${date//\//-}" > "$root/usr/share/discovery/build-info"
     grep -q '@DATE@' "$work/profile/pacman.conf" || fail "iso/pacman.conf has no @DATE@ to fill in, so the packages would not be dated."
     sed -i "s|@DATE@|$date|g" "$work/profile/pacman.conf"
@@ -275,8 +245,8 @@ inside() {
     [ -z "$missing" ] || fail "these required packages were not found:$missing"
     printf '%s' "$kept" > "$list"
 
-    step 4 "Adding the Zen browser"
-    bundle_browser "$root" "$list" "$work"
+    step 4 "Adding the installer's app icons"
+    installer_app_icons "$root" "$work"
 
     step 5 "Downloading packages and building the ISO"
     export SOURCE_DATE_EPOCH="$epoch"
@@ -303,6 +273,15 @@ inside() {
     [ -n "$iso" ] || fail "mkarchiso finished but no new ISO appeared in the out folder."
     # The computer outside the container reads which file this run made.
     basename "$iso" > "$out/.last-iso"
+    # GitHub takes release files up to 2 GiB, and the ISO goes up as one file
+    # (5.92). Warn well before that, so whatever grows it can be weighed.
+    local size limit=2147483648
+    size="$(stat -c %s "$iso")"
+    if [ "$size" -ge "$limit" ]; then
+        warn "The ISO is $((size / 1000000)) MB, over GitHub's 2 GiB limit for one file: a release would stop. Move something big to a first-start download."
+    elif [ "$size" -ge $((limit - 150000000)) ]; then
+        warn "The ISO is $((size / 1000000)) MB, close to GitHub's 2 GiB limit for one file ($((limit / 1000000)) MB)."
+    fi
     (cd "$out" && sha256sum "$(basename "$iso")" > "$(basename "$iso").sha256")
     sign_iso "$iso"
     [ -z "${DISCOVERY_OWNER:-}" ] || chown "$DISCOVERY_OWNER" "$iso" "$iso.sha256" "$out"
@@ -322,7 +301,7 @@ fi
 
 # How long each step usually takes, in seconds (0 = starting the container).
 # A first guess; after each build the real times are remembered and used.
-STEP_GUESS=(30 180 720 90 240 1500 60)
+STEP_GUESS=(30 180 720 90 20 1900 60)
 TIMES_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/discovery/iso-build-times"
 
 dur() {   # 75 -> 1m 15s

@@ -133,19 +133,16 @@ jobs:
           set -euo pipefail
           v="${{ needs.version.outputs.version }}"
           iso="discovery-os-$v-x86_64.iso"
-          # GitHub takes files up to 2 GiB: a bigger ISO goes up in parts.
-          split=0
-          if [ "$(stat -c %s "dist/$iso")" -ge 2147483648 ]; then
-            (cd dist && split -b 1900M -d -a 1 "$iso" "$iso.part")
-            split=1
+          # GitHub takes files up to 2 GiB, and the ISO goes up as ONE file
+          # (5.92): never in parts. Too big stops here, before any draft.
+          size="$(stat -c %s "dist/$iso")"
+          echo "The ISO is $((size / 1000000)) MB."
+          if [ "$size" -ge 2147483648 ]; then
+            echo "::error::$iso is $((size / 1000000)) MB, over GitHub's 2 GiB limit for one file. Move something big to a first-start download."
+            exit 1
           fi
-          echo "split=$split" >> "$GITHUB_ENV"
-          (cd dist && sha256sum discovery-upgrade-build*.tar.gz discovery-os-*.iso* > SHA256SUMS && cat SHA256SUMS)
-          if [ "$split" = 1 ]; then
-            get="download the ISO as one file from the [website](https://myopic-menace.github.io/discoveryos/#get) and write it to a USB stick (for example with Impression or Fedora Media Writer). The \`.part\` files here are the same ISO in pieces, for GitHub's 2 GiB limit."
-          else
-            get="download \`$iso\` and write it to a USB stick (for example with Impression or Fedora Media Writer)."
-          fi
+          (cd dist && sha256sum discovery-upgrade-build*.tar.gz discovery-os-*.iso > SHA256SUMS && cat SHA256SUMS)
+          get="download \`$iso\` and write it to a USB stick (for example with Impression or Fedora Media Writer)."
           {
             echo "## What changed in $v"
             jq -r '.history[0].changes[] | "- " + .' data/release.json
@@ -166,8 +163,7 @@ jobs:
           tag="${{ needs.version.outputs.tag }}"
           files=(dist/discovery-upgrade-build*.tar.gz dist/SHA256SUMS)
           [ -f keys/discovery-os.pub ] && files+=(keys/discovery-os.pub)
-          # The ISO whole, or in parts when it is over GitHub's 2 GiB limit.
-          if [ "$split" = 1 ]; then files+=(dist/discovery-os-*.iso.part*); else files+=(dist/discovery-os-*.iso); fi
+          files+=(dist/discovery-os-*.iso)
           # A rebuild replaces an earlier draft, never a published release.
           state="$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || echo none)"
           case "$state" in

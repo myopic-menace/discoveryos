@@ -1749,6 +1749,9 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
             Ok(disk.clone())
         })?;
     }
+    if State::load(l).staged.is_none() {
+        usb_firefox_goes(Path::new(USB_FIREFOX));
+    }
     let state = if q.jobs.iter().all(|j| j.done) {
         "done"
     } else if q.pending() > 0 {
@@ -1759,6 +1762,28 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
     let s = Status { deferred, ..Status::of(&q, state, "") };
     s.save(l);
     Ok(s)
+}
+
+/// Marks the Firefox that came with the USB stick (written by build.sh).
+pub const USB_FIREFOX: &str = "/etc/discovery/usb-firefox";
+
+/// Zen is not on the ISO (5.92), so the USB stick carries Firefox, which an
+/// installed computer keeps until Zen has downloaded. Then that Firefox goes,
+/// so nobody is left with two browsers. Only the copy marked as the USB
+/// stick's: a Firefox the person installs later stays. Never fails set-up;
+/// it is tried again on the next run.
+fn usb_firefox_goes(mark: &Path) {
+    if !mark.exists() || !util::run(&["flatpak", "info", "--system", "app.zen_browser.zen"]).map(|o| o.code == 0).unwrap_or(false) {
+        return;
+    }
+    if util::run(&["pacman", "-Q", "firefox"]).map(|o| o.code == 0).unwrap_or(false) {
+        if let Err(e) = crate::pkg::run_ok(&["pacman", "-Rns", "--noconfirm", "firefox"]) {
+            util::log(&format!("Zen is installed, but the USB stick's Firefox could not be removed yet: {e}"));
+            return;
+        }
+        util::log("Zen is installed, so the Firefox that came with the USB stick was removed");
+    }
+    let _ = std::fs::remove_file(mark);
 }
 
 /// How much a local AI model may keep in mind at once (its "context"), in

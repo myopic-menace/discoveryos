@@ -46,6 +46,9 @@ polkit
 # Steam Controller (2026, Puck dongle): Steam needs hidapi to take it over
 hidapi
 flatpak
+# The browser on the USB stick and until Zen has downloaded on the installed
+# computer, which then removes it (5.92: Zen is no longer on the ISO)
+firefox
 # The screen reader and its voice, on every computer and on the USB stick (build 5.14)
 orca
 espeak-ng
