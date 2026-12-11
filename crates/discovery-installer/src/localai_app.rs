@@ -658,7 +658,10 @@ impl App {
 
     fn save(&mut self) {
         self.chat.updated = discovery_core::util::now_unix();
-        let _ = ai::save_chat(&self.home, &self.chat);
+        if let Err(e) = ai::save_chat(&self.home, &self.chat) {
+            self.notice = Some(format!("This chat couldn't be saved. Keep this window open, check room on the drive, or export the chat. ({e})"));
+            return;
+        }
         self.refresh_lists();
     }
 
@@ -733,8 +736,7 @@ impl App {
             Msg::PinChat => {
                 self.chat.pinned = !self.chat.pinned;
                 if !self.chat.msgs.is_empty() {
-                    let _ = ai::save_chat(&self.home, &self.chat);
-                    self.refresh_lists();
+                    self.save();
                 }
             }
             Msg::DeleteChat => {
