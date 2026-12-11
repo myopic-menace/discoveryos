@@ -58,7 +58,8 @@ pub fn on_battery_at(dir: &Path) -> bool {
     for e in rd.flatten() {
         let kind = fs::read_to_string(e.path().join("type")).unwrap_or_default();
         if is_charger_type(&kind) {
-            let online = fs::read_to_string(e.path().join("online")).map(|s| s.trim() == "1").unwrap_or(false);
+            // 1, or 2 for a USB-C charger whose voltage is being set to order (the kernel's "programmable").
+            let online = fs::read_to_string(e.path().join("online")).map(|s| matches!(s.trim(), "1" | "2")).unwrap_or(false);
             mains = Some(mains.unwrap_or(false) || online);
         } else if kind.trim() == "Battery" {
             // Mice and headsets report batteries too; only the computer's own counts.
@@ -459,6 +460,32 @@ mod power_tests {
         assert!((w - 12.32).abs() < 1e-9);
         assert_eq!(watts_from(None, Some("800000"), None), None);
         assert_eq!(watts_from(Some("garbage"), None, None), None);
+    }
+
+    #[test]
+    fn on_battery_only_without_a_charger() {
+        let t = std::env::temp_dir().join(format!("discovery-onbattery-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let mk = |name: &str, files: &[(&str, &str)]| {
+            fs::create_dir_all(t.join(name)).unwrap();
+            for (f, v) in files {
+                fs::write(t.join(name).join(f), v).unwrap();
+            }
+        };
+        mk("BAT1", &[("type", "Battery\n"), ("status", "Discharging\n")]);
+        mk("hidpp_battery_0", &[("type", "Battery\n"), ("scope", "Device\n")]);
+        assert!(on_battery_at(&t), "no charger listed, battery running down");
+        mk("ucsi0", &[("type", "USB\n"), ("online", "0\n")]);
+        assert!(on_battery_at(&t));
+        mk("ucsi0", &[("type", "USB\n"), ("online", "1\n")]);
+        assert!(!on_battery_at(&t));
+        // A USB-C charger on a programmable voltage reports 2, and is still a charger.
+        mk("ucsi0", &[("type", "USB\n"), ("online", "2\n")]);
+        assert!(!on_battery_at(&t));
+        // One port empty, the other charging.
+        mk("ucsi1", &[("type", "USB\n"), ("online", "0\n")]);
+        assert!(!on_battery_at(&t));
+        let _ = fs::remove_dir_all(&t);
     }
 
     #[test]

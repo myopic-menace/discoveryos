@@ -2,4 +2,4 @@
 # profile (see /usr/lib/discovery/bin/power-auto; off with: discovery power-saver off).
 SUBSYSTEM=="power_supply", ACTION=="change", ATTR{type}=="Mains|USB*|Wireless|BrickID", RUN+="/usr/bin/systemctl --no-block start discovery-power.service"
 # App updates that waited for the charger (they run at most once a day).
-SUBSYSTEM=="power_supply", ACTION=="change", ATTR{type}=="Mains|USB*|Wireless|BrickID", ATTR{online}=="1", RUN+="/usr/bin/systemctl --no-block start discovery-flatpak-update.service"
+SUBSYSTEM=="power_supply", ACTION=="change", ATTR{type}=="Mains|USB*|Wireless|BrickID", ATTR{online}=="1|2", RUN+="/usr/bin/systemctl --no-block start discovery-flatpak-update.service"

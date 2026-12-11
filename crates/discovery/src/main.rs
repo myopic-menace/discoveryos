@@ -671,7 +671,7 @@ fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             }
             println!("Other drives inside this computer:");
             for d in &found {
-                let at = drives::opened_at(&tab, &d.uuid);
+                let at = drives::opened_at(&tab, d);
                 let label = if d.label.is_empty() { d.name.clone() } else { d.label.clone() };
                 match at {
                     Some(p) => println!("  {label} ({}, {}): opens at startup in {p}", util::human_size(d.size), d.fstype),
@@ -683,8 +683,9 @@ fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         (Some("open"), Some(name)) => {
             let d = pick(name)?;
             as_root(args, || {
-                if drives::listed(&tab).contains(&d.uuid) {
-                    println!("{} already opens at startup ({}).", d.name, drives::opened_at(&tab, &d.uuid).unwrap_or_default());
+                // By a line of Discovery's or one the owner wrote: never a second line for one drive.
+                if let Some(at) = drives::opened_at(&tab, &d) {
+                    println!("{} already opens at startup ({at}).", d.name);
                     return Ok(0);
                 }
                 let user = std::env::var("SUDO_USER").ok().filter(|u| !u.is_empty() && u != "root");
@@ -698,6 +699,15 @@ fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 let at = drives::mount_point(&d);
                 let dir = Path::new(&at);
                 std::fs::create_dir_all(dir)?;
+                // An update that is waiting for a restart was copied before this
+                // folder existed, and system files are read-only once it runs:
+                // make the folder in that copy too, or the drive might not open there.
+                let l = Layout::from_env();
+                if let Some(id) = State::load(&l).staged {
+                    if deploy::ensure_top(&l).is_ok() && l.version_root(&id).is_dir() {
+                        let _ = std::fs::create_dir_all(l.version_root(&id).join(at.trim_start_matches('/')));
+                    }
+                }
                 let new = drives::with_line(&tab, &d.uuid, &drives::fstab_line(&d, uid, gid));
                 util::write_atomic(Path::new("/etc/fstab"), new.as_bytes(), 0o644)?;
                 let _ = util::run(&["systemctl", "daemon-reload"]);
@@ -708,8 +718,12 @@ fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 if !link.exists() && std::fs::symlink_metadata(&link).is_err() && std::os::unix::fs::symlink(&at, &link).is_ok() {
                     let _ = util::run(&["chown", "-h", &format!("{uid}:{gid}"), util::path_str(&link)]);
                 }
-                if opened {
+                // A folder of that name that was already in the home folder is left as it is.
+                let linked = std::fs::read_link(&link).map(|t| t == dir).unwrap_or(false);
+                if opened && linked {
                     println!("{} is open at {at} (and in your Home folder as {}). It opens at every startup.", d.name, d.name);
+                } else if opened {
+                    println!("{} is open at {at}. It opens at every startup.", d.name);
                 } else {
                     println!("{} will open at {at} from the next startup (it could not be opened now).", d.name);
                 }
@@ -719,16 +733,18 @@ fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         (Some("close"), Some(name)) => {
             let d = pick(name)?;
             as_root(args, || {
-                let Some(at) = drives::opened_at(&tab, &d.uuid) else {
+                // Only Discovery's own line, and the place that line names.
+                let Some(at) = drives::ours_at(&tab, &d.uuid) else {
+                    if drives::opened_at(&tab, &d).is_some() {
+                        bail!("{} is opened by a line you added yourself in /etc/fstab; change it there", d.name);
+                    }
                     println!("{} is not opened at startup.", d.name);
                     return Ok(0);
                 };
+                // The list first: if it cannot be written, nothing has changed.
                 let new = drives::without(&tab, &d.uuid);
-                if new == tab {
-                    bail!("{} is opened by a line you added yourself in /etc/fstab; change it there", d.name);
-                }
-                let _ = util::run(&["umount", &at]);
                 util::write_atomic(Path::new("/etc/fstab"), new.as_bytes(), 0o644)?;
+                let _ = util::run(&["umount", &at]);
                 let _ = util::run(&["systemctl", "daemon-reload"]);
                 // The link in the home folder, only when it is ours.
                 if let Some(user) = std::env::var("SUDO_USER").ok().filter(|u| !u.is_empty() && u != "root") {
@@ -2150,7 +2166,7 @@ fn sleep_words(t: &str) -> Option<String> {
         let pct = (deep as f64 / 1e6 / secs as f64 * 100.0).clamp(0.0, 100.0);
         line += &format!(", {pct:.0}% of it in the deepest power state");
         if pct < 50.0 {
-            line += &format!(" (low: something kept the laptop partly awake; a USB device or a busy app is the usual cause)");
+            line += &format!(" (low: something kept the computer partly awake; a USB device or a busy app is the usual cause)");
         }
     }
     if let Some(uwh) = get("used_uwh").filter(|u| *u > 0) {

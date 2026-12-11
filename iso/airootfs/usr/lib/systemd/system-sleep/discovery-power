@@ -9,37 +9,50 @@
 PRE="${DISCOVERY_SLEEP_PRE:-/run/discovery/sleep-before}"
 LAST="${DISCOVERY_SLEEP_LAST:-/var/lib/discovery/last-sleep}"
 SYS="${DISCOVERY_SLEEP_SYS:-/sys}"
+OP="${2:-suspend}"   # suspend, hibernate, hybrid-sleep or suspend-then-hibernate
 
 # The first line of a small file into REPLY (empty when it cannot be read).
 line() { REPLY=""; [ -r "$1" ] && IFS= read -r REPLY < "$1" 2>/dev/null; :; }
+# A whole number, or nothing.
+number() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
 
 # Microseconds in the deepest sleep state (Intel: S0ix), if the computer says.
+# It only means something for the modern kind of sleep (s2idle): the older
+# kind (S3) and hibernation leave it standing still or start it over, which
+# would read as "0% in the deepest state" after a good sleep.
 residency() {
     local f
+    REPLY=""
+    [ "$OP" = suspend ] || return
+    line "$SYS/power/mem_sleep"
+    case "$REPLY" in *"[deep]"* | *"[shallow]"*) REPLY=""; return ;; esac
     for f in "$SYS/devices/system/cpu/cpuidle/low_power_idle_system_residency_us" "$SYS/kernel/debug/pmc_core/slp_s0_residency_usec"; do
         if [ -r "$f" ]; then line "$f"; return; fi
     done
     REPLY=""
 }
-# Battery energy now, in microwatt-hours (charge x voltage for batteries that report charge).
+# Battery energy now, in microwatt-hours, every laptop battery added up
+# (some have two). Batteries that report charge are counted at their design
+# voltage, so the normal drop in voltage over a night is not taken for
+# energy used. Empty when any battery cannot be read.
 energy() {
-    local d charge
+    local d charge volts total=""
     for d in "$SYS"/class/power_supply/*; do
         line "$d/type"; [ "$REPLY" = Battery ] || continue
         line "$d/scope"; [ "$REPLY" = Device ] && continue
-        if [ -r "$d/energy_now" ]; then line "$d/energy_now"; return; fi
-        if [ -r "$d/charge_now" ] && [ -r "$d/voltage_now" ]; then
+        line "$d/present"; [ "$REPLY" = 0 ] && continue
+        line "$d/energy_now"
+        if ! number "$REPLY"; then
             line "$d/charge_now"; charge="$REPLY"
-            line "$d/voltage_now"
-            case "$charge$REPLY" in ''|*[!0-9]*) REPLY=""; return ;; esac
-            REPLY=$(( charge * REPLY / 1000000 ))   # uAh x uV, in uWh
-            return
+            line "$d/voltage_min_design"; volts="$REPLY"
+            if ! number "$volts" || [ "$volts" -eq 0 ]; then line "$d/voltage_now"; volts="$REPLY"; fi
+            if ! number "$charge" || ! number "$volts"; then REPLY=""; return; fi
+            REPLY=$(( charge * volts / 1000000 ))   # uAh x uV, in uWh
         fi
+        total=$(( ${total:-0} + REPLY ))
     done
-    REPLY=""
+    REPLY="$total"
 }
-# A whole number, or nothing.
-number() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
 
 case "${1:-}" in
     pre)
@@ -63,7 +76,8 @@ case "${1:-}" in
                 {
                     echo "ended=$now"
                     echo "seconds=$((now - when))"
-                    number "$res" && number "$res2" && echo "deep_us=$((res2 - res))"
+                    # A counter that went backwards (started over) says nothing.
+                    number "$res" && number "$res2" && [ "$res2" -ge "$res" ] && echo "deep_us=$((res2 - res))"
                     number "$en" && number "$en2" && echo "used_uwh=$((en - en2))"
                     :   # a computer that reports neither still gets its record
                 } > "$LAST.tmp" && mv "$LAST.tmp" "$LAST"

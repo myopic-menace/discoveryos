@@ -90,6 +90,11 @@ pub fn find(lsblk_json: &str, skip: &[&str]) -> Vec<DataDrive> {
             if !FILE_SYSTEMS.contains(&fstype) || uuid.is_empty() || size(p) < 1 << 30 {
                 continue;
             }
+            // One file system on two drives (a Btrfs pair, or an exact copy of
+            // a drive) has one identifier and opens once: listed once.
+            if out.iter().any(|o| o.uuid == uuid) {
+                continue;
+            }
             // Mounted by the running system as part of itself (/, /home): not a data drive.
             let busy = p.get("mountpoints").and_then(|m| m.as_array()).map(|m| {
                 m.iter().filter_map(|x| x.as_str()).any(|x| x == "/" || x.starts_with("/run/archiso") || x == "/home" || x == "/var")
@@ -161,13 +166,41 @@ pub fn with_line(fstab: &str, uuid: &str, line: &str) -> String {
     out
 }
 
+/// The first two fields of an fstab line (what is opened, and where), with
+/// quotes and \040 undone. None for comments and empty lines. Fields may be
+/// separated by any number of spaces or tabs.
+fn fields(line: &str) -> Option<(String, String)> {
+    let l = line.trim();
+    if l.is_empty() || l.starts_with('#') {
+        return None;
+    }
+    let mut f = l.split_whitespace();
+    let what = f.next()?.replace('"', "").replace("\\040", " ");
+    let at = f.next().unwrap_or("").replace("\\040", " ");
+    Some((what, at))
+}
+
+fn names_uuid(what: &str, uuid: &str) -> bool {
+    what.strip_prefix("UUID=").or_else(|| what.strip_prefix("/dev/disk/by-uuid/")).is_some_and(|u| u.eq_ignore_ascii_case(uuid))
+}
+
+/// Does this first field of an fstab line name this drive? By identifier,
+/// by label or by its place in /dev, the ways people write them by hand.
+fn names_drive(what: &str, d: &DataDrive) -> bool {
+    let by_label = what.strip_prefix("LABEL=").or_else(|| what.strip_prefix("/dev/disk/by-label/"));
+    names_uuid(what, &d.uuid) || (!d.node.is_empty() && what == d.node) || (!d.label.is_empty() && by_label == Some(d.label.as_str()))
+}
+
+fn is_ours(line: &str, uuid: &str) -> bool {
+    line.trim_end().ends_with(MARK) && fields(line).is_some_and(|(what, _)| names_uuid(&what, uuid))
+}
+
 /// The fstab text without Discovery's line for this drive. The owner's own
 /// lines are never touched.
 pub fn without(fstab: &str, uuid: &str) -> String {
-    let key = format!("UUID={uuid} ");
     let mut out = String::new();
     for l in fstab.lines() {
-        if l.trim_end().ends_with(MARK) && l.starts_with(&key) {
+        if is_ours(l, uuid) {
             continue;
         }
         out.push_str(l);
@@ -176,16 +209,11 @@ pub fn without(fstab: &str, uuid: &str) -> String {
     out
 }
 
-/// UUIDs that already have a line in fstab (Discovery's or the owner's).
-pub fn listed(fstab: &str) -> Vec<String> {
-    fstab
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| l.split_whitespace().next())
-        .filter_map(|f| f.strip_prefix("UUID="))
-        .map(|u| u.trim_matches('"').to_string())
-        .collect()
+/// Where fstab already opens this drive at startup, by a line of Discovery's
+/// or one the owner wrote (which may name the drive by label or as /dev/sdb1
+/// instead of by identifier).
+pub fn opened_at(fstab: &str, d: &DataDrive) -> Option<String> {
+    fstab.lines().filter_map(fields).find(|(what, _)| names_drive(what, d)).map(|(_, at)| at)
 }
 
 /// Drives Discovery opens at startup: (UUID, where, kind of filesystem).
@@ -210,14 +238,9 @@ pub fn not_open(fstab: &str, present: &dyn Fn(&str) -> bool, open: &dyn Fn(&str)
     ours(fstab).into_iter().filter(|(uuid, at, _)| present(uuid) && !open(at)).collect()
 }
 
-/// Where a line of Discovery's opens a drive, if there is one.
-pub fn opened_at(fstab: &str, uuid: &str) -> Option<String> {
-    let key = format!("UUID={uuid} ");
-    fstab
-        .lines()
-        .find(|l| l.starts_with(&key))
-        .and_then(|l| l.split_whitespace().nth(1))
-        .map(|p| p.replace("\\040", " "))
+/// Where Discovery's own line opens a drive, if it has one.
+pub fn ours_at(fstab: &str, uuid: &str) -> Option<String> {
+    fstab.lines().find(|l| is_ours(l, uuid)).and_then(fields).map(|(_, at)| at)
 }
 
 /// The line on the review step and in `discovery drives`.
@@ -276,13 +299,83 @@ mod tests {
 
     #[test]
     fn only_our_own_lines_change() {
+        let d = &find(DESK, &[])[0];
         let tab = "UUID=2222  /  btrfs  rw  0 0\nUUID=1111-aaaa  /mnt/mine  ext4  defaults  0 2\n";
-        let added = with_line(tab, "1111-aaaa", "UUID=1111-aaaa  /home/al/Media4T  ext4  defaults  0 2  # discovery-drive");
-        assert!(added.contains("/mnt/mine") && added.contains("/home/al/Media4T"));
+        let added = with_line(tab, "1111-aaaa", "UUID=1111-aaaa  /mnt/Media4T  ext4  defaults  0 2  # discovery-drive");
+        assert!(added.contains("/mnt/mine") && added.contains("/mnt/Media4T"));
         let back = without(&added, "1111-aaaa");
         assert_eq!(back, tab);
-        assert_eq!(listed(tab), vec!["2222", "1111-aaaa"]);
-        assert_eq!(opened_at(&added, "1111-aaaa").as_deref(), Some("/mnt/mine"));
+        assert_eq!(opened_at(&added, d).as_deref(), Some("/mnt/mine"));
+        // Closing looks only at Discovery's line, never at the owner's.
+        assert_eq!(ours_at(&added, "1111-aaaa").as_deref(), Some("/mnt/Media4T"));
+        assert_eq!(ours_at(tab, "1111-aaaa"), None);
+    }
+
+    #[test]
+    fn the_owners_own_lines_are_seen_however_they_are_written() {
+        let d = &find(DESK, &[])[0];
+        for line in [
+            "UUID=1111-aaaa\t/data\text4\tdefaults\t0\t2",
+            "  UUID=\"1111-AAAA\" /data ext4 defaults 0 2",
+            "/dev/sda1 /data ext4 defaults 0 2",
+            "LABEL=Media4T /data ext4 defaults 0 2",
+            "/dev/disk/by-uuid/1111-aaaa /data ext4 defaults 0 2",
+            "/dev/disk/by-label/Media4T /data ext4 defaults 0 2",
+        ] {
+            let tab = format!("# my drives\nUUID=2222 / btrfs rw 0 0\n{line}\n");
+            assert_eq!(opened_at(&tab, d).as_deref(), Some("/data"), "{line}");
+            // Never Discovery's to remove.
+            assert_eq!(ours_at(&tab, &d.uuid), None, "{line}");
+            assert_eq!(without(&tab, &d.uuid), tab, "{line}");
+        }
+        // Other drives, lines that are switched off, and a drive without a label.
+        for line in ["#UUID=1111-aaaa /data ext4 defaults 0 2", "UUID=1111-aaaa-b /data ext4 defaults 0 2", "/dev/sda11 /data ext4 defaults 0 2", "LABEL=Media4T2 /data ext4 defaults 0 2", "LABEL= /data ext4 defaults 0 2"] {
+            assert_eq!(opened_at(line, d), None, "{line}");
+        }
+        let mut plain = d.clone();
+        plain.label = String::new();
+        assert_eq!(opened_at("LABEL= /data ext4 defaults 0 2", &plain), None);
+    }
+
+    #[test]
+    fn our_line_is_found_with_tabs_and_spaces_in_the_name() {
+        let mut d = find(DESK, &[])[0].clone();
+        d.name = "My Games".into();
+        let line = fstab_line(&d, 1000, 1000);
+        let tab = with_line("UUID=2222 / btrfs rw 0 0\n", &d.uuid, &line);
+        assert_eq!(ours_at(&tab, &d.uuid).as_deref(), Some("/mnt/My Games"));
+        assert_eq!(opened_at(&tab, &d).as_deref(), Some("/mnt/My Games"));
+        // The same line after an editor turned its spaces into tabs.
+        let tabbed = tab.replace("  ", "\t");
+        assert_eq!(ours_at(&tabbed, &d.uuid).as_deref(), Some("/mnt/My Games"));
+        assert_eq!(without(&tabbed, &d.uuid), "UUID=2222 / btrfs rw 0 0\n");
+        // Adding it again replaces it instead of adding a second line.
+        assert_eq!(with_line(&tabbed, &d.uuid, &line), tab);
+    }
+
+    #[test]
+    fn one_file_system_on_two_drives_is_listed_once() {
+        // A Btrfs pair: both drives carry the same identifier and label.
+        let pair = r#"{"blockdevices":[
+          {"name":"sda","path":"/dev/sda","type":"disk","tran":"sata","rm":false,"hotplug":false,"fstype":"btrfs","label":"Media","uuid":"5555","size":2000398934016,"mountpoints":[null]},
+          {"name":"sdb","path":"/dev/sdb","type":"disk","tran":"sata","rm":false,"hotplug":false,"fstype":"btrfs","label":"Media","uuid":"5555","size":2000398934016,"mountpoints":[null]},
+          {"name":"sdc","path":"/dev/sdc","type":"disk","tran":"sata","rm":false,"hotplug":false,"fstype":"ext4","label":"Media","uuid":"6666","size":2000398934016,"mountpoints":[null]}
+        ]}"#;
+        let f = find(pair, &[]);
+        assert_eq!(f.iter().map(|d| (d.uuid.as_str(), d.name.as_str(), d.node.as_str())).collect::<Vec<_>>(), vec![("5555", "Media", "/dev/sda"), ("6666", "Media 2", "/dev/sdc")]);
+    }
+
+    #[test]
+    fn parts_of_the_running_system_are_not_offered() {
+        // No startup partition on this drive, but the system keeps /home on it.
+        let sys = r#"{"blockdevices":[
+          {"name":"sda","path":"/dev/sda","type":"disk","tran":"sata","rm":false,"hotplug":false,"size":2000398934016,
+            "children":[{"name":"sda1","path":"/dev/sda1","type":"part","fstype":"btrfs","label":"Home","uuid":"7777","size":1000000000000,"mountpoints":["/var/log","/home"]},
+                        {"name":"sda2","path":"/dev/sda2","type":"part","fstype":"ext4","label":"Films","uuid":"8888","size":1000000000000,"mountpoints":["/mnt/Films"]}]}
+        ]}"#;
+        let f = find(sys, &[]);
+        assert_eq!(f.len(), 1);
+        assert_eq!((f[0].name.as_str(), f[0].node.as_str()), ("Films", "/dev/sda2"));
     }
 
     #[test]

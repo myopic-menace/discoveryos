@@ -423,7 +423,7 @@ pub fn on_battery_at(dir: &std::path::Path) -> Option<bool> {
                     discharging |= read("status") == "Discharging";
                 }
             }
-            "Mains" | "USB" | "USB_C" | "USB_PD" | "Wireless" => mains_online |= read("online") == "1",
+            "Mains" | "USB" | "USB_C" | "USB_PD" | "Wireless" => mains_online |= matches!(read("online").as_str(), "1" | "2"),
             _ => {}
         }
     }

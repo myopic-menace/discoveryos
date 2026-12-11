@@ -8,6 +8,10 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
+# Solaar is started from here and must outlive this unit: without this,
+# everything the unit started is ended the moment it has finished, Solaar
+# included, and custom buttons stopped until the next sign-in.
+KillMode=process
 # Waits two seconds for a burst of devices, then starts Solaar over unless
 # that has already happened since (5.49).
 ExecStart=/usr/bin/discovery mouse restart --quiet --after 2

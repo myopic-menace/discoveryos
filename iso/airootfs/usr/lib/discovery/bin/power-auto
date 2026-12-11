@@ -39,7 +39,8 @@ for d in "$PS"/*; do
     line "$d/type"
     case "$REPLY" in
         # Every kind of charger the kernel names (USB-C ones say USB, USB_C or USB_PD).
-        Mains|USB*|Wireless|BrickID) line "$d/online"; [ "$REPLY" = 1 ] && mains=1 || mains="${mains:-0}" ;;
+        # Online is 1, or 2 for a USB-C charger on a programmable voltage.
+        Mains|USB*|Wireless|BrickID) line "$d/online"; case "$REPLY" in 1 | 2) mains=1 ;; *) mains="${mains:-0}" ;; esac ;;
         Battery)
             line "$d/scope"
             if [ "$REPLY" != Device ]; then

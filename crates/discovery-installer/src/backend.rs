@@ -1035,7 +1035,7 @@ fn open_drives(ctx: &Ctx) {
     };
     let mut tab = fs::read_to_string(ctx.t("etc/fstab")).unwrap_or_default();
     for d in found.iter().filter(|d| c.open_drives.contains(&d.uuid)) {
-        if discovery_core::drives::listed(&tab).contains(&d.uuid) {
+        if discovery_core::drives::opened_at(&tab, d).is_some() {
             continue;
         }
         let at = discovery_core::drives::mount_point(d);

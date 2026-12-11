@@ -64,6 +64,8 @@ plug 0; run
 check "a USB-C (USB_PD) charger unplugged: Power Saver" 'prof power-saver'
 plug 1; run
 check "and plugged in: Balanced" 'prof balanced'
+plug 0; run; plug 2; run
+check "a USB-C charger on a programmable voltage (online 2) is a charger too" 'prof balanced'
 rm -rf "${PS:?}/BAT1" "${T:?}/var"; run
 check "no battery of its own (a mouse battery only): nothing changes" 'prof balanced'
 # Build 5.32: a Steam Deck keeps its profile on battery unless switched on by hand.
@@ -100,7 +102,7 @@ check "back online they run" 'grep -q "^update --system" "$T/flatpak.log" && [ -
 rm -f "$B/nmcli"
 check "the app update service looks again a few hours after being offline" 'grep -qx "Restart=on-failure" iso/airootfs/usr/lib/systemd/system/discovery-flatpak-update.service && grep -qx "RestartPreventExitStatus=1" iso/airootfs/usr/lib/systemd/system/discovery-flatpak-update.service'
 # shellcheck disable=SC2016
-check "the charger rule also starts app updates" 'grep -q "ATTR{online}==\"1\".*discovery-flatpak-update.service" iso/airootfs/usr/lib/udev/rules.d/90-discovery-power.rules'
+check "the charger rule also starts app updates" 'grep -q "ATTR{online}==\"1|2\".*discovery-flatpak-update.service" iso/airootfs/usr/lib/udev/rules.d/90-discovery-power.rules'
 # shellcheck disable=SC2016
 check "idle power never touches USB, USB4/Thunderbolt, storage, network, graphics, sound, PCIe bridges or the management engine" 'grep -q "ATTR{class}==\"0x01\*|0x02\*|0x03\*|0x04\*|0x0604\*|0x0780\*|0x0c03\*|0x0c0a\*\", GOTO=\"discovery_pci_pm_end\"" iso/airootfs/usr/lib/udev/rules.d/91-discovery-pci-pm.rules'
 check "the setup timer has no fixed wake-up at startup and is stopped by the run" '! grep -q OnBootSec iso/airootfs/usr/lib/systemd/system/discovery-setup.timer && grep -q "stop\", \"discovery-setup.timer\"" crates/discovery/src/main.rs'
@@ -137,6 +139,7 @@ rm -f "$B/systemctl"
 # account (runuser, su, systemctl --user) holds the desktop frozen after waking.
 check "no sleep hook talks to a frozen account" '! grep -lE "runuser|(^|[^a-z])su |systemctl[^#]*--user|--machine" iso/airootfs/usr/lib/systemd/system-sleep/* && for h in iso/airootfs/usr/lib/systemd/system-sleep/*; do sh -n "$h" || exit 1; done'
 check "the mouse wake hook hands Solaar to the system manager, a few seconds later" 'grep -q "systemd-run --no-block" iso/airootfs/usr/lib/systemd/system-sleep/discovery-mice-wake && grep -q "on-active" iso/airootfs/usr/lib/systemd/system-sleep/discovery-mice-wake && sh -n iso/airootfs/usr/lib/discovery/bin/mice-after-sleep'
+check "Solaar outlives the unit that starts it over (a finished one-shot unit ends what it started)" 'grep -qx "KillMode=process" iso/airootfs/usr/lib/systemd/user/discovery-mice.service && ! grep -q "^RemainAfterExit" iso/airootfs/usr/lib/systemd/user/discovery-mice.service'
 check "the sleep hook records the last sleep" 'bash -n iso/airootfs/usr/lib/systemd/system-sleep/discovery-power && grep -q last-sleep iso/airootfs/usr/lib/systemd/system-sleep/discovery-power'
 # The hook itself, on a pretend laptop: 20 minutes asleep, 15 of them in the
 # deepest state, 0.4 Wh used.
@@ -144,7 +147,7 @@ SS="$T/sleepsys"; mkdir -p "$SS/class/power_supply/BAT1" "$SS/class/power_supply
 echo Battery > "$SS/class/power_supply/mouse/type"; echo Device > "$SS/class/power_supply/mouse/scope"; echo 5 > "$SS/class/power_supply/mouse/energy_now"
 echo Battery > "$SS/class/power_supply/BAT1/type"; echo 50000000 > "$SS/class/power_supply/BAT1/energy_now"
 echo 1000000 > "$SS/devices/system/cpu/cpuidle/low_power_idle_system_residency_us"
-hook() { DISCOVERY_SLEEP_SYS="$SS" DISCOVERY_SLEEP_PRE="$T/run/sleep-before" DISCOVERY_SLEEP_LAST="$T/last-sleep" bash iso/airootfs/usr/lib/systemd/system-sleep/discovery-power "$1"; }
+hook() { DISCOVERY_SLEEP_SYS="$SS" DISCOVERY_SLEEP_PRE="$T/run/sleep-before" DISCOVERY_SLEEP_LAST="$T/last-sleep" bash iso/airootfs/usr/lib/systemd/system-sleep/discovery-power "$1" "${2:-suspend}"; }
 hook pre
 check "before sleep: the time, the deep-sleep counter and the battery are noted" 'grep -q "^res=1000000$" "$T/run/sleep-before" && grep -q "^energy=50000000$" "$T/run/sleep-before" && grep -Eq "^when=[0-9]+$" "$T/run/sleep-before"'
 sed -i "s/^when=.*/when=$(( $(date +%s) - 1200 ))/" "$T/run/sleep-before"
@@ -159,4 +162,30 @@ check "a battery that reports charge: energy worked out from it" 'grep -q "^ener
 rm -rf "$SS/class/power_supply/BAT1" "$SS/devices/system/cpu/cpuidle/low_power_idle_system_residency_us" "$T/last-sleep"
 hook pre; hook post
 check "a computer without either still records how long it slept" 'grep -q "^seconds=" "$T/last-sleep" && ! grep -q "deep_us\|used_uwh" "$T/last-sleep"'
+# A battery that reports charge: the design voltage at both readings, so a
+# lower voltage after a night is not counted as energy used.
+P="$SS/class/power_supply"; mkdir -p "$P/BAT1" "$SS/devices/system/cpu/cpuidle"; echo Battery > "$P/BAT1/type"
+echo 3500000 > "$P/BAT1/charge_now"; echo 12000000 > "$P/BAT1/voltage_now"; echo 11400000 > "$P/BAT1/voltage_min_design"
+hook pre; echo 3281000 > "$P/BAT1/charge_now"; echo 11800000 > "$P/BAT1/voltage_now"; hook post
+check "a battery that reports charge: a lower voltage after sleep is not counted as energy used" 'grep -qx "used_uwh=2496600" "$T/last-sleep"'
+# Two batteries (some laptops) are added up; one taken out is skipped.
+rm -f "$P/BAT1/charge_now" "$P/BAT1/voltage_now" "$P/BAT1/voltage_min_design"; mkdir -p "$P/BAT0" "$P/BAT2"
+echo Battery > "$P/BAT0/type"; echo Battery > "$P/BAT2/type"; echo 0 > "$P/BAT2/present"
+echo 20000000 > "$P/BAT0/energy_now"; echo 30000000 > "$P/BAT1/energy_now"
+hook pre; echo 28000000 > "$P/BAT1/energy_now"; hook post
+check "two batteries are added up" 'grep -qx "used_uwh=2000000" "$T/last-sleep"'
+rm -rf "$P/BAT0" "$P/BAT2"
+# The deepest-state counter says nothing about the older kind of sleep (S3),
+# hibernation, or a counter that started over.
+R="$SS/devices/system/cpu/cpuidle/low_power_idle_system_residency_us"; mkdir -p "$SS/power"
+echo "s2idle [deep]" > "$SS/power/mem_sleep"; echo 5000 > "$R"
+hook pre; echo 9000 > "$R"; hook post
+check "the older kind of sleep (S3) is not reported as 0% in the deepest state" 'grep -q "^seconds=" "$T/last-sleep" && ! grep -q deep_us "$T/last-sleep"'
+echo "[s2idle] deep" > "$SS/power/mem_sleep"
+hook pre hibernate; echo 10 > "$R"; hook post hibernate
+check "nor is hibernation" '! grep -q deep_us "$T/last-sleep"'
+echo 5000 > "$R"; hook pre; echo 10 > "$R"; hook post
+check "a counter that went backwards is left out" '! grep -q deep_us "$T/last-sleep"'
+echo 5000 > "$R"; hook pre; echo 9000 > "$R"; hook post
+check "the modern kind of sleep still is" 'grep -qx "deep_us=4000" "$T/last-sleep"'
 echo "$pass checks passed"
