@@ -14,7 +14,8 @@
 
 use crate::localai_addons as addons;
 use std::fs;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -264,27 +265,53 @@ pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_afte
         Ok(c) => c,
         Err(e) => return on(Heard::Failed(format!("The microphone couldn't be opened ({e})."))),
     };
-    let Some(mut out) = child.stdout.take() else { return };
+    let Some(mut out) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return;
+    };
+    let fd = out.as_raw_fd();
+    // A stalled PipeWire source must not keep the microphone open after Stop.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        let _ = child.kill();
+        let _ = child.wait();
+        return on(Heard::Failed("The microphone couldn't be prepared. Try opening it again.".into()));
+    }
     let mut turns = Turns { end_after_ms, ..Default::default() };
     let mut buf = vec![0u8; FRAME * 2];
     let mut n = 0u32;
+    let mut filled = 0usize;
     let started = Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        if out.read_exact(&mut buf).is_err() {
+        if one_turn && !turns.talking() && started.elapsed() > Duration::from_secs(15) {
+            on(Heard::Failed("I didn't hear anything. Is the right microphone picked in Settings › Sound, and turned up?".into()));
+            break;
+        }
+        match out.read(&mut buf[filled..]) {
+            Ok(n) if n > 0 => {
+                filled += n;
+                if filled < buf.len() {
+                    continue;
+                }
+                filled = 0;
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            _ => {
             if started.elapsed() < Duration::from_secs(2) {
                 on(Heard::Failed("The microphone couldn't be opened. Is one plugged in, and allowed in Settings \u{203a} Sound?".into()));
             }
-            break;
+                break;
+            }
         }
         let frame: Vec<i16> = buf.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
         n += 1;
         if n % 3 == 0 {
             on(Heard::Level((rms(&frame) / 6000.0).min(1.0)));
-        }
-        // The microphone button heard nothing it could call speech: say so rather than wait forever.
-        if one_turn && !turns.talking() && started.elapsed() > Duration::from_secs(15) {
-            on(Heard::Failed("I didn't hear anything. Is the right microphone picked in Settings \u{203a} Sound, and turned up?".into()));
-            break;
         }
         if let Some(h) = turns.take(&frame, speaking.load(Ordering::Relaxed)) {
             let done = matches!(h, Heard::Done(_));
