@@ -307,6 +307,11 @@ impl Usage {
     }
 }
 
+/// Count money spent by another part of DiscoveryOS (the Local AI app's Claude models).
+pub fn add_usage(home: &Path, cost: f64) {
+    let _ = Usage::add(home, cost);
+}
+
 pub fn cost(s: &Settings, model: &str, input: u64, output: u64) -> f64 {
     let (pin, pout) = s.price(model);
     input as f64 * pin / 1e6 + output as f64 * pout / 1e6

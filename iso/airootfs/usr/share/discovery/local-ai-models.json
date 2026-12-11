@@ -1,0 +1,9 @@
+[
+  {"id": "qwen4:35b-a3b", "name": "Qwen4 35B", "gb": 37, "about": "The best all-rounder: thinks, uses tools, sees pictures. Needs a big graphics card or lots of memory"},
+  {"id": "qwen3.6:27b", "name": "Qwen3.6 27B", "gb": 18, "about": "Strong and careful: thinks, uses tools, sees pictures"},
+  {"id": "gemma4:12b", "name": "Gemma 4 12B", "gb": 9, "about": "A good writer for mid-size computers: sees pictures, uses tools"},
+  {"id": "gpt-oss:20b", "name": "gpt-oss 20B", "gb": 14, "about": "Thinks hard on maths and logic, uses tools"},
+  {"id": "qwen3-coder:30b", "name": "Qwen3 Coder 30B", "gb": 19, "about": "Writing and fixing code"},
+  {"id": "gemma4:e4b", "name": "Gemma 4 small", "gb": 6, "about": "Quick on laptops: sees pictures, uses tools"},
+  {"id": "qwen3.5:2b", "name": "Qwen3.5 2B", "gb": 3, "about": "Tiny and fast, good on battery and for Auto's quick answers"}
+]

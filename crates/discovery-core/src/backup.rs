@@ -214,6 +214,11 @@ pub fn scope_filters(homes: &[(String, Choice)]) -> Vec<String> {
             }
             add(format!("--include=/{user}/{f}/***"));
         }
+        // Local AI's chats and projects ride along with whatever is backed up (5.83).
+        for d in [".local/", ".local/share/", ".local/share/discovery/"] {
+            add(format!("--include=/{user}/{d}"));
+        }
+        add(format!("--include=/{user}/.local/share/discovery/local-ai/***"));
     }
     out.push("--exclude=*".into());
     out
@@ -1283,7 +1288,19 @@ mod tests {
         let f = scope_filters(&[("al".into(), al.clone()), ("bo".into(), Choice { folders: vec![], everything: true }), ("../x".into(), Choice::default())]);
         assert_eq!(
             f,
-            vec!["--include=/al/", "--include=/al/Documents/***", "--include=/al/Projects/", "--include=/al/Projects/site/***", "--include=/al/BigDrive/***", "--include=/bo/***", "--exclude=*"]
+            vec![
+                "--include=/al/",
+                "--include=/al/Documents/***",
+                "--include=/al/Projects/",
+                "--include=/al/Projects/site/***",
+                "--include=/al/BigDrive/***",
+                "--include=/al/.local/",
+                "--include=/al/.local/share/",
+                "--include=/al/.local/share/discovery/",
+                "--include=/al/.local/share/discovery/local-ai/***",
+                "--include=/bo/***",
+                "--exclude=*"
+            ]
         );
         assert_eq!(scope_filters(&[]), vec!["--exclude=*"], "nobody chose anything: nothing is copied");
 

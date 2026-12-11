@@ -17,6 +17,7 @@ mod svgpath;
 mod gc_art;
 mod even_row;
 mod sel_text;
+mod localai_app;
 
 use iced::window;
 use iced::Size;
@@ -30,6 +31,10 @@ fn main() -> ExitCode {
     let called = std::env::args().next().unwrap_or_default();
     if called.rsplit('/').next() == Some("ground-control") {
         args.insert(0, "--welcome".into());
+    }
+    // Started as "local-ai" (a link in /usr/bin): the Local AI chat app (5.83).
+    if called.rsplit('/').next() == Some("local-ai") {
+        args.insert(0, "--local-ai".into());
     }
     match args.first().map(|s| s.as_str()) {
         Some("--backend") => ExitCode::from(backend::main()),
@@ -82,6 +87,13 @@ fn main() -> ExitCode {
             println!("{label}");
             code
         }
+        Some("--local-ai") => match localai_app::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("Local AI could not open: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Some("--welcome") => {
             // The welcome window belongs to an installed system, not the USB session.
             if ui::in_live_session() {

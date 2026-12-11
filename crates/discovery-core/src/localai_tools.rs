@@ -1,0 +1,1026 @@
+//! The tools Local AI's chat models may use (build 5.83): the offline
+//! library, the shared folders, saving a file, exact sums, dates, reading a
+//! web page, web search, running a little Python sealed off from everything,
+//! remembering a note, a project's files, and tools the person added.
+//!
+//! Every tool is a plain function: it gets the model's arguments as JSON and
+//! gives back JSON for the model, plus a short line in plain words for the
+//! chat ("Looked in the offline library: Tomato") and, for Save as a file,
+//! the file it made.
+
+use crate::localai::{self, Prefs};
+use crate::util;
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// One tool as the model is told about it.
+#[derive(Debug, Clone)]
+pub struct Tool {
+    pub name: String,
+    pub description: String,
+    /// JSON schema of its arguments.
+    pub params: Value,
+    /// Which switch in the Tools sheet it belongs to.
+    pub group: &'static str,
+}
+
+/// What a tool hands back.
+#[derive(Debug, Clone, Default)]
+pub struct Outcome {
+    pub result: Value,
+    /// For the chat, in plain words.
+    pub words: String,
+    /// A file it made, to show under the answer.
+    pub file: Option<String>,
+}
+
+/// The tool groups, as the Tools sheet lists them: (key, name, what it does).
+pub const GROUPS: [(&str, &str, &str); 9] = [
+    ("library", "Offline library", "Wikipedia, iFixit and your other Kiwix books"),
+    ("files", "Your folders", "The folders shared in Ground Control \u{203a} AI helpers"),
+    ("save", "Save as a file", "Hands you a document, spreadsheet or page"),
+    ("calc", "Calculator and dates", "Exact sums, today's date, days between dates"),
+    ("web", "Open a web page", "Reads a link you give it"),
+    ("search", "Web search", "Looks things up on the internet"),
+    ("code", "Run code", "Small sums and data jobs, sealed off from your files and the internet"),
+    ("memory", "Memory", "Notes about you that it carries into new chats"),
+    ("extra", "Tools you added", "From Settings \u{203a} Tools"),
+];
+
+/// What a request needs to know to run tools.
+pub struct Ctx<'a> {
+    pub home: &'a Path,
+    pub chat_id: &'a str,
+    pub prefs: &'a Prefs,
+    pub project: Option<&'a localai::Project>,
+    /// A private chat: nothing is remembered.
+    pub private: bool,
+}
+
+fn s(desc: &str) -> Value {
+    json!({ "type": "string", "description": desc })
+}
+
+fn obj(props: Value, required: &[&str]) -> Value {
+    json!({ "type": "object", "properties": props, "required": required })
+}
+
+/// Tool groups that are always offered: small, and wanted in almost any chat.
+pub const CORE: [&str; 3] = ["calc", "save", "memory"];
+
+/// Which other groups a message probably needs, from its words alone (no
+/// model call, so it costs nothing). Anything missed is one `more_tools`
+/// call away, so this only has to be right most of the time.
+pub fn route(text: &str) -> Vec<&'static str> {
+    let t = format!(" {} ", text.to_lowercase());
+    let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
+    let mut g = Vec::new();
+    if has(&["http://", "https://", "www.", ".com", ".org", ".net", "link", "website", "web page", "webpage", "article"]) {
+        g.push("web");
+    }
+    if has(&["today", "latest", "news", "current", "price", "cost", "weather", "forecast", "open now", "opening hours", "this week", "this year", "2025", "2026", "2027", "recent", "who won", "search", "look up", "google", "near me", "release", "update", "score", "stock"]) {
+        g.push("search");
+        g.push("web");
+    }
+    if has(&[" file", " files", "folder", "document", "documents", " my ", "pdf", "spreadsheet", "notes", "downloads", "desktop", "pictures", "photos", "music", "receipt", "letter", "invoice", "report", "resume", " cv", "find ", "rename", "edit "]) {
+        g.push("files");
+    }
+    if has(&[" who ", " what ", " when ", " where ", " why ", " how ", "explain", "history", "define", "meaning", "fix ", "repair", "broken", "symptom", "medicine", "dose", "recipe", "book", "wikipedia", "ifixit", "tell me about", "learn"]) {
+        g.push("library");
+    }
+    if has(&["average", "median", "statistic", "chart", "table", "convert", "csv", "data", "python", "code", "script", "simulate", "probability", "loan", "interest", "compound", "calculate", "sort ", "count "]) {
+        g.push("code");
+    }
+    g.dedup();
+    g
+}
+
+/// The tools on offer for this request: the core, the groups `route` picks
+/// from the message (and the ones the model asked for with more_tools), and
+/// more_tools itself for the rest. Every tool is always available this way,
+/// without spending the model's attention on twenty descriptions each time.
+pub fn available(ctx: &Ctx, library_ready: bool, wanted: &[&str]) -> Vec<Tool> {
+    let all = everything(ctx, library_ready);
+    let on = |g: &str| CORE.contains(&g) || wanted.contains(&g) || g == "extra" || g == "project";
+    let all: Vec<Tool> = all.into_iter().filter(|x| !(ctx.private && x.group == "memory")).collect();
+    let mut t: Vec<Tool> = all.iter().filter(|x| on(x.group)).cloned().collect();
+    let mut rest: Vec<&'static str> = all.iter().map(|x| x.group).filter(|g| !on(g)).collect();
+    rest.dedup();
+    rest.sort();
+    rest.dedup();
+    if !rest.is_empty() {
+        let names: Vec<String> = rest.iter().map(|g| format!("{g} ({})", group_words(g))).collect();
+        t.push(Tool {
+            name: "more_tools".into(),
+            description: format!("Get more tools for this answer when you need them: {}.", names.join(", ")),
+            params: obj(json!({ "groups": { "type": "array", "items": { "type": "string", "enum": rest } } }), &["groups"]),
+            group: "core",
+        });
+    }
+    t
+}
+
+fn group_words(g: &str) -> &'static str {
+    match g {
+        "library" => "offline encyclopedia and reference books",
+        "files" => "the person's shared folders",
+        "web" => "read a web page",
+        "search" => "search the internet",
+        "code" => "run Python",
+        _ => "more",
+    }
+}
+
+/// Every tool there is on this computer right now.
+pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
+    let p = ctx.prefs;
+    let mut t = Vec::new();
+    let mut add = |name: &str, group: &'static str, description: &str, params: Value| {
+        t.push(Tool { name: name.into(), description: description.into(), params, group });
+    };
+    if library_ready {
+        add("look_up_offline", "library", "Search the offline library on this computer (Wikipedia, iFixit, Gutenberg and other reference books; no internet needed). Name the page and book you used.", obj(json!({ "query": s("Key words"), "source": s("Optional: only this book, e.g. wikipedia") }), &["query"]));
+        add("read_offline_page", "library", "Read more of an offline library page.", obj(json!({ "link": s("Link from look_up_offline"), "from_character": { "type": "integer" } }), &["link"]));
+    }
+    let ai = crate::ai::Settings::for_user(ctx.home);
+    if ai.files && !ai.folders.is_empty() {
+        add("shared_folders", "files", "List the person's shared folders and which you may change.", obj(json!({}), &[]));
+        add("list_folder", "files", "List what is in a shared folder.", obj(json!({ "folder": s("Full path; empty for the shared folders") }), &[]));
+        add("search_files", "files", "Find files by name, optionally by words inside.", obj(json!({ "query": s("Words"), "folder": s("Optional folder"), "inside_files": { "type": "boolean" } }), &["query"]));
+        add("read_file", "files", "Read a text file or a PDF's text.", obj(json!({ "path": s("Full path") }), &["path"]));
+        if !ai.editable().is_empty() {
+            add("write_file", "files", "Create or replace a text file in a folder you may change (earlier contents are kept for undo).", obj(json!({ "path": s("Full path"), "content": s("Whole new contents") }), &["path", "content"]));
+        }
+    }
+    add("save_file", "save", "Give the person a file (document, spreadsheet, page, list, code) whenever they ask for one. For .docx/.odt/.pdf write simple HTML; .csv plain rows; else the file's own text.", obj(json!({ "name": s("Name with extension"), "content": s("Whole content") }), &["name", "content"]));
+    add("calculate", "calc", "Exact arithmetic; use instead of mental maths. + - * / ^ %, brackets, sqrt, sin, cos, ln, log, round, min, max, pi.", obj(json!({ "expression": s("e.g. (12.5*4)/3") }), &["expression"]));
+    add("dates", "calc", "Now, or date sums: add (date + change), between (days), weekday.", obj(json!({ "what": { "type": "string", "enum": ["now", "add", "between", "weekday"] }, "date": s("e.g. 2026-12-25 or today"), "change": s("e.g. +30 days"), "other_date": s("For between") }), &["what"]));
+    add("remember", "memory", "Save a short lasting note about the person for future chats, when they ask you to remember or share a lasting fact.", obj(json!({ "note": s("One sentence") }), &["note"]));
+    if !p.offline {
+        add("open_web_page", "web", "Read a web page's text from its address.", obj(json!({ "url": s("http(s) address") }), &["url"]));
+        add("web_search", "search", "Search the internet for recent or changing facts; name your sources.", obj(json!({ "query": s("Search words") }), &["query"]));
+    }
+    if sandbox_ready() {
+        add("run_python", "code", "Run a short Python 3 program, sealed off (no internet, no files, 20 s). Print results.", obj(json!({ "code": s("The program") }), &["code"]));
+    }
+    if let Some(pr) = ctx.project {
+        if !localai::project_files(ctx.home, &pr.id).is_empty() {
+            add("read_project_file", "project", "Read one of this project's files in full.", obj(json!({ "name": s("File name") }), &["name"]));
+        }
+    }
+    t.extend(extra_tools(ctx.home));
+    t
+}
+
+/// Is there a way to run code sealed off from everything?
+pub fn sandbox_ready() -> bool {
+    util::have("bwrap") && util::have("python3")
+}
+
+/// Run one tool. Unknown names and bad arguments come back as an error the model can read.
+pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
+    let a = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let err = |why: &str, words: &str| Outcome { result: json!({ "error": why }), words: words.to_string(), file: None };
+    match name {
+        "look_up_offline" => {
+            let (_, v) = crate::library::handle("/look_up", args);
+            let first = v["pages"].get(0).and_then(|p| p["title"].as_str()).map(|t| format!(": {t}")).unwrap_or_default();
+            Outcome { words: format!("Looked in the offline library{first}"), result: v, file: None }
+        }
+        "read_offline_page" => {
+            let (_, v) = crate::library::handle("/read_page", args);
+            Outcome { words: "Read an offline library page".into(), result: v, file: None }
+        }
+        "shared_folders" | "list_folder" | "search_files" | "read_file" | "write_file" => {
+            let ai = crate::ai::Settings::for_user(ctx.home);
+            let g = crate::ai::Guard::new(&ai, ctx.home);
+            // A PDF is read as its text.
+            if name == "read_file" && a("path").to_lowercase().ends_with(".pdf") {
+                return read_pdf(&g, ctx.home, &a("path"));
+            }
+            let path = match name {
+                "shared_folders" => "/folders",
+                "list_folder" => "/list",
+                "search_files" => "/search",
+                "read_file" => "/read",
+                _ => "/write",
+            };
+            let (_, v) = crate::ai::handle(&g, ctx.home, path, args);
+            let short = |p: String| Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p);
+            let words = match name {
+                "shared_folders" => "Looked at your shared folders".to_string(),
+                "list_folder" => format!("Looked in {}", short(a("folder")).if_empty("your folders")),
+                "search_files" => format!("Searched your files for \u{201c}{}\u{201d}", a("query")),
+                "read_file" => format!("Read {}", short(a("path"))),
+                _ if v.get("error").is_some() => format!("Couldn't change {}", short(a("path"))),
+                _ => format!("Changed {}", short(a("path"))),
+            };
+            Outcome { result: v, words, file: None }
+        }
+        "save_file" => match save_file(ctx, &a("name"), args.get("content").and_then(|v| v.as_str()).unwrap_or("")) {
+            Ok((path, note)) => Outcome {
+                result: json!({ "saved": true, "file": Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()), "note": note.clone().unwrap_or_else(|| "The person sees the file under your answer with Open and Save buttons; don't paste its whole content again.".into()) }),
+                words: format!("Made {}", Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                file: Some(path),
+            },
+            Err(e) => err(&e, "Couldn't make the file"),
+        },
+        "calculate" => match calc(&a("expression")) {
+            Ok(n) => Outcome { result: json!({ "expression": a("expression"), "result": fmt_num(n) }), words: format!("Worked out {}", a("expression")), file: None },
+            Err(e) => err(&e, "Couldn't work out the sum"),
+        },
+        "dates" => match dates(&a("what"), &a("date"), &a("change"), &a("other_date")) {
+            Ok(v) => Outcome { result: v, words: "Checked the date".into(), file: None },
+            Err(e) => err(&e, "Couldn't work out the date"),
+        },
+        "open_web_page" => match web_page(&a("url")) {
+            Ok(v) => Outcome { words: format!("Read {}", host_of(&a("url"))), result: v, file: None },
+            Err(e) => err(&e, "Couldn't open the page"),
+        },
+        "web_search" => match web_search(&a("query")) {
+            Ok(v) => Outcome { result: v, words: format!("Searched the web for \u{201c}{}\u{201d}", a("query")), file: None },
+            Err(e) => err(&e, "Web search didn't work"),
+        },
+        "run_python" => match run_python(args.get("code").and_then(|v| v.as_str()).unwrap_or("")) {
+            Ok(v) => Outcome { result: v, words: "Ran a little Python".into(), file: None },
+            Err(e) => err(&e, "Couldn't run the code"),
+        },
+        "remember" if ctx.private => err("This is a private chat, so nothing is remembered.", "Didn't remember (private chat)"),
+        "remember" => {
+            let note = a("note");
+            if note.is_empty() {
+                return err("Say what to remember.", "Nothing to remember");
+            }
+            match localai::remember(ctx.home, &note) {
+                Ok(()) => Outcome { result: json!({ "remembered": note }), words: format!("Remembered: {note}"), file: None },
+                Err(e) => err(&e.0, "Couldn't save the note"),
+            }
+        }
+        "read_project_file" => {
+            let Some(pr) = ctx.project else { return err("This chat isn't in a project.", "No project") };
+            let want = a("name");
+            match localai::project_files(ctx.home, &pr.id).into_iter().find(|p| p.file_name().map(|n| n.to_string_lossy() == want).unwrap_or(false)) {
+                Some(p) => {
+                    let (text, more) = crate::library::clip(&localai::file_text(&p).unwrap_or_default(), 60_000);
+                    Outcome { result: json!({ "name": want, "text": text, "cut_short": more }), words: format!("Read {want}"), file: None }
+                }
+                None => err("No project file by that name.", "Couldn't find the project file"),
+            }
+        }
+        "more_tools" => Outcome { result: json!({ "ok": "Those tools are ready now; use them." }), words: String::new(), file: None },
+        other => match extra_call(ctx.home, other, args) {
+            Some(o) => o,
+            None => err(&format!("There is no tool called {other}."), "Tried a tool that isn't there"),
+        },
+    }
+}
+
+trait IfEmpty {
+    fn if_empty(self, other: &str) -> String;
+}
+impl IfEmpty for String {
+    fn if_empty(self, other: &str) -> String {
+        if self.is_empty() {
+            other.to_string()
+        } else {
+            self
+        }
+    }
+}
+
+fn read_pdf(g: &crate::ai::Guard, home: &Path, asked: &str) -> Outcome {
+    match g.existing(asked, home) {
+        Ok(p) => match localai::file_text(&p) {
+            Some(t) => {
+                let (text, more) = crate::library::clip(&t, 100_000);
+                Outcome { result: json!({ "path": p.display().to_string(), "content": text, "cut_short": more }), words: format!("Read {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), file: None }
+            }
+            None => Outcome { result: json!({ "error": "That PDF has no text to read (it may be a scan)." }), words: "Couldn't read the PDF".into(), file: None },
+        },
+        Err(e) => Outcome { result: json!({ "error": e }), words: "Couldn't read the file".into(), file: None },
+    }
+}
+
+fn host_of(url: &str) -> String {
+    url.split("://").nth(1).unwrap_or(url).split('/').next().unwrap_or("").trim_start_matches("www.").to_string()
+}
+
+// ---------------------------------------------------------------- save as a file
+
+/// A file name the person can keep: no folders, no odd letters, an extension.
+pub fn safe_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let mut out: String = base.chars().map(|c| if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') { '-' } else { c }).collect();
+    out = out.trim_start_matches('.').trim().to_string();
+    if out.is_empty() {
+        out = "file.txt".into();
+    }
+    if !out.contains('.') {
+        out.push_str(".txt");
+    }
+    out.chars().take(120).collect()
+}
+
+/// Write a file the model made into the chat's own folder. Office files and
+/// PDFs are made from HTML with LibreOffice (or Collabora) when it is there.
+pub fn save_file(ctx: &Ctx, name: &str, content: &str) -> std::result::Result<(String, Option<String>), String> {
+    let name = safe_name(name);
+    let dir = localai::outputs_dir(ctx.home, ctx.chat_id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
+    let target = unique(&dir.join(&name));
+    if matches!(ext.as_str(), "docx" | "odt" | "pdf" | "xlsx" | "ods" | "pptx") {
+        let office = ["soffice", "libreoffice", "collabora-office", "coolkit"].into_iter().find(|p| util::have(p));
+        let stem = target.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+        let (src_ext, src) = if matches!(ext.as_str(), "xlsx" | "ods") { ("csv", content.to_string()) } else { ("html", wrap_html(&stem, content)) };
+        let tmp = std::env::temp_dir().join(format!("discovery-localai-{}-{}", std::process::id(), util::now_unix()));
+        std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+        let src_path = tmp.join(format!("{stem}.{src_ext}"));
+        std::fs::write(&src_path, src).map_err(|e| e.to_string())?;
+        let made = office.and_then(|o| {
+            let out = Command::new(o).args(["--headless", "--convert-to", &ext, "--outdir"]).arg(&tmp).arg(&src_path).stdout(Stdio::null()).stderr(Stdio::null()).status().ok()?;
+            let p = tmp.join(format!("{stem}.{ext}"));
+            (out.success() && p.exists()).then_some(p)
+        });
+        let result = match made {
+            Some(p) => std::fs::copy(&p, &target).map(|_| (target.display().to_string(), None)).map_err(|e| e.to_string()),
+            None => {
+                // No office app: the person still gets the content, as a page.
+                let page = unique(&dir.join(format!("{stem}.{src_ext}")));
+                std::fs::copy(&src_path, &page).map_err(|e| e.to_string())?;
+                Ok((page.display().to_string(), Some(format!("No office app is installed, so it was saved as {} instead of .{ext}.", page.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))))
+            }
+        };
+        let _ = std::fs::remove_dir_all(&tmp);
+        return result;
+    }
+    let body = if ext == "html" || ext == "htm" { wrap_html(&name, content) } else { content.to_string() };
+    std::fs::write(&target, body).map_err(|e| e.to_string())?;
+    Ok((target.display().to_string(), None))
+}
+
+fn wrap_html(title: &str, content: &str) -> String {
+    if content.to_lowercase().contains("<html") {
+        return content.to_string();
+    }
+    let t = title.replace('&', "&amp;").replace('<', "&lt;");
+    format!("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>{t}</title><style>body{{font-family:sans-serif;max-width:46em;margin:2em auto;line-height:1.5;padding:0 1em}}table{{border-collapse:collapse}}td,th{{border:1px solid #999;padding:4px 8px}}</style></head><body>\n{content}\n</body></html>\n")
+}
+
+/// name.txt, or name (2).txt if that is taken.
+pub fn unique(p: &Path) -> PathBuf {
+    if !p.exists() {
+        return p.to_path_buf();
+    }
+    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (2..1000).map(|i| p.with_file_name(format!("{stem} ({i}){ext}"))).find(|c| !c.exists()).unwrap_or_else(|| p.to_path_buf())
+}
+
+// ---------------------------------------------------------------- sums
+
+/// Work out an expression: numbers, + - * / ^ %, brackets, a few functions.
+pub fn calc(expr: &str) -> std::result::Result<f64, String> {
+    let e = thousands(&expr.replace('\u{00d7}', "*").replace('\u{00f7}', "/").replace('\u{2212}', "-"));
+    let toks = tokens(&e)?;
+    let mut p = Parser { t: toks, i: 0 };
+    let v = p.sum()?;
+    if p.i != p.t.len() {
+        return Err("I couldn't read the whole sum.".into());
+    }
+    if !v.is_finite() {
+        return Err("That sum has no finite answer (dividing by zero?).".into());
+    }
+    Ok(v)
+}
+
+/// 1,234.5 is one number; max(1,7) keeps its commas.
+fn thousands(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    for (i, &ch) in c.iter().enumerate() {
+        let group = i > 0 && c[i - 1].is_ascii_digit() && c.len() > i + 3 && c[i + 1..i + 4].iter().all(|d| d.is_ascii_digit()) && !c.get(i + 4).map(|d| d.is_ascii_digit()).unwrap_or(false);
+        if ch == ',' && group {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Num(f64),
+    Name(String),
+    Op(char),
+}
+
+fn tokens(s: &str) -> std::result::Result<Vec<Tok>, String> {
+    let c: Vec<char> = s.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        if ch.is_whitespace() {
+            i += 1;
+        } else if ch.is_ascii_digit() || ch == '.' {
+            let st = i;
+            while i < c.len() && (c[i].is_ascii_digit() || c[i] == '.') {
+                i += 1;
+            }
+            if i < c.len() && (c[i] == 'e' || c[i] == 'E') && i + 1 < c.len() && (c[i + 1].is_ascii_digit() || ((c[i + 1] == '-' || c[i + 1] == '+') && i + 2 < c.len() && c[i + 2].is_ascii_digit())) {
+                i += 2;
+                while i < c.len() && c[i].is_ascii_digit() {
+                    i += 1;
+                }
+            }
+            let t: String = c[st..i].iter().collect();
+            out.push(Tok::Num(t.parse().map_err(|_| format!("{t} isn't a number"))?));
+        } else if ch.is_alphabetic() {
+            let st = i;
+            while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_') {
+                i += 1;
+            }
+            out.push(Tok::Name(c[st..i].iter().collect::<String>().to_lowercase()));
+        } else if "+-*/^%(),".contains(ch) {
+            // ** means power too.
+            if ch == '*' && c.get(i + 1) == Some(&'*') {
+                out.push(Tok::Op('^'));
+                i += 2;
+                continue;
+            }
+            out.push(Tok::Op(ch));
+            i += 1;
+        } else {
+            return Err(format!("I don't know the sign {ch}"));
+        }
+    }
+    Ok(out)
+}
+
+struct Parser {
+    t: Vec<Tok>,
+    i: usize,
+}
+
+impl Parser {
+    fn peek(&self) -> Option<&Tok> {
+        self.t.get(self.i)
+    }
+    fn op(&mut self, o: char) -> bool {
+        if self.peek() == Some(&Tok::Op(o)) {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn sum(&mut self) -> std::result::Result<f64, String> {
+        let mut v = self.product()?;
+        loop {
+            if self.op('+') {
+                v += self.product()?;
+            } else if self.op('-') {
+                v -= self.product()?;
+            } else {
+                return Ok(v);
+            }
+        }
+    }
+    fn product(&mut self) -> std::result::Result<f64, String> {
+        let mut v = self.unary()?;
+        loop {
+            if self.op('*') {
+                v *= self.unary()?;
+            } else if self.op('/') {
+                v /= self.unary()?;
+            } else if self.op('%') {
+                // 50% on its own is a percentage; a % b is the remainder.
+                match self.peek() {
+                    Some(Tok::Num(_)) | Some(Tok::Name(_)) | Some(Tok::Op('(')) => v %= self.unary()?,
+                    _ => v /= 100.0,
+                }
+            } else {
+                return Ok(v);
+            }
+        }
+    }
+    fn unary(&mut self) -> std::result::Result<f64, String> {
+        if self.op('-') {
+            return Ok(-self.unary()?);
+        }
+        if self.op('+') {
+            return self.unary();
+        }
+        self.power()
+    }
+    fn power(&mut self) -> std::result::Result<f64, String> {
+        let base = self.atom()?;
+        if self.op('^') {
+            let exp = self.unary()?;
+            return Ok(base.powf(exp));
+        }
+        Ok(base)
+    }
+    fn atom(&mut self) -> std::result::Result<f64, String> {
+        match self.t.get(self.i).cloned() {
+            Some(Tok::Num(n)) => {
+                self.i += 1;
+                Ok(n)
+            }
+            Some(Tok::Op('(')) => {
+                self.i += 1;
+                let v = self.sum()?;
+                if !self.op(')') {
+                    return Err("A bracket isn't closed.".into());
+                }
+                Ok(v)
+            }
+            Some(Tok::Name(n)) => {
+                self.i += 1;
+                match n.as_str() {
+                    "pi" => return Ok(std::f64::consts::PI),
+                    "e" => return Ok(std::f64::consts::E),
+                    _ => {}
+                }
+                if !self.op('(') {
+                    return Err(format!("I don't know {n}"));
+                }
+                let mut args = vec![self.sum()?];
+                while self.op(',') {
+                    args.push(self.sum()?);
+                }
+                if !self.op(')') {
+                    return Err("A bracket isn't closed.".into());
+                }
+                let x = args[0];
+                Ok(match (n.as_str(), args.len()) {
+                    ("sqrt", 1) => x.sqrt(),
+                    ("sin", 1) => x.sin(),
+                    ("cos", 1) => x.cos(),
+                    ("tan", 1) => x.tan(),
+                    ("asin", 1) => x.asin(),
+                    ("acos", 1) => x.acos(),
+                    ("atan", 1) => x.atan(),
+                    ("ln", 1) => x.ln(),
+                    ("log", 1) => x.log10(),
+                    ("log", 2) => x.log(args[1]),
+                    ("exp", 1) => x.exp(),
+                    ("abs", 1) => x.abs(),
+                    ("round", 1) => x.round(),
+                    ("round", 2) => (x * 10f64.powf(args[1])).round() / 10f64.powf(args[1]),
+                    ("floor", 1) => x.floor(),
+                    ("ceil", 1) => x.ceil(),
+                    ("min", _) => args.iter().cloned().fold(f64::INFINITY, f64::min),
+                    ("max", _) => args.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+                    _ => return Err(format!("I don't know the function {n}")),
+                })
+            }
+            _ => Err("The sum stops too soon.".into()),
+        }
+    }
+}
+
+/// 4 rather than 4.0, and no 0.30000000000000004.
+pub fn fmt_num(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        return format!("{}", n as i64);
+    }
+    let s = format!("{:.12}", n);
+    let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+    if s == "-0" {
+        "0".into()
+    } else {
+        s
+    }
+}
+
+// ---------------------------------------------------------------- dates
+
+/// Only letters, digits and the few signs dates need go to `date`.
+fn date_words(s: &str) -> std::result::Result<String, String> {
+    let t = s.trim();
+    if t.len() > 60 || !t.chars().all(|c| c.is_alphanumeric() || " :+-/,.".contains(c)) {
+        return Err("I couldn't read that date.".into());
+    }
+    Ok(if t.is_empty() { "today".into() } else { t.to_string() })
+}
+
+fn date_cmd(spec: &str, fmt: &str) -> std::result::Result<String, String> {
+    let o = Command::new("date").arg("-d").arg(spec).arg(format!("+{fmt}")).stderr(Stdio::null()).output().map_err(|e| e.to_string())?;
+    if !o.status.success() {
+        return Err(format!("I couldn't read the date \u{201c}{spec}\u{201d}."));
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+pub fn dates(what: &str, date: &str, change: &str, other: &str) -> std::result::Result<Value, String> {
+    let d = date_words(date)?;
+    match what {
+        "now" | "" => Ok(json!({ "now": date_cmd("now", "%A %-d %B %Y, %H:%M (%Z)")?, "iso": date_cmd("now", "%Y-%m-%d")? })),
+        "weekday" => Ok(json!({ "date": date_cmd(&d, "%Y-%m-%d")?, "weekday": date_cmd(&d, "%A")? })),
+        "add" => {
+            let c = date_words(change)?;
+            let spec = format!("{} {}", date_cmd(&d, "%Y-%m-%d")?, c);
+            Ok(json!({ "from": date_cmd(&d, "%Y-%m-%d")?, "change": c, "result": date_cmd(&spec, "%Y-%m-%d")?, "weekday": date_cmd(&spec, "%A")? }))
+        }
+        "between" => {
+            let o = date_words(other)?;
+            let a: i64 = date_cmd(&format!("{} 12:00", date_cmd(&d, "%Y-%m-%d")?), "%s")?.parse().map_err(|_| "bad date")?;
+            let b: i64 = date_cmd(&format!("{} 12:00", date_cmd(&o, "%Y-%m-%d")?), "%s")?.parse().map_err(|_| "bad date")?;
+            let days = (b - a) / 86_400;
+            Ok(json!({ "from": date_cmd(&d, "%Y-%m-%d")?, "to": date_cmd(&o, "%Y-%m-%d")?, "days": days, "weeks": fmt_num(days as f64 / 7.0) }))
+        }
+        _ => Err("what must be now, add, between or weekday.".into()),
+    }
+}
+
+// ---------------------------------------------------------------- the web
+
+const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) DiscoveryOS-LocalAI";
+
+fn curl_get(url: &str, secs: u32) -> std::result::Result<String, String> {
+    let o = Command::new("curl")
+        .args(["-sSL", "--compressed", "--max-time", &secs.to_string(), "--max-filesize", "8000000", "--proto", "=http,https", "-A", UA])
+        .arg(url)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !o.status.success() {
+        let e = String::from_utf8_lossy(&o.stderr);
+        return Err(if o.status.code() == Some(6) || o.status.code() == Some(7) { "Couldn't reach it. Is the computer online?".to_string() } else { format!("Couldn't open it ({})", e.trim().trim_start_matches("curl: ")) });
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+pub fn web_page(url: &str) -> std::result::Result<Value, String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("That isn't a web address.".into());
+    }
+    let html = curl_get(url, 25)?;
+    let text = if html.trim_start().starts_with('<') { crate::library::text_of(&html) } else { html };
+    let (text, more) = crate::library::clip(&text, 40_000);
+    Ok(json!({ "url": url, "text": text, "cut_short": more }))
+}
+
+fn pct(s: &str) -> String {
+    let mut o = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            o.push(b as char);
+        } else {
+            o.push_str(&format!("%{b:02X}"));
+        }
+    }
+    o
+}
+
+fn unpct(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if b[i] == b'+' { b' ' } else { b[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Results from DuckDuckGo's plain HTML page: title, address, snippet.
+pub fn parse_ddg(html: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    for part in html.split("class=\"result__a\"").skip(1).take(8) {
+        let href = part.split("href=\"").nth(1).and_then(|h| h.split('"').next()).unwrap_or("");
+        let url = match href.split("uddg=").nth(1) {
+            Some(u) => unpct(u.split('&').next().unwrap_or(u)),
+            None => href.to_string(),
+        };
+        let title = part.split_once('>').map(|(_, r)| r.split("</a>").next().unwrap_or("")).unwrap_or("");
+        let snippet = part.split("result__snippet").nth(1).and_then(|r| r.split_once('>')).map(|(_, r)| r.split("</a>").next().unwrap_or("")).unwrap_or("");
+        let clean = |s: &str| crate::library::decode(&crate::library::text_of(&format!("<body>{s}</body>"))).split_whitespace().collect::<Vec<_>>().join(" ");
+        if url.starts_with("http") {
+            out.push(json!({ "title": clean(title), "url": url, "snippet": clean(snippet) }));
+        }
+    }
+    out
+}
+
+pub fn web_search(q: &str) -> std::result::Result<Value, String> {
+    if q.is_empty() {
+        return Err("Say what to search for.".into());
+    }
+    let html = curl_get(&format!("https://html.duckduckgo.com/html/?q={}", pct(q)), 20)?;
+    let results = parse_ddg(&html);
+    if results.is_empty() {
+        return Ok(json!({ "results": [], "note": "No results came back. Try other words." }));
+    }
+    Ok(json!({ "results": results }))
+}
+
+// ---------------------------------------------------------------- code, sealed off
+
+/// Run Python with bubblewrap: no network, no home folder, nothing writable
+/// but a scratch /tmp, killed after 20 seconds.
+pub fn run_python(code: &str) -> std::result::Result<Value, String> {
+    if code.trim().is_empty() {
+        return Err("No code to run.".into());
+    }
+    let mut child = Command::new("bwrap")
+        .args([
+            "--unshare-all", "--die-with-parent", "--new-session",
+            "--ro-bind", "/usr", "/usr",
+            "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
+            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--chdir", "/tmp",
+            "--clearenv", "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin", "--setenv", "LANG", "C.UTF-8",
+            "python3", "-I", "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("couldn't start the sealed box: {e}"))?;
+    if let Some(mut i) = child.stdin.take() {
+        let _ = i.write_all(code.as_bytes());
+    }
+    let mut out = child.stdout.take();
+    let mut err = child.stderr.take();
+    let t_out = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        if let Some(o) = out.as_mut() {
+            let _ = o.take(200_000).read_to_end(&mut b);
+        }
+        b
+    });
+    let t_err = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        if let Some(e) = err.as_mut() {
+            let _ = e.take(50_000).read_to_end(&mut b);
+        }
+        b
+    });
+    let start = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        if let Ok(Some(st)) = child.try_wait() {
+            break Some(st);
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            let _ = child.kill();
+            timed_out = true;
+            break child.wait().ok();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let o = String::from_utf8_lossy(&t_out.join().unwrap_or_default()).into_owned();
+    let e = String::from_utf8_lossy(&t_err.join().unwrap_or_default()).into_owned();
+    Ok(json!({
+        "printed": crate::library::clip(&o, 12_000).0,
+        "errors": crate::library::clip(&e, 4_000).0,
+        "finished": status.map(|s| s.success()).unwrap_or(false),
+        "stopped_after_20_seconds": timed_out
+    }))
+}
+
+// ---------------------------------------------------------------- tools the person added
+
+/// A tool added in Settings: a tool server (OpenAPI, as Open WebUI uses) or
+/// a small program described in a .json file.
+pub fn extra_tools(home: &Path) -> Vec<Tool> {
+    let mut out = Vec::new();
+    for x in localai::load_prefs(home).extra_tools {
+        match x.kind.as_str() {
+            "server" => {
+                if let Some(spec) = server_spec(&x.url, &x.token) {
+                    for (name, desc, params, _) in openapi_ops(&spec) {
+                        out.push(Tool { name: format!("{}__{}", slug(&x.name), name), description: desc, params, group: "extra" });
+                    }
+                }
+            }
+            _ => {
+                if let Some(d) = command_tool(Path::new(&x.url)) {
+                    out.push(Tool { name: slug(&x.name), description: d.0, params: d.1, group: "extra" });
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn slug(s: &str) -> String {
+    let t: String = s.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let t = t.trim_matches('_').to_string();
+    if t.is_empty() {
+        "tool".into()
+    } else {
+        t.chars().take(40).collect()
+    }
+}
+
+fn server_spec(url: &str, token: &str) -> Option<Value> {
+    let base = url.trim_end_matches('/');
+    let mut c = Command::new("curl");
+    c.args(["-sS", "--max-time", "5", "--proto", "=http,https"]);
+    let cfg = if token.is_empty() { String::new() } else { format!("header = \"Authorization: Bearer {}\"\n", token.replace('"', "")) };
+    c.args(["--config", "-"]).arg(format!("{base}/openapi.json")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut ch = c.spawn().ok()?;
+    if let Some(mut i) = ch.stdin.take() {
+        let _ = i.write_all(cfg.as_bytes());
+    }
+    let o = ch.wait_with_output().ok()?;
+    serde_json::from_slice(&o.stdout).ok()
+}
+
+/// (name, description, parameters, path) for each POST operation of a tool server.
+pub fn openapi_ops(spec: &Value) -> Vec<(String, String, Value, String)> {
+    let mut out = Vec::new();
+    if let Some(paths) = spec["paths"].as_object() {
+        for (path, ops) in paths {
+            for method in ["post", "get"] {
+                let op = &ops[method];
+                if op.is_null() {
+                    continue;
+                }
+                let name = op["operationId"].as_str().map(str::to_string).unwrap_or_else(|| slug(path));
+                let desc = op["summary"].as_str().or(op["description"].as_str()).unwrap_or("").to_string();
+                let mut params = op["requestBody"]["content"]["application/json"]["schema"].clone();
+                if params.get("$ref").is_some() {
+                    let r = params["$ref"].as_str().unwrap_or("").trim_start_matches("#/").split('/').fold(spec.clone(), |v, k| v[k].clone());
+                    params = r;
+                }
+                if !params.is_object() {
+                    params = json!({ "type": "object", "properties": {} });
+                }
+                out.push((slug(&name), desc, params, format!("{method} {path}")));
+            }
+        }
+    }
+    out
+}
+
+/// A tool described in a .json file: {"description", "parameters", "command": [...]}.
+/// The model's arguments go to the program as JSON on standard input.
+fn command_tool(p: &Path) -> Option<(String, Value, Vec<String>)> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
+    let cmd: Vec<String> = v["command"].as_array()?.iter().filter_map(|c| c.as_str().map(str::to_string)).collect();
+    if cmd.is_empty() {
+        return None;
+    }
+    let params = if v["parameters"].is_object() { v["parameters"].clone() } else { json!({ "type": "object", "properties": {} }) };
+    Some((v["description"].as_str().unwrap_or("").to_string(), params, cmd))
+}
+
+fn extra_call(home: &Path, name: &str, args: &Value) -> Option<Outcome> {
+    for x in localai::load_prefs(home).extra_tools {
+        let pre = slug(&x.name);
+        if x.kind == "server" {
+            let Some(op) = name.strip_prefix(&format!("{pre}__")) else { continue };
+            let spec = server_spec(&x.url, &x.token)?;
+            let (_, _, _, route) = openapi_ops(&spec).into_iter().find(|o| o.0 == op)?;
+            let (method, path) = route.split_once(' ')?;
+            let mut c = Command::new("curl");
+            c.args(["-sS", "--max-time", "60", "--proto", "=http,https", "--config", "-"]);
+            let mut cfg = format!("url = \"{}{}\"\nheader = \"Content-Type: application/json\"\n", x.url.trim_end_matches('/'), path);
+            if method == "post" {
+                cfg.push_str(&format!("request = \"POST\"\ndata-binary = \"{}\"\n", args.to_string().replace('\\', "\\\\").replace('"', "\\\"")));
+            }
+            if !x.token.is_empty() {
+                cfg.push_str(&format!("header = \"Authorization: Bearer {}\"\n", x.token.replace('"', "")));
+            }
+            let mut ch = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+            if let Some(mut i) = ch.stdin.take() {
+                let _ = i.write_all(cfg.as_bytes());
+            }
+            let o = ch.wait_with_output().ok()?;
+            let text = String::from_utf8_lossy(&o.stdout).into_owned();
+            let result = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "result": crate::library::clip(&text, 20_000).0 }));
+            return Some(Outcome { result, words: format!("Used {}", x.name), file: None });
+        } else if pre == name {
+            let (_, _, cmd) = command_tool(Path::new(&x.url))?;
+            let dir = Path::new(&x.url).parent().map(|p| p.to_path_buf()).unwrap_or_else(|| home.to_path_buf());
+            let mut ch = Command::new(&cmd[0]).args(&cmd[1..]).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+            if let Some(mut i) = ch.stdin.take() {
+                let _ = i.write_all(args.to_string().as_bytes());
+            }
+            let start = Instant::now();
+            loop {
+                if let Ok(Some(_)) = ch.try_wait() {
+                    break;
+                }
+                if start.elapsed() > Duration::from_secs(60) {
+                    let _ = ch.kill();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let o = ch.wait_with_output().ok()?;
+            let text = String::from_utf8_lossy(&o.stdout).into_owned();
+            let result = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "result": crate::library::clip(&text, 20_000).0, "errors": crate::library::clip(&String::from_utf8_lossy(&o.stderr), 2000).0 }));
+            return Some(Outcome { result, words: format!("Used {}", x.name), file: None });
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sums() {
+        assert_eq!(fmt_num(calc("2+3*4").unwrap()), "14");
+        assert_eq!(fmt_num(calc("(2+3)*4").unwrap()), "20");
+        assert_eq!(fmt_num(calc("2^10").unwrap()), "1024");
+        assert_eq!(fmt_num(calc("2**3").unwrap()), "8");
+        assert_eq!(fmt_num(calc("-3^2").unwrap()), "-9");
+        assert_eq!(fmt_num(calc("0.1+0.2").unwrap()), "0.3");
+        assert_eq!(fmt_num(calc("sqrt(16) + abs(-2)").unwrap()), "6");
+        assert_eq!(fmt_num(calc("15% * 80").unwrap()), "12");
+        assert_eq!(fmt_num(calc("10 % 3").unwrap()), "1");
+        assert_eq!(fmt_num(calc("1,234.5 * 2").unwrap()), "2469");
+        assert_eq!(fmt_num(calc("max(1, 7, 3)").unwrap()), "7");
+        assert_eq!(fmt_num(calc("max(1,7,3)").unwrap()), "7");
+        assert_eq!(fmt_num(calc("1,000,000 / 4").unwrap()), "250000");
+        assert_eq!(fmt_num(calc("round(2.345, 2)").unwrap()), "2.35");
+        assert_eq!(fmt_num(calc("1.5e3 / 3").unwrap()), "500");
+        assert!(calc("1/0").is_err());
+        assert!(calc("2 +").is_err());
+        assert!(calc("(1").is_err());
+        assert!(calc("rm -rf").is_err());
+    }
+
+    #[test]
+    fn routing_picks_tools_from_the_words() {
+        assert!(route("What's the weather today?").contains(&"search"));
+        assert!(route("Summarize https://example.com/x").contains(&"web"));
+        assert!(route("Find my tax receipt from March").contains(&"files"));
+        assert!(route("How does a heat pump work?").contains(&"library"));
+        assert!(route("What's the median of these numbers").contains(&"code"));
+        assert!(route("hello there").is_empty());
+    }
+
+    #[test]
+    fn names_are_safe() {
+        assert_eq!(safe_name("../../etc/passwd"), "passwd.txt");
+        assert_eq!(safe_name("list.md"), "list.md");
+        assert_eq!(safe_name(".hidden"), "hidden.txt");
+        assert_eq!(safe_name(""), "file.txt");
+        assert_eq!(safe_name("a:b?.csv"), "a-b-.csv");
+    }
+
+    #[test]
+    fn dates_refuse_odd_input() {
+        assert!(date_words("today; rm -rf /").is_err());
+        assert!(date_words("$(id)").is_err());
+        assert_eq!(date_words("").unwrap(), "today");
+        if util::have("date") {
+            let v = dates("between", "2026-01-01", "", "2026-03-01").unwrap();
+            assert_eq!(v["days"], 59);
+            let v = dates("add", "2026-12-11", "+30 days", "").unwrap();
+            assert_eq!(v["result"], "2027-01-10");
+            assert_eq!(dates("weekday", "2026-12-25", "", "").unwrap()["weekday"], "Friday");
+        }
+    }
+
+    #[test]
+    fn search_results_are_read() {
+        let html = r#"<div><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1&amp;rut=x">Example <b>page</b></a>
+        <a class="result__snippet" href="x">A <b>short</b> snippet &amp; more</a></div>"#;
+        let r = parse_ddg(html);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0]["url"], "https://example.com/a?b=1");
+        assert_eq!(r[0]["title"], "Example page");
+        assert_eq!(r[0]["snippet"], "A short snippet & more");
+    }
+
+    #[test]
+    fn tool_servers_become_tools() {
+        let spec = crate::ai::openapi(true);
+        let ops = openapi_ops(&spec);
+        assert!(ops.iter().any(|o| o.0 == "read_file" && o.3 == "post /read"));
+        assert!(ops.iter().all(|o| o.2["type"] == "object"));
+    }
+
+    #[test]
+    fn sealed_python_runs_without_network_or_home() {
+        if !sandbox_ready() {
+            return;
+        }
+        let v = run_python("print(6*7)").unwrap();
+        if !v["finished"].as_bool().unwrap_or(false) && v["errors"].as_str().unwrap_or("").contains("bwrap") {
+            return; // no user namespaces where the tests run
+        }
+        assert_eq!(v["printed"].as_str().unwrap().trim(), "42");
+        let v = run_python("import os\nprint(os.path.exists(os.path.expanduser('~/.ssh')), os.listdir('/'))").unwrap();
+        assert!(v["printed"].as_str().unwrap().starts_with("False"));
+    }
+}

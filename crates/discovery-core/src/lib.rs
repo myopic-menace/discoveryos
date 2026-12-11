@@ -27,6 +27,8 @@ pub mod online;
 pub mod perms;
 pub mod layout;
 pub mod library;
+pub mod localai;
+pub mod localai_tools;
 pub mod lists;
 pub mod pkg;
 pub mod policy;

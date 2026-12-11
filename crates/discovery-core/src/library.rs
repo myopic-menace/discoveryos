@@ -1184,7 +1184,8 @@ pub fn ai_places(home: &Path) -> Vec<(PathBuf, usize)> {
 
 /// Can Local AI look things up here? Local AI, kiwix-serve and a ZIM file.
 pub fn ai_ready(zims: usize) -> bool {
-    zims > 0 && Path::new(KIWIX_SERVE).exists() && Path::new("/var/lib/discovery-ai/bin/open-webui").exists()
+    // Local AI is Ollama (5.83: its own chat app; Open WebUI only on computers set up before).
+    zims > 0 && Path::new(KIWIX_SERVE).exists() && (Path::new("/usr/bin/ollama").exists() || Path::new("/var/lib/discovery-ai/bin/open-webui").exists())
 }
 
 /// `discovery ai-library`, the person's own service: kiwix-serve on this

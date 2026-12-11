@@ -1,0 +1,1540 @@
+//! Local AI, DiscoveryOS's own chat app (build 5.83): chats, projects,
+//! memory and settings kept on this computer, the models there are (Ollama,
+//! plus Claude when a key was added), and the engine that sends a chat to a
+//! model, streams the answer back and runs the tools it asks for.
+//!
+//! Everything lives in ~/.local/share/discovery/local-ai, as plain JSON:
+//!   chats/ID.json            one chat each
+//!   projects/ID/project.json a project; its files beside it in files/
+//!   attachments/CHAT/        files and pictures dropped into a chat
+//!   made/CHAT/               files the model made (Save as a file)
+//!   memory.json, prefs.json
+
+use crate::localai_tools::{self as tools, Ctx, Tool};
+use crate::util::{self, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+pub const OLLAMA: &str = "http://127.0.0.1:11434";
+/// Most tool rounds in one answer, so a confused model can't loop for ever.
+const MAX_ROUNDS: usize = 10;
+
+// ---------------------------------------------------------------- where things live
+
+pub fn data_dir(home: &Path) -> PathBuf {
+    home.join(".local/share/discovery/local-ai")
+}
+fn chats_dir(home: &Path) -> PathBuf {
+    data_dir(home).join("chats")
+}
+fn projects_dir(home: &Path) -> PathBuf {
+    data_dir(home).join("projects")
+}
+pub fn attachments_dir(home: &Path, chat: &str) -> PathBuf {
+    data_dir(home).join("attachments").join(safe_id(chat))
+}
+pub fn outputs_dir(home: &Path, chat: &str) -> PathBuf {
+    data_dir(home).join("made").join(safe_id(chat))
+}
+
+/// Ids are made here, but a file could be edited by hand: never let one climb out.
+fn safe_id(id: &str) -> String {
+    let s: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(64).collect();
+    if s.is_empty() {
+        "x".into()
+    } else {
+        s
+    }
+}
+
+pub fn new_id(prefix: &str) -> String {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    format!("{prefix}{}-{}-{}", util::now_unix(), std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed))
+}
+
+fn save_json<T: Serialize>(path: &Path, v: &T) -> Result<()> {
+    if let Some(d) = path.parent() {
+        fs::create_dir_all(d)?;
+    }
+    util::write_atomic(path, serde_json::to_string_pretty(v)?.as_bytes(), 0o600)
+}
+
+fn load_json<T: for<'a> Deserialize<'a>>(path: &Path) -> Option<T> {
+    serde_json::from_str(&util::read_opt(path)?).ok()
+}
+
+// ---------------------------------------------------------------- chats
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub image: bool,
+}
+
+/// A tool the model used, in plain words.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ToolNote {
+    pub name: String,
+    pub words: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Msg {
+    pub user: bool,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ToolNote>,
+    /// Files the model made for this answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Which model wrote it ("Qwen4 35B").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thinking: String,
+    /// Something went wrong, in plain words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    #[serde(default)]
+    pub stopped: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Chat {
+    pub id: String,
+    pub title: String,
+    /// The project it belongs to ("" for none).
+    #[serde(default)]
+    pub project: String,
+    #[serde(default)]
+    pub model: String,
+    /// 0 quick, 1 normal, 2 think hard.
+    #[serde(default = "one")]
+    pub effort: u8,
+    #[serde(default)]
+    pub created: i64,
+    #[serde(default)]
+    pub updated: i64,
+    #[serde(default)]
+    pub msgs: Vec<Msg>,
+    /// Pinned chats stay at the top of the list.
+    #[serde(default)]
+    pub pinned: bool,
+    /// A long chat carries on from a summary of its start (made by itself
+    /// when the model's memory would overflow): the summary, and how many
+    /// of the first messages it stands for.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    #[serde(default)]
+    pub summary_upto: usize,
+    /// A temporary chat is never written down.
+    #[serde(skip)]
+    pub temporary: bool,
+}
+
+fn one() -> u8 {
+    1
+}
+
+impl Chat {
+    pub fn new(project: &str, model: &str, effort: u8) -> Chat {
+        let now = util::now_unix();
+        Chat { id: new_id("c"), project: project.to_string(), model: model.to_string(), effort, created: now, updated: now, ..Default::default() }
+    }
+}
+
+/// A title from the first question, without asking a model (instant, free).
+pub fn title_for(text: &str) -> String {
+    let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("New chat");
+    let words: Vec<&str> = first.split_whitespace().collect();
+    let mut t = String::new();
+    for w in words {
+        if t.chars().count() + w.chars().count() > 44 {
+            t.push('\u{2026}');
+            break;
+        }
+        if !t.is_empty() {
+            t.push(' ');
+        }
+        t.push_str(w);
+    }
+    let t = t.trim_end_matches(['?', '.', '!', ',', ':']).to_string();
+    let mut c = t.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => "New chat".into(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatInfo {
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    pub updated: i64,
+    pub pinned: bool,
+}
+
+pub fn save_chat(home: &Path, c: &Chat) -> Result<()> {
+    if c.temporary || c.msgs.is_empty() {
+        return Ok(());
+    }
+    save_json(&chats_dir(home).join(format!("{}.json", safe_id(&c.id))), c)
+}
+
+pub fn load_chat(home: &Path, id: &str) -> Option<Chat> {
+    load_json(&chats_dir(home).join(format!("{}.json", safe_id(id))))
+}
+
+pub fn delete_chat(home: &Path, id: &str) {
+    let _ = fs::remove_file(chats_dir(home).join(format!("{}.json", safe_id(id))));
+    let _ = fs::remove_dir_all(attachments_dir(home, id));
+    let _ = fs::remove_dir_all(outputs_dir(home, id));
+}
+
+/// Every chat, newest first.
+pub fn list_chats(home: &Path) -> Vec<ChatInfo> {
+    let mut out: Vec<ChatInfo> = fs::read_dir(chats_dir(home))
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.path().extension().map(|x| x == "json").unwrap_or(false))
+                .filter_map(|e| load_json::<Chat>(&e.path()))
+                .map(|c| ChatInfo { id: c.id, title: c.title, project: c.project, updated: c.updated, pinned: c.pinned })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated.cmp(&a.updated)).then(b.id.cmp(&a.id)));
+    out
+}
+
+/// Chats outside projects older than the person's limit go (0 = keep them all).
+pub fn tidy_old(home: &Path, keep_days: u32) {
+    if keep_days == 0 {
+        return;
+    }
+    let cut = util::now_unix() - keep_days as i64 * 86_400;
+    for c in list_chats(home) {
+        if c.project.is_empty() && !c.pinned && c.updated < cut {
+            delete_chat(home, &c.id);
+        }
+    }
+}
+
+/// Chats whose title or words hold every word asked for, with a bit of
+/// text around the first match.
+pub fn search(home: &Path, query: &str) -> Vec<(ChatInfo, String)> {
+    let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_string).collect();
+    let mut out = Vec::new();
+    for info in list_chats(home) {
+        let Some(c) = load_chat(home, &info.id) else { continue };
+        let all = format!("{}\n{}", c.title, c.msgs.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n"));
+        let low = all.to_lowercase();
+        if words.is_empty() || words.iter().all(|w| low.contains(w.as_str())) {
+            let snip = words
+                .first()
+                .and_then(|w| low.find(w.as_str()))
+                .map(|i| {
+                    // `low` and `all` can differ in length for a few letters; stay on safe ground.
+                    let start = all.char_indices().map(|(b, _)| b).filter(|&b| b <= i.saturating_sub(40)).last().unwrap_or(0);
+                    let s: String = all[start.min(all.len())..].chars().take(110).collect();
+                    s.split_whitespace().collect::<Vec<_>>().join(" ")
+                })
+                .unwrap_or_default();
+            out.push((info, snip));
+        }
+    }
+    out
+}
+
+/// A chat as Markdown, for Export.
+pub fn chat_markdown(c: &Chat) -> String {
+    let mut s = format!("# {}\n\n", if c.title.is_empty() { "Chat" } else { &c.title });
+    s.push_str(&format!("_{}_\n\n", util::fmt_time(c.created, "%-d %B %Y, %H:%M", true)));
+    for m in &c.msgs {
+        if m.user {
+            s.push_str("## You\n\n");
+        } else {
+            s.push_str(&format!("## {}\n\n", if m.by.is_empty() { "Local AI" } else { &m.by }));
+        }
+        s.push_str(m.text.trim());
+        s.push_str("\n\n");
+        for a in &m.attachments {
+            s.push_str(&format!("- Attached: {}\n", a.name));
+        }
+        for f in &m.files {
+            s.push_str(&format!("- Made: {}\n", Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        }
+        if !m.attachments.is_empty() || !m.files.is_empty() {
+            s.push('\n');
+        }
+    }
+    s
+}
+
+// ---------------------------------------------------------------- projects
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    /// Which of the palette's colours its dot has.
+    #[serde(default)]
+    pub color: u8,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub created: i64,
+}
+
+pub fn list_projects(home: &Path) -> Vec<Project> {
+    let mut out: Vec<Project> = fs::read_dir(projects_dir(home)).map(|rd| rd.flatten().filter_map(|e| load_json::<Project>(&e.path().join("project.json"))).collect()).unwrap_or_default();
+    out.sort_by(|a, b| a.created.cmp(&b.created).then(a.name.cmp(&b.name)));
+    out
+}
+
+pub fn save_project(home: &Path, p: &Project) -> Result<()> {
+    save_json(&projects_dir(home).join(safe_id(&p.id)).join("project.json"), p)
+}
+
+pub fn new_project(home: &Path, name: &str) -> Result<Project> {
+    let n = list_projects(home).len();
+    let p = Project { id: new_id("p"), name: name.trim().to_string(), color: (n % 6) as u8, instructions: String::new(), created: util::now_unix() };
+    save_project(home, &p)?;
+    Ok(p)
+}
+
+/// Delete a project and its files; its chats stay, outside any project.
+pub fn delete_project(home: &Path, id: &str) {
+    for c in list_chats(home).into_iter().filter(|c| c.project == id) {
+        if let Some(mut chat) = load_chat(home, &c.id) {
+            chat.project.clear();
+            let _ = save_chat(home, &chat);
+        }
+    }
+    let _ = fs::remove_dir_all(projects_dir(home).join(safe_id(id)));
+}
+
+fn project_files_dir(home: &Path, id: &str) -> PathBuf {
+    projects_dir(home).join(safe_id(id)).join("files")
+}
+
+pub fn project_files(home: &Path, id: &str) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = fs::read_dir(project_files_dir(home, id)).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect()).unwrap_or_default();
+    v.sort();
+    v
+}
+
+pub fn add_project_file(home: &Path, id: &str, src: &Path) -> Result<PathBuf> {
+    let dir = project_files_dir(home, id);
+    fs::create_dir_all(&dir)?;
+    let name = tools::safe_name(&src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let dst = tools::unique(&dir.join(name));
+    fs::copy(src, &dst)?;
+    Ok(dst)
+}
+
+pub fn remove_project_file(home: &Path, id: &str, name: &str) {
+    let p = project_files_dir(home, id).join(tools::safe_name(name));
+    let _ = fs::remove_file(p);
+}
+
+/// Project as Markdown files in a folder: its instructions and each chat.
+pub fn export_project(home: &Path, p: &Project, to: &Path) -> Result<usize> {
+    let dir = tools::unique(&to.join(tools::safe_name(&format!("{}.dir", p.name)).trim_end_matches(".dir")));
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("Instructions.md"), format!("# {}\n\n{}\n", p.name, p.instructions))?;
+    let mut n = 0;
+    for c in list_chats(home).into_iter().filter(|c| c.project == p.id) {
+        if let Some(chat) = load_chat(home, &c.id) {
+            let f = tools::unique(&dir.join(format!("{}.md", tools::safe_name(&format!("{}.x", chat.title)).trim_end_matches(".x"))));
+            fs::write(f, chat_markdown(&chat))?;
+            n += 1;
+        }
+    }
+    for f in project_files(home, &p.id) {
+        let _ = fs::copy(&f, dir.join(f.file_name().unwrap_or_default()));
+    }
+    Ok(n)
+}
+
+// ---------------------------------------------------------------- memory
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub text: String,
+    #[serde(default)]
+    pub when: i64,
+}
+
+pub fn memory(home: &Path) -> Vec<Note> {
+    load_json(&data_dir(home).join("memory.json")).unwrap_or_default()
+}
+
+pub fn save_memory(home: &Path, notes: &[Note]) -> Result<()> {
+    save_json(&data_dir(home).join("memory.json"), &notes)
+}
+
+pub fn remember(home: &Path, text: &str) -> Result<()> {
+    let mut m = memory(home);
+    let t: String = text.trim().chars().take(300).collect();
+    if m.iter().any(|n| n.text.eq_ignore_ascii_case(&t)) {
+        return Ok(());
+    }
+    m.push(Note { text: t, when: util::now_unix() });
+    // A few dozen notes at most: the oldest go first.
+    while m.len() > 40 {
+        m.remove(0);
+    }
+    save_memory(home, &m)
+}
+
+// ---------------------------------------------------------------- settings
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtraTool {
+    pub name: String,
+    /// "server" (a tool server's address) or "file" (a .json tool file).
+    pub kind: String,
+    pub url: String,
+    #[serde(default)]
+    pub token: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Prefs {
+    /// Model for new chats ("" = the best one this computer has).
+    #[serde(default)]
+    pub default_model: String,
+    #[serde(default = "one")]
+    pub default_effort: u8,
+    /// A sentence or two about the person and how they like answers.
+    #[serde(default)]
+    pub about: String,
+    /// The voice replies are read in, and how fast (part 2).
+    #[serde(default)]
+    pub voice: String,
+    #[serde(default = "normal_speed")]
+    pub speed: f32,
+    #[serde(default)]
+    pub read_aloud: bool,
+    /// Chats outside projects are deleted after this many days (0 = never).
+    #[serde(default = "year")]
+    pub keep_days: u32,
+    /// Nothing in the app touches the internet (Claude models hide too).
+    #[serde(default)]
+    pub offline: bool,
+    #[serde(default)]
+    pub extra_tools: Vec<ExtraTool>,
+    /// The Super + Shift + A shortcut was added once (removing it in COSMIC Settings sticks).
+    #[serde(default)]
+    pub shortcut_added: bool,
+    /// How big text is in the window (1.0 = normal).
+    #[serde(default = "normal_speed")]
+    pub text_scale: f32,
+}
+
+fn normal_speed() -> f32 {
+    1.0
+}
+fn year() -> u32 {
+    365
+}
+
+impl Default for Prefs {
+    fn default() -> Prefs {
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0 }
+    }
+}
+
+pub fn load_prefs(home: &Path) -> Prefs {
+    load_json(&data_dir(home).join("prefs.json")).unwrap_or_default()
+}
+
+pub fn save_prefs(home: &Path, p: &Prefs) -> Result<()> {
+    save_json(&data_dir(home).join("prefs.json"), p)
+}
+
+// ---------------------------------------------------------------- files dropped in
+
+const IMAGE_EXT: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+
+pub fn is_image(p: &Path) -> bool {
+    p.extension().map(|e| IMAGE_EXT.contains(&e.to_string_lossy().to_lowercase().as_str())).unwrap_or(false)
+}
+
+/// Copy a dropped file into the chat's folder, so the chat keeps working
+/// after the original is moved or deleted.
+pub fn attach(home: &Path, chat: &str, src: &Path) -> Result<Attachment> {
+    let meta = fs::metadata(src)?;
+    if meta.len() > 50 << 20 {
+        crate::bail!("{} is over 50 MB, too big to add to a chat.", src.display());
+    }
+    let dir = attachments_dir(home, chat);
+    fs::create_dir_all(&dir)?;
+    let name = tools::safe_name(&src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let dst = tools::unique(&dir.join(&name));
+    fs::copy(src, &dst)?;
+    Ok(Attachment { name, path: dst.display().to_string(), image: is_image(&dst) })
+}
+
+/// The text of a file for a model: text files as they are, PDFs and office
+/// files through the converters that are installed. None for anything else.
+pub fn file_text(p: &Path) -> Option<String> {
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "pdf" if util::have("pdftotext") => {
+            let o = Command::new("pdftotext").args(["-layout", "-q"]).arg(p).arg("-").output().ok()?;
+            let t = String::from_utf8_lossy(&o.stdout).into_owned();
+            (!t.trim().is_empty()).then_some(t)
+        }
+        "docx" | "odt" | "doc" | "rtf" | "xlsx" | "ods" | "pptx" | "odp" => {
+            let office = ["soffice", "libreoffice", "collabora-office"].into_iter().find(|o| util::have(o))?;
+            let to = if matches!(ext.as_str(), "xlsx" | "ods") { "csv" } else { "txt:Text" };
+            let tmp = std::env::temp_dir().join(format!("discovery-localai-read-{}-{}", std::process::id(), util::now_unix()));
+            fs::create_dir_all(&tmp).ok()?;
+            let ok = Command::new(office).args(["--headless", "--convert-to", to, "--outdir"]).arg(&tmp).arg(p).stdout(Stdio::null()).stderr(Stdio::null()).status().ok()?.success();
+            let out = fs::read_dir(&tmp).ok()?.flatten().next().map(|e| e.path());
+            let t = if ok { out.and_then(|o| fs::read_to_string(o).ok()) } else { None };
+            let _ = fs::remove_dir_all(&tmp);
+            t
+        }
+        _ => {
+            let b = fs::read(p).ok()?;
+            if b.len() > 4 << 20 || b.iter().take(8000).any(|&c| c == 0) {
+                return None;
+            }
+            Some(String::from_utf8_lossy(&b).into_owned())
+        }
+    }
+}
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+fn media_type(p: &Path) -> &'static str {
+    match p.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
+        Some("png") => "image/png",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ => "image/jpeg",
+    }
+}
+
+// ---------------------------------------------------------------- models
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Model {
+    /// "qwen4:35b", or "claude-sonnet-5-5".
+    pub id: String,
+    pub name: String,
+    /// "35B", "online".
+    pub size: String,
+    pub online: bool,
+    pub think: bool,
+    pub tools: bool,
+    pub vision: bool,
+    pub bytes: u64,
+}
+
+impl Model {
+    /// One line on what it is good at, for the picker.
+    pub fn about(&self) -> String {
+        if self.online {
+            return "Uses the internet and your Claude key".into();
+        }
+        let mut can = Vec::new();
+        if self.think {
+            can.push("thinks");
+        }
+        if self.tools {
+            can.push("uses tools");
+        }
+        if self.vision {
+            can.push("sees pictures");
+        }
+        let speed = match self.bytes >> 30 {
+            0..=4 => "Quick",
+            5..=14 => "Balanced",
+            _ => "Most capable",
+        };
+        if can.is_empty() {
+            format!("{speed}, chat only")
+        } else {
+            format!("{speed}, {}", can.join(", "))
+        }
+    }
+    pub fn label(&self) -> String {
+        if self.size.is_empty() || self.online {
+            self.name.clone()
+        } else {
+            format!("{} {}", self.name, self.size)
+        }
+    }
+}
+
+/// "qwen4:35b-a3b-q4_K_M" -> ("Qwen4", "35B").
+pub fn friendly(id: &str, param_size: &str) -> (String, String) {
+    let (base, tag) = id.split_once(':').unwrap_or((id, ""));
+    let base = base.rsplit('/').next().unwrap_or(base);
+    let name: String = base
+        .split(['-', '_'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            match c.next() {
+                Some(f) if w.chars().all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || x == '.') => f.to_uppercase().collect::<String>() + c.as_str(),
+                Some(f) => f.to_string() + c.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut size = param_size.trim().to_uppercase();
+    if size.is_empty() {
+        size = tag.split('-').next().unwrap_or("").to_uppercase();
+        if size == "LATEST" {
+            size.clear();
+        }
+    }
+    // "35.0B" reads better as "35B".
+    if let Some(n) = size.strip_suffix('B').and_then(|n| n.parse::<f64>().ok()) {
+        size = format!("{}B", tools::fmt_num((n * 10.0).round() / 10.0));
+    }
+    (name, size)
+}
+
+fn ollama_get(path: &str) -> Option<Value> {
+    let o = Command::new("curl").args(["-sS", "--max-time", "4", &format!("{OLLAMA}{path}")]).stderr(Stdio::null()).output().ok()?;
+    o.status.success().then(|| serde_json::from_slice(&o.stdout).ok()).flatten()
+}
+
+fn ollama_show(id: &str) -> Value {
+    let body = json!({ "model": id }).to_string();
+    Command::new("curl")
+        .args(["-sS", "--max-time", "5", "-H", "content-type: application/json", "-d", &body, &format!("{OLLAMA}/api/show")])
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .and_then(|o| serde_json::from_slice(&o.stdout).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// Is Ollama answering at all?
+pub fn ollama_up() -> bool {
+    ollama_get("/api/version").is_some()
+}
+
+/// The models there are: this computer's (biggest first), then Claude's
+/// when a key was added and the app may go online.
+pub fn models(home: &Path, prefs: &Prefs) -> Vec<Model> {
+    let mut out = Vec::new();
+    if let Some(v) = ollama_get("/api/tags") {
+        for m in v["models"].as_array().cloned().unwrap_or_default() {
+            let id = m["name"].as_str().unwrap_or("").to_string();
+            if id.is_empty() || id.contains("embed") {
+                continue;
+            }
+            let show = ollama_show(&id);
+            let caps: Vec<String> = show["capabilities"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            if !caps.is_empty() && !caps.iter().any(|c| c == "completion") {
+                continue; // embedding-only and the like
+            }
+            let (name, size) = friendly(&id, m["details"]["parameter_size"].as_str().unwrap_or(""));
+            out.push(Model { id, name, size, online: false, think: caps.iter().any(|c| c == "thinking"), tools: caps.iter().any(|c| c == "tools"), vision: caps.iter().any(|c| c == "vision"), bytes: m["size"].as_u64().unwrap_or(0) });
+        }
+    }
+    out.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    if !prefs.offline && crate::claude::has_key(home) {
+        let s = crate::claude::Settings::load(home);
+        for (id, name) in s.claude_models() {
+            out.push(Model { id, name, size: "online".into(), online: true, think: true, tools: true, vision: true, bytes: 0 });
+        }
+    }
+    out
+}
+
+/// The model a new chat starts with: the person's pick if it is there, else
+/// the most capable local one that uses tools and fits in the graphics
+/// card's memory (or in half the computer's memory without one).
+pub fn default_model(models: &[Model], prefs: &Prefs, room: u64) -> Option<Model> {
+    if let Some(m) = models.iter().find(|m| m.id == prefs.default_model) {
+        return Some(m.clone());
+    }
+    let local: Vec<&Model> = models.iter().filter(|m| !m.online).collect();
+    let fits = |m: &&&Model| room == 0 || m.bytes <= room;
+    local.iter().filter(fits).find(|m| m.tools).or_else(|| local.iter().filter(fits).next()).or_else(|| local.last()).map(|m| (*m).clone()).or_else(|| models.first().cloned())
+}
+
+/// Is this a question for the bigger, slower model? Long or careful
+/// questions, code, plans and comparisons are; a quick fact or a chat isn't.
+pub fn looks_hard(text: &str, effort: u8) -> bool {
+    if effort == 2 {
+        return true;
+    }
+    if effort == 0 {
+        return false;
+    }
+    let t = text.to_lowercase();
+    let words = t.split_whitespace().count();
+    words > 80
+        || t.contains("```")
+        || ["why ", "explain", "prove", "plan ", "analy", "compare", "debug", "code", "program", "script", "step by step", "strategy", "essay", "write a", "draft", "review", "pros and cons", "difference between", "calculate", "summar", "translate"].iter().any(|k| t.contains(k))
+}
+
+/// Auto: the quick model for quick questions and the most capable one for
+/// hard ones (local models only, so Auto never spends money). A question
+/// with a picture goes to a model that can see.
+pub fn auto_pick(models: &[Model], text: &str, effort: u8, pictures: bool, room: u64) -> Option<Model> {
+    let mut local: Vec<&Model> = models.iter().filter(|m| !m.online && (room == 0 || m.bytes <= room)).collect();
+    if local.is_empty() {
+        local = models.iter().filter(|m| !m.online).collect();
+    }
+    if pictures && local.iter().any(|m| m.vision) {
+        local.retain(|m| m.vision);
+    }
+    // Biggest first already; prefer ones that use tools.
+    let tooled: Vec<&Model> = local.iter().copied().filter(|m| m.tools).collect();
+    let pool = if tooled.is_empty() { local } else { tooled };
+    let pick = if looks_hard(text, effort) { pool.first() } else { pool.last() };
+    pick.map(|m| (*m).clone()).or_else(|| models.first().cloned())
+}
+
+/// Room for a model: the graphics card's memory, else half the computer's.
+pub fn model_room() -> u64 {
+    let vram = crate::setup::max_vram(Path::new("/sys/class/drm"));
+    if vram > 2 << 30 {
+        return vram;
+    }
+    let ram = fs::read_to_string("/proc/meminfo").ok().and_then(|m| m.lines().find(|l| l.starts_with("MemTotal:")).and_then(|l| l.split_whitespace().nth(1)).and_then(|k| k.parse::<u64>().ok())).unwrap_or(0) * 1024;
+    ram / 2
+}
+
+/// The biggest model this computer can run at all, partly on the graphics
+/// card and partly in memory (slower, but fine for a hard question, and the
+/// way most big "A3B"-style models run at home).
+pub fn run_room() -> u64 {
+    let vram = crate::setup::max_vram(Path::new("/sys/class/drm"));
+    let ram = fs::read_to_string("/proc/meminfo").ok().and_then(|m| m.lines().find(|l| l.starts_with("MemTotal:")).and_then(|l| l.split_whitespace().nth(1)).and_then(|k| k.parse::<u64>().ok())).unwrap_or(0) * 1024;
+    let vram = if vram > 2 << 30 { vram } else { 0 };
+    vram + ram / 10 * 7
+}
+
+/// A model one can download, from the shipped list.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Offer {
+    pub id: String,
+    pub name: String,
+    pub gb: f64,
+    pub about: String,
+}
+
+pub const OFFERS: &str = "/usr/share/discovery/local-ai-models.json";
+
+pub fn offers() -> Vec<Offer> {
+    load_json::<Vec<Offer>>(Path::new(OFFERS)).unwrap_or_default()
+}
+
+/// Download a model, reporting (done bytes, total bytes) as it goes.
+pub fn pull(id: &str, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> std::result::Result<(), String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || ":._-/".contains(c)) {
+        return Err("That isn't a model name.".into());
+    }
+    let body = json!({ "model": id, "stream": true });
+    let mut err = None;
+    let r = stream_lines(&format!("{OLLAMA}/api/pull"), &[], &body, stop, &mut |line| {
+        let v: Value = serde_json::from_str(line).unwrap_or(Value::Null);
+        if let Some(e) = v["error"].as_str() {
+            err = Some(e.to_string());
+        }
+        if let (Some(c), Some(t)) = (v["completed"].as_u64(), v["total"].as_u64()) {
+            progress(c, t);
+        }
+    });
+    if let Some(e) = err {
+        return Err(if e.contains("file does not exist") { format!("There's no model called {id}.") } else { e });
+    }
+    r.map(|_| ())
+}
+
+// ---------------------------------------------------------------- the engine
+
+/// What the engine tells the window as an answer comes in.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Text(String),
+    Thinking(String),
+    Tool(ToolNote),
+    File(String),
+    /// The model ran out of room for this answer: offer Continue.
+    CutShort,
+    /// The start of the chat was summed up to make room: (summary, messages it covers).
+    Summary(String, usize),
+    /// The answer is finished; Some(words) if it went wrong.
+    Done(Option<String>),
+}
+
+pub struct Request {
+    pub home: PathBuf,
+    pub chat: Chat,
+    pub model: Model,
+    /// Carry on the last answer, which was cut short.
+    pub carry_on: bool,
+}
+
+/// The instructions every chat starts with.
+pub fn system_prompt(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, project: Option<&Project>) -> String {
+    let now = Command::new("date").arg("+%A %-d %B %Y, %H:%M").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let mut s = format!(
+        "You are Local AI, a helpful assistant in DiscoveryOS{}. It is {now}.\n\
+         Answer plainly and warmly, as briefly as the question allows. Use Markdown: short paragraphs, lists when they help, code in fenced blocks with the language named.\n\
+         Use your tools whenever they make the answer more right: calculate for any arithmetic, dates for anything about days, save_file when the person wants a file. Don't mention tools by name. If a tool fails, say so plainly and carry on as best you can.\n\
+         When you answer from the offline library, a web page or a search, end with a short Sources list of the pages you used, as Markdown links.\n\
+         Never claim you did something you didn't.",
+        if model.online { "" } else { ", running on the person's own computer, so the chat stays private" }
+    );
+    if chat.effort == 2 {
+        s.push_str("\nThis question deserves care: think it through, check your working and give a complete answer.");
+    } else if chat.effort == 0 {
+        s.push_str("\nKeep it short and quick.");
+    }
+    if !prefs.about.trim().is_empty() {
+        s.push_str(&format!("\n\nAbout the person and how they like answers:\n{}", prefs.about.trim()));
+    }
+    let notes = if chat.temporary { Vec::new() } else { memory(home) };
+    if chat.temporary {
+        s.push_str("\n\nThis is a private chat: nothing in it is saved or remembered.");
+    }
+    if !notes.is_empty() {
+        s.push_str("\n\nThings you remember about the person (from earlier chats):");
+        for n in &notes {
+            s.push_str(&format!("\n- {}", n.text));
+        }
+    }
+    if let Some(p) = project {
+        s.push_str(&format!("\n\nThis chat is in the project \u{201c}{}\u{201d}.", p.name));
+        if !p.instructions.trim().is_empty() {
+            s.push_str(&format!(" Its instructions:\n{}", p.instructions.trim()));
+        }
+        let files = project_files(home, &p.id);
+        if !files.is_empty() {
+            // Small files go in whole; the rest are named, for read_project_file.
+            let mut budget = 24_000usize;
+            s.push_str("\n\nProject files:");
+            for f in files {
+                let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                match file_text(&f) {
+                    Some(t) if t.len() <= budget => {
+                        budget -= t.len();
+                        s.push_str(&format!("\n\n--- {name} ---\n{}", t.trim()));
+                    }
+                    Some(_) => s.push_str(&format!("\n- {name} (long: read it with read_project_file)")),
+                    None if is_image(&f) => s.push_str(&format!("\n- {name} (a picture)")),
+                    None => s.push_str(&format!("\n- {name}")),
+                }
+            }
+        }
+    }
+    s
+}
+
+/// The text a user turn carries, with dropped text files added in.
+fn user_text(m: &Msg) -> String {
+    let mut t = m.text.clone();
+    for a in m.attachments.iter().filter(|a| !a.image) {
+        match file_text(Path::new(&a.path)) {
+            Some(x) => {
+                let (x, cut) = crate::library::clip(&x, 60_000);
+                t.push_str(&format!("\n\n--- {} ---\n{}{}", a.name, x, if cut { "\n(cut short)" } else { "" }));
+            }
+            None => t.push_str(&format!("\n\n(Attached {}, which can't be read as text.)", a.name)),
+        }
+    }
+    t
+}
+
+fn images_of(m: &Msg) -> Vec<(String, &'static str)> {
+    m.attachments.iter().filter(|a| a.image).filter_map(|a| fs::read(&a.path).ok().map(|b| (base64(&b), media_type(Path::new(&a.path))))).collect()
+}
+
+/// Answer the last question in the chat, sending events as it goes.
+pub fn run(req: &Request, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) {
+    let prefs = load_prefs(&req.home);
+    let project = list_projects(&req.home).into_iter().find(|p| p.id == req.chat.project);
+    let system = system_prompt(&req.home, &req.chat, &req.model, &prefs, project.as_ref());
+    let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary };
+    let last_user = req.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
+    let mut wanted: Vec<&'static str> = tools::route(&last_user);
+    let library_ready = req.model.tools && std::path::Path::new(crate::library::KIWIX_SERVE).exists() && !crate::library::books().is_empty();
+    let result = if req.model.online { run_claude(req, &system, &ctx, library_ready, &mut wanted, stop, emit) } else { run_ollama(req, &system, &ctx, library_ready, &mut wanted, stop, emit) };
+    match result {
+        Ok(()) => emit(Event::Done(None)),
+        Err(e) if stop.load(Ordering::Relaxed) => {
+            let _ = e;
+            emit(Event::Done(None))
+        }
+        Err(e) => emit(Event::Done(Some(e))),
+    }
+}
+
+/// About how many tokens some text takes (four letters a token is close enough).
+pub fn tokens_of(s: &str) -> usize {
+    s.len() / 4 + 1
+}
+
+/// How many tokens the model can keep in mind at once.
+fn room_for(m: &Model) -> usize {
+    if m.online {
+        180_000
+    } else {
+        crate::library::ollama_context() as usize
+    }
+}
+
+/// Which messages to send, and the summary that stands for the ones before.
+/// When the chat would fill more than 60% of the model's memory, the start
+/// is summed up by the model itself, quietly, and the chat carries on from
+/// there (Ev, 2026-12-11: "should be automatic"). The summary is kept, so
+/// it is made once, not on every question.
+pub fn make_room(req: &Request, system: &str, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, usize) {
+    let c = &req.chat;
+    let mut from = c.summary_upto.min(c.msgs.len());
+    let mut summary = if from > 0 { c.summary.clone() } else { String::new() };
+    let budget = room_for(&req.model) * 6 / 10;
+    let size = |from: usize, summary: &str| tokens_of(system) + tokens_of(summary) + c.msgs[from..].iter().map(|m| tokens_of(&user_text(m)) + 300 * m.attachments.iter().filter(|a| a.image).count()).sum::<usize>();
+    if size(from, &summary) <= budget || c.msgs.len() < 4 {
+        return (summary, from);
+    }
+    // Keep the newest messages that fit in half the room; sum up the rest.
+    let mut keep = c.msgs.len() - 1;
+    let mut used = tokens_of(&user_text(&c.msgs[keep]));
+    while keep > from + 1 && used + tokens_of(&user_text(&c.msgs[keep - 1])) < budget / 2 {
+        keep -= 1;
+        used += tokens_of(&user_text(&c.msgs[keep]));
+    }
+    // Start the kept part with a question.
+    while keep < c.msgs.len() - 1 && !c.msgs[keep].user {
+        keep += 1;
+    }
+    if keep <= from {
+        return (summary, from);
+    }
+    let mut old = String::new();
+    if !summary.is_empty() {
+        old.push_str(&format!("Earlier summary: {summary}\n\n"));
+    }
+    for m in &c.msgs[from..keep] {
+        let (t, _) = crate::library::clip(&m.text, 6000);
+        old.push_str(&format!("{}: {}\n\n", if m.user { "Person" } else { "Assistant" }, t));
+    }
+    let (old, _) = crate::library::clip(&old, budget * 3);
+    let ask = format!("Sum up this conversation so far in under 250 words, keeping every fact, decision, name, number and open question that later answers may need. Write it as plain notes.\n\n{old}");
+    if let Ok(s) = quick_answer(req, &ask, stop) {
+        summary = s;
+        from = keep;
+        emit(Event::Summary(summary.clone(), from));
+    }
+    (summary, from)
+}
+
+/// One answer, not streamed and without tools (for the summary).
+fn quick_answer(req: &Request, ask: &str, stop: &AtomicBool) -> std::result::Result<String, String> {
+    let mut out = String::new();
+    if req.model.online {
+        let key = crate::claude::key(&req.home).ok_or("no key")?;
+        let headers = vec![format!("x-api-key: {key}"), format!("anthropic-version: {}", crate::claude::API_VERSION), "content-type: application/json".to_string()];
+        let body = json!({ "model": req.model.id, "max_tokens": 1500, "messages": [{ "role": "user", "content": ask }], "stream": true });
+        stream_lines(crate::claude::API, &headers, &body, stop, &mut |l| {
+            if let Some(v) = l.strip_prefix("data: ").and_then(|d| serde_json::from_str::<Value>(d).ok()) {
+                out.push_str(v["delta"]["text"].as_str().unwrap_or(""));
+            }
+        })?;
+    } else {
+        let mut body = json!({ "model": req.model.id, "messages": [{ "role": "user", "content": ask }], "stream": true });
+        if req.model.think {
+            body["think"] = json!(false);
+        }
+        stream_lines(&format!("{OLLAMA}/api/chat"), &[], &body, stop, &mut |l| {
+            if let Ok(v) = serde_json::from_str::<Value>(l) {
+                out.push_str(v["message"]["content"].as_str().unwrap_or(""));
+            }
+        })?;
+    }
+    let t = match out.rfind("</think>") {
+        Some(i) => out[i + 8..].trim().to_string(),
+        None => out.trim().to_string(),
+    };
+    if t.is_empty() {
+        Err("empty".into())
+    } else {
+        Ok(t)
+    }
+}
+
+fn tool_defs_ollama(t: &[Tool]) -> Value {
+    Value::Array(t.iter().map(|x| json!({ "type": "function", "function": { "name": x.name, "description": x.description, "parameters": x.params } })).collect())
+}
+
+fn tool_defs_claude(t: &[Tool]) -> Value {
+    Value::Array(t.iter().map(|x| json!({ "name": x.name, "description": x.description, "input_schema": x.params })).collect())
+}
+
+/// Add the groups a more_tools call asked for.
+fn widen(wanted: &mut Vec<&'static str>, args: &Value) {
+    for g in args["groups"].as_array().cloned().unwrap_or_default() {
+        if let Some(k) = tools::GROUPS.iter().map(|g| g.0).find(|k| Some(*k) == g.as_str()) {
+            if !wanted.contains(&k) {
+                wanted.push(k);
+            }
+        }
+    }
+}
+
+fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>, emit: &mut dyn FnMut(Event)) -> Value {
+    if name == "more_tools" {
+        widen(wanted, args);
+    }
+    let o = tools::run(ctx, name, args);
+    if !o.words.is_empty() {
+        emit(Event::Tool(ToolNote { name: name.to_string(), words: o.words.clone() }));
+    }
+    if let Some(f) = &o.file {
+        emit(Event::File(f.clone()));
+    }
+    o.result
+}
+
+/// Ollama: /api/chat, streamed, with tools when the model can use them.
+fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wanted: &mut Vec<&'static str>, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) -> std::result::Result<(), String> {
+    let m = &req.model;
+    let mut msgs = vec![json!({ "role": "system", "content": system })];
+    let (summary, from) = make_room(req, system, stop, emit);
+    if !summary.is_empty() {
+        msgs.push(json!({ "role": "user", "content": format!("(Summary of our conversation so far: {summary})") }));
+        msgs.push(json!({ "role": "assistant", "content": "Thanks, I have that in mind." }));
+    }
+    for x in &req.chat.msgs[from..] {
+        if x.user {
+            let mut u = json!({ "role": "user", "content": user_text(x) });
+            if m.vision {
+                let imgs: Vec<String> = images_of(x).into_iter().map(|i| i.0).collect();
+                if !imgs.is_empty() {
+                    u["images"] = json!(imgs);
+                }
+            }
+            msgs.push(u);
+        } else if !x.text.is_empty() {
+            msgs.push(json!({ "role": "assistant", "content": x.text }));
+        }
+    }
+    if req.carry_on {
+        msgs.push(json!({ "role": "user", "content": "Your last answer was cut off. Carry on exactly where it stopped, without repeating anything." }));
+    }
+    for _round in 0..MAX_ROUNDS {
+        let tl = if m.tools { tools::available(ctx, library_ready, wanted) } else { Vec::new() };
+        let mut body = json!({ "model": m.id, "messages": msgs, "stream": true });
+        if !tl.is_empty() {
+            body["tools"] = tool_defs_ollama(&tl);
+        }
+        if m.think {
+            body["think"] = match req.chat.effort {
+                0 => json!(false),
+                2 if m.id.starts_with("gpt-oss") => json!("high"),
+                _ => json!(true),
+            };
+        }
+        let (mut text, mut calls, mut err) = (String::new(), Vec::<Value>::new(), None::<String>);
+        let mut in_think = false;
+        let mut cut = false;
+        stream_lines(&format!("{OLLAMA}/api/chat"), &[], &body, stop, &mut |line| {
+            let v: Value = match serde_json::from_str(line) {
+                Ok(v) => v,
+                Err(_) => return,
+            };
+            if let Some(e) = v["error"].as_str() {
+                err = Some(e.to_string());
+                return;
+            }
+            if let Some(t) = v["message"]["thinking"].as_str().filter(|t| !t.is_empty()) {
+                emit(Event::Thinking(t.to_string()));
+            }
+            if let Some(mut t) = v["message"]["content"].as_str().filter(|t| !t.is_empty()).map(str::to_string) {
+                // Models that think in the open: <think>...</think> goes to the thinking box.
+                if t.contains("<think>") {
+                    in_think = true;
+                    t = t.replace("<think>", "");
+                }
+                if in_think {
+                    if let Some((a, b)) = t.split_once("</think>") {
+                        emit(Event::Thinking(a.to_string()));
+                        in_think = false;
+                        t = b.trim_start().to_string();
+                    } else {
+                        emit(Event::Thinking(t));
+                        return;
+                    }
+                }
+                if !t.is_empty() {
+                    text.push_str(&t);
+                    emit(Event::Text(t));
+                }
+            }
+            if let Some(c) = v["message"]["tool_calls"].as_array() {
+                calls.extend(c.iter().cloned());
+            }
+            if v["done_reason"] == "length" {
+                cut = true;
+            }
+        })
+        .map_err(|e| if e.contains("Couldn't connect") || e.contains("(7)") { "Local AI isn't running. It starts by itself in a moment; if not, restart the computer.".to_string() } else { e })?;
+        if let Some(e) = err {
+            return Err(ollama_words(&e, m));
+        }
+        if calls.is_empty() || stop.load(Ordering::Relaxed) {
+            if cut {
+                emit(Event::CutShort);
+            }
+            return Ok(());
+        }
+        msgs.push(json!({ "role": "assistant", "content": text, "tool_calls": calls }));
+        for c in &calls {
+            let name = c["function"]["name"].as_str().unwrap_or("").to_string();
+            let args = match &c["function"]["arguments"] {
+                Value::String(s) => serde_json::from_str(s).unwrap_or(json!({})),
+                v => v.clone(),
+            };
+            let result = run_tool(ctx, &name, &args, wanted, emit);
+            msgs.push(json!({ "role": "tool", "tool_name": name, "content": result.to_string() }));
+        }
+        if !text.is_empty() {
+            emit(Event::Text("\n\n".into()));
+        }
+    }
+    Err("The model kept asking for tools without answering, so it was stopped. Try asking again in other words.".into())
+}
+
+fn ollama_words(e: &str, m: &Model) -> String {
+    let low = e.to_lowercase();
+    if low.contains("not found") {
+        format!("{} isn't on this computer any more. Pick another model.", m.label())
+    } else if low.contains("memory") || low.contains("oom") {
+        format!("{} needs more memory than is free right now. Close a game or big app, or pick a smaller model.", m.label())
+    } else if low.contains("does not support tools") {
+        format!("{} can't use tools. Pick another model for this.", m.label())
+    } else {
+        format!("Local AI said: {e}")
+    }
+}
+
+/// Claude: the Messages API, streamed (server-sent events), with tools.
+fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wanted: &mut Vec<&'static str>, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) -> std::result::Result<(), String> {
+    let Some(key) = crate::claude::key(&req.home) else { return Err("There's no Claude key. Add one in Ground Control \u{203a} AI helpers.".into()) };
+    let mut msgs: Vec<Value> = Vec::new();
+    let (summary, from) = make_room(req, system, stop, emit);
+    if !summary.is_empty() {
+        msgs.push(json!({ "role": "user", "content": format!("(Summary of our conversation so far: {summary})") }));
+        msgs.push(json!({ "role": "assistant", "content": "Thanks, I have that in mind." }));
+    }
+    for x in &req.chat.msgs[from..] {
+        if x.user {
+            let mut content = vec![];
+            for (data, mt) in images_of(x) {
+                content.push(json!({ "type": "image", "source": { "type": "base64", "media_type": mt, "data": data } }));
+            }
+            content.push(json!({ "type": "text", "text": user_text(x).if_blank("(see attachment)") }));
+            msgs.push(json!({ "role": "user", "content": content }));
+        } else if !x.text.is_empty() {
+            msgs.push(json!({ "role": "assistant", "content": x.text }));
+        }
+    }
+    if req.carry_on {
+        msgs.push(json!({ "role": "user", "content": "Your last answer was cut off. Carry on exactly where it stopped, without repeating anything." }));
+    }
+    let effort = ["low", "medium", "high"][req.chat.effort.min(2) as usize];
+    let headers = vec![format!("x-api-key: {key}"), format!("anthropic-version: {}", crate::claude::API_VERSION), "content-type: application/json".to_string()];
+    let url = if cfg!(debug_assertions) { std::env::var("DISCOVERY_TEST_CLAUDE_API").unwrap_or_else(|_| crate::claude::API.to_string()) } else { crate::claude::API.to_string() };
+    let (mut used_in, mut used_out) = (0u64, 0u64);
+    for _round in 0..MAX_ROUNDS {
+        let tl = tools::available(ctx, library_ready, wanted);
+        let body = json!({
+            "model": req.model.id, "max_tokens": 16000, "system": system, "messages": msgs, "stream": true,
+            "thinking": { "type": "adaptive" }, "output_config": { "effort": effort }, "tools": tool_defs_claude(&tl)
+        });
+        // The answer's blocks, rebuilt from the stream (thinking must go back as it came).
+        let mut blocks: Vec<Value> = Vec::new();
+        let mut partial_json: Vec<String> = Vec::new();
+        let (mut err, mut stop_reason) = (None::<String>, String::new());
+        let mut status_body = String::new();
+        stream_lines(&url, &headers, &body, stop, &mut |line| {
+            let Some(data) = line.strip_prefix("data: ") else {
+                if !line.starts_with("event:") && !line.trim().is_empty() {
+                    status_body.push_str(line);
+                }
+                return;
+            };
+            let v: Value = serde_json::from_str(data).unwrap_or(Value::Null);
+            match v["type"].as_str().unwrap_or("") {
+                "message_start" => used_in += v["message"]["usage"]["input_tokens"].as_u64().unwrap_or(0),
+                "content_block_start" => {
+                    blocks.push(v["content_block"].clone());
+                    partial_json.push(String::new());
+                }
+                "content_block_delta" => {
+                    let i = v["index"].as_u64().unwrap_or(0) as usize;
+                    let d = &v["delta"];
+                    if let Some(b) = blocks.get_mut(i) {
+                        match d["type"].as_str().unwrap_or("") {
+                            "text_delta" => {
+                                let t = d["text"].as_str().unwrap_or("");
+                                b["text"] = json!(format!("{}{}", b["text"].as_str().unwrap_or(""), t));
+                                emit(Event::Text(t.to_string()));
+                            }
+                            "thinking_delta" => {
+                                let t = d["thinking"].as_str().unwrap_or("");
+                                b["thinking"] = json!(format!("{}{}", b["thinking"].as_str().unwrap_or(""), t));
+                                emit(Event::Thinking(t.to_string()));
+                            }
+                            "signature_delta" => b["signature"] = json!(format!("{}{}", b["signature"].as_str().unwrap_or(""), d["signature"].as_str().unwrap_or(""))),
+                            "input_json_delta" => {
+                                if let Some(p) = partial_json.get_mut(i) {
+                                    p.push_str(d["partial_json"].as_str().unwrap_or(""));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                "message_delta" => {
+                    stop_reason = v["delta"]["stop_reason"].as_str().unwrap_or("").to_string();
+                    used_out += v["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                }
+                "error" => err = Some(v["error"]["message"].as_str().unwrap_or("something went wrong").to_string()),
+                _ => {}
+            }
+        })?;
+        if blocks.is_empty() && err.is_none() && !status_body.is_empty() {
+            // Not a stream at all: an error answer (a bad key, no credit).
+            let code = serde_json::from_str::<Value>(&status_body).ok().map(|v| if v["error"]["type"] == "authentication_error" { 401 } else { 400 }).unwrap_or(400);
+            return Err(crate::claude::read_reply(code, &status_body).err().map(|e| e.0).unwrap_or_else(|| "Claude didn't answer.".into()));
+        }
+        if let Some(e) = err {
+            return Err(format!("Claude said: {e}"));
+        }
+        for (i, b) in blocks.iter_mut().enumerate() {
+            if b["type"] == "tool_use" {
+                b["input"] = serde_json::from_str(partial_json.get(i).map(|s| s.as_str()).unwrap_or("")).unwrap_or(json!({}));
+            }
+        }
+        let calls: Vec<Value> = blocks.iter().filter(|b| b["type"] == "tool_use").cloned().collect();
+        if stop_reason == "max_tokens" {
+            emit(Event::CutShort);
+        }
+        if stop_reason != "tool_use" || calls.is_empty() || stop.load(Ordering::Relaxed) {
+            break;
+        }
+        msgs.push(json!({ "role": "assistant", "content": blocks }));
+        let mut results = Vec::new();
+        for c in &calls {
+            let r = run_tool(ctx, c["name"].as_str().unwrap_or(""), &c["input"], wanted, emit);
+            results.push(json!({ "type": "tool_result", "tool_use_id": c["id"], "content": r.to_string() }));
+        }
+        msgs.push(json!({ "role": "user", "content": results }));
+        emit(Event::Text("\n\n".into()));
+    }
+    let s = crate::claude::Settings::load(&req.home);
+    let (pin, pout) = s.price(&req.model.id);
+    crate::claude::add_usage(&req.home, (used_in as f64 * pin + used_out as f64 * pout) / 1e6);
+    Ok(())
+}
+
+trait IfBlank {
+    fn if_blank(self, other: &str) -> String;
+}
+impl IfBlank for String {
+    fn if_blank(self, other: &str) -> String {
+        if self.trim().is_empty() {
+            other.to_string()
+        } else {
+            self
+        }
+    }
+}
+
+/// POST JSON with curl and hand each line of the answer over as it arrives.
+/// Headers (and so a key) go to curl on standard input, never on its command
+/// line. Stopping kills curl at once, even mid-line.
+pub fn stream_lines(url: &str, headers: &[String], body: &Value, stop: &AtomicBool, each: &mut dyn FnMut(&str)) -> std::result::Result<i32, String> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
+    let file = dir.join(format!("{}.json", new_id("discovery-localai-")));
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&file).map_err(|e| e.to_string())?;
+        f.write_all(body.to_string().as_bytes()).map_err(|e| e.to_string())?;
+    }
+    let mut cfg = format!("url = \"{url}\"\nrequest = \"POST\"\nsilent\nshow-error\nno-buffer\nconnect-timeout = 5\ndata-binary = \"@{}\"\n", file.display());
+    if headers.is_empty() {
+        cfg.push_str("header = \"content-type: application/json\"\n");
+    }
+    for h in headers {
+        cfg.push_str(&format!("header = \"{}\"\n", h.replace('\\', "\\\\").replace('"', "\\\"")));
+    }
+    let child = Command::new("curl").args(["--config", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let result = (|| {
+        let mut child = child.map_err(|e| format!("could not start curl: {e}"))?;
+        if let Some(mut i) = child.stdin.take() {
+            let _ = i.write_all(cfg.as_bytes());
+        }
+        let pid = child.id() as i32;
+        let done = Arc::new(AtomicBool::new(false));
+        // A watcher stops curl as soon as Stop is pressed, without waiting for the next line.
+        let watcher = {
+            let done = done.clone();
+            let stop_ptr = stop as *const AtomicBool as usize;
+            std::thread::spawn(move || {
+                // SAFETY: `stop` outlives this thread, which is joined below before returning.
+                let stop = unsafe { &*(stop_ptr as *const AtomicBool) };
+                while !done.load(Ordering::Relaxed) {
+                    if stop.load(Ordering::Relaxed) {
+                        unsafe { libc::kill(pid, libc::SIGTERM) };
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                }
+            })
+        };
+        let out = child.stdout.take();
+        if let Some(out) = out {
+            for line in BufReader::new(out).lines() {
+                match line {
+                    Ok(l) => each(&l),
+                    Err(_) => break,
+                }
+            }
+        }
+        let st = child.wait_with_output().map_err(|e| e.to_string());
+        done.store(true, Ordering::Relaxed);
+        let _ = watcher.join();
+        let o = st?;
+        if stop.load(Ordering::Relaxed) {
+            return Ok(0);
+        }
+        if !o.status.success() {
+            let e = String::from_utf8_lossy(&o.stderr).trim().trim_start_matches("curl: ").to_string();
+            return Err(match o.status.code() {
+                Some(7) => format!("Couldn't connect (7): {e}"),
+                Some(6) => "Couldn't reach the internet. Is the computer online?".to_string(),
+                Some(28) => "No answer in time. Try again in a moment.".to_string(),
+                _ => format!("The connection broke off ({e})"),
+            });
+        }
+        Ok(0)
+    })();
+    let _ = fs::remove_file(&file);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_home(name: &str) -> PathBuf {
+        let h = std::env::temp_dir().join(format!("discovery-localai-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(&h).unwrap();
+        h
+    }
+
+    #[test]
+    fn titles_are_short_and_tidy() {
+        assert_eq!(title_for("when should I start tomato seeds indoors?"), "When should I start tomato seeds indoors");
+        assert_eq!(title_for("\n\n  hi  "), "Hi");
+        assert!(title_for(&"word ".repeat(40)).ends_with('\u{2026}'));
+        assert_eq!(title_for(""), "New chat");
+    }
+
+    #[test]
+    fn model_names_read_well() {
+        assert_eq!(friendly("qwen4:35b-a3b-q4_K_M", "35.0B"), ("Qwen4".into(), "35B".into()));
+        assert_eq!(friendly("gemma3:12b", ""), ("Gemma3".into(), "12B".into()));
+        assert_eq!(friendly("llama3.2:latest", ""), ("Llama3.2".into(), "".into()));
+        assert_eq!(friendly("hf.co/someone/My-Model:Q4", "7.6B"), ("My Model".into(), "7.6B".into()));
+    }
+
+    #[test]
+    fn default_model_fits_the_computer() {
+        let m = |id: &str, gb: u64, tools: bool| Model { id: id.into(), name: id.into(), bytes: gb << 30, tools, ..Default::default() };
+        let all = vec![m("big", 40, true), m("mid", 12, true), m("small", 3, false)];
+        assert_eq!(default_model(&all, &Prefs::default(), 16 << 30).unwrap().id, "mid");
+        assert_eq!(default_model(&all, &Prefs::default(), 0).unwrap().id, "big");
+        assert_eq!(default_model(&all, &Prefs::default(), 2 << 30).unwrap().id, "small");
+        let p = Prefs { default_model: "small".into(), ..Default::default() };
+        assert_eq!(default_model(&all, &p, 16 << 30).unwrap().id, "small");
+        assert!(default_model(&[], &Prefs::default(), 0).is_none());
+    }
+
+    #[test]
+    fn auto_sends_hard_questions_to_the_big_model() {
+        let m = |id: &str, gb: u64, vision: bool| Model { id: id.into(), name: id.into(), bytes: gb << 30, tools: true, vision, ..Default::default() };
+        let all = vec![m("big", 20, false), m("small", 3, true)];
+        assert_eq!(auto_pick(&all, "What's the capital of Peru?", 1, false, 0).unwrap().id, "small");
+        assert_eq!(auto_pick(&all, "Explain why the sky is blue", 1, false, 0).unwrap().id, "big");
+        assert_eq!(auto_pick(&all, "hi", 2, false, 0).unwrap().id, "big");
+        assert_eq!(auto_pick(&all, "Explain this picture", 1, true, 0).unwrap().id, "small");
+        assert_eq!(auto_pick(&all, "Explain why", 1, false, 8 << 30).unwrap().id, "small");
+    }
+
+    #[test]
+    fn private_chats_forget() {
+        let h = tmp_home("private");
+        remember(&h, "Likes tea").unwrap();
+        let mut c = Chat::new("", "m", 1);
+        c.temporary = true;
+        let s = system_prompt(&h, &c, &Model::default(), &Prefs::default(), None);
+        assert!(!s.contains("Likes tea") && s.contains("private chat"));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn chats_projects_and_memory_round_trip() {
+        let h = tmp_home("store");
+        let p = new_project(&h, "Garden plans").unwrap();
+        let mut c = Chat::new(&p.id, "qwen4:35b", 1);
+        c.title = "Tomatoes".into();
+        c.msgs.push(Msg { user: true, text: "When do I start tomato seeds?".into(), ..Default::default() });
+        c.msgs.push(Msg { user: false, text: "Late March.".into(), by: "Qwen4 35B".into(), ..Default::default() });
+        save_chat(&h, &c).unwrap();
+        assert_eq!(load_chat(&h, &c.id).unwrap(), c);
+        assert_eq!(list_chats(&h).len(), 1);
+        assert_eq!(search(&h, "tomato march").len(), 1);
+        assert!(search(&h, "potato").is_empty());
+        assert!(chat_markdown(&c).contains("## Qwen4 35B\n\nLate March."));
+        // An empty or temporary chat is never written.
+        let mut t = Chat::new("", "m", 1);
+        save_chat(&h, &t).unwrap();
+        t.temporary = true;
+        t.msgs.push(Msg { user: true, text: "secret".into(), ..Default::default() });
+        save_chat(&h, &t).unwrap();
+        assert_eq!(list_chats(&h).len(), 1);
+        // Project chats outlive the tidy-up; others don't.
+        let mut old = Chat::new("", "m", 1);
+        old.updated = 1;
+        old.msgs.push(Msg { user: true, text: "old".into(), ..Default::default() });
+        save_chat(&h, &old).unwrap();
+        let mut keep = c.clone();
+        keep.updated = 1;
+        save_chat(&h, &keep).unwrap();
+        tidy_old(&h, 30);
+        let left = list_chats(&h);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, c.id);
+        // Deleting a project keeps its chats.
+        delete_project(&h, &p.id);
+        assert!(list_projects(&h).is_empty());
+        assert_eq!(load_chat(&h, &c.id).unwrap().project, "");
+        remember(&h, "Gardens in zone 5b").unwrap();
+        remember(&h, "gardens in zone 5b").unwrap();
+        assert_eq!(memory(&h).len(), 1);
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn ids_cannot_climb_out() {
+        let h = tmp_home("ids");
+        assert!(load_chat(&h, "../../../etc/passwd").is_none());
+        assert_eq!(safe_id("../x"), "x");
+        assert!(outputs_dir(&h, "../../x").starts_with(data_dir(&h)));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn base64_matches() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn prompt_carries_memory_project_and_about() {
+        let h = tmp_home("prompt");
+        remember(&h, "Has two cats").unwrap();
+        let mut p = new_project(&h, "Recipes").unwrap();
+        p.instructions = "One vegetarian in the family.".into();
+        save_project(&h, &p).unwrap();
+        let src = h.join("pantry.txt");
+        fs::write(&src, "rice, lentils").unwrap();
+        add_project_file(&h, &p.id, &src).unwrap();
+        let c = Chat::new(&p.id, "m", 2);
+        let prefs = Prefs { about: "Keep it short.".into(), ..Default::default() };
+        let s = system_prompt(&h, &c, &Model::default(), &prefs, Some(&p));
+        for want in ["Has two cats", "One vegetarian", "rice, lentils", "Keep it short.", "think it through", "private"] {
+            assert!(s.contains(want), "{want}");
+        }
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    /// A stand-in Ollama: one tool call (calculate), then an answer.
+    #[test]
+    fn engine_runs_tools_and_streams() {
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            let mut bodies = Vec::new();
+            for n in 0..2 {
+                let (mut s, _) = l.accept().unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut len = 0;
+                loop {
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut b = vec![0; len];
+                std::io::Read::read_exact(&mut r, &mut b).unwrap();
+                bodies.push(String::from_utf8(b).unwrap());
+                let out = if n == 0 {
+                    "{\"message\":{\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"calculate\",\"arguments\":{\"expression\":\"6*7\"}}}]},\"done\":false}\n{\"done\":true}\n".to_string()
+                } else {
+                    "{\"message\":{\"content\":\"It's \"},\"done\":false}\n{\"message\":{\"content\":\"42.\"},\"done\":false}\n{\"done\":true}\n".to_string()
+                };
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
+            }
+            bodies
+        });
+        let body = json!({ "model": "m", "messages": [], "stream": true });
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut lines = Vec::new();
+        stream_lines(&format!("http://127.0.0.1:{port}/api/chat"), &[], &body, &stop, &mut |l| lines.push(l.to_string())).unwrap();
+        assert!(lines[0].contains("tool_calls"));
+        let mut more = Vec::new();
+        stream_lines(&format!("http://127.0.0.1:{port}/api/chat"), &[], &body, &stop, &mut |l| more.push(l.to_string())).unwrap();
+        assert_eq!(more.len(), 3);
+        let bodies = srv.join().unwrap();
+        assert!(bodies[0].contains("\"stream\":true"));
+    }
+}

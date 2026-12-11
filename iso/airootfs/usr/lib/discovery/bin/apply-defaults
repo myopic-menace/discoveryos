@@ -179,4 +179,10 @@ la="$R/usr/local/share/applications/org.discoveryos.LocalAI.desktop"
 if [ -f "$la" ] && grep -q '^Icon=applications-science$' "$la"; then
     sed -i 's/^Icon=applications-science$/Icon=org.discoveryos.LocalAI/' "$la"
 fi
+# Local AI is DiscoveryOS's own chat app from 5.83, instead of Open WebUI in
+# the browser (which stays reachable at http://localhost:8080 where it was set up).
+if [ -f "$la" ] && grep -q '^Exec=xdg-open http://localhost:8080$' "$la"; then
+    sed -i 's|^Exec=xdg-open http://localhost:8080$|Exec=local-ai|' "$la"
+    grep -q '^StartupWMClass=' "$la" || printf 'StartupWMClass=org.discoveryos.LocalAI\n' >> "$la"
+fi
 exit 0

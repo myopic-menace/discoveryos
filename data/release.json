@@ -1,6 +1,19 @@
 {
-  "version": "5.81",
+  "version": "5.83",
   "history": [
+    {
+      "version": "5.83",
+      "date": "2026-12-11",
+      "changes": [
+        "Local AI is its own app now: one simple chat window much like Claude's, instead of the Open WebUI page in the browser. Open it from your apps, from Ground Control, or with Super + Shift + A",
+        "Pick a model and how hard it thinks (Quick, Normal or Thorough) at the top. Auto sends quick questions to the quickest model and hard ones to the most capable. Claude's models join the list when you have a key",
+        "Projects keep their own instructions and files, which every chat in them follows and can read. Say \"remember that\" and it remembers for later chats; Private chat keeps nothing",
+        "Tools are always on, with nothing to switch: sums and dates, saving files, the offline library, your shared folders, web search with sources, and short Python sealed off from the computer. Only what a question needs is offered, so they cost nothing otherwise. Offline only keeps it all off the internet",
+        "Edit and ask again, Try again, Continue, Stop, Copy on code, files and pictures dropped in, search across chats, pinning, Markdown export, text size, and long chats summarised by themselves",
+        "Download and remove models in Settings, with how big each is and whether it fits this computer. Chats and projects ride along with your backups",
+        "Computers set up before keep Open WebUI, but Local AI in the apps opens the new app. New computers no longer download Open WebUI (1.5 GB less)"
+      ]
+    },
     {
       "version": "5.81",
       "date": "2026-12-10",

@@ -2314,7 +2314,7 @@ impl Welcome {
                 let name = ASSISTANTS.iter().find(|a| a.2 == cmd).map(|a| a.1).unwrap_or(cmd);
                 spawn("cosmic-term", &["-e", OPEN_ASSISTANT, name, cmd])
             }
-            Msg::AiOpen => spawn("xdg-open", &[&format!("http://localhost:{}", discovery_core::ai::WEBUI_PORT)]),
+            Msg::AiOpen => spawn("local-ai", &[]),
             Msg::KeyInput(k) => self.claude.key_input = k,
             Msg::KeyOpen(open) => {
                 self.claude.key_open = open;
@@ -4032,7 +4032,7 @@ impl Welcome {
         // The two helpers, side by side and always the same height (5.39).
         let local_job = self.jobs.iter().find(|j| j.id == "ai/local");
         let local_row = match (&self.ai, local_job) {
-            (Some(_), _) => list_row("Local AI", "Runs on this computer: free, private and slower. Open shows its chat in your browser.", Some(btn_q("Open", Some(Msg::AiOpen)).into())),
+            (Some(_), _) => list_row("Local AI", "Runs on this computer: free, private and slower. Open starts the Local AI app.", Some(btn_q("Open", Some(Msg::AiOpen)).into())),
             (None, Some(j)) if j.failed => list_row("Local AI", format!("Could not be set up{}. Press Set up and add it again to try once more.", j.error.as_deref().map(|e| format!(": {}", discovery_core::setup::plain_error(e))).unwrap_or_default()), Some(btn_q("Set up", Some(Msg::Apps)).into())),
             (None, Some(j)) if !j.done => list_row("Local AI", "Downloading in the background. It is a large download, so it can take a while; an Open button appears here when it is ready.", None),
             _ => list_row("Local AI", "Not set up. It is one of the use cases in Change your apps.", Some(btn_q("Set up", Some(Msg::Apps)).into())),

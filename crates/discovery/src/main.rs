@@ -5770,7 +5770,9 @@ fn launcher_ask() -> Result<u8> {
 
 fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
     use discovery_core::ai::{self, Settings};
-    let installed = Path::new("/var/lib/discovery-ai/bin/open-webui").exists();
+    // Local AI is Ollama plus DiscoveryOS's own chat app (5.83); Open WebUI only where it was set up before.
+    let webui = Path::new("/var/lib/discovery-ai/bin/open-webui").exists();
+    let installed = Path::new("/usr/bin/ollama").exists() || webui;
     let word = rest.first().map(|s| s.as_str()).unwrap_or("status");
     // Where models are kept belongs to the whole computer, so it needs administrator rights.
     if word == "models" {
@@ -5809,11 +5811,14 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 println!("The Local AI extra is not installed. Add it with: discovery apps --add ai/local ai/voice");
                 return Ok(0);
             }
-            let running = util::run(&["systemctl", "--user", "is-active", units[1]]).map(|o| o.out.trim() == "active").unwrap_or(false);
-            println!("Local AI is {}.", if running { format!("running. Open it from your apps, or at http://localhost:{}", ai::WEBUI_PORT) } else { "installed but not running. Start it with: discovery ai on".to_string() });
+            let running = util::run(&["systemctl", "is-active", "ollama.service"]).map(|o| o.out.trim() == "active").unwrap_or(false);
+            println!("Local AI is {}.", if running { "ready. Open Local AI from your apps (or type local-ai)" } else { "installed but its engine isn't running. Restart the computer, or: sudo systemctl start ollama" });
+            if webui {
+                println!("The older chat page (Open WebUI) is still at http://localhost:{}", ai::WEBUI_PORT);
+            }
             let zims = discovery_core::library::newest_only(&discovery_core::library::find_in(&discovery_core::library::ai_places(&home))).len();
             if discovery_core::library::ai_ready(zims) {
-                println!("It can look things up in your offline library ({zims} Kiwix files): the Offline library tool in the chat page.");
+                println!("It can look things up in your offline library ({zims} Kiwix files).");
             }
             if !s.files {
                 println!("The assistant has no access to your files.");
@@ -5833,8 +5838,12 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 bail!("the Local AI extra is not installed");
             }
             let verb = if word == "on" { "enable" } else { "disable" };
-            util::run_ok(&["systemctl", "--user", verb, "--now", units[0], units[1], "discovery-ai-library.service"])?;
-            println!("{}", if word == "on" { format!("Local AI is starting. It takes a minute the first time; then open http://localhost:{}", ai::WEBUI_PORT) } else { "Local AI is stopped for your account.".to_string() });
+            if webui {
+                util::run_ok(&["systemctl", "--user", verb, "--now", units[0], units[1], "discovery-ai-library.service"])?;
+            } else {
+                util::run_ok(&["systemctl", "--user", verb, "--now", "discovery-ai-library.service"])?;
+            }
+            println!("{}", if word == "on" { "Local AI is on. Open it from your apps." } else { "Local AI's background helpers are stopped for your account." });
             Ok(0)
         }
         "share" | "unshare" | "never" => {

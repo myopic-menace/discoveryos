@@ -600,6 +600,36 @@ fn allow_uinput() -> Result<()> {
     Ok(())
 }
 
+/// Local AI's app entry (5.83): DiscoveryOS's own chat app.
+pub const LOCAL_AI_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Local AI\nGenericName=AI chat\nComment=Chat with AI models that run on this computer\nExec=local-ai\nIcon=org.discoveryos.LocalAI\nStartupWMClass=org.discoveryos.LocalAI\nCategories=Utility;\nKeywords=AI;chat;Ollama;assistant;LLM;\n";
+
+/// Add a keyboard shortcut to the person's own COSMIC shortcuts, unless one
+/// already runs `command`. `mods` like ["Super", "Shift"].
+pub fn add_shortcut(home: &Path, mods: &[&str], key: &str, command: &str) -> Result<()> {
+    let p = home.join(".config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom");
+    let old = util::read_opt(&p).unwrap_or_default();
+    if old.contains(&format!("Spawn(\"{command}\")")) {
+        return Ok(());
+    }
+    let m: String = mods.iter().map(|x| format!("            {x},\n")).collect();
+    let entry = format!("    (\n        modifiers: [\n{m}        ],\n        key: \"{key}\",\n    ): Spawn(\"{command}\"),\n");
+    let t = old.trim();
+    let new = if t.is_empty() || t == "{}" {
+        format!("{{\n{entry}}}\n")
+    } else if let Some(body) = t.strip_suffix('}') {
+        let body = body.trim_end();
+        let comma = if body.ends_with(',') || body.ends_with('{') { "" } else { "," };
+        format!("{body}{comma}\n{entry}}}\n")
+    } else {
+        return Err("the keyboard shortcuts file could not be read".into());
+    };
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    util::write_atomic(&p, new.as_bytes(), 0o644)?;
+    Ok(())
+}
+
 /// Super + H runs `discovery dictate`, added to the person's own COSMIC
 /// shortcuts (theirs win over COSMIC's built-in ones, which use Super + H to
 /// move focus left; Super + Left still does that).
@@ -1105,6 +1135,14 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
             Ok(())
         }
         "ai-webui" => {
+            // From 5.83 Local AI's chat is DiscoveryOS's own app (local-ai),
+            // so new computers no longer download Open WebUI (Ev, 2026-12-11).
+            // The step keeps its name so set-up lists from older builds still work.
+            step(&["systemctl", "--global", "enable", "discovery-ai-library.service"])?;
+            util::write_atomic(Path::new("/usr/local/share/applications/org.discoveryos.LocalAI.desktop"), LOCAL_AI_ENTRY.as_bytes(), 0o644)?;
+            Ok(())
+        }
+        "ai-webui-classic" => {
             // Open WebUI with its own copy of Python, kept apart from the system's.
             let base = "/var/lib/discovery-ai";
             std::fs::create_dir_all(base)?;
@@ -1313,7 +1351,7 @@ pub fn estimate_mb(job: &Job) -> u64 {
     for r in &a.run {
         mb += match r.as_str() {
             "waydroid-init" => 1000,
-            "ai-webui" => 1500,
+            "ai-webui" => 1, // Local AI's own app (5.83): nothing to download
             "ai-engine" => 300,
             "android-arm" => 300,
             "nvidia-extras" => 300,

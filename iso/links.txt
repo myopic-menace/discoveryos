@@ -8,6 +8,7 @@ etc/systemd/system/systemd-homed-firstboot.service -> /dev/null
 etc/systemd/user/timers.target.wants/discovery-notify.timer -> /usr/lib/systemd/user/discovery-notify.timer
 usr/lib/systemd/system/discovery-live.target.wants/discovery-live-session.service -> ../discovery-live-session.service
 usr/bin/ground-control -> discovery-installer
+usr/bin/local-ai -> discovery-installer
 usr/bin/ubuntu -> ../lib/discovery/bin/box
 usr/bin/debian -> ../lib/discovery/bin/box
 usr/bin/fedora -> ../lib/discovery/bin/box
