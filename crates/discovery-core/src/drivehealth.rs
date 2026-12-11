@@ -130,13 +130,33 @@ pub struct Scrub {
     pub finished: bool,
     pub corrected: u64,
     pub uncorrectable: u64,
+    /// The scrub command explicitly reported uncorrectable errors, even if
+    /// the raw counter could not be retrieved.
+    #[serde(default)]
+    pub reported_uncorrectable: bool,
 }
 
 /// Read `btrfs scrub status -R` (raw counters) or the plain summary.
 pub fn parse_scrub(status: &str, when: i64) -> Scrub {
     let num = |key: &str| status.lines().find_map(|l| l.trim().strip_prefix(key).map(|v| v.trim_start_matches(':').trim())).and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse::<u64>().ok());
     let finished = status.lines().any(|l| l.trim().starts_with("Status:") && l.contains("finished"));
-    Scrub { when, finished, corrected: num("corrected_errors").unwrap_or(0), uncorrectable: num("uncorrectable_errors").unwrap_or(0) }
+    Scrub { when, finished, corrected: num("corrected_errors").unwrap_or(0), uncorrectable: num("uncorrectable_errors").unwrap_or(0), reported_uncorrectable: false }
+}
+
+fn scrub_result(code: i32, status: Option<&str>, when: i64) -> Scrub {
+    let status = status.unwrap_or("");
+    let mut s = parse_scrub(status, when);
+    if code == 3 {
+        s.finished = true;
+        s.reported_uncorrectable = true;
+    } else {
+        let has_count = |key: &str| status.lines().any(|l| {
+            l.trim().strip_prefix(key).and_then(|v| v.trim_start_matches(':').split_whitespace().next())
+                .is_some_and(|v| v.parse::<u64>().is_ok())
+        });
+        s.finished = code == 0 && s.finished && has_count("corrected_errors") && has_count("uncorrectable_errors");
+    }
+    s
 }
 
 pub fn scrub_file(l: &Layout) -> std::path::PathBuf {
@@ -211,10 +231,8 @@ pub fn scrub(l: &Layout, at: &str) -> Result<Scrub> {
         argv.push(at);
         run = util::run(&argv)?;
     }
-    let status = util::run(&["btrfs", "scrub", "status", "-R", at]).map(|o| o.out).unwrap_or_default();
-    let mut s = parse_scrub(&status, util::now_unix());
-    // Exit code 3 means it finished and found errors that could not be corrected.
-    s.finished = s.finished || run.code == 0 || run.code == 3;
+    let status = util::run(&["btrfs", "scrub", "status", "-R", at]).ok().filter(|o| o.code == 0);
+    let s = scrub_result(run.code, status.as_ref().map(|o| o.out.as_str()), util::now_unix());
     let _ = std::fs::create_dir_all(&l.state);
     util::write_atomic(&scrub_file(l), serde_json::to_string(&s)?.as_bytes(), 0o644)?;
     Ok(s)
@@ -230,6 +248,8 @@ pub fn scrub_check(s: &Scrub) -> Option<Check> {
             format!("{} damaged spots were found in files on the drive ({day})", s.uncorrectable),
             "The damaged files are named in the system log (journalctl -k | grep -i checksum). Bring them back with 'discovery restore FILE' or from a backup. This is often an early sign that the drive is failing.",
         )
+    } else if s.reported_uncorrectable {
+        Check::problem(format!("The drive reported uncorrectable damage ({day}); the number of damaged spots is unavailable"), "Copy what matters to another drive now. Check the system log for damaged files and run the health check again.")
     } else if s.corrected > 0 {
         Check::note(format!("{} damaged spots on the drive were found and repaired ({day})", s.corrected), "Nothing was lost. If this keeps happening the drive is wearing out: keep a backup on another drive.")
     } else {
@@ -312,6 +332,16 @@ mod tests {
         assert_eq!(scrub_check(&s).unwrap().level, Level::Problem);
         let running = parse_scrub("Status:           running\n", 5);
         assert!(scrub_check(&running).is_none());
+    }
+
+    #[test]
+    fn a_missing_status_cannot_hide_damage_or_prove_a_clean_drive() {
+        let damaged = scrub_result(3, None, 1_800_000_000);
+        assert_eq!(scrub_check(&damaged).unwrap().level, Level::Problem);
+        assert!(!scrub_result(0, None, 1_800_000_000).finished);
+        let clean = "Status: finished\ncorrected_errors: 0\nuncorrectable_errors: 0";
+        assert!(!scrub_result(1, Some(clean), 1_800_000_000).finished);
+        assert_eq!(scrub_check(&scrub_result(0, Some(clean), 1_800_000_000)).unwrap().level, Level::Good);
     }
 
     #[test]
