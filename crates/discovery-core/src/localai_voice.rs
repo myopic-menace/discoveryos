@@ -82,8 +82,20 @@ fn note_failure(home: &Path, what: &str, status: &std::process::ExitStatus, stde
     tail.last().map(|l| l.trim().chars().take(160).collect()).unwrap_or_else(|| status.to_string())
 }
 
+fn speech_threads(available: usize) -> usize {
+    available.clamp(1, 8)
+}
+
 fn threads() -> String {
-    std::thread::available_parallelism().map(|n| n.get().clamp(2, 8)).unwrap_or(4).to_string()
+    speech_threads(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)).to_string()
+}
+
+#[cfg(test)]
+#[test]
+fn speech_worker_count_respects_cpu_availability() {
+    assert_eq!(speech_threads(1), 1);
+    assert_eq!(speech_threads(4), 4);
+    assert_eq!(speech_threads(32), 8);
 }
 
 // ---------------------------------------------------------------- hearing
