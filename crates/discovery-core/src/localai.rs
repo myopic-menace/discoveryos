@@ -1337,13 +1337,25 @@ fn with_made_files(x: &Msg, newest: bool) -> String {
     let mut out = x.text.clone();
     for f in x.files.iter().filter(|f| !is_image(Path::new(f))) {
         let name = Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let body = if newest { fs::read_to_string(f).ok().filter(|b| b.len() <= 24_000) } else { None };
+        let body = if newest { small_made_file(Path::new(f)) } else { None };
         match body {
             Some(b) => out.push_str(&format!("\n\n(Saved with save_file as {name}. Its content now:)\n```\n{b}\n```")),
             None => out.push_str(&format!("\n\n(Saved with save_file as {name}.)")),
         }
     }
     out
+}
+
+/// Read no more than the inline limit plus one byte, even if the file grows.
+fn small_made_file(path: &Path) -> Option<String> {
+    const LIMIT: u64 = 24_000;
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return None;
+    }
+    let mut text = String::new();
+    fs::File::open(path).ok()?.take(LIMIT + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= LIMIT).then_some(text)
 }
 
 fn ollama_words(e: &str, m: &Model) -> String {
@@ -1694,6 +1706,22 @@ mod tests {
         fs::write(projects_dir(&h).join(safe_id(&a.id)).join("project.json"), serde_json::to_vec(&b).unwrap()).unwrap();
         assert_eq!(load_project(&h, &a.id), None);
         let _ = fs::remove_dir_all(h);
+    }
+
+    #[test]
+    fn only_small_generated_text_is_inlined() {
+        let h = tmp_home("made-file-limit");
+        let f = h.join("page.html");
+        let msg = Msg { text: "Created it.".into(), files: vec![f.display().to_string()], ..Default::default() };
+        fs::write(&f, "z".repeat(24_000)).unwrap();
+        assert!(with_made_files(&msg, true).contains(&"z".repeat(24_000)));
+        assert!(!with_made_files(&msg, false).contains("Its content now"));
+        fs::write(&f, "z".repeat(24_001)).unwrap();
+        assert_eq!(with_made_files(&msg, true), "Created it.\n\n(Saved with save_file as page.html.)");
+        fs::write(&f, [0xff]).unwrap();
+        assert!(small_made_file(&f).is_none());
+        assert!(small_made_file(&h).is_none());
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]
