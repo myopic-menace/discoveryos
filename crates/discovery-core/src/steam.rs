@@ -105,7 +105,10 @@ pub fn set_aside(libs: &[PathBuf], ids: &[u32]) -> Result<Vec<String>> {
 
 /// Fully installed, by Steam's own record ("StateFlags" "4").
 fn installed(lib: &Path, id: u32) -> bool {
-    fs::read_to_string(manifest(lib, id)).map(|t| value(&t, "StateFlags") == Some("4")).unwrap_or(false)
+    let Ok(t) = fs::read_to_string(manifest(lib, id)) else { return false };
+    value(&t, "StateFlags") == Some("4")
+        && value(&t, "installdir").filter(|d| is_tool_dir(d))
+            .is_some_and(|d| lib.join("steamapps/common").join(d).is_dir())
 }
 
 /// Remove copies set aside earlier once Steam has a working one again
@@ -122,7 +125,14 @@ pub fn drop_replaced(libs: &[PathBuf], still_broken: &[u32]) -> usize {
                 continue;
             }
             if let Some(dir) = fs::read_to_string(e.path()).ok().as_deref().and_then(|t| value(t, "installdir")).filter(|d| is_tool_dir(d)) {
-                let _ = fs::remove_dir_all(aside.join(dir));
+                match fs::remove_dir_all(aside.join(dir)) {
+                    Ok(()) => {},
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+                    Err(e) => {
+                        crate::util::log(&format!("Steam: could not remove old tool {dir}: {e}"));
+                        continue;
+                    }
+                }
             }
             if fs::remove_file(e.path()).is_ok() {
                 gone += 1;
@@ -217,6 +227,11 @@ mod tests {
         // Steam started over (a new log) and fetched Proton into its own folder.
         fs::write(steam.join("logs/console_log.txt"), "all fine\n").unwrap();
         fs::write(manifest(&steam, 1493710), acf(1493710, "Proton Experimental", "Proton - Experimental")).unwrap();
+        // A manifest can survive moving or disconnecting the library, but
+        // that alone does not establish a working replacement.
+        assert_eq!(tidy(&home).unwrap().removed, 0);
+        assert!(lib.join("old-steam-tools/Proton - Experimental").is_dir());
+        fs::create_dir_all(steam.join("steamapps/common/Proton - Experimental")).unwrap();
         let r = tidy(&home).unwrap();
         assert_eq!(r.removed, 1);
         assert!(!lib.join("old-steam-tools/Proton - Experimental").exists());
