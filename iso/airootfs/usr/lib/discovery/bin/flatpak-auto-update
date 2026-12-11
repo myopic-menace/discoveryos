@@ -27,6 +27,11 @@ while case "$(nmcli -t -f CONNECTIVITY general 2>/dev/null)" in none | portal) t
     fi
     sleep 10
 done
+# The charger or network may have changed while we waited for connectivity.
+if ! "${DISCOVERY_CMD:-/usr/bin/discovery}" background-ok; then
+    echo "App updates wait until the charger is plugged in (or the connection is not metered)."
+    exit 0
+fi
 if ! flatpak update --system --noninteractive; then
     echo "App updates did not finish (offline, or Flathub could not be reached). They are tried again later."
     exit 1
