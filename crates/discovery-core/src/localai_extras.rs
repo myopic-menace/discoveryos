@@ -359,7 +359,25 @@ fn timers_file(home: &Path) -> PathBuf {
 }
 
 pub fn timers(home: &Path) -> Vec<Timer> {
-    fs::read(timers_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    let now = util::now_unix();
+    let mut all: Vec<Timer> = fs::read(timers_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    all.retain(|t| t.id == "stopwatch" || t.ends > now.saturating_sub(60));
+    all
+}
+
+pub fn clock_needed(timers: &[Timer], now: i64) -> bool {
+    timers.iter().any(|t| if t.id == "stopwatch" { t.started > 0 } else { t.ends > now.saturating_sub(60) })
+}
+
+#[cfg(test)]
+#[test]
+fn clock_is_idle_after_timers_expire_or_stopwatch_pauses() {
+    let expired = Timer { id: "t1".into(), ends: 100, ..Default::default() };
+    let mut sw = Timer { id: "stopwatch".into(), banked: 30, ..Default::default() };
+    assert!(clock_needed(&[expired.clone()], 120));
+    assert!(!clock_needed(&[expired.clone(), sw.clone()], 160));
+    sw.started = 150;
+    assert!(clock_needed(&[expired, sw], 160));
 }
 
 fn save_timers(home: &Path, t: &[Timer]) -> util::Result<()> {

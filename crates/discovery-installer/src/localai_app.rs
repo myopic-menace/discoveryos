@@ -1910,7 +1910,7 @@ impl App {
             }),
         );
         // A second hand for timers, the stopwatch and voice mode.
-        let busy_clock = !extras::timers(&self.home).is_empty() || self.voice.is_some() || self.notice.is_some();
+        let busy_clock = extras::clock_needed(&extras::timers(&self.home), discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some();
         let tick = if busy_clock {
             Subscription::run_with_id(
                 "tick",
