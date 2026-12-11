@@ -189,6 +189,7 @@ pub enum Msg {
     DeleteChat,
     ExportChat,
     Exported(Option<String>),
+    ProjectExported(Result<Option<String>, String>),
     PickModel(Pick),
     PickEffort(&'static str),
     Draft(text_editor::Action),
@@ -750,6 +751,11 @@ impl App {
                 let name = format!("{}.md", discovery_core::localai_tools::safe_name(&format!("{}.x", if self.chat.title.is_empty() { "Chat" } else { &self.chat.title })).trim_end_matches(".x"));
                 return Task::perform(save_text(name, md), Msg::Exported);
             }
+            Msg::ProjectExported(r) => match r {
+                Ok(Some(p)) => self.notice = Some(format!("Saved to {p}")),
+                Ok(None) => {},
+                Err(e) => self.notice = Some(format!("The project couldn't be fully exported: {e}")),
+            },
             Msg::Exported(r) | Msg::Saved(r) => {
                 if let Some(p) = r {
                     self.notice = Some(format!("Saved to {p}"));
@@ -1112,7 +1118,7 @@ impl App {
             Msg::ProjExport => {
                 if let Sheet::Project(id) = self.sheet.clone() {
                     if let Some(p) = self.projects.iter().find(|p| p.id == id).cloned() {
-                        return Task::perform(export_project(self.home.clone(), p), Msg::Exported);
+                        return Task::perform(export_project(self.home.clone(), p), Msg::ProjectExported);
                     }
                 }
             }
@@ -2537,10 +2543,10 @@ async fn export_all(h: PathBuf) -> Option<String> {
     Some(to.display().to_string())
 }
 
-async fn export_project(h: PathBuf, p: Project) -> Option<String> {
-    let dir = rfd::AsyncFileDialog::new().set_title("Export the project to a folder").set_directory(&h).pick_folder().await?;
-    ai::export_project(&h, &p, dir.path()).ok()?;
-    Some(dir.path().display().to_string())
+async fn export_project(h: PathBuf, p: Project) -> Result<Option<String>, String> {
+    let Some(dir) = rfd::AsyncFileDialog::new().set_title("Export the project to a folder").set_directory(&h).pick_folder().await else { return Ok(None) };
+    ai::export_project(&h, &p, dir.path()).map_err(|e| e.to_string())?;
+    Ok(Some(dir.path().display().to_string()))
 }
 
 fn runtime_dir() -> PathBuf {
