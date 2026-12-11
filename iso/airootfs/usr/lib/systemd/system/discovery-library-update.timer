@@ -2,8 +2,13 @@
 Description=DiscoveryOS: look for newer editions of the offline library each day
 
 [Timer]
+# Also soon after each start: a computer that just got the library tool
+# (an upgrade ends with a restart) is not left waiting for midnight for the
+# small Kiwix server Local AI needs (5.80).
+OnBootSec=10min
 OnCalendar=daily
-RandomizedDelaySec=3h
+# Kept short so the start-up run comes soon (it applies to both).
+RandomizedDelaySec=20min
 Persistent=true
 
 [Install]

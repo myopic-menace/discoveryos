@@ -1066,14 +1066,17 @@ def put(k, v):
                (k, json.dumps(v), int(time.time())))
 conn = json.loads(sys.argv[2])
 auto = sys.argv[3] == "1"
+added = False
 cs = get("tool_server.connections", [])
 if isinstance(cs, list):
     ours = lambda c: isinstance(c, dict) and ((c.get("info") or {}).get("id") == conn["info"]["id"] or c.get("url") == conn["url"])
     found = [c for c in cs if ours(c)]
     if not found:
         put("tool_server.connections", cs + [conn])
+        added = True
     elif found[0].get("key") != conn["key"] or found[0].get("url") != conn["url"]:
         put("tool_server.connections", [dict(c, key=conn["key"], url=conn["url"]) if ours(c) else c for c in cs])
+        added = True
 meta = get("models.default_metadata", {})
 if isinstance(meta, dict):
     tid = "server:" + conn["info"]["id"]
@@ -1085,6 +1088,9 @@ if isinstance(meta, dict):
             meta.pop("toolIds", None)
         put("models.default_metadata", meta)
 db.commit()
+# 10: the connection is new or changed; a running chat page has to start
+# again to see it (Open WebUI keeps its list of tool servers in memory).
+sys.exit(10 if added else 0)
 "#;
 
 /// Can every chat model that is downloaded use tools? Ollama says so per
@@ -1123,16 +1129,36 @@ pub fn all_use_tools(models: impl Iterator<Item = Option<Vec<String>>>) -> bool 
     any
 }
 
-fn sync_webui(home: &Path, token: &str, auto: bool) {
+/// Tells Open WebUI's settings store about the tool. True when the tool's
+/// connection was new or changed there: a chat page that is already running
+/// only sees it after it starts again (it reads its tool servers once).
+pub fn sync_webui(home: &Path, token: &str, auto: bool) -> bool {
     let db = home.join(".local/share/open-webui/webui.db");
     if !db.exists() {
-        return;
+        return false;
     }
     let conn = connection(token).to_string();
     match util::run(&[&webui_python(), "-I", "-c", WEBUI_SYNC_PY, util::path_str(&db), &conn, if auto { "1" } else { "0" }]) {
-        Ok(o) if o.code == 0 || o.code == 3 => {}
-        Ok(o) => util::log(&format!("library: chat page settings: {}", o.err.lines().last().unwrap_or("").trim())),
-        Err(e) => util::log(&format!("library: chat page settings: {e}")),
+        Ok(o) if o.code == 10 => true,
+        Ok(o) if o.code == 0 || o.code == 3 => false,
+        Ok(o) => {
+            util::log(&format!("library: chat page settings: {}", o.err.lines().last().unwrap_or("").trim()));
+            false
+        }
+        Err(e) => {
+            util::log(&format!("library: chat page settings: {e}"));
+            false
+        }
+    }
+}
+
+/// Before the chat page starts (`discovery ai-prepare`): when the library is
+/// ready, the tool goes into its settings now, so the page has it from its
+/// first look and never needs starting again for it (5.80).
+pub fn prepare_webui(home: &Path, token: &str) {
+    let zims = newest_only(&find_in(&ai_places(home))).len();
+    if ai_ready(zims) {
+        sync_webui(home, token, models_use_tools());
     }
 }
 
@@ -1204,7 +1230,12 @@ pub fn serve(home: &Path, token: &str) -> Result<()> {
         let ready = child.is_some();
         if ready {
             let auto = models_use_tools();
-            sync_webui(home, token, auto);
+            if sync_webui(home, token, auto) {
+                // The tool was only just added (the Kiwix server came after the
+                // page started): start the page again, once, so it shows.
+                util::log("library: the Offline library tool was added; the chat page starts again to show it");
+                let _ = util::run(&["systemctl", "--user", "try-restart", "discovery-ai-webui.service"]);
+            }
             if last_auto != Some(auto) {
                 util::log(&format!("library: picked for every chat: {}", if auto { "yes" } else { "no (a model that can't use tools is downloaded)" }));
                 last_auto = Some(auto);

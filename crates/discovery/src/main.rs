@@ -300,7 +300,11 @@ fn run(args: &[String]) -> Result<u8> {
         "windows" => as_root(args, windows),
         // Run for the person who is signed in, by their own services.
         "ai-prepare" => {
-            discovery_core::ai::prepare(&home_dir()?)?;
+            let home = home_dir()?;
+            let token = discovery_core::ai::prepare(&home)?;
+            // Only here, before the chat page starts: added later, the page
+            // would not see the tool until it started again.
+            discovery_core::library::prepare_webui(&home, &token);
             Ok(0)
         }
         "ai-library" => {

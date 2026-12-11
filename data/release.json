@@ -1,6 +1,13 @@
 {
-  "version": "5.79",
+  "version": "5.80",
   "history": [
+    {
+      "version": "5.80",
+      "date": "2026-12-11",
+      "changes": [
+        "The Offline library tool shows up in Local AI's chat page soon after upgrading, instead of after the next midnight: the small Kiwix server it needs is added within minutes of a start, and the chat page picks the tool up when it opens (or starts again once by itself when the tool arrives while it is open)"
+      ]
+    },
     {
       "version": "5.79",
       "date": "2026-12-10",

@@ -244,7 +244,8 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.79, December 10, 2026. Covers builds 5.79 (the Orbit
+<p><em>Version 5.80, December 11, 2026. Covers builds 5.80 (the Offline
+library tool shows up in Local AI soon after upgrading), 5.79 (the Orbit
 unlock screen as quick and smooth on a sharp laptop screen as on a
 desktop), 5.78 (a polish build: more than 40 small fixes found by an
 outside review, in bug reports, the AI helpers, the offline library,
@@ -686,6 +687,33 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-580">What's new in build 5.80</h2>
+<p>The <strong>Offline library</strong> tool from build 5.63 now shows
+up in Local AI's chat page soon after upgrading. Nothing to set.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>No wait for midnight</strong></td>
+<td>The small Kiwix server the tool needs was only added by the
+library's daily job, whose first run came after midnight. That job now
+also runs about ten minutes after each start, so after an upgrade (which
+ends with a restart) the tool is there within minutes</td>
+</tr>
+<tr class="even">
+<td><strong>The chat page sees it</strong></td>
+<td>Open WebUI reads its list of tools when it starts. The tool is now
+added before the chat page starts; if it arrives while the page is open,
+the page starts again once by itself. Reload the page in your browser
+and start a new chat (<a href="#77-local-ai">7.7</a>)</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-579">What's new in build 5.79</h2>
 <table>
 <thead>
@@ -8442,6 +8470,17 @@ an update at shutdown has 3 minutes.</li>
 (it could grow to 4 GB). Routine "started, finished" lines of the
 Android idle check and the free-space check are left out; their errors
 are still logged.</li>
+<li><strong>The upgrade's screen (5.81):</strong> the strip of sky is
+three lines drawn under the progress bar and redrawn in place with it
+(<code>flair::Region</code> moves the cursor up only by the lines it
+drew itself, so nothing else on the screen is touched);
+<code>flair::Voyage</code> places the ship by the same percentage as the
+bar. The download runs <code>curl</code> silently and the bar follows
+the file as it grows. The fireworks are
+<code>discovery celebrate</code>, which <code>upgrade.sh</code> runs
+straight on the terminal so they never reach <code>upgrade.log</code>.
+With no terminal on the output, the old plain lines are printed word for
+word.</li>
 <li><strong>Password dots and the terminal's look (5.75):</strong> the
 dots come from one line, <code>Defaults pwfeedback</code>, in
 <code>/etc/sudoers.d/20-discovery-password-dots</code> (delete the line
