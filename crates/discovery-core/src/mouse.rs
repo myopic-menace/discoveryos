@@ -996,8 +996,9 @@ fn session_env() -> Option<Vec<(String, String)>> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         return Some(WANT.iter().filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v))).collect());
     }
+    let processes = my_processes();
     for name in ["cosmic-panel", "cosmic-comp", "cosmic-session", "cosmic-launcher"] {
-        for (pid, cmd) in my_processes() {
+        for (pid, cmd) in &processes {
             if !cmd.split_whitespace().next().map(|w| w.ends_with(name)).unwrap_or(false) {
                 continue;
             }
