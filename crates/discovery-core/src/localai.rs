@@ -1502,11 +1502,15 @@ pub fn stream_lines(url: &str, headers: &[String], body: &Value, stop: &AtomicBo
     let file = dir.join(format!("{}.json", new_id("discovery-localai-")));
     {
         use std::os::unix::fs::OpenOptionsExt;
-        let mut f = fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&file).map_err(|e| e.to_string())?;
-        if let Err(e) = f.write_all(body.to_string().as_bytes()) {
-            drop(f);
+        let f = fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&file).map_err(|e| e.to_string())?;
+        let mut writer = std::io::BufWriter::new(f);
+        let written = serde_json::to_writer(&mut writer, body)
+            .map_err(|e| e.to_string())
+            .and_then(|_| writer.flush().map_err(|e| e.to_string()));
+        drop(writer);
+        if let Err(e) = written {
             let _ = fs::remove_file(&file);
-            return Err(e.to_string());
+            return Err(e);
         }
     }
     let mut cfg = format!("url = \"{url}\"\nrequest = \"POST\"\nsilent\nshow-error\nno-buffer\nconnect-timeout = 5\ndata-binary = \"@{}\"\n", file.display());
