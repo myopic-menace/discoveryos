@@ -1,0 +1,11 @@
+[Unit]
+Description=DiscoveryOS: Local AI's overnight jobs
+
+[Timer]
+# Switched on by Local AI the first time a job is asked for "by morning".
+OnCalendar=*-*-* 02:30
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

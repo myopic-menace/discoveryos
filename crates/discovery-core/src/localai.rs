@@ -107,6 +107,9 @@ pub struct Msg {
     pub error: String,
     #[serde(default)]
     pub stopped: bool,
+    /// Thumbs up (true) or down (false) from the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub liked: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -140,6 +143,9 @@ pub struct Chat {
     /// A temporary chat is never written down.
     #[serde(skip)]
     pub temporary: bool,
+    /// Voice mode is on: answers are heard, not read.
+    #[serde(skip)]
+    pub spoken: bool,
 }
 
 fn one() -> u8 {
@@ -441,6 +447,16 @@ pub struct Prefs {
     /// How big text is in the window (1.0 = normal).
     #[serde(default = "normal_speed")]
     pub text_scale: f32,
+    /// The morning brief: the day, the weather and what finished overnight,
+    /// on the first opening of the day (5.86).
+    #[serde(default)]
+    pub morning_brief: bool,
+    /// The day the brief was last shown (YYYY-MM-DD).
+    #[serde(default)]
+    pub brief_day: String,
+    /// The town for weather.
+    #[serde(default)]
+    pub place: Option<crate::localai_extras::Place>,
 }
 
 fn normal_speed() -> f32 {
@@ -452,7 +468,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0 }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None }
     }
 }
 
@@ -789,6 +805,8 @@ pub enum Event {
     CutShort,
     /// The start of the chat was summed up to make room: (summary, messages it covers).
     Summary(String, usize),
+    /// A few words on long work (drawing a picture), shown until the next text.
+    Status(String),
     /// The answer is finished; Some(words) if it went wrong.
     Done(Option<String>),
 }
@@ -809,13 +827,22 @@ pub fn system_prompt(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, pro
          Answer plainly and warmly, as briefly as the question allows. Use Markdown: short paragraphs, lists when they help, code in fenced blocks with the language named.\n\
          Use your tools whenever they make the answer more right: calculate for any arithmetic, dates for anything about days, save_file when the person wants a file. Don't mention tools by name. If a tool fails, say so plainly and carry on as best you can.\n\
          When you answer from the offline library, a web page or a search, end with a short Sources list of the pages you used, as Markdown links.\n\
-         Never claim you did something you didn't.",
+         Never claim you did something you didn't.\n\
+         Be honest about guesses: when an answer gives facts you didn't get from a tool or a source in this chat and you aren't sure of them, end with one short italic line such as _From memory, not checked against a source._ Leave it off opinions, writing, sums you worked out and small talk.",
         if model.online { "" } else { ", running on the person's own computer, so the chat stays private" }
     );
+    if chat.spoken {
+        s.push_str("\nThis is a spoken conversation: your answer is read out loud. Answer in a few natural sentences, without lists, tables, headings or Markdown, unless the person asks for detail.");
+    }
     if chat.effort == 2 {
         s.push_str("\nThis question deserves care: think it through, check your working and give a complete answer.");
     } else if chat.effort == 0 {
         s.push_str("\nKeep it short and quick.");
+    }
+    if !chat.temporary {
+        if let Some(h) = crate::localai_extras::taste_hint(&crate::localai_extras::ratings(home)) {
+            s.push_str(&format!("\n{h}"));
+        }
     }
     if !prefs.about.trim().is_empty() {
         s.push_str(&format!("\n\nAbout the person and how they like answers:\n{}", prefs.about.trim()));
@@ -881,7 +908,7 @@ pub fn run(req: &Request, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) {
     let prefs = load_prefs(&req.home);
     let project = list_projects(&req.home).into_iter().find(|p| p.id == req.chat.project);
     let system = system_prompt(&req.home, &req.chat, &req.model, &prefs, project.as_ref());
-    let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary };
+    let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, chat: &req.chat, stop, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary };
     let last_user = req.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
     let mut wanted: Vec<&'static str> = tools::route(&last_user);
     let library_ready = req.model.tools && std::path::Path::new(crate::library::KIWIX_SERVE).exists() && !crate::library::books().is_empty();
@@ -1013,7 +1040,7 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     if name == "more_tools" {
         widen(wanted, args);
     }
-    let o = tools::run(ctx, name, args);
+    let o = if name == "make_picture" { picture_tool(ctx, args, emit) } else { tools::run(ctx, name, args) };
     if !o.words.is_empty() {
         emit(Event::Tool(ToolNote { name: name.to_string(), words: o.words.clone() }));
     }
@@ -1021,6 +1048,22 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
         emit(Event::File(f.clone()));
     }
     o.result
+}
+
+/// Drawing takes a while and reports how far along it is, so it runs here.
+fn picture_tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> tools::Outcome {
+    let change = args["change_last_picture"].as_bool().unwrap_or(false);
+    let wall = args["wallpaper_style"].as_bool().unwrap_or(false);
+    let shape = crate::localai_pictures::Shape::from_words(args["shape"].as_str().unwrap_or(""));
+    let prompt = args["prompt"].as_str().unwrap_or("").trim().to_string();
+    if prompt.is_empty() {
+        return tools::Outcome { result: json!({ "error": "Say what to draw." }), words: "Nothing to draw".into(), file: None };
+    }
+    let r = crate::localai_pictures::make(ctx.home, ctx.chat, &prompt, change, shape, wall, ctx.stop, &mut |w| emit(Event::Status(w)));
+    match r {
+        Ok(p) => tools::Outcome { result: json!({ "made": true, "note": "The picture shows under your answer. Say a sentence about it at most; the person can ask for changes." }), words: if change { "Changed the picture".into() } else { "Drew a picture".into() }, file: Some(p.display().to_string()) },
+        Err(e) => tools::Outcome { result: json!({ "error": e }), words: "Couldn't make the picture".into(), file: None },
+    }
 }
 
 /// Ollama: /api/chat, streamed, with tools when the model can use them.

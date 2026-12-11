@@ -5876,6 +5876,12 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
     let mut s = Settings::for_user(&home);
     let units = ["discovery-ai-files.service", "discovery-ai-webui.service"];
     match word {
+        // The night timer (discovery-ai-jobs.timer) does Local AI's overnight jobs.
+        "jobs" => {
+            let n = discovery_core::localai_extras::run_jobs(&home);
+            println!("{n} overnight job{} done.", if n == 1 { "" } else { "s" });
+            return Ok(0);
+        }
         "status" | "folders" => {
             if !installed {
                 println!("The Local AI extra is not installed. Add it with: discovery apps --add ai/local ai/voice");

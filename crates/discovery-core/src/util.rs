@@ -312,6 +312,11 @@ pub fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+/// Milliseconds since 1970, for names that must not clash within a second.
+pub fn now_unix_ms() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+}
+
 /// strftime wrapper. `local` picks the computer's time zone, otherwise UTC.
 pub fn fmt_time(unix: i64, format: &str, local: bool) -> String {
     let Ok(cfmt) = CString::new(format) else { return String::new() };

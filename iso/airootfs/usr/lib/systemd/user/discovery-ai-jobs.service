@@ -1,0 +1,13 @@
+[Unit]
+Description=DiscoveryOS: do Local AI's overnight jobs
+ConditionPathExists=/usr/bin/ollama
+# Only on the charger: a laptop on battery keeps them for the next night.
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+# The computer stays awake until the jobs are done.
+ExecStart=/usr/bin/systemd-inhibit --what=idle:sleep --who="Local AI" --why="Doing the jobs asked for by morning" /usr/bin/discovery ai jobs
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=5h

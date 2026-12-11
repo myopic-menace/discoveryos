@@ -244,27 +244,30 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.85, December 11, 2026. Covers builds 5.85 (game
-controllers work in web pages: gamepad testers and browser games see
-them in Zen and the other store browsers), 5.84 (eight safety fixes,
-among them upgrade files in Downloads that must be signed), 5.83 (Local
-AI is its own app: one simple chat window much like Claude's, with Auto
-model and effort, projects, memory and tools that are always on, instead
-of the Open WebUI page), 5.81 (an upgrade is worth watching from its
-first second: the download and its checks have the same screen as the
-rest, a small ship crosses a strip of sky as the work goes on, and
-fireworks mark the end), 5.80 (the Offline library tool shows up in
-Local AI soon after upgrading), 5.79 (the Orbit unlock screen as quick
-and smooth on a sharp laptop screen as on a desktop), 5.78 (a polish
-build: more than 40 small fixes found by an outside review, in bug
-reports, the AI helpers, the offline library, backups and the second
-look before dangerous commands), 5.77 (a second MX Master mouse gets
-your buttons by itself, and custom buttons come back by themselves when
-the mouse was asleep as Solaar started), 5.76 (on new installs, GNOME
-apps follow the COSMIC theme from the first sign-in), 5.75 (typing a
-password in the terminal shows a dot for each letter; the terminal's
-progress screens are drawn in the desktop's colours, with a few
-surprises to find; the MX Master 3 and MX Master 4 drawings in Mouse
+<p><em>Version 5.86, December 11, 2026. Covers builds 5.86 (Local AI
+talks and listens, makes and changes pictures, gives a morning brief you
+can switch on, keeps timers, runs overnight jobs, learns from thumbs up
+and down, says when an answer is a guess, and has a calmer Settings
+page), 5.85 (game controllers work in web pages: gamepad testers and
+browser games see them in Zen and the other store browsers), 5.84 (eight
+safety fixes, among them upgrade files in Downloads that must be
+signed), 5.83 (Local AI is its own app: one simple chat window much like
+Claude's, with Auto model and effort, projects, memory and tools that
+are always on, instead of the Open WebUI page), 5.81 (an upgrade is
+worth watching from its first second: the download and its checks have
+the same screen as the rest, a small ship crosses a strip of sky as the
+work goes on, and fireworks mark the end), 5.80 (the Offline library
+tool shows up in Local AI soon after upgrading), 5.79 (the Orbit unlock
+screen as quick and smooth on a sharp laptop screen as on a desktop),
+5.78 (a polish build: more than 40 small fixes found by an outside
+review, in bug reports, the AI helpers, the offline library, backups and
+the second look before dangerous commands), 5.77 (a second MX Master
+mouse gets your buttons by itself, and custom buttons come back by
+themselves when the mouse was asleep as Solaar started), 5.76 (on new
+installs, GNOME apps follow the COSMIC theme from the first sign-in),
+5.75 (typing a password in the terminal shows a dot for each letter; the
+terminal's progress screens are drawn in the desktop's colours, with a
+few surprises to find; the MX Master 3 and MX Master 4 drawings in Mouse
 buttons are redrawn from photos of the real mice; backups, the installer
 and app set-up made sturdier), 5.74 (dictation works unseen: the mouse
 button no longer opens Handy's window, and Handy has no tray icon), 5.72
@@ -696,6 +699,78 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-586">What's new in build 5.86</h2>
+<p><strong>Local AI talks, listens and draws</strong> (<a
+href="#77-local-ai">7.7</a>). Voice and pictures are add-ons you
+download once in <strong>Settings</strong>; everything stays on this
+computer.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Mic button</strong></td>
+<td>By the question box: say your question and it's written in the box
+for you to check and send</td>
+</tr>
+<tr class="even">
+<td><strong>Voice mode</strong></td>
+<td>The waves button: a spoken conversation. It answers as soon as you
+stop talking, and you can talk over it to cut in. Eleven voices, and a
+speed you choose</td>
+</tr>
+<tr class="odd">
+<td><strong>Pictures</strong></td>
+<td>"Draw a fox in the snow", then "make the sky darker" changes the
+last picture. Say "in the wallpaper style" for DiscoveryOS's own look,
+sized for the desktop. Offered on computers with a graphics chip and 16
+GB of memory</td>
+</tr>
+<tr class="even">
+<td><strong>Screenshots</strong></td>
+<td>The camera button takes a screenshot to ask about; Ctrl + V pastes a
+picture too</td>
+</tr>
+<tr class="odd">
+<td><strong>Morning brief</strong></td>
+<td>Switch it on in Settings: the day, the weather for your town and
+what finished overnight, the first time you open Local AI each day</td>
+</tr>
+<tr class="even">
+<td><strong>Timers and stopwatch</strong></td>
+<td>"Set a timer for 10 minutes": you get a sound and a notice, even
+with the window closed</td>
+</tr>
+<tr class="odd">
+<td><strong>Overnight jobs</strong></td>
+<td>"Summarize these PDFs by morning": it runs while the computer is
+plugged in and idle, adds the answer to the chat, and tells you</td>
+</tr>
+<tr class="even">
+<td><strong>Thumbs up and down</strong></td>
+<td>Quietly shape how long its answers are and whether it uses
+lists</td>
+</tr>
+<tr class="odd">
+<td><strong>Honest about guesses</strong></td>
+<td>An answer that didn't come from a tool or a source says so</td>
+</tr>
+<tr class="even">
+<td><strong>Ready notices</strong></td>
+<td>A long answer or a picture finished while you were in another window
+brings a notice</td>
+</tr>
+<tr class="odd">
+<td><strong>Settings</strong></td>
+<td>A calmer page in sections: General, Voice, Pictures, Memory and
+taste, Tools, Timers and overnight, Privacy and data</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-585">What's new in build 5.85</h2>
 <p><strong>Game controllers work in the browser.</strong> A PlayStation,
 Xbox or other controller now shows up in web games and gamepad testers
@@ -6188,15 +6263,59 @@ they cost nothing the rest of the time. <strong>Offline only</strong> in
 Settings keeps everything off the internet. <strong>Tools you
 added</strong> takes another tool server's address (an OpenAPI server)
 or a tool file.</li>
-<li><strong>Settings</strong> also has: the model for new chats, how
-long chats are kept (pinned and project chats are kept always),
-<strong>Text size</strong> (Ctrl + and Ctrl − too) and <strong>Export
-everything</strong>. Chats and projects are kept in
-<code>~/.local/share/discovery/local-ai</code>, readable only by you,
-and backups include them.</li>
+<li><strong>Settings</strong> (build 5.86: a page of its own, in
+sections) also has: the model for new chats, how long chats are kept
+(pinned and project chats are kept always), <strong>Text size</strong>
+(Ctrl + and Ctrl − too) and <strong>Export everything</strong>. Chats
+and projects are kept in <code>~/.local/share/discovery/local-ai</code>,
+readable only by you, and backups include them.</li>
 <li><strong>Keys:</strong> Ctrl + N new chat, Ctrl + Shift + N private
 chat, Ctrl + K search, Ctrl + B side bar, Ctrl + , settings, Esc closes
 a page.</li>
+<li><strong>Talking (build 5.86):</strong> <strong>Settings › Voice ›
+Get</strong> downloads the voice add-on once (about 0.6 GB: Parakeet to
+hear, Kokoro to speak). Then the <strong>mic</strong> by the question
+box writes what you say into the box, and the <strong>waves</strong>
+button starts <strong>voice mode</strong>: it answers out loud as soon
+as you stop, listens again, and stops talking when you talk over it
+(with speakers, speak up a little to cut in). Pick the voice and its
+speed in <strong>Settings › Voice</strong>. <strong>End</strong> or Esc
+leaves voice mode.</li>
+<li><strong>Pictures (build 5.86):</strong> on a computer with a
+graphics chip and at least 16 GB of memory, <strong>Settings › Pictures
+› Get</strong> downloads FLUX.2 klein (about 5.3 GB). Ask for a picture
+in any chat; ask for a change ("make it warmer") and the last picture is
+changed. "In the wallpaper style" draws in DiscoveryOS's own look at
+desktop size. Models are set aside while it draws, so the graphics card
+has room. Pictures have <strong>Open</strong> and
+<strong>Save…</strong>.</li>
+<li><strong>Screenshots:</strong> the camera button takes a screenshot
+(pick the part you want) and attaches it; <strong>Ctrl + V</strong>
+pastes a picture from the clipboard.</li>
+<li><strong>Morning brief:</strong> off until you switch it on in
+<strong>Settings › General</strong>, with your town for the weather
+(only the town's name is looked up, at Open-Meteo). The first time you
+open Local AI each day it shows the day, the weather, what finished
+overnight and any running timers.</li>
+<li><strong>Timers and stopwatch:</strong> ask for them in any chat or
+in voice mode. A timer rings with a sound and a notice even when the
+window is closed; running timers show above the question box with a
+button to cancel.</li>
+<li><strong>Overnight jobs:</strong> "summarize these PDFs by morning"
+saves a job instead of answering now. Jobs run at night (or the next
+time the computer is on and plugged in) with the most capable model that
+fits, the answer goes into the chat, and a notice tells you.
+<strong>Settings › Timers and overnight</strong> lists them, with
+<strong>Cancel</strong> and <strong>Do them now</strong>. Private chats
+can't leave jobs.</li>
+<li><strong>Thumbs up and down</strong> under each answer quietly shape
+how long and how listy answers are, after a few. <strong>Settings ›
+Memory and taste › Start over</strong> clears them.</li>
+<li><strong>Honest about guesses:</strong> when an answer comes from
+what the model remembers rather than a tool or a source, it says so in a
+short line at the end.</li>
+<li><strong>Notices:</strong> an answer that took a while, or any
+picture, brings a notice when the window isn't in front.</li>
 <li><strong>How much a model keeps in mind:</strong> set for you from
 the computer's memory (8,000 to 32,000 tokens). To change it, edit the
 number in

@@ -1,4 +1,4 @@
-//! The Local AI window (build 5.83): one screen like Claude's. Chats and
+//! The Local AI window (build 5.83, voice, pictures and the rest in 5.86): one screen like Claude's. Chats and
 //! projects down the side, the model and effort at the top, the chat in the
 //! middle and a box to write in at the bottom. Settings, a project's
 //! instructions and files, search and downloading models open as sheets on
@@ -7,7 +7,10 @@
 use crate::gc_art::{Icon, IconArt};
 use crate::style::{self, alpha, AQUA, BODY, BOLD, CARD, DIVIDER, EDGE, FAINT, GREEN, MUTED, NAVY, RAISED, RED, TEAL, TEXT, TEXT2, VOID, AMBER, PERI, VIOLET, ROSE};
 use discovery_core::localai::{self as ai, Chat, ChatInfo, Event, Model, Msg as Turn, Prefs, Project};
-use iced::widget::{button, column, container, markdown, mouse_area, opaque, pick_list, rich_text, row, scrollable, stack, text, text_editor, text_input, toggler, Canvas, Column, Row, Space};
+use discovery_core::localai_addons as addons;
+use discovery_core::localai_extras as extras;
+use discovery_core::localai_voice::{self as voice, Heard};
+use iced::widget::{button, column, container, image, markdown, mouse_area, opaque, pick_list, rich_text, row, scrollable, slider, stack, text, text_editor, text_input, toggler, Canvas, Column, Row, Space};
 use iced::{border, keyboard, window, Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Size, Subscription, Task, Theme};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -21,6 +24,119 @@ const EFFORTS: [&str; 3] = ["Quick", "Normal", "Think hard"];
 
 fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+/// The parts of Settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Tab {
+    General,
+    Voice,
+    Pictures,
+    Memory,
+    Tools,
+    Later,
+    Data,
+}
+
+const TABS: [(Tab, &str, Icon); 7] = [
+    (Tab::General, "General", Icon::Settings),
+    (Tab::Voice, "Voice", Icon::Mic),
+    (Tab::Pictures, "Pictures", Icon::Image),
+    (Tab::Memory, "Memory and taste", Icon::Ai),
+    (Tab::Tools, "Tools", Icon::Box),
+    (Tab::Later, "Timers and overnight", Icon::Clock),
+    (Tab::Data, "Privacy and data", Icon::Shield),
+];
+
+/// A choice in the voice list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoicePick(&'static str, &'static str);
+impl std::fmt::Display for VoicePick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.1)
+    }
+}
+
+/// Talking with it: the microphone button (one question into the box) or
+/// voice mode (hands-free: it listens, answers out loud, listens again).
+pub struct Voice {
+    pub live: bool,
+    stop: Arc<AtomicBool>,
+    /// An answer is being said right now (talking over it stops it).
+    speaking: Arc<AtomicBool>,
+    pub phase: Phase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Phase {
+    Listening,
+    Hearing,
+    Thinking,
+    Speaking,
+}
+
+/// Says sentences one after another, making the next while one plays.
+struct Speaker {
+    tx: Option<std::sync::mpsc::Sender<String>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Speaker {
+    fn new(home: PathBuf, voice_key: String, speed: f32, speaking: Arc<AtomicBool>) -> (Speaker, iced::futures::channel::mpsc::UnboundedReceiver<()>) {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let (wav_tx, wav_rx) = std::sync::mpsc::sync_channel::<PathBuf>(2);
+        let (done_tx, done_rx) = iced::futures::channel::mpsc::unbounded();
+        let stop = Arc::new(AtomicBool::new(false));
+        let s1 = stop.clone();
+        std::thread::spawn(move || {
+            while let Ok(t) = rx.recv() {
+                if s1.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Ok(w) = voice::say_to_file(&home, &t, &voice_key, speed) {
+                    if wav_tx.send(w).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let s2 = stop.clone();
+        std::thread::spawn(move || {
+            while let Ok(w) = wav_rx.recv() {
+                if s2.load(Ordering::Relaxed) {
+                    let _ = std::fs::remove_file(&w);
+                    continue;
+                }
+                speaking.store(true, Ordering::Relaxed);
+                voice::play(&w, &s2);
+                speaking.store(false, Ordering::Relaxed);
+            }
+            let _ = done_tx.unbounded_send(());
+        });
+        (Speaker { tx: Some(tx), stop }, done_rx)
+    }
+    fn say(&self, t: &str) {
+        let t = voice::speakable(t);
+        if !t.is_empty() {
+            if let Some(tx) = &self.tx {
+                let _ = tx.send(t);
+            }
+        }
+    }
+    /// Nothing more to say after what is queued.
+    fn finish(&mut self) {
+        self.tx = None;
+    }
+    fn hush(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.tx = None;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum AddonEvent {
+    Progress(u64, u64),
+    Done(Option<String>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -116,6 +232,42 @@ pub enum Msg {
     TextSize(f32),
     /// The shortcut or the dock was used while the window was open.
     Raise,
+    // Voice
+    Mic,
+    VoiceMode,
+    Heard(Heard),
+    HeardText(Result<String, String>),
+    SpeechDone,
+    PrefVoice(VoicePick),
+    PrefSpeed(f32),
+    HearVoice,
+    // Pictures and screenshots
+    Snap,
+    PasteImage,
+    // Answers
+    Rate(usize, Option<bool>),
+    Focus(bool),
+    Tick,
+    // Add-ons
+    AddonGet(&'static str),
+    AddonEvent(AddonEvent),
+    AddonStop,
+    AddonRemove(&'static str),
+    // Brief, place, timers, jobs, taste
+    PrefBrief(bool),
+    PlaceText(String),
+    PlaceFind,
+    PlaceFound(Option<extras::Place>),
+    BriefLoaded(extras::Brief),
+    BriefClose,
+    SettingsTab(Tab),
+    CancelTimer(String),
+    CancelJob(String),
+    RunJobsNow,
+    JobsRan(usize),
+    ForgetTaste,
+    /// A few words for the notice line.
+    Note(String),
 }
 
 #[derive(Debug, Clone)]
@@ -156,6 +308,25 @@ pub struct App {
     tool_name: String,
     pull_name: String,
     pulling: Option<(String, u64, u64, Arc<AtomicBool>)>,
+    /// A few words on long work ("Drawing… step 2 of 4").
+    status: String,
+    focused: bool,
+    asked_at: Option<std::time::Instant>,
+    pub voice: Option<Voice>,
+    speaker: Option<Speaker>,
+    /// How much of the answer being written has been handed to the speaker.
+    spoken_upto: usize,
+    level: f32,
+    /// An add-on on its way: (key, done, total, stop).
+    addon: Option<(&'static str, u64, u64, Arc<AtomicBool>)>,
+    brief: Option<extras::Brief>,
+    tab: Tab,
+    place_text: String,
+    /// Timers already announced.
+    rung: HashSet<String>,
+    now: i64,
+    /// Words heard while the last answer was still stopping.
+    queued: Option<String>,
 }
 
 impl App {
@@ -194,7 +365,22 @@ impl App {
             tool_name: String::new(),
             pull_name: String::new(),
             pulling: None,
+            status: String::new(),
+            focused: true,
+            asked_at: None,
+            voice: None,
+            speaker: None,
+            spoken_upto: 0,
+            level: 0.0,
+            addon: None,
+            brief: None,
+            tab: Tab::General,
+            place_text: String::new(),
+            rung: HashSet::new(),
+            now: discovery_core::util::now_unix(),
+            queued: None,
         };
+        a.place_text = a.prefs.place.as_ref().map(|p| p.name.clone()).unwrap_or_default();
         a.chat.temporary = false;
         // Super + Shift + A opens Local AI from anywhere: added once, the first time it opens.
         if !a.prefs.shortcut_added && !cfg!(test) && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
@@ -207,6 +393,11 @@ impl App {
         let _ = std::process::Command::new("systemctl").args(["--user", "--no-block", "start", "discovery-ai-library.service"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
         // DISCOVERY_DEMO_* open a chat or a sheet straight away, to look at it.
         let mut t = Task::batch([Self::load_models(), window::get_oldest().and_then(window::get_size).map(Msg::Resized)]);
+        // The morning brief, on the first opening of the day (the weather takes a moment).
+        if extras::brief_due(&a.prefs) {
+            let (h, p) = (a.home.clone(), a.prefs.clone());
+            t = Task::batch([t, Task::perform(async move { std::thread::spawn(move || extras::brief(&h, &p)).join().unwrap_or_default() }, Msg::BriefLoaded)]);
+        }
         {
             if let Ok(id) = std::env::var("DISCOVERY_DEMO_CHAT") {
                 t = Task::batch([t, Task::done(Msg::OpenChat(id))]);
@@ -215,6 +406,22 @@ impl App {
                 Ok("settings") => t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Settings))]),
                 Ok("models") => t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Models))]),
                 Ok("tools") => t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Tools))]),
+                Ok(tab) if tab.starts_with("settings-") => {
+                    let which = match tab {
+                        "settings-voice" => Tab::Voice,
+                        "settings-pictures" => Tab::Pictures,
+                        "settings-memory" => Tab::Memory,
+                        "settings-tools" => Tab::Tools,
+                        "settings-later" => Tab::Later,
+                        "settings-data" => Tab::Data,
+                        _ => Tab::General,
+                    };
+                    t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Settings)), Task::done(Msg::SettingsTab(which))]);
+                }
+                Ok("voice") => {
+                    a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(true)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Listening });
+                    a.level = 0.45;
+                }
                 _ => {}
             }
         }
@@ -328,9 +535,27 @@ impl App {
         }
         self.cut_short = false;
         self.notice = None;
+        self.status.clear();
+        self.asked_at = Some(std::time::Instant::now());
         self.reparse();
         let stop = Arc::new(AtomicBool::new(false));
         self.busy = Some(stop.clone());
+        let live = self.voice.as_ref().map(|v| v.live).unwrap_or(false);
+        self.chat.spoken = live;
+        let mut speech = Task::none();
+        if live {
+            self.spoken_upto = if carry_on { self.chat.msgs.last().map(|m| m.text.len()).unwrap_or(0) } else { 0 };
+            if let Some(sp) = &mut self.speaker {
+                sp.hush();
+            }
+            let speaking = self.voice.as_ref().map(|v| v.speaking.clone()).unwrap_or_default();
+            let (sp, done) = Speaker::new(self.home.clone(), self.voice_key(), self.prefs.speed, speaking);
+            self.speaker = Some(sp);
+            speech = Task::run(done, |_| Msg::SpeechDone);
+            if let Some(v) = &mut self.voice {
+                v.phase = Phase::Thinking;
+            }
+        }
         let mut chat = self.chat.clone();
         // The engine sees the chat up to the question (and the partial answer when carrying on).
         if !carry_on {
@@ -343,7 +568,70 @@ impl App {
                 let _ = tx.unbounded_send(e);
             });
         });
-        Task::run(rx, Msg::Engine)
+        Task::batch([Task::run(rx, Msg::Engine), speech])
+    }
+
+    fn voice_key(&self) -> String {
+        if self.prefs.voice.is_empty() { voice::DEFAULT_VOICE.to_string() } else { self.prefs.voice.clone() }
+    }
+
+    /// Start listening: `live` for voice mode, else one question for the box.
+    fn listen(&mut self, live: bool) -> Task<Msg> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let speaking = Arc::new(AtomicBool::new(false));
+        self.voice = Some(Voice { live, stop: stop.clone(), speaking: speaking.clone(), phase: Phase::Listening });
+        let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+        std::thread::spawn(move || {
+            voice::listen(&stop, &speaking, !live, if live { 700 } else { 1500 }, &mut |h| {
+                let _ = tx.unbounded_send(h);
+            });
+        });
+        Task::run(rx, Msg::Heard)
+    }
+
+    fn end_voice(&mut self) {
+        if let Some(v) = self.voice.take() {
+            v.stop.store(true, Ordering::Relaxed);
+        }
+        if let Some(mut sp) = self.speaker.take() {
+            sp.hush();
+        }
+        self.level = 0.0;
+    }
+
+    /// Hand finished sentences of the answer to the speaker.
+    fn speak_new(&mut self, all: bool) {
+        let Some(sp) = &self.speaker else { return };
+        let Some(m) = self.chat.msgs.last() else { return };
+        if m.user || self.spoken_upto > m.text.len() || !m.text.is_char_boundary(self.spoken_upto) {
+            return;
+        }
+        let rest = &m.text[self.spoken_upto..];
+        let (done, tail) = voice::sentences(rest);
+        for d in &done {
+            sp.say(d);
+        }
+        self.spoken_upto = m.text.len() - tail.len();
+        if all && !tail.trim().is_empty() {
+            sp.say(&tail);
+            self.spoken_upto = m.text.len();
+        }
+    }
+
+    /// Say a few words now (a timer ringing in voice mode, a voice sample).
+    fn say_now(&mut self, words: &str) -> Task<Msg> {
+        if !voice::ready(&self.home) {
+            return Task::none();
+        }
+        let speaking = self.voice.as_ref().map(|v| v.speaking.clone()).unwrap_or_default();
+        if let Some(sp) = &mut self.speaker {
+            sp.hush();
+        }
+        let (mut sp, done) = Speaker::new(self.home.clone(), self.voice_key(), self.prefs.speed, speaking);
+        sp.say(words);
+        sp.finish();
+        self.speaker = Some(sp);
+        Task::run(done, |_| Msg::SpeechDone)
     }
 
     fn save(&mut self) {
@@ -463,6 +751,9 @@ impl App {
                     return Task::none();
                 }
                 self.draft = text_editor::Content::new();
+                if self.brief.take().is_some() {
+                    extras::brief_seen(&self.home, &mut self.prefs);
+                }
                 let attachments = std::mem::take(&mut self.pending);
                 self.chat.msgs.push(Turn { user: true, text: q, attachments, ..Default::default() });
                 self.in_project = None;
@@ -481,6 +772,8 @@ impl App {
                         if let Some(m) = self.chat.msgs.last_mut() {
                             m.text.push_str(&t);
                         }
+                        self.status.clear();
+                        self.speak_new(false);
                         self.reparse_last();
                         return scrollable::snap_to(scrollable::Id::new("chat"), scrollable::RelativeOffset::END);
                     }
@@ -500,6 +793,7 @@ impl App {
                         }
                     }
                     Event::CutShort => self.cut_short = true,
+                    Event::Status(w) => self.status = w,
                     Event::Summary(s, upto) => {
                         self.chat.summary = s;
                         self.chat.summary_upto = upto;
@@ -516,8 +810,26 @@ impl App {
                         }
                         self.reparse();
                         self.save();
-                        if self.prefs.read_aloud {
-                            // Speech out arrives in part 2.
+                        self.status.clear();
+                        // Say the rest; when it has all been said, voice mode listens again.
+                        self.speak_new(true);
+                        if let Some(sp) = &mut self.speaker {
+                            sp.finish();
+                        }
+                        if let Some(v) = &mut self.voice {
+                            if v.live && v.phase == Phase::Thinking {
+                                v.phase = Phase::Speaking;
+                            }
+                        }
+                        // A notice when it took a while and the window is behind something else.
+                        let slow = self.asked_at.map(|t| t.elapsed().as_secs() >= 12).unwrap_or(false);
+                        let picture = self.chat.msgs.get(last).map(|m| m.files.iter().any(|f| ai::is_image(Path::new(f)))).unwrap_or(false);
+                        if !self.focused && (slow || picture) && !stopped {
+                            extras::notify(if picture { "Your picture is ready" } else { "Your answer is ready" }, &self.chat.title);
+                        }
+                        // Something said while it was stopping goes next.
+                        if let Some(q) = self.queued.take() {
+                            return self.update(Msg::HeardText(Ok(q)));
                         }
                     }
                 }
@@ -603,6 +915,10 @@ impl App {
                 }
                 if s == Sheet::None {
                     self.notice = None;
+                    if self.sheet == Sheet::None && self.voice.is_some() {
+                        // Esc on the chat itself leaves voice mode (or stops the mic).
+                        self.end_voice();
+                    }
                 }
                 self.sheet = s;
                 if self.narrow() {
@@ -779,6 +1095,265 @@ impl App {
                 }
                 return window::get_oldest().and_then(window::gain_focus);
             }
+            Msg::Note(n) => self.notice = Some(n),
+            Msg::Mic => {
+                if !voice::ready(&self.home) {
+                    self.tab = Tab::Voice;
+                    self.sheet = Sheet::Settings;
+                    self.notice = Some("To talk to Local AI, get the voice first (about 0.6 GB, all on this computer).".into());
+                    return Task::none();
+                }
+                if self.voice.as_ref().map(|v| !v.live).unwrap_or(false) {
+                    self.end_voice();
+                    return Task::none();
+                }
+                self.end_voice();
+                return self.listen(false);
+            }
+            Msg::VoiceMode => {
+                if self.voice.as_ref().map(|v| v.live).unwrap_or(false) {
+                    self.end_voice();
+                    return Task::none();
+                }
+                if !voice::ready(&self.home) {
+                    return self.update(Msg::Mic);
+                }
+                self.end_voice();
+                return self.listen(true);
+            }
+            Msg::Heard(h) => match h {
+                Heard::Level(l) => self.level = self.level * 0.5 + l * 0.5,
+                Heard::Started => {
+                    // Talking over it: stop saying the answer, and stop writing it.
+                    let interrupt = self.voice.as_ref().map(|v| v.live && matches!(v.phase, Phase::Speaking | Phase::Thinking)).unwrap_or(false);
+                    if interrupt {
+                        if let Some(mut sp) = self.speaker.take() {
+                            sp.hush();
+                        }
+                        if let Some(b) = &self.busy {
+                            b.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    if let Some(v) = &mut self.voice {
+                        v.phase = Phase::Listening;
+                    }
+                }
+                Heard::Done(wav) => {
+                    if let Some(v) = &mut self.voice {
+                        v.phase = Phase::Hearing;
+                    }
+                    let h = self.home.clone();
+                    return Task::perform(
+                        async move {
+                            std::thread::spawn(move || {
+                                let r = voice::hear(&h, &wav);
+                                let _ = std::fs::remove_file(&wav);
+                                r
+                            })
+                            .join()
+                            .unwrap_or_else(|_| Err("Couldn't make out the words.".into()))
+                        },
+                        Msg::HeardText,
+                    );
+                }
+                Heard::Failed(e) => {
+                    self.end_voice();
+                    self.notice = Some(e);
+                }
+            },
+            Msg::HeardText(r) => {
+                let live = self.voice.as_ref().map(|v| v.live).unwrap_or(false);
+                match r {
+                    Err(e) => {
+                        self.notice = Some(e);
+                        if !live {
+                            self.end_voice();
+                        } else if let Some(v) = &mut self.voice {
+                            v.phase = Phase::Listening;
+                        }
+                    }
+                    Ok(t) if !live => {
+                        self.end_voice();
+                        if !t.is_empty() {
+                            let now = self.draft.text();
+                            let joined = if now.trim().is_empty() { t } else { format!("{} {t}", now.trim_end()) };
+                            self.draft = text_editor::Content::with_text(&joined);
+                            self.draft.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+                            return text_editor_focus();
+                        }
+                    }
+                    Ok(t) => {
+                        if t.trim().is_empty() {
+                            if let Some(v) = &mut self.voice {
+                                v.phase = Phase::Listening;
+                            }
+                            return Task::none();
+                        }
+                        if self.busy.is_some() {
+                            self.queued = Some(t);
+                            return Task::none();
+                        }
+                        self.chat.msgs.push(Turn { user: true, text: t, ..Default::default() });
+                        self.in_project = None;
+                        let a = self.ask(false);
+                        return Task::batch([a, scrollable::snap_to(scrollable::Id::new("chat"), scrollable::RelativeOffset::END)]);
+                    }
+                }
+            }
+            Msg::SpeechDone => {
+                if let Some(v) = &mut self.voice {
+                    if v.phase == Phase::Speaking || (v.phase == Phase::Thinking && self.busy.is_none()) {
+                        v.phase = Phase::Listening;
+                    }
+                }
+            }
+            Msg::PrefVoice(v) => {
+                self.prefs.voice = v.0.to_string();
+                let _ = ai::save_prefs(&self.home, &self.prefs);
+                return self.update(Msg::HearVoice);
+            }
+            Msg::PrefSpeed(x) => {
+                self.prefs.speed = (x * 20.0).round() / 20.0;
+                let _ = ai::save_prefs(&self.home, &self.prefs);
+            }
+            Msg::HearVoice => {
+                let name = voice::VOICES[voice::voice_id(&self.voice_key())].1.split(' ').next().unwrap_or("").to_string();
+                return self.say_now(&format!("Hi, I'm {name}. This is how I'll sound when we talk."));
+            }
+            Msg::Snap => {
+                let dir = runtime_dir();
+                return Task::perform(snap(dir), |r| match r {
+                    Ok(Some(p)) => Msg::Attached(vec![p]),
+                    Ok(None) => Msg::Saved(None),
+                    Err(e) => Msg::Note(e),
+                });
+            }
+            Msg::PasteImage => {
+                if self.sheet == Sheet::None {
+                    return Task::perform(paste_image(runtime_dir()), |r| match r {
+                        Some(p) => Msg::Attached(vec![p]),
+                        None => Msg::Saved(None),
+                    });
+                }
+            }
+            Msg::Rate(i, liked) => {
+                if let Some(m) = self.chat.msgs.get_mut(i) {
+                    let liked = if m.liked == liked { None } else { liked };
+                    m.liked = liked;
+                    let text = m.text.clone();
+                    if !self.chat.temporary {
+                        extras::rate(&self.home, &self.chat.id, i, &text, liked);
+                        let _ = ai::save_chat(&self.home, &self.chat);
+                    }
+                }
+            }
+            Msg::Focus(f) => self.focused = f,
+            Msg::Tick => {
+                self.now = discovery_core::util::now_unix();
+                let live = self.voice.as_ref().map(|v| v.live).unwrap_or(false);
+                let mut say = Vec::new();
+                for t in extras::timers(&self.home) {
+                    if t.ends > 0 && t.ends <= self.now && self.now - t.ends < 30 && self.rung.insert(t.id.clone()) {
+                        say.push(format!("Your {} is done.", t.label.trim_end_matches(" timer")));
+                    }
+                }
+                if live && !say.is_empty() {
+                    return self.say_now(&say.join(" "));
+                }
+            }
+            Msg::AddonGet(key) => {
+                if self.addon.is_some() {
+                    return Task::none();
+                }
+                let a = if key == "voice" { addons::voice() } else { addons::pictures() };
+                let stop = Arc::new(AtomicBool::new(false));
+                self.addon = Some((key, 0, a.bytes(), stop.clone()));
+                self.notice = None;
+                let h = self.home.clone();
+                let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+                std::thread::spawn(move || {
+                    let tx2 = tx.clone();
+                    let r = addons::install(&h, &a, &stop, &mut |d, t| {
+                        let _ = tx2.unbounded_send(AddonEvent::Progress(d, t));
+                    });
+                    let _ = tx.unbounded_send(AddonEvent::Done(r.err()));
+                });
+                return Task::run(rx, Msg::AddonEvent);
+            }
+            Msg::AddonEvent(AddonEvent::Progress(d, t)) => {
+                if let Some(a) = &mut self.addon {
+                    a.1 = d;
+                    a.2 = t;
+                }
+            }
+            Msg::AddonEvent(AddonEvent::Done(err)) => {
+                let stopped = self.addon.as_ref().map(|a| a.3.load(Ordering::Relaxed)).unwrap_or(false);
+                let key = self.addon.take().map(|a| a.0).unwrap_or("");
+                match err {
+                    Some(e) if !stopped => self.notice = Some(e),
+                    None if key == "voice" => return self.update(Msg::HearVoice),
+                    _ => {}
+                }
+            }
+            Msg::AddonStop => {
+                if let Some(a) = &self.addon {
+                    a.3.store(true, Ordering::Relaxed);
+                }
+            }
+            Msg::AddonRemove(key) => {
+                if key == "voice" {
+                    self.end_voice();
+                }
+                addons::remove(&self.home, key);
+            }
+            Msg::PrefBrief(on) => {
+                self.prefs.morning_brief = on;
+                let _ = ai::save_prefs(&self.home, &self.prefs);
+            }
+            Msg::PlaceText(t) => self.place_text = t,
+            Msg::PlaceFind => {
+                let name = self.place_text.trim().to_string();
+                if name.is_empty() {
+                    self.prefs.place = None;
+                    let _ = ai::save_prefs(&self.home, &self.prefs);
+                    return Task::none();
+                }
+                return Task::perform(async move { std::thread::spawn(move || extras::find_place(&name)).join().ok().flatten() }, Msg::PlaceFound);
+            }
+            Msg::PlaceFound(p) => match p {
+                Some(p) => {
+                    self.place_text = p.name.clone();
+                    self.prefs.place = Some(p);
+                    let _ = ai::save_prefs(&self.home, &self.prefs);
+                    self.notice = None;
+                }
+                None => self.notice = Some("That town wasn't found (or there's no internet). Try its name and country, like \u{201c}Denver, US\u{201d}.".into()),
+            },
+            Msg::BriefLoaded(b) => {
+                if extras::brief_due(&self.prefs) {
+                    self.brief = Some(b);
+                }
+            }
+            Msg::BriefClose => {
+                self.brief = None;
+                extras::brief_seen(&self.home, &mut self.prefs);
+            }
+            Msg::SettingsTab(t) => {
+                self.tab = t;
+                self.notice = None;
+            }
+            Msg::CancelTimer(id) => extras::cancel_timer(&self.home, &id),
+            Msg::CancelJob(id) => extras::cancel_job(&self.home, &id),
+            Msg::RunJobsNow => {
+                let h = self.home.clone();
+                self.notice = Some("Working on the jobs now. Each answer goes into its chat, with a notice.".into());
+                return Task::perform(async move { std::thread::spawn(move || extras::run_jobs(&h)).join().unwrap_or(0) }, Msg::JobsRan);
+            }
+            Msg::JobsRan(n) => {
+                self.notice = Some(format!("{n} job{} done.", if n == 1 { "" } else { "s" }));
+                self.refresh_lists();
+            }
+            Msg::ForgetTaste => extras::forget_taste(&self.home),
             Msg::TextSize(z) => {
                 // NAN: a step bigger; -1: a step smaller (from the keys); else that size.
                 let z = if z.is_nan() { self.prefs.text_scale + 0.1 } else if z < 0.0 { self.prefs.text_scale - 0.1 } else { z };
@@ -793,6 +1368,8 @@ impl App {
         let win = iced::event::listen_with(|e, _, _| match e {
             iced::Event::Window(window::Event::Resized(s)) => Some(Msg::Resized(s)),
             iced::Event::Window(window::Event::FileDropped(p)) => Some(Msg::Dropped(p)),
+            iced::Event::Window(window::Event::Focused) => Some(Msg::Focus(true)),
+            iced::Event::Window(window::Event::Unfocused) => Some(Msg::Focus(false)),
             _ => None,
         });
         let keys = keyboard::on_key_press(|k, m| match k.as_ref() {
@@ -804,6 +1381,7 @@ impl App {
             keyboard::Key::Character("=") | keyboard::Key::Character("+") if m.command() => Some(Msg::TextSize(f32::NAN)),
             keyboard::Key::Character("-") if m.command() => Some(Msg::TextSize(-1.0)),
             keyboard::Key::Character("0") if m.command() => Some(Msg::TextSize(1.0)),
+            keyboard::Key::Character("v") if m.command() && !m.shift() => Some(Msg::PasteImage),
             keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Msg::Sheet(Sheet::None)),
             _ => None,
         });
@@ -827,12 +1405,38 @@ impl App {
                 }
             }),
         );
-        Subscription::batch([win, keys, raise])
+        // A second hand for timers, the stopwatch and voice mode.
+        let busy_clock = !extras::timers(&self.home).is_empty() || self.voice.is_some();
+        let tick = if busy_clock {
+            Subscription::run_with_id(
+                "tick",
+                iced::stream::channel(1, move |mut out| async move {
+                    use iced::futures::{SinkExt, StreamExt};
+                    let (mut tx, mut rx) = iced::futures::channel::mpsc::channel::<()>(1);
+                    std::thread::spawn(move || loop {
+                        std::thread::sleep(std::time::Duration::from_millis(1000));
+                        match tx.try_send(()) {
+                            Err(e) if e.is_disconnected() => break,
+                            _ => {}
+                        }
+                    });
+                    while rx.next().await.is_some() {
+                        let _ = out.send(Msg::Tick).await;
+                    }
+                }),
+            )
+        } else {
+            Subscription::none()
+        };
+        Subscription::batch([win, keys, raise, tick])
     }
 
     // ------------------------------------------------------------ the window
 
     pub fn view(&self) -> Element<'_, Msg> {
+        if self.sheet == Sheet::Settings {
+            return self.settings_page();
+        }
         let main = self.main_view();
         let body: Element<Msg> = if self.side_open && !self.narrow() {
             row![self.side_view(), main].into()
@@ -939,6 +1543,9 @@ impl App {
         if let Some(n) = &self.notice {
             c = c.push(container(row![text(n.clone()).size(14).color(AMBER), Space::with_width(Length::Fill), icon_btn(Icon::Close, Msg::Sheet(Sheet::None), false)].align_y(Alignment::Center)).padding([4, 18]));
         }
+        if let Some(t) = self.timers_row() {
+            c = c.push(container(t).width(Length::Fill).center_x(Length::Fill));
+        }
         c = c.push(self.composer());
         c.into()
     }
@@ -960,6 +1567,11 @@ impl App {
             c = c.push(text(if ai::ollama_up() { "Download one to start chatting. It stays on this computer." } else { "Local AI is still starting up. If this stays, restart the computer." }).size(15).color(TEXT2).center().width(Length::Fill));
             c = c.push(button(text("Get a model").font(BOLD)).padding([11, 20]).style(style::primary).on_press(Msg::Sheet(Sheet::Models)));
         } else {
+            if !self.chat.temporary {
+                if let Some(b) = self.brief_card() {
+                    c = c.push(b).push(Space::with_height(10));
+                }
+            }
             c = c.push(text(if self.chat.temporary { "A private chat" } else { "What can I help with?" }).font(style::DISPLAY).size(30));
             let words = if self.chat.temporary {
                 "Nothing here is saved or remembered, and it's gone when you leave it.".to_string()
@@ -1032,10 +1644,19 @@ impl App {
                 c = c.push(md_view(items, i, self.copied));
             }
         }
-        if busy_here && m.text.is_empty() && m.thinking.is_empty() {
+        if busy_here && !self.status.is_empty() {
+            c = c.push(row![ic(Icon::Image, 15.0, PERI), text(self.status.clone()).size(14).color(PERI)].spacing(8).align_y(Alignment::Center));
+        } else if busy_here && m.text.is_empty() && m.thinking.is_empty() {
             c = c.push(text(if m.tools.is_empty() { "\u{2026}" } else { "Working\u{2026}" }).size(15).color(MUTED));
         }
-        for f in &m.files {
+        for f in m.files.iter().filter(|f| ai::is_image(Path::new(f))) {
+            c = c.push(column![
+                container(image(f.clone()).content_fit(iced::ContentFit::Contain)).max_width(520).max_height(520),
+                row![tiny_btn("Open", Some(Msg::OpenFile(f.clone()))), tiny_btn("Save\u{2026}", Some(Msg::SaveFileAs(f.clone())))].spacing(4)
+            ]
+            .spacing(4));
+        }
+        for f in m.files.iter().filter(|f| !ai::is_image(Path::new(f))) {
             let name = Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             c = c.push(
                 container(row![ic(Icon::File, 22.0, AQUA), column![text(name).font(BOLD).size(14.5), row![tiny_btn("Open", Some(Msg::OpenFile(f.clone()))), tiny_btn("Save\u{2026}", Some(Msg::SaveFileAs(f.clone())))].spacing(4)].spacing(2)].spacing(12).align_y(Alignment::Center))
@@ -1058,6 +1679,10 @@ impl App {
                     acts = acts.push(tiny_btn("Continue", Some(Msg::Continue)));
                 }
             }
+            if !m.text.is_empty() && !self.chat.temporary {
+                acts = acts.push(thumb(Icon::ThumbUp, m.liked == Some(true), Msg::Rate(i, Some(true))));
+                acts = acts.push(thumb(Icon::ThumbDown, m.liked == Some(false), Msg::Rate(i, Some(false))));
+            }
             if !m.by.is_empty() {
                 acts = acts.push(Space::with_width(Length::Fill)).push(text(m.by.clone()).size(12.5).color(alpha(MUTED, 0.8)));
             }
@@ -1066,7 +1691,76 @@ impl App {
         c.into()
     }
 
+    /// Voice mode: a ring that breathes with the sound, what it is doing, and End.
+    fn voice_panel(&self) -> Element<'_, Msg> {
+        let phase = self.voice.as_ref().map(|v| v.phase).unwrap_or(Phase::Listening);
+        let (words, color) = match phase {
+            Phase::Listening => ("Listening", AQUA),
+            Phase::Hearing => ("Got it\u{2026}", PERI),
+            Phase::Thinking => ("Thinking\u{2026}", VIOLET),
+            Phase::Speaking => ("Speaking \u{00b7} talk any time to cut in", TEAL),
+        };
+        let grow = if phase == Phase::Listening { self.level } else { 0.25 };
+        let size = 46.0 + 30.0 * grow.clamp(0.0, 1.0);
+        let orb = container(container(ic(Icon::Waves, 22.0, VOID)).width(size).height(size).center_x(size).center_y(size).style(move |_: &Theme| container::Style { background: Some(color.into()), border: border::rounded(999), shadow: Shadow { color: alpha(color, 0.5), offset: iced::Vector::new(0.0, 0.0), blur_radius: 10.0 + 30.0 * grow }, ..Default::default() }))
+            .width(84)
+            .height(84)
+            .center_x(84)
+            .center_y(84);
+        let end = button(text("End").font(BOLD).size(14)).padding([9, 18]).style(style::plain).on_press(Msg::VoiceMode);
+        let body = row![orb, column![text(words).size(16).font(BOLD), text("Voice mode: just talk. It answers when you stop.").size(13).color(MUTED)].spacing(3).width(Length::Fill), end].spacing(16).align_y(Alignment::Center);
+        container(container(body).padding([10, 16]).max_width(820).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: DIVIDER, width: 1.0, radius: 18.0.into() }, ..Default::default() }))
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .padding(Padding { top: 4.0, bottom: 14.0, left: 14.0, right: 14.0 })
+            .into()
+    }
+
+    /// Running timers and the stopwatch, as little chips over the box.
+    fn timers_row(&self) -> Option<Element<'_, Msg>> {
+        let ts = extras::timers(&self.home);
+        let mut r = Row::new().spacing(6);
+        let mut any = false;
+        for t in &ts {
+            let words = if t.id == "stopwatch" {
+                format!("Stopwatch {}", extras::mmss(t.banked + if t.started > 0 { self.now - t.started } else { 0 }))
+            } else if t.ends > self.now {
+                format!("{} {}", t.label, extras::mmss(t.ends - self.now))
+            } else {
+                format!("{}: done", t.label)
+            };
+            any = true;
+            r = r.push(button(row![ic(Icon::Clock, 14.0, AMBER), text(words).size(13), ic(Icon::Close, 11.0, MUTED)].spacing(6).align_y(Alignment::Center)).padding([5, 10]).style(chip_style).on_press(Msg::CancelTimer(t.id.clone())));
+        }
+        any.then(|| container(r.wrap()).width(Length::Fill).max_width(820).padding([0, 18]).into())
+    }
+
+    /// The morning brief: the day, the weather, what finished overnight.
+    fn brief_card(&self) -> Option<Element<'_, Msg>> {
+        let b = self.brief.as_ref()?;
+        let mut c = Column::new().spacing(6);
+        c = c.push(row![ic(Icon::Sun, 20.0, AMBER), text(format!("{}. It's {}.", b.hello, b.day)).font(BOLD).size(16).width(Length::Fill), icon_btn(Icon::Close, Msg::BriefClose, false)].spacing(10).align_y(Alignment::Center));
+        if let Some(w) = &b.weather {
+            c = c.push(text(format!("{}: {} now.", w.place, w.now)).size(14.5).color(TEXT2));
+            for d in &w.days {
+                c = c.push(text(d.clone()).size(13.5).color(MUTED));
+            }
+        } else if self.prefs.place.is_none() {
+            c = c.push(text("Set your town in Settings \u{203a} General to see the weather here.").size(13.5).color(MUTED));
+        }
+        for (task, chat) in &b.done {
+            c = c.push(button(row![ic(Icon::Clock, 14.0, TEAL), text(format!("Done overnight: {task}")).size(13.5).color(TEAL)].spacing(6).align_y(Alignment::Center)).padding([4, 0]).style(bare).on_press(Msg::OpenChat(chat.clone())));
+        }
+        for t in &b.timers {
+            c = c.push(text(format!("Timer running: {t}")).size(13.5).color(MUTED));
+        }
+        Some(container(c).padding([14, 16]).max_width(560).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: alpha(AMBER, 0.35), width: 1.0, radius: 16.0.into() }, ..Default::default() }).into())
+    }
+
     fn composer(&self) -> Element<'_, Msg> {
+        if self.voice.as_ref().map(|v| v.live).unwrap_or(false) {
+            return self.voice_panel();
+        }
         let mut c = Column::new().spacing(6);
         if !self.pending.is_empty() {
             let mut r = Row::new().spacing(6);
@@ -1094,8 +1788,18 @@ impl App {
         c = c.push(container(editor).max_height(200));
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
         r = r.push(icon_btn(Icon::Attach, Msg::Attach, false));
+        r = r.push(icon_btn(Icon::Camera, Msg::Snap, false));
         r = r.push(icon_btn(Icon::Box, Msg::Sheet(Sheet::Tools), false));
         r = r.push(Space::with_width(Length::Fill));
+        let listening = self.voice.as_ref().map(|v| !v.live).unwrap_or(false);
+        if listening {
+            r = r.push(text(match self.voice.as_ref().map(|v| v.phase) {
+                Some(Phase::Hearing) => "Writing it down\u{2026}",
+                _ => "Listening\u{2026} stop talking when you're done",
+            }).size(13).color(AQUA));
+        }
+        r = r.push(icon_btn(Icon::Mic, Msg::Mic, listening));
+        r = r.push(icon_btn(Icon::Waves, Msg::VoiceMode, false));
         if self.busy.is_some() {
             r = r.push(button(ic(Icon::Stop, 18.0, VOID)).padding(10).style(round_primary).on_press(Msg::Stop));
         } else {
@@ -1116,7 +1820,7 @@ impl App {
         let inner: Element<Msg> = match &self.sheet {
             Sheet::None => Space::new(0, 0).into(),
             Sheet::Search => self.search_sheet(),
-            Sheet::Settings => self.settings_sheet(),
+            Sheet::Settings => Space::new(0, 0).into(),
             Sheet::Project(id) => self.project_sheet(id),
             Sheet::Models => self.models_sheet(),
             Sheet::Tools => self.tools_sheet(),
@@ -1155,42 +1859,216 @@ impl App {
         c.into()
     }
 
-    fn settings_sheet(&self) -> Element<'_, Msg> {
-        let mut c = column![heading("Settings")].spacing(10);
-        let picks: Vec<Pick> = std::iter::once(Pick { id: String::new(), label: "Best for this computer".into() }).chain(self.models.iter().map(|m| Pick { id: m.id.clone(), label: m.label() })).collect();
-        let cur = picks.iter().find(|p| p.id == self.prefs.default_model).cloned().or_else(|| picks.first().cloned());
-        c = c.push(list_row("Model for new chats", "", Some(pick_list(picks, cur, Msg::PrefDefault).padding([8, 12]).text_size(14).style(style::select).menu_style(style::dropdown).into())));
-        c = c.push(list_row("Models", &format!("{} on this computer", self.models.iter().filter(|m| !m.online).count()), Some(small_btn("Download or remove", Msg::Sheet(Sheet::Models)).into())));
-        c = c.push(column![text("How it answers").size(15), text_input("A sentence or two about you and how you like answers", &self.prefs.about).on_input(Msg::PrefAbout).padding(10).size(15).style(style::input)].spacing(6));
-        let notes = ai::memory(&self.home);
-        let mut mem = column![text("Things it remembers").size(15), sub(if notes.is_empty() { "Nothing yet. Say \u{201c}remember that\u{2026}\u{201d} in a chat." } else { "From your chats. Remove any you like." })].spacing(4);
-        for (i, n) in notes.iter().enumerate() {
-            mem = mem.push(row![text(n.text.clone()).size(14).color(TEXT2).width(Length::Fill), icon_btn(Icon::Trash, Msg::Forget(i), false)].spacing(8).align_y(Alignment::Center));
-        }
-        c = c.push(mem);
-        let keep = |d: u32, l: &'static str| -> Element<'_, Msg> { button(text(l).size(13.5)).padding([6, 10]).style(style::pick(self.prefs.keep_days == d)).on_press(Msg::PrefKeep(d)).into() };
-        c = c.push(list_row("Delete chats after", "Project and pinned chats are kept", Some(row![keep(30, "30 days"), keep(365, "1 year"), keep(0, "Never")].spacing(4).into())));
-        let size = |z: f32, l: &'static str| -> Element<'_, Msg> { button(text(l).size(13.5)).padding([6, 10]).style(style::pick((self.prefs.text_scale - z).abs() < 0.05)).on_press(Msg::TextSize(z)).into() };
-        c = c.push(list_row("Text size", "Ctrl + and Ctrl \u{2212} change it too", Some(row![size(0.9, "Smaller"), size(1.0, "Normal"), size(1.2, "Bigger"), size(1.4, "Biggest")].spacing(4).wrap().into())));
-        c = c.push(list_row("Offline only", "Nothing in Local AI uses the internet: no web search, no Claude models", Some(toggler(self.prefs.offline).on_toggle(Msg::PrefOffline).style(style::switch).into())));
-        // Tools you added.
-        let mut t = column![text("Tools you added").size(15), sub("A tool server's address (the kind Open WebUI uses), or a tool file (.json with a description, parameters and a command).")].spacing(6);
-        for (i, x) in self.prefs.extra_tools.iter().enumerate() {
-            t = t.push(row![text(format!("{} \u{00b7} {}", x.name, if x.kind == "server" { &x.url } else { "file" })).size(14).color(TEXT2).width(Length::Fill), icon_btn(Icon::Trash, Msg::RemoveTool(i), false)].spacing(8).align_y(Alignment::Center));
-        }
-        t = t.push(row![text_input("Name", &self.tool_name).on_input(Msg::ToolName).padding(9).size(14).width(110).style(style::input), text_input("http://localhost:9000", &self.tool_url).on_input(Msg::ToolUrl).on_submit(Msg::AddServer).padding(9).size(14).style(style::input), small_btn("Add", Msg::AddServer)].spacing(6).align_y(Alignment::Center));
-        t = t.push(small_btn("Add a tool file\u{2026}", Msg::AddToolFile));
-        c = c.push(t);
-        c = c.push(list_row("Export everything", "All chats as Markdown files, in a folder you pick", Some(small_btn("Export\u{2026}", Msg::ExportAll).into())));
-        c = c.push(column![text("Keyboard shortcuts").size(15), sub("Super + Shift + A opens Local AI from anywhere. Enter sends and Shift + Enter starts a new line. Ctrl + N new chat \u{00b7} Ctrl + Shift + N private chat \u{00b7} Ctrl + K search \u{00b7} Ctrl + B side bar \u{00b7} Ctrl + , settings \u{00b7} Esc closes a sheet.")].spacing(4));
-        c = c.push(sub("Chats and projects are kept on this computer and go into your backups by themselves."));
+    /// Settings, as a page of its own: the parts down the side (across the
+    /// top on a narrow window) and each part as a few calm cards.
+    fn settings_page(&self) -> Element<'_, Msg> {
+        let back = button(row![text("\u{2039}").size(22).color(TEXT2), text("Back to chats").size(14.5)].spacing(8).align_y(Alignment::Center)).padding([6, 12]).style(side_style(false)).on_press(Msg::Sheet(Sheet::None));
+        let top = row![back, Space::with_width(Length::Fill)].padding([10, 14]).align_y(Alignment::Center);
+        let content = container(self.settings_part()).max_width(700).padding(Padding { top: 8.0, bottom: 40.0, left: 20.0, right: 20.0 });
+        let content = scrollable(container(content).width(Length::Fill).center_x(Length::Fill)).height(Length::Fill);
+        let body: Element<Msg> = if self.narrow() {
+            let mut pills = Row::new().spacing(6);
+            for (t, name, i) in TABS {
+                pills = pills.push(button(row![ic(i, 15.0, if self.tab == t { VOID } else { TEXT2 }), text(name).size(13.5)].spacing(6).align_y(Alignment::Center)).padding([7, 12]).style(style::pick(self.tab == t)).on_press(Msg::SettingsTab(t)));
+            }
+            column![container(pills.wrap()).padding([0, 16]), content].spacing(8).into()
+        } else {
+            let mut nav = Column::new().spacing(2).width(240).padding([8, 12]);
+            nav = nav.push(container(text("Settings").font(style::DISPLAY).size(24)).padding(Padding { top: 0.0, bottom: 12.0, left: 10.0, right: 0.0 }));
+            for (t, name, i) in TABS {
+                nav = nav.push(side_btn(i, name, self.tab == t, Msg::SettingsTab(t)));
+            }
+            row![nav, container(Space::new(1, Length::Fill)).style(|_: &Theme| container::Style { background: Some(alpha(DIVIDER, 0.5).into()), ..Default::default() }), content].into()
+        };
+        container(column![top, body]).width(Length::Fill).height(Length::Fill).style(|_: &Theme| container::Style { background: Some(NAVY.into()), ..Default::default() }).into()
+    }
+
+    fn settings_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(14);
+        let title = TABS.iter().find(|(t, _, _)| *t == self.tab).map(|x| x.1).unwrap_or("Settings");
+        c = c.push(text(title).font(style::DISPLAY).size(26));
         if let Some(n) = &self.notice {
-            c = c.push(text(n.clone()).size(13.5).color(AMBER));
+            c = c.push(container(text(n.clone()).size(14).color(AMBER)).padding([10, 14]).style(|_: &Theme| container::Style { background: Some(alpha(AMBER, 0.08).into()), border: Border { color: alpha(AMBER, 0.3), width: 1.0, radius: 12.0.into() }, ..Default::default() }));
         }
-        c = c.push(row![Space::with_width(Length::Fill), button(text("Done").font(BOLD)).padding([10, 18]).style(style::primary).on_press(Msg::Sheet(Sheet::None))]);
+        match self.tab {
+            Tab::General => {
+                let picks: Vec<Pick> = std::iter::once(Pick { id: String::new(), label: "Best for this computer".into() }).chain(self.models.iter().map(|m| Pick { id: m.id.clone(), label: m.label() })).collect();
+                let cur = picks.iter().find(|p| p.id == self.prefs.default_model).cloned().or_else(|| picks.first().cloned());
+                c = c.push(card(vec![
+                    srow("Model for new chats", "Auto picks quick or capable for each question when you have two or more", Some(pick_list(picks, cur, Msg::PrefDefault).padding([8, 12]).text_size(14).style(style::select).menu_style(style::dropdown).into())),
+                    srow("Models", &format!("{} on this computer \u{00b7} download more or remove some", self.models.iter().filter(|m| !m.online).count()), Some(small_btn("Manage", Msg::Sheet(Sheet::Models)).into())),
+                ]));
+                c = c.push(card(vec![column![
+                    text("How it answers").size(15),
+                    text("A sentence or two about you and how you like answers. Every chat starts with it.").size(13).color(MUTED),
+                    text_input("For example: I'm a gardener in Colorado; keep answers short and practical.", &self.prefs.about).on_input(Msg::PrefAbout).padding(10).size(14.5).style(style::input),
+                ]
+                .spacing(6)
+                .padding([12, 0])
+                .into()]));
+                let mut brief = vec![srow("Morning brief", "The day, the weather and what finished overnight, the first time you open Local AI each day", Some(toggler(self.prefs.morning_brief).on_toggle(Msg::PrefBrief).style(style::switch).into()))];
+                brief.push(column![
+                    text("Your town").size(15),
+                    text("For the weather, in the brief and when you ask. Only the town's name is looked up (Open-Meteo, no account).").size(13).color(MUTED),
+                    row![text_input("Town, like Denver", &self.place_text).on_input(Msg::PlaceText).on_submit(Msg::PlaceFind).padding(9).size(14).style(style::input), small_btn("Set", Msg::PlaceFind)].spacing(6).align_y(Alignment::Center),
+                ]
+                .spacing(6)
+                .padding([12, 0])
+                .into());
+                c = c.push(card(brief));
+                let size = |z: f32, l: &'static str| -> Element<'_, Msg> { button(text(l).size(13.5)).padding([6, 10]).style(style::pick((self.prefs.text_scale - z).abs() < 0.05)).on_press(Msg::TextSize(z)).into() };
+                c = c.push(card(vec![srow("Text size", "Ctrl + and Ctrl \u{2212} change it too", Some(row![size(0.9, "Smaller"), size(1.0, "Normal"), size(1.2, "Bigger"), size(1.4, "Biggest")].spacing(4).wrap().into()))]));
+                c = c.push(card(vec![column![
+                    text("Keyboard shortcuts").size(15),
+                    text("Super + Shift + A opens Local AI from anywhere \u{00b7} Enter sends, Shift + Enter starts a new line \u{00b7} Ctrl + N new chat \u{00b7} Ctrl + Shift + N private chat \u{00b7} Ctrl + K search \u{00b7} Ctrl + V pastes a picture too \u{00b7} Ctrl + B side bar \u{00b7} Ctrl + , settings \u{00b7} Esc goes back").size(13).color(MUTED),
+                ]
+                .spacing(4)
+                .padding([12, 0])
+                .into()]));
+            }
+            Tab::Voice => {
+                c = c.push(sub("Talk to Local AI and hear it answer. Everything you say stays on this computer."));
+                c = c.push(self.addon_card("voice", "Voice", "Hearing (Parakeet) and eleven speaking voices (Kokoro), made to run on any recent computer.", addons::voice().bytes()));
+                if voice::ready(&self.home) {
+                    let picks: Vec<VoicePick> = voice::VOICES.iter().map(|(k, n)| VoicePick(k, n)).collect();
+                    let key = self.voice_key();
+                    let cur = picks.iter().find(|p| p.0 == key).cloned();
+                    c = c.push(card(vec![
+                        column![
+                            text("Voice").size(15),
+                            text("How answers sound").size(13).color(MUTED),
+                            row![pick_list(picks, cur, Msg::PrefVoice).padding([8, 12]).text_size(14).style(style::select).menu_style(style::dropdown), small_btn("Hear it", Msg::HearVoice)].spacing(6).align_y(Alignment::Center),
+                        ]
+                        .spacing(6)
+                        .padding([12, 0])
+                        .into(),
+                        srow(&format!("Speed \u{00b7} {:.2}\u{00d7}", self.prefs.speed), "Slower or quicker speech", Some(container(slider(0.7..=1.4, self.prefs.speed, Msg::PrefSpeed).step(0.05_f32)).width(200).into())),
+                    ]));
+                }
+                c = c.push(card(vec![column![
+                    text("Two ways to talk").size(15),
+                    row![ic(Icon::Mic, 18.0, AQUA), text("The microphone by the question box writes what you say into the box, to check before sending. It stops when you stop talking.").size(13.5).color(TEXT2)].spacing(10),
+                    row![ic(Icon::Waves, 18.0, AQUA), text("Voice mode is a conversation: it answers out loud as soon as you stop, and listens again. Talk over it any time to cut in. Ask it to set a timer or start the stopwatch, too.").size(13.5).color(TEXT2)].spacing(10),
+                    text("With speakers rather than headphones, speak up a little to cut in, so it doesn't hear itself.").size(13).color(MUTED),
+                ]
+                .spacing(8)
+                .padding([12, 0])
+                .into()]));
+            }
+            Tab::Pictures => {
+                c = c.push(sub("Ask for a picture in any chat (\u{201c}draw a fox in the snow\u{201d}), then ask for changes (\u{201c}make the sky darker\u{201d}). Say \u{201c}in the wallpaper style\u{201d} for DiscoveryOS's own look, sized for the desktop."));
+                if addons::pictures_fit() || addons::ready(&self.home, "pictures") {
+                    c = c.push(self.addon_card("pictures", "Make pictures", "FLUX.2 klein, drawing on the graphics card. A picture takes from a few seconds on a gaming card to a minute or two on a laptop.", addons::pictures().bytes()));
+                } else {
+                    c = c.push(card(vec![srow("Not on this computer", "Making pictures needs a graphics chip and at least 16 GB of memory, so it isn't offered here.", None)]));
+                }
+            }
+            Tab::Memory => {
+                let notes = ai::memory(&self.home);
+                let mut rows: Vec<Element<Msg>> = Vec::new();
+                if notes.is_empty() {
+                    rows.push(srow("Nothing yet", "Say \u{201c}remember that\u{2026}\u{201d} in a chat and it carries it into new chats.", None));
+                }
+                for (i, n) in notes.iter().enumerate() {
+                    rows.push(srow(&n.text, "", Some(icon_btn(Icon::Trash, Msg::Forget(i), false))));
+                }
+                c = c.push(text("Things it remembers").size(15).color(TEXT2));
+                c = c.push(card(rows));
+                c = c.push(text("What it has learned from your thumbs").size(15).color(TEXT2));
+                let r = extras::ratings(&self.home);
+                c = c.push(card(vec![srow(&extras::taste_words(&r), "Thumbs up or down under an answer quietly shape how long its answers are and how they're laid out.", (!r.is_empty()).then(|| small_btn("Start over", Msg::ForgetTaste).into()))]));
+            }
+            Tab::Tools => {
+                c = c.push(sub("Always on. Local AI offers each question only the tools it needs, so the rest cost nothing. Anything that would change your computer asks you first."));
+                let mut rows = Vec::new();
+                for (k, name, what) in discovery_core::localai_tools::GROUPS {
+                    let what = match k {
+                        "search" | "web" | "weather" if self.prefs.offline => "Off while Offline only is on".to_string(),
+                        "pictures" if !addons::ready(&self.home, "pictures") => "Get it under Pictures".to_string(),
+                        "extra" if self.prefs.extra_tools.is_empty() => "Add your own below".to_string(),
+                        _ => what.to_string(),
+                    };
+                    rows.push(srow(name, &what, None));
+                }
+                c = c.push(card(rows));
+                let mut t: Vec<Element<Msg>> = Vec::new();
+                for (i, x) in self.prefs.extra_tools.iter().enumerate() {
+                    t.push(srow(&x.name, if x.kind == "server" { &x.url } else { "Tool file" }, Some(icon_btn(Icon::Trash, Msg::RemoveTool(i), false))));
+                }
+                t.push(column![
+                    text("Add a tool").size(15),
+                    text("A tool server's address (the OpenAPI kind Open WebUI uses), or a tool file (.json with a description, parameters and a command).").size(13).color(MUTED),
+                    row![text_input("Name", &self.tool_name).on_input(Msg::ToolName).padding(9).size(14).width(110).style(style::input), text_input("http://localhost:9000", &self.tool_url).on_input(Msg::ToolUrl).on_submit(Msg::AddServer).padding(9).size(14).style(style::input), small_btn("Add", Msg::AddServer)].spacing(6).align_y(Alignment::Center),
+                    small_btn("Add a tool file\u{2026}", Msg::AddToolFile),
+                ]
+                .spacing(8)
+                .padding([12, 0])
+                .into());
+                c = c.push(text("Tools you added").size(15).color(TEXT2));
+                c = c.push(card(t));
+            }
+            Tab::Later => {
+                let now = discovery_core::util::now_unix();
+                let ts = extras::timers(&self.home);
+                let mut rows: Vec<Element<Msg>> = Vec::new();
+                for t in &ts {
+                    let left = if t.id == "stopwatch" { extras::mmss(t.banked + if t.started > 0 { now - t.started } else { 0 }) } else { extras::mmss(t.ends - now) };
+                    rows.push(srow(&t.label, &left, Some(small_btn(if t.id == "stopwatch" { "Clear" } else { "Cancel" }, Msg::CancelTimer(t.id.clone())).into())));
+                }
+                if rows.is_empty() {
+                    rows.push(srow("No timers running", "Ask in a chat or in voice mode: \u{201c}set a 10 minute timer for the tea\u{201d}. They ring even with Local AI closed.", None));
+                }
+                c = c.push(text("Timers").size(15).color(TEXT2));
+                c = c.push(card(rows));
+                let js = extras::jobs(&self.home);
+                let mut rows: Vec<Element<Msg>> = Vec::new();
+                for j in js.iter().rev() {
+                    let state = if !j.done { "Waiting for tonight".to_string() } else if j.error.is_empty() { "Done \u{00b7} the answer is in its chat".to_string() } else { format!("Didn't finish: {}", j.error) };
+                    let act: Element<Msg> = if j.done { small_btn("Open", Msg::OpenChat(j.chat.clone())).into() } else { small_btn("Cancel", Msg::CancelJob(j.id.clone())).into() };
+                    rows.push(srow(&j.task, &state, Some(act)));
+                }
+                if rows.is_empty() {
+                    rows.push(srow("Nothing for tonight", "Ask for something \u{201c}by morning\u{201d} (\u{201c}summarize the PDFs in Documents/Taxes by morning\u{201d}) and it's done overnight while the computer is plugged in and idle, with the most capable model here.", None));
+                }
+                c = c.push(text("Overnight jobs").size(15).color(TEXT2));
+                c = c.push(card(rows));
+                if js.iter().any(|j| !j.done) {
+                    c = c.push(row![Space::with_width(Length::Fill), small_btn("Do them now", Msg::RunJobsNow)]);
+                }
+            }
+            Tab::Data => {
+                let keep = |d: u32, l: &'static str| -> Element<'_, Msg> { button(text(l).size(13.5)).padding([6, 10]).style(style::pick(self.prefs.keep_days == d)).on_press(Msg::PrefKeep(d)).into() };
+                c = c.push(card(vec![
+                    srow("Offline only", "Nothing in Local AI uses the internet: no web search, weather or Claude models", Some(toggler(self.prefs.offline).on_toggle(Msg::PrefOffline).style(style::switch).into())),
+                    srow("Delete chats after", "Pinned chats and chats in projects are kept", Some(row![keep(30, "30 days"), keep(365, "1 year"), keep(0, "Never")].spacing(4).into())),
+                    srow("Export everything", "All chats as Markdown files, in a folder you pick", Some(small_btn("Export\u{2026}", Msg::ExportAll).into())),
+                ]));
+                c = c.push(sub("Chats, projects and memory are kept in your home folder, readable only by you, and go into your backups by themselves. Private chats are never written down. The voice and picture add-ons are kept apart and left out of backups, since they can be downloaded again."));
+            }
+        }
         c.into()
     }
 
+    /// An add-on's card: what it is, its size, and Get, its progress, or Remove.
+    fn addon_card(&self, key: &'static str, name: &str, what: &str, bytes: u64) -> Element<'_, Msg> {
+        let mut col = Column::new().spacing(8).padding([12, 0]);
+        let ready = addons::ready(&self.home, key);
+        let right: Element<Msg> = if ready {
+            row![text("Ready").size(13.5).color(GREEN), small_btn("Remove", Msg::AddonRemove(key))].spacing(10).align_y(Alignment::Center).into()
+        } else if self.addon.as_ref().map(|a| a.0 == key).unwrap_or(false) {
+            small_btn("Stop", Msg::AddonStop).into()
+        } else {
+            button(text(format!("Get \u{00b7} {}", gb(bytes))).font(BOLD).size(14)).padding([9, 16]).style(style::primary).on_press_maybe(self.addon.is_none().then_some(Msg::AddonGet(key))).into()
+        };
+        col = col.push(row![column![text(name.to_string()).size(15.5).font(BOLD), text(what.to_string()).size(13).color(MUTED)].spacing(3).width(Length::Fill), right].spacing(12).align_y(Alignment::Center));
+        if let Some((k, done, total, _)) = &self.addon {
+            if *k == key {
+                let pct = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
+                col = col.push(column![iced::widget::progress_bar(0.0..=1.0, pct).height(6).style(style::meter), text(format!("{} of {} \u{00b7} it carries on if the connection drops", gb(*done), gb(*total))).size(12.5).color(MUTED)].spacing(5));
+            }
+        }
+        card(vec![col.into()])
+    }
     fn project_sheet(&self, id: &str) -> Element<'_, Msg> {
         let mut c = column![
             heading("Project"),
@@ -1357,6 +2235,32 @@ fn list_row<'a>(title: &str, what: &str, right: Option<Element<'a, Msg>>) -> Ele
     container(r).padding([10, 2]).style(|_: &Theme| container::Style { border: Border { color: alpha(DIVIDER, 0.5), width: 0.0, radius: 0.0.into() }, ..Default::default() }).into()
 }
 
+/// A settings card: rows on a raised panel with thin lines between them.
+fn card<'a>(rows: Vec<Element<'a, Msg>>) -> Element<'a, Msg> {
+    let mut c = Column::new();
+    let n = rows.len();
+    for (i, r) in rows.into_iter().enumerate() {
+        c = c.push(r);
+        if i + 1 < n {
+            c = c.push(container(Space::new(Length::Fill, 1)).style(|_: &Theme| container::Style { background: Some(alpha(DIVIDER, 0.45).into()), ..Default::default() }));
+        }
+    }
+    container(c).padding([2, 16]).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(alpha(CARD, 0.75).into()), border: Border { color: alpha(DIVIDER, 0.6), width: 1.0, radius: 14.0.into() }, ..Default::default() }).into()
+}
+
+/// One row in a settings card: what it is on the left, its control on the right.
+fn srow<'a>(title: &str, what: &str, right: Option<Element<'a, Msg>>) -> Element<'a, Msg> {
+    let mut left = Column::new().spacing(3).width(Length::Fill).push(text(title.to_string()).size(15));
+    if !what.is_empty() {
+        left = left.push(text(what.to_string()).size(13).color(MUTED));
+    }
+    let mut r = Row::new().spacing(14).align_y(Alignment::Center).push(left);
+    if let Some(x) = right {
+        r = r.push(x);
+    }
+    container(r).padding([12, 0]).into()
+}
+
 fn side_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| button::Style {
         background: Some(if on { CARD.into() } else if matches!(s, button::Status::Hovered) { alpha(CARD, 0.7).into() } else { Color::TRANSPARENT.into() }),
@@ -1379,6 +2283,15 @@ fn icon_btn<'a>(i: Icon, m: Msg, on: bool) -> Element<'a, Msg> {
             border: border::rounded(10),
             shadow: Shadow::default(),
         })
+        .on_press(m)
+        .into()
+}
+
+/// A small thumb under an answer; lit when chosen.
+fn thumb<'a>(i: Icon, on: bool, m: Msg) -> Element<'a, Msg> {
+    button(ic(i, 15.0, if on { AQUA } else { alpha(MUTED, 0.8) }))
+        .padding([5, 7])
+        .style(|_: &Theme, s| button::Style { background: Some(if matches!(s, button::Status::Hovered) { FAINT.into() } else { Color::TRANSPARENT.into() }), text_color: TEXT, border: border::rounded(8), shadow: Shadow::default() })
         .on_press(m)
         .into()
 }
@@ -1498,6 +2411,51 @@ fn runtime_dir() -> PathBuf {
     discovery_core::util::runtime_dir()
 }
 
+/// Take a screenshot with COSMIC's own tool (pick the part to keep), to
+/// ask about. Picking "copy" in its bar comes back through the clipboard.
+async fn snap(dir: PathBuf) -> Result<Option<PathBuf>, String> {
+    std::thread::spawn(move || {
+        let tmp = dir.join(format!("local-ai-snap-{}", discovery_core::util::now_unix_ms()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let o = std::process::Command::new("cosmic-screenshot").args(["--interactive=true", "--modal=true", "--notify=false"]).arg("--save-dir").arg(&tmp).output();
+        match o {
+            Err(_) => Err("Screenshots need COSMIC's screenshot tool, which isn't here.".to_string()),
+            Ok(o) => {
+                let path = String::from_utf8_lossy(&o.stdout).lines().last().unwrap_or("").trim().to_string();
+                if path.starts_with('/') && Path::new(&path).exists() {
+                    Ok(Some(PathBuf::from(path)))
+                } else if path.contains("cancelled") {
+                    Ok(None)
+                } else {
+                    Ok(clipboard_image(&tmp))
+                }
+            }
+        }
+    })
+    .join()
+    .unwrap_or(Ok(None))
+}
+
+/// A picture on the clipboard, saved as a PNG file, if there is one.
+fn clipboard_image(dir: &Path) -> Option<PathBuf> {
+    let types = std::process::Command::new("wl-paste").arg("--list-types").output().ok()?;
+    let types = String::from_utf8_lossy(&types.stdout);
+    let kind = ["image/png", "image/jpeg", "image/webp"].into_iter().find(|k| types.lines().any(|l| l.trim() == *k))?;
+    let data = std::process::Command::new("wl-paste").args(["--no-newline", "--type", kind]).output().ok()?;
+    if !data.status.success() || data.stdout.is_empty() {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let p = dir.join(format!("Pasted picture {}.{}", discovery_core::util::fmt_time(discovery_core::util::now_unix(), "%H-%M-%S", true), kind.trim_start_matches("image/").replace("jpeg", "jpg")));
+    std::fs::write(&p, data.stdout).ok()?;
+    Some(p)
+}
+
+/// Ctrl+V with a picture on the clipboard drops it into the question.
+async fn paste_image(dir: PathBuf) -> Option<PathBuf> {
+    std::thread::spawn(move || clipboard_image(&dir.join("local-ai-paste"))).join().ok().flatten()
+}
+
 fn raise_file() -> PathBuf {
     runtime_dir().join("discovery-local-ai.raise")
 }
@@ -1580,6 +2538,45 @@ mod tests {
         let _ = a.update(Msg::Resized(Size::new(400.0, 800.0)));
         assert!(!a.side_open);
         let _ = a.view();
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn every_settings_part_draws_wide_and_narrow() {
+        let mut a = app("settings");
+        let _ = a.update(Msg::Sheet(Sheet::Settings));
+        for w in [1100.0, 400.0] {
+            let _ = a.update(Msg::Resized(Size::new(w, 800.0)));
+            for (t, _, _) in TABS {
+                let _ = a.update(Msg::SettingsTab(t));
+                let _ = a.view();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn spoken_words_go_into_the_box_and_thumbs_are_kept() {
+        let mut a = app("voice");
+        // The microphone button: what was heard lands in the box, to check.
+        a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing });
+        let _ = a.update(Msg::HeardText(Ok("What's the weather tomorrow?".into())));
+        assert!(a.voice.is_none());
+        assert_eq!(a.draft.text().trim(), "What's the weather tomorrow?");
+        // Voice mode draws its own panel.
+        a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Speaking });
+        let _ = a.view();
+        let _ = a.update(Msg::VoiceMode);
+        assert!(a.voice.is_none(), "End leaves voice mode");
+        // A thumb on an answer is remembered, and pressing it again takes it back.
+        a.chat.msgs.push(Turn { user: true, text: "hi".into(), ..Default::default() });
+        a.chat.msgs.push(Turn { user: false, text: "Hello there.".into(), ..Default::default() });
+        let _ = a.update(Msg::Rate(1, Some(true)));
+        assert_eq!(a.chat.msgs[1].liked, Some(true));
+        assert_eq!(extras::ratings(&a.home).len(), 1);
+        let _ = a.update(Msg::Rate(1, Some(true)));
+        assert_eq!(a.chat.msgs[1].liked, None);
+        assert!(extras::ratings(&a.home).is_empty());
         let _ = std::fs::remove_dir_all(&a.home);
     }
 

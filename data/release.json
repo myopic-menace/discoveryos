@@ -1,6 +1,18 @@
 {
-  "version": "5.85",
+  "version": "5.86",
   "history": [
+    {
+      "version": "5.86",
+      "date": "2026-12-11",
+      "changes": [
+        "Local AI talks and listens: get the voice add-on in Settings › Voice, then the mic by the question box writes what you say, and voice mode is a spoken conversation that answers when you stop and stops when you talk over it. Eleven voices and a speed to pick",
+        "Local AI makes pictures on computers with a graphics chip and 16 GB of memory (an add-on in Settings › Pictures): ask for one, ask for a change and the last picture changes, or say in the wallpaper style",
+        "Screenshots to ask about with the camera button, or paste a picture with Ctrl + V",
+        "A morning brief you can switch on in Settings › General: the day, your town's weather and what finished overnight",
+        "Timers and a stopwatch, overnight jobs that run while the computer is plugged in and idle, thumbs up and down that shape how answers are written, a notice when a long answer or a picture is ready, and a short note when an answer is from memory rather than a source",
+        "Local AI's Settings is a page of its own, in sections"
+      ]
+    },
     {
       "version": "5.85",
       "date": "2026-12-11",

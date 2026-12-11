@@ -38,7 +38,7 @@ pub struct Outcome {
 }
 
 /// The tool groups, as the Tools sheet lists them: (key, name, what it does).
-pub const GROUPS: [(&str, &str, &str); 9] = [
+pub const GROUPS: [(&str, &str, &str); 13] = [
     ("library", "Offline library", "Wikipedia, iFixit and your other Kiwix books"),
     ("files", "Your folders", "The folders shared in Ground Control \u{203a} AI helpers"),
     ("save", "Save as a file", "Hands you a document, spreadsheet or page"),
@@ -47,6 +47,10 @@ pub const GROUPS: [(&str, &str, &str); 9] = [
     ("search", "Web search", "Looks things up on the internet"),
     ("code", "Run code", "Small sums and data jobs, sealed off from your files and the internet"),
     ("memory", "Memory", "Notes about you that it carries into new chats"),
+    ("pictures", "Make pictures", "Draws a picture or changes the last one (with the Make pictures add-on)"),
+    ("time", "Timers", "Timers and a stopwatch that ring even with Local AI closed"),
+    ("weather", "Weather", "The forecast for your town or anywhere"),
+    ("later", "Overnight jobs", "Long jobs done while the computer is idle at night"),
     ("extra", "Tools you added", "From Settings \u{203a} Tools"),
 ];
 
@@ -54,6 +58,9 @@ pub const GROUPS: [(&str, &str, &str); 9] = [
 pub struct Ctx<'a> {
     pub home: &'a Path,
     pub chat_id: &'a str,
+    pub chat: &'a localai::Chat,
+    /// Stop was pressed.
+    pub stop: &'a std::sync::atomic::AtomicBool,
     pub prefs: &'a Prefs,
     pub project: Option<&'a localai::Project>,
     /// A private chat: nothing is remembered.
@@ -94,6 +101,18 @@ pub fn route(text: &str) -> Vec<&'static str> {
     if has(&["average", "median", "statistic", "chart", "table", "convert", "csv", "data", "python", "code", "script", "simulate", "probability", "loan", "interest", "compound", "calculate", "sort ", "count "]) {
         g.push("code");
     }
+    if has(&["draw", "picture", "image", "illustrat", "paint", "sketch", "wallpaper", "render", "logo", "drawing", "darker", "brighter", "lighter", "make it ", "more colo"]) {
+        g.push("pictures");
+    }
+    if has(&["timer", "stopwatch", "stop watch", "remind me in", "countdown", "count down", "how long has it been", "minutes", "seconds"]) {
+        g.push("time");
+    }
+    if has(&["weather", "forecast", " rain", " snow", "temperature", "umbrella", " coat", "sunny", " wind", "storm", "frost"]) {
+        g.push("weather");
+    }
+    if has(&["tonight", "overnight", "by morning", "by tomorrow", "while i sleep", "in the background", "when you have time", "later on"]) {
+        g.push("later");
+    }
     g.dedup();
     g
 }
@@ -130,6 +149,10 @@ fn group_words(g: &str) -> &'static str {
         "web" => "read a web page",
         "search" => "search the internet",
         "code" => "run Python",
+        "pictures" => "draw or change a picture",
+        "time" => "timers and a stopwatch",
+        "weather" => "the weather forecast",
+        "later" => "do a long job overnight",
         _ => "more",
     }
 }
@@ -165,6 +188,18 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     }
     if sandbox_ready() {
         add("run_python", "code", "Run a short Python 3 program, sealed off (no internet, no files, 20 s). Print results.", obj(json!({ "code": s("The program") }), &["code"]));
+    }
+    if crate::localai_pictures::ready(ctx.home) {
+        add("make_picture", "pictures", "Draw a new picture, or change the chat's last picture (\"make the sky darker\"). Write the prompt as a full visual description in English: subject, setting, light, style. The picture shows under your answer, so only say a sentence about it.", obj(json!({ "prompt": s("What to draw, or for a change: the change to make"), "change_last_picture": { "type": "boolean", "description": "true to change the chat's last picture instead of drawing a new one" }, "shape": { "type": "string", "enum": ["square", "wide", "tall"] }, "wallpaper_style": { "type": "boolean", "description": "true for DiscoveryOS's own wallpaper look (a quiet night sky in soft pastels), desktop-shaped" } }), &["prompt"]));
+    }
+    add("set_timer", "time", "Start a timer. It rings with a notice even if Local AI is closed.", obj(json!({ "minutes": { "type": "number" }, "seconds": { "type": "number" }, "label": s("What it's for, e.g. Tea") }), &[]));
+    add("timers", "time", "List running timers and the stopwatch, or cancel a timer.", obj(json!({ "cancel": s("Optional: label of a timer to cancel, or all") }), &[]));
+    add("stopwatch", "time", "The stopwatch: start, stop, reset or read it.", obj(json!({ "action": { "type": "string", "enum": ["start", "stop", "reset", "read"] } }), &["action"]));
+    if !p.offline {
+        add("get_weather", "weather", "Current weather and the next three days. Without a place, the person's own town from Settings.", obj(json!({ "place": s("Optional town or city") }), &[]));
+    }
+    if !ctx.private {
+        add("do_overnight", "later", "Put a long job on tonight's list: it runs while the computer is idle overnight with the most capable model on this computer, and the answer appears in this chat by morning. Use when asked for something by morning, overnight or later.", obj(json!({ "task": s("The whole job, written so it can be done without asking anything") }), &["task"]));
     }
     if let Some(pr) = ctx.project {
         if !localai::project_files(ctx.home, &pr.id).is_empty() {
@@ -270,6 +305,55 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 None => err("No project file by that name.", "Couldn't find the project file"),
             }
         }
+        "set_timer" => {
+            let secs = (args["minutes"].as_f64().unwrap_or(0.0) * 60.0 + args["seconds"].as_f64().unwrap_or(0.0)).round() as i64;
+            if secs <= 0 || secs > 7 * 86400 {
+                return err("Give a time between a second and a week.", "Couldn't set the timer");
+            }
+            let t = crate::localai_extras::set_timer(ctx.home, secs, &a("label"));
+            Outcome { result: json!({ "set": t.label, "rings_in": crate::localai_extras::mmss(secs) }), words: format!("Set a timer: {} ({})", t.label, crate::localai_extras::mmss(secs)), file: None }
+        }
+        "timers" => {
+            let now = util::now_unix();
+            let cancel = a("cancel").to_lowercase();
+            let mut gone = Vec::new();
+            for t in crate::localai_extras::timers(ctx.home).into_iter().filter(|t| t.id != "stopwatch") {
+                if !cancel.is_empty() && (cancel == "all" || t.label.to_lowercase().contains(&cancel)) {
+                    crate::localai_extras::cancel_timer(ctx.home, &t.id);
+                    gone.push(t.label);
+                }
+            }
+            let left: Vec<Value> = crate::localai_extras::timers(ctx.home).iter().filter(|t| t.id != "stopwatch" && t.ends > now).map(|t| json!({ "label": t.label, "left": crate::localai_extras::mmss(t.ends - now) })).collect();
+            let (sw, running) = crate::localai_extras::stopwatch(ctx.home, "read");
+            let words = if gone.is_empty() { "Looked at the timers".to_string() } else { format!("Cancelled {}", gone.join(", ")) };
+            Outcome { result: json!({ "timers": left, "cancelled": gone, "stopwatch": crate::localai_extras::mmss(sw), "stopwatch_running": running }), words, file: None }
+        }
+        "stopwatch" => {
+            let act = a("action");
+            let (sw, running) = crate::localai_extras::stopwatch(ctx.home, &act);
+            let words = match act.as_str() {
+                "start" => "Started the stopwatch".to_string(),
+                "stop" => format!("Stopped the stopwatch at {}", crate::localai_extras::mmss(sw)),
+                "reset" => "Reset the stopwatch".to_string(),
+                _ => format!("Stopwatch: {}", crate::localai_extras::mmss(sw)),
+            };
+            Outcome { result: json!({ "shows": crate::localai_extras::mmss(sw), "running": running }), words, file: None }
+        }
+        "get_weather" => {
+            let place = if a("place").is_empty() { ctx.prefs.place.clone() } else { crate::localai_extras::find_place(&a("place")) };
+            let Some(pl) = place else {
+                return err(if a("place").is_empty() { "No town is set: the person can set theirs in Settings \u{203a} General, or name a place." } else { "That place wasn't found." }, "Couldn't find the place");
+            };
+            match crate::localai_extras::weather(&pl) {
+                Some(w) => Outcome { result: json!({ "place": w.place, "now": w.now, "days": w.days, "source": "Open-Meteo" }), words: format!("Checked the weather in {}", pl.name), file: None },
+                None => err("The weather service didn't answer.", "Couldn't get the weather"),
+            }
+        }
+        "do_overnight" if ctx.private => err("Private chats can't leave work for later.", "Not in a private chat"),
+        "do_overnight" => match crate::localai_extras::add_job(ctx.home, ctx.chat_id, &a("task")) {
+            Ok(_) => Outcome { result: json!({ "queued": true, "note": "It runs tonight while the computer is idle (plugged in); the answer will be in this chat, with a notice." }), words: "Put it on tonight's list".into(), file: None },
+            Err(e) => err(&e.0, "Couldn't keep the job for tonight"),
+        },
         "more_tools" => Outcome { result: json!({ "ok": "Those tools are ready now; use them." }), words: String::new(), file: None },
         other => match extra_call(ctx.home, other, args) {
             Some(o) => o,
