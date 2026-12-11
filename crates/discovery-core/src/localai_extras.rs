@@ -284,6 +284,9 @@ pub fn cancel_job(home: &Path, id: &str) {
 /// Do the jobs that are waiting, one after another (the night timer runs
 /// this). Each answer goes into the chat it was asked in.
 pub fn run_jobs(home: &Path) -> usize {
+    if !jobs(home).iter().any(|j| !j.done) {
+        return 0;
+    }
     let prefs = localai::load_prefs(home);
     let models = localai::models(home, &prefs);
     // The most capable model here that runs on this computer, never an online one.
