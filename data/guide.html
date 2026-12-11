@@ -244,9 +244,12 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.93, December 11, 2026. Covers builds 5.93 (Local AI's
-voice mode no longer hears itself: echo cancelling while it talks, and
-it carries on when what it heard was only a cough or its own voice),
+<p><em>Version 5.94, December 11, 2026. Covers builds 5.94 (Open WebUI
+no longer starts by itself or comes back after a force quit, Local AI
+gives way to the desktop, the browser and the network, and new offline
+library editions download without filling the connection), 5.93 (Local
+AI's voice mode no longer hears itself: echo cancelling while it talks,
+and it carries on when what it heard was only a cough or its own voice),
 5.92 (the ISO as one file of about 1.9 GB, straight from GitHub: Zen and
 the calculator download on first start, Firefox on the USB stick until
 then), 5.91 (Local AI polished: a ⋯ menu on every chat, clearer model
@@ -717,6 +720,40 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-594">What's new in build 5.94</h2>
+<p><strong>Open WebUI stays off, and Local AI no longer slows everything
+else</strong> (<a href="#77-local-ai">7.7</a>).</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works now</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Open WebUI</strong></td>
+<td>On computers set up before 5.83, the old chat page no longer starts
+at sign-in, and it no longer comes back after <strong>Kill</strong> in
+System Monitor. It used 2 GB or more of memory for nothing now that
+<strong>Local AI</strong> is its own app. Want it back?
+<code>discovery ai webui on</code> (and
+<code>discovery ai webui off</code> again)</td>
+</tr>
+<tr class="even">
+<td><strong>While Local AI answers</strong></td>
+<td>The AI engine (Ollama) now gives way: the desktop, the browser and
+the network get the processor and the drive first, and the answer comes
+a touch slower only when something else needs them</td>
+</tr>
+<tr class="odd">
+<td><strong>Offline library updates</strong></td>
+<td>A new Wikipedia or other edition downloads at about 6 MB/s at most
+(1 MB/s over a phone hotspot, when you allowed that), so it never takes
+the whole connection</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-593">What's new in build 5.93</h2>
 <p><strong>Voice mode no longer interrupts itself</strong> (<a
 href="#77-local-ai">7.7</a>). With speakers, the microphone used to hear
@@ -6514,10 +6551,12 @@ NVIDIA build.</p>
 <p><strong>The Local AI app</strong> (build 5.83). <strong>Local
 AI</strong> in your apps (or <strong>Super + Shift + A</strong> from
 anywhere, or <strong>Open</strong> on Ground Control's AI helpers page)
-opens one simple chat window, much like Claude's. Computers set up
-before 5.83 keep Open WebUI as it was, but <strong>Local AI</strong> in
-the apps opens the new app; the old page is still at
-<code>http://localhost:8080</code>.</p>
+opens one simple chat window, much like Claude's. On computers set up
+before 5.83, Open WebUI stays installed but, since 5.94, doesn't start
+by itself; <code>discovery ai webui on</code> brings the old page back
+at <code>http://localhost:8080</code> (and <code>off</code> stops it
+again). While Local AI answers, it gives way to the rest of the computer
+(since 5.94), so the browser and the internet stay quick.</p>
 <ul>
 <li><strong>First model:</strong> none is chosen for you.
 <strong>Settings › Models</strong> lists about twenty good ones with

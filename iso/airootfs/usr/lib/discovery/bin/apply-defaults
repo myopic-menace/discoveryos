@@ -185,4 +185,10 @@ if [ -f "$la" ] && grep -q '^Exec=xdg-open http://localhost:8080$' "$la"; then
     sed -i 's|^Exec=xdg-open http://localhost:8080$|Exec=local-ai|' "$la"
     grep -q '^StartupWMClass=' "$la" || printf 'StartupWMClass=org.discoveryos.LocalAI\n' >> "$la"
 fi
+# Open WebUI no longer starts by itself at sign-in (5.94): Local AI's own app
+# does what it did, and the page kept 2 GB or more of memory busy and came
+# back after a force quit. `discovery ai webui on` brings it back for one account.
+for u in discovery-ai-webui.service discovery-ai-files.service; do
+    rm -f "$R/etc/systemd/user/default.target.wants/$u"
+done
 exit 0

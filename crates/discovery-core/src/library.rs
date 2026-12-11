@@ -398,6 +398,12 @@ fn old_owner_do<T>(file: &Path, f: impl FnOnce() -> std::result::Result<T, Strin
 }
 
 /// Look for newer editions of every offline copy and bring them in.
+/// How fast a new edition may come in: about a third of an ordinary home
+/// connection, and much less over a phone hotspot (when that was allowed).
+pub fn download_cap(metered: bool) -> &'static str {
+    if metered { "1M" } else { "6M" }
+}
+
 pub fn update(state_path: &Path, quiet_for_hotspot: bool) -> Result<Report> {
     let mut st = State::load(state_path);
     let homes = homes();
@@ -532,15 +538,18 @@ fn bring_in(z: &Zim, site: &str, dir: &str, file: &str, folder: &Path, st: &mut 
             let code = util::download_carrying_on(&part, 30, false, || {
                 // Each go is at most half an hour, so a phone hotspot that
                 // takes over from Wi-Fi is noticed and the download waits.
-                if crate::policy::on_metered_connection() && !crate::policy::hotspot_updates(Path::new("/")) {
+                let metered = crate::policy::on_metered_connection();
+                if metered && !crate::policy::hotspot_updates(Path::new("/")) {
                     return Ok(98);
                 }
                 let argv = util::as_user_argv(
                     uid,
                     gid,
                     &[
-                        "curl", "-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "300", "--max-time", "1800", "-C", "-", "-o",
-                        util::path_str(&part), &url,
+                        "curl", "-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "300", "--max-time", "1800",
+                        // Never the whole connection (5.94): a new edition is tens of
+                        // GB, and web pages, calls and Local AI's look-ups come first.
+                        "--limit-rate", download_cap(metered), "-C", "-", "-o", util::path_str(&part), &url,
                     ],
                 );
                 let o = util::run(&argv.iter().map(|s| s.as_str()).collect::<Vec<_>>())?;

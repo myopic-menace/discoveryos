@@ -5905,7 +5905,12 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             let running = util::run(&["systemctl", "is-active", "ollama.service"]).map(|o| o.out.trim() == "active").unwrap_or(false);
             println!("Local AI is {}.", if running { "ready. Open Local AI from your apps (or type local-ai)" } else { "installed but its engine isn't running. Restart the computer, or: sudo systemctl start ollama" });
             if webui {
-                println!("The older chat page (Open WebUI) is still at http://localhost:{}", ai::WEBUI_PORT);
+                let on = util::run(&["systemctl", "--user", "is-active", units[1]]).map(|o| o.out.trim() == "active").unwrap_or(false);
+                if on {
+                    println!("The older chat page (Open WebUI) is at http://localhost:{}. Switch it off with: discovery ai webui off", ai::WEBUI_PORT);
+                } else {
+                    println!("The older chat page (Open WebUI) is switched off. To use it again: discovery ai webui on");
+                }
             }
             let zims = discovery_core::library::newest_only(&discovery_core::library::find_in(&discovery_core::library::ai_places(&home))).len();
             if discovery_core::library::ai_ready(zims) {
@@ -5929,12 +5934,35 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 bail!("the Local AI extra is not installed");
             }
             let verb = if word == "on" { "enable" } else { "disable" };
-            if webui {
+            // The older chat page stays as it is when Local AI is switched on
+            // (5.94: it no longer starts by itself), and stops with it.
+            if webui && word == "off" {
                 util::run_ok(&["systemctl", "--user", verb, "--now", units[0], units[1], "discovery-ai-library.service"])?;
             } else {
                 util::run_ok(&["systemctl", "--user", verb, "--now", "discovery-ai-library.service"])?;
             }
             println!("{}", if word == "on" { "Local AI is on. Open it from your apps." } else { "Local AI's background helpers are stopped for your account." });
+            Ok(0)
+        }
+        // Open WebUI, the chat page from before 5.83: off by default from 5.94,
+        // since Local AI's own app does what it did with far less memory.
+        "webui" => {
+            if !webui {
+                bail!("the older chat page (Open WebUI) isn't on this computer; Local AI's own app is in your apps");
+            }
+            match rest.get(1).map(|s| s.as_str()) {
+                Some("on") => {
+                    // Masked by hand earlier (the command given before 5.94), it couldn't start.
+                    let _ = util::run(&["systemctl", "--user", "unmask", units[0], units[1]]);
+                    util::run_ok(&["systemctl", "--user", "enable", "--now", units[0], units[1], "discovery-ai-library.service"])?;
+                    println!("The older chat page is on: http://localhost:{}. It starts at each sign-in until: discovery ai webui off", ai::WEBUI_PORT);
+                }
+                Some("off") => {
+                    util::run_ok(&["systemctl", "--user", "disable", "--now", units[0], units[1]])?;
+                    println!("The older chat page is off and won't start by itself. Local AI's own app is in your apps.");
+                }
+                _ => bail!("say on or off: discovery ai webui off"),
+            }
             Ok(0)
         }
         "share" | "unshare" | "never" => {

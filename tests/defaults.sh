@@ -100,4 +100,11 @@ gp
 check "Zen and Firefox may read udev's notes about controllers (read-only, for every account)" 'grep -qx "override --system --filesystem=/run/udev:ro app.zen_browser.zen" "$G/flatpak.log" && grep -qx "override --system --filesystem=/run/udev:ro org.mozilla.firefox" "$G/flatpak.log"'
 check "a browser that had it taken away by hand keeps it that way" '! grep -q com.brave.Browser "$G/flatpak.log"'
 check "the controller service is switched on for installed systems and upgrades" 'grep -qx discovery-browser-gamepads.service iso/airootfs/usr/share/discovery/enable-units.txt'
+# Open WebUI no longer starts at sign-in (5.94); the offline library helper stays.
+W="$T/etc/systemd/user/default.target.wants"; mkdir -p "$W"
+for u in discovery-ai-webui discovery-ai-files discovery-ai-library; do ln -sfn "/usr/lib/systemd/user/$u.service" "$W/$u.service"; done
+run
+check "Open WebUI and its folder helper no longer start by themselves; the library helper still does" '[ ! -e "$W/discovery-ai-webui.service" ] && [ ! -L "$W/discovery-ai-files.service" ] && [ -L "$W/discovery-ai-library.service" ]'
+check "a force-quit Open WebUI stays stopped" 'grep -qx "RestartPreventExitStatus=SIGKILL" iso/airootfs/usr/lib/systemd/user/discovery-ai-webui.service'
+check "Ollama gives way to the desktop and the network" 'grep -qx "Nice=5" iso/airootfs/usr/lib/systemd/system/ollama.service.d/discovery-share.conf'
 echo; echo "All $pass checks passed."

@@ -1,6 +1,15 @@
 {
-  "version": "5.93",
+  "version": "5.94",
   "history": [
+    {
+      "version": "5.94",
+      "date": "2026-12-11",
+      "changes": [
+        "Open WebUI, the old chat page, no longer starts by itself or comes back after a force quit; `discovery ai webui on` brings it back",
+        "While Local AI answers, the desktop, the browser and the internet come first, so they stay quick",
+        "New offline library editions download at a gentle pace instead of taking the whole connection"
+      ]
+    },
     {
       "version": "5.93",
       "date": "2026-12-11",

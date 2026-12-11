@@ -10,6 +10,8 @@ RestartSec=5
 # signed in), try less and less often instead of every few seconds for good.
 RestartSteps=5
 RestartMaxDelaySec=10min
+# Force quit (System Monitor's Kill) means stop, not start again (5.94).
+RestartPreventExitStatus=SIGKILL
 NoNewPrivileges=yes
 
 [Install]
