@@ -1121,7 +1121,7 @@ fn reconnect_log() -> Option<PathBuf> {
 fn tried_recently(log: &str, addr: &str, now: i64) -> bool {
     log.lines().any(|l| {
         let mut w = l.split_whitespace();
-        w.next() == Some(addr) && w.next().and_then(|t| t.parse::<i64>().ok()).map(|t| now - t < 600).unwrap_or(false)
+        w.next() == Some(addr) && w.next().and_then(|t| t.parse::<i64>().ok()).is_some_and(|t| (0..600).contains(&now.saturating_sub(t)))
     })
 }
 
@@ -1141,12 +1141,16 @@ pub fn reconnect_nameless(force: bool) -> Vec<String> {
         if !force && tried_recently(&log, &addr, now) {
             continue;
         }
-        log = log.lines().filter(|l| !l.starts_with(&addr)).map(|l| format!("{l}\n")).collect::<String>() + &format!("{addr} {now}\n");
+        log = log.lines().filter(|l| {
+            let mut w = l.split_whitespace();
+            w.next().is_some_and(|a| a != addr)
+                && w.next().and_then(|t| t.parse::<i64>().ok()).is_some_and(|t| (0..600).contains(&now.saturating_sub(t)))
+        }).map(|l| format!("{l}\n")).collect::<String>() + &format!("{addr} {now}\n");
         if let Some(p) = &log_path {
             if let Some(d) = p.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
-            let _ = std::fs::write(p, &log);
+            let _ = util::write_atomic(p, log.as_bytes(), 0o600);
         }
         let _ = util::run(&["bluetoothctl", "disconnect", &addr]);
         std::thread::sleep(std::time::Duration::from_secs(3));
@@ -1633,6 +1637,14 @@ mod tests {
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
         assert!(!started_after(&note, later), "a mouse that appears afterwards still gets its own start");
         let _ = std::fs::remove_file(&note);
+    }
+
+    #[test]
+    fn reconnect_cooldown_survives_clock_corrections() {
+        assert!(tried_recently("AA 1000", "AA", 1050));
+        assert!(!tried_recently("AA 1000", "AA", 900));
+        assert!(!tried_recently("AA 1000", "AA", 1600));
+        assert!(!tried_recently("AAA 1000", "AA", 1050));
     }
 
     #[test]
