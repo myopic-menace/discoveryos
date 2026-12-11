@@ -68,6 +68,9 @@ fn drop_point(l: &Layout, id: &str) {
 /// go by age (5.55): after two weeks away, the last change made before
 /// leaving can still be undone for as long as its system version is kept.
 pub fn expired(points: &[Point], versions: &[String], now: i64) -> Vec<String> {
+    if versions.is_empty() {
+        return Vec::new();
+    }
     points
         .iter()
         .enumerate()
@@ -78,7 +81,12 @@ pub fn expired(points: &[Point], versions: &[String], now: i64) -> Vec<String> {
 
 pub fn prune(l: &Layout) {
     let points = list(l);
-    for id in expired(&points, &deploy::list_ids(l), util::now_unix()) {
+    let versions = deploy::list_ids(l);
+    if versions.is_empty() {
+        util::log("undo: skipped pruning because the system version inventory is unavailable");
+        return;
+    }
+    for id in expired(&points, &versions, util::now_unix()) {
         drop_point(l, &id);
     }
     // Copies without a note (an interrupted run) are of no use.
@@ -183,5 +191,6 @@ mod tests {
         assert_eq!(expired(&points, &versions, now), vec!["id01", "id02"]);
         points[0].version = "gone".into();
         assert_eq!(expired(&points, &versions, now), vec!["id00", "id01", "id02"]);
+        assert!(expired(&points, &[], now).is_empty(), "an unreadable inventory is not proof that every version is gone");
     }
 }
