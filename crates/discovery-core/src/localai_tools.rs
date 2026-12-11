@@ -405,7 +405,15 @@ pub fn safe_name(name: &str) -> String {
     if !out.contains('.') {
         out.push_str(".txt");
     }
-    out.chars().take(120).collect()
+    let (stem, extension) = out.rsplit_once('.').unwrap_or((&out, "txt"));
+    let extension = if extension.is_empty() || extension.len() > 24 { "txt" } else { extension };
+    let budget = 220usize - extension.len() - 1;
+    let mut end = stem.len().min(budget);
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    let stem = &stem[..end];
+    format!("{}.{}", if stem.is_empty() { "file" } else { stem }, extension)
 }
 
 /// Write a file the model made into the chat's own folder. Office files and
@@ -461,7 +469,12 @@ pub fn unique(p: &Path) -> PathBuf {
     }
     let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    (2..1000).map(|i| p.with_file_name(format!("{stem} ({i}){ext}"))).find(|c| !c.exists()).unwrap_or_else(|| p.to_path_buf())
+    (2..1000).map(|i| p.with_file_name(format!("{stem} ({i}){ext}"))).find(|c| !c.exists()).unwrap_or_else(|| {
+        loop {
+            let candidate = p.with_file_name(format!("{}{}", localai::new_id("file-"), ext));
+            if !candidate.exists() { break candidate; }
+        }
+    })
 }
 
 // ---------------------------------------------------------------- sums
@@ -1050,6 +1063,14 @@ mod tests {
         assert!(route("How does a heat pump work?").contains(&"library"));
         assert!(route("What's the median of these numbers").contains(&"code"));
         assert!(route("hello there").is_empty());
+    }
+
+    #[test]
+    fn long_unicode_names_keep_the_extension_and_fit() {
+        let name = safe_name(&format!("{}.pdf", "界".repeat(120)));
+        assert!(name.len() <= 220);
+        assert!(name.ends_with(".pdf"));
+        assert!(!name.contains('\u{fffd}'));
     }
 
     #[test]
