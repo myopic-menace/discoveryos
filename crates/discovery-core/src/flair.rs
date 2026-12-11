@@ -347,6 +347,214 @@ impl Drop for Spinner {
     }
 }
 
+// ------------------------------------------------------------------ a few lines that redraw in place
+
+/// A block of lines at the bottom of what has been printed, drawn again and
+/// again in place. Nothing is assumed about where on the screen it is: the
+/// cursor only ever moves up by the lines this drew itself.
+#[derive(Default)]
+pub struct Region {
+    drawn: usize,
+}
+
+impl Region {
+    /// Draw `lines` over what was drawn last time. Each must fit the width
+    /// of the terminal (a wrapped line would throw the count off).
+    pub fn draw(&mut self, out: &mut dyn Write, lines: &[String]) {
+        let mut s = String::new();
+        if self.drawn > 1 {
+            s.push_str(&format!("\x1b[{}A", self.drawn - 1));
+        }
+        s.push('\r');
+        if lines.len() < self.drawn {
+            s.push_str("\x1b[J");
+        }
+        for (i, l) in lines.iter().enumerate() {
+            if i > 0 {
+                s.push('\n');
+            }
+            s.push_str("\r\x1b[2K");
+            s.push_str(l);
+        }
+        let _ = out.write_all(s.as_bytes());
+        let _ = out.flush();
+        self.drawn = lines.len();
+    }
+
+    /// Take it off the screen; the cursor is left where its first line began.
+    pub fn clear(&mut self, out: &mut dyn Write) {
+        let mut s = String::new();
+        if self.drawn > 1 {
+            s.push_str(&format!("\x1b[{}A", self.drawn - 1));
+        }
+        s.push_str("\r\x1b[J");
+        let _ = out.write_all(s.as_bytes());
+        let _ = out.flush();
+        self.drawn = 0;
+    }
+}
+
+/// The strip of sky under a progress bar: a small ship crossing from one
+/// world to another as the work goes on, with stars drifting past it. Three
+/// lines; `from` and `to` are written under the two worlds (may be empty).
+pub struct Voyage {
+    pub from: String,
+    pub to: String,
+    /// (where along the strip at the start, line, columns a second, how bright)
+    stars: Vec<(f64, usize, f64, u8)>,
+}
+
+pub const VOYAGE_LINES: usize = 3;
+
+impl Voyage {
+    pub fn new(from: &str, to: &str) -> Voyage {
+        let mut rng = Rng::new();
+        let stars = (0..34).map(|_| (rng.f(), rng.below(VOYAGE_LINES), 1.5 + rng.f().powi(2) * 9.0, rng.below(3) as u8)).collect();
+        Voyage { from: from.to_string(), to: to.to_string(), stars }
+    }
+
+    /// The three lines `secs` into the work, with `done` (0 to 1) of it
+    /// behind the ship, each exactly `width` characters wide before colour.
+    /// `burst` (0 to 1) is the moment of arrival: the far world lights up.
+    pub fn lines(&self, secs: f64, done: f64, width: usize, burst: f64) -> Vec<String> {
+        let width = width.max(24);
+        let mut cells: Vec<Vec<(char, Rgb)>> = vec![vec![(' ', (0, 0, 0)); width]; VOYAGE_LINES];
+        // Stars slide to the left, the near ones faster: the ship is moving.
+        for (start, row, speed, kind) in &self.stars {
+            let x = (start * width as f64 - secs * speed).rem_euclid(width as f64) as usize;
+            let twinkle = 0.6 + 0.4 * (secs * (1.0 + speed * 0.3) + start * 40.0).sin();
+            let (ch, c) = match kind {
+                0 => ('.', mix((30, 36, 58), (150, 165, 200), twinkle * (speed / 10.5).max(0.35))),
+                1 => ('·', mix((30, 36, 58), (200, 215, 255), twinkle * (speed / 10.5).max(0.45))),
+                _ => (if twinkle > 0.85 { '✦' } else { '·' }, mix((40, 44, 70), (255, 240, 215), twinkle)),
+            };
+            cells[*row][x] = (ch, c);
+        }
+        let (home, far) = (2usize, width - 3);
+        let ship = home + 2 + ((far - home - 4) as f64 * done.clamp(0.0, 1.0)).round() as usize;
+        // The way still to go, faintly dotted.
+        for x in (ship + 2..far - 1).step_by(2) {
+            cells[1][x] = ('·', (58, 70, 100));
+        }
+        // What is behind: a trail in the desktop's colours, brightest at the ship.
+        let tail = (ship - home - 1).min(14);
+        for back in 1..=tail {
+            let fade = 1.0 - back as f64 / (tail + 1) as f64;
+            let flick = if back <= 2 && ((secs * 14.0) as usize + back) % 2 == 0 { 0.25 } else { 0.0 };
+            let c = mix((24, 28, 46), mix(gradient(back as f64 / 14.0), GOLD, if back <= 2 { 0.6 } else { 0.0 }), (fade + flick).min(1.0));
+            cells[1][ship - back] = (if back <= 3 { '━' } else if back <= 8 { '─' } else { '·' }, c);
+        }
+        cells[1][home] = ('●', SKY);
+        // The far world pulses gently, and shines when the ship comes in.
+        let pulse = 0.65 + 0.35 * (secs * 2.2).sin();
+        cells[1][far] = ('◉', mix(mix((90, 50, 80), PINK, pulse), (255, 255, 255), burst));
+        if burst > 0.0 {
+            let rays = [(-1i64, -1i64, '✦'), (1, -1, '·'), (-2, 0, '·'), (2, 0, '✧'), (-1, 1, '·'), (1, 1, '✦')];
+            for (dx, dy, ch) in rays {
+                let (x, y) = (far as i64 + dx * (1 + (burst * 2.0) as i64), 1 + dy);
+                if x >= 0 && (x as usize) < width && (0..VOYAGE_LINES as i64).contains(&y) {
+                    cells[y as usize][x as usize] = (ch, mix(GOLD, (255, 255, 255), burst));
+                }
+            }
+        } else {
+            cells[1][ship] = ('✦', (255, 255, 255));
+        }
+        // Names under the two worlds.
+        for (i, ch) in self.from.chars().enumerate() {
+            if home.saturating_sub(1) + i < width / 2 {
+                cells[2][home.saturating_sub(1) + i] = (ch, SOFT);
+            }
+        }
+        let n = self.to.chars().count();
+        let begin = (far + 2).saturating_sub(n).min(width.saturating_sub(n));
+        for (i, ch) in self.to.chars().enumerate() {
+            if begin + i < width && begin + i > width / 2 {
+                cells[2][begin + i] = (ch, mix(SOFT, PINK, 0.5 + burst * 0.5));
+            }
+        }
+        cells
+            .iter()
+            .map(|row| {
+                let mut line = String::from("  ");
+                let mut last = (0, 0, 0);
+                for (ch, c) in row {
+                    if *ch != ' ' && *c != last {
+                        line.push_str(&fg(*c));
+                        last = *c;
+                    }
+                    line.push(*ch);
+                }
+                line.push_str(OFF);
+                line
+            })
+            .collect()
+    }
+}
+
+/// The few seconds after a new build is in: fireworks over seven lines, and
+/// then they are gone again, leaving the screen as it was. A terminal only.
+pub fn celebrate() -> bool {
+    if !motion(1) || basic() {
+        return false;
+    }
+    let (cols, rows) = size(1);
+    if cols < 50 || rows < 14 {
+        return false;
+    }
+    let (w, h) = (cols.min(78) - 4, 7usize);
+    let mut rng = Rng::new();
+    // (when it goes off, x, y, colour)
+    let bursts: Vec<(f64, f64, f64, Rgb)> = (0..5).map(|i| (i as f64 * 0.17, w as f64 * (0.14 + 0.18 * i as f64 + rng.f() * 0.06), 1.6 + rng.f() * 2.2, [SKY, PINK, GOLD, VIOLET, MINT][i])).collect();
+    // (burst, direction, speed)
+    let sparks: Vec<(usize, f64, f64)> = (0..bursts.len()).flat_map(|b| (0..18).map(move |k| (b, k))).map(|(b, k)| (b, k as f64 / 18.0 * std::f64::consts::TAU + rng.f() * 0.3, 0.6 + rng.f() * 0.6)).collect();
+    cursor_hidden(true);
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(b"\x1b[?25l");
+    let mut region = Region::default();
+    let began = Instant::now();
+    loop {
+        let t = began.elapsed().as_secs_f64();
+        if t > 1.5 {
+            break;
+        }
+        let mut cells = vec![vec![(' ', (0u8, 0u8, 0u8)); w]; h];
+        for (b, dir, speed) in &sparks {
+            let (at, bx, by, colour) = bursts[*b];
+            let age = t - at;
+            if !(0.0..0.8).contains(&age) {
+                continue;
+            }
+            // Out from the middle, slowing, and sinking a little.
+            let reach = (1.0 - (-age * 5.0).exp()) * speed;
+            let (x, y) = (bx + dir.cos() * reach * 9.0, by + dir.sin() * reach * 2.6 + age * age * 2.0);
+            if x >= 0.0 && y >= 0.0 && (x as usize) < w && (y as usize) < h {
+                let fade = 1.0 - age / 0.8;
+                cells[y as usize][x as usize] = (if fade > 0.7 { '✦' } else if fade > 0.4 { '*' } else { '·' }, mix((20, 24, 40), mix(colour, (255, 255, 255), (fade - 0.6).max(0.0) * 2.0), fade.sqrt()));
+            }
+        }
+        let lines: Vec<String> = cells
+            .iter()
+            .map(|row| {
+                let mut line = String::from("  ");
+                for (ch, c) in row {
+                    if *ch != ' ' {
+                        line.push_str(&fg(*c));
+                    }
+                    line.push(*ch);
+                }
+                line + OFF
+            })
+            .collect();
+        region.draw(&mut out, &lines);
+        std::thread::sleep(Duration::from_millis(33));
+    }
+    region.clear(&mut out);
+    let _ = out.write_all(b"\x1b[?25h");
+    let _ = out.flush();
+    cursor_hidden(false);
+    true
+}
+
 // ------------------------------------------------------------------ passwords with dots
 
 /// What a hidden prompt does with each key: keeps the letters to itself and
@@ -1276,6 +1484,75 @@ mod tests {
         assert!(setting_is_off(Some("off\n")));
         assert!(!setting_is_off(Some("on\n")) && !setting_is_off(None) && !setting_is_off(Some("")));
         assert!(on_this_day(7, 20).is_some() && on_this_day(7, 21).is_none());
+    }
+
+    fn without_colour(s: &str) -> String {
+        let mut out = String::new();
+        let mut it = s.chars();
+        while let Some(c) = it.next() {
+            if c == '\x1b' {
+                for e in it.by_ref() {
+                    if e.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_voyage_fits_its_width_and_the_ship_moves_forward() {
+        let v = Voyage::new("5.75", "5.81");
+        let mut before = 0;
+        for step in 0..=20 {
+            let lines = v.lines(step as f64 * 0.7, step as f64 / 20.0, 60, 0.0);
+            assert_eq!(lines.len(), VOYAGE_LINES);
+            for l in &lines {
+                // Two spaces of margin, then exactly the width asked for.
+                assert_eq!(without_colour(l).chars().count(), 62, "{l:?}");
+            }
+            let middle = without_colour(&lines[1]);
+            // The ship is the star with its trail right behind it (other stars drift by).
+            let ship = middle.find("━✦").map(|at| middle[..at].chars().count() as i64).unwrap_or(-1);
+            assert!(ship >= 0, "no ship at step {step}: {middle}");
+            assert!(ship >= before, "the ship went backwards at step {step}: {middle}");
+            before = ship;
+            assert!(middle.contains('●') && middle.contains('◉'), "{middle}");
+            let names = without_colour(&lines[2]);
+            assert!(names.contains("5.75") && names.contains("5.81"), "{names}");
+        }
+        // Narrow, wide, no names, and the arrival: nothing out of bounds.
+        for w in [10, 24, 25, 61, 200] {
+            for burst in [0.0, 0.5, 1.0] {
+                let lines = Voyage::new("", "").lines(3.3, 1.0, w, burst);
+                assert_eq!(without_colour(&lines[0]).chars().count(), w.max(24) + 2);
+            }
+        }
+        let long = Voyage::new("a very long name for where it starts from", "and another long one for the far end of it");
+        assert_eq!(without_colour(&long.lines(1.0, 0.5, 40, 0.0)[2]).chars().count(), 42);
+    }
+
+    #[test]
+    fn a_region_moves_up_only_by_what_it_drew() {
+        let mut out: Vec<u8> = Vec::new();
+        let mut r = Region::default();
+        r.draw(&mut out, &["a".to_string(), "b".to_string(), "c".to_string()]);
+        assert_eq!(String::from_utf8_lossy(&out), "\r\r\x1b[2Ka\n\r\x1b[2Kb\n\r\x1b[2Kc");
+        out.clear();
+        r.draw(&mut out, &["x".to_string()]);
+        assert_eq!(String::from_utf8_lossy(&out), "\x1b[2A\r\x1b[J\r\x1b[2Kx");
+        out.clear();
+        r.clear(&mut out);
+        assert_eq!(String::from_utf8_lossy(&out), "\r\x1b[J");
+        out.clear();
+        r.clear(&mut out);
+        r.draw(&mut out, &["y".to_string(), "z".to_string()]);
+        out.clear();
+        r.clear(&mut out);
+        assert_eq!(String::from_utf8_lossy(&out), "\x1b[1A\r\x1b[J");
     }
 
     #[test]

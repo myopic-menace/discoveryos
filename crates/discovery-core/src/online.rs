@@ -133,6 +133,43 @@ fn fetch_carrying_on(url: &str, dest: &Path) -> Result<bool> {
     Ok(code == 0)
 }
 
+/// The big download behind the progress screen: curl says nothing, and the
+/// bar follows the file as it grows, with how fast it is coming. Carries on
+/// after a dropped connection exactly as `fetch_carrying_on` does.
+fn fetch_watched(url: &str, dest: &Path, total: u64) -> Result<()> {
+    use std::process::{Command, Stdio};
+    let d = util::path_str(dest);
+    let code = util::download_carrying_on(dest, 2, true, || {
+        let mut child = Command::new("curl")
+            .args(["-fsSL", "-C", "-", "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60", "-o", d, url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let size = || std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+        let (mut mark, mut at_mark, mut speed) = (std::time::Instant::now(), size(), String::new());
+        loop {
+            if let Some(st) = child.try_wait()? {
+                return Ok(st.code().unwrap_or(-1));
+            }
+            let have = size();
+            if mark.elapsed().as_millis() >= 900 {
+                let per_sec = (have.saturating_sub(at_mark)) as f64 / mark.elapsed().as_secs_f64();
+                speed = format!(", {:.1} MB a second", per_sec / 1_000_000.0);
+                (mark, at_mark) = (std::time::Instant::now(), have);
+            }
+            let frac = if total > 0 { have as f64 / total as f64 } else { 0.0 };
+            crate::progress::within(frac, &format!("{} of {}{speed}", crate::progress::mb(have.min(total.max(have))), crate::progress::mb(total.max(have))));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    })?;
+    if code != 0 {
+        crate::bail!("the download from GitHub stopped (internet connection?). Nothing was changed; try again");
+    }
+    crate::progress::within(1.0, "");
+    Ok(())
+}
+
 /// Download release `l` into folder `work`, check its signature and
 /// checksum, and give the place of the checked upgrade file.
 pub fn download_checked(l: &Latest, work: &Path) -> Result<std::path::PathBuf> {
@@ -147,6 +184,12 @@ pub fn download_checked(l: &Latest, work: &Path) -> Result<std::path::PathBuf> {
     if l.sig_url.is_empty() {
         crate::bail!("DiscoveryOS {} on GitHub is not signed, so it was not installed. Nothing was changed", l.version);
     }
+    // With the progress screen on (a terminal), each part is a step on it;
+    // otherwise the same is said in plain lines, as before.
+    let screen = crate::progress::active();
+    if screen {
+        crate::progress::step("Getting the signed list");
+    }
     let sums_f = work.join("SHA256SUMS");
     let sig_f = work.join("SHA256SUMS.minisig");
     fetch(&l.sums_url, &sums_f, false)?;
@@ -158,13 +201,21 @@ pub fn download_checked(l: &Latest, work: &Path) -> Result<std::path::PathBuf> {
     }
     let want = sum_for(&String::from_utf8_lossy(&sums), &l.upgrade_name).ok_or_else(|| format!("the signed list does not name {}, so it was not installed", l.upgrade_name))?;
     let file = work.join(&l.upgrade_name);
-    println!("Downloading DiscoveryOS {} from GitHub (about {} MB)\u{2026}", l.version, l.size_mb());
-    fetch(&l.upgrade_url, &file, true)?;
+    if screen {
+        crate::progress::step(&format!("Downloading DiscoveryOS {}", l.version));
+        fetch_watched(&l.upgrade_url, &file, l.upgrade_size)?;
+        crate::progress::step("Checking the signature and checksum");
+    } else {
+        println!("Downloading DiscoveryOS {} from GitHub (about {} MB)\u{2026}", l.version, l.size_mb());
+        fetch(&l.upgrade_url, &file, true)?;
+    }
     let got = util::run_ok(&["sha256sum", util::path_str(&file)])?;
     if got.split_whitespace().next().map(|s| s.to_ascii_lowercase()) != Some(want) {
         crate::bail!("the downloaded file does not match the signed list (damaged download?). It was not installed and nothing was changed; try again");
     }
-    println!("Signature and checksum are good.\n");
+    if !screen {
+        println!("Signature and checksum are good.\n");
+    }
     Ok(file)
 }
 

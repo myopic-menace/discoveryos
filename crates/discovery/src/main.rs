@@ -387,6 +387,11 @@ fn run(args: &[String]) -> Result<u8> {
             println!("Nothing happens.");
             Ok(0)
         }
+        // The fireworks at the end of an upgrade (upgrade.sh shows them).
+        "celebrate" => {
+            flair::celebrate();
+            Ok(0)
+        }
         "hello" | "hi" | "houston" => {
             flair::shine("Ground Control here. We read you loud and clear.");
             Ok(0)
@@ -438,6 +443,7 @@ fn animations_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         }
         // What an update looks like, without updating anything.
         Some("preview") | Some("show") => {
+            progress::set_journey("now", "new");
             let fancy = progress::start("Preview");
             let run = |label: &str, ms: u64, words: &[&str]| {
                 progress::step(label);
@@ -452,6 +458,7 @@ fn animations_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             run("Downloading and installing updates", 2600, &["412 MB of 1,204 MB", "803 MB of 1,204 MB", "1,204 MB of 1,204 MB", "installing 38 of 112", "installing 97 of 112"]);
             run("Building the startup image", 700, &[]);
             progress::finish(true);
+            flair::celebrate();
             flair::shine("\nThat was only a preview: nothing on this computer was changed.");
             return Ok(0);
         }
@@ -942,6 +949,12 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
             }
             return Ok(0);
         }
+    }
+    // An upgrade's strip of sky runs from the build that is running to the new one.
+    if let Some(tar) = o.overlay.as_ref().filter(|_| !lines && !background) {
+        let from = discovery_core::release::Release::load().version;
+        let to = util::run(&["tar", "-xOf", util::path_str(tar), "usr/share/discovery/release.json"]).ok().and_then(|o| discovery_core::release::Release::parse(&o.out)).map(|r| r.version).unwrap_or_default();
+        progress::set_journey(&from, &to);
     }
     let fancy = if lines { progress::start_lines() } else { !background && progress::start(if o.overlay.is_some() { "Upgrade" } else { "Update" }) };
     if !fancy || (!lines && unsafe { libc::isatty(1) } != 1) {
@@ -4774,7 +4787,18 @@ fn upgrade_cmd(rest: &[String]) -> Result<u8> {
 /// Download, check and install the newest signed release from GitHub.
 fn upgrade_online(l: &discovery_core::online::Latest, pass: &[String]) -> Result<u8> {
     let work = PathBuf::from(util::run_ok(&["mktemp", "-d", "/tmp/discovery-download.XXXXXX"])?.trim());
-    let r = discovery_core::online::download_checked(l, &work).and_then(|file| upgrade_from_file(&file, pass, false));
+    // On a terminal the download has a screen of its own: the build on its
+    // way here from GitHub. Elsewhere it is said in plain lines.
+    progress::set_journey("GitHub", "this computer");
+    let screen = flair::is_tty(1) && progress::start(&format!("Fetching build {}", l.version));
+    let fetched = discovery_core::online::download_checked(l, &work);
+    if screen {
+        progress::finish(fetched.is_ok());
+        if fetched.is_ok() {
+            println!("\nDiscoveryOS {} is here, signed by DiscoveryOS and whole.", l.version);
+        }
+    }
+    let r = fetched.and_then(|file| upgrade_from_file(&file, pass, false));
     let _ = std::fs::remove_dir_all(&work);
     r
 }
@@ -4785,7 +4809,10 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool) -> Result
     if !file.is_file() {
         bail!("{} was not found", file.display());
     }
-    println!("Upgrade file: {}\n", file.display());
+    // A build fetched a moment ago sits in a scratch folder nobody needs to know.
+    if remove_after {
+        println!("Upgrade file: {}\n", file.display());
+    }
     let work = PathBuf::from(util::run_ok(&["mktemp", "-d", "/tmp/discovery-upgrade.XXXXXX"])?.trim());
     let result = (|| -> Result<u8> {
         util::run_ok(&["tar", "-xf", util::path_str(file), "-C", util::path_str(&work)]).map_err(|_| "the file could not be unpacked. It may be incomplete: download it again")?;
@@ -4811,10 +4838,6 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool) -> Result
     // changed and the download is kept for later.
     if code == 10 {
         return Ok(0);
-    }
-    // A new build is in: one shooting star to mark it (a terminal only).
-    if code == 0 && !pass.iter().any(|a| a == "--dry-run") && flair::motion(1) {
-        flair::shooting_star(&mut std::io::stdout(), flair::size(1).0);
     }
     if code == 0 && remove_after && !pass.iter().any(|a| a == "--dry-run" || a == "--keep") {
         match std::fs::remove_file(file) {

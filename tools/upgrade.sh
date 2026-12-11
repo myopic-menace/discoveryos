@@ -58,9 +58,13 @@ tidy_home() {
     done
 }
 
-bold() { printf '\n  \033[38;2;125;211;252m✦\033[0m \033[1m%s\033[0m\n' "$*"; }
-ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
-note() { printf '  \033[33m!\033[0m %s\n' "$*"; }
+# The desktop's colours for the marks; NO_COLOR, DISCOVERY_PLAIN or a
+# terminal without colours gets the same words plain. (A heading stays one
+# run of letters, so it can be found in the log.)
+if [ -n "${NO_COLOR:-}" ] || [ -n "${DISCOVERY_PLAIN:-}" ] || [ "${TERM:-}" = dumb ]; then COLOURS=0; else COLOURS=1; fi
+bold() { if [ "$COLOURS" = 0 ]; then printf '\n  ✦ %s\n' "$*"; else printf '\n  \033[38;2;244;114;182m✦\033[0m \033[1;38;2;125;211;252m%s\033[0m\n' "$*"; fi; }
+ok()   { if [ "$COLOURS" = 0 ]; then printf '  ✓ %s\n' "$*"; else printf '  \033[38;2;134;239;172m✓\033[0m %s\n' "$*"; fi; }
+note() { if [ "$COLOURS" = 0 ]; then printf '  ! %s\n' "$*"; else printf '  \033[38;2;253;224;150m!\033[0m %s\n' "$*"; fi; }
 stop() { printf '\n\033[1;31mStopped:\033[0m %s\n' "$*" >&2; exit 1; }
 asroot() { if [ "$DRY" = 1 ]; then printf '  would run as admin: %s\n' "$*"; else sudo "$@"; fi; }
 
@@ -370,6 +374,12 @@ else
     note "the new version could not be reached to switch on its new services. Ground Control still runs the health check when it opens."
 fi
 
+# The new build is in: a few fireworks on the terminal, gone again in a
+# second and a half (only with the progress screen, and never in the log).
+if [ "$FANCY" = 1 ]; then
+    sleep 0.15 # what was printed so far reaches the screen first
+    "$NEW_DISCOVERY" celebrate </dev/null >/dev/tty 2>/dev/null || true
+fi
 bold "Done"
 cat <<EOF
   Restart to start build $BUILD.

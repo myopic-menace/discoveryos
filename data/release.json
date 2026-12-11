@@ -1,6 +1,18 @@
 {
-  "version": "5.80",
+  "version": "5.81",
   "history": [
+    {
+      "version": "5.81",
+      "date": "2026-12-10",
+      "changes": [
+        "An upgrade is worth watching from its first second. The download and its safety checks are steps on the same screen as the rest, with a bar, how much has arrived and how fast, instead of a plain row of # marks",
+        "Under the bar a small ship crosses a strip of sky as the work goes on, with stars drifting past: from GitHub to this computer during the download, then from the build you run to the new one",
+        "Fireworks mark the end of an upgrade, for a second and a half, and then the screen says Done as before",
+        "The upgrade's headings and marks use the desktop's colours, and the box at the top draws itself",
+        "discovery update gets the strip of sky too. discovery animations off keeps the plain bar, and a small terminal window always does",
+        "You see the new download screen from the next upgrade after this one, because the download is drawn by the build you already run"
+      ]
+    },
     {
       "version": "5.80",
       "date": "2026-12-11",

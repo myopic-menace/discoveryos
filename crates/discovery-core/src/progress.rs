@@ -28,6 +28,17 @@ struct Screen {
     pal: Pal,
     motion: bool,
     began: Instant,
+    /// The lines being redrawn: the bar, and under it the strip of sky.
+    region: flair::Region,
+    voyage: Option<flair::Voyage>,
+}
+
+/// The names under the two ends of the strip of sky ("5.75" and "5.81" for
+/// an upgrade). Set before `start`; without it the ends have no names.
+static JOURNEY: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+pub fn set_journey(from: &str, to: &str) {
+    *JOURNEY.lock().unwrap() = Some((from.to_string(), to.to_string()));
 }
 
 static SCREEN: Mutex<Option<Screen>> = Mutex::new(None);
@@ -93,6 +104,10 @@ const STEPS: &[(&str, f64, f64)] = &[
     ("Checking the new version", 95.0, 97.0),
     ("Signing the startup image", 97.0, 99.0),
     ("Adding new packages", 0.0, 100.0),
+    // Fetching a new build from GitHub ('discovery upgrade'), its own screen.
+    ("Getting the signed list", 0.0, 4.0),
+    ("Downloading DiscoveryOS", 4.0, 92.0),
+    ("Checking the signature and checksum", 92.0, 100.0),
 ];
 
 fn stdout_is_tty() -> bool {
@@ -112,12 +127,37 @@ pub fn start(title: &str) -> bool {
     };
     let pal = pal();
     let motion = pal.on && flair::motion_allowed() && !flair::basic();
-    if !title.is_empty() {
-        let _ = write!(tty, "{}", heading(&pal, title));
-    }
     let _ = write!(tty, "\x1b[?25l"); // hide the cursor while the bar moves
     // Ctrl+C puts the cursor back before the program stops.
     flair::cursor_hidden(true);
+    if !title.is_empty() {
+        let whole = heading(&pal, title);
+        if motion {
+            // The box draws itself from left to right (a third of a second).
+            let rows: Vec<&str> = whole.trim_matches('\n').lines().collect();
+            let _ = writeln!(tty);
+            let mut region = flair::Region::default();
+            let frames = 12;
+            for f in 1..=frames {
+                let upto = 2 + 48 * f / frames;
+                let shown: Vec<String> = rows.iter().map(|r| reveal(r, upto, f < frames)).collect();
+                region.draw(&mut tty, &shown);
+                std::thread::sleep(std::time::Duration::from_millis(24));
+            }
+            let _ = write!(tty, "\n\n");
+        } else {
+            let _ = write!(tty, "{whole}");
+        }
+    }
+    // The strip of sky needs room; a small window keeps to the bar alone.
+    let (cols, rows) = {
+        use std::os::fd::AsRawFd;
+        flair::size(tty.as_raw_fd())
+    };
+    let voyage = (motion && cols >= 56 && rows >= 16).then(|| {
+        let (from, to) = JOURNEY.lock().unwrap().clone().unwrap_or_default();
+        flair::Voyage::new(&from, &to)
+    });
     let every = std::time::Duration::from_millis(if motion { 90 } else { 250 });
     std::thread::spawn(move || loop {
         std::thread::sleep(every);
@@ -139,6 +179,8 @@ pub fn start(title: &str) -> bool {
         pal,
         motion,
         began: Instant::now(),
+        region: flair::Region::default(),
+        voyage,
     });
     true
 }
@@ -165,6 +207,8 @@ pub fn start_lines() -> bool {
         pal: Pal::default(),
         motion: false,
         began: Instant::now(),
+        region: flair::Region::default(),
+        voyage: None,
     });
     true
 }
@@ -192,7 +236,8 @@ fn close_step(s: &mut Screen) {
         s.pct = s.pct.max(s.to);
         return;
     }
-    let _ = write!(s.tty, "\r\x1b[2K  {}✓{} {:<44} {}{}{}\n", s.pal.good, s.pal.off, s.label, s.pal.soft, secs(s.step_started), s.pal.off);
+    s.region.clear(&mut s.tty);
+    let _ = write!(s.tty, "  {}✓{} {:<44} {}{}{}\n", s.pal.good, s.pal.off, s.label, s.pal.soft, secs(s.step_started), s.pal.off);
     s.drawn.clear();
     s.pct = s.pct.max(s.to);
 }
@@ -282,11 +327,43 @@ fn draw(s: &mut Screen) {
         };
         format!("  {accent}{spin}{off} {label:<label_w$} {bar} {bold}{:>3}%{off}  {soft}{detail}{off}", pct as u32)
     };
-    if line != s.drawn {
-        let _ = write!(s.tty, "\r\x1b[2K{line}");
-        let _ = s.tty.flush();
-        s.drawn = line;
+    let mut lines = vec![line];
+    if let Some(v) = &s.voyage {
+        lines.push(String::new());
+        lines.extend(v.lines(s.began.elapsed().as_secs_f64(), pct / 100.0, cols.saturating_sub(4).min(64), 0.0));
     }
+    let all = lines.join("\n");
+    if all != s.drawn {
+        s.region.draw(&mut s.tty, &lines);
+        s.drawn = all;
+    }
+}
+
+/// The first `upto` characters of a coloured line, the rest not yet drawn;
+/// while it is still being drawn, the newest character is a point of light.
+fn reveal(line: &str, upto: usize, head: bool) -> String {
+    let mut out = String::new();
+    let (mut seen, mut in_code) = (0, false);
+    for ch in line.chars() {
+        if in_code {
+            out.push(ch);
+            in_code = !ch.is_ascii_alphabetic();
+        } else if ch == '\x1b' {
+            out.push(ch);
+            in_code = true;
+        } else {
+            seen += 1;
+            if seen > upto {
+                break;
+            }
+            if head && seen == upto && ch != ' ' {
+                out.push_str("\x1b[1;97m✦");
+            } else {
+                out.push(ch);
+            }
+        }
+    }
+    out + "\x1b[0m"
 }
 
 /// A new step begins. Without the screen it is printed as a plain line.
@@ -365,12 +442,24 @@ pub fn finish(ok: bool) {
         close_step(&mut s);
         // The work is done: a shooting star crosses the next line and is
         // gone (a quarter of a second, and never after something failed).
-        if s.motion {
-            let cols = columns(&s.tty);
+        let cols = columns(&s.tty);
+        if let Some(v) = s.voyage.take() {
+            // The ship comes in and the far world lights up (a third of a second).
+            let t0 = s.began.elapsed().as_secs_f64();
+            for f in 0..=10 {
+                let lines = v.lines(t0 + f as f64 * 0.03, 1.0, cols.saturating_sub(4).min(64), f as f64 / 10.0);
+                s.region.draw(&mut s.tty, &lines);
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            s.region.clear(&mut s.tty);
+        } else if s.motion {
             flair::shooting_star(&mut s.tty, cols);
         }
-    } else if !s.label.is_empty() {
-        let _ = write!(s.tty, "\r\x1b[2K  {}✗{} {}\n", s.pal.bad, s.pal.off, s.label);
+    } else {
+        s.region.clear(&mut s.tty);
+        if !s.label.is_empty() {
+            let _ = write!(s.tty, "  {}✗{} {}\n", s.pal.bad, s.pal.off, s.label);
+        }
     }
     let _ = write!(s.tty, "\x1b[?25h");
     let _ = s.tty.flush();

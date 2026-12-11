@@ -55,3 +55,13 @@ fn a_wrong_word_is_still_an_error() {
     let (_, err, code) = run(&["open", "sesame"], &[]);
     assert_eq!(code, Some(2), "{err}");
 }
+
+#[test]
+fn the_fireworks_stay_out_of_a_log() {
+    // upgrade.sh runs this at the end of an upgrade; with no terminal it
+    // prints nothing at all and takes no time.
+    let started = std::time::Instant::now();
+    let (out, err, code) = run(&["celebrate"], &[]);
+    assert_eq!((out.as_str(), err.as_str(), code), ("", "", Some(0)));
+    assert!(started.elapsed().as_millis() < 1000);
+}
