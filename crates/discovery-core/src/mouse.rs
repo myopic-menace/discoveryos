@@ -412,8 +412,10 @@ impl Conf {
         if let Some(dir) = f.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        if f.exists() {
-            let _ = std::fs::copy(&f, f.with_extension("conf.before"));
+        match std::fs::read(&f) {
+            Ok(old) => util::write_atomic(&f.with_extension("conf.before"), &old, 0o644)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+            Err(e) => return Err(e.into()),
         }
         util::write_atomic(&f, self.render().as_bytes(), 0o644)
     }
@@ -907,7 +909,11 @@ pub fn apply_solaar(home: &Path, c: &Conf, found: &Found) -> Result<String> {
         crate::bail!("Solaar isn't installed. Add it in Ground Control: Change your apps, Solaar");
     }
     let file = home.join(RULES);
-    let old = util::read_opt(&file).unwrap_or_default();
+    let old = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
     let new = merged_rules(&old, c);
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
@@ -915,9 +921,9 @@ pub fn apply_solaar(home: &Path, c: &Conf, found: &Found) -> Result<String> {
     if !old.is_empty() {
         let first = file.with_extension("yaml.before-discovery");
         if !first.exists() {
-            let _ = std::fs::write(&first, &old);
+            util::write_atomic(&first, old.as_bytes(), 0o644)?;
         }
-        let _ = std::fs::write(file.with_extension("yaml.before"), &old);
+        util::write_atomic(&file.with_extension("yaml.before"), old.as_bytes(), 0o644)?;
     }
     util::write_atomic(&file, new.as_bytes(), 0o644)?;
     // Solaar reads its rules when it starts, and keeps its settings while it
@@ -1649,6 +1655,19 @@ mod tests {
         assert!(!tried_recently("AA 1000", "AA", 900));
         assert!(!tried_recently("AA 1000", "AA", 1600));
         assert!(!tried_recently("AAA 1000", "AA", 1050));
+    }
+
+    #[test]
+    fn a_failed_mouse_backup_leaves_the_original_configuration() {
+        let home = std::env::temp_dir().join(format!("discovery-mouse-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let file = home.join(CONF);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "original").unwrap();
+        std::fs::create_dir(file.with_extension("conf.before")).unwrap();
+        assert!(Conf::default().save(&home).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
