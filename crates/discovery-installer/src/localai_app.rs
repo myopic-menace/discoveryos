@@ -442,8 +442,11 @@ pub struct App {
 impl App {
     fn new() -> (App, Task<Msg>) {
         let h = home();
+        let prefs_error = ai::read_prefs(&h).err();
         let prefs = ai::load_prefs(&h);
-        ai::tidy_old(&h, prefs.keep_days);
+        if prefs_error.is_none() {
+            ai::tidy_old(&h, prefs.keep_days);
+        }
         let mut a = App {
             chats: ai::list_chats(&h),
             projects: ai::list_projects(&h),
@@ -468,7 +471,7 @@ impl App {
             side_open: true,
             width: 1100.0,
             copied: None,
-            notice: None,
+            notice: prefs_error.map(|e| format!("Local AI settings couldn't be read: {e}. Old chats are kept and offline mode is used until settings are repaired.")),
             proj_name: String::new(),
             proj_text: text_editor::Content::new(),
             tool_url: String::new(),
