@@ -356,11 +356,11 @@ pub fn timers(home: &Path) -> Vec<Timer> {
     fs::read(timers_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-fn save_timers(home: &Path, t: &[Timer]) {
+fn save_timers(home: &Path, t: &[Timer]) -> util::Result<()> {
     let now = util::now_unix();
     let keep: Vec<&Timer> = t.iter().filter(|x| x.id == "stopwatch" || x.ends > now - 60).collect();
-    let _ = fs::create_dir_all(localai::data_dir(home));
-    let _ = util::write_atomic(&timers_file(home), serde_json::to_string(&keep).unwrap_or_default().as_bytes(), 0o600);
+    fs::create_dir_all(localai::data_dir(home))?;
+    util::write_atomic(&timers_file(home), serde_json::to_string(&keep)?.as_bytes(), 0o600)
 }
 
 pub fn mmss(secs: i64) -> String {
@@ -373,29 +373,37 @@ pub fn mmss(secs: i64) -> String {
 }
 
 /// Start a timer. It rings with a notice even if Local AI is closed.
-pub fn set_timer(home: &Path, secs: i64, label: &str) -> Timer {
-    let id = format!("t{}", util::now_unix_ms());
+pub fn set_timer(home: &Path, secs: i64, label: &str) -> util::Result<Timer> {
+    let id = localai::new_id("t");
     let label = if label.trim().is_empty() { format!("{} timer", mmss(secs)) } else { label.trim().to_string() };
     let t = Timer { id: id.clone(), label: label.clone(), ends: util::now_unix() + secs, ..Default::default() };
     let mut all = timers(home);
     all.push(t.clone());
-    save_timers(home, &all);
     if !cfg!(test) {
         // notify-send, then a sound if the desktop has one.
         let script = "notify-send -a 'Local AI' -u critical -i org.discoveryos.LocalAI 'Time is up' \"$1\"; for s in /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga /usr/share/sounds/freedesktop/stereo/complete.oga; do [ -f \"$s\" ] && exec pw-play \"$s\"; done";
-        let _ = Command::new("systemd-run")
+        let status = Command::new("systemd-run")
             .args(["--user", "--quiet", "--collect", &format!("--unit=discovery-ai-{id}"), &format!("--on-active={secs}s"), "--description=Local AI timer", "/bin/sh", "-c", script, "timer", &label])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status()?;
+        if !status.success() {
+            crate::bail!("The timer couldn't be started. Try again after signing in to the desktop.");
+        }
     }
-    t
+    if let Err(e) = save_timers(home, &all) {
+        if !cfg!(test) {
+            let _ = Command::new("systemctl").args(["--user", "stop", &format!("discovery-ai-{id}.timer")]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+        return Err(e);
+    }
+    Ok(t)
 }
 
 pub fn cancel_timer(home: &Path, id: &str) {
     let _ = Command::new("systemctl").args(["--user", "stop", &format!("discovery-ai-{id}.timer")]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     let all: Vec<Timer> = timers(home).into_iter().filter(|t| t.id != id).collect();
-    save_timers(home, &all);
+    let _ = save_timers(home, &all);
 }
 
 /// The stopwatch: "start", "stop", "reset" or "read". Gives how long it shows.
@@ -421,7 +429,7 @@ pub fn stopwatch(home: &Path, action: &str) -> (i64, bool) {
     if running || sw.banked > 0 {
         all.push(sw);
     }
-    save_timers(home, &all);
+    let _ = save_timers(home, &all);
     (shown, running)
 }
 
@@ -491,7 +499,7 @@ mod tests {
     #[test]
     fn the_stopwatch_counts_and_timers_are_kept() {
         let h = home("timers");
-        let t = set_timer(&h, 300, "Tea");
+        let t = set_timer(&h, 300, "Tea").unwrap();
         assert_eq!(timers(&h).len(), 1);
         assert_eq!(stopwatch(&h, "start").1, true);
         assert_eq!(stopwatch(&h, "stop").1, false);
