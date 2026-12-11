@@ -330,6 +330,14 @@ pub fn list_projects(home: &Path) -> Vec<Project> {
     out
 }
 
+pub fn load_project(home: &Path, id: &str) -> Option<Project> {
+    if id.is_empty() {
+        return None;
+    }
+    load_json::<Project>(&projects_dir(home).join(safe_id(id)).join("project.json"))
+        .filter(|p| p.id == id)
+}
+
 pub fn save_project(home: &Path, p: &Project) -> Result<()> {
     save_json(&projects_dir(home).join(safe_id(&p.id)).join("project.json"), p)
 }
@@ -1016,7 +1024,7 @@ pub fn run(req: &Request, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) {
             prefs.tools_off.push(g.clone());
         }
     }
-    let project = list_projects(&req.home).into_iter().find(|p| p.id == req.chat.project);
+    let project = load_project(&req.home, &req.chat.project);
     let system = system_prompt(&req.home, &req.chat, &req.model, &prefs, project.as_ref());
     let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, chat: &req.chat, stop, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary };
     let last_user = req.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
@@ -1669,6 +1677,19 @@ mod tests {
         p.set_tool("web", false);
         assert!(!p.tool_on("search") && !p.tool_on("web"));
         assert_eq!(p.tools_off, vec!["code".to_string(), "search".to_string()]);
+    }
+
+    #[test]
+    fn active_project_is_loaded_directly() {
+        let h = tmp_home("active-project");
+        let a = new_project(&h, "First").unwrap();
+        let b = new_project(&h, "Second").unwrap();
+        assert_eq!(load_project(&h, &b.id), Some(b.clone()));
+        assert_eq!(load_project(&h, ""), None);
+        assert_eq!(load_project(&h, "missing"), None);
+        fs::write(projects_dir(&h).join(safe_id(&a.id)).join("project.json"), serde_json::to_vec(&b).unwrap()).unwrap();
+        assert_eq!(load_project(&h, &a.id), None);
+        let _ = fs::remove_dir_all(h);
     }
 
     #[test]
