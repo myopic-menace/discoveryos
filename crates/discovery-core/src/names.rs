@@ -10,7 +10,7 @@
 //! never touched.
 
 use crate::util::Result;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -103,7 +103,7 @@ pub fn apply(home: &Path, sources: &[PathBuf]) -> Result<usize> {
     let dest = home.join(".local/share/applications");
     let apps = effective(sources);
     // Names already in use by apps that are not renamed.
-    let mut taken: Vec<String> = Vec::new();
+    let mut taken: BTreeSet<String> = BTreeSet::new();
     let mut wanted: Vec<(String, PathBuf, String, String)> = Vec::new();
     for (id, path) in &apps {
         let Ok(text) = fs::read_to_string(path) else { continue };
@@ -113,23 +113,23 @@ pub fn apply(home: &Path, sources: &[PathBuf]) -> Result<usize> {
         let name = field(&text, "Name").unwrap_or_default().to_string();
         match shorter(&name) {
             Some(s) => wanted.push((id.clone(), path.clone(), s, text)),
-            None => taken.push(name.to_lowercase()),
+            None => { taken.insert(name.to_lowercase()); },
         }
     }
     let mut changed = 0;
-    let mut keep: Vec<String> = Vec::new();
+    let mut keep: BTreeSet<String> = BTreeSet::new();
     for (id, path, short, text) in wanted {
         if taken.contains(&short.to_lowercase()) {
             continue;
         }
-        taken.push(short.to_lowercase());
+        taken.insert(short.to_lowercase());
         let target = dest.join(&id);
         if let Ok(old) = fs::read_to_string(&target) {
             if !old.starts_with(MARK) {
                 continue; // someone's own file
             }
         }
-        keep.push(id.clone());
+        keep.insert(id.clone());
         let new = renamed(&text, &path);
         if fs::read_to_string(&target).ok().as_deref() != Some(new.as_str()) {
             fs::create_dir_all(&dest)?;
