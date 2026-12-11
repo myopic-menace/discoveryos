@@ -2186,7 +2186,7 @@ fn power_report() -> Result<u8> {
     if let Ok(rd) = std::fs::read_dir("/sys/class/power_supply") {
         for e in rd.flatten() {
             let d = e.path();
-            if sys(&d, "type").as_deref() == Some("Battery") && sys(&d, "scope").as_deref() != Some("Device") {
+            if policy::system_battery_at(&d) {
                 bat = Some(d);
             }
         }
