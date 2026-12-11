@@ -532,8 +532,12 @@ fn save(home: &Path, s: &Store) -> Result<()> {
         fs::create_dir_all(d)?;
     }
     let text = serde_json::to_string_pretty(s)?;
-    util::write_atomic(&p, text.as_bytes(), 0o644)?;
-    util::write_atomic(&last_good_path(home), text.as_bytes(), 0o644)
+    for path in [p, last_good_path(home)] {
+        if fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
+            util::write_atomic(&path, text.as_bytes(), 0o644)?;
+        }
+    }
+    Ok(())
 }
 
 fn picked(root: &Path) -> BTreeSet<String> {
