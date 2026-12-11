@@ -4093,19 +4093,21 @@ fn android_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             }
             let since = root.join(android::IDLE_SINCE);
             // Asking Waydroid starts Python: only while one of its programs runs (5.46).
-            let running = android::running();
-            if !android::autostop(root) || !running {
+            if !android::autostop(root) || !android::running() {
                 let _ = std::fs::remove_file(&since);
                 return Ok(0);
             }
-            let dump = util::run_env(&["waydroid", "shell"], &[], Some(b"dumpsys activity activities\n")).map(|o| o.out).unwrap_or_default();
+            let dump = util::run_env(&["waydroid", "shell"], &[], Some(b"dumpsys activity activities\n")).ok().filter(|o| o.code == 0).map(|o| o.out).unwrap_or_default();
             if dump.trim().is_empty() || !android::is_idle(&dump) {
                 let _ = std::fs::remove_file(&since);
                 return Ok(0);
             }
             let now = util::now_unix();
             match util::read_opt(&since).and_then(|t| t.trim().parse::<i64>().ok()) {
-                Some(t) if now - t >= android::AUTOSTOP_MINUTES * 60 => {
+                Some(t) if t > now => {
+                    util::write_atomic(&since, now.to_string().as_bytes(), 0o644)?;
+                }
+                Some(t) if now.saturating_sub(t) >= android::AUTOSTOP_MINUTES * 60 => {
                     util::log("android: no Android app open for a while, stopping Android");
                     setup::stop_android();
                     let _ = std::fs::remove_file(&since);
