@@ -61,6 +61,7 @@ fn drop_point(l: &Layout, id: &str) {
     }
     let _ = fs::remove_file(record(l, id));
     let _ = fs::remove_dir_all(etc_after(l, id));
+    let _ = fs::remove_dir_all(etc_after(l, id).with_extension("etc.part"));
 }
 
 /// Which copies to remove: beyond the newest KEEP, older than KEEP_DAYS, or
@@ -129,8 +130,21 @@ pub fn after_change(l: &Layout) -> Result<()> {
         return Ok(());
     }
     let etc = l.version_root(&booted).join("etc");
-    util::run_ok(&["cp", "-a", "--reflink=auto", util::path_str(&etc), util::path_str(&dest)])?;
-    Ok(())
+    copy_after_settings(&etc, &dest)
+}
+
+fn copy_after_settings(etc: &std::path::Path, dest: &std::path::Path) -> Result<()> {
+    let tmp = dest.with_extension("etc.part");
+    match fs::remove_dir_all(&tmp) {
+        Ok(()) => {},
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+        Err(e) => return Err(e.into()),
+    }
+    if let Err(e) = util::run_ok(&["cp", "-a", "--reflink=auto", util::path_str(etc), util::path_str(&tmp)]) {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
+    fs::rename(&tmp, dest).ctx("could not publish the settings after the package change")
 }
 
 /// The copies that can be returned to from the running version, newest first.
@@ -165,6 +179,24 @@ mod tests {
 
     fn p(id: &str, version: &str, time: i64) -> Point {
         Point { id: id.into(), version: version.into(), what: "pacman -S x".into(), time }
+    }
+
+    #[test]
+    fn interrupted_baseline_is_not_published() {
+        let base = std::env::temp_dir().join(format!("discovery-undo-baseline-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let src = base.join("source");
+        let dest = base.join("saved.etc");
+        fs::create_dir_all(dest.with_extension("etc.part")).unwrap();
+        fs::write(dest.with_extension("etc.part").join("partial"), "old").unwrap();
+        assert!(copy_after_settings(&src, &dest).is_err());
+        assert!(!dest.exists());
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("fstab"), "complete").unwrap();
+        copy_after_settings(&src, &dest).unwrap();
+        assert_eq!(fs::read_to_string(dest.join("fstab")).unwrap(), "complete");
+        assert!(!dest.join("partial").exists());
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]
