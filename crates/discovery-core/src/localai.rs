@@ -367,8 +367,13 @@ pub fn export_project(home: &Path, p: &Project, to: &Path) -> Result<usize> {
             n += 1;
         }
     }
-    for f in project_files(home, &p.id) {
-        let _ = fs::copy(&f, dir.join(f.file_name().unwrap_or_default()));
+    let files = project_files(home, &p.id);
+    if !files.is_empty() {
+        let attachments = dir.join("files");
+        fs::create_dir(&attachments)?;
+        for f in files {
+            fs::copy(&f, attachments.join(f.file_name().unwrap_or_default()))?;
+        }
     }
     Ok(n)
 }
@@ -1581,6 +1586,22 @@ mod tests {
         remember(&h, "Gardens in zone 5b").unwrap();
         remember(&h, "gardens in zone 5b").unwrap();
         assert_eq!(memory(&h).len(), 1);
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn project_export_does_not_overwrite_instructions() {
+        let h = tmp_home("project-export");
+        let p = new_project(&h, "Garden").unwrap();
+        let source = h.join("Instructions.md");
+        fs::write(&source, "attachment").unwrap();
+        add_project_file(&h, &p.id, &source).unwrap();
+        let to = h.join("export");
+        fs::create_dir_all(&to).unwrap();
+        export_project(&h, &p, &to).unwrap();
+        let dir = to.join("Garden");
+        assert!(fs::read_to_string(dir.join("Instructions.md")).unwrap().starts_with("# Garden"));
+        assert_eq!(fs::read_to_string(dir.join("files/Instructions.md")).unwrap(), "attachment");
         let _ = fs::remove_dir_all(&h);
     }
 
