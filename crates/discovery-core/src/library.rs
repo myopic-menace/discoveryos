@@ -1220,7 +1220,7 @@ pub fn sync_webui(home: &Path, token: &str, auto: bool) -> bool {
 /// first look and never needs starting again for it (5.80).
 pub fn prepare_webui(home: &Path, token: &str) {
     let zims = newest_only(&find_in(&ai_places(home))).len();
-    if ai_ready(zims) {
+    if ai_ready(zims) && home.join(".local/share/open-webui/webui.db").is_file() {
         sync_webui(home, token, models_use_tools());
     }
 }
@@ -1292,7 +1292,7 @@ pub fn serve(home: &Path, token: &str) -> Result<()> {
             serving = zims.clone();
         }
         let ready = child.is_some();
-        if ready {
+        if ready && home.join(".local/share/open-webui/webui.db").is_file() {
             let auto = models_use_tools();
             if sync_webui(home, token, auto) {
                 // The tool was only just added (the Kiwix server came after the
