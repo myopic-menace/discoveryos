@@ -1496,7 +1496,8 @@ pub fn apply_keyd(a: &Action, found: &Found) -> Result<String> {
             std::fs::remove_file(path)?;
         }
         if keyd_installed() {
-            let _ = util::run(&["systemctl", "restart", "keyd.service"]);
+            util::run_ok(&["systemctl", "restart", "keyd.service"])
+                .map_err(|e| util::Error(format!("The mapping was removed, but keyd could not reload: {e}. Try again or restart the computer.")))?;
         }
         return Ok("The Pebble's wheel click is back to a normal middle click.".into());
     }
@@ -1513,8 +1514,10 @@ pub fn apply_keyd(a: &Action, found: &Found) -> Result<String> {
         std::fs::create_dir_all(d)?;
     }
     util::write_atomic(path, text.as_bytes(), 0o644)?;
-    let _ = util::run(&["systemctl", "enable", "keyd.service"]);
-    let _ = util::run(&["systemctl", "restart", "keyd.service"]);
+    util::run_ok(&["systemctl", "enable", "keyd.service"])
+        .map_err(|e| util::Error(format!("The mapping was saved, but keyd could not be enabled: {e}")))?;
+    util::run_ok(&["systemctl", "restart", "keyd.service"])
+        .map_err(|e| util::Error(format!("The mapping was saved, but keyd could not reload: {e}. Try again or restart the computer.")))?;
     Ok(format!("The Pebble's wheel click now does: {}.", a.label()))
 }
 
