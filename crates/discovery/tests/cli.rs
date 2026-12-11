@@ -61,3 +61,20 @@ fn startup_report_uses_the_desktops_downloads_directory() {
     }
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn deck_steam_and_sign_in_share_the_config_directory() {
+    let temp = std::env::temp_dir().join(format!("discovery-deck-steam-{}", std::process::id()));
+    let config = temp.join("custom config");
+    for (xdg, expected) in [(config.as_os_str(), config.clone()), (std::ffi::OsStr::new(""), temp.join(".config"))] {
+        let cli = |args: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_discovery")).args(args).env("HOME", &temp).env("XDG_CONFIG_HOME", xdg).output().unwrap()
+        };
+        for setting in ["off", "on"] {
+            assert!(cli(&["deck-steam", setting]).status.success());
+            assert_eq!(std::fs::read_to_string(expected.join("discovery/deck-steam")).unwrap().trim(), setting);
+            assert!(String::from_utf8_lossy(&cli(&["deck-steam"]).stdout).contains(&format!("sign-in: {setting}")));
+        }
+    }
+    std::fs::remove_dir_all(temp).unwrap();
+}

@@ -74,7 +74,11 @@ fn run(args: &[String]) -> Result<u8> {
         "library" => library_cmd(args, rest),
         // Yours, not the system's: whether Steam opens full-screen at sign-in on a Steam Deck.
         "deck-steam" => {
-            let file = home_dir()?.join(".config/discovery/deck-steam");
+            let config = match std::env::var_os("XDG_CONFIG_HOME") {
+                Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+                _ => home_dir()?.join(".config"),
+            };
+            let file = config.join("discovery/deck-steam");
             match rest.first().map(|s| s.as_str()) {
                 None => {
                     let off = util::read_opt(&file).map(|s| s.trim() == "off").unwrap_or(false);
