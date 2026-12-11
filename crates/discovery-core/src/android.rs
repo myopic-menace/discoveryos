@@ -493,7 +493,18 @@ pub fn unhide_text(text: &str) -> Option<String> {
     if !text.contains(HIDDEN_MARK) {
         return None;
     }
-    let out: Vec<&str> = text.lines().filter(|l| l.trim() != HIDDEN_MARK && l.trim() != "NoDisplay=true").collect();
+    let mut in_entry = false;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            in_entry = t == "[Desktop Entry]";
+        }
+        if in_entry && (t == HIDDEN_MARK || t == "NoDisplay=true") {
+            continue;
+        }
+        out.push(line);
+    }
     Some(out.join("\n") + "\n")
 }
 
@@ -692,6 +703,13 @@ mod round2_tests {
         // When the list of programs cannot be read at all, ask as before.
         assert!(may_be_running(&p.join("missing")));
         let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn showing_an_app_preserves_desktop_action_properties() {
+        let original = "[Desktop Entry]\nName=Example\n[Desktop Action extra]\nName=Extra\nNoDisplay=true\n";
+        let hidden = hide_text(original).unwrap();
+        assert_eq!(unhide_text(&hidden).as_deref(), Some(original));
     }
 
     #[test]
