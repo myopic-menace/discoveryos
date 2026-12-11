@@ -905,6 +905,13 @@ fn images_of(m: &Msg) -> Vec<(String, &'static str)> {
 
 /// Answer the last question in the chat, sending events as it goes.
 pub fn run(req: &Request, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) {
+    if !req.model.online && !req.model.vision
+        && req.chat.msgs.iter().rev().find(|m| m.user)
+            .is_some_and(|m| m.attachments.iter().any(|a| a.image))
+    {
+        emit(Event::Done(Some("This model can't see pictures. Choose a model that can see them, then press Try again.".into())));
+        return;
+    }
     let prefs = load_prefs(&req.home);
     let project = list_projects(&req.home).into_iter().find(|p| p.id == req.chat.project);
     let system = system_prompt(&req.home, &req.chat, &req.model, &prefs, project.as_ref());
@@ -1077,7 +1084,13 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     }
     for x in &req.chat.msgs[from..] {
         if x.user {
-            let mut u = json!({ "role": "user", "content": user_text(x) });
+            let mut text = user_text(x);
+            if !m.vision {
+                for a in x.attachments.iter().filter(|a| a.image) {
+                    text.push_str(&format!("\n\n(Attached {}, which this model cannot see.)", a.name));
+                }
+            }
+            let mut u = json!({ "role": "user", "content": text });
             if m.vision {
                 let imgs: Vec<String> = images_of(x).into_iter().map(|i| i.0).collect();
                 if !imgs.is_empty() {
@@ -1590,6 +1603,22 @@ mod tests {
         assert!(load_chat(&h, "../../../etc/passwd").is_none());
         assert_eq!(safe_id("../x"), "x");
         assert!(outputs_dir(&h, "../../x").starts_with(data_dir(&h)));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn image_questions_require_a_vision_model() {
+        let h = tmp_home("image-model");
+        let mut chat = Chat::new("", "text-only", 1);
+        chat.msgs.push(Msg { user: true, attachments: vec![Attachment {
+            name: "image.png".into(), path: "image.png".into(), image: true,
+        }], ..Default::default() });
+        let req = Request { home: h.clone(), chat, model: Model::default(), carry_on: false };
+        let mut error = None;
+        run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| {
+            if let Event::Done(e) = e { error = e; }
+        });
+        assert!(error.unwrap().contains("can't see pictures"));
         let _ = fs::remove_dir_all(&h);
     }
 
