@@ -247,7 +247,7 @@ pub fn list_chats(home: &Path) -> Vec<ChatInfo> {
 
 /// Chats outside projects older than the person's limit go (0 = keep them all).
 pub fn tidy_old(home: &Path, keep_days: u32) {
-    if keep_days == 0 {
+    if keep_days == 0 || read_prefs(home).is_err() {
         return;
     }
     let cut = util::now_unix() - keep_days as i64 * 86_400;
@@ -541,11 +541,23 @@ impl Default for Prefs {
     }
 }
 
+pub fn read_prefs(home: &Path) -> Result<Prefs> {
+    let path = data_dir(home).join("prefs.json");
+    match fs::read_to_string(&path) {
+        Ok(text) => Ok(serde_json::from_str(&text)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Prefs::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub fn load_prefs(home: &Path) -> Prefs {
-    load_json(&data_dir(home).join("prefs.json")).unwrap_or_default()
+    read_prefs(home).unwrap_or_else(|_| Prefs { keep_days: 0, offline: true, ..Default::default() })
 }
 
 pub fn save_prefs(home: &Path, p: &Prefs) -> Result<()> {
+    // Preserve a damaged preferences file for recovery instead of silently
+    // replacing the owner's old settings with a fresh set.
+    read_prefs(home)?;
     save_json(&data_dir(home).join("prefs.json"), p)
 }
 
@@ -1615,6 +1627,26 @@ mod tests {
         let _ = fs::remove_dir_all(&h);
         fs::create_dir_all(&h).unwrap();
         h
+    }
+
+    #[test]
+    fn damaged_preferences_do_not_trigger_expiry_or_get_overwritten() {
+        let h = tmp_home("damaged-prefs");
+        let mut chat = Chat::new("", "m", 1);
+        chat.updated = 1;
+        chat.msgs.push(Msg { user: true, text: "keep this".into(), ..Default::default() });
+        save_chat(&h, &chat).unwrap();
+        let path = data_dir(&h).join("prefs.json");
+        fs::write(&path, "invalid JSON").unwrap();
+        assert!(read_prefs(&h).is_err());
+        let prefs = load_prefs(&h);
+        assert_eq!(prefs.keep_days, 0);
+        assert!(prefs.offline);
+        tidy_old(&h, 365);
+        assert!(load_chat(&h, &chat.id).is_some());
+        assert!(save_prefs(&h, &Prefs::default()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "invalid JSON");
+        let _ = fs::remove_dir_all(h);
     }
 
     #[test]
