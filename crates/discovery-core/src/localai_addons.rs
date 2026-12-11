@@ -72,18 +72,326 @@ pub fn voice() -> Addon {
     }
 }
 
-/// Making and changing pictures, about 5.3 GB.
-pub fn pictures() -> Addon {
-    Addon {
-        key: "pictures",
-        name: "Make pictures",
-        parts: vec![
-            Part { url: SD.to_string(), sha256: "81187de7eef5828816858de076c6d7efe4ee29e1536d22f86338960d5119c574", bytes: 38_653_170, unpack: Unpack::Into("sd") },
-            Part { url: format!("{HF}/leejet/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_0.gguf"), sha256: "d1023499ef3f2f82ff7c50e6778495195c1b6cc34835741778868428111f9ff4", bytes: 2_460_378_560, unpack: Unpack::Keep("flux-2-klein-4b-Q4_0.gguf") },
-            Part { url: format!("{HF}/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf"), sha256: "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a", bytes: 2_497_281_312, unpack: Unpack::Keep("Qwen3-4B-Q4_K_M.gguf") },
-            Part { url: format!("{HF}/Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors"), sha256: "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3", bytes: 336_211_292, unpack: Unpack::Keep("flux2-vae.safetensors") },
-        ],
+/// What a picture model's file is for, which decides how stable-diffusion.cpp is told about it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Role {
+    /// The drawing model on its own (--diffusion-model).
+    Diffusion,
+    /// A language model that reads the prompt (--llm).
+    Llm,
+    /// The picture decoder (--vae).
+    Vae,
+    /// CLIP-L and T5-XXL prompt readers (FLUX.1).
+    ClipL,
+    T5,
+    /// One file with everything in it (Stable Diffusion and SDXL, -m).
+    Whole,
+}
+
+/// A picture model to pick in Settings › Pictures (5.91). Files with the
+/// same name are shared (FLUX.2 klein and both Z-Images read prompts with
+/// the same Qwen3 4B), so a second model costs only its own files.
+#[derive(Debug, Clone)]
+pub struct PictureModel {
+    pub key: String,
+    pub name: String,
+    pub about: String,
+    /// A word or two for its tag: "Edits pictures", "Photo-real".
+    pub tag: String,
+    /// Steps per picture (more is slower) and how closely it follows the prompt.
+    pub steps: u32,
+    pub cfg: f32,
+    /// Sampler and schedule, when not stable-diffusion.cpp's usual.
+    pub sampler: &'static str,
+    pub scheduler: &'static str,
+    /// Can it change a picture it is given ("make the sky darker")?
+    pub edits: bool,
+    /// Added by pasting a link: steps and the rest are guesses.
+    pub own: bool,
+    pub files: Vec<(Role, Part)>,
+}
+
+impl PictureModel {
+    /// Everything it needs, shared files included.
+    pub fn bytes(&self) -> u64 {
+        self.files.iter().map(|(_, p)| p.bytes).sum()
     }
+    /// What getting it would download on this computer now.
+    pub fn bytes_more(&self, home: &Path) -> u64 {
+        self.files.iter().filter(|(_, p)| !part_here(home, p)).map(|(_, p)| p.bytes).sum()
+    }
+}
+
+/// A picture model added by pasting a Hugging Face link (Settings › Pictures).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OwnPicture {
+    /// "own-" and the file's name.
+    pub key: String,
+    pub name: String,
+    pub url: String,
+    pub sha256: String,
+    pub bytes: u64,
+    /// The name it is kept under.
+    pub file: String,
+}
+
+fn keep_name(p: &Part) -> &str {
+    match p.unpack {
+        Unpack::Keep(n) => n,
+        Unpack::Into(n) => n,
+    }
+}
+
+fn part_here(home: &Path, p: &Part) -> bool {
+    match p.unpack {
+        Unpack::Keep(n) => fs::metadata(dir(home, "pictures").join(n)).map(|x| x.len() == p.bytes).unwrap_or(false),
+        Unpack::Into(_) => true,
+    }
+}
+
+fn hf(repo_file: &'static str, sha256: &'static str, bytes: u64) -> Part {
+    let name = repo_file.rsplit('/').next().unwrap_or(repo_file);
+    Part { url: format!("{HF}/{repo_file}"), sha256, bytes, unpack: Unpack::Keep(name) }
+}
+
+/// The same text each time, kept once: names of models the person added
+/// live as long as the program (Part keeps 'static names).
+fn intern(s: &str) -> &'static str {
+    static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(x) = seen.iter().find(|x| **x == s) {
+        return x;
+    }
+    let x: &'static str = Box::leak(s.to_string().into_boxed_str());
+    seen.push(x);
+    x
+}
+
+fn qwen3_4b() -> Part {
+    hf("unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf", "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a", 2_497_281_312)
+}
+
+/// The FLUX.1 picture decoder, which the Z-Images and FLUX.1 schnell share.
+fn flux1_vae() -> Part {
+    hf("Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors", "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38", 335_304_388)
+}
+
+fn model(key: &str, name: &str, tag: &str, about: &str, steps: u32, cfg: f32, edits: bool, files: Vec<(Role, Part)>) -> PictureModel {
+    PictureModel { key: key.into(), name: name.into(), about: about.into(), tag: tag.into(), steps, cfg, sampler: "", scheduler: "", edits, own: false, files }
+}
+
+/// The picture models offered, best first for most people.
+pub fn picture_models() -> Vec<PictureModel> {
+    let mut sdxl = model(
+        "dreamshaper",
+        "DreamShaper XL Lightning",
+        "Every style",
+        "Paintings, drawings, anime and fantasy art as well as photos, fast. Safe-for-work version. Open RAIL++ licence, by Lykon.",
+        6,
+        2.0,
+        false,
+        vec![
+            (Role::Whole, hf("Lykon/dreamshaper-xl-lightning/resolve/main/DreamShaperXL_Lightning-SFW.safetensors", "832e7bb2302c3cd67c818ca4fe9dcbedf696d3070dab5463127263ec4db9899f", 6_939_220_250)),
+            (Role::Vae, hf("madebyollin/sdxl-vae-fp16-fix/resolve/main/sdxl.vae.safetensors", "235745af8d86bf4a4c1b5b4f529868b37019a10f7c0b2e79ad0abca3a22bc6e1", 334_641_162)),
+        ],
+    );
+    sdxl.sampler = "dpm++2m";
+    sdxl.scheduler = "karras";
+    vec![
+        model(
+            "klein",
+            "FLUX.2 klein 4B",
+            "Edits pictures",
+            "Quick, follows detailed prompts, and the one that can change a picture (\u{201c}make the sky darker\u{201d}). Apache 2.0, from Black Forest Labs.",
+            4,
+            1.0,
+            true,
+            vec![
+                (Role::Llm, qwen3_4b()),
+                (Role::Diffusion, hf("leejet/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_0.gguf", "d1023499ef3f2f82ff7c50e6778495195c1b6cc34835741778868428111f9ff4", 2_460_378_560)),
+                (Role::Vae, hf("Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors", "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3", 336_211_292)),
+            ],
+        ),
+        model(
+            "zimage",
+            "Z-Image Turbo",
+            "Photo-real",
+            "The most lifelike: photos, faces and words written in the picture, in 8 quick steps. Draws new pictures only. Apache 2.0, from Alibaba's Tongyi lab.",
+            8,
+            1.0,
+            false,
+            vec![
+                (Role::Llm, qwen3_4b()),
+                (Role::Diffusion, hf("leejet/Z-Image-Turbo-GGUF/resolve/main/z_image_turbo-Q4_K.gguf", "14b375ab4f226bc5378f68f37e899ef3c2242b8541e61e2bc1aff40976086fbd", 3_864_250_304)),
+                (Role::Vae, flux1_vae()),
+            ],
+        ),
+        model(
+            "zimage-base",
+            "Z-Image",
+            "Most detail",
+            "Turbo's slower, fuller sibling: more variety and finer detail, about four times the wait. Apache 2.0, from Alibaba's Tongyi lab.",
+            28,
+            5.0,
+            false,
+            vec![
+                (Role::Llm, qwen3_4b()),
+                (Role::Diffusion, hf("unsloth/Z-Image-GGUF/resolve/main/z-image-Q4_K_M.gguf", "a62b929f76553b21f68894e9ed34d24b7fb67fb59b5689fa06981865986cce40", 5_066_995_776)),
+                (Role::Vae, flux1_vae()),
+            ],
+        ),
+        model(
+            "schnell",
+            "FLUX.1 schnell",
+            "Classic FLUX",
+            "The well-known FLUX look, in 4 steps. Big: best on a graphics card with 12 GB or more. Apache 2.0, from Black Forest Labs.",
+            4,
+            1.0,
+            false,
+            vec![
+                (Role::Diffusion, hf("leejet/FLUX.1-schnell-gguf/resolve/main/flux1-schnell-q4_0.gguf", "4f30741d2bfc786c92934ce925fcb0a43df3441e76504b797c3d5d5f0878fa6f", 6_884_606_880)),
+                (Role::ClipL, hf("comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors", "660c6f5b1abae9dc498ac2d21e1347d2abdb0cf6c0c0c8576cd796491d9a6cdd", 246_144_152)),
+                (Role::T5, hf("comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp8_e4m3fn.safetensors", "7d330da4816157540d6bb7838bf63a0f02f573fc48ca4d8de34bb0cbfd514f09", 4_893_934_904)),
+                (Role::Vae, flux1_vae()),
+            ],
+        ),
+        sdxl,
+    ]
+}
+
+/// The offered models and the ones the person added.
+pub fn all_picture_models(home: &Path) -> Vec<PictureModel> {
+    let mut all = picture_models();
+    for o in crate::localai::load_prefs(home).own_pictures {
+        all.push(own_model(&o));
+    }
+    all
+}
+
+fn own_model(o: &OwnPicture) -> PictureModel {
+    let part = Part { url: o.url.clone(), sha256: intern(&o.sha256), bytes: o.bytes, unpack: Unpack::Keep(intern(&o.file)) };
+    PictureModel {
+        key: o.key.clone(),
+        name: o.name.clone(),
+        about: "Added from Hugging Face. Stable Diffusion and SDXL checkpoints in one file work best.".into(),
+        tag: "Added by you".into(),
+        steps: 24,
+        cfg: 6.0,
+        sampler: "",
+        scheduler: "",
+        edits: false,
+        own: true,
+        files: vec![(Role::Whole, part)],
+    }
+}
+
+/// The picture model picked in Settings (FLUX.2 klein until another is picked).
+pub fn picture_model(home: &Path) -> PictureModel {
+    let want = crate::localai::load_prefs(home).picture_model;
+    let all = all_picture_models(home);
+    all.iter().find(|m| m.key == want).cloned().unwrap_or_else(|| all[0].clone())
+}
+
+/// Are all of this picture model's files on this computer?
+pub fn picture_model_here(home: &Path, m: &PictureModel) -> bool {
+    m.files.iter().all(|(_, p)| part_here(home, p))
+}
+
+/// Making pictures with one model: the picture maker and the model's files.
+pub fn pictures_for(m: &PictureModel) -> Addon {
+    let mut parts = vec![Part { url: SD.to_string(), sha256: "81187de7eef5828816858de076c6d7efe4ee29e1536d22f86338960d5119c574", bytes: 38_653_170, unpack: Unpack::Into("sd") }];
+    parts.extend(m.files.iter().map(|(_, p)| p.clone()));
+    Addon { key: "pictures", name: "Make pictures", parts }
+}
+
+/// Take one picture model's files away, keeping any another model on this
+/// computer still uses. The rest of the add-on goes when no model is left.
+pub fn remove_picture_model(home: &Path, key: &str) {
+    let all = all_picture_models(home);
+    let Some(m) = all.iter().find(|m| m.key == key) else { return };
+    let keep: Vec<&str> = all.iter().filter(|o| o.key != key && picture_model_here(home, o)).flat_map(|o| o.files.iter().map(|(_, p)| keep_name(p))).collect();
+    for (_, p) in &m.files {
+        if !keep.contains(&keep_name(p)) {
+            let _ = fs::remove_file(dir(home, "pictures").join(keep_name(p)));
+        }
+    }
+    let mut prefs = crate::localai::load_prefs(home);
+    if m.own {
+        prefs.own_pictures.retain(|o| o.key != key);
+    }
+    if prefs.picture_model == key {
+        prefs.picture_model = all.iter().find(|o| o.key != key && picture_model_here(home, o)).map(|o| o.key.clone()).unwrap_or_default();
+    }
+    let _ = crate::localai::save_prefs(home, &prefs);
+    if !all.iter().any(|o| o.key != key && picture_model_here(home, o)) {
+        remove(home, "pictures");
+    }
+}
+
+/// A file someone pasted: "https://huggingface.co/org/repo/blob/main/x.safetensors",
+/// "org/repo/x.safetensors" or just "org/repo" (its one big file is used).
+/// Hugging Face's own listing gives the size and checksum.
+pub fn look_up_picture(input: &str) -> std::result::Result<OwnPicture, String> {
+    let t = input.trim().trim_end_matches('/');
+    let t = t.strip_prefix("https://huggingface.co/").or_else(|| t.strip_prefix("huggingface.co/")).or_else(|| t.strip_prefix("hf.co/")).unwrap_or(t);
+    let parts: Vec<&str> = t.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() < 2 || !parts.iter().all(|p| p.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))) {
+        return Err("Paste a Hugging Face link to a model, like huggingface.co/Lykon/dreamshaper-8.".into());
+    }
+    let repo = format!("{}/{}", parts[0], parts[1]);
+    // org/repo/blob/main/path or org/repo/resolve/main/path or org/repo/path
+    let rest: Vec<&str> = if parts.len() > 3 && (parts[2] == "blob" || parts[2] == "resolve" || parts[2] == "tree") { parts[4..].to_vec() } else { parts[2..].to_vec() };
+    let path = rest.join("/");
+    let folder = if path.ends_with(".safetensors") || path.ends_with(".gguf") || path.ends_with(".ckpt") { path.rsplit_once('/').map(|x| x.0.to_string()).unwrap_or_default() } else { path.clone() };
+    let listing = hf_get(&format!("{HF}/api/models/{repo}/tree/main/{folder}"))?;
+    let files = listing.as_array().cloned().unwrap_or_default();
+    let usable = |f: &serde_json::Value| {
+        let p = f["path"].as_str().unwrap_or("");
+        f["type"] == "file" && (p.ends_with(".safetensors") || p.ends_with(".gguf")) && f["lfs"]["oid"].is_string() && !p.contains("inpaint") && !p.contains("refiner") && !p.contains("vae")
+    };
+    let pick = if path.ends_with(".safetensors") || path.ends_with(".gguf") {
+        files.iter().find(|f| f["path"].as_str() == Some(path.as_str())).cloned()
+    } else {
+        // The one big file at the top: prefer half-size (fp16) copies.
+        let mut c: Vec<&serde_json::Value> = files.iter().filter(|f| usable(f) && f["size"].as_u64().unwrap_or(0) > 500_000_000).collect();
+        c.sort_by_key(|f| (!f["path"].as_str().unwrap_or("").contains("fp16"), f["size"].as_u64().unwrap_or(0)));
+        c.first().map(|f| (*f).clone())
+    };
+    let Some(f) = pick else {
+        return Err(if path.ends_with(".ckpt") { "Older .ckpt files can run code when loaded, so they aren't used. Pick a .safetensors or .gguf file.".into() } else { "That model doesn't come as one file Local AI can use. Pick one with a single .safetensors or .gguf file of 1 GB or more.".into() });
+    };
+    let file_path = f["path"].as_str().unwrap_or("").to_string();
+    let sha = f["lfs"]["oid"].as_str().unwrap_or("").to_string();
+    let bytes = f["lfs"]["size"].as_u64().or_else(|| f["size"].as_u64()).unwrap_or(0);
+    if sha.len() != 64 || bytes == 0 {
+        return Err("Hugging Face didn't say how big that file is, so it can't be checked.".into());
+    }
+    let name = file_path.rsplit('/').next().unwrap_or(&file_path).to_string();
+    let stem = name.rsplit_once('.').map(|x| x.0).unwrap_or(&name).to_string();
+    Ok(OwnPicture { key: format!("own-{}", crate::localai_tools::slug(&format!("{repo}-{stem}"))), name: stem.replace(['_', '-'], " "), url: format!("{HF}/{repo}/resolve/main/{file_path}"), sha256: sha, bytes, file: format!("own-{name}") })
+}
+
+/// Search Hugging Face for picture models: (name, downloads).
+pub fn search_pictures(q: &str) -> std::result::Result<Vec<(String, u64)>, String> {
+    let q: String = q.chars().filter(|c| c.is_ascii_alphanumeric() || " ._-".contains(*c)).collect();
+    if q.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let v = hf_get(&format!("{HF}/api/models?search={}&pipeline_tag=text-to-image&sort=downloads&limit=12", q.trim().replace(' ', "+")))?;
+    Ok(v.as_array().cloned().unwrap_or_default().iter().filter_map(|m| Some((m["id"].as_str()?.to_string(), m["downloads"].as_u64().unwrap_or(0)))).collect())
+}
+
+fn hf_get(url: &str) -> std::result::Result<serde_json::Value, String> {
+    let o = Command::new("curl").args(["-fsSL", "--max-time", "20", url]).output().map_err(|e| e.to_string())?;
+    if !o.status.success() {
+        return Err("Hugging Face couldn't be reached, or there's no model there.".into());
+    }
+    serde_json::from_slice(&o.stdout).map_err(|_| "Hugging Face sent something unexpected.".to_string())
+}
+
+/// Making pictures with FLUX.2 klein, about 5.3 GB.
+pub fn pictures() -> Addon {
+    pictures_for(&picture_models()[0])
 }
 
 pub fn root(home: &Path) -> PathBuf {
@@ -100,7 +408,12 @@ fn marker(home: &Path, key: &str) -> PathBuf {
 
 /// Downloaded, checked and unpacked, with the programs this build uses.
 pub fn ready(home: &Path, key: &str) -> bool {
-    marker(home, key).exists() && (key != "voice" || voice_files(home).tts.exists())
+    marker(home, key).exists()
+        && match key {
+            "voice" => voice_files(home).tts.exists(),
+            "pictures" => picture_model_here(home, &picture_model(home)),
+            _ => true,
+        }
 }
 
 /// Got before, but a newer build needs a different piece of it (the voice
@@ -133,17 +446,31 @@ pub fn voice_files(home: &Path) -> VoiceFiles {
     }
 }
 
-/// Paths inside the pictures add-on.
+/// Paths inside the pictures add-on, and how the picked model is run.
 pub struct PictureFiles {
     pub cli: PathBuf,
-    pub model: PathBuf,
-    pub llm: PathBuf,
-    pub vae: PathBuf,
+    /// (flag, file) pairs for stable-diffusion.cpp: --diffusion-model, --llm, --vae, -m and so on.
+    pub args: Vec<(&'static str, PathBuf)>,
+    pub steps: u32,
+    pub cfg: f32,
+    pub sampler: &'static str,
+    pub scheduler: &'static str,
+    pub edits: bool,
 }
 
 pub fn picture_files(home: &Path) -> PictureFiles {
     let d = dir(home, "pictures");
-    PictureFiles { cli: d.join("sd/sd-cli"), model: d.join("flux-2-klein-4b-Q4_0.gguf"), llm: d.join("Qwen3-4B-Q4_K_M.gguf"), vae: d.join("flux2-vae.safetensors") }
+    let m = picture_model(home);
+    let flag = |r: Role| match r {
+        Role::Diffusion => "--diffusion-model",
+        Role::Llm => "--llm",
+        Role::Vae => "--vae",
+        Role::ClipL => "--clip_l",
+        Role::T5 => "--t5xxl",
+        Role::Whole => "-m",
+    };
+    let args = m.files.iter().map(|(r, p)| (flag(*r), d.join(keep_name(p)))).collect();
+    PictureFiles { cli: d.join("sd/sd-cli"), args, steps: m.steps, cfg: m.cfg, sampler: m.sampler, scheduler: m.scheduler, edits: m.edits }
 }
 
 /// Can this computer make pictures well enough to offer it? A graphics
@@ -186,7 +513,7 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
         let file = parts_dir.join(part_name(p));
         let done_already = match &p.unpack {
             Unpack::Keep(n) => fs::metadata(d.join(n)).map(|m| m.len() == p.bytes).unwrap_or(false),
-            Unpack::Into(sub) => had && sub.is_empty() && d.join(archive_stem(p)).is_dir(),
+            Unpack::Into(sub) => had && if sub.is_empty() { d.join(archive_stem(p)).is_dir() } else { d.join(sub).is_dir() },
         };
         if !done_already {
             let code = util::download_carrying_on(&file, 5, true, || fetch(&p.url, &file, stop, &mut |n| progress(before + n.min(p.bytes), total)).map_err(util::Error)).map_err(|e| e.0)?;
@@ -283,6 +610,7 @@ pub fn remove(home: &Path, key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("discovery-addon-{name}-{}", std::process::id()));
@@ -299,16 +627,16 @@ mod tests {
         fs::write(src.join("pack/bin/tool"), b"#!/bin/sh\n").unwrap();
         assert!(Command::new("tar").arg("-cjf").arg(src.join("pack.tar.bz2")).arg("-C").arg(&src).arg("pack").status().unwrap().success());
         let part = |f: &str, unpack| Part { url: format!("file://{}", src.join(f).display()), sha256: Box::leak(sha256(&src.join(f)).unwrap().into_boxed_str()), bytes: fs::metadata(src.join(f)).unwrap().len(), unpack };
-        let a = Addon { key: "pictures", name: "Pictures", parts: vec![part("model.bin", Unpack::Keep("model.bin")), part("pack.tar.bz2", Unpack::Into(""))] };
+        let a = Addon { key: "test", name: "Test", parts: vec![part("model.bin", Unpack::Keep("model.bin")), part("pack.tar.bz2", Unpack::Into(""))] };
         let home = tmp("home");
         let mut last = (0, 0);
         install(&home, &a, &AtomicBool::new(false), &mut |d, t| last = (d, t)).unwrap();
-        assert!(ready(&home, "pictures"));
-        assert_eq!(fs::read(dir(&home, "pictures").join("model.bin")).unwrap(), b"weights");
-        assert!(dir(&home, "pictures").join("pack/bin/tool").exists());
+        assert!(ready(&home, "test"));
+        assert_eq!(fs::read(dir(&home, "test").join("model.bin")).unwrap(), b"weights");
+        assert!(dir(&home, "test").join("pack/bin/tool").exists());
         assert_eq!(last.0, last.1);
-        remove(&home, "pictures");
-        assert!(!ready(&home, "pictures"));
+        remove(&home, "test");
+        assert!(!ready(&home, "test"));
     }
 
     #[test]
@@ -362,4 +690,46 @@ mod tests {
         assert!(voice().bytes() < 700_000_000);
         assert!(pictures().bytes() > 5_000_000_000 && pictures().bytes() < 6_000_000_000);
     }
+
+    #[test]
+    fn picture_models_share_files_and_each_is_whole() {
+        let ms = picture_models();
+        assert!(ms.len() >= 5);
+        let keys: HashSet<&str> = ms.iter().map(|m| m.key.as_str()).collect();
+        assert_eq!(keys.len(), ms.len(), "keys are unique");
+        for m in &ms {
+            assert!(m.files.iter().all(|(_, p)| p.sha256.len() == 64 && p.url.starts_with("https://")), "{}", m.name);
+            let whole = m.files.iter().any(|(r, _)| *r == Role::Whole);
+            let split = m.files.iter().any(|(r, _)| *r == Role::Diffusion);
+            assert!(whole != split, "{} has one drawing model", m.name);
+            // The same file name always means the same file.
+            for o in &ms {
+                for (_, a) in &m.files {
+                    for (_, b) in &o.files {
+                        if keep_name(a) == keep_name(b) {
+                            assert_eq!((a.sha256, a.bytes), (b.sha256, b.bytes));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(ms[0].edits && ms.iter().filter(|m| m.edits).count() == 1);
+        let home = tmp("pics");
+        assert_eq!(picture_model(&home).key, "klein");
+        // With klein here, Z-Image Turbo needs only its own two files.
+        let d = dir(&home, "pictures");
+        fs::create_dir_all(&d).unwrap();
+        for (_, p) in &ms[0].files {
+            let f = fs::File::create(d.join(keep_name(p))).unwrap();
+            f.set_len(p.bytes).unwrap();
+        }
+        assert!(picture_model_here(&home, &ms[0]) && !picture_model_here(&home, &ms[1]));
+        assert_eq!(ms[1].bytes_more(&home), 3_864_250_304 + 335_304_388);
+        let f = picture_files(&home);
+        assert!(f.args.iter().any(|(fl, p)| *fl == "--llm" && p.ends_with("Qwen3-4B-Q4_K_M.gguf")));
+        // Removing klein takes its files but leaves nothing another model needs.
+        remove_picture_model(&home, "klein");
+        assert!(!d.join("flux-2-klein-4b-Q4_0.gguf").exists());
+    }
+
 }

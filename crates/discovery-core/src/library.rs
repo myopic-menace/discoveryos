@@ -999,6 +999,12 @@ pub fn handle(path: &str, body: &Value) -> (u16, Value) {
             if all.is_empty() {
                 return (200, json!({ "error": "The offline library is not available right now (is its drive plugged in?)." }));
             }
+            // Books the person left out (Local AI's Settings).
+            let skip: Vec<&str> = body.get("skip_books").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+            let all: Vec<Book> = all.into_iter().filter(|b| !skip.contains(&b.name.as_str())).collect();
+            if all.is_empty() {
+                return (200, json!({ "error": "Every book of the offline library is switched off in Settings." }));
+            }
             let chosen = pick_books(&all, &s("source"));
             let mut per_book = Vec::new();
             for b in chosen.iter().take(12) {

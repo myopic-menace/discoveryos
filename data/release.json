@@ -1,6 +1,17 @@
 {
-  "version": "5.90",
+  "version": "5.91",
   "history": [
+    {
+      "version": "5.91",
+      "date": "2026-12-11",
+      "changes": [
+        "Local AI: a ⋯ menu on every chat (rename, pin, move to a project, export, delete) and a clear button to hide the chat list",
+        "Local AI: the model and effort menus say what each choice is for, and Tools at the top switches tools for one chat, with Offline only",
+        "Local AI: Settings › Tools has a page for each tool (web results, library books, shared folders, code time limit, weather units), and Settings › Models lists 20 models with filters and a search box",
+        "Local AI: files it makes come as a card with Open, Download and Save as; five picture models to choose from, plus any from Hugging Face",
+        "Local AI: when a model says it saved a file but didn't, it is asked once more, and otherwise the answer says nothing was saved"
+      ]
+    },
     {
       "version": "5.90",
       "date": "2026-12-11",

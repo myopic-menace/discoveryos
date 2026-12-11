@@ -72,8 +72,16 @@ pub fn command(home: &Path, prompt: &str, change: Option<&Path>, shape: Shape, o
     let f = addons::picture_files(home);
     let (w, h) = shape.size();
     let mut c = Command::new(&f.cli);
-    c.arg("--diffusion-model").arg(&f.model).arg("--vae").arg(&f.vae).arg("--llm").arg(&f.llm);
-    c.args(["-p", prompt, "--cfg-scale", "1.0", "--steps", "4", "--seed", "-1", "--offload-to-cpu"]);
+    for (flag, file) in &f.args {
+        c.arg(flag).arg(file);
+    }
+    c.args(["-p", prompt, "--cfg-scale", &format!("{:.1}", f.cfg), "--steps", &f.steps.to_string(), "--seed", "-1", "--offload-to-cpu"]);
+    if !f.sampler.is_empty() {
+        c.args(["--sampling-method", f.sampler]);
+    }
+    if !f.scheduler.is_empty() {
+        c.args(["--scheduler", f.scheduler]);
+    }
     if let Some(r) = change {
         c.arg("-r").arg(r);
     } else {
@@ -107,6 +115,9 @@ fn free_the_card() {
 pub fn make(home: &Path, chat: &localai::Chat, prompt: &str, change_last: bool, shape: Shape, wallpaper: bool, stop: &AtomicBool, status: &mut dyn FnMut(String)) -> std::result::Result<PathBuf, String> {
     if !ready(home) {
         return Err("Making pictures needs the Make pictures add-on: Settings \u{203a} Pictures \u{203a} Get.".into());
+    }
+    if change_last && !addons::picture_files(home).edits {
+        return Err("The picture model picked in Settings can't change a picture. Draw it again as a new picture (change_last_picture false), describing the whole picture with the change made.".into());
     }
     let change = if change_last { last_picture(chat) } else { None };
     if change_last && change.is_none() {

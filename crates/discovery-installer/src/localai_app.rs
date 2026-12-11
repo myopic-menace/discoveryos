@@ -31,23 +31,58 @@ fn home() -> PathBuf {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tab {
     General,
+    Models,
+    Tools,
     Voice,
     Pictures,
     Memory,
-    Tools,
-    Later,
     Data,
 }
 
 const TABS: [(Tab, &str, Icon); 7] = [
     (Tab::General, "General", Icon::Settings),
+    (Tab::Models, "Models", Icon::Box),
+    (Tab::Tools, "Tools", Icon::Sliders),
     (Tab::Voice, "Voice", Icon::Mic),
     (Tab::Pictures, "Pictures", Icon::Image),
     (Tab::Memory, "Memory and taste", Icon::Ai),
-    (Tab::Tools, "Tools", Icon::Box),
-    (Tab::Later, "Timers and overnight", Icon::Clock),
     (Tab::Data, "Privacy and data", Icon::Shield),
 ];
+
+/// The little menus that open over the chat (5.91).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Popup {
+    None,
+    Model,
+    Effort,
+    Tools,
+}
+
+/// Which part of a chat's ⋯ menu shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MenuPart {
+    Main,
+    Move,
+    Delete,
+}
+
+/// Each tool's icon, in Settings and the chat's Tools menu.
+fn tool_icon(k: &str) -> Icon {
+    match k {
+        "search" => Icon::Globe,
+        "library" => Icon::Guide,
+        "files" => Icon::Folder,
+        "code" => Icon::Tools,
+        "pictures" => Icon::Image,
+        "weather" => Icon::Sun,
+        "memory" => Icon::Ai,
+        "time" => Icon::Clock,
+        _ => Icon::Updates,
+    }
+}
+
+/// The model filters in Settings › Models: (kind, words).
+const KINDS: [(&str, &str); 6] = [("", "All"), ("everyday", "Everyday"), ("code", "Code"), ("sees", "Sees pictures"), ("thinking", "Thinking"), ("small", "Small and quick")];
 
 /// A choice in the voice list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,7 +195,6 @@ pub enum Sheet {
     Settings,
     Project(String),
     Models,
-    Tools,
 }
 
 /// A choice in the model list.
@@ -185,9 +219,6 @@ pub enum Msg {
     OpenChat(String),
     OpenProject(String),
     NewProject,
-    PinChat,
-    DeleteChat,
-    ExportChat,
     Exported(Option<String>),
     PickModel(Pick),
     PickEffort(&'static str),
@@ -286,6 +317,48 @@ pub enum Msg {
     ForgetTaste,
     /// A few words for the notice line.
     Note(String),
+    // The chat list's ⋯ menu (5.91)
+    HoverChat(Option<String>),
+    OpenSettingsAt(Tab),
+    ChatMenu(Option<String>),
+    MenuPart(MenuPart),
+    RenameStart(String),
+    RenameText(String),
+    RenameDone,
+    PinChatId(String),
+    MoveChat(String, String),
+    ExportChatId(String),
+    DeleteChatId(String),
+    // Menus over the chat, and tools
+    Popup(Popup),
+    ChatTool(&'static str, bool),
+    PrefTool(&'static str, bool),
+    ToolPage(Option<&'static str>),
+    BooksLoaded(Vec<discovery_core::library::Book>),
+    BookOn(String, bool),
+    SearchResults(u8),
+    SafeSearch(bool),
+    CodeSeconds(u32),
+    CodeNet(bool),
+    Units(bool),
+    FolderEdit(String, bool),
+    FolderShare(String, bool),
+    FolderPick,
+    FolderPicked(Option<PathBuf>),
+    ModelFilter(&'static str),
+    // Made files
+    DownloadFile(String),
+    FileSaved(String, Option<String>),
+    ShowFile(String),
+    // Picture models
+    PicQuery(String),
+    PicLook,
+    PicFound(Result<Vec<(String, u64)>, String>),
+    PicAdd(String),
+    PicAdded(Result<addons::OwnPicture, String>),
+    PicGet(String),
+    PicUse(String),
+    PicRemove(String),
 }
 
 #[derive(Debug, Clone)]
@@ -345,6 +418,25 @@ pub struct App {
     now: i64,
     /// Words heard while the last answer was still stopping.
     queued: Option<String>,
+    // 5.91
+    hover_chat: Option<String>,
+    chat_menu: Option<(String, MenuPart)>,
+    renaming: Option<(String, String)>,
+    popup: Popup,
+    tool_page: Option<&'static str>,
+    books: Vec<discovery_core::library::Book>,
+    model_filter: &'static str,
+    /// Made files saved somewhere: file -> where.
+    saved: std::collections::HashMap<String, String>,
+    /// The notice and when it first showed: it goes by itself after a while.
+    notice_seen: Option<(String, std::time::Instant)>,
+    pic_query: String,
+    pic_found: Vec<(String, u64)>,
+    pic_looking: bool,
+    /// The picture model on its way, while `addon` is "pictures".
+    addon_model: Option<String>,
+    /// The folders shared with Local AI (the same file Ground Control › AI helpers keeps).
+    folders: discovery_core::ai::Settings,
 }
 
 impl App {
@@ -397,7 +489,22 @@ impl App {
             rung: HashSet::new(),
             now: discovery_core::util::now_unix(),
             queued: None,
+            hover_chat: None,
+            chat_menu: None,
+            renaming: None,
+            popup: Popup::None,
+            tool_page: None,
+            books: Vec::new(),
+            model_filter: "",
+            saved: std::collections::HashMap::new(),
+            notice_seen: None,
+            pic_query: String::new(),
+            pic_found: Vec::new(),
+            pic_looking: false,
+            addon_model: None,
+            folders: discovery_core::ai::Settings::default(),
         };
+        a.folders = discovery_core::ai::Settings::for_user(&a.home);
         a.place_text = a.prefs.place.as_ref().map(|p| p.name.clone()).unwrap_or_default();
         a.chat.temporary = false;
         // Super + Shift + A opens Local AI from anywhere: added once, the first time it opens.
@@ -427,14 +534,24 @@ impl App {
             match std::env::var("DISCOVERY_DEMO_SHEET").as_deref() {
                 Ok("settings") => t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Settings))]),
                 Ok("models") => t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Models))]),
-                Ok("tools") => t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Tools))]),
+                Ok("tools") => t = Task::batch([t, Task::done(Msg::Popup(Popup::Tools))]),
+                Ok("model-menu") => t = Task::batch([t, Task::done(Msg::Popup(Popup::Model))]),
+                Ok("chat-menu") => {
+                    if let Some(c) = a.chats.first() {
+                        t = Task::batch([t, Task::done(Msg::ChatMenu(Some(c.id.clone())))]);
+                    }
+                }
+                Ok(tool) if tool.starts_with("settings-tool-") => {
+                    let k = discovery_core::localai_tools::SWITCHES.iter().map(|x| x.0).find(|k| *k == &tool["settings-tool-".len()..]);
+                    t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Settings)), Task::done(Msg::SettingsTab(Tab::Tools)), Task::done(Msg::ToolPage(k))]);
+                }
                 Ok(tab) if tab.starts_with("settings-") => {
                     let which = match tab {
                         "settings-voice" => Tab::Voice,
                         "settings-pictures" => Tab::Pictures,
                         "settings-memory" => Tab::Memory,
-                        "settings-tools" => Tab::Tools,
-                        "settings-later" => Tab::Later,
+                        "settings-tools" | "settings-later" => Tab::Tools,
+                        "settings-models" => Tab::Models,
                         "settings-data" => Tab::Data,
                         _ => Tab::General,
                     };
@@ -491,6 +608,15 @@ impl App {
         if self.chat.temporary {
             let _ = std::fs::remove_dir_all(ai::attachments_dir(&self.home, &self.chat.id));
             let _ = std::fs::remove_dir_all(ai::outputs_dir(&self.home, &self.chat.id));
+        }
+    }
+
+    /// The shared folders, written where Ground Control › AI helpers keeps them.
+    fn save_folders(&mut self) {
+        let f = self.home.join(".config/discovery/ai.json");
+        let ok = f.parent().map(|d| std::fs::create_dir_all(d).is_ok()).unwrap_or(false) && self.folders.save(&f).is_ok();
+        if !ok {
+            self.notice = Some("That couldn't be saved.".into());
         }
     }
 
@@ -730,38 +856,20 @@ impl App {
                     return self.update(Msg::Sheet(Sheet::Project(p.id)));
                 }
             }
-            Msg::PinChat => {
-                self.chat.pinned = !self.chat.pinned;
-                if !self.chat.msgs.is_empty() {
-                    let _ = ai::save_chat(&self.home, &self.chat);
-                    self.refresh_lists();
-                }
-            }
-            Msg::DeleteChat => {
-                if self.busy.is_none() {
-                    ai::delete_chat(&self.home, &self.chat.id);
-                    let p = self.chat.project.clone();
-                    self.refresh_lists();
-                    self.start_chat(&p);
-                }
-            }
-            Msg::ExportChat => {
-                let md = ai::chat_markdown(&self.chat);
-                let name = format!("{}.md", discovery_core::localai_tools::safe_name(&format!("{}.x", if self.chat.title.is_empty() { "Chat" } else { &self.chat.title })).trim_end_matches(".x"));
-                return Task::perform(save_text(name, md), Msg::Exported);
-            }
             Msg::Exported(r) | Msg::Saved(r) => {
                 if let Some(p) = r {
                     self.notice = Some(format!("Saved to {p}"));
                 }
             }
             Msg::PickModel(p) => {
+                self.popup = Popup::None;
                 self.chat.model = p.id;
                 if !self.chat.msgs.is_empty() {
                     self.save();
                 }
             }
             Msg::PickEffort(e) => {
+                self.popup = Popup::None;
                 self.chat.effort = EFFORTS.iter().position(|x| *x == e).unwrap_or(1) as u8;
             }
             Msg::Draft(a) => {
@@ -970,7 +1078,7 @@ impl App {
             }
             Msg::Link(u) => open(u.as_str()),
             Msg::OpenFile(f) => open(&f),
-            Msg::SaveFileAs(f) => return Task::perform(save_copy(PathBuf::from(f)), Msg::Saved),
+            Msg::SaveFileAs(f) => return Task::perform(save_copy(PathBuf::from(f.clone())), move |r| Msg::FileSaved(f.clone(), r)),
             Msg::Attach => return Task::perform(pick_files(), Msg::Attached),
             Msg::Attached(files) => {
                 for f in files {
@@ -987,7 +1095,21 @@ impl App {
                     let _ = std::fs::remove_file(a.path);
                 }
             }
+            Msg::Sheet(Sheet::Models) => {
+                // Models live in Settings now (5.91).
+                self.sheet = Sheet::Settings;
+                self.tab = Tab::Models;
+                self.popup = Popup::None;
+            }
+            Msg::Sheet(Sheet::None) if self.popup != Popup::None || self.chat_menu.is_some() || self.renaming.is_some() => {
+                // Esc closes a little menu first.
+                self.popup = Popup::None;
+                self.chat_menu = None;
+                self.renaming = None;
+            }
+            Msg::Sheet(Sheet::None) if self.sheet == Sheet::Settings && self.tool_page.is_some() => self.tool_page = None,
             Msg::Sheet(s) => {
+                self.popup = Popup::None;
                 if let Sheet::Project(id) = &s {
                     if let Some(p) = self.projects.iter().find(|p| &p.id == id) {
                         self.proj_name = p.name.clone();
@@ -1179,7 +1301,12 @@ impl App {
                 }
                 return window::get_oldest().and_then(window::gain_focus);
             }
-            Msg::Note(n) => self.notice = Some(n),
+            Msg::Note(n) => self.notice = (!n.is_empty()).then_some(n),
+            Msg::OpenSettingsAt(t) => {
+                self.popup = Popup::None;
+                self.sheet = Sheet::Settings;
+                return self.update(Msg::SettingsTab(t));
+            }
             Msg::Mic => {
                 if !voice::ready(&self.home) {
                     self.tab = Tab::Voice;
@@ -1335,6 +1462,17 @@ impl App {
             Msg::Focus(f) => self.focused = f,
             Msg::Tick => {
                 self.now = discovery_core::util::now_unix();
+                // A notice goes by itself after eight seconds.
+                match (&self.notice, &self.notice_seen) {
+                    (Some(n), Some((seen, at))) if n == seen => {
+                        if at.elapsed().as_secs() >= 8 {
+                            self.notice = None;
+                            self.notice_seen = None;
+                        }
+                    }
+                    (Some(n), _) => self.notice_seen = Some((n.clone(), std::time::Instant::now())),
+                    (None, _) => self.notice_seen = None,
+                }
                 let live = self.voice.as_ref().map(|v| v.live).unwrap_or(false);
                 let mut say = Vec::new();
                 for t in extras::timers(&self.home) {
@@ -1350,7 +1488,7 @@ impl App {
                 if self.addon.is_some() {
                     return Task::none();
                 }
-                let a = if key == "voice" { addons::voice() } else { addons::pictures() };
+                let a = if key == "voice" { addons::voice() } else { addons::pictures_for(&addons::picture_model(&self.home)) };
                 let stop = Arc::new(AtomicBool::new(false));
                 self.addon = Some((key, 0, a.bytes(), stop.clone()));
                 self.notice = None;
@@ -1374,6 +1512,15 @@ impl App {
             Msg::AddonEvent(AddonEvent::Done(err)) => {
                 let stopped = self.addon.as_ref().map(|a| a.3.load(Ordering::Relaxed)).unwrap_or(false);
                 let key = self.addon.take().map(|a| a.0).unwrap_or("");
+                let model = self.addon_model.take();
+                if key == "pictures" && err.is_none() {
+                    // The model just got is the one used from now on.
+                    if let Some(m) = model {
+                        self.prefs.picture_model = m;
+                        let _ = ai::save_prefs(&self.home, &self.prefs);
+                        self.notice = Some("Ready. Ask for a picture in any chat.".into());
+                    }
+                }
                 match err {
                     Some(e) if !stopped => self.notice = Some(e),
                     None if key == "voice" => return self.update(Msg::HearVoice),
@@ -1425,7 +1572,12 @@ impl App {
             }
             Msg::SettingsTab(t) => {
                 self.tab = t;
+                self.tool_page = None;
                 self.notice = None;
+                if t == Tab::Tools {
+                    self.folders = discovery_core::ai::Settings::for_user(&self.home);
+                    return Task::perform(async { std::thread::spawn(discovery_core::library::books).join().unwrap_or_default() }, Msg::BooksLoaded);
+                }
             }
             Msg::CancelTimer(id) => extras::cancel_timer(&self.home, &id),
             Msg::CancelJob(id) => extras::cancel_job(&self.home, &id),
@@ -1439,6 +1591,266 @@ impl App {
                 self.refresh_lists();
             }
             Msg::ForgetTaste => extras::forget_taste(&self.home),
+
+            // ------------------------------------------------ the chat list's ⋯ menu
+            Msg::HoverChat(id) => self.hover_chat = id,
+            Msg::ChatMenu(id) => {
+                self.renaming = None;
+                self.popup = Popup::None;
+                self.chat_menu = match id {
+                    Some(id) if self.chat_menu.as_ref().map(|m| m.0 != id).unwrap_or(true) => Some((id, MenuPart::Main)),
+                    _ => None,
+                };
+            }
+            Msg::MenuPart(part) => {
+                if let Some(m) = &mut self.chat_menu {
+                    m.1 = part;
+                }
+            }
+            Msg::RenameStart(id) => {
+                let title = self.chats.iter().find(|c| c.id == id).map(|c| c.title.clone()).unwrap_or_default();
+                self.chat_menu = None;
+                self.renaming = Some((id, title));
+                return text_input::focus(text_input::Id::new("rename"));
+            }
+            Msg::RenameText(t) => {
+                if let Some(r) = &mut self.renaming {
+                    r.1 = t;
+                }
+            }
+            Msg::RenameDone => {
+                if let Some((id, t)) = self.renaming.take() {
+                    if let Some(c) = ai::change_chat(&self.home, &id, Some(&t), None, None) {
+                        if c.id == self.chat.id {
+                            self.chat.title = c.title;
+                        }
+                    }
+                    self.refresh_lists();
+                }
+            }
+            Msg::PinChatId(id) => {
+                self.chat_menu = None;
+                let pin = !self.chats.iter().find(|c| c.id == id).map(|c| c.pinned).unwrap_or(false);
+                if id == self.chat.id {
+                    self.chat.pinned = pin;
+                }
+                ai::change_chat(&self.home, &id, None, None, Some(pin));
+                self.refresh_lists();
+            }
+            Msg::MoveChat(id, project) => {
+                self.chat_menu = None;
+                if id == self.chat.id {
+                    self.chat.project = project.clone();
+                }
+                ai::change_chat(&self.home, &id, None, Some(&project), None);
+                self.refresh_lists();
+                let to = self.projects.iter().find(|p| p.id == project).map(|p| p.name.clone());
+                self.notice = Some(match to {
+                    Some(n) => format!("Moved to {n}. It follows that project's instructions from now on."),
+                    None => "Taken out of its project.".into(),
+                });
+            }
+            Msg::ExportChatId(id) => {
+                self.chat_menu = None;
+                let c = if id == self.chat.id { Some(self.chat.clone()) } else { ai::load_chat(&self.home, &id) };
+                if let Some(c) = c {
+                    let md = ai::chat_markdown(&c);
+                    let name = format!("{}.md", discovery_core::localai_tools::safe_name(&format!("{}.x", if c.title.is_empty() { "Chat" } else { &c.title })).trim_end_matches(".x"));
+                    return Task::perform(save_text(name, md), Msg::Exported);
+                }
+            }
+            Msg::DeleteChatId(id) => {
+                self.chat_menu = None;
+                if id == self.chat.id {
+                    if self.busy.is_some() {
+                        return Task::none();
+                    }
+                    ai::delete_chat(&self.home, &id);
+                    let p = self.chat.project.clone();
+                    self.refresh_lists();
+                    self.start_chat(&p);
+                } else {
+                    ai::delete_chat(&self.home, &id);
+                    self.refresh_lists();
+                }
+            }
+            // ------------------------------------------------ menus and tools
+            Msg::Popup(p) => {
+                self.chat_menu = None;
+                self.popup = if self.popup == p { Popup::None } else { p };
+            }
+            Msg::ChatTool(k, on) => {
+                self.chat.tools_off.retain(|x| x != k);
+                if !on {
+                    self.chat.tools_off.push(k.to_string());
+                }
+                if !self.chat.msgs.is_empty() {
+                    self.save();
+                }
+            }
+            Msg::PrefTool(k, on) => {
+                self.prefs.set_tool(k, on);
+                let _ = ai::save_prefs(&self.home, &self.prefs);
+            }
+            Msg::ToolPage(k) => {
+                self.tool_page = k;
+                self.notice = None;
+                if k == Some("files") {
+                    self.folders = discovery_core::ai::Settings::for_user(&self.home);
+                }
+            }
+            Msg::BooksLoaded(b) => self.books = b,
+            Msg::BookOn(name, on) => {
+                self.prefs.books_off.retain(|x| x != &name);
+                if !on {
+                    self.prefs.books_off.push(name);
+                }
+                let _ = ai::save_prefs(&self.home, &self.prefs);
+            }
+            Msg::SearchResults(n) => {
+                self.prefs.search_results = n;
+                let _ = ai::save_prefs(&self.home, &self.prefs);
+            }
+            Msg::SafeSearch(on) => {
+                self.prefs.safe_search = on;
+                let _ = ai::save_prefs(&self.home, &self.prefs);
+            }
+            Msg::CodeSeconds(n) => {
+                self.prefs.code_seconds = n;
+                let _ = ai::save_prefs(&self.home, &self.prefs);
+            }
+            Msg::CodeNet(on) => {
+                self.prefs.code_net = on;
+                let _ = ai::save_prefs(&self.home, &self.prefs);
+            }
+            Msg::Units(f) => {
+                if let Some(p) = &mut self.prefs.place {
+                    p.fahrenheit = f;
+                    let _ = ai::save_prefs(&self.home, &self.prefs);
+                }
+            }
+            Msg::FolderEdit(f, on) => {
+                self.folders.set_edit(&f, on);
+                self.save_folders();
+            }
+            Msg::FolderShare(f, on) => {
+                self.folders.folders.retain(|x| x != &f);
+                if on {
+                    self.folders.folders.push(f);
+                    self.folders.files = true;
+                }
+                self.save_folders();
+            }
+            Msg::FolderPick => return Task::perform(pick_folder(), Msg::FolderPicked),
+            Msg::FolderPicked(None) => {}
+            Msg::FolderPicked(Some(path)) => {
+                // Folders in the home folder are kept by name (Documents/Notes), others in full, as Ground Control does.
+                let f = match path.strip_prefix(&self.home).ok().map(|r| r.to_string_lossy().to_string()) {
+                    Some(rel) if !rel.is_empty() => rel,
+                    Some(_) => {
+                        self.notice = Some("Pick a folder inside your home folder, not the whole home folder.".into());
+                        return Task::none();
+                    }
+                    None => path.to_string_lossy().trim_end_matches('/').to_string(),
+                };
+                if !f.is_empty() && !f.contains("..") {
+                    return self.update(Msg::FolderShare(f, true));
+                }
+            }
+            Msg::ModelFilter(k) => self.model_filter = k,
+            // ------------------------------------------------ made files
+            Msg::DownloadFile(f) => {
+                let src = PathBuf::from(&f);
+                let dir = downloads_dir(&self.home);
+                let _ = std::fs::create_dir_all(&dir);
+                let name = src.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+                let to = discovery_core::localai_tools::unique(&dir.join(name));
+                match std::fs::copy(&src, &to) {
+                    Ok(_) => {
+                        self.saved.insert(f, to.display().to_string());
+                    }
+                    Err(e) => self.notice = Some(format!("Couldn't put it in Downloads: {e}")),
+                }
+            }
+            Msg::FileSaved(f, Some(to)) => {
+                self.saved.insert(f, to);
+            }
+            Msg::FileSaved(_, None) => {}
+            Msg::ShowFile(p) => show_in_folder(&p),
+            // ------------------------------------------------ picture models
+            Msg::PicQuery(q) => {
+                self.pic_query = q;
+                self.pic_found.clear();
+            }
+            Msg::PicLook => {
+                let q = self.pic_query.trim().to_string();
+                if q.is_empty() {
+                    return Task::none();
+                }
+                if q.contains('/') || q.contains("huggingface") {
+                    return self.update(Msg::PicAdd(q));
+                }
+                self.pic_looking = true;
+                return Task::perform(async move { std::thread::spawn(move || addons::search_pictures(&q)).join().unwrap_or_else(|_| Err("The search stopped.".into())) }, Msg::PicFound);
+            }
+            Msg::PicFound(r) => {
+                self.pic_looking = false;
+                match r {
+                    Ok(v) if v.is_empty() => self.notice = Some("Nothing on Hugging Face by that name. Try other words, or paste a link to the model.".into()),
+                    Ok(v) => self.pic_found = v,
+                    Err(e) => self.notice = Some(e),
+                }
+            }
+            Msg::PicAdd(link) => {
+                self.pic_looking = true;
+                return Task::perform(async move { std::thread::spawn(move || addons::look_up_picture(&link)).join().unwrap_or_else(|_| Err("The look-up stopped.".into())) }, Msg::PicAdded);
+            }
+            Msg::PicAdded(r) => {
+                self.pic_looking = false;
+                match r {
+                    Ok(o) => {
+                        self.pic_found.clear();
+                        self.pic_query.clear();
+                        let key = o.key.clone();
+                        if !self.prefs.own_pictures.iter().any(|x| x.key == o.key) {
+                            self.prefs.own_pictures.push(o);
+                            let _ = ai::save_prefs(&self.home, &self.prefs);
+                        }
+                        return self.update(Msg::PicGet(key));
+                    }
+                    Err(e) => self.notice = Some(e),
+                }
+            }
+            Msg::PicGet(key) => {
+                if self.addon.is_some() {
+                    return Task::none();
+                }
+                let Some(m) = addons::all_picture_models(&self.home).into_iter().find(|m| m.key == key) else { return Task::none() };
+                self.addon_model = Some(key);
+                let a = addons::pictures_for(&m);
+                let stop = Arc::new(AtomicBool::new(false));
+                self.addon = Some(("pictures", 0, a.bytes(), stop.clone()));
+                self.notice = None;
+                let h = self.home.clone();
+                let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+                std::thread::spawn(move || {
+                    let tx2 = tx.clone();
+                    let r = addons::install(&h, &a, &stop, &mut |d, t| {
+                        let _ = tx2.unbounded_send(AddonEvent::Progress(d, t));
+                    });
+                    let _ = tx.unbounded_send(AddonEvent::Done(r.err()));
+                });
+                return Task::run(rx, Msg::AddonEvent);
+            }
+            Msg::PicUse(key) => {
+                self.prefs.picture_model = key;
+                let _ = ai::save_prefs(&self.home, &self.prefs);
+            }
+            Msg::PicRemove(key) => {
+                addons::remove_picture_model(&self.home, &key);
+                // That wrote prefs itself (the model in use, models added).
+                self.prefs = ai::load_prefs(&self.home);
+            }
             Msg::TextSize(z) => {
                 // NAN: a step bigger; -1: a step smaller (from the keys); else that size.
                 let z = if z.is_nan() { self.prefs.text_scale + 0.1 } else if z < 0.0 { self.prefs.text_scale - 0.1 } else { z };
@@ -1493,7 +1905,7 @@ impl App {
             }),
         );
         // A second hand for timers, the stopwatch and voice mode.
-        let busy_clock = !extras::timers(&self.home).is_empty() || self.voice.is_some();
+        let busy_clock = !extras::timers(&self.home).is_empty() || self.voice.is_some() || self.notice.is_some();
         let tick = if busy_clock {
             Subscription::run_with_id(
                 "tick",
@@ -1535,6 +1947,11 @@ impl App {
             layers = layers.push(opaque(mouse_area(container(Space::new(Length::Fill, Length::Fill)).style(|_: &Theme| container::Style { background: Some(alpha(VOID, 0.6).into()), ..Default::default() })).on_press(Msg::ToggleSide)));
             layers = layers.push(row![self.side_view(), Space::with_width(Length::Fill)]);
         }
+        if self.popup != Popup::None && self.sheet == Sheet::None {
+            let shade = if self.narrow() { alpha(VOID, 0.55) } else { Color::TRANSPARENT };
+            layers = layers.push(opaque(mouse_area(container(Space::new(Length::Fill, Length::Fill)).style(move |_: &Theme| container::Style { background: Some(shade.into()), ..Default::default() })).on_press(Msg::Popup(Popup::None))));
+            layers = layers.push(self.popup_view());
+        }
         if self.sheet != Sheet::None {
             layers = layers.push(opaque(
                 mouse_area(container(Space::new(Length::Fill, Length::Fill)).style(|_: &Theme| container::Style { background: Some(alpha(VOID, 0.65).into()), ..Default::default() })).on_press(Msg::Sheet(Sheet::None)),
@@ -1546,8 +1963,9 @@ impl App {
 
     fn side_view(&self) -> Element<'_, Msg> {
         let mut c = Column::new().spacing(2).padding(12).width(272);
-        c = c.push(row![ic(Icon::Ai, 22.0, AQUA), text("Local AI").font(BOLD).size(17), Space::with_width(Length::Fill), icon_btn(Icon::Close, Msg::ToggleSide, false)].spacing(10).align_y(Alignment::Center).padding([4, 6]));
-        c = c.push(Space::with_height(8));
+        // The panel button hides the list again (5.91: was an X, which read as "close").
+        c = c.push(row![icon_btn(Icon::Sidebar, Msg::ToggleSide, false), text("Local AI").font(BOLD).size(17), Space::with_width(Length::Fill), icon_btn(Icon::Edit, Msg::NewChat, false)].spacing(8).align_y(Alignment::Center).padding([2, 0]));
+        c = c.push(Space::with_height(6));
         c = c.push(side_btn(Icon::Plus, "New chat", false, Msg::NewChat));
         c = c.push(side_btn(Icon::Shield, "Private chat", self.chat.temporary, Msg::TempChat));
         c = c.push(side_btn(Icon::Search, "Search chats", false, Msg::Sheet(Sheet::Search)));
@@ -1561,13 +1979,7 @@ impl App {
         c = c.push(label("Chats"));
         let mut list = Column::new().spacing(2);
         for ch in self.chats.iter().take(200) {
-            let on = ch.id == self.chat.id;
-            let mut r = Row::new().spacing(8).align_y(Alignment::Center);
-            if ch.pinned {
-                r = r.push(ic(Icon::Pin, 13.0, MUTED));
-            }
-            r = r.push(text(if ch.title.is_empty() { "Chat".to_string() } else { ch.title.clone() }).size(14).color(if on { TEXT } else { TEXT2 }).wrapping(text::Wrapping::None));
-            list = list.push(button(r).width(Length::Fill).padding([9, 10]).style(side_style(on)).on_press(Msg::OpenChat(ch.id.clone())));
+            list = list.push(self.chat_row(ch));
         }
         if self.chats.is_empty() {
             list = list.push(text("Your chats will be here.").size(13.5).color(MUTED));
@@ -1580,23 +1992,102 @@ impl App {
             .into()
     }
 
+    /// One chat in the list: its name, a ⋯ button on the one pointed at
+    /// (always on a narrow window), and the menu under it when open.
+    fn chat_row<'a>(&'a self, ch: &'a ChatInfo) -> Element<'a, Msg> {
+        let on = ch.id == self.chat.id;
+        let menu = self.chat_menu.as_ref().filter(|m| m.0 == ch.id).map(|m| m.1);
+        if let Some((id, t)) = &self.renaming {
+            if *id == ch.id {
+                return text_input("Chat name", t).id(text_input::Id::new("rename")).on_input(Msg::RenameText).on_submit(Msg::RenameDone).padding([8, 10]).size(14).style(style::input).into();
+            }
+        }
+        let mut r = Row::new().spacing(8).align_y(Alignment::Center);
+        if ch.pinned {
+            r = r.push(ic(Icon::Pin, 13.0, MUTED));
+        }
+        if let Some(p) = self.projects.iter().find(|p| p.id == ch.project) {
+            r = r.push(container(Space::new(8, 8)).style(tile(DOTS[p.color as usize % 6], 2.5)));
+        }
+        r = r.push(text(if ch.title.is_empty() { "Chat".to_string() } else { ch.title.clone() }).size(14).color(if on { TEXT } else { TEXT2 }).wrapping(text::Wrapping::None));
+        let show_more = on || menu.is_some() || self.narrow() || self.hover_chat.as_deref() == Some(ch.id.as_str());
+        let more: Element<Msg> = if show_more {
+            button(ic(Icon::More, 16.0, if menu.is_some() { TEXT } else { MUTED })).padding([6, 6]).style(move |_: &Theme, s| button::Style { background: Some(if menu.is_some() || matches!(s, button::Status::Hovered) { RAISED.into() } else { Color::TRANSPARENT.into() }), text_color: TEXT, border: border::rounded(8), shadow: Shadow::default() }).on_press(Msg::ChatMenu(Some(ch.id.clone()))).into()
+        } else {
+            Space::new(28, 28).into()
+        };
+        let hovered = self.hover_chat.as_deref() == Some(ch.id.as_str());
+        let line = container(row![button(r).width(Length::Fill).padding([9, 10]).style(bare).on_press(Msg::OpenChat(ch.id.clone())), more].spacing(0).align_y(Alignment::Center).padding(Padding { top: 0.0, bottom: 0.0, left: 0.0, right: 4.0 }))
+            .style(move |_: &Theme| container::Style { background: Some(if on || menu.is_some() { CARD.into() } else if hovered { alpha(CARD, 0.7).into() } else { Color::TRANSPARENT.into() }), border: border::rounded(10), ..Default::default() });
+        let line = mouse_area(line).on_enter(Msg::HoverChat(Some(ch.id.clone()))).on_exit(Msg::HoverChat(None));
+        let Some(part) = menu else { return line.into() };
+        let item = |i: Icon, t: &str, color: Color, m: Msg| -> Element<'a, Msg> { button(row![ic(i, 15.0, color), text(t.to_string()).size(14).color(color)].spacing(10).align_y(Alignment::Center)).width(Length::Fill).padding([8, 10]).style(side_style(false)).on_press(m).into() };
+        let id = ch.id.clone();
+        let mut m = Column::new().spacing(1);
+        match part {
+            MenuPart::Main => {
+                m = m.push(item(Icon::Edit, "Rename", TEXT2, Msg::RenameStart(id.clone())));
+                m = m.push(item(Icon::Pin, if ch.pinned { "Unpin" } else { "Pin" }, TEXT2, Msg::PinChatId(id.clone())));
+                m = m.push(button(row![ic(Icon::Folder, 15.0, TEXT2), text("Move to project").size(14).color(TEXT2), Space::with_width(Length::Fill), ic(Icon::ChevronRight, 14.0, MUTED)].spacing(10).align_y(Alignment::Center)).width(Length::Fill).padding([8, 10]).style(side_style(false)).on_press(Msg::MenuPart(MenuPart::Move)));
+                m = m.push(item(Icon::Download, "Export as Markdown", TEXT2, Msg::ExportChatId(id.clone())));
+                m = m.push(divider());
+                m = m.push(item(Icon::Trash, "Delete", RED, Msg::MenuPart(MenuPart::Delete)));
+            }
+            MenuPart::Move => {
+                m = m.push(button(row![text("\u{2039}").size(18).color(MUTED), text("Move to project").size(14).color(TEXT2)].spacing(10).align_y(Alignment::Center)).width(Length::Fill).padding([6, 10]).style(side_style(false)).on_press(Msg::MenuPart(MenuPart::Main)));
+                for p in &self.projects {
+                    let here = p.id == ch.project;
+                    let dot = container(Space::new(10, 10)).style(tile(DOTS[p.color as usize % 6], 3.0));
+                    let mut r = row![dot, text(p.name.clone()).size(14).color(TEXT2)].spacing(10).align_y(Alignment::Center);
+                    if here {
+                        r = r.push(Space::with_width(Length::Fill)).push(ic(Icon::Check, 14.0, AQUA));
+                    }
+                    m = m.push(button(r).width(Length::Fill).padding([8, 10]).style(side_style(false)).on_press(Msg::MoveChat(id.clone(), p.id.clone())));
+                }
+                if self.projects.is_empty() {
+                    m = m.push(container(text("No projects yet. Make one with New project.").size(13).color(MUTED)).padding([6, 10]));
+                }
+                if !ch.project.is_empty() {
+                    m = m.push(item(Icon::Close, "Out of its project", TEXT2, Msg::MoveChat(id.clone(), String::new())));
+                }
+            }
+            MenuPart::Delete => {
+                m = m.push(container(text("Delete this chat? It can't be brought back.").size(13.5).color(TEXT2)).padding([6, 10]));
+                m = m.push(row![
+                    button(text("Delete").size(13.5).font(BOLD).color(VOID)).padding([7, 14]).style(|_: &Theme, s| button::Style { background: Some(if matches!(s, button::Status::Hovered) { alpha(RED, 0.85).into() } else { RED.into() }), text_color: VOID, border: border::rounded(9), shadow: Shadow::default() }).on_press(Msg::DeleteChatId(id.clone())),
+                    button(text("Keep it").size(13.5)).padding([7, 12]).style(style::plain).on_press(Msg::ChatMenu(None)),
+                ]
+                .spacing(6)
+                .padding([2, 10]));
+            }
+        }
+        let card = container(m).padding(5).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(Color::from_rgb8(0x1D, 0x27, 0x40).into()), border: Border { color: DIVIDER, width: 1.0, radius: 12.0.into() }, shadow: Shadow { color: alpha(Color::BLACK, 0.35), offset: iced::Vector::new(0.0, 6.0), blur_radius: 16.0 }, ..Default::default() });
+        column![line, container(card).padding(Padding { top: 2.0, bottom: 6.0, left: 8.0, right: 0.0 })].into()
+    }
+
     fn top_bar(&self) -> Element<'_, Msg> {
-        let mut r = Row::new().spacing(8).align_y(Alignment::Center).padding([10, 14]);
+        let mut r = Row::new().spacing(6).align_y(Alignment::Center).padding([8, 12]);
         if !self.side_open || self.narrow() {
-            r = r.push(icon_btn(Icon::Menu, Msg::ToggleSide, false));
+            r = r.push(icon_btn(Icon::Sidebar, Msg::ToggleSide, false));
         }
-        let mut picks: Vec<Pick> = self.models.iter().map(|m| Pick { id: m.id.clone(), label: m.label() }).collect();
-        if self.models.iter().filter(|m| !m.online).count() >= 2 {
-            picks.insert(0, Pick { id: "auto".into(), label: "Auto".into() });
-        }
-        let cur = if self.auto() { picks.first().cloned() } else { self.model().map(|m| Pick { id: m.id.clone(), label: m.label() }) };
-        if picks.is_empty() {
+        if self.models.is_empty() {
             r = r.push(text(if self.loaded { "No models yet" } else { "Looking for models\u{2026}" }).size(14.5).color(MUTED));
         } else {
-            r = r.push(pick_list(picks, cur, Msg::PickModel).padding([8, 12]).text_size(14.5).style(pill_select).menu_style(style::dropdown));
-        }
-        if self.auto() || self.model().map(|m| m.think).unwrap_or(false) {
-            r = r.push(pick_list(EFFORTS.to_vec(), Some(EFFORTS[self.chat.effort.min(2) as usize]), Msg::PickEffort).padding([8, 12]).text_size(14.5).style(pill_select).menu_style(style::dropdown));
+            // Just a mark and the name (5.91): what each model is for is in the menu.
+            let (mark, color, name) = if self.auto() {
+                (Icon::Ai, AQUA, "Auto".to_string())
+            } else {
+                match self.model() {
+                    Some(m) if m.online => (Icon::Globe, AMBER, m.label()),
+                    Some(m) => (Icon::Box, AQUA, m.label()),
+                    None => (Icon::Box, AQUA, String::new()),
+                }
+            };
+            let tag = container(ic(mark, 13.0, color)).width(24).height(24).center_x(24).center_y(24).style(tile(alpha(color, 0.14), 7.0));
+            r = r.push(button(row![tag, text(name).font(BOLD).size(15).wrapping(text::Wrapping::None), ic(Icon::ChevronDown, 14.0, MUTED)].spacing(8).align_y(Alignment::Center)).padding([7, 10]).style(pop_btn(self.popup == Popup::Model)).on_press(Msg::Popup(Popup::Model)));
+            if self.auto() || self.model().map(|m| m.think).unwrap_or(false) {
+                r = r.push(button(row![text(EFFORTS[self.chat.effort.min(2) as usize]).size(14.5).color(TEXT2), ic(Icon::ChevronDown, 14.0, MUTED)].spacing(6).align_y(Alignment::Center)).padding([9, 10]).style(pop_btn(self.popup == Popup::Effort)).on_press(Msg::Popup(Popup::Effort)));
+            }
         }
         r = r.push(Space::with_width(Length::Fill));
         // Online or not, at a glance.
@@ -1604,21 +2095,144 @@ impl App {
         let (words, color) = if online { ("Online", AMBER) } else { ("On this computer", GREEN) };
         let dot = container(Space::new(8, 8)).style(tile(color, 4.0));
         if self.narrow() {
-            // Just the dot when space is short: green here, amber online.
             r = r.push(container(dot).padding([5, 4]));
         } else {
             r = r.push(container(row![dot, text(words).size(13).color(TEXT2)].spacing(7).align_y(Alignment::Center)).padding([5, 10]).style(|_: &Theme| container::Style { background: Some(FAINT.into()), border: border::rounded(999), ..Default::default() }));
         }
         if self.chat.temporary {
             r = r.push(text("Private").size(13).color(AMBER));
-        } else if !self.chat.msgs.is_empty() {
-            if !self.narrow() {
-                r = r.push(icon_btn(Icon::Pin, Msg::PinChat, self.chat.pinned));
-                r = r.push(icon_btn(Icon::Download, Msg::ExportChat, false));
-            }
-            r = r.push(icon_btn(Icon::Trash, Msg::DeleteChat, false));
         }
+        let n = self.tools_on();
+        let count = container(text(n.to_string()).size(12).font(BOLD).color(VOID)).padding([0, 7]).style(tile(AQUA, 999.0));
+        let mut tb = Row::new().spacing(7).align_y(Alignment::Center).push(ic(Icon::Sliders, 16.0, TEXT2));
+        if !self.narrow() {
+            tb = tb.push(text("Tools").size(14).color(TEXT2));
+        }
+        r = r.push(button(tb.push(count)).padding([8, 11]).style(pop_btn(self.popup == Popup::Tools)).on_press(Msg::Popup(Popup::Tools)));
         r.into()
+    }
+
+    /// How many tools this chat can use right now.
+    fn tools_on(&self) -> usize {
+        discovery_core::localai_tools::SWITCHES.iter().filter(|(k, _, _)| self.tool_state(k).0).count()
+    }
+
+    /// A tool in this chat: (on, why it can't be switched on here).
+    fn tool_state(&self, k: &str) -> (bool, Option<&'static str>) {
+        if !self.prefs.tool_on(k) {
+            return (false, Some("Off in Settings"));
+        }
+        if self.prefs.offline && matches!(k, "search" | "weather") {
+            return (false, Some("Paused while Offline only is on"));
+        }
+        if k == "pictures" && !addons::ready(&self.home, "pictures") {
+            return (false, Some("Get a picture model in Settings \u{203a} Pictures"));
+        }
+        (!self.chat.tools_off.iter().any(|x| x == k), None)
+    }
+
+    /// The menus that open from the top bar: models, effort and tools.
+    fn popup_view(&self) -> Element<'_, Msg> {
+        let row_btn = |sel: bool, name: Element<'static, Msg>, what: String, m: Msg| -> Element<'static, Msg> {
+            let check: Element<Msg> = if sel { ic(Icon::Check, 15.0, AQUA) } else { Space::new(15, 15).into() };
+            button(row![container(check).padding(Padding { top: 3.0, ..Padding::ZERO }), column![name, text(what).size(12.5).color(MUTED)].spacing(2).width(Length::Fill)].spacing(10))
+                .width(Length::Fill)
+                .padding([8, 10])
+                .style(move |_: &Theme, s| button::Style { background: Some(if sel { alpha(AQUA, 0.08).into() } else if matches!(s, button::Status::Hovered) { CARD.into() } else { Color::TRANSPARENT.into() }), text_color: TEXT, border: border::rounded(10), shadow: Shadow::default() })
+                .on_press(m)
+                .into()
+        };
+        let head = |t: &str| -> Element<'static, Msg> { container(text(t.to_uppercase()).size(11.5).color(MUTED)).padding(Padding { top: 10.0, bottom: 4.0, left: 10.0, right: 10.0 }).into() };
+        let tag = |t: &str, c: Color| -> Element<'static, Msg> { container(text(t.to_string()).size(11).font(BOLD).color(c)).padding([1, 7]).style(tile(alpha(c, 0.14), 999.0)).into() };
+        let mut c = Column::new().spacing(1);
+        let width = match self.popup {
+            Popup::Model => {
+                let locals: Vec<&Model> = self.models.iter().filter(|m| !m.online).collect();
+                if locals.len() >= 2 {
+                    c = c.push(head("Let Local AI choose"));
+                    c = c.push(row_btn(self.auto(), text("Auto").font(BOLD).size(14.5).into(), "Quick questions go to the quick model, hard ones to the most capable".into(), Msg::PickModel(Pick { id: "auto".into(), label: "Auto".into() })));
+                }
+                let cur = if self.auto() { String::new() } else { self.model().map(|m| m.id.clone()).unwrap_or_default() };
+                let line = |m: &Model| -> Element<'static, Msg> {
+                    let mut n = Row::new().spacing(6).align_y(Alignment::Center).push(text(m.label()).font(BOLD).size(14.5));
+                    if m.online {
+                        n = n.push(tag("Online", AMBER));
+                    }
+                    if m.think {
+                        n = n.push(tag("Thinks", PERI));
+                    }
+                    if m.vision {
+                        n = n.push(tag("Sees pictures", TEAL));
+                    }
+                    n.wrap().into()
+                };
+                if !locals.is_empty() {
+                    c = c.push(head("On this computer"));
+                    for m in &locals {
+                        let what = if m.bytes > 0 { format!("{} \u{00b7} {}", m.about(), gb(m.bytes)) } else { m.about() };
+                        c = c.push(row_btn(cur == m.id, line(m), what, Msg::PickModel(Pick { id: m.id.clone(), label: m.label() })));
+                    }
+                }
+                let online: Vec<&Model> = self.models.iter().filter(|m| m.online).collect();
+                if !online.is_empty() {
+                    c = c.push(head("Online \u{00b7} uses your Claude key"));
+                    for m in online {
+                        c = c.push(row_btn(cur == m.id, line(m), m.about(), Msg::PickModel(Pick { id: m.id.clone(), label: m.label() })));
+                    }
+                }
+                c = c.push(divider());
+                c = c.push(button(text("Get or remove models\u{2026}").size(14).color(AQUA)).width(Length::Fill).padding([9, 10]).style(side_style(false)).on_press(Msg::Sheet(Sheet::Models)));
+                380.0
+            }
+            Popup::Effort => {
+                const WHAT: [&str; 3] = ["Answers straight away, without thinking first", "Thinks briefly when it helps. Right for most things", "Works it through before answering. Slower, more careful"];
+                for (i, e) in EFFORTS.iter().enumerate() {
+                    c = c.push(row_btn(self.chat.effort.min(2) as usize == i, text(*e).font(BOLD).size(14.5).into(), WHAT[i].into(), Msg::PickEffort(e)));
+                }
+                310.0
+            }
+            Popup::Tools => {
+                c = c.push(column![text("TOOLS FOR THIS CHAT").size(11.5).color(MUTED), text("All on unless you switch one off here").size(12.5).color(MUTED)].spacing(2).padding(Padding { top: 10.0, bottom: 4.0, left: 10.0, right: 10.0 }));
+                for (k, name, what) in discovery_core::localai_tools::SWITCHES {
+                    let (on, why) = self.tool_state(k);
+                    let tg = toggler(on).style(style::switch);
+                    let tg = if why.is_none() { tg.on_toggle(move |v| Msg::ChatTool(k, v)) } else { tg };
+                    let tile_ = container(ic(tool_icon(k), 15.0, AQUA)).width(30).height(30).center_x(30).center_y(30).style(tile(RAISED, 8.0));
+                    c = c.push(container(row![tile_, column![text(name).size(14.5).color(if why.is_some() { MUTED } else { TEXT }), text(why.unwrap_or(what)).size(12.5).color(MUTED)].spacing(1).width(Length::Fill), tg].spacing(12).align_y(Alignment::Center)).padding([4, 10]));
+                }
+                c = c.push(divider());
+                let tile_ = container(ic(Icon::Shield, 15.0, AMBER)).width(30).height(30).center_x(30).center_y(30).style(tile(RAISED, 8.0));
+                c = c.push(container(row![tile_, column![text("Offline only").size(14.5), text("Nothing leaves this computer: web search, weather and Claude pause").size(12.5).color(MUTED)].spacing(1).width(Length::Fill), toggler(self.prefs.offline).on_toggle(Msg::PrefOffline).style(style::switch)].spacing(12).align_y(Alignment::Center)).padding([6, 10]));
+                c = c.push(button(text("Choose library books, folders and more\u{2026}").size(14).color(AQUA)).width(Length::Fill).padding([9, 10]).style(side_style(false)).on_press(Msg::OpenSettingsAt(Tab::Tools)));
+                360.0
+            }
+            Popup::None => 0.0,
+        };
+        let panel = container(scrollable(c).height(Length::Shrink)).padding(6).max_height(if self.narrow() { 560.0 } else { 600.0 }).style(|_: &Theme| container::Style { background: Some(Color::from_rgb8(0x1D, 0x27, 0x40).into()), border: Border { color: DIVIDER, width: 1.0, radius: 16.0.into() }, shadow: Shadow { color: alpha(Color::BLACK, 0.5), offset: iced::Vector::new(0.0, 14.0), blur_radius: 36.0 }, ..Default::default() });
+        if self.narrow() {
+            // A sheet from the bottom on a narrow window.
+            return container(opaque(panel.width(Length::Fill))).width(Length::Fill).height(Length::Fill).align_bottom(Length::Fill).padding(8).into();
+        }
+        let side = if self.side_open { 272.0 } else { 0.0 };
+        let left = match self.popup {
+            Popup::Model => side + 12.0,
+            Popup::Effort => side + 12.0 + 74.0 + self.model_name_len() as f32 * 8.6,
+            _ => 0.0,
+        };
+        let panel = opaque(panel.width(width));
+        if self.popup == Popup::Tools {
+            container(panel).width(Length::Fill).align_right(Length::Fill).padding(Padding { top: 56.0, right: 12.0, bottom: 12.0, left: 0.0 }).into()
+        } else {
+            container(panel).width(Length::Fill).padding(Padding { top: 56.0, left, bottom: 12.0, right: 0.0 }).into()
+        }
+    }
+
+    fn model_name_len(&self) -> usize {
+        if self.auto() {
+            4
+        } else {
+            self.model().map(|m| m.label().chars().count()).unwrap_or(4)
+        }
     }
 
     fn main_view(&self) -> Element<'_, Msg> {
@@ -1628,7 +2242,12 @@ impl App {
         let body: Element<Msg> = if self.chat.msgs.is_empty() { self.empty_view() } else { self.messages_view() };
         c = c.push(container(body).height(Length::Fill));
         if let Some(n) = &self.notice {
-            c = c.push(container(row![text(n.clone()).size(14).color(AMBER), Space::with_width(Length::Fill), icon_btn(Icon::Close, Msg::Sheet(Sheet::None), false)].align_y(Alignment::Center)).padding([4, 18]));
+            // A small note that goes by itself (5.91: was an orange line).
+            let toast = container(row![text(n.clone()).size(14).color(TEXT), button(ic(Icon::Close, 14.0, MUTED)).padding(4).style(bare).on_press(Msg::Note(String::new()))].spacing(10).align_y(Alignment::Center))
+                .padding([8, 12])
+                .max_width(640)
+                .style(|_: &Theme| container::Style { background: Some(RAISED.into()), border: Border { color: DIVIDER, width: 1.0, radius: 12.0.into() }, shadow: Shadow { color: alpha(Color::BLACK, 0.35), offset: iced::Vector::new(0.0, 6.0), blur_radius: 18.0 }, ..Default::default() });
+            c = c.push(container(toast).width(Length::Fill).center_x(Length::Fill).padding([4, 14]));
         }
         if let Some(t) = self.timers_row() {
             c = c.push(container(t).width(Length::Fill).center_x(Length::Fill));
@@ -1726,8 +2345,9 @@ impl App {
                 c = c.push(container(text(m.thinking.trim().to_string()).size(13.5).color(MUTED)).padding([6, 12]).style(|_: &Theme| container::Style { border: Border { color: alpha(VIOLET, 0.4), width: 1.0, radius: 8.0.into() }, ..Default::default() }));
             }
         }
-        for t in &m.tools {
-            c = c.push(container(row![ic(Icon::Box, 13.0, TEAL), text(t.words.clone()).size(13).color(TEAL)].spacing(7).align_y(Alignment::Center)).padding([4, 10]).style(|_: &Theme| container::Style { background: Some(alpha(TEAL, 0.08).into()), border: Border { color: alpha(TEAL, 0.25), width: 1.0, radius: 999.0.into() }, ..Default::default() }));
+        // What it used, as one quiet line each; a made file shows as its card below instead.
+        for t in m.tools.iter().filter(|t| !(t.name == "save_file" && !m.files.is_empty())) {
+            c = c.push(row![ic(Icon::Check, 13.0, TEAL), text(t.words.clone()).size(13).color(MUTED)].spacing(7).align_y(Alignment::Center));
         }
         if let Some(items) = self.md.get(i) {
             if !items.is_empty() {
@@ -1739,20 +2359,8 @@ impl App {
         } else if busy_here && m.text.is_empty() && m.thinking.is_empty() {
             c = c.push(text(if m.tools.is_empty() { "\u{2026}" } else { "Working\u{2026}" }).size(15).color(MUTED));
         }
-        for f in m.files.iter().filter(|f| ai::is_image(Path::new(f))) {
-            c = c.push(column![
-                container(image(f.clone()).content_fit(iced::ContentFit::Contain)).max_width(520).max_height(520),
-                row![tiny_btn("Open", Some(Msg::OpenFile(f.clone()))), tiny_btn("Save\u{2026}", Some(Msg::SaveFileAs(f.clone())))].spacing(4)
-            ]
-            .spacing(4));
-        }
-        for f in m.files.iter().filter(|f| !ai::is_image(Path::new(f))) {
-            let name = Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            c = c.push(
-                container(row![ic(Icon::File, 22.0, AQUA), column![text(name).font(BOLD).size(14.5), row![tiny_btn("Open", Some(Msg::OpenFile(f.clone()))), tiny_btn("Save\u{2026}", Some(Msg::SaveFileAs(f.clone())))].spacing(4)].spacing(2)].spacing(12).align_y(Alignment::Center))
-                    .padding([10, 14])
-                    .style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: DIVIDER, width: 1.0, radius: 12.0.into() }, ..Default::default() }),
-            );
+        for f in &m.files {
+            c = c.push(self.file_card(f));
         }
         if !m.error.is_empty() {
             c = c.push(text(m.error.clone()).size(14).color(RED));
@@ -1779,6 +2387,46 @@ impl App {
             c = c.push(acts.align_y(Alignment::Center));
         }
         c.into()
+    }
+
+    /// A file it made, like Claude's (5.91): what it is, Open first, then
+    /// Download (straight into Downloads) or Save as, and where it went.
+    fn file_card<'a>(&'a self, f: &'a str) -> Element<'a, Msg> {
+        let path = Path::new(f);
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let kind = match ext.as_str() {
+            "html" | "htm" => "Web page",
+            "md" => "Markdown",
+            "csv" => "Spreadsheet (CSV)",
+            "xlsx" | "ods" => "Spreadsheet",
+            "docx" | "odt" => "Document",
+            "pdf" => "PDF",
+            "txt" => "Text",
+            "svg" => "Drawing",
+            "json" => "Data",
+            "png" | "jpg" | "jpeg" | "webp" => "Picture",
+            "py" | "rs" | "js" | "sh" | "css" => "Code",
+            _ => "File",
+        };
+        let size = std::fs::metadata(path).map(|m| m.len()).map(|n| if n < 1_000_000 { format!("{} KB", (n + 999) / 1000) } else { format!("{:.1} MB", n as f64 / 1e6) }).unwrap_or_default();
+        let saved = self.saved.get(f);
+        let open_btn = button(row![ic(Icon::External, 15.0, VOID), text("Open").size(14).font(BOLD).color(VOID)].spacing(7).align_y(Alignment::Center)).padding([8, 14]).style(style::primary).on_press(Msg::OpenFile(f.to_string()));
+        let dl = button(row![ic(if saved.is_some() { Icon::Check } else { Icon::Download }, 15.0, TEXT), text(if saved.is_some() { "Downloaded" } else { "Download" }).size(14)].spacing(7).align_y(Alignment::Center)).padding([8, 14]).style(style::plain).on_press(Msg::DownloadFile(f.to_string()));
+        let save_as = button(text("Save as\u{2026}").size(14).color(TEXT2)).padding([8, 12]).style(bare).on_press(Msg::SaveFileAs(f.to_string()));
+        let mut col = Column::new().spacing(10);
+        if ai::is_image(path) {
+            col = col.push(container(image(f.to_string()).content_fit(iced::ContentFit::Contain)).max_width(520).max_height(520));
+        } else {
+            let badge = container(text(ext.to_uppercase().chars().take(4).collect::<String>()).size(11.5).font(BOLD).color(AQUA)).width(46).height(46).center_x(46).center_y(46).style(tile(alpha(AQUA, 0.12), 10.0));
+            col = col.push(row![badge, column![text(name).font(BOLD).size(15), text(format!("{kind} \u{00b7} {size}")).size(13).color(MUTED)].spacing(2)].spacing(12).align_y(Alignment::Center));
+        }
+        col = col.push(row![open_btn, dl, save_as].spacing(6).align_y(Alignment::Center).wrap());
+        if let Some(to) = saved {
+            let place = Path::new(to).parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            col = col.push(row![ic(Icon::Check, 14.0, GREEN), text(format!("In {place}")).size(13).color(GREEN), button(text("Show in folder").size(13).color(AQUA)).padding([2, 4]).style(bare).on_press(Msg::ShowFile(to.clone()))].spacing(6).align_y(Alignment::Center));
+        }
+        container(col).padding([12, 14]).max_width(540).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: DIVIDER, width: 1.0, radius: 14.0.into() }, ..Default::default() }).into()
     }
 
     /// Voice mode: a ring that breathes with the sound, what it is doing, and End.
@@ -1871,7 +2519,6 @@ impl App {
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
         r = r.push(icon_btn(Icon::Attach, Msg::Attach, false));
         r = r.push(icon_btn(Icon::Camera, Msg::Snap, false));
-        r = r.push(icon_btn(Icon::Box, Msg::Sheet(Sheet::Tools), false));
         r = r.push(Space::with_width(Length::Fill));
         let listening = self.voice.as_ref().map(|v| !v.live).unwrap_or(false);
         if listening {
@@ -1904,8 +2551,7 @@ impl App {
             Sheet::Search => self.search_sheet(),
             Sheet::Settings => Space::new(0, 0).into(),
             Sheet::Project(id) => self.project_sheet(id),
-            Sheet::Models => self.models_sheet(),
-            Sheet::Tools => self.tools_sheet(),
+            Sheet::Models => Space::new(0, 0).into(),
         };
         container(scrollable(container(inner).padding(20)))
             .max_width(560)
@@ -1924,20 +2570,6 @@ impl App {
             l = l.push(text("No chats mention that.").size(14).color(MUTED));
         }
         c = c.push(l);
-        c.into()
-    }
-
-    fn tools_sheet(&self) -> Element<'_, Msg> {
-        let mut c = column![heading("Tools"), sub("Always on. Local AI picks what each question needs, so nothing is wasted on the rest. Anything that would change your computer asks you first.")].spacing(10);
-        for (k, name, what) in discovery_core::localai_tools::GROUPS {
-            let what = match k {
-                "search" | "web" if self.prefs.offline => "Off while Offline only is on (Settings)".to_string(),
-                "extra" if self.prefs.extra_tools.is_empty() => "Add your own in Settings".to_string(),
-                _ => what.to_string(),
-            };
-            c = c.push(list_row(name, &what, None));
-        }
-        c = c.push(row![Space::with_width(Length::Fill), button(text("Done").font(BOLD)).padding([10, 18]).style(style::primary).on_press(Msg::Sheet(Sheet::None))]);
         c.into()
     }
 
@@ -1968,7 +2600,9 @@ impl App {
     fn settings_part(&self) -> Element<'_, Msg> {
         let mut c = Column::new().spacing(14);
         let title = TABS.iter().find(|(t, _, _)| *t == self.tab).map(|x| x.1).unwrap_or("Settings");
-        c = c.push(text(title).font(style::DISPLAY).size(26));
+        if self.tool_page.is_none() {
+            c = c.push(text(title).font(style::DISPLAY).size(26));
+        }
         if let Some(n) = &self.notice {
             c = c.push(container(text(n.clone()).size(14).color(AMBER)).padding([10, 14]).style(|_: &Theme| container::Style { background: Some(alpha(AMBER, 0.08).into()), border: Border { color: alpha(AMBER, 0.3), width: 1.0, radius: 12.0.into() }, ..Default::default() }));
         }
@@ -1978,7 +2612,7 @@ impl App {
                 let cur = picks.iter().find(|p| p.id == self.prefs.default_model).cloned().or_else(|| picks.first().cloned());
                 c = c.push(card(vec![
                     srow("Model for new chats", "Auto picks quick or capable for each question when you have two or more", Some(pick_list(picks, cur, Msg::PrefDefault).padding([8, 12]).text_size(14).style(style::select).menu_style(style::dropdown).into())),
-                    srow("Models", &format!("{} on this computer \u{00b7} download more or remove some", self.models.iter().filter(|m| !m.online).count()), Some(small_btn("Manage", Msg::Sheet(Sheet::Models)).into())),
+                    srow("Models", &format!("{} on this computer \u{00b7} download more or remove some", self.models.iter().filter(|m| !m.online).count()), Some(small_btn("Models\u{2026}", Msg::SettingsTab(Tab::Models)).into())),
                 ]));
                 c = c.push(card(vec![column![
                     text("How it answers").size(15),
@@ -1988,16 +2622,7 @@ impl App {
                 .spacing(6)
                 .padding([12, 0])
                 .into()]));
-                let mut brief = vec![srow("Morning brief", "The day, the weather and what finished overnight, the first time you open Local AI each day", Some(toggler(self.prefs.morning_brief).on_toggle(Msg::PrefBrief).style(style::switch).into()))];
-                brief.push(column![
-                    text("Your town").size(15),
-                    text("For the weather, in the brief and when you ask. Only the town's name is looked up (Open-Meteo, no account).").size(13).color(MUTED),
-                    row![text_input("Town, like Denver", &self.place_text).id(text_input::Id::new("place")).on_input(Msg::PlaceText).on_submit(Msg::PlaceFind).padding(9).size(14).style(style::input), small_btn("Set", Msg::PlaceFind)].spacing(6).align_y(Alignment::Center),
-                ]
-                .spacing(6)
-                .padding([12, 0])
-                .into());
-                c = c.push(card(brief));
+                c = c.push(card(vec![srow("Morning brief", "The day, the weather and what finished overnight, the first time you open Local AI each day. Your town is set in Tools \u{203a} Weather.", Some(toggler(self.prefs.morning_brief).on_toggle(Msg::PrefBrief).style(style::switch).into()))]));
                 let size = |z: f32, l: &'static str| -> Element<'_, Msg> { button(text(l).size(13.5)).padding([6, 10]).style(style::pick((self.prefs.text_scale - z).abs() < 0.05)).on_press(Msg::TextSize(z)).into() };
                 c = c.push(card(vec![srow("Text size", "Ctrl + and Ctrl \u{2212} change it too", Some(row![size(0.9, "Smaller"), size(1.0, "Normal"), size(1.2, "Bigger"), size(1.4, "Biggest")].spacing(4).wrap().into()))]));
                 c = c.push(card(vec![column![
@@ -2038,12 +2663,8 @@ impl App {
                 .into()]));
             }
             Tab::Pictures => {
-                c = c.push(sub("Ask for a picture in any chat (\u{201c}draw a fox in the snow\u{201d}), then ask for changes (\u{201c}make the sky darker\u{201d}). Say \u{201c}in the wallpaper style\u{201d} for DiscoveryOS's own look, sized for the desktop."));
-                if addons::pictures_fit() || addons::ready(&self.home, "pictures") {
-                    c = c.push(self.addon_card("pictures", "Make pictures", "FLUX.2 klein, drawing on the graphics card. A picture takes from a few seconds on a gaming card to a minute or two on a laptop.", addons::pictures().bytes()));
-                } else {
-                    c = c.push(card(vec![srow("Not on this computer", "Making pictures needs a graphics chip and at least 16 GB of memory, so it isn't offered here.", None)]));
-                }
+                c = c.push(sub("Ask for a picture in any chat (\u{201c}draw a fox in the snow\u{201d}), then for changes (\u{201c}make the sky darker\u{201d}). Say \u{201c}in the wallpaper style\u{201d} for DiscoveryOS's own look, sized for the desktop."));
+                c = c.push(self.pictures_part());
             }
             Tab::Memory => {
                 let notes = ai::memory(&self.home);
@@ -2060,64 +2681,11 @@ impl App {
                 let r = extras::ratings(&self.home);
                 c = c.push(card(vec![srow(&extras::taste_words(&r), "Thumbs up or down under an answer quietly shape how long its answers are and how they're laid out.", (!r.is_empty()).then(|| small_btn("Start over", Msg::ForgetTaste).into()))]));
             }
-            Tab::Tools => {
-                c = c.push(sub("Always on. Local AI offers each question only the tools it needs, so the rest cost nothing. Anything that would change your computer asks you first."));
-                let mut rows = Vec::new();
-                for (k, name, what) in discovery_core::localai_tools::GROUPS {
-                    let what = match k {
-                        "search" | "web" | "weather" if self.prefs.offline => "Off while Offline only is on".to_string(),
-                        "pictures" if !addons::ready(&self.home, "pictures") => "Get it under Pictures".to_string(),
-                        "extra" if self.prefs.extra_tools.is_empty() => "Add your own below".to_string(),
-                        _ => what.to_string(),
-                    };
-                    rows.push(srow(name, &what, None));
-                }
-                c = c.push(card(rows));
-                let mut t: Vec<Element<Msg>> = Vec::new();
-                for (i, x) in self.prefs.extra_tools.iter().enumerate() {
-                    t.push(srow(&x.name, if x.kind == "server" { &x.url } else { "Tool file" }, Some(icon_btn(Icon::Trash, Msg::RemoveTool(i), false))));
-                }
-                t.push(column![
-                    text("Add a tool").size(15),
-                    text("A tool server's address (the OpenAPI kind Open WebUI uses), or a tool file (.json with a description, parameters and a command).").size(13).color(MUTED),
-                    row![text_input("Name", &self.tool_name).id(text_input::Id::new("tool-name")).on_input(Msg::ToolName).padding(9).size(14).width(110).style(style::input), text_input("http://localhost:9000", &self.tool_url).id(text_input::Id::new("tool-url")).on_input(Msg::ToolUrl).on_submit(Msg::AddServer).padding(9).size(14).style(style::input), small_btn("Add", Msg::AddServer)].spacing(6).align_y(Alignment::Center),
-                    small_btn("Add a tool file\u{2026}", Msg::AddToolFile),
-                ]
-                .spacing(8)
-                .padding([12, 0])
-                .into());
-                c = c.push(text("Tools you added").size(15).color(TEXT2));
-                c = c.push(card(t));
-            }
-            Tab::Later => {
-                let now = discovery_core::util::now_unix();
-                let ts = extras::timers(&self.home);
-                let mut rows: Vec<Element<Msg>> = Vec::new();
-                for t in &ts {
-                    let left = if t.id == "stopwatch" { extras::mmss(t.banked + if t.started > 0 { now - t.started } else { 0 }) } else { extras::mmss(t.ends - now) };
-                    rows.push(srow(&t.label, &left, Some(small_btn(if t.id == "stopwatch" { "Clear" } else { "Cancel" }, Msg::CancelTimer(t.id.clone())).into())));
-                }
-                if rows.is_empty() {
-                    rows.push(srow("No timers running", "Ask in a chat or in voice mode: \u{201c}set a 10 minute timer for the tea\u{201d}. They ring even with Local AI closed.", None));
-                }
-                c = c.push(text("Timers").size(15).color(TEXT2));
-                c = c.push(card(rows));
-                let js = extras::jobs(&self.home);
-                let mut rows: Vec<Element<Msg>> = Vec::new();
-                for j in js.iter().rev() {
-                    let state = if !j.done { "Waiting for tonight".to_string() } else if j.error.is_empty() { "Done \u{00b7} the answer is in its chat".to_string() } else { format!("Didn't finish: {}", j.error) };
-                    let act: Element<Msg> = if j.done { small_btn("Open", Msg::OpenChat(j.chat.clone())).into() } else { small_btn("Cancel", Msg::CancelJob(j.id.clone())).into() };
-                    rows.push(srow(&j.task, &state, Some(act)));
-                }
-                if rows.is_empty() {
-                    rows.push(srow("Nothing for tonight", "Ask for something \u{201c}by morning\u{201d} (\u{201c}summarize the PDFs in Documents/Taxes by morning\u{201d}) and it's done overnight while the computer is plugged in and idle, with the most capable model here.", None));
-                }
-                c = c.push(text("Overnight jobs").size(15).color(TEXT2));
-                c = c.push(card(rows));
-                if js.iter().any(|j| !j.done) {
-                    c = c.push(row![Space::with_width(Length::Fill), small_btn("Do them now", Msg::RunJobsNow)]);
-                }
-            }
+            Tab::Tools => match self.tool_page {
+                Some(k) => c = c.push(self.tool_page_view(k)),
+                None => c = c.push(self.tools_part()),
+            },
+            Tab::Models => c = c.push(self.models_part()),
             Tab::Data => {
                 let keep = |d: u32, l: &'static str| -> Element<'_, Msg> { button(text(l).size(13.5)).padding([6, 10]).style(style::pick(self.prefs.keep_days == d)).on_press(Msg::PrefKeep(d)).into() };
                 c = c.push(card(vec![
@@ -2128,6 +2696,326 @@ impl App {
                 c = c.push(sub("Chats, projects and memory are kept in your home folder, readable only by you, and go into your backups by themselves. Private chats are never written down. The voice and picture add-ons are kept apart and left out of backups, since they can be downloaded again."));
             }
         }
+        c.into()
+    }
+
+    // ------------------------------------------------------------ settings parts (5.91)
+
+    /// Settings › Models: what is here, and a long list to get more from,
+    /// with filters and one box to search it or type any name from ollama.com.
+    fn models_part(&self) -> Element<'_, Msg> {
+        let room = self.room;
+        let mut c = Column::new().spacing(14);
+        c = c.push(sub(&format!("Bigger models are cleverer and slower. This computer runs models up to about {} at full speed.", gb(room))));
+        let mut here: Vec<Element<Msg>> = Vec::new();
+        for m in self.models.iter().filter(|m| !m.online) {
+            here.push(srow(&format!("{}  \u{00b7}  {}", m.label(), gb(m.bytes)), &m.about(), Some(button(text("Remove").size(13.5).color(TEXT2)).padding([6, 10]).style(bare).on_press(Msg::RemoveModel(m.id.clone())).into())));
+        }
+        if here.is_empty() {
+            here.push(srow("None yet", "Get one below. It stays on this computer.", None));
+        }
+        c = c.push(text("On this computer").size(15).color(TEXT2));
+        c = c.push(card(here));
+        if let Some((id, done, total, _)) = &self.pulling {
+            let pct = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
+            c = c.push(card(vec![column![text(format!("Getting {id}\u{2026} {}", if *total > 0 { format!("{} of {}", gb(*done), gb(*total)) } else { String::new() })).size(14), row![iced::widget::progress_bar(0.0..=1.0, pct).height(6).style(style::meter), small_btn("Stop", Msg::PullStop)].spacing(8).align_y(Alignment::Center)].spacing(6).padding([12, 0]).into()]));
+        }
+        c = c.push(text("Get more").size(15).color(TEXT2));
+        let q = self.pull_name.trim().to_lowercase();
+        let mut box_ = Column::new().spacing(10).padding([12, 0]);
+        box_ = box_.push(row![
+            text_input("Search, or type a name from ollama.com like gemma4:12b", &self.pull_name).id(text_input::Id::new("pull-name")).on_input(Msg::PullName).on_submit(Msg::Pull(self.pull_name.trim().to_string())).padding(10).size(14).style(style::input),
+            button(text("Get").font(BOLD).size(14)).padding([9, 16]).style(style::primary).on_press_maybe((!q.is_empty() && self.pulling.is_none()).then(|| Msg::Pull(self.pull_name.trim().to_string()))),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center));
+        let mut chips = Row::new().spacing(6);
+        for (k, name) in KINDS {
+            chips = chips.push(button(text(name).size(13)).padding([5, 11]).style(style::pick(self.model_filter == k)).on_press(Msg::ModelFilter(k)));
+        }
+        box_ = box_.push(chips.wrap());
+        let have: HashSet<&str> = self.models.iter().map(|m| m.id.as_str()).collect();
+        let mut n = 0;
+        for o in ai::offers() {
+            if !self.model_filter.is_empty() && o.kind != self.model_filter {
+                continue;
+            }
+            if !q.is_empty() && !format!("{} {} {}", o.id, o.name, o.about).to_lowercase().contains(&q) {
+                continue;
+            }
+            n += 1;
+            let bytes = (o.gb * 1e9) as u64;
+            let (speed, fits) = if room == 0 || bytes <= room { ("Quick here", true) } else if bytes <= room * 2 { ("Slow here", true) } else { ("Too big for this computer", false) };
+            let action: Element<Msg> = if have.contains(o.id.as_str()) || have.contains(format!("{}:latest", o.id).as_str()) {
+                text("Installed").size(13).color(GREEN).into()
+            } else if !fits {
+                Space::new(0, 0).into()
+            } else {
+                button(text("Get").size(13.5)).padding([6, 14]).style(style::plain).on_press_maybe(self.pulling.is_none().then(|| Msg::Pull(o.id.clone()))).into()
+            };
+            box_ = box_.push(row![column![text(format!("{}  \u{00b7}  {:.0} GB", o.name, o.gb)).size(14.5).color(if fits { TEXT } else { MUTED }), text(format!("{} \u{00b7} {speed}", o.about)).size(12.5).color(MUTED)].spacing(2).width(Length::Fill), action].spacing(12).align_y(Alignment::Center));
+        }
+        if n == 0 {
+            box_ = box_.push(text(if q.is_empty() { "Nothing in this group.".to_string() } else { format!("Nothing here by that name. Press Get to fetch \u{201c}{}\u{201d} from ollama.com.", self.pull_name.trim()) }).size(13.5).color(MUTED));
+        }
+        c = c.push(card(vec![box_.into()]));
+        c.into()
+    }
+
+    /// One line on how a tool is set, for its row in Settings › Tools.
+    fn tool_summary(&self, k: &str) -> String {
+        if !self.prefs.tool_on(k) {
+            return "Off".into();
+        }
+        if self.prefs.offline && matches!(k, "search" | "weather") {
+            return "Paused while Offline only is on".into();
+        }
+        let p = &self.prefs;
+        match k {
+            "search" => format!("DuckDuckGo \u{00b7} {} \u{00b7} {}", if p.search_results == 0 { "all results".to_string() } else { format!("{} results", p.search_results) }, if p.safe_search { "strict safe search" } else { "usual safe search" }),
+            "library" if self.books.is_empty() => "Your Kiwix books".into(),
+            "library" => format!("{} of {} books", self.books.iter().filter(|b| !p.books_off.contains(&b.name)).count(), self.books.len()),
+            "files" if self.folders.folders.is_empty() => "No folders shared yet".into(),
+            "files" => self.folders.folders.iter().map(|f| if self.folders.can_edit(f) { format!("{f} (edit)") } else { f.clone() }).collect::<Vec<_>>().join(", "),
+            "code" => format!("{} s limit \u{00b7} {}", if p.code_seconds == 0 { 20 } else { p.code_seconds }, if p.code_net { "may use the internet" } else { "no internet" }),
+            "pictures" if addons::ready(&self.home, "pictures") => addons::picture_model(&self.home).name,
+            "pictures" => "Get a picture model first".into(),
+            "weather" => match &p.place {
+                Some(pl) => format!("{} \u{00b7} {}", pl.name, if pl.fahrenheit { "\u{00b0}F" } else { "\u{00b0}C" }),
+                None => "No town set yet".into(),
+            },
+            "memory" => {
+                let n = ai::memory(&self.home).len();
+                format!("{n} thing{} remembered", if n == 1 { "" } else { "s" })
+            }
+            "time" => {
+                let n = extras::timers(&self.home).len();
+                if n == 0 { "Nothing running".into() } else { format!("{n} running") }
+            }
+            _ => {
+                let n = extras::jobs(&self.home).iter().filter(|j| !j.done).count();
+                if n == 0 { "Nothing for tonight".into() } else { format!("{n} waiting for tonight") }
+            }
+        }
+    }
+
+    /// Settings › Tools: each tool with its switch, and a page of its own.
+    fn tools_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(14);
+        c = c.push(sub("All on and ready. Local AI offers each question only the tools it needs, so the rest cost nothing. Click a tool for its own choices; a chat's Tools button switches them for just that chat."));
+        let mut rows: Vec<Element<Msg>> = Vec::new();
+        for (k, name, _) in discovery_core::localai_tools::SWITCHES {
+            let tile_ = container(ic(tool_icon(k), 16.0, AQUA)).width(34).height(34).center_x(34).center_y(34).style(tile(RAISED, 9.0));
+            let line = row![tile_, column![text(name).size(15), text(self.tool_summary(k)).size(13).color(MUTED)].spacing(2).width(Length::Fill), toggler(self.prefs.tool_on(k)).on_toggle(move |v| Msg::PrefTool(k, v)).style(style::switch), ic(Icon::ChevronRight, 16.0, MUTED)].spacing(12).align_y(Alignment::Center);
+            rows.push(button(line).width(Length::Fill).padding([10, 0]).style(bare).on_press(Msg::ToolPage(Some(k))).into());
+        }
+        c = c.push(card(rows));
+        let mut t: Vec<Element<Msg>> = Vec::new();
+        for (i, x) in self.prefs.extra_tools.iter().enumerate() {
+            t.push(srow(&x.name, if x.kind == "server" { &x.url } else { "Tool file" }, Some(icon_btn(Icon::Trash, Msg::RemoveTool(i), false))));
+        }
+        t.push(column![
+            text("Add a tool").size(15),
+            text("A tool server's address (the OpenAPI kind Open WebUI uses), or a tool file (.json with a description, parameters and a command).").size(13).color(MUTED),
+            row![text_input("Name", &self.tool_name).id(text_input::Id::new("tool-name")).on_input(Msg::ToolName).padding(9).size(14).width(110).style(style::input), text_input("http://localhost:9000", &self.tool_url).id(text_input::Id::new("tool-url")).on_input(Msg::ToolUrl).on_submit(Msg::AddServer).padding(9).size(14).style(style::input), small_btn("Add", Msg::AddServer)].spacing(6).align_y(Alignment::Center),
+            small_btn("Add a tool file\u{2026}", Msg::AddToolFile),
+        ]
+        .spacing(8)
+        .padding([12, 0])
+        .into());
+        c = c.push(text("Tools you added").size(15).color(TEXT2));
+        c = c.push(card(t));
+        c.into()
+    }
+
+    /// One tool's own page in Settings › Tools.
+    fn tool_page_view(&self, k: &'static str) -> Element<'_, Msg> {
+        let (_, name, what) = discovery_core::localai_tools::SWITCHES.iter().copied().find(|x| x.0 == k).unwrap_or(("", "Tool", ""));
+        let mut c = Column::new().spacing(14);
+        c = c.push(button(row![text("\u{2039}").size(20).color(AQUA), text("Tools").size(14.5).color(AQUA)].spacing(6).align_y(Alignment::Center)).padding([4, 0]).style(bare).on_press(Msg::ToolPage(None)));
+        let tile_ = container(ic(tool_icon(k), 22.0, AQUA)).width(48).height(48).center_x(48).center_y(48).style(tile(RAISED, 12.0));
+        c = c.push(row![tile_, column![text(name).font(style::DISPLAY).size(26), text(what).size(13.5).color(MUTED)].spacing(2).width(Length::Fill), toggler(self.prefs.tool_on(k)).on_toggle(move |v| Msg::PrefTool(k, v)).style(style::switch)].spacing(14).align_y(Alignment::Center));
+        let seg = |on: bool, t: String, m: Msg| -> Element<'_, Msg> { button(text(t).size(13.5)).padding([6, 11]).style(style::pick(on)).on_press(m).into() };
+        let p = &self.prefs;
+        match k {
+            "search" => {
+                let n = |v: u8, t: &str| seg(p.search_results == v, t.to_string(), Msg::SearchResults(v));
+                c = c.push(card(vec![
+                    srow("Results it reads", "Fewer is quicker and uses less of the model's memory", Some(row![n(3, "3"), n(5, "5"), n(0, "All")].spacing(4).into())),
+                    srow("Strict safe search", "Leaves out adult results", Some(toggler(p.safe_search).on_toggle(Msg::SafeSearch).style(style::switch).into())),
+                ]));
+                c = c.push(sub("Searches go to DuckDuckGo without an account. Answers name the pages they came from, and Offline only pauses searching."));
+            }
+            "library" => {
+                let mut rows: Vec<Element<Msg>> = Vec::new();
+                for b in &self.books {
+                    let on = !p.books_off.contains(&b.name);
+                    let nm = b.name.clone();
+                    rows.push(container(iced::widget::checkbox(b.title.clone(), on).on_toggle(move |v| Msg::BookOn(nm.clone(), v)).size(18).text_size(15).spacing(12).style(style::tick)).padding([12, 0]).into());
+                }
+                if rows.is_empty() {
+                    rows.push(srow("No books found yet", "Kiwix books (.zim files) in your Kiwix folder, Downloads or another drive show up here by themselves.", None));
+                }
+                c = c.push(text("Books it may look in").size(15).color(TEXT2));
+                c = c.push(card(rows));
+                c = c.push(sub("Newer editions come in by themselves, and what you pick here carries over to them."));
+            }
+            "files" => {
+                let mut rows: Vec<Element<Msg>> = Vec::new();
+                for f in &self.folders.folders {
+                    let edit = self.folders.can_edit(f);
+                    let choice = row![seg(!edit, "Only read".into(), Msg::FolderEdit(f.clone(), false)), seg(edit, "Read and edit".into(), Msg::FolderEdit(f.clone(), true))].spacing(4);
+                    let stop = button(text("Stop sharing").size(13).color(MUTED)).padding([6, 8]).style(bare).on_press(Msg::FolderShare(f.clone(), false));
+                    rows.push(if self.narrow() {
+                        column![text(f.clone()).size(15), row![choice, Space::with_width(Length::Fill), stop].align_y(Alignment::Center)].spacing(8).padding([12, 0]).into()
+                    } else {
+                        row![row![ic(Icon::Folder, 16.0, AQUA), text(f.clone()).size(15)].spacing(10).align_y(Alignment::Center).width(Length::Fill), choice, stop].spacing(10).align_y(Alignment::Center).padding([12, 0]).into()
+                    });
+                }
+                if rows.is_empty() {
+                    rows.push(srow("No folders shared yet", "Add one below. Local AI can only see the folders listed here.", None));
+                }
+                c = c.push(card(rows));
+                let mut add = Row::new().spacing(6);
+                for f in ["Documents", "Pictures", "Downloads", "Desktop", "Music"] {
+                    if !self.folders.folders.iter().any(|x| x == f) {
+                        add = add.push(button(text(format!("+ {f}")).size(13.5)).padding([7, 12]).style(style::pick(false)).on_press(Msg::FolderShare(f.to_string(), true)));
+                    }
+                }
+                add = add.push(small_btn("Add another folder\u{2026}", Msg::FolderPick));
+                c = c.push(add.wrap());
+                c = c.push(sub("\u{201c}Read and edit\u{201d} also lets it save and change files there, and it asks you first each time; the earlier copy of a changed file is kept. These are the same folders as Ground Control \u{203a} AI helpers."));
+            }
+            "code" => {
+                let s = |v: u32, t: &str| seg(p.code_seconds == v, t.to_string(), Msg::CodeSeconds(v));
+                c = c.push(card(vec![
+                    srow("Time limit for each run", "A program still running then is stopped", Some(row![s(10, "10 s"), s(0, "20 s"), s(60, "1 min"), s(120, "2 min")].spacing(4).wrap().into())),
+                    srow("Let code use the internet", "Off keeps every program sealed off from the web as well as from your files", Some(toggler(p.code_net).on_toggle(Msg::CodeNet).style(style::switch).into())),
+                ]));
+                c = c.push(sub(if discovery_core::localai_tools::sandbox_ready() { "Programs run in a sealed box: they can't see your files or change anything on the computer." } else { "Running code needs bubblewrap and Python, which aren't on this computer yet." }));
+            }
+            "pictures" => {
+                let now = if addons::ready(&self.home, "pictures") { addons::picture_model(&self.home).name } else { "None yet".into() };
+                c = c.push(card(vec![srow("Picture model", &now, Some(small_btn("Change\u{2026}", Msg::SettingsTab(Tab::Pictures)).into()))]));
+            }
+            "weather" => {
+                let units: Element<Msg> = match &p.place {
+                    Some(pl) => row![seg(pl.fahrenheit, "\u{00b0}F, mph".into(), Msg::Units(true)), seg(!pl.fahrenheit, "\u{00b0}C, km/h".into(), Msg::Units(false))].spacing(4).into(),
+                    None => text("Set a town first").size(13).color(MUTED).into(),
+                };
+                c = c.push(card(vec![
+                    column![
+                        text("Your town").size(15),
+                        text("For the weather, in the morning brief and when you ask. Only the town's name is looked up (Open-Meteo, no account).").size(13).color(MUTED),
+                        row![text_input("Town, like Denver", &self.place_text).id(text_input::Id::new("place")).on_input(Msg::PlaceText).on_submit(Msg::PlaceFind).padding(9).size(14).style(style::input), small_btn("Set", Msg::PlaceFind)].spacing(6).align_y(Alignment::Center),
+                    ]
+                    .spacing(6)
+                    .padding([12, 0])
+                    .into(),
+                    srow("Units", "", Some(units)),
+                ]));
+            }
+            "memory" => {
+                let n = ai::memory(&self.home).len();
+                c = c.push(card(vec![srow(&format!("{n} thing{} remembered", if n == 1 { "" } else { "s" }), "Say \u{201c}remember that\u{2026}\u{201d} in a chat. Private chats never remember anything.", Some(small_btn("See them", Msg::SettingsTab(Tab::Memory)).into()))]));
+            }
+            "time" => {
+                let now = discovery_core::util::now_unix();
+                let mut rows: Vec<Element<Msg>> = Vec::new();
+                for t in extras::timers(&self.home) {
+                    let left = if t.id == "stopwatch" { extras::mmss(t.banked + if t.started > 0 { now - t.started } else { 0 }) } else { extras::mmss(t.ends - now) };
+                    rows.push(srow(&t.label, &left, Some(small_btn(if t.id == "stopwatch" { "Clear" } else { "Cancel" }, Msg::CancelTimer(t.id.clone())).into())));
+                }
+                if rows.is_empty() {
+                    rows.push(srow("No timers running", "Ask in a chat or in voice mode: \u{201c}set a 10 minute timer for the tea\u{201d}. They ring even with Local AI closed.", None));
+                }
+                c = c.push(card(rows));
+            }
+            _ => {
+                let js = extras::jobs(&self.home);
+                let mut rows: Vec<Element<Msg>> = Vec::new();
+                for j in js.iter().rev() {
+                    let state = if !j.done { "Waiting for tonight".to_string() } else if j.error.is_empty() { "Done \u{00b7} the answer is in its chat".to_string() } else { format!("Didn't finish: {}", j.error) };
+                    let act: Element<Msg> = if j.done { small_btn("Open", Msg::OpenChat(j.chat.clone())).into() } else { small_btn("Cancel", Msg::CancelJob(j.id.clone())).into() };
+                    rows.push(srow(&j.task, &state, Some(act)));
+                }
+                if rows.is_empty() {
+                    rows.push(srow("Nothing for tonight", "Ask for something \u{201c}by morning\u{201d} (\u{201c}summarize the PDFs in Documents/Taxes by morning\u{201d}) and it's done overnight while the computer is plugged in and idle, with the most capable model here.", None));
+                }
+                c = c.push(card(rows));
+                if js.iter().any(|j| !j.done) {
+                    c = c.push(row![Space::with_width(Length::Fill), small_btn("Do them now", Msg::RunJobsNow)]);
+                }
+            }
+        }
+        if let Some(n) = &self.notice {
+            c = c.push(text(n.clone()).size(13.5).color(AMBER));
+        }
+        c.into()
+    }
+
+    /// Settings › Pictures: the picture models, a box to search them or
+    /// Hugging Face, or to paste a link to one.
+    fn pictures_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(14);
+        if !addons::pictures_fit() && !addons::ready(&self.home, "pictures") && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
+            c = c.push(card(vec![srow("Not on this computer", "Making pictures needs a graphics chip and at least 16 GB of memory, so it isn't offered here.", None)]));
+            return c.into();
+        }
+        c = c.push(row![
+            text_input("Search, or paste a Hugging Face link", &self.pic_query).id(text_input::Id::new("pic-query")).on_input(Msg::PicQuery).on_submit(Msg::PicLook).padding(10).size(14).style(style::input),
+            button(text(if self.pic_looking { "Looking\u{2026}" } else { "Look up" }).size(14)).padding([9, 14]).style(style::plain).on_press_maybe((!self.pic_looking && !self.pic_query.trim().is_empty()).then_some(Msg::PicLook)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center));
+        let q = self.pic_query.trim().to_lowercase();
+        let cur = addons::picture_model(&self.home).key;
+        let mut rows: Vec<Element<Msg>> = Vec::new();
+        for m in addons::all_picture_models(&self.home) {
+            if !q.is_empty() && !q.contains('/') && !format!("{} {} {}", m.name, m.about, m.tag).to_lowercase().contains(&q) {
+                continue;
+            }
+            let here = addons::picture_model_here(&self.home, &m) && addons::ready(&self.home, "pictures") || (addons::picture_model_here(&self.home, &m) && addons::dir(&self.home, "pictures").join("sd/sd-cli").exists());
+            let getting = self.addon.as_ref().map(|a| a.0 == "pictures").unwrap_or(false) && self.addon_model.as_deref() == Some(m.key.as_str());
+            let more = m.bytes_more(&self.home);
+            let right: Element<Msg> = if getting {
+                small_btn("Stop", Msg::AddonStop).into()
+            } else if here && m.key == cur {
+                row![ic(Icon::Check, 14.0, GREEN), text("In use").size(13.5).font(BOLD).color(GREEN)].spacing(5).align_y(Alignment::Center).into()
+            } else if here {
+                row![button(text("Use").font(BOLD).size(13.5)).padding([7, 14]).style(style::primary).on_press(Msg::PicUse(m.key.clone())), button(text("Remove").size(13)).padding([7, 8]).style(bare).on_press(Msg::PicRemove(m.key.clone()))].spacing(4).align_y(Alignment::Center).into()
+            } else {
+                button(text(format!("Get \u{00b7} {}", gb(more))).font(BOLD).size(13.5)).padding([7, 14]).style(style::primary).on_press_maybe(self.addon.is_none().then(|| Msg::PicGet(m.key.clone()))).into()
+            };
+            let tag = container(text(m.tag.clone()).size(11).font(BOLD).color(PERI)).padding([1, 7]).style(tile(alpha(PERI, 0.14), 999.0));
+            let facts = if here { format!("{} on this computer", gb(m.bytes())) } else if more < m.bytes() { format!("{} more to download (shares {} with what's here)", gb(more), gb(m.bytes() - more)) } else { format!("{} to download", gb(more)) };
+            let facts = if m.edits { format!("{facts} \u{00b7} can change a picture") } else { facts };
+            let mut col = Column::new().spacing(6).padding([12, 0]);
+            col = col.push(row![column![row![text(m.name.clone()).font(BOLD).size(15), tag].spacing(8).align_y(Alignment::Center).wrap(), text(m.about.clone()).size(13).color(TEXT2), text(facts).size(12.5).color(MUTED)].spacing(3).width(Length::Fill), right].spacing(12).align_y(Alignment::Center));
+            if getting {
+                if let Some((_, done, total, _)) = &self.addon {
+                    let pct = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
+                    col = col.push(column![iced::widget::progress_bar(0.0..=1.0, pct).height(6).style(style::meter), text(format!("{} of {} \u{00b7} it carries on if the connection drops", gb(*done), gb(*total))).size(12.5).color(MUTED)].spacing(5));
+                }
+            }
+            rows.push(col.into());
+        }
+        if rows.is_empty() {
+            rows.push(srow("None of these match", "Press Look up to search Hugging Face, or paste a link to a model there.", None));
+        }
+        c = c.push(card(rows));
+        if !self.pic_found.is_empty() {
+            let mut f: Vec<Element<Msg>> = Vec::new();
+            for (id, downloads) in &self.pic_found {
+                f.push(srow(id, &format!("{downloads} downloads"), Some(button(text("Add").size(13.5)).padding([6, 14]).style(style::plain).on_press_maybe((!self.pic_looking && self.addon.is_none()).then(|| Msg::PicAdd(id.clone()))).into())));
+            }
+            c = c.push(text("On Hugging Face").size(15).color(TEXT2));
+            c = c.push(card(f));
+        }
+        if let Some(n) = &self.notice {
+            c = c.push(text(n.clone()).size(13.5).color(AMBER));
+        }
+        c = c.push(sub("Models share what they can: the Z-Images and FLUX.2 klein read prompts with the same Qwen3 4B, so a second one costs only its own files. A model added from Hugging Face is checked against the checksum listed there; Stable Diffusion and SDXL models that come as one file work best."));
         c.into()
     }
 
@@ -2174,38 +3062,7 @@ impl App {
         c.into()
     }
 
-    fn models_sheet(&self) -> Element<'_, Msg> {
-        let room = self.room;
-        let mut c = column![heading("Models"), sub(&format!("Bigger models are cleverer and slower. This computer has room for about {} at full speed.", gb(room)))].spacing(10);
-        c = c.push(text("On this computer").size(15));
-        for m in self.models.iter().filter(|m| !m.online) {
-            c = c.push(list_row(&format!("{}  \u{00b7}  {}", m.label(), gb(m.bytes)), &m.about(), Some(icon_btn(Icon::Trash, Msg::RemoveModel(m.id.clone()), false))));
-        }
-        if let Some((id, done, total, _)) = &self.pulling {
-            let pct = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
-            c = c.push(column![text(format!("Downloading {id}\u{2026} {}", if *total > 0 { format!("{} of {}", gb(*done), gb(*total)) } else { String::new() })).size(14), row![iced::widget::progress_bar(0.0..=1.0, pct).height(6).style(style::meter), small_btn("Stop", Msg::PullStop)].spacing(8).align_y(Alignment::Center)].spacing(6));
-        }
-        c = c.push(text("Get more").size(15));
-        let have: HashSet<&str> = self.models.iter().map(|m| m.id.as_str()).collect();
-        for o in ai::offers() {
-            let bytes = (o.gb * 1e9) as u64;
-            let speed = if room == 0 || bytes <= room { "Fits: quick" } else if bytes <= room * 2 { "Slow here" } else { "Too big for this computer" };
-            let action: Element<Msg> = if have.contains(o.id.as_str()) || have.contains(format!("{}:latest", o.id).as_str()) {
-                text("Installed").size(13).color(GREEN).into()
-            } else if bytes > room * 2 && room > 0 {
-                text(speed).size(13).color(MUTED).into()
-            } else {
-                small_btn("Get", Msg::Pull(o.id.clone())).into()
-            };
-            c = c.push(list_row(&format!("{}  \u{00b7}  {:.0} GB", o.name, o.gb), &format!("{} \u{00b7} {}", o.about, speed), Some(action)));
-        }
-        c = c.push(row![text_input("Or type a model name from ollama.com, like qwen3:8b", &self.pull_name).id(text_input::Id::new("pull-name")).on_input(Msg::PullName).on_submit(Msg::Pull(self.pull_name.clone())).padding(9).size(14).style(style::input), small_btn("Get", Msg::Pull(self.pull_name.clone()))].spacing(6).align_y(Alignment::Center));
-        if let Some(n) = &self.notice {
-            c = c.push(text(n.clone()).size(13.5).color(AMBER));
-        }
-        c = c.push(row![Space::with_width(Length::Fill), button(text("Done").font(BOLD)).padding([10, 18]).style(style::primary).on_press(Msg::Sheet(Sheet::None))]);
-        c.into()
-    }
+
 }
 
 // ---------------------------------------------------------------- Markdown
@@ -2315,18 +3172,6 @@ fn label<'a>(t: &str) -> Element<'a, Msg> {
     container(text(t.to_string()).size(12.5).color(MUTED)).padding(Padding { top: 14.0, bottom: 4.0, left: 10.0, right: 0.0 }).into()
 }
 
-fn list_row<'a>(title: &str, what: &str, right: Option<Element<'a, Msg>>) -> Element<'a, Msg> {
-    let mut left = Column::new().spacing(2).width(Length::Fill).push(text(title.to_string()).size(15));
-    if !what.is_empty() {
-        left = left.push(text(what.to_string()).size(13).color(MUTED));
-    }
-    let mut r = Row::new().spacing(12).align_y(Alignment::Center).push(left);
-    if let Some(x) = right {
-        r = r.push(x);
-    }
-    container(r).padding([10, 2]).style(|_: &Theme| container::Style { border: Border { color: alpha(DIVIDER, 0.5), width: 0.0, radius: 0.0.into() }, ..Default::default() }).into()
-}
-
 /// A settings card: rows on a raised panel with thin lines between them.
 fn card<'a>(rows: Vec<Element<'a, Msg>>) -> Element<'a, Msg> {
     let mut c = Column::new();
@@ -2430,14 +3275,18 @@ fn round_primary(_: &Theme, s: button::Status) -> button::Style {
     }
 }
 
-fn pill_select(_: &Theme, s: pick_list::Status) -> pick_list::Style {
-    pick_list::Style {
+/// A top-bar button that opens a menu: lit while its menu is open.
+fn pop_btn(open: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, s| button::Style {
+        background: Some(if open { CARD.into() } else if matches!(s, button::Status::Hovered | button::Status::Pressed) { alpha(CARD, 0.7).into() } else { Color::TRANSPARENT.into() }),
         text_color: TEXT,
-        placeholder_color: MUTED,
-        handle_color: TEXT2,
-        background: if matches!(s, pick_list::Status::Hovered | pick_list::Status::Opened) { RAISED.into() } else { CARD.into() },
-        border: border::rounded(999),
+        border: border::rounded(12),
+        shadow: Shadow::default(),
     }
+}
+
+fn divider<'a>() -> Element<'a, Msg> {
+    container(container(Space::new(Length::Fill, 1)).style(|_: &Theme| container::Style { background: Some(alpha(DIVIDER, 0.55).into()), ..Default::default() })).padding([5, 6]).into()
 }
 
 fn gb(bytes: u64) -> String {
@@ -2447,6 +3296,39 @@ fn gb(bytes: u64) -> String {
     } else {
         format!("{g:.1} GB")
     }
+}
+
+/// The Downloads folder, wherever this language keeps it.
+fn downloads_dir(home: &Path) -> PathBuf {
+    std::process::Command::new("xdg-user-dir")
+        .arg("DOWNLOAD")
+        .output()
+        .ok()
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+        .filter(|p| p.starts_with(home) && p != home && p.is_absolute())
+        .unwrap_or_else(|| home.join("Downloads"))
+}
+
+/// Open the folder a file is in with the file picked out (the file
+/// manager's ShowItems), or just the folder.
+fn show_in_folder(p: &str) {
+    let uri = format!("file://{}", p.replace(' ', "%20"));
+    let ok = std::process::Command::new("gdbus")
+        .args(["call", "--session", "--dest", "org.freedesktop.FileManager1", "--object-path", "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems", &format!("['{}']", uri.replace('\'', "%27")), ""])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        if let Some(d) = Path::new(p).parent() {
+            open(&d.display().to_string());
+        }
+    }
+}
+
+async fn pick_folder() -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new().set_title("A folder Local AI may look in").set_directory(home()).pick_folder().await.map(|f| f.path().to_path_buf())
 }
 
 fn open(target: &str) {
@@ -2667,7 +3549,7 @@ mod tests {
     #[test]
     fn every_sheet_draws() {
         let mut a = app("sheets");
-        for s in [Sheet::Search, Sheet::Settings, Sheet::Models, Sheet::Tools] {
+        for s in [Sheet::Search, Sheet::Settings, Sheet::Models] {
             let _ = a.update(Msg::Sheet(s));
             let _ = a.view();
         }

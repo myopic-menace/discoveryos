@@ -124,7 +124,7 @@ pub fn route(text: &str) -> Vec<&'static str> {
 pub fn available(ctx: &Ctx, library_ready: bool, wanted: &[&str]) -> Vec<Tool> {
     let all = everything(ctx, library_ready);
     let on = |g: &str| CORE.contains(&g) || wanted.contains(&g) || g == "extra" || g == "project";
-    let all: Vec<Tool> = all.into_iter().filter(|x| !(ctx.private && x.group == "memory")).collect();
+    let all: Vec<Tool> = all.into_iter().filter(|x| !(ctx.private && x.group == "memory") && ctx.prefs.tool_on(x.group)).collect();
     let mut t: Vec<Tool> = all.iter().filter(|x| on(x.group)).cloned().collect();
     let mut rest: Vec<&'static str> = all.iter().map(|x| x.group).filter(|g| !on(g)).collect();
     rest.dedup();
@@ -164,7 +164,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     let mut add = |name: &str, group: &'static str, description: &str, params: Value| {
         t.push(Tool { name: name.into(), description: description.into(), params, group });
     };
-    if library_ready {
+    if library_ready && !library_all_off(p) {
         add("look_up_offline", "library", "Search the offline library on this computer (Wikipedia, iFixit, Gutenberg and other reference books; no internet needed). Name the page and book you used.", obj(json!({ "query": s("Key words"), "source": s("Optional: only this book, e.g. wikipedia") }), &["query"]));
         add("read_offline_page", "library", "Read more of an offline library page.", obj(json!({ "link": s("Link from look_up_offline"), "from_character": { "type": "integer" } }), &["link"]));
     }
@@ -178,7 +178,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
             add("write_file", "files", "Create or replace a text file in a folder you may change (earlier contents are kept for undo).", obj(json!({ "path": s("Full path"), "content": s("Whole new contents") }), &["path", "content"]));
         }
     }
-    add("save_file", "save", "Give the person a file (document, spreadsheet, page, list, code) whenever they ask for one. For .docx/.odt/.pdf write simple HTML; .csv plain rows; else the file's own text.", obj(json!({ "name": s("Name with extension"), "content": s("Whole content") }), &["name", "content"]));
+    add("save_file", "save", "Give the person a file (document, spreadsheet, page, list, code) whenever they ask for one, or to change a file made earlier (save it again, whole, under a new name like name-v2.html). The file exists only if you call this: never say you saved or made a file without calling it. For .docx/.odt/.pdf write simple HTML; .csv plain rows; else the file's own text.", obj(json!({ "name": s("Name with extension"), "content": s("Whole content") }), &["name", "content"]));
     add("calculate", "calc", "Exact arithmetic; use instead of mental maths. + - * / ^ %, brackets, sqrt, sin, cos, ln, log, round, min, max, pi.", obj(json!({ "expression": s("e.g. (12.5*4)/3") }), &["expression"]));
     add("dates", "calc", "Now, or date sums: add (date + change), between (days), weekday.", obj(json!({ "what": { "type": "string", "enum": ["now", "add", "between", "weekday"] }, "date": s("e.g. 2026-12-25 or today"), "change": s("e.g. +30 days"), "other_date": s("For between") }), &["what"]));
     add("remember", "memory", "Save a short lasting note about the person for future chats, when they ask you to remember or share a lasting fact.", obj(json!({ "note": s("One sentence") }), &["note"]));
@@ -187,7 +187,8 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         add("web_search", "search", "Search the internet for recent or changing facts; name your sources.", obj(json!({ "query": s("Search words") }), &["query"]));
     }
     if sandbox_ready() {
-        add("run_python", "code", "Run a short Python 3 program, sealed off (no internet, no files, 20 s). Print results.", obj(json!({ "code": s("The program") }), &["code"]));
+        let limits = format!("Run a short Python 3 program, sealed off ({}, no files, {} s). Print results.", if ctx.prefs.code_net { "it may use the internet" } else { "no internet" }, if ctx.prefs.code_seconds == 0 { 20 } else { ctx.prefs.code_seconds.clamp(5, 300) });
+        add("run_python", "code", &limits, obj(json!({ "code": s("The program") }), &["code"]));
     }
     if crate::localai_pictures::ready(ctx.home) {
         add("make_picture", "pictures", "Draw a new picture, or change the chat's last picture (\"make the sky darker\"). Write the prompt as a full visual description in English: subject, setting, light, style. The picture shows under your answer, so only say a sentence about it.", obj(json!({ "prompt": s("What to draw, or for a change: the change to make"), "change_last_picture": { "type": "boolean", "description": "true to change the chat's last picture instead of drawing a new one" }, "shape": { "type": "string", "enum": ["square", "wide", "tall"] }, "wallpaper_style": { "type": "boolean", "description": "true for DiscoveryOS's own wallpaper look (a quiet night sky in soft pastels), desktop-shaped" } }), &["prompt"]));
@@ -210,6 +211,28 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     t
 }
 
+/// Every book of the offline library left out?
+fn library_all_off(p: &localai::Prefs) -> bool {
+    if p.books_off.is_empty() {
+        return false;
+    }
+    let names: Vec<String> = crate::library::books().into_iter().map(|b| b.name).collect();
+    !names.is_empty() && names.iter().all(|n| p.books_off.contains(n))
+}
+
+/// Tool groups a person can switch off, in the order shown: (group, name, what it does).
+pub const SWITCHES: [(&str, &str, &str); 9] = [
+    ("search", "Web search", "Looks things up and reads web pages"),
+    ("library", "Offline library", "Wikipedia and your other Kiwix books"),
+    ("files", "Your folders", "Reads, and where allowed edits, the folders you share"),
+    ("code", "Run code", "Sums and data jobs, sealed off"),
+    ("pictures", "Make pictures", "With the Make pictures add-on"),
+    ("weather", "Weather", "The forecast for your town"),
+    ("memory", "Memory", "Notes about you carried into new chats"),
+    ("time", "Timers", "Timers and a stopwatch"),
+    ("later", "Overnight jobs", "Long jobs done at night"),
+];
+
 /// Is there a way to run code sealed off from everything?
 pub fn sandbox_ready() -> bool {
     util::have("bwrap") && util::have("python3")
@@ -221,7 +244,11 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
     let err = |why: &str, words: &str| Outcome { result: json!({ "error": why }), words: words.to_string(), file: None };
     match name {
         "look_up_offline" => {
-            let (_, v) = crate::library::handle("/look_up", args);
+            let mut args = args.clone();
+            if !ctx.prefs.books_off.is_empty() {
+                args["skip_books"] = json!(ctx.prefs.books_off);
+            }
+            let (_, v) = crate::library::handle("/look_up", &args);
             let first = v["pages"].get(0).and_then(|p| p["title"].as_str()).map(|t| format!(": {t}")).unwrap_or_default();
             Outcome { words: format!("Looked in the offline library{first}"), result: v, file: None }
         }
@@ -275,11 +302,11 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Ok(v) => Outcome { words: format!("Read {}", host_of(&a("url"))), result: v, file: None },
             Err(e) => err(&e, "Couldn't open the page"),
         },
-        "web_search" => match web_search(&a("query")) {
+        "web_search" => match web_search_with(&a("query"), ctx.prefs.search_results, ctx.prefs.safe_search) {
             Ok(v) => Outcome { result: v, words: format!("Searched the web for \u{201c}{}\u{201d}", a("query")), file: None },
             Err(e) => err(&e, "Web search didn't work"),
         },
-        "run_python" => match run_python(args.get("code").and_then(|v| v.as_str()).unwrap_or("")) {
+        "run_python" => match run_python_with(args.get("code").and_then(|v| v.as_str()).unwrap_or(""), ctx.prefs.code_seconds, ctx.prefs.code_net) {
             Ok(v) => Outcome { result: v, words: "Ran a little Python".into(), file: None },
             Err(e) => err(&e, "Couldn't run the code"),
         },
@@ -800,11 +827,20 @@ pub fn parse_ddg(html: &str) -> Vec<Value> {
 }
 
 pub fn web_search(q: &str) -> std::result::Result<Value, String> {
+    web_search_with(q, 0, false)
+}
+
+/// Settings › Tools › Web search (5.91): how many results (0 = all 8) and strict safe search.
+pub fn web_search_with(q: &str, results: u8, safe: bool) -> std::result::Result<Value, String> {
     if q.is_empty() {
         return Err("Say what to search for.".into());
     }
-    let html = curl_get(&format!("https://html.duckduckgo.com/html/?q={}", pct(q)), 20)?;
-    let results = parse_ddg(&html);
+    let html = curl_get(&format!("https://html.duckduckgo.com/html/?q={}{}", pct(q), if safe { "&kp=1" } else { "" }), 20)?;
+    let mut results_list = parse_ddg(&html);
+    if results > 0 {
+        results_list.truncate(results as usize);
+    }
+    let results = results_list;
     if results.is_empty() {
         return Ok(json!({ "results": [], "note": "No results came back. Try other words." }));
     }
@@ -816,18 +852,35 @@ pub fn web_search(q: &str) -> std::result::Result<Value, String> {
 /// Run Python with bubblewrap: no network, no home folder, nothing writable
 /// but a scratch /tmp, killed after 20 seconds.
 pub fn run_python(code: &str) -> std::result::Result<Value, String> {
+    run_python_with(code, 0, false)
+}
+
+/// The same, with Settings › Tools › Run code's choices (5.91): seconds
+/// before it is stopped (0 = 20) and whether it may use the internet (it
+/// then also sees the computer's DNS and certificate files, nothing more).
+pub fn run_python_with(code: &str, seconds: u32, net: bool) -> std::result::Result<Value, String> {
     if code.trim().is_empty() {
         return Err("No code to run.".into());
     }
+    let limit = if seconds == 0 { 20 } else { seconds.clamp(5, 300) };
+    let mut args: Vec<&str> = vec!["--unshare-all", "--die-with-parent", "--new-session"];
+    if net {
+        args.push("--share-net");
+        for f in ["/etc/resolv.conf", "/etc/hosts", "/etc/ssl", "/etc/ca-certificates", "/etc/nsswitch.conf"] {
+            if Path::new(f).exists() {
+                args.extend(["--ro-bind", f, f]);
+            }
+        }
+    }
+    args.extend([
+        "--ro-bind", "/usr", "/usr",
+        "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
+        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--chdir", "/tmp",
+        "--clearenv", "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin", "--setenv", "LANG", "C.UTF-8",
+        "python3", "-I", "-",
+    ]);
     let mut child = Command::new("bwrap")
-        .args([
-            "--unshare-all", "--die-with-parent", "--new-session",
-            "--ro-bind", "/usr", "/usr",
-            "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
-            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--chdir", "/tmp",
-            "--clearenv", "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin", "--setenv", "LANG", "C.UTF-8",
-            "python3", "-I", "-",
-        ])
+        .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -858,7 +911,7 @@ pub fn run_python(code: &str) -> std::result::Result<Value, String> {
         if let Ok(Some(st)) = child.try_wait() {
             break Some(st);
         }
-        if start.elapsed() > Duration::from_secs(20) {
+        if start.elapsed() > Duration::from_secs(limit as u64) {
             let _ = child.kill();
             timed_out = true;
             break child.wait().ok();
@@ -871,7 +924,8 @@ pub fn run_python(code: &str) -> std::result::Result<Value, String> {
         "printed": crate::library::clip(&o, 12_000).0,
         "errors": crate::library::clip(&e, 4_000).0,
         "finished": status.map(|s| s.success()).unwrap_or(false),
-        "stopped_after_20_seconds": timed_out
+        "stopped_for_taking_too_long": timed_out,
+        "time_limit_seconds": limit
     }))
 }
 

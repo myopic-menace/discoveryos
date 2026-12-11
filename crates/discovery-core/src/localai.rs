@@ -140,6 +140,9 @@ pub struct Chat {
     pub summary: String,
     #[serde(default)]
     pub summary_upto: usize,
+    /// Tool groups switched off for this chat only (5.91, its Tools button).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools_off: Vec<String>,
     /// A temporary chat is never written down.
     #[serde(skip)]
     pub temporary: bool,
@@ -200,6 +203,25 @@ pub fn save_chat(home: &Path, c: &Chat) -> Result<()> {
 
 pub fn load_chat(home: &Path, id: &str) -> Option<Chat> {
     load_json(&chats_dir(home).join(format!("{}.json", safe_id(id))))
+}
+
+/// Rename a saved chat, or move it into a project ("" takes it out of one).
+pub fn change_chat(home: &Path, id: &str, title: Option<&str>, project: Option<&str>, pinned: Option<bool>) -> Option<Chat> {
+    let mut c = load_chat(home, id)?;
+    if let Some(t) = title {
+        let t = t.trim();
+        if !t.is_empty() {
+            c.title = t.chars().take(80).collect();
+        }
+    }
+    if let Some(p) = project {
+        c.project = p.to_string();
+    }
+    if let Some(p) = pinned {
+        c.pinned = p;
+    }
+    save_chat(home, &c).ok()?;
+    Some(c)
 }
 
 pub fn delete_chat(home: &Path, id: &str) {
@@ -457,6 +479,53 @@ pub struct Prefs {
     /// The town for weather.
     #[serde(default)]
     pub place: Option<crate::localai_extras::Place>,
+    /// Tool groups switched off (5.91): everything is on unless listed here
+    /// ("search" also means "web"). Set in a chat's Tools or in Settings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools_off: Vec<String>,
+    /// Offline library books left out of look-ups, by Kiwix name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub books_off: Vec<String>,
+    /// The picture model ("" = FLUX.2 klein 4B).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub picture_model: String,
+    /// Picture models the person added by pasting a link (5.91).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_pictures: Vec<crate::localai_addons::OwnPicture>,
+    /// Web search: pages of results to hand the model (0 = 5), and strict safe search.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub search_results: u8,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub safe_search: bool,
+    /// Run code: seconds before it is stopped (0 = 20), and whether it may use the internet.
+    #[serde(default, skip_serializing_if = "is_zero32")]
+    pub code_seconds: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub code_net: bool,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+fn is_zero32(n: &u32) -> bool {
+    *n == 0
+}
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+impl Prefs {
+    /// Is this tool group switched on?
+    pub fn tool_on(&self, group: &str) -> bool {
+        let g = if group == "web" { "search" } else { group };
+        !self.tools_off.iter().any(|x| x == g)
+    }
+    pub fn set_tool(&mut self, group: &str, on: bool) {
+        self.tools_off.retain(|x| x != group);
+        if !on {
+            self.tools_off.push(group.to_string());
+        }
+    }
 }
 
 fn normal_speed() -> f32 {
@@ -468,7 +537,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), search_results: 0, safe_search: false, code_seconds: 0, code_net: false }
     }
 }
 
@@ -762,6 +831,9 @@ pub struct Offer {
     pub name: String,
     pub gb: f64,
     pub about: String,
+    /// For the filters in Settings › Models: everyday, code, sees, thinking or small.
+    #[serde(default)]
+    pub kind: String,
 }
 
 pub const OFFERS: &str = "/usr/share/discovery/local-ai-models.json";
@@ -905,7 +977,13 @@ fn images_of(m: &Msg) -> Vec<(String, &'static str)> {
 
 /// Answer the last question in the chat, sending events as it goes.
 pub fn run(req: &Request, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) {
-    let prefs = load_prefs(&req.home);
+    let mut prefs = load_prefs(&req.home);
+    // Tools switched off for just this chat count too.
+    for g in &req.chat.tools_off {
+        if prefs.tool_on(g) {
+            prefs.tools_off.push(g.clone());
+        }
+    }
     let project = list_projects(&req.home).into_iter().find(|p| p.id == req.chat.project);
     let system = system_prompt(&req.home, &req.chat, &req.model, &prefs, project.as_ref());
     let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, chat: &req.chat, stop, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary };
@@ -1075,7 +1153,8 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         msgs.push(json!({ "role": "user", "content": format!("(Summary of our conversation so far: {summary})") }));
         msgs.push(json!({ "role": "assistant", "content": "Thanks, I have that in mind." }));
     }
-    for x in &req.chat.msgs[from..] {
+    let newest_made = req.chat.msgs.iter().rposition(|x| !x.user && x.files.iter().any(|f| !is_image(Path::new(f))));
+    for (i, x) in req.chat.msgs.iter().enumerate().skip(from) {
         if x.user {
             let mut u = json!({ "role": "user", "content": user_text(x) });
             if m.vision {
@@ -1085,13 +1164,15 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 }
             }
             msgs.push(u);
-        } else if !x.text.is_empty() {
-            msgs.push(json!({ "role": "assistant", "content": x.text }));
+        } else if !x.text.is_empty() || !x.files.is_empty() {
+            msgs.push(json!({ "role": "assistant", "content": with_made_files(x, Some(i) == newest_made) }));
         }
     }
     if req.carry_on {
         msgs.push(json!({ "role": "user", "content": "Your last answer was cut off. Carry on exactly where it stopped, without repeating anything." }));
     }
+    let mut made_file = false;
+    let mut nudged = false;
     for _round in 0..MAX_ROUNDS {
         let tl = if m.tools { tools::available(ctx, library_ready, wanted) } else { Vec::new() };
         let mut body = json!({ "model": m.id, "messages": msgs, "stream": true });
@@ -1152,11 +1233,28 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         if let Some(e) = err {
             return Err(ollama_words(&e, m));
         }
+        if calls.is_empty() && !made_file && !cut && !stop.load(Ordering::Relaxed) && claims_saved(&text) && tl.iter().any(|t| t.name == "save_file") {
+            // Small models sometimes say "I've saved it" without saving
+            // anything (5.91, seen with Gemma 4 7.5B): ask once for the
+            // real thing, and say so plainly if it still doesn't come.
+            if !nudged {
+                nudged = true;
+                msgs.push(json!({ "role": "assistant", "content": text }));
+                msgs.push(json!({ "role": "user", "content": "You said a file was saved, but it wasn't: no save_file call was made, so the person has no file. Call save_file now with the file's name and its whole content. Write nothing else." }));
+                emit(Event::Status("Saving the file it described\u{2026}".into()));
+                continue;
+            }
+            emit(Event::Text("\n\n*No file was saved: the model said it saved one but didn't. Ask again, or pick a bigger model for files.*".into()));
+            return Ok(());
+        }
         if calls.is_empty() || stop.load(Ordering::Relaxed) {
             if cut {
                 emit(Event::CutShort);
             }
             return Ok(());
+        }
+        if calls.iter().any(|c| c["function"]["name"] == "save_file") {
+            made_file = true;
         }
         msgs.push(json!({ "role": "assistant", "content": text, "tool_calls": calls }));
         for c in &calls {
@@ -1173,6 +1271,33 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         }
     }
     Err("The model kept asking for tools without answering, so it was stopped. Try asking again in other words.".into())
+}
+
+/// Does this answer say a file was saved or made? ("I've saved it as
+/// page.html", "I've re-generated and saved", "you can find the file")
+pub fn claims_saved(text: &str) -> bool {
+    let t = text.to_lowercase().replace('\u{2019}', "'");
+    const SAID: [&str; 16] = [
+        "i've saved", "i have saved", "i saved", "and saved", "saved it as", "saved the file", "saved as ", "saved the updated",
+        "i've created the file", "i've created a file", "i have created the file", "i've made the file", "i've updated the file", "i have updated the file", "you can find the file", "i've written the file",
+    ];
+    SAID.iter().any(|s| t.contains(s)) && !t.contains("couldn't save") && !t.contains("can't save") && !t.contains("cannot save")
+}
+
+/// An earlier answer as the model sees it again: its words, plus a note of
+/// the files it made, with the newest file's text in full (up to 24,000
+/// characters) so "change the page" has the page to change.
+fn with_made_files(x: &Msg, newest: bool) -> String {
+    let mut out = x.text.clone();
+    for f in x.files.iter().filter(|f| !is_image(Path::new(f))) {
+        let name = Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let body = if newest { fs::read_to_string(f).ok().filter(|b| b.len() <= 24_000) } else { None };
+        match body {
+            Some(b) => out.push_str(&format!("\n\n(Saved with save_file as {name}. Its content now:)\n```\n{b}\n```")),
+            None => out.push_str(&format!("\n\n(Saved with save_file as {name}.)")),
+        }
+    }
+    out
 }
 
 fn ollama_words(e: &str, m: &Model) -> String {
@@ -1197,7 +1322,8 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         msgs.push(json!({ "role": "user", "content": format!("(Summary of our conversation so far: {summary})") }));
         msgs.push(json!({ "role": "assistant", "content": "Thanks, I have that in mind." }));
     }
-    for x in &req.chat.msgs[from..] {
+    let newest_made = req.chat.msgs.iter().rposition(|x| !x.user && x.files.iter().any(|f| !is_image(Path::new(f))));
+    for (i, x) in req.chat.msgs.iter().enumerate().skip(from) {
         if x.user {
             let mut content = vec![];
             for (data, mt) in images_of(x) {
@@ -1205,8 +1331,8 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             }
             content.push(json!({ "type": "text", "text": user_text(x).if_blank("(see attachment)") }));
             msgs.push(json!({ "role": "user", "content": content }));
-        } else if !x.text.is_empty() {
-            msgs.push(json!({ "role": "assistant", "content": x.text }));
+        } else if !x.text.is_empty() || !x.files.is_empty() {
+            msgs.push(json!({ "role": "assistant", "content": with_made_files(x, Some(i) == newest_made) }));
         }
     }
     if req.carry_on {
@@ -1664,5 +1790,37 @@ mod tests {
         assert_eq!(more.len(), 3);
         let bodies = srv.join().unwrap();
         assert!(bodies[0].contains("\"stream\":true"));
+    }
+
+    #[test]
+    fn a_claimed_file_is_noticed() {
+        assert!(claims_saved("I\u{2019}ve re-generated and saved jaw_dropping_showcase_V2.html for you."));
+        assert!(claims_saved("You can find the file, page.html, ready to open."));
+        assert!(!claims_saved("Here is the code. Want me to save it as a file?"));
+        assert!(!claims_saved("I couldn't save the file, sorry."));
+    }
+
+    /// Needs the stand-in Ollama on 127.0.0.1:11434 that claims a save once.
+    #[test]
+    #[ignore]
+    fn a_claimed_save_is_asked_for_for_real() {
+        let home = std::env::temp_dir().join(format!("discovery-claim-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let mut chat = Chat::new("", "qwen4:35b", 1);
+        chat.msgs.push(Msg { user: true, text: "Change the showcase page".into(), ..Default::default() });
+        let model = Model { id: "qwen4:35b".into(), name: "Qwen4".into(), size: "35B".into(), online: false, think: false, tools: true, vision: false, bytes: 0 };
+        let req = Request { home: home.clone(), chat, model, carry_on: false };
+        let mut events = Vec::new();
+        run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| events.push(e));
+        assert!(events.iter().any(|e| matches!(e, Event::File(f) if f.ends_with("showcase-v2.html"))), "{events:?}");
+        assert!(!events.iter().any(|e| matches!(e, Event::Text(t) if t.contains("No file was saved"))));
+    }
+
+    #[test]
+    fn the_model_list_parses_and_every_model_has_a_filter() {
+        let v: Vec<Offer> = serde_json::from_str(include_str!("../../../iso/airootfs/usr/share/discovery/local-ai-models.json")).unwrap();
+        assert!(v.len() >= 15);
+        assert!(v.iter().all(|o| ["everyday", "code", "sees", "thinking", "small"].contains(&o.kind.as_str()) && o.gb > 0.0 && !o.about.is_empty()), "every model has a filter");
     }
 }
