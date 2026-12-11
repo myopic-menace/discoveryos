@@ -335,8 +335,9 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
             };
             let mut hits: Vec<Value> = Vec::new();
             let mut budget = 60_000usize;
+            let mut stopped_early = false;
             for root in roots {
-                walk(&root, g, &mut budget, &mut |p| {
+                let complete = walk(&root, g, &mut budget, &mut |p| {
                     let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
                     let mut hit = words.iter().all(|w| name.contains(w));
                     let mut line = String::new();
@@ -367,8 +368,12 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                     }
                     hits.len() < 50
                 });
+                if !complete || budget == 0 {
+                    stopped_early = true;
+                    break;
+                }
             }
-            (200, json!({ "matches": hits, "stopped_early": budget == 0 }))
+            (200, json!({ "matches": hits, "stopped_early": stopped_early }))
         }
         "/read" => {
             let p = match g.existing(&text("path"), home) {
@@ -883,6 +888,21 @@ mod tests {
             assert!(v["matches"].as_array().unwrap().is_empty(), "{q}: {v}");
         }
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn search_limit_applies_across_all_shared_roots() {
+        let home = scratch("search-limit");
+        for folder in ["Documents", "Pictures"] {
+            for i in 0..40 {
+                fs::write(home.join(folder).join(format!("match-{i:02}.txt")), "test").unwrap();
+            }
+        }
+        let g = Guard::new(&settings(false), &home);
+        let (_, v) = handle(&g, &home, "/search", &json!({"query":"match-"}));
+        assert_eq!(v["matches"].as_array().unwrap().len(), 50);
+        assert_eq!(v["stopped_early"], true);
+        let _ = fs::remove_dir_all(home);
     }
 
     #[test]
