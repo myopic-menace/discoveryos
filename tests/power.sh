@@ -66,8 +66,17 @@ plug 1; run
 check "and plugged in: Balanced" 'prof balanced'
 plug 0; run; plug 2; run
 check "a USB-C charger on a programmable voltage (online 2) is a charger too" 'prof balanced'
-rm -rf "${PS:?}/BAT1" "${T:?}/var"; run
-check "no battery of its own (a mouse battery only): nothing changes" 'prof balanced'
+mkdir -p "$PS/usb-device" "$PS/empty-slot"
+echo USB > "$PS/usb-device/type"; echo Device > "$PS/usb-device/scope"; echo 1 > "$PS/usb-device/online"
+echo Battery > "$PS/empty-slot/type"; echo 0 > "$PS/empty-slot/present"
+plug 0; run
+check "a device-scoped USB supply does not count as mains power" 'prof power-saver'
+plug 1; run
+check "the actual charger restores Balanced" 'prof balanced'
+rm -rf "${PS:?}/BAT1" "${T:?}/var"; plug 0; run
+check "an empty battery slot and a mouse battery are not a system battery" 'prof balanced'
+rm -rf "$PS/usb-device" "$PS/empty-slot"
+plug 1
 # Build 5.32: a Steam Deck keeps its profile on battery unless switched on by hand.
 mkdir -p "$PS/BAT1" "$T/dmi"; echo Battery > "$PS/BAT1/type"; echo System > "$PS/BAT1/scope"; echo Valve > "$T/dmi/sys_vendor"
 reboot; echo balanced > "$T/profile"; plug 1; run; plug 0; run
