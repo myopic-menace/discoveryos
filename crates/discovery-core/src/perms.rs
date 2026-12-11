@@ -483,9 +483,47 @@ impl FileParts {
 
 // ---------------------------------------------------------------- the store
 
+/// The answers, for showing and asking: None when there are none or they
+/// cannot be read (then every app asks).
 pub fn load(home: &Path) -> Option<Store> {
-    let t = fs::read_to_string(store_path(home)).ok()?;
-    serde_json::from_str(&t).ok()
+    load_store(home).ok().flatten()
+}
+
+/// A copy of the answers as last saved whole, used when the answers file
+/// cannot be read or has gone (5.84).
+fn last_good_path(home: &Path) -> PathBuf {
+    home.join(".config/discovery/app-permissions.last-good.json")
+}
+
+/// The answers. Ok(None) only when there have never been any: the first
+/// run, when every app already here counts as allowed. A file that cannot
+/// be read or is damaged is never taken for that (it used to be, which
+/// allowed every app again, 5.84): the last good copy stands in, and without
+/// one this is an error, so nothing is changed and every limit stays.
+pub fn load_store(home: &Path) -> std::result::Result<Option<Store>, String> {
+    let p = store_path(home);
+    let main = match fs::read_to_string(&p) {
+        Ok(t) => match serde_json::from_str::<Store>(&t) {
+            Ok(s) => return Ok(Some(s)),
+            Err(e) => format!("{} is damaged ({e})", p.display()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => format!("{} could not be read ({e})", p.display()),
+    };
+    let lg = last_good_path(home);
+    match fs::read_to_string(&lg) {
+        Ok(t) => match serde_json::from_str::<Store>(&t) {
+            Ok(s) => {
+                util::log(&format!("app permissions: {}; the last good copy is used", if main.is_empty() { "the answers file has gone".to_string() } else { main }));
+                Ok(Some(s))
+            }
+            Err(_) if main.is_empty() => Err(format!("{} has gone and its last good copy is damaged", p.display())),
+            Err(_) => Err(main),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && main.is_empty() => Ok(None),
+        Err(_) if main.is_empty() => Err(format!("{} has gone and its last good copy could not be read", p.display())),
+        Err(_) => Err(main),
+    }
 }
 
 fn save(home: &Path, s: &Store) -> Result<()> {
@@ -493,7 +531,9 @@ fn save(home: &Path, s: &Store) -> Result<()> {
     if let Some(d) = p.parent() {
         fs::create_dir_all(d)?;
     }
-    util::write_atomic(&p, serde_json::to_string_pretty(s)?.as_bytes(), 0o644)
+    let text = serde_json::to_string_pretty(s)?;
+    util::write_atomic(&p, text.as_bytes(), 0o644)?;
+    util::write_atomic(&last_good_path(home), text.as_bytes(), 0o644)
 }
 
 fn picked(root: &Path) -> BTreeSet<String> {
@@ -1024,12 +1064,15 @@ pub fn refresh(root: &Path, home: &Path) -> Result<Refresh> {
     let apps = installed(root, home);
     let mut r = Refresh::default();
     let _lock = store_lock(home);
-    let mut store = match load(home) {
-        Some(s) => s,
-        None => {
+    let mut store = match load_store(home) {
+        Ok(Some(s)) => s,
+        Ok(None) => {
             r.first_time = true;
             Store::default()
         }
+        // Unreadable answers are not a first run: nothing is changed, so
+        // every app keeps the limits it has (5.84).
+        Err(e) => crate::bail!("app permission answers could not be read: {e}. Nothing was changed; every app keeps its limits"),
     };
     let picked = picked(root);
     let mut asking = BTreeSet::new();
@@ -1111,7 +1154,7 @@ fn change(root: &Path, home: &Path, id: &str, edit: impl FnOnce(&Wants, &mut Ans
     };
     let w = wants(root, id, &meta);
     let lock = store_lock(home);
-    let mut store = load(home).unwrap_or_default();
+    let mut store = load_store(home).map_err(|e| format!("your app permission answers could not be read: {e}. Nothing was changed"))?.unwrap_or_default();
     let a = store.apps.entry(id.to_string()).or_default();
     let camera_before = a.camera;
     edit(&w, a);
@@ -1376,6 +1419,40 @@ mod tests {
         assert_eq!(launch_args(&home, "org.a.B", &argv)[2], "--nosocket=pulseaudio");
         assert_eq!(launch_args(&home, "org.c.D", &argv), argv);
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn unreadable_answers_never_allow_everything_again() {
+        let d = tmp("unreadable");
+        let (root, home) = (d.join("root"), d.join("home"));
+        app(&root, "org.old.App", "sockets=wayland;\n");
+        refresh(&root, &home).unwrap();
+        app(&root, "org.signal.Signal", "shared=network;\nsockets=pulseaudio;\n");
+        refresh(&root, &home).unwrap();
+        answer(&root, &home, "org.signal.Signal", &[(Kind::Net, false), (Kind::Mic, false)]).unwrap();
+        let over = override_path(&home, "org.signal.Signal");
+        let mic = home.join(MIC_CONF);
+        let (over_before, mic_before) = (fs::read_to_string(&over).unwrap(), fs::read_to_string(&mic).unwrap());
+        assert!(over_before.contains("!network") && mic_before.contains("org.signal.Signal"));
+        // Damaged, with the last good copy there: that copy stands in.
+        fs::write(store_path(&home), "{\"apps\": {\"org.sig").unwrap();
+        let r = refresh(&root, &home).unwrap();
+        assert!(!r.first_time);
+        assert_eq!(load(&home).unwrap().apps["org.signal.Signal"].net, Some(false));
+        // Damaged and no good copy: nothing changes, every limit stays.
+        fs::write(store_path(&home), "not json").unwrap();
+        fs::remove_file(last_good_path(&home)).unwrap();
+        assert!(refresh(&root, &home).is_err());
+        assert!(answer(&root, &home, "org.old.App", &[]).is_err());
+        assert_eq!(fs::read_to_string(&over).unwrap(), over_before);
+        assert_eq!(fs::read_to_string(&mic).unwrap(), mic_before);
+        assert_eq!(fs::read_to_string(store_path(&home)).unwrap(), "not json");
+        // Gone, with its good copy damaged: not a first run either.
+        fs::remove_file(store_path(&home)).unwrap();
+        fs::write(last_good_path(&home), "{").unwrap();
+        assert!(refresh(&root, &home).is_err());
+        assert_eq!(fs::read_to_string(&mic).unwrap(), mic_before);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

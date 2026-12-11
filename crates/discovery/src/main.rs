@@ -2810,7 +2810,12 @@ fn restore(l: &Layout, rest: &[String]) -> Result<u8> {
         _ => (name.to_string(), String::new()),
     };
     let dest = path.with_file_name(format!("{stem} (from {stamp}){ext}"));
-    if dest.exists() {
+    // Restored with the rights of the home folder's owner (5.84), so a folder
+    // on the way that is a link can't put the copy anywhere of root's.
+    let top: PathBuf = path.components().take(3).collect();
+    let (uid, gid) = util::folder_owner(&top).ok_or("that home folder may be changed by anyone; nothing was restored")?;
+    let _as = util::AsUser::enter(uid, gid)?;
+    if dest.exists() || std::fs::symlink_metadata(&dest).is_ok() {
         bail!("{} already exists", dest.display());
     }
     // The folder it was in may be gone too: it comes back first, owned as
@@ -2834,7 +2839,25 @@ fn restore(l: &Layout, rest: &[String]) -> Result<u8> {
             }
         }
     }
-    util::run_ok(&["cp", "-a", "--reflink=auto", "--", util::path_str(src), util::path_str(&dest)])?;
+    // The earlier copies are only root's to read, so cp runs as root, but into
+    // the folder opened just now as its owner, by that open folder: one the
+    // owner does not own (a link to a system folder) is refused.
+    let parent = dest.parent().ok_or("no folder to restore into")?;
+    let dir = std::fs::File::open(parent)?;
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !dir.metadata()?.is_dir() || dir.metadata()?.uid() != uid {
+            bail!("{} is not a folder of its owner's; nothing was restored", parent.display());
+        }
+    }
+    drop(_as);
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: the fd stays open (dir lives) until cp is done; cp inherits it.
+    unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_SETFD, 0) };
+    let into = format!("/proc/self/fd/{}/{}", dir.as_raw_fd(), dest.file_name().and_then(|n| n.to_str()).ok_or("odd file name")?);
+    let r = util::run_ok(&["cp", "-a", "--reflink=auto", "--no-target-directory", "--", util::path_str(src), &into]);
+    drop(dir);
+    r?;
     println!("Restored as {}", dest.display());
     Ok(0)
 }
@@ -4776,13 +4799,16 @@ fn rollback_report(l: &Layout, file: &Path) -> Result<()> {
 /// Downloads when GitHub has nothing newer or cannot be reached.
 ///   --online   only GitHub     --offline  only the Downloads file
 ///   --check    only say whether a newer build is on GitHub
+///   --unsigned install a file that carries no DiscoveryOS signature (one you
+///              built yourself); asks you to type "install" first
 fn upgrade_cmd(rest: &[String]) -> Result<u8> {
     if util::is_root() {
         bail!("run this as yourself, without sudo. It asks for your password when it needs it.");
     }
     let has = |f: &str| rest.iter().any(|a| a == f);
     // Options for upgrade.sh (the rest are this command's own).
-    let pass: Vec<String> = rest.iter().filter(|a| a.starts_with("--") && !matches!(a.as_str(), "--online" | "--offline" | "--check")).cloned().collect();
+    let pass: Vec<String> = rest.iter().filter(|a| a.starts_with("--") && !matches!(a.as_str(), "--online" | "--offline" | "--check" | "--unsigned")).cloned().collect();
+    let unsigned = has("--unsigned");
     let current = discovery_core::release::Release::load().version;
     if has("--check") {
         let l = discovery_core::online::latest()?;
@@ -4794,7 +4820,7 @@ fn upgrade_cmd(rest: &[String]) -> Result<u8> {
         return Ok(0);
     }
     if let Some(f) = rest.iter().find(|a| !a.starts_with("--")) {
-        return upgrade_from_file(&PathBuf::from(f), &pass, true);
+        return upgrade_from_file(&PathBuf::from(f), &pass, true, if unsigned { Trust::AskIfUnsigned } else { Trust::Check });
     }
     let local = newest_download();
     let local_v = local.as_ref().and_then(|p| discovery_core::release::upgrade_file_version(&p.file_name()?.to_string_lossy()));
@@ -4823,7 +4849,18 @@ fn upgrade_cmd(rest: &[String]) -> Result<u8> {
         }
     }
     let file = local.ok_or("no upgrade was found in your Downloads folder (a file named discovery-upgrade-build….tar.gz). Download it first, or give its place: discovery upgrade FILE")?;
-    upgrade_from_file(&file, &pass, true)
+    upgrade_from_file(&file, &pass, true, if unsigned { Trust::AskIfUnsigned } else { Trust::Check })
+}
+
+/// How far an upgrade file is trusted before its upgrade.sh runs (5.84).
+#[derive(Clone, Copy, PartialEq)]
+enum Trust {
+    /// Checked already (downloaded from GitHub against the signed list).
+    Checked,
+    /// Must carry a DiscoveryOS signature, or it is refused.
+    Check,
+    /// --unsigned: without a signature, the person types "install" to go ahead.
+    AskIfUnsigned,
 }
 
 /// Download, check and install the newest signed release from GitHub.
@@ -4840,14 +4877,14 @@ fn upgrade_online(l: &discovery_core::online::Latest, pass: &[String]) -> Result
             println!("\nDiscoveryOS {} is here, signed by DiscoveryOS and whole.", l.version);
         }
     }
-    let r = fetched.and_then(|file| upgrade_from_file(&file, pass, false));
+    let r = fetched.and_then(|file| upgrade_from_file(&file, pass, false, Trust::Checked));
     let _ = std::fs::remove_dir_all(&work);
     r
 }
 
 /// Install an upgrade file. `remove_after`: delete it once it is installed
 /// (a file from Downloads; a file from GitHub sits in a folder that goes anyway).
-fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool) -> Result<u8> {
+fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool, trust: Trust) -> Result<u8> {
     if !file.is_file() {
         bail!("{} was not found", file.display());
     }
@@ -4856,6 +4893,7 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool) -> Result
         println!("Upgrade file: {}\n", file.display());
     }
     let work = PathBuf::from(util::run_ok(&["mktemp", "-d", "/tmp/discovery-upgrade.XXXXXX"])?.trim());
+    let mut lists_beside: Vec<PathBuf> = Vec::new();
     let result = (|| -> Result<u8> {
         util::run_ok(&["tar", "-xf", util::path_str(file), "-C", util::path_str(&work)]).map_err(|_| "the file could not be unpacked. It may be incomplete: download it again")?;
         let script = std::fs::read_dir(&work)?
@@ -4870,6 +4908,33 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool) -> Result
         if !sums_ok {
             bail!("the upgrade is damaged (its checksums do not match). Download it again");
         }
+        // Nothing in a downloaded file runs (upgrade.sh asks for admin
+        // rights) until it is known to come from DiscoveryOS (5.84).
+        if trust != Trust::Checked {
+            let unpacked = work.join(".signed-list");
+            std::fs::create_dir_all(&unpacked)?;
+            match discovery_core::online::check_upgrade_file(file, &dir, &unpacked) {
+                Ok(s) => {
+                    println!("Signed by DiscoveryOS (build {}).\n", s.version());
+                    if let discovery_core::online::Signed::Beside(_, lists) = s {
+                        lists_beside = lists;
+                    }
+                }
+                Err(e) if trust == Trust::AskIfUnsigned => {
+                    println!("This upgrade file is not signed by DiscoveryOS ({e}).");
+                    println!("Install it only if you made it yourself. Type install to go ahead, anything else to stop:");
+                    let mut answer = String::new();
+                    let _ = std::io::stdin().read_line(&mut answer);
+                    if answer.trim() != "install" {
+                        println!("Stopped. Nothing was changed.");
+                        return Ok(10);
+                    }
+                }
+                Err(e) => bail!(
+                    "this upgrade file is not signed by DiscoveryOS, so it was not installed and nothing was changed ({e}). Get the upgrade with discovery upgrade (from GitHub), or put the release's SHA256SUMS and SHA256SUMS.minisig next to the file and try again"
+                ),
+            }
+        }
         let mut argv = vec!["bash", util::path_str(&script)];
         argv.extend(pass.iter().map(|s| s.as_str()));
         Ok(child_code(util::run_tty(&argv, &[])?))
@@ -4883,7 +4948,12 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool) -> Result
     }
     if code == 0 && remove_after && !pass.iter().any(|a| a == "--dry-run" || a == "--keep") {
         match std::fs::remove_file(file) {
-            Ok(()) => println!("\nThe downloaded file was removed (it is no longer needed)."),
+            Ok(()) => {
+                for l in &lists_beside {
+                    let _ = std::fs::remove_file(l);
+                }
+                println!("\nThe downloaded file was removed (it is no longer needed).")
+            }
             Err(e) => println!("\nThe downloaded file could not be removed ({e}); delete it by hand: {}", file.display()),
         }
     }
@@ -4934,7 +5004,7 @@ fn app_open(rest: &[String]) -> Result<u8> {
     if let (true, Ok(home)) = (perms::valid_id(&id), home_dir()) {
         let root = Path::new("/");
         let graphical = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
-        let run_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let run_dir = util::runtime_dir();
         // Opened twice quickly: one window, the second waits for its answers.
         let lock = util::Lock::take_wait(&run_dir.join(format!("discovery-ask-{id}.lock")), 600).ok();
         if graphical && perms::questions(root, &home, &id).is_some() {
@@ -5372,7 +5442,7 @@ fn dictate() -> Result<u8> {
     }
     // One press at a time: with hold-to-talk, the release can come while
     // the press is still starting Handy, and must then wait for it.
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let runtime = util::runtime_dir();
     let _lock = Lock::take_wait(&runtime.join("discovery-dictate.lock"), 20).ok();
     if handy_listening() {
         let st = std::process::Command::new(handy).arg("--toggle-transcription").stdin(std::process::Stdio::null()).status()?;

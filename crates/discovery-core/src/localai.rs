@@ -500,7 +500,7 @@ pub fn file_text(p: &Path) -> Option<String> {
         "docx" | "odt" | "doc" | "rtf" | "xlsx" | "ods" | "pptx" | "odp" => {
             let office = ["soffice", "libreoffice", "collabora-office"].into_iter().find(|o| util::have(o))?;
             let to = if matches!(ext.as_str(), "xlsx" | "ods") { "csv" } else { "txt:Text" };
-            let tmp = std::env::temp_dir().join(format!("discovery-localai-read-{}-{}", std::process::id(), util::now_unix()));
+            let tmp = util::runtime_dir().join(format!("discovery-localai-read-{}-{}", std::process::id(), util::now_unix()));
             fs::create_dir_all(&tmp).ok()?;
             let ok = Command::new(office).args(["--headless", "--convert-to", to, "--outdir"]).arg(&tmp).arg(p).stdout(Stdio::null()).stderr(Stdio::null()).status().ok()?.success();
             let out = fs::read_dir(&tmp).ok()?.flatten().next().map(|e| e.path());
@@ -1283,7 +1283,7 @@ impl IfBlank for String {
 /// Headers (and so a key) go to curl on standard input, never on its command
 /// line. Stopping kills curl at once, even mid-line.
 pub fn stream_lines(url: &str, headers: &[String], body: &Value, stop: &AtomicBool, each: &mut dyn FnMut(&str)) -> std::result::Result<i32, String> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
+    let dir = util::runtime_dir();
     let file = dir.join(format!("{}.json", new_id("discovery-localai-")));
     {
         use std::os::unix::fs::OpenOptionsExt;

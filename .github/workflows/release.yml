@@ -110,6 +110,24 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Sign the list inside the upgrade file
+        # So a downloaded upgrade file can be checked on its own, offline
+        # (5.84). Without the key it goes unsigned inside, and computers check
+        # it against the release's signed SHA256SUMS instead.
+        env:
+          SIGNING_KEY: ${{ secrets.DISCOVERY_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "No DiscoveryOS signing key is stored on GitHub: the upgrade file is not signed inside."
+            exit 0
+          fi
+          sudo apt-get install -y -q minisign python3-cryptography >/dev/null
+          key="$RUNNER_TEMP/discovery-os.key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$key")
+          bash tools/sign-upgrade.sh "$key" dist/discovery-upgrade-build*.tar.gz
+          rm -f "$key"
       - name: Sums and release notes
         run: |
           set -euo pipefail

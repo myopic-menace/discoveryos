@@ -255,17 +255,29 @@ pub const CARRIES_ON: &str = "the rest downloads by itself";
 /// A stopped download counts as having got further when it grew by this much.
 const DOWNLOAD_PROGRESS: u64 = 1 << 20;
 
-/// Give a folder and what is in it to the person.
-fn give(path: &Path, user: &str) {
-    let _ = util::run(&["chown", "-R", &format!("{user}:{user}"), util::path_str(path)]);
+/// The person's user and group numbers.
+fn ids_of(user: &str) -> Result<(u32, u32)> {
+    let o = util::run(&["getent", "passwd", user])?;
+    let f: Vec<&str> = o.out.trim().split(':').collect();
+    match (f.get(2).and_then(|x| x.parse().ok()), f.get(3).and_then(|x| x.parse().ok())) {
+        (Some(u), Some(g)) if o.code == 0 => Ok((u, g)),
+        _ => Err(format!("the account '{user}' was not found").into()),
+    }
+}
+
+/// Work in the person's home folder with their rights (5.84; until then it
+/// was done as root and handed over afterwards with chown, which a link the
+/// person left on the way could turn on a system file). What is made
+/// belongs to them by itself.
+fn as_person<T>(user: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    let (uid, gid) = ids_of(user)?;
+    let _as = util::AsUser::enter(uid, gid)?;
+    f()
 }
 
 fn kiwix_folder(q: &Queue) -> Result<PathBuf> {
     let dir = home_of(&q.user)?.join(KIWIX_DIR);
-    if !dir.is_dir() {
-        std::fs::create_dir_all(&dir)?;
-        give(&dir, &q.user);
-    }
+    as_person(&q.user, || Ok(std::fs::create_dir_all(&dir)?))?;
     // The Kiwix app may open the files kept there.
     let _ = util::run(&["flatpak", "override", "--system", "--filesystem=~/Kiwix", "org.kiwix.desktop"]);
     Ok(dir)
@@ -275,13 +287,18 @@ fn kiwix_folder(q: &Queue) -> Result<PathBuf> {
 fn zim(what: &str, q: &Queue) -> Result<()> {
     let Some((dir, prefix)) = what.split_once('/') else { return Err(format!("odd offline copy name '{what}'").into()) };
     let folder = kiwix_folder(q)?;
+    let (uid, gid) = ids_of(&q.user)?;
+    let as_owner = || util::AsUser::enter(uid, gid);
+    let _as = as_owner()?;
     let have = std::fs::read_dir(&folder)
         .map(|rd| rd.filter_map(|e| e.ok()).any(|e| latest_zim(&format!("href=\"{}\"", e.file_name().to_string_lossy()), prefix).is_some()))
         .unwrap_or(false);
     if have {
         return Ok(());
     }
+    drop(_as);
     let listing = util::run_ok(&["curl", "-fsSL", "--max-time", "60", &format!("{KIWIX_SITE}/{dir}/")]).ctx("the list of offline copies could not be read")?;
+    let _as = as_owner()?;
     let here: Vec<(String, u64)> = std::fs::read_dir(&folder)
         .map(|rd| rd.flatten().map(|e| (e.file_name().to_string_lossy().to_string(), e.metadata().map(|m| m.len()).unwrap_or(0))).collect())
         .unwrap_or_default();
@@ -297,9 +314,14 @@ fn zim(what: &str, q: &Queue) -> Result<()> {
             }
         }
     }
+    let part_size = || -> u64 {
+        let Ok(_as) = as_owner() else { return 0 };
+        std::fs::symlink_metadata(&part).map(|m| if m.is_file() { m.len() } else { 0 }).unwrap_or(0)
+    };
+    drop(_as);
     // Some copies are over 100 GB: never fill the drive (updates need room too).
     if let Some(size) = remote_size(&url) {
-        let have_part = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        let have_part = part_size();
         let free = util::free_bytes(&folder).unwrap_or(u64::MAX);
         let need = size.saturating_sub(have_part) + ZIM_KEEP_FREE;
         if free < need {
@@ -318,11 +340,14 @@ fn zim(what: &str, q: &Queue) -> Result<()> {
     let total = remote_size(&url);
     let done = folder.join(&file);
     // All of it is here already (stopped just before it was given its name).
-    let whole = total.is_some_and(|t| t > 0 && std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0) == t);
+    let whole = total.is_some_and(|t| t > 0 && part_size() == t);
     if !whole {
         let mut said = String::new();
+        // curl writes as the person too, so a link can't lead it anywhere of root's.
+        let argv = util::as_user_argv(uid, gid, &["curl", "-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "300", "-C", "-", "-o", util::path_str(&part), &url]);
+        let argv: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
         let code = util::download_carrying_on(&part, 20, false, || {
-            let (code, err) = download_watched(&["curl", "-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "300", "-C", "-", "-o", util::path_str(&part), &url], &part, total)?;
+            let (code, err) = download_watched(&argv, &part, total)?;
             said = err;
             Ok(code)
         })?;
@@ -330,8 +355,11 @@ fn zim(what: &str, q: &Queue) -> Result<()> {
             return Err(format!("{file} could not be downloaded: 'curl' failed (exit {code}): {said}").into());
         }
     }
+    let _as = as_owner()?;
+    if !std::fs::symlink_metadata(&part).map(|m| m.is_file()).unwrap_or(false) {
+        return Err(format!("{} is not a plain file; left as it is", part.display()).into());
+    }
     finish_download(&part, &done)?;
-    give(&done, &q.user);
     Ok(())
 }
 
@@ -419,7 +447,13 @@ fn claude_code(q: &Queue) -> Result<()> {
     // Make sure terminals find it (Discovery's own terminal settings do this
     // too since build 5.5). Only ever added to, never rewritten.
     let rc = home.join(".bashrc");
-    let text = match std::fs::read(&rc) {
+    let user = q.user.clone();
+    as_person(&user, || claude_path_line(&rc))
+}
+
+/// Make sure terminals find Claude Code: one line added to .bashrc, as the person.
+fn claude_path_line(rc: &Path) -> Result<()> {
+    let text = match std::fs::read(rc) {
         Ok(b) => String::from_utf8_lossy(&b).to_string(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(_) => return Ok(()),
@@ -427,9 +461,8 @@ fn claude_code(q: &Queue) -> Result<()> {
     if !text.contains(".local/bin") {
         use std::io::Write;
         let line = "\n# Added by DiscoveryOS for Claude Code\ncase \":$PATH:\" in *\":$HOME/.local/bin:\"*) ;; *) export PATH=\"$HOME/.local/bin:$PATH\" ;; esac\n";
-        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&rc)?;
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(rc)?;
         f.write_all(line.as_bytes())?;
-        give(&rc, &q.user);
     }
     Ok(())
 }
@@ -579,8 +612,7 @@ fn handy(q: &Queue) -> Result<()> {
     }
     if !q.user.is_empty() {
         let home = home_of(&q.user)?;
-        dictation_shortcut(&home)?;
-        give(&home.join(".config/cosmic/com.system76.CosmicSettings.Shortcuts"), &q.user);
+        as_person(&q.user, || dictation_shortcut(&home))?;
     }
     Ok(())
 }
@@ -666,21 +698,21 @@ fn accessibility(what: &str, q: &Queue) -> Result<()> {
     }
     let home = home_of(&q.user)?;
     let cosmic = |id: &str, key: &str, value: &str| -> Result<()> {
-        let dir = home.join(".config/cosmic").join(id).join("v1");
-        std::fs::create_dir_all(&dir)?;
-        util::write_atomic(&dir.join(key), value.as_bytes(), 0o644)?;
-        give(&home.join(".config/cosmic").join(id), &q.user);
-        Ok(())
+        as_person(&q.user, || {
+            let dir = home.join(".config/cosmic").join(id).join("v1");
+            std::fs::create_dir_all(&dir)?;
+            util::write_atomic(&dir.join(key), value.as_bytes(), 0o644)
+        })
     };
     match what {
         // Orca from sign-in on. Taking the file away (or Orca's own setting) stops it.
         "reader" => {
             let dir = home.join(".config/autostart");
-            std::fs::create_dir_all(&dir)?;
             let entry = "[Desktop Entry]\nType=Application\nName=Screen reader\nComment=Orca, started at sign-in (chosen when installing DiscoveryOS)\nExec=orca --replace\nNoDisplay=true\nX-GNOME-AutoRestart=true\n";
-            util::write_atomic(&dir.join("discovery-screen-reader.desktop"), entry.as_bytes(), 0o644)?;
-            give(&dir, &q.user);
-            Ok(())
+            as_person(&q.user, || {
+                std::fs::create_dir_all(&dir)?;
+                util::write_atomic(&dir.join("discovery-screen-reader.desktop"), entry.as_bytes(), 0o644)
+            })
         }
         // COSMIC's magnifier, on from sign-in; the rest as COSMIC has it.
         "zoom" => cosmic(

@@ -692,6 +692,72 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-584">What's new in build 5.84</h2>
+<p><strong>Eight safety fixes</strong> found in a careful read of the
+code. Nothing looks different; a few things that could have been misused
+now can't be.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works now</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Upgrade files must be signed</strong></td>
+<td>An upgrade file in Downloads (or one named with
+<code>discovery upgrade FILE</code>, or offered by <strong>Upgrade
+now</strong>) runs only once it is known to come from DiscoveryOS: by
+the signature inside it (new builds carry one), else by the release's
+signed <code>SHA256SUMS</code> and <code>SHA256SUMS.minisig</code> lying
+next to it, else by that list fetched from GitHub. Anything else is
+refused and nothing changes (<a
+href="#65-moving-an-installed-computer-to-a-newer-build">6.5</a>)</td>
+</tr>
+<tr class="even">
+<td><strong>Offline library updates</strong></td>
+<td>Newer editions are downloaded and swapped in with the rights of
+whoever owns the folder, never as the administrator, so a link left in
+the folder can't lead them into system files</td>
+</tr>
+<tr class="odd">
+<td><strong>App permissions stay put</strong></td>
+<td>If the saved answers can't be read, the last good copy is used;
+without one, nothing changes and every app keeps its limits. They used
+to fall back to "allow everything"</td>
+</tr>
+<tr class="even">
+<td><strong>Android shared folders</strong></td>
+<td>Each folder on the way is opened without following links, and the
+folder is mounted from what was opened, so swapping a folder for a link
+at the last moment can't share anything else</td>
+</tr>
+<tr class="odd">
+<td><strong>Local tool services</strong></td>
+<td>Local AI's file and library helpers answer at most 32 callers at
+once</td>
+</tr>
+<tr class="even">
+<td><strong>Drive check, home folder</strong></td>
+<td>The installer reads other systems' names only from inside those
+systems, and only a little of each file. Set-up's changes in your home
+folder (Kiwix, shortcuts, accessibility, Claude Code's line in .bashrc)
+and <code>discovery restore</code> work with your own rights</td>
+</tr>
+<tr class="odd">
+<td><strong>Private scratch files</strong></td>
+<td>Locks and scratch files go in your own runtime folder, never the
+shared <code>/tmp</code></td>
+</tr>
+<tr class="even">
+<td><strong>Backup drive keys</strong></td>
+<td>A remembered drive password whose key stopped working is replaced in
+its own slot, instead of adding a new key slot each time (a drive has
+only 8 to 32)</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-583">What's new in build 5.83</h2>
 <p><strong>Local AI is its own app now</strong>, one simple chat window
 much like Claude's, instead of the Open WebUI page in the browser (<a
@@ -2735,7 +2801,9 @@ nothing changes</td>
 <tr class="odd">
 <td><strong>The upgrade file still works</strong></td>
 <td>A <code>discovery-upgrade-build….tar.gz</code> in Downloads is used
-as before, when GitHub can't be reached or the file is the newer build.
+as before, when GitHub can't be reached or the file is the newer build
+(from 5.84 only when it is signed, see <a
+href="#65-moving-an-installed-computer-to-a-newer-build">6.5</a>).
 <code>discovery upgrade --check</code> only looks; <code>--online</code>
 and <code>--offline</code> pick one source</td>
 </tr>
@@ -5719,13 +5787,20 @@ Releases page) into <strong>Downloads</strong>.</li>
 class="sourceCode bash"><code class="sourceCode bash"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="ex">discovery</span> upgrade</span></code></pre></div>
 From 5.37 it uses the file when GitHub can't be reached or the file is
 the same build or newer; <code>discovery upgrade --offline</code> always
-uses the file. It finds the newest upgrade file in Downloads, checks it
-isn't damaged, explains what it will do and asks before changing
-anything (that "Continue? [Y/n]" is the only question). From 5.6 a
-progress screen shows each step and a percentage; the full details go to
-<code>~/.local/state/discovery/upgrade.log</code>. It prepares the new
-build as a new system version, keeps the one you run now to go back to,
-and deletes the download when it's done.
+uses the file. From 5.84 the file must be signed by DiscoveryOS before
+anything in it runs: release builds carry a signature inside (from
+5.84), and older release files are checked against that release's signed
+<code>SHA256SUMS</code> and <code>SHA256SUMS.minisig</code>, read from
+next to the file in Downloads or fetched from GitHub. An unsigned file
+is refused. A file you built yourself goes in with
+<code>discovery upgrade --unsigned FILE</code>, after you type
+<code>install</code>. It finds the newest upgrade file in Downloads,
+checks it isn't damaged, explains what it will do and asks before
+changing anything (that "Continue? [Y/n]" is the only question). From
+5.6 a progress screen shows each step and a percentage; the full details
+go to <code>~/.local/state/discovery/upgrade.log</code>. It prepares the
+new build as a new system version, keeps the one you run now to go back
+to, and deletes the download when it's done.
 <code>discovery upgrade --dry-run</code> shows what it would do;
 <code>discovery upgrade FILE</code> uses a file somewhere else.</li>
 <li>Restart.</li>

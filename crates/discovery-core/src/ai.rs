@@ -612,10 +612,38 @@ pub fn serve(home: &Path, port: u16, token: &str) -> Result<()> {
         // The guard is rebuilt per request so that changed settings apply without a restart.
         let g = Guard::new(&Settings::for_user(home), home);
         let (home, token) = (home.to_path_buf(), token.to_string());
-        // If no thread can be had, this caller is dropped; the service goes on.
-        let _ = std::thread::Builder::new().spawn(move || serve_one(stream, &g, &home, &token));
+        spawn_limited(stream, move |stream| serve_one(stream, &g, &home, &token));
     }
     Ok(())
+}
+
+/// Callers answered at once by the local tool services, all together.
+const MAX_AT_ONCE: usize = 32;
+static AT_ONCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Answer one caller on a thread of its own, unless MAX_AT_ONCE callers are
+/// being answered already (5.84): then this one is dropped, so a program
+/// that opens connections without end can't use up the memory before any
+/// token is checked. If no thread can be had, the caller is dropped too.
+pub fn spawn_limited(stream: TcpStream, f: impl FnOnce(TcpStream) + Send + 'static) {
+    use std::sync::atomic::Ordering;
+    if AT_ONCE.fetch_add(1, Ordering::SeqCst) >= MAX_AT_ONCE {
+        AT_ONCE.fetch_sub(1, Ordering::SeqCst);
+        return;
+    }
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            AT_ONCE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let r = std::thread::Builder::new().spawn(move || {
+        let _done = Done;
+        f(stream)
+    });
+    if r.is_err() {
+        AT_ONCE.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// A long random token, from the kernel.

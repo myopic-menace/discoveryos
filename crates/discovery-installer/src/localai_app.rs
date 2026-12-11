@@ -1495,7 +1495,7 @@ async fn export_project(h: PathBuf, p: Project) -> Option<String> {
 }
 
 fn runtime_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir)
+    discovery_core::util::runtime_dir()
 }
 
 fn raise_file() -> PathBuf {

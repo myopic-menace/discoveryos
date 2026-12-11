@@ -29,6 +29,8 @@ printf '#!/bin/bash\necho "UPGRADE RAN $*" >> "%s/ran.log"\n' "$T" > "$T/u/disco
 (cd "$T/u/discovery-upgrade-build$V" && sha256sum upgrade.sh > SHA256SUMS)
 tar -czf "$T/www/$name" -C "$T/u" "discovery-upgrade-build$V"
 (cd "$T/www" && sha256sum "$name" > SHA256SUMS)
+# The same upgrade with the list inside it signed, as release builds make it from 5.84.
+cp -r "$T/u" "$T/inner"
 
 # A throwaway key, and minisign-format signatures made with it.
 python3 -I - "$T" "$V" <<'PY'
@@ -51,7 +53,17 @@ sums = open(f"{t}/www/SHA256SUMS", "rb").read()
 open(f"{t}/sig-good", "w").write(sign(good, sums, f"DiscoveryOS {v}"))
 open(f"{t}/sig-other-key", "w").write(sign(other, sums, f"DiscoveryOS {v}"))
 open(f"{t}/sig-other-build", "w").write(sign(good, sums, "DiscoveryOS 1.0"))
+inner = f"{t}/inner/discovery-upgrade-build{v}/SHA256SUMS"
+data = open(inner, "rb").read()
+open(f"{t}/inner-good", "w").write(sign(good, data, f"DiscoveryOS {v} upgrade"))
+open(f"{t}/inner-other-key", "w").write(sign(other, data, f"DiscoveryOS {v} upgrade"))
+open(f"{t}/inner-release-comment", "w").write(sign(good, data, f"DiscoveryOS {v}"))
 PY
+inner() { # $1: which inner signature; $2: where the file goes
+    cp "$T/$1" "$T/inner/discovery-upgrade-build$V/SHA256SUMS.minisig"
+    tar -czf "$2" -C "$T/inner" "discovery-upgrade-build$V"
+}
+mkdir -p "$T/www/rel/v$V"
 
 port=$((20000 + RANDOM % 20000))
 (cd "$T/www" && exec python3 -m http.server "$port" --bind 127.0.0.1) >/dev/null 2>&1 &
@@ -63,7 +75,7 @@ api() { # $1: with signature (1/0)
     printf '{"tag_name":"v%s","html_url":"x","assets":[{"name":"SHA256SUMS","browser_download_url":"http://127.0.0.1:%s/SHA256SUMS","size":100},{"name":"%s","browser_download_url":"http://127.0.0.1:%s/%s","size":%s}%s]}' \
         "$V" "$port" "$name" "$port" "$name" "$(stat -c %s "$T/www/$name")" "$sig" > "$T/www/latest"
 }
-export HOME="$T/home" DISCOVERY_RELEASES_URL="http://127.0.0.1:$port/latest" DISCOVERY_TEST_PUBKEY="$T/test.pub"
+export HOME="$T/home" DISCOVERY_RELEASES_URL="http://127.0.0.1:$port/latest" DISCOVERY_TEST_PUBKEY="$T/test.pub" DISCOVERY_RELEASE_FILES_URL="http://127.0.0.1:9/none"
 run() { : > "$T/ran.log"; if "$BIN" upgrade "$@" > "$T/out.log" 2>&1; then r=0; else r=1; fi; }
 
 echo "1. A signed release is downloaded, checked and installed"
@@ -98,13 +110,65 @@ run --online --yes
 check "it stops" '[ "$r" = 1 ] && grep -q "does not match the signed list" "$T/out.log" && [ ! -s "$T/ran.log" ]'
 cp "$T/good.tar.gz" "$T/www/$name"
 
-echo "6. GitHub cannot be reached: the file in Downloads is used"
-cp "$T/www/$name" "$T/home/Downloads/"
+echo "6. GitHub cannot be reached: the file in Downloads is used, checked by the signed list next to it"
+cp "$T/www/$name" "$T/www/SHA256SUMS" "$T/home/Downloads/"
+cp "$T/sig-good" "$T/home/Downloads/SHA256SUMS.minisig"
 DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" run --yes
-check "it says so and uses the file" 'grep -q "Using the upgrade file in your Downloads" "$T/out.log" && grep -q "UPGRADE RAN --yes" "$T/ran.log"'
-check "and removes it afterwards" '[ -z "$(ls "$T/home/Downloads")" ]'
+check "it says so and uses the file" 'grep -q "Using the upgrade file in your Downloads" "$T/out.log" && grep -q "Signed by DiscoveryOS" "$T/out.log" && grep -q "UPGRADE RAN --yes" "$T/ran.log"'
+check "and removes it and the lists afterwards" '[ -z "$(ls "$T/home/Downloads")" ]'
 DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" run --online
 check "--online alone stops with a plain message" '[ "$r" = 1 ] && grep -q "could not be reached" "$T/out.log"'
+
+echo "6b. Refused: a file in Downloads with no signature anywhere"
+cp "$T/www/$name" "$T/home/Downloads/"
+DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" run --yes
+check "it stops with a plain message" '[ "$r" = 1 ] && grep -q "not signed by DiscoveryOS" "$T/out.log"'
+check "nothing ran and the file is kept" '[ ! -s "$T/ran.log" ] && [ -f "$T/home/Downloads/$name" ]'
+: > "$T/ran.log"
+if "$BIN" upgrade "$T/home/Downloads/$name" --yes > "$T/out.log" 2>&1; then r=0; else r=1; fi
+check "named by hand (as Ground Control does) it is refused too" '[ "$r" = 1 ] && [ ! -s "$T/ran.log" ]'
+cp "$T/sig-other-key" "$T/home/Downloads/SHA256SUMS.minisig"; cp "$T/www/SHA256SUMS" "$T/home/Downloads/"
+DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" run --yes
+check "a list next to it signed with another key is refused" '[ "$r" = 1 ] && grep -q "not signed with the DiscoveryOS key" "$T/out.log" && [ ! -s "$T/ran.log" ]'
+rm -f "$T/home/Downloads/SHA256SUMS"*
+
+echo "6c. --unsigned: only after typing install"
+: > "$T/ran.log"; echo no | "$BIN" upgrade --offline --unsigned --yes > "$T/out.log" 2>&1 || true
+check "any other answer stops, nothing changed" 'grep -q "Type install" "$T/out.log" && [ ! -s "$T/ran.log" ] && [ -f "$T/home/Downloads/$name" ]'
+: > "$T/ran.log"; echo install | "$BIN" upgrade --offline --unsigned --yes > "$T/out.log" 2>&1 || true
+check "install goes ahead" 'grep -q "UPGRADE RAN --yes" "$T/ran.log" && ! grep -q "unsigned" "$T/ran.log"'
+
+echo "6d. The signed list is fetched from the release on GitHub"
+cp "$T/www/$name" "$T/home/Downloads/"
+cp "$T/www/SHA256SUMS" "$T/www/rel/v$V/"; cp "$T/sig-good" "$T/www/rel/v$V/SHA256SUMS.minisig"
+DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" DISCOVERY_RELEASE_FILES_URL="http://127.0.0.1:$port/rel" run --yes
+check "it is checked and installed" 'grep -q "Signed by DiscoveryOS" "$T/out.log" && grep -q "UPGRADE RAN --yes" "$T/ran.log"'
+cp "$T/www/$name" "$T/home/Downloads/"; printf 'x' >> "$T/home/Downloads/$name"
+DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" DISCOVERY_RELEASE_FILES_URL="http://127.0.0.1:$port/rel" run --yes
+check "a changed file is refused" '[ "$r" = 1 ] && [ ! -s "$T/ran.log" ]'
+rm -f "$T/home/Downloads/"*
+
+echo "6e. Signed inside: checked offline with nothing else"
+inner inner-good "$T/home/Downloads/$name"
+DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" run --yes
+check "it is checked and installed" 'grep -q "Signed by DiscoveryOS (build $V)" "$T/out.log" && grep -q "UPGRADE RAN --yes" "$T/ran.log"'
+inner inner-good "$T/home/Downloads/renamed (1).tar.gz"
+: > "$T/ran.log"
+if "$BIN" upgrade "$T/home/Downloads/renamed (1).tar.gz" --yes > "$T/out.log" 2>&1; then r=0; else r=1; fi
+check "even under another name" '[ "$r" = 0 ] && grep -q "UPGRADE RAN --yes" "$T/ran.log"'
+for bad in inner-other-key inner-release-comment; do
+    inner "$bad" "$T/home/Downloads/$name"
+    DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" run --yes
+    check "refused: $bad" '[ "$r" = 1 ] && [ ! -s "$T/ran.log" ]'
+done
+# A file slipped in beside the signed ones.
+cp "$T/inner-good" "$T/inner/discovery-upgrade-build$V/SHA256SUMS.minisig"
+echo extra > "$T/inner/discovery-upgrade-build$V/extra.sh"
+tar -czf "$T/home/Downloads/$name" -C "$T/inner" "discovery-upgrade-build$V"
+rm "$T/inner/discovery-upgrade-build$V/extra.sh"
+DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" run --yes
+check "refused: a file the signed list does not name" '[ "$r" = 1 ] && grep -q "extra.sh is not in its signed list" "$T/out.log" && [ ! -s "$T/ran.log" ]'
+rm -f "$T/home/Downloads/"*
 
 echo "7. A download that drops half-way carries on"
 # A pretend server that hangs up in the middle of the upgrade file each time

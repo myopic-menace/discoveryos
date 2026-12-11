@@ -13,7 +13,7 @@ use discovery_core::bail;
 use discovery_core::util::{self, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const MIB: u64 = 1 << 20;
 pub const GIB: u64 = 1 << 30;
@@ -991,6 +991,55 @@ pub fn os_release_name(text: &str) -> Option<String> {
     (!v.is_empty()).then(|| v.to_string())
 }
 
+/// The most of a file read from another system's partition.
+const PROBE_MAX: u64 = 64 * 1024;
+
+/// A small text file of the system mounted at `root`, read as that system
+/// would see it (5.84): a link inside it is followed within it, never out to
+/// this computer's own files (such as an endless /dev/zero), and only the
+/// first PROBE_MAX bytes of a plain file are read.
+pub fn read_within(root: &Path, rel: &str) -> Option<String> {
+    use std::io::Read;
+    let mut p = PathBuf::from(rel.trim_start_matches('/'));
+    for _ in 0..8 {
+        // Resolve the folders on the way lexically inside root, then the last name.
+        let mut clean = PathBuf::new();
+        for c in p.components() {
+            match c {
+                std::path::Component::ParentDir => {
+                    clean.pop();
+                }
+                std::path::Component::Normal(n) => clean.push(n),
+                _ => {}
+            }
+        }
+        let full = root.join(&clean);
+        // A folder on the way that is a link is not followed at all.
+        let mut at = root.to_path_buf();
+        for c in clean.parent().unwrap_or(Path::new("")).components() {
+            at.push(c);
+            if std::fs::symlink_metadata(&at).map(|m| !m.is_dir()).unwrap_or(true) {
+                return None;
+            }
+        }
+        let m = std::fs::symlink_metadata(&full).ok()?;
+        if m.file_type().is_symlink() {
+            let to = std::fs::read_link(&full).ok()?;
+            p = if to.is_absolute() { to.strip_prefix("/").ok()?.to_path_buf() } else { clean.parent().unwrap_or(Path::new("")).join(to) };
+            continue;
+        }
+        if !m.is_file() {
+            return None;
+        }
+        use std::os::unix::fs::OpenOptionsExt;
+        let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&full).ok()?;
+        let mut buf = Vec::new();
+        f.take(PROBE_MAX).read_to_end(&mut buf).ok()?;
+        return Some(String::from_utf8_lossy(&buf).to_string());
+    }
+    None
+}
+
 /// Which system is on a partition, looked at without changing anything.
 fn probe_os(node: &str, fstype: &str) -> String {
     if fstype == "ntfs" {
@@ -1004,9 +1053,9 @@ fn probe_os(node: &str, fstype: &str) -> String {
     }
     // Mount options that never write, not even to replay a journal.
     let opts = match fstype {
-        "ext4" | "ext3" => "ro,noload",
-        "btrfs" => "ro,rescue=nologreplay",
-        "xfs" => "ro,norecovery",
+        "ext4" | "ext3" => "ro,noload,nodev,nosuid,noexec",
+        "btrfs" => "ro,rescue=nologreplay,nodev,nosuid,noexec",
+        "xfs" => "ro,norecovery,nodev,nosuid,noexec",
         _ => return String::new(),
     };
     let dir = format!("/run/discovery-probe-{}", std::process::id());
@@ -1018,7 +1067,7 @@ fn probe_os(node: &str, fstype: &str) -> String {
         // Btrfs systems usually live in a subvolume such as "@" or "root".
         for sub in ["", "@/", "root/", "@rootfs/"] {
             for f in ["usr/lib/os-release", "etc/os-release"] {
-                if let Some(n) = util::read_opt(Path::new(&format!("{dir}/{sub}{f}"))).and_then(|t| os_release_name(&t)) {
+                if let Some(n) = read_within(Path::new(&format!("{dir}/{sub}")), f).and_then(|t| os_release_name(&t)) {
                     name = n;
                     break;
                 }
@@ -1048,7 +1097,7 @@ fn ostree_name(top: &Path) -> Option<String> {
     for os in osdirs.flatten() {
         let Ok(deps) = std::fs::read_dir(os.path().join("deploy")) else { continue };
         for dep in deps.flatten() {
-            if let Some(n) = util::read_opt(&dep.path().join("usr/lib/os-release")).and_then(|t| os_release_name(&t)) {
+            if let Some(n) = read_within(&dep.path(), "usr/lib/os-release").and_then(|t| os_release_name(&t)) {
                 return Some(n);
             }
         }
@@ -1120,6 +1169,36 @@ pub fn demo_disk(path: &str, size: u64, windows: bool) -> Disk {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn another_systems_files_are_read_within_it() {
+        use std::os::unix::fs::symlink;
+        let r = std::env::temp_dir().join(format!("discovery-within-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&r);
+        std::fs::create_dir_all(r.join("usr/lib")).unwrap();
+        std::fs::create_dir_all(r.join("etc")).unwrap();
+        std::fs::write(r.join("usr/lib/os-release"), "NAME=\"Fedora Linux\"\n").unwrap();
+        // Arch's own way: a relative link.
+        symlink("../usr/lib/os-release", r.join("etc/os-release")).unwrap();
+        assert_eq!(read_within(&r, "etc/os-release").and_then(|t| os_release_name(&t)).as_deref(), Some("Fedora Linux"));
+        // An absolute link means that system's own file, not this computer's.
+        std::fs::remove_file(r.join("etc/os-release")).unwrap();
+        symlink("/usr/lib/os-release", r.join("etc/os-release")).unwrap();
+        assert_eq!(read_within(&r, "etc/os-release").and_then(|t| os_release_name(&t)).as_deref(), Some("Fedora Linux"));
+        std::fs::remove_file(r.join("etc/os-release")).unwrap();
+        symlink("/dev/zero", r.join("etc/os-release")).unwrap();
+        assert!(read_within(&r, "etc/os-release").is_none());
+        // A folder on the way that is a link out is not followed.
+        std::fs::remove_dir_all(r.join("usr/lib")).unwrap();
+        symlink("/usr/lib", r.join("usr/lib")).unwrap();
+        assert!(read_within(&r, "usr/lib/os-release").is_none());
+        // A huge file: only the start is read.
+        std::fs::remove_file(r.join("usr/lib")).unwrap();
+        std::fs::create_dir_all(r.join("usr/lib")).unwrap();
+        std::fs::write(r.join("usr/lib/os-release"), "NAME=Big\n".repeat(100_000)).unwrap();
+        assert!(read_within(&r, "usr/lib/os-release").unwrap().len() as u64 <= PROBE_MAX);
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
     use super::*;
 
     fn windows_disk() -> Disk {

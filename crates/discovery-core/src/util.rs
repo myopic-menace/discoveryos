@@ -589,6 +589,90 @@ pub fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
+/// This account's own folder for short-lived files (locks, request bodies):
+/// XDG_RUNTIME_DIR, else /run/user/UID, when it is this account's and only
+/// it may enter; else ~/.local/state/discovery/run, made so. Never the shared
+/// /tmp, where another account could put a file of the same name first and
+/// hold the lock or read what is written (5.84).
+pub fn runtime_dir() -> PathBuf {
+    // SAFETY: geteuid has no preconditions.
+    let me = unsafe { libc::geteuid() };
+    let private = |d: &Path| fs::metadata(d).map(|m| m.is_dir() && m.uid() == me && m.mode() & 0o077 == 0).unwrap_or(false);
+    let mut tries: Vec<PathBuf> = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).into_iter().collect();
+    tries.push(PathBuf::from(format!("/run/user/{me}")));
+    if let Some(d) = tries.into_iter().find(|d| private(d)) {
+        return d;
+    }
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("/run/user/{me}")));
+    let d = home.join(".local/state/discovery/run");
+    let _ = fs::create_dir_all(&d);
+    let _ = fs::set_permissions(&d, fs::Permissions::from_mode(0o700));
+    d
+}
+
+/// Whose files a folder holds, for root working in it (5.84): its owner, or
+/// None when root must not work there at all (a folder of root's that others
+/// may write to, such as a shared scratch folder).
+pub fn folder_owner(dir: &Path) -> Option<(u32, u32)> {
+    let m = fs::metadata(dir).ok()?;
+    if m.uid() == 0 && m.mode() & 0o022 != 0 {
+        return None;
+    }
+    Some((m.uid(), m.gid()))
+}
+
+/// While this lives, this thread opens, creates, renames and removes files
+/// with the rights of another user (Linux's file-system user), so root
+/// working in a folder someone owns cannot be led by a link they left there
+/// into files only root may change (5.84). New files belong to that user.
+/// Programs started meanwhile run as root as usual: start them with
+/// `as_user_argv`. Does nothing unless running as root for another user.
+pub struct AsUser {
+    before: Option<(u32, u32)>,
+}
+
+impl AsUser {
+    /// Fails, changing nothing, if the rights could not be taken on.
+    pub fn enter(uid: u32, gid: u32) -> Result<AsUser> {
+        if !is_root() || uid == 0 {
+            return Ok(AsUser { before: None });
+        }
+        // SAFETY: setfsgid/setfsuid only change this thread's file-system ids.
+        // Each answers the earlier id; asking twice confirms the change took.
+        let (g0, u0) = unsafe { (libc::setfsgid(gid), libc::setfsuid(uid)) };
+        let (g1, u1) = unsafe { (libc::setfsgid(gid), libc::setfsuid(uid)) };
+        let guard = AsUser { before: Some((u0 as u32, g0 as u32)) };
+        if g1 as u32 != gid || u1 as u32 != uid {
+            drop(guard);
+            return Err(Error(format!("could not take on user {uid}'s file rights")));
+        }
+        Ok(guard)
+    }
+}
+
+impl Drop for AsUser {
+    fn drop(&mut self) {
+        if let Some((u, g)) = self.before {
+            // SAFETY: as in enter.
+            unsafe {
+                libc::setfsuid(u);
+                libc::setfsgid(g);
+            }
+        }
+    }
+}
+
+/// `argv` started as user `uid` (group `gid`, no other groups) when running
+/// as root, through setpriv; unchanged otherwise.
+pub fn as_user_argv(uid: u32, gid: u32, argv: &[&str]) -> Vec<String> {
+    let mut v = Vec::new();
+    if is_root() && uid != 0 {
+        v.extend(["setpriv".to_string(), format!("--reuid={uid}"), format!("--regid={gid}"), "--clear-groups".to_string(), "--".to_string()]);
+    }
+    v.extend(argv.iter().map(|s| s.to_string()));
+    v
+}
+
 pub fn is_mountpoint(path: &Path) -> bool {
     let (Ok(a), Some(parent)) = (fs::metadata(path), path.parent()) else { return false };
     match fs::metadata(parent) {

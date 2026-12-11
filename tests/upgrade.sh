@@ -76,7 +76,13 @@ check "nothing was prepared" '[ ! -d "$T/top/@sys/20261204.120000" ]'
 
 echo "3. The real thing, through 'discovery upgrade'"
 cp "$UPGRADE" "$T/home/Downloads/"
-"$DISCOVERY_BIN" upgrade --yes > "$T/run.log" 2>&1 || { cat "$T/run.log"; false; }
+# A file made here carries no DiscoveryOS signature (release builds sign it
+# on GitHub; tests/online-upgrade.sh rehearses that): refused, unless the
+# person says it is their own with --unsigned and types install (5.84).
+export DISCOVERY_RELEASE_FILES_URL="http://127.0.0.1:9/none" DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none"
+if "$DISCOVERY_BIN" upgrade --offline --yes > "$T/refused.log" 2>&1; then r=0; else r=1; fi
+check "an unsigned file is refused" '[ "$r" = 1 ] && grep -q "not signed by DiscoveryOS" "$T/refused.log" && [ ! -d "$T/top/@sys/20261204.120000" ]'
+echo install | "$DISCOVERY_BIN" upgrade --offline --unsigned --yes > "$T/run.log" 2>&1 || { cat "$T/run.log"; false; }
 N="$T/top/@sys/20261204.120000"
 check "a new version was prepared" '[ -x "$N/usr/bin/discovery" ]'
 check "it carries the new build with the build day" 'grep -q "\"version\": \"$B\", \"built\":" "$N/usr/share/discovery/release.json"'

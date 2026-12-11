@@ -116,48 +116,177 @@ pub fn account(root: &Path, user: &str) -> Option<(u32, u32, PathBuf)> {
     })
 }
 
+/// Where each shared folder is held while it is shared: root's own place,
+/// out of everyone else's reach.
+pub const STAGE: &str = "/run/discovery/android-shares";
+
+/// A folder opened by walking `rel` down from `base` one name at a time,
+/// never through a link (5.84). The person can rename and relink folders in
+/// their home at any moment, so a path checked a moment ago can lead
+/// somewhere else now; the opened folder cannot. `make`: create missing
+/// folders on the way (owned by `owner`).
+fn open_no_links(base: &Path, rel: &Path, make: Option<(u32, u32)>) -> Result<std::fs::File> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let c = std::ffi::CString::new(base.as_os_str().as_bytes()).map_err(|_| "bad path")?;
+    // SAFETY: c is a valid C string; the fd is owned by the File made from it.
+    let fd = unsafe { libc::open(c.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(format!("{} could not be opened: {}", base.display(), std::io::Error::last_os_error()).into());
+    }
+    let mut dir = unsafe { std::fs::File::from_raw_fd(fd) };
+    for comp in rel.components() {
+        let std::path::Component::Normal(name) = comp else {
+            return Err(format!("{} is not a plain path", rel.display()).into());
+        };
+        let n = std::ffi::CString::new(name.as_bytes()).map_err(|_| "bad path")?;
+        // SAFETY: dir is an open folder and n a valid C string.
+        let mut fd = unsafe { libc::openat(dir.as_raw_fd(), n.as_ptr(), flags) };
+        if fd < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+            if let Some((u, g)) = make {
+                // SAFETY: as above; mkdirat never follows a link in the last name.
+                unsafe {
+                    libc::mkdirat(dir.as_raw_fd(), n.as_ptr(), 0o755);
+                    fd = libc::openat(dir.as_raw_fd(), n.as_ptr(), flags);
+                    if fd >= 0 {
+                        libc::fchown(fd, u, g);
+                    }
+                }
+            }
+        }
+        if fd < 0 {
+            let e = std::io::Error::last_os_error();
+            let why = if matches!(e.raw_os_error(), Some(libc::ELOOP) | Some(libc::ENOTDIR)) { "is a link or not a folder".to_string() } else { e.to_string() };
+            return Err(format!("{} {why}, so it is not shared", base.join(rel).display()).into());
+        }
+        dir = unsafe { std::fs::File::from_raw_fd(fd) };
+    }
+    Ok(dir)
+}
+
+/// mount(2) by open folders: the kernel takes "/proc/self/fd/N" to the very
+/// folder that was opened, not to whatever its path names now.
+fn mount_fd(source: &str, target: &std::fs::File, flags: libc::c_ulong) -> Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let s = std::ffi::CString::new(source).map_err(|_| "bad path")?;
+    let t = std::ffi::CString::new(format!("/proc/self/fd/{}", target.as_raw_fd())).map_err(|_| "bad path")?;
+    // SAFETY: valid C strings; no file system type or data for a bind.
+    let r = unsafe { libc::mount(s.as_ptr(), t.as_ptr(), std::ptr::null(), flags, std::ptr::null()) };
+    if r != 0 {
+        return Err(format!("could not be mounted: {}", std::io::Error::last_os_error()).into());
+    }
+    Ok(())
+}
+
+fn fd_path(f: &std::fs::File) -> String {
+    use std::os::unix::io::AsRawFd;
+    format!("/proc/self/fd/{}", f.as_raw_fd())
+}
+
+fn umount_path(p: &str) -> bool {
+    let Ok(c) = std::ffi::CString::new(p) else { return false };
+    // SAFETY: valid C string.
+    unsafe { libc::umount2(c.as_ptr(), 0) == 0 || libc::umount2(c.as_ptr(), libc::MNT_DETACH) == 0 }
+}
+
+/// Root's holding place for one share: STAGE/<uid>-<name>.
+fn stage_for(uid: u32, path: &Path) -> PathBuf {
+    Path::new(STAGE).join(format!("{uid}-{}", name_in_android(path)))
+}
+
 /// Mount one shared folder into Android (needs root and bindfs).
+///
+/// Every folder on the way, in the shared folder's path and in Android's
+/// storage, is opened one name at a time and never through a link, and the
+/// mounts are made by those open folders (5.84): a folder swapped for a link
+/// between the check and the mount can't bring another place into Android,
+/// nor put the folder over a system folder. bindfs itself only ever sees
+/// root's own holding place.
 pub fn mount(sh: &Share) -> Result<()> {
     let Some((uid, gid, home)) = account(Path::new("/"), &sh.user) else {
         return Err(format!("there is no account called {}", sh.user).into());
     };
-    if !sh.path.is_dir() {
-        return Err(format!("{} is not there any more", sh.path.display()).into());
-    }
-    let store = storage(&home);
-    if !store.is_dir() {
-        return Err("Android hasn't been opened yet. Open it once, close it, then share the folder again.".into());
-    }
+    // The home's own place is the system's (only its owner's folders are not).
+    let home = std::fs::canonicalize(&home).unwrap_or(home);
+    check_folder(&home, &sh.path).map_err(util::Error)?;
+    let rel = sh.path.strip_prefix(&home).map_err(|_| "not in the home folder")?.to_path_buf();
+    let src = open_no_links(&home, &rel, None).map_err(|e| util::Error(format!("{}: {e}", sh.path.display())))?;
+    let store_rel = storage(&home).strip_prefix(&home).map(Path::to_path_buf).unwrap_or_default();
+    let store = match open_no_links(&home, &store_rel, None) {
+        Ok(f) => f,
+        Err(_) if !storage(&home).is_dir() => return Err("Android hasn't been opened yet. Open it once, close it, then share the folder again.".into()),
+        Err(e) => return Err(e),
+    };
     let t = target(&home, &sh.path);
     if util::is_mountpoint(&t) {
         return Ok(());
     }
-    let parent = store.join(SHARE_DIR);
-    for d in [&parent, &t] {
+    let tgt = open_no_links(&home, &store_rel.join(SHARE_DIR).join(name_in_android(&sh.path)), Some((MEDIA_RW, MEDIA_RW)))?;
+    drop(store);
+    // Root's holding place: the folder itself, then bindfs's view of it.
+    let stage = stage_for(uid, &sh.path);
+    let (held, view) = (stage.join("folder"), stage.join("view"));
+    for d in [Path::new(STAGE), &stage, &held, &view] {
         std::fs::create_dir_all(d)?;
-        let _ = util::run(&["chown", &format!("{MEDIA_RW}:{MEDIA_RW}"), util::path_str(d)]);
+        let _ = std::fs::set_permissions(d, std::os::unix::fs::PermissionsExt::from_mode(0o700));
     }
+    if util::is_mountpoint(&view) {
+        umount_path(util::path_str(&view));
+    }
+    if util::is_mountpoint(&held) {
+        umount_path(util::path_str(&held));
+    }
+    let held_f = std::fs::File::open(&held)?;
+    mount_fd(&fd_path(&src), &held_f, libc::MS_BIND)?;
     let force = format!("--force-user={MEDIA_RW}");
     let forceg = format!("--force-group={MEDIA_RW}");
     let cu = format!("--create-for-user={uid}");
     let cg = format!("--create-for-group={gid}");
-    util::run_ok(&["bindfs", &force, &forceg, &cu, &cg, "--chown-ignore", "--chgrp-ignore", "--chmod-ignore", "--perms=ug+rwX", util::path_str(&sh.path), util::path_str(&t)])
-        .map(|_| ())
-        .map_err(|e| util::Error(format!("{} could not be shared: {e}", sh.path.display())))
+    let fail = |e: String| {
+        umount_path(util::path_str(&view));
+        umount_path(util::path_str(&held));
+        util::Error(format!("{} could not be shared: {e}", sh.path.display()))
+    };
+    util::run_ok(&["bindfs", &force, &forceg, &cu, &cg, "--chown-ignore", "--chgrp-ignore", "--chmod-ignore", "--perms=ug+rwX", util::path_str(&held), util::path_str(&view)])
+        .map_err(|e| fail(e.0))?;
+    mount_fd(util::path_str(&view), &tgt, libc::MS_BIND).map_err(|e| fail(e.0))?;
+    Ok(())
 }
 
 /// Take one shared folder out of Android again. The real folder is untouched.
 pub fn unmount(sh: &Share) -> Result<()> {
-    let Some((_, _, home)) = account(Path::new("/"), &sh.user) else { return Ok(()) };
+    let Some((uid, _, home)) = account(Path::new("/"), &sh.user) else { return Ok(()) };
+    let home = std::fs::canonicalize(&home).unwrap_or(home);
     let t = target(&home, &sh.path);
-    if util::is_mountpoint(&t) {
-        let o = util::run(&["umount", util::path_str(&t)])?;
-        if o.code != 0 {
-            util::run_ok(&["umount", "-l", util::path_str(&t)])?;
+    let rel = t.strip_prefix(&home).map(Path::to_path_buf).unwrap_or_default();
+    // By the open folder, never through a link the person may have put on the way.
+    if let Ok(f) = open_no_links(&home, &rel, None) {
+        if util::is_mountpoint(&t) && !umount_path(&fd_path(&f)) {
+            return Err(format!("{} is in use and could not be taken out of Android", sh.path.display()).into());
+        }
+        drop(f);
+        // Only the empty mount point goes; anything Android left in it stays.
+        if let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) {
+            if let Ok(p) = open_no_links(&home, parent, None) {
+                use std::os::unix::ffi::OsStrExt;
+                use std::os::unix::io::AsRawFd;
+                if let Ok(n) = std::ffi::CString::new(name.as_bytes()) {
+                    // SAFETY: an open folder and a valid C string; removes only an empty folder.
+                    unsafe { libc::unlinkat(p.as_raw_fd(), n.as_ptr(), libc::AT_REMOVEDIR) };
+                }
+            }
         }
     }
-    // Only the empty mount point goes; anything Android left in it stays.
-    let _ = std::fs::remove_dir(&t);
+    let stage = stage_for(uid, &sh.path);
+    for d in [stage.join("view"), stage.join("folder")] {
+        if util::is_mountpoint(&d) {
+            umount_path(util::path_str(&d));
+        }
+    }
+    let _ = std::fs::remove_dir(stage.join("view"));
+    let _ = std::fs::remove_dir(stage.join("folder"));
+    let _ = std::fs::remove_dir(&stage);
     Ok(())
 }
 
@@ -597,6 +726,49 @@ mod round2_tests {
 
 #[cfg(test)]
 mod tests {
+    /// Sharing never follows a link the person swapped in (5.84). Needs root,
+    /// bindfs, /dev/fuse and a spare account whose home may be filled:
+    /// sudo DISCOVERY_TEST_USER=tester cargo test -- --ignored shares_never_follow_links
+    #[test]
+    #[ignore]
+    fn shares_never_follow_links() {
+        use std::fs;
+        use std::os::unix::fs::{symlink, MetadataExt};
+        let user = std::env::var("DISCOVERY_TEST_USER").unwrap();
+        let (uid, gid, home) = account(Path::new("/"), &user).unwrap();
+        let docs = home.join("ShareTest");
+        let st = storage(&home);
+        fs::create_dir_all(&docs).unwrap();
+        fs::create_dir_all(&st).unwrap();
+        fs::write(docs.join("note.txt"), "hello").unwrap();
+        crate::util::run_ok(&["chown", "-hR", &format!("{uid}:{gid}"), crate::util::path_str(&docs), crate::util::path_str(&home.join(".local"))]).unwrap();
+        let sh = Share { user: user.clone(), path: docs.clone() };
+        mount(&sh).unwrap();
+        let t = target(&home, &docs);
+        assert_eq!(fs::read_to_string(t.join("note.txt")).unwrap(), "hello");
+        assert_eq!(fs::metadata(t.join("note.txt")).unwrap().uid(), MEDIA_RW);
+        unmount(&sh).unwrap();
+        assert!(!crate::util::is_mountpoint(&t) && !t.exists());
+        // The shared folder swapped for a link to root's folder.
+        fs::rename(&docs, home.join("ShareTest.real")).unwrap();
+        symlink("/root", &docs).unwrap();
+        assert!(mount(&sh).is_err());
+        assert!(!crate::util::is_mountpoint(&t));
+        fs::remove_file(&docs).unwrap();
+        fs::rename(home.join("ShareTest.real"), &docs).unwrap();
+        // Android's Computer folder swapped for a link to a system folder.
+        let sysdir = std::env::temp_dir().join(format!("discovery-sys-{}", std::process::id()));
+        fs::create_dir_all(&sysdir).unwrap();
+        let _ = fs::remove_dir_all(st.join(SHARE_DIR));
+        symlink(&sysdir, st.join(SHARE_DIR)).unwrap();
+        assert!(mount(&sh).is_err());
+        assert!(fs::read_dir(&sysdir).unwrap().next().is_none(), "nothing was made or mounted in the system folder");
+        fs::remove_file(st.join(SHARE_DIR)).unwrap();
+        let _ = fs::remove_dir_all(&sysdir);
+        let _ = fs::remove_dir_all(&docs);
+        let _ = fs::remove_dir_all(home.join(".local/share/waydroid"));
+    }
+
     use super::*;
 
     #[test]

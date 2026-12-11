@@ -1,6 +1,17 @@
 {
-  "version": "5.83",
+  "version": "5.84",
   "history": [
+    {
+      "version": "5.84",
+      "date": "2026-12-11",
+      "changes": [
+        "Upgrade files must come from DiscoveryOS: a file in Downloads runs only when it is signed, by a signature inside it (new builds have one) or by its release's signed list next to it or on GitHub. Anything else is refused and nothing changes. A file you built yourself goes in with discovery upgrade --unsigned FILE, after you type install",
+        "Offline library updates are downloaded and swapped in with the folder owner's rights, never as the administrator",
+        "App permissions can no longer fall back to allowing everything: if the saved answers can't be read, the last good copy is used, and without one every app keeps its limits",
+        "Android shared folders are opened without following links, so a folder swapped at the last moment can't share anything else",
+        "Smaller safety fixes: Local AI's helpers answer at most 32 callers at once, the installer reads other systems' names only from inside them, set-up and discovery restore work in your home folder with your own rights, scratch files stay out of the shared /tmp, and a backup drive's remembered password no longer adds a new key slot each time it is renewed"
+      ]
+    },
     {
       "version": "5.83",
       "date": "2026-12-11",

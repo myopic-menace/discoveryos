@@ -336,7 +336,7 @@ pub fn save_file(ctx: &Ctx, name: &str, content: &str) -> std::result::Result<(S
         let office = ["soffice", "libreoffice", "collabora-office", "coolkit"].into_iter().find(|p| util::have(p));
         let stem = target.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
         let (src_ext, src) = if matches!(ext.as_str(), "xlsx" | "ods") { ("csv", content.to_string()) } else { ("html", wrap_html(&stem, content)) };
-        let tmp = std::env::temp_dir().join(format!("discovery-localai-{}-{}", std::process::id(), util::now_unix()));
+        let tmp = util::runtime_dir().join(format!("discovery-localai-{}-{}", std::process::id(), util::now_unix()));
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
         let src_path = tmp.join(format!("{stem}.{src_ext}"));
         std::fs::write(&src_path, src).map_err(|e| e.to_string())?;

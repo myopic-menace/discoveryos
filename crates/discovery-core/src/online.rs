@@ -170,15 +170,19 @@ fn fetch_watched(url: &str, dest: &Path, total: u64) -> Result<()> {
     Ok(())
 }
 
+/// The public key builds are checked with.
+fn key_file() -> String {
+    // Test builds only: a stand-in key for the rehearsals in tests/online-upgrade.sh.
+    #[cfg(debug_assertions)]
+    return std::env::var("DISCOVERY_TEST_PUBKEY").unwrap_or_else(|_| PUBKEY_FILE.to_string());
+    #[cfg(not(debug_assertions))]
+    PUBKEY_FILE.to_string()
+}
+
 /// Download release `l` into folder `work`, check its signature and
 /// checksum, and give the place of the checked upgrade file.
 pub fn download_checked(l: &Latest, work: &Path) -> Result<std::path::PathBuf> {
-    // Test builds only: a stand-in key for the rehearsal in tests/online-upgrade.sh.
-    #[cfg(debug_assertions)]
-    let key_file = std::env::var("DISCOVERY_TEST_PUBKEY").unwrap_or_else(|_| PUBKEY_FILE.to_string());
-    #[cfg(not(debug_assertions))]
-    let key_file = PUBKEY_FILE.to_string();
-    let pubkey = std::fs::read_to_string(&key_file).map_err(|_| {
+    let pubkey = std::fs::read_to_string(key_file()).map_err(|_| {
         "this computer has no DiscoveryOS signing key yet, so it cannot check builds from GitHub. Download the upgrade file instead and run discovery upgrade again"
     })?;
     if l.sig_url.is_empty() {
@@ -217,6 +221,136 @@ pub fn download_checked(l: &Latest, work: &Path) -> Result<std::path::PathBuf> {
         println!("Signature and checksum are good.\n");
     }
     Ok(file)
+}
+
+// ------------------------------------------------- downloaded upgrade files
+
+/// The trusted comment of the signature a release build puts inside its
+/// upgrade file (5.84): it signs the file's own SHA256SUMS, so the file can
+/// be checked with nothing else, offline.
+pub fn inside_comment(version: &str) -> String {
+    format!("DiscoveryOS {version} upgrade")
+}
+
+/// How a downloaded upgrade file was found to come from DiscoveryOS.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Signed {
+    /// A signature inside the file (release builds from 5.84 on).
+    Inside(String),
+    /// The release's signed SHA256SUMS lying next to the file; these lists
+    /// can go once the file is installed.
+    Beside(String, Vec<std::path::PathBuf>),
+    /// The release's signed SHA256SUMS, fetched from GitHub.
+    FromGitHub(String),
+}
+
+impl Signed {
+    pub fn version(&self) -> &str {
+        match self {
+            Signed::Inside(v) | Signed::Beside(v, _) | Signed::FromGitHub(v) => v,
+        }
+    }
+}
+
+fn files_url(version: &str) -> String {
+    match std::env::var("DISCOVERY_RELEASE_FILES_URL") {
+        Ok(u) => format!("{}/v{version}", u.trim_end_matches('/')),
+        Err(_) => format!("https://github.com/{REPO}/releases/download/v{version}"),
+    }
+}
+
+fn sha256(p: &Path) -> Result<String> {
+    let o = util::run_ok(&["sha256sum", "--", util::path_str(p)])?;
+    o.split_whitespace().next().map(|s| s.to_ascii_lowercase()).ok_or_else(|| "sha256sum gave no answer".into())
+}
+
+/// Check the signature inside an unpacked upgrade folder `dir`: its
+/// SHA256SUMS must be signed with the DiscoveryOS key, name upgrade.sh, and
+/// cover every other file in the folder (only plain files, no links).
+pub fn check_inside(dir: &Path, pubkey: &str) -> Result<String> {
+    use minisign_verify::{PublicKey, Signature};
+    let sig = std::fs::read_to_string(dir.join("SHA256SUMS.minisig")).map_err(|_| "it carries no signature inside")?;
+    let sums = std::fs::read(dir.join("SHA256SUMS")).map_err(|_| "it has no SHA256SUMS")?;
+    let pk = PublicKey::decode(pubkey.trim()).map_err(|_| "this computer's DiscoveryOS key is damaged")?;
+    let s = Signature::decode(sig.trim()).map_err(|_| "its signature is damaged")?;
+    pk.verify(&sums, &s, true).map_err(|_| "it is not signed with the DiscoveryOS key")?;
+    let comment = s.trusted_comment().trim().to_string();
+    let version = comment
+        .strip_prefix("DiscoveryOS ")
+        .and_then(|r| r.strip_suffix(" upgrade"))
+        .filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        .ok_or_else(|| format!("its signature is not for an upgrade file ({comment})"))?
+        .to_string();
+    let list = String::from_utf8_lossy(&sums).to_string();
+    if sum_for(&list, "upgrade.sh").is_none() {
+        crate::bail!("its signed list does not name upgrade.sh");
+    }
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().to_string();
+        if matches!(name.as_str(), "SHA256SUMS" | "SHA256SUMS.minisig" | "README.txt") {
+            continue;
+        }
+        if !e.file_type()?.is_file() {
+            crate::bail!("it holds {name}, which is not a plain file");
+        }
+        let want = sum_for(&list, &name).ok_or_else(|| format!("{name} is not in its signed list"))?;
+        if sha256(&e.path())? != want {
+            crate::bail!("{name} does not match its signed list (damaged download?)");
+        }
+    }
+    Ok(version)
+}
+
+/// Check a whole upgrade file against a release's signed SHA256SUMS.
+fn check_against(file: &Path, version: &str, sums: &[u8], sig: &str, pubkey: &str) -> Result<()> {
+    verify(sums, sig, pubkey, version)?;
+    let list = String::from_utf8_lossy(sums).to_string();
+    let want = sum_for(&list, &format!("discovery-upgrade-build{version}.tar.gz")).ok_or("the signed list does not name this upgrade file")?;
+    if sha256(file)? != want {
+        crate::bail!("the file does not match the signed list (damaged or changed download?)");
+    }
+    Ok(())
+}
+
+/// Check that downloaded upgrade `file` (unpacked in `dir`) comes from
+/// DiscoveryOS, before anything in it runs: by the signature inside it,
+/// else by the release's signed SHA256SUMS next to it, else by those fetched
+/// from GitHub into `work`. The error says why none of them held.
+pub fn check_upgrade_file(file: &Path, dir: &Path, work: &Path) -> Result<Signed> {
+    let pubkey = std::fs::read_to_string(key_file()).map_err(|_| "this computer has no DiscoveryOS key to check it with")?;
+    let mut why = Vec::new();
+    match check_inside(dir, &pubkey) {
+        Ok(v) => return Ok(Signed::Inside(v)),
+        Err(e) => why.push(e.0),
+    }
+    let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let Some(version) = crate::release::upgrade_file_version(&name) else {
+        crate::bail!("{}; its name does not say which build it is, so its release could not be looked up", why.join("; "));
+    };
+    if let Some(folder) = file.parent() {
+        let (s, g) = (folder.join("SHA256SUMS"), folder.join("SHA256SUMS.minisig"));
+        if let (Ok(sums), Ok(sig)) = (std::fs::read(&s), std::fs::read_to_string(&g)) {
+            match check_against(file, &version, &sums, &sig, &pubkey) {
+                Ok(()) => return Ok(Signed::Beside(version, vec![s, g])),
+                Err(e) => why.push(format!("the SHA256SUMS next to it: {}", e.0)),
+            }
+        }
+    }
+    let (s, g) = (work.join("release-SHA256SUMS"), work.join("release-SHA256SUMS.minisig"));
+    let base = files_url(&version);
+    let got = |url: String, to: &Path| util::run(&["curl", "-fsSL", "--max-time", "20", "--retry", "1", "-o", util::path_str(to), &url]).map(|o| o.code == 0).unwrap_or(false);
+    if got(format!("{base}/SHA256SUMS"), &s) && got(format!("{base}/SHA256SUMS.minisig"), &g) {
+        let sums = std::fs::read(&s)?;
+        let sig = std::fs::read_to_string(&g).unwrap_or_default();
+        match check_against(file, &version, &sums, &sig, &pubkey) {
+            Ok(()) => return Ok(Signed::FromGitHub(version)),
+            Err(e) => why.push(format!("DiscoveryOS {version}'s signed list on GitHub: {}", e.0)),
+        }
+    } else {
+        why.push(format!("DiscoveryOS {version}'s signed list could not be fetched from GitHub"));
+    }
+    crate::bail!("{}", why.join("; "))
 }
 
 #[cfg(test)]

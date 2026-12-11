@@ -314,6 +314,11 @@ pub fn kiwix_app_running() -> bool {
 pub fn repoint_kiwix_app(homes: &[PathBuf], old: &Path, new: &Path) {
     let (o, n) = (old.to_string_lossy().to_string(), new.to_string_lossy().to_string());
     for h in homes {
+        // Each home's files are read and written as its owner (5.84), so a
+        // link left there cannot lead root into system files.
+        let Some((uid, gid)) = util::folder_owner(h) else { continue };
+        let Ok(_as) = util::AsUser::enter(uid, gid) else { continue };
+        let mut changed = Vec::new();
         for dir in [h.join(".var/app/org.kiwix.desktop/data"), h.join(".local/share/kiwix-desktop")] {
             let mut stack = vec![(dir, 3usize)];
             while let Some((d, depth)) = stack.pop() {
@@ -321,23 +326,21 @@ pub fn repoint_kiwix_app(homes: &[PathBuf], old: &Path, new: &Path) {
                 for e in rd.flatten() {
                     let p = e.path();
                     let name = e.file_name().to_string_lossy().to_string();
-                    if p.is_dir() && depth > 1 {
+                    let Ok(ft) = e.file_type() else { continue };
+                    if ft.is_dir() && depth > 1 {
                         stack.push((p, depth - 1));
-                    } else if name.starts_with("library") && (name.ends_with(".xml") || name.ends_with(".opds")) {
+                    } else if ft.is_file() && name.starts_with("library") && (name.ends_with(".xml") || name.ends_with(".opds")) {
                         let Some(text) = util::read_opt(&p) else { continue };
-                        if text.contains(&o) {
-                            let meta = fs::metadata(&p).ok();
-                            if util::write_atomic(&p, text.replace(&o, &n).as_bytes(), 0o644).is_ok() {
-                                use std::os::unix::fs::MetadataExt;
-                                if let Some(m) = meta {
-                                    let _ = std::os::unix::fs::chown(&p, Some(m.uid()), Some(m.gid()));
-                                }
-                                util::log(&format!("library: the Kiwix app now opens {n}"));
-                            }
+                        if text.contains(&o) && util::write_atomic(&p, text.replace(&o, &n).as_bytes(), 0o644).is_ok() {
+                            changed.push(p);
                         }
                     }
                 }
             }
+        }
+        drop(_as);
+        if !changed.is_empty() {
+            util::log(&format!("library: the Kiwix app now opens {n}"));
         }
     }
 }
@@ -372,14 +375,26 @@ fn finish(old: &Path, new: &Path, homes: &[PathBuf]) -> bool {
         return false;
     }
     repoint_kiwix_app(homes, old, new);
-    if old.exists() {
-        if let Err(e) = fs::remove_file(old) {
-            util::log(&format!("library: {} could not be removed: {e}", old.display()));
-            return false;
-        }
+    let removed = old_owner_do(old, || match fs::symlink_metadata(old) {
+        Ok(_) => fs::remove_file(old).map_err(|e| e.to_string()),
+        Err(_) => Ok(()),
+    });
+    if let Err(e) = removed {
+        util::log(&format!("library: {} could not be removed: {e}", old.display()));
+        return false;
     }
     util::log(&format!("library: {} replaced by {}", old.display(), new.display()));
     true
+}
+
+/// Run `f` with the rights of the owner of the folder holding `file` (5.84):
+/// root never changes files in someone's folder as root. Refused when the
+/// folder is root's but others may write to it, or the rights cannot be taken on.
+fn old_owner_do<T>(file: &Path, f: impl FnOnce() -> std::result::Result<T, String>) -> std::result::Result<T, String> {
+    let folder = file.parent().unwrap_or(Path::new("/"));
+    let (uid, gid) = util::folder_owner(folder).ok_or_else(|| format!("{} may be changed by anyone, so it is left alone", folder.display()))?;
+    let _as = util::AsUser::enter(uid, gid).map_err(|e| e.0)?;
+    f()
 }
 
 /// Look for newer editions of every offline copy and bring them in.
@@ -459,23 +474,40 @@ pub fn update_files(st: &mut State, state_path: &Path, zims: &[Zim], homes: &[Pa
 
 /// Download, check and name one new edition beside the old one. Ok(false):
 /// not now (no room, a hotspot came along), tried again another day.
+///
+/// The folder belongs to someone (a home, a drive): everything done in it,
+/// the download included, is done as its owner (5.84), so a link left in it
+/// cannot lead root into overwriting or handing over system files.
 fn bring_in(z: &Zim, site: &str, dir: &str, file: &str, folder: &Path, st: &mut State, state_path: &Path) -> Result<bool> {
     let url = format!("{site}/{dir}/{file}");
     let part = folder.join(format!("{file}.part"));
     let done = folder.join(file);
+    let (uid, gid) = util::folder_owner(folder).ok_or_else(|| format!("{} may be changed by anyone, so nothing is downloaded there", folder.display()))?;
+    let as_owner = || util::AsUser::enter(uid, gid);
     // Unfinished downloads of an edition that is no longer the newest go.
-    if let Ok(rd) = fs::read_dir(folder) {
-        for e in rd.flatten() {
-            let n = e.file_name().to_string_lossy().to_string();
-            if n.starts_with(&format!("{}_", z.prefix)) && n.ends_with(".zim.part") && e.path() != part {
-                let _ = fs::remove_file(e.path());
+    {
+        let _as = as_owner()?;
+        if let Ok(rd) = fs::read_dir(folder) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if n.starts_with(&format!("{}_", z.prefix)) && n.ends_with(".zim.part") && e.path() != part {
+                    let _ = fs::remove_file(e.path());
+                }
             }
         }
     }
-    if !done.exists() {
+    let exists = {
+        let _as = as_owner()?;
+        fs::symlink_metadata(&done).is_ok()
+    };
+    if !exists {
         let total = crate::setup::remote_size(&url);
+        let part_size = || -> u64 {
+            let Ok(_as) = as_owner() else { return 0 };
+            fs::symlink_metadata(&part).map(|m| if m.is_file() { m.len() } else { 0 }).unwrap_or(0)
+        };
         if let Some(size) = total {
-            let have = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+            let have = part_size();
             let free = util::free_bytes(folder).unwrap_or(u64::MAX);
             let need = size.saturating_sub(have) + KEEP_FREE;
             if free < need {
@@ -485,7 +517,7 @@ fn bring_in(z: &Zim, site: &str, dir: &str, file: &str, folder: &Path, st: &mut 
             }
         }
         util::log(&format!("library: downloading {url}"));
-        let whole = total.is_some_and(|t| t > 0 && fs::metadata(&part).map(|m| m.len()).unwrap_or(0) == t);
+        let whole = total.is_some_and(|t| t > 0 && part_size() == t);
         if !whole {
             let mut said = String::new();
             let code = util::download_carrying_on(&part, 30, false, || {
@@ -494,14 +526,19 @@ fn bring_in(z: &Zim, site: &str, dir: &str, file: &str, folder: &Path, st: &mut 
                 if crate::policy::on_metered_connection() && !crate::policy::hotspot_updates(Path::new("/")) {
                     return Ok(98);
                 }
-                let o = util::run(&[
-                    "curl", "-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "300", "--max-time", "1800", "-C", "-", "-o",
-                    util::path_str(&part), &url,
-                ])?;
+                let argv = util::as_user_argv(
+                    uid,
+                    gid,
+                    &[
+                        "curl", "-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "300", "--max-time", "1800", "-C", "-", "-o",
+                        util::path_str(&part), &url,
+                    ],
+                );
+                let o = util::run(&argv.iter().map(|s| s.as_str()).collect::<Vec<_>>())?;
                 said = o.err.trim().lines().last().unwrap_or("").to_string();
                 Ok(o.code)
             })?;
-            let complete = total.is_some_and(|t| fs::metadata(&part).map(|m| m.len()).unwrap_or(0) == t);
+            let complete = total.is_some_and(|t| part_size() == t);
             if code != 0 && !complete {
                 if code == 98 {
                     return Ok(false);
@@ -509,22 +546,31 @@ fn bring_in(z: &Zim, site: &str, dir: &str, file: &str, folder: &Path, st: &mut 
                 crate::bail!("not downloaded yet (curl {code}: {said}); it carries on next time");
             }
         }
+        let _as = as_owner()?;
         if let Err(e) = check(&part) {
-            *st.tries.entry(file.to_string()).or_insert(0) += 1;
             let _ = fs::remove_file(&part);
+            drop(_as);
+            *st.tries.entry(file.to_string()).or_insert(0) += 1;
             return Err(e);
+        }
+        if !fs::symlink_metadata(&part).map(|m| m.is_file()).unwrap_or(false) {
+            crate::bail!("{} is not a plain file; left as it is", part.display());
         }
         fs::rename(&part, &done)?;
         // The new file belongs to whoever owned the old one.
         use std::os::unix::fs::MetadataExt;
-        if let Ok(m) = fs::metadata(&z.path) {
-            let _ = std::os::unix::fs::chown(&done, Some(m.uid()), Some(m.gid()));
+        if let Ok(m) = fs::symlink_metadata(&z.path) {
+            let _ = std::os::unix::fs::lchown(&done, Some(m.uid()), Some(m.gid()));
             let _ = fs::set_permissions(&done, fs::Permissions::from_mode(m.mode() & 0o777));
         }
+        drop(_as);
         st.told.remove(file);
-    } else if check(&done).is_err() {
-        // Left by someone else, or damaged: not used to replace anything.
-        crate::bail!("{} is already there but does not check out; left as it is", done.display());
+    } else {
+        let _as = as_owner()?;
+        if !fs::symlink_metadata(&done).map(|m| m.is_file()).unwrap_or(false) || check(&done).is_err() {
+            // Left by someone else, or damaged: not used to replace anything.
+            crate::bail!("{} is already there but does not check out; left as it is", done.display());
+        }
     }
     Ok(true)
 }
@@ -1199,7 +1245,7 @@ pub fn serve(home: &Path, token: &str) -> Result<()> {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let tok = tok.clone();
-            std::thread::spawn(move || {
+            crate::ai::spawn_limited(stream, move |stream| {
                 crate::ai::serve_request(stream, &tok, &|| openapi(&books().iter().map(|b| b.title.clone()).collect::<Vec<_>>()), &handle)
             });
         }
@@ -1535,6 +1581,68 @@ mod tests {
         assert!(w["pages"][0]["source"].as_str().unwrap().contains("iFixit"));
         assert!(r["text"].as_str().unwrap().len() > 20);
         assert!(bad["error"].is_string());
+    }
+
+    /// Root updating a person's library is never led by links they left in
+    /// their folders into changing root's files (5.84). Needs root and a
+    /// spare user: sudo DISCOVERY_TEST_AS_UID=1001 cargo test -- --ignored links_in_a_users_folder
+    #[test]
+    #[ignore]
+    fn links_in_a_users_folder_lead_nowhere() {
+        use std::os::unix::fs::{symlink, MetadataExt};
+        let uid: u32 = std::env::var("DISCOVERY_TEST_AS_UID").unwrap().parse().unwrap();
+        assert!(util::is_root(), "run as root");
+        let d = scratch("links");
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        let site = d.join("site/wikipedia");
+        let home = d.join("home/sam");
+        let drive = home.join("Kiwix");
+        fs::create_dir_all(&site).unwrap();
+        fs::create_dir_all(&drive).unwrap();
+        let rootish = d.join("rootish");
+        fs::create_dir_all(rootish.join("data")).unwrap();
+        let victim = d.join("victim");
+        fs::write(&victim, b"root's file").unwrap();
+        let old = drive.join("wikipedia_en_all_maxi_2024-01.zim");
+        fake_zim(&old, false);
+        fake_zim(&site.join("wikipedia_en_all_maxi_2026-09.zim"), false);
+        fs::write(site.join("index.html"), r#"<a href="wikipedia_en_all_maxi_2026-09.zim">new</a>"#).unwrap();
+        fs::write(rootish.join("data/library.xml"), format!("<book path=\"{}\"/>", old.display())).unwrap();
+        // The person's links: the half-finished download, and Kiwix's own folder.
+        symlink(&victim, drive.join("wikipedia_en_all_maxi_2026-09.zim.part")).unwrap();
+        fs::create_dir_all(home.join(".var/app")).unwrap();
+        symlink(&rootish, home.join(".var/app/org.kiwix.desktop")).unwrap();
+        util::run_ok(&["chown", "-hR", &format!("{uid}:{uid}"), util::path_str(&d.join("home"))]).unwrap();
+        let port = 19000 + (std::process::id() % 1000) as u16;
+        let mut server = std::process::Command::new("python3")
+            .args(["-I", "-m", "http.server", &port.to_string(), "--bind", "127.0.0.1", "--directory"])
+            .arg(d.join("site")).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let mut st = State::default();
+        let zims = newest_only(&find_in(&[(drive.clone(), 1)]));
+        let mut r = Report::default();
+        update_files(&mut st, &d.join("library.json"), &zims, &[home.clone()], &format!("http://127.0.0.1:{port}"), &mut r);
+        eprintln!("{r:?}");
+        let m = fs::metadata(&victim).unwrap();
+        assert_eq!(fs::read(&victim).unwrap(), b"root's file", "root's file was written through the link");
+        assert_eq!(m.uid(), 0, "root's file was handed over");
+        // Once the link is gone, the update goes in, as the person.
+        fs::remove_file(drive.join("wikipedia_en_all_maxi_2026-09.zim.part")).unwrap();
+        let mut r = Report::default();
+        st.tries.clear();
+        update_files(&mut st, &d.join("library.json"), &zims, &[home.clone()], &format!("http://127.0.0.1:{port}"), &mut r);
+        let _ = server.kill();
+        eprintln!("{r:?}");
+        let new = drive.join("wikipedia_en_all_maxi_2026-09.zim");
+        assert!(new.is_file() && !old.exists(), "swapped");
+        assert_eq!(fs::metadata(&new).unwrap().uid(), uid, "the new file is the person's");
+        assert!(fs::read_to_string(rootish.join("data/library.xml")).unwrap().contains("2024-01"), "root's folder behind the link was changed");
+        let _ = fs::remove_dir_all(&d);
     }
 
     /// The whole update against a stand-in download site (python3's http.server):

@@ -740,7 +740,11 @@ fn opened_ok(o: &util::Output, what: &str) -> Result<()> {
 
 /// Does this password or key open the lock? Opens nothing.
 pub fn check(luks_uuid: &str, secret: &Secret) -> Result<()> {
-    let dev = lock_dev(luks_uuid)?;
+    check_on(&lock_dev(luks_uuid)?, secret)
+}
+
+fn check_on(dev: &str, secret: &Secret) -> Result<()> {
+    let dev = dev.to_string();
     let o = match secret {
         Secret::Password(p) => util::run_env(&["cryptsetup", "open", "--test-passphrase", "--key-file=-", &dev], &[], Some(p.as_bytes()))?,
         Secret::Key(k) => util::run(&["cryptsetup", "open", "--test-passphrase", "--key-file", util::path_str(k), &dev])?,
@@ -787,23 +791,117 @@ pub fn remember(l: &Layout, luks_uuid: &str, password: &str) -> Result<()> {
     fs::create_dir_all(dir)?;
     use std::os::unix::fs::PermissionsExt as _;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    if key.is_file() && check(luks_uuid, &Secret::Key(key.clone())).is_ok() {
-        return Ok(());
+    remember_on(&dev, &key, password)
+}
+
+/// The type of the LUKS2 token that marks the key slot holding a key
+/// remembered here (5.84), so a key that stopped working can have its slot
+/// taken off again instead of leaving it behind.
+const KEY_TOKEN: &str = "discoveryos-remembered";
+
+/// The drive lock's own description (LUKS2), or None (LUKS1, or unreadable).
+fn luks_json(dev: &str) -> Option<serde_json::Value> {
+    let o = util::run(&["cryptsetup", "luksDump", "--dump-json-metadata", dev]).ok()?;
+    (o.code == 0).then(|| serde_json::from_str(&o.out).ok())?
+}
+
+/// The key slots our tokens mark, with each token's number.
+fn marked_slots(dev: &str) -> Vec<(String, String)> {
+    let Some(j) = luks_json(dev) else { return Vec::new() };
+    let mut out = Vec::new();
+    for (id, t) in j["tokens"].as_object().cloned().unwrap_or_default() {
+        if t["type"].as_str() == Some(KEY_TOKEN) {
+            let slots = t["keyslots"].as_array().cloned().unwrap_or_default();
+            // A token whose slot is gone already (taken off by hand) goes too.
+            if slots.is_empty() {
+                let _ = util::run(&["cryptsetup", "token", "remove", "--token-id", &id, dev]);
+            }
+            for s in slots {
+                if let Some(s) = s.as_str() {
+                    out.push((id.clone(), s.to_string()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The key slot a password or key opens, from cryptsetup's own words.
+fn slot_opened_by(dev: &str, secret: &Secret, slot: Option<&str>) -> Option<String> {
+    let mut argv = vec!["cryptsetup", "open", "--test-passphrase", "-v"];
+    if let Some(s) = slot {
+        argv.extend(["--key-slot", s]);
+    }
+    let o = match secret {
+        Secret::Password(p) => {
+            argv.extend(["--key-file=-", dev]);
+            util::run_env(&argv, &[], Some(p.as_bytes())).ok()?
+        }
+        Secret::Key(k) => {
+            argv.extend(["--key-file", util::path_str(k), dev]);
+            util::run(&argv).ok()?
+        }
+    };
+    if o.code != 0 {
+        return None;
+    }
+    format!("{}\n{}", o.out, o.err).lines().find_map(|l| l.trim().strip_prefix("Key slot ")?.strip_suffix(" unlocked.").map(str::to_string))
+}
+
+/// `remember` on a given device and key file (a plain file in tests).
+///
+/// A new key goes on the drive only when the remembered one opens nothing
+/// any more (cryptsetup's answer 2), never because the drive could not be
+/// asked just then (5.84: each such time added one more key slot, and a
+/// drive has only 8 to 32). The slot of the key that stopped working is
+/// taken off again when our token marks it as ours and the password itself
+/// is not in it.
+fn remember_on(dev: &str, key: &Path, password: &str) -> Result<()> {
+    if key.is_file() {
+        let o = util::run(&["cryptsetup", "open", "--test-passphrase", "--key-file", util::path_str(key), dev])?;
+        match o.code {
+            0 => return Ok(()),
+            2 => {}
+            _ => return opened_ok(&o, "the remembered password"),
+        }
+    }
+    // The password must open the drive before anything changes.
+    let o = util::run_env(&["cryptsetup", "open", "--test-passphrase", "--key-file=-", dev], &[], Some(password.as_bytes()))?;
+    opened_ok(&o, "that password")?;
+    let pw_slot = slot_opened_by(dev, &Secret::Password(password), None);
+    for (token, slot) in marked_slots(dev) {
+        // Never the password's own slot, and only a slot whose key is not the one kept here.
+        if Some(&slot) == pw_slot.as_ref() || (key.is_file() && slot_opened_by(dev, &Secret::Key(key.to_path_buf()), Some(&slot)).is_some()) {
+            continue;
+        }
+        let k = util::run_env(&["cryptsetup", "luksKillSlot", "--batch-mode", "--key-file=-", dev, &slot], &[], Some(password.as_bytes()))?;
+        if k.code == 0 {
+            util::log(&format!("backup: the key slot {slot} of a remembered password that stopped working was taken off"));
+        }
+        let _ = util::run(&["cryptsetup", "token", "remove", "--token-id", &token, dev]);
     }
     let mut bytes = [0u8; 64];
     {
         use std::io::Read as _;
         fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     }
-    util::write_atomic(&key, &bytes, 0o400)?;
+    // The new key is kept beside the old one until it is on the drive.
+    let new = key.with_extension("key.new");
+    util::write_atomic(&new, &bytes, 0o400)?;
     let o = util::run_env(
-        &["cryptsetup", "luksAddKey", "--key-file=-", "--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000", &dev, util::path_str(&key)],
+        &["cryptsetup", "luksAddKey", "--key-file=-", "--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000", dev, util::path_str(&new)],
         &[],
         Some(password.as_bytes()),
     )?;
     if let Err(e) = opened_ok(&o, "that password") {
-        let _ = fs::remove_file(&key);
+        let _ = fs::remove_file(&new);
         return Err(e);
+    }
+    fs::rename(&new, key)?;
+    // Mark the new key's slot as ours (LUKS2 only; LUKS1 has no tokens).
+    if let Some(slot) = slot_opened_by(dev, &Secret::Key(key.to_path_buf()), None) {
+        let t = serde_json::json!({ "type": KEY_TOKEN, "keyslots": [slot] }).to_string();
+        let _ = util::run_env(&["cryptsetup", "token", "import", dev], &[], Some(t.as_bytes()));
     }
     Ok(())
 }
@@ -1020,6 +1118,42 @@ pub fn ago(then: i64, now: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A remembered key that stops working is replaced in its own slot, so
+    /// the drive's slots never fill up (5.84). Needs cryptsetup; works on a
+    /// plain file, no drive needed.
+    #[test]
+    fn a_remembered_key_that_stops_working_does_not_add_slots() {
+        if !util::have("cryptsetup") {
+            eprintln!("cryptsetup is missing; skipped");
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("discovery-luks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let img = d.join("drive.img");
+        let dev = util::path_str(&img).to_string();
+        util::run_ok(&["truncate", "-s", "32M", &dev]).unwrap();
+        util::run_env(&["cryptsetup", "luksFormat", "-q", "--type", "luks2", "--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000", "--key-file=-", &dev], &[], Some(b"pw")).unwrap();
+        let slots = || luks_json(&dev).unwrap()["keyslots"].as_object().unwrap().len();
+        let key = d.join("drive.key");
+        remember_on(&dev, &key, "pw").unwrap();
+        assert_eq!(slots(), 2);
+        remember_on(&dev, &key, "pw").unwrap();
+        assert_eq!(slots(), 2, "a key that works is kept");
+        for _ in 0..4 {
+            // The key here no longer opens the drive (restored from an old copy, say).
+            fs::remove_file(&key).unwrap();
+            fs::write(&key, [7u8; 64]).unwrap();
+            remember_on(&dev, &key, "pw").unwrap();
+            assert_eq!(slots(), 2, "the stale key's slot was taken off");
+            check_on(&dev, &Secret::Key(key.clone())).unwrap();
+        }
+        check_on(&dev, &Secret::Password("pw")).unwrap();
+        assert!(remember_on(&dev, &d.join("other.key"), "wrong").is_err());
+        assert_eq!(slots(), 2);
+        let _ = fs::remove_dir_all(&d);
+    }
+
     use super::*;
 
     const LSBLK: &str = r#"{"blockdevices":[
