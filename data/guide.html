@@ -244,7 +244,10 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.86, December 11, 2026. Covers builds 5.86 (Local AI
+<p><em>Version 5.87, December 11, 2026. Covers builds 5.87 (the unlock
+screen waits as long as you need, the plain text password prompt types
+with your own keyboard layout, and plain choices instead of a locked
+emergency screen), 5.86 (Local AI
 talks and listens, makes and changes pictures, gives a morning brief you
 can switch on, keeps timers, runs overnight jobs, learns from thumbs up
 and down, says when an answer is a guess, and has a calmer Settings
@@ -699,6 +702,44 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-587">What's new in build 5.87</h2>
+<p><strong>Starting up after an update can't end in a locked emergency
+screen.</strong> Two things could stop a computer with a locked drive at
+startup even with the right password. Both are fixed, and if starting
+stops anyway you now get plain choices.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works now</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>The unlock screen waits</strong></td>
+<td>It waits for your password as long as it takes. Before, after about
+a minute and a half at the unlock screen (easy to use up on a desktop
+whose screen is slow to wake), starting gave up and fell into emergency
+mode.</td>
+</tr>
+<tr class="even">
+<td><strong>The plain text prompt types your layout</strong></td>
+<td>When the designed unlock screen can't be shown, a plain text prompt
+asks for the password. It now types with the same layout as your
+desktop and the unlock screen, such as Colemak. Changing the keyboard in
+the desktop's settings could set it back to QWERTY, and then a right
+password was refused there. Each update puts it back in step.</td>
+</tr>
+<tr class="odd">
+<td><strong>No more "the root account is locked"</strong></td>
+<td>If starting stops before the drive is unlocked, the screen says so
+plainly: press Enter to try again (the password is asked for again), or
+type r to restart. If it stops after the drive is unlocked, the recovery
+menu opens (start the desktop, go back to the version before, check this
+computer, sign in at a command line, restart).</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-586">What's new in build 5.86</h2>
 <p><strong>Local AI talks, listens and draws</strong> (<a
 href="#77-local-ai">7.7</a>). Voice and pictures are add-ons you

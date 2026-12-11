@@ -1,6 +1,15 @@
 {
-  "version": "5.86",
+  "version": "5.87",
   "history": [
+    {
+      "version": "5.87",
+      "date": "2026-12-11",
+      "changes": [
+        "The unlock screen waits for your password as long as it takes. Before, a computer that sat at it for about a minute and a half fell into emergency mode",
+        "The plain text password prompt types with the same keyboard layout as your desktop and the unlock screen, such as Colemak. Desktop keyboard settings could set it back to QWERTY, and then a right password was refused there",
+        "No more locked emergency screen: if starting stops part way, you get plain choices to try again or restart, or the recovery menu once the drive is unlocked"
+      ]
+    },
     {
       "version": "5.86",
       "date": "2026-12-11",

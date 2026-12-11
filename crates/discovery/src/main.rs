@@ -4453,6 +4453,19 @@ fn recovery_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             util::run_ok(&["systemctl", "reboot"])?;
             Ok(0)
         }),
+        // In place of systemd's emergency shell (5.87): starting stopped part
+        // way, after the drive was unlocked. Say so plainly, then the menu.
+        Some("--emergency") => as_root(args, || {
+            util::log("starting stopped part way: the recovery menu opened in place of the emergency shell");
+            println!("\n  DiscoveryOS could not finish starting.");
+            let failed = util::run(&["systemctl", "--failed", "--plain", "--no-legend", "--no-pager"]).map(|o| o.out).unwrap_or_default();
+            let names: Vec<&str> = failed.lines().filter_map(|l| l.split_whitespace().next()).take(5).collect();
+            if !names.is_empty() {
+                println!("  What stopped: {}", names.join(", "));
+            }
+            println!("  Try 1 first. If it keeps stopping here, 2 goes back to the version before.");
+            recovery_menu(l)
+        }),
         Some(other) => bail!("'{other}' is not a recovery option. Try: discovery recovery"),
         None => as_root(args, || recovery_menu(l)),
     }

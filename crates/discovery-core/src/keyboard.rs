@@ -290,6 +290,53 @@ pub fn xkb_from_vconsole(text: &str) -> Option<(String, String)> {
     Some((layout, value("XKBVARIANT").unwrap_or_default()))
 }
 
+/// vconsole.conf with its KEYMAP set to `keymap`, or None when it already is.
+/// Every other line stays as it was.
+pub fn with_console_keymap(text: &str, keymap: &str) -> Option<String> {
+    let current = text.lines().find_map(|l| l.trim().strip_prefix("KEYMAP=")).map(|v| v.trim().trim_matches('"').to_string());
+    if current.as_deref() == Some(keymap) {
+        return None;
+    }
+    let mut out = String::new();
+    let mut done = false;
+    for line in text.lines() {
+        if !done && line.trim().starts_with("KEYMAP=") {
+            out.push_str(&format!("KEYMAP={keymap}\n"));
+            done = true;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if !done {
+        out = format!("KEYMAP={keymap}\n{out}");
+    }
+    Some(out)
+}
+
+/// Keep the text console typing the same letters as the unlock screen and
+/// the desktop (5.87). Both read XKBLAYOUT/XKBVARIANT, but the plain text
+/// password prompt, shown when the designed unlock screen is not, reads
+/// KEYMAP. Desktop settings that go through systemd-localed can rewrite
+/// KEYMAP to "us" while the layout stays Colemak, and then a right password
+/// is refused at that prompt. Returns (old, new) when vconsole.conf at
+/// `root` was changed.
+pub fn sync_console_keymap(root: &Path) -> Option<(String, String)> {
+    let path = root.join("etc/vconsole.conf");
+    let text = fs::read_to_string(&path).ok()?;
+    let (layout, variant) = xkb_from_vconsole(&text)?;
+    let wanted = console_keymap_on(root, &layout, &variant);
+    // No better match than plain US for a layout that is not plain US: leave
+    // whatever was chosen alone rather than guess.
+    if wanted == "us" && !(layout == "us" && variant.is_empty()) {
+        return None;
+    }
+    let new = with_console_keymap(&text, &wanted)?;
+    let old = text.lines().find_map(|l| l.trim().strip_prefix("KEYMAP=")).unwrap_or("").trim().to_string();
+    crate::util::write_atomic(&path, new.as_bytes(), 0o644).ok()?;
+    Some((old, wanted))
+}
+
 /// The name people know a layout by ("English (Colemak-DH)"), from the
 /// keyboard list of the system at `root`.
 pub fn name_on(root: &Path, layout: &str, variant: &str) -> Option<String> {
@@ -321,6 +368,28 @@ mod tests {
     use super::*;
 
     const LST: &str = "! model\n  pc105 Generic 105-key PC\n\n! layout\n  us              English (US)\n  fr              French\n  custom          A user-defined custom Layout\n\n! variant\n  colemak         us: English (Colemak)\n  dvorak          us: English (Dvorak)\n  azerty          fr: French (AZERTY)\n  bepo            fr: French (BEPO)\n\n! option\n  grp Switching to another layout\n";
+
+    #[test]
+    fn console_keymap_follows_the_layout() {
+        let localed = "# Written by systemd-localed(8)\nKEYMAP=us\nXKBLAYOUT=us\nXKBVARIANT=colemak\n";
+        assert_eq!(with_console_keymap(localed, "colemak").unwrap(), "# Written by systemd-localed(8)\nKEYMAP=colemak\nXKBLAYOUT=us\nXKBVARIANT=colemak\n");
+        assert_eq!(with_console_keymap("KEYMAP=colemak\nXKBLAYOUT=us\n", "colemak"), None);
+        assert_eq!(with_console_keymap("XKBLAYOUT=us\n", "us").unwrap(), "KEYMAP=us\nXKBLAYOUT=us\n");
+        let dir = std::env::temp_dir().join(format!("discovery-kbd-{}", std::process::id()));
+        fs::create_dir_all(dir.join("etc")).unwrap();
+        fs::create_dir_all(dir.join("usr/share/kbd/keymaps/i386/colemak")).unwrap();
+        fs::create_dir_all(dir.join("usr/share/kbd/keymaps/i386/qwerty")).unwrap();
+        fs::write(dir.join("usr/share/kbd/keymaps/i386/colemak/colemak.map.gz"), b"").unwrap();
+        fs::write(dir.join("usr/share/kbd/keymaps/i386/qwerty/us.map.gz"), b"").unwrap();
+        fs::write(dir.join("etc/vconsole.conf"), localed).unwrap();
+        assert_eq!(sync_console_keymap(&dir), Some(("us".into(), "colemak".into())));
+        assert!(fs::read_to_string(dir.join("etc/vconsole.conf")).unwrap().contains("KEYMAP=colemak\n"));
+        assert_eq!(sync_console_keymap(&dir), None);
+        // A layout with no console keymap at all is left alone.
+        fs::write(dir.join("etc/vconsole.conf"), "KEYMAP=us\nXKBLAYOUT=xx\n").unwrap();
+        assert_eq!(sync_console_keymap(&dir), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn top_rows() {

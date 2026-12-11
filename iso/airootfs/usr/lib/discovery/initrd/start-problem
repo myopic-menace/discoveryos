@@ -1,0 +1,33 @@
+#!/bin/sh
+# DiscoveryOS (5.87): shown inside the startup image in place of systemd's
+# emergency shell. That shell needs the root password, and DiscoveryOS has
+# none, so it only said "the root account is locked" and left nothing to do.
+# Here the person can try again (the password is asked for again) or restart.
+# Added by the 'discovery' mkinitcpio hook; runs as emergency.service.
+
+plymouth --wait quit >/dev/null 2>&1
+printf '\033c'
+cat <<'EOF'
+
+  DiscoveryOS could not finish starting.
+
+  Nothing on your computer has been changed.
+
+    Press Enter to try again.
+    Type r and press Enter to restart the computer.
+
+  If it fails every time, restart and press Space while the computer
+  starts: the menu lists the version you had before the last update.
+
+EOF
+printf '  > '
+read -r answer
+case "$answer" in
+    r|R) systemctl reboot; exit 0 ;;
+esac
+
+# The same as systemd's own emergency shell does when it is left: start over.
+printf '\n  Starting again...\n\n'
+systemctl daemon-reload >/dev/null 2>&1
+systemctl --job-mode=fail --no-block default
+exit 0

@@ -107,6 +107,12 @@ pub fn write_identity(root: &Path, id: &str, pin: Day) -> Result<()> {
     let sys = std::env::var_os("DISCOVERY_SYS").map(std::path::PathBuf::from).unwrap_or_else(|| "/sys".into());
     let text = crate::gpu::apply(root, &sys, &text)?;
     util::write_atomic(&cl, text.as_bytes(), 0o644)?;
+    // The plain text password prompt types the same letters as the unlock
+    // screen and the desktop (5.87). Done here, before the startup image is
+    // built from this version's /etc.
+    if let Some((old, new)) = crate::keyboard::sync_console_keymap(root) {
+        util::log(&format!("text console keyboard set to {new} (was {old}), to match the desktop's layout"));
+    }
     Ok(())
 }
 

@@ -9,6 +9,36 @@ build() {
     fi
     [[ -s /etc/vconsole.conf ]] && add_file /etc/vconsole.conf
 
+    # 5.87: the unlock screen waits as long as it takes. The drive inside the
+    # locked one is named by root=UUID=, and systemd gives up on a device
+    # after 90 seconds, so a password typed after that (a slow screen, a
+    # computer left at the unlock screen) ended in emergency mode. The
+    # unlocked drive itself already waits forever (systemd-cryptsetup-generator).
+    local tok root_uuid='' unit
+    if [[ -r /etc/kernel/cmdline ]] && grep -q 'rd\.luks\.' /etc/kernel/cmdline; then
+        for tok in $(</etc/kernel/cmdline); do
+            [[ $tok == root=UUID=* ]] && root_uuid=${tok#root=UUID=}
+        done
+    fi
+    if [[ -n $root_uuid ]] && unit=$(systemd-escape --path --suffix=device "/dev/disk/by-uuid/$root_uuid" 2>/dev/null); then
+        mkdir -p "$BUILDROOT/etc/systemd/system/$unit.d"
+        printf '%s\n' '# DiscoveryOS (5.87): wait for the password as long as it takes.' \
+            '[Unit]' 'JobTimeoutSec=infinity' 'JobRunningTimeoutSec=infinity' \
+            > "$BUILDROOT/etc/systemd/system/$unit.d/discovery-wait.conf"
+    fi
+
+    # 5.87: if starting fails anyway, plain choices (try again, restart) in
+    # place of systemd's emergency shell, which only says "the root account
+    # is locked" on DiscoveryOS and leaves nothing to do.
+    if [[ -f /usr/lib/discovery/initrd/start-problem ]]; then
+        add_file /usr/lib/discovery/initrd/start-problem
+        chmod 755 "$BUILDROOT/usr/lib/discovery/initrd/start-problem"
+        mkdir -p "$BUILDROOT/etc/systemd/system/emergency.service.d"
+        printf '%s\n' '# DiscoveryOS (5.87): plain choices instead of a locked emergency shell.' \
+            '[Service]' 'ExecStart=' 'ExecStart=-/usr/lib/discovery/initrd/start-problem' \
+            > "$BUILDROOT/etc/systemd/system/emergency.service.d/discovery.conf"
+    fi
+
     # All designs, and the picker that chooses one at startup from the small
     # file Ground Control writes to the boot partition
     # (loader/credentials/discovery-unlock.cred). Without that file, or if it
