@@ -786,9 +786,17 @@ impl App {
         Task::run(done, speaker_msg)
     }
 
+    /// A model bigger than this computer can hold at full speed (an estimate).
+    fn too_big(&self, m: &Model) -> bool {
+        !m.online && self.run_room > 0 && m.bytes > self.run_room
+    }
+
     fn save(&mut self) {
         self.chat.updated = discovery_core::util::now_unix();
-        let _ = ai::save_chat(&self.home, &self.chat);
+        if let Err(e) = ai::save_chat(&self.home, &self.chat) {
+            self.notice = Some(format!("This chat couldn't be saved ({e}). Keep this window open, make room on the drive, or export the chat."));
+            return;
+        }
         self.refresh_lists();
     }
 
@@ -2180,7 +2188,10 @@ impl App {
                 if !locals.is_empty() {
                     c = c.push(head("On this computer"));
                     for m in &locals {
-                        let what = if m.bytes > 0 { format!("{} \u{00b7} {}", m.about(), gb(m.bytes)) } else { m.about() };
+                        let mut what = if m.bytes > 0 { format!("{} \u{00b7} {}", m.about(), gb(m.bytes)) } else { m.about() };
+                        if self.too_big(m) {
+                            what.push_str(" \u{00b7} May not fit in this computer's memory");
+                        }
                         c = c.push(row_btn(cur == m.id, line(m), what, Msg::PickModel(Pick { id: m.id.clone(), label: m.label() })));
                     }
                 }
@@ -2720,7 +2731,8 @@ impl App {
         c = c.push(sub(&format!("Bigger models are cleverer and slower. This computer runs models up to about {} at full speed.", gb(room))));
         let mut here: Vec<Element<Msg>> = Vec::new();
         for m in self.models.iter().filter(|m| !m.online) {
-            here.push(srow(&format!("{}  \u{00b7}  {}", m.label(), gb(m.bytes)), &m.about(), Some(button(text("Remove").size(13.5).color(TEXT2)).padding([6, 10]).style(bare).on_press(Msg::RemoveModel(m.id.clone())).into())));
+            let about = if self.too_big(m) { format!("{} \u{00b7} Bigger than this computer's memory, so it may not run: try a smaller one.", m.about()) } else { m.about() };
+            here.push(srow(&format!("{}  \u{00b7}  {}", m.label(), gb(m.bytes)), &about, Some(button(text("Remove").size(13.5).color(TEXT2)).padding([6, 10]).style(bare).on_press(Msg::RemoveModel(m.id.clone())).into())));
         }
         if here.is_empty() {
             here.push(srow("None yet", "Get one below. It stays on this computer.", None));
