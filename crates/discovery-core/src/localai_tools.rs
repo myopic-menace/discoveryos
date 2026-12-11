@@ -337,7 +337,10 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             if secs <= 0 || secs > 7 * 86400 {
                 return err("Give a time between a second and a week.", "Couldn't set the timer");
             }
-            let t = crate::localai_extras::set_timer(ctx.home, secs, &a("label"));
+            let t = match crate::localai_extras::set_timer(ctx.home, secs, &a("label")) {
+                Ok(t) => t,
+                Err(e) => return err(&e.0, "Couldn't set the timer"),
+            };
             Outcome { result: json!({ "set": t.label, "rings_in": crate::localai_extras::mmss(secs) }), words: format!("Set a timer: {} ({})", t.label, crate::localai_extras::mmss(secs)), file: None }
         }
         "timers" => {
