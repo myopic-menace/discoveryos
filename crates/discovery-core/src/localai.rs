@@ -15,7 +15,7 @@ use crate::util::{self, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -506,6 +506,10 @@ pub fn attach(home: &Path, chat: &str, src: &Path) -> Result<Attachment> {
 /// The text of a file for a model: text files as they are, PDFs and office
 /// files through the converters that are installed. None for anything else.
 pub fn file_text(p: &Path) -> Option<String> {
+    let meta = fs::metadata(p).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     match ext.as_str() {
         "pdf" if util::have("pdftotext") => {
@@ -525,8 +529,13 @@ pub fn file_text(p: &Path) -> Option<String> {
             t
         }
         _ => {
-            let b = fs::read(p).ok()?;
-            if b.len() > 4 << 20 || b.iter().take(8000).any(|&c| c == 0) {
+            const LIMIT: u64 = 4 << 20;
+            if meta.len() > LIMIT {
+                return None;
+            }
+            let mut b = Vec::new();
+            fs::File::open(p).ok()?.take(LIMIT + 1).read_to_end(&mut b).ok()?;
+            if b.len() as u64 > LIMIT || b.iter().take(8000).any(|&c| c == 0) {
                 return None;
             }
             Some(String::from_utf8_lossy(&b).into_owned())
@@ -1590,6 +1599,18 @@ mod tests {
         assert!(load_chat(&h, "../../../etc/passwd").is_none());
         assert_eq!(safe_id("../x"), "x");
         assert!(outputs_dir(&h, "../../x").starts_with(data_dir(&h)));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn plain_text_reads_are_bounded() {
+        let h = tmp_home("text-limit");
+        let p = h.join("file.txt");
+        fs::write(&p, "hello").unwrap();
+        assert_eq!(file_text(&p).as_deref(), Some("hello"));
+        fs::File::create(&p).unwrap().set_len((4 << 20) + 1).unwrap();
+        assert!(file_text(&p).is_none());
+        assert!(file_text(&h).is_none());
         let _ = fs::remove_dir_all(&h);
     }
 
