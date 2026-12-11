@@ -185,12 +185,15 @@ pub fn title_for(text: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ChatInfo {
     pub id: String,
     pub title: String,
+    #[serde(default)]
     pub project: String,
+    #[serde(default)]
     pub updated: i64,
+    #[serde(default)]
     pub pinned: bool,
 }
 
@@ -230,14 +233,17 @@ pub fn delete_chat(home: &Path, id: &str) {
     let _ = fs::remove_dir_all(outputs_dir(home, id));
 }
 
-/// Every chat, newest first.
+/// Sidebar metadata, pinned first and newest first within each group.
 pub fn list_chats(home: &Path) -> Vec<ChatInfo> {
     let mut out: Vec<ChatInfo> = fs::read_dir(chats_dir(home))
         .map(|rd| {
             rd.flatten()
                 .filter(|e| e.path().extension().map(|x| x == "json").unwrap_or(false))
-                .filter_map(|e| load_json::<Chat>(&e.path()))
-                .map(|c| ChatInfo { id: c.id, title: c.title, project: c.project, updated: c.updated, pinned: c.pinned })
+                .filter_map(|e| {
+                    let bytes = fs::read(e.path()).ok()?;
+                    // Parse metadata directly from the buffer without constructing the transcript.
+                    serde_json::from_slice(&bytes).ok()
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -253,7 +259,13 @@ pub fn tidy_old(home: &Path, keep_days: u32) {
     let cut = util::now_unix() - keep_days as i64 * 86_400;
     for c in list_chats(home) {
         if c.project.is_empty() && !c.pinned && c.updated < cut {
-            delete_chat(home, &c.id);
+            // The lightweight listing only verifies the metadata. Preserve the
+            // old full-chat validation before any destructive retention action.
+            if load_chat(home, &c.id).is_some_and(|full| {
+                full.id == c.id && full.project.is_empty() && !full.pinned && full.updated < cut
+            }) {
+                delete_chat(home, &c.id);
+            }
         }
     }
 }
@@ -1750,6 +1762,45 @@ mod tests {
         c.temporary = true;
         let s = system_prompt(&h, &c, &Model::default(), &Prefs::default(), None);
         assert!(!s.contains("Likes tea") && s.contains("private chat"));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn sidebar_reads_metadata_and_preserves_legacy_defaults() {
+        let h = tmp_home("sidebar-metadata");
+        let dir = chats_dir(&h);
+        fs::create_dir_all(&dir).unwrap();
+        let save = |name: &str, value: Value| {
+            fs::write(dir.join(format!("{name}.json")), serde_json::to_vec(&value).unwrap()).unwrap();
+        };
+        save("old", json!({"id": "old", "title": "Old chat"}));
+        save("long", json!({
+            "id": "long", "title": "Long chat", "project": "p", "updated": 100,
+            "msgs": [{"user": true, "text": "long ".repeat(100_000)}]
+        }));
+        save("pin", json!({"id": "pin", "title": "Pinned", "updated": 1, "pinned": true}));
+        fs::write(dir.join("broken.json"), "{").unwrap();
+        let listed = list_chats(&h);
+        assert_eq!(listed.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["pin", "long", "old"]);
+        assert_eq!(listed[1].project, "p");
+        assert_eq!(listed[2].updated, 0);
+        assert!(!listed[2].pinned && listed[2].project.is_empty());
+        assert_eq!(load_chat(&h, "long").unwrap().msgs[0].text.len(), 500_000);
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn retention_does_not_delete_chat_with_unreadable_transcript() {
+        let h = tmp_home("sidebar-corrupt-transcript");
+        save_prefs(&h, &Prefs::default()).unwrap();
+        let dir = chats_dir(&h);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("unreadable.json");
+        fs::write(&path, r#"{"id":"unreadable","title":"Old","updated":1,"msgs":"not a transcript"}"#).unwrap();
+        assert_eq!(list_chats(&h).len(), 1);
+        assert!(load_chat(&h, "unreadable").is_none());
+        tidy_old(&h, 30);
+        assert!(path.exists());
         let _ = fs::remove_dir_all(&h);
     }
 
