@@ -769,6 +769,9 @@ pub fn ollama_up() -> bool {
 pub fn models(home: &Path, prefs: &Prefs) -> Vec<Model> {
     let mut out = Vec::new();
     if let Some(v) = ollama_get("/api/tags") {
+        // Models fetched from Hugging Face keep the long repository name; the
+        // list's own name reads better (5.95).
+        let offered = offers();
         for m in v["models"].as_array().cloned().unwrap_or_default() {
             let id = m["name"].as_str().unwrap_or("").to_string();
             if id.is_empty() || id.contains("embed") {
@@ -779,7 +782,10 @@ pub fn models(home: &Path, prefs: &Prefs) -> Vec<Model> {
             if !caps.is_empty() && !caps.iter().any(|c| c == "completion") {
                 continue; // embedding-only and the like
             }
-            let (name, size) = friendly(&id, m["details"]["parameter_size"].as_str().unwrap_or(""));
+            let (mut name, size) = friendly(&id, m["details"]["parameter_size"].as_str().unwrap_or(""));
+            if let Some(o) = offered.iter().find(|o| o.id.starts_with("hf.co/") && (id == o.id || id.strip_suffix(":latest") == Some(o.id.as_str()))) {
+                name = o.name.clone();
+            }
             out.push(Model { id, name, size, online: false, think: caps.iter().any(|c| c == "thinking"), tools: caps.iter().any(|c| c == "tools"), vision: caps.iter().any(|c| c == "vision"), bytes: m["size"].as_u64().unwrap_or(0) });
         }
     }
@@ -866,7 +872,7 @@ pub struct Offer {
     pub name: String,
     pub gb: f64,
     pub about: String,
-    /// For the filters in Settings › Models: everyday, code, sees, thinking or small.
+    /// For the filters in Settings › Models: everyday, code, sees, thinking, small or uncensored.
     #[serde(default)]
     pub kind: String,
 }
@@ -1969,6 +1975,6 @@ mod tests {
         let Ok(text) = std::fs::read_to_string(path) else { return };
         let v: Vec<Offer> = serde_json::from_str(&text).unwrap();
         assert!(v.len() >= 15);
-        assert!(v.iter().all(|o| ["everyday", "code", "sees", "thinking", "small"].contains(&o.kind.as_str()) && o.gb > 0.0 && !o.about.is_empty()), "every model has a filter");
+        assert!(v.iter().all(|o| ["everyday", "code", "sees", "thinking", "small", "uncensored"].contains(&o.kind.as_str()) && o.gb > 0.0 && !o.about.is_empty()), "every model has a filter");
     }
 }

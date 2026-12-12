@@ -1,6 +1,13 @@
 {
-  "version": "5.94",
+  "version": "5.95",
   "history": [
+    {
+      "version": "5.95",
+      "date": "2026-12-12",
+      "changes": [
+        "Local AI's Models list has Inkling 2 Mini, and an Uncensored filter with four models whose refusals were taken out"
+      ]
+    },
     {
       "version": "5.94",
       "date": "2026-12-11",

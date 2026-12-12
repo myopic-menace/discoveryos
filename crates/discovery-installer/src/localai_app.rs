@@ -82,7 +82,7 @@ fn tool_icon(k: &str) -> Icon {
 }
 
 /// The model filters in Settings › Models: (kind, words).
-const KINDS: [(&str, &str); 6] = [("", "All"), ("everyday", "Everyday"), ("code", "Code"), ("sees", "Sees pictures"), ("thinking", "Thinking"), ("small", "Small and quick")];
+const KINDS: [(&str, &str); 7] = [("", "All"), ("everyday", "Everyday"), ("code", "Code"), ("sees", "Sees pictures"), ("thinking", "Thinking"), ("small", "Small and quick"), ("uncensored", "Uncensored")];
 
 /// A choice in the voice list.
 #[derive(Debug, Clone, PartialEq, Eq)]

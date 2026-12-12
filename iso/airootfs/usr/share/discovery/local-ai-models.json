@@ -18,5 +18,10 @@
   {"id": "qwen3.5:9b", "name": "Qwen3.5 9B", "gb": 7, "kind": "small", "about": "Small and capable: sees pictures, uses tools"},
   {"id": "granite4.2:8b", "name": "Granite 4.2 8B", "gb": 5, "kind": "small", "about": "Tidy and dependable with tools and forms"},
   {"id": "qwen3.5:2b", "name": "Qwen3.5 2B", "gb": 3, "kind": "small", "about": "Tiny and fast, good on battery and for Auto's quick answers"},
-  {"id": "granite4:3b", "name": "Granite 4 3B", "gb": 2, "kind": "small", "about": "Very small, fine for rewrites and summaries"}
+  {"id": "granite4:3b", "name": "Granite 4 3B", "gb": 2, "kind": "small", "about": "Very small, fine for rewrites and summaries"},
+  {"id": "inkling-2-mini:26b-a5b", "name": "Inkling 2 Mini", "gb": 20, "kind": "everyday", "about": "Thinking Machines' all-rounder: thinks, uses tools, sees pictures. Quick for its size"},
+  {"id": "richardyoung/qwen3.6-27b-abliterated", "name": "Qwen3.6 27B Heretic", "gb": 17, "kind": "uncensored", "about": "Qwen3.6 with its refusals taken out (Heretic): thinks, text only. Weaker with tools"},
+  {"id": "hf.co/culturerevolt/gemma-4-12b-heretic-abliterated-GGUF", "name": "Gemma 4 12B Heretic", "gb": 8, "kind": "uncensored", "about": "Gemma 4 12B with its refusals taken out: quick, fits a 16 GB graphics card whole"},
+  {"id": "hf.co/mradermacher/gemma-4-26B-A4B-it-ultra-uncensored-heretic-i1-GGUF", "name": "Gemma 4 26B Heretic", "gb": 17, "kind": "uncensored", "about": "Gemma 4 26B with its refusals taken out: a warm writer, quick for its size"},
+  {"id": "hf.co/llmfan46/Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-GGUF", "name": "Qwen3.6 35B Heretic", "gb": 22, "kind": "uncensored", "about": "Qwen3.6 35B with its refusals taken out: quick on big memory, thinks"}
 ]
