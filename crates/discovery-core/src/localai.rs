@@ -642,7 +642,7 @@ impl ExtractError {
     }
 }
 
-type ExtractResult = std::result::Result<Arc<str>, ExtractError>;
+pub type ExtractResult = std::result::Result<Arc<str>, ExtractError>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FileStamp {
@@ -743,7 +743,7 @@ fn run_document_converter(cmd: &mut Command, stop: &AtomicBool, timeout: std::ti
 {
     use std::os::unix::process::CommandExt;
     doc_check_stop(stop)?;
-    cmd.stdin(Stdio::null()).stderr(Stdio::null()).process_group(0);
+    cmd.stdin(Stdio::null()).process_group(0);
     // SAFETY: only async-signal-safe libc operations in the child before exec.
     unsafe {
         cmd.pre_exec(|| {
@@ -777,6 +777,13 @@ fn run_document_converter(cmd: &mut Command, stop: &AtomicBool, timeout: std::ti
 }
 
 fn extract_document(p: &Path, stamp: &FileStamp, stop: &AtomicBool) -> ExtractResult {
+    extract_document_with(p, stamp, stop, |program| util::have(program).then(|| PathBuf::from(program)))
+}
+
+// Inject converter lookup, not PATH or process-wide environment, in tests.
+fn extract_document_with(p: &Path, stamp: &FileStamp, stop: &AtomicBool,
+    find: impl Fn(&str) -> Option<PathBuf>) -> ExtractResult
+{
     doc_check_stop(stop)?;
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let pdf = ext == "pdf";
@@ -786,12 +793,10 @@ fn extract_document(p: &Path, stamp: &FileStamp, stop: &AtomicBool) -> ExtractRe
     }
     if stamp.len > DOC_INPUT_LIMIT as u64 { return Err(ExtractError::TooLarge); }
     let program = if pdf {
-        if !util::have("pdftotext") { return Err(ExtractError::MissingConverter); }
-        "pdftotext"
+        find("pdftotext")
     } else {
-        ["soffice", "libreoffice", "collabora-office"].into_iter()
-            .find(|o| util::have(o)).ok_or(ExtractError::MissingConverter)?
-    };
+        ["soffice", "libreoffice", "collabora-office"].into_iter().find_map(find)
+    }.ok_or(ExtractError::MissingConverter)?;
     let scratch = DocScratch::new()?;
     // Snapshot the already checked regular file. A converter never reopens
     // the original path after an attacker/user replaces it during extraction.
@@ -799,10 +804,12 @@ fn extract_document(p: &Path, stamp: &FileStamp, stop: &AtomicBool) -> ExtractRe
     doc_copy(stamp.open(p)?, fs::File::create(&input).map_err(|_| ExtractError::Failed)?, DOC_INPUT_LIMIT, stop)?;
     if FileStamp::at(p)? != *stamp { return Err(ExtractError::Changed); }
     let mut cmd = Command::new(program);
+    let diagnostics = scratch.0.join("diagnostics.txt");
+    cmd.stderr(Stdio::from(fs::File::create(&diagnostics).map_err(|_| ExtractError::Failed)?));
     let output;
     if pdf {
         output = scratch.0.join("output.txt");
-        cmd.args(["-layout", "-q"]).arg(&input).arg("-")
+        cmd.arg("-layout").arg(&input).arg("-")
             .stdout(Stdio::from(fs::File::create(&output).map_err(|_| ExtractError::Failed)?));
     } else {
         let outdir = scratch.0.join("out");
@@ -820,7 +827,18 @@ fn extract_document(p: &Path, stamp: &FileStamp, stop: &AtomicBool) -> ExtractRe
         return Err(ExtractError::TooLarge);
     }
     if !status.success() {
-        if pdf && status.code() == Some(3) { return Err(ExtractError::Encrypted); }
+        use std::os::unix::process::ExitStatusExt;
+        if status.signal() == Some(libc::SIGXFSZ) { return Err(ExtractError::TooLarge); }
+        // Poppler reports password failures as exit 1 on some versions and
+        // permission failures as exit 3. Never expose raw diagnostics.
+        if pdf {
+            let detail = FileStamp::at(&diagnostics).ok()
+                .and_then(|stamp| doc_bytes(&diagnostics, &stamp, stop).ok())
+                .map(|b| String::from_utf8_lossy(&b).to_lowercase()).unwrap_or_default();
+            if status.code() == Some(3) || detail.contains("password") || detail.contains("encrypted") {
+                return Err(ExtractError::Encrypted);
+            }
+        }
         return Err(ExtractError::Failed);
     }
     let out_stamp = FileStamp::at(&output).map_err(|_| ExtractError::Failed)?;
@@ -2258,6 +2276,88 @@ mod tests {
         let _ = fs::remove_dir_all(&h);
     }
 
+    fn fake_document_converter(home: &Path, name: &str, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = home.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    #[test]
+    fn document_converter_distinguishes_missing_encrypted_failed_and_empty() {
+        let h = tmp_home("doc-converter-errors");
+        let path = h.join("file.pdf");
+        fs::write(&path, "fixture").unwrap();
+        let stamp = FileStamp::at(&path).unwrap();
+        let stop = AtomicBool::new(false);
+        assert_eq!(extract_document_with(&path, &stamp, &stop, |_| None), Err(ExtractError::MissingConverter));
+        for (i, (script, expected)) in [
+            ("printf 'Incorrect password' >&2; exit 1", ExtractError::Encrypted),
+            ("printf 'partial content'; exit 1", ExtractError::Failed),
+            ("exit 0", ExtractError::Empty),
+            ("head -c 5000000 /dev/zero", ExtractError::TooLarge),
+        ].into_iter().enumerate() {
+            let fake = fake_document_converter(&h, &format!("converter-{i}"), script);
+            assert_eq!(extract_document_with(&path, &stamp, &stop, |_| Some(fake.clone())), Err(expected));
+        }
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn office_converters_use_separate_profiles_and_clean_up() {
+        let h = tmp_home("doc-office-concurrent");
+        let path = h.join("file.docx");
+        fs::write(&path, "fixture").unwrap();
+        let fake = fake_document_converter(&h, "fake-office", r#"
+            profile=
+            outdir=
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    -env:UserInstallation=file://*) profile="${1#-env:UserInstallation=file://}"; shift;;
+                    --outdir) outdir="$2"; shift 2;;
+                    *) shift;;
+                esac
+            done
+            [ -n "$profile" ] && [ -n "$outdir" ] || exit 1
+            mkdir "$profile" || exit 1
+            printf '%s' "$profile" > "$outdir/document.txt"
+        "#);
+        let stamp = FileStamp::at(&path).unwrap();
+        let stop = AtomicBool::new(false);
+        let (a, b) = std::thread::scope(|s| {
+            let a = s.spawn(|| extract_document_with(&path, &stamp, &stop, |_| Some(fake.clone())).unwrap());
+            let b = s.spawn(|| extract_document_with(&path, &stamp, &stop, |_| Some(fake.clone())).unwrap());
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert_ne!(a, b);
+        assert!(!Path::new(a.as_ref()).exists());
+        assert!(!Path::new(b.as_ref()).exists());
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn private_document_cache_never_enters_saved_chat() {
+        let h = tmp_home("doc-private-cache");
+        let mut c = Chat::new("", "m", 1);
+        c.temporary = true;
+        let dir = attachments_dir(&h, &c.id);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("private.txt");
+        fs::write(&p, "a private document").unwrap();
+        c.msgs.push(Msg { user: true, attachments: vec![Attachment { name: "private.txt".into(), path: p.display().to_string(), image: false }], ..Default::default() });
+        let cache = ExtractionCache::default();
+        let stop = AtomicBool::new(false);
+        assert!(user_text(&c.msgs[0], &h, &c.id, &cache, &stop).contains("a private document"));
+        save_chat(&h, &c).unwrap();
+        assert!(load_chat(&h, &c.id).is_none());
+        drop(cache);
+        fs::remove_file(&p).unwrap();
+        let fresh = ExtractionCache::default();
+        assert!(!user_text(&c.msgs[0], &h, &c.id, &fresh, &stop).contains("a private document"));
+        let _ = fs::remove_dir_all(&h);
+    }
+
     #[test]
     fn document_cache_extracts_once_per_request() {
         let h = tmp_home("doc-cache");
@@ -2269,12 +2369,21 @@ mod tests {
         let stop = AtomicBool::new(false);
         let cache = ExtractionCache::default();
         let access = DocumentAccess::Managed { path: path.clone(), root: dir.clone() };
-        let text = cache.read_with(&h, access, &stop, |_, _, _| Ok(Arc::from("PDF fixture"))).unwrap();
+        let fake = fake_document_converter(&h, "fake-pdf", "printf 'PDF fixture'");
+        let text = cache.read_with(&h, access, &stop, |p, stamp, stop| {
+            extract_document_with(p, stamp, stop, |_| Some(fake.clone()))
+        }).unwrap();
         assert_eq!(&*text, "PDF fixture");
         let msg = Msg { user: true, attachments: vec![Attachment { name: "note.pdf".into(), path: path.display().to_string(), image: false }], ..Default::default() };
-        // 30 repeated references, both sizing and generation, then explicit read.
-        for _ in 0..60 {
-            assert!(user_text(&msg, &h, &c.id, &cache, &stop).contains("PDF fixture"));
+        // 30 retained turns through real sizing and message rendering,
+        // then an explicit read. No network call: these fit in context.
+        let mut c = c;
+        c.msgs = vec![msg; 30];
+        let req = Request { home: h.clone(), chat: c, model: Model { online: true, ..Default::default() }, carry_on: false };
+        let (_, from) = make_room_cached(&req, "", &cache, &stop, &mut |_| panic!("unexpected summary"));
+        assert_eq!(from, 0);
+        for msg in &req.chat.msgs {
+            assert!(user_text(msg, &h, &req.chat.id, &cache, &stop).contains("PDF fixture"));
         }
         assert_eq!(&*cache.managed(&h, &dir, &path, &stop).unwrap(), "PDF fixture");
         assert_eq!(cache.state.borrow().extractions, 1);
