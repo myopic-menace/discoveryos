@@ -531,7 +531,13 @@ fn dated(dir: &Path) -> Vec<String> {
 /// Folders of backups that did not finish ("2026-12-07_2145.part"), newest first.
 fn unfinished(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(dir)
-        .map(|d| d.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.strip_suffix(".part").is_some_and(|x| x.len() >= 15 && is_stamp(&x[..15])) && dir.join(n).is_dir()).collect())
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| n.strip_suffix(".part").is_some_and(|x| is_stamp(x.strip_suffix(".0").unwrap_or(x))))
+                .collect()
+        })
         .unwrap_or_default();
     v.sort();
     v.reverse();
@@ -1118,6 +1124,31 @@ pub fn ago(then: i64, now: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    fn partial_names(names: &[&str]) -> Vec<String> {
+        let dir = std::env::temp_dir().join(format!("discovery-partial-{}-{:?}", std::process::id(), std::thread::current().id()));
+        fs::create_dir(&dir).unwrap();
+        for name in names {
+            fs::create_dir(dir.join(name)).unwrap();
+        }
+        std::os::unix::fs::symlink(&dir, dir.join("2026-12-07_2146.part")).unwrap();
+        let found = unfinished(&dir);
+        fs::remove_dir_all(dir).unwrap();
+        found
+    }
+
+    #[test]
+    fn audit_partial_names_only_match_our_two_formats() {
+        assert_eq!(
+            partial_names(&["2026-12-07_2145.part", "2026-12-07_2145.0.part", "2026-12-07_2145-notes.part"]),
+            ["2026-12-07_2145.part", "2026-12-07_2145.0.part"]
+        );
+    }
+
+    #[test]
+    fn audit_ignore_unicode_partial_folder() {
+        assert!(partial_names(&["2026-12-07_214é.part"]).is_empty());
+    }
+
     /// A remembered key that stops working is replaced in its own slot, so
     /// the drive's slots never fill up (5.84). Needs cryptsetup; works on a
     /// plain file, no drive needed.

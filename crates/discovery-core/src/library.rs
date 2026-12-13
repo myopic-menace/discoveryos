@@ -713,7 +713,7 @@ pub fn decode(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let Some(end) = rest[..rest.len().min(12)].find(';') else {
+        let Some(end) = rest.as_bytes().iter().take(12).position(|&b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -1342,6 +1342,12 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn audit_decode_near_multibyte_text() {
+        assert_eq!(decode("&amp; café世界"), "& café世界");
+        assert_eq!(decode("&東京東京駅"), "&東京東京駅");
     }
 
     #[test]
