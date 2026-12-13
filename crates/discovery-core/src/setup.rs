@@ -1771,12 +1771,19 @@ pub const USB_FIREFOX: &str = "/etc/discovery/usb-firefox";
 /// installed computer keeps until Zen has downloaded. Then that Firefox goes,
 /// so nobody is left with two browsers. Only the copy marked as the USB
 /// stick's: a Firefox the person installs later stays. Never fails set-up;
-/// it is tried again on the next run.
+/// it is tried again on the next run. And never while Firefox is open: the
+/// first thing many people do on a new computer is browse, and taking the
+/// browser's files away under an open window breaks it mid-page (5.97).
+/// It goes on a later run instead (set-up looks again at every start).
 fn usb_firefox_goes(mark: &Path) {
     if !mark.exists() || !util::run(&["flatpak", "info", "--system", "app.zen_browser.zen"]).map(|o| o.code == 0).unwrap_or(false) {
         return;
     }
     if util::run(&["pacman", "-Q", "firefox"]).map(|o| o.code == 0).unwrap_or(false) {
+        if program_open(Path::new("/proc"), &["firefox", "firefox-bin"]) {
+            util::log("Zen is installed; the USB stick's Firefox is open, so it stays until it is closed (looked at again at the next start)");
+            return;
+        }
         if let Err(e) = crate::pkg::run_ok(&["pacman", "-Rns", "--noconfirm", "firefox"]) {
             util::log(&format!("Zen is installed, but the USB stick's Firefox could not be removed yet: {e}"));
             return;
@@ -1784,6 +1791,15 @@ fn usb_firefox_goes(mark: &Path) {
         util::log("Zen is installed, so the Firefox that came with the USB stick was removed");
     }
     let _ = std::fs::remove_file(mark);
+}
+
+/// Whether a program with one of these names is running, for anyone
+/// (`proc`: /proc).
+fn program_open(proc: &Path, names: &[&str]) -> bool {
+    let Ok(rd) = std::fs::read_dir(proc) else { return false };
+    rd.flatten()
+        .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
+        .any(|e| std::fs::read_to_string(e.path().join("comm")).map(|c| names.contains(&c.trim())).unwrap_or(false))
 }
 
 /// How much a local AI model may keep in mind at once (its "context"), in
@@ -1865,6 +1881,21 @@ pub fn big_gpu(drm: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_program_is_seen_by_its_name() {
+        let proc = std::env::temp_dir().join(format!("discovery-proc-{}", std::process::id()));
+        for (pid, comm) in [("812", "bash\n"), ("4100", "firefox\n"), ("4177", "Isolated Web Co\n"), ("self", "firefox-esr\n")] {
+            std::fs::create_dir_all(proc.join(pid)).unwrap();
+            std::fs::write(proc.join(pid).join("comm"), comm).unwrap();
+        }
+        assert!(program_open(&proc, &["firefox", "firefox-bin"]));
+        assert!(!program_open(&proc, &["zen", "zen-bin"]));
+        // Only real processes count, not other folders in /proc.
+        assert!(!program_open(&proc, &["firefox-esr"]));
+        assert!(!program_open(&proc.join("none"), &["firefox"]));
+        let _ = std::fs::remove_dir_all(&proc);
+    }
 
     #[test]
     fn source_downloads_for_aur_builds_get_a_stall_limit() {

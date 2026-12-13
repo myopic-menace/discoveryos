@@ -258,6 +258,8 @@ impl std::fmt::Display for Pick {
 
 #[derive(Debug, Clone)]
 pub enum Msg {
+    /// The window's close button (or Alt + F4).
+    CloseRequested,
     Loaded(Vec<Model>),
     Resized(Size),
     ToggleSide,
@@ -466,6 +468,8 @@ pub struct App {
     now: i64,
     /// Words heard while the last answer was still stopping.
     queued: Option<String>,
+    /// When the chat was last written down while its answer was still coming.
+    kept_at: Option<std::time::Instant>,
     // 5.91
     hover_chat: Option<String>,
     chat_menu: Option<(String, MenuPart)>,
@@ -537,6 +541,7 @@ impl App {
             rung: HashSet::new(),
             now: discovery_core::util::now_unix(),
             queued: None,
+            kept_at: None,
             hover_chat: None,
             chat_menu: None,
             renaming: None,
@@ -561,6 +566,10 @@ impl App {
                 a.prefs.shortcut_added = true;
                 let _ = ai::save_prefs(&a.home, &a.prefs);
             }
+        }
+        // Echo cancelling left by a window that was stopped from outside goes.
+        if !cfg!(test) && voice::ready(&a.home) {
+            std::thread::spawn(voice::tidy_echo_cancel);
         }
         // The offline library's small server, so it is ready by the first question.
         let _ = std::process::Command::new("systemctl").args(["--user", "--no-block", "start", "discovery-ai-library.service"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
@@ -741,6 +750,9 @@ impl App {
         self.busy = Some(stop.clone());
         let live = self.voice.as_ref().map(|v| v.live).unwrap_or(false);
         self.chat.spoken = live;
+        // The question is kept from the moment it is sent.
+        self.keep_unfinished();
+        self.refresh_lists();
         let mut speech = Task::none();
         if live {
             self.spoken_upto = if carry_on { self.chat.msgs.last().map(|m| m.text.len()).unwrap_or(0) } else { 0 };
@@ -807,6 +819,33 @@ impl App {
         Task::run(rx, Msg::Heard)
     }
 
+    /// The window is closing. An answer still being written is kept as far
+    /// as it got, downloads and helpers started for it are told to stop,
+    /// voice mode gives the microphone and speakers back, and a private
+    /// chat's files go.
+    fn wind_down(&mut self) {
+        let working = self.busy.is_some() || self.pulling.is_some() || self.addon.is_some();
+        if let Some(stop) = self.busy.take() {
+            stop.store(true, Ordering::Relaxed);
+            self.keep_unfinished();
+        }
+        if let Some(p) = &self.pulling {
+            p.3.store(true, Ordering::Relaxed);
+        }
+        if let Some(a) = &self.addon {
+            a.3.store(true, Ordering::Relaxed);
+        }
+        self.end_voice();
+        if !cfg!(test) {
+            voice::unload_echo_cancel();
+            if working {
+                // A moment for the programs behind them to be stopped, so none is left running alone.
+                std::thread::sleep(std::time::Duration::from_millis(350));
+            }
+        }
+        self.leave_chat();
+    }
+
     fn end_voice(&mut self) {
         if let Some(v) = self.voice.take() {
             v.stop.store(true, Ordering::Relaxed);
@@ -855,6 +894,23 @@ impl App {
     /// A model bigger than this computer can hold at full speed (an estimate).
     fn too_big(&self, m: &Model) -> bool {
         !m.online && self.run_room > 0 && m.bytes > self.run_room
+    }
+
+    /// Write the chat down while its answer is still coming, so that closing
+    /// the window, a crash or a power cut loses only the last few words. On
+    /// the drive the unfinished answer reads as stopped (Continue carries on).
+    fn keep_unfinished(&mut self) {
+        self.kept_at = Some(std::time::Instant::now());
+        if self.chat.temporary {
+            return;
+        }
+        self.chat.updated = discovery_core::util::now_unix();
+        let mut c = self.chat.clone();
+        if let Some(m) = c.msgs.last_mut().filter(|m| !m.user) {
+            m.text = m.text.trim_end().to_string();
+            m.stopped = true;
+        }
+        let _ = ai::save_chat(&self.home, &c);
     }
 
     fn save(&mut self) {
@@ -1049,8 +1105,15 @@ impl App {
                     s.store(true, Ordering::Relaxed);
                 }
             }
+            Msg::CloseRequested => {
+                self.wind_down();
+                return iced::exit();
+            }
             Msg::Engine(e) => {
                 let last = self.chat.msgs.len().saturating_sub(1);
+                if !matches!(e, Event::Done(_)) && self.busy.is_some() && self.kept_at.map(|t| t.elapsed().as_secs() >= KEEP_EVERY).unwrap_or(true) {
+                    self.keep_unfinished();
+                }
                 match e {
                     Event::Text(t) => {
                         if let Some(m) = self.chat.msgs.last_mut() {
@@ -1979,6 +2042,7 @@ impl App {
             iced::Event::Window(window::Event::FileDropped(p)) => Some(Msg::Dropped(p)),
             iced::Event::Window(window::Event::Focused) => Some(Msg::Focus(true)),
             iced::Event::Window(window::Event::Unfocused) => Some(Msg::Focus(false)),
+            iced::Event::Window(window::Event::CloseRequested) => Some(Msg::CloseRequested),
             // Dictation pastes with Shift + Insert, which iced's one-line boxes take but ignore.
             iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Insert), modifiers, .. }) if modifiers.shift() && !modifiers.command() => Some(Msg::ShiftInsert),
             _ => None,
@@ -3596,6 +3660,9 @@ async fn paste_image(dir: PathBuf) -> Option<PathBuf> {
     std::thread::spawn(move || clipboard_image(&dir.join("local-ai-paste"))).join().ok().flatten()
 }
 
+/// While an answer is being written, the chat is written down this often (seconds).
+const KEEP_EVERY: u64 = 20;
+
 fn raise_file() -> PathBuf {
     runtime_dir().join("discovery-local-ai.raise")
 }
@@ -3623,7 +3690,10 @@ pub fn run() -> iced::Result {
         .default_font(BODY)
         .antialiasing(true)
         .scale_factor(App::scale)
+        // Closing goes through Msg::CloseRequested, which keeps an unfinished answer and tidies up.
+        .exit_on_close_request(false)
         .window(window::Settings {
+            exit_on_close_request: false,
             size: std::env::var("DISCOVERY_DEMO_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some(Size::new(w.parse().ok()?, h.parse().ok()?)))).unwrap_or(Size::new(1100.0, 760.0)),
             min_size: Some(Size::new(360.0, 480.0)),
             platform_specific: window::settings::PlatformSpecific { application_id: APP_ID.to_string(), ..Default::default() },
@@ -3683,6 +3753,69 @@ mod tests {
         let _ = a.update(Msg::ChatTool("search", true));
         assert!(a.chat.tools_off.is_empty());
         let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn an_unfinished_answer_is_kept_as_it_comes_and_when_the_window_closes() {
+        let mut a = app("keep");
+        a.prefs = Prefs::default();
+        a.chat.msgs.push(Turn { user: true, text: "What is a comet?".into(), ..Default::default() });
+        a.chat.msgs.push(Turn { user: false, ..Default::default() });
+        let stop = Arc::new(AtomicBool::new(false));
+        a.busy = Some(stop.clone());
+        // From the moment it is sent, the question is on the drive.
+        a.keep_unfinished();
+        let kept = ai::load_chat(&a.home, &a.chat.id).unwrap();
+        assert_eq!(kept.msgs[0].text, "What is a comet?");
+        assert!(kept.msgs[1].stopped && kept.msgs[1].text.is_empty());
+        // Soon after, nothing is written again; later on, it is.
+        let _ = a.update(Msg::Engine(Event::Text("A comet is ".into())));
+        assert!(ai::load_chat(&a.home, &a.chat.id).unwrap().msgs[1].text.is_empty());
+        a.kept_at = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(KEEP_EVERY + 1));
+        let _ = a.update(Msg::Engine(Event::Text("a ball of ice ".into())));
+        assert_eq!(ai::load_chat(&a.home, &a.chat.id).unwrap().msgs[1].text, "A comet is");
+        // In the window itself the answer is still being written, not stopped.
+        assert!(!a.chat.msgs[1].stopped && a.busy.is_some());
+        // Closing the window: the answer so far is kept, marked as stopped, and its work is told to stop.
+        let src = a.home.join("notes.txt");
+        std::fs::write(&src, "notes").unwrap();
+        let unsent = ai::attach(&a.home, &a.chat.id, &src).unwrap();
+        let unsent_path = PathBuf::from(&unsent.path);
+        a.pending.push(unsent);
+        a.wind_down();
+        assert!(stop.load(Ordering::Relaxed));
+        let kept = ai::load_chat(&a.home, &a.chat.id).unwrap();
+        assert_eq!(kept.msgs[1].text, "A comet is a ball of ice");
+        assert!(kept.msgs[1].stopped);
+        assert!(!unsent_path.exists());
+        // A finished answer is not marked as stopped by closing.
+        let mut b = app("keep-done");
+        b.prefs = Prefs::default();
+        b.chat.msgs.push(Turn { user: true, text: "Hi".into(), ..Default::default() });
+        b.chat.msgs.push(Turn { user: false, ..Default::default() });
+        b.busy = Some(Arc::new(AtomicBool::new(false)));
+        let _ = b.update(Msg::Engine(Event::Text("Hello.".into())));
+        let _ = b.update(Msg::Engine(Event::Done(None)));
+        b.wind_down();
+        let done = ai::load_chat(&b.home, &b.chat.id).unwrap();
+        assert!(!done.msgs[1].stopped && done.msgs[1].text == "Hello.");
+        // A private chat is never written, and its files go with the window.
+        let mut c = app("keep-private");
+        c.prefs = Prefs::default();
+        c.chat.temporary = true;
+        let made = ai::outputs_dir(&c.home, &c.chat.id);
+        std::fs::create_dir_all(&made).unwrap();
+        std::fs::write(made.join("list.txt"), "milk").unwrap();
+        c.chat.msgs.push(Turn { user: true, text: "Secret".into(), ..Default::default() });
+        c.chat.msgs.push(Turn { user: false, ..Default::default() });
+        c.busy = Some(Arc::new(AtomicBool::new(false)));
+        c.keep_unfinished();
+        c.wind_down();
+        assert!(ai::load_chat(&c.home, &c.chat.id).is_none());
+        assert!(!made.exists());
+        for h in [&a.home, &b.home, &c.home] {
+            let _ = std::fs::remove_dir_all(h);
+        }
     }
 
     #[test]

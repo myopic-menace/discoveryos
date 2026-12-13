@@ -24,6 +24,7 @@ pub mod keyboard;
 pub mod look;
 pub mod mouse;
 pub mod names;
+pub mod office;
 pub mod online;
 pub mod perms;
 pub mod layout;

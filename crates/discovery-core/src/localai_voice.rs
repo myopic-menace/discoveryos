@@ -302,15 +302,49 @@ static EC_MODULE: AtomicU32 = AtomicU32::new(0);
 /// it says is taken back out of what the microphone hears.
 pub struct EchoCancel(u32);
 
+/// Loading and tidying take turns, so tidying never removes one being loaded.
+static EC_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn unload_module(id: u32) {
+    let _ = Command::new("pactl").args(["unload-module", &id.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// Take away echo cancelling left behind by a window that went without
+/// tidying up (it was stopped from outside, or it crashed): otherwise its
+/// extra microphone and speaker stay in the sound settings until sign-out.
+/// The one in use right now is left alone.
+pub fn tidy_echo_cancel() {
+    if std::env::var_os("DISCOVERY_TEST_MIC").is_some() || !crate::util::have("pactl") {
+        return;
+    }
+    let _turn = EC_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mine = EC_MODULE.load(Ordering::Relaxed);
+    if let Ok(o) = Command::new("pactl").args(["list", "short", "modules"]).output() {
+        for id in old_modules(&String::from_utf8_lossy(&o.stdout)).into_iter().filter(|id| *id != mine) {
+            unload_module(id);
+        }
+    }
+}
+
+/// The window is closing: take echo cancelling away now, because the
+/// listener that would do it may not get the time.
+pub fn unload_echo_cancel() {
+    let id = EC_MODULE.swap(0, Ordering::Relaxed);
+    if id != 0 {
+        unload_module(id);
+    }
+}
+
 impl EchoCancel {
     pub fn start() -> Option<EchoCancel> {
         if std::env::var_os("DISCOVERY_TEST_MIC").is_some() || !crate::util::have("pactl") {
             return None;
         }
+        let _turn = EC_TURN.lock().unwrap_or_else(|e| e.into_inner());
         // One left behind by a window that closed without tidying up.
         if let Ok(o) = Command::new("pactl").args(["list", "short", "modules"]).output() {
             for id in old_modules(&String::from_utf8_lossy(&o.stdout)) {
-                let _ = Command::new("pactl").args(["unload-module", &id.to_string()]).status();
+                unload_module(id);
             }
         }
         let props = "priority.session=0 priority.driver=0";
@@ -339,8 +373,10 @@ impl EchoCancel {
 
 impl Drop for EchoCancel {
     fn drop(&mut self) {
-        let _ = EC_MODULE.compare_exchange(self.0, 0, Ordering::Relaxed, Ordering::Relaxed);
-        let _ = Command::new("pactl").args(["unload-module", &self.0.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        // Not when the closing window has already taken it away.
+        if EC_MODULE.compare_exchange(self.0, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            unload_module(self.0);
+        }
     }
 }
 

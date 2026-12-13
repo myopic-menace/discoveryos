@@ -113,8 +113,14 @@ pub fn route(text: &str) -> Vec<&'static str> {
     if has(&["tonight", "overnight", "by morning", "by tomorrow", "while i sleep", "in the background", "when you have time", "later on"]) {
         g.push("later");
     }
-    g.dedup();
-    g
+    // Each group once ("web" is asked for by two of the lists above).
+    let mut once: Vec<&'static str> = Vec::new();
+    for x in g {
+        if !once.contains(&x) {
+            once.push(x);
+        }
+    }
+    once
 }
 
 /// The tools on offer for this request: the core, the groups `route` picks
@@ -247,6 +253,9 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         && (ctx.prefs.offline || !ctx.prefs.tool_on("search") || ctx.stop.load(std::sync::atomic::Ordering::Relaxed))
     {
         return err("Web access is disabled for this answer.", "Skipped web access");
+    }
+    if let Some(o) = refusal(ctx, name) {
+        return o;
     }
     match name {
         "look_up_offline" => {
@@ -398,6 +407,43 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
     }
 }
 
+/// The switch a built-in tool belongs to: the group `everything` lists it under.
+pub fn group_of(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "look_up_offline" | "read_offline_page" => "library",
+        "shared_folders" | "list_folder" | "search_files" | "read_file" | "write_file" => "files",
+        "save_file" => "save",
+        "calculate" | "dates" => "calc",
+        "remember" => "memory",
+        "open_web_page" => "web",
+        "web_search" => "search",
+        "run_python" => "code",
+        "make_picture" => "pictures",
+        "set_timer" | "timers" | "stopwatch" => "time",
+        "get_weather" => "weather",
+        "do_overnight" => "later",
+        _ => return None,
+    })
+}
+
+/// A tool the person switched off (in Settings or for this chat) is not run,
+/// even when a model asks for it by name: models do that with tools they
+/// were never offered, having seen them earlier in the chat or in training
+/// (5.97; web access was already held to this in 5.96). Nor does the
+/// weather go online while the app is set to stay offline.
+pub fn refusal(ctx: &Ctx, name: &str) -> Option<Outcome> {
+    let no = |why: &str, words: &str| Some(Outcome { result: json!({ "error": why }), words: words.to_string(), file: None });
+    let group = group_of(name)?;
+    if !ctx.prefs.tool_on(group) {
+        let label = SWITCHES.iter().find(|x| x.0 == group || (group == "web" && x.0 == "search")).map(|x| x.1).unwrap_or("That tool");
+        return no(&format!("{label} is switched off, so this can't be done. Tell the person; they can switch it on in the chat's Tools button or in Settings \u{203a} Tools."), &format!("Skipped: {label} is switched off"));
+    }
+    if name == "get_weather" && ctx.prefs.offline {
+        return no("Local AI is set to stay offline, so the weather can't be looked up.", "Skipped the weather (offline)");
+    }
+    None
+}
+
 trait IfEmpty {
     fn if_empty(self, other: &str) -> String;
 }
@@ -461,25 +507,24 @@ pub fn save_file(ctx: &Ctx, name: &str, content: &str) -> std::result::Result<(S
     let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
     let target = unique(&dir.join(&name));
     if matches!(ext.as_str(), "docx" | "odt" | "pdf" | "xlsx" | "ods" | "pptx") {
-        let office = ["soffice", "libreoffice", "collabora-office", "coolkit"].into_iter().find(|p| util::have(p));
         let stem = target.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
         let (src_ext, src) = if matches!(ext.as_str(), "xlsx" | "ods") { ("csv", content.to_string()) } else { ("html", wrap_html(&stem, content)) };
-        let tmp = util::runtime_dir().join(format!("discovery-localai-{}-{}", std::process::id(), util::now_unix()));
+        let tmp = util::runtime_dir().join(format!("discovery-localai-{}-{}", std::process::id(), localai::new_id("save")));
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
         let src_path = tmp.join(format!("{stem}.{src_ext}"));
         std::fs::write(&src_path, src).map_err(|e| e.to_string())?;
-        let made = office.and_then(|o| {
-            let out = Command::new(o).args(["--headless", "--convert-to", &ext, "--outdir"]).arg(&tmp).arg(&src_path).stdout(Stdio::null()).stderr(Stdio::null()).status().ok()?;
-            let p = tmp.join(format!("{stem}.{ext}"));
-            (out.success() && p.exists()).then_some(p)
-        });
+        // With the office app that is installed, from the app store too (5.97).
+        let made = match crate::office::export_for(&ext) {
+            Some(to) => crate::office::convert(&src_path, to),
+            None => Err(if crate::office::available() { crate::office::Why::Failed } else { crate::office::Why::NoApp }),
+        };
         let result = match made {
-            Some(p) => std::fs::copy(&p, &target).map(|_| (target.display().to_string(), None)).map_err(|e| e.to_string()),
-            None => {
-                // No office app: the person still gets the content, as a page.
+            Ok(m) => std::fs::copy(&m.file, &target).map(|_| (target.display().to_string(), None)).map_err(|e| e.to_string()),
+            Err(why) => {
+                // The person still gets the content, as a page or a table.
                 let page = unique(&dir.join(format!("{stem}.{src_ext}")));
                 std::fs::copy(&src_path, &page).map_err(|e| e.to_string())?;
-                Ok((page.display().to_string(), Some(format!("No office app is installed, so it was saved as {} instead of .{ext}.", page.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))))
+                Ok((page.display().to_string(), Some(not_made_note(why, &ext, &page.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))))
             }
         };
         let _ = std::fs::remove_dir_all(&tmp);
@@ -488,6 +533,16 @@ pub fn save_file(ctx: &Ctx, name: &str, content: &str) -> std::result::Result<(S
     let body = if ext == "html" || ext == "htm" { wrap_html(&name, content) } else { content.to_string() };
     std::fs::write(&target, body).map_err(|e| e.to_string())?;
     Ok((target.display().to_string(), None))
+}
+
+/// Why the file asked for came out as a page or a table instead, said so
+/// the model can pass it on truthfully.
+fn not_made_note(why: crate::office::Why, ext: &str, saved_as: &str) -> String {
+    match why {
+        crate::office::Why::NoApp => format!("No office app is installed, so it was saved as {saved_as} instead of .{ext}. LibreOffice is in Ground Control \u{203a} Change your apps."),
+        _ if ext == "pptx" => format!("Slides can't be made here, so the content was saved as {saved_as} instead."),
+        _ => format!("The office app couldn't make a .{ext} file just now, so it was saved as {saved_as} instead. Asking again usually works."),
+    }
 }
 
 fn wrap_html(title: &str, content: &str) -> String {
@@ -793,10 +848,129 @@ pub fn web_page(url: &str) -> std::result::Result<Value, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("That isn't a web address.".into());
     }
-    let html = curl_get(url, 25)?;
+    let html = fetch_public(url, 25)?;
     let text = if html.trim_start().starts_with('<') { crate::library::text_of(&html) } else { html };
     let (text, more) = crate::library::clip(&text, 40_000);
     Ok(json!({ "url": url, "text": text, "cut_short": more }))
+}
+
+const NOT_PUBLIC: &str = "Local AI only opens pages on the internet, not addresses on this computer or the home network.";
+
+/// The host of a web address, lower case: "example.org", "192.168.1.1", "::1".
+fn url_host(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let hostport = authority.rsplit('@').next().unwrap_or("");
+    let host = match hostport.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => hostport.split(':').next().unwrap_or(""),
+    };
+    let host = host.trim_end_matches('.').to_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
+/// An address on this computer or a home or office network, never the internet.
+fn private_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    let v4 = |a: std::net::Ipv4Addr| {
+        let o = a.octets();
+        // 100.64/10 is the range shared by carriers and private overlays.
+        a.is_private() || a.is_loopback() || a.is_link_local() || a.is_unspecified() || a.is_broadcast() || a.is_multicast() || o[0] == 0 || (o[0] == 100 && (o[1] & 0xc0) == 64)
+    };
+    match ip {
+        IpAddr::V4(a) => v4(a),
+        IpAddr::V6(a) => {
+            let seg = a.segments();
+            // IPv4 written as IPv6 (::ffff:10.0.0.1, ::10.0.0.1).
+            if let Some(m) = a.to_ipv4_mapped() {
+                return v4(m);
+            }
+            if seg[..6].iter().all(|x| *x == 0) && !a.is_unspecified() && !a.is_loopback() {
+                return v4(std::net::Ipv4Addr::new((seg[6] >> 8) as u8, seg[6] as u8, (seg[7] >> 8) as u8, seg[7] as u8));
+            }
+            a.is_loopback() || a.is_unspecified() || a.is_multicast() || (seg[0] & 0xfe00) == 0xfc00 || (seg[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Whether a host named in an address is plainly not on the internet,
+/// before anything is sent to it: this computer, a home-network name, or a
+/// private number. Numbers written in the odd ways curl also reads
+/// ("2130706433", "0x7f.1") are turned away too.
+fn private_host(host: &str) -> bool {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return private_ip(ip);
+    }
+    // A name whose last part is a number is read as a number by curl, never
+    // looked up ("24.de" and "3e.cc" are ordinary names and are not).
+    let last = host.rsplit('.').next().unwrap_or("");
+    let numberish = !last.is_empty() && (last.bytes().all(|b| b.is_ascii_digit()) || last.strip_prefix("0x").is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit())));
+    let local_name = host == "localhost" || !host.contains('.') || [".localhost", ".local", ".lan", ".internal", ".intranet", ".home", ".home.arpa", ".localdomain"].iter().any(|e| host.ends_with(e));
+    numberish || local_name
+}
+
+/// The end of curl's output as asked for with --write-out below: the
+/// address it really reached, the answer's number, and where it points on.
+fn split_meta(out: &[u8]) -> Option<(&[u8], String, u32, String)> {
+    const MARK: &[u8] = b"\n\x1eDISCOVERY ";
+    let at = out.windows(MARK.len()).rposition(|w| w == MARK)?;
+    let meta = String::from_utf8_lossy(&out[at + MARK.len()..]).into_owned();
+    let mut parts = meta.splitn(3, ' ');
+    let ip = parts.next().unwrap_or("").to_string();
+    let code = parts.next().and_then(|c| c.parse().ok()).unwrap_or(0);
+    let next = parts.next().unwrap_or("").trim().to_string();
+    Some((&out[..at], ip, code, next))
+}
+
+/// Is a proxy set for curl? Then the address it reaches is the proxy's.
+fn behind_proxy() -> bool {
+    ["https_proxy", "HTTPS_PROXY", "http_proxy", "all_proxy", "ALL_PROXY"].iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
+}
+
+/// Read a page from the internet for a model (5.97). The address comes from
+/// the model, and what a model asks for can be steered by the page or
+/// search result it has just read, so it is held to the public internet:
+/// nothing on this computer (its own services answer on 127.0.0.1) and
+/// nothing on the home network (the router's pages, a printer, a NAS), at
+/// the first address and at every address it is sent on to. A name that
+/// turns out to lead to such an address has its answer thrown away unread.
+fn fetch_public(url: &str, secs: u32) -> std::result::Result<String, String> {
+    let mut url = url.to_string();
+    for _hop in 0..6 {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err("That isn't a web address.".into());
+        }
+        let host = url_host(&url).ok_or("That isn't a web address.")?;
+        if private_host(&host) && !test_host_allowed(&host) {
+            return Err(NOT_PUBLIC.into());
+        }
+        let o = Command::new("curl")
+            .args(["-sS", "--compressed", "--max-time", &secs.to_string(), "--max-filesize", "8000000", "--proto", "=http,https", "-A", UA, "--write-out", "\n\x1eDISCOVERY %{remote_ip} %{http_code} %{redirect_url}"])
+            .arg(&url)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !o.status.success() {
+            let e = String::from_utf8_lossy(&o.stderr);
+            return Err(if o.status.code() == Some(6) || o.status.code() == Some(7) { "Couldn't reach it. Is the computer online?".to_string() } else { format!("Couldn't open it ({})", e.trim().trim_start_matches("curl: ")) });
+        }
+        let Some((body, ip, code, next)) = split_meta(&o.stdout) else { return Err("Couldn't open it (the answer was cut short)".into()) };
+        if !behind_proxy() && ip.parse::<std::net::IpAddr>().is_ok_and(private_ip) && !test_host_allowed(&host) {
+            return Err(NOT_PUBLIC.into());
+        }
+        if (300..400).contains(&code) && !next.is_empty() {
+            url = next;
+            continue;
+        }
+        return Ok(String::from_utf8_lossy(body).into_owned());
+    }
+    Err("Couldn't open it (it kept pointing to another address)".into())
+}
+
+/// Tests only: one host name that stands in for "a public site" while it
+/// really leads to this computer.
+fn test_host_allowed(host: &str) -> bool {
+    cfg!(debug_assertions) && std::env::var("DISCOVERY_TEST_PUBLIC_HOST").is_ok_and(|h| h == host)
 }
 
 fn pct(s: &str) -> String {
@@ -917,6 +1091,10 @@ pub fn run_python_with(code: &str, seconds: u32, net: bool) -> std::result::Resu
         let mut b = Vec::new();
         if let Some(o) = out.as_mut() {
             let _ = o.take(200_000).read_to_end(&mut b);
+            // The rest is read and dropped: left unread, a program that
+            // prints a lot would wait on a full pipe until the time limit
+            // and be reported as taking too long.
+            let _ = std::io::copy(o, &mut std::io::sink());
         }
         b
     });
@@ -924,6 +1102,7 @@ pub fn run_python_with(code: &str, seconds: u32, net: bool) -> std::result::Resu
         let mut b = Vec::new();
         if let Some(e) = err.as_mut() {
             let _ = e.take(50_000).read_to_end(&mut b);
+            let _ = std::io::copy(e, &mut std::io::sink());
         }
         b
     });
@@ -1185,6 +1364,90 @@ mod tests {
         assert_eq!(r[0]["url"], "https://example.com/a?b=1");
         assert_eq!(r[0]["title"], "Example page");
         assert_eq!(r[0]["snippet"], "A short snippet & more");
+    }
+
+    #[test]
+    fn switched_off_tools_are_not_run_even_when_a_model_names_them() {
+        let chat = localai::Chat::default();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let home = std::env::temp_dir().join(format!("discovery-tools-off-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&home);
+        let off = |groups: &[&str], offline: bool| Prefs { tools_off: groups.iter().map(|g| g.to_string()).collect(), offline, ..Default::default() };
+        for (group, name, args) in [
+            ("memory", "remember", json!({ "note": "likes tea" })),
+            ("files", "write_file", json!({ "path": "/tmp/x", "content": "y" })),
+            ("files", "read_file", json!({ "path": "/etc/hostname" })),
+            ("code", "run_python", json!({ "code": "print(1)" })),
+            ("time", "set_timer", json!({ "minutes": 1 })),
+            ("later", "do_overnight", json!({ "task": "x" })),
+            ("library", "look_up_offline", json!({ "query": "x" })),
+            ("weather", "get_weather", json!({ "place": "Oslo" })),
+        ] {
+            let prefs = off(&[group], false);
+            let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false };
+            let o = run(&ctx, name, &args);
+            assert!(o.words.starts_with("Skipped: ") && o.result["error"].as_str().is_some_and(|e| e.contains("switched off")), "{name}: {} / {}", o.words, o.result);
+        }
+        assert!(localai::memory(&home).is_empty(), "nothing was remembered");
+        assert!(crate::localai_extras::jobs(&home).is_empty() && crate::localai_extras::timers(&home).is_empty());
+        // Offline: the weather stays off the internet, by name too.
+        let prefs = off(&[], true);
+        let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false };
+        assert_eq!(run(&ctx, "get_weather", &json!({ "place": "Oslo" })).words, "Skipped the weather (offline)");
+        // Switched on, a tool still runs; tools without a switch always do.
+        let prefs = off(&["files", "code"], false);
+        let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false };
+        assert_eq!(run(&ctx, "calculate", &json!({ "expression": "6*7" })).result["result"], "42");
+        assert_eq!(run(&ctx, "remember", &json!({ "note": "likes tea" })).words, "Remembered: likes tea");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn every_built_in_tool_has_its_switch() {
+        let chat = localai::Chat::default();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let prefs = Prefs::default();
+        let ctx = Ctx { home: Path::new("/nonexistent"), chat_id: "", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false };
+        for t in everything(&ctx, true).into_iter().filter(|t| t.group != "extra" && t.group != "project") {
+            assert_eq!(group_of(&t.name), Some(t.group), "{} is listed under {} but refused under another switch", t.name, t.group);
+        }
+        assert_eq!(route("search the web for today's news"), vec!["search", "web"], "each group once");
+    }
+
+    #[test]
+    fn web_pages_are_only_fetched_from_the_internet() {
+        for u in [
+            "http://localhost:11434/api/tags",
+            "http://127.0.0.1:631/",
+            "http://127.1/",
+            "http://2130706433/",
+            "http://0x7f.0.0.1/",
+            "http://[::1]:8080/",
+            "http://[::ffff:192.168.1.1]/",
+            "https://192.168.1.1/admin",
+            "http://10.0.0.5/",
+            "http://172.20.1.1/",
+            "http://169.254.169.254/latest",
+            "http://100.100.100.100/",
+            "http://router/",
+            "http://nas.local/files",
+            "http://printer.lan/",
+            "http://user:pw@127.0.0.1/",
+            "http://0.0.0.0:8000/",
+            "http://[fd12::1]/",
+            "http://[fe80::1]/",
+        ] {
+            assert_eq!(web_page(u).unwrap_err(), NOT_PUBLIC, "{u}");
+        }
+        for (host, private) in [("example.org", false), ("93.184.216.34", false), ("172.32.0.1", false), ("100.128.0.1", false), ("2606:4700::1111", false), ("deadbeef.com", false), ("24.de", false), ("3e.cc", false), ("0xcafe.be", false), ("192.168.0.9", true), ("127.1", true), ("0x7f000001", true), ("1.0x7f", true)] {
+            assert_eq!(private_host(host), private, "{host}");
+        }
+        assert_eq!(url_host("https://User@Example.ORG.:8443/a?b#c").as_deref(), Some("example.org"));
+        assert_eq!(url_host("http://[2001:db8::1]:80/x").as_deref(), Some("2001:db8::1"));
+        let out = b"<html>\nbody\n\x1eDISCOVERY inside</html>\n\x1eDISCOVERY 93.184.216.34 302 https://example.org/next page";
+        let (body, ip, code, next) = split_meta(out).unwrap();
+        assert_eq!((body, ip.as_str(), code, next.as_str()), (&b"<html>\nbody\n\x1eDISCOVERY inside</html>"[..], "93.184.216.34", 302, "https://example.org/next page"));
+        assert!(split_meta(b"no mark").is_none());
     }
 
     #[test]

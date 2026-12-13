@@ -591,6 +591,13 @@ pub fn save_prefs(home: &Path, p: &Prefs) -> Result<()> {
 
 const IMAGE_EXT: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 
+/// Word, Excel and PowerPoint files and their open kin, read through the office app.
+const OFFICE_EXT: [&str; 10] = ["docx", "odt", "doc", "rtf", "xlsx", "xls", "ods", "pptx", "ppt", "odp"];
+
+fn is_office(p: &Path) -> bool {
+    p.extension().map(|e| OFFICE_EXT.contains(&e.to_string_lossy().to_lowercase().as_str())).unwrap_or(false)
+}
+
 pub fn is_image(p: &Path) -> bool {
     p.extension().map(|e| IMAGE_EXT.contains(&e.to_string_lossy().to_lowercase().as_str())).unwrap_or(false)
 }
@@ -624,17 +631,8 @@ pub fn file_text(p: &Path) -> Option<String> {
             let t = String::from_utf8_lossy(&o.stdout).into_owned();
             (!t.trim().is_empty()).then_some(t)
         }
-        "docx" | "odt" | "doc" | "rtf" | "xlsx" | "ods" | "pptx" | "odp" => {
-            let office = ["soffice", "libreoffice", "collabora-office"].into_iter().find(|o| util::have(o))?;
-            let to = if matches!(ext.as_str(), "xlsx" | "ods") { "csv" } else { "txt:Text" };
-            let tmp = util::runtime_dir().join(format!("discovery-localai-read-{}-{}", std::process::id(), util::now_unix()));
-            fs::create_dir_all(&tmp).ok()?;
-            let ok = Command::new(office).args(["--headless", "--convert-to", to, "--outdir"]).arg(&tmp).arg(p).stdout(Stdio::null()).stderr(Stdio::null()).status().ok()?.success();
-            let out = fs::read_dir(&tmp).ok()?.flatten().next().map(|e| e.path());
-            let t = if ok { out.and_then(|o| fs::read_to_string(o).ok()) } else { None };
-            let _ = fs::remove_dir_all(&tmp);
-            t
-        }
+        // Through the office app that is installed (from the app store too, 5.97).
+        e if OFFICE_EXT.contains(&e) => crate::office::text(p),
         _ => {
             const LIMIT: u64 = 4 << 20;
             if meta.len() > LIMIT {
@@ -1018,6 +1016,7 @@ fn user_text(m: &Msg) -> String {
                 let (x, cut) = crate::library::clip(&x, 60_000);
                 t.push_str(&format!("\n\n--- {} ---\n{}{}", a.name, x, if cut { "\n(cut short)" } else { "" }));
             }
+            None if is_office(Path::new(&a.path)) && !crate::office::available() => t.push_str(&format!("\n\n(Attached {}, an office document. It can't be read because there is no office app on this computer. Tell the person that adding LibreOffice in Ground Control \u{203a} Change your apps lets you read such files.)", a.name)),
             None => t.push_str(&format!("\n\n(Attached {}, which can't be read as text.)", a.name)),
         }
     }
@@ -1176,7 +1175,12 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     if name == "more_tools" {
         widen(wanted, args);
     }
-    let o = if name == "make_picture" { picture_tool(ctx, args, emit) } else { tools::run(ctx, name, args) };
+    let o = if name == "make_picture" {
+        // Drawn here (it reports progress), so the switch is checked here too.
+        tools::refusal(ctx, name).unwrap_or_else(|| picture_tool(ctx, args, emit))
+    } else {
+        tools::run(ctx, name, args)
+    };
     if !o.words.is_empty() {
         emit(Event::Tool(ToolNote { name: name.to_string(), words: o.words.clone() }));
     }

@@ -1,6 +1,16 @@
 {
-  "version": "5.96",
+  "version": "5.97",
   "history": [
+    {
+      "version": "5.97",
+      "date": "2026-12-13",
+      "changes": [
+        "Local AI reads Word, Excel and PowerPoint files and saves answers as Word documents and spreadsheets with LibreOffice or Collabora Office from the app store, also while the office app is open",
+        "Closing Local AI in the middle of an answer, a crash or a power cut no longer loses the chat: the question and the answer so far are kept",
+        "Closing Local AI in voice mode gives the microphone and speakers back; tools you switched off stay off; reading a web page opens addresses on the internet only",
+        "On a new computer, Firefox from the USB stick is no longer removed while you are browsing with it"
+      ]
+    },
     {
       "version": "5.96",
       "date": "2026-12-13",

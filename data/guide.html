@@ -244,40 +244,44 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.96, December 13, 2026. Covers builds 5.96 (the
-Frostline look: dark slate windows with a lit ice edge, a floating
-frosted panel, Noto Sans, and Ground Control, the installer and Local AI
-in the same style), 5.95 (Inkling 2 Mini and an Uncensored group of
-models in Local AI's Models list), 5.94 (Open WebUI no longer starts by
-itself or comes back after a force quit, Local AI gives way to the
-desktop, the browser and the network, and new offline library editions
-download without filling the connection), 5.93 (Local AI's voice mode no
-longer hears itself: echo cancelling while it talks, and it carries on
-when what it heard was only a cough or its own voice), 5.92 (the ISO as
-one file of about 1.9 GB, straight from GitHub: Zen and the calculator
-download on first start, Firefox on the USB stick until then), 5.91
-(Local AI polished: a ⋯ menu on every chat, clearer model and effort
-menus, tools you can switch for one chat or in Settings with a page of
-choices each, files that come as a card with Open and Download, five
-picture models plus your own, a longer model list, and a catch for
-models that say they saved a file when they didn't), 5.90 (Local AI's
-voice speaks again: its engine is brought back to a version whose
-English pronunciation works, fetched by itself on computers that already
-have the voice), 5.89 (Local AI's voice says what went wrong instead of
-staying silent and hears quieter microphones, and dictation types into
-every box in Local AI), 5.88 (in Local AI you can drag over any text in
-a chat to copy it, dictation types into the question box, and a dash
-starts a list that Return carries on), 5.87 (the unlock screen waits as
-long as you need, the plain text password prompt types with your own
-keyboard layout, and plain choices instead of a locked emergency
-screen), 5.86 (Local AI talks and listens, makes and changes pictures,
-gives a morning brief you can switch on, keeps timers, runs overnight
-jobs, learns from thumbs up and down, says when an answer is a guess,
-and has a calmer Settings page), 5.85 (game controllers work in web
-pages: gamepad testers and browser games see them in Zen and the other
-store browsers), 5.84 (eight safety fixes, among them upgrade files in
-Downloads that must be signed), 5.83 (Local AI is its own app: one
-simple chat window much like Claude's, with Auto model and effort,
+<p><em>Version 5.97, December 13, 2026. Covers builds 5.97 (a bug sweep:
+Local AI reads and makes Word and Excel files with the office app from
+the app store, keeps a chat when its window is closed mid-answer, gives
+the microphone back after voice mode, keeps switched-off tools off and
+opens only pages on the internet; the USB stick's Firefox is not removed
+while it is open), 5.96 (the Frostline look: dark slate windows with a
+lit ice edge, a floating frosted panel, Noto Sans, and Ground Control,
+the installer and Local AI in the same style), 5.95 (Inkling 2 Mini and
+an Uncensored group of models in Local AI's Models list), 5.94 (Open
+WebUI no longer starts by itself or comes back after a force quit, Local
+AI gives way to the desktop, the browser and the network, and new
+offline library editions download without filling the connection), 5.93
+(Local AI's voice mode no longer hears itself: echo cancelling while it
+talks, and it carries on when what it heard was only a cough or its own
+voice), 5.92 (the ISO as one file of about 1.9 GB, straight from GitHub:
+Zen and the calculator download on first start, Firefox on the USB stick
+until then), 5.91 (Local AI polished: a ⋯ menu on every chat, clearer
+model and effort menus, tools you can switch for one chat or in Settings
+with a page of choices each, files that come as a card with Open and
+Download, five picture models plus your own, a longer model list, and a
+catch for models that say they saved a file when they didn't), 5.90
+(Local AI's voice speaks again: its engine is brought back to a version
+whose English pronunciation works, fetched by itself on computers that
+already have the voice), 5.89 (Local AI's voice says what went wrong
+instead of staying silent and hears quieter microphones, and dictation
+types into every box in Local AI), 5.88 (in Local AI you can drag over
+any text in a chat to copy it, dictation types into the question box,
+and a dash starts a list that Return carries on), 5.87 (the unlock
+screen waits as long as you need, the plain text password prompt types
+with your own keyboard layout, and plain choices instead of a locked
+emergency screen), 5.86 (Local AI talks and listens, makes and changes
+pictures, gives a morning brief you can switch on, keeps timers, runs
+overnight jobs, learns from thumbs up and down, says when an answer is a
+guess, and has a calmer Settings page), 5.85 (game controllers work in
+web pages: gamepad testers and browser games see them in Zen and the
+other store browsers), 5.84 (eight safety fixes, among them upgrade
+files in Downloads that must be signed), 5.83 (Local AI is its own app:
+one simple chat window much like Claude's, with Auto model and effort,
 projects, memory and tools that are always on, instead of the Open WebUI
 page), 5.81 (an upgrade is worth watching from its first second: the
 download and its checks have the same screen as the rest, a small ship
@@ -724,6 +728,67 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-597">What's new in build 5.97</h2>
+<p><strong>A bug sweep</strong> (<a href="#77-local-ai">7.7</a>).
+Nothing new to learn: everything added since 5.79 was read through again
+for faults, and seven were found and fixed, most of them in Local
+AI.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works now</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Word, Excel and PowerPoint files in Local AI</strong></td>
+<td>A dropped office file is read, and an answer can be saved as a Word
+document or a spreadsheet, with <strong>LibreOffice</strong> or
+<strong>Collabora Office</strong> from the app store. Until now neither
+worked on a computer set up the usual way: the store's office apps
+weren't found, a Word document could never be made, and nothing happened
+while the office app was open. Slides are read too (they were always
+skipped). When no office app is installed, Local AI says that adding
+LibreOffice in <strong>Change your apps</strong> is all it takes</td>
+</tr>
+<tr class="even">
+<td><strong>Closing Local AI in the middle of an answer</strong></td>
+<td>The question is kept the moment you send it and the answer as it is
+written, so closing the window, a crash or a power cut no longer loses
+the chat. The unfinished answer says <strong>Stopped</strong>, with
+<strong>Continue</strong>. A private chat's files go when the window
+closes, not only when you start another chat</td>
+</tr>
+<tr class="odd">
+<td><strong>Voice mode</strong></td>
+<td>Closing the window while voice mode is on no longer leaves an extra
+echo-cancelling microphone and speaker in the sound settings</td>
+</tr>
+<tr class="even">
+<td><strong>Tools you switched off</strong></td>
+<td>They stay off even when a model asks for one by name, and the
+weather is not fetched in Offline mode</td>
+</tr>
+<tr class="odd">
+<td><strong>Reading a web page</strong></td>
+<td>Local AI opens addresses on the internet only, never ones on this
+computer or your home network. A web page could otherwise talk a model
+into fetching your router's page</td>
+</tr>
+<tr class="even">
+<td><strong>Running Python</strong></td>
+<td>A program that prints a great deal no longer sits there until the
+time limit</td>
+</tr>
+<tr class="odd">
+<td><strong>A new computer's first browser</strong></td>
+<td>Firefox from the USB stick is no longer removed while you are
+browsing with it. It goes at a later start, once Zen is in and Firefox
+is closed</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-596">What's new in build 5.96</h2>
 <p><strong>The Frostline look</strong> (<a
 href="#21-the-layout">2.1</a>). DiscoveryOS gets a classier finish: dark
@@ -6642,22 +6707,31 @@ Normal or Think hard: how much the model thinks first. With a Claude key
 too, marked <strong>Online</strong>; the badge at the top always says
 <strong>On this computer</strong> or <strong>Online</strong>.</li>
 <li><strong>Chatting:</strong> Enter sends, Shift + Enter starts a new
-line, <strong>Stop</strong> stops an answer. Each question has
-<strong>Edit</strong> (asks again from there), each answer
-<strong>Copy</strong>, <strong>Try again</strong>, <strong>Show
-thinking</strong>, and <strong>Continue</strong> when an answer was cut
-off. Code has its own <strong>Copy</strong> button. Chats name
-themselves; the <strong>⋯</strong> by a chat in the side bar has
+line, <strong>Stop</strong> stops an answer. A chat is kept from the
+moment you send the question: if the window is closed or the computer
+loses power while an answer is being written, the chat is there next
+time with the answer as far as it got, marked <strong>Stopped</strong>
+(build 5.97). Each question has <strong>Edit</strong> (asks again from
+there), each answer <strong>Copy</strong>, <strong>Try again</strong>,
+<strong>Show thinking</strong>, and <strong>Continue</strong> when an
+answer was cut off. Code has its own <strong>Copy</strong> button. Chats
+name themselves; the <strong>⋯</strong> by a chat in the side bar has
 <strong>Rename</strong>, <strong>Pin</strong>, <strong>Move to
 project</strong>, <strong>Export as Markdown</strong> and
 <strong>Delete</strong> (build 5.91). The panel button at the top of the
 side bar hides it. Very long chats are summarised by themselves so they
 can carry on.</li>
 <li><strong>Private chat:</strong> nothing is saved or remembered, and
-it's gone when you leave it.</li>
+it's gone when you leave it or close the window.</li>
 <li><strong>Files and pictures:</strong> drop them on the window or
 press the paperclip. Pictures need a model that can see; PDFs and office
-files are read as text.</li>
+files are read as text. Word, Excel and PowerPoint files (and
+LibreOffice's own) need <strong>LibreOffice</strong> or
+<strong>Collabora Office</strong>, which <strong>Ground Control › Change
+your apps</strong> installs; the same app makes the Word documents,
+spreadsheets and PDFs you ask Local AI to save (build 5.97). Without
+one, a document is saved as a page and a table as a CSV file instead,
+and Local AI says why.</li>
 <li><strong>Projects:</strong> a project has its own instructions and
 files that every chat in it follows and can read. <strong>New
 project</strong> in the side bar; the project's page has its
@@ -6687,7 +6761,10 @@ the internet, your town and °F or °C, timers and overnight jobs (build
 5.91). <strong>Tools you added</strong> there takes another tool
 server's address (an OpenAPI server) or a tool file. If a model says it
 saved a file but didn't, Local AI asks it once more and otherwise says
-plainly that nothing was saved.</li>
+plainly that nothing was saved. A tool you switched off is refused even
+when a model asks for it by name, and reading a web page opens addresses
+on the internet only, never ones on this computer or your home network
+(build 5.97).</li>
 <li><strong>Settings</strong> (build 5.86: a page of its own, in
 sections) also has: the model for new chats, how long chats are kept
 (pinned and project chats are kept always), <strong>Text size</strong>

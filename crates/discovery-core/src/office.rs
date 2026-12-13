@@ -1,0 +1,380 @@
+//! Office documents for Local AI (5.97): reading a dropped Word, Excel or
+//! PowerPoint file as text, and making one from what a model wrote, with the
+//! office app that is on the computer.
+//!
+//! DiscoveryOS installs LibreOffice and Collabora Office from the app store
+//! (Flatpak), which puts no `soffice` program where programs are looked for,
+//! so until 5.97 no office file could be read or made on a computer set up
+//! the usual way. Three more things kept it from working anywhere:
+//! - while the office app was open, a second `soffice --convert-to` handed
+//!   its work to the open window, which ignored it, and still said all went
+//!   well: here each conversion gets a settings folder of its own;
+//! - a page (HTML) opens in LibreOffice's web editor, which has no Word
+//!   export unless the filter is named ("no export filter");
+//! - slides have no plain text export at all: they go by way of a PDF.
+
+use crate::util;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// LibreOffice's name for comma-separated tables. After it: comma (44),
+/// double quote (34), UTF-8 (76).
+const CSV: &str = "Text - txt - csv (StarCalc)";
+
+/// Longest one conversion may take before it is stopped.
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// Why a conversion gave nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Why {
+    /// There is no office app on this computer.
+    NoApp,
+    /// There is one, but it made no file.
+    Failed,
+}
+
+/// An office app that can convert files without opening a window.
+#[derive(Debug, Clone, PartialEq)]
+enum App {
+    /// A program on the computer itself ("soffice").
+    Program(String),
+    /// An app store (Flatpak) app, and the program inside it when that is
+    /// not the one the app starts with.
+    Flatpak(&'static str, Option<&'static str>),
+}
+
+/// The Flatpak office apps that can convert, in the order they are tried.
+/// LibreOffice starts with its own `soffice`. Collabora Office's window is a
+/// different program (coda-qt); the LibreOffice engine underneath it sits in
+/// /app/collaboraoffice (its Flathub build's --with-lo-path).
+const FLATPAKS: [(&str, Option<&str>); 2] = [("org.libreoffice.LibreOffice", None), ("com.collaboraoffice.Office", Some("/app/collaboraoffice/program/soffice"))];
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).filter(|h| h.is_dir())
+}
+
+fn apps(root: &Path, home: Option<&Path>) -> Vec<App> {
+    let mut v: Vec<App> = ["soffice", "libreoffice", "collabora-office"].into_iter().filter(|p| util::have(p)).take(1).map(|p| App::Program(p.to_string())).collect();
+    // An app store app can only reach a folder it is given, and that folder
+    // has to be in the home folder: without one there is nothing to hand it.
+    if home.is_some() && util::have("flatpak") {
+        v.extend(FLATPAKS.iter().filter(|(id, _)| util::flatpak_app_installed(root, home, id)).map(|(id, cmd)| App::Flatpak(id, *cmd)));
+    }
+    v
+}
+
+/// Is there an office app that could make or read a document?
+pub fn available() -> bool {
+    !apps(Path::new("/"), home().as_deref()).is_empty()
+}
+
+/// A path as a file:// address (LibreOffice wants its settings folder so).
+fn file_url(p: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut s = String::from("file://");
+    for &b in p.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("%{b:02X}"));
+        }
+    }
+    s
+}
+
+/// A converted file, in a scratch folder that goes when this does.
+pub struct Made {
+    pub file: PathBuf,
+    work: PathBuf,
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.work);
+    }
+}
+
+/// The scratch folder for one conversion: in the home folder's cache, which
+/// an app store app can be given (it cannot see /run or /tmp of the
+/// computer), else the account's private run folder.
+fn scratch() -> std::io::Result<PathBuf> {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let base = match home() {
+        Some(h) => h.join(".cache/discovery/office"),
+        None => util::runtime_dir().join("discovery-office"),
+    };
+    let dir = base.join(format!("{}-{}-{}", std::process::id(), util::now_unix(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    fs::create_dir_all(dir.join("out"))?;
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(&base, fs::Permissions::from_mode(0o700));
+    Ok(dir)
+}
+
+/// Scratch folders a stopped program left behind (older than a day) go.
+fn sweep_old(base: &Path) {
+    let Ok(rd) = fs::read_dir(base) else { return };
+    let day = std::time::SystemTime::now() - Duration::from_secs(86_400);
+    for e in rd.flatten() {
+        if e.metadata().and_then(|m| m.modified()).map(|t| t < day).unwrap_or(false) {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+fn command(app: &App, work: &Path, to: &str, input: &Path) -> Command {
+    let mut c = match app {
+        App::Program(p) => Command::new(p),
+        App::Flatpak(id, inner) => {
+            let mut c = Command::new("flatpak");
+            // The scratch folder is all it needs, whatever the person lets
+            // the app see otherwise (Settings › App permissions).
+            c.arg("run").arg(format!("--filesystem={}", work.display()));
+            if let Some(p) = inner {
+                c.arg(format!("--command={p}"));
+            }
+            c.arg(id);
+            c
+        }
+    };
+    // Settings of its own: an office window that is open is left alone, and
+    // cannot swallow the job.
+    c.arg(format!("-env:UserInstallation={}", file_url(&work.join("profile"))));
+    c.args(["--headless", "--norestore", "--nologo"]);
+    // A table (CSV) is read as UTF-8, or letters beyond English come out wrong.
+    if input.extension().is_some_and(|e| e == "csv") {
+        c.arg(format!("--infilter={CSV}:44,34,76,1"));
+    }
+    c.args(["--convert-to", to, "--outdir"]).arg(work.join("out")).arg(input);
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c
+}
+
+/// Run one conversion to its end, or stop it at the time limit.
+fn finished(mut c: Command, limit: Duration) -> bool {
+    let Ok(mut child) = c.spawn() else { return false };
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => return st.success(),
+            Ok(None) if start.elapsed() > limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(60)),
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Convert `src` with the office app. `to` is what LibreOffice's
+/// --convert-to takes: an extension, or "extension:Filter Name".
+pub fn convert(src: &Path, to: &str) -> Result<Made, Why> {
+    convert_with(&apps(Path::new("/"), home().as_deref()), src, to, LIMIT)
+}
+
+fn convert_with(apps: &[App], src: &Path, to: &str, limit: Duration) -> Result<Made, Why> {
+    if apps.is_empty() {
+        return Err(Why::NoApp);
+    }
+    let work = scratch().map_err(|_| Why::Failed)?;
+    if let Some(base) = work.parent() {
+        sweep_old(base);
+    }
+    // Under a plain name: the result is then "in.EXT", whatever the file was called.
+    let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or_else(|| "txt".into());
+    let input = work.join(format!("in.{ext}"));
+    let out_ext = to.split(':').next().unwrap_or(to);
+    let want = work.join("out").join(format!("in.{out_ext}"));
+    let mut made = None;
+    if fs::copy(src, &input).is_ok() {
+        for app in apps {
+            let done = finished(command(app, &work, to, &input), limit);
+            if done && fs::metadata(&want).map(|m| m.is_file() && m.len() > 0).unwrap_or(false) {
+                made = Some(want.clone());
+                break;
+            }
+            let _ = fs::remove_file(&want);
+        }
+    }
+    match made {
+        Some(file) => Ok(Made { file, work }),
+        None => {
+            let _ = fs::remove_dir_all(&work);
+            Err(Why::Failed)
+        }
+    }
+}
+
+/// What to ask the office app for, to get a file of this kind out of a page
+/// (HTML) or a table (CSV). None for kinds it cannot make from those.
+pub fn export_for(ext: &str) -> Option<&'static str> {
+    Some(match ext {
+        // A page opens in the web editor, which only exports to Word when
+        // the filter is named.
+        "docx" => "docx:MS Word 2007 XML",
+        "odt" => "odt:writer8",
+        "pdf" => "pdf:writer_web_pdf_Export",
+        "xlsx" => "xlsx:Calc Office Open XML",
+        "ods" => "ods:calc8",
+        _ => return None,
+    })
+}
+
+/// The text of an office file, or None when it cannot be read (no office
+/// app, a locked or damaged file).
+pub fn text(src: &Path) -> Option<String> {
+    let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    // Without the mark LibreOffice puts at the start of UTF-8 text.
+    let read = |m: Made| fs::read(&m.file).ok().map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').to_string());
+    match ext.as_str() {
+        "xlsx" | "xls" | "ods" => convert(src, &format!("csv:{CSV}:44,34,76")).ok().and_then(read),
+        // Slides have no text export: by way of a PDF.
+        "pptx" | "ppt" | "odp" => {
+            if !util::have("pdftotext") {
+                return None;
+            }
+            let m = convert(src, "pdf").ok()?;
+            let o = Command::new("pdftotext").args(["-layout", "-q"]).arg(&m.file).arg("-").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+            o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+        }
+        _ => convert(src, "txt:Text (encoded):UTF8").ok().and_then(read),
+    }
+    .filter(|t| !t.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("discovery-office-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A stand-in office program: writes the file a real one would, unless
+    /// told to pretend an office window is open (says "fine", makes nothing).
+    fn stand_in(dir: &Path, name: &str, body: &str) -> App {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join(name);
+        fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        App::Program(p.display().to_string())
+    }
+
+    const WRITES: &str = r#"out=""; to=""; last=""
+while [ $# -gt 0 ]; do
+  case "$1" in --outdir) out="$2"; shift ;; --convert-to) to="${2%%:*}"; shift ;; -env:UserInstallation=file://*) : ;; -env:*) exit 9 ;; esac
+  last="$1"; shift
+done
+printf 'made from %s' "$(cat "$last")" > "$out/in.$to""#;
+
+    #[test]
+    fn a_document_is_converted_in_a_folder_of_its_own_that_goes_after() {
+        let d = tmp("ok");
+        let src = d.join("Résumé (final).docx");
+        fs::write(&src, "words").unwrap();
+        let app = stand_in(&d, "soffice", WRITES);
+        let made = convert_with(&[app], &src, "txt:Text (encoded):UTF8", LIMIT).unwrap();
+        assert_eq!(fs::read_to_string(&made.file).unwrap(), "made from words");
+        let work = made.work.clone();
+        assert!(work.join("in.docx").exists(), "the copy handed to the office app");
+        drop(made);
+        assert!(!work.exists(), "the scratch folder goes with the result");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_office_app_that_says_fine_but_makes_nothing_is_a_failure_and_the_next_is_tried() {
+        let d = tmp("silent");
+        let src = d.join("notes.odt");
+        fs::write(&src, "x").unwrap();
+        let silent = stand_in(&d, "open-window", "exit 0");
+        assert_eq!(convert_with(&[silent.clone()], &src, "txt", LIMIT).err(), Some(Why::Failed));
+        let good = stand_in(&d, "soffice", WRITES);
+        assert!(convert_with(&[silent, good], &src, "txt", LIMIT).is_ok());
+        assert_eq!(convert_with(&[], &src, "txt", LIMIT).err(), Some(Why::NoApp));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_conversion_that_hangs_is_stopped() {
+        let d = tmp("hang");
+        let src = d.join("a.docx");
+        fs::write(&src, "x").unwrap();
+        let hangs = stand_in(&d, "soffice", "exec sleep 30");
+        let t = Instant::now();
+        assert_eq!(convert_with(&[hangs], &src, "txt", Duration::from_millis(300)).err(), Some(Why::Failed));
+        assert!(t.elapsed() < Duration::from_secs(10));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn app_store_office_apps_are_given_only_the_scratch_folder() {
+        let work = Path::new("/home/a b/.cache/discovery/office/1");
+        let c = command(&App::Flatpak("org.libreoffice.LibreOffice", None), work, "pdf", &work.join("in.html"));
+        let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(c.get_program(), "flatpak");
+        assert_eq!(&args[..3], ["run", "--filesystem=/home/a b/.cache/discovery/office/1", "org.libreoffice.LibreOffice"]);
+        assert!(args.contains(&"-env:UserInstallation=file:///home/a%20b/.cache/discovery/office/1/profile".to_string()), "{args:?}");
+        let c = command(&App::Flatpak("com.collaboraoffice.Office", Some("/app/collaboraoffice/program/soffice")), work, "pdf", &work.join("in.html"));
+        let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(&args[2..4], ["--command=/app/collaboraoffice/program/soffice", "com.collaboraoffice.Office"]);
+    }
+
+    #[test]
+    fn office_apps_from_the_app_store_are_found() {
+        let root = tmp("root");
+        let home = tmp("home");
+        fs::create_dir_all(home.join(".local/share/flatpak/app/org.libreoffice.LibreOffice/current")).unwrap();
+        fs::create_dir_all(root.join("var/lib/flatpak/app/com.collaboraoffice.Office/current")).unwrap();
+        let found = apps(&root, Some(&home));
+        if util::have("flatpak") {
+            assert!(found.contains(&App::Flatpak("org.libreoffice.LibreOffice", None)));
+            assert!(found.iter().any(|a| matches!(a, App::Flatpak("com.collaboraoffice.Office", Some(_)))));
+        }
+        assert!(!apps(&root, None).iter().any(|a| matches!(a, App::Flatpak(..))), "no home folder to share: no app store app");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// With a real LibreOffice here: a page becomes a Word file (it did not
+    /// before the filter was named), and Word, Excel and PowerPoint files
+    /// are read back as text.
+    #[test]
+    fn with_a_real_office_app_documents_are_made_and_read() {
+        let Some(office) = ["soffice", "libreoffice"].into_iter().find(|p| util::have(p)) else { return };
+        let apps = [App::Program(office.to_string())];
+        let d = tmp("real");
+        let page = d.join("Letter.html");
+        fs::write(&page, "<html><body><h1>Dear Zoë</h1><p>Thank you for the café.</p></body></html>").unwrap();
+        for ext in ["docx", "odt", "pdf"] {
+            let m = convert_with(&apps, &page, export_for(ext).unwrap(), LIMIT).unwrap_or_else(|_| panic!("{ext} was not made"));
+            assert!(fs::metadata(&m.file).unwrap().len() > 500, "{ext}");
+            if ext == "docx" {
+                let back = d.join("Letter.docx");
+                fs::copy(&m.file, &back).unwrap();
+                let t = convert_with(&apps, &back, "txt:Text (encoded):UTF8", LIMIT).unwrap();
+                let t = fs::read_to_string(&t.file).unwrap();
+                assert!(t.contains("Dear Zoë") && t.contains("café"), "{t}");
+            }
+        }
+        let table = d.join("sums.csv");
+        fs::write(&table, "item,price\ncafé,3\n").unwrap();
+        let x = convert_with(&apps, &table, export_for("xlsx").unwrap(), LIMIT).expect("xlsx was not made");
+        let sheet = d.join("sums.xlsx");
+        fs::copy(&x.file, &sheet).unwrap();
+        let t = convert_with(&apps, &sheet, &format!("csv:{CSV}:44,34,76"), LIMIT).unwrap();
+        assert!(fs::read_to_string(&t.file).unwrap().contains("café,3"));
+        // The whole way, as Local AI reads a dropped file (needs HOME, as in a session).
+        if home().is_some() {
+            assert!(text(&sheet).is_some_and(|t| t.starts_with("item,price")));
+            assert!(text(&d.join("Letter.docx")).is_some_and(|t| t.starts_with("Dear Zoë")));
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+}
