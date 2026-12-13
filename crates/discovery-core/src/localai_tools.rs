@@ -242,6 +242,12 @@ pub fn sandbox_ready() -> bool {
 pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
     let a = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     let err = |why: &str, words: &str| Outcome { result: json!({ "error": why }), words: words.to_string(), file: None };
+    // Models can request a tool even if it was omitted from their definitions.
+    if matches!(name, "web_search" | "open_web_page")
+        && (ctx.prefs.offline || !ctx.prefs.tool_on("search") || ctx.stop.load(std::sync::atomic::Ordering::Relaxed))
+    {
+        return err("Web access is disabled for this answer.", "Skipped web access");
+    }
     match name {
         "look_up_offline" => {
             let mut args = args.clone();
@@ -1088,6 +1094,23 @@ fn extra_call(home: &Path, name: &str, args: &Value) -> Option<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_web_calls_are_rejected_before_argument_handling() {
+        let chat = localai::Chat::default();
+        for (key, offline, stopped) in [("search", false, false), ("web", false, false), ("", true, false), ("", false, true)] {
+            let mut prefs = Prefs { offline, ..Default::default() };
+            if !key.is_empty() {
+                prefs.tools_off.push(key.into());
+            }
+            let stop = std::sync::atomic::AtomicBool::new(stopped);
+            let ctx = Ctx { home: Path::new("."), chat_id: "", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false };
+            for name in ["web_search", "open_web_page"] {
+                assert_eq!(run(&ctx, name, &json!({})).words, "Skipped web access");
+            }
+            assert_eq!(run(&ctx, "calculate", &json!({"expression": "6*7"})).result["result"], "42");
+        }
+    }
 
     #[test]
     fn sums() {

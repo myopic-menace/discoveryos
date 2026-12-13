@@ -760,6 +760,10 @@ impl App {
         if !carry_on {
             chat.msgs.pop();
         }
+        // Keep web restrictions in the request even if prefs.json becomes unreadable.
+        if (self.prefs.offline || !self.prefs.tool_on("search")) && !chat.tools_off.iter().any(|x| x == "search") {
+            chat.tools_off.push("search".into());
+        }
         let req = ai::Request { home: self.home.clone(), chat, model, carry_on };
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         std::thread::spawn(move || {
@@ -863,6 +867,13 @@ impl App {
     }
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
+        // The running answer has a snapshot of the old permissions. Stop it
+        // before saving so it cannot start another lookup with that snapshot.
+        if matches!(&msg, Msg::ChatTool("search", false) | Msg::PrefTool("search", false) | Msg::PrefOffline(true)) {
+            if let Some(stop) = &self.busy {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }
         match msg {
             Msg::Loaded(m) => {
                 self.models = m;
@@ -1773,17 +1784,25 @@ impl App {
                 self.popup = if self.popup == p { Popup::None } else { p };
             }
             Msg::ChatTool(k, on) => {
-                self.chat.tools_off.retain(|x| x != k);
+                self.chat.tools_off.retain(|x| x != k && !(k == "search" && x == "web"));
                 if !on {
                     self.chat.tools_off.push(k.to_string());
                 }
-                if !self.chat.msgs.is_empty() {
-                    self.save();
+                // A switch changes no sidebar metadata. Avoid re-reading every
+                // chat and project on the UI thread or reordering the sidebar.
+                if ai::save_chat(&self.home, &self.chat).is_err() {
+                    self.notice = Some("This tool change only applies until you close the chat. Check free space and try again.".into());
                 }
             }
             Msg::PrefTool(k, on) => {
-                self.prefs.set_tool(k, on);
-                let _ = ai::save_prefs(&self.home, &self.prefs);
+                let mut next = self.prefs.clone();
+                next.set_tool(k, on);
+                if ai::save_prefs(&self.home, &next).is_ok() {
+                    self.prefs = next;
+                    self.notice = None;
+                } else {
+                    self.notice = Some("Couldn’t save the tool setting. It hasn’t changed. Check free space and try again.".into());
+                }
             }
             Msg::ToolPage(k) => {
                 self.tool_page = k;
@@ -2221,7 +2240,7 @@ impl App {
         if k == "pictures" && !addons::ready(&self.home, "pictures") {
             return (false, Some("Get a picture model in Settings \u{203a} Pictures"));
         }
-        (!self.chat.tools_off.iter().any(|x| x == k), None)
+        (!self.chat.tools_off.iter().any(|x| x == k || (k == "search" && x == "web")), None)
     }
 
     /// The menus that open from the top bar: models, effort and tools.
@@ -2899,12 +2918,17 @@ impl App {
     /// Settings › Tools: each tool with its switch, and a page of its own.
     fn tools_part(&self) -> Element<'_, Msg> {
         let mut c = Column::new().spacing(14);
-        c = c.push(sub("All on and ready. Local AI offers each question only the tools it needs, so the rest cost nothing. Click a tool for its own choices; a chat's Tools button switches them for just that chat."));
+        c = c.push(sub("Local AI offers each question only the tools it needs, so the rest cost nothing. Click a tool for its own choices; a chat's Tools button switches them for just that chat."));
         let mut rows: Vec<Element<Msg>> = Vec::new();
         for (k, name, _) in discovery_core::localai_tools::SWITCHES {
             let tile_ = container(ic(tool_icon(k), 16.0, AQUA)).width(34).height(34).center_x(34).center_y(34).style(tile(RAISED, 9.0));
-            let line = row![tile_, column![text(name).size(15), text(self.tool_summary(k)).size(13).color(MUTED)].spacing(2).width(Length::Fill), toggler(self.prefs.tool_on(k)).on_toggle(move |v| Msg::PrefTool(k, v)).style(style::switch), ic(Icon::ChevronRight, 16.0, MUTED)].spacing(12).align_y(Alignment::Center);
-            rows.push(button(line).width(Length::Fill).padding([10, 0]).style(bare).on_press(Msg::ToolPage(Some(k))).into());
+            // The switch and the navigation button have separate hit targets.
+            let label = column![text(name).size(15), text(self.tool_summary(k)).size(13).color(MUTED)].spacing(2).width(Length::Fill);
+            let details = button(row![tile_, label].spacing(12).align_y(Alignment::Center))
+                .width(Length::Fill).padding([10, 0]).style(bare).on_press(Msg::ToolPage(Some(k)));
+            let switch = toggler(self.prefs.tool_on(k)).on_toggle(move |v| Msg::PrefTool(k, v)).style(style::switch);
+            let arrow = button(ic(Icon::ChevronRight, 16.0, MUTED)).padding([10, 0]).style(bare).on_press(Msg::ToolPage(Some(k)));
+            rows.push(row![details, switch, arrow].spacing(12).align_y(Alignment::Center).into());
         }
         c = c.push(card(rows));
         let mut t: Vec<Element<Msg>> = Vec::new();
@@ -3618,6 +3642,57 @@ mod tests {
         a.models = vec![Model { id: "m:7b".into(), name: "M".into(), size: "7B".into(), think: true, tools: true, bytes: 4 << 30, ..Default::default() }];
         a.chat.model = "m:7b".into();
         a
+    }
+
+    #[test]
+    fn web_switches_keep_chat_and_settings_separate() {
+        let mut a = app("web");
+        a.prefs = Prefs::default();
+        a.chat.msgs.push(Turn { user: true, text: "Hi".into(), ..Default::default() });
+        let updated = a.chat.updated;
+        let stop = Arc::new(AtomicBool::new(false));
+        a.busy = Some(stop.clone());
+        a.popup = Popup::Tools;
+        for on in [false, false, true, false] {
+            let _ = a.update(Msg::ChatTool("search", on));
+            let _ = a.view();
+            assert_eq!(a.tool_state("search").0, on);
+            let saved = ai::load_chat(&a.home, &a.chat.id).unwrap();
+            assert_eq!(saved.updated, updated);
+            assert_eq!(saved.tools_off.len(), usize::from(!on));
+            assert!(ai::load_prefs(&a.home).tool_on("web"));
+        }
+        assert!(stop.load(Ordering::Relaxed));
+        a.busy = None;
+        a.popup = Popup::None;
+        a.sheet = Sheet::Settings;
+        a.tab = Tab::Tools;
+        for page in [None, Some("search")] {
+            a.tool_page = page;
+            for on in [false, true] {
+                let _ = a.update(Msg::PrefTool("search", on));
+                let _ = a.view();
+                assert_eq!(a.tool_page, page);
+                assert_eq!(ai::load_prefs(&a.home).tool_on("web"), on);
+                assert!(!a.tool_state("search").0);
+            }
+        }
+        a.chat.tools_off = vec!["web".into()];
+        assert!(!a.tool_state("search").0);
+        let _ = a.update(Msg::ChatTool("search", true));
+        assert!(a.chat.tools_off.is_empty());
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn failed_web_setting_write_does_not_show_a_false_off_state() {
+        let mut a = app("web-save-error");
+        a.prefs = Prefs::default();
+        std::fs::create_dir_all(ai::data_dir(&a.home).join("prefs.json")).unwrap();
+        let _ = a.update(Msg::PrefTool("search", false));
+        assert!(a.prefs.tool_on("search"));
+        assert!(a.notice.is_some());
+        let _ = std::fs::remove_dir_all(&a.home);
     }
 
     #[test]
