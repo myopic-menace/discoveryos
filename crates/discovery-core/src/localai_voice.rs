@@ -524,7 +524,7 @@ pub fn sentences(text: &str) -> (Vec<String>, String) {
     }
     // Long pieces without a full stop are said at a comma, so speech starts soon.
     if done.is_empty() && cur.len() > 220 {
-        if let Some(i) = cur[..200].rfind(", ") {
+        if let Some(i) = cur[..cur.floor_char_boundary(200)].rfind(", ") {
             let rest = cur[i + 2..].to_string();
             done.push(cur[..=i].trim().to_string());
             cur = rest;
@@ -609,6 +609,16 @@ pub fn play(wav: &Path, stop: &AtomicBool, paused: &AtomicBool) -> std::result::
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn audit_speech_split_preserves_unicode_tail() {
+        let tail = format!("{}é{}", "a".repeat(192), "界".repeat(10));
+        let (ready, rest) = sentences(&format!("Hello, {tail}"));
+        assert_eq!(ready, ["Hello,"]);
+        assert_eq!(rest, tail);
+        let long = "界".repeat(80);
+        assert_eq!(sentences(&long), (vec![], long));
+    }
 
     #[test]
     fn a_failing_voice_engine_says_why_and_keeps_its_words() {
