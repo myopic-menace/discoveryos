@@ -65,6 +65,7 @@ pub struct Ctx<'a> {
     pub project: Option<&'a localai::Project>,
     /// A private chat: nothing is remembered.
     pub private: bool,
+    pub cache: &'a localai::ExtractionCache,
 }
 
 fn s(desc: &str) -> Value {
@@ -267,7 +268,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             let g = crate::ai::Guard::new(&ai, ctx.home);
             // A PDF is read as its text.
             if name == "read_file" && a("path").to_lowercase().ends_with(".pdf") {
-                return read_pdf(&g, ctx.home, &a("path"));
+                return read_pdf(ctx, &g, &a("path"));
             }
             let path = match name {
                 "shared_folders" => "/folders",
@@ -331,10 +332,13 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             let Some(pr) = ctx.project else { return err("This chat isn't in a project.", "No project") };
             let want = a("name");
             match localai::project_files(ctx.home, &pr.id).into_iter().find(|p| p.file_name().map(|n| n.to_string_lossy() == want).unwrap_or(false)) {
-                Some(p) => {
-                    let (text, more) = crate::library::clip(&localai::file_text(&p).unwrap_or_default(), 60_000);
-                    Outcome { result: json!({ "name": want, "text": text, "cut_short": more }), words: format!("Read {want}"), file: None }
-                }
+                Some(p) => match ctx.cache.managed(ctx.home, p.parent().unwrap_or(&p), &p, ctx.stop) {
+                    Ok(t) => {
+                        let (text, more) = crate::library::clip(&t, 60_000);
+                        Outcome { result: json!({ "name": want, "text": text, "cut_short": more }), words: format!("Read {want}"), file: None }
+                    }
+                    Err(e) => err(e.words(), &format!("Couldn't read {want}")),
+                },
                 None => err("No project file by that name.", "Couldn't find the project file"),
             }
         }
@@ -411,14 +415,14 @@ impl IfEmpty for String {
     }
 }
 
-fn read_pdf(g: &crate::ai::Guard, home: &Path, asked: &str) -> Outcome {
-    match g.existing(asked, home) {
-        Ok(p) => match localai::file_text(&p) {
-            Some(t) => {
+fn read_pdf(ctx: &Ctx, g: &crate::ai::Guard, asked: &str) -> Outcome {
+    match g.existing(asked, ctx.home) {
+        Ok(p) => match ctx.cache.shared(ctx.home, asked, ctx.stop) {
+            Ok(t) => {
                 let (text, more) = crate::library::clip(&t, 100_000);
                 Outcome { result: json!({ "path": p.display().to_string(), "content": text, "cut_short": more }), words: format!("Read {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), file: None }
             }
-            None => Outcome { result: json!({ "error": "That PDF has no text to read (it may be a scan)." }), words: "Couldn't read the PDF".into(), file: None },
+            Err(e) => Outcome { result: json!({ "error": e.words() }), words: "Couldn't read the PDF".into(), file: None },
         },
         Err(e) => Outcome { result: json!({ "error": e }), words: "Couldn't read the file".into(), file: None },
     }
@@ -1096,6 +1100,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn project_read_reports_extraction_failure() {
+        let home = std::env::temp_dir().join(localai::new_id("discovery-project-read-test-"));
+        let project = localai::new_project(&home, "Files").unwrap();
+        let source = home.join("empty.txt");
+        std::fs::write(&source, "").unwrap();
+        localai::add_project_file(&home, &project.id, &source).unwrap();
+        let chat = localai::Chat::new(&project.id, "m", 1);
+        let prefs = Prefs::default();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let cache = localai::ExtractionCache::default();
+        let ctx = Ctx { home: &home, chat_id: &chat.id, chat: &chat, stop: &stop, prefs: &prefs, project: Some(&project), private: false, cache: &cache };
+        let out = run(&ctx, "read_project_file", &json!({"name": "empty.txt"}));
+        assert!(out.result["error"].as_str().unwrap().contains("No readable text"));
+        assert!(out.result.get("text").is_none());
+        assert!(out.words.starts_with("Couldn't read"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn disabled_web_calls_are_rejected_before_argument_handling() {
         let chat = localai::Chat::default();
         for (key, offline, stopped) in [("search", false, false), ("web", false, false), ("", true, false), ("", false, true)] {
@@ -1104,7 +1127,8 @@ mod tests {
                 prefs.tools_off.push(key.into());
             }
             let stop = std::sync::atomic::AtomicBool::new(stopped);
-            let ctx = Ctx { home: Path::new("."), chat_id: "", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false };
+            let cache = localai::ExtractionCache::default();
+            let ctx = Ctx { home: Path::new("."), chat_id: "", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, cache: &cache };
             for name in ["web_search", "open_web_page"] {
                 assert_eq!(run(&ctx, name, &json!({})).words, "Skipped web access");
             }

@@ -1311,11 +1311,19 @@ impl App {
                 }
             }
             Msg::ProjRemoveFile(n) => {
+                if self.busy.is_some() {
+                    self.notice = Some("Stop the current answer before removing project files.".into());
+                    return Task::none();
+                }
                 if let Sheet::Project(id) = &self.sheet {
                     ai::remove_project_file(&self.home, id, &n);
                 }
             }
             Msg::ProjDelete => {
+                if self.busy.is_some() {
+                    self.notice = Some("Stop the current answer before deleting a project.".into());
+                    return Task::none();
+                }
                 if let Sheet::Project(id) = self.sheet.clone() {
                     ai::delete_project(&self.home, &id);
                     self.refresh_lists();
@@ -3173,13 +3181,20 @@ impl App {
         .spacing(8);
         for f in ai::project_files(&self.home, id) {
             let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            c = c.push(row![ic(Icon::File, 16.0, AQUA), text(name.clone()).size(14).width(Length::Fill), icon_btn(Icon::Trash, Msg::ProjRemoveFile(name), false)].spacing(8).align_y(Alignment::Center));
+            let mut r = row![ic(Icon::File, 16.0, AQUA), text(name.clone()).size(14).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
+            if self.busy.is_none() {
+                r = r.push(icon_btn(Icon::Trash, Msg::ProjRemoveFile(name), false));
+            }
+            c = c.push(r);
         }
         c = c.push(row![small_btn("Add files\u{2026}", Msg::ProjAddFile), small_btn("Export\u{2026}", Msg::ProjExport)].spacing(6));
         if let Some(n) = &self.notice {
             c = c.push(text(n.clone()).size(13.5).color(AMBER));
         }
-        c = c.push(row![button(text("Delete project").size(14)).padding([10, 14]).style(style::plain).on_press(Msg::ProjDelete), Space::with_width(Length::Fill), button(text("Save").font(BOLD)).padding([10, 18]).style(style::primary).on_press(Msg::ProjSave)].align_y(Alignment::Center));
+        let mut delete = button(text("Delete project").size(14)).padding([10, 14]).style(style::plain);
+        if self.busy.is_none() { delete = delete.on_press(Msg::ProjDelete); }
+        else { c = c.push(sub("Stop the current answer to remove files or delete this project.")); }
+        c = c.push(row![delete, Space::with_width(Length::Fill), button(text("Save").font(BOLD)).padding([10, 18]).style(style::primary).on_press(Msg::ProjSave)].align_y(Alignment::Center));
         c.into()
     }
 
@@ -3642,6 +3657,27 @@ mod tests {
         a.models = vec![Model { id: "m:7b".into(), name: "M".into(), size: "7B".into(), think: true, tools: true, bytes: 4 << 30, ..Default::default() }];
         a.chat.model = "m:7b".into();
         a
+    }
+
+    #[test]
+    fn project_removal_waits_for_active_request() {
+        let mut a = app("project-removal");
+        let project = ai::new_project(&a.home, "Files").unwrap();
+        let source = a.home.join("note.txt");
+        std::fs::write(&source, "example").unwrap();
+        let stored = ai::add_project_file(&a.home, &project.id, &source).unwrap();
+        a.sheet = Sheet::Project(project.id.clone());
+        a.busy = Some(Arc::new(AtomicBool::new(false)));
+        let _ = a.update(Msg::ProjRemoveFile("note.txt".into()));
+        assert!(stored.exists());
+        let _ = a.update(Msg::ProjDelete);
+        assert!(ai::load_project(&a.home, &project.id).is_some());
+        a.busy = None;
+        let _ = a.update(Msg::ProjRemoveFile("note.txt".into()));
+        assert!(!stored.exists());
+        let _ = a.update(Msg::ProjDelete);
+        assert!(ai::load_project(&a.home, &project.id).is_none());
+        let _ = std::fs::remove_dir_all(&a.home);
     }
 
     #[test]
