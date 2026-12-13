@@ -1,0 +1,15 @@
+# Builds COSMIC's computed dark theme from the theme builder, exactly as COSMIC
+# Settings does, so the files DiscoveryOS ships match what COSMIC would write.
+# Its own workspace: not part of the DiscoveryOS build.
+[package]
+name = "cosmic-theme-gen"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+cosmic-theme = { git = "https://github.com/pop-os/libcosmic", rev = "b713738bb8d950d951d95b7b4b56da9839bffd73", default-features = false }
+cosmic-config = { git = "https://github.com/pop-os/libcosmic", rev = "b713738bb8d950d951d95b7b4b56da9839bffd73", default-features = false, features = ["macro"] }
+ron = "0.8"

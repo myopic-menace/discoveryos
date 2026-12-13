@@ -2300,7 +2300,7 @@ fn field<'a>(label: &'a str, control: Element<'a, Msg>, hint: String, hint_color
 fn fold<'a>(title: &'a str, summary: String, open: bool, msg: Msg) -> Element<'a, Msg> {
     button(
         row![
-            text(if open { "\u{2212}" } else { "+" }).size(18).color(AQUA).width(14),
+            text(if open { "\u{2212}" } else { "+" }).font(style::SYMBOL).size(18).color(AQUA).width(14),
             column![text(title).font(BOLD).size(14.5), text(summary).size(13.5).color(MUTED)].spacing(1).width(Length::Fill)
         ]
         .spacing(10)

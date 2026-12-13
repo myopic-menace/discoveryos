@@ -28,7 +28,7 @@ fn mark<'a>(level: u8, words: String) -> Element<'a, Msg> {
         1 => ("!", AMBER),
         _ => ("\u{2715}", RED),
     };
-    row![text(sign).font(BOLD).size(14).color(color).width(16), text(words).size(14.5).color(TEXT2)].spacing(8).into()
+    row![text(sign).font(style::SYMBOL_BOLD).size(14).color(color).width(16), text(words).size(14.5).color(TEXT2)].spacing(8).into()
 }
 
 impl App {
@@ -100,7 +100,7 @@ impl App {
     /// The two small buttons that sit on the header.
     pub(super) fn header_buttons(&self) -> Element<'_, Msg> {
         let net = row![
-            text(if self.online { "\u{25cf}" } else { "\u{25cb}" }).size(11).color(if self.online { GREEN } else { MUTED }),
+            text(if self.online { "\u{25cf}" } else { "\u{25cb}" }).font(style::SYMBOL).size(11).color(if self.online { GREEN } else { MUTED }),
             text(if self.online { "Online" } else { "Internet" }).size(13)
         ]
         .spacing(6)
@@ -186,7 +186,7 @@ impl App {
         let mut col = Column::new().spacing(10).push(
             button(
                 row![
-                    text(if self.hw_open { "\u{2212}" } else { "+" }).size(18).color(AQUA).width(14),
+                    text(if self.hw_open { "\u{2212}" } else { "+" }).font(style::SYMBOL).size(18).color(AQUA).width(14),
                     column![text(title).font(BOLD).size(14.5), text(summary).size(13.5).color(MUTED)].spacing(1).width(Length::Fill)
                 ]
                 .spacing(10)

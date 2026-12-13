@@ -270,6 +270,32 @@ fn run(args: &[String]) -> Result<u8> {
                 }
             }
         }
+        // The desktop's look: Frostline (5.96) or the Noctilucent one before it.
+        "look" => {
+            use discovery_core::look;
+            let home = home_dir()?;
+            match rest.first().map(|s| s.to_lowercase()).as_deref() {
+                None => {
+                    println!("Look: {}", if look::is_frostline(&home) { "Frostline" } else { "your own (or Classic)" });
+                    println!("Change with: discovery look frostline|classic");
+                    Ok(0)
+                }
+                Some("frostline") => {
+                    look::apply(&home, Path::new(look::SHARE), true)?;
+                    println!("Frostline is on. The desktop redraws in a moment; apps already open follow when reopened.");
+                    Ok(0)
+                }
+                Some("classic") => {
+                    if look::restore(&home)? {
+                        println!("The look from before Frostline is back.");
+                    } else {
+                        println!("There is no earlier look kept for this account. COSMIC Settings › Desktop › Appearance changes colours.");
+                    }
+                    Ok(0)
+                }
+                Some(_) => bail!("choose frostline or classic"),
+            }
+        }
         // Zen's right-click menu: short (the default since 5.15) or full.
         "zen-menu" => {
             use discovery_core::zen;
@@ -3113,6 +3139,12 @@ fn notify(l: &Layout) -> Result<u8> {
             note_once("icons-discovery", "Discovery's own icons are on", "Prefer COSMIC's? Ground Control \u{203a} Personalization switches back.");
         }
         discovery_core::icons::cursor_first_time(&home, Path::new("/"));
+        // Frostline (5.96): once per account, unless the person chose their
+        // own colours. 'discovery look classic' goes back.
+        if !marker_exists("look-frostline") {
+            discovery_core::look::upgrade_once(&home, Path::new(discovery_core::look::SHARE));
+            set_marker("look-frostline");
+        }
         // Shorter app names ("Settings", not "COSMIC Settings"), kept in step
         // with the apps' own desktop files (5.26).
         let _ = discovery_core::names::apply_default(&home);

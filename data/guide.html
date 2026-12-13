@@ -244,37 +244,40 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.95, December 12, 2026. Covers builds 5.95 (Inkling 2
-Mini and an Uncensored group of models in Local AI's Models list), 5.94
-(Open WebUI no longer starts by itself or comes back after a force quit,
-Local AI gives way to the desktop, the browser and the network, and new
-offline library editions download without filling the connection), 5.93
-(Local AI's voice mode no longer hears itself: echo cancelling while it
-talks, and it carries on when what it heard was only a cough or its own
-voice), 5.92 (the ISO as one file of about 1.9 GB, straight from GitHub:
-Zen and the calculator download on first start, Firefox on the USB stick
-until then), 5.91 (Local AI polished: a ⋯ menu on every chat, clearer
-model and effort menus, tools you can switch for one chat or in Settings
-with a page of choices each, files that come as a card with Open and
-Download, five picture models plus your own, a longer model list, and a
-catch for models that say they saved a file when they didn't), 5.90
-(Local AI's voice speaks again: its engine is brought back to a version
-whose English pronunciation works, fetched by itself on computers that
-already have the voice), 5.89 (Local AI's voice says what went wrong
-instead of staying silent and hears quieter microphones, and dictation
-types into every box in Local AI), 5.88 (in Local AI you can drag over
-any text in a chat to copy it, dictation types into the question box,
-and a dash starts a list that Return carries on), 5.87 (the unlock
-screen waits as long as you need, the plain text password prompt types
-with your own keyboard layout, and plain choices instead of a locked
-emergency screen), 5.86 (Local AI talks and listens, makes and changes
-pictures, gives a morning brief you can switch on, keeps timers, runs
-overnight jobs, learns from thumbs up and down, says when an answer is a
-guess, and has a calmer Settings page), 5.85 (game controllers work in
-web pages: gamepad testers and browser games see them in Zen and the
-other store browsers), 5.84 (eight safety fixes, among them upgrade
-files in Downloads that must be signed), 5.83 (Local AI is its own app:
-one simple chat window much like Claude's, with Auto model and effort,
+<p><em>Version 5.96, December 13, 2026. Covers builds 5.96 (the
+Frostline look: dark slate windows with a lit ice edge, a floating
+frosted panel, Noto Sans, and Ground Control, the installer and Local AI
+in the same style), 5.95 (Inkling 2 Mini and an Uncensored group of
+models in Local AI's Models list), 5.94 (Open WebUI no longer starts by
+itself or comes back after a force quit, Local AI gives way to the
+desktop, the browser and the network, and new offline library editions
+download without filling the connection), 5.93 (Local AI's voice mode no
+longer hears itself: echo cancelling while it talks, and it carries on
+when what it heard was only a cough or its own voice), 5.92 (the ISO as
+one file of about 1.9 GB, straight from GitHub: Zen and the calculator
+download on first start, Firefox on the USB stick until then), 5.91
+(Local AI polished: a ⋯ menu on every chat, clearer model and effort
+menus, tools you can switch for one chat or in Settings with a page of
+choices each, files that come as a card with Open and Download, five
+picture models plus your own, a longer model list, and a catch for
+models that say they saved a file when they didn't), 5.90 (Local AI's
+voice speaks again: its engine is brought back to a version whose
+English pronunciation works, fetched by itself on computers that already
+have the voice), 5.89 (Local AI's voice says what went wrong instead of
+staying silent and hears quieter microphones, and dictation types into
+every box in Local AI), 5.88 (in Local AI you can drag over any text in
+a chat to copy it, dictation types into the question box, and a dash
+starts a list that Return carries on), 5.87 (the unlock screen waits as
+long as you need, the plain text password prompt types with your own
+keyboard layout, and plain choices instead of a locked emergency
+screen), 5.86 (Local AI talks and listens, makes and changes pictures,
+gives a morning brief you can switch on, keeps timers, runs overnight
+jobs, learns from thumbs up and down, says when an answer is a guess,
+and has a calmer Settings page), 5.85 (game controllers work in web
+pages: gamepad testers and browser games see them in Zen and the other
+store browsers), 5.84 (eight safety fixes, among them upgrade files in
+Downloads that must be signed), 5.83 (Local AI is its own app: one
+simple chat window much like Claude's, with Auto model and effort,
 projects, memory and tools that are always on, instead of the Open WebUI
 page), 5.81 (an upgrade is worth watching from its first second: the
 download and its checks have the same screen as the rest, a small ship
@@ -721,6 +724,53 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-596">What's new in build 5.96</h2>
+<p><strong>The Frostline look</strong> (<a
+href="#21-the-layout">2.1</a>). DiscoveryOS gets a classier finish: dark
+slate, soft lit ice edges, and frost only where it earns its place.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it looks now</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Desktop colours</strong></td>
+<td>Deep slate behind everything, slightly lighter windows and cards,
+brighter text, aqua for the one action that matters and for the edge of
+the window you're using</td>
+</tr>
+<tr class="even">
+<td><strong>Panel</strong></td>
+<td>Still along the bottom with the same apps, but it floats a little
+above the edge with round corners, a thin lit edge and a touch of frost,
+so the wallpaper shows through</td>
+</tr>
+<tr class="odd">
+<td><strong>Windows</strong></td>
+<td>Solid, no longer see-through, with rounder corners. Frost stays on
+the panel, its menus, the launcher and the workspaces view</td>
+</tr>
+<tr class="even">
+<td><strong>Font</strong></td>
+<td>Noto Sans for the desktop and DiscoveryOS's own apps</td>
+</tr>
+<tr class="odd">
+<td><strong>Ground Control, the installer and Local AI</strong></td>
+<td>Solid cards with a lit edge, the page you're on as a slate pill,
+small labels over each section, one aqua button per screen, teal for
+good and rose for problems</td>
+</tr>
+</tbody>
+</table>
+<p>Computers already set up switch by themselves once, at the next
+sign-in after the update. If you had picked your own colours in COSMIC
+Settings, nothing changes; if you had moved the panel, it stays where
+you put it. Your icons and cursor stay. Prefer the look from before?
+<code>discovery look classic</code> puts it back, and
+<code>discovery look frostline</code> switches again.</p>
 <h2 id="whats-new-in-build-595">What's new in build 5.95</h2>
 <p><strong>More models in Local AI</strong> (<a
 href="#77-local-ai">7.7</a>). <strong>Settings › Models</strong> has
@@ -5216,10 +5266,11 @@ applies to DiscoveryOS directly.</li>
 <h3 id="21-the-layout">2.1 The layout</h3>
 <ul>
 <li><strong>The panel</strong> is a single bar along the bottom of the
-screen (there's no separate dock). In the middle: the app launcher
-button, your pinned apps (Zen, Files, Terminal and Settings to start
-with) and open windows. On the right: status icons, sound, Bluetooth,
-network, battery, notifications, the clock and the power menu.</li>
+screen (there's no separate dock), floating just above the edge since
+5.96. In the middle: the app launcher button, your pinned apps (Zen,
+Files, Terminal and Settings to start with) and open windows. On the
+right: status icons, sound, Bluetooth, network, battery, notifications,
+the clock and the power menu.</li>
 <li><strong>The launcher</strong> opens with the <strong>Super</strong>
 key. Start typing an app's name and press Enter. It also does quick
 maths and runs commands.</li>
@@ -5228,9 +5279,12 @@ windows across, handy for keeping work and games apart.</li>
 <li><strong>Tiling</strong> arranges windows side by side automatically
 instead of overlapping them. <strong>It's on by default.</strong> You
 can switch it off per workspace (<strong>Super + Y</strong>).</li>
-<li><strong>The look</strong> is Discovery's
-<strong>Noctilucent</strong> dark theme with the <strong>Aurora</strong>
-wallpaper. Change either in Settings.</li>
+<li><strong>The look</strong> is <strong>Frostline</strong> (since
+5.96): dark slate windows with a soft lit edge, a floating frosted
+panel, Noto Sans, and the <strong>Aurora</strong> wallpaper. Change
+colours in <strong>COSMIC Settings › Desktop › Appearance</strong>;
+<code>discovery look classic</code> brings back the Noctilucent look
+from before 5.96.</li>
 </ul>
 <h3 id="22-useful-shortcuts">2.2 Useful shortcuts</h3>
 <p>These are COSMIC's usual defaults. Check or change them in

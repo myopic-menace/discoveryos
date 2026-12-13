@@ -13,7 +13,7 @@
 
 use crate::even_row::even_row;
 use crate::gc_art::{self, HealthRing, Icon, IconArt, Mark, TourArt, UpdState, UpdateRing};
-use crate::style::{self, alpha, AMBER, AQUA, BOLD, CARD, DISPLAY, EDGE, FAINT, GREEN, MUTED, PERI, RAISED, RED, TEAL, TEXT, TEXT2};
+use crate::style::{self, alpha, AMBER, AQUA, BOLD, CARD, DISPLAY, EDGE, FAINT, GREEN, MUTED, RAISED, RED, TEAL, TEXT, TEXT2};
 use discovery_core::deploy::{self, State};
 use discovery_core::health::{self, Level, Report};
 use discovery_core::layout::Layout;
@@ -1247,32 +1247,39 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 // ---------------------------------------------------------------- looks
 //
-// The demo's own shapes: rounded cards, a darker side bar, gradient buttons.
+// Frostline (5.96): solid cards with a lit ice edge, a solid side bar whose
+// current page is a selected-slate pill, one aqua button per screen, and
+// frost only on the hero card that sums up the page.
 
 fn bordered(color: Color, width: f32, radius: f32) -> Border {
     Border { color, width, radius: radius.into() }
 }
 
 fn side_style(_: &Theme) -> container::Style {
-    container::Style { background: Some(Color::from_rgb8(0x12, 0x1a, 0x2c).into()), text_color: Some(TEXT), ..Default::default() }
+    container::Style { background: Some(style::SIDEBAR.into()), text_color: Some(TEXT), ..Default::default() }
 }
 
 fn edge_line(_: &Theme) -> container::Style {
-    container::Style { background: Some(EDGE.into()), ..Default::default() }
+    container::Style { background: Some(style::FAINT.into()), ..Default::default() }
 }
 
 fn hero_style(_: &Theme) -> container::Style {
+    // The one frosted card: plum-tinted glass with the white sheen.
     container::Style {
         background: Some(Background::Gradient(Gradient::Linear(
-            gradient::Linear::new(Radians(2.36)).add_stop(0.0, Color::from_rgb8(0x22, 0x30, 0x4f)).add_stop(1.0, Color::from_rgb8(0x1b, 0x25, 0x40)),
+            gradient::Linear::new(Radians(2.79))
+                .add_stop(0.0, Color::from_rgb8(0x2E, 0x36, 0x55))
+                .add_stop(0.44, Color::from_rgb8(0x26, 0x2B, 0x4A))
+                .add_stop(1.0, style::PLUM),
         ))),
-        border: bordered(EDGE, 1.0, 18.0),
+        border: bordered(EDGE, 1.0, 20.0),
+        shadow: style::SHADOW_CARD,
         ..Default::default()
     }
 }
 
 fn card_style(_: &Theme) -> container::Style {
-    container::Style { background: Some(CARD.into()), border: bordered(EDGE, 1.0, 16.0), ..Default::default() }
+    container::Style { background: Some(CARD.into()), border: bordered(EDGE, 1.0, 16.0), shadow: style::SHADOW_CARD, ..Default::default() }
 }
 
 fn amber_card(_: &Theme) -> container::Style {
@@ -1280,27 +1287,24 @@ fn amber_card(_: &Theme) -> container::Style {
 }
 
 fn icon_box(_: &Theme) -> container::Style {
-    container::Style { background: Some(alpha(AQUA, 0.1).into()), border: bordered(Color::TRANSPARENT, 0.0, 10.0), ..Default::default() }
+    // A dark tinted tile with a lit edge, as on the dock.
+    container::Style { background: Some(Color::from_rgb8(0x2F, 0x5A, 0x5D).into()), border: bordered(style::ice_edge(0.22), 1.0, 12.0), ..Default::default() }
 }
 
 fn pill_style(_: &Theme) -> container::Style {
-    container::Style { background: Some(GREEN.into()), text_color: Some(Color::from_rgb8(0x0b, 0x24, 0x16)), border: bordered(Color::TRANSPARENT, 0.0, 999.0), ..Default::default() }
+    // A status chip: tinted pill (teal = all good).
+    container::Style { background: Some(alpha(GREEN, 0.14).into()), text_color: Some(GREEN), border: bordered(alpha(GREEN, 0.40), 1.0, 999.0), ..Default::default() }
 }
 
 fn nav_style(on: bool, narrow: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
         let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
-        let edge = if !narrow {
-            Color::TRANSPARENT
-        } else if on {
-            alpha(AQUA, 0.45)
-        } else {
-            EDGE
-        };
+        // Frostline: the current page is a selected-slate pill with an ice edge.
+        let edge = if on { style::ice_edge(0.30) } else if narrow { EDGE } else { Color::TRANSPARENT };
         button::Style {
-            background: if on { Some(CARD.into()) } else if hot { Some(FAINT.into()) } else { None },
+            background: if on { Some(RAISED.into()) } else if hot { Some(FAINT.into()) } else { None },
             text_color: if on { TEXT } else { TEXT2 },
-            border: bordered(edge, 1.0, if narrow { 999.0 } else { 10.0 }),
+            border: bordered(edge, 1.0, if narrow { 999.0 } else { 12.0 }),
             shadow: Shadow::default(),
         }
     }
@@ -1308,37 +1312,25 @@ fn nav_style(on: bool, narrow: bool) -> impl Fn(&Theme, button::Status) -> butto
 
 fn tile_style(_: &Theme, s: button::Status) -> button::Style {
     let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
-    button::Style { background: Some(CARD.into()), text_color: TEXT, border: bordered(if hot { alpha(AQUA, 0.4) } else { EDGE }, 1.0, 16.0), shadow: Shadow::default() }
+    button::Style { background: Some(if hot { style::LIFT } else { CARD }.into()), text_color: TEXT, border: bordered(if hot { style::ice_edge(0.30) } else { EDGE }, 1.0, 16.0), shadow: style::SHADOW_CARD }
 }
 
-/// The main button: the teal-to-periwinkle gradient.
-fn btn_style(_: &Theme, s: button::Status) -> button::Style {
-    let ink = Color::from_rgb8(0x10, 0x19, 0x2b);
-    let (a, b) = match s {
-        button::Status::Hovered | button::Status::Pressed => (style::ICE, PERI),
-        _ => (TEAL, PERI),
-    };
-    let dim = matches!(s, button::Status::Disabled);
-    let o = if dim { 0.5 } else { 1.0 };
-    button::Style {
-        background: Some(Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(2.36)).add_stop(0.0, alpha(a, o)).add_stop(1.0, alpha(b, o))))),
-        text_color: alpha(ink, if dim { 0.7 } else { 1.0 }),
-        border: bordered(Color::TRANSPARENT, 0.0, 10.0),
-        shadow: Shadow::default(),
-    }
+/// The main button: Frostline's aqua pill (one per screen).
+fn btn_style(t: &Theme, s: button::Status) -> button::Style {
+    style::primary(t, s)
 }
 
 /// The quieter button beside it.
+/// The quieter button beside it: Frostline's outline pill.
 fn btn_q_style(_: &Theme, s: button::Status) -> button::Style {
     let bg = match s {
-        button::Status::Hovered | button::Status::Pressed => style::DIVIDER,
-        button::Status::Disabled => alpha(RAISED, 0.5),
-        button::Status::Active => RAISED,
+        button::Status::Hovered | button::Status::Pressed => style::FAINT,
+        _ => Color::TRANSPARENT,
     };
     button::Style {
         background: Some(bg.into()),
         text_color: if matches!(s, button::Status::Disabled) { alpha(TEXT, 0.5) } else { TEXT },
-        border: bordered(Color::TRANSPARENT, 0.0, 10.0),
+        border: bordered(if matches!(s, button::Status::Disabled) { style::FAINT } else { style::DIVIDER }, 1.0, 999.0),
         shadow: Shadow::default(),
     }
 }
@@ -1349,7 +1341,7 @@ fn icon<'a>(i: Icon, size: f32, color: Color) -> Element<'a, Msg> {
 
 /// An icon in its soft square, as on the tiles and setting cards.
 fn icon_tile<'a>(i: Icon, size: f32) -> Element<'a, Msg> {
-    container(icon(i, size * 0.56, AQUA)).width(size).height(size).center_x(size).center_y(size).style(icon_box).into()
+    container(icon(i, size * 0.56, style::ICE)).width(size).height(size).center_x(size).center_y(size).style(icon_box).into()
 }
 
 fn btn<'a>(label: impl Into<String>, msg: Option<Msg>) -> button::Button<'a, Msg> {
@@ -1366,7 +1358,8 @@ fn small(s: impl Into<String>) -> SelText {
 
 /// A section under the page heading.
 fn section<'a>(title: &'a str, body: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
-    column![text(title).font(DISPLAY).size(17).color(TEXT2), body.into()].spacing(10).into()
+    // Frostline kicker: small mono caps in muted, never a sentence.
+    column![text(title.to_uppercase()).font(style::KICKER).size(11.5).color(MUTED), body.into()].spacing(10).into()
 }
 
 /// Rows in one rounded card, with a line between each.
@@ -3964,7 +3957,7 @@ impl Welcome {
                     ans = ans.push(
                         container(row![ed.font(iced::Font::MONOSPACE).size(13.5).style(|t: &Theme, st| iced::widget::text_editor::Style { value: AQUA, ..read_only_style(t, st) }), copy].spacing(8).align_y(Alignment::Center))
                             .padding(iced::Padding { top: 3.0, right: 4.0, bottom: 3.0, left: 12.0 })
-                            .style(|_: &Theme| container::Style { background: Some(style::VOID.into()), border: bordered(style::DIVIDER, 1.0, 10.0), ..Default::default() }),
+                            .style(|_: &Theme| container::Style { background: Some(style::SUNKEN.into()), border: bordered(EDGE, 1.0, 12.0), ..Default::default() }),
                     );
                 } else {
                     ans = ans.push(ed.size(14.5));
@@ -4421,7 +4414,7 @@ impl Welcome {
             let open = self.build_open == Some(i);
             let when = if b.date.is_empty() { String::new() } else { format!("  \u{00b7}  {}", b.date) };
             let mut col = Column::new().spacing(8).push(
-                button(row![text(format!("Build {}{}", b.version, when)).font(BOLD).size(14.5).width(Length::Fill), text(if open { "\u{2212}" } else { "+" }).size(16).color(AQUA)])
+                button(row![text(format!("Build {}{}", b.version, when)).font(BOLD).size(14.5).width(Length::Fill), text(if open { "\u{2212}" } else { "+" }).font(style::SYMBOL).size(16).color(AQUA)])
                     .padding(0)
                     .width(Length::Fill)
                     .style(style::ghost)

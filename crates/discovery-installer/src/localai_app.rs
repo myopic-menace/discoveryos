@@ -2100,7 +2100,7 @@ impl App {
         container(column![c, container(lower).padding([0, 12]).height(Length::Fill)].height(Length::Fill))
             .width(272)
             .height(Length::Fill)
-            .style(|_: &Theme| container::Style { background: Some(Color::from_rgb8(0x12, 0x1A, 0x2C).into()), border: Border { color: alpha(DIVIDER, 0.7), width: 1.0, radius: 0.0.into() }, ..Default::default() })
+            .style(|_: &Theme| container::Style { background: Some(style::SIDEBAR.into()), border: Border { color: EDGE, width: 1.0, radius: 0.0.into() }, ..Default::default() })
             .into()
     }
 
@@ -2173,7 +2173,7 @@ impl App {
                 .padding([2, 10]));
             }
         }
-        let card = container(m).padding(5).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(Color::from_rgb8(0x1D, 0x27, 0x40).into()), border: Border { color: DIVIDER, width: 1.0, radius: 12.0.into() }, shadow: Shadow { color: alpha(Color::BLACK, 0.35), offset: iced::Vector::new(0.0, 6.0), blur_radius: 16.0 }, ..Default::default() });
+        let card = container(m).padding(5).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: EDGE, width: 1.0, radius: 12.0.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
         column![line, container(card).padding(Padding { top: 2.0, bottom: 6.0, left: 8.0, right: 0.0 })].into()
     }
 
@@ -2323,7 +2323,7 @@ impl App {
             }
             Popup::None => 0.0,
         };
-        let panel = container(scrollable(c).height(Length::Shrink)).padding(6).max_height(if self.narrow() { 560.0 } else { 600.0 }).style(|_: &Theme| container::Style { background: Some(Color::from_rgb8(0x1D, 0x27, 0x40).into()), border: Border { color: DIVIDER, width: 1.0, radius: 16.0.into() }, shadow: Shadow { color: alpha(Color::BLACK, 0.5), offset: iced::Vector::new(0.0, 14.0), blur_radius: 36.0 }, ..Default::default() });
+        let panel = container(scrollable(c).height(Length::Shrink)).padding(6).max_height(if self.narrow() { 560.0 } else { 600.0 }).style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: EDGE, width: 1.0, radius: 16.0.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
         if self.narrow() {
             // A sheet from the bottom on a narrow window.
             return container(opaque(panel.width(Length::Fill))).width(Length::Fill).height(Length::Fill).align_bottom(Length::Fill).padding(8).into();
@@ -2353,7 +2353,7 @@ impl App {
     fn main_view(&self) -> Element<'_, Msg> {
         let mut c = Column::new().width(Length::Fill).height(Length::Fill);
         c = c.push(self.top_bar());
-        c = c.push(container(Space::new(Length::Fill, 1)).style(|_: &Theme| container::Style { background: Some(alpha(DIVIDER, 0.6).into()), ..Default::default() }));
+        c = c.push(container(Space::new(Length::Fill, 1)).style(|_: &Theme| container::Style { background: Some(FAINT.into()), ..Default::default() }));
         let body: Element<Msg> = if self.chat.msgs.is_empty() { self.empty_view() } else { self.messages_view() };
         c = c.push(container(body).height(Length::Fill));
         if let Some(n) = &self.notice {
@@ -2361,7 +2361,7 @@ impl App {
             let toast = container(row![text(n.clone()).size(14).color(TEXT), button(ic(Icon::Close, 14.0, MUTED)).padding(4).style(bare).on_press(Msg::Note(String::new()))].spacing(10).align_y(Alignment::Center))
                 .padding([8, 12])
                 .max_width(640)
-                .style(|_: &Theme| container::Style { background: Some(RAISED.into()), border: Border { color: DIVIDER, width: 1.0, radius: 12.0.into() }, shadow: Shadow { color: alpha(Color::BLACK, 0.35), offset: iced::Vector::new(0.0, 6.0), blur_radius: 18.0 }, ..Default::default() });
+                .style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: EDGE, width: 1.0, radius: 12.0.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
             c = c.push(container(toast).width(Length::Fill).center_x(Length::Fill).padding([4, 14]));
         }
         if let Some(t) = self.timers_row() {
@@ -2671,7 +2671,7 @@ impl App {
         container(scrollable(container(inner).padding(20)))
             .max_width(560)
             .max_height(680)
-            .style(|_: &Theme| container::Style { background: Some(NAVY.into()), border: Border { color: DIVIDER, width: 1.0, radius: 18.0.into() }, shadow: Shadow { color: alpha(Color::BLACK, 0.5), offset: iced::Vector::new(0.0, 16.0), blur_radius: 40.0 }, ..Default::default() })
+            .style(|_: &Theme| container::Style { background: Some(style::frost()), border: Border { color: EDGE, width: 1.0, radius: 20.0.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() })
             .into()
     }
 
@@ -2707,7 +2707,7 @@ impl App {
             for (t, name, i) in TABS {
                 nav = nav.push(side_btn(i, name, self.tab == t, Msg::SettingsTab(t)));
             }
-            row![nav, container(Space::new(1, Length::Fill)).style(|_: &Theme| container::Style { background: Some(alpha(DIVIDER, 0.5).into()), ..Default::default() }), content].into()
+            row![nav, container(Space::new(1, Length::Fill)).style(|_: &Theme| container::Style { background: Some(FAINT.into()), ..Default::default() }), content].into()
         };
         container(column![top, body]).width(Length::Fill).height(Length::Fill).style(|_: &Theme| container::Style { background: Some(NAVY.into()), ..Default::default() }).into()
     }
@@ -3210,7 +3210,7 @@ fn md_view<'a>(items: &'a [markdown::Item], msg: usize, copied: Option<usize>) -
     c.into()
 }
 
-/// Markdown's bold and italic ask for the default font family; DiscoveryOS's is Inter.
+/// Markdown's bold and italic ask for the default font family; DiscoveryOS's is Noto Sans (Frostline, 5.96).
 fn spans_of(t: &markdown::Text) -> Vec<iced::advanced::text::Span<'static, markdown::Url>> {
     t.spans(md_style())
         .iter()
@@ -3218,7 +3218,7 @@ fn spans_of(t: &markdown::Text) -> Vec<iced::advanced::text::Span<'static, markd
         .map(|mut s| {
             if let Some(f) = s.font.as_mut() {
                 if f.family == iced::font::Family::SansSerif {
-                    f.family = iced::font::Family::Name("Inter");
+                    f.family = iced::font::Family::Name("Noto Sans");
                     if f.weight == iced::font::Weight::Bold {
                         f.weight = iced::font::Weight::Semibold;
                     }
@@ -3250,7 +3250,7 @@ fn md_item<'a>(it: &'a markdown::Item, key: usize, copied: Option<usize>) -> Ele
             container(column![row![Space::with_width(Length::Fill), tiny_btn(label, Some(Msg::CopyText(raw.trim_end().to_string(), key)))], container(code).padding(Padding { top: 0.0, bottom: 10.0, left: 4.0, right: 4.0 })].spacing(0))
                 .width(Length::Fill)
                 .padding([4, 10])
-                .style(|_: &Theme| container::Style { background: Some(VOID.into()), border: Border { color: alpha(DIVIDER, 0.6), width: 1.0, radius: 10.0.into() }, ..Default::default() })
+                .style(|_: &Theme| container::Style { background: Some(style::SUNKEN.into()), border: Border { color: EDGE, width: 1.0, radius: 12.0.into() }, ..Default::default() })
                 .into()
         }
         markdown::Item::List { start, items } => {
@@ -3300,10 +3300,10 @@ fn card<'a>(rows: Vec<Element<'a, Msg>>) -> Element<'a, Msg> {
     for (i, r) in rows.into_iter().enumerate() {
         c = c.push(r);
         if i + 1 < n {
-            c = c.push(container(Space::new(Length::Fill, 1)).style(|_: &Theme| container::Style { background: Some(alpha(DIVIDER, 0.45).into()), ..Default::default() }));
+            c = c.push(container(Space::new(Length::Fill, 1)).style(|_: &Theme| container::Style { background: Some(FAINT.into()), ..Default::default() }));
         }
     }
-    container(c).padding([2, 16]).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(alpha(CARD, 0.75).into()), border: Border { color: alpha(DIVIDER, 0.6), width: 1.0, radius: 14.0.into() }, ..Default::default() }).into()
+    container(c).padding([2, 16]).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: EDGE, width: 1.0, radius: 16.0.into() }, shadow: style::SHADOW_CARD, ..Default::default() }).into()
 }
 
 /// One row in a settings card: what it is on the left, its control on the right.
@@ -3321,9 +3321,10 @@ fn srow<'a>(title: &str, what: &str, right: Option<Element<'a, Msg>>) -> Element
 
 fn side_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| button::Style {
-        background: Some(if on { CARD.into() } else if matches!(s, button::Status::Hovered) { alpha(CARD, 0.7).into() } else { Color::TRANSPARENT.into() }),
+        // Frostline: the current item is a selected-slate pill with an ice edge.
+        background: Some(if on { RAISED.into() } else if matches!(s, button::Status::Hovered) { FAINT.into() } else { Color::TRANSPARENT.into() }),
         text_color: if on { TEXT } else { TEXT2 },
-        border: border::rounded(10),
+        border: Border { color: if on { style::ice_edge(0.30) } else { Color::TRANSPARENT }, width: 1.0, radius: 12.0.into() },
         shadow: Shadow::default(),
     }
 }
@@ -3388,7 +3389,7 @@ fn round_primary(_: &Theme, s: button::Status) -> button::Style {
         background: Some(match s {
             button::Status::Disabled => alpha(AQUA, 0.3).into(),
             button::Status::Hovered => style::ICE.into(),
-            _ => AQUA.into(),
+            _ => style::aqua_fill(1.0),
         }),
         text_color: VOID,
         border: border::rounded(12),
@@ -3399,7 +3400,7 @@ fn round_primary(_: &Theme, s: button::Status) -> button::Style {
 /// A top-bar button that opens a menu: lit while its menu is open.
 fn pop_btn(open: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| button::Style {
-        background: Some(if open { CARD.into() } else if matches!(s, button::Status::Hovered | button::Status::Pressed) { alpha(CARD, 0.7).into() } else { Color::TRANSPARENT.into() }),
+        background: Some(if open { RAISED.into() } else if matches!(s, button::Status::Hovered | button::Status::Pressed) { FAINT.into() } else { Color::TRANSPARENT.into() }),
         text_color: TEXT,
         border: border::rounded(12),
         shadow: Shadow::default(),
@@ -3407,7 +3408,7 @@ fn pop_btn(open: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
 }
 
 fn divider<'a>() -> Element<'a, Msg> {
-    container(container(Space::new(Length::Fill, 1)).style(|_: &Theme| container::Style { background: Some(alpha(DIVIDER, 0.55).into()), ..Default::default() })).padding([5, 6]).into()
+    container(container(Space::new(Length::Fill, 1)).style(|_: &Theme| container::Style { background: Some(FAINT.into()), ..Default::default() })).padding([5, 6]).into()
 }
 
 fn gb(bytes: u64) -> String {

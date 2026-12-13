@@ -1,6 +1,15 @@
 {
-  "version": "5.95",
+  "version": "5.96",
   "history": [
+    {
+      "version": "5.96",
+      "date": "2026-12-13",
+      "changes": [
+        "The Frostline look: dark slate windows with a soft lit edge, a floating frosted panel, and Noto Sans",
+        "Ground Control, the installer and Local AI in the same style: one aqua button per screen, teal for good and rose for problems",
+        "Computers already set up switch once by themselves unless you chose your own colours; `discovery look classic` brings back the old look"
+      ]
+    },
     {
       "version": "5.95",
       "date": "2026-12-12",

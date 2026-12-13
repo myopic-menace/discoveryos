@@ -1,8 +1,8 @@
 (
     base: "#A8E4F2FF",
-    hover: "#97CADCFF",
-    pressed: "#587C91FF",
-    selected: "#97CADCFF",
+    hover: "#97CADBFF",
+    pressed: "#597D8EFF",
+    selected: "#97CADBFF",
     selected_text: "#A8E4F2FF",
     focus: "#A8E4F2FF",
     divider: "#000000FF",

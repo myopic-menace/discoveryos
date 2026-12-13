@@ -501,7 +501,7 @@ impl App {
                 Level::Warn => ("!", AMBER),
                 Level::Bad => ("\u{2715}", RED),
             };
-            checks = checks.push(row![text(mark).font(BOLD).size(14).color(color).width(16), text(words).size(14).color(if level == Level::Bad { RED } else { TEXT2 })].spacing(8));
+            checks = checks.push(row![text(mark).font(style::SYMBOL_BOLD).size(14).color(color).width(16), text(words).size(14).color(if level == Level::Bad { RED } else { TEXT2 })].spacing(8));
         }
         col = col.push(checks);
         // The drive step waits for this tick here too, so it has to be shown here too.

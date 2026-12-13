@@ -21,6 +21,7 @@ pub mod health;
 pub mod homesnap;
 pub mod icons;
 pub mod keyboard;
+pub mod look;
 pub mod mouse;
 pub mod names;
 pub mod online;
@@ -110,6 +111,7 @@ Switches:
   discovery unlock-screen        Show or change the design of the startup unlock screen
   discovery icons starlight|nebula|cosmic   Choose the icons
   discovery icons add FILE       Add an icon set you downloaded (.tar.xz, .zip or a folder)
+  discovery look frostline|classic  The desktop look: Frostline, or the one from before 5.96
   discovery zen-menu short|full  A shorter right-click menu in Zen, or the full one
 
 Extras:

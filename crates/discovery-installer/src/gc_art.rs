@@ -31,7 +31,7 @@ static NIGHT_FRONT: LazyLock<Handle> = LazyLock::new(|| Handle::from_bytes(inclu
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 }
 }
-const NAVY: Color = rgb(0x17, 0x21, 0x36);
+const NAVY: Color = rgb(0x15, 0x1F, 0x32);
 const STORE: Color = rgb(0x12, 0x1b, 0x2f);
 const STAR: Color = rgb(0xE6, 0xEC, 0xF8);
 const INK: Color = rgb(0x0c, 0x13, 0x24);
