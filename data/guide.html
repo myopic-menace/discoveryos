@@ -244,44 +244,48 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.97, December 13, 2026. Covers builds 5.97 (a bug sweep:
-Local AI reads and makes Word and Excel files with the office app from
-the app store, keeps a chat when its window is closed mid-answer, gives
-the microphone back after voice mode, keeps switched-off tools off and
-opens only pages on the internet; the USB stick's Firefox is not removed
-while it is open), 5.96 (the Frostline look: dark slate windows with a
-lit ice edge, a floating frosted panel, Noto Sans, and Ground Control,
-the installer and Local AI in the same style), 5.95 (Inkling 2 Mini and
-an Uncensored group of models in Local AI's Models list), 5.94 (Open
-WebUI no longer starts by itself or comes back after a force quit, Local
-AI gives way to the desktop, the browser and the network, and new
-offline library editions download without filling the connection), 5.93
-(Local AI's voice mode no longer hears itself: echo cancelling while it
-talks, and it carries on when what it heard was only a cough or its own
-voice), 5.92 (the ISO as one file of about 1.9 GB, straight from GitHub:
-Zen and the calculator download on first start, Firefox on the USB stick
-until then), 5.91 (Local AI polished: a ⋯ menu on every chat, clearer
-model and effort menus, tools you can switch for one chat or in Settings
-with a page of choices each, files that come as a card with Open and
-Download, five picture models plus your own, a longer model list, and a
-catch for models that say they saved a file when they didn't), 5.90
-(Local AI's voice speaks again: its engine is brought back to a version
-whose English pronunciation works, fetched by itself on computers that
-already have the voice), 5.89 (Local AI's voice says what went wrong
-instead of staying silent and hears quieter microphones, and dictation
-types into every box in Local AI), 5.88 (in Local AI you can drag over
-any text in a chat to copy it, dictation types into the question box,
-and a dash starts a list that Return carries on), 5.87 (the unlock
-screen waits as long as you need, the plain text password prompt types
-with your own keyboard layout, and plain choices instead of a locked
-emergency screen), 5.86 (Local AI talks and listens, makes and changes
-pictures, gives a morning brief you can switch on, keeps timers, runs
-overnight jobs, learns from thumbs up and down, says when an answer is a
-guess, and has a calmer Settings page), 5.85 (game controllers work in
-web pages: gamepad testers and browser games see them in Zen and the
-other store browsers), 5.84 (eight safety fixes, among them upgrade
-files in Downloads that must be signed), 5.83 (Local AI is its own app:
-one simple chat window much like Claude's, with Auto model and effort,
+<p><em>Version 5.98, December 13, 2026. Covers builds 5.98 (Local AI
+finishes cleanly: a model that repeats itself or goes round in circles
+is stopped with a plain note, an answer never ends blank, it says when a
+model is loading, download room is checked first, and Esc stops an
+answer), 5.97 (a bug sweep: Local AI reads and makes Word and Excel
+files with the office app from the app store, keeps a chat when its
+window is closed mid-answer, gives the microphone back after voice mode,
+keeps switched-off tools off and opens only pages on the internet; the
+USB stick's Firefox is not removed while it is open), 5.96 (the
+Frostline look: dark slate windows with a lit ice edge, a floating
+frosted panel, Noto Sans, and Ground Control, the installer and Local AI
+in the same style), 5.95 (Inkling 2 Mini and an Uncensored group of
+models in Local AI's Models list), 5.94 (Open WebUI no longer starts by
+itself or comes back after a force quit, Local AI gives way to the
+desktop, the browser and the network, and new offline library editions
+download without filling the connection), 5.93 (Local AI's voice mode no
+longer hears itself: echo cancelling while it talks, and it carries on
+when what it heard was only a cough or its own voice), 5.92 (the ISO as
+one file of about 1.9 GB, straight from GitHub: Zen and the calculator
+download on first start, Firefox on the USB stick until then), 5.91
+(Local AI polished: a ⋯ menu on every chat, clearer model and effort
+menus, tools you can switch for one chat or in Settings with a page of
+choices each, files that come as a card with Open and Download, five
+picture models plus your own, a longer model list, and a catch for
+models that say they saved a file when they didn't), 5.90 (Local AI's
+voice speaks again: its engine is brought back to a version whose
+English pronunciation works, fetched by itself on computers that already
+have the voice), 5.89 (Local AI's voice says what went wrong instead of
+staying silent and hears quieter microphones, and dictation types into
+every box in Local AI), 5.88 (in Local AI you can drag over any text in
+a chat to copy it, dictation types into the question box, and a dash
+starts a list that Return carries on), 5.87 (the unlock screen waits as
+long as you need, the plain text password prompt types with your own
+keyboard layout, and plain choices instead of a locked emergency
+screen), 5.86 (Local AI talks and listens, makes and changes pictures,
+gives a morning brief you can switch on, keeps timers, runs overnight
+jobs, learns from thumbs up and down, says when an answer is a guess,
+and has a calmer Settings page), 5.85 (game controllers work in web
+pages: gamepad testers and browser games see them in Zen and the other
+store browsers), 5.84 (eight safety fixes, among them upgrade files in
+Downloads that must be signed), 5.83 (Local AI is its own app: one
+simple chat window much like Claude's, with Auto model and effort,
 projects, memory and tools that are always on, instead of the Open WebUI
 page), 5.81 (an upgrade is worth watching from its first second: the
 download and its checks have the same screen as the rest, a small ship
@@ -728,6 +732,65 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-598">What's new in build 5.98</h2>
+<p><strong>Local AI, finished more cleanly</strong> (<a
+href="#77-local-ai">7.7</a>). Small fixes for the moments a local model
+goes wrong.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works now</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>A model that repeats itself</strong></td>
+<td>Small models sometimes say the same sentence over and over until
+their memory fills. Local AI now notices within a few lines, stops it
+and says so, with <strong>Try again</strong></td>
+</tr>
+<tr class="even">
+<td><strong>A model that goes round in circles</strong></td>
+<td>Asking for the same tool with the same question a third time stops
+the answer with a plain note, instead of ten rounds of nothing</td>
+</tr>
+<tr class="odd">
+<td><strong>No blank answers</strong></td>
+<td>An answer that ends with no words now says so (or, when it spent all
+its room thinking, offers <strong>Continue</strong>) instead of leaving
+an empty space</td>
+</tr>
+<tr class="even">
+<td><strong>Waiting for the first word</strong></td>
+<td>When a model isn't in memory yet, the answer says <strong>Loading …
+into memory</strong> rather than showing only "…"</td>
+</tr>
+<tr class="odd">
+<td><strong>A model that stops part way</strong></td>
+<td>When the AI engine quits mid-answer (nearly always short of memory),
+it says that in plain words, with what to do</td>
+</tr>
+<tr class="even">
+<td><strong>Downloading a model</strong></td>
+<td><strong>Get</strong> checks there is room on the drive first. A
+stopped or dropped download says that <strong>Get</strong> carries on
+where it left off, and a lost connection is said plainly</td>
+</tr>
+<tr class="odd">
+<td><strong>Esc</strong></td>
+<td>Esc closes a menu or page first, then leaves voice mode or an edit,
+then stops the answer being written</td>
+</tr>
+<tr class="even">
+<td><strong>Small things</strong></td>
+<td>A click on another chat while an answer is coming says why it waits;
+the model list appears by itself when Local AI was still starting as the
+window opened; <strong>Copy</strong> under one message no longer also
+says <strong>Copied</strong> under another</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-597">What's new in build 5.97</h2>
 <p><strong>A bug sweep</strong> (<a href="#77-local-ai">7.7</a>).
 Nothing new to learn: everything added since 5.79 was read through again
@@ -6720,7 +6783,10 @@ name themselves; the <strong>⋯</strong> by a chat in the side bar has
 project</strong>, <strong>Export as Markdown</strong> and
 <strong>Delete</strong> (build 5.91). The panel button at the top of the
 side bar hides it. Very long chats are summarised by themselves so they
-can carry on.</li>
+can carry on. When a model goes wrong (repeats itself, asks for the same
+tool again and again, stops part way, or finishes without a word), the
+answer stops with one plain line and <strong>Try again</strong> (build
+5.98).</li>
 <li><strong>Private chat:</strong> nothing is saved or remembered, and
 it's gone when you leave it or close the window.</li>
 <li><strong>Files and pictures:</strong> drop them on the window or
@@ -6781,8 +6847,9 @@ every box in Local AI.</li>
 why, and <code>~/.local/state/discovery/local-ai-voice.log</code> keeps
 the details; attach it to a bug report.</li>
 <li><strong>Keys:</strong> Ctrl + N new chat, Ctrl + Shift + N private
-chat, Ctrl + K search, Ctrl + B side bar, Ctrl + , settings, Esc closes
-a page.</li>
+chat, Ctrl + K search, Ctrl + B side bar, Ctrl + , settings. Esc closes
+a page or menu; on the chat itself it leaves voice mode or an edit, or
+stops the answer (build 5.98).</li>
 <li><strong>Talking (build 5.86):</strong> <strong>Settings › Voice ›
 Get</strong> downloads the voice add-on once (about 0.6 GB: Parakeet to
 hear, Kokoro to speak). Then the <strong>mic</strong> by the question

@@ -367,6 +367,8 @@ pub enum Msg {
     ForgetTaste,
     /// A few words for the notice line.
     Note(String),
+    /// Esc: close what's open, else leave an edit, else stop the answer.
+    Escape,
     // The chat list's ⋯ menu (5.91)
     HoverChat(Option<String>),
     OpenSettingsAt(Tab),
@@ -433,6 +435,8 @@ pub struct App {
     pending: Vec<ai::Attachment>,
     busy: Option<Arc<AtomicBool>>,
     cut_short: bool,
+    /// Ticks spent waiting for Local AI's models to show up after opening.
+    model_looks: u32,
     md: Vec<Vec<markdown::Item>>,
     think_open: HashSet<usize>,
     editing: Option<(usize, String)>,
@@ -511,6 +515,7 @@ impl App {
             pending: Vec::new(),
             busy: None,
             cut_short: false,
+            model_looks: 0,
             md: Vec::new(),
             think_open: HashSet::new(),
             editing: None,
@@ -637,6 +642,12 @@ impl App {
             },
             Msg::Loaded,
         )
+    }
+
+    /// No model of this computer's yet, while Ollama may still be starting
+    /// (looked for about two minutes, then left to Settings › Models).
+    fn waiting_for_models(&self) -> bool {
+        self.loaded && self.pulling.is_none() && self.model_looks < 120 && !self.models.iter().any(|m| !m.online)
     }
 
     fn model(&self) -> Option<&Model> {
@@ -948,6 +959,10 @@ impl App {
                 }
             }
             Msg::ToggleSide => self.side_open = !self.side_open,
+            Msg::NewChat | Msg::TempChat | Msg::OpenChat(_) | Msg::OpenProject(_) if self.busy.is_some() => {
+                // A click that seems to do nothing feels broken: say why.
+                self.notice = Some(WAIT_FIRST.into());
+            }
             Msg::NewChat => {
                 if self.busy.is_none() {
                     self.start_chat("");
@@ -1128,11 +1143,14 @@ impl App {
                         if let Some(m) = self.chat.msgs.last_mut() {
                             m.thinking.push_str(&t);
                         }
+                        // Words have started: "Loading the model" is over.
+                        self.status.clear();
                     }
                     Event::Tool(n) => {
                         if let Some(m) = self.chat.msgs.last_mut() {
                             m.tools.push(n);
                         }
+                        self.status.clear();
                     }
                     Event::File(f) => {
                         if let Some(m) = self.chat.msgs.last_mut() {
@@ -1399,6 +1417,13 @@ impl App {
                     return Task::none();
                 }
                 let id = id.trim().to_string();
+                // Known size: make sure it fits before starting.
+                if let Some(o) = ai::offers().into_iter().find(|o| o.id == id) {
+                    if let Err(e) = ai::room_to_download((o.gb * 1e9) as u64, &ai::models_folder()) {
+                        self.notice = Some(e);
+                        return Task::none();
+                    }
+                }
                 let stop = Arc::new(AtomicBool::new(false));
                 self.pulling = Some((id.clone(), 0, 0, stop.clone()));
                 let (tx, rx) = iced::futures::channel::mpsc::unbounded();
@@ -1421,8 +1446,11 @@ impl App {
                 let stopped = self.pulling.as_ref().map(|p| p.3.load(Ordering::Relaxed)).unwrap_or(false);
                 self.pulling = None;
                 self.pull_name.clear();
-                if let (Some(e), false) = (err, stopped) {
-                    self.notice = Some(e);
+                match (err, stopped) {
+                    (Some(e), false) => self.notice = Some(e),
+                    // Ollama keeps what came: Get again picks it up.
+                    (_, true) => self.notice = Some("Download stopped. Press Get again to carry on where it left off.".into()),
+                    _ => {}
                 }
                 return Self::load_models();
             }
@@ -1457,6 +1485,19 @@ impl App {
                 return window::get_oldest().and_then(window::gain_focus);
             }
             Msg::Note(n) => self.notice = (!n.is_empty()).then_some(n),
+            Msg::Escape => {
+                if self.sheet == Sheet::None && self.popup == Popup::None && self.voice.is_none() {
+                    if self.editing.is_some() {
+                        self.editing = None;
+                        return Task::none();
+                    }
+                    if self.busy.is_some() {
+                        return self.update(Msg::Stop);
+                    }
+                }
+                // A page or menu closes; on the chat itself voice mode ends.
+                return self.update(Msg::Sheet(Sheet::None));
+            }
             Msg::OpenSettingsAt(t) => {
                 self.popup = Popup::None;
                 self.sheet = Sheet::Settings;
@@ -1649,6 +1690,14 @@ impl App {
                 }
                 if live && !say.is_empty() {
                     return self.say_now(&say.join(" "));
+                }
+                // Local AI was still starting when the window opened: look
+                // again every few seconds, so the models appear by themselves.
+                if self.waiting_for_models() {
+                    self.model_looks += 1;
+                    if self.model_looks % 4 == 0 {
+                        return Self::load_models();
+                    }
                 }
             }
             Msg::AddonGet(key) => {
@@ -2057,7 +2106,7 @@ impl App {
             keyboard::Key::Character("-") if m.command() => Some(Msg::TextSize(-1.0)),
             keyboard::Key::Character("0") if m.command() => Some(Msg::TextSize(1.0)),
             keyboard::Key::Character("v") if m.command() && !m.shift() => Some(Msg::PasteImage),
-            keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Msg::Sheet(Sheet::None)),
+            keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Msg::Escape),
             _ => None,
         });
         // A second start of Local AI only leaves this file and quits; this window answers it.
@@ -2081,7 +2130,7 @@ impl App {
             }),
         );
         // A second hand for timers, the stopwatch and voice mode.
-        let busy_clock = extras::clock_needed(&extras::timers(&self.home), discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some();
+        let busy_clock = extras::clock_needed(&extras::timers(&self.home), discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.waiting_for_models();
         let tick = if busy_clock {
             Subscription::run_with_id(
                 "tick",
@@ -2534,7 +2583,8 @@ impl App {
             }
         }
         if busy_here && !self.status.is_empty() {
-            c = c.push(row![ic(Icon::Image, 15.0, PERI), text(self.status.clone()).size(14).color(PERI)].spacing(8).align_y(Alignment::Center));
+            let drawing = ["draw", "picture"].iter().any(|w| self.status.to_lowercase().contains(w));
+            c = c.push(row![ic(if drawing { Icon::Image } else { Icon::Ai }, 15.0, PERI), text(self.status.clone()).size(14).color(PERI)].spacing(8).align_y(Alignment::Center));
         } else if busy_here && m.text.is_empty() && m.thinking.is_empty() {
             c = c.push(text(if m.tools.is_empty() { "\u{2026}" } else { "Working\u{2026}" }).size(15).color(MUTED));
         }
@@ -2549,7 +2599,9 @@ impl App {
         }
         if !busy_here {
             let mut acts = Row::new().spacing(2);
-            acts = acts.push(tiny_btn(if self.copied == Some(i) { "Copied" } else { "Copy" }, Some(Msg::CopyText(m.text.clone(), i))));
+            if !m.text.trim().is_empty() {
+                acts = acts.push(tiny_btn(if self.copied == Some(i) { "Copied" } else { "Copy" }, Some(Msg::CopyText(m.text.clone(), i))));
+            }
             if last {
                 acts = acts.push(tiny_btn("Try again", Some(Msg::Retry)));
                 if self.cut_short || m.stopped {
@@ -3269,7 +3321,9 @@ fn md_style() -> markdown::Style {
 fn md_view<'a>(items: &'a [markdown::Item], msg: usize, copied: Option<usize>) -> Element<'a, Msg> {
     let mut c = Column::new().spacing(10);
     for (k, it) in items.iter().enumerate() {
-        c = c.push(md_item(it, msg * 1000 + k + 1, copied));
+        // Code blocks' Copy keys sit above every message number, so copying a
+        // block never also says "Copied" under another message (and back).
+        c = c.push(md_item(it, CODE_KEYS + msg * 1000 + k + 1, copied));
     }
     c.into()
 }
@@ -3326,7 +3380,7 @@ fn md_item<'a>(it: &'a markdown::Item, key: usize, copied: Option<usize>) -> Ele
                 };
                 let mut inner = Column::new().spacing(6);
                 for (j, x) in sub.iter().enumerate() {
-                    inner = inner.push(md_item(x, key * 31 + n * 7 + j + 1, copied));
+                    inner = inner.push(md_item(x, key.wrapping_mul(31).wrapping_add(n * 7 + j + 1), copied));
                 }
                 col = col.push(row![text(mark).size(15.5).color(TEXT2).width(18), inner].spacing(6));
             }
@@ -3661,6 +3715,10 @@ async fn paste_image(dir: PathBuf) -> Option<PathBuf> {
 }
 
 /// While an answer is being written, the chat is written down this often (seconds).
+/// Where code blocks' Copy keys start (message Copy keys are message numbers).
+const CODE_KEYS: usize = 1 << 32;
+/// Said when the chat can't change while an answer is coming.
+const WAIT_FIRST: &str = "Still answering here. Wait for it to finish, or press Stop first.";
 const KEEP_EVERY: u64 = 20;
 
 fn raise_file() -> PathBuf {
@@ -3847,6 +3905,31 @@ mod tests {
         assert!(a.pending.is_empty());
         assert!(!unsent_path.exists());
         assert!(sent_path.exists() && src.exists());
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn esc_closes_then_stops_and_busy_clicks_say_why() {
+        let mut a = app("esc");
+        a.chat.msgs.push(Turn { user: true, text: "Hi".into(), ..Default::default() });
+        a.chat.msgs.push(Turn { user: false, ..Default::default() });
+        let stop = Arc::new(AtomicBool::new(false));
+        a.busy = Some(stop.clone());
+        // The loading line goes once words start.
+        let _ = a.update(Msg::Engine(Event::Status("Loading M 7B into memory\u{2026}".into())));
+        let _ = a.view();
+        let _ = a.update(Msg::Engine(Event::Thinking("hmm".into())));
+        assert!(a.status.is_empty());
+        // Another chat can't open mid-answer, and that is said, not silent.
+        let _ = a.update(Msg::NewChat);
+        assert_eq!(a.notice.as_deref(), Some(WAIT_FIRST));
+        assert_eq!(a.chat.msgs.len(), 2);
+        // Esc first closes what is open, then stops the answer.
+        let _ = a.update(Msg::Sheet(Sheet::Search));
+        let _ = a.update(Msg::Escape);
+        assert!(a.sheet == Sheet::None && !stop.load(Ordering::Relaxed));
+        let _ = a.update(Msg::Escape);
+        assert!(stop.load(Ordering::Relaxed));
         let _ = std::fs::remove_dir_all(&a.home);
     }
 

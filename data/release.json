@@ -1,6 +1,16 @@
 {
-  "version": "5.97",
+  "version": "5.98",
   "history": [
+    {
+      "version": "5.98",
+      "date": "2026-12-13",
+      "changes": [
+        "Local AI stops a model that repeats itself or keeps asking for the same thing, and says so plainly instead of running on",
+        "An answer never ends blank, and while a model loads into memory the answer says so",
+        "Before a model download, Local AI checks there is room on the drive; a stopped download carries on where it left off",
+        "Esc stops an answer, and clicking another chat while one is being written says why it waits"
+      ]
+    },
     {
       "version": "5.97",
       "date": "2026-12-13",

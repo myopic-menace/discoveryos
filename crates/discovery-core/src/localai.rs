@@ -769,6 +769,15 @@ fn ollama_show(id: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Is this model in memory already? (Ollama's /api/ps; unknown counts as yes,
+/// so a slow or missing answer never shows a wrong "Loading" line.)
+fn ollama_loaded(id: &str) -> bool {
+    match ollama_get("/api/ps") {
+        Some(v) => v["models"].as_array().map(|a| a.iter().any(|m| m["name"] == id || m["model"] == id)).unwrap_or(true),
+        None => true,
+    }
+}
+
 /// Is Ollama answering at all?
 pub fn ollama_up() -> bool {
     ollama_get("/api/version").is_some()
@@ -894,6 +903,44 @@ pub fn offers() -> Vec<Offer> {
 }
 
 /// Download a model, reporting (done bytes, total bytes) as it goes.
+/// Where Ollama keeps its models: the folder picked in the installer or with
+/// `discovery ai models`, else its own.
+pub fn models_folder() -> PathBuf {
+    util::read_opt(Path::new("/etc/systemd/system/ollama.service.d/discovery-models.conf"))
+        .and_then(|c| crate::claude::models_dir_in(&c))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/var/lib/ollama"))
+}
+
+/// Before a download of about `bytes`: is there room for it (and 2 GB to
+/// spare)? Asked first, as Strata does, so a long download never fails at
+/// 95% on a full drive. Unknown free space never holds a download back.
+pub fn room_to_download(bytes: u64, folder: &Path) -> std::result::Result<(), String> {
+    let free = util::free_bytes(folder).or_else(|_| util::free_bytes(folder.parent().unwrap_or(Path::new("/"))));
+    match free {
+        Ok(free) if free < bytes + (2 << 30) => Err(format!(
+            "There isn't room for this model: it needs about {:.0} GB and the drive has {:.0} GB free. Remove a model you don't use, or make room, then try again.",
+            bytes as f64 / 1e9,
+            free as f64 / 1e9
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Ollama's download errors, in plain words.
+fn pull_words(e: &str, id: &str) -> String {
+    let low = e.to_lowercase();
+    if low.contains("file does not exist") || low.contains("not found") {
+        format!("There's no model called {id}.")
+    } else if low.contains("no space") {
+        "The drive is full, so the download stopped. Remove a model you don't use, or make room, then press Get again.".into()
+    } else if ["dial tcp", "lookup", "timeout", "connection", "tls", "eof", "couldn't reach", "broke off", "no answer in time"].iter().any(|w| low.contains(w)) {
+        "The download couldn't reach ollama.com. When the computer is online again, press Get: it carries on where it stopped.".into()
+    } else {
+        e.to_string()
+    }
+}
+
 pub fn pull(id: &str, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> std::result::Result<(), String> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || ":._-/".contains(c)) {
         return Err("That isn't a model name.".into());
@@ -910,9 +957,9 @@ pub fn pull(id: &str, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> 
         }
     });
     if let Some(e) = err {
-        return Err(if e.contains("file does not exist") { format!("There's no model called {id}.") } else { e });
+        return Err(pull_words(&e, id));
     }
-    r.map(|_| ())
+    r.map(|_| ()).map_err(|e| pull_words(&e, id))
 }
 
 // ---------------------------------------------------------------- the engine
@@ -1047,7 +1094,23 @@ pub fn run(req: &Request, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) {
     let last_user = req.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
     let mut wanted: Vec<&'static str> = tools::route(&last_user);
     let library_ready = req.model.tools && std::path::Path::new(crate::library::KIWIX_SERVE).exists() && !crate::library::books().is_empty();
-    let result = if req.model.online { run_claude(req, &system, &ctx, library_ready, &mut wanted, stop, emit) } else { run_ollama(req, &system, &ctx, library_ready, &mut wanted, stop, emit) };
+    // What came out, so an answer with nothing in it never ends as a blank.
+    let (mut said, mut cut) = (false, false);
+    let mut watch = |e: Event| {
+        match &e {
+            Event::Text(t) if !t.trim().is_empty() => said = true,
+            Event::File(_) => said = true,
+            Event::CutShort => cut = true,
+            _ => {}
+        }
+        emit(e)
+    };
+    let result = if req.model.online { run_claude(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) } else { run_ollama(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) };
+    let result = result.and_then(|()| match (said || req.carry_on || stop.load(Ordering::Relaxed), cut) {
+        (true, _) => Ok(()),
+        (false, true) => Err("It used all its room thinking and didn't get to the answer. Press Continue to let it finish, or ask again with less effort.".into()),
+        (false, false) => Err("It finished without writing an answer. Press Try again, or ask in other words.".into()),
+    });
     match result {
         Ok(()) => emit(Event::Done(None)),
         Err(e) if stop.load(Ordering::Relaxed) => {
@@ -1241,6 +1304,12 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     }
     let mut made_file = false;
     let mut nudged = false;
+    let mut asked: Vec<String> = Vec::new();
+    // A model that isn't in memory takes a while before its first word (Strata
+    // says so too): a few words instead of a bare "…".
+    if !ollama_loaded(&m.id) {
+        emit(Event::Status(format!("Loading {} into memory\u{2026}", m.label())));
+    }
     for _round in 0..MAX_ROUNDS {
         let tl = if m.tools { tools::available(ctx, library_ready, wanted) } else { Vec::new() };
         let mut body = json!({ "model": m.id, "messages": msgs, "stream": true });
@@ -1257,7 +1326,9 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         let (mut text, mut calls, mut err) = (String::new(), Vec::<Value>::new(), None::<String>);
         let mut in_think = false;
         let mut cut = false;
-        stream_lines(&format!("{OLLAMA}/api/chat"), &[], &body, stop, &mut |line| {
+        let halt = AtomicBool::new(false);
+        let (mut thought, mut looked_at) = (String::new(), 0usize);
+        stream_lines_until(&format!("{OLLAMA}/api/chat"), &[], &body, stop, &halt, &mut |line| {
             let v: Value = match serde_json::from_str(line) {
                 Ok(v) => v,
                 Err(_) => return,
@@ -1267,6 +1338,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 return;
             }
             if let Some(t) = v["message"]["thinking"].as_str().filter(|t| !t.is_empty()) {
+                thought.push_str(t);
                 emit(Event::Thinking(t.to_string()));
             }
             if let Some(mut t) = v["message"]["content"].as_str().filter(|t| !t.is_empty()).map(str::to_string) {
@@ -1277,10 +1349,12 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 }
                 if in_think {
                     if let Some((a, b)) = t.split_once("</think>") {
+                        thought.push_str(a);
                         emit(Event::Thinking(a.to_string()));
                         in_think = false;
                         t = b.trim_start().to_string();
                     } else {
+                        thought.push_str(&t);
                         emit(Event::Thinking(t));
                         return;
                     }
@@ -1296,10 +1370,32 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             if v["done_reason"] == "length" {
                 cut = true;
             }
+            // Small models can fall into saying the same thing over and over
+            // until the memory is full: stop that early (looked at every
+            // couple of hundred letters, which is cheap).
+            let grown = text.len() + thought.len();
+            if grown >= looked_at + 200 {
+                looked_at = grown;
+                if repeating(&text) || repeating(&thought) {
+                    halt.store(true, Ordering::Relaxed);
+                }
+            }
         })
-        .map_err(|e| if e.contains("Couldn't connect") || e.contains("(7)") { "Local AI isn't running. It starts by itself in a moment; if not, restart the computer.".to_string() } else { e })?;
+        .map_err(|e| {
+            if e.contains("Couldn't connect") || e.contains("(7)") {
+                "Local AI isn't running. It starts by itself in a moment; if not, restart the computer.".to_string()
+            } else if e.starts_with("The connection broke off") {
+                // Ollama's model process ended part way: nearly always memory.
+                format!("{} stopped part way, most likely because memory ran short. Press Try again, or close a big app or pick a smaller model.", m.label())
+            } else {
+                e
+            }
+        })?;
         if let Some(e) = err {
             return Err(ollama_words(&e, m));
+        }
+        if halt.load(Ordering::Relaxed) {
+            return Err(format!("{} started repeating itself, so it was stopped. Press Try again, or pick another model.", m.label()));
         }
         if calls.is_empty() && !made_file && !cut && !stop.load(Ordering::Relaxed) && claims_saved(&text) && tl.iter().any(|t| t.name == "save_file") {
             // Small models sometimes say "I've saved it" without saving
@@ -1324,6 +1420,9 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         if calls.iter().any(|c| c["function"]["name"] == "save_file") {
             made_file = true;
         }
+        if asked_again(&mut asked, calls.iter().map(|c| (c["function"]["name"].as_str().unwrap_or(""), &c["function"]["arguments"]))) {
+            return Err(SAME_TOOL.into());
+        }
         msgs.push(json!({ "role": "assistant", "content": text, "tool_calls": calls }));
         for c in &calls {
             let name = c["function"]["name"].as_str().unwrap_or("").to_string();
@@ -1339,6 +1438,45 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         }
     }
     Err("The model kept asking for tools without answering, so it was stopped. Try asking again in other words.".into())
+}
+
+const SAME_TOOL: &str = "It kept asking for the same thing over and over, so it was stopped. What it found is above; ask again in other words, or pick another model.";
+
+/// Note these tool calls; true when one of them has now been asked for, with
+/// the same input, three times in this answer (a model going round in circles).
+fn asked_again<'a>(asked: &mut Vec<String>, calls: impl Iterator<Item = (&'a str, &'a Value)>) -> bool {
+    let mut again = false;
+    for (name, args) in calls {
+        let key = format!("{name} {}", match args {
+            Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or_else(|_| args.clone()).to_string(),
+            v => v.to_string(),
+        });
+        asked.push(key.clone());
+        again |= asked.iter().filter(|k| **k == key).count() >= 3;
+    }
+    again
+}
+
+/// Is the end of this text one passage said again and again? Five or more
+/// copies in a row of a stretch of 30 to 400 bytes, 400 bytes or more in all,
+/// with words in it (so rules, tables of dashes and the like don't count).
+pub fn repeating(text: &str) -> bool {
+    let b = text.trim_end().as_bytes();
+    let n = b.len();
+    for p in 30..=400usize {
+        let copies = 5usize.max(400usize.div_ceil(p));
+        if p * copies > n {
+            break;
+        }
+        let tail = &b[n - p..];
+        if tail.iter().filter(|c| c.is_ascii_alphabetic()).count() < 8 {
+            continue;
+        }
+        if (2..=copies).all(|k| &b[n - k * p..n - (k - 1) * p] == tail) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Does this answer say a file was saved or made? ("I've saved it as
@@ -1384,7 +1522,7 @@ fn ollama_words(e: &str, m: &Model) -> String {
     let low = e.to_lowercase();
     if low.contains("not found") {
         format!("{} isn't on this computer any more. Pick another model.", m.label())
-    } else if low.contains("memory") || low.contains("oom") {
+    } else if ["memory", "oom", "unable to allocate", "runner process", "exit status", "terminated", "device lost"].iter().any(|w| low.contains(w)) {
         format!("{} needs more memory than is free right now. Close a game or big app, or pick a smaller model.", m.label())
     } else if low.contains("does not support tools") {
         format!("{} can't use tools. Pick another model for this.", m.label())
@@ -1422,6 +1560,7 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     let headers = vec![format!("x-api-key: {key}"), format!("anthropic-version: {}", crate::claude::API_VERSION), "content-type: application/json".to_string()];
     let url = if cfg!(debug_assertions) { std::env::var("DISCOVERY_TEST_CLAUDE_API").unwrap_or_else(|_| crate::claude::API.to_string()) } else { crate::claude::API.to_string() };
     let (mut used_in, mut used_out) = (0u64, 0u64);
+    let mut asked: Vec<String> = Vec::new();
     for _round in 0..MAX_ROUNDS {
         let tl = tools::available(ctx, library_ready, wanted);
         let body = json!({
@@ -1500,6 +1639,9 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         if stop_reason != "tool_use" || calls.is_empty() || stop.load(Ordering::Relaxed) {
             break;
         }
+        if asked_again(&mut asked, calls.iter().map(|c| (c["name"].as_str().unwrap_or(""), &c["input"]))) {
+            return Err(SAME_TOOL.into());
+        }
         msgs.push(json!({ "role": "assistant", "content": blocks }));
         let mut results = Vec::new();
         for c in &calls {
@@ -1532,6 +1674,13 @@ impl IfBlank for String {
 /// Headers (and so a key) go to curl on standard input, never on its command
 /// line. Stopping kills curl at once, even mid-line.
 pub fn stream_lines(url: &str, headers: &[String], body: &Value, stop: &AtomicBool, each: &mut dyn FnMut(&str)) -> std::result::Result<i32, String> {
+    stream_lines_until(url, headers, body, stop, &AtomicBool::new(false), each)
+}
+
+/// As stream_lines, and `halt` ends the stream too (set from `each` when the
+/// answer has gone wrong, such as a model repeating itself), without it
+/// counting as the person pressing Stop.
+pub fn stream_lines_until(url: &str, headers: &[String], body: &Value, stop: &AtomicBool, halt: &AtomicBool, each: &mut dyn FnMut(&str)) -> std::result::Result<i32, String> {
     let dir = util::runtime_dir();
     let file = dir.join(format!("{}.json", new_id("discovery-localai-")));
     {
@@ -1566,11 +1715,13 @@ pub fn stream_lines(url: &str, headers: &[String], body: &Value, stop: &AtomicBo
         let watcher = {
             let done = done.clone();
             let stop_ptr = stop as *const AtomicBool as usize;
+            let halt_ptr = halt as *const AtomicBool as usize;
             std::thread::spawn(move || {
-                // SAFETY: `stop` outlives this thread, which is joined below before returning.
+                // SAFETY: `stop` and `halt` outlive this thread, which is joined below before returning.
                 let stop = unsafe { &*(stop_ptr as *const AtomicBool) };
+                let halt = unsafe { &*(halt_ptr as *const AtomicBool) };
                 while !done.load(Ordering::Relaxed) {
-                    if stop.load(Ordering::Relaxed) {
+                    if stop.load(Ordering::Relaxed) || halt.load(Ordering::Relaxed) {
                         unsafe { libc::kill(pid, libc::SIGTERM) };
                         return;
                     }
@@ -1585,13 +1736,16 @@ pub fn stream_lines(url: &str, headers: &[String], body: &Value, stop: &AtomicBo
                     Ok(l) => each(&l),
                     Err(_) => break,
                 }
+                if halt.load(Ordering::Relaxed) {
+                    break;
+                }
             }
         }
         let st = child.wait_with_output().map_err(|e| e.to_string());
         done.store(true, Ordering::Relaxed);
         let _ = watcher.join();
         let o = st?;
-        if stop.load(Ordering::Relaxed) {
+        if stop.load(Ordering::Relaxed) || halt.load(Ordering::Relaxed) {
             return Ok(0);
         }
         if !o.status.success() {
@@ -2024,6 +2178,83 @@ mod tests {
         assert_eq!(more.len(), 3);
         let bodies = srv.join().unwrap();
         assert!(bodies[0].contains("\"stream\":true"));
+    }
+
+    #[test]
+    fn a_model_saying_the_same_thing_again_and_again_is_caught() {
+        let line = "The answer is that the comet goes round the sun. ";
+        assert!(repeating(&format!("Let me explain.\n{}", line.repeat(12))));
+        assert!(repeating(&format!("Intro.\n{}", "I need to check the tool again.\n".repeat(14))));
+        // Ordinary writing, tables and rules are not loops.
+        assert!(!repeating(&format!("{}{}", line.repeat(3), "And that is all.")));
+        assert!(!repeating(&"| --- | --- | --- | --- |\n".repeat(30)));
+        assert!(!repeating(&"-".repeat(2000)));
+        let counted: String = (1..60).map(|n| format!("Step {n}: add one more spoonful of flour.\n")).collect();
+        assert!(!repeating(&counted));
+        assert!(!repeating(""));
+    }
+
+    #[test]
+    fn the_same_tool_call_three_times_is_caught() {
+        let mut asked = Vec::new();
+        let a = json!({ "expression": "6*7" });
+        let a_text = json!("{\"expression\": \"6*7\"}");
+        let b = json!({ "expression": "6*8" });
+        assert!(!asked_again(&mut asked, [("calculate", &a)].into_iter()));
+        assert!(!asked_again(&mut asked, [("calculate", &b)].into_iter()));
+        // Ollama sometimes sends the arguments as text: still the same call.
+        assert!(!asked_again(&mut asked, [("web_search", &a)].into_iter()));
+        assert!(!asked_again(&mut asked, [("calculate", &a_text)].into_iter()));
+        assert!(asked_again(&mut asked, [("calculate", &a)].into_iter()));
+    }
+
+    #[test]
+    fn a_stream_can_be_halted_without_counting_as_stop() {
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\r\n");
+            // Words for ever (a looping model), until the reader goes away.
+            for _ in 0..2000 {
+                if write!(s, "{{\"message\":{{\"content\":\"again \"}}}}\n").and_then(|_| s.flush()).is_err() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        let body = json!({ "model": "m", "messages": [], "stream": true });
+        let (stop, halt) = (AtomicBool::new(false), AtomicBool::new(false));
+        let mut n = 0;
+        let t = std::time::Instant::now();
+        let r = stream_lines_until(&format!("http://127.0.0.1:{port}/api/chat"), &[], &body, &stop, &halt, &mut |_| {
+            n += 1;
+            if n == 20 {
+                halt.store(true, Ordering::Relaxed);
+            }
+        });
+        assert!(r.is_ok() && n >= 20 && n < 200 && !stop.load(Ordering::Relaxed));
+        assert!(t.elapsed().as_secs() < 5);
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn downloads_check_room_first_and_errors_read_plainly() {
+        assert!(room_to_download(1 << 20, Path::new("/")).is_ok());
+        let e = room_to_download(u64::MAX / 4, Path::new("/")).unwrap_err();
+        assert!(e.contains("isn't room") && e.contains("GB free"));
+        assert_eq!(pull_words("pull model manifest: file does not exist", "x:1b"), "There's no model called x:1b.");
+        assert!(pull_words("Get \"https://registry.ollama.ai/v2/\": dial tcp: lookup registry.ollama.ai: no such host", "x").contains("carries on"));
+        assert!(pull_words("write /var/lib/ollama/blobs/x: no space left on device", "x").contains("drive is full"));
     }
 
     #[test]
