@@ -282,11 +282,15 @@ fn run(args: &[String]) -> Result<u8> {
                 }
                 Some("frostline") => {
                     look::apply(&home, Path::new(look::SHARE), true)?;
+                    look::apply_apps(&home, Path::new(look::SHARE))?;
                     println!("Frostline is on. The desktop redraws in a moment; apps already open follow when reopened.");
                     Ok(0)
                 }
                 Some("classic") => {
-                    if look::restore(&home)? {
+                    // GTK apps and the terminal lose their Frostline files too
+                    // (only those still as shipped).
+                    let apps = look::restore_apps(&home, Path::new(look::SHARE));
+                    if look::restore(&home)? || apps {
                         println!("The look from before Frostline is back.");
                     } else {
                         println!("There is no earlier look kept for this account. COSMIC Settings › Desktop › Appearance changes colours.");
@@ -3144,6 +3148,14 @@ fn notify(l: &Layout) -> Result<u8> {
         if !marker_exists("look-frostline") {
             discovery_core::look::upgrade_once(&home, Path::new(discovery_core::look::SHARE));
             set_marker("look-frostline");
+        }
+        // Frostline for GTK apps and the terminal too (5.99), on accounts
+        // that have the Frostline look.
+        if !marker_exists("look-frostline-apps") {
+            if discovery_core::look::is_frostline(&home) {
+                let _ = discovery_core::look::apply_apps(&home, Path::new(discovery_core::look::SHARE));
+            }
+            set_marker("look-frostline-apps");
         }
         // Shorter app names ("Settings", not "COSMIC Settings"), kept in step
         // with the apps' own desktop files (5.26).

@@ -1401,7 +1401,7 @@ impl App {
         let tab = |label: &'static str, step: Step| button(text(label).font(BOLD).size(14.5)).padding([8, 18]).style(style::pick(self.step == step)).on_press(Msg::Goto(step));
         let tabs = row![tab("Apps", Step::Apps), tab("Use cases", Step::Extras)].spacing(8);
         let body = if self.step == Step::Extras { self.extras_step() } else { self.apps_step() };
-        let page = scrollable(container(column![tabs, body].spacing(18)).padding([24.0, pad]).width(Length::Fill)).height(Length::Fill).width(Length::Fill);
+        let page = scrollable(container(column![tabs, body].spacing(18)).padding([24.0, pad]).width(Length::Fill)).height(Length::Fill).width(Length::Fill).style(style::scroll);
         container(column![page, container(foot).padding(iced::Padding { top: 12.0, right: pad, bottom: 22.0, left: pad })]).width(Length::Fill).height(Length::Fill).style(style::window).into()
     }
 
@@ -1448,7 +1448,7 @@ impl App {
             page = page.push(self.wifi_panel());
         }
         page = page.push(body);
-        let scroll = scrollable(container(page).padding([24.0, pad]).width(Length::Fill)).height(Length::Fill).width(Length::Fill);
+        let scroll = scrollable(container(page).padding([24.0, pad]).width(Length::Fill)).height(Length::Fill).width(Length::Fill).style(style::scroll);
 
         let mut layout = Column::new().push(sky).push(scroll);
         if !matches!(self.step, Step::Welcome | Step::Installing | Step::Done | Step::Failed | Step::Repair) {
@@ -1799,16 +1799,16 @@ impl App {
     }
 
     fn app_card<'a>(&self, a: &'a catalog::App) -> Element<'a, Msg> {
-        const TINTS: [iced::Color; 7] = [style::AQUA, style::TEAL, style::PERI, style::VIOLET, style::ROSE, style::AMBER, style::ICE];
         let on = a.fixed || self.apps.contains(&a.id);
         let hash = a.id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
         // The app's own icon when the ISO carries it, otherwise its initials.
         let mono: Element<'a, Msg> = match self.icons.get(&a.flatpak) {
             Some(icon) => iced::widget::image(icon.clone()).width(40).height(40).into(),
-            None => container(text(initials(&a.name)).font(DISPLAY).size(15).color(VOID))
+            // Frostline tiles: a dark tint with ice initials and a lit edge.
+            None => container(text(initials(&a.name)).font(DISPLAY).size(15).color(style::ICE))
                 .center_x(40)
                 .center_y(40)
-                .style(style::tile(TINTS[hash as usize % TINTS.len()], 11.0))
+                .style(style::app_tile(style::TILES[hash as usize % style::TILES.len()], 12.0))
                 .into(),
         };
         let mut title = Row::new().spacing(6).align_y(Alignment::Center).push(text(&a.name).font(BOLD).size(14.5));

@@ -244,48 +244,52 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.98, December 13, 2026. Covers builds 5.98 (Local AI
-finishes cleanly: a model that repeats itself or goes round in circles
-is stopped with a plain note, an answer never ends blank, it says when a
-model is loading, download room is checked first, and Esc stops an
-answer), 5.97 (a bug sweep: Local AI reads and makes Word and Excel
-files with the office app from the app store, keeps a chat when its
-window is closed mid-answer, gives the microphone back after voice mode,
-keeps switched-off tools off and opens only pages on the internet; the
-USB stick's Firefox is not removed while it is open), 5.96 (the
-Frostline look: dark slate windows with a lit ice edge, a floating
-frosted panel, Noto Sans, and Ground Control, the installer and Local AI
-in the same style), 5.95 (Inkling 2 Mini and an Uncensored group of
-models in Local AI's Models list), 5.94 (Open WebUI no longer starts by
-itself or comes back after a force quit, Local AI gives way to the
-desktop, the browser and the network, and new offline library editions
-download without filling the connection), 5.93 (Local AI's voice mode no
-longer hears itself: echo cancelling while it talks, and it carries on
-when what it heard was only a cough or its own voice), 5.92 (the ISO as
-one file of about 1.9 GB, straight from GitHub: Zen and the calculator
-download on first start, Firefox on the USB stick until then), 5.91
-(Local AI polished: a ⋯ menu on every chat, clearer model and effort
-menus, tools you can switch for one chat or in Settings with a page of
-choices each, files that come as a card with Open and Download, five
-picture models plus your own, a longer model list, and a catch for
-models that say they saved a file when they didn't), 5.90 (Local AI's
-voice speaks again: its engine is brought back to a version whose
-English pronunciation works, fetched by itself on computers that already
-have the voice), 5.89 (Local AI's voice says what went wrong instead of
-staying silent and hears quieter microphones, and dictation types into
-every box in Local AI), 5.88 (in Local AI you can drag over any text in
-a chat to copy it, dictation types into the question box, and a dash
-starts a list that Return carries on), 5.87 (the unlock screen waits as
-long as you need, the plain text password prompt types with your own
-keyboard layout, and plain choices instead of a locked emergency
-screen), 5.86 (Local AI talks and listens, makes and changes pictures,
-gives a morning brief you can switch on, keeps timers, runs overnight
-jobs, learns from thumbs up and down, says when an answer is a guess,
-and has a calmer Settings page), 5.85 (game controllers work in web
-pages: gamepad testers and browser games see them in Zen and the other
-store browsers), 5.84 (eight safety fixes, among them upgrade files in
-Downloads that must be signed), 5.83 (Local AI is its own app: one
-simple chat window much like Claude's, with Auto model and effort,
+<p><em>Version 5.99, December 14, 2026. Covers builds 5.99 (Frostline
+everywhere: the terminal, GTK and Flathub apps, Zen and the website in
+the same look, and Ground Control, the installer and the app windows
+finished: slim scroll bars, tinted tiles, small labels over the main
+cards, square checkboxes, and the Android question's buttons always
+showing), 5.98 (Local AI finishes cleanly: a model that repeats itself
+or goes round in circles is stopped with a plain note, an answer never
+ends blank, it says when a model is loading, download room is checked
+first, and Esc stops an answer), 5.97 (a bug sweep: Local AI reads and
+makes Word and Excel files with the office app from the app store, keeps
+a chat when its window is closed mid-answer, gives the microphone back
+after voice mode, keeps switched-off tools off and opens only pages on
+the internet; the USB stick's Firefox is not removed while it is open),
+5.96 (the Frostline look: dark slate windows with a lit ice edge, a
+floating frosted panel, Noto Sans, and Ground Control, the installer and
+Local AI in the same style), 5.95 (Inkling 2 Mini and an Uncensored
+group of models in Local AI's Models list), 5.94 (Open WebUI no longer
+starts by itself or comes back after a force quit, Local AI gives way to
+the desktop, the browser and the network, and new offline library
+editions download without filling the connection), 5.93 (Local AI's
+voice mode no longer hears itself: echo cancelling while it talks, and
+it carries on when what it heard was only a cough or its own voice),
+5.92 (the ISO as one file of about 1.9 GB, straight from GitHub: Zen and
+the calculator download on first start, Firefox on the USB stick until
+then), 5.91 (Local AI polished: a ⋯ menu on every chat, clearer model
+and effort menus, tools you can switch for one chat or in Settings with
+a page of choices each, files that come as a card with Open and
+Download, five picture models plus your own, a longer model list, and a
+catch for models that say they saved a file when they didn't), 5.90
+(Local AI's voice speaks again: its engine is brought back to a version
+whose English pronunciation works, fetched by itself on computers that
+already have the voice), 5.89 (Local AI's voice says what went wrong
+instead of staying silent and hears quieter microphones, and dictation
+types into every box in Local AI), 5.88 (in Local AI you can drag over
+any text in a chat to copy it, dictation types into the question box,
+and a dash starts a list that Return carries on), 5.87 (the unlock
+screen waits as long as you need, the plain text password prompt types
+with your own keyboard layout, and plain choices instead of a locked
+emergency screen), 5.86 (Local AI talks and listens, makes and changes
+pictures, gives a morning brief you can switch on, keeps timers, runs
+overnight jobs, learns from thumbs up and down, says when an answer is a
+guess, and has a calmer Settings page), 5.85 (game controllers work in
+web pages: gamepad testers and browser games see them in Zen and the
+other store browsers), 5.84 (eight safety fixes, among them upgrade
+files in Downloads that must be signed), 5.83 (Local AI is its own app:
+one simple chat window much like Claude's, with Auto model and effort,
 projects, memory and tools that are always on, instead of the Open WebUI
 page), 5.81 (an upgrade is worth watching from its first second: the
 download and its checks have the same screen as the rest, a small ship
@@ -732,6 +736,65 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-599">What's new in build 5.99</h2>
+<p><strong>Frostline everywhere</strong> (<a
+href="#21-the-layout">2.1</a>). The Frostline look from 5.96 now reaches
+every app DiscoveryOS sets up, and its own windows get a last
+finish.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it looks now</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>The terminal</strong></td>
+<td>COSMIC Terminal has a <strong>Frostline</strong> colour scheme,
+picked for you: soft aqua, teal, violet and rose instead of bright red
+and green. The <code>discovery</code> command's own colours, progress
+bars and flourishes use the same colours. Pick another in the terminal's
+<strong>View › Color schemes</strong></td>
+</tr>
+<tr class="even">
+<td><strong>GTK and Flathub apps</strong></td>
+<td>Apps from GNOME and from Flathub (Disks, Text Editor, Pika Backup
+and many more) take Frostline's colours in dark mode. Flathub apps could
+not see the desktop's colours before; now they can (read-only)</td>
+</tr>
+<tr class="odd">
+<td><strong>Zen</strong></td>
+<td>Zen's accent colour is Frostline's aqua</td>
+</tr>
+<tr class="even">
+<td><strong>Ground Control</strong></td>
+<td>Slim ice scroll bars instead of grey blocks, each Home tile in its
+own tint, a small label over the main card of Home and Updates, and
+checkboxes that are rounded squares</td>
+</tr>
+<tr class="odd">
+<td><strong>The installer and app windows</strong></td>
+<td>Apps without their own icon get a dark tinted tile; the permission
+question and the "Install into Android?" window match the rest. The
+Android window's buttons no longer get squeezed out of sight the first
+time Android starts</td>
+</tr>
+<tr class="even">
+<td><strong>Local AI</strong></td>
+<td>The same slim scroll bars</td>
+</tr>
+<tr class="odd">
+<td><strong>The website</strong></td>
+<td>The same colours, Noto Sans and lit edges as the desktop</td>
+</tr>
+</tbody>
+</table>
+<p>Computers already set up get the terminal colours and the GTK colours
+at the next sign-in, unless you chose your own (or went back with
+<code>discovery look classic</code>).
+<code>discovery look classic</code> takes them away again;
+<code>discovery look frostline</code> brings them back.</p>
 <h2 id="whats-new-in-build-598">What's new in build 5.98</h2>
 <p><strong>Local AI, finished more cleanly</strong> (<a
 href="#77-local-ai">7.7</a>). Small fixes for the moments a local model
@@ -5409,10 +5472,11 @@ instead of overlapping them. <strong>It's on by default.</strong> You
 can switch it off per workspace (<strong>Super + Y</strong>).</li>
 <li><strong>The look</strong> is <strong>Frostline</strong> (since
 5.96): dark slate windows with a soft lit edge, a floating frosted
-panel, Noto Sans, and the <strong>Aurora</strong> wallpaper. Change
+panel, Noto Sans, and the <strong>Aurora</strong> wallpaper. The
+terminal, GTK and Flathub apps and Zen follow it too (5.99). Change
 colours in <strong>COSMIC Settings › Desktop › Appearance</strong>;
 <code>discovery look classic</code> brings back the Noctilucent look
-from before 5.96.</li>
+from before 5.96, terminal and app colours included.</li>
 </ul>
 <h3 id="22-useful-shortcuts">2.2 Useful shortcuts</h3>
 <p>These are COSMIC's usual defaults. Check or change them in

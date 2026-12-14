@@ -1,0 +1,14 @@
+#!/bin/sh
+# DiscoveryOS (build 5.99): GTK apps from Flathub take the Frostline look.
+# Each account's ~/.config/gtk-4.0/gtk.css (and gtk-3.0) carries the desktop's
+# colours, written by COSMIC's "Apply current theme to GNOME apps" or by
+# DiscoveryOS, but a Flatpak app reads its own copy of that folder, so it
+# never saw them. This lets every Flatpak app read both folders, read-only,
+# for every account: the usual way to theme them. Runs at start-up and changes
+# nothing once done. Someone who took it away with 'flatpak override' keeps
+# it that way.
+dir="${DISCOVERY_FLATPAK_OVERRIDES:-/var/lib/flatpak/overrides}"
+f="$dir/global"
+if [ -f "$f" ] && grep -q '^filesystems=.*xdg-config/gtk-4\.0' "$f"; then exit 0; fi
+flatpak override --system --filesystem=xdg-config/gtk-4.0:ro --filesystem=xdg-config/gtk-3.0:ro || true
+exit 0

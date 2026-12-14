@@ -1,6 +1,17 @@
 {
-  "version": "5.98",
+  "version": "5.99",
   "history": [
+    {
+      "version": "5.99",
+      "date": "2026-12-14",
+      "changes": [
+        "Frostline everywhere: the terminal has a Frostline colour scheme, and apps from GNOME and Flathub take the same colours in dark mode",
+        "Zen's accent and the colours of the discovery command's own progress bars and messages match the desktop",
+        "Ground Control, the installer, Local AI and the permission windows finished: slim scroll bars, tinted tiles, small labels over the main cards and square checkboxes",
+        "The Install into Android window no longer hides its buttons the first time Android starts",
+        "discovery look classic takes the terminal and app colours away again, and discovery look frostline brings them back"
+      ]
+    },
     {
       "version": "5.98",
       "date": "2026-12-13",

@@ -15,6 +15,15 @@ if grep -rnE 'include_(str|bytes)!\("(\.\./)+(iso|tools|tests|docs|\.github)/' c
     echo "  the lines above build in a file the ISO build does not have (read it at run time instead)"; exit 1
 fi
 echo "  ok"
+echo "== every window takes its colours from style.rs (the Frostline look, docs/DESIGN.md)"
+# Screens may not type colours of their own; drawings (icons, art, the sky) may.
+if grep -nE 'from_rgba?8?\(|Color \{ r:|Color::(BLACK|WHITE)\b' crates/discovery-installer/src/{welcome,ui,ask,apk,localai_app,repair}.rs crates/discovery-installer/src/ui/*.rs; then
+    echo "  the lines above use a colour of their own: add it to style.rs and use it from there"; exit 1
+fi
+if grep -nE '\.scrollable\(|[^_]scrollable\(' crates/discovery-installer/src/{welcome,ui,ask,apk,localai_app}.rs crates/discovery-installer/src/ui/*.rs | grep -v 'style::scroll' | grep -v 'Direction::Horizontal' | grep -vE '^\S+:\s*//' | grep -vE 'use iced|widget::\{' ; then
+    echo "  the lines above make a scroll area without style::scroll"; exit 1
+fi
+echo "  ok"
 echo "== files an installed system needs are in the source"
 for f in etc/mkinitcpio.d/linux.preset etc/initcpio/post/discovery-publish etc/plymouth/plymouthd.conf etc/pacman.d/hooks/10-discovery-guard.hook; do
     [ -f "iso/airootfs/usr/share/discovery/target/$f" ] || { echo "  missing: iso/airootfs/usr/share/discovery/target/$f"; exit 1; }

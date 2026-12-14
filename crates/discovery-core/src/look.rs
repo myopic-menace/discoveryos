@@ -5,6 +5,12 @@
 //! session after the upgrade moves them over once, unless the person changed
 //! the theme or the panel themselves. Their old files are kept, so
 //! `discovery look classic` puts them back.
+//!
+//! From 5.99 the apps that keep their own colours follow too: GTK 4 and
+//! libadwaita apps (a gtk.css in dark mode only, which Flatpak apps can read
+//! through a system-wide override) and COSMIC Terminal (a Frostline colour
+//! scheme). These files are only ever added where none is there yet, and
+//! only removed again while they are still as shipped.
 
 use crate::util::{self, Result};
 use std::path::{Path, PathBuf};
@@ -18,6 +24,11 @@ const PANEL_DIR: &str = "com.system76.CosmicPanel.Panel/v1";
 /// The panel settings Frostline changes: floating, 12px from the edges,
 /// radius 20, a 1px lit edge, a little see-through for the frost.
 pub const PANEL_KEYS: [&str; 5] = ["anchor_gap", "margin", "border_radius_override", "border_width", "opacity"];
+/// App files that follow Frostline, laid out like ~/.config (in the share
+/// under config/). Kept in step with /etc/skel/.config.
+pub const APP_FILES: [&str; 3] = ["gtk-4.0/gtk.css", TERM_SCHEMES, TERM_PICK];
+const TERM_SCHEMES: &str = "cosmic/com.system76.CosmicTerm/v1/color_schemes_dark";
+const TERM_PICK: &str = "cosmic/com.system76.CosmicTerm/v1/syntax_theme_dark";
 /// Kept as the person has them: their icons and cursor.
 const KEEP: [&str; 2] = ["icon_theme", "cursor_theme"];
 
@@ -111,6 +122,66 @@ pub fn apply(home: &Path, share: &Path, panel: bool) -> Result<Vec<&'static str>
         done.push("panel");
     }
     Ok(done)
+}
+
+fn config(home: &Path) -> PathBuf {
+    home.join(".config")
+}
+
+/// Gives GTK apps and the terminal the Frostline colours, wherever the
+/// person has no file of their own there. Returns true when anything was added.
+pub fn apply_apps(home: &Path, share: &Path) -> Result<bool> {
+    let src = share.join("config");
+    let mut any = false;
+    // With COSMIC's "Apply current theme to GNOME apps" on, COSMIC writes
+    // GTK's file itself (from the Frostline theme) and would push ours aside.
+    let cosmic_does_gtk = read(&cosmic(home).join("com.system76.CosmicTk/v1/apply_theme_global")).trim() == "true";
+    for rel in ["gtk-4.0/gtk.css", TERM_SCHEMES] {
+        if rel.starts_with("gtk") && cosmic_does_gtk {
+            continue;
+        }
+        let Ok(data) = std::fs::read(src.join(rel)) else { continue };
+        let dst = config(home).join(rel);
+        if dst.exists() || dst.is_symlink() {
+            continue; // theirs (or COSMIC's own "apply to GNOME apps"): left alone
+        }
+        std::fs::create_dir_all(dst.parent().unwrap_or(home))?;
+        util::write_atomic(&dst, &data, 0o644)?;
+        any = true;
+    }
+    // The terminal uses the scheme only while it is the one there and the
+    // person kept COSMIC's own pick.
+    let pick = config(home).join(TERM_PICK);
+    let ours = std::fs::read(src.join(TERM_SCHEMES)).ok();
+    let schemes_ours = ours.is_some() && std::fs::read(config(home).join(TERM_SCHEMES)).ok() == ours;
+    let picked = read(&pick);
+    if schemes_ours && (picked.trim().is_empty() || picked.trim() == "\"COSMIC Dark\"") {
+        if let Ok(data) = std::fs::read(src.join(TERM_PICK)) {
+            if std::fs::read(&pick).ok().as_deref() != Some(&data[..]) {
+                std::fs::create_dir_all(pick.parent().unwrap_or(home))?;
+                util::write_atomic(&pick, &data, 0o644)?;
+                any = true;
+            }
+        }
+    }
+    Ok(any)
+}
+
+/// Takes the Frostline app files away again, each only while it is exactly
+/// as shipped. Returns true when anything was removed.
+pub fn restore_apps(home: &Path, share: &Path) -> bool {
+    let mut any = false;
+    for rel in APP_FILES {
+        let dst = config(home).join(rel);
+        let same = match (std::fs::read(&dst), std::fs::read(share.join("config").join(rel))) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+        if same && std::fs::remove_file(&dst).is_ok() {
+            any = true;
+        }
+    }
+    any
 }
 
 /// Once per account, after the upgrade to 5.96: Frostline, unless the person
@@ -229,6 +300,66 @@ mod tests {
         assert!(!c.join(PANEL_DIR).join("border_width").exists());
         assert!(read(&c.join("com.system76.CosmicTheme.Dark.Builder/v2/font")).contains("Open Sans"));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_shipped_app_files_match_what_new_accounts_get() {
+        let Some(share) = shipped() else { return };
+        let skel = repo().join("iso/airootfs/etc/skel/.config");
+        for rel in [TERM_SCHEMES, TERM_PICK] {
+            assert_eq!(std::fs::read(share.join("config").join(rel)).unwrap(), std::fs::read(skel.join(rel)).unwrap(), "{rel} differs from skel");
+        }
+        // New accounts have COSMIC's own GNOME-apps theming on (5.76), which
+        // writes gtk.css itself: skel must not carry one for it to push aside.
+        assert!(!skel.join("gtk-4.0/gtk.css").exists());
+        assert_eq!(read(&skel.join("cosmic/com.system76.CosmicTk/v1/apply_theme_global")).trim(), "true");
+        assert_eq!(std::fs::read(share.join("config/gtk-4.0/gtk.css")).unwrap(), std::fs::read(repo().join("data/theme/frostline-gtk.css")).unwrap());
+        let css = read(&share.join("config/gtk-4.0/gtk.css"));
+        assert!(css.contains("@media (prefers-color-scheme: dark)"), "light mode keeps light apps");
+        assert!(css.contains("--accent-bg-color: #A8E4F2;") && css.contains("--window-bg-color: #151F32;"));
+        assert!(read(&share.join("config").join(TERM_SCHEMES)).contains("name: \"Frostline\""));
+        assert_eq!(read(&share.join("config").join(TERM_PICK)).trim(), "\"Frostline\"");
+    }
+
+    #[test]
+    fn apps_follow_only_where_nothing_of_the_persons_is_there() {
+        let Some(share) = shipped() else { return };
+        let home = scratch("apps");
+        let cfg = home.join(".config");
+        assert!(apply_apps(&home, &share).unwrap());
+        assert!(read(&cfg.join("gtk-4.0/gtk.css")).contains("Frostline"));
+        assert_eq!(read(&cfg.join(TERM_PICK)).trim(), "\"Frostline\"");
+        assert!(!apply_apps(&home, &share).unwrap(), "a second time changes nothing");
+        assert!(restore_apps(&home, &share));
+        for rel in APP_FILES {
+            assert!(!cfg.join(rel).exists(), "{rel} taken away");
+        }
+        // Their own GTK file, colour schemes and terminal pick stay.
+        let home2 = scratch("apps-own");
+        let cfg2 = home2.join(".config");
+        w(cfg2.join("gtk-4.0/gtk.css"), "@import url(\"cosmic/dark.css\");");
+        w(cfg2.join(TERM_SCHEMES), "{ 1: (name: \"Mine\") }");
+        w(cfg2.join(TERM_PICK), "\"Mine\"");
+        assert!(!apply_apps(&home2, &share).unwrap());
+        assert_eq!(read(&cfg2.join(TERM_PICK)), "\"Mine\"");
+        assert!(!restore_apps(&home2, &share), "nothing of theirs is removed");
+        assert!(cfg2.join("gtk-4.0/gtk.css").exists());
+        // COSMIC's own GNOME-apps theming on: GTK is left to it.
+        let home4 = scratch("apps-cosmic");
+        w(home4.join(".config/cosmic/com.system76.CosmicTk/v1/apply_theme_global"), "true");
+        apply_apps(&home4, &share).unwrap();
+        assert!(!home4.join(".config/gtk-4.0/gtk.css").exists());
+        assert!(home4.join(".config").join(TERM_SCHEMES).exists());
+        let _ = std::fs::remove_dir_all(&home4);
+        // A terminal pick of their own with no schemes file: the scheme is
+        // added but their pick stays.
+        let home3 = scratch("apps-pick");
+        w(home3.join(".config").join(TERM_PICK), "\"Tokyo Night\"");
+        apply_apps(&home3, &share).unwrap();
+        assert_eq!(read(&home3.join(".config").join(TERM_PICK)), "\"Tokyo Night\"");
+        for h in [home, home2, home3] {
+            let _ = std::fs::remove_dir_all(h);
+        }
     }
 
     #[test]

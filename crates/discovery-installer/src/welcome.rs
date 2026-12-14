@@ -1265,17 +1265,7 @@ fn edge_line(_: &Theme) -> container::Style {
 
 fn hero_style(_: &Theme) -> container::Style {
     // The one frosted card: plum-tinted glass with the white sheen.
-    container::Style {
-        background: Some(Background::Gradient(Gradient::Linear(
-            gradient::Linear::new(Radians(2.79))
-                .add_stop(0.0, Color::from_rgb8(0x2E, 0x36, 0x55))
-                .add_stop(0.44, Color::from_rgb8(0x26, 0x2B, 0x4A))
-                .add_stop(1.0, style::PLUM),
-        ))),
-        border: bordered(EDGE, 1.0, 20.0),
-        shadow: style::SHADOW_CARD,
-        ..Default::default()
-    }
+    style::hero_card(&Theme::Dark)
 }
 
 fn card_style(_: &Theme) -> container::Style {
@@ -1286,10 +1276,6 @@ fn amber_card(_: &Theme) -> container::Style {
     container::Style { background: Some(alpha(AMBER, 0.07).into()), border: bordered(alpha(AMBER, 0.4), 1.0, 16.0), ..Default::default() }
 }
 
-fn icon_box(_: &Theme) -> container::Style {
-    // A dark tinted tile with a lit edge, as on the dock.
-    container::Style { background: Some(Color::from_rgb8(0x2F, 0x5A, 0x5D).into()), border: bordered(style::ice_edge(0.22), 1.0, 12.0), ..Default::default() }
-}
 
 fn pill_style(_: &Theme) -> container::Style {
     // A status chip: tinted pill (teal = all good).
@@ -1341,7 +1327,12 @@ fn icon<'a>(i: Icon, size: f32, color: Color) -> Element<'a, Msg> {
 
 /// An icon in its soft square, as on the tiles and setting cards.
 fn icon_tile<'a>(i: Icon, size: f32) -> Element<'a, Msg> {
-    container(icon(i, size * 0.56, style::ICE)).width(size).height(size).center_x(size).center_y(size).style(icon_box).into()
+    tinted_tile(i, size, style::TILE_TEAL)
+}
+
+/// The same in one of Frostline's other tile tints (each Home tile its own).
+fn tinted_tile<'a>(i: Icon, size: f32, tint: Color) -> Element<'a, Msg> {
+    container(icon(i, size * 0.56, style::ICE)).width(size).height(size).center_x(size).center_y(size).style(style::app_tile(tint, size / 3.0)).into()
 }
 
 fn btn<'a>(label: impl Into<String>, msg: Option<Msg>) -> button::Button<'a, Msg> {
@@ -1359,7 +1350,7 @@ fn small(s: impl Into<String>) -> SelText {
 /// A section under the page heading.
 fn section<'a>(title: &'a str, body: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
     // Frostline kicker: small mono caps in muted, never a sentence.
-    column![text(title.to_uppercase()).font(style::KICKER).size(11.5).color(MUTED), body.into()].spacing(10).into()
+    column![style::kicker(title, false), body.into()].spacing(10).into()
 }
 
 /// Rows in one rounded card, with a line between each.
@@ -2669,7 +2660,7 @@ impl Welcome {
             Page::Android => self.android_page(),
         };
         let pad = if self.narrow() { [20.0, 14.0] } else { [28.0, 36.0] };
-        let pane = scrollable(container(pane).padding(pad).width(Length::Fill).max_width(1100)).height(Length::Fill).width(Length::Fill);
+        let pane = scrollable(container(pane).padding(pad).width(Length::Fill).max_width(1100)).height(Length::Fill).width(Length::Fill).style(style::scroll);
         let body: Element<'_, Msg> = if self.narrow() {
             column![self.side_bar(), container(Space::new(Length::Fill, 1)).style(edge_line), pane].into()
         } else {
@@ -2721,7 +2712,7 @@ impl Welcome {
                 None => col.push(container(container(Space::new(Length::Fill, 1)).style(edge_line)).padding([10, 8])),
             };
         }
-        container(scrollable(col.padding([18, 12]))).width(SIDE_W).height(Length::Fill).style(side_style).into()
+        container(scrollable(col.padding([18, 12])).style(style::scroll)).width(SIDE_W).height(Length::Fill).style(side_style).into()
     }
 
     fn heading<'a>(&self, title: impl Into<String>, sub: impl Into<String>) -> Element<'a, Msg> {
@@ -2730,8 +2721,16 @@ impl Welcome {
 
     fn tile<'a>(&self, page: Page, i: Icon, title: &'a str, about: String, color: Color) -> Element<'a, Msg> {
         let n = self.narrow();
+        // Each Home tile in its own Frostline tint, as the dock's are.
+        let tint = match page {
+            Page::Updates => style::TILE_TEAL,
+            Page::Backup => style::TILE_BLUE,
+            Page::Apps => style::TILE_VIOLET,
+            Page::Ai => style::TILE_ROSE,
+            _ => style::TILE_SLATE,
+        };
         button(
-            column![icon_tile(i, if n { 30.0 } else { 36.0 }), text(title).font(BOLD).size(if n { 14.0 } else { 15.0 }), text(about).size(if n { 12.5 } else { 13.5 }).color(color)]
+            column![tinted_tile(i, if n { 30.0 } else { 36.0 }, tint), text(title).font(BOLD).size(if n { 14.0 } else { 15.0 }), text(about).size(if n { 12.5 } else { 13.5 }).color(color)]
                 .spacing(6),
         )
         .padding(if n { 12 } else { 16 })
@@ -2829,6 +2828,7 @@ impl Welcome {
         let ring_size = if n { 72.0 } else { 132.0 };
         let ring = Canvas::new(HealthRing { mark, t: self.secs(self.started) }).width(ring_size).height(ring_size);
         let hero_text = column![
+            style::kicker("This computer", true),
             text(title).font(DISPLAY).size(if n { 19.0 } else { 24.0 }).color(TEXT),
             text(about).size(if n { 14.0 } else { 14.5 }).color(TEXT2),
             row![btn_q(if self.checking { "Checking\u{2026}" } else { "Check again" }, (!self.checking).then_some(Msg::CheckAgain))].spacing(10).wrap(),
@@ -2943,7 +2943,7 @@ impl Welcome {
                 format!("{} Nothing was changed, and the computer keeps using this version.", self.upd.failed.clone().unwrap_or_default()),
             ),
         };
-        let mut side = Column::new().spacing(10).push(text(head).font(DISPLAY).size(if n { 20.0 } else { 24.0 }).color(TEXT)).push(text(about).size(14.5).color(TEXT2));
+        let mut side = Column::new().spacing(10).push(style::kicker("System updates", true)).push(text(head).font(DISPLAY).size(if n { 20.0 } else { 24.0 }).color(TEXT)).push(text(about).size(14.5).color(TEXT2));
         if st == UpdState::Preparing {
             let mut steps = Column::new().spacing(6);
             for (label, done) in &self.upd.steps {
@@ -3974,7 +3974,7 @@ impl Welcome {
         if let Some(e) = &c.error {
             talk = talk.push(text(e.clone()).size(14).color(AMBER));
         }
-        let convo = scrollable(talk).height(if n { 380 } else { 440 }).anchor_bottom();
+        let convo = scrollable(talk).height(if n { 380 } else { 440 }).anchor_bottom().style(style::scroll);
 
         let mut body = Row::new().spacing(12);
         if c.show_chats {
@@ -3992,7 +3992,7 @@ impl Welcome {
                         .on_press(Msg::ChatOpen(ch.id.clone())),
                 );
             }
-            let list_box = scrollable(l).height(if n { 380 } else { 440 });
+            let list_box = scrollable(l).height(if n { 380 } else { 440 }).style(style::scroll);
             if n {
                 card = card.push(list_box);
             } else {
@@ -4370,7 +4370,7 @@ impl Welcome {
         col = col.push(
             row![
                 btn(if b.busy { "Writing the report\u{2026}" } else { "Make the report" }, can.then_some(Msg::BugSend)),
-                iced::widget::checkbox("Have the AI write it up", !b.no_ai).on_toggle(Msg::BugAi).size(16).text_size(13.5),
+                iced::widget::checkbox("Have the AI write it up", !b.no_ai).on_toggle(Msg::BugAi).size(16).spacing(8).text_size(13.5).style(style::tick),
             ]
             .spacing(14)
             .align_y(Alignment::Center)

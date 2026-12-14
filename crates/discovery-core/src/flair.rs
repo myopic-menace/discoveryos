@@ -1,4 +1,4 @@
-//! Colour and motion in the terminal, in the desktop's night-sky look, and
+//! Colour and motion in the terminal, in the desktop's Frostline look, and
 //! the password prompt that shows a dot for each letter (build 5.75).
 //!
 //! The rules everything here follows:
@@ -17,14 +17,16 @@ use std::time::{Duration, Instant};
 
 pub type Rgb = (u8, u8, u8);
 
-/// The desktop's colours: the logo's sky blue, Nebula's violet and pink.
-pub const SKY: Rgb = (125, 211, 252);
-pub const VIOLET: Rgb = (167, 139, 250);
-pub const PINK: Rgb = (244, 114, 182);
-pub const MINT: Rgb = (134, 239, 172);
-pub const SOFT: Rgb = (148, 163, 184);
-pub const TRACK: Rgb = (51, 65, 85);
-pub const GOLD: Rgb = (253, 224, 150);
+/// The desktop's colours, Frostline's since 5.99 (names kept from the
+/// night-sky look): aqua, violet and rose; teal for good and done; muted
+/// grey-blue; the track a bar runs in; the rare notice colour.
+pub const SKY: Rgb = (168, 228, 242);
+pub const VIOLET: Rgb = (179, 164, 232);
+pub const PINK: Rgb = (239, 168, 200);
+pub const MINT: Rgb = (134, 220, 203);
+pub const SOFT: Rgb = (169, 181, 200);
+pub const TRACK: Rgb = (42, 52, 67);
+pub const GOLD: Rgb = (233, 210, 156);
 
 pub const OFF: &str = "\x1b[0m";
 
@@ -103,7 +105,7 @@ pub fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
     (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
 }
 
-/// Sky blue to violet to pink, for t from 0 to 1.
+/// Aqua to violet to rose, for t from 0 to 1.
 pub fn gradient(t: f64) -> Rgb {
     let t = t.clamp(0.0, 1.0);
     if t < 0.5 {

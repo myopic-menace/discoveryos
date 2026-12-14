@@ -30,6 +30,7 @@ discovery-power.service
 discovery-memory.service
 discovery-zen-defaults.service
 discovery-browser-gamepads.service
+discovery-flatpak-look.service
 discovery-startup-lock.service
 discovery-android-idle.timer
 discovery-settings-copy.service

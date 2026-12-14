@@ -49,6 +49,14 @@ Everything DiscoveryOS adds is written in Rust, in three crates:
 More detail: [docs/BUILDING.md](docs/BUILDING.md) and
 [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 
+### The look
+
+Every window and page uses the **Frostline** look, new ones included:
+colours, fonts and widget styles come only from `style.rs` (and the few
+other places listed in [docs/DESIGN.md](docs/DESIGN.md)), never from a
+colour typed into a screen. One aqua button per screen, teal for good,
+rose for problems, a lit 1px edge on every card.
+
 ### Before you open a pull request
 
 ```sh

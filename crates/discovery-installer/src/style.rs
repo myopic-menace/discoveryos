@@ -1,8 +1,10 @@
-//! The Noctilucent look: colours, fonts and widget styles.
+//! The Frostline look (5.96, finished in 5.99): colours, fonts and widget
+//! styles for every DiscoveryOS window. New screens use only what is here,
+//! never colours of their own (see docs/DESIGN.md).
 
 use iced::font::{Family, Weight};
 use iced::overlay::menu;
-use iced::widget::{button, checkbox, container, pick_list, progress_bar, text_input, toggler};
+use iced::widget::{button, checkbox, container, pick_list, progress_bar, scrollable, text, text_input, toggler};
 use iced::{gradient, Background, Border, Color, Font, Gradient, Radians, Shadow, Theme, Vector};
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
@@ -46,6 +48,16 @@ pub const AMBER: Color = rgb(0xE9, 0xD2, 0x9C);
 pub const RED: Color = ROSE;
 /// Good and done: Frostline's teal (no greens).
 pub const GREEN: Color = TEAL;
+/// App and setting tiles: dark tinted squares with an ice glyph and a lit
+/// edge, as on the dock (Frostline's teal, blue, violet, rose and slate).
+pub const TILE_TEAL: Color = rgb(0x2F, 0x5A, 0x5D);
+pub const TILE_BLUE: Color = rgb(0x33, 0x50, 0x7E);
+pub const TILE_VIOLET: Color = rgb(0x4A, 0x47, 0x77);
+pub const TILE_ROSE: Color = rgb(0x6A, 0x45, 0x62);
+pub const TILE_SLATE: Color = rgb(0x3A, 0x46, 0x60);
+pub const TILES: [Color; 5] = [TILE_TEAL, TILE_BLUE, TILE_VIOLET, TILE_ROSE, TILE_SLATE];
+/// Placeholder text in a field.
+pub const FAINT_TEXT: Color = rgb(0x7F, 0x8B, 0xA0);
 /// Ice at a given strength, for edges.
 pub const fn ice_edge(a: f32) -> Color {
     ice(a)
@@ -83,6 +95,38 @@ pub fn alpha(c: Color, a: f32) -> Color {
     Color { a, ..c }
 }
 
+/// A Frostline kicker: one short label in small mono caps above a card's
+/// title ("THIS COMPUTER"). Aqua for the card's own label, muted for a
+/// section. Never a sentence.
+pub fn kicker<'a>(label: &str, aqua: bool) -> text::Text<'a> {
+    text(label.to_uppercase()).font(KICKER).size(11.5).color(if aqua { AQUA } else { MUTED })
+}
+
+/// A dark tinted tile with a lit edge and an ice glyph or initials inside.
+pub fn app_tile(color: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(color.into()),
+        border: border(ice(0.22), 1.0, radius),
+        text_color: Some(ICE),
+        ..Default::default()
+    }
+}
+
+/// Scroll bars: a slim ice pill on no rail, brighter while used.
+pub fn scroll(_: &Theme, s: scrollable::Status) -> scrollable::Style {
+    let (hot_v, hot_h) = match s {
+        scrollable::Status::Hovered { is_vertical_scrollbar_hovered: v, is_horizontal_scrollbar_hovered: h } => (v, h),
+        scrollable::Status::Dragged { is_vertical_scrollbar_dragged: v, is_horizontal_scrollbar_dragged: h } => (v, h),
+        scrollable::Status::Active => (false, false),
+    };
+    let rail = |hot: bool| scrollable::Rail {
+        background: None,
+        border: border(Color::TRANSPARENT, 0.0, 999.0),
+        scroller: scrollable::Scroller { color: ice(if hot { 0.42 } else { 0.20 }), border: border(Color::TRANSPARENT, 0.0, 999.0) },
+    };
+    scrollable::Style { container: container::Style::default(), vertical_rail: rail(hot_v), horizontal_rail: rail(hot_h), gap: None }
+}
+
 /// Card shadow: navy, never black (fl-shadow-card).
 pub const SHADOW_CARD: Shadow = Shadow { color: Color { r: 5.0 / 255.0, g: 9.0 / 255.0, b: 20.0 / 255.0, a: 0.30 }, offset: Vector { x: 0.0, y: 12.0 }, blur_radius: 28.0 };
 /// Floating controls and pop-ups (fl-shadow-float).
@@ -111,7 +155,7 @@ pub fn progress_fill() -> Background {
 
 pub fn theme() -> Theme {
     Theme::custom(
-        "Noctilucent".to_string(),
+        "Frostline".to_string(),
         iced::theme::Palette { background: NAVY, text: TEXT, primary: AQUA, success: GREEN, danger: RED },
     )
 }
@@ -128,6 +172,22 @@ pub fn window(_: &Theme) -> container::Style {
 
 pub fn card(_: &Theme) -> container::Style {
     container::Style { background: Some(CARD.into()), border: border(EDGE, 1.0, R_M), shadow: SHADOW_CARD, ..Default::default() }
+}
+
+/// The one frosted card that sums up a screen (Frostline's hero): the white
+/// sheen over plum-tinted navy, a lit edge and the card shadow.
+pub fn hero_card(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Gradient(Gradient::Linear(
+            gradient::Linear::new(Radians(2.79))
+                .add_stop(0.0, rgb(0x2E, 0x36, 0x55))
+                .add_stop(0.44, rgb(0x26, 0x2B, 0x4A))
+                .add_stop(1.0, PLUM),
+        ))),
+        border: border(EDGE, 1.0, 20.0),
+        shadow: SHADOW_CARD,
+        ..Default::default()
+    }
 }
 
 pub fn inset(_: &Theme) -> container::Style {
@@ -286,7 +346,7 @@ pub fn input(_: &Theme, s: text_input::Status) -> text_input::Style {
         background: SUNKEN.into(),
         border: border(edge, 1.0, R_S),
         icon: TEXT2,
-        placeholder: Color::from_rgb8(0x7C, 0x8A, 0xA3),
+        placeholder: FAINT_TEXT,
         value: TEXT,
         selection: alpha(AQUA, 0.35),
     }
@@ -326,11 +386,13 @@ pub fn tick(_: &Theme, s: checkbox::Status) -> checkbox::Style {
         s,
         checkbox::Status::Active { is_checked: true } | checkbox::Status::Hovered { is_checked: true } | checkbox::Status::Disabled { is_checked: true }
     );
-    // Frostline: solid, radius 7, a 1.5px ice outline; ticked shows an ice tick.
+    // Frostline: solid, a 1.5px ice outline, rounded a third of the way
+    // (radius 7 at the guide's 22px; the apps draw them 16-18px, so 6 keeps
+    // them square rather than round); ticked shows an ice tick.
     checkbox::Style {
         background: if on { RAISED } else { SUNKEN }.into(),
         icon_color: ICE,
-        border: border(if on { ICE } else { ice(0.55) }, 1.5, 7.0),
+        border: border(if on { ICE } else { ice(0.55) }, 1.5, 5.5),
         text_color: Some(TEXT),
     }
 }

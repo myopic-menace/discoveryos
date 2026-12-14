@@ -25,4 +25,13 @@ cp -r "$SKEL/com.system76.CosmicTheme.Dark.Builder/v2" "$SHARE/com.system76.Cosm
 for k in anchor_gap margin border_radius_override border_width opacity; do
     cp "$SKEL/com.system76.CosmicPanel.Panel/v1/$k" "$SHARE/com.system76.CosmicPanel.Panel/v1/"
 done
+# The apps that follow Frostline through their own files (5.99): COSMIC
+# Terminal (originals in /etc/skel/.config) and GTK 4 for accounts without
+# COSMIC's own GNOME-apps theming (original in data/theme).
+for f in cosmic/com.system76.CosmicTerm/v1/color_schemes_dark cosmic/com.system76.CosmicTerm/v1/syntax_theme_dark; do
+    mkdir -p "$(dirname "$SHARE/config/$f")"
+    cp "$HERE/iso/airootfs/etc/skel/.config/$f" "$SHARE/config/$f"
+done
+mkdir -p "$SHARE/config/gtk-4.0"
+cp "$HERE/data/theme/frostline-gtk.css" "$SHARE/config/gtk-4.0/gtk.css"
 echo "Frostline theme rebuilt."

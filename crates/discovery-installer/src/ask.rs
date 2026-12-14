@@ -8,9 +8,9 @@
 //! closed without answering (the app then doesn't open), 4 when saving
 //! failed (the app opens as it would have without asking).
 
-use crate::style::{self, AQUA, BOLD, DISPLAY, MUTED, TEXT, TEXT2};
+use crate::style::{self, BOLD, DISPLAY, MUTED, TEXT, TEXT2};
 use discovery_core::perms::{self, Kind, Wants};
-use iced::widget::{button, column, container, row, scrollable, text, Column, Space};
+use iced::widget::{button, column, container, row, scrollable, text, Column};
 use iced::{window, Alignment, Element, Length, Size, Task};
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -120,7 +120,7 @@ fn view(a: &Ask) -> Element<'_, Msg> {
     };
     let open = button(container(text(open_label).font(BOLD).size(15)).center_x(Length::Fill)).padding([12, 18]).width(Length::Fill).style(style::primary).on_press_maybe((left == 0).then_some(Msg::Open));
     let mut body = column![
-        column![text("First time opening").size(13.5).color(MUTED), text(format!("{} would like to", a.name)).font(DISPLAY).size(23).color(TEXT)].spacing(2),
+        column![style::kicker("First time opening", true), text(format!("{} would like to", a.name)).font(DISPLAY).size(23).color(TEXT)].spacing(6),
         rows,
     ]
     .spacing(16);
@@ -130,9 +130,9 @@ fn view(a: &Ask) -> Element<'_, Msg> {
     let foot = column![open, text("Change these any time in Ground Control \u{203a} Settings \u{203a} App permissions.").size(13).color(MUTED)].spacing(10).align_x(Alignment::Center);
     container(
         column![
-            container(Space::with_height(3)).width(Length::Fixed(56.0)).style(|_: &iced::Theme| container::Style { background: Some(AQUA.into()), ..Default::default() }),
-            scrollable(container(body).padding(iced::Padding { top: 0.0, right: 14.0, bottom: 0.0, left: 0.0 })).height(Length::Fill),
-            foot
+            scrollable(container(body).padding(iced::Padding { top: 0.0, right: 14.0, bottom: 0.0, left: 0.0 })).height(Length::Fill).style(style::scroll),
+            // Lined up with the cards above, which leave room for the scroll bar.
+            container(foot).padding(iced::Padding { top: 0.0, right: 14.0, bottom: 0.0, left: 0.0 })
         ]
         .spacing(16),
     )

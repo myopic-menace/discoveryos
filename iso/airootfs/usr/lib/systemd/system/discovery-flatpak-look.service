@@ -1,0 +1,11 @@
+[Unit]
+Description=DiscoveryOS: apps from Flathub follow the desktop's look
+After=local-fs.target
+RequiresMountsFor=/var
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/discovery/bin/flatpak-look
+
+[Install]
+WantedBy=multi-user.target

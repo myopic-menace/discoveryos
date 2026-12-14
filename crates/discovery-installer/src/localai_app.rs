@@ -2209,7 +2209,7 @@ impl App {
         if self.chats.is_empty() {
             list = list.push(text("Your chats will be here.").size(13.5).color(MUTED));
         }
-        let lower = column![scrollable(list).height(Length::Fill), side_btn(Icon::Settings, "Settings", false, Msg::Sheet(Sheet::Settings))].spacing(4);
+        let lower = column![scrollable(list).height(Length::Fill).style(style::scroll), side_btn(Icon::Settings, "Settings", false, Msg::Sheet(Sheet::Settings))].spacing(4);
         container(column![c, container(lower).padding([0, 12]).height(Length::Fill)].height(Length::Fill))
             .width(272)
             .height(Length::Fill)
@@ -2436,7 +2436,7 @@ impl App {
             }
             Popup::None => 0.0,
         };
-        let panel = container(scrollable(c).height(Length::Shrink)).padding(6).max_height(if self.narrow() { 560.0 } else { 600.0 }).style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: EDGE, width: 1.0, radius: 16.0.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
+        let panel = container(scrollable(c).height(Length::Shrink).style(style::scroll)).padding(6).max_height(if self.narrow() { 560.0 } else { 600.0 }).style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: EDGE, width: 1.0, radius: 16.0.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
         if self.narrow() {
             // A sheet from the bottom on a narrow window.
             return container(opaque(panel.width(Length::Fill))).width(Length::Fill).height(Length::Fill).align_bottom(Length::Fill).padding(8).into();
@@ -2533,7 +2533,7 @@ impl App {
                 c = c.push(self.answer_view(i, m, i + 1 == n));
             }
         }
-        scrollable(container(c).width(Length::Fill).center_x(Length::Fill)).id(scrollable::Id::new("chat")).height(Length::Fill).into()
+        scrollable(container(c).width(Length::Fill).center_x(Length::Fill)).id(scrollable::Id::new("chat")).height(Length::Fill).style(style::scroll).into()
     }
 
     fn user_view<'a>(&'a self, i: usize, m: &'a Turn) -> Element<'a, Msg> {
@@ -2745,7 +2745,7 @@ impl App {
             .padding(6)
             .height(Length::Shrink)
             .key_binding(composer_keys)
-            .style(|_: &Theme, _| text_editor::Style { background: Background::Color(Color::TRANSPARENT), border: Border::default(), icon: TEXT2, placeholder: Color::from_rgb8(0x7C, 0x8A, 0xA3), value: TEXT, selection: alpha(AQUA, 0.35) });
+            .style(|_: &Theme, _| text_editor::Style { background: Background::Color(Color::TRANSPARENT), border: Border::default(), icon: TEXT2, placeholder: style::FAINT_TEXT, value: TEXT, selection: alpha(AQUA, 0.35) });
         c = c.push(container(editor).max_height(200));
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
         r = r.push(icon_btn(Icon::Attach, Msg::Attach, false));
@@ -2784,7 +2784,7 @@ impl App {
             Sheet::Project(id) => self.project_sheet(id),
             Sheet::Models => Space::new(0, 0).into(),
         };
-        container(scrollable(container(inner).padding(20)))
+        container(scrollable(container(inner).padding(20)).style(style::scroll))
             .max_width(560)
             .max_height(680)
             .style(|_: &Theme| container::Style { background: Some(style::frost()), border: Border { color: EDGE, width: 1.0, radius: 20.0.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() })
@@ -2810,7 +2810,7 @@ impl App {
         let back = button(row![text("\u{2039}").size(22).color(TEXT2), text("Back to chats").size(14.5)].spacing(8).align_y(Alignment::Center)).padding([6, 12]).style(side_style(false)).on_press(Msg::Sheet(Sheet::None));
         let top = row![back, Space::with_width(Length::Fill)].padding([10, 14]).align_y(Alignment::Center);
         let content = container(self.settings_part()).max_width(700).padding(Padding { top: 8.0, bottom: 40.0, left: 20.0, right: 20.0 });
-        let content = scrollable(container(content).width(Length::Fill).center_x(Length::Fill)).height(Length::Fill);
+        let content = scrollable(container(content).width(Length::Fill).center_x(Length::Fill)).height(Length::Fill).style(style::scroll);
         let body: Element<Msg> = if self.narrow() {
             let mut pills = Row::new().spacing(6);
             for (t, name, i) in TABS {
@@ -3314,7 +3314,7 @@ fn md_parse(m: &Turn) -> Vec<markdown::Item> {
 }
 
 fn md_style() -> markdown::Style {
-    markdown::Style { inline_code_highlight: iced::advanced::text::Highlight { background: alpha(iced::Color::WHITE, 0.08).into(), border: border::rounded(3) }, inline_code_padding: Padding::from([0, 3]), inline_code_color: TEXT, link_color: AQUA }
+    markdown::Style { inline_code_highlight: iced::advanced::text::Highlight { background: alpha(style::ICE, 0.08).into(), border: border::rounded(3) }, inline_code_padding: Padding::from([0, 3]), inline_code_color: TEXT, link_color: AQUA }
 }
 
 /// An answer's Markdown, with a Copy button on every code block.

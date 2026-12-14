@@ -4,8 +4,8 @@
 //! computer's own apps. `discovery-installer --apk-confirm FILE` exits 0 when
 //! the person says yes, 1 when they don't.
 
-use crate::style::{self, AQUA, BOLD, DISPLAY, MUTED, TEXT, TEXT2};
-use iced::widget::{button, column, container, row, text, Space};
+use crate::style::{self, BOLD, DISPLAY, MUTED, TEXT, TEXT2};
+use iced::widget::{button, column, container, row, scrollable, text, Space};
 use iced::{window, Alignment, Element, Length, Size, Task};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -29,6 +29,7 @@ fn update(_: &mut Ask, m: Msg) -> Task<Msg> {
 
 fn view(a: &Ask) -> Element<'_, Msg> {
     let mut body = column![
+        style::kicker("Android app", true),
         text("Install into Android?").font(DISPLAY).size(24).color(TEXT),
         text(format!("{} is an Android app. It goes into Android, the phone system that runs on this computer, and opens in its own window like your other apps.", a.name)).size(15).color(TEXT2),
     ]
@@ -44,7 +45,7 @@ fn view(a: &Ask) -> Element<'_, Msg> {
     ]
     .spacing(10)
     .align_y(Alignment::Center);
-    container(column![container(Space::with_height(3)).width(Length::Fixed(56.0)).style(|_: &iced::Theme| container::Style { background: Some(AQUA.into()), ..Default::default() }), body, Space::with_height(Length::Fill), buttons].spacing(18))
+    container(column![scrollable(body).height(Length::Fill).style(style::scroll), buttons].spacing(18))
         .padding(26)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -62,8 +63,10 @@ pub fn run(file: &str) -> bool {
         .font(crate::textimg::SPACE_GROTESK_MEDIUM)
         .default_font(style::BODY)
         .window(window::Settings {
-            size: Size::new(480.0, 300.0),
-            resizable: false,
+            // Tall enough for every line and the buttons (5.99: at 300 the
+            // buttons were squeezed to nothing when Android had to start first).
+            size: Size::new(480.0, if first { 396.0 } else { 366.0 }),
+            min_size: Some(Size::new(360.0, 300.0)),
             platform_specific: window::settings::PlatformSpecific { application_id: "org.discoveryos.ApkInstall".to_string(), ..Default::default() },
             ..Default::default()
         })

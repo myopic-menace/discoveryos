@@ -30,3 +30,5 @@ pref("browser.download.useDownloadDir", false); // ask where to save every downl
 // Extensions button (build 5.57): keep the puzzle-piece button in the toolbar,
 // so an add-on can always be pinned from its menu.
 pref("extensions.unifiedExtensions.button.always_visible", true);
+// The Frostline look (build 5.99): Zen's accent is the desktop's aqua.
+pref("zen.theme.accent-color", "#a8e4f2");

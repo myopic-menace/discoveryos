@@ -280,7 +280,7 @@ impl App {
 
     fn log_box(&self, height: f32) -> Element<'_, Msg> {
         let words = if self.log_tail.is_empty() { "Nothing has been written yet.".to_string() } else { self.log_tail.clone() };
-        container(scrollable(text(words).size(12.5).font(iced::Font::MONOSPACE).color(TEXT2)).height(height).width(Length::Fill).anchor_bottom())
+        container(scrollable(text(words).size(12.5).font(iced::Font::MONOSPACE).color(TEXT2)).height(height).width(Length::Fill).anchor_bottom().style(style::scroll))
             .padding(12)
             .width(Length::Fill)
             .style(style::log_box)
