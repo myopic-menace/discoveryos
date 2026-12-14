@@ -596,12 +596,18 @@ pub struct UpdateOpts {
     /// a day when the archive is slow or does not answer; the next update
     /// brings the packages.
     pub files_only: bool,
+    /// Go ahead although Arch's news says a step by hand may be needed
+    /// (news.rs). Never set by the weekly update in the background.
+    pub anyway: bool,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Staged {
     UpToDate(Day),
     Ready { id: String, from: Day, to: Day },
+    /// Newer packages are there, but Arch's news says a step by hand may be
+    /// needed first. Nothing was prepared; `news` is what to show.
+    Held { from: Day, to: Day, news: Vec<crate::news::Item> },
 }
 
 fn in_stage(root: &Path, argv: &[&str]) -> Result<i32> {
@@ -1042,9 +1048,28 @@ pub fn stage_update(l: &Layout, o: &UpdateOpts, say: &mut dyn FnMut(&str)) -> Re
     }
     let to = if files_only { from } else { pick_day(o.date)? };
     if to <= from && !o.force && o.overlay.is_none() {
+        // Up to date: no note of Arch's is waited on any more (news.rs).
+        crate::news::check(l, from, to, false, &[]);
         return Ok(Staged::UpToDate(from));
     }
     let to = if to < from { from } else { to };
+    // Arch's news, before the package date moves (news.rs). A newer
+    // DiscoveryOS build is not held up by it: the build comes now with the
+    // packages left as they are, as on a day the archive does not answer,
+    // and the packages wait for the person's word like any other update.
+    // A note the running build, or the build being added, says it takes care
+    // of holds nothing (release.json "news", 2026-12-14).
+    let held = if files_only { Vec::new() } else { crate::news::check(l, from, to, o.anyway, &builds_handle(o.overlay.as_deref())) };
+    if !held.is_empty() && o.overlay.is_none() {
+        return Ok(Staged::Held { from, to, news: held });
+    }
+    let without_packages = UpdateOpts { date: o.date, interactive: o.interactive, force: o.force, overlay: o.overlay.clone(), files_only: true, anyway: false };
+    let (o, to) = if held.is_empty() {
+        (o, to)
+    } else {
+        util::log("update: the packages stay as they are (Arch's news asks for a step by hand); the new build is added without them");
+        (&without_packages, from)
+    };
     let plan = Plan { source: cur_root, pin: to, origin: "update", etc_base: EtcBase::AsCopied, work: Work::Update(o) };
     let id = stage_version(l, &plan, say)?;
     Ok(Staged::Ready { id, from, to })
@@ -1058,6 +1083,18 @@ pub fn stage_reset(l: &Layout, remove: Vec<String>, say: &mut dyn FnMut(&str)) -
     let pin = read_pin(&cur_root).ok_or("the running system has no package date recorded (/etc/discovery/pin)")?;
     let plan = Plan { source: cur_root, pin, origin: "reset", etc_base: EtcBase::AsCopied, work: Work::Remove(remove) };
     stage_version(l, &plan, say)
+}
+
+/// The notes from Arch's news that the running build and, for an upgrade,
+/// the build being added say they take care of themselves.
+fn builds_handle(overlay: Option<&Path>) -> Vec<String> {
+    let mut handled = crate::news::handled_by(&crate::release::Release::load());
+    if let Some(tar) = overlay {
+        if let Some(r) = util::run(&["tar", "-xOf", util::path_str(tar), "usr/share/discovery/release.json"]).ok().filter(|o| o.code == 0).and_then(|o| crate::release::Release::parse(&o.out)) {
+            handled.extend(crate::news::handled_by(&r));
+        }
+    }
+    handled
 }
 
 /// Unpack the upgrade's files into the new version, and what goes with that.

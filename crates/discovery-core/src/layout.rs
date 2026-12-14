@@ -60,6 +60,10 @@ impl Layout {
     pub fn state_file(&self) -> PathBuf {
         self.state.join("state.json")
     }
+    /// Arch's news: what an update is waiting on, and what was settled (news.rs).
+    pub fn news_file(&self) -> PathBuf {
+        self.state.join("news.json")
+    }
     pub fn lock_file(&self) -> PathBuf {
         self.run.join("lock")
     }

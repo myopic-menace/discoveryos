@@ -133,6 +133,8 @@ pub enum Msg {
     ManSize(usize, String),
     ManReset,
     OpenDisks,
+    /// The Welcome screen's "Hardware report" link (build 5.100).
+    HwReport,
     Rescan,
     // Welcome, header, region.
     Checks,
@@ -960,6 +962,12 @@ impl App {
                     let _ = Command::new("gnome-disks").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
                 }
             }
+            Msg::HwReport => {
+                // Saved in Downloads/discovery-reports and opened in the text editor.
+                if !self.demo {
+                    let _ = Command::new("discovery").args(["report", "--open"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+                }
+            }
             Msg::Rescan => {
                 // "Try again" after a failed install: the drive may be half
                 // changed, so it is read afresh and the choice made again.
@@ -1516,6 +1524,14 @@ impl App {
             row![
                 text("Already have DiscoveryOS on this computer and it won't start?").size(14).color(TEXT2),
                 button(text("Repair this computer").size(14)).padding(0).style(style::link).on_press(Msg::Repair)
+            ]
+            .spacing(8)
+            .wrap(),
+        );
+        let col = col.push(
+            row![
+                text("Asking for help, or checking this computer first?").size(14).color(TEXT2),
+                button(text("Hardware report").size(14)).padding(0).style(style::link).on_press(Msg::HwReport)
             ]
             .spacing(8)
             .wrap(),

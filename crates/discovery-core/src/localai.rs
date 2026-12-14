@@ -617,35 +617,349 @@ pub fn attach(home: &Path, chat: &str, src: &Path) -> Result<Attachment> {
     Ok(Attachment { name, path: dst.display().to_string(), image: is_image(&dst) })
 }
 
-/// The text of a file for a model: text files as they are, PDFs and office
-/// files through the converters that are installed. None for anything else.
-pub fn file_text(p: &Path) -> Option<String> {
-    let meta = fs::metadata(p).ok()?;
-    if !meta.is_file() {
-        return None;
+/// Bound both converter work and the amount of text a request can retain.
+const DOC_INPUT_LIMIT: usize = 50 << 20;
+const DOC_TEXT_LIMIT: usize = 4 << 20;
+const DOC_CACHE_LIMIT: usize = 32 << 20;
+const DOC_CACHE_ENTRIES: usize = 1024;
+const DOC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtractError {
+    Unreadable, Unsupported, Empty, MissingConverter, Encrypted, Failed,
+    TooLarge, Timeout, Cancelled, CacheFull, Changed, Denied,
+}
+
+impl ExtractError {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Unreadable => "The document couldn't be read.",
+            Self::Unsupported => "This file can't be read as text.",
+            Self::Empty => "No readable text was found (it may be a scan or an empty document).",
+            Self::MissingConverter => "The document reader is unavailable.",
+            Self::Encrypted => "This PDF is encrypted or does not allow text extraction.",
+            Self::Failed => "The document reader couldn't convert this file.",
+            Self::TooLarge => "This document exceeds the reading limit.",
+            Self::Timeout => "Reading the document took too long.",
+            Self::Cancelled => "Reading the document was stopped.",
+            Self::CacheFull => "This answer reached its document reading limit. Try fewer documents.",
+            Self::Changed => "The document changed while it was being read. Try again.",
+            Self::Denied => "This document is no longer available to the assistant.",
+        }
     }
+}
+
+pub type ExtractResult = std::result::Result<Arc<str>, ExtractError>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: i64,
+    mtime_ns: i64,
+    ctime: i64,
+    ctime_ns: i64,
+}
+
+impl FileStamp {
+    fn from_meta(m: &fs::Metadata) -> std::result::Result<Self, ExtractError> {
+        use std::os::unix::fs::MetadataExt;
+        if !m.is_file() { return Err(ExtractError::Unsupported); }
+        Ok(Self { dev: m.dev(), ino: m.ino(), len: m.len(), mtime: m.mtime(),
+            mtime_ns: m.mtime_nsec(), ctime: m.ctime(), ctime_ns: m.ctime_nsec() })
+    }
+
+    fn at(p: &Path) -> std::result::Result<Self, ExtractError> {
+        Self::from_meta(&fs::metadata(p).map_err(|_| ExtractError::Unreadable)?)
+    }
+
+    fn open(&self, p: &Path) -> std::result::Result<fs::File, ExtractError> {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A file replaced by a FIFO must not hang the worker. Never follow a
+        // last-component symlink after resolving and checking its identity.
+        let f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(p).map_err(|_| ExtractError::Unreadable)?;
+        if Self::from_meta(&f.metadata().map_err(|_| ExtractError::Unreadable)?)? != *self {
+            return Err(ExtractError::Changed);
+        }
+        Ok(f)
+    }
+}
+
+fn doc_check_stop(stop: &AtomicBool) -> std::result::Result<(), ExtractError> {
+    if stop.load(Ordering::Relaxed) { Err(ExtractError::Cancelled) } else { Ok(()) }
+}
+
+/// Stream a bounded input or output, checking Stop even during ordinary reads.
+fn doc_copy(mut input: impl Read, mut output: impl Write, limit: usize, stop: &AtomicBool)
+    -> std::result::Result<(), ExtractError>
+{
+    let mut total = 0usize;
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        doc_check_stop(stop)?;
+        let n = input.read(&mut buf).map_err(|_| ExtractError::Unreadable)?;
+        if n == 0 { return Ok(()); }
+        if n > limit.saturating_sub(total) { return Err(ExtractError::TooLarge); }
+        output.write_all(&buf[..n]).map_err(|_| ExtractError::Failed)?;
+        total += n;
+    }
+}
+
+fn doc_bytes(p: &Path, stamp: &FileStamp, stop: &AtomicBool)
+    -> std::result::Result<Vec<u8>, ExtractError>
+{
+    if stamp.len > DOC_TEXT_LIMIT as u64 { return Err(ExtractError::TooLarge); }
+    let mut bytes = Vec::new();
+    doc_copy(stamp.open(p)?, &mut bytes, DOC_TEXT_LIMIT, stop)?;
+    Ok(bytes)
+}
+
+fn doc_text(bytes: Vec<u8>, plain: bool) -> ExtractResult {
+    if plain && bytes.iter().take(8000).any(|&c| c == 0) {
+        return Err(ExtractError::Unsupported);
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    if text.len() > DOC_TEXT_LIMIT { return Err(ExtractError::TooLarge); }
+    if text.trim().is_empty() { return Err(ExtractError::Empty); }
+    Ok(Arc::from(text.as_ref()))
+}
+
+/// Converter scratch files belong only to this operation, in RAM-backed
+/// Linux shared memory, never in a document index or the user's home.
+struct DocScratch(PathBuf);
+
+impl DocScratch {
+    fn new() -> std::result::Result<Self, ExtractError> {
+        use std::os::unix::fs::DirBuilderExt;
+        let path = Path::new("/dev/shm").join(new_id("discovery-localai-read-"));
+        fs::DirBuilder::new().mode(0o700).create(&path).map_err(|_| ExtractError::Failed)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for DocScratch {
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+}
+
+/// No pipes to deadlock on. PDF stdout and Office output go to private
+/// bounded files; RLIMIT_FSIZE also limits files created by descendants.
+fn run_document_converter(cmd: &mut Command, stop: &AtomicBool, timeout: std::time::Duration)
+    -> std::result::Result<std::process::ExitStatus, ExtractError>
+{
+    use std::os::unix::process::CommandExt;
+    doc_check_stop(stop)?;
+    cmd.stdin(Stdio::null()).process_group(0);
+    // SAFETY: only async-signal-safe libc operations in the child before exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            if libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            limit.rlim_cur = limit.rlim_cur.min(limit.rlim_max).min((DOC_TEXT_LIMIT + 1) as libc::rlim_t);
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().map_err(|_| ExtractError::Failed)?;
+    let group = child.id() as i32;
+    let start = std::time::Instant::now();
+    let failure = loop {
+        if stop.load(Ordering::Relaxed) { break ExtractError::Cancelled; }
+        if start.elapsed() >= timeout { break ExtractError::Timeout; }
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(_) => break ExtractError::Failed,
+        }
+    };
+    // The dedicated group includes converter descendants (e.g. soffice.bin).
+    unsafe { libc::kill(-group, libc::SIGKILL); }
+    let _ = child.wait();
+    Err(failure)
+}
+
+fn extract_document(p: &Path, stamp: &FileStamp, stop: &AtomicBool) -> ExtractResult {
+    extract_document_with(p, stamp, stop, |program| util::have(program).then(|| PathBuf::from(program)))
+}
+
+// Inject converter lookup, not PATH or process-wide environment, in tests.
+fn extract_document_with(p: &Path, stamp: &FileStamp, stop: &AtomicBool,
+    find: impl Fn(&str) -> Option<PathBuf>) -> ExtractResult
+{
+    doc_check_stop(stop)?;
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    match ext.as_str() {
-        "pdf" if util::have("pdftotext") => {
-            let o = Command::new("pdftotext").args(["-layout", "-q"]).arg(p).arg("-").output().ok()?;
-            let t = String::from_utf8_lossy(&o.stdout).into_owned();
-            (!t.trim().is_empty()).then_some(t)
+    let pdf = ext == "pdf";
+    let office = OFFICE_EXT.contains(&ext.as_str());
+    if !pdf && !office {
+        return doc_text(doc_bytes(p, stamp, stop)?, true);
+    }
+    if stamp.len > DOC_INPUT_LIMIT as u64 { return Err(ExtractError::TooLarge); }
+    if office {
+        // Through the office app that is installed, from the app store too
+        // (office.rs, 5.97): it converts a copy in a scratch folder of its
+        // own, with its own profile and time limit.
+        if !crate::office::available() { return Err(ExtractError::MissingConverter); }
+        let text = crate::office::text(p);
+        doc_check_stop(stop)?;
+        if FileStamp::at(p)? != *stamp { return Err(ExtractError::Changed); }
+        let text = text.ok_or(ExtractError::Failed)?;
+        if text.len() > DOC_TEXT_LIMIT { return Err(ExtractError::TooLarge); }
+        return doc_text(text.into_bytes(), false);
+    }
+    let program = find("pdftotext").ok_or(ExtractError::MissingConverter)?;
+    let scratch = DocScratch::new()?;
+    // Snapshot the already checked regular file. A converter never reopens
+    // the original path after an attacker/user replaces it during extraction.
+    let input = scratch.0.join(format!("document.{ext}"));
+    doc_copy(stamp.open(p)?, fs::File::create(&input).map_err(|_| ExtractError::Failed)?, DOC_INPUT_LIMIT, stop)?;
+    if FileStamp::at(p)? != *stamp { return Err(ExtractError::Changed); }
+    let mut cmd = Command::new(program);
+    let diagnostics = scratch.0.join("diagnostics.txt");
+    cmd.stderr(Stdio::from(fs::File::create(&diagnostics).map_err(|_| ExtractError::Failed)?));
+    let output = scratch.0.join("output.txt");
+    cmd.arg("-layout").arg(&input).arg("-")
+        .stdout(Stdio::from(fs::File::create(&output).map_err(|_| ExtractError::Failed)?));
+    let status = run_document_converter(&mut cmd, stop, DOC_TIMEOUT)?;
+    if fs::metadata(&output).is_ok_and(|m| m.len() > DOC_TEXT_LIMIT as u64) {
+        return Err(ExtractError::TooLarge);
+    }
+    if !status.success() {
+        use std::os::unix::process::ExitStatusExt;
+        if status.signal() == Some(libc::SIGXFSZ) { return Err(ExtractError::TooLarge); }
+        // Poppler reports password failures as exit 1 on some versions and
+        // permission failures as exit 3. Never expose raw diagnostics.
+        {
+            let detail = FileStamp::at(&diagnostics).ok()
+                .and_then(|stamp| doc_bytes(&diagnostics, &stamp, stop).ok())
+                .map(|b| String::from_utf8_lossy(&b).to_lowercase()).unwrap_or_default();
+            if status.code() == Some(3) || detail.contains("password") || detail.contains("encrypted") {
+                return Err(ExtractError::Encrypted);
+            }
         }
-        // Through the office app that is installed (from the app store too, 5.97).
-        e if OFFICE_EXT.contains(&e) => crate::office::text(p),
-        _ => {
-            const LIMIT: u64 = 4 << 20;
-            if meta.len() > LIMIT {
-                return None;
+        return Err(ExtractError::Failed);
+    }
+    let out_stamp = FileStamp::at(&output).map_err(|_| ExtractError::Failed)?;
+    doc_text(doc_bytes(&output, &out_stamp, stop)?, false)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum DocumentAccess {
+    Managed { path: PathBuf, root: PathBuf },
+    Shared(String),
+}
+
+impl DocumentAccess {
+    fn resolve(&self, home: &Path) -> std::result::Result<PathBuf, ExtractError> {
+        match self {
+            Self::Managed { path, root } => {
+                let root = fs::canonicalize(root).map_err(|_| ExtractError::Denied)?;
+                let real = fs::canonicalize(path).map_err(|_| ExtractError::Unreadable)?;
+                if !real.starts_with(&root) { return Err(ExtractError::Denied); }
+                Ok(real)
             }
-            let mut b = Vec::new();
-            fs::File::open(p).ok()?.take(LIMIT + 1).read_to_end(&mut b).ok()?;
-            if b.len() as u64 > LIMIT || b.iter().take(8000).any(|&c| c == 0) {
-                return None;
+            Self::Shared(asked) => {
+                let settings = crate::ai::Settings::for_user(home);
+                if !settings.files { return Err(ExtractError::Denied); }
+                crate::ai::Guard::new(&settings, home).existing(asked, home).map_err(|_| ExtractError::Denied)
             }
-            Some(String::from_utf8_lossy(&b).into_owned())
         }
     }
+}
+
+#[derive(Default)]
+struct DocumentCacheState {
+    entries: std::collections::HashMap<PathBuf, (FileStamp, ExtractResult)>,
+    // Remember every successful source as first seen. If a source changes
+    // later, refuse to send a prompt that might still contain the old text.
+    used: std::collections::HashMap<DocumentAccess, (PathBuf, FileStamp)>,
+    bytes: usize,
+    #[cfg(test)]
+    extractions: usize,
+}
+
+/// One cache per answer, including private chats, never serialized. The
+/// request worker is single-threaded; RefCell allows shared tool context.
+#[derive(Default)]
+pub struct ExtractionCache {
+    state: std::cell::RefCell<DocumentCacheState>,
+}
+
+impl ExtractionCache {
+    pub fn managed(&self, home: &Path, root: &Path, path: &Path, stop: &AtomicBool) -> ExtractResult {
+        self.read_with(home, DocumentAccess::Managed { root: root.into(), path: path.into() }, stop, extract_document)
+    }
+
+    pub fn shared(&self, home: &Path, asked: &str, stop: &AtomicBool) -> ExtractResult {
+        self.read_with(home, DocumentAccess::Shared(asked.to_string()), stop, extract_document)
+    }
+
+    fn read_with(&self, home: &Path, access: DocumentAccess, stop: &AtomicBool,
+        extract: impl FnOnce(&Path, &FileStamp, &AtomicBool) -> ExtractResult) -> ExtractResult
+    {
+        doc_check_stop(stop)?;
+        let path = access.resolve(home)?;
+        let stamp = FileStamp::at(&path)?;
+        let mut state = self.state.borrow_mut();
+        if state.used.len() >= DOC_CACHE_ENTRIES && !state.used.contains_key(&access) {
+            return Err(ExtractError::CacheFull);
+        }
+        if let Some((old, result)) = state.entries.get(&path) {
+            if *old == stamp {
+                let result = result.clone();
+                if result.is_ok() { state.used.entry(access).or_insert((path, stamp)); }
+                return result;
+            }
+        }
+        if let Some((_, old)) = state.entries.remove(&path) {
+            state.bytes -= old.as_ref().map_or(0, |s| s.len());
+        }
+        if state.entries.len() >= DOC_CACHE_ENTRIES { return Err(ExtractError::CacheFull); }
+        // Don't repeatedly run a converter when the text budget is exhausted.
+        #[cfg(test)]
+        { state.extractions += usize::from(state.bytes < DOC_CACHE_LIMIT); }
+        let mut result = if state.bytes >= DOC_CACHE_LIMIT {
+            Err(ExtractError::CacheFull)
+        } else {
+            extract(&path, &stamp, stop)
+        };
+        doc_check_stop(stop)?;
+        if access.resolve(home).ok().as_ref() != Some(&path) || FileStamp::at(&path).ok().as_ref() != Some(&stamp) {
+            return Err(ExtractError::Changed);
+        }
+        if let Ok(text) = &result {
+            if text.len() > DOC_CACHE_LIMIT - state.bytes {
+                result = Err(ExtractError::CacheFull);
+            }
+        }
+        if let Ok(text) = &result {
+            state.bytes += text.len();
+            state.used.entry(access).or_insert((path.clone(), stamp.clone()));
+        }
+        state.entries.insert(path, (stamp, result.clone()));
+        result
+    }
+
+    fn validate(&self, home: &Path, stop: &AtomicBool) -> std::result::Result<(), String> {
+        for (access, (path, stamp)) in &self.state.borrow().used {
+            if stop.load(Ordering::Relaxed) { return Err(ExtractError::Cancelled.words().into()); }
+            if access.resolve(home).ok().as_ref() != Some(path) || FileStamp::at(path).ok().as_ref() != Some(stamp) {
+                return Err("A document changed or is no longer shared. Please try the answer again.".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Compatibility entry point for one-off callers, without a retained cache.
+pub fn file_text(p: &Path) -> Option<String> {
+    let path = fs::canonicalize(p).ok()?;
+    let stamp = FileStamp::at(&path).ok()?;
+    extract_document(&path, &stamp, &AtomicBool::new(false)).ok().map(|s| s.to_string())
 }
 
 fn base64(data: &[u8]) -> String {
@@ -991,6 +1305,10 @@ pub struct Request {
 
 /// The instructions every chat starts with.
 pub fn system_prompt(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, project: Option<&Project>) -> String {
+    system_prompt_cached(home, chat, model, prefs, project, &ExtractionCache::default(), &AtomicBool::new(false))
+}
+
+fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, project: Option<&Project>, cache: &ExtractionCache, stop: &AtomicBool) -> String {
     let now = Command::new("date").arg("+%A %-d %B %Y, %H:%M").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     let mut s = format!(
         "You are Local AI, a helpful assistant in DiscoveryOS{}. It is {now}.\n\
@@ -1039,14 +1357,20 @@ pub fn system_prompt(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, pro
             s.push_str("\n\nProject files:");
             for f in files {
                 let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                match file_text(&f) {
-                    Some(t) if t.len() <= budget => {
-                        budget -= t.len();
-                        s.push_str(&format!("\n\n--- {name} ---\n{}", t.trim()));
+                if stop.load(Ordering::Relaxed) { break; }
+                if is_image(&f) {
+                    s.push_str(&format!("\n- {name} (a picture)"));
+                } else if budget == 0 {
+                    s.push_str(&format!("\n- {name} (available to read with read_project_file; not read yet)"));
+                } else {
+                    match cache.managed(home, &project_files_dir(home, &p.id), &f, stop) {
+                        Ok(t) if t.len() <= budget => {
+                            budget -= t.len();
+                            s.push_str(&format!("\n\n--- {name} ---\n{}", t.trim()));
+                        }
+                        Ok(_) => s.push_str(&format!("\n- {name} (long: read it with read_project_file)")),
+                        Err(e) => s.push_str(&format!("\n- {name} ({})", e.words())),
                     }
-                    Some(_) => s.push_str(&format!("\n- {name} (long: read it with read_project_file)")),
-                    None if is_image(&f) => s.push_str(&format!("\n- {name} (a picture)")),
-                    None => s.push_str(&format!("\n- {name}")),
                 }
             }
         }
@@ -1055,16 +1379,16 @@ pub fn system_prompt(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, pro
 }
 
 /// The text a user turn carries, with dropped text files added in.
-fn user_text(m: &Msg) -> String {
+fn user_text(m: &Msg, home: &Path, chat_id: &str, cache: &ExtractionCache, stop: &AtomicBool) -> String {
     let mut t = m.text.clone();
     for a in m.attachments.iter().filter(|a| !a.image) {
-        match file_text(Path::new(&a.path)) {
-            Some(x) => {
+        match cache.managed(home, &attachments_dir(home, chat_id), Path::new(&a.path), stop) {
+            Ok(x) => {
                 let (x, cut) = crate::library::clip(&x, 60_000);
                 t.push_str(&format!("\n\n--- {} ---\n{}{}", a.name, x, if cut { "\n(cut short)" } else { "" }));
             }
-            None if is_office(Path::new(&a.path)) && !crate::office::available() => t.push_str(&format!("\n\n(Attached {}, an office document. It can't be read because there is no office app on this computer. Tell the person that adding LibreOffice in Ground Control \u{203a} Change your apps lets you read such files.)", a.name)),
-            None => t.push_str(&format!("\n\n(Attached {}, which can't be read as text.)", a.name)),
+            Err(ExtractError::MissingConverter) if is_office(Path::new(&a.path)) => t.push_str(&format!("\n\n(Attached {}, an office document. It can't be read because there is no office app on this computer. Tell the person that adding LibreOffice in Ground Control \u{203a} Change your apps lets you read such files.)", a.name)),
+            Err(e) => t.push_str(&format!("\n\n(Attached {}: {})", a.name, e.words())),
         }
     }
     t
@@ -1089,8 +1413,9 @@ pub fn run(req: &Request, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) {
         }
     }
     let project = load_project(&req.home, &req.chat.project);
-    let system = system_prompt(&req.home, &req.chat, &req.model, &prefs, project.as_ref());
-    let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, chat: &req.chat, stop, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary };
+    let cache = ExtractionCache::default();
+    let system = system_prompt_cached(&req.home, &req.chat, &req.model, &prefs, project.as_ref(), &cache, stop);
+    let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, chat: &req.chat, stop, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary, cache: &cache };
     let last_user = req.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
     let mut wanted: Vec<&'static str> = tools::route(&last_user);
     let library_ready = req.model.tools && std::path::Path::new(crate::library::KIWIX_SERVE).exists() && !crate::library::books().is_empty();
@@ -1105,12 +1430,14 @@ pub fn run(req: &Request, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) {
         }
         emit(e)
     };
-    let result = if req.model.online { run_claude(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) } else { run_ollama(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) };
+    let result = if stop.load(Ordering::Relaxed) { Ok(()) } else if req.model.online { run_claude(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) } else { run_ollama(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) };
     let result = result.and_then(|()| match (said || req.carry_on || stop.load(Ordering::Relaxed), cut) {
         (true, _) => Ok(()),
         (false, true) => Err("It used all its room thinking and didn't get to the answer. Press Continue to let it finish, or ask again with less effort.".into()),
         (false, false) => Err("It finished without writing an answer. Press Try again, or ask in other words.".into()),
     });
+    drop(ctx);
+    drop(cache);
     match result {
         Ok(()) => emit(Event::Done(None)),
         Err(e) if stop.load(Ordering::Relaxed) => {
@@ -1141,20 +1468,25 @@ fn room_for(m: &Model) -> usize {
 /// there (Ev, 2026-12-11: "should be automatic"). The summary is kept, so
 /// it is made once, not on every question.
 pub fn make_room(req: &Request, system: &str, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, usize) {
+    make_room_cached(req, system, &ExtractionCache::default(), stop, emit)
+}
+
+fn make_room_cached(req: &Request, system: &str, cache: &ExtractionCache, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, usize) {
     let c = &req.chat;
     let mut from = c.summary_upto.min(c.msgs.len());
     let mut summary = if from > 0 { c.summary.clone() } else { String::new() };
     let budget = room_for(&req.model) * 6 / 10;
-    let size = |from: usize, summary: &str| tokens_of(system) + tokens_of(summary) + c.msgs[from..].iter().map(|m| tokens_of(&user_text(m)) + 300 * m.attachments.iter().filter(|a| a.image).count()).sum::<usize>();
+    let text = |m: &Msg| user_text(m, &req.home, &c.id, cache, stop);
+    let size = |from: usize, summary: &str| tokens_of(system) + tokens_of(summary) + c.msgs[from..].iter().map(|m| tokens_of(&text(m)) + 300 * m.attachments.iter().filter(|a| a.image).count()).sum::<usize>();
     if size(from, &summary) <= budget || c.msgs.len() < 4 {
         return (summary, from);
     }
     // Keep the newest messages that fit in half the room; sum up the rest.
     let mut keep = c.msgs.len() - 1;
-    let mut used = tokens_of(&user_text(&c.msgs[keep]));
-    while keep > from + 1 && used + tokens_of(&user_text(&c.msgs[keep - 1])) < budget / 2 {
+    let mut used = tokens_of(&text(&c.msgs[keep]));
+    while keep > from + 1 && used + tokens_of(&text(&c.msgs[keep - 1])) < budget / 2 {
         keep -= 1;
-        used += tokens_of(&user_text(&c.msgs[keep]));
+        used += tokens_of(&text(&c.msgs[keep]));
     }
     // Start the kept part with a question.
     while keep < c.msgs.len() - 1 && !c.msgs[keep].user {
@@ -1173,7 +1505,9 @@ pub fn make_room(req: &Request, system: &str, stop: &AtomicBool, emit: &mut dyn 
     }
     let (old, _) = crate::library::clip(&old, budget * 3);
     let ask = format!("Sum up this conversation so far in under 250 words, keeping every fact, decision, name, number and open question that later answers may need. Write it as plain notes.\n\n{old}");
+    if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
     if let Ok(s) = quick_answer(req, &ask, stop) {
+        if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
         summary = s;
         from = keep;
         emit(Event::Summary(summary.clone(), from));
@@ -1273,7 +1607,9 @@ fn picture_tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> tools::
 fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wanted: &mut Vec<&'static str>, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) -> std::result::Result<(), String> {
     let m = &req.model;
     let mut msgs = vec![json!({ "role": "system", "content": system })];
-    let (summary, from) = make_room(req, system, stop, emit);
+    let (summary, from) = make_room_cached(req, system, ctx.cache, stop, emit);
+    if stop.load(Ordering::Relaxed) { return Ok(()); }
+    ctx.cache.validate(&req.home, stop)?;
     if !summary.is_empty() {
         msgs.push(json!({ "role": "user", "content": format!("(Summary of our conversation so far: {summary})") }));
         msgs.push(json!({ "role": "assistant", "content": "Thanks, I have that in mind." }));
@@ -1281,7 +1617,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     let newest_made = req.chat.msgs.iter().rposition(|x| !x.user && x.files.iter().any(|f| !is_image(Path::new(f))));
     for (i, x) in req.chat.msgs.iter().enumerate().skip(from) {
         if x.user {
-            let mut text = user_text(x);
+            let mut text = user_text(x, &req.home, &req.chat.id, ctx.cache, stop);
             if !m.vision {
                 for a in x.attachments.iter().filter(|a| a.image) {
                     text.push_str(&format!("\n\n(A picture, {}, was attached here; this model can't see pictures.)", a.name));
@@ -1311,6 +1647,8 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         emit(Event::Status(format!("Loading {} into memory\u{2026}", m.label())));
     }
     for _round in 0..MAX_ROUNDS {
+        if stop.load(Ordering::Relaxed) { return Ok(()); }
+        ctx.cache.validate(&req.home, stop)?;
         let tl = if m.tools { tools::available(ctx, library_ready, wanted) } else { Vec::new() };
         let mut body = json!({ "model": m.id, "messages": msgs, "stream": true });
         if !tl.is_empty() {
@@ -1535,7 +1873,9 @@ fn ollama_words(e: &str, m: &Model) -> String {
 fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wanted: &mut Vec<&'static str>, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) -> std::result::Result<(), String> {
     let Some(key) = crate::claude::key(&req.home) else { return Err("There's no Claude key. Add one in Ground Control \u{203a} AI helpers.".into()) };
     let mut msgs: Vec<Value> = Vec::new();
-    let (summary, from) = make_room(req, system, stop, emit);
+    let (summary, from) = make_room_cached(req, system, ctx.cache, stop, emit);
+    if stop.load(Ordering::Relaxed) { return Ok(()); }
+    ctx.cache.validate(&req.home, stop)?;
     if !summary.is_empty() {
         msgs.push(json!({ "role": "user", "content": format!("(Summary of our conversation so far: {summary})") }));
         msgs.push(json!({ "role": "assistant", "content": "Thanks, I have that in mind." }));
@@ -1547,7 +1887,7 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             for (data, mt) in images_of(x) {
                 content.push(json!({ "type": "image", "source": { "type": "base64", "media_type": mt, "data": data } }));
             }
-            content.push(json!({ "type": "text", "text": user_text(x).if_blank("(see attachment)") }));
+            content.push(json!({ "type": "text", "text": user_text(x, &req.home, &req.chat.id, ctx.cache, stop).if_blank("(see attachment)") }));
             msgs.push(json!({ "role": "user", "content": content }));
         } else if !x.text.is_empty() || !x.files.is_empty() {
             msgs.push(json!({ "role": "assistant", "content": with_made_files(x, Some(i) == newest_made) }));
@@ -1562,6 +1902,8 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     let (mut used_in, mut used_out) = (0u64, 0u64);
     let mut asked: Vec<String> = Vec::new();
     for _round in 0..MAX_ROUNDS {
+        if stop.load(Ordering::Relaxed) { return Ok(()); }
+        ctx.cache.validate(&req.home, stop)?;
         let tl = tools::available(ctx, library_ready, wanted);
         let body = json!({
             "model": req.model.id, "max_tokens": 16000, "system": system, "messages": msgs, "stream": true,
@@ -1681,6 +2023,7 @@ pub fn stream_lines(url: &str, headers: &[String], body: &Value, stop: &AtomicBo
 /// answer has gone wrong, such as a model repeating itself), without it
 /// counting as the person pressing Stop.
 pub fn stream_lines_until(url: &str, headers: &[String], body: &Value, stop: &AtomicBool, halt: &AtomicBool, each: &mut dyn FnMut(&str)) -> std::result::Result<i32, String> {
+    if stop.load(Ordering::Relaxed) { return Ok(0); }
     let dir = util::runtime_dir();
     let file = dir.join(format!("{}.json", new_id("discovery-localai-")));
     {
@@ -2092,6 +2435,245 @@ mod tests {
         assert!(load_chat(&h, "../../../etc/passwd").is_none());
         assert_eq!(safe_id("../x"), "x");
         assert!(outputs_dir(&h, "../../x").starts_with(data_dir(&h)));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    fn fake_document_converter(home: &Path, name: &str, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = home.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    #[test]
+    fn document_converter_distinguishes_missing_encrypted_failed_and_empty() {
+        let h = tmp_home("doc-converter-errors");
+        let path = h.join("file.pdf");
+        fs::write(&path, "fixture").unwrap();
+        let stamp = FileStamp::at(&path).unwrap();
+        let stop = AtomicBool::new(false);
+        assert_eq!(extract_document_with(&path, &stamp, &stop, |_| None), Err(ExtractError::MissingConverter));
+        for (i, (script, expected)) in [
+            ("printf 'Incorrect password' >&2; exit 1", ExtractError::Encrypted),
+            ("printf 'partial content'; exit 1", ExtractError::Failed),
+            ("exit 0", ExtractError::Empty),
+            ("head -c 5000000 /dev/zero", ExtractError::TooLarge),
+        ].into_iter().enumerate() {
+            let fake = fake_document_converter(&h, &format!("converter-{i}"), script);
+            assert_eq!(extract_document_with(&path, &stamp, &stop, |_| Some(fake.clone())), Err(expected));
+        }
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn office_files_go_through_the_office_app() {
+        // Office files are read by office.rs (installed or app store office
+        // app, a scratch folder and profile of its own: 5.97). Without one,
+        // the answer says plainly that no office app is there.
+        if crate::office::available() {
+            return;
+        }
+        let h = tmp_home("doc-office-none");
+        let path = h.join("file.docx");
+        fs::write(&path, "fixture").unwrap();
+        let stamp = FileStamp::at(&path).unwrap();
+        let stop = AtomicBool::new(false);
+        assert_eq!(extract_document_with(&path, &stamp, &stop, |_| None), Err(ExtractError::MissingConverter));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn private_document_cache_never_enters_saved_chat() {
+        let h = tmp_home("doc-private-cache");
+        let mut c = Chat::new("", "m", 1);
+        c.temporary = true;
+        let dir = attachments_dir(&h, &c.id);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("private.txt");
+        fs::write(&p, "a private document").unwrap();
+        c.msgs.push(Msg { user: true, attachments: vec![Attachment { name: "private.txt".into(), path: p.display().to_string(), image: false }], ..Default::default() });
+        let cache = ExtractionCache::default();
+        let stop = AtomicBool::new(false);
+        assert!(user_text(&c.msgs[0], &h, &c.id, &cache, &stop).contains("a private document"));
+        save_chat(&h, &c).unwrap();
+        assert!(load_chat(&h, &c.id).is_none());
+        drop(cache);
+        fs::remove_file(&p).unwrap();
+        let fresh = ExtractionCache::default();
+        assert!(!user_text(&c.msgs[0], &h, &c.id, &fresh, &stop).contains("a private document"));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn document_cache_extracts_once_per_request() {
+        let h = tmp_home("doc-cache");
+        let c = Chat::new("", "m", 1);
+        let dir = attachments_dir(&h, &c.id);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("note.pdf");
+        fs::write(&path, "fake PDF").unwrap();
+        let stop = AtomicBool::new(false);
+        let cache = ExtractionCache::default();
+        let access = DocumentAccess::Managed { path: path.clone(), root: dir.clone() };
+        let fake = fake_document_converter(&h, "fake-pdf", "printf 'PDF fixture'");
+        let text = cache.read_with(&h, access, &stop, |p, stamp, stop| {
+            extract_document_with(p, stamp, stop, |_| Some(fake.clone()))
+        }).unwrap();
+        assert_eq!(&*text, "PDF fixture");
+        let msg = Msg { user: true, attachments: vec![Attachment { name: "note.pdf".into(), path: path.display().to_string(), image: false }], ..Default::default() };
+        // 30 retained turns through real sizing and message rendering,
+        // then an explicit read. No network call: these fit in context.
+        let mut c = c;
+        c.msgs = vec![msg; 30];
+        let req = Request { home: h.clone(), chat: c, model: Model { online: true, ..Default::default() }, carry_on: false };
+        let (_, from) = make_room_cached(&req, "", &cache, &stop, &mut |_| panic!("unexpected summary"));
+        assert_eq!(from, 0);
+        for msg in &req.chat.msgs {
+            assert!(user_text(msg, &h, &req.chat.id, &cache, &stop).contains("PDF fixture"));
+        }
+        assert_eq!(&*cache.managed(&h, &dir, &path, &stop).unwrap(), "PDF fixture");
+        assert_eq!(cache.state.borrow().extractions, 1);
+        assert!(cache.validate(&h, &stop).is_ok());
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn project_budget_skips_remaining_conversions() {
+        let h = tmp_home("doc-project-budget");
+        let p = new_project(&h, "Files").unwrap();
+        let dir = project_files_dir(&h, &p.id);
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..100 {
+            fs::write(dir.join(format!("{i:03}.txt")), if i == 0 { "x".repeat(24_000) } else { "later".into() }).unwrap();
+        }
+        let cache = ExtractionCache::default();
+        let c = Chat::new(&p.id, "m", 1);
+        let stop = AtomicBool::new(false);
+        let s = system_prompt_cached(&h, &c, &Model::default(), &Prefs::default(), Some(&p), &cache, &stop);
+        assert_eq!(cache.state.borrow().extractions, 1);
+        assert!(s.contains("099.txt (available to read"));
+        assert!(!s.contains("later"));
+        assert_eq!(&*cache.managed(&h, &dir, &dir.join("099.txt"), &stop).unwrap(), "later");
+        assert_eq!(cache.state.borrow().extractions, 2);
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn document_cache_invalidates_on_change_or_removal() {
+        let h = tmp_home("doc-cache-change");
+        let p = h.join("a.txt");
+        let cache = ExtractionCache::default();
+        let stop = AtomicBool::new(false);
+        fs::write(&p, "before").unwrap();
+        assert_eq!(&*cache.managed(&h, &h, &p, &stop).unwrap(), "before");
+        fs::write(&p, "after replacement").unwrap();
+        assert_eq!(&*cache.managed(&h, &h, &p, &stop).unwrap(), "after replacement");
+        assert_eq!(cache.state.borrow().extractions, 2);
+        assert!(cache.validate(&h, &stop).is_err()); // old prompt must not be sent
+        fs::remove_file(&p).unwrap();
+        assert!(cache.managed(&h, &h, &p, &stop).is_err());
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn document_cache_is_bounded_and_request_local() {
+        let h = tmp_home("doc-cache-limit");
+        let stop = AtomicBool::new(false);
+        let cache = ExtractionCache::default();
+        for i in 0..9 {
+            let path = h.join(format!("{i}.txt"));
+            fs::write(&path, "fixture").unwrap();
+            let access = DocumentAccess::Managed { path, root: h.clone() };
+            let result = cache.read_with(&h, access, &stop, |_, _, _| Ok(Arc::from("x".repeat(DOC_TEXT_LIMIT))));
+            assert_eq!(result.is_ok(), i < 8);
+        }
+        assert_eq!(cache.state.borrow().bytes, DOC_CACHE_LIMIT);
+        assert_eq!(cache.state.borrow().extractions, 8);
+        drop(cache);
+        let fresh = ExtractionCache::default();
+        assert_eq!(&*fresh.managed(&h, &h, &h.join("0.txt"), &stop).unwrap(), "fixture");
+        assert_eq!(fresh.state.borrow().extractions, 1);
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn document_conversion_stops_and_cleans_up() {
+        let scratch = DocScratch::new().unwrap();
+        let path = scratch.0.clone();
+        let stop = AtomicBool::new(false);
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 30 & wait"]).stdout(Stdio::null());
+        let start = std::time::Instant::now();
+        assert_eq!(run_document_converter(&mut command, &stop, std::time::Duration::from_millis(80)), Err(ExtractError::Timeout));
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                stop.store(true, Ordering::Relaxed);
+            });
+            let mut command = Command::new("sh");
+            command.args(["-c", "sleep 30 & wait"]).stdout(Stdio::null());
+            assert_eq!(run_document_converter(&mut command, &stop, DOC_TIMEOUT), Err(ExtractError::Cancelled));
+        });
+        drop(scratch);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn document_conversion_rejects_failed_or_oversized_output() {
+        let scratch = DocScratch::new().unwrap();
+        let stop = AtomicBool::new(false);
+        let output = scratch.0.join("test.txt");
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf partial; exit 1"]).stdout(Stdio::from(fs::File::create(&output).unwrap()));
+        assert!(!run_document_converter(&mut command, &stop, DOC_TIMEOUT).unwrap().success());
+        let mut command = Command::new("sh");
+        command.args(["-c", "head -c 5000000 /dev/zero"]).stdout(Stdio::from(fs::File::create(&output).unwrap()));
+        assert!(!run_document_converter(&mut command, &stop, DOC_TIMEOUT).unwrap().success());
+        assert!(fs::metadata(&output).unwrap().len() <= (DOC_TEXT_LIMIT + 1) as u64);
+        let stamp = FileStamp::at(&output).unwrap();
+        assert_eq!(doc_bytes(&output, &stamp, &stop), Err(ExtractError::TooLarge));
+        assert_eq!(doc_text(Vec::new(), false), Err(ExtractError::Empty));
+        assert_eq!(doc_text(vec![0], true), Err(ExtractError::Unsupported));
+    }
+
+    #[test]
+    fn office_conversion_isolated() {
+        let (a, b) = std::thread::scope(|s| {
+            let a = s.spawn(|| DocScratch::new().unwrap());
+            let b = s.spawn(|| DocScratch::new().unwrap());
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert_ne!(a.0, b.0);
+        assert!(a.0.is_dir() && b.0.is_dir());
+        let paths = [a.0.clone(), b.0.clone()];
+        drop(a);
+        assert!(b.0.is_dir());
+        drop(b);
+        assert!(paths.iter().all(|p| !p.exists()));
+    }
+
+    #[test]
+    fn shared_pdf_cache_respects_revoked_grant() {
+        let h = tmp_home("doc-cache-grant");
+        let d = h.join("shared");
+        fs::create_dir_all(&d).unwrap();
+        let p = d.join("file.pdf");
+        fs::write(&p, "fixture").unwrap();
+        let settings = h.join(".config/discovery/ai.json");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let mut ai = crate::ai::Settings::default();
+        ai.folders = vec![d.display().to_string()];
+        ai.save(&settings).unwrap();
+        let stop = AtomicBool::new(false);
+        let cache = ExtractionCache::default();
+        let asked = p.display().to_string();
+        assert!(cache.read_with(&h, DocumentAccess::Shared(asked.clone()), &stop, |_, _, _| Ok(Arc::from("private text"))).is_ok());
+        ai.folders.clear();
+        ai.save(&settings).unwrap();
+        assert_eq!(cache.shared(&h, &asked, &stop), Err(ExtractError::Denied));
+        assert!(cache.validate(&h, &stop).is_err());
         let _ = fs::remove_dir_all(&h);
     }
 

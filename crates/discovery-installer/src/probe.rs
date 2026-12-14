@@ -7,7 +7,7 @@ use std::fmt;
 use std::fs;
 use std::process::Command;
 
-pub const MIN_DISK: u64 = 24_000_000_000;
+pub const MIN_DISK: u64 = discovery_core::hwreport::MIN_DISK;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Drive {
@@ -436,33 +436,8 @@ pub fn on_battery_at(dir: &std::path::Path) -> Option<bool> {
     }
 }
 
-/// Graphics cards from the kernel's device folders: (vendor id, device id) pairs.
-pub fn graphics_at(dir: &std::path::Path) -> Vec<(u32, u32)> {
-    let mut out = Vec::new();
-    let hex = |p: std::path::PathBuf| fs::read_to_string(p).ok().and_then(|t| u32::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok());
-    if let Ok(rd) = fs::read_dir(dir) {
-        for e in rd.flatten() {
-            let p = e.path();
-            // Display controllers have a class that starts with 0x03.
-            let class = hex(p.join("class")).unwrap_or(0);
-            if class >> 16 != 0x03 {
-                continue;
-            }
-            if let (Some(v), Some(d)) = (hex(p.join("vendor")), hex(p.join("device"))) {
-                out.push((v, d));
-            }
-        }
-    }
-    out.sort();
-    out.dedup();
-    out
-}
-
-/// NVIDIA's current driver supports the GTX 16 and RTX 20 series and newer,
-/// whose device numbers start at 0x1E00.
-pub fn nvidia_is_new(device: u32) -> bool {
-    device >= 0x1E00
-}
+// Shared with `discovery report` (build 5.100).
+pub use discovery_core::hwreport::{graphics_at, nvidia_is_new};
 
 pub fn hardware() -> Hardware {
     let controller = fs::read_to_string("/proc/bus/input/devices")

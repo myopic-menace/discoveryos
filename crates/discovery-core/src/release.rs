@@ -17,6 +17,10 @@ pub struct Build {
     pub date: String,
     #[serde(default)]
     pub changes: Vec<String>,
+    /// Notes from Arch's news (their links) that this build takes care of
+    /// itself, so an update is not held for them (news.rs).
+    #[serde(default)]
+    pub news: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -42,7 +46,7 @@ impl Release {
     pub fn parse(text: &str) -> Option<Release> {
         let mut r: Release = serde_json::from_str(text).ok()?;
         if r.history.is_empty() && !r.changes.is_empty() {
-            r.history.push(Build { version: r.version.clone(), date: String::new(), changes: std::mem::take(&mut r.changes) });
+            r.history.push(Build { version: r.version.clone(), date: String::new(), changes: std::mem::take(&mut r.changes), news: Vec::new() });
         }
         Some(r)
     }

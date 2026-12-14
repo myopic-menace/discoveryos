@@ -19,11 +19,13 @@ pub mod gpu;
 pub mod etcmerge;
 pub mod health;
 pub mod homesnap;
+pub mod hwreport;
 pub mod icons;
 pub mod keyboard;
 pub mod look;
 pub mod mouse;
 pub mod names;
+pub mod news;
 pub mod office;
 pub mod online;
 pub mod perms;
@@ -82,6 +84,7 @@ Updates:
   discovery update --latest      Use today's packages instead of waiting three days
   discovery update --date DATE   Use packages from one day, for example 2026-12-01
   discovery update --ask         Let the package manager ask its questions
+  discovery update --anyway      Update although Arch's news says a step by hand may be needed
   discovery update --cancel      Throw away an update that is waiting for a restart
   discovery update --add FILE    Also unpack a newer set of DiscoveryOS files
   discovery update --add FILE --files-only   The same, leaving the packages as they are
@@ -148,6 +151,7 @@ Extras:
   discovery drives               Other drives inside the computer; 'discovery drives open NAME' opens one at every startup
   discovery library              Your offline library (Kiwix files): editions, and newer ones on the way
   discovery library update       Look for newer editions now (they also come by themselves, over Wi-Fi)
+  discovery report               A plain summary of this computer's hardware, saved in Downloads/discovery-reports
   discovery about                The build of DiscoveryOS and what is new in it
   discovery about --all          What changed in every build
 ";

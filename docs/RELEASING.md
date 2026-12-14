@@ -25,6 +25,9 @@ One-time set-up of the secret, on the owner's computer (gh signed in):
    and update the guide, `data/guide.html` (`bash tools/make-guide-html.sh
    GUIDE.md RULES.json`, made from the private guide with the private rules
    file) and the roadmap, as for every build.
+   When this build takes care of a step that Arch's news asks for by hand
+   (`news.rs`), add that note's link to the entry's `"news"` list: computers
+   running or upgrading to the build are then not held by it.
 2. **Push to main.** A new version in `data/release.json` starts
    `Release build` by itself (it can also be started from the Actions tab).
 3. **Wait for `Release build`** (Actions tab, about 30 minutes). It tests,

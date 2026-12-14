@@ -228,6 +228,10 @@ pub enum Msg {
     Done(Page, Result<String, String>),
     Tool(usize),
     UpdCheck,
+    /// Update although Arch's news says a step by hand may be needed.
+    UpdAnyway,
+    /// Read that news in the browser.
+    UpdNews,
     Upd(UpdEv),
     UpdRestart,
     UpdRestarted(bool),
@@ -761,6 +765,11 @@ struct Updates {
     versions: Vec<Version>,
     /// The day the next weekly update is due, such as "Sunday".
     next_weekly: String,
+    /// Arch's news an update is waiting on: the headline and its link
+    /// (discovery_core::news). The page then offers "Update anyway".
+    held: Option<(String, String)>,
+    /// After two weeks of waiting, the reminder the page shows with it.
+    held_reminder: Option<String>,
 }
 
 /// "2026/12/03" or "2026-12-03" as "3 December".
@@ -811,6 +820,8 @@ impl Updates {
             packages,
             waiting: st.staged.as_deref().map(deploy::id_when),
             waiting_build: deploy::waiting_build(&l),
+            held: discovery_core::news::waiting(&l).into_iter().next().map(|i| (i.title, i.link)),
+            held_reminder: discovery_core::news::waiting_days(&l).and_then(discovery_core::news::reminder),
             versions,
             // Asked for in the background (next_weekly_day), so the window
             // never waits on another program to open or to come back.
@@ -838,6 +849,8 @@ struct UpdRun {
     said: Vec<String>,
     /// Why the last run did not finish.
     failed: Option<String>,
+    /// "Update anyway": past a note in Arch's news (discovery update --anyway).
+    anyway: bool,
 }
 
 impl UpdRun {
@@ -897,7 +910,7 @@ fn strip_ansi(s: &str) -> String {
 }
 
 /// Runs the update with administrator rights and passes on what it says.
-fn run_update(tx: mpsc::UnboundedSender<UpdEv>) {
+fn run_update(tx: mpsc::UnboundedSender<UpdEv>, anyway: bool) {
     let mut cmd = if util::have("pkexec") {
         let mut c = Command::new("pkexec");
         c.arg(DISCOVERY);
@@ -905,7 +918,7 @@ fn run_update(tx: mpsc::UnboundedSender<UpdEv>) {
     } else {
         Command::new(DISCOVERY)
     };
-    cmd.args(["update", "--progress-lines"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(["update", "--progress-lines"]).args(anyway.then_some("--anyway")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -1777,6 +1790,18 @@ impl Welcome {
                 self.start_update();
                 return self.check_online();
             }
+            Msg::UpdAnyway => {
+                self.page = Page::Updates;
+                if !self.upd.running {
+                    self.start_update();
+                    self.upd.anyway = true;
+                }
+            }
+            Msg::UpdNews => {
+                if let Some((_, link)) = self.updates.held.as_ref().filter(|(_, link)| link.starts_with("https://")) {
+                    spawn("xdg-open", &[link]);
+                }
+            }
             Msg::OnlineChecked(l) => self.online = l,
             Msg::NextWeekly(day) => self.updates.next_weekly = day,
             Msg::Firmware => {
@@ -2002,7 +2027,8 @@ impl Welcome {
                     0 => {
                         self.upd.failed = None;
                         let said = self.upd.said.iter().rev().find(|l| l.starts_with("The system is up to date") || l.starts_with("Update ready")).cloned();
-                        if let Some(s) = said {
+                        // An update that waits on Arch's news says so on the page itself.
+                        if let Some(s) = said.filter(|_| self.updates.held.is_none()) {
                             self.note = Some((Page::Updates, s, true));
                         }
                     }
@@ -2596,11 +2622,12 @@ impl Welcome {
             ));
         }
         if self.upd.running {
+            let anyway = self.upd.anyway;
             subs.push(Subscription::run_with_id(
                 ("update", self.upd.run),
                 iced::stream::channel(64, move |mut out| async move {
                     let (tx, mut rx) = mpsc::unbounded::<UpdEv>();
-                    std::thread::spawn(move || run_update(tx));
+                    std::thread::spawn(move || run_update(tx, anyway));
                     while let Some(ev) = rx.next().await {
                         let _ = out.send(Msg::Upd(ev)).await;
                     }
@@ -2854,6 +2881,8 @@ impl Welcome {
             None if self.upd.running => ("Preparing an update\u{2026}".to_string(), AQUA),
             // Not "Up to date" right after an update that did not finish.
             None if self.upd.failed.is_some() => ("The last update did not finish".to_string(), AMBER),
+            None if u.held_reminder.is_some() => ("An update is still waiting for your OK".to_string(), AMBER),
+            None if u.held.is_some() => ("An update is waiting for your OK".to_string(), AMBER),
             None => (format!("Up to date \u{00b7} build {}", self.release.version), MUTED),
         };
         let history = if self.file_history { ("A copy every hour, kept a week".to_string(), MUTED) } else { ("Not keeping copies right now".to_string(), AMBER) };
@@ -2916,7 +2945,18 @@ impl Welcome {
         } else {
             format!("The next update prepares itself on {}.", u.next_weekly)
         };
+        // Arch's news says the next update may need a step by hand: it waits
+        // for the person's word (discovery_core::news).
+        let held = u.held.as_ref().filter(|_| st == UpdState::UpToDate);
         let (head, about): (String, String) = match st {
+            UpdState::UpToDate if held.is_some() => (
+                "An update is waiting for your OK".into(),
+                format!(
+                    "Arch Linux, where the packages come from, says it may need a step done by hand: \u{201c}{}\u{201d}. Nothing has changed.{} If you update anyway and the new version has trouble starting, the computer goes back to this one by itself.",
+                    held.map(|h| h.0.as_str()).unwrap_or_default(),
+                    u.held_reminder.as_deref().map(|r| format!(" {r}")).unwrap_or_default()
+                ),
+            ),
             UpdState::UpToDate => (
                 "You're up to date".into(),
                 format!("DiscoveryOS build {ver}{}. {when_next}", if u.packages.is_empty() { String::new() } else { format!(", packages from {}", u.packages) }),
@@ -2963,6 +3003,13 @@ impl Welcome {
             side = side.push(steps);
         }
         let buttons: Element<'_, Msg> = match st {
+            UpdState::UpToDate if held.is_some() => {
+                let mut r = Row::new().spacing(10).push(btn("Update anyway", free.then_some(Msg::UpdAnyway)));
+                if held.map(|h| h.1.starts_with("https://")).unwrap_or(false) {
+                    r = r.push(btn_q("Read the news", Some(Msg::UpdNews)));
+                }
+                r.push(btn_q("Check again", free.then_some(Msg::UpdCheck))).wrap().into()
+            }
             UpdState::UpToDate => btn("Check for updates", free.then_some(Msg::UpdCheck)).into(),
             UpdState::Checking => btn("Checking\u{2026}", None).into(),
             UpdState::Preparing => small("You can keep working, and close this window: it finishes first.").into(),
@@ -4673,6 +4720,27 @@ mod tests {
         let _ = w.update(Msg::UpdCheck);
         let _ = w.update(Msg::Upd(UpdEv::End(1, "the startup image could not be built. Nothing was changed.".into())));
         assert_eq!(w.upd.failed.as_deref(), Some("The startup image could not be built."), "the page says Nothing was changed once");
+    }
+
+    #[test]
+    fn an_update_held_by_arch_news_offers_update_anyway() {
+        let mut w = blank();
+        w.tour = None;
+        w.updates.held = Some(("linux-firmware >= 20250613.12fe085f-5 upgrade requires manual intervention".into(), "https://archlinux.org/news/x/".into()));
+        assert_eq!(w.upd_state(), UpdState::UpToDate);
+        // A check by hand never passes --anyway; the button does, for that run only.
+        let _ = w.update(Msg::UpdCheck);
+        assert!(w.upd.running && !w.upd.anyway);
+        let _ = w.update(Msg::UpdAnyway);
+        assert!(!w.upd.anyway, "a run already under way is left as it is");
+        let _ = w.update(Msg::Upd(UpdEv::Line("Newer packages are waiting for your OK.".into())));
+        let _ = w.update(Msg::Upd(UpdEv::End(0, String::new())));
+        let _ = w.update(Msg::UpdAnyway);
+        assert_eq!(w.page, Page::Updates);
+        assert!(w.upd.running && w.upd.anyway);
+        let _ = w.update(Msg::Upd(UpdEv::End(0, String::new())));
+        let _ = w.update(Msg::UpdCheck);
+        assert!(!w.upd.anyway);
     }
 
     #[test]

@@ -218,6 +218,7 @@ fn run(args: &[String]) -> Result<u8> {
         "ai" => ai_cmd(args, rest),
         "ask" => ask_cmd(rest),
         "bug" => bug_cmd(rest),
+        "report" | "hardware" => report_cmd(rest),
         "dictate" => dictate(),
         "mouse" => mouse_cmd(args, rest),
         "icons" => {
@@ -523,7 +524,7 @@ const COMMANDS: &[&str] = &[
     "status", "update", "back", "undo", "history", "restore", "apps", "backup", "space", "doctor", "fix", "upgrade", "recovery", "failed-update", "read-only", "apparmor", "boxes",
     "hotspot-updates", "weekly-updates", "pin", "unpin", "cleanup", "added", "reset", "firmware", "secureboot", "pin-unlock", "fingerprint", "sign-in-once", "scheduler", "power-saver",
     "adaptive-refresh", "unlock-screen", "icons", "zen-menu", "ask", "bug", "ai", "dictate", "android", "mouse", "windows", "power", "deck-steam", "drives", "permissions", "about", "changelog",
-    "version", "help", "animations", "sky", "orbit", "moon", "library",
+    "version", "help", "animations", "sky", "orbit", "moon", "library", "report",
 ];
 
 /// How many single-letter changes turn one word into the other.
@@ -580,6 +581,8 @@ mod command_words {
         // The only command a word begins.
         assert_eq!(closest_command("doc"), Some("doctor"));
         assert_eq!(closest_command("andr"), Some("android"));
+        assert_eq!(closest_command("reprot"), Some("report"));
+        assert_eq!(closest_command("rep"), Some("report"));
         // Nothing close, or more than one equally close: no guess.
         assert_eq!(closest_command("install"), None);
         assert_eq!(closest_command("xyzzy"), None);
@@ -871,6 +874,16 @@ fn status(l: &Layout) -> Result<u8> {
     println!();
     if st.staged.is_some() {
         println!("An update is ready. Restart the computer to start using it.");
+    } else if let Some(i) = discovery_core::news::waiting(l).first() {
+        // Arch's news asks for a step by hand (news.rs).
+        println!("Newer packages are waiting for your OK, because of news from Arch Linux: {}", i.title);
+        if !i.link.is_empty() {
+            println!("  {}", i.link);
+        }
+        if let Some(r) = discovery_core::news::waiting_days(l).and_then(discovery_core::news::reminder) {
+            println!("{r}");
+        }
+        println!("To update anyway: sudo discovery update --anyway");
     } else if let Some(c) = &st.chosen {
         if !versions.iter().any(|v| v.running && &v.id == c) {
             println!("At the next restart the computer goes back to the version from {}.", deploy::id_when(c));
@@ -893,7 +906,7 @@ fn status(l: &Layout) -> Result<u8> {
 // ------------------------------------------------------------------ update
 
 fn update(l: &Layout, rest: &[String]) -> Result<u8> {
-    let mut o = UpdateOpts { date: DateChoice::Delayed, interactive: false, force: false, overlay: None, files_only: false };
+    let mut o = UpdateOpts { date: DateChoice::Delayed, interactive: false, force: false, overlay: None, files_only: false, anyway: false };
     let mut cancel = false;
     let mut background = false;
     let mut lines = false;
@@ -905,6 +918,9 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
             // With --add, when the package archive does not answer (upgrade.sh).
             "--files-only" => o.files_only = true,
             "--force" => o.force = true,
+            // Past a note in Arch's news that an update needs a step by hand
+            // (news.rs). Ground Control's "Update anyway" passes it too.
+            "--anyway" => o.anyway = true,
             "--cancel" => cancel = true,
             "--background" => background = true,
             // Ground Control reads the progress from these lines.
@@ -956,6 +972,8 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
         return Ok(0);
     }
     if background {
+        // The weekly run never goes past Arch's news by itself, whatever it was handed.
+        o.anyway = false;
         // The weekly run: quiet, and only when it will not cost battery or mobile data.
         if let Some(why) = policy::background_blocker(Path::new("/")) {
             util::log(&format!("background update skipped: {why}"));
@@ -1035,6 +1053,17 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
     };
     if background {
         let _ = std::fs::remove_file(&retried);
+        // Arch's news asks for a step by hand: the weekly update never goes
+        // past that by itself. It waits; the desktop notice (discovery
+        // notify) and Ground Control's Updates page say so, and it looks
+        // again next week. Not answer 75: three hours change nothing here.
+        if let Staged::Held { news, .. } = &result {
+            let titles = news.iter().map(|i| i.title.as_str()).collect::<Vec<_>>().join("; ");
+            util::log(&format!("background update waiting: Arch's news says a step by hand may be needed ({titles})"));
+            println!("Waiting: Arch's news says this update may need a step by hand ({titles}).");
+            println!("Ground Control's Updates page shows it and can update anyway.");
+            return Ok(0);
+        }
     }
 
     // Apps from Flathub are separate from the system and update right away.
@@ -1069,9 +1098,39 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
             flair::shine(&format!("\nUpdate ready: packages from {} replace those from {}.", day_words(to), day_words(from)));
             println!("Restart the computer to start using it. Until then nothing has changed.");
             println!("If the new version has trouble starting, the computer returns to this one by itself.");
+            // An upgrade that left the packages where they were (news.rs).
+            let held = discovery_core::news::waiting(l);
+            if o.overlay.is_some() && !held.is_empty() {
+                println!("\nThe packages stay as they are for now, because of news from Arch Linux:");
+                print_news(&held);
+                println!("After restarting, 'sudo discovery update --anyway' (or Ground Control's Updates page) brings them.");
+            }
+        }
+        Staged::Held { news, .. } => {
+            flair::shine("\nNewer packages are waiting for your OK.");
+            println!("Arch Linux, where DiscoveryOS's packages come from, says this update may need a step done by hand:");
+            print_news(&news);
+            println!("Nothing was changed, and the computer keeps working as it is.");
+            println!("To update anyway: sudo discovery update --anyway");
+            println!("If the new version has trouble starting, the computer returns to this one by itself.");
         }
     }
     Ok(0)
+}
+
+/// Notes from Arch's news, each with its day and where to read it.
+fn print_news(news: &[discovery_core::news::Item]) {
+    println!();
+    for i in news {
+        match i.published() {
+            Some(d) => println!("  {} ({})", i.title, day_words(d)),
+            None => println!("  {}", i.title),
+        }
+        if !i.link.is_empty() {
+            println!("  {}", i.link);
+        }
+        println!();
+    }
 }
 
 /// What 'flatpak remote-ls --updates --columns=name,ref' lists, in plain
@@ -3100,15 +3159,32 @@ fn note_once(key: &str, title: &str, body: &str) {
     }
 }
 
+/// A short name for a longer text, for the markers of notices already shown.
+fn marker_hash(text: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in text.bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
 /// A short name for one set of apps to set up, so a later batch gets its own notices.
 fn batch_key(l: &Layout) -> String {
     let mut ids: Vec<String> = Queue::load(&setup::queue_file(l)).map(|q| q.jobs.into_iter().map(|j| j.id).collect()).unwrap_or_default();
     ids.sort();
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in ids.join(" ").bytes() {
-        h = (h ^ b as u64).wrapping_mul(0x100000001b3);
-    }
-    format!("{h:016x}")
+    marker_hash(&ids.join(" "))
+}
+
+/// The desktop notice for an update that waits on a note in Arch's news.
+fn news_notice(i: &discovery_core::news::Item) -> (String, String) {
+    let link = if i.link.is_empty() { String::new() } else { format!(" {}", i.link) };
+    (
+        "An update is waiting for your OK".to_string(),
+        format!(
+            "Arch Linux says it may need a step done by hand: \u{201c}{}\u{201d}.{link} Nothing has changed. Ground Control \u{203a} Updates can update anyway.",
+            i.title
+        ),
+    )
 }
 
 /// Runs in the desktop session: tells the person about app set-up and updates.
@@ -3180,6 +3256,22 @@ fn notify(l: &Layout) -> Result<u8> {
             let opened = std::process::Command::new("discovery-installer").arg("--welcome").spawn().is_ok();
             if opened {
                 set_marker(&format!("rollback-open-{}", r.failed));
+            }
+        }
+    }
+    // An update that waits because Arch's news says a step by hand may be
+    // needed (news.rs): said once for each note, with where to read it.
+    if st.staged.is_none() {
+        if let Some(i) = discovery_core::news::waiting(l).first() {
+            let (title, body) = news_notice(i);
+            let key = marker_hash(if i.link.is_empty() { &i.title } else { &i.link });
+            note_once(&format!("news-{key}"), &title, &body);
+            // A held update never goes ahead by itself: after two weeks, a
+            // reminder every two weeks instead (news.rs).
+            if let Some(days) = discovery_core::news::waiting_days(l) {
+                if let Some(r) = discovery_core::news::reminder(days) {
+                    note_once(&format!("news-{key}-wait-{}", days / 14), "An update is still waiting for your OK", &format!("{r} Ground Control \u{203a} Updates has the news and an Update anyway button."));
+                }
             }
         }
     }
@@ -3270,16 +3362,11 @@ fn doctor(l: &Layout, rest: &[String]) -> Result<u8> {
         return Ok(0);
     }
     println!("DiscoveryOS check\n");
-    let (green, yellow, red, off) = if flair::colour(1) { ("\x1b[32m", "\x1b[33m", "\x1b[31m", "\x1b[0m") } else { ("", "", "", "") };
+    let colour = flair::colour(1);
     // Read out like a pre-flight list: one line after another, quickly.
     let roll = flair::motion(1);
     for c in &report.checks {
-        let mark = match c.level {
-            Level::Good => format!("{green}ok  {off}"),
-            Level::Note => format!("{yellow}note{off}"),
-            Level::Problem => format!("{red}FIX {off}"),
-        };
-        println!("  {mark} {}", c.title);
+        println!("  {} {}", health::mark(c.level, colour), c.title);
         if c.level != Level::Good && !c.detail.is_empty() {
             println!("       {}", c.detail);
         }
@@ -3391,6 +3478,11 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
             Some(s) => Check::good(format!("AppArmor guards {} network service(s) and watches {} other programs", s.enforce, s.complain)),
             None => Check::note("AppArmor is installed but not on yet", "It turns on with the next update, in a new version the computer can go back from. 'sudo discovery update' does it now."),
         });
+    }
+
+    // The kernel safety settings (build 3, A3; checked since 5.100).
+    if let Some(conf) = util::read_opt(Path::new(health::SYSCTL_FILE)) {
+        out.push(health::sysctl_check(&health::sysctl_differences(&conf, &health::sysctl_now)));
     }
 
     // Starting up.
@@ -5383,6 +5475,45 @@ fn ask_cmd(rest: &[String]) -> Result<u8> {
 }
 
 /// `discovery bug`: only there when an AI is set up (Claude key or Local AI with a model).
+/// `discovery report`: a plain summary of this computer's hardware, shown
+/// and saved in Downloads/discovery-reports (build 5.100). Needs no password,
+/// and works on the USB stick before installing. `--open` also opens the
+/// saved file (the installer's Welcome screen uses it).
+fn report_cmd(rest: &[String]) -> Result<u8> {
+    let mut open = false;
+    for a in rest {
+        match a.as_str() {
+            "--open" => open = true,
+            "-h" | "--help" => {
+                println!("discovery report          A plain summary of this computer's hardware, saved in Downloads/discovery-reports");
+                println!("discovery report --open   The same, and open the saved file");
+                return Ok(0);
+            }
+            other => bail!("'{other}' is not a choice here. Use: discovery report (or --open)"),
+        }
+    }
+    // With sudo, HOME is root's own: the report is for the person who asked,
+    // in their Downloads (hwreport saves it there with their rights).
+    let behind = calling_user().filter(|_| util::is_root());
+    let theirs = behind.and_then(|u| util::run_ok(&["getent", "passwd", &u]).ok()).and_then(|e| e.trim().split(':').nth(5).filter(|h| h.starts_with('/')).map(PathBuf::from));
+    let home = match theirs {
+        Some(h) => h,
+        None => home_dir()?,
+    };
+    if flair::is_tty(2) {
+        eprintln!("{}Looking at this computer\u{2026}{}", if flair::colour(2) { "\x1b[2m" } else { "" }, if flair::colour(2) { "\x1b[0m" } else { "" });
+    }
+    let made = discovery_core::hwreport::make(&home)?;
+    println!("{}", if flair::colour(1) { &made.coloured } else { &made.text });
+    println!("Saved in {}", made.path.display());
+    println!("Nothing personal is in it (names, serial numbers and addresses are left out), so it can be sent when asking for help.");
+    // Never a desktop app started as root.
+    if open && !util::is_root() {
+        let _ = std::process::Command::new("xdg-open").arg(&made.path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    }
+    Ok(0)
+}
+
 fn bug_cmd(rest: &[String]) -> Result<u8> {
     use discovery_core::bug;
     let home = home_dir()?;

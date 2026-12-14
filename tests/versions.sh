@@ -371,5 +371,35 @@ echo "damaged" > "$LD/extra.db"; sleep 1
 check "a list that does not match its checksum is not used: the package manager fetches as before" 'DISCOVERY_LISTS="file://$T/lists" "$BIN" update --latest --force > "$T/out20b" 2>&1 && L=$(staged) && [ "$(tail -n1 "$T/top/@sys/$L/usr/lib/list-source")" = refreshed ] && [ "$(cat "$T/top/@sys/$L/usr/lib/discovery/pacman/sync/extra.db")" = "old extra" ]'
 "$BIN" update --cancel > /dev/null
 
+echo "21. Arch's news says an update needs a step by hand"
+# The running version is two days behind what an update would bring, and
+# Arch's news (a file here) has a note from the day between.
+date -u -d "@$((TODAY - 5 * 86400))" +%Y/%m/%d > "$RUNNING/etc/discovery/pin"
+cat > "$T/news.xml" <<NEWS
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel><title>Arch Linux: Recent news updates</title><link>https://archlinux.org/news/</link>
+<item><title>discovery-test-firmware &gt;= 1.2-3 upgrade requires manual intervention</title><link>https://archlinux.org/news/discovery-test-firmware/</link><description>&lt;p&gt;Remove it first.&lt;/p&gt;</description><pubDate>$(date -u -R -d "@$((TODAY - 4 * 86400))")</pubDate></item>
+</channel></rss>
+NEWS
+export DISCOVERY_NEWS_URL="file://$T/news.xml"
+news() { python3 -c "import json;print(len(json.load(open('$T/state/news.json')).get('$1') or []))" 2>/dev/null || echo 0; }
+sleep 1
+check "the update waits, and says how to go ahead" '"$BIN" update > "$T/out21" 2>&1 && [ -z "$(staged)" ] && grep -q "discovery-test-firmware >= 1.2-3 upgrade requires manual intervention" "$T/out21" && grep -q "https://archlinux.org/news/discovery-test-firmware/" "$T/out21" && grep -q "discovery update --anyway" "$T/out21"'
+check "what it waits on is recorded for the notice and Ground Control" '[ "$(news held)" = 1 ] && [ "$(news passed)" = 0 ]'
+sleep 1
+check "a newer DiscoveryOS build still comes, with the packages left as they are" '"$BIN" update --add "$T/ov.tar" > "$T/out21b" 2>&1 && F=$(staged) && [ -n "$F" ] && grep -q 99.2 "$T/top/@sys/$F/usr/share/discovery/release.json" && cmp -s "$RUNNING/etc/discovery/pin" "$T/top/@sys/$F/etc/discovery/pin" && grep -q "update --anyway" "$T/out21b"'
+"$BIN" update --cancel > /dev/null
+sleep 1
+check "a feed that cannot be read holds what was found before" 'DISCOVERY_NEWS_URL="file://$T/no-news.xml" "$BIN" update > "$T/out21c" 2>&1 && [ -z "$(staged)" ]'
+check "--anyway goes ahead and settles the note" '"$BIN" update --anyway > "$T/out21d" 2>&1 && F=$(staged) && [ -n "$F" ] && [ "$(cat "$T/top/@sys/$F/etc/discovery/pin")" = "$PIN_NEW" ] && [ "$(news held)" = 0 ] && [ "$(news passed)" = 1 ]'
+"$BIN" update --cancel > /dev/null
+sleep 1
+check "from then on the same note holds nothing" '"$BIN" update > "$T/out21e" 2>&1 && [ -n "$(staged)" ]'
+"$BIN" update --cancel > /dev/null
+: > "$T/state/news.json"; sleep 1
+check "without a readable feed and nothing found before, updating is as ever" 'DISCOVERY_NEWS_URL="file://$T/no-news.xml" "$BIN" update > "$T/out21f" 2>&1 && [ -n "$(staged)" ]'
+"$BIN" update --cancel > /dev/null
+unset DISCOVERY_NEWS_URL
+
 echo
 echo "All $pass checks passed."

@@ -95,6 +95,60 @@ pub fn room_check(free: u64, total: u64) -> Check {
     }
 }
 
+/// The mark in front of a line, as `discovery doctor` prints it: green ok,
+/// amber note, red FIX. `colour` adds the terminal's colours.
+pub fn mark(level: Level, colour: bool) -> String {
+    let (green, yellow, red, off) = if colour { ("\x1b[32m", "\x1b[33m", "\x1b[31m", "\x1b[0m") } else { ("", "", "", "") };
+    match level {
+        Level::Good => format!("{green}ok  {off}"),
+        Level::Note => format!("{yellow}note{off}"),
+        Level::Problem => format!("{red}FIX {off}"),
+    }
+}
+
+/// The kernel safety settings DiscoveryOS ships (build 3; A3).
+pub const SYSCTL_FILE: &str = "/etc/sysctl.d/50-discovery.conf";
+
+/// Settings in a sysctl.d file that the running kernel has otherwise:
+/// (name, wanted, now). `now` reads a setting by its name and gives None
+/// for one this kernel does not have (yama, for instance), which is skipped.
+pub fn sysctl_differences(conf: &str, now: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for line in conf.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        // A leading "-" means: ignore it when it cannot be set.
+        let Some((k, v)) = line.trim_start_matches('-').split_once('=') else { continue };
+        let (k, v) = (k.trim(), v.split_whitespace().collect::<Vec<_>>().join(" "));
+        if let Some(n) = now(k) {
+            let n = n.split_whitespace().collect::<Vec<_>>().join(" ");
+            if n != v {
+                out.push((k.to_string(), v, n));
+            }
+        }
+    }
+    out
+}
+
+/// The running value of a kernel setting, from /proc/sys.
+pub fn sysctl_now(name: &str) -> Option<String> {
+    util::read_opt(&std::path::Path::new("/proc/sys").join(name.replace('.', "/"))).map(|s| s.trim().to_string())
+}
+
+/// The doctor's line about them.
+pub fn sysctl_check(differences: &[(String, String, String)]) -> Check {
+    if differences.is_empty() {
+        return Check::good("Kernel safety settings are in place (kernel addresses and filter programs kept from ordinary programs)");
+    }
+    let list = differences.iter().map(|(k, want, now)| format!("{k} is {now}, not {want}")).collect::<Vec<_>>().join("; ");
+    Check::note(
+        if differences.len() == 1 { "1 kernel safety setting differs from DiscoveryOS's".to_string() } else { format!("{} kernel safety settings differ from DiscoveryOS's", differences.len()) },
+        format!("{list}. Restarting puts them back, unless a settings file of your own in /etc/sysctl.d changes them."),
+    )
+}
+
 /// Room an update needs on the system drive before it starts.
 pub const UPDATE_ROOM: u64 = 5 << 30;
 
@@ -490,5 +544,39 @@ mod tests {
         assert!(!sleep_firmware_old("Framework", "Laptop 13 (AMD Ryzen 7040Series)", "03.02"));
         assert!(!sleep_firmware_old("LENOVO", p, "03.02"));
         assert!(!sleep_firmware_old("Framework", p, "unknown"));
+    }
+
+    #[test]
+    fn kernel_safety_settings() {
+        let conf = "# comment\nkernel.kptr_restrict = 2\nkernel.unprivileged_bpf_disabled = 1\n-kernel.yama.ptrace_scope = 1\nnet.ipv4.conf.all.rp_filter=2\n\n";
+        let all_set = |k: &str| match k {
+            "kernel.kptr_restrict" => Some("2".to_string()),
+            "kernel.unprivileged_bpf_disabled" => Some("1\n".to_string()),
+            "net.ipv4.conf.all.rp_filter" => Some("2".to_string()),
+            _ => None,
+        };
+        assert!(sysctl_differences(conf, &all_set).is_empty());
+        assert_eq!(sysctl_check(&[]).level, Level::Good);
+        // The kernel's own default (2) where the file says 1: it was not applied.
+        let arch_default = |k: &str| if k == "kernel.unprivileged_bpf_disabled" { Some("2".to_string()) } else { all_set(k) };
+        let d = sysctl_differences(conf, &arch_default);
+        assert_eq!(d, vec![("kernel.unprivileged_bpf_disabled".to_string(), "1".to_string(), "2".to_string())]);
+        let c = sysctl_check(&d);
+        assert_eq!(c.level, Level::Note);
+        assert!(c.title.starts_with("1 kernel safety setting") && c.detail.starts_with("kernel.unprivileged_bpf_disabled is 2, not 1."), "{c:?}");
+        assert_eq!((mark(Level::Good, false), mark(Level::Problem, true)), ("ok  ".to_string(), "\x1b[31mFIX \x1b[0m".to_string()));
+    }
+
+    #[test]
+    fn the_shipped_hardening_keeps_unprivileged_bpf_off() {
+        // Build 3 (A3): only administrators may load kernel filter programs.
+        // 1, not the kernel's default 2: it cannot be switched back on
+        // without a restart. Nothing DiscoveryOS ships needs it (see the file).
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../iso/airootfs/etc/sysctl.d/50-discovery.conf");
+        let Ok(conf) = std::fs::read_to_string(file) else { return };
+        let wanted = |k: &str| conf.lines().find_map(|l| l.split_once('=').filter(|(a, _)| a.trim() == k).map(|(_, v)| v.trim().to_string()));
+        assert_eq!(wanted("kernel.unprivileged_bpf_disabled").as_deref(), Some("1"));
+        assert_eq!(wanted("net.core.bpf_jit_harden").as_deref(), Some("2"));
+        assert_eq!(wanted("kernel.kptr_restrict").as_deref(), Some("2"));
     }
 }

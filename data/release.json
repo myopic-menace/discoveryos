@@ -1,6 +1,22 @@
 {
-  "version": "5.99",
+  "version": "5.100",
   "history": [
+    {
+      "version": "5.100",
+      "date": "2026-12-14",
+      "changes": [
+        "Before an update, DiscoveryOS now reads Arch's news. When Arch says an update needs a step done by hand, the update waits for your OK instead of preparing itself: you get the headline, a link, and an Update anyway button in Ground Control",
+        "Saying Update anyway once settles that note for good. Notes about programs you do not have never hold anything, and when the news cannot be read, updates carry on as before",
+        "A held update never goes ahead by itself, however long it waits: after two weeks Ground Control and a notice remind you that it is still waiting, and why",
+        "When a new DiscoveryOS build says it already takes care of one of Arch's notes, installing it counts as your OK for that note, so you are never asked about something already dealt with",
+        "New: discovery report gives a plain summary of this computer's hardware, with what works and what may need attention, saved in Downloads/discovery-reports with names and serial numbers left out. On the USB stick, the Welcome screen's Hardware report link says whether DiscoveryOS will run well before you install",
+        "The health check now confirms the kernel's safety settings are in force",
+        "Local AI reads each PDF, Word, Excel or PowerPoint file once per answer instead of again at every step, within firm limits on size and time, and says plainly when a document is locked, empty, too big or no longer shared",
+        "Local AI uses less memory: the chat list reads only titles and dates, and big files it made are never read whole",
+        "Turning off Web search in Local AI takes effect right away and no longer reloads the chat list",
+        "A few spots that could crash on accented or non-Latin text are fixed, and offline library lookups refuse a cut-off answer instead of quoting half an article"
+      ]
+    },
     {
       "version": "5.99",
       "date": "2026-12-14",
