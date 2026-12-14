@@ -898,7 +898,7 @@ fn ask_kiwix_from(path_and_query: &str, hops: u8) -> std::result::Result<String,
     write!(s, "GET {path_and_query} HTTP/1.0\r\nHost: 127.0.0.1:{KIWIX_PORT}\r\nAccept-Encoding: identity\r\n\r\n").map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
     s.read_to_end(&mut raw).map_err(|e| e.to_string())?;
-    let (status, location, body) = split_answer(&raw);
+    let (status, location, body) = split_answer(&raw)?;
     match status {
         200 => Ok(body),
         301 | 302 | 303 | 307 | 308 => {
@@ -918,12 +918,10 @@ fn ask_kiwix_from(path_and_query: &str, hops: u8) -> std::result::Result<String,
 /// An HTTP answer as (status, where it points, body). The body is put
 /// together as bytes first: a letter of several bytes can sit across two
 /// chunks, and the status counts whether the answer came in chunks or not.
-fn split_answer(raw: &[u8]) -> (u16, String, String) {
-    let at = raw.windows(4).position(|w| w == b"\r\n\r\n");
-    let (head, body) = match at {
-        Some(i) => (&raw[..i], &raw[i + 4..]),
-        None => (raw, &raw[raw.len()..]),
-    };
+fn split_answer(raw: &[u8]) -> std::result::Result<(u16, String, String), &'static str> {
+    const INCOMPLETE: &str = "The offline library returned an incomplete response.";
+    let at = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or(INCOMPLETE)?;
+    let (head, body) = (&raw[..at], &raw[at + 4..]);
     let head = String::from_utf8_lossy(head).to_string();
     let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
     let field = |name: &str| {
@@ -933,28 +931,47 @@ fn split_answer(raw: &[u8]) -> (u16, String, String) {
         })
     };
     let chunked = field("transfer-encoding").map_or(false, |v| v.to_ascii_lowercase().contains("chunked"));
-    let body = if chunked { unchunk(body) } else { body.to_vec() };
-    (status, field("location").unwrap_or_default(), String::from_utf8_lossy(&body).to_string())
+    let body = if chunked { unchunk(body).ok_or(INCOMPLETE)? } else { body.to_vec() };
+    Ok((status, field("location").unwrap_or_default(), String::from_utf8_lossy(&body).to_string()))
 }
 
-fn unchunk(body: &[u8]) -> Vec<u8> {
+/// Decode only complete chunked bodies. Chunk lengths count bytes, not chars.
+fn unchunk(mut rest: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    let mut rest = body;
-    while let Some(i) = rest.windows(2).position(|w| w == b"\r\n") {
-        let size = String::from_utf8_lossy(&rest[..i]);
+    loop {
+        let i = rest.windows(2).position(|w| w == b"\r\n")?;
         // "1a;name=value": only the number counts.
-        let n = usize::from_str_radix(size.split(';').next().unwrap_or("").trim(), 16).unwrap_or(0);
-        let after = &rest[i + 2..];
-        if n == 0 || after.len() < n {
-            break;
+        let size = std::str::from_utf8(rest[..i].split(|&b| b == b';').next()?).ok()?;
+        let size = size.trim_end_matches(|c| c == ' ' || c == '\t');
+        if size.is_empty() || !size.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
         }
-        out.extend_from_slice(&after[..n]);
-        rest = &after[n..];
-        if rest.starts_with(b"\r\n") {
-            rest = &rest[2..];
+        let n = usize::from_str_radix(size, 16).ok()?;
+        rest = &rest[i + 2..];
+        if n == 0 {
+            // The last chunk is followed by optional trailer fields and a
+            // mandatory empty line. Do not accept EOF as that empty line.
+            loop {
+                let i = rest.windows(2).position(|w| w == b"\r\n")?;
+                let line = &rest[..i];
+                rest = &rest[i + 2..];
+                if line.is_empty() {
+                    return rest.is_empty().then_some(out);
+                }
+                let colon = line.iter().position(|&b| b == b':')?;
+                let (name, value) = (&line[..colon], &line[colon + 1..]);
+                if name.is_empty()
+                    || !name.iter().all(|&b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_|~\x60".contains(&b))
+                    || value.iter().any(|&b| (b < 32 && b != b'\t') || b == 127)
+                {
+                    return None;
+                }
+            }
         }
+        let chunk = rest.get(..n)?;
+        rest = rest.get(n..)?.strip_prefix(b"\r\n")?;
+        out.extend_from_slice(chunk);
     }
-    out
 }
 
 fn query_escape(s: &str) -> String {
@@ -1546,7 +1563,7 @@ mod tests {
         assert!(o["paths"]["/look_up"]["post"]["summary"].as_str().unwrap().contains("Wikipedia, iFixit"));
         assert_eq!(connection("t")["info"]["id"], TOOL_ID);
         assert_eq!(query_escape("moon landing & co"), "moon+landing+%26+co");
-        assert_eq!(unchunk(b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"), b"hello world");
+        assert_eq!(unchunk(b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n").unwrap(), b"hello world");
     }
 
     /// 5.78: a letter cut in two by a chunk, a chunked "not found", and
@@ -1559,11 +1576,61 @@ mod tests {
         raw.extend_from_slice(b"\r\n1\r\n");
         raw.extend_from_slice(&e[1..]);
         raw.extend_from_slice(b"\r\n0\r\n\r\n");
-        assert_eq!(split_answer(&raw), (200, String::new(), "caf\u{e9}".to_string()));
-        let (status, _, _) = split_answer(b"HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nnope!\r\n0\r\n\r\n");
+        assert_eq!(split_answer(&raw).unwrap(), (200, String::new(), "caf\u{e9}".to_string()));
+        let (status, _, _) = split_answer(b"HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nnope!\r\n0\r\n\r\n").unwrap();
         assert_eq!(status, 404);
-        let (status, loc, _) = split_answer(b"HTTP/1.1 302 Found\r\nLOCATION: /content/a/B\r\n\r\n");
+        let (status, loc, _) = split_answer(b"HTTP/1.1 302 Found\r\nLOCATION: /content/a/B\r\n\r\n").unwrap();
         assert_eq!((status, loc.as_str()), (302, "/content/a/B"));
+    }
+
+    #[test]
+    fn chunked_answers_reject_incomplete_or_invalid_framing() {
+        let bad: &[&[u8]] = &[
+            b"",
+            b"5\r\nhi",
+            b"2\r\nhi0\r\n\r\n",
+            b"2\r\nhi\r\n",
+            b"2\r\nhi\r\n0\r\n",
+            b"2\r\nhi\r\n0\r\nX-Test: yes\r\n",
+            b"2\r\nhi\r\n0\r\nnot a trailer\r\n\r\n",
+            b"2\r\nhi\r\n0\r\nBad Name: yes\r\n\r\n",
+            b"2\r\nhi\r\n0\r\nX-Test: bad\nvalue\r\n\r\n",
+            b"2\r\nhi\r\n0\r\n\r\nextra",
+            b"2\r\nhi\r\nz\r\n\r\n",
+            b"+2\r\nhi\r\n0\r\n\r\n",
+            b"\r\n",
+            b"FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\r\n",
+        ];
+        for &body in bad {
+            assert!(unchunk(body).is_none(), "accepted {:?}", body);
+            let mut raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+            raw.extend_from_slice(body);
+            assert!(split_answer(&raw).is_err(), "accepted {:?}", body);
+        }
+        assert!(split_answer(b"HTTP/1.1 200 OK\r\n").is_err());
+    }
+
+    #[test]
+    fn chunked_answers_accept_extensions_trailers_and_split_unicode() {
+        assert_eq!(unchunk(b"0\r\n\r\n").unwrap(), b"");
+        assert_eq!(
+            unchunk(b"2;part=first\r\nhi\r\n0;done=yes\r\nX-Test: yes\r\nX-Other: ok\r\n\r\n").unwrap(),
+            b"hi"
+        );
+        // Split each UTF-8 character at every possible interior byte boundary.
+        for ch in ['\u{e9}', '\u{20ac}', '\u{1f642}'] {
+            let mut buf = [0; 4];
+            let bytes = ch.encode_utf8(&mut buf).as_bytes();
+            for cut in 1..bytes.len() {
+                let mut raw = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n", cut).into_bytes();
+                raw.extend_from_slice(&bytes[..cut]);
+                raw.extend_from_slice(format!("\r\n{:x};part=last\r\n", bytes.len() - cut).as_bytes());
+                raw.extend_from_slice(&bytes[cut..]);
+                raw.extend_from_slice(b"\r\n0\r\n\r\n");
+                assert_eq!(split_answer(&raw).unwrap(), (200, String::new(), ch.to_string()));
+            }
+        }
+        assert_eq!(split_answer(b"HTTP/1.0 200 OK\r\n\r\nplain").unwrap(), (200, String::new(), "plain".into()));
     }
 
     /// 5.78: the next part of a page starts where the last one stopped.
