@@ -1,6 +1,13 @@
 {
-  "version": "5.105",
+  "version": "5.106",
   "history": [
+    {
+      "version": "5.106",
+      "date": "2026-12-15",
+      "changes": [
+        "Local AI's voice and picture add-ons can live on another drive: when their folder is moved to a bigger drive and linked back, the room needed for a download is checked on that drive instead of the home folder"
+      ]
+    },
     {
       "version": "5.105",
       "date": "2026-12-15",
