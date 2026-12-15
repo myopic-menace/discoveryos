@@ -1276,7 +1276,7 @@ fn side_style(_: &Theme) -> container::Style {
 
 /// The point of light beside the current page.
 fn glow_dot(_: &Theme) -> container::Style {
-    container::Style { background: Some(AQUA.into()), border: bordered(AQUA, 0.0, 999.0), shadow: style::glow(0.9), ..Default::default() }
+    container::Style { background: Some(AQUA.into()), border: bordered(AQUA, 0.0, 999.0), shadow: style::glow(0.55, 5.0), ..Default::default() }
 }
 
 fn edge_line(_: &Theme) -> container::Style {

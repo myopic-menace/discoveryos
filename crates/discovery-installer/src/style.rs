@@ -183,9 +183,11 @@ pub fn progress_fill() -> Background {
     aurora_fill()
 }
 
-/// The soft teal glow around something that is on.
-pub fn glow(a: f32) -> Shadow {
-    Shadow { color: alpha(AQUA, a), offset: Vector::ZERO, blur_radius: 18.0 }
+/// The soft teal glow around something that is on: `a` strong, reaching
+/// `blur` out. Keep it close and faint: the GPU renderer blends in linear
+/// light, so a wide glow reads as a haze rather than light.
+pub fn glow(a: f32, blur: f32) -> Shadow {
+    Shadow { color: alpha(AQUA, a), offset: Vector::ZERO, blur_radius: blur }
 }
 
 pub fn theme() -> Theme {
@@ -282,9 +284,9 @@ fn pill(bg: Color, fg: Color, edge: Color) -> button::Style {
 /// switches on the desktop's widget are (Open: no filled buttons).
 pub fn primary(_: &Theme, s: button::Status) -> button::Style {
     match s {
-        button::Status::Hovered | button::Status::Pressed => button::Style { background: Some(alpha(AQUA, 0.20).into()), text_color: TEXT, border: border(AQUA, 1.5, 999.0), shadow: glow(0.40) },
+        button::Status::Hovered | button::Status::Pressed => button::Style { background: Some(alpha(AQUA, 0.20).into()), text_color: TEXT, border: border(AQUA, 1.5, 999.0), shadow: glow(0.22, 10.0) },
         button::Status::Disabled => pill(Color::TRANSPARENT, alpha(TEXT, 0.45), alpha(AQUA, 0.30)),
-        button::Status::Active => button::Style { background: Some(alpha(AQUA, 0.10).into()), text_color: TEXT, border: border(AQUA, 1.5, 999.0), shadow: glow(0.26) },
+        button::Status::Active => button::Style { background: Some(alpha(AQUA, 0.10).into()), text_color: TEXT, border: border(AQUA, 1.5, 999.0), shadow: glow(0.12, 8.0) },
     }
 }
 
@@ -314,7 +316,7 @@ pub fn link(_: &Theme, s: button::Status) -> button::Style {
 /// The two large choices on the welcome screen: the main one lit teal.
 pub fn choice_main(_: &Theme, s: button::Status) -> button::Style {
     let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
-    button::Style { background: Some(alpha(AQUA, if hot { 0.20 } else { 0.10 }).into()), text_color: TEXT, border: border(AQUA, 1.5, R_M), shadow: glow(if hot { 0.40 } else { 0.26 }) }
+    button::Style { background: Some(alpha(AQUA, if hot { 0.20 } else { 0.10 }).into()), text_color: TEXT, border: border(AQUA, 1.5, R_M), shadow: if hot { glow(0.22, 10.0) } else { glow(0.12, 8.0) } }
 }
 
 pub fn choice(_: &Theme, s: button::Status) -> button::Style {
@@ -354,7 +356,7 @@ pub fn pick(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
             background: Some(if selected { alpha(AQUA, 0.12) } else if hot { FAINT } else { Color::TRANSPARENT }.into()),
             text_color: if selected { TEXT } else { TEXT2 },
             border: border(if selected { AQUA } else if hot { ice(0.30) } else { DIVIDER }, 1.0, 999.0),
-            shadow: if selected { glow(0.22) } else { Shadow::default() },
+            shadow: if selected { glow(0.10, 6.0) } else { Shadow::default() },
         }
     }
 }
