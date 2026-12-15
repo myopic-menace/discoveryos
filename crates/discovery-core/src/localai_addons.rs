@@ -117,6 +117,9 @@ pub struct PictureModel {
     pub scheduler: &'static str,
     /// Can it change a picture it is given ("make the sky darker")?
     pub edits: bool,
+    /// Made for pictures of about 4 megapixels, so Settings › Pictures
+    /// offers Full size for it (5.105).
+    pub full_size: bool,
     /// Added by pasting a link: steps and the rest are guesses.
     pub own: bool,
     pub files: Vec<(Role, Part)>,
@@ -193,7 +196,7 @@ fn flux1_vae() -> Part {
 }
 
 fn model(key: &str, name: &str, tag: &str, about: &str, steps: u32, cfg: f32, edits: bool, files: Vec<(Role, Part)>) -> PictureModel {
-    PictureModel { key: key.into(), name: name.into(), about: about.into(), tag: tag.into(), steps, cfg, sampler: "", scheduler: "", edits, own: false, files }
+    PictureModel { key: key.into(), name: name.into(), about: about.into(), tag: tag.into(), steps, cfg, sampler: "", scheduler: "", edits, full_size: false, own: false, files }
 }
 
 /// The picture models offered, best first for most people.
@@ -245,6 +248,7 @@ pub fn picture_models() -> Vec<PictureModel> {
         ],
     );
     qwen21.sampler = "euler";
+    qwen21.full_size = true;
     vec![
         model(
             "klein",
@@ -330,6 +334,7 @@ fn own_model(o: &OwnPicture) -> PictureModel {
         sampler: "",
         scheduler: "",
         edits: false,
+        full_size: false,
         own: true,
         files: vec![(Role::Whole, part)],
     }
@@ -523,6 +528,8 @@ pub struct PictureFiles {
     pub sampler: &'static str,
     pub scheduler: &'static str,
     pub edits: bool,
+    /// Draw at full size (the model can and Settings asks for it).
+    pub full_size: bool,
 }
 
 pub fn picture_files(home: &Path) -> PictureFiles {
@@ -538,7 +545,7 @@ pub fn picture_files(home: &Path) -> PictureFiles {
         Role::Whole => "-m",
     };
     let args = m.files.iter().map(|(r, p)| (flag(*r), d.join(keep_name(p)))).collect();
-    PictureFiles { cli: picture_engine(home), args, steps: m.steps, cfg: m.cfg, sampler: m.sampler, scheduler: m.scheduler, edits: m.edits }
+    PictureFiles { cli: picture_engine(home), args, steps: m.steps, cfg: m.cfg, sampler: m.sampler, scheduler: m.scheduler, edits: m.edits, full_size: m.full_size && crate::localai::load_prefs(home).picture_full_size }
 }
 
 /// Can this computer make pictures well enough to offer it? A graphics

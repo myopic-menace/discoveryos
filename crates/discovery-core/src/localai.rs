@@ -519,6 +519,10 @@ pub struct Prefs {
     /// Picture models the person added by pasting a link (5.91).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub own_pictures: Vec<crate::localai_addons::OwnPicture>,
+    /// Full-size pictures (5.105): models that can, such as Qwen-Image 2.1,
+    /// draw at about 4 megapixels (2048 × 2048) instead of about 1.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub picture_full_size: bool,
     /// Web search: pages of results to hand the model (0 = 5), and strict safe search.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub search_results: u8,
@@ -565,7 +569,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), search_results: 0, safe_search: false, code_seconds: 0, code_net: false }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false }
     }
 }
 

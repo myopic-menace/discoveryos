@@ -1,6 +1,13 @@
 {
-  "version": "5.104",
+  "version": "5.105",
   "history": [
+    {
+      "version": "5.105",
+      "date": "2026-12-15",
+      "changes": [
+        "Full-size pictures in Local AI's Settings › Pictures: Qwen-Image 2.1 can draw at 2048 × 2048 (and as big wide, tall or desktop-shaped) instead of about 1024, for finer detail at about four times the wait. It decodes the picture in pieces so it fits on the graphics card"
+      ]
+    },
     {
       "version": "5.104",
       "date": "2026-12-15",

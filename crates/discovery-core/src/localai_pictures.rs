@@ -48,6 +48,16 @@ impl Shape {
             Shape::Desktop => (1536, 960),
         }
     }
+    /// Full size (5.105), about 4 megapixels, for models made for it
+    /// (Qwen-Image 2.1's own sizes; multiples of 32).
+    pub fn size_full(self) -> (u32, u32) {
+        match self {
+            Shape::Square => (2048, 2048),
+            Shape::Wide => (2528, 1696),
+            Shape::Tall => (1696, 2528),
+            Shape::Desktop => (2560, 1600),
+        }
+    }
 }
 
 pub fn ready(home: &Path) -> bool {
@@ -71,7 +81,7 @@ pub fn last_picture(chat: &localai::Chat) -> Option<PathBuf> {
 /// The command that draws (or changes) a picture.
 pub fn command(home: &Path, prompt: &str, change: Option<&Path>, shape: Shape, out: &Path) -> Command {
     let f = addons::picture_files(home);
-    let (w, h) = shape.size();
+    let (w, h) = if f.full_size { shape.size_full() } else { shape.size() };
     let mut c = Command::new(&f.cli);
     for (flag, file) in &f.args {
         c.arg(flag).arg(file);
@@ -82,6 +92,10 @@ pub fn command(home: &Path, prompt: &str, change: Option<&Path>, shape: Shape, o
     }
     if !f.scheduler.is_empty() {
         c.args(["--scheduler", f.scheduler]);
+    }
+    // A 4-megapixel picture is decoded in pieces, so it fits on the card.
+    if f.full_size {
+        c.arg("--vae-tiling");
     }
     if let Some(r) = change {
         c.arg("-r").arg(r);
@@ -223,6 +237,12 @@ mod tests {
         assert!(a.windows(2).any(|w| w == ["-W", "1216"]) && a.windows(2).any(|w| w == ["-p", "a fox"]) && !a.contains(&"-r".to_string()));
         let a: Vec<String> = command(home, "darker sky", Some(Path::new("/p.png")), Shape::Square, Path::new("/o.png")).get_args().map(|s| s.to_string_lossy().into_owned()).collect();
         assert!(a.windows(2).any(|w| w == ["-r", "/p.png"]) && !a.contains(&"-W".to_string()));
+        assert!(!a.contains(&"--vae-tiling".to_string()));
+        assert_eq!(Shape::Square.size_full(), (2048, 2048));
+        for s in [Shape::Square, Shape::Wide, Shape::Tall, Shape::Desktop] {
+            let (w, h) = s.size_full();
+            assert!(w % 32 == 0 && h % 32 == 0 && w * h > 3_900_000 && w * h < 4_400_000);
+        }
     }
 
     #[test]

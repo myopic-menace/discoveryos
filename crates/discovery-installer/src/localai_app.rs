@@ -394,6 +394,7 @@ pub enum Msg {
     SafeSearch(bool),
     CodeSeconds(u32),
     CodeNet(bool),
+    PicFull(bool),
     Units(bool),
     FolderEdit(String, bool),
     FolderShare(String, bool),
@@ -2109,6 +2110,10 @@ impl App {
                 });
                 return Task::run(rx, Msg::AddonEvent);
             }
+            Msg::PicFull(on) => {
+                self.prefs.picture_full_size = on;
+                let _ = ai::save_prefs(&self.home, &self.prefs);
+            }
             Msg::PicUse(key) => {
                 self.prefs.picture_model = key;
                 let _ = ai::save_prefs(&self.home, &self.prefs);
@@ -3284,6 +3289,11 @@ impl App {
             rows.push(srow("None of these match", "Press Look up to search Hugging Face, or paste a link to a model there.", None));
         }
         c = c.push(card(rows));
+        let big: Vec<String> = addons::all_picture_models(&self.home).into_iter().filter(|m| m.full_size).map(|m| m.name).collect();
+        if !big.is_empty() {
+            let what = format!("{} draws at 2048 \u{00d7} 2048 (and as big wide or tall) instead of about 1024: finer detail, about four times the wait. The other models stay as they are.", big.join(" and "));
+            c = c.push(card(vec![srow("Full-size pictures", &what, Some(toggler(self.prefs.picture_full_size).on_toggle(Msg::PicFull).style(style::switch).into()))]));
+        }
         if !self.pic_found.is_empty() {
             let mut f: Vec<Element<Msg>> = Vec::new();
             for (id, downloads) in &self.pic_found {
