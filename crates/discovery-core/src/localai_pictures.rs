@@ -1,6 +1,7 @@
 //! Make pictures (build 5.86): the chat model asks for a picture in words,
-//! and FLUX.2 klein 4B draws it on this computer with stable-diffusion.cpp
-//! (the Make pictures add-on). The same model changes a picture it is
+//! and the picture model picked in Settings › Pictures (FLUX.2 klein 4B
+//! unless another is picked) draws it on this computer with
+//! stable-diffusion.cpp (the Make pictures add-on). The same model changes a picture it is
 //! given: "make the sky darker" sends the chat's last picture back in with
 //! the change asked for. "In the wallpaper style" adds DiscoveryOS's own
 //! wallpaper look (a quiet night sky in the Noctilucent colours) and makes
@@ -92,7 +93,11 @@ pub fn command(home: &Path, prompt: &str, change: Option<&Path>, shape: Shape, o
 }
 
 /// How far along, from stable-diffusion.cpp's progress bar ("| 2/4 - 1.2s/it").
+/// Its bars for loading weights count bytes (MB/s), not steps, and are left out.
 pub fn step_of(line: &str) -> Option<(u32, u32)> {
+    if !line.contains("s/it") && !line.contains("it/s") {
+        return None;
+    }
     let i = line.rfind('|')?;
     let rest = line[i + 1..].trim();
     let frac = rest.split_whitespace().next()?;
@@ -113,6 +118,9 @@ fn free_the_card() {
 
 /// Draw it. `status` gets a few words now and then ("Drawing\u{2026} 2 of 4").
 pub fn make(home: &Path, chat: &localai::Chat, prompt: &str, change_last: bool, shape: Shape, wallpaper: bool, stop: &AtomicBool, status: &mut dyn FnMut(String)) -> std::result::Result<PathBuf, String> {
+    if addons::picture_engine_outdated(home) {
+        return Err("The picture maker has an update this build needs (46 MB): Settings \u{203a} Pictures, then Get on the model in use. Local AI fetches it by itself when it opens.".into());
+    }
     if !ready(home) {
         return Err("Making pictures needs the Make pictures add-on: Settings \u{203a} Pictures \u{203a} Get.".into());
     }
@@ -193,6 +201,8 @@ mod tests {
     fn progress_is_read_from_the_bar() {
         assert_eq!(step_of("  |=========================>                        | 2/4 - 3.51s/it"), Some((2, 4)));
         assert_eq!(step_of("[INFO ] loading model"), None);
+        assert_eq!(step_of("\r  |==========>          |  3/16 -   2.10s/it - ETA 00:27\x1b[K"), Some((3, 16)));
+        assert_eq!(step_of("\r  |##########           | 120/800 - 950.00MB/s\x1b[K"), None);
     }
 
     #[test]

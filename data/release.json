@@ -1,6 +1,14 @@
 {
-  "version": "5.103",
+  "version": "5.104",
   "history": [
+    {
+      "version": "5.104",
+      "date": "2026-12-15",
+      "changes": [
+        "Two new picture models in Local AI's Settings › Pictures, for when better pictures are worth the wait: FLUX.3 Image Klein (much better pictures than FLUX.2 klein, about three times the wait, best with a 12 GB graphics card) and Qwen-Image 2.1 (the most careful, follows long prompts and writes words cleanly, a few minutes a picture, for 16 GB graphics cards). Both can change a picture too",
+        "Local AI's picture maker moves to a newer stable-diffusion.cpp that runs them. Computers that already make pictures fetch it by themselves (46 MB) the next time Local AI opens; the models already here stay"
+      ]
+    },
     {
       "version": "5.103",
       "date": "2026-12-15",

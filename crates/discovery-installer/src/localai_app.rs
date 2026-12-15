@@ -591,6 +591,9 @@ impl App {
         // A voice got with an older build whose engine changed: fetch the new engine (small) by itself.
         if addons::needs_update(&a.home, "voice") && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
             t = Task::batch([t, Task::done(Msg::AddonGet("voice"))]);
+        } else if addons::picture_engine_outdated(&a.home) && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
+            // Pictures got with an older build: the newer picture maker (small) by itself (5.104).
+            t = Task::batch([t, Task::done(Msg::PicGet(addons::picture_model(&a.home).key))]);
         }
         // The morning brief, on the first opening of the day (the weather takes a moment).
         if extras::brief_due(&a.prefs) {
@@ -3252,9 +3255,9 @@ impl App {
             if !q.is_empty() && !q.contains('/') && !format!("{} {} {}", m.name, m.about, m.tag).to_lowercase().contains(&q) {
                 continue;
             }
-            let here = addons::picture_model_here(&self.home, &m) && addons::ready(&self.home, "pictures") || (addons::picture_model_here(&self.home, &m) && addons::dir(&self.home, "pictures").join("sd/sd-cli").exists());
+            let here = addons::picture_model_here(&self.home, &m) && addons::picture_engine(&self.home).exists();
             let getting = self.addon.as_ref().map(|a| a.0 == "pictures").unwrap_or(false) && self.addon_model.as_deref() == Some(m.key.as_str());
-            let more = m.bytes_more(&self.home);
+            let more = m.bytes_more(&self.home) + addons::picture_engine_more(&self.home);
             let right: Element<Msg> = if getting {
                 small_btn("Stop", Msg::AddonStop).into()
             } else if here && m.key == cur {
@@ -3292,7 +3295,7 @@ impl App {
         if let Some(n) = &self.notice {
             c = c.push(text(n.clone()).size(13.5).color(AMBER));
         }
-        c = c.push(sub("Models share what they can: the Z-Images and FLUX.2 klein read prompts with the same Qwen3 4B, so a second one costs only its own files. A model added from Hugging Face is checked against the checksum listed there; Stable Diffusion and SDXL models that come as one file work best."));
+        c = c.push(sub("Models share what they can: the Z-Images and FLUX.2 klein read prompts with the same Qwen3 4B, and FLUX.3 Image Klein uses FLUX.2 klein's picture decoder, so a second one costs only its own files. The slower ones draw better pictures; all of them run on this computer. A model added from Hugging Face is checked against the checksum listed there; Stable Diffusion and SDXL models that come as one file work best."));
         c.into()
     }
 

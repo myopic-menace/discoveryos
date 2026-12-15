@@ -7,9 +7,10 @@
 //!
 //!   voice/     sherpa-onnx (runs the voice models), Parakeet (hearing,
 //!              English) and Kokoro (speaking, eleven English voices)
-//!   pictures/  stable-diffusion.cpp built for Vulkan, FLUX.2 klein 4B
-//!              (draws and edits pictures; Apache 2.0) and the Qwen3 4B
-//!              text reader and picture decoder it needs
+//!   pictures/  stable-diffusion.cpp built for Vulkan (in a folder named
+//!              for its build, so a newer one is fetched by itself) and
+//!              the picture models picked in Settings › Pictures, each with
+//!              the text reader and picture decoder it needs
 
 use crate::util;
 use std::fs;
@@ -55,7 +56,14 @@ impl Addon {
 /// available" (5.90, found on Ev's computers).
 const SHERPA_VERSION: &str = "v1.13.8";
 const SHERPA: &str = "sherpa-onnx-v1.13.8-linux-x64-shared";
-const SD: &str = "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-920-2f88688/sd-master-2f88688-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip";
+/// stable-diffusion.cpp master-1248 (5.104): the first build here that
+/// runs FLUX.3 Image Klein and Qwen-Image 2.1. It unpacks into a folder
+/// named for the build, so computers with the older one fetch it (46 MB)
+/// and the older folder goes.
+const SD: &str = "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1248-c48ce01/sd-master-c48ce01-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip";
+const SD_SHA256: &str = "1941732181fdeef66f864571ccbb2959dccc5eb9099307fba202a01e906bc79f";
+const SD_BYTES: u64 = 45_990_592;
+const SD_DIR: &str = "sd-c48ce01";
 const HF: &str = "https://huggingface.co";
 
 /// Hearing and speaking, about 0.6 GB.
@@ -79,6 +87,9 @@ pub enum Role {
     Diffusion,
     /// A language model that reads the prompt (--llm).
     Llm,
+    /// The part of that language model that looks at a picture it is
+    /// given, for changing pictures (--llm_vision).
+    LlmVision,
     /// The picture decoder (--vae).
     Vae,
     /// CLIP-L and T5-XXL prompt readers (FLUX.1).
@@ -171,6 +182,11 @@ fn qwen3_4b() -> Part {
     hf("unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf", "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a", 2_497_281_312)
 }
 
+/// The FLUX.2 picture decoder, which FLUX.2 klein and FLUX.3 Image Klein share.
+fn flux2_vae() -> Part {
+    hf("Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors", "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3", 336_211_292)
+}
+
 /// The FLUX.1 picture decoder, which the Z-Images and FLUX.1 schnell share.
 fn flux1_vae() -> Part {
     hf("Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors", "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38", 335_304_388)
@@ -197,21 +213,55 @@ pub fn picture_models() -> Vec<PictureModel> {
     );
     sdxl.sampler = "dpm++2m";
     sdxl.scheduler = "karras";
+    // 5.104: two that take longer for better pictures, for bigger graphics cards.
+    let mut flux3 = model(
+        "flux3-klein",
+        "FLUX.3 Image Klein",
+        "Better pictures",
+        "FLUX.2 klein's newer, bigger sibling (October 2026): much better pictures, hands and words in the picture, and it changes pictures too. About three times klein 4B's wait. Best with a graphics card of 12 GB or more. FLUX Kommunity licence (free for personal use), from Black Forest Labs.",
+        16,
+        1.0,
+        true,
+        vec![
+            (Role::Llm, hf("Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3VL-4B-Instruct-Q4_K_M.gguf", "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a", 2_497_281_664)),
+            (Role::Diffusion, hf("leejet/flux-3-image-klein-GGUF/resolve/main/flux3-image-klein-Q8_0.gguf", "8b71ffd749bcacbd50cc0acca4f2d31a044c94412743e1e780db99bf13f89752", 6_151_716_032)),
+            (Role::Vae, flux2_vae()),
+        ],
+    );
+    flux3.sampler = "euler";
+    let mut qwen21 = model(
+        "qwen-image-21",
+        "Qwen-Image 2.1",
+        "Most accurate",
+        "The most careful here: follows long, detailed prompts closely and writes words in the picture cleanly, and it changes pictures too. Slow: 40 steps, a few minutes a picture. Wants a graphics card of 16 GB and 32 GB of memory, since parts wait in memory while others draw. Qwen Research licence (personal, non-commercial use), from Alibaba's Qwen team.",
+        40,
+        6.0,
+        true,
+        vec![
+            (Role::Llm, hf("Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/Qwen3VL-8B-Instruct-Q4_K_M.gguf", "67d1659bfe71b89d50b45a4ad1a9e5b997e5bb16ce5da66a6a6167abd569e9e2", 5_027_784_800)),
+            (Role::LlmVision, hf("Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-8B-Instruct-F16.gguf", "ca524100ebf825c9a870db1c580d03879e0da0ab2541697e2458e64891cf9d38", 1_159_029_824)),
+            (Role::Diffusion, hf("leejet/Qwen-Image-2.1-GGUF/resolve/main/qwen_image_2.1-Q8_0.gguf", "f8b244b00937f0e444a40dbf7866460871b89b30142594973b6012d1b471dc0a", 7_687_155_744)),
+            (Role::Vae, hf("Comfy-Org/Qwen-Image-2.1/resolve/main/vae/qwen_image_2.1_vae_bf16.safetensors", "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9", 675_509_688)),
+        ],
+    );
+    qwen21.sampler = "euler";
     vec![
         model(
             "klein",
             "FLUX.2 klein 4B",
             "Edits pictures",
-            "Quick, follows detailed prompts, and the one that can change a picture (\u{201c}make the sky darker\u{201d}). Apache 2.0, from Black Forest Labs.",
+            "The quickest, follows detailed prompts, and changes a picture it is given (\u{201c}make the sky darker\u{201d}). Apache 2.0, from Black Forest Labs.",
             4,
             1.0,
             true,
             vec![
                 (Role::Llm, qwen3_4b()),
                 (Role::Diffusion, hf("leejet/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_0.gguf", "d1023499ef3f2f82ff7c50e6778495195c1b6cc34835741778868428111f9ff4", 2_460_378_560)),
-                (Role::Vae, hf("Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors", "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3", 336_211_292)),
+                (Role::Vae, flux2_vae()),
             ],
         ),
+        flux3,
+        qwen21,
         model(
             "zimage",
             "Z-Image Turbo",
@@ -299,7 +349,7 @@ pub fn picture_model_here(home: &Path, m: &PictureModel) -> bool {
 
 /// Making pictures with one model: the picture maker and the model's files.
 pub fn pictures_for(m: &PictureModel) -> Addon {
-    let mut parts = vec![Part { url: SD.to_string(), sha256: "81187de7eef5828816858de076c6d7efe4ee29e1536d22f86338960d5119c574", bytes: 38_653_170, unpack: Unpack::Into("sd") }];
+    let mut parts = vec![Part { url: SD.to_string(), sha256: SD_SHA256, bytes: SD_BYTES, unpack: Unpack::Into(SD_DIR) }];
     parts.extend(m.files.iter().map(|(_, p)| p.clone()));
     Addon { key: "pictures", name: "Make pictures", parts }
 }
@@ -411,7 +461,7 @@ pub fn ready(home: &Path, key: &str) -> bool {
     marker(home, key).exists()
         && match key {
             "voice" => voice_files(home).tts.exists(),
-            "pictures" => picture_model_here(home, &picture_model(home)),
+            "pictures" => picture_model_here(home, &picture_model(home)) && picture_engine(home).exists(),
             _ => true,
         }
 }
@@ -420,6 +470,23 @@ pub fn ready(home: &Path, key: &str) -> bool {
 /// engine in 5.90): Get again fetches only what changed.
 pub fn needs_update(home: &Path, key: &str) -> bool {
     marker(home, key).exists() && !ready(home, key)
+}
+
+/// The picture maker this build uses.
+pub fn picture_engine(home: &Path) -> PathBuf {
+    dir(home, "pictures").join(SD_DIR).join("sd-cli")
+}
+
+/// What Get would fetch of the picture maker itself: nothing when this
+/// build's is here, else the new build (an older one is replaced).
+pub fn picture_engine_more(home: &Path) -> u64 {
+    if picture_engine(home).exists() { 0 } else { SD_BYTES }
+}
+
+/// The model in use is here but the picture maker is an older build's
+/// (5.104 needed a newer one): Get again fetches only the picture maker.
+pub fn picture_engine_outdated(home: &Path) -> bool {
+    marker(home, "pictures").exists() && picture_model_here(home, &picture_model(home)) && !picture_engine(home).exists()
 }
 
 /// The folder an archive unpacks to: its name without .tar.bz2.
@@ -464,13 +531,14 @@ pub fn picture_files(home: &Path) -> PictureFiles {
     let flag = |r: Role| match r {
         Role::Diffusion => "--diffusion-model",
         Role::Llm => "--llm",
+        Role::LlmVision => "--llm_vision",
         Role::Vae => "--vae",
         Role::ClipL => "--clip_l",
         Role::T5 => "--t5xxl",
         Role::Whole => "-m",
     };
     let args = m.files.iter().map(|(r, p)| (flag(*r), d.join(keep_name(p)))).collect();
-    PictureFiles { cli: d.join("sd/sd-cli"), args, steps: m.steps, cfg: m.cfg, sampler: m.sampler, scheduler: m.scheduler, edits: m.edits }
+    PictureFiles { cli: picture_engine(home), args, steps: m.steps, cfg: m.cfg, sampler: m.sampler, scheduler: m.scheduler, edits: m.edits }
 }
 
 /// Can this computer make pictures well enough to offer it? A graphics
@@ -553,6 +621,17 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
         }
     }
     let _ = fs::remove_dir(&parts_dir);
+    // An older picture maker left from before goes.
+    if a.key == "pictures" {
+        if let Ok(rd) = fs::read_dir(&d) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if (n == "sd" || n.starts_with("sd-")) && n != SD_DIR && e.path().is_dir() {
+                    let _ = fs::remove_dir_all(e.path());
+                }
+            }
+        }
+    }
     // An older engine left from before goes.
     if a.key == "voice" {
         if let Ok(rd) = fs::read_dir(&d) {
@@ -716,7 +795,11 @@ mod tests {
                 }
             }
         }
-        assert!(ms[0].edits && ms.iter().filter(|m| m.edits).count() == 1);
+        assert!(ms[0].edits && ms.iter().filter(|m| m.edits).count() == 3);
+        let by = |k: &str| ms.iter().find(|m| m.key == k).unwrap().clone();
+        // FLUX.3 Image Klein borrows klein's picture decoder; Qwen-Image 2.1 sees pictures to change them.
+        assert!(by("flux3-klein").files.iter().any(|(r, p)| *r == Role::Vae && keep_name(p) == "flux2-vae.safetensors"));
+        assert!(by("qwen-image-21").files.iter().any(|(r, _)| *r == Role::LlmVision));
         let home = tmp("pics");
         assert_eq!(picture_model(&home).key, "klein");
         // With klein here, Z-Image Turbo needs only its own two files.
@@ -726,13 +809,46 @@ mod tests {
             let f = fs::File::create(d.join(keep_name(p))).unwrap();
             f.set_len(p.bytes).unwrap();
         }
-        assert!(picture_model_here(&home, &ms[0]) && !picture_model_here(&home, &ms[1]));
-        assert_eq!(ms[1].bytes_more(&home), 3_864_250_304 + 335_304_388);
+        let (zt, f3) = (by("zimage"), by("flux3-klein"));
+        assert!(picture_model_here(&home, &ms[0]) && !picture_model_here(&home, &zt));
+        assert_eq!(zt.bytes_more(&home), 3_864_250_304 + 335_304_388);
+        assert_eq!(f3.bytes_more(&home), 2_497_281_664 + 6_151_716_032);
         let f = picture_files(&home);
         assert!(f.args.iter().any(|(fl, p)| *fl == "--llm" && p.ends_with("Qwen3-4B-Q4_K_M.gguf")));
         // Removing klein takes its files but leaves nothing another model needs.
         remove_picture_model(&home, "klein");
         assert!(!d.join("flux-2-klein-4b-Q4_0.gguf").exists());
+    }
+
+    #[test]
+    fn an_older_picture_maker_is_replaced_without_fetching_the_model_again() {
+        // Pictures got with 5.103: the old picture maker in sd/, klein, the marker.
+        let home = tmp("sdup");
+        let d = dir(&home, "pictures");
+        fs::create_dir_all(d.join("sd")).unwrap();
+        fs::write(d.join("sd/sd-cli"), b"#!/bin/sh\n").unwrap();
+        let klein = picture_models().remove(0);
+        for (_, p) in &klein.files {
+            fs::File::create(d.join(keep_name(p))).unwrap().set_len(p.bytes).unwrap();
+        }
+        fs::write(marker(&home, "pictures"), b"").unwrap();
+        assert!(!ready(&home, "pictures") && picture_engine_outdated(&home));
+        assert_eq!(picture_engine_more(&home), SD_BYTES);
+        // The new picture maker as a zip.
+        let src = tmp("sdupsrc");
+        fs::write(src.join("sd-cli"), b"#!/bin/sh\n").unwrap();
+        let zip = src.join("sd.zip");
+        if Command::new("zip").arg("-jq").arg(&zip).arg(src.join("sd-cli")).status().map(|s| s.success()).unwrap_or(false) {
+            // Only the picture maker: checking the model's (empty stand-in) files would take long.
+            let mut a = pictures_for(&klein);
+            a.parts = vec![Part { url: format!("file://{}", zip.display()), sha256: Box::leak(sha256(&zip).unwrap().into_boxed_str()), bytes: fs::metadata(&zip).unwrap().len(), unpack: Unpack::Into(SD_DIR) }];
+            install(&home, &a, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+            assert!(ready(&home, "pictures") && !picture_engine_outdated(&home));
+            assert!(!d.join("sd").exists(), "the old picture maker is gone");
+            assert_eq!(picture_files(&home).cli, d.join(SD_DIR).join("sd-cli"));
+        }
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&src);
     }
 
 }
