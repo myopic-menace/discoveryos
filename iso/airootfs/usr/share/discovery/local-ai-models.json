@@ -23,5 +23,15 @@
   {"id": "richardyoung/qwen3.6-27b-abliterated", "name": "Qwen3.6 27B Heretic", "gb": 17, "kind": "uncensored", "about": "Qwen3.6 with its refusals taken out (Heretic): thinks, text only. Weaker with tools"},
   {"id": "hf.co/culturerevolt/gemma-4-12b-heretic-abliterated-GGUF", "name": "Gemma 4 12B Heretic", "gb": 8, "kind": "uncensored", "about": "Gemma 4 12B with its refusals taken out: quick, fits a 16 GB graphics card whole"},
   {"id": "hf.co/mradermacher/gemma-4-26B-A4B-it-ultra-uncensored-heretic-i1-GGUF", "name": "Gemma 4 26B Heretic", "gb": 17, "kind": "uncensored", "about": "Gemma 4 26B with its refusals taken out: a warm writer, quick for its size"},
-  {"id": "hf.co/llmfan46/Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-GGUF", "name": "Qwen3.6 35B Heretic", "gb": 22, "kind": "uncensored", "about": "Qwen3.6 35B with its refusals taken out: quick on big memory, thinks"}
+  {"id": "hf.co/llmfan46/Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-GGUF", "name": "Qwen3.6 35B Heretic", "gb": 22, "kind": "uncensored", "about": "Qwen3.6 35B with its refusals taken out: quick on big memory, thinks"},
+  {"id": "qwen4-unbound:35b-a3b", "name": "Qwen4 35B Unbound", "gb": 38, "kind": "uncensored", "about": "Qwen4 35B with its refusals taken out (Nokeep's Unbound): thinks, uses tools. Quick on big memory; reading pictures is untested", "import": {
+    "repo": "nokeepai/Qwen4-35B-A3B-Unbound-GGUF", "revision": "5602bf05badf05ff423cefbda65ce652deeab713",
+    "files": [
+      {"path": "Q4_K_M/Qwen4-35B-A3B-Unbound-Q4_K_M-00001-of-00002.gguf", "sha256": "363ff3fa2e4011d227aedf2504eb733fa77ab11c8d95f65a9e33f184da21d52b", "bytes": 23227867264},
+      {"path": "Q4_K_M/Qwen4-35B-A3B-Unbound-Q4_K_M-00002-of-00002.gguf", "sha256": "4efe6316660dd33f098820555c7f94b5c4d8c895421185b228314be08c8fd651", "bytes": 14080315584},
+      {"path": "mmproj-Q8_0.gguf", "sha256": "e06be4b4d600cbb7a5f6cea9aabe17727d7db755ec6e7dc7c19dd4c25028acd6", "bytes": 614194752}
+    ],
+    "renderer": "qwen4", "parser": "qwen4",
+    "parameters": {"temperature": 0.8, "top_p": 0.95, "top_k": 20, "repeat_penalty": 1.0}
+  }}
 ]

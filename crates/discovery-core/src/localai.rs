@@ -1120,7 +1120,7 @@ pub fn models(home: &Path, prefs: &Prefs) -> Vec<Model> {
                 continue; // embedding-only and the like
             }
             let (mut name, size) = friendly(&id, m["details"]["parameter_size"].as_str().unwrap_or(""));
-            if let Some(o) = offered.iter().find(|o| o.id.starts_with("hf.co/") && (id == o.id || id.strip_suffix(":latest") == Some(o.id.as_str()))) {
+            if let Some(o) = offered.iter().find(|o| (o.id.starts_with("hf.co/") || o.import.is_some()) && (id == o.id || id.strip_suffix(":latest") == Some(o.id.as_str()))) {
                 name = o.name.clone();
             }
             out.push(Model { id, name, size, online: false, think: caps.iter().any(|c| c == "thinking"), tools: caps.iter().any(|c| c == "tools"), vision: caps.iter().any(|c| c == "vision"), bytes: m["size"].as_u64().unwrap_or(0) });
@@ -1212,6 +1212,10 @@ pub struct Offer {
     /// For the filters in Settings › Models: everyday, code, sees, thinking, small or uncensored.
     #[serde(default)]
     pub kind: String,
+    /// For a model Ollama can't fetch by name (split files on Hugging Face):
+    /// where Local AI gets it itself (5.106).
+    #[serde(default)]
+    pub import: Option<crate::localai_import::Import>,
 }
 
 pub const OFFERS: &str = "/usr/share/discovery/local-ai-models.json";
@@ -1262,6 +1266,9 @@ fn pull_words(e: &str, id: &str) -> String {
 pub fn pull(id: &str, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> std::result::Result<(), String> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || ":._-/".contains(c)) {
         return Err("That isn't a model name.".into());
+    }
+    if let Some(imp) = offers().into_iter().find(|o| o.id == id).and_then(|o| o.import) {
+        return crate::localai_import::import(id, &imp, stop, progress);
     }
     let body = json!({ "model": id, "stream": true });
     let mut err = None;
@@ -2876,5 +2883,11 @@ mod tests {
         let v: Vec<Offer> = serde_json::from_str(&text).unwrap();
         assert!(v.len() >= 15);
         assert!(v.iter().all(|o| ["everyday", "code", "sees", "thinking", "small", "uncensored"].contains(&o.kind.as_str()) && o.gb > 0.0 && !o.about.is_empty()), "every model has a filter");
+        // Models Local AI fetches itself: a fixed revision, full checksums, and a size that matches the files.
+        for (o, i) in v.iter().filter_map(|o| o.import.as_ref().map(|i| (o, i))) {
+            assert!(i.revision.len() == 40 && i.revision.chars().all(|c| c.is_ascii_hexdigit()), "{} is pinned to a commit", o.id);
+            assert!(i.files.iter().all(|f| f.sha256.len() == 64 && f.sha256.chars().all(|c| c.is_ascii_hexdigit()) && f.bytes > 0), "{} has checksums", o.id);
+            assert!((i.bytes() as f64 / 1e9 - o.gb).abs() < 1.0, "{}'s size matches its files", o.id);
+        }
     }
 }

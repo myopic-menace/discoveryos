@@ -557,7 +557,7 @@ pub fn pictures_fit() -> bool {
     gpu && ram >= 15 << 30
 }
 
-fn sha256(p: &Path) -> Option<String> {
+pub(crate) fn sha256(p: &Path) -> Option<String> {
     let o = Command::new("sha256sum").arg("--").arg(p).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap_or("").to_ascii_lowercase())
 }
@@ -667,7 +667,7 @@ fn unpack(file: &Path, into: &Path) -> bool {
 }
 
 /// One curl run, carrying on from what `to` already holds.
-fn fetch(url: &str, to: &Path, stop: &AtomicBool, progress: &mut dyn FnMut(u64)) -> std::result::Result<i32, String> {
+pub(crate) fn fetch(url: &str, to: &Path, stop: &AtomicBool, progress: &mut dyn FnMut(u64)) -> std::result::Result<i32, String> {
     let mut child = Command::new("curl")
         .args(["-fsSL", "-C", "-", "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60", "-o"])
         .arg(to)

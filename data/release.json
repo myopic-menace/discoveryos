@@ -1,6 +1,14 @@
 {
-  "version": "5.105",
+  "version": "5.106",
   "history": [
+    {
+      "version": "5.106",
+      "date": "2026-12-15",
+      "changes": [
+        "Qwen4 35B Unbound in Local AI's Settings › Models (under Uncensored): Nokeep's Qwen4 35B with its refusals taken out. It thinks and uses tools, and runs well on a 16 GB graphics card with plenty of memory, since only a small part of it works on each word. It is a 38 GB download",
+        "Local AI can now fetch models that their makers split into several files on Hugging Face, which Ollama can't download by itself: it checks each file, hands it to Ollama and keeps no second copy. A download that stops carries on where it left off"
+      ]
+    },
     {
       "version": "5.105",
       "date": "2026-12-15",
