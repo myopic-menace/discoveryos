@@ -186,7 +186,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         }
     }
     add("save_file", "save", "Give the person a file (document, spreadsheet, page, list, code) whenever they ask for one, or to change a file made earlier (save it again, whole, under a new name like name-v2.html). The file exists only if you call this: never say you saved or made a file without calling it. For .docx/.odt/.pdf write simple HTML; .csv plain rows; else the file's own text.", obj(json!({ "name": s("Name with extension"), "content": s("Whole content") }), &["name", "content"]));
-    add("calculate", "calc", "Exact arithmetic; use instead of mental maths. + - * / ^ %, brackets, sqrt, sin, cos, ln, log, round, min, max, pi.", obj(json!({ "expression": s("e.g. (12.5*4)/3") }), &["expression"]));
+    add("calculate", "calc", "Exact arithmetic; use instead of mental maths. + - * / ^ %, brackets, sqrt, sin, cos, ln, log, round, min, max, pi. Write numbers without thousands commas inside min(...) and max(...): a comma there separates the numbers.", obj(json!({ "expression": s("e.g. (12.5*4)/3") }), &["expression"]));
     add("dates", "calc", "Now, or date sums: add (date + change), between (days), weekday.", obj(json!({ "what": { "type": "string", "enum": ["now", "add", "between", "weekday"] }, "date": s("e.g. 2026-12-25 or today"), "change": s("e.g. +30 days"), "other_date": s("For between") }), &["what"]));
     add("remember", "memory", "Save a short lasting note about the person for future chats, when they ask you to remember or share a lasting fact.", obj(json!({ "note": s("One sentence") }), &["note"]));
     if !p.offline {
@@ -589,14 +589,31 @@ pub fn calc(expr: &str) -> std::result::Result<f64, String> {
     Ok(v)
 }
 
-/// 1,234.5 is one number; max(1,7) keeps its commas.
+/// 1,234.5 is one number; max(1,7) keeps its commas. Inside a function's
+/// brackets a comma always separates what it is given, so max(1,234) is the
+/// larger of 1 and 234, never 1234; grouped numbers are read as one only
+/// outside a function call.
 fn thousands(s: &str) -> String {
     let c: Vec<char> = s.chars().collect();
     let mut out = String::new();
+    // For each bracket still open: is it a function's?
+    let mut calls: Vec<bool> = Vec::new();
     for (i, &ch) in c.iter().enumerate() {
-        let group = i > 0 && c[i - 1].is_ascii_digit() && c.len() > i + 3 && c[i + 1..i + 4].iter().all(|d| d.is_ascii_digit()) && !c.get(i + 4).map(|d| d.is_ascii_digit()).unwrap_or(false);
-        if ch == ',' && group {
-            continue;
+        match ch {
+            '(' => {
+                let before = c[..i].iter().rev().find(|x| !x.is_whitespace());
+                calls.push(before.is_some_and(|x| x.is_ascii_alphabetic() || *x == '_'));
+            }
+            ')' => {
+                calls.pop();
+            }
+            ',' if !calls.last().copied().unwrap_or(false) => {
+                let group = i > 0 && c[i - 1].is_ascii_digit() && c.len() > i + 3 && c[i + 1..i + 4].iter().all(|d| d.is_ascii_digit()) && !c.get(i + 4).map(|d| d.is_ascii_digit()).unwrap_or(false);
+                if group {
+                    continue;
+                }
+            }
+            _ => {}
         }
         out.push(ch);
     }
@@ -1329,6 +1346,16 @@ mod tests {
         assert_eq!(fmt_num(calc("1,234.5 * 2").unwrap()), "2469");
         assert_eq!(fmt_num(calc("max(1, 7, 3)").unwrap()), "7");
         assert_eq!(fmt_num(calc("max(1,7,3)").unwrap()), "7");
+        // Inside a function's brackets a comma separates what it is given.
+        assert_eq!(fmt_num(calc("max(1,234)").unwrap()), "234");
+        assert_eq!(fmt_num(calc("min(1,234)").unwrap()), "1");
+        assert_eq!(fmt_num(calc("max(2, min(1,234))").unwrap()), "2");
+        assert_eq!(fmt_num(calc("max (1,234)").unwrap()), "234");
+        // Outside one, grouped thousands are still one number.
+        assert_eq!(fmt_num(calc("(1,234 + 1) * 2").unwrap()), "2470");
+        assert_eq!(fmt_num(calc("1,234,567 - 1").unwrap()), "1234566");
+        assert_eq!(fmt_num(calc("max(1234, 5) + 1,000").unwrap()), "2234");
+        assert!(calc("1,23").is_err(), "not a thousands group, and not a list either");
         assert_eq!(fmt_num(calc("1,000,000 / 4").unwrap()), "250000");
         assert_eq!(fmt_num(calc("round(2.345, 2)").unwrap()), "2.35");
         assert_eq!(fmt_num(calc("1.5e3 / 3").unwrap()), "500");
