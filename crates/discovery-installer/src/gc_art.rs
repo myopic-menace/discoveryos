@@ -3,7 +3,7 @@
 //! approved demo (mockups/ground-control/ground-control-demo.html), which was
 //! drawn as SVG on an 800 x 360 stage; the same coordinates are used here.
 
-use crate::style::{alpha, AMBER, AQUA, GREEN, PERI, RED, TEAL, VIOLET};
+use crate::style::{alpha, AMBER, AQUA, GREEN, ICE, PERI, RED, TEAL, VIOLET};
 use crate::svgpath::{self, path};
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
@@ -31,7 +31,7 @@ static NIGHT_FRONT: LazyLock<Handle> = LazyLock::new(|| Handle::from_bytes(inclu
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 }
 }
-const NAVY: Color = rgb(0x15, 0x1F, 0x32);
+const NAVY: Color = rgb(0x13, 0x1A, 0x2E);
 const STORE: Color = rgb(0x12, 0x1b, 0x2f);
 const STAR: Color = rgb(0xE6, 0xEC, 0xF8);
 const INK: Color = rgb(0x0c, 0x13, 0x24);
@@ -329,6 +329,11 @@ impl<M> canvas::Program<M> for IconArt {
 
 // ------------------------------------------------------------------ health ring
 
+/// The thick aurora along a line (teal into blue into violet), at strength `a`.
+fn aurora(from: Point, to: Point, a: f32) -> gradient::Linear {
+    gradient::Linear::new(from, to).add_stop(0.0, alpha(crate::style::AURORA_TEAL, a)).add_stop(0.55, alpha(PERI, a)).add_stop(1.0, alpha(VIOLET, a))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
     Good,
@@ -359,11 +364,13 @@ impl<M> canvas::Program<M> for HealthRing {
         // so the gap is moon + 2 x 6 clearance + 2 x 5 for the ends, along the ring.
         let gap = (15.0 + 12.0 + 10.0) / r;
         let turn = -PI / 2.0 + phase(self.t, 14.0) * TAU;
-        let grad = gradient::Linear::new(Point::new(14.0, 14.0), Point::new(126.0, 126.0)).add_stop(0.0, TEAL).add_stop(0.5, PERI).add_stop(1.0, VIOLET);
+        // Northlight (5.101): the thick aurora, teal into blue into violet, as
+        // one clean arc. No track: the moon's orbit keeps its open gap.
         let ring = Path::new(|b| b.arc(canvas::path::Arc { center: c, radius: r, start_angle: (turn + gap / 2.0).into(), end_angle: (turn + TAU - gap / 2.0).into() }));
-        f.stroke(&ring, Stroke { style: Style::Gradient(grad.into()), width: 10.0, line_cap: LineCap::Round, ..Stroke::default() });
+        f.stroke(&ring, Stroke { style: Style::Gradient(aurora(Point::new(14.0, 126.0), Point::new(126.0, 14.0), 1.0).into()), width: 10.0, line_cap: LineCap::Round, ..Stroke::default() });
         let moon = Point::new(c.x + r * turn.cos(), c.y + r * turn.sin());
-        f.fill(&Path::circle(moon, 7.5), AQUA);
+        f.fill(&Path::circle(moon, 11.0), alpha(AQUA, 0.25));
+        f.fill(&Path::circle(moon, 7.5), ICE);
         match self.mark {
             Mark::Good => f.stroke(&path("M52 71l12 12 24-26"), stroke(GREEN, 8.0)),
             Mark::Note => {
@@ -407,15 +414,19 @@ impl<M> canvas::Program<M> for UpdateRing {
         f.scale(s);
         let c = Point::new(90.0, 90.0);
         let r = 74.0;
-        f.stroke(&Path::circle(c, r), Stroke { style: Style::Solid(Color { a: 0.08, ..Color::WHITE }), width: 10.0, ..Stroke::default() });
+        f.stroke(&Path::circle(c, r), Stroke { style: Style::Solid(crate::style::TRACK), width: 10.0, ..Stroke::default() });
         let full = |f: &mut Frame, color: Color| f.stroke(&Path::circle(c, r), Stroke { style: Style::Solid(color), width: 10.0, ..Stroke::default() });
+        // Done: the whole ring in the thick aurora (5.101).
+        let lit = |f: &mut Frame| {
+            f.stroke(&Path::circle(c, r), Stroke { style: Style::Gradient(aurora(Point::new(16.0, 164.0), Point::new(164.0, 16.0), 1.0).into()), width: 10.0, ..Stroke::default() });
+        };
         match self.state {
             UpdState::UpToDate => {
-                full(&mut f, GREEN);
+                lit(&mut f);
                 f.stroke(&path("M70 92l14 14 28-30"), stroke(GREEN, 9.0));
             }
             UpdState::Ready => {
-                full(&mut f, GREEN);
+                lit(&mut f);
                 f.stroke(&path("M66 90a24 24 0 1 0 8-18"), stroke(GREEN, 8.0));
                 f.stroke(&path("M70 60v14h14"), stroke(GREEN, 8.0));
             }
@@ -434,9 +445,8 @@ impl<M> canvas::Program<M> for UpdateRing {
             UpdState::Preparing => {
                 let p = (self.pct / 100.0).clamp(0.0, 1.0);
                 if p > 0.0 {
-                    let grad = gradient::Linear::new(Point::new(16.0, 16.0), Point::new(164.0, 164.0)).add_stop(0.0, TEAL).add_stop(0.5, PERI).add_stop(1.0, VIOLET);
                     let arc = Path::new(|b| b.arc(canvas::path::Arc { center: c, radius: r, start_angle: (-PI / 2.0).into(), end_angle: (-PI / 2.0 + TAU * p).into() }));
-                    f.stroke(&arc, Stroke { style: Style::Gradient(grad.into()), width: 10.0, line_cap: LineCap::Round, ..Stroke::default() });
+                    f.stroke(&arc, Stroke { style: Style::Gradient(aurora(Point::new(16.0, 164.0), Point::new(164.0, 16.0), 1.0).into()), width: 10.0, line_cap: LineCap::Round, ..Stroke::default() });
                 }
                 f.fill_text(Text {
                     content: format!("{}%", self.pct.round() as u32),
@@ -483,7 +493,7 @@ impl<M> canvas::Program<M> for TourArt {
         let mut f = Frame::new(renderer, bounds.size());
         if self.layer <= 1 {
             // The picture's own background, the same as the demo's.
-            let bg = gradient::Linear::new(Point::ORIGIN, Point::new(0.0, bounds.height)).add_stop(0.0, rgb(0x0d, 0x14, 0x24)).add_stop(1.0, NAVY);
+            let bg = gradient::Linear::new(Point::ORIGIN, Point::new(0.0, bounds.height)).add_stop(0.0, rgb(0x0e, 0x14, 0x27)).add_stop(1.0, NAVY);
             f.fill_rectangle(Point::ORIGIN, bounds.size(), bg);
         }
         f.with_save(|f| {
@@ -721,7 +731,7 @@ fn store(f: &mut Frame, t: f32) {
         }
     }
     // Only the cards inside the window show; the edges fade out.
-    let bg = gradient::Linear::new(Point::new(0.0, -20.0), Point::new(0.0, 380.0)).add_stop(0.0, rgb(0x0d, 0x14, 0x24)).add_stop(1.0, NAVY);
+    let bg = gradient::Linear::new(Point::new(0.0, -20.0), Point::new(0.0, 380.0)).add_stop(0.0, rgb(0x0e, 0x14, 0x27)).add_stop(1.0, NAVY);
     f.fill_rectangle(Point::new(250.0, -400.0), Size::new(316.0, 424.0), bg);
     f.fill_rectangle(Point::new(250.0, 26.0), Size::new(316.0, 38.0), STORE);
     f.fill_rectangle(Point::new(250.0, 316.0), Size::new(316.0, 12.0), STORE);

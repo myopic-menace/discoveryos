@@ -13,7 +13,7 @@
 
 use crate::even_row::even_row;
 use crate::gc_art::{self, HealthRing, Icon, IconArt, Mark, TourArt, UpdState, UpdateRing};
-use crate::style::{self, alpha, AMBER, AQUA, BOLD, CARD, DISPLAY, EDGE, FAINT, GREEN, MUTED, RAISED, RED, TEAL, TEXT, TEXT2};
+use crate::style::{self, alpha, AMBER, AQUA, BOLD, DISPLAY, EDGE, FAINT, GREEN, MUTED, RAISED, RED, TEAL, TEXT, TEXT2};
 use discovery_core::deploy::{self, State};
 use discovery_core::health::{self, Level, Report};
 use discovery_core::layout::Layout;
@@ -82,7 +82,7 @@ const CARD_H: f32 = 168.0;
 
 /// Below this width the side bar becomes a row of buttons across the top.
 const NARROW: f32 = 760.0;
-const SIDE_W: f32 = 230.0;
+const SIDE_W: f32 = 252.0;
 
 /// Present once the Local AI use case has been set up.
 const AI_INSTALLED: &str = "/var/lib/discovery-ai/bin/open-webui";
@@ -1260,16 +1260,23 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 // ---------------------------------------------------------------- looks
 //
-// Frostline (5.96): solid cards with a lit ice edge, a solid side bar whose
-// current page is a selected-slate pill, one aqua button per screen, and
-// frost only on the hero card that sums up the page.
+// Northlight (5.101), the Open style: the window's blue frosted glass carries the
+// screen; the side bar is part of it, the current page is a teal icon with a
+// point of light beside it (no pill), rows sit in barely-there groups with
+// hairlines between them, and one lit teal button per screen.
 
 fn bordered(color: Color, width: f32, radius: f32) -> Border {
     Border { color, width, radius: radius.into() }
 }
 
 fn side_style(_: &Theme) -> container::Style {
-    container::Style { background: Some(style::SIDEBAR.into()), text_color: Some(TEXT), ..Default::default() }
+    // Open: no panel of its own, the window's glass shows through.
+    container::Style { background: None, text_color: Some(TEXT), ..Default::default() }
+}
+
+/// The point of light beside the current page.
+fn glow_dot(_: &Theme) -> container::Style {
+    container::Style { background: Some(AQUA.into()), border: bordered(AQUA, 0.0, 999.0), shadow: style::glow(0.55, 5.0), ..Default::default() }
 }
 
 fn edge_line(_: &Theme) -> container::Style {
@@ -1277,12 +1284,12 @@ fn edge_line(_: &Theme) -> container::Style {
 }
 
 fn hero_style(_: &Theme) -> container::Style {
-    // The one frosted card: plum-tinted glass with the white sheen.
+    // The one card that sums up the page: lit window glass.
     style::hero_card(&Theme::Dark)
 }
 
-fn card_style(_: &Theme) -> container::Style {
-    container::Style { background: Some(CARD.into()), border: bordered(EDGE, 1.0, 16.0), shadow: style::SHADOW_CARD, ..Default::default() }
+fn card_style(t: &Theme) -> container::Style {
+    style::card(t)
 }
 
 fn amber_card(_: &Theme) -> container::Style {
@@ -1298,12 +1305,13 @@ fn pill_style(_: &Theme) -> container::Style {
 fn nav_style(on: bool, narrow: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
         let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
-        // Frostline: the current page is a selected-slate pill with an ice edge.
-        let edge = if on { style::ice_edge(0.30) } else if narrow { EDGE } else { Color::TRANSPARENT };
+        // Open: no pill for the current page, only its teal icon, brighter
+        // words and the point of light; on a narrow window, a teal ring.
+        let edge = if on && narrow { alpha(AQUA, 0.8) } else if narrow { EDGE } else { Color::TRANSPARENT };
         button::Style {
-            background: if on { Some(RAISED.into()) } else if hot { Some(FAINT.into()) } else { None },
+            background: if on && narrow { Some(alpha(AQUA, 0.10).into()) } else if hot { Some(FAINT.into()) } else { None },
             text_color: if on { TEXT } else { TEXT2 },
-            border: bordered(edge, 1.0, if narrow { 999.0 } else { 12.0 }),
+            border: bordered(edge, 1.0, if narrow { 999.0 } else { 14.0 }),
             shadow: Shadow::default(),
         }
     }
@@ -1311,16 +1319,20 @@ fn nav_style(on: bool, narrow: bool) -> impl Fn(&Theme, button::Status) -> butto
 
 fn tile_style(_: &Theme, s: button::Status) -> button::Style {
     let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
-    button::Style { background: Some(if hot { style::LIFT } else { CARD }.into()), text_color: TEXT, border: bordered(if hot { style::ice_edge(0.30) } else { EDGE }, 1.0, 16.0), shadow: style::SHADOW_CARD }
+    button::Style {
+        background: Some(style::breath(hot).into()),
+        text_color: TEXT,
+        border: bordered(if hot { style::ice_edge(0.30) } else { FAINT }, 1.0, 20.0),
+        shadow: Shadow::default(),
+    }
 }
 
-/// The main button: Frostline's aqua pill (one per screen).
+/// The main button: a lit teal ring (one per screen).
 fn btn_style(t: &Theme, s: button::Status) -> button::Style {
     style::primary(t, s)
 }
 
-/// The quieter button beside it.
-/// The quieter button beside it: Frostline's outline pill.
+/// The quieter button beside it: a hairline pill.
 fn btn_q_style(_: &Theme, s: button::Status) -> button::Style {
     let bg = match s {
         button::Status::Hovered | button::Status::Pressed => style::FAINT,
@@ -1343,7 +1355,7 @@ fn icon_tile<'a>(i: Icon, size: f32) -> Element<'a, Msg> {
     tinted_tile(i, size, style::TILE_TEAL)
 }
 
-/// The same in one of Frostline's other tile tints (each Home tile its own).
+/// The same in one of the other aurora tile tints (each Home tile its own).
 fn tinted_tile<'a>(i: Icon, size: f32, tint: Color) -> Element<'a, Msg> {
     container(icon(i, size * 0.56, style::ICE)).width(size).height(size).center_x(size).center_y(size).style(style::app_tile(tint, size / 3.0)).into()
 }
@@ -1362,7 +1374,7 @@ fn small(s: impl Into<String>) -> SelText {
 
 /// A section under the page heading.
 fn section<'a>(title: &'a str, body: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
-    // Frostline kicker: small mono caps in muted, never a sentence.
+    // A kicker: Michroma's small wide caps in muted, never a sentence.
     column![style::kicker(title, false), body.into()].spacing(10).into()
 }
 
@@ -2701,7 +2713,13 @@ impl Welcome {
         let ready = self.updates.waiting.is_some();
         let nav_button = |p: Page, label: &'static str, i: Icon| {
             let on = self.page == p;
-            let mut r = Row::new().spacing(12).align_y(Alignment::Center).push(icon(i, 19.0, if on { AQUA } else { TEXT2 })).push(text(label).size(if narrow { 14.0 } else { 14.5 }));
+            let mut r = Row::new().spacing(12).align_y(Alignment::Center);
+            if !narrow {
+                // The point of light beside the current page (Open), with the
+                // same room kept beside the others so the icons line up.
+                r = r.push(if on { container(Space::new(5, 5)).style(glow_dot) } else { container(Space::new(5, 5)) });
+            }
+            r = r.push(icon(i, 19.0, if on { AQUA } else { TEXT2 })).push(text(label).font(if on { BOLD } else { style::BODY }).size(if narrow { 14.0 } else { 15.0 }));
             if p == Page::Updates && ready {
                 if !narrow {
                     r = r.push(iced::widget::horizontal_space());
@@ -2743,12 +2761,13 @@ impl Welcome {
     }
 
     fn heading<'a>(&self, title: impl Into<String>, sub: impl Into<String>) -> Element<'a, Msg> {
-        column![text(title.into()).font(DISPLAY).size(if self.narrow() { 24.0 } else { 28.0 }).color(TEXT), text(sub.into()).size(15).color(MUTED)].spacing(4).into()
+        // Open: bigger, lighter headings with more air under them.
+        column![text(title.into()).font(style::LIGHT).size(if self.narrow() { 26.0 } else { 30.0 }).color(TEXT), text(sub.into()).size(15).color(MUTED)].spacing(6).into()
     }
 
     fn tile<'a>(&self, page: Page, i: Icon, title: &'a str, about: String, color: Color) -> Element<'a, Msg> {
         let n = self.narrow();
-        // Each Home tile in its own Frostline tint, as the dock's are.
+        // Each Home tile in its own aurora tint, as the dock's icons are.
         let tint = match page {
             Page::Updates => style::TILE_TEAL,
             Page::Backup => style::TILE_BLUE,
@@ -4549,6 +4568,10 @@ pub fn run(first: bool, page: Option<String>) -> iced::Result {
         .subscription(Welcome::subscription)
         .theme(|_| style::theme())
         .font(crate::textimg::INTER)
+        .font(crate::textimg::SORA)
+        .font(crate::textimg::SORA_LIGHT)
+        .font(crate::textimg::SORA_SEMIBOLD)
+        .font(crate::textimg::MICHROMA)
         .font(crate::textimg::INTER_BOLD)
         .font(crate::textimg::SPACE_GROTESK_MEDIUM)
         .font(crate::textimg::SPACE_GROTESK_LIGHT)

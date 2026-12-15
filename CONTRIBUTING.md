@@ -51,11 +51,12 @@ More detail: [docs/BUILDING.md](docs/BUILDING.md) and
 
 ### The look
 
-Every window and page uses the **Frostline** look, new ones included:
+Every window and page uses the **Northlight** look, new ones included:
 colours, fonts and widget styles come only from `style.rs` (and the few
 other places listed in [docs/DESIGN.md](docs/DESIGN.md)), never from a
-colour typed into a screen. One aqua button per screen, teal for good,
-rose for problems, a lit 1px edge on every card.
+colour typed into a screen. Teal-slate glass, no boxes where space will do,
+one lit teal button per screen, teal for good, rose for problems, and the
+thick aurora only on rings, sliders and progress.
 
 ### Before you open a pull request
 

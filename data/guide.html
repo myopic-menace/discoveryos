@@ -244,7 +244,11 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.100, December 14, 2026. Covers builds 5.100 (Arch news
+<p><em>Version 5.101, December 15, 2026. Covers builds 5.101 (the
+Northlight look: blue frosted glass, an Afterglow wallpaper to pick, an open layout in
+DiscoveryOS's own windows, the thick aurora on rings, sliders and progress
+bars, Sora and Michroma type; <code>discovery look frostline</code> keeps
+Frostline), 5.100 (Arch news
 guard: an update that Arch says needs a step by hand waits for your OK,
 never goes ahead by itself, and reminds you after two weeks; Local AI
 reads each document once per answer; <code>discovery report</code>, a
@@ -754,6 +758,60 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-5101">What's new in build 5.101</h2>
+<p><strong>The Northlight look</strong> (<a
+href="#21-the-layout">2.1</a>). Blue frosted glass over a quiet night, no
+boxes where space will do, and the aurora's teal, blue and violet only
+where something moves or fills.</p>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it looks now</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>The desktop</strong></td>
+<td>Windows, the panel and menus in blue frosted glass that lets the
+wallpaper glow softly through, with a soft teal accent and slightly
+rounder corners. A new wallpaper, <strong>Afterglow</strong>,
+is in Settings › Wallpaper; the default stays Aurora</td>
+</tr>
+<tr class="even">
+<td><strong>Ground Control, the installer and Local AI</strong></td>
+<td>The window's glass carries the screen: the side bar is part of it,
+the current page has a teal icon and a point of light, settings sit in
+barely-there groups with fine lines between them, and headings are bigger
+and lighter. The main button on a screen is a lit teal ring</td>
+</tr>
+<tr class="odd">
+<td><strong>Rings, sliders and progress</strong></td>
+<td>The thick aurora, teal into blue into violet, as one clean arc or
+bar on a faint track: the health ring on Home, the update ring, Local
+AI's sliders and every progress bar</td>
+</tr>
+<tr class="even">
+<td><strong>Type</strong></td>
+<td>Sora for everything you read; Michroma's wide capitals for the small
+labels over cards</td>
+</tr>
+<tr class="odd">
+<td><strong>The terminal, GTK apps, Zen and the website</strong></td>
+<td>The same colours: a Northlight colour scheme in the terminal, Northlight's
+colours for GNOME and Flathub apps in dark mode, Zen's accent in teal,
+and the <code>discovery</code> command's progress bars in the aurora</td>
+</tr>
+</tbody>
+</table>
+<p>Computers that still have Frostline as it came move to Northlight once,
+at the next sign-in: the theme, the panel, and the terminal and app
+colours. Your wallpaper stays, and colours or a panel you chose yourself
+stay too.
+<code>discovery look frostline</code> brings Frostline back for the
+desktop, <code>discovery look northlight</code> returns, and
+<code>discovery look classic</code> still puts back the look from before
+5.96.</p>
 <h2 id="whats-new-in-build-5100">What's new in build 5.100</h2>
 <p><strong>Four small things, none of which you have to do anything
 about.</strong></p>
@@ -5553,13 +5611,16 @@ windows across, handy for keeping work and games apart.</li>
 <li><strong>Tiling</strong> arranges windows side by side automatically
 instead of overlapping them. <strong>It's on by default.</strong> You
 can switch it off per workspace (<strong>Super + Y</strong>).</li>
-<li><strong>The look</strong> is <strong>Frostline</strong> (since
-5.96): dark slate windows with a soft lit edge, a floating frosted
-panel, Noto Sans, and the <strong>Aurora</strong> wallpaper. The
-terminal, GTK and Flathub apps and Zen follow it too (5.99). Change
-colours in <strong>COSMIC Settings › Desktop › Appearance</strong>;
-<code>discovery look classic</code> brings back the Noctilucent look
-from before 5.96, terminal and app colours included.</li>
+<li><strong>The look</strong> is <strong>Northlight</strong> (since
+5.101): blue frosted glass windows with a fine edge, a floating panel, Sora
+type, the aurora's teal, blue and violet on rings and progress bars, and
+the <strong>Aurora</strong> wallpaper (<strong>Afterglow</strong> is
+there to pick too). The terminal, GTK and Flathub
+apps and Zen follow it too. Change colours in <strong>COSMIC Settings ›
+Desktop › Appearance</strong>; <code>discovery look frostline</code>
+brings back the Frostline look of 5.96 to 5.100, and
+<code>discovery look classic</code> the Noctilucent look from before
+5.96, terminal and app colours included.</li>
 </ul>
 <h3 id="22-useful-shortcuts">2.2 Useful shortcuts</h3>
 <p>These are COSMIC's usual defaults. Check or change them in

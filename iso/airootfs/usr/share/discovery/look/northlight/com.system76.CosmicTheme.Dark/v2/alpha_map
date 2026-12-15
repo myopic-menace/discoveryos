@@ -1,0 +1,16 @@
+(
+    extremely_low: 0.51,
+    extremely_low_2: 0.491,
+    very_low: 0.472,
+    very_low_2: 0.452,
+    low: 0.433,
+    low_2: 0.414,
+    medium: 0.395,
+    medium_2: 0.375,
+    high: 0.356,
+    high_2: 0.337,
+    very_high: 0.309,
+    very_high_2: 0.298,
+    extremely_high: 0.279,
+    extremely_high_2: 0.26,
+)

@@ -100,7 +100,7 @@ gp
 check "Zen and Firefox may read udev's notes about controllers (read-only, for every account)" 'grep -qx "override --system --filesystem=/run/udev:ro app.zen_browser.zen" "$G/flatpak.log" && grep -qx "override --system --filesystem=/run/udev:ro org.mozilla.firefox" "$G/flatpak.log"'
 check "a browser that had it taken away by hand keeps it that way" '! grep -q com.brave.Browser "$G/flatpak.log"'
 check "the controller service is switched on for installed systems and upgrades" 'grep -qx discovery-browser-gamepads.service iso/airootfs/usr/share/discovery/enable-units.txt'
-# Build 5.99: Flatpak GTK apps may read ~/.config/gtk-4.0 (Frostline's colours).
+# Build 5.99: Flatpak GTK apps may read ~/.config/gtk-4.0 (the look's colours).
 : > "$G/flatpak.log"
 fl() { PATH="$G/bin:$PATH" DISCOVERY_FLATPAK_OVERRIDES="$G/ov" sh iso/airootfs/usr/lib/discovery/bin/flatpak-look; }
 fl
@@ -108,7 +108,7 @@ check "Flatpak apps may read the GTK 4 look, read-only, for every account" 'grep
 : > "$G/flatpak.log"; printf '[Context]\nfilesystems=!xdg-config/gtk-4.0;\n' > "$G/ov/global"; fl
 check "a computer where it was taken away by hand keeps it that way" '[ ! -s "$G/flatpak.log" ]'
 check "the look service is switched on for installed systems and upgrades" 'grep -qx discovery-flatpak-look.service iso/airootfs/usr/share/discovery/enable-units.txt'
-check "Zen's accent is Frostline aqua" 'grep -q "pref(\"zen.theme.accent-color\", \"#a8e4f2\");" iso/airootfs/usr/share/discovery/zen/discovery.js'
+check "Zen's accent is Northlight's soft teal" 'grep -q "pref(\"zen.theme.accent-color\", \"#8de3d4\");" iso/airootfs/usr/share/discovery/zen/discovery.js'
 # Open WebUI no longer starts at sign-in (5.94); the offline library helper stays.
 W="$T/etc/systemd/user/default.target.wants"; mkdir -p "$W"
 for u in discovery-ai-webui discovery-ai-files discovery-ai-library; do ln -sfn "/usr/lib/systemd/user/$u.service" "$W/$u.service"; done

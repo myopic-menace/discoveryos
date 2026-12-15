@@ -6,7 +6,7 @@
 
 use crate::gc_art::{Icon, IconArt};
 use crate::sel_rich;
-use crate::style::{self, alpha, AQUA, BODY, BOLD, CARD, DIVIDER, EDGE, FAINT, GREEN, MUTED, NAVY, RAISED, RED, TEAL, TEXT, TEXT2, VOID, AMBER, PERI, VIOLET, ROSE};
+use crate::style::{self, alpha, AQUA, BODY, BOLD, CARD, DIVIDER, EDGE, FAINT, GREEN, MUTED, RAISED, RED, TEAL, TEXT, TEXT2, VOID, AMBER, PERI, VIOLET, ROSE};
 use discovery_core::localai::{self as ai, Chat, ChatInfo, Event, Model, Msg as Turn, Prefs, Project};
 use discovery_core::localai_addons as addons;
 use discovery_core::localai_extras as extras;
@@ -2175,7 +2175,7 @@ impl App {
         } else {
             main
         };
-        let mut layers = stack![container(body).width(Length::Fill).height(Length::Fill).style(|_: &Theme| container::Style { background: Some(NAVY.into()), ..Default::default() })];
+        let mut layers = stack![container(body).width(Length::Fill).height(Length::Fill).style(|_: &Theme| container::Style { background: Some(style::glass(1.0)), ..Default::default() })];
         if self.side_open && self.narrow() {
             layers = layers.push(opaque(mouse_area(container(Space::new(Length::Fill, Length::Fill)).style(|_: &Theme| container::Style { background: Some(alpha(VOID, 0.6).into()), ..Default::default() })).on_press(Msg::ToggleSide)));
             layers = layers.push(row![self.side_view(), Space::with_width(Length::Fill)]);
@@ -2833,7 +2833,7 @@ impl App {
             }
             row![nav, container(Space::new(1, Length::Fill)).style(|_: &Theme| container::Style { background: Some(FAINT.into()), ..Default::default() }), content].into()
         };
-        container(column![top, body]).width(Length::Fill).height(Length::Fill).style(|_: &Theme| container::Style { background: Some(NAVY.into()), ..Default::default() }).into()
+        container(column![top, body]).width(Length::Fill).height(Length::Fill).style(|_: &Theme| container::Style { background: Some(style::glass(1.0)), ..Default::default() }).into()
     }
 
     fn settings_part(&self) -> Element<'_, Msg> {
@@ -2888,7 +2888,7 @@ impl App {
                         .spacing(6)
                         .padding([12, 0])
                         .into(),
-                        srow(&format!("Speed \u{00b7} {:.2}\u{00d7}", self.prefs.speed), "Slower or quicker speech", Some(container(slider(0.7..=1.4, self.prefs.speed, Msg::PrefSpeed).step(0.05_f32)).width(200).into())),
+                        srow(&format!("Speed \u{00b7} {:.2}\u{00d7}", self.prefs.speed), "Slower or quicker speech", Some(container(slider(0.7..=1.4, self.prefs.speed, Msg::PrefSpeed).step(0.05_f32).style(style::slide)).width(200).into())),
                     ]));
                 }
                 c = c.push(card(vec![column![
@@ -3343,7 +3343,7 @@ fn md_view<'a>(items: &'a [markdown::Item], msg: usize, copied: Option<usize>) -
     c.into()
 }
 
-/// Markdown's bold and italic ask for the default font family; DiscoveryOS's is Noto Sans (Frostline, 5.96).
+/// Markdown's bold and italic ask for the default font family; DiscoveryOS's is Sora (Northlight, 5.101).
 fn spans_of(t: &markdown::Text) -> Vec<iced::advanced::text::Span<'static, markdown::Url>> {
     t.spans(md_style())
         .iter()
@@ -3351,7 +3351,7 @@ fn spans_of(t: &markdown::Text) -> Vec<iced::advanced::text::Span<'static, markd
         .map(|mut s| {
             if let Some(f) = s.font.as_mut() {
                 if f.family == iced::font::Family::SansSerif {
-                    f.family = iced::font::Family::Name("Noto Sans");
+                    f.family = iced::font::Family::Name("Sora");
                     if f.weight == iced::font::Weight::Bold {
                         f.weight = iced::font::Weight::Semibold;
                     }
@@ -3454,7 +3454,7 @@ fn srow<'a>(title: &str, what: &str, right: Option<Element<'a, Msg>>) -> Element
 
 fn side_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| button::Style {
-        // Frostline: the current item is a selected-slate pill with an ice edge.
+        // Northlight: the current item is a blue-slate pill with a hairline edge.
         background: Some(if on { RAISED.into() } else if matches!(s, button::Status::Hovered) { FAINT.into() } else { Color::TRANSPARENT.into() }),
         text_color: if on { TEXT } else { TEXT2 },
         border: Border { color: if on { style::ice_edge(0.30) } else { Color::TRANSPARENT }, width: 1.0, radius: 12.0.into() },
@@ -3757,6 +3757,10 @@ pub fn run() -> iced::Result {
         .subscription(App::subscription)
         .theme(|_| style::theme())
         .font(crate::textimg::INTER)
+        .font(crate::textimg::SORA)
+        .font(crate::textimg::SORA_LIGHT)
+        .font(crate::textimg::SORA_SEMIBOLD)
+        .font(crate::textimg::MICHROMA)
         .font(crate::textimg::INTER_BOLD)
         .font(crate::textimg::SPACE_GROTESK_MEDIUM)
         .font(crate::textimg::SPACE_GROTESK_LIGHT)
