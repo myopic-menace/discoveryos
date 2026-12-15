@@ -1,6 +1,19 @@
 {
-  "version": "5.101",
+  "version": "5.102",
   "history": [
+    {
+      "version": "5.102",
+      "date": "2026-12-15",
+      "changes": [
+        "Backups to another drive never lose a good copy: a second backup in the same minute, or one cut short while being put in place, keeps the one before it, and a backup that had to leave some files out no longer removes older backups",
+        "File history waits for the next hour, instead of carrying on, when the room left on the drive cannot be measured",
+        "Free up space says plainly what it could not clear, instead of calling every item done, and still clears the rest",
+        "Local AI's calculator reads max(1,234) as the larger of 1 and 234; 1,234.5 on its own is still one number",
+        "Local AI's file search stops in good time on very large shared folders, and long answers stream more smoothly on slower computers",
+        "Icon sets: an archive with its icons at the top level now imports, and the set being replaced comes back if an import is cut short",
+        "Dev boxes: removing an AUR app that fails keeps its shortcuts, failed installs and updates say so, and app launchers that could not be added are tried again"
+      ]
+    },
     {
       "version": "5.101",
       "date": "2026-12-15",
