@@ -1,7 +1,7 @@
-//! The desktop's look: Aurora (5.101), after Frostline (5.96 to 5.100).
+//! The desktop's look: Northlight (5.101), after Frostline (5.96 to 5.100).
 //!
-//! From 5.101 new accounts get Aurora from /etc/skel, and accounts that still
-//! have Frostline as shipped move to Aurora once (theme, panel, terminal and
+//! From 5.101 new accounts get Northlight from /etc/skel, and accounts that still
+//! have Frostline as shipped move to Northlight once (theme, panel, terminal and
 //! GTK colours), unless the person changed the colours. The wallpaper stays.
 //! `discovery look frostline` keeps Frostline available; its files stay in
 //! /usr/share/discovery/look/frostline exactly as 5.100 shipped them.
@@ -22,9 +22,9 @@
 use crate::util::{self, Result};
 use std::path::{Path, PathBuf};
 
-/// The current look's (Aurora's) theme and panel files, laid out like
+/// The current look's (Northlight's) theme and panel files, laid out like
 /// ~/.config/cosmic, with the app files under config/.
-pub const SHARE: &str = "/usr/share/discovery/look/aurora";
+pub const SHARE: &str = "/usr/share/discovery/look/northlight";
 /// Frostline's, kept as 5.100 shipped them.
 pub const FROSTLINE: &str = "/usr/share/discovery/look/frostline";
 
@@ -33,7 +33,8 @@ pub const FROSTLINE: &str = "/usr/share/discovery/look/frostline";
 const THEME_DIRS: [&str; 2] = ["com.system76.CosmicTheme.Dark/v2", "com.system76.CosmicTheme.Dark.Builder/v2"];
 const PANEL_DIR: &str = "com.system76.CosmicPanel.Panel/v1";
 /// The panel settings the look changes: floating, 12px from the edges,
-/// rounded (20 in Frostline, 24 in Aurora), a 1px edge, a little see-through.
+/// rounded (20 in Frostline, 24 in Northlight), a 1px edge, see-through for
+/// the frost (0.82 in Frostline, 0.65 in Northlight).
 pub const PANEL_KEYS: [&str; 5] = ["anchor_gap", "margin", "border_radius_override", "border_width", "opacity"];
 /// App files that follow the look, laid out like ~/.config (in the share
 /// under config/). Kept in step with /etc/skel/.config.
@@ -78,17 +79,17 @@ pub fn is_frostline(home: &Path) -> bool {
     read(&cosmic(home).join("com.system76.CosmicTheme.Dark.Builder/v2/primary_container_bg")).contains("#151F32")
 }
 
-/// True when the account's theme already is Aurora.
-pub fn is_aurora(home: &Path) -> bool {
-    read(&cosmic(home).join("com.system76.CosmicTheme.Dark.Builder/v2/primary_container_bg")).contains("#0F1A27")
+/// True when the account's theme already is Northlight.
+pub fn is_northlight(home: &Path) -> bool {
+    read(&cosmic(home).join("com.system76.CosmicTheme.Dark.Builder/v2/primary_container_bg")).contains("#131A2E")
 }
 
-/// The other looks' shipped files, beside this one (aurora and frostline
+/// The other looks' shipped files, beside this one (northlight and frostline
 /// under the same folder), so a file still as one of them shipped it can be
 /// swapped for this look's.
 fn siblings(share: &Path) -> Vec<PathBuf> {
     let Some(up) = share.parent() else { return Vec::new() };
-    ["aurora", "frostline"].iter().map(|n| up.join(n)).filter(|p| p.as_path() != share).collect()
+    ["northlight", "frostline"].iter().map(|n| up.join(n)).filter(|p| p.as_path() != share).collect()
 }
 
 /// True when `data` is exactly what one of the looks beside `share` ships at
@@ -191,7 +192,7 @@ pub fn apply_apps(home: &Path, share: &Path) -> Result<bool> {
     let ours = std::fs::read(src.join(TERM_SCHEMES)).ok();
     let schemes_ours = ours.is_some() && std::fs::read(config(home).join(TERM_SCHEMES)).ok() == ours;
     let picked = read(&pick);
-    if schemes_ours && ["", "\"COSMIC Dark\"", "\"Frostline\"", "\"Aurora\""].contains(&picked.trim()) {
+    if schemes_ours && ["", "\"COSMIC Dark\"", "\"Frostline\"", "\"Northlight\""].contains(&picked.trim()) {
         if let Ok(data) = std::fs::read(src.join(TERM_PICK)) {
             if std::fs::read(&pick).ok().as_deref() != Some(&data[..]) {
                 std::fs::create_dir_all(pick.parent().unwrap_or(home))?;
@@ -237,10 +238,10 @@ fn panel_as(home: &Path, share: &Path) -> bool {
 }
 
 /// Once per account, after the upgrade to 5.101: an account that still has
-/// Frostline as shipped (its colours untouched) moves to Aurora, with the
+/// Frostline as shipped (its colours untouched) moves to Northlight, with the
 /// panel and the app colours wherever those are still Frostline's too. The wallpaper stays as it is. Returns true when anything
 /// changed.
-pub fn aurora_once(home: &Path, share: &Path, frostline: &Path) -> bool {
+pub fn northlight_once(home: &Path, share: &Path, frostline: &Path) -> bool {
     let b = cosmic(home).join(THEME_DIRS[1]);
     let untouched = is_frostline(home) && read(&b.join("accent")).contains("#A8E4F2") && read(&b.join("bg_color")).contains("#0F1626");
     if !untouched {
@@ -349,7 +350,7 @@ mod tests {
         old_account(&home);
         assert!(has_old_theme(&home));
         assert!(upgrade_once(&home, &share));
-        assert!(is_aurora(&home));
+        assert!(is_northlight(&home));
         let c = home.join(".config/cosmic");
         // Icons are kept; the default font moves to Sora; the panel floats.
         assert_eq!(read(&c.join("com.system76.CosmicTheme.Dark/v2/icon_theme")), "\"Discovery-Nebula\"");
@@ -377,12 +378,12 @@ mod tests {
         // writes gtk.css itself: skel must not carry one for it to push aside.
         assert!(!skel.join("gtk-4.0/gtk.css").exists());
         assert_eq!(read(&skel.join("cosmic/com.system76.CosmicTk/v1/apply_theme_global")).trim(), "true");
-        assert_eq!(std::fs::read(share.join("config/gtk-4.0/gtk.css")).unwrap(), std::fs::read(repo().join("data/theme/aurora-gtk.css")).unwrap());
+        assert_eq!(std::fs::read(share.join("config/gtk-4.0/gtk.css")).unwrap(), std::fs::read(repo().join("data/theme/northlight-gtk.css")).unwrap());
         let css = read(&share.join("config/gtk-4.0/gtk.css"));
         assert!(css.contains("@media (prefers-color-scheme: dark)"), "light mode keeps light apps");
-        assert!(css.contains("--accent-bg-color: #5EE9D4;") && css.contains("--window-bg-color: #0F1A27;"));
-        assert!(read(&share.join("config").join(TERM_SCHEMES)).contains("name: \"Aurora\""));
-        assert_eq!(read(&share.join("config").join(TERM_PICK)).trim(), "\"Aurora\"");
+        assert!(css.contains("--accent-bg-color: #8DE3D4;") && css.contains("--window-bg-color: #131A2E;"));
+        assert!(read(&share.join("config").join(TERM_SCHEMES)).contains("name: \"Northlight\""));
+        assert_eq!(read(&share.join("config").join(TERM_PICK)).trim(), "\"Northlight\"");
         // Frostline's files stay as 5.100 shipped them, for 'discovery look frostline'.
         let fl = frostline().unwrap();
         assert_eq!(std::fs::read(fl.join("config/gtk-4.0/gtk.css")).unwrap(), std::fs::read(repo().join("data/theme/frostline-gtk.css")).unwrap());
@@ -396,8 +397,8 @@ mod tests {
         let home = scratch("apps");
         let cfg = home.join(".config");
         assert!(apply_apps(&home, &share).unwrap());
-        assert!(read(&cfg.join("gtk-4.0/gtk.css")).contains("Aurora"));
-        assert_eq!(read(&cfg.join(TERM_PICK)).trim(), "\"Aurora\"");
+        assert!(read(&cfg.join("gtk-4.0/gtk.css")).contains("Northlight"));
+        assert_eq!(read(&cfg.join(TERM_PICK)).trim(), "\"Northlight\"");
         assert!(!apply_apps(&home, &share).unwrap(), "a second time changes nothing");
         assert!(restore_apps(&home, &share));
         for rel in APP_FILES {
@@ -456,20 +457,20 @@ mod tests {
     }
 
     #[test]
-    fn a_frostline_account_moves_to_aurora_once_and_frostline_stays_available() {
+    fn a_frostline_account_moves_to_northlight_once_and_frostline_stays_available() {
         let (Some(share), Some(fl)) = (shipped(), frostline()) else { return };
         let home = scratch("fl");
         frostline_account(&home, &fl);
         assert!(is_frostline(&home));
-        assert!(aurora_once(&home, &share, &fl));
-        assert!(is_aurora(&home));
+        assert!(northlight_once(&home, &share, &fl));
+        assert!(is_northlight(&home));
         let c = home.join(".config/cosmic");
         assert_eq!(read(&c.join(PANEL_DIR).join("border_radius_override")), read(&share.join(PANEL_DIR).join("border_radius_override")));
-        assert_eq!(read(&home.join(".config").join(TERM_PICK)).trim(), "\"Aurora\"");
-        assert!(read(&home.join(".config/gtk-4.0/gtk.css")).contains("Aurora"));
+        assert_eq!(read(&home.join(".config").join(TERM_PICK)).trim(), "\"Northlight\"");
+        assert!(read(&home.join(".config/gtk-4.0/gtk.css")).contains("Northlight"));
         assert!(read(&c.join("com.system76.CosmicTheme.Dark.Builder/v2/font")).contains("Sora"));
         // A second time does nothing.
-        assert!(!aurora_once(&home, &share, &fl));
+        assert!(!northlight_once(&home, &share, &fl));
         // Frostline back, by choice: theme and apps.
         apply(&home, &fl, true).unwrap();
         apply_apps(&home, &fl).unwrap();
@@ -489,7 +490,7 @@ mod tests {
         let home = scratch("fl-own");
         frostline_account(&home, &fl);
         w(home.join(".config/cosmic/com.system76.CosmicTheme.Dark.Builder/v2/accent"), "Some(\"#FF8800FF\")");
-        assert!(!aurora_once(&home, &share, &fl));
+        assert!(!northlight_once(&home, &share, &fl));
         assert!(is_frostline(&home));
         // Their own panel and terminal pick stay through the move.
         let home2 = scratch("fl-own2");
@@ -497,8 +498,8 @@ mod tests {
         let c = home2.join(".config/cosmic");
         w(c.join(PANEL_DIR).join("margin"), "4");
         w(home2.join(".config").join(TERM_PICK), "\"Tokyo Night\"");
-        assert!(aurora_once(&home2, &share, &fl));
-        assert!(is_aurora(&home2));
+        assert!(northlight_once(&home2, &share, &fl));
+        assert!(is_northlight(&home2));
         assert_eq!(read(&c.join(PANEL_DIR).join("margin")), "4");
         assert_eq!(read(&home2.join(".config").join(TERM_PICK)), "\"Tokyo Night\"");
         for d in [home, home2] {

@@ -271,34 +271,34 @@ fn run(args: &[String]) -> Result<u8> {
                 }
             }
         }
-        // The desktop's look: Aurora (5.101), Frostline (5.96 to 5.100) or
+        // The desktop's look: Northlight (5.101), Frostline (5.96 to 5.100) or
         // the Noctilucent one before them.
         "look" => {
             use discovery_core::look;
             let home = home_dir()?;
             match rest.first().map(|s| s.to_lowercase()).as_deref() {
                 None => {
-                    let now = if look::is_aurora(&home) {
-                        "Aurora"
+                    let now = if look::is_northlight(&home) {
+                        "Northlight"
                     } else if look::is_frostline(&home) {
                         "Frostline"
                     } else {
                         "your own (or Classic)"
                     };
                     println!("Look: {now}");
-                    println!("Change with: discovery look aurora|frostline|classic");
+                    println!("Change with: discovery look northlight|frostline|classic");
                     Ok(0)
                 }
-                Some("aurora") => {
+                Some("northlight") => {
                     look::apply(&home, Path::new(look::SHARE), true)?;
                     look::apply_apps(&home, Path::new(look::SHARE))?;
-                    println!("Aurora is on. The desktop redraws in a moment; apps already open follow when reopened.");
+                    println!("Northlight is on. The desktop redraws in a moment; apps already open follow when reopened.");
                     Ok(0)
                 }
                 Some("frostline") => {
                     look::apply(&home, Path::new(look::FROSTLINE), true)?;
                     look::apply_apps(&home, Path::new(look::FROSTLINE))?;
-                    println!("Frostline is on. The desktop redraws in a moment; apps already open follow when reopened. Ground Control and Local AI keep Aurora.");
+                    println!("Frostline is on. The desktop redraws in a moment; apps already open follow when reopened. Ground Control and Local AI keep Northlight.");
                     Ok(0)
                 }
                 Some("classic") => {
@@ -312,7 +312,7 @@ fn run(args: &[String]) -> Result<u8> {
                     }
                     Ok(0)
                 }
-                Some(_) => bail!("choose aurora, frostline or classic"),
+                Some(_) => bail!("choose northlight, frostline or classic"),
             }
         }
         // Zen's right-click menu: short (the default since 5.15) or full.
@@ -3247,14 +3247,14 @@ fn notify(l: &Layout) -> Result<u8> {
             }
             set_marker("look-frostline-apps");
         }
-        // Aurora (5.101): once per account, for accounts still on Frostline
+        // Northlight (5.101): once per account, for accounts still on Frostline
         // as shipped. 'discovery look frostline' goes back.
-        if !marker_exists("look-aurora") {
+        if !marker_exists("look-northlight") {
             let look = discovery_core::look::SHARE;
-            if discovery_core::look::aurora_once(&home, Path::new(look), Path::new(discovery_core::look::FROSTLINE)) {
-                note_once("note-look-aurora", "Your desktop has the new Aurora look", "Prefer Frostline? Run: discovery look frostline");
+            if discovery_core::look::northlight_once(&home, Path::new(look), Path::new(discovery_core::look::FROSTLINE)) {
+                note_once("note-look-northlight", "Your desktop has the new Northlight look", "Prefer Frostline? Run: discovery look frostline");
             }
-            set_marker("look-aurora");
+            set_marker("look-northlight");
         }
         // Shorter app names ("Settings", not "COSMIC Settings"), kept in step
         // with the apps' own desktop files (5.26).

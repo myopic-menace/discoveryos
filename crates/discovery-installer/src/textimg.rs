@@ -12,7 +12,7 @@ pub const INTER: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf
 pub const INTER_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
 pub const SPACE_GROTESK_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/SpaceGrotesk-Medium.ttf");
 pub const SPACE_GROTESK_LIGHT: &[u8] = include_bytes!("../../../assets/fonts/SpaceGrotesk-Light.ttf");
-/// Aurora's type (5.101): Sora for text, Michroma for the small wide caps.
+/// Northlight's type (5.101): Sora for text, Michroma for the small wide caps.
 pub const SORA: &[u8] = include_bytes!("../../../assets/fonts/Sora-Regular.ttf");
 pub const SORA_LIGHT: &[u8] = include_bytes!("../../../assets/fonts/Sora-Light.ttf");
 pub const SORA_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Sora-SemiBold.ttf");

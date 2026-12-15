@@ -108,7 +108,7 @@ check "Flatpak apps may read the GTK 4 look, read-only, for every account" 'grep
 : > "$G/flatpak.log"; printf '[Context]\nfilesystems=!xdg-config/gtk-4.0;\n' > "$G/ov/global"; fl
 check "a computer where it was taken away by hand keeps it that way" '[ ! -s "$G/flatpak.log" ]'
 check "the look service is switched on for installed systems and upgrades" 'grep -qx discovery-flatpak-look.service iso/airootfs/usr/share/discovery/enable-units.txt'
-check "Zen's accent is Aurora teal" 'grep -q "pref(\"zen.theme.accent-color\", \"#5ee9d4\");" iso/airootfs/usr/share/discovery/zen/discovery.js'
+check "Zen's accent is Northlight's soft teal" 'grep -q "pref(\"zen.theme.accent-color\", \"#8de3d4\");" iso/airootfs/usr/share/discovery/zen/discovery.js'
 # Open WebUI no longer starts at sign-in (5.94); the offline library helper stays.
 W="$T/etc/systemd/user/default.target.wants"; mkdir -p "$W"
 for u in discovery-ai-webui discovery-ai-files discovery-ai-library; do ln -sfn "/usr/lib/systemd/user/$u.service" "$W/$u.service"; done

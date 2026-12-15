@@ -1,5 +1,5 @@
 Dark((
-    name: "Aurora",
+    name: "Northlight",
     bright_red: "#FFA09AFF",
     bright_green: "#5EDB8CFF",
     bright_orange: "#FFA37DFF",
@@ -16,7 +16,7 @@ Dark((
     neutral_8: "#BEBEBEFF",
     neutral_9: "#DEDEDEFF",
     neutral_10: "#FFFFFFFF",
-    accent_blue: "#5EE9D4FF",
+    accent_blue: "#8DE3D4FF",
     accent_indigo: "#8DB4FFFF",
     accent_purple: "#7AA7FFFF",
     accent_pink: "#C4BBE8FF",

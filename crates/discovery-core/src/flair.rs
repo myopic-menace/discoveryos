@@ -1,4 +1,4 @@
-//! Colour and motion in the terminal, in the desktop's Aurora look, and
+//! Colour and motion in the terminal, in the desktop's Northlight look, and
 //! the password prompt that shows a dot for each letter (build 5.75).
 //!
 //! The rules everything here follows:
@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 pub type Rgb = (u8, u8, u8);
 
-/// The desktop's colours, Aurora's since 5.101 (names kept from the
+/// The desktop's colours, Northlight's since 5.101 (names kept from the
 /// night-sky look): the aurora's teal, blue and violet, and rose; teal for
 /// good and done; muted grey-blue; the track a bar runs in; the rare notice
 /// colour.

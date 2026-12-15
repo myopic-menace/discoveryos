@@ -31,7 +31,7 @@ static NIGHT_FRONT: LazyLock<Handle> = LazyLock::new(|| Handle::from_bytes(inclu
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 }
 }
-const NAVY: Color = rgb(0x0F, 0x1A, 0x27);
+const NAVY: Color = rgb(0x13, 0x1A, 0x2E);
 const STORE: Color = rgb(0x12, 0x1b, 0x2f);
 const STAR: Color = rgb(0xE6, 0xEC, 0xF8);
 const INK: Color = rgb(0x0c, 0x13, 0x24);
@@ -331,7 +331,7 @@ impl<M> canvas::Program<M> for IconArt {
 
 /// The thick aurora along a line (teal into blue into violet), at strength `a`.
 fn aurora(from: Point, to: Point, a: f32) -> gradient::Linear {
-    gradient::Linear::new(from, to).add_stop(0.0, alpha(AQUA, a)).add_stop(0.55, alpha(PERI, a)).add_stop(1.0, alpha(VIOLET, a))
+    gradient::Linear::new(from, to).add_stop(0.0, alpha(crate::style::AURORA_TEAL, a)).add_stop(0.55, alpha(PERI, a)).add_stop(1.0, alpha(VIOLET, a))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,7 +364,7 @@ impl<M> canvas::Program<M> for HealthRing {
         // so the gap is moon + 2 x 6 clearance + 2 x 5 for the ends, along the ring.
         let gap = (15.0 + 12.0 + 10.0) / r;
         let turn = -PI / 2.0 + phase(self.t, 14.0) * TAU;
-        // Aurora (5.101): the thick aurora, teal into blue into violet, as
+        // Northlight (5.101): the thick aurora, teal into blue into violet, as
         // one clean arc. No track: the moon's orbit keeps its open gap.
         let ring = Path::new(|b| b.arc(canvas::path::Arc { center: c, radius: r, start_angle: (turn + gap / 2.0).into(), end_angle: (turn + TAU - gap / 2.0).into() }));
         f.stroke(&ring, Stroke { style: Style::Gradient(aurora(Point::new(14.0, 126.0), Point::new(126.0, 14.0), 1.0).into()), width: 10.0, line_cap: LineCap::Round, ..Stroke::default() });
@@ -493,7 +493,7 @@ impl<M> canvas::Program<M> for TourArt {
         let mut f = Frame::new(renderer, bounds.size());
         if self.layer <= 1 {
             // The picture's own background, the same as the demo's.
-            let bg = gradient::Linear::new(Point::ORIGIN, Point::new(0.0, bounds.height)).add_stop(0.0, rgb(0x0b, 0x14, 0x21)).add_stop(1.0, NAVY);
+            let bg = gradient::Linear::new(Point::ORIGIN, Point::new(0.0, bounds.height)).add_stop(0.0, rgb(0x0e, 0x14, 0x27)).add_stop(1.0, NAVY);
             f.fill_rectangle(Point::ORIGIN, bounds.size(), bg);
         }
         f.with_save(|f| {
@@ -731,7 +731,7 @@ fn store(f: &mut Frame, t: f32) {
         }
     }
     // Only the cards inside the window show; the edges fade out.
-    let bg = gradient::Linear::new(Point::new(0.0, -20.0), Point::new(0.0, 380.0)).add_stop(0.0, rgb(0x0b, 0x14, 0x21)).add_stop(1.0, NAVY);
+    let bg = gradient::Linear::new(Point::new(0.0, -20.0), Point::new(0.0, 380.0)).add_stop(0.0, rgb(0x0e, 0x14, 0x27)).add_stop(1.0, NAVY);
     f.fill_rectangle(Point::new(250.0, -400.0), Size::new(316.0, 424.0), bg);
     f.fill_rectangle(Point::new(250.0, 26.0), Size::new(316.0, 38.0), STORE);
     f.fill_rectangle(Point::new(250.0, 316.0), Size::new(316.0, 12.0), STORE);

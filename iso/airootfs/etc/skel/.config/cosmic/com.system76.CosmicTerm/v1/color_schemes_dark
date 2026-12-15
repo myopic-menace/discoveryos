@@ -1,18 +1,18 @@
 {
     1: (
-        name: "Aurora",
+        name: "Northlight",
         foreground: "#EEF3FA",
-        cursor: "#5EE9D4",
+        cursor: "#8DE3D4",
         bright_foreground: "#FFFFFF",
         dim_foreground: "#AAB6C6",
         normal: (
-            black: "#0C1622",
+            black: "#10162A",
             red: "#EFA8C8",
             green: "#58D8C5",
             yellow: "#E9D29C",
             blue: "#7AA7FF",
             magenta: "#A78BFA",
-            cyan: "#5EE9D4",
+            cyan: "#8DE3D4",
             white: "#C5CFDD",
         ),
         bright: (

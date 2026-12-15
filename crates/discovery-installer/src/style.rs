@@ -1,6 +1,6 @@
-//! The Aurora look (5.101): colours, fonts and widget styles for every
+//! The Northlight look (5.101): colours, fonts and widget styles for every
 //! DiscoveryOS window. New screens use only what is here, never colours of
-//! their own (see docs/DESIGN.md). Aurora follows Frostline (5.96 to 5.100):
+//! their own (see docs/DESIGN.md). Northlight follows Frostline (5.96 to 5.100):
 //! the same names, so every screen moved over with it.
 
 use iced::font::{Family, Weight};
@@ -12,30 +12,33 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 }
 }
 
-// Aurora (5.101), the "Open" style: teal-slate window glass over the
-// Afterglow night, no boxes where space will do, hairline edges, and the
-// thick aurora (teal, blue, violet) only on rings, sliders and progress.
+// Northlight (5.101), the "Open" style: blue frosted window glass over the
+// night, no boxes where space will do, hairline edges, a soft teal for what
+// is on, and the thick aurora (teal, blue, violet, in full colour) only on
+// rings, sliders and progress.
 /// The night behind everything, and text on teal.
 pub const VOID: Color = rgb(0x07, 0x0B, 0x15);
-/// Window body: the middle of the teal-slate glass (see `window`).
-pub const NAVY: Color = rgb(0x0F, 0x1A, 0x27);
+/// Window body: the middle of the blue glass (see `window`).
+pub const NAVY: Color = rgb(0x13, 0x1A, 0x2E);
 /// Inputs, wells and unpicked chips.
-pub const SUNKEN: Color = rgb(0x0C, 0x16, 0x22);
+pub const SUNKEN: Color = rgb(0x10, 0x16, 0x2A);
 /// Solid surfaces where one is needed (pop-ups, rows that are buttons).
-pub const CARD: Color = rgb(0x14, 0x23, 0x30);
+pub const CARD: Color = rgb(0x18, 0x21, 0x38);
 /// Dialogs, menus, hover.
-pub const LIFT: Color = rgb(0x1A, 0x2B, 0x38);
+pub const LIFT: Color = rgb(0x1F, 0x2A, 0x42);
 /// The side bar: the window's own glass (Open: no panel of its own).
-pub const SIDEBAR: Color = rgb(0x12, 0x20, 0x2D);
+pub const SIDEBAR: Color = rgb(0x16, 0x1D, 0x33);
 /// A selected row or the current page.
-pub const RAISED: Color = rgb(0x1E, 0x33, 0x40);
+pub const RAISED: Color = rgb(0x26, 0x32, 0x50);
 pub const TEXT: Color = rgb(0xEE, 0xF3, 0xFA);
 pub const TEXT2: Color = rgb(0xC5, 0xCF, 0xDD);
 pub const MUTED: Color = rgb(0xAA, 0xB6, 0xC6);
-/// Aurora teal: action, the current page, things that are on.
-pub const AQUA: Color = rgb(0x5E, 0xE9, 0xD4);
+/// The soft teal accent: action, the current page, things that are on.
+pub const AQUA: Color = rgb(0x8D, 0xE3, 0xD4);
 /// A lighter teal, for the top of a lit control.
-pub const AQUA_TOP: Color = rgb(0xA6, 0xF5, 0xEA);
+pub const AQUA_TOP: Color = rgb(0xBF, 0xF1, 0xE8);
+/// The aurora's own teal, where the thick aurora starts (full colour).
+pub const AURORA_TEAL: Color = rgb(0x5E, 0xE9, 0xD4);
 /// Glyphs on tiles and the point of light on a control.
 pub const ICE: Color = rgb(0xDF, 0xF9, 0xFF);
 /// Good and done (the sleep-stage teal).
@@ -53,11 +56,11 @@ pub const RED: Color = ROSE;
 pub const GREEN: Color = TEAL;
 /// App and setting tiles: dark tints of the aurora with an ice glyph and a
 /// hairline edge.
-pub const TILE_TEAL: Color = rgb(0x1D, 0x47, 0x4A);
-pub const TILE_BLUE: Color = rgb(0x22, 0x3C, 0x66);
-pub const TILE_VIOLET: Color = rgb(0x37, 0x30, 0x63);
-pub const TILE_ROSE: Color = rgb(0x52, 0x34, 0x4C);
-pub const TILE_SLATE: Color = rgb(0x24, 0x35, 0x44);
+pub const TILE_TEAL: Color = rgb(0x1F, 0x43, 0x4F);
+pub const TILE_BLUE: Color = rgb(0x24, 0x38, 0x6A);
+pub const TILE_VIOLET: Color = rgb(0x38, 0x2F, 0x66);
+pub const TILE_ROSE: Color = rgb(0x50, 0x33, 0x52);
+pub const TILE_SLATE: Color = rgb(0x28, 0x33, 0x4E);
 pub const TILES: [Color; 5] = [TILE_TEAL, TILE_BLUE, TILE_VIOLET, TILE_ROSE, TILE_SLATE];
 /// Placeholder text in a field.
 pub const FAINT_TEXT: Color = rgb(0x7F, 0x8C, 0xA0);
@@ -66,16 +69,16 @@ pub const fn ice_edge(a: f32) -> Color {
     ice(a)
 }
 const fn ice(a: f32) -> Color {
-    Color { r: 0xA0 as f32 / 255.0, g: 0xD2 as f32 / 255.0, b: 0xE1 as f32 / 255.0, a }
+    Color { r: 0xAD as f32 / 255.0, g: 0xCD as f32 / 255.0, b: 0xFC as f32 / 255.0, a }
 }
 /// The hairline edge on windows, pop-ups and controls.
-pub const EDGE: Color = ice(0.14);
+pub const EDGE: Color = ice(0.18);
 /// Lines between rows, quiet hover fills.
 pub const FAINT: Color = ice(0.09);
 /// Outlines of inputs and quiet buttons.
 pub const DIVIDER: Color = ice(0.24);
 
-// Aurora type: Sora for everything you read, Michroma (wide caps) for the
+// Northlight type: Sora for everything you read, Michroma (wide caps) for the
 // small labels; the wordmark stays Space Grotesk. The apps carry both inside.
 pub const BODY: Font = Font::with_name("Sora");
 pub const BOLD: Font = Font { family: Family::Name("Sora"), weight: Weight::Semibold, ..Font::DEFAULT };
@@ -101,15 +104,15 @@ pub fn alpha(c: Color, a: f32) -> Color {
 }
 
 /// A breath of light on the glass, for Open's barely-there groups: a lighter
-/// teal-slate at a low strength (`hot` a little more, for hover). Not white:
+/// blue at a low strength (`hot` a little more, for hover). Not white:
 /// the GPU renderer blends in linear light, where even a few percent of white
 /// reads as grey.
 pub fn breath(hot: bool) -> Color {
-    alpha(rgb(0x22, 0x37, 0x46), if hot { 0.75 } else { 0.40 })
+    alpha(rgb(0x2A, 0x36, 0x55), if hot { 0.75 } else { 0.40 })
 }
 
 /// The faint track a bar or slider runs in.
-pub const TRACK: Color = rgb(0x1E, 0x2D, 0x3A);
+pub const TRACK: Color = rgb(0x22, 0x2B, 0x45);
 
 /// A kicker: one short label in Michroma's wide caps above a title ("THIS
 /// COMPUTER"). Teal for the screen's own label, muted for a section. Never a
@@ -148,15 +151,15 @@ pub const SHADOW_CARD: Shadow = Shadow { color: Color { r: 0.0, g: 0.0, b: 0.0, 
 /// Floating controls and pop-ups.
 pub const SHADOW_FLOAT: Shadow = Shadow { color: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.50 }, offset: Vector { x: 0.0, y: 20.0 }, blur_radius: 48.0 };
 
-/// The teal-slate window glass, softly lit from the top left (152 degrees
+/// The blue window glass, softly lit from the top left (152 degrees
 /// in CSS).
 pub fn glass(o: f32) -> Background {
     Background::Gradient(Gradient::Linear(
         gradient::Linear::new(Radians(2.65))
-            .add_stop(0.0, alpha(rgb(0x16, 0x27, 0x33), o))
-            .add_stop(0.30, alpha(rgb(0x13, 0x22, 0x2F), o))
-            .add_stop(0.52, alpha(rgb(0x0F, 0x1A, 0x27), o))
-            .add_stop(1.0, alpha(rgb(0x0B, 0x14, 0x21), o)),
+            .add_stop(0.0, alpha(rgb(0x20, 0x2B, 0x42), o))
+            .add_stop(0.24, alpha(rgb(0x1B, 0x24, 0x3B), o))
+            .add_stop(0.52, alpha(rgb(0x13, 0x1A, 0x2E), o))
+            .add_stop(1.0, alpha(rgb(0x0E, 0x14, 0x27), o)),
     ))
 }
 
@@ -169,7 +172,7 @@ pub fn frost() -> Background {
 /// The thick aurora: teal into blue into violet, left to right.
 pub fn aurora_fill() -> Background {
     Background::Gradient(Gradient::Linear(
-        gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, AQUA).add_stop(0.55, PERI).add_stop(1.0, VIOLET),
+        gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, AURORA_TEAL).add_stop(0.55, PERI).add_stop(1.0, VIOLET),
     ))
 }
 
@@ -192,7 +195,7 @@ pub fn glow(a: f32, blur: f32) -> Shadow {
 
 pub fn theme() -> Theme {
     Theme::custom(
-        "Aurora".to_string(),
+        "Northlight".to_string(),
         iced::theme::Palette { background: NAVY, text: TEXT, primary: AQUA, success: GREEN, danger: RED },
     )
 }
@@ -203,7 +206,7 @@ fn border(color: Color, width: f32, radius: f32) -> Border {
 
 // ---------------------------------------------------------------- containers
 
-/// The window: teal-slate glass.
+/// The window: blue glass.
 pub fn window(_: &Theme) -> container::Style {
     container::Style { background: Some(glass(1.0)), text_color: Some(TEXT), ..Default::default() }
 }

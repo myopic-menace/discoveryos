@@ -1260,7 +1260,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 // ---------------------------------------------------------------- looks
 //
-// Aurora (5.101), the Open style: the window's teal-slate glass carries the
+// Northlight (5.101), the Open style: the window's blue frosted glass carries the
 // screen; the side bar is part of it, the current page is a teal icon with a
 // point of light beside it (no pill), rows sit in barely-there groups with
 // hairlines between them, and one lit teal button per screen.

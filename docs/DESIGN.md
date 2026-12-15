@@ -1,7 +1,7 @@
-# Design: the Aurora look
+# Design: the Northlight look
 
-Every DiscoveryOS window, page and message uses **Aurora** (5.101), and so
-does anything new. Aurora is teal-slate glass over a quiet night, no boxes
+Every DiscoveryOS window, page and message uses **Northlight** (5.101), and so
+does anything new. Northlight is blue frosted glass over a quiet night, no boxes
 where space will do, and the aurora itself (teal, blue, violet) only where
 something moves or fills: rings, sliders and progress. This page is the short
 version for contributors; the colours and widget styles themselves live in
@@ -10,8 +10,8 @@ code, in one place each.
 | Where | The one place it lives |
 | --- | --- |
 | Our own apps (Ground Control, the installer, Local AI, the permission and Android windows) | `crates/discovery-installer/src/style.rs` |
-| The desktop (COSMIC theme and panel) | `/etc/skel/.config/cosmic`, made with `tools/make-aurora-theme.sh` (never edit the generated theme files) |
-| GTK 4 apps on accounts without COSMIC's GNOME theming | `data/theme/aurora-gtk.css` |
+| The desktop (COSMIC theme and panel) | `/etc/skel/.config/cosmic`, made with `tools/make-northlight-theme.sh` (never edit the generated theme files) |
+| GTK 4 apps on accounts without COSMIC's GNOME theming | `data/theme/northlight-gtk.css` |
 | COSMIC Terminal | `/etc/skel/.config/cosmic/com.system76.CosmicTerm/v1` |
 | Colours in the terminal (`discovery` output, progress, flourishes) | `crates/discovery-core/src/flair.rs` |
 | The default wallpaper (Aurora, unchanged), and Afterglow to pick | `/usr/share/backgrounds/discovery/` |
@@ -22,23 +22,24 @@ one is missing, add it there, never as a local colour.
 
 ## The rules
 
-1. **Night and glass.** The night is `#070B15`. Windows are teal-slate glass,
-   lit from the top left: `#1B2E3A` to `#152532` to `#0F1A27` to `#0B1421`
-   (`style::glass`). The side bar is part of the window, not a panel of its
-   own.
+1. **Night and glass.** The night is `#070B15`. Windows are blue frosted
+   glass, softly lit from the top left: `#202B42` to `#1B243B` to `#131A2E`
+   to `#0E1427` (`style::glass`). On the desktop, windows and the panel are
+   frosted over the wallpaper at 65%. The side bar is part of the window,
+   not a panel of its own.
 2. **Open: no boxes where space will do.** Rows sit in barely-there groups
-   (white at 2.5%, `style::card`) with hairlines between them. The edge is
-   `#A0D2E1` at 14% (9% for lines inside a group). Shadows are the night,
+   (a lighter blue at low strength, `style::card`) with hairlines between
+   them. The edge is `#ADCDFC` at 18% (9% for lines inside a group). Shadows are the night,
    deep and soft.
-3. **The thick aurora only on rings, sliders and progress.** Teal `#5EE9D4`
+3. **The thick aurora only on rings, sliders and progress, in full colour.** Teal `#5EE9D4`
    into blue `#7AA7FF` into violet `#A78BFA` (`style::aurora_fill`,
    `style::meter`, `style::slide`, the rings in `gc_art.rs`): clean arcs and
    bars on a faint track, never wavy lines, never on labels, tabs, checks or
    buttons.
-4. **One lit teal button per screen** (`style::primary`): a teal ring with a
-   soft glow on the glass, not a filled button. Others are hairline pills
+4. **One lit teal button per screen** (`style::primary`): a ring of the soft
+   teal accent `#8DE3D4` with a close, faint glow on the glass, not a filled button. Others are hairline pills
    (`style::plain`); danger is a rose tint.
-5. **The current thing is teal.** The current page has a teal icon, brighter
+5. **The current thing is soft teal (`#8DE3D4`).** The current page has a teal icon, brighter
    words and a point of light beside it (no pill). Switches and checks that
    are on are lit teal outlines.
 6. **Colours mean something.** Teal is good, done or on; rose is a problem;
