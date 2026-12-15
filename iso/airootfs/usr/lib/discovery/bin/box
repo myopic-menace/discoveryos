@@ -98,19 +98,28 @@ create() {
 }
 
 apps_in() {
-    distrobox enter "$1" -- sh -c 'ls /usr/share/applications/ 2>/dev/null | grep "\.desktop$"' 2>/dev/null | sort
+    distrobox enter "$1" -- sh -c '
+        for app in /usr/share/applications/*.desktop; do
+            [ -f "$app" ] || continue
+            printf "%s\n" "${app##*/}"
+        done' 2>/dev/null
 }
 
-# Put apps newly installed in the box into the app launcher.
+# Keep only entries already known or successfully exported, so a temporary
+# failure gets another chance next time.
 export_new_apps() {
-    local name="$1" now new app
+    local name="$1" now next app
     now="$(apps_in "$name")" || return 0
-    new="$(comm -13 "$STATE/$name.apps" <(printf '%s\n' "$now") 2>/dev/null)"
-    for app in $new; do
-        distrobox enter "$name" -- distrobox-export --app "${app%.desktop}" >/dev/null 2>&1 \
-            && say "Added to your apps: ${app%.desktop} (from $name)"
-    done
-    printf '%s\n' "$now" > "$STATE/$name.apps"
+    next="$(mktemp "$STATE/$name.apps.XXXXXX")" || return 1
+    while IFS= read -r app; do
+        [ -n "$app" ] || continue
+        if ! grep -Fxq -- "$app" "$STATE/$name.apps" 2>/dev/null; then
+            distrobox enter "$name" -- distrobox-export --app "/usr/share/applications/$app" >/dev/null 2>&1 || continue
+            say "Added to your apps: ${app%.desktop} (from $name)"
+        fi
+        printf '%s\n' "$app" >> "$next"
+    done <<< "$now"
+    mv "$next" "$STATE/$name.apps"
 }
 
 update_one() {
@@ -170,14 +179,14 @@ aur_install() {
     [ $# -gt 0 ] || { echo "Which app? For example: aur install visual-studio-code-bin"; exit 2; }
     aur_ready
     mkdir -p "$AUR_BUILT"
-    local pkg mark files system
+    local pkg mark files system failed=0
     for pkg in "$@"; do
         # A package already in the folder would be reused unseen; build afresh.
         rm -f "$AUR_BUILT"/*.pkg.tar*
         mark="$(mktemp)"
         say "Building $pkg from the AUR in the Arch box…"
         if ! distrobox enter arch -- env PKGDEST="$AUR_BUILT" paru -S --needed --noconfirm --skipreview "$pkg"; then
-            rm -f "$mark"; say "$pkg could not be built. Is the name right? Try: aur search ${pkg%%-*}"; continue
+            rm -f "$mark"; say "$pkg could not be built. Is the name right? Try: aur search ${pkg%%-*}"; failed=1; continue
         fi
         # Debug symbol packages (makepkg's "debug" option) are never needed here.
         files="$(find "$AUR_BUILT" -newer "$mark" -name '*.pkg.tar*' ! -name '*.sig' ! -name '*-debug-*' 2>/dev/null)"
@@ -211,31 +220,43 @@ aur_install() {
         export_new_apps arch
         export_bins "$pkg"
     done
+    return "$failed"
 }
 
 aur_remove() {
     [ $# -gt 0 ] || { echo "Which app? 'aur list' shows what is installed."; exit 2; }
     aur_ready
-    local pkg app b
+    local pkg app b apps failed=0
     for pkg in "$@"; do
         # One that went on the system itself is removed there (with undo, as always).
         if ! distrobox enter arch -- pacman -Q "$pkg" >/dev/null 2>&1 && pacman -Q "$pkg" >/dev/null 2>&1; then
-            sudo pacman -Rns "$pkg" && say "Removed $pkg from the system. To bring it back: discovery undo"
+            if sudo pacman -Rns "$pkg"; then
+                say "Removed $pkg from the system. To bring it back: discovery undo"
+            else
+                failed=1
+            fi
             continue
         fi
-        for app in $(distrobox enter arch -- pacman -Qlq "$pkg" 2>/dev/null | grep '^/usr/share/applications/.*\.desktop$'); do
-            app="${app##*/}"
-            distrobox enter arch -- distrobox-export --app "${app%.desktop}" --delete >/dev/null 2>&1
-        done
+        apps="$(distrobox enter arch -- pacman -Qlq "$pkg" 2>/dev/null)"
+        if ! distrobox enter arch -- paru -Rns --noconfirm "$pkg"; then
+            failed=1
+            continue
+        fi
+        while IFS= read -r app; do
+            case "$app" in /usr/share/applications/*.desktop)
+                rm -f "$HOME/.local/share/applications/arch-${app##*/}" ;;
+            esac
+        done <<< "$apps"
         while read -r p b; do
             [ "$p" = "$pkg" ] && rm -f "$HOME/.local/bin/$b"
         done < <(cat "$STATE/arch.bins" 2>/dev/null)
         if [ -f "$STATE/arch.bins" ]; then
             awk -v p="$pkg" '$1 != p' "$STATE/arch.bins" > "$STATE/arch.bins.new" && mv "$STATE/arch.bins.new" "$STATE/arch.bins"
         fi
-        distrobox enter arch -- paru -Rns --noconfirm "$pkg" && say "Removed $pkg."
-        apps_in arch > "$STATE/arch.apps" 2>/dev/null || true
+        say "Removed $pkg."
+        export_new_apps arch
     done
+    return "$failed"
 }
 
 aur_main() {
@@ -245,7 +266,7 @@ aur_main() {
         "") aur_ready; exec distrobox enter arch ;;
         install|add|-S) aur_install "$@" ;;
         remove|rm|-R|-Rs|-Rns) aur_remove "$@" ;;
-        update|upgrade|-Syu|-Sua|-Syyu) aur_ready; update_one arch; export_new_apps arch ;;
+        update|upgrade|-Syu|-Sua|-Syyu) aur_ready; update_one arch && export_new_apps arch ;;
         search|-Ss) aur_ready; distrobox enter arch -- paru -Ss "$@" ;;
         list|-Qm) aur_ready; distrobox enter arch -- pacman -Qm ;;
         -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//' ;;
