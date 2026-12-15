@@ -1,4 +1,4 @@
-//! Colour and motion in the terminal, in the desktop's Frostline look, and
+//! Colour and motion in the terminal, in the desktop's Aurora look, and
 //! the password prompt that shows a dot for each letter (build 5.75).
 //!
 //! The rules everything here follows:
@@ -17,15 +17,17 @@ use std::time::{Duration, Instant};
 
 pub type Rgb = (u8, u8, u8);
 
-/// The desktop's colours, Frostline's since 5.99 (names kept from the
-/// night-sky look): aqua, violet and rose; teal for good and done; muted
-/// grey-blue; the track a bar runs in; the rare notice colour.
-pub const SKY: Rgb = (168, 228, 242);
-pub const VIOLET: Rgb = (179, 164, 232);
+/// The desktop's colours, Aurora's since 5.101 (names kept from the
+/// night-sky look): the aurora's teal, blue and violet, and rose; teal for
+/// good and done; muted grey-blue; the track a bar runs in; the rare notice
+/// colour.
+pub const SKY: Rgb = (94, 233, 212);
+pub const BLUE: Rgb = (122, 167, 255);
+pub const VIOLET: Rgb = (167, 139, 250);
 pub const PINK: Rgb = (239, 168, 200);
-pub const MINT: Rgb = (134, 220, 203);
-pub const SOFT: Rgb = (169, 181, 200);
-pub const TRACK: Rgb = (42, 52, 67);
+pub const MINT: Rgb = (88, 216, 197);
+pub const SOFT: Rgb = (170, 182, 198);
+pub const TRACK: Rgb = (30, 46, 58);
 pub const GOLD: Rgb = (233, 210, 156);
 
 pub const OFF: &str = "\x1b[0m";
@@ -105,13 +107,14 @@ pub fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
     (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
 }
 
-/// Aqua to violet to rose, for t from 0 to 1.
+/// Teal to blue to violet (the thick aurora), for t from 0 to 1.
 pub fn gradient(t: f64) -> Rgb {
     let t = t.clamp(0.0, 1.0);
+    // The thick aurora: teal into blue into violet.
     if t < 0.5 {
-        mix(SKY, VIOLET, t * 2.0)
+        mix(SKY, BLUE, t * 2.0)
     } else {
-        mix(VIOLET, PINK, (t - 0.5) * 2.0)
+        mix(BLUE, VIOLET, (t - 0.5) * 2.0)
     }
 }
 
@@ -1480,8 +1483,8 @@ mod tests {
     #[test]
     fn colours_blend_and_the_switch_reads_one_word() {
         assert_eq!(gradient(0.0), SKY);
-        assert_eq!(gradient(0.5), VIOLET);
-        assert_eq!(gradient(1.0), PINK);
+        assert_eq!(gradient(0.5), BLUE);
+        assert_eq!(gradient(1.0), VIOLET);
         assert_eq!(mix((0, 0, 0), (200, 100, 50), 0.5), (100, 50, 25));
         assert!(setting_is_off(Some("off\n")));
         assert!(!setting_is_off(Some("on\n")) && !setting_is_off(None) && !setting_is_off(Some("")));

@@ -1820,7 +1820,7 @@ impl App {
         // The app's own icon when the ISO carries it, otherwise its initials.
         let mono: Element<'a, Msg> = match self.icons.get(&a.flatpak) {
             Some(icon) => iced::widget::image(icon.clone()).width(40).height(40).into(),
-            // Frostline tiles: a dark tint with ice initials and a lit edge.
+            // Aurora tiles: a dark tint with ice initials and a hairline edge.
             None => container(text(initials(&a.name)).font(DISPLAY).size(15).color(style::ICE))
                 .center_x(40)
                 .center_y(40)

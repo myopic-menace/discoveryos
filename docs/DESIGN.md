@@ -1,17 +1,20 @@
-# Design: the Frostline look
+# Design: the Aurora look
 
-Every DiscoveryOS window, page and message uses **Frostline**, and so does
-anything new. Frostline is dark slate, soft lit ice edges, and frost only
-where it earns its place. This page is the short version for contributors;
-the colours and widget styles themselves live in code, in one place each.
+Every DiscoveryOS window, page and message uses **Aurora** (5.101), and so
+does anything new. Aurora is teal-slate glass over a quiet night, no boxes
+where space will do, and the aurora itself (teal, blue, violet) only where
+something moves or fills: rings, sliders and progress. This page is the short
+version for contributors; the colours and widget styles themselves live in
+code, in one place each.
 
 | Where | The one place it lives |
 | --- | --- |
 | Our own apps (Ground Control, the installer, Local AI, the permission and Android windows) | `crates/discovery-installer/src/style.rs` |
-| The desktop (COSMIC theme and panel) | `/etc/skel/.config/cosmic`, made with `tools/make-frostline-theme.sh` (never edit the generated theme files) |
-| GTK 4 apps on accounts without COSMIC's GNOME theming | `data/theme/frostline-gtk.css` |
+| The desktop (COSMIC theme and panel) | `/etc/skel/.config/cosmic`, made with `tools/make-aurora-theme.sh` (never edit the generated theme files) |
+| GTK 4 apps on accounts without COSMIC's GNOME theming | `data/theme/aurora-gtk.css` |
 | COSMIC Terminal | `/etc/skel/.config/cosmic/com.system76.CosmicTerm/v1` |
 | Colours in the terminal (`discovery` output, progress, flourishes) | `crates/discovery-core/src/flair.rs` |
+| The wallpaper (Afterglow) | `/usr/share/backgrounds/discovery/afterglow.jpg` |
 | The website | `docs/index.html` (`:root` variables) |
 
 A new screen uses only the colours, fonts and styles from those places. If
@@ -19,29 +22,40 @@ one is missing, add it there, never as a local colour.
 
 ## The rules
 
-1. **Dark slate, not black.** Page `#0F1626`, window `#151F32`, card
-   `#1F2B42`, raised `#212D44`, selected `#37485C`, sunken `#172136`.
-2. **A 1px ice edge on everything** (ice `#D3EFF7` at 16%, 10% for dividers
-   inside a card). Shadows are navy, never black.
-3. **Frost one to three things per screen**: the hero card that sums the
-   screen up, switchers, floating controls. Settings, lists, dialogs and
-   anything you read stay solid.
-4. **One aqua button per screen** (`style::primary`), for the main action.
-   Others are outline pills (`style::plain`), danger is a rose tint.
-5. **Colours mean something.** Teal is good or done, rose is a problem, the
-   notice colour `#E9D29C` is rare. No greens, no reds, no amber. Aqua is
-   for action, never for data.
-6. **Type.** Noto Sans; titles semibold with tight tracking; a kicker
-   (`style::kicker`, Noto Sans Mono caps) above a card's title, never a
-   sentence. The wordmark alone is Space Grotesk.
-7. **Shapes.** Radii 8, 12, 16, 20, 28 and pills. Checkboxes are rounded
-   squares, never circles. Tiles are dark tints (`style::TILES`) with an ice
-   glyph.
-8. **Every scrollable** uses `style::scroll`. Every checkbox `style::tick`.
-9. **Motion** is 200 ms, rises and fades, never loops, and stops when
-   animations are off.
-10. **Phones too.** Every screen and every mock-up must read well at 380 px.
+1. **Night and glass.** The night is `#070B15`. Windows are teal-slate glass,
+   lit from the top left: `#1B2E3A` to `#152532` to `#0F1A27` to `#0B1421`
+   (`style::glass`). The side bar is part of the window, not a panel of its
+   own.
+2. **Open: no boxes where space will do.** Rows sit in barely-there groups
+   (white at 2.5%, `style::card`) with hairlines between them. The edge is
+   `#A0D2E1` at 14% (9% for lines inside a group). Shadows are the night,
+   deep and soft.
+3. **The thick aurora only on rings, sliders and progress.** Teal `#5EE9D4`
+   into blue `#7AA7FF` into violet `#A78BFA` (`style::aurora_fill`,
+   `style::meter`, `style::slide`, the rings in `gc_art.rs`): clean arcs and
+   bars on a faint track, never wavy lines, never on labels, tabs, checks or
+   buttons.
+4. **One lit teal button per screen** (`style::primary`): a teal ring with a
+   soft glow on the glass, not a filled button. Others are hairline pills
+   (`style::plain`); danger is a rose tint.
+5. **The current thing is teal.** The current page has a teal icon, brighter
+   words and a point of light beside it (no pill). Switches and checks that
+   are on are lit teal outlines.
+6. **Colours mean something.** Teal is good, done or on; rose is a problem;
+   the notice colour `#E9D29C` is rare. No greens, no reds, no amber.
+7. **Type.** Sora for everything you read; headings bigger and lighter, not
+   bolder. Michroma's small wide caps for kickers (`style::kicker`), never a
+   sentence. The wordmark alone is Space Grotesk. Both fonts are inside the
+   apps and in `/usr/share/fonts/discovery`.
+8. **Shapes.** Radii 8, 12, 16, 20, 24 and pills. Checkboxes are rounded
+   squares, never circles. Tiles are dark aurora tints (`style::TILES`) with
+   an ice glyph.
+9. **Every scrollable** uses `style::scroll`. Every checkbox `style::tick`.
+10. **Motion** is 200 ms, rises and fades, never loops, and stops when
+    animations are off.
+11. **Phones too.** Every screen and every mock-up must read well at 380 px.
 
-The full guide, with the reasoning and the parts for other apps, is
-Frostline 1.0 (tokens in `frostline.tokens.json`); `discovery look classic`
-keeps the old Noctilucent look available for anyone who prefers it.
+`discovery look frostline` keeps the 5.96 to 5.100 Frostline
+look available for the desktop (its files stay as shipped in
+`/usr/share/discovery/look/frostline`), and `discovery look classic` the
+Noctilucent one before it.

@@ -117,12 +117,20 @@ if [ -d "$R/usr/share/backgrounds/cosmic" ] && [ -d "$R/usr/share/backgrounds/di
     rmdir "$R/usr/share/backgrounds/cosmic" 2>/dev/null || true
 fi
 # Wallpapers retired in 5.11 (aurora-lights, deep-field, ground-station,
-# night-ocean): COSMIC's default and anyone's desktop that used one get Aurora.
+# night-ocean): COSMIC's default and anyone's desktop that used one get
+# Afterglow, the Aurora look's own night (5.101; it was Aurora before). The
+# system-wide default moves from Aurora to Afterglow too; people's own picks
+# of Aurora stay.
 old='/usr/share/backgrounds/\(cosmic/[^"]*\|discovery/\(aurora-lights\|deep-field\|ground-station\|night-ocean\|pisces\)\.jpg\)'
 for bg in "$R"/usr/share/cosmic/com.system76.CosmicBackground*/v1/* "$R"/home/*/.config/cosmic/com.system76.CosmicBackground*/v1/*; do
     [ -f "$bg" ] && grep -q "$old" "$bg" \
-        && sed -i "s#$old#/usr/share/backgrounds/discovery/aurora.jpg#g" "$bg"
+        && sed -i "s#$old#/usr/share/backgrounds/discovery/afterglow.jpg#g" "$bg"
 done
+if [ -f "$R/usr/share/backgrounds/discovery/afterglow.jpg" ]; then
+    for bg in "$R"/usr/share/cosmic/com.system76.CosmicBackground*/v1/*; do
+        [ -f "$bg" ] && sed -i 's#/usr/share/backgrounds/discovery/aurora\.jpg#/usr/share/backgrounds/discovery/afterglow.jpg#g' "$bg"
+    done
+fi
 # The Glass unlock screen was retired in 5.11: anyone using it gets Orbit.
 pc="$R/etc/plymouth/plymouthd.conf"
 if [ -f "$pc" ] && grep -qx 'Theme=discovery-glass' "$pc" && [ ! -f "$R/usr/share/plymouth/themes/discovery-glass/discovery-glass.plymouth" ]; then

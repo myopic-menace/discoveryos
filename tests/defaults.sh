@@ -71,13 +71,13 @@ check "the Dart cursors are everyone's default cursor, and default is never hidd
 check "the cursor theme has its pointer and the links it needs" '[ -f iso/airootfs/usr/share/icons/Discovery/cursors/default ] && grep -q "Discovery/cursors/left_ptr -> default" iso/links.txt && for l in $(grep "Discovery/cursors/" iso/links.txt | sed "s/.* -> //" | sort -u); do [ -f "iso/airootfs/usr/share/icons/Discovery/cursors/$l" ] || exit 1; done'
 check "GTK and Flatpak apps get the Dart cursor by default" 'grep -qx "cursor-theme='"'"'Discovery'"'"'" iso/airootfs/usr/share/glib-2.0/schemas/90_discovery-cursor.gschema.override && grep -qx XCURSOR_THEME=Discovery iso/airootfs/usr/lib/environment.d/60-discovery-cursor.conf'
 mkdir -p "$T/usr/share/backgrounds/cosmic" "$T/usr/share/backgrounds/discovery" "$T/usr/share/cosmic/com.system76.CosmicBackground/v1"
-touch "$T/usr/share/backgrounds/cosmic/orion_nebula.jpg" "$T/usr/share/backgrounds/discovery/aurora.jpg"
+touch "$T/usr/share/backgrounds/cosmic/orion_nebula.jpg" "$T/usr/share/backgrounds/discovery/aurora.jpg" "$T/usr/share/backgrounds/discovery/afterglow.jpg"
 mkdir -p "$T/home/al/.config/cosmic/com.system76.CosmicBackground/v1"
 printf '(\n    output: "eDP-1",\n    source: Path("/usr/share/backgrounds/discovery/night-ocean.jpg"),\n)\n' > "$T/home/al/.config/cosmic/com.system76.CosmicBackground/v1/output.eDP-1"
 printf '(\n    output: "all",\n    source: Path("/usr/share/backgrounds/cosmic/system76-cosmic-dark.png"),\n)\n' > "$T/usr/share/cosmic/com.system76.CosmicBackground/v1/all"
 printf '[options]\nColor\nInclude = /etc/pacman.d/discovery-options.conf\n' > "$T/etc/pacman.conf"; run; run
-check "only Discovery's wallpapers: COSMIC's are removed and kept out, its default points at Aurora" '[ ! -e "$T/usr/share/backgrounds/cosmic" ] && [ "$(grep -c "^NoExtract = usr/share/backgrounds/cosmic/\*" "$T/etc/pacman.conf")" = 1 ] && grep -q "Color" "$T/etc/pacman.conf" && grep -q "discovery/aurora.jpg" "$T/usr/share/cosmic/com.system76.CosmicBackground/v1/all" && grep -q "^NoExtract = usr/share/backgrounds/cosmic" iso/airootfs/usr/share/discovery/defaults/pacman.conf'
-check "a desktop that used a retired wallpaper gets Aurora" 'grep -q "discovery/aurora.jpg" "$T/home/al/.config/cosmic/com.system76.CosmicBackground/v1/output.eDP-1"'
+check "only Discovery's wallpapers: COSMIC's are removed and kept out, its default points at Afterglow" '[ ! -e "$T/usr/share/backgrounds/cosmic" ] && [ "$(grep -c "^NoExtract = usr/share/backgrounds/cosmic/\*" "$T/etc/pacman.conf")" = 1 ] && grep -q "Color" "$T/etc/pacman.conf" && grep -q "discovery/afterglow.jpg" "$T/usr/share/cosmic/com.system76.CosmicBackground/v1/all" && grep -q "^NoExtract = usr/share/backgrounds/cosmic" iso/airootfs/usr/share/discovery/defaults/pacman.conf'
+check "a desktop that used a retired wallpaper gets Afterglow" 'grep -q "discovery/afterglow.jpg" "$T/home/al/.config/cosmic/com.system76.CosmicBackground/v1/output.eDP-1"'
 mkdir -p "$T/usr/share/applications"; printf '[Desktop Entry]\nName=Manage Printing\nExec=xdg-open http://localhost:631/\n' > "$T/usr/share/applications/org.cups.manage.desktop"; run; run
 check "Manage Printing is left out of the app list, whatever its file is called" 'grep -qx Hidden=true "$T/usr/local/share/applications/org.cups.manage.desktop"'
 check "the default wallpaper for new accounts is shipped" 'f=$(sed -n "s/.*Path(\"\(.*\)\").*/\1/p" iso/airootfs/etc/skel/.config/cosmic/com.system76.CosmicBackground/v1/all); [ -s "iso/airootfs$f" ]'
@@ -100,7 +100,7 @@ gp
 check "Zen and Firefox may read udev's notes about controllers (read-only, for every account)" 'grep -qx "override --system --filesystem=/run/udev:ro app.zen_browser.zen" "$G/flatpak.log" && grep -qx "override --system --filesystem=/run/udev:ro org.mozilla.firefox" "$G/flatpak.log"'
 check "a browser that had it taken away by hand keeps it that way" '! grep -q com.brave.Browser "$G/flatpak.log"'
 check "the controller service is switched on for installed systems and upgrades" 'grep -qx discovery-browser-gamepads.service iso/airootfs/usr/share/discovery/enable-units.txt'
-# Build 5.99: Flatpak GTK apps may read ~/.config/gtk-4.0 (Frostline's colours).
+# Build 5.99: Flatpak GTK apps may read ~/.config/gtk-4.0 (the look's colours).
 : > "$G/flatpak.log"
 fl() { PATH="$G/bin:$PATH" DISCOVERY_FLATPAK_OVERRIDES="$G/ov" sh iso/airootfs/usr/lib/discovery/bin/flatpak-look; }
 fl
@@ -108,7 +108,7 @@ check "Flatpak apps may read the GTK 4 look, read-only, for every account" 'grep
 : > "$G/flatpak.log"; printf '[Context]\nfilesystems=!xdg-config/gtk-4.0;\n' > "$G/ov/global"; fl
 check "a computer where it was taken away by hand keeps it that way" '[ ! -s "$G/flatpak.log" ]'
 check "the look service is switched on for installed systems and upgrades" 'grep -qx discovery-flatpak-look.service iso/airootfs/usr/share/discovery/enable-units.txt'
-check "Zen's accent is Frostline aqua" 'grep -q "pref(\"zen.theme.accent-color\", \"#a8e4f2\");" iso/airootfs/usr/share/discovery/zen/discovery.js'
+check "Zen's accent is Aurora teal" 'grep -q "pref(\"zen.theme.accent-color\", \"#5ee9d4\");" iso/airootfs/usr/share/discovery/zen/discovery.js'
 # Open WebUI no longer starts at sign-in (5.94); the offline library helper stays.
 W="$T/etc/systemd/user/default.target.wants"; mkdir -p "$W"
 for u in discovery-ai-webui discovery-ai-files discovery-ai-library; do ln -sfn "/usr/lib/systemd/user/$u.service" "$W/$u.service"; done
