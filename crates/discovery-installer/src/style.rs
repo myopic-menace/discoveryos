@@ -100,11 +100,16 @@ pub fn alpha(c: Color, a: f32) -> Color {
     Color { a, ..c }
 }
 
-/// A breath of light on the glass: white at a low strength, for Open's
-/// barely-there groups and the tracks of bars.
-pub fn breath(a: f32) -> Color {
-    Color { a, ..Color::WHITE }
+/// A breath of light on the glass, for Open's barely-there groups: a lighter
+/// teal-slate at a low strength (`hot` a little more, for hover). Not white:
+/// the GPU renderer blends in linear light, where even a few percent of white
+/// reads as grey.
+pub fn breath(hot: bool) -> Color {
+    alpha(rgb(0x22, 0x37, 0x46), if hot { 0.75 } else { 0.40 })
 }
+
+/// The faint track a bar or slider runs in.
+pub const TRACK: Color = rgb(0x1E, 0x2D, 0x3A);
 
 /// A kicker: one short label in Michroma's wide caps above a title ("THIS
 /// COMPUTER"). Teal for the screen's own label, muted for a section. Never a
@@ -143,12 +148,13 @@ pub const SHADOW_CARD: Shadow = Shadow { color: Color { r: 0.0, g: 0.0, b: 0.0, 
 /// Floating controls and pop-ups.
 pub const SHADOW_FLOAT: Shadow = Shadow { color: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.50 }, offset: Vector { x: 0.0, y: 20.0 }, blur_radius: 48.0 };
 
-/// The teal-slate window glass, lit from the top left (152 degrees in CSS).
+/// The teal-slate window glass, softly lit from the top left (152 degrees
+/// in CSS).
 pub fn glass(o: f32) -> Background {
     Background::Gradient(Gradient::Linear(
         gradient::Linear::new(Radians(2.65))
-            .add_stop(0.0, alpha(rgb(0x1B, 0x2E, 0x3A), o))
-            .add_stop(0.24, alpha(rgb(0x15, 0x25, 0x32), o))
+            .add_stop(0.0, alpha(rgb(0x16, 0x27, 0x33), o))
+            .add_stop(0.30, alpha(rgb(0x13, 0x22, 0x2F), o))
             .add_stop(0.52, alpha(rgb(0x0F, 0x1A, 0x27), o))
             .add_stop(1.0, alpha(rgb(0x0B, 0x14, 0x21), o)),
     ))
@@ -203,7 +209,7 @@ pub fn window(_: &Theme) -> container::Style {
 /// Open: a group of rows is barely a box, a breath of light and a hairline,
 /// so the window's glass carries the screen.
 pub fn card(_: &Theme) -> container::Style {
-    container::Style { background: Some(breath(0.025).into()), border: border(FAINT, 1.0, 20.0), ..Default::default() }
+    container::Style { background: Some(breath(false).into()), border: border(FAINT, 1.0, 20.0), ..Default::default() }
 }
 
 /// The one card that sums up a screen: the window glass, lit from the top
@@ -314,7 +320,7 @@ pub fn choice_main(_: &Theme, s: button::Status) -> button::Style {
 pub fn choice(_: &Theme, s: button::Status) -> button::Style {
     let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: Some(if hot { breath(0.06) } else { breath(0.025) }.into()),
+        background: Some(breath(hot).into()),
         text_color: TEXT,
         border: border(if hot { ice(0.30) } else { EDGE }, 1.0, R_M),
         shadow: Shadow::default(),
@@ -420,7 +426,7 @@ pub fn tick(_: &Theme, s: checkbox::Status) -> checkbox::Style {
 
 /// Progress: the thick aurora on a faint track. Give it a height of 5 to 7.
 pub fn meter(_: &Theme) -> progress_bar::Style {
-    progress_bar::Style { background: breath(0.12).into(), bar: progress_fill(), border: border(Color::TRANSPARENT, 0.0, 999.0) }
+    progress_bar::Style { background: TRACK.into(), bar: progress_fill(), border: border(Color::TRANSPARENT, 0.0, 999.0) }
 }
 
 /// Sliders: the thick aurora up to a bright knob with a violet halo.
@@ -428,7 +434,7 @@ pub fn slide(_: &Theme, s: slider::Status) -> slider::Style {
     let hot = matches!(s, slider::Status::Hovered | slider::Status::Dragged);
     slider::Style {
         rail: slider::Rail {
-            backgrounds: (aurora_fill(), breath(0.12).into()),
+            backgrounds: (aurora_fill(), TRACK.into()),
             width: 6.0,
             border: border(Color::TRANSPARENT, 0.0, 3.0),
         },

@@ -1,6 +1,6 @@
 (
     output: "all",
-    source: Path("/usr/share/backgrounds/discovery/afterglow.jpg"),
+    source: Path("/usr/share/backgrounds/discovery/aurora.jpg"),
     filter_by_theme: false,
     rotation_frequency: 3600,
     transition_duration: 500,

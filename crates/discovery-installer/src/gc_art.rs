@@ -329,8 +329,7 @@ impl<M> canvas::Program<M> for IconArt {
 
 // ------------------------------------------------------------------ health ring
 
-/// The thick aurora along a line (teal into blue into violet), at strength
-/// `a`: 1 for the ring itself, low for the glow drawn wider under it.
+/// The thick aurora along a line (teal into blue into violet), at strength `a`.
 fn aurora(from: Point, to: Point, a: f32) -> gradient::Linear {
     gradient::Linear::new(from, to).add_stop(0.0, alpha(AQUA, a)).add_stop(0.55, alpha(PERI, a)).add_stop(1.0, alpha(VIOLET, a))
 }
@@ -366,10 +365,8 @@ impl<M> canvas::Program<M> for HealthRing {
         let gap = (15.0 + 12.0 + 10.0) / r;
         let turn = -PI / 2.0 + phase(self.t, 14.0) * TAU;
         // Aurora (5.101): the thick aurora, teal into blue into violet, as
-        // one clean arc on a faint track, with a soft glow under it.
-        f.stroke(&Path::circle(c, r), Stroke { style: Style::Solid(Color { a: 0.09, ..Color::WHITE }), width: 10.0, ..Stroke::default() });
+        // one clean arc. No track: the moon's orbit keeps its open gap.
         let ring = Path::new(|b| b.arc(canvas::path::Arc { center: c, radius: r, start_angle: (turn + gap / 2.0).into(), end_angle: (turn + TAU - gap / 2.0).into() }));
-        f.stroke(&ring, Stroke { style: Style::Gradient(aurora(Point::new(14.0, 126.0), Point::new(126.0, 14.0), 0.16).into()), width: 20.0, line_cap: LineCap::Round, ..Stroke::default() });
         f.stroke(&ring, Stroke { style: Style::Gradient(aurora(Point::new(14.0, 126.0), Point::new(126.0, 14.0), 1.0).into()), width: 10.0, line_cap: LineCap::Round, ..Stroke::default() });
         let moon = Point::new(c.x + r * turn.cos(), c.y + r * turn.sin());
         f.fill(&Path::circle(moon, 11.0), alpha(AQUA, 0.25));
@@ -417,11 +414,10 @@ impl<M> canvas::Program<M> for UpdateRing {
         f.scale(s);
         let c = Point::new(90.0, 90.0);
         let r = 74.0;
-        f.stroke(&Path::circle(c, r), Stroke { style: Style::Solid(Color { a: 0.09, ..Color::WHITE }), width: 10.0, ..Stroke::default() });
+        f.stroke(&Path::circle(c, r), Stroke { style: Style::Solid(crate::style::TRACK), width: 10.0, ..Stroke::default() });
         let full = |f: &mut Frame, color: Color| f.stroke(&Path::circle(c, r), Stroke { style: Style::Solid(color), width: 10.0, ..Stroke::default() });
         // Done: the whole ring in the thick aurora (5.101).
         let lit = |f: &mut Frame| {
-            f.stroke(&Path::circle(c, r), Stroke { style: Style::Gradient(aurora(Point::new(16.0, 164.0), Point::new(164.0, 16.0), 0.16).into()), width: 20.0, ..Stroke::default() });
             f.stroke(&Path::circle(c, r), Stroke { style: Style::Gradient(aurora(Point::new(16.0, 164.0), Point::new(164.0, 16.0), 1.0).into()), width: 10.0, ..Stroke::default() });
         };
         match self.state {
@@ -450,7 +446,6 @@ impl<M> canvas::Program<M> for UpdateRing {
                 let p = (self.pct / 100.0).clamp(0.0, 1.0);
                 if p > 0.0 {
                     let arc = Path::new(|b| b.arc(canvas::path::Arc { center: c, radius: r, start_angle: (-PI / 2.0).into(), end_angle: (-PI / 2.0 + TAU * p).into() }));
-                    f.stroke(&arc, Stroke { style: Style::Gradient(aurora(Point::new(16.0, 164.0), Point::new(164.0, 16.0), 0.16).into()), width: 20.0, line_cap: LineCap::Round, ..Stroke::default() });
                     f.stroke(&arc, Stroke { style: Style::Gradient(aurora(Point::new(16.0, 164.0), Point::new(164.0, 16.0), 1.0).into()), width: 10.0, line_cap: LineCap::Round, ..Stroke::default() });
                 }
                 f.fill_text(Text {

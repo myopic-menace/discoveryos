@@ -1320,7 +1320,7 @@ fn nav_style(on: bool, narrow: bool) -> impl Fn(&Theme, button::Status) -> butto
 fn tile_style(_: &Theme, s: button::Status) -> button::Style {
     let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: Some(style::breath(if hot { 0.06 } else { 0.025 }).into()),
+        background: Some(style::breath(hot).into()),
         text_color: TEXT,
         border: bordered(if hot { style::ice_edge(0.30) } else { FAINT }, 1.0, 20.0),
         shadow: Shadow::default(),

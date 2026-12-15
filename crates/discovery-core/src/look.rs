@@ -1,8 +1,8 @@
 //! The desktop's look: Aurora (5.101), after Frostline (5.96 to 5.100).
 //!
 //! From 5.101 new accounts get Aurora from /etc/skel, and accounts that still
-//! have Frostline as shipped move to Aurora once (theme, panel, terminal, GTK
-//! colours and the default wallpaper), unless the person changed the colours.
+//! have Frostline as shipped move to Aurora once (theme, panel, terminal and
+//! GTK colours), unless the person changed the colours. The wallpaper stays.
 //! `discovery look frostline` keeps Frostline available; its files stay in
 //! /usr/share/discovery/look/frostline exactly as 5.100 shipped them.
 //!
@@ -27,10 +27,7 @@ use std::path::{Path, PathBuf};
 pub const SHARE: &str = "/usr/share/discovery/look/aurora";
 /// Frostline's, kept as 5.100 shipped them.
 pub const FROSTLINE: &str = "/usr/share/discovery/look/frostline";
-/// The wallpapers that go with each look.
-pub const AURORA_WALL: &str = "/usr/share/backgrounds/discovery/afterglow.jpg";
-pub const FROSTLINE_WALL: &str = "/usr/share/backgrounds/discovery/aurora.jpg";
-const WALL_FILE: &str = "com.system76.CosmicBackground/v1/all";
+
 
 /// COSMIC's dark theme (what apps read) and the builder (what Settings edits).
 const THEME_DIRS: [&str; 2] = ["com.system76.CosmicTheme.Dark/v2", "com.system76.CosmicTheme.Dark.Builder/v2"];
@@ -239,24 +236,11 @@ fn panel_as(home: &Path, share: &Path) -> bool {
     PANEL_KEYS.iter().all(|k| std::fs::read(cosmic(home).join(PANEL_DIR).join(k)).ok() == std::fs::read(share.join(PANEL_DIR).join(k)).ok())
 }
 
-/// Swaps the desktop's wallpaper from one look's to the other's, only while
-/// it is still the first one (a picture the person chose stays). `root` is
-/// "/" except in tests. Returns true when it changed.
-pub fn swap_wallpaper(home: &Path, root: &Path, from: &str, to: &str) -> bool {
-    let f = cosmic(home).join(WALL_FILE);
-    let old = read(&f);
-    let quoted = format!("Path(\"{from}\")");
-    if !old.contains(&quoted) || !root.join(to.trim_start_matches('/')).is_file() {
-        return false;
-    }
-    util::write_atomic(&f, old.replace(&quoted, &format!("Path(\"{to}\")")).as_bytes(), 0o644).is_ok()
-}
-
 /// Once per account, after the upgrade to 5.101: an account that still has
 /// Frostline as shipped (its colours untouched) moves to Aurora, with the
-/// panel, the app colours and the wallpaper wherever those are still
-/// Frostline's too. Returns true when anything changed.
-pub fn aurora_once(home: &Path, share: &Path, frostline: &Path, root: &Path) -> bool {
+/// panel and the app colours wherever those are still Frostline's too. The wallpaper stays as it is. Returns true when anything
+/// changed.
+pub fn aurora_once(home: &Path, share: &Path, frostline: &Path) -> bool {
     let b = cosmic(home).join(THEME_DIRS[1]);
     let untouched = is_frostline(home) && read(&b.join("accent")).contains("#A8E4F2") && read(&b.join("bg_color")).contains("#0F1626");
     if !untouched {
@@ -267,7 +251,6 @@ pub fn aurora_once(home: &Path, share: &Path, frostline: &Path, root: &Path) -> 
         return false;
     }
     let _ = apply_apps(home, share);
-    swap_wallpaper(home, root, FROSTLINE_WALL, AURORA_WALL);
     true
 }
 
@@ -470,14 +453,6 @@ mod tests {
         old_account(home);
         assert!(upgrade_once(home, fl));
         apply_apps(home, fl).unwrap();
-        w(home.join(".config/cosmic").join(WALL_FILE), &format!("(\n    output: \"all\",\n    source: Path(\"{FROSTLINE_WALL}\"),\n)"));
-    }
-
-    /// A pretend root with the Afterglow wallpaper in it.
-    fn root_with_wall(tag: &str) -> PathBuf {
-        let r = scratch(tag);
-        w(r.join(AURORA_WALL.trim_start_matches('/')), "jpg");
-        r
     }
 
     #[test]
@@ -486,57 +461,47 @@ mod tests {
         let home = scratch("fl");
         frostline_account(&home, &fl);
         assert!(is_frostline(&home));
-        let root = root_with_wall("fl-root");
-        assert!(aurora_once(&home, &share, &fl, &root));
+        assert!(aurora_once(&home, &share, &fl));
         assert!(is_aurora(&home));
         let c = home.join(".config/cosmic");
         assert_eq!(read(&c.join(PANEL_DIR).join("border_radius_override")), read(&share.join(PANEL_DIR).join("border_radius_override")));
-        assert!(read(&c.join(WALL_FILE)).contains(AURORA_WALL));
         assert_eq!(read(&home.join(".config").join(TERM_PICK)).trim(), "\"Aurora\"");
         assert!(read(&home.join(".config/gtk-4.0/gtk.css")).contains("Aurora"));
         assert!(read(&c.join("com.system76.CosmicTheme.Dark.Builder/v2/font")).contains("Sora"));
         // A second time does nothing.
-        assert!(!aurora_once(&home, &share, &fl, &root));
-        // Frostline back, by choice: theme, apps and wallpaper.
+        assert!(!aurora_once(&home, &share, &fl));
+        // Frostline back, by choice: theme and apps.
         apply(&home, &fl, true).unwrap();
         apply_apps(&home, &fl).unwrap();
-        w(root.join(FROSTLINE_WALL.trim_start_matches('/')), "jpg");
-        assert!(swap_wallpaper(&home, &root, AURORA_WALL, FROSTLINE_WALL));
-        assert!(read(&c.join(WALL_FILE)).contains(FROSTLINE_WALL));
         assert!(is_frostline(&home));
         assert_eq!(read(&home.join(".config").join(TERM_PICK)).trim(), "\"Frostline\"");
         assert!(read(&home.join(".config/gtk-4.0/gtk.css")).contains("Frostline"));
         // Classic still takes every look's app files away.
         assert!(restore_apps(&home, &share));
         assert!(!home.join(".config/gtk-4.0/gtk.css").exists());
-        for d in [home, root] {
-            let _ = std::fs::remove_dir_all(d);
-        }
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
-    fn frostline_colours_or_a_wallpaper_the_person_changed_are_left_alone() {
+    fn frostline_colours_the_person_changed_are_left_alone() {
         let (Some(share), Some(fl)) = (shipped(), frostline()) else { return };
-        let root = root_with_wall("own-root");
         // Their own accent colour: no move at all.
         let home = scratch("fl-own");
         frostline_account(&home, &fl);
         w(home.join(".config/cosmic/com.system76.CosmicTheme.Dark.Builder/v2/accent"), "Some(\"#FF8800FF\")");
-        assert!(!aurora_once(&home, &share, &fl, &root));
+        assert!(!aurora_once(&home, &share, &fl));
         assert!(is_frostline(&home));
-        // Their own wallpaper, panel and terminal pick stay through the move.
+        // Their own panel and terminal pick stay through the move.
         let home2 = scratch("fl-own2");
         frostline_account(&home2, &fl);
         let c = home2.join(".config/cosmic");
-        w(c.join(WALL_FILE), "(\n    output: \"all\",\n    source: Path(\"/home/me/Pictures/cat.jpg\"),\n)");
         w(c.join(PANEL_DIR).join("margin"), "4");
         w(home2.join(".config").join(TERM_PICK), "\"Tokyo Night\"");
-        assert!(aurora_once(&home2, &share, &fl, &root));
+        assert!(aurora_once(&home2, &share, &fl));
         assert!(is_aurora(&home2));
-        assert!(read(&c.join(WALL_FILE)).contains("cat.jpg"));
         assert_eq!(read(&c.join(PANEL_DIR).join("margin")), "4");
         assert_eq!(read(&home2.join(".config").join(TERM_PICK)), "\"Tokyo Night\"");
-        for d in [home, home2, root] {
+        for d in [home, home2] {
             let _ = std::fs::remove_dir_all(d);
         }
     }

@@ -14,7 +14,7 @@ code, in one place each.
 | GTK 4 apps on accounts without COSMIC's GNOME theming | `data/theme/aurora-gtk.css` |
 | COSMIC Terminal | `/etc/skel/.config/cosmic/com.system76.CosmicTerm/v1` |
 | Colours in the terminal (`discovery` output, progress, flourishes) | `crates/discovery-core/src/flair.rs` |
-| The wallpaper (Afterglow) | `/usr/share/backgrounds/discovery/afterglow.jpg` |
+| The default wallpaper (Aurora, unchanged), and Afterglow to pick | `/usr/share/backgrounds/discovery/` |
 | The website | `docs/index.html` (`:root` variables) |
 
 A new screen uses only the colours, fonts and styles from those places. If

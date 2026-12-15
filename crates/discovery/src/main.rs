@@ -276,7 +276,6 @@ fn run(args: &[String]) -> Result<u8> {
         "look" => {
             use discovery_core::look;
             let home = home_dir()?;
-            let root = Path::new("/");
             match rest.first().map(|s| s.to_lowercase()).as_deref() {
                 None => {
                     let now = if look::is_aurora(&home) {
@@ -293,14 +292,12 @@ fn run(args: &[String]) -> Result<u8> {
                 Some("aurora") => {
                     look::apply(&home, Path::new(look::SHARE), true)?;
                     look::apply_apps(&home, Path::new(look::SHARE))?;
-                    look::swap_wallpaper(&home, root, look::FROSTLINE_WALL, look::AURORA_WALL);
                     println!("Aurora is on. The desktop redraws in a moment; apps already open follow when reopened.");
                     Ok(0)
                 }
                 Some("frostline") => {
                     look::apply(&home, Path::new(look::FROSTLINE), true)?;
                     look::apply_apps(&home, Path::new(look::FROSTLINE))?;
-                    look::swap_wallpaper(&home, root, look::AURORA_WALL, look::FROSTLINE_WALL);
                     println!("Frostline is on. The desktop redraws in a moment; apps already open follow when reopened. Ground Control and Local AI keep Aurora.");
                     Ok(0)
                 }
@@ -308,7 +305,6 @@ fn run(args: &[String]) -> Result<u8> {
                     // GTK apps and the terminal lose the looks' files too
                     // (only those still as shipped).
                     let apps = look::restore_apps(&home, Path::new(look::SHARE));
-                    look::swap_wallpaper(&home, root, look::AURORA_WALL, look::FROSTLINE_WALL);
                     if look::restore(&home)? || apps {
                         println!("The look from before Frostline is back.");
                     } else {
@@ -3255,7 +3251,7 @@ fn notify(l: &Layout) -> Result<u8> {
         // as shipped. 'discovery look frostline' goes back.
         if !marker_exists("look-aurora") {
             let look = discovery_core::look::SHARE;
-            if discovery_core::look::aurora_once(&home, Path::new(look), Path::new(discovery_core::look::FROSTLINE), Path::new("/")) {
+            if discovery_core::look::aurora_once(&home, Path::new(look), Path::new(discovery_core::look::FROSTLINE)) {
                 note_once("note-look-aurora", "Your desktop has the new Aurora look", "Prefer Frostline? Run: discovery look frostline");
             }
             set_marker("look-aurora");
