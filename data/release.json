@@ -1,6 +1,14 @@
 {
-  "version": "5.106",
+  "version": "5.107",
   "history": [
+    {
+      "version": "5.107",
+      "date": "2026-12-15",
+      "changes": [
+        "Local AI's voice and picture add-ons can live on another drive: when their folder is moved to a bigger drive and linked back, the room needed for a download is checked on that drive instead of the home folder",
+        "tools/move-ai-models.sh moves Local AI's and Handy's models to a folder on another drive in one go (text models, voice, pictures, dictation), checks each copy before removing the old one, and keeps both apps working. Run it again with --undo to put them back"
+      ]
+    },
     {
       "version": "5.106",
       "date": "2026-12-15",

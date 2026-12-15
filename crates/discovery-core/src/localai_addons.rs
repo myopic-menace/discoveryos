@@ -576,9 +576,11 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
     let have: u64 = a.parts.iter().map(|p| fs::metadata(parts_dir.join(part_name(p))).map(|m| m.len().min(p.bytes)).unwrap_or(0)).sum();
     // Room for what is left to fetch, the unpacked copies and some to spare.
     let need = (total - have.min(total)) + a.parts.iter().filter(|p| matches!(p.unpack, Unpack::Into(_))).map(|p| p.bytes * 2).sum::<u64>() + (2 << 30);
-    if let Ok(free) = util::free_bytes(home) {
+    // Measured where the add-ons really are: the folder may be a link to
+    // another drive (a models drive, 5.107), not the home folder's.
+    if let Ok(free) = util::free_bytes(&d) {
         if free < need {
-            return Err(format!("There isn't room for it: it needs about {} free in your home folder.", util::human_size(need)));
+            return Err(format!("There isn't room for it: it needs about {} free on the drive that keeps Local AI's add-ons.", util::human_size(need)));
         }
     }
     // Got before: archives already unpacked stay as they are.

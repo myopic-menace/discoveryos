@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# DiscoveryOS: moves Local AI's and Handy's models to a folder on another
+# drive and leaves everything working: Ollama is told the new folder, and
+# the other folders are linked back from where the apps look for them.
+# Safe to run again; nothing is deleted until its copy is checked.
+#
+#   bash move-ai-models.sh "/mnt/Big drive/AI Models"          move them
+#   bash move-ai-models.sh "/mnt/Big drive/AI Models" --undo   put them back
+set -euo pipefail
+
+DEST="${1:-}"; DEST="${DEST%/}"
+OLLAMA_CONF=/etc/systemd/system/ollama.service.d/discovery-models.conf
+UNDO=0; [ "${2:-}" = "--undo" ] && UNDO=1
+
+say()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
+die()  { printf '\n\033[1;31m%s\033[0m\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" -ne 0 ] || die "Run this as yourself, without sudo. It asks for your password when it needs it."
+[ -n "$DEST" ] || die "Say which folder: bash move-ai-models.sh \"/mnt/Big drive/AI Models\""
+command -v rsync >/dev/null || die "rsync is missing. Install it with: sudo pacman -S rsync"
+[ -d "$DEST" ] || die "The folder $DEST isn't there. Is that drive plugged in and opened?"
+
+# The drive must really be there, or the models would land on the system drive.
+MNT=$(findmnt -n -o TARGET -T "$DEST")
+FS=$(findmnt -n -o FSTYPE -T "$DEST")
+case "$MNT" in /|/home|/var) die "$DEST is on the system drive ($MNT). Open the other drive first." ;; esac
+case "$FS" in
+  ext4|btrfs|xfs|f2fs) LINUXFS=1; RS=(-aH) ;;
+  ntfs3|ntfs|fuseblk)  LINUXFS=0; RS=(-rlt) ;;
+  *) die "That drive is $FS, which can't hold links or program files that the voice and picture add-ons need. Use a drive formatted for Linux (ext4 or btrfs)." ;;
+esac
+
+# Where each app keeps its models, and the folder each gets on the drive.
+ITEMS=(
+  "$HOME/.local/share/discovery/local-ai-addons|$DEST/Local AI voice and pictures"
+  "$HOME/.local/share/com.pais.handy/models|$DEST/Handy"
+  "$HOME/.cache/huggingface|$DEST/Hugging Face"
+)
+
+# Same files on both sides (names, sizes and times)? "same [sudo] FROM TO"
+same() {
+  local pre=(); [ "$1" = sudo ] && { pre=(sudo); shift; }
+  [ -z "$("${pre[@]}" rsync -n -i "${RS[@]}" "$1/" "$2/" | grep -v '^\.d' || true)" ]
+}
+
+# ---- Stop what uses the models --------------------------------------------
+pgrep -x local-ai >/dev/null && die "Close Local AI first (and wait for any download in it to finish), then run this again."
+HANDY_WAS_ON=0
+if pgrep -f '/var/lib/discovery-handy/app' >/dev/null; then
+  HANDY_WAS_ON=1; say "Stopping Handy for a moment..."
+  pkill -f '/var/lib/discovery-handy/app' || true; sleep 2
+fi
+start_handy() { [ "$HANDY_WAS_ON" = 1 ] && command -v handy >/dev/null && setsid -f handy --start-hidden --no-tray >/dev/null 2>&1 || true; }
+trap start_handy EXIT
+
+# ---- Ollama (Local AI's text models) --------------------------------------
+ollama_dir() {  # the folder holding blobs/ and manifests/ now
+  local c conf=""
+  [ -f "$OLLAMA_CONF" ] && conf=$(sed -n 's/^Environment="\{0,1\}OLLAMA_MODELS=\(.*\)$/\1/p' "$OLLAMA_CONF" | sed 's/"$//')
+  for c in "$conf" /var/lib/ollama /var/lib/ollama/models /var/lib/ollama/.ollama/models; do
+    [ -n "$c" ] && sudo test -d "$c/manifests" && { echo "$c"; return; }
+  done
+}
+ollama_names() { ollama list 2>/dev/null | awk 'NR>1{print $1}' | sort; }
+wait_ollama() { for _ in $(seq 30); do ollama list >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
+
+move_ollama() {  # from to
+  local from="$1" to="$2" before after
+  say "Ollama: moving text models from $from to $to"
+  before=$(wait_ollama && ollama_names || true)
+  sudo systemctl stop ollama.service
+  sudo mkdir -p "$to"
+  sudo rsync "${RS[@]}" --info=progress2 "$from/blobs" "$from/manifests" "$to/"
+  for d in blobs manifests; do same sudo "$from/$d" "$to/$d" || die "The copy of $d doesn't match. Nothing was deleted; Ollama still uses $from. Start it again with: sudo systemctl start ollama"; done
+  sudo chown -R ollama:ollama "$to"
+  sudo discovery ai models "$to"
+  wait_ollama || die "Ollama didn't start from the new folder. The old copy is still in $from. Undo with: sudo discovery ai models '$from'"
+  after=$(ollama_names)
+  if [ -n "$before" ] && [ "$before" != "$after" ]; then
+    sudo discovery ai models "$from"
+    die "Ollama didn't see the same models in the new folder, so it was pointed back to $from. Nothing was deleted."
+  fi
+  sudo rm -rf "$from/blobs" "$from/manifests"
+  echo "Ollama now keeps models in $to ($(echo "$after" | grep -c . || true) models)."
+}
+
+# ---- Folders linked back from where the apps look ------------------------
+move_link() {  # src dst
+  local src="$1" dst="$2"
+  if [ -L "$src" ]; then
+    [ "$(readlink -f "$src")" = "$(readlink -f "$dst")" ] && { echo "Already moved: $src"; return; }
+    echo "Skipped $src: it's already a link to somewhere else ($(readlink "$src"))."; return
+  fi
+  [ -d "$(dirname "$src")" ] || { echo "Skipped $src: that app isn't set up here."; return; }
+  say "Moving $src"
+  mkdir -p "$dst"
+  if [ -d "$src" ]; then
+    rsync "${RS[@]}" --info=progress2 "$src/" "$dst/"
+    same "$src" "$dst" || die "The copy of $src doesn't match, so nothing was changed there."
+    mv "$src" "$src.old-before-move"
+    ln -s "$dst" "$src"
+    rm -rf "$src.old-before-move"
+  else
+    ln -s "$dst" "$src"   # nothing there yet: new downloads go to the other drive
+  fi
+  echo "Done: $src -> $dst"
+}
+
+unlink_back() {  # src dst
+  local src="$1" dst="$2"
+  [ -L "$src" ] && [ "$(readlink -f "$src")" = "$(readlink -f "$dst")" ] || { echo "Not moved, left alone: $src"; return; }
+  say "Putting back $src"
+  rm "$src"; mkdir -p "$src"
+  rsync -aH --info=progress2 "$dst/" "$src/"
+  same "$dst" "$src" || die "The copy back of $src doesn't match. The other copy is kept in $dst."
+  rm -rf "$dst"
+}
+
+# ---- Room on the drive ----------------------------------------------------
+if [ "$UNDO" = 0 ]; then
+  need=0
+  for it in "${ITEMS[@]}"; do s="${it%%|*}"; [ -d "$s" ] && [ ! -L "$s" ] && need=$((need + $(du -sb "$s" | cut -f1))); done
+  OLD_OLLAMA=$(command -v ollama >/dev/null && ollama_dir || true)
+  [ -n "$OLD_OLLAMA" ] && [ "$OLD_OLLAMA" != "$DEST/Ollama" ] && need=$((need + $(sudo du -sbc "$OLD_OLLAMA/blobs" "$OLD_OLLAMA/manifests" | tail -1 | cut -f1)))
+  free=$(df --output=avail -B1 "$DEST" | tail -1)
+  printf 'Models to move: %s GB. Free there: %s GB.\n' $((need / 1000000000)) $((free / 1000000000))
+  [ "$need" -lt $((free - 2000000000)) ] || die "There isn't room on that drive. Nothing was moved."
+
+  for it in "${ITEMS[@]}"; do move_link "${it%%|*}" "${it#*|}"; done
+
+  if [ -n "$OLD_OLLAMA" ]; then
+    if [ "$LINUXFS" = 0 ]; then
+      say "Ollama's text models stay in $OLD_OLLAMA: that drive is $FS, and Ollama's own account can't save to that kind of drive."
+    elif [ "$OLD_OLLAMA" = "$DEST/Ollama" ]; then
+      echo "Already moved: Ollama's text models"
+    else
+      # Ollama runs as its own account: it needs to get through the folders above.
+      p="$DEST"; while [ "$p" != "/" ]; do sudo -u ollama test -x "$p" || sudo chmod o+x "$p"; [ "$p" = "$MNT" ] && break; p=$(dirname "$p"); done
+      move_ollama "$OLD_OLLAMA" "$DEST/Ollama"
+      echo "$OLD_OLLAMA" > "$DEST/Ollama.moved-from"
+    fi
+  fi
+
+  # Anything else that looks like models, for you to decide on.
+  for o in "$HOME/.ollama/models" "$HOME/.lmstudio/models" "$HOME/.cache/lm-studio" "$HOME/.local/share/nomic.ai" "$HOME/ComfyUI/models" "$HOME/.cache/whisper" "$HOME/.local/share/jan" "$HOME/.cache/torch"; do
+    [ -d "$o" ] && [ ! -L "$o" ] && echo "Also found (not moved): $o ($(du -sh "$o" | cut -f1))"
+  done
+  say "All done. Everything in $DEST:"
+else
+  for it in "${ITEMS[@]}"; do unlink_back "${it%%|*}" "${it#*|}"; done
+  if [ -f "$DEST/Ollama.moved-from" ]; then
+    back=$(cat "$DEST/Ollama.moved-from")
+    move_ollama "$DEST/Ollama" "$back"
+    sudo rm -rf "$DEST/Ollama" "$DEST/Ollama.moved-from"
+  fi
+  say "Put back. What's left in $DEST:"
+fi
+du -sh "$DEST"/* 2>/dev/null || true
