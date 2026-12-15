@@ -216,11 +216,21 @@ pub fn rms(frame: &[i16]) -> f32 {
     (frame.iter().map(|s| (*s as f32) * (*s as f32)).sum::<f32>() / frame.len() as f32).sqrt()
 }
 
+/// Loudness without the frame's steady offset: some microphones sit well
+/// away from zero, and that offset is not sound anyone made.
+pub fn ac_rms(frame: &[i16]) -> f32 {
+    if frame.is_empty() {
+        return 0.0;
+    }
+    let mean = frame.iter().map(|s| *s as f32).sum::<f32>() / frame.len() as f32;
+    (frame.iter().map(|s| (*s as f32 - mean).powi(2)).sum::<f32>() / frame.len() as f32).sqrt()
+}
+
 impl Turns {
     /// Take one frame. `over_speech`: it is speaking now, so only clearly
     /// louder, longer speech counts. Gives Started once, then the turn when it ends.
     pub fn take(&mut self, frame: &[i16], speaking: bool) -> Option<Heard> {
-        let level = rms(frame);
+        let level = ac_rms(frame);
         self.since_spoke = if speaking { 0 } else { self.since_spoke.saturating_add(1) };
         // Its voice still rings in the room for most of a second after it stops.
         let over_speech = self.since_spoke * 20 < 800;
@@ -420,8 +430,13 @@ fn open_mic(echo_cancelled: bool) -> std::io::Result<Child> {
 /// right now. `one_turn`: stop after the first stretch of speech (the
 /// microphone button) instead of listening on (voice mode).
 pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_after_ms: u32, on: &mut dyn FnMut(Heard)) {
-    // Voice mode talks back, so its own voice has to be taken out of the microphone.
-    let ec = if one_turn { None } else { EchoCancel::start() };
+    // Both ways of talking hear through PipeWire's echo cancelling (5.103):
+    // voice mode so its own voice is taken out of the microphone, and the
+    // microphone button because that path also takes out the steady hum
+    // and offset some microphones carry, which kept the raw microphone from
+    // ever sounding like speech while voice mode heard the same voice fine.
+    // Without echo cancelling, both read the microphone as it is.
+    let ec = EchoCancel::start();
     let mut child = match open_mic(ec.is_some()) {
         Ok(c) => c,
         Err(e) => return on(Heard::Failed(format!("The microphone couldn't be opened ({e})."))),
@@ -445,7 +460,7 @@ pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_afte
     let mut filled = 0usize;
     let started = Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        if one_turn && !turns.talking() && started.elapsed() > Duration::from_secs(15) {
+        if one_turn && !turns.talking() && started.elapsed() > Duration::from_secs(15) && !stop.load(Ordering::Relaxed) {
             on(Heard::Failed("I didn't hear anything. Is the right microphone picked in Settings › Sound, and turned up?".into()));
             break;
         }
@@ -463,8 +478,13 @@ pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_afte
                 continue;
             }
             _ => {
-                if started.elapsed() < Duration::from_secs(2) {
-                    on(Heard::Failed("The microphone couldn't be opened. Is one plugged in, and allowed in Settings \u{203a} Sound?".into()));
+                // Stopped on purpose: a newer listener may own the screen now.
+                if !stop.load(Ordering::Relaxed) {
+                    on(Heard::Failed(if started.elapsed() < Duration::from_secs(2) {
+                        "The microphone couldn't be opened. Is one plugged in, and allowed in Settings \u{203a} Sound?".into()
+                    } else {
+                        "The microphone stopped sending sound. Try it again.".into()
+                    }));
                 }
                 break;
             }
@@ -690,6 +710,20 @@ mod tests {
         let mut got = feed(&mut t, &tone(40, 1500), false);
         got.extend(feed(&mut t, &tone(400, 900), false));
         got.extend(feed(&mut t, &tone(40, 1000), false));
+        assert_eq!(got.first(), Some(&Heard::Started));
+        assert!(matches!(got.last(), Some(Heard::Done(_))), "{got:?}");
+    }
+
+    #[test]
+    fn a_microphone_with_an_offset_is_still_heard() {
+        // The microphone button heard nothing: a raw microphone sitting at
+        // +1500 made the hum look loud, so speech never stood out from it.
+        let off = |v: Vec<i16>| v.into_iter().map(|x| x.saturating_add(1500)).collect::<Vec<_>>();
+        let mut t = Turns { end_after_ms: 1500, ..Default::default() };
+        let mut got = feed(&mut t, &off(tone(40, 1500)), false);
+        assert!(got.is_empty(), "the offset is not speech: {got:?}");
+        got.extend(feed(&mut t, &off(tone(600, 1200)), false));
+        got.extend(feed(&mut t, &off(tone(40, 2000)), false));
         assert_eq!(got.first(), Some(&Heard::Started));
         assert!(matches!(got.last(), Some(Heard::Done(_))), "{got:?}");
     }

@@ -1,6 +1,14 @@
 {
-  "version": "5.102",
+  "version": "5.103",
   "history": [
+    {
+      "version": "5.103",
+      "date": "2026-12-15",
+      "changes": [
+        "Local AI's microphone button hears you again: it now listens the same way voice mode does, through PipeWire's echo cancelling, and ignores the steady offset some microphones carry that hid speech from it",
+        "When the microphone button hears sound but can't make out words, or the microphone stops sending sound, Local AI says so instead of going quiet"
+      ]
+    },
     {
       "version": "5.102",
       "date": "2026-12-15",

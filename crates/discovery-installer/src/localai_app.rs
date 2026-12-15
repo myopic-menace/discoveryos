@@ -1618,7 +1618,10 @@ impl App {
                     }
                     Ok(t) if !live => {
                         self.end_voice();
-                        if !t.is_empty() {
+                        if t.is_empty() {
+                            // Say so, rather than the microphone just going quiet.
+                            self.notice = Some("I heard you, but couldn't make out any words. Try again, a little closer to the microphone.".into());
+                        } else {
                             let now = self.draft.text();
                             let joined = if now.trim().is_empty() { t } else { format!("{} {t}", now.trim_end()) };
                             self.draft = text_editor::Content::with_text(&joined);
@@ -4099,6 +4102,13 @@ mod tests {
         let _ = a.update(Msg::HeardText(Ok("What's the weather tomorrow?".into())));
         assert!(a.voice.is_none());
         assert_eq!(a.draft.text().trim(), "What's the weather tomorrow?");
+        // Heard but no words: it says so instead of going quiet.
+        a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing, before: None });
+        let _ = a.update(Msg::HeardText(Ok(String::new())));
+        assert!(a.voice.is_none());
+        assert!(a.notice.as_deref().unwrap_or("").contains("couldn't make out"));
+        assert_eq!(a.draft.text().trim(), "What's the weather tomorrow?");
+        a.notice = None;
         // Voice mode draws its own panel.
         a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Speaking, before: None });
         let _ = a.view();
