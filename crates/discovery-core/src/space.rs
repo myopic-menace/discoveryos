@@ -124,16 +124,42 @@ pub fn folder_size(p: &Path) -> u64 {
     util::run(&["du", "-sxB1", util::path_str(p)]).ok().and_then(|o| o.out.split_whitespace().next().and_then(|n| n.parse().ok())).unwrap_or(0)
 }
 
-fn empty_folder(p: &Path) -> u64 {
+/// Empty a folder. Gives the bytes freed and how many entries could not be
+/// removed (each is logged with why).
+fn empty_folder(p: &Path) -> (u64, usize) {
     let before = folder_size(p);
-    if let Ok(rd) = fs::read_dir(p) {
-        for e in rd.flatten() {
-            let path = e.path();
-            let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
-            let _ = if is_dir { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
+    let mut failed = 0;
+    match fs::read_dir(p) {
+        Ok(rd) => {
+            for e in rd {
+                let e = match e {
+                    Ok(e) => e,
+                    Err(err) => {
+                        util::log(&format!("space: could not read {}: {err}", p.display()));
+                        failed += 1;
+                        continue;
+                    }
+                };
+                let path = e.path();
+                let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                let r = if is_dir { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
+                match r {
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                        util::log(&format!("space: could not remove {}: {err}", path.display()));
+                        failed += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Nothing there is nothing to clear.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            util::log(&format!("space: could not open {}: {err}", p.display()));
+            failed += 1;
         }
     }
-    before.saturating_sub(folder_size(p))
+    (before.saturating_sub(folder_size(p)), failed)
 }
 
 /// One thing that can be cleared safely.
@@ -183,24 +209,61 @@ pub fn items(trash: Option<&Path>) -> Vec<Item> {
     v
 }
 
-/// Clear one item. Returns the bytes freed when they can be told.
-pub fn clear(key: &str, trash: Option<&Path>) -> Option<u64> {
-    match key {
-        "packages" => Some(empty_folder(Path::new(PKG_CACHE))),
-        "crashes" => Some(empty_folder(Path::new(COREDUMPS))),
-        "aur" => Some(empty_folder(Path::new(AUR_WORK))),
-        "logs" => {
-            let _ = util::run(&["journalctl", "--vacuum-size=100M"]);
-            None
-        }
-        "app-parts" => {
-            if util::have("flatpak") {
-                let _ = util::run(&["flatpak", "uninstall", "--system", "--unused", "-y", "--noninteractive"]);
+/// How clearing one item went.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Cleared {
+    /// Bytes freed, when they can be told.
+    pub bytes: Option<u64>,
+    /// What went wrong, in a few plain words; None when it all worked (or
+    /// there was nothing to do).
+    pub problem: Option<String>,
+}
+
+impl Cleared {
+    fn from_folder((bytes, failed): (u64, usize)) -> Cleared {
+        let problem = (failed > 0).then(|| if failed == 1 { "1 item could not be removed".to_string() } else { format!("{failed} items could not be removed") });
+        Cleared { bytes: Some(bytes), problem }
+    }
+
+    fn from_command(what: &str, r: Result<util::Output>) -> Cleared {
+        let problem = match r {
+            Ok(o) if o.code == 0 => None,
+            Ok(o) => {
+                util::log(&format!("space: {what} stopped with exit {}: {}", o.code, o.err.trim()));
+                Some(format!("{what} did not finish"))
             }
-            None
+            Err(e) => {
+                util::log(&format!("space: {what} could not start: {}", e.0));
+                Some(format!("{what} could not start"))
+            }
+        };
+        Cleared { bytes: None, problem }
+    }
+}
+
+/// Clear one item. Says what was freed and what could not be done: an item
+/// that failed is never reported as done, and the others still go ahead.
+pub fn clear(key: &str, trash: Option<&Path>) -> Cleared {
+    match key {
+        "packages" => Cleared::from_folder(empty_folder(Path::new(PKG_CACHE))),
+        "crashes" => Cleared::from_folder(empty_folder(Path::new(COREDUMPS))),
+        "aur" => Cleared::from_folder(empty_folder(Path::new(AUR_WORK))),
+        "logs" => Cleared::from_command("the log tidy-up", util::run(&["journalctl", "--vacuum-size=100M"])),
+        "app-parts" => {
+            // No Flatpak on this computer: nothing to clear, not a failure.
+            if !util::have("flatpak") {
+                return Cleared::default();
+            }
+            Cleared::from_command("the store app tidy-up", util::run(&["flatpak", "uninstall", "--system", "--unused", "-y", "--noninteractive"]))
         }
-        "trash" => trash.map(|t| empty_folder(&t.join("files")) + empty_folder(&t.join("info"))),
-        _ => None,
+        "trash" => match trash {
+            Some(t) => {
+                let (files, info) = (empty_folder(&t.join("files")), empty_folder(&t.join("info")));
+                Cleared::from_folder((files.0 + info.0, files.1 + info.1))
+            }
+            None => Cleared::default(),
+        },
+        _ => Cleared::default(),
     }
 }
 
@@ -230,6 +293,28 @@ mod tests {
         assert_eq!(reserve_step(3 * GB, false), ReserveStep::Keep, "not until there is plenty of room");
         assert_eq!(reserve_step(20 * GB, false), ReserveStep::Make);
         assert_eq!(reserve_step(20 * GB, true), ReserveStep::Keep);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_emptied_is_not_called_done() {
+        let base = std::env::temp_dir().join(format!("discovery-space-empty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("sub")).unwrap();
+        fs::write(base.join("a"), vec![1u8; 8192]).unwrap();
+        fs::write(base.join("sub/b"), b"b").unwrap();
+        let c = Cleared::from_folder(empty_folder(&base));
+        assert_eq!(c.problem, None);
+        assert_eq!(fs::read_dir(&base).unwrap().count(), 0);
+        // Nothing there: nothing to clear, and not a failure.
+        assert_eq!(empty_folder(&base.join("missing")), (0, 0));
+        assert_eq!(Cleared::from_folder((0, 2)).problem.as_deref(), Some("2 items could not be removed"));
+        // A cleanup command that fails, or cannot start, is a problem.
+        let fails = util::Output { code: 1, out: String::new(), err: "nope".into() };
+        assert_eq!(Cleared::from_command("the log tidy-up", Ok(fails)).problem.as_deref(), Some("the log tidy-up did not finish"));
+        let ok = util::Output { code: 0, out: String::new(), err: String::new() };
+        assert_eq!(Cleared::from_command("the log tidy-up", Ok(ok)).problem, None);
+        assert!(Cleared::from_command("x", Err(util::Error("no such program".into()))).problem.is_some());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

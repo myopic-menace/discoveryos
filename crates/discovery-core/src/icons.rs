@@ -192,19 +192,39 @@ fn find_sets(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The kind of archive an icon set can come in, by the end of its name.
+fn archive_suffix(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    [".tar.xz", ".tar.gz", ".tar.zst", ".tar.bz2", ".tgz", ".txz", ".tbz2", ".tar", ".zip"].into_iter().find(|suffix| lower.ends_with(suffix))
+}
+
 /// The working folder used while a set is added: this name, then the number
 /// of the program adding it.
 const STAGE: &str = ".discovery-adding-";
 
+/// A set being replaced waits in the working folder under this name, then
+/// its own folder name, until the new one is in place.
+const REPLACED: &str = ".replaced-";
+
 /// Working folders left by an add that was cut short (the window closed or
 /// the power went half-way) are removed, so they never pile up unseen. One
-/// whose program is still running is left alone.
+/// whose program is still running is left alone. A set that was being
+/// replaced when it stopped goes back first if nothing took its place, so
+/// the only copy of it is never removed with the working folder.
 fn clear_old_stages(icons: &Path) {
     let Ok(rd) = std::fs::read_dir(icons) else { return };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let Some(pid) = name.strip_prefix(STAGE).and_then(|p| p.parse::<u32>().ok()) else { continue };
         if pid != std::process::id() && !Path::new("/proc").join(pid.to_string()).exists() {
+            for old in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
+                let n = old.file_name().to_string_lossy().to_string();
+                let Some(id) = n.strip_prefix(REPLACED).filter(|id| !id.is_empty() && !id.starts_with('.')) else { continue };
+                let dest = icons.join(id);
+                if std::fs::symlink_metadata(&dest).is_err() {
+                    let _ = std::fs::rename(old.path(), &dest);
+                }
+            }
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
@@ -222,6 +242,7 @@ pub fn add_from(home: &Path, from: &Path) -> Result<Vec<String>> {
     let stage = icons.join(format!("{STAGE}{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage)?;
+    let unpacked = stage.join(".unpacked");
     let result = (|| -> Result<Vec<String>> {
         if from.is_dir() {
             let mut sets = Vec::new();
@@ -234,27 +255,41 @@ pub fn add_from(home: &Path, from: &Path) -> Result<Vec<String>> {
                 }
             }
         } else {
-            let lower = from.to_string_lossy().to_lowercase();
-            let status = if lower.ends_with(".zip") {
-                std::process::Command::new("unzip").arg("-q").arg("-o").arg(from).arg("-d").arg(&stage).status()?
-            } else if [".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tar.bz2", ".tbz2"].iter().any(|x| lower.ends_with(x)) {
-                // GNU tar works out the compression, drops leading "/" and refuses "..".
-                std::process::Command::new("tar").arg("-xf").arg(from).arg("-C").arg(&stage).args(["--no-same-owner", "--no-same-permissions"]).status()?
+            let name = from.file_name().unwrap_or_default().to_string_lossy();
+            let Some(suffix) = archive_suffix(&name) else {
+                return Err("choose an icon archive (.tar, compressed tar or .zip), or a folder".into());
+            };
+            // Unpacked into a folder of its own, never the working folder
+            // itself: a set with index.theme at the archive's root is then a
+            // folder that can be moved into place, and a set it replaces can
+            // be set aside beside it, not inside it.
+            std::fs::create_dir_all(&unpacked)?;
+            let status = if suffix == ".zip" {
+                std::process::Command::new("unzip").arg("-q").arg("-o").arg(from).arg("-d").arg(&unpacked).status()?
             } else {
-                return Err("choose a .tar.xz, .tar.gz, .tar.zst or .zip file, or a folder".into());
+                // GNU tar works out the compression, drops leading "/" and refuses "..".
+                std::process::Command::new("tar").arg("-xf").arg(from).arg("-C").arg(&unpacked).args(["--no-same-owner", "--no-same-permissions"]).status()?
             };
             if !status.success() {
                 return Err("that file could not be unpacked".into());
             }
         }
         let mut sets = Vec::new();
-        find_sets(&stage, 4, &mut sets);
+        find_sets(&stage, 5, &mut sets);
         if sets.is_empty() {
             return Err("no icon set was found there (an icon set has an index.theme file)".into());
         }
         let mut names = Vec::new();
         for s in sets {
-            let id = s.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let id = if s == unpacked {
+                // index.theme at the archive's root: no folder to name the
+                // set, so it is named after the archive ("Evening-icons.tar.xz").
+                let name = from.file_name().unwrap_or_default().to_string_lossy();
+                let suffix = archive_suffix(&name).unwrap_or("");
+                name[..name.len() - suffix.len()].to_string()
+            } else {
+                s.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+            };
             if id.is_empty() || reserved(&id) || id.starts_with('.') || names.contains(&id) {
                 continue;
             }
@@ -262,7 +297,7 @@ pub fn add_from(home: &Path, from: &Path) -> Result<Vec<String>> {
             // A set of that name is moved aside, not deleted first: it goes
             // only once the new one is in its place (with the working folder,
             // below), and comes back if the new one cannot be put there.
-            let old = stage.join(format!(".replaced-{}", names.len()));
+            let old = stage.join(format!("{REPLACED}{id}"));
             let had = std::fs::symlink_metadata(&dest).is_ok();
             if had {
                 std::fs::rename(&dest, &old)?;
@@ -333,11 +368,15 @@ pub fn icon_downloads(home: &Path) -> Vec<PathBuf> {
         .flatten()
         .filter_map(|e| {
             let n = e.file_name().to_string_lossy().to_lowercase();
-            let archive = [".tar.xz", ".tar.gz", ".tgz", ".txz", ".tar.zst", ".tar.bz2", ".tar", ".zip"].iter().any(|x| n.ends_with(x));
-            if !archive || !n.contains("icon") {
+            if archive_suffix(&n).is_none() || !n.contains("icon") {
                 return None;
             }
-            let m = e.metadata().ok()?.modified().ok()?;
+            // A folder named like an archive (one unpacked by hand) is not one.
+            let meta = e.path().metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let m = meta.modified().ok()?;
             (m >= recent).then(|| (m, e.path()))
         })
         .collect();
@@ -498,6 +537,41 @@ mod tests {
     }
 
     #[test]
+    fn imports_an_archive_with_index_theme_at_the_root() {
+        let t = std::env::temp_dir().join(format!("icons-flat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let home = t.join("home");
+        let icons = home.join(".local/share/icons");
+        let pack = |dir: &Path, picture: &str, archive: &Path| {
+            fs::create_dir_all(dir.join("48x48/apps")).unwrap();
+            fs::write(dir.join("index.theme"), "[Icon Theme]\nName=Evening\nDirectories=48x48/apps\n").unwrap();
+            fs::write(dir.join("48x48/apps").join(picture), b"png").unwrap();
+            assert!(std::process::Command::new("tar").arg("-cf").arg(archive).arg("-C").arg(dir).arg(".").status().unwrap().success());
+        };
+        let archive = t.join("Evening-icons.TAR");
+        pack(&t.join("v1"), "old.png", &archive);
+        assert_eq!(add_from(&home, &archive).unwrap(), ["Evening-icons"]);
+        assert_eq!(added(&home)[0].name, "Evening");
+        assert!(icons.join("Evening-icons/48x48/apps/old.png").exists());
+        // The same set again, newer: it replaces the first one cleanly, with
+        // nothing of the old one or of the working folder inside it.
+        let newer = t.join("newer/Evening-icons.tar");
+        fs::create_dir_all(newer.parent().unwrap()).unwrap();
+        pack(&t.join("v2"), "new.png", &newer);
+        assert_eq!(add_from(&home, &newer).unwrap(), ["Evening-icons"]);
+        assert!(icons.join("Evening-icons/48x48/apps/new.png").exists());
+        assert!(!icons.join("Evening-icons/48x48/apps/old.png").exists());
+        assert!(fs::read_dir(icons.join("Evening-icons")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with('.')));
+        assert_eq!(fs::read_dir(&icons).unwrap().count(), 1, "only the set itself is left");
+        // A name Discovery keeps for its own is still refused.
+        let reserved_name = t.join("Discovery.tar");
+        fs::rename(&archive, &reserved_name).unwrap();
+        assert!(add_from(&home, &reserved_name).is_err());
+        assert!(add_from(&home, &t.join("notes.txt")).is_err());
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    #[test]
     fn replacing_a_set_keeps_nothing_old_and_leaves_no_working_folders() {
         let t = std::env::temp_dir().join(format!("icons-replace-{}", std::process::id()));
         let _ = fs::remove_dir_all(&t);
@@ -516,11 +590,17 @@ mod tests {
         let dead = icons.join(format!("{STAGE}4999999"));
         let busy = icons.join(format!("{STAGE}{}", std::os::unix::process::parent_id()));
         fs::create_dir_all(dead.join("Half/48x48")).unwrap();
+        // That add had already set an older set aside and never put the new
+        // one in its place: the older set comes back.
+        fs::create_dir_all(dead.join(format!("{REPLACED}Kept/48x48/apps"))).unwrap();
+        fs::write(dead.join(format!("{REPLACED}Kept/index.theme")), "[Icon Theme]\nName=Kept\n").unwrap();
         fs::create_dir_all(&busy).unwrap();
         assert_eq!(add_from(&home, &t.join("v2/Neat")).unwrap(), vec!["Neat".to_string()]);
         assert!(icons.join("Neat/48x48/apps/new.png").exists());
         assert!(!icons.join("Neat/48x48/apps/old.png").exists(), "the old set is gone, not mixed in");
         assert!(!dead.exists(), "the leftover is cleared");
+        assert!(icons.join("Kept/index.theme").exists(), "the set it was replacing is back");
+        fs::remove_dir_all(icons.join("Kept")).unwrap();
         assert!(busy.exists(), "another add still running is left alone");
         fs::remove_dir_all(&busy).unwrap();
         assert_eq!(fs::read_dir(&icons).unwrap().count(), 1, "only the set itself is left");
@@ -593,9 +673,12 @@ mod tests {
         fs::write(dl.join("Papirus-icons.tar.xz"), b"x").unwrap();
         fs::write(dl.join("holiday.zip"), b"x").unwrap();
         fs::write(dl.join("icon-notes.txt"), b"x").unwrap();
+        fs::create_dir(dl.join("Extracted-icons.zip")).unwrap();
+        fs::write(dl.join("Older-icons.tbz2"), b"x").unwrap();
         let found = icon_downloads(&home);
-        assert_eq!(found.len(), 1);
-        assert!(found[0].ends_with("Papirus-icons.tar.xz"));
+        assert_eq!(found.len(), 2);
+        assert!(found.contains(&dl.join("Papirus-icons.tar.xz")));
+        assert!(found.contains(&dl.join("Older-icons.tbz2")));
         assert_eq!(display_name(&home, "Neat-Dark"), "Neat Dark");
         assert_eq!(added(&home).len(), 1);
         let _ = fs::remove_dir_all(&t);

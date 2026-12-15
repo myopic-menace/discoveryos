@@ -1360,24 +1360,35 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
         },
         Err(e) => println!("  System versions: skipped ({e})"),
     }
+    let mut problems = 0;
     for i in items.iter().filter(|i| i.key != "versions") {
         if i.key == "trash" && !with_trash {
             continue;
         }
-        match space::clear(i.key, trash.as_deref()) {
-            Some(b) => println!("  {}: {} cleared", i.title.trim_end_matches(" (only with --trash)"), util::human_size(b)),
-            None => println!("  {}: done", i.title),
+        let title = i.title.trim_end_matches(" (only with --trash)");
+        let c = space::clear(i.key, trash.as_deref());
+        match (c.bytes, &c.problem) {
+            (Some(b), None) => println!("  {title}: {} cleared", util::human_size(b)),
+            (None, None) => println!("  {title}: done"),
+            (Some(b), Some(why)) if b > 0 => println!("  {title}: {} cleared, but {why}", util::human_size(b)),
+            (_, Some(why)) => println!("  {title}: not cleared ({why})"),
+        }
+        if c.problem.is_some() {
+            problems += 1;
         }
     }
     let after = space::free_and_total(&l.state).map(|x| x.0).unwrap_or(free);
     println!("\nFree now: {} ({} more than before).", util::human_size(after), util::human_size(after.saturating_sub(free)));
-    util::log(&format!("space: cleared; free went from {} to {}", util::human_size(free), util::human_size(after)));
+    if problems > 0 {
+        println!("Some of it could not be cleared; the details are in /var/log/discovery/discovery.log. The rest was cleared as usual.");
+    }
+    util::log(&format!("space: cleared ({problems} with problems); free went from {} to {}", util::human_size(free), util::human_size(after)));
     // The notice may come again if it fills up again, and the health check is brought up to date.
     let _ = std::fs::remove_file(l.run.join("space-level"));
     if let Ok(checks) = doctor_checks(l) {
         let _ = Report { when: util::now_unix(), checks }.save(l);
     }
-    Ok(0)
+    Ok(if problems > 0 { 1 } else { 0 })
 }
 
 // ------------------------------------------------------------------ backup to another drive

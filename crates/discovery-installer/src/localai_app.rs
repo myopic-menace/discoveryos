@@ -279,6 +279,8 @@ pub enum Msg {
     Send,
     Stop,
     Engine(Event),
+    /// Show words that came in since the answer was last drawn (see `REDRAW_EVERY`).
+    ShowNewText,
     Retry,
     Continue,
     EditStart(usize),
@@ -474,6 +476,10 @@ pub struct App {
     queued: Option<String>,
     /// When the chat was last written down while its answer was still coming.
     kept_at: Option<std::time::Instant>,
+    /// When the answer coming in was last read for drawing, and whether
+    /// words have come since (shown at most every `REDRAW_EVERY`).
+    drawn_at: Option<std::time::Instant>,
+    undrawn: bool,
     // 5.91
     hover_chat: Option<String>,
     chat_menu: Option<(String, MenuPart)>,
@@ -547,6 +553,8 @@ impl App {
             now: discovery_core::util::now_unix(),
             queued: None,
             kept_at: None,
+            drawn_at: None,
+            undrawn: false,
             hover_chat: None,
             chat_menu: None,
             renaming: None,
@@ -708,6 +716,13 @@ impl App {
         if let Some(m) = self.chat.msgs.last() {
             self.md[n - 1] = md_parse(m);
         }
+    }
+
+    /// Read the answer coming in again for drawing, and keep it in view.
+    fn draw_new_text(&mut self) -> Task<Msg> {
+        self.reparse_last();
+        (self.drawn_at, self.undrawn) = (Some(std::time::Instant::now()), false);
+        scrollable::snap_to(scrollable::Id::new("chat"), scrollable::RelativeOffset::END)
     }
 
     fn refresh_lists(&mut self) {
@@ -1136,8 +1151,16 @@ impl App {
                         }
                         self.status.clear();
                         self.speak_new(false);
-                        self.reparse_last();
-                        return scrollable::snap_to(scrollable::Id::new("chat"), scrollable::RelativeOffset::END);
+                        // Words come faster than anyone reads: the growing
+                        // answer is read again and drawn at most every
+                        // REDRAW_EVERY, not for every word (slow computers).
+                        if self.drawn_at.is_some_and(|t| t.elapsed() < REDRAW_EVERY) {
+                            let first = !self.undrawn;
+                            self.undrawn = true;
+                            // One reminder to show what came, in case nothing else does.
+                            return if first { show_new_text_later() } else { Task::none() };
+                        }
+                        return self.draw_new_text();
                     }
                     Event::Thinking(t) => {
                         if let Some(m) = self.chat.msgs.last_mut() {
@@ -1166,6 +1189,7 @@ impl App {
                     Event::Done(err) => {
                         let stopped = self.busy.as_ref().map(|s| s.load(Ordering::Relaxed)).unwrap_or(false);
                         self.busy = None;
+                        (self.drawn_at, self.undrawn) = (None, false);
                         if let Some(m) = self.chat.msgs.get_mut(last) {
                             m.text = m.text.trim_end().to_string();
                             m.stopped = stopped;
@@ -1197,6 +1221,11 @@ impl App {
                             return self.update(Msg::HeardText(Ok(q)));
                         }
                     }
+                }
+            }
+            Msg::ShowNewText => {
+                if self.undrawn && self.busy.is_some() {
+                    return self.draw_new_text();
                 }
             }
             Msg::Retry => {
@@ -3736,6 +3765,22 @@ const CODE_KEYS: usize = 1 << 32;
 const WAIT_FIRST: &str = "Still answering here. Wait for it to finish, or press Stop first.";
 const KEEP_EVERY: u64 = 20;
 
+/// The answer coming in is drawn again at most this often (20 times a
+/// second): smooth to read, and a long answer is not parsed again for every
+/// word, which slowed slow computers down more the longer it got.
+const REDRAW_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Msg::ShowNewText once REDRAW_EVERY has passed, so the last words before
+/// a pause are not left undrawn until the next ones come.
+fn show_new_text_later() -> Task<Msg> {
+    let (tx, rx) = iced::futures::channel::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        std::thread::sleep(REDRAW_EVERY);
+        let _ = tx.send(());
+    });
+    Task::perform(rx, |_| Msg::ShowNewText)
+}
+
 fn raise_file() -> PathBuf {
     runtime_dir().join("discovery-local-ai.raise")
 }
@@ -3971,6 +4016,29 @@ mod tests {
         let _ = a.update(Msg::Escape);
         assert!(stop.load(Ordering::Relaxed));
         let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn a_fast_answer_is_drawn_at_most_every_so_often() {
+        let mut a = app("redraw");
+        a.chat.msgs.push(Turn { user: true, text: "Hi".into(), ..Default::default() });
+        a.chat.msgs.push(Turn { user: false, ..Default::default() });
+        a.reparse();
+        a.busy = Some(Arc::new(AtomicBool::new(false)));
+        let _ = a.update(Msg::Engine(Event::Text("One ".into())));
+        assert!(!a.undrawn && a.drawn_at.is_some(), "the first words are drawn at once");
+        let _ = a.update(Msg::Engine(Event::Text("two ".into())));
+        let _ = a.update(Msg::Engine(Event::Text("three".into())));
+        assert!(a.undrawn, "words straight after wait for the next drawing");
+        assert_eq!(a.chat.msgs[1].text, "One two three", "but none of them is lost");
+        let _ = a.update(Msg::ShowNewText);
+        assert!(!a.undrawn);
+        let _ = a.update(Msg::Engine(Event::Text(" four".into())));
+        let _ = a.update(Msg::Engine(Event::Done(None)));
+        assert!(!a.undrawn && a.drawn_at.is_none() && a.md.len() == 2);
+        // A late reminder after the answer is done changes nothing.
+        let _ = a.update(Msg::ShowNewText);
+        assert_eq!(a.chat.msgs[1].text, "One two three four");
     }
 
     #[test]

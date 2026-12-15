@@ -65,17 +65,37 @@ pub fn list(l: &Layout) -> Vec<(i64, PathBuf)> {
     v
 }
 
-fn free_fraction(path: &Path) -> f64 {
+/// How much of the drive is free, or None when that cannot be told (the
+/// space check failed): never taken to mean an empty drive.
+fn free_fraction(path: &Path) -> Option<f64> {
     // statvfs on Btrfs is an estimate, which is good enough for a safety margin.
-    if let Some((avail, total)) = util::avail_and_total(path) {
-        return avail as f64 / total as f64;
+    let (avail, total) = util::avail_and_total(path)?;
+    (total > 0).then(|| avail as f64 / total as f64)
+}
+
+/// What `take` does about room on the drive this round.
+#[derive(Debug, PartialEq)]
+enum Room {
+    Plenty,
+    /// Give room back, oldest first, and skip this round.
+    Short,
+    /// Room could not be measured: neither take a copy nor delete any for
+    /// room, and look again next hour.
+    Unknown,
+}
+
+fn room(free: Option<f64>) -> Room {
+    match free {
+        None => Room::Unknown,
+        Some(f) if f < MIN_FREE_FRACTION => Room::Short,
+        Some(_) => Room::Plenty,
     }
-    1.0
 }
 
 /// True when the drive is so full that no new copies are taken (see `take`).
+/// Unknown room is not "full": that would say so for no reason.
 pub fn short_of_room(l: &Layout) -> bool {
-    free_fraction(&l.home_subvol()) < MIN_FREE_FRACTION
+    room(free_fraction(&l.home_subvol())) == Room::Short
 }
 
 fn delete(path: &Path) -> bool {
@@ -103,19 +123,26 @@ pub fn take(l: &Layout) -> Result<Option<PathBuf>> {
             delete(p);
         }
     }
-    // Under space pressure, give room back oldest first and skip this round.
-    if free_fraction(&home) < MIN_FREE_FRACTION {
-        // The newest copy always stays: a full drive must never take the
-        // last way back to an earlier file with it.
-        let have = list(l);
-        let mut removed = 0;
-        for (_, p) in have.iter().take(have.len().saturating_sub(1).min(3)) {
-            if delete(p) {
-                removed += 1;
-            }
+    match room(free_fraction(&home)) {
+        Room::Plenty => {}
+        Room::Unknown => {
+            util::log("file history: the room left on the drive could not be measured, so no snapshot was taken or removed for room this hour");
+            return Ok(None);
         }
-        util::log(&format!("drive nearly full: removed {removed} older file-history snapshots and skipped a new one"));
-        return Ok(None);
+        // Under space pressure, give room back oldest first and skip this round.
+        Room::Short => {
+            // The newest copy always stays: a full drive must never take the
+            // last way back to an earlier file with it.
+            let have = list(l);
+            let mut removed = 0;
+            for (_, p) in have.iter().take(have.len().saturating_sub(1).min(3)) {
+                if delete(p) {
+                    removed += 1;
+                }
+            }
+            util::log(&format!("drive nearly full: removed {removed} older file-history snapshots and skipped a new one"));
+            return Ok(None);
+        }
     }
     let dest = hist.join(snapshot_name(now));
     if dest.exists() {
@@ -168,6 +195,15 @@ pub fn versions_of(l: &Layout, path: &Path) -> Result<Vec<(i64, PathBuf)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_room_is_neither_empty_nor_full() {
+        assert_eq!(room(None), Room::Unknown);
+        assert_eq!(room(Some(0.5)), Room::Plenty);
+        assert_eq!(room(Some(0.02)), Room::Short);
+        assert_eq!(free_fraction(Path::new("/nonexistent/discovery-homesnap")), None);
+        assert!(free_fraction(&std::env::temp_dir()).is_some());
+    }
 
     #[test]
     fn names() {

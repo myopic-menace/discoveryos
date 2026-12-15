@@ -262,11 +262,46 @@ fn visible(name: &std::ffi::OsStr) -> bool {
     !name.to_string_lossy().starts_with('.')
 }
 
+/// How much one search may read inside files, in all, and for how long: a
+/// search over a large shared drive stops early instead of reading for
+/// minutes (each file is at most 1 MB, but there may be tens of thousands).
+const SEARCH_READ_BYTES: u64 = 256 << 20;
+const SEARCH_TIME: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// What is left of one search's reading allowance.
+struct ReadBudget {
+    bytes: u64,
+    until: std::time::Instant,
+}
+
+impl ReadBudget {
+    fn new(bytes: u64, time: std::time::Duration) -> ReadBudget {
+        ReadBudget { bytes, until: std::time::Instant::now() + time }
+    }
+
+    /// Out of time, or of bytes to read.
+    fn spent(&self) -> bool {
+        self.bytes == 0 || std::time::Instant::now() >= self.until
+    }
+
+    /// May a file of `len` bytes still be read? Counted when it may.
+    fn take(&mut self, len: u64) -> bool {
+        if self.spent() || len > self.bytes {
+            self.bytes = 0;
+            return false;
+        }
+        self.bytes -= len;
+        true
+    }
+}
+
 /// Walk the allowed folders, calling `each` for every visible file until it says stop.
 /// Only plain files count: reading a pipe or a device could wait for ever.
 fn walk(dir: &Path, g: &Guard, budget: &mut usize, each: &mut dyn FnMut(&Path) -> bool) -> bool {
     let Ok(rd) = fs::read_dir(dir) else { return true };
-    let mut items: Vec<PathBuf> = rd.flatten().filter(|e| visible(&e.file_name())).map(|e| e.path()).collect();
+    // A folder of millions of files is not read whole into memory: no more of
+    // it than the budget could look at.
+    let mut items: Vec<PathBuf> = rd.flatten().filter(|e| visible(&e.file_name())).map(|e| e.path()).take(budget.saturating_add(1)).collect();
     items.sort();
     for p in items {
         if *budget == 0 {
@@ -335,15 +370,19 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
             };
             let mut hits: Vec<Value> = Vec::new();
             let mut budget = 60_000usize;
+            let mut reading = ReadBudget::new(SEARCH_READ_BYTES, SEARCH_TIME);
             let mut stopped_early = false;
             for root in roots {
                 let complete = walk(&root, g, &mut budget, &mut |p| {
+                    if reading.spent() {
+                        return false;
+                    }
                     let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
                     let mut hit = words.iter().all(|w| name.contains(w));
                     let mut line = String::new();
                     if !hit && inside {
                         if let Ok(m) = fs::metadata(p) {
-                            if m.len() <= 1_000_000 {
+                            if m.len() <= 1_000_000 && reading.take(m.len()) {
                                 if let Ok(bytes) = fs::read(p) {
                                     if looks_like_text(&bytes) {
                                         let t = String::from_utf8_lossy(&bytes);
@@ -888,6 +927,16 @@ mod tests {
             assert!(v["matches"].as_array().unwrap().is_empty(), "{q}: {v}");
         }
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_search_reads_only_so_much_and_only_so_long() {
+        let mut b = ReadBudget::new(100, std::time::Duration::from_secs(60));
+        assert!(b.take(60) && !b.spent());
+        assert!(!b.take(41), "more than is left");
+        assert!(b.spent() && !b.take(1), "and nothing more after that");
+        let late = ReadBudget::new(100, std::time::Duration::ZERO);
+        assert!(late.spent());
     }
 
     #[test]

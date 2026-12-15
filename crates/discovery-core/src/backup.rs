@@ -569,6 +569,74 @@ fn rsync(args: &[String], interactive: bool) -> Result<(i32, String)> {
     Ok((o.code, o.err))
 }
 
+/// A dated folder moved aside while a newer copy of the same name took its
+/// place ("2026-12-07_2145.replaced").
+const REPLACED: &str = ".replaced";
+
+/// Put a finished copy in place under its dated name. A backup already there
+/// under that name (a second one in the same minute, or a clock set back onto
+/// an earlier name) is moved aside first and removed only once the new one is
+/// in place, and it comes back if the new one cannot be put there. Never is
+/// the old one deleted before the new one has its name.
+fn put_in_place(part: &Path, done: &Path) -> Result<()> {
+    let name = done.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let aside = done.with_file_name(format!("{name}{REPLACED}"));
+    let had = fs::symlink_metadata(done).is_ok();
+    if had {
+        let _ = fs::remove_dir_all(&aside);
+        fs::rename(done, &aside).ctx("the finished backup could not be put in place")?;
+    }
+    if let Err(e) = fs::rename(part, done) {
+        if had {
+            let _ = fs::rename(&aside, done);
+        }
+        return Err(util::Error(format!("the finished backup could not be put in place: {e}")));
+    }
+    if had {
+        let _ = fs::remove_dir_all(&aside);
+    }
+    Ok(())
+}
+
+/// After `put_in_place` was cut short (the drive pulled out, the power gone):
+/// a folder moved aside goes back under its name when nothing took its
+/// place, and is removed only when the newer copy is there.
+fn bring_back_replaced(root: &Path) {
+    let Ok(rd) = fs::read_dir(root) else { return };
+    for e in rd.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let Some(name) = n.strip_suffix(REPLACED).filter(|x| is_stamp(x)) else { continue };
+        if !e.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let done = root.join(name);
+        if fs::symlink_metadata(&done).is_ok() {
+            let _ = fs::remove_dir_all(e.path());
+        } else {
+            let _ = fs::rename(e.path(), &done);
+        }
+    }
+}
+
+/// Thin out older backups once `name` is in place. A copy that left some
+/// files out (rsync 23, `complete` false) is kept, but nothing older goes
+/// because of it: an earlier backup may be the only one holding the files it
+/// missed, and what unfinished ones copied may be too.
+fn tidy(root: &Path, name: &str, complete: bool) {
+    if !complete {
+        util::log("backup: some files were not copied, so no earlier backup was removed this time");
+        return;
+    }
+    // Never the one just made, whatever the clock said when the others were
+    // (a clock set back sorts it as the oldest).
+    for old in to_prune(&dated(root)).into_iter().filter(|o| o != name) {
+        let _ = fs::remove_dir_all(root.join(old));
+    }
+    for old in unfinished(root) {
+        let _ = fs::remove_dir_all(root.join(old));
+    }
+}
+
 /// What rsync's exit code means for a backup: Ok(note) or Err(why).
 pub fn rsync_result(code: i32, said: &str) -> std::result::Result<String, String> {
     let full = said.contains("No space left on device");
@@ -597,6 +665,7 @@ pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], scope: &
     fs::create_dir_all(&root).ctx("the backup folder could not be made on the drive (is it read-only?)")?;
     let src = util::path_str(source).to_string();
     if posix(fstype) {
+        bring_back_replaced(&root);
         let name = stamp(now);
         let part = root.join(format!("{name}.part"));
         // An attempt cut short in this very minute: keep what it copied, under another name.
@@ -633,20 +702,11 @@ pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], scope: &
                         let _ = fs::remove_dir_all(&part);
                         crate::bail!("{NOT_FINISHED}");
                     }
-                    let done = root.join(&name);
-                    let _ = fs::remove_dir_all(&done);
-                    fs::rename(&part, &done).ctx("the finished backup could not be put in place")?;
+                    put_in_place(&part, &root.join(&name))?;
                     let latest = root.join("latest");
                     let _ = fs::remove_file(&latest);
                     let _ = std::os::unix::fs::symlink(&name, &latest);
-                    // Never the one just made, whatever the clock said when
-                    // the others were (a clock set back sorts it as the oldest).
-                    for old in to_prune(&dated(&root)).into_iter().filter(|o| *o != name) {
-                        let _ = fs::remove_dir_all(root.join(old));
-                    }
-                    for old in unfinished(&root) {
-                        let _ = fs::remove_dir_all(root.join(old));
-                    }
+                    tidy(&root, &name, note.is_empty());
                     if !said.trim().is_empty() {
                         util::log(&format!("backup: rsync said: {}", said.lines().take(20).collect::<Vec<_>>().join(" | ")));
                     }
@@ -1509,6 +1569,54 @@ mod tests {
     }
 
     #[test]
+    fn a_second_backup_in_the_same_minute_never_loses_the_first() {
+        let base = std::env::temp_dir().join(format!("discovery-backup-same-minute-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("root");
+        let name = "2026-12-07_2145";
+        fs::create_dir_all(root.join(name)).unwrap();
+        fs::write(root.join(name).join("a.txt"), "first").unwrap();
+        // The new copy cannot be put in place (it is not there): the first stays.
+        assert!(put_in_place(&root.join("missing.part"), &root.join(name)).is_err());
+        assert_eq!(fs::read_to_string(root.join(name).join("a.txt")).unwrap(), "first");
+        assert!(!root.join(format!("{name}{REPLACED}")).exists());
+        // It can: the newer one takes the name and nothing is left aside.
+        let part = root.join(format!("{name}.part"));
+        fs::create_dir_all(&part).unwrap();
+        fs::write(part.join("a.txt"), "second").unwrap();
+        put_in_place(&part, &root.join(name)).unwrap();
+        assert_eq!(fs::read_to_string(root.join(name).join("a.txt")).unwrap(), "second");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        // Cut short half-way: the old one moved aside, the new one never got
+        // its name. It comes back under its own name.
+        fs::rename(root.join(name), root.join(format!("{name}{REPLACED}"))).unwrap();
+        bring_back_replaced(&root);
+        assert_eq!(fs::read_to_string(root.join(name).join("a.txt")).unwrap(), "second");
+        // Both there: the one aside is the older and goes.
+        fs::create_dir_all(root.join(format!("{name}{REPLACED}"))).unwrap();
+        bring_back_replaced(&root);
+        assert!(root.join(name).is_dir() && !root.join(format!("{name}{REPLACED}")).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_copy_that_left_files_out_thins_out_nothing() {
+        let base = std::env::temp_dir().join(format!("discovery-backup-partial-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        // Two backups on the same day and an unfinished one: normally the
+        // older of the day and the unfinished one go.
+        for n in ["2026-12-07_0900", "2026-12-07_2145", "2026-12-07_2200.part"] {
+            fs::create_dir_all(base.join(n)).unwrap();
+        }
+        tidy(&base, "2026-12-07_2145", false);
+        assert!(base.join("2026-12-07_0900").is_dir() && base.join("2026-12-07_2200.part").is_dir(), "kept after a partial copy");
+        tidy(&base, "2026-12-07_2145", true);
+        assert!(!base.join("2026-12-07_0900").exists() && !base.join("2026-12-07_2200.part").exists());
+        assert!(base.join("2026-12-07_2145").is_dir());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn copies_to_a_folder_twice_and_shares_what_did_not_change() {
         if !util::have("rsync") {
             return;
@@ -1565,6 +1673,14 @@ mod tests {
         let (folder4, _) = copy(&src, &drive, "ext4", &skip, &[], t0 + 3 * 86_400 - 120, false).unwrap();
         assert!(drive.join(&folder4).is_dir(), "the backup just made is never the one thinned out");
         assert_eq!(fs::read_link(root.join("latest")).unwrap(), PathBuf::from(stamp(t0 + 3 * 86_400 - 120)));
+        // Again in that same minute: the newer copy takes the name, and the
+        // one it replaces is gone only once it is in place.
+        fs::write(src.join("al/Documents/a.txt"), "same minute").unwrap();
+        let (folder5, _) = copy(&src, &drive, "ext4", &skip, &[], t0 + 3 * 86_400 - 120, false).unwrap();
+        assert_eq!(folder5, folder4);
+        assert_eq!(fs::read_to_string(drive.join(&folder5).join("al/Documents/a.txt")).unwrap(), "same minute");
+        assert!(fs::read_dir(&root).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(REPLACED)));
+        fs::write(src.join("al/Documents/a.txt"), "two!").unwrap();
         // The other kind of drive: one folder, and what changed is set aside.
         let plain = base.join("plain");
         fs::create_dir_all(&plain).unwrap();
