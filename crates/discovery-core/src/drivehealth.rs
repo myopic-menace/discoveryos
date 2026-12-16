@@ -171,7 +171,9 @@ pub fn last_scrub(l: &Layout) -> Option<Scrub> {
 pub fn scrub_due(last: Option<&Scrub>, now: i64) -> bool {
     match last {
         None => true,
-        Some(s) if !s.finished => now - s.when > 86_400,
+        // Asked once a day, at about the same hour: a full day would often
+        // just miss, and the rest would wait for the day after.
+        Some(s) if !s.finished => now - s.when > 20 * 3600,
         Some(s) => now - s.when > 30 * 86_400,
     }
 }
@@ -354,6 +356,12 @@ mod tests {
         assert!(scrub_due(Some(&old), now));
         let cut_short = Scrub { when: now - 2 * 86_400, finished: false, ..Default::default() };
         assert!(scrub_due(Some(&cut_short), now));
+        // Cut short yesterday, and asked again a little earlier in the day
+        // than it stopped: carried on today, not the day after.
+        let yesterday = Scrub { when: now - 23 * 3600, finished: false, ..Default::default() };
+        assert!(scrub_due(Some(&yesterday), now));
+        let just_now = Scrub { when: now - 3600, finished: false, ..Default::default() };
+        assert!(!scrub_due(Some(&just_now), now));
     }
 
     #[test]

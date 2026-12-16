@@ -723,7 +723,8 @@ fn library_cmd(args: &[String], rest: &[String]) -> Result<u8> {
 
 fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
     use discovery_core::drives;
-    let tab = std::fs::read_to_string("/etc/fstab").unwrap_or_default();
+    let tab_read = std::fs::read_to_string("/etc/fstab");
+    let tab = tab_read.as_deref().unwrap_or_default().to_string();
     let found = drives::find(&drives::lsblk(), &[]);
     let pick = |name: &str| -> Result<drives::DataDrive> {
         found
@@ -753,6 +754,11 @@ fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         (Some("open"), Some(name)) => {
             let d = pick(name)?;
             as_root(args, || {
+                // A list that could not be read (damaged, or not plain text) is
+                // never written back: it would then hold this one line only.
+                if let Err(e) = &tab_read {
+                    bail!("/etc/fstab could not be read ({e}), so nothing was changed");
+                }
                 // By a line of Discovery's or one the owner wrote: never a second line for one drive.
                 if let Some(at) = drives::opened_at(&tab, &d) {
                     println!("{} already opens at startup ({at}).", d.name);

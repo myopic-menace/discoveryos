@@ -31,6 +31,10 @@ if [ "$REPLY" = Valve ] && [ "$switch" != on ]; then
     exit 0
 fi
 
+# What every supply says of being online, in one word: compared at the end
+# to see whether a charger came or went while this ran.
+supplies() { local d all=""; for d in "$PS"/*; do line "$d/online"; all="$all$REPLY,"; done; REPLY="$all"; }
+supplies; before="$REPLY"
 # Same rule as 'discovery background-ok': the computer's own battery, and no
 # mains or USB-C supply online. Mice and headsets (scope Device) don't count.
 battery=0; mains=""; draining=0
@@ -98,6 +102,18 @@ else
     fi
 fi
 
-mkdir -p "$(dirname "$STATE")" "$(dirname "$BOOTED")"
+mkdir -p "$(dirname "$STATE")" "$(dirname "$BOOTED")" 2>/dev/null
 : > "$BOOTED"
-printf 'source=%s\nac_profile=%s\n' "$now" "$ac_profile" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+if ! { printf 'source=%s\nac_profile=%s\n' "$now" "$ac_profile" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"; } 2>/dev/null; then
+    # The note could not be kept (a full drive). Without it, plugging in
+    # again would put nothing back, and Power Saver would later pass for a
+    # choice made by hand: take the switch to Power Saver back instead.
+    if [ "$now" = battery ] && [ "$last" != battery ] && [ "$current" != power-saver ]; then ppc set "$current"; fi
+    log "the power source could not be noted; trying again at the next change"
+    exit 0
+fi
+# A charger plugged in or pulled out while this ran started nothing (the
+# service was still busy), so its change would wait for the next one: when
+# that happened, look once more.
+supplies
+if [ "$REPLY" != "$before" ] && [ -z "${DISCOVERY_POWER_AGAIN:-}" ]; then DISCOVERY_POWER_AGAIN=1 exec bash "$0"; fi

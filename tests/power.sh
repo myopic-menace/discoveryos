@@ -58,6 +58,26 @@ run
 check "and is tried again on the next event" 'prof power-saver'
 plug 1; run
 check "plugged in after that: Balanced" 'prof balanced'
+# A charger plugged in again while the switch to Power Saver is still being
+# made: its own event starts nothing (the service is busy), so the switch
+# looks once more before it ends.
+cat > "$T/ppc" <<P
+#!/bin/sh
+case "\$1" in get) cat "$T/profile" ;; set) echo "\$2" > "$T/profile"; [ -e "$T/flap" ] && rm "$T/flap" && echo 1 > "$PS/ACAD/online" ;; esac
+exit 0
+P
+touch "$T/flap"; plug 0; run
+check "plugged in again while switching to Power Saver: Balanced, not left on Power Saver" 'prof balanced && grep -qx "source=ac" "$T/var/lib/discovery/power-auto"'
+plug 0; run
+check "and the next unplug switches as usual" 'prof power-saver'
+plug 1; run
+# A full drive: the note of the power source cannot be written.
+mkdir "$T/var/lib/discovery/power-auto.tmp"; plug 0; run
+check "the power source cannot be noted (a full drive): Power Saver is not left switched on" 'prof balanced'
+plug 1; run; rmdir "$T/var/lib/discovery/power-auto.tmp"; plug 0; run
+check "with room again it switches as before" 'prof power-saver'
+plug 1; run
+check "and back when plugged in" 'prof balanced'
 # A USB-C charger that reports itself as USB_PD, and no "Mains" at all.
 mv "$PS/ACAD" "$PS/ucsi0"; echo USB_PD > "$PS/ucsi0/type"; AC=ucsi0
 plug 0; run

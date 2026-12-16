@@ -1033,7 +1033,12 @@ fn open_drives(ctx: &Ctx) {
         util::log("other drives: the new account was not found; none were added");
         return;
     };
-    let mut tab = fs::read_to_string(ctx.t("etc/fstab")).unwrap_or_default();
+    // A list that cannot be read is never written back: it would then hold
+    // only these drives, and the new system could not find its own parts.
+    let Ok(mut tab) = fs::read_to_string(ctx.t("etc/fstab")) else {
+        util::log("other drives: fstab could not be read; none were added");
+        return;
+    };
     for d in found.iter().filter(|d| c.open_drives.contains(&d.uuid)) {
         if discovery_core::drives::opened_at(&tab, d).is_some() {
             continue;
