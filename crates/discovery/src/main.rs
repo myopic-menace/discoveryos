@@ -611,6 +611,25 @@ mod command_words {
     }
 
     #[test]
+    fn every_fix_the_health_check_offers_is_one_discovery_fix_knows() {
+        // 'discovery fix NAME' (and the Fix button, which runs it) refuses a
+        // name that is not in health::FIXES. "drive-open" was offered for a
+        // second drive that did not open, and refused every time.
+        let offered = |src: &str| -> Vec<String> { src.split(".with_fix(\"").skip(1).filter_map(|s| s.split('"').next()).map(String::from).collect() };
+        let mut names = offered(include_str!("main.rs"));
+        names.extend(offered(include_str!("../../discovery-core/src/health.rs")));
+        assert!(names.iter().any(|n| n == "drive-open") && names.iter().any(|n| n == "sleep"), "the fixes on offer were not found in the source");
+        for n in &names {
+            assert!(health::fix_about(n).is_some(), "the health check offers 'discovery fix {n}', which discovery fix does not know");
+        }
+        // And each one it knows does something ('_ => 2' is "nothing done").
+        let src = include_str!("main.rs");
+        for (n, _, _) in health::FIXES {
+            assert!(src.contains(&format!("(\"{n}\", ")) || src.contains(&format!("name == \"{n}\"")), "discovery fix {n} is listed but does nothing");
+        }
+    }
+
+    #[test]
     fn tab_completion_knows_every_command() {
         // The ISO build compiles from a copy that holds only the crates and
         // their data, without iso/: there is nothing to compare there (the

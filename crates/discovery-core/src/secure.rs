@@ -49,7 +49,14 @@ pub fn secure_boot_on() -> Option<bool> {
 }
 
 pub fn sign(file: &Path) -> Result<()> {
-    util::run_ok(&[&sbctl(), "sign", util::path_str(file)]).map(|_| ())
+    util::run_ok(&[&sbctl(), "sign", util::path_str(file)])?;
+    // sbctl writes the signed file over the unsigned one and leaves it to the
+    // system to put that on the drive, up to half a minute later. The callers
+    // go on at once to move the file into place or to note the update as
+    // ready, so a power cut in that half minute left a startup image that was
+    // cut short. On the drive first.
+    fs::File::open(file).and_then(|f| f.sync_all()).ctx("the signed startup file could not be written to the drive")?;
+    Ok(())
 }
 
 /// Make signed copies of the boot loader and firmware updater inside one
@@ -156,6 +163,8 @@ pub fn locked_device(cmdline: &str) -> Option<String> {
 /// Add a PIN, kept by the security chip, as a second way to unlock the
 /// drive. The password keeps working. Tied to the Secure Boot state, so a
 /// tampered startup makes the chip refuse and the password is asked for.
+/// (`--wipe-slot=tpm2` takes an earlier PIN out only after the new one is in,
+/// so a try that fails leaves the earlier one working.)
 pub fn enroll_pin(device: &str, password: &str, pin: &str) -> Result<()> {
     let o = util::run_env(
         &["systemd-cryptenroll", "--wipe-slot=tpm2", "--tpm2-device=auto", "--tpm2-with-pin=yes", "--tpm2-pcrs=7", device],
@@ -163,9 +172,21 @@ pub fn enroll_pin(device: &str, password: &str, pin: &str) -> Result<()> {
         None,
     )?;
     if o.code != 0 {
-        bail!("the PIN could not be set up: {}", o.err.trim().lines().last().unwrap_or("unknown reason"));
+        bail!("{}", pin_failure(&o.err));
     }
     Ok(())
+}
+
+/// Why the PIN could not be set up, from what systemd-cryptenroll wrote. A
+/// mistyped drive password is the usual reason, and its own words for that
+/// ("Password from environment variable $PASSWORD did not work: Operation
+/// not permitted") say little to the person who typed it. The old PIN, if
+/// there was one, is still in place: it is only removed once the new one is in.
+pub fn pin_failure(err: &str) -> String {
+    if err.contains("PASSWORD") && err.contains("did not work") {
+        return "that was not the drive password, so the PIN was not set up. Nothing was changed.".to_string();
+    }
+    format!("the PIN could not be set up: {}", err.trim().lines().last().unwrap_or("unknown reason"))
 }
 
 pub fn remove_pin(device: &str) -> Result<()> {
@@ -188,5 +209,31 @@ mod tests {
         let c = "rd.luks.name=1111-2222=discovery rd.luks.options=1111-2222=discard root=UUID=f rootflags=subvol=@sys/x rw";
         assert_eq!(locked_device(c).as_deref(), Some("/dev/disk/by-uuid/1111-2222"));
         assert_eq!(locked_device("root=UUID=f rw"), None);
+    }
+
+    #[test]
+    fn a_signed_file_counts_only_once_it_is_on_the_drive() {
+        // "true" stands in for sbctl: it signs nothing and says all went well.
+        std::env::set_var("DISCOVERY_SBCTL", "true");
+        let d = std::env::temp_dir().join(format!("discovery-sign-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("a.efi"), "image").unwrap();
+        assert!(sign(&d.join("a.efi")).is_ok());
+        // Said to be signed, but there is no file to put on the drive: not signed.
+        let gone = sign(&d.join("gone.efi")).unwrap_err().to_string();
+        assert!(gone.contains("could not be written to the drive"), "{gone}");
+        std::env::remove_var("DISCOVERY_SBCTL");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_wrong_drive_password_is_said_in_plain_words() {
+        let wrong = pin_failure("Password from environment variable $PASSWORD did not work: Operation not permitted\n");
+        assert!(wrong.starts_with("that was not the drive password"), "{wrong}");
+        assert!(!wrong.contains('$'));
+        // Anything else keeps the tool's own last line.
+        assert_eq!(pin_failure("Preparing…\nFailed to seal to TPM2: State not recoverable\n"), "the PIN could not be set up: Failed to seal to TPM2: State not recoverable");
+        assert_eq!(pin_failure(""), "the PIN could not be set up: unknown reason");
     }
 }

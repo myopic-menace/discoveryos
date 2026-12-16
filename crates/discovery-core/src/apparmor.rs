@@ -222,37 +222,72 @@ pub fn cached_copies(cache: &Path, stamp: &str, files: &[PathBuf]) -> Option<Vec
     (!bins.is_empty()).then_some(bins)
 }
 
-/// Compile each profile to a watch-only copy in `to`, a few at a time.
-fn compile_copies(files: &[PathBuf], to: &Path) -> usize {
+/// How the compiler is started (the tests put a stand-in here).
+type Parser<'a> = &'a (dyn Fn() -> std::process::Command + Sync);
+
+fn real_parser() -> std::process::Command {
+    std::process::Command::new(PARSER)
+}
+
+/// Run the compiler with these arguments, quietly. True when it said all went well.
+fn parser_ok(mut c: std::process::Command) -> bool {
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|st| st.success()).unwrap_or(false)
+}
+
+/// Do `job` for each profile, a few at a time. How many it worked for.
+fn for_each_profile(files: &[PathBuf], job: impl Fn(&Path) -> bool + Sync) -> usize {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let (next, made) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 8).min(files.len().max(1));
     std::thread::scope(|s| {
         for _ in 0..workers {
             s.spawn(|| loop {
                 let Some(f) = files.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
-                let bin = to.join(bin_name(f));
-                let ok = std::process::Command::new(PARSER)
-                    .args(["--Complain", "--skip-cache", "--quiet", "--ofile"])
-                    .arg(&bin)
-                    .arg(f)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .map(|st| st.success())
-                    .unwrap_or(false);
-                if ok && fs::metadata(&bin).map(|m| m.len() > 0).unwrap_or(false) {
-                    made.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    // A profile for a program that is not installed, or one
-                    // this compiler does not understand: no copy.
-                    let _ = fs::remove_file(&bin);
+                if job(f) {
+                    done.fetch_add(1, Ordering::Relaxed);
                 }
             });
         }
     });
-    made.load(Ordering::Relaxed)
+    done.load(Ordering::Relaxed)
+}
+
+/// Compile each profile to a watch-only copy in `to`, a few at a time.
+/// Gives how many copies were made, and the profiles the compiler stopped
+/// at: one it does not understand, or one whose copy could not be written.
+/// (A file with nothing in it to load gets no copy and is not among them.)
+fn compile_copies(parser: Parser, files: &[PathBuf], to: &Path) -> (usize, Vec<PathBuf>) {
+    let refused = std::sync::Mutex::new(Vec::new());
+    let made = for_each_profile(files, |f| {
+        let bin = to.join(bin_name(f));
+        let mut c = parser();
+        c.args(["--Complain", "--skip-cache", "--quiet", "--ofile"]).arg(&bin).arg(f);
+        let ok = parser_ok(c);
+        if ok && fs::metadata(&bin).map(|m| m.len() > 0).unwrap_or(false) {
+            return true;
+        }
+        let _ = fs::remove_file(&bin);
+        if !ok {
+            if let Ok(mut r) = refused.lock() {
+                r.push(f.to_path_buf());
+            }
+        }
+        false
+    });
+    let mut refused = refused.into_inner().unwrap_or_default();
+    refused.sort();
+    (made, refused)
+}
+
+/// Set these profiles to watch-only one by one, without keeping a copy (the
+/// way of `apply_uncached`, but each on its own, so one the compiler does not
+/// understand is told apart from one that is fine). How many took it.
+fn load_singly(parser: Parser, files: &[PathBuf]) -> usize {
+    for_each_profile(files, |f| {
+        let mut c = parser();
+        c.args(["--replace", "--Complain", "--skip-cache", "--quiet"]).arg(f);
+        parser_ok(c)
+    })
 }
 
 fn load_copies(bins: &[PathBuf]) -> bool {
@@ -281,7 +316,9 @@ fn apply_uncached(files: &[PathBuf]) -> Result<()> {
 /// start whose kernel, compiler and profiles are the same as last time loads
 /// them as they are. After an update that changed any of those they are made
 /// afresh, once. If the kept copies ever cannot be loaded, this start and the
-/// following ones go back to compiling at every start.
+/// following ones go back to compiling at every start. If some copies could
+/// not be written (a full drive), those profiles are set to watch-only
+/// without one and the copies are made again at the next start.
 pub fn apply() -> Result<()> {
     if !kernel_on() || !wanted() {
         return Ok(());
@@ -308,13 +345,13 @@ pub fn apply() -> Result<()> {
     // Make the copies afresh, beside the old ones, and swap them in whole.
     let fresh = cache.with_extension("new");
     let _ = fs::remove_dir_all(&fresh);
-    let made = match fs::create_dir_all(&fresh) {
+    let (made, refused) = match fs::create_dir_all(&fresh) {
         Ok(()) => {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&fresh, fs::Permissions::from_mode(0o700));
-            compile_copies(&files, &fresh)
+            compile_copies(&real_parser, &files, &fresh)
         }
-        Err(_) => 0,
+        Err(_) => (0, Vec::new()),
     };
     let bins: Vec<PathBuf> = files.iter().map(|f| fresh.join(bin_name(f))).filter(|b| b.exists()).collect();
     if made == 0 || !load_copies(&bins) {
@@ -325,8 +362,24 @@ pub fn apply() -> Result<()> {
         util::log("apparmor: watch-only copies cannot be kept on this computer; compiling at every start, as before");
         return apply_uncached(&files);
     }
-    if made < files.len() {
-        util::log(&format!("apparmor: {} of {} profiles could not be set to watch-only", files.len() - made, files.len()));
+    if !refused.is_empty() {
+        // The compiler stops at a profile it does not understand, and that one
+        // cannot be loaded any other way either. But it also stops when only
+        // the copy could not be written (the drive was full): a good profile
+        // was then left held to its rules, on this start and, with the list
+        // of copies written, on every later one. So each is tried the way it
+        // was done before the copies were kept.
+        let direct = load_singly(&real_parser, &refused);
+        if refused.len() > direct {
+            util::log(&format!("apparmor: {} of {} profiles could not be set to watch-only", refused.len() - direct, files.len()));
+        }
+        if direct > 0 {
+            // These copies are not all of them, so they are not kept: the
+            // next start makes them afresh.
+            util::log(&format!("apparmor: {direct} watch-only copies could not be written (is the drive full?); not keeping the copies this time"));
+            let _ = fs::remove_dir_all(&fresh);
+            return Ok(());
+        }
     }
     // On the drive before they count: each copy, then the list that names them.
     for b in &bins {
@@ -475,6 +528,46 @@ mod tests {
         assert_eq!(cached_copies(&cache, &changed, &files), None);
         fs::write(&parser, "22").unwrap();
         assert_ne!(stamp("Linux version 7.3.7", &[]), changed);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_copy_that_could_not_be_written_is_told_apart_from_a_profile_that_is_wrong() {
+        // A stand-in for the compiler, given the same arguments. "broken" is
+        // a profile it does not understand; "big" is fine, but there is no
+        // room for its copy; "empty" has nothing in it to load.
+        const STAND_IN: &str = r#"for a; do profile=$a; done
+case $profile in *broken*) exit 1 ;; esac
+out=
+while [ $# -gt 0 ]; do [ "$1" = --ofile ] && out=$2; shift; done
+[ -n "$out" ] || exit 0
+case $profile in *big*) exit 1 ;; *empty*) : > "$out"; exit 0 ;; esac
+echo compiled > "$out""#;
+        fn stand_in() -> std::process::Command {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", STAND_IN, "apparmor_parser"]);
+            c
+        }
+        let d = std::env::temp_dir().join(format!("discovery-aa-copies-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (profiles, to) = (d.join("apparmor.d"), d.join("new"));
+        fs::create_dir_all(&profiles).unwrap();
+        fs::create_dir_all(&to).unwrap();
+        for name in ["bin.ping", "usr.bin.big", "usr.bin.broken", "usr.bin.empty"] {
+            fs::write(profiles.join(name), "profile x /usr/bin/x {}\n").unwrap();
+        }
+        let files = watch_list(&profiles);
+        assert_eq!(files.len(), 4);
+
+        let (made, refused) = compile_copies(&stand_in, &files, &to);
+        assert_eq!(made, 1);
+        assert!(to.join("bin.ping.bin").exists() && !to.join("usr.bin.empty.bin").exists());
+        assert_eq!(refused, vec![profiles.join("usr.bin.big"), profiles.join("usr.bin.broken")], "nothing to load is not a refusal");
+        // Tried without a copy: the good one goes to watch-only after all,
+        // which also says that these copies are not all of them.
+        assert_eq!(load_singly(&stand_in, &refused), 1);
+        assert_eq!(load_singly(&stand_in, &[profiles.join("usr.bin.broken")]), 0);
+        assert_eq!(load_singly(&stand_in, &[]), 0);
         let _ = fs::remove_dir_all(&d);
     }
 
