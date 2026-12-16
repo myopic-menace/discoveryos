@@ -34,8 +34,11 @@ fn quiet_when_output_is_cut_short() {
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let said = info.payload().downcast_ref::<String>().map(String::as_str).or_else(|| info.payload().downcast_ref::<&str>().copied()).unwrap_or("");
-        // "failed printing to stdout: Broken pipe (os error 32)"
-        if said.starts_with("failed printing to std") && said.contains("os error 32") {
+        // "failed printing to stdout: Broken pipe (os error 32)", and the
+        // same from a terminal window that was closed: "Input/output error
+        // (os error 5)". Back up now lives on after its window is closed, to
+        // unmount and lock the drive; its last words then have no reader.
+        if said.starts_with("failed printing to std") && (said.contains("(os error 32)") || said.contains("(os error 5)")) {
             std::process::exit(141);
         }
         usual(info);
@@ -1737,7 +1740,12 @@ fn backup_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             backup_now(l, false)
         }
         Some("choose") | Some("to") => as_root(args, || backup_choose(l, rest.get(1).map(|s| s.as_str()))),
-        Some("now") => as_root(args, || backup_now(l, true)),
+        Some("now") => {
+            // Ctrl-C stops the copy. This one waits for the one with
+            // administrator rights, which unmounts and locks the drive first.
+            let _stay = (!util::is_root()).then(util::Unstopped::hold);
+            as_root(args, || backup_now(l, true))
+        }
         Some("off") => as_root(args, || {
             match backup::load(l) {
                 Some(c) => {

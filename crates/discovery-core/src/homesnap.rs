@@ -50,6 +50,13 @@ pub fn to_drop(mut times: Vec<i64>, now: i64) -> Vec<i64> {
     drop
 }
 
+/// The snapshots `to_drop` lets go of, by where they are. Never the one a
+/// backup is copying from.
+fn paths_to_drop(have: &[(i64, PathBuf)], now: i64, in_use: Option<&Path>) -> Vec<PathBuf> {
+    let drop = to_drop(have.iter().map(|x| x.0).collect(), now);
+    have.iter().filter(|(t, p)| drop.contains(t) && Some(p.as_path()) != in_use).map(|(_, p)| p.clone()).collect()
+}
+
 pub fn list(l: &Layout) -> Vec<(i64, PathBuf)> {
     let mut v: Vec<(i64, PathBuf)> = fs::read_dir(l.home_history())
         .map(|rd| {
@@ -118,10 +125,11 @@ pub fn take(l: &Layout) -> Result<Option<PathBuf>> {
     }
     let now = util::now_unix();
     let have = list(l);
-    for t in to_drop(have.iter().map(|x| x.0).collect(), now) {
-        if let Some((_, p)) = have.iter().find(|x| x.0 == t) {
-            delete(p);
-        }
+    // A backup to another drive may be copying from one of them right now
+    // (for hours, the first time): that one stays until it is done.
+    let in_use = crate::backup::copying_from(l);
+    for p in paths_to_drop(&have, now, in_use.as_deref()) {
+        delete(&p);
     }
     match room(free_fraction(&home)) {
         Room::Plenty => {}
@@ -135,7 +143,7 @@ pub fn take(l: &Layout) -> Result<Option<PathBuf>> {
             // last way back to an earlier file with it.
             let have = list(l);
             let mut removed = 0;
-            for (_, p) in have.iter().take(have.len().saturating_sub(1).min(3)) {
+            for (_, p) in have.iter().take(have.len().saturating_sub(1).min(3)).filter(|x| Some(x.1.as_path()) != in_use.as_deref()) {
                 if delete(p) {
                     removed += 1;
                 }
@@ -253,6 +261,21 @@ mod tests {
         days.dedup();
         assert_eq!(n, days.len());
         assert_eq!(n, 7);
+    }
+
+    #[test]
+    fn the_snapshot_a_backup_copies_from_stays() {
+        let (h, now) = (3600, 1_796_307_302);
+        // One an hour for a day. A backup began 14 hours ago from the newest
+        // one of then, and is still copying (or slept through the night).
+        let have: Vec<(i64, PathBuf)> = (0..24).rev().map(|i| (now - i * h, PathBuf::from(format!("/top/@home-history/{}", snapshot_name(now - i * h))))).collect();
+        let source = have.iter().find(|x| x.0 == now - 14 * h).unwrap().1.clone();
+        let usual = paths_to_drop(&have, now, None);
+        assert!(usual.contains(&source), "with no backup running it would go: {usual:?}");
+        let during = paths_to_drop(&have, now, Some(&source));
+        assert!(!during.contains(&source));
+        assert_eq!(during.len(), usual.len() - 1, "everything else is thinned out as always");
+        assert_eq!(usual.len(), to_drop(have.iter().map(|x| x.0).collect(), now).len());
     }
 
     #[test]

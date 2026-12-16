@@ -739,6 +739,46 @@ impl Lock {
     }
 }
 
+/// While one of these is held, Ctrl-C and a closed terminal window stop the
+/// programs this one has started (a long copy), not this one itself: it
+/// lives on to finish what must not be left half-done, such as unmounting a
+/// drive and locking it again. Programs started meanwhile are stopped by
+/// Ctrl-C as always (a handler is not handed on to them).
+pub struct Unstopped {
+    before: [libc::sighandler_t; 2],
+}
+
+const STOPS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGHUP];
+
+impl Unstopped {
+    pub fn hold() -> Unstopped {
+        extern "C" fn carry_on(_: libc::c_int) {}
+        let mut before = [libc::SIG_DFL; 2];
+        for (n, sig) in STOPS.iter().enumerate() {
+            // SAFETY: a handler that does nothing is safe whenever it runs.
+            before[n] = unsafe { libc::signal(*sig, carry_on as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+            // Told to pay no heed already (nohup): that stays, for the
+            // programs started from here too.
+            if before[n] == libc::SIG_IGN {
+                // SAFETY: puts back what was there a moment ago.
+                unsafe { libc::signal(*sig, libc::SIG_IGN) };
+            }
+        }
+        Unstopped { before }
+    }
+}
+
+impl Drop for Unstopped {
+    fn drop(&mut self) {
+        for (n, sig) in STOPS.iter().enumerate() {
+            if self.before[n] != libc::SIG_ERR {
+                // SAFETY: puts back what was there before `hold`.
+                unsafe { libc::signal(*sig, self.before[n]) };
+            }
+        }
+    }
+}
+
 /// True when some program holds the lock on this lock file right now. Only
 /// looks (in the kernel's list of locks); it never takes the lock itself, so
 /// asking can't get in the way of a task that is just starting.
@@ -846,6 +886,34 @@ pub(crate) mod tests {
             }
             yes
         })
+    }
+
+    #[test]
+    fn ctrl_c_is_outlived_only_while_asked() {
+        use std::os::unix::process::ExitStatusExt as _;
+        // SAFETY: only reads what Ctrl-C does now, and puts it straight back.
+        let now = || unsafe {
+            let h = libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGINT, h);
+            h
+        };
+        let usual = now();
+        {
+            let _stay = Unstopped::hold();
+            if usual != libc::SIG_IGN {
+                assert_ne!(now(), usual);
+                // SAFETY: sends this program the signals Ctrl-C and a closed window send.
+                unsafe {
+                    libc::raise(libc::SIGINT);
+                    libc::raise(libc::SIGHUP);
+                    libc::raise(libc::SIGINT); // a second Ctrl-C, from someone in a hurry
+                }
+                // Still here. A program started meanwhile is stopped as always.
+                let st = Command::new("sh").args(["-c", "kill -INT $$; sleep 5"]).status().unwrap();
+                assert_eq!(st.signal(), Some(libc::SIGINT), "{st:?}");
+            }
+        }
+        assert_eq!(now(), usual, "and afterwards everything is as it was");
     }
 
     #[test]
