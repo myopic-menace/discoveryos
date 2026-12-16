@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 remember="$(sed -n '/^    before="\$(stat /p' build.sh)"
 pick="$(sed -n '/^    for f in "\$out"\/discovery-os-\*\.iso; do$/,/^    \[ -n "\$iso" \] || fail /p' build.sh)"
-[ -n "$remember" ] && [ -n "$pick" ] || { echo "  FAIL the lines that pick the ISO were not found in build.sh"; exit 1; }
+if [ -z "$remember" ] || [ -z "$pick" ]; then echo "  FAIL the lines that pick the ISO were not found in build.sh"; exit 1; fi
 fail() { iso="none"; }
 pass=0
 # NAME, what is in the folder before, what the build writes, the file expected.
