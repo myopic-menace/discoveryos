@@ -59,16 +59,20 @@ pub enum Page {
     Guide,
 }
 
-/// Settings › Microphone (5.108): which microphone apps hear, and a test.
+/// Settings › Microphone (5.108): which microphone apps hear, and a test
+/// of every microphone at once (5.109).
 #[derive(Default)]
 struct MicUi {
     open: bool,
     state: Option<discovery_core::mic::State>,
     testing: bool,
-    /// The level now, and the loudest so far in this test, 0 to 1.
-    level: f32,
-    peak: f32,
-    heard: Option<discovery_core::mic::Heard>,
+    /// The microphones being tested (or last tested), by name, in order.
+    tested: Vec<String>,
+    /// Each one's level now, and its loudest so far in this test, 0 to 1.
+    level: Vec<f32>,
+    peak: Vec<f32>,
+    /// What each one heard, once the test is over.
+    heard: Vec<(discovery_core::mic::Heard, f32)>,
     /// What the last change said, and whether it worked.
     note: Option<(String, bool)>,
 }
@@ -334,8 +338,8 @@ pub enum Msg {
     /// Settings › Microphone (5.108): listen for a few seconds, each
     /// moment's level, what it heard; unmute or turn up; pick another.
     MicTest,
-    MicLevel(f32),
-    MicHeard(discovery_core::mic::Heard),
+    MicLevel(usize, f32),
+    MicHeard(Vec<(discovery_core::mic::Heard, f32)>),
     MicFix(discovery_core::mic::Problem),
     MicUse(String),
     /// Settings › App permissions: allow or not (5.47).
@@ -2061,28 +2065,36 @@ impl Welcome {
                     return Task::none();
                 }
                 self.mic.read();
+                let mics = self.mic.state.as_ref().map(|st| st.mics.clone()).unwrap_or_default();
+                if mics.is_empty() {
+                    return Task::none();
+                }
                 self.mic.testing = true;
-                self.mic.heard = None;
+                self.mic.heard.clear();
                 self.mic.note = None;
-                self.mic.level = 0.0;
-                self.mic.peak = 0.0;
+                self.mic.tested = mics.iter().map(|m| m.name.clone()).collect();
+                self.mic.level = vec![0.0; mics.len()];
+                self.mic.peak = vec![0.0; mics.len()];
                 let (tx, rx) = mpsc::unbounded();
                 std::thread::spawn(move || {
-                    let h = discovery_core::mic::listen(5, &mut |l| {
-                        let _ = tx.unbounded_send(Msg::MicLevel(l));
+                    let send = std::sync::Mutex::new(tx);
+                    let found = discovery_core::mic::listen_all(&mics, 5, &|i, l| {
+                        let _ = send.lock().map(|t| t.unbounded_send(Msg::MicLevel(i, l)));
                     });
-                    let _ = tx.unbounded_send(Msg::MicHeard(h));
+                    let _ = send.lock().map(|t| t.unbounded_send(Msg::MicHeard(found)));
                 });
                 return Task::run(rx, |m| m);
             }
-            Msg::MicLevel(l) => {
-                self.mic.level = l;
-                self.mic.peak = self.mic.peak.max(l);
+            Msg::MicLevel(i, l) => {
+                if let (Some(now), Some(top)) = (self.mic.level.get_mut(i), self.mic.peak.get_mut(i)) {
+                    *now = l;
+                    *top = top.max(l);
+                }
             }
-            Msg::MicHeard(h) => {
+            Msg::MicHeard(found) => {
                 self.mic.testing = false;
-                self.mic.level = 0.0;
-                self.mic.heard = Some(h);
+                self.mic.level.iter_mut().for_each(|l| *l = 0.0);
+                self.mic.heard = found;
             }
             Msg::MicFix(p) => {
                 if let Some(st) = self.mic.state.clone() {
@@ -2091,15 +2103,13 @@ impl Welcome {
                         Err(e) => (format!("That could not be changed: {e}"), false),
                     });
                 }
-                self.mic.heard = None;
                 self.mic.read();
             }
             Msg::MicUse(name) => {
                 self.mic.note = Some(match discovery_core::mic::use_mic(&name) {
-                    Ok(()) => ("Apps hear this microphone now. Test it to check.".into(), true),
+                    Ok(()) => ("Every app and website uses this microphone now, also after a restart. A website that was already open needs reloading.".into(), true),
                     Err(e) => (format!("That could not be changed: {e}"), false),
                 });
-                self.mic.heard = None;
                 self.mic.read();
             }
             Msg::PermSet(id, k, v) => self.perm_change(&id, |h| discovery_core::perms::answer(Path::new("/"), h, &id, &[(k, v)])),
@@ -3407,7 +3417,7 @@ impl Welcome {
     /// that keeps it from hearing, a five-second test with a level meter,
     /// and the other microphones to pick from.
     fn mic_section(&self) -> Element<'_, Msg> {
-        use discovery_core::mic::{Heard, Problem};
+        use discovery_core::mic::{self, Heard, Problem};
         let m = &self.mic;
         let mut col = Column::new().spacing(14);
         let Some(st) = &m.state else {
@@ -3423,42 +3433,60 @@ impl Welcome {
             let fix = label.map(|l| -> Element<'_, Msg> { btn_q(l, (!m.testing).then(|| Msg::MicFix(p.clone()))).into() });
             col = col.push(list(vec![list_row("Something keeps apps from hearing you", p.say(), fix)]));
         }
-        // While listening: the level now. After: the loudest it heard.
-        let shown = if m.testing { m.level } else { m.peak };
-        let meter = iced::widget::progress_bar(0.0..=1.0, shown).height(10).style(move |_: &Theme| iced::widget::progress_bar::Style {
-            background: RAISED.into(),
-            bar: Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, TEAL).add_stop(1.0, style::VIOLET))),
-            border: bordered(Color::TRANSPARENT, 0.0, 99.0),
-        });
-        let words = match (m.testing, m.heard) {
-            (true, _) => "Listening for 5 seconds. Say something in your normal voice…".to_string(),
-            (false, Some(h)) => h.say().to_string(),
-            (false, None) => "Press Test, say something, and watch the bar move. It's the same microphone every app hears.".into(),
+        // The test's results line up with the microphones only while the
+        // same ones are plugged in.
+        let same = m.tested == st.mics.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
+        let results: &[(Heard, f32)] = if same && !m.testing { &m.heard } else { &[] };
+        if let Some(b) = mic::better(st, results).and_then(|b| st.mics.get(b)) {
+            let now = st.current().map(|c| format!("Apps use {}, which doesn't hear you well.", c.description)).unwrap_or_else(|| "Apps don't use a microphone that hears you.".into());
+            col = col.push(list(vec![list_row(
+                format!("{} hears you clearly", b.description),
+                format!("{now} Use this one instead, for every app and website."),
+                Some(btn_q("Use this one", Some(Msg::MicUse(b.name.clone()))).into()),
+            )]));
+        }
+        let head = if m.testing {
+            "Listening to every microphone for 5 seconds. Say something in your normal voice…".to_string()
+        } else if results.is_empty() {
+            "Test listens to every microphone at once for 5 seconds, so you can see which ones hear you. Talk during it and watch the bars.".into()
+        } else {
+            "The test is done. The bars show the loudest each one heard.".into()
         };
-        let colour = match (m.testing, m.heard) {
-            (false, Some(Heard::Fine)) => GREEN,
-            (false, Some(Heard::Quiet)) => TEXT2,
-            (false, Some(_)) => AMBER,
-            _ => MUTED,
-        };
-        let name = st.current().map(|c| c.description.clone()).unwrap_or_else(|| "No microphone chosen".into());
         let test = btn_q(if m.testing { "Listening…" } else { "Test" }, (!m.testing).then_some(Msg::MicTest));
-        col = col.push(list(vec![column![list_row(name, "The microphone apps hear", Some(test.into())), meter, text(words).size(13.5).color(colour)].spacing(12).into()]));
+        let mut rows: Vec<Element<'_, Msg>> = vec![row![small(head).width(Length::Fill), test].spacing(14).align_y(Alignment::Center).into()];
+        for (i, x) in st.mics.iter().enumerate() {
+            let in_use = x.name == st.default;
+            let shown = if !same {
+                0.0
+            } else if m.testing {
+                m.level.get(i).copied().unwrap_or(0.0)
+            } else {
+                m.peak.get(i).copied().unwrap_or(0.0)
+            };
+            let meter = iced::widget::progress_bar(0.0..=1.0, shown).height(8).style(move |_: &Theme| iced::widget::progress_bar::Style {
+                background: RAISED.into(),
+                bar: Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, TEAL).add_stop(1.0, style::VIOLET))),
+                border: bordered(Color::TRANSPARENT, 0.0, 99.0),
+            });
+            let setting = if x.unplugged { "nothing plugged into it".to_string() } else if x.muted { "muted".into() } else { format!("turned to {}%", x.volume) };
+            let about = format!("{}{setting}", if in_use { "In use by every app · " } else { "" });
+            let right: Option<Element<'_, Msg>> = if in_use { None } else { Some(btn_q("Use this one", (!m.testing).then(|| Msg::MicUse(x.name.clone()))).into()) };
+            let mut c = column![list_row(x.description.clone(), about, right), meter].spacing(8);
+            if let Some((h, _)) = results.get(i) {
+                let (words, colour) = match h {
+                    Heard::Fine => ("Heard you clearly.", GREEN),
+                    Heard::Quiet => ("Heard you, but quietly.", TEXT2),
+                    Heard::Faint => ("Heard only the faintest sound: not you.", AMBER),
+                    Heard::Silence => ("Only silence: it's switched off somewhere, or not a working microphone.", AMBER),
+                    Heard::Nothing => ("Couldn't be opened.", AMBER),
+                };
+                c = c.push(text(words).size(13.5).color(colour));
+            }
+            rows.push(c.into());
+        }
+        col = col.push(list(rows));
         if let Some((t, ok)) = &m.note {
             col = col.push(text(t.clone()).size(13.5).color(if *ok { GREEN } else { RED }));
-        }
-        let others: Vec<Element<'_, Msg>> = st
-            .mics
-            .iter()
-            .filter(|x| x.name != st.default)
-            .map(|x| {
-                let about = if x.unplugged { "Nothing plugged into it".to_string() } else if x.muted { "Muted".into() } else { format!("Turned to {}%", x.volume) };
-                list_row(x.description.clone(), about, Some(btn_q("Use this", (!m.testing).then(|| Msg::MicUse(x.name.clone()))).into()))
-            })
-            .collect();
-        if !others.is_empty() {
-            col = col.push(small("Other microphones"));
-            col = col.push(list(others));
         }
         col.push(small("The same check in the terminal: discovery mic")).into()
     }

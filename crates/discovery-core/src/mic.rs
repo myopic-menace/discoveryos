@@ -239,21 +239,57 @@ pub fn open(device: Option<&str>) -> std::io::Result<Child> {
     c.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
 }
 
-/// Listen for `secs` seconds, calling `on` with the level of every
-/// twentieth of a second. Gives what it found.
+/// Listen for `secs` seconds to the microphone apps use, calling `on`
+/// with the level of every twentieth of a second. Gives what it found.
 pub fn listen(secs: u32, on: &mut dyn FnMut(f32)) -> Heard {
-    let Ok(mut child) = open(None) else { return Heard::Nothing };
+    listen_to(None, secs, on).0
+}
+
+/// `listen`, to one microphone (`device`: its name; None: the one apps
+/// use). Gives what it found and the loudest moment, 0 to 1.
+pub fn listen_to(device: Option<&str>, secs: u32, on: &mut dyn FnMut(f32)) -> (Heard, f32) {
+    let Ok(mut child) = open(device) else { return (Heard::Nothing, 0.0) };
     let h = match child.stdout.take() {
-        Some(out) => listen_from(out, secs, on),
-        None => Heard::Nothing,
+        Some(out) => listen_peak(out, secs, on),
+        None => (Heard::Nothing, 0.0),
     };
     let _ = child.kill();
     let _ = child.wait();
     h
 }
 
+/// Listen to every microphone at once (5.109), so one test says which of
+/// them hear you: a webcam's microphone can be the one apps use and send
+/// next to nothing while the built-in one hears fine. `on` gets each
+/// moment's level with the microphone's place in `mics`.
+pub fn listen_all(mics: &[Mic], secs: u32, on: &(dyn Fn(usize, f32) + Sync)) -> Vec<(Heard, f32)> {
+    std::thread::scope(|sc| {
+        let jobs: Vec<_> = mics.iter().enumerate().map(|(i, m)| sc.spawn(move || listen_to(Some(&m.name), secs, &mut |l| on(i, l)))).collect();
+        jobs.into_iter().map(|j| j.join().unwrap_or((Heard::Nothing, 0.0))).collect()
+    })
+}
+
+/// After testing every microphone: the place in `mics` of one that hears
+/// you clearly while the one apps use doesn't (the loudest, if several).
+pub fn better(st: &State, results: &[(Heard, f32)]) -> Option<usize> {
+    let now = st.mics.iter().position(|m| m.name == st.default);
+    if now.and_then(|i| results.get(i)).is_some_and(|r| r.0 == Heard::Fine) {
+        return None;
+    }
+    results
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| Some(*i) != now && r.0 == Heard::Fine && i < &st.mics.len())
+        .max_by(|a, b| a.1 .1.total_cmp(&b.1 .1))
+        .map(|(i, _)| i)
+}
+
 /// `listen`, reading 16 kHz mono 16-bit sound from `out`.
-pub fn listen_from(mut out: impl Read, secs: u32, on: &mut dyn FnMut(f32)) -> Heard {
+pub fn listen_from(out: impl Read, secs: u32, on: &mut dyn FnMut(f32)) -> Heard {
+    listen_peak(out, secs, on).0
+}
+
+fn listen_peak(mut out: impl Read, secs: u32, on: &mut dyn FnMut(f32)) -> (Heard, f32) {
     // A twentieth of a second at 16 kHz.
     const N: usize = 800;
     // The first moment of a freshly opened microphone is often a click.
@@ -274,7 +310,7 @@ pub fn listen_from(mut out: impl Read, secs: u32, on: &mut dyn FnMut(f32)) -> He
         peak = peak.max(l);
         on(l);
     }
-    verdict(frames, peak, any)
+    (verdict(frames, peak, any), peak)
 }
 
 #[cfg(test)]
@@ -333,6 +369,19 @@ mod tests {
         assert_eq!(verdict(100, 0.1, true), Heard::Faint);
         assert_eq!(verdict(100, 0.3, true), Heard::Quiet);
         assert_eq!(verdict(100, 0.7, true), Heard::Fine);
+    }
+
+    #[test]
+    fn a_better_microphone_is_pointed_out() {
+        let mics = parse_sources(SOURCES);
+        // The Yeti is in use and barely hears; the built-in one hears fine.
+        let st = State { default: mics[0].name.clone(), mics: mics.clone() };
+        assert_eq!(better(&st, &[(Heard::Faint, 0.1), (Heard::Fine, 0.6)]), Some(1));
+        assert_eq!(better(&st, &[(Heard::Fine, 0.5), (Heard::Fine, 0.9)]), None, "the one in use is fine");
+        assert_eq!(better(&st, &[(Heard::Silence, 0.0), (Heard::Quiet, 0.3)]), None, "nothing clearly better");
+        // Apps record a speaker monitor: any microphone that hears is better.
+        let st = State { default: "x.monitor".into(), mics };
+        assert_eq!(better(&st, &[(Heard::Fine, 0.5), (Heard::Fine, 0.8)]), Some(1));
     }
 
     #[test]

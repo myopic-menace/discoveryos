@@ -5667,7 +5667,7 @@ fn mic_cmd(rest: &[String]) -> Result<u8> {
             let pick = rest.get(1).and_then(|n| n.parse::<usize>().ok()).and_then(|n| st.mics.get(n.wrapping_sub(1)));
             let Some(m) = pick else { bail!("Say which one by its number from 'discovery mic', e.g. discovery mic use 2") };
             mic::use_mic(&m.name)?;
-            println!("Apps now hear {}.", m.description);
+            println!("Every app and website now uses {}, also after a restart. Reload a website that was already open.", m.description);
             return Ok(0);
         }
         Some("fix") => {
@@ -5705,23 +5705,32 @@ fn mic_cmd(rest: &[String]) -> Result<u8> {
             return Ok(1);
         }
     }
-    println!("\nListening for 5 seconds. Say something...");
-    let tty = flair::is_tty(1);
-    let h = mic::listen(5, &mut |l| {
-        if tty {
-            let n = (l * 40.0).round() as usize;
-            print!("\r  [{}{}]", "#".repeat(n), " ".repeat(40 - n.min(40)));
-            let _ = std::io::Write::flush(&mut std::io::stdout());
+    println!("\nListening to every microphone for 5 seconds. Say something...");
+    let found = mic::listen_all(&st.mics, 5, &|_, _| {});
+    for (i, (m, (h, peak))) in st.mics.iter().zip(&found).enumerate() {
+        let words = match h {
+            mic::Heard::Fine => "heard you clearly",
+            mic::Heard::Quiet => "heard you, but quietly",
+            mic::Heard::Faint => "heard only the faintest sound",
+            mic::Heard::Silence => "only silence",
+            mic::Heard::Nothing => "couldn't be opened",
+        };
+        let mark = if m.name == st.default { "*" } else { " " };
+        println!(" {mark}{}. {:<44} {:>3}%  {words}", i + 1, m.description, (peak * 100.0).round() as u32);
+    }
+    let now = st.mics.iter().position(|m| m.name == st.default);
+    if let Some(b) = mic::better(&st, &found) {
+        println!("\nApps use a microphone that doesn't hear you well, but {} does.", st.mics[b].description);
+        println!("Use it for every app and website: discovery mic use {}", b + 1);
+        return Ok(1);
+    }
+    match now.and_then(|i| found.get(i)) {
+        Some((h, _)) => {
+            println!("\nThe one in use (*): {}", h.say());
+            Ok(if *h == mic::Heard::Fine { 0 } else { 1 })
         }
-    });
-    if tty {
-        println!();
+        None => Ok(1),
     }
-    println!("{}", h.say());
-    if st.mics.len() > 1 && h != mic::Heard::Fine {
-        println!("Try another with: discovery mic use NUMBER (the * marks the one in use)");
-    }
-    Ok(if h == mic::Heard::Fine { 0 } else { 1 })
 }
 
 fn dictate() -> Result<u8> {
