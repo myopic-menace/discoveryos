@@ -472,17 +472,41 @@ fn drop_stale_tmp(dir: &Path, path: &Path, proc: &Path) {
 pub fn copy_flush_rename(src: &Path, dst: &Path) -> Result<()> {
     let dir = dst.parent().ok_or_else(|| Error("no parent".into()))?;
     fs::create_dir_all(dir)?;
-    let tmp = dir.join("discovery.tmp");
+    // A name of this program's own. With one shared name ("discovery.tmp"),
+    // an update placing its image at the very moment a startup image
+    // rebuilt by a package change was being placed (two programs, the same
+    // folder) each removed and renamed the other's half-written copy: the
+    // running version's startup entry could end up holding the other
+    // version's image, and the computer would not start from it.
+    let tmp = dir.join(startup_tmp_name(std::process::id()));
     let _ = fs::remove_file(&tmp);
-    {
+    let res = (|| -> Result<()> {
         let mut input = File::open(src).ctx(format!("cannot read {}", src.display()))?;
         let mut out = File::create(&tmp).ctx(format!("cannot write {}", tmp.display()))?;
         io::copy(&mut input, &mut out).ctx("copy failed (is the boot partition full?)")?;
         out.sync_all()?;
+        drop(out);
+        fs::rename(&tmp, dst)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        // A copy that did not fit must not keep the room it took.
+        let _ = fs::remove_file(&tmp);
     }
-    fs::rename(&tmp, dst)?;
     sync_dir(dir);
-    Ok(())
+    res
+}
+
+/// The name `copy_flush_rename` writes under before the file has its own.
+pub fn startup_tmp_name(pid: u32) -> String {
+    format!("discovery-{pid}.tmp")
+}
+
+/// True for a temporary name of `copy_flush_rename`, this build's or an
+/// earlier one's ("discovery.tmp").
+pub fn is_startup_tmp_name(name: &str) -> bool {
+    name == "discovery.tmp"
+        || name.strip_prefix("discovery-").and_then(|r| r.strip_suffix(".tmp")).is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
 }
 
 pub fn sync_dir(dir: &Path) {
@@ -830,6 +854,32 @@ pub(crate) mod tests {
         assert!(!log.exists(), "a big one makes way for a new one");
         assert_eq!(fs::read(&before).unwrap(), vec![b'b'; 101], "and is kept, in place of the one before");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_startup_image_copy_uses_a_name_of_its_own_and_leaves_nothing_behind() {
+        let d = std::env::temp_dir().join(format!("discovery-ukicopy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("esp")).unwrap();
+        let (src, esp) = (d.join("image"), d.join("esp"));
+        fs::write(&src, b"startup image").unwrap();
+        // Two programs copying at once never share a temporary name.
+        assert_ne!(startup_tmp_name(100), startup_tmp_name(101));
+        assert!(is_startup_tmp_name(&startup_tmp_name(100)) && is_startup_tmp_name("discovery.tmp"));
+        assert!(!is_startup_tmp_name("discovery-20261101.090000.efi") && !is_startup_tmp_name("discovery-.tmp") && !is_startup_tmp_name("discovery-x.tmp"));
+        // Another program's copy in progress is left alone.
+        let theirs = esp.join(startup_tmp_name(std::process::id() + 1));
+        fs::write(&theirs, b"half of another image").unwrap();
+        copy_flush_rename(&src, &esp.join("a.efi")).unwrap();
+        assert_eq!(fs::read(esp.join("a.efi")).unwrap(), b"startup image");
+        assert_eq!(fs::read(&theirs).unwrap(), b"half of another image");
+        // A copy that cannot be put in place (here: a folder is in the way) is removed.
+        fs::create_dir_all(esp.join("b.efi/inner")).unwrap();
+        assert!(copy_flush_rename(&src, &esp.join("b.efi")).is_err());
+        let mut left: Vec<String> = fs::read_dir(&esp).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, vec!["a.efi".to_string(), "b.efi".to_string(), startup_tmp_name(std::process::id() + 1)]);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

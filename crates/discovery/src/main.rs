@@ -1046,6 +1046,15 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
             println!("An update is already waiting for a restart.");
             return Ok(0);
         }
+        // "Go back" was chosen and waits for its restart. An update prepared
+        // now would be made from the version being left, and would start in
+        // place of the one gone back to. After the restart it is made from
+        // that one.
+        if deploy::going_back(l) {
+            util::log("background update skipped: a go back is waiting for a restart");
+            println!("Skipped: the computer goes back to another version at the next restart. It is tried again in a few hours.");
+            return Ok(75);
+        }
         // Offline at this moment (just woken from sleep, the Wi-Fi still
         // connecting): like on battery, look again in a few hours instead of
         // giving up on this week's update.

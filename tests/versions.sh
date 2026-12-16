@@ -192,7 +192,7 @@ check "what a preparation that was cut short left behind is cleaned up" '[ "$(ve
 echo "9. Startup image rebuilt in place"
 head -c 9700000 /dev/urandom > "$T/rebuilt.efi"
 DISCOVERY_UKI="$T/rebuilt.efi" "$BIN" publish-startup-image > /dev/null
-check "it replaces the running version's image under the same name" 'cmp -s "$T/rebuilt.efi" "$E/discovery-$V6.efi" && [ ! -e "$E/discovery.tmp" ]'
+check "it replaces the running version's image under the same name" 'cmp -s "$T/rebuilt.efi" "$E/discovery-$V6.efi" && ! ls "$E" | grep -q "\.tmp$"'
 check "an update in progress places its own image instead" 'DISCOVERY_STAGING=1 DISCOVERY_UKI=/nonexistent "$BIN" publish-startup-image'
 
 echo "10. Startup image missing after the package step"

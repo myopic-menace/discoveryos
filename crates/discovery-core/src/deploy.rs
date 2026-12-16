@@ -496,7 +496,7 @@ pub fn clear_stray_startup_files(l: &Layout, now: i64) -> Vec<PathBuf> {
     let Ok(rd) = fs::read_dir(l.entries_dir()) else { return gone };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let stray = name == "discovery.tmp" || (name.starts_with('.') && name.ends_with(".new"));
+        let stray = util::is_startup_tmp_name(&name) || (name.starts_with('.') && name.ends_with(".new"));
         if !stray {
             continue;
         }
@@ -1097,6 +1097,13 @@ fn builds_handle(overlay: Option<&Path>) -> Vec<String> {
     handled
 }
 
+/// Only a check that ran and said yes keeps a sudo settings file. One that
+/// could not be run at all says nothing about the file, and the dots are
+/// not worth a sudo that refuses to work: the file is left out then too.
+fn sudo_said_yes(checked: &Result<util::Output>) -> bool {
+    matches!(checked, Ok(o) if o.code == 0)
+}
+
 /// Unpack the upgrade's files into the new version, and what goes with that.
 fn add_overlay(new_root: &Path, o: &UpdateOpts, say: &mut dyn FnMut(&str)) -> Result<()> {
     let Some(tar) = &o.overlay else { return Ok(()) };
@@ -1126,7 +1133,7 @@ fn add_overlay(new_root: &Path, o: &UpdateOpts, say: &mut dyn FnMut(&str)) -> Re
         let dots = new_root.join("etc/sudoers.d/20-discovery-password-dots");
         if dots.exists() && new_root.join("usr/bin/visudo").exists() {
             let checked = util::run(&["chroot", util::path_str(new_root), "/usr/bin/visudo", "-cf", "/etc/sudoers.d/20-discovery-password-dots"]);
-            if matches!(&checked, Ok(o) if o.code != 0) {
+            if !sudo_said_yes(&checked) {
                 util::log("sudo could not read the password-dots setting; it was left out");
                 let _ = fs::remove_file(&dots);
             }
@@ -1305,6 +1312,13 @@ pub fn finalize(l: &Layout) -> Result<Option<String>> {
     if !staged.is_file() && (booted == id || entries(l).iter().any(|e| e.id == id && !e.staged)) {
         let mut st = State::read(l)?;
         st.staged = None;
+        // The rest of the switch that was cut short (see the end of this
+        // function): an earlier "go back" must not keep the update, which
+        // was prepared after it, from starting.
+        st.chosen = None;
+        if !layout::no_efi_vars() {
+            let _ = util::run(&["bootctl", "set-default", ""]);
+        }
         st.save(l)?;
         util::log(&format!("update {id} was already activated; the record was brought up to date"));
         return Ok(None);
@@ -1541,7 +1555,9 @@ pub fn after_good_boot(l: &Layout) -> Result<()> {
     if st.chosen.as_deref() == Some(booted.as_str()) {
         // Keep preferring it until the next update, but nothing more to do.
     }
-    st.save(l)?;
+    // A record that cannot be saved (a full drive) is reported at the end,
+    // after the clean-up: removing old versions is what makes room again.
+    let saved = st.save(l);
     // An old version that will not go away is tried again at the next
     // clean-up; the rest of what follows a good start still happens.
     if let Err(e) = prune(l, KEEP_OTHERS) {
@@ -1551,7 +1567,7 @@ pub fn after_good_boot(l: &Layout) -> Result<()> {
     if let Err(e) = sync_pinned_passwords(l) {
         util::log(&format!("could not bring passwords in pinned versions up to date: {e}"));
     }
-    Ok(())
+    saved
 }
 
 // ------------------------------------------------------------------ going back
@@ -1623,7 +1639,26 @@ pub fn go_back(l: &Layout, target: Option<&str>) -> Result<String> {
     if wanted_again || leaving {
         st.save(l)?;
     }
+    note_going_back(l, &target);
     Ok(target)
+}
+
+fn going_back_note(l: &Layout) -> PathBuf {
+    l.run.join("going-back")
+}
+
+fn note_going_back(l: &Layout, target: &str) {
+    let _ = fs::create_dir_all(&l.run);
+    let _ = fs::write(going_back_note(l), target);
+}
+
+/// True from a "go back" until the restart that carries it out (the note is
+/// in /run, which is emptied at every start). The weekly update waits for
+/// that restart: prepared before it, the update would be made from the
+/// version being left and would start instead of the one gone back to.
+pub fn going_back(l: &Layout) -> bool {
+    let chosen = State::load(l).chosen;
+    chosen.is_some() && util::read_opt(&going_back_note(l)).map(|t| t.trim().to_string()) == chosen
 }
 
 // ------------------------------------------------------------------ status
@@ -1759,16 +1794,17 @@ mod tests {
         let dir = l.entries_dir();
         fs::create_dir_all(&dir).unwrap();
         let keep = dir.join("discovery-20261101.090000.efi");
-        for f in ["discovery.tmp", ".discovery-20261101.090000.efi.new", "discovery-20261101.090000.efi", ".hidden"] {
+        for f in ["discovery.tmp", "discovery-4242.tmp", ".discovery-20261101.090000.efi.new", "discovery-20261101.090000.efi", ".hidden"] {
             fs::write(dir.join(f), "x").unwrap();
         }
+        assert_eq!(parse_entry_name(&util::startup_tmp_name(4242)), None, "a copy in progress is never taken for a startup entry");
         let now = util::now_unix();
         // Just written: a rebuild may be using them.
         assert!(clear_stray_startup_files(&l, now).is_empty());
         // Untouched for more than an hour: gone, and nothing else is.
         let mut gone = clear_stray_startup_files(&l, now + 3700);
         gone.sort();
-        assert_eq!(gone, vec![dir.join(".discovery-20261101.090000.efi.new"), dir.join("discovery.tmp")]);
+        assert_eq!(gone, vec![dir.join(".discovery-20261101.090000.efi.new"), dir.join("discovery-4242.tmp"), dir.join("discovery.tmp")]);
         assert!(keep.is_file() && dir.join(".hidden").is_file());
     }
 
@@ -1823,6 +1859,29 @@ mod tests {
         assert!(!file.exists() && live.is_file());
         assert_eq!(State::read(&l).unwrap().staged, None);
         let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
+    fn going_back_is_known_until_the_choice_changes() {
+        let l = scratch_layout("goingback");
+        let old = "20261201.100000";
+        State { chosen: Some(old.into()), ..Default::default() }.save(&l).unwrap();
+        assert!(!going_back(&l), "a choice from before this start is not waiting for a restart");
+        note_going_back(&l, old);
+        assert!(going_back(&l));
+        // An update switched to since (or another choice) ends it.
+        State::default().save(&l).unwrap();
+        assert!(!going_back(&l));
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
+    fn a_sudo_settings_file_is_kept_only_when_the_check_ran_and_said_yes() {
+        let said = |code: i32| -> Result<util::Output> { Ok(util::Output { code, out: String::new(), err: String::new() }) };
+        assert!(sudo_said_yes(&said(0)));
+        assert!(!sudo_said_yes(&said(1)), "sudo cannot read it");
+        assert!(!sudo_said_yes(&said(-1)), "the check was stopped");
+        assert!(!sudo_said_yes(&Err(Error("could not start 'chroot'".into()))), "the check could not be run");
     }
 
     #[test]

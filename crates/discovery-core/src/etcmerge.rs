@@ -162,9 +162,13 @@ fn copy_over(src: &Path, dst: &Path) -> Result<()> {
         dst.file_name().and_then(|n| n.to_str()).unwrap_or("x")
     ));
     let _ = fs::remove_file(&tmp);
-    util::run_ok(&["cp", "-a", "--reflink=auto", "-T", "--", util::path_str(src), util::path_str(&tmp)])?;
-    fs::rename(&tmp, dst).ctx(format!("could not replace {}", dst.display()))?;
-    Ok(())
+    let res = util::run_ok(&["cp", "-a", "--reflink=auto", "-T", "--", util::path_str(src), util::path_str(&tmp)])
+        .and_then(|_| fs::rename(&tmp, dst).ctx(format!("could not replace {}", dst.display())));
+    if res.is_err() {
+        // Half a copy (a full drive) is not left in the new version's settings.
+        let _ = fs::remove_file(&tmp);
+    }
+    res
 }
 
 /// True when every folder on the way to `rel` inside `root` is a real folder
@@ -571,6 +575,19 @@ mod tests {
         assert_eq!(get(&outside, "b.conf").as_deref(), Some("1\n"));
         assert!(!outside.join("more").exists());
         assert!(r.copied.is_empty() && r.deleted.is_empty(), "{r:?}");
+        let _ = fs::remove_dir_all(t);
+    }
+
+    #[test]
+    fn a_copy_that_fails_leaves_nothing_behind() {
+        let t = tmp("halfcopy");
+        put(&t, "src.conf", "mine\n");
+        // A folder that is not empty cannot be replaced by a file.
+        put(&t, "dst.conf/inner", "x\n");
+        assert!(copy_over(&t.join("src.conf"), &t.join("dst.conf")).is_err());
+        assert!(!t.join(".dst.conf.discovery-merge").exists(), "the temporary copy is removed");
+        assert!(copy_over(&t.join("src.conf"), &t.join("new.conf")).is_ok());
+        assert_eq!(get(&t, "new.conf").as_deref(), Some("mine\n"));
         let _ = fs::remove_dir_all(t);
     }
 
