@@ -58,7 +58,7 @@ If anything fails, these files say why:
 
 `tests/disk.sh` divides up drive images the way the installer does on a real drive, including shrinking a real NTFS filesystem (needs `sfdisk`, `sgdisk` and `ntfs-3g`; skipped without them).
 
-    sudo tests/run-all.sh
+    sudo bash tests/run-all.sh
 
 | Test | What it exercises |
 | --- | --- |

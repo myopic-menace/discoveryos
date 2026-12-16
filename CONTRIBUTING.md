@@ -63,7 +63,7 @@ thick aurora only on rings, sliders and progress.
 ```sh
 cargo test --workspace            # unit tests
 cargo run -p discovery-installer  # the installer in demonstration mode; it never touches a drive
-sudo tests/run-all.sh             # every check CI runs (needs shellcheck and btrfs-progs)
+sudo bash tests/run-all.sh        # every check CI runs (needs shellcheck and btrfs-progs)
 ```
 
 The `Check` workflow runs `tests/run-all.sh` on every pull request. Shell
