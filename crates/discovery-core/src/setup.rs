@@ -808,26 +808,63 @@ fn android_version_now() -> &'static str {
 /// (`discovery fix android-store`). Android restarts while it runs.
 pub fn microg_to_minimal() -> Result<()> {
     let ver = android_version_now();
-    let env = ["env", "XDG_CACHE_HOME=/var/cache/discovery", "USER=root"];
-    let mut rm: Vec<&str> = env.to_vec();
-    rm.extend_from_slice(&["DISCOVERY_MICROG_VARIANT=Standard", "python3", WAYDROID_SCRIPT, "-a", ver, "remove", "microg"]);
-    step(&rm).ctx("the old microG bundle could not be taken out")?;
-    let mut add: Vec<&str> = env.to_vec();
-    add.extend_from_slice(&["DISCOVERY_MICROG_VARIANT=Minimal", "python3", WAYDROID_SCRIPT, "-a", ver, "install", "microg"]);
-    if let Err(e) = step(&add) {
-        // Most likely offline. Android must not be left with no microG at
-        // all: the old bundle goes back in from the download kept when it was
-        // first added (no network needed), so apps work as before and the fix
-        // is offered again.
-        let mut back: Vec<&str> = env.to_vec();
-        back.extend_from_slice(&["DISCOVERY_MICROG_VARIANT=Standard", "python3", WAYDROID_SCRIPT, "-a", ver, "install", "microg"]);
-        return Err(match step(&back) {
-            Ok(()) => "the small microG bundle could not be fetched (is the computer online?), so the old one was put back. Try again later".into(),
+    swap_microg(|what, bundle| microg_step(ver, what, bundle))?;
+    util::write_atomic(Path::new("/var/lib/discovery/microg-added"), format!("microG (Minimal) added for Android {ver}\n").as_bytes(), 0o644)?;
+    Ok(())
+}
+
+/// The swap's steps in order; `go` carries each one out ("fetch", "remove"
+/// or "install", and the bundle's name).
+fn swap_microg(mut go: impl FnMut(&str, &str) -> Result<()>) -> Result<()> {
+    // The small bundle is on the drive and checked before anything is taken
+    // out: offline, the swap stops here and Android is left exactly as it was.
+    // (Until now the old bundle went first and was put back afterwards, which
+    // needed its old download to still be there.)
+    if let Err(e) = go("fetch", "Minimal") {
+        util::log(&format!("microG: the small bundle could not be fetched: {e}"));
+        return Err("the small microG bundle could not be fetched (is the computer online?), so nothing was changed. Try again later".into());
+    }
+    go("remove", "Standard").ctx("the old microG bundle could not be taken out")?;
+    if let Err(e) = go("install", "Minimal") {
+        // Android must not be left with no microG at all: the old bundle goes
+        // back in from the download kept when it was first added (no network
+        // needed), so apps work as before and the fix is offered again.
+        return Err(match go("install", "Standard") {
+            Ok(()) => "the small microG bundle could not be put in, so the old one was put back. Try again later".into(),
             Err(_) => util::Error(format!("microG could not be added again (is the computer online?): {e}")),
         });
     }
-    util::write_atomic(Path::new("/var/lib/discovery/microg-added"), format!("microG (Minimal) added for Android {ver}\n").as_bytes(), 0o644)?;
     Ok(())
+}
+
+/// Where waydroid_script unpacks a microG bundle, whichever one it is. It
+/// copies everything it finds there into Android, so what an earlier bundle
+/// left behind would go in again with the next one.
+const MICROG_UNPACK: &str = "/tmp/microg";
+
+/// Download a microG bundle with waydroid_script's own address and checksum,
+/// and nothing else: python3 -I -c this SCRIPT_FOLDER BUNDLE. A bundle that is
+/// here already and whole is not fetched again. (-I: only the system's own
+/// Python modules, never ones lying in the folder this was started from.)
+const MICROG_FETCH: &str = "import sys; sys.path.insert(0, sys.argv[1]); from stuff.microg import MicroG; MicroG('11', sys.argv[2]).download()";
+
+fn microg_step(ver: &str, what: &str, bundle: &str) -> Result<()> {
+    let variant = format!("DISCOVERY_MICROG_VARIANT={bundle}");
+    let mut argv = vec!["env", "XDG_CACHE_HOME=/var/cache/discovery", "USER=root", variant.as_str(), "python3"];
+    if what == "fetch" {
+        let folder = Path::new(WAYDROID_SCRIPT).parent().map(util::path_str).unwrap_or("/");
+        argv.extend_from_slice(&["-I", "-c", MICROG_FETCH, folder, bundle]);
+    } else {
+        if what == "install" {
+            // A second try in the same session found the old bundle's files
+            // still unpacked (it had just been put back) and copied the Play
+            // Store and Aurora apps in again with the small bundle, while the
+            // fix said they were gone and was never offered again.
+            let _ = std::fs::remove_dir_all(MICROG_UNPACK);
+        }
+        argv.extend_from_slice(&[WAYDROID_SCRIPT, "-a", ver, what, "microg"]);
+    }
+    step(&argv)
 }
 
 fn waydroid_script(args: &[&str]) -> Result<()> {
@@ -1052,6 +1089,21 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
     }
     match name {
         "android-arm" => android_arm(true, false),
+        // microG's own step, for when it is picked after Android was already
+        // set up. Until now only Android's set-up ("waydroid-init", below) put
+        // it in, and that has long finished by then: microG was marked ready
+        // and never arrived. At first set-up it is in already when this runs,
+        // and microg() finds its note and does nothing.
+        "android-microg" => {
+            if !crate::waydroid::ready(Path::new("/")) {
+                return Err("Android isn't set up yet; it is tried again later".into());
+            }
+            // Android with Google Play has Google's own services.
+            if q.has("android/play") {
+                return Ok(());
+            }
+            microg()
+        }
         "kiwix-folder" => kiwix_folder(q).map(|_| ()),
         "claude-code" => claude_code(q),
         "handy" => handy(q),
@@ -1388,6 +1440,7 @@ pub fn estimate_mb(job: &Job) -> u64 {
             "android-arm" => 300,
             "nvidia-extras" => 300,
             "claude-code" | "handy" => 80,
+            "android-microg" => 60,
             "firmware-updates" => 30,
             x if x.starts_with("aur:") => 500,
             x if x.starts_with("android-app:") => 30,
@@ -2135,6 +2188,150 @@ printf '%s\n' "${{DLAGENTS[@]}}"; echo "left over: ${{_i-none}}""#
         assert!(!worth_another_go("error: target not found: bindfs"));
         assert!(plain_error("it needs Android, which isn't set up yet").ends_with("tried again by itself"));
         assert!(behind_sign_in_page("portal\n") && !behind_sign_in_page("full\n") && !behind_sign_in_page("limited\n"));
+    }
+
+    /// Run the microG swap with steps that only write down what was asked,
+    /// failing the ones named in `fail`.
+    fn swap_with(fail: &[&str]) -> (Vec<String>, Result<()>) {
+        let mut asked = Vec::new();
+        let r = swap_microg(|what, bundle| {
+            let s = format!("{what} {bundle}");
+            asked.push(s.clone());
+            if fail.contains(&s.as_str()) { Err("no".into()) } else { Ok(()) }
+        });
+        (asked, r)
+    }
+
+    #[test]
+    fn the_microg_swap_takes_nothing_out_before_the_small_bundle_is_here() {
+        let (asked, r) = swap_with(&[]);
+        assert!(r.is_ok());
+        assert_eq!(asked, ["fetch Minimal", "remove Standard", "install Minimal"]);
+        // Offline: Android is left exactly as it was, and the words say so.
+        let (asked, r) = swap_with(&["fetch Minimal"]);
+        assert_eq!(asked, ["fetch Minimal"]);
+        let said = r.unwrap_err().0;
+        assert!(said.contains("nothing was changed"), "{said}");
+        assert_eq!(plain_error(&said), said, "shown as it is");
+        // The old bundle would not come out: nothing more is tried.
+        let (asked, r) = swap_with(&["remove Standard"]);
+        assert_eq!(asked, ["fetch Minimal", "remove Standard"]);
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn a_microg_swap_that_fails_half_way_puts_the_old_bundle_back() {
+        let (asked, r) = swap_with(&["install Minimal"]);
+        assert_eq!(asked, ["fetch Minimal", "remove Standard", "install Minimal", "install Standard"]);
+        // Still an error, so the note that the small bundle is in is not written.
+        assert!(r.unwrap_err().0.contains("the old one was put back"));
+        let (asked, r) = swap_with(&["install Minimal", "install Standard"]);
+        assert_eq!(asked.len(), 4);
+        assert!(r.unwrap_err().0.contains("could not be added again"));
+    }
+
+    /// The fetch step reaches into waydroid_script (stuff/microg.py). Run it
+    /// for real against the copy in this source tree, with a stand-in for the
+    /// network that hands over the wrong file: the script's own checksum must
+    /// refuse it and keep nothing. Skipped where there is no python3 or no
+    /// iso/ folder (the ISO build's copy of the source).
+    #[test]
+    fn the_microg_fetch_step_is_the_scripts_own_checked_download() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../iso/airootfs").join(WAYDROID_SCRIPT.trim_start_matches('/'));
+        let Some(real) = script.parent().and_then(|d| d.canonicalize().ok()) else { return };
+        if !util::have("python3") {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("discovery-microg-fetch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for part in ["stuff", "tools"] {
+            std::os::unix::fs::symlink(real.join(part), d.join(part)).unwrap();
+        }
+        std::fs::write(d.join("requests.py"), "class _R:\n    headers = {}\n    def iter_content(self, n):\n        return [b'a sign-in page']\ndef get(url, **kw):\n    open(__file__ + '.asked', 'a').write(url + '\\n')\n    return _R()\n").unwrap();
+        std::fs::write(d.join("tqdm.py"), "class tqdm:\n    n = 0\n    def __init__(self, **kw):\n        pass\n    def update(self, n):\n        pass\n    def close(self):\n        pass\n").unwrap();
+        let cache = format!("XDG_CACHE_HOME={}", d.join("cache").display());
+        // -B: the test leaves no __pycache__ folders in the source tree.
+        let Ok(o) = util::run(&["env", &cache, "USER=root", "python3", "-I", "-B", "-c", MICROG_FETCH, util::path_str(&d), "Minimal"]) else { return };
+        assert_ne!(o.code, 0, "the wrong file must not count as fetched");
+        assert!(o.err.contains("MinMicroG-Minimal.zip could not be downloaded"), "{}", o.err);
+        assert!(is_transient(&o.err), "and it reads as a download that failed");
+        let asked = std::fs::read_to_string(d.join("requests.py.asked")).unwrap_or_default();
+        assert_eq!(asked.lines().count(), 3, "three goes, as the script does for an install");
+        assert!(asked.lines().all(|u| u.ends_with(".zip") && u.contains("MinMicroG-Minimal-")), "{asked}");
+        assert!(!d.join("cache/waydroid-script/downloads/MinMicroG-Minimal.zip").exists(), "nothing wrong is kept for the install to find");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Every named step the catalog (and the installer's hardware choices)
+    /// can put on the list, and whether it needs the internet. A new step
+    /// goes here too, which is the moment to decide whether it also belongs
+    /// in LOCAL_STEPS: left out of it, a step that works offline waits for a
+    /// network it does not need.
+    #[test]
+    fn every_catalog_step_says_whether_it_needs_the_internet() {
+        const LOCAL: [&str; 5] = ["solaar-buttons", "firefox-smartcard", "kiwix-folder", "firewall:", "a11y:"];
+        const NETWORK: [&str; 11] = ["waydroid-init", "android-arm", "android-microg", "android-app:", "zim:", "aur:", "ai-engine", "ai-webui", "claude-code", "handy", "firmware-updates"];
+        let known = |list: &[&str], step: &str| list.iter().any(|k| if k.ends_with(':') { step.starts_with(k) } else { step == *k });
+        let c = crate::catalog::Catalog::built_in();
+        let apps: Vec<String> = c.apps().map(|a| a.id.clone()).collect();
+        let parts: Vec<String> = c.extras.iter().flat_map(|e| e.parts.iter().map(move |p| format!("{}/{}", e.id, p.id))).collect();
+        let mut steps: Vec<String> = c.queue("pat", &apps, &parts).jobs.into_iter().flat_map(|j| j.actions.run).collect();
+        steps.extend(["nvidia-extras", "firmware-updates"].map(String::from)); // added by the installer
+        assert!(steps.len() > 20);
+        for s in steps {
+            let (local, network) = (known(&LOCAL, &s), known(&NETWORK, &s) || s == "nvidia-extras");
+            assert!(local != network, "the step '{s}' is new: say here whether it needs the internet");
+            let job = Job::new("x", "x", Actions { run: vec![s.clone()], ..Default::default() });
+            assert_eq!(needs_network(&job), network, "{s}");
+            // And how big it is, so that the small ones go first.
+            assert_eq!(estimate_mb(&job) > 0, network, "{s}");
+        }
+    }
+
+    #[test]
+    fn a_new_build_starts_the_waits_over_and_leaves_fresh_jobs_alone() {
+        let c = crate::catalog::Catalog::built_in();
+        let mut late = failed("x/unknown", &["nothing"], 1000);
+        late.rounds = 2;
+        late.waits = 30;
+        let mut once = Job::new("x/other", "x", Actions::default());
+        once.attempts = 1;
+        once.waits = 4;
+        let fresh = Job::new("x/fresh", "x", Actions::default());
+        let mut q = Queue { user: "pat".into(), jobs: vec![late, once, fresh], build: "5.80".into() };
+        assert!(revive(&mut q, &c, "5.81", 2000));
+        for j in &q.jobs {
+            assert_eq!((j.attempts, j.waits, j.rounds, j.failed_at), (0, 0, 0, 0), "{}", j.id);
+        }
+        assert_eq!(q.build, "5.81");
+        // The same build again changes nothing, so nothing is retried for ever.
+        assert!(!revive(&mut q, &c, "5.81", 3000));
+        // Without a build number (the release file could not be read) the
+        // waits still run: a week after the third round, not before.
+        let mut late = failed("x/unknown", &["nothing"], 1000);
+        late.rounds = 5;
+        let mut q = Queue { user: "pat".into(), jobs: vec![late], build: "5.81".into() };
+        assert!(!revive(&mut q, &c, "", 1000 + 7 * 86_400 - 1));
+        assert!(revive(&mut q, &c, "", 1000 + 7 * 86_400));
+        assert_eq!((q.jobs[0].attempts, q.jobs[0].rounds, q.build.as_str()), (0, 6, "5.81"));
+    }
+
+    #[test]
+    fn a_changed_catalog_entry_reaches_a_job_and_is_then_settled() {
+        let c = crate::catalog::Catalog::built_in();
+        // Tried once with an older build's package names, and one never tried.
+        let mut tried = Job::new("android/waydroid", "Android", Actions { pacman: vec!["waydroid".into(), "bindfs".into()], ..Default::default() });
+        tried.attempts = 1;
+        let untried = Job::new("app/solaar", "Solaar", Actions { flatpak: vec!["io.github.pwr_solaar.solaar".into()], ..Default::default() });
+        let mut q = Queue { user: "pat".into(), jobs: vec![tried, untried], build: "5.81".into() };
+        assert!(revive(&mut q, &c, "5.81", 1000));
+        assert_eq!(q.jobs[0].attempts, 0);
+        assert_eq!(Some(&q.jobs[0].actions), c.actions_for("android/waydroid").as_ref());
+        assert_eq!(q.jobs[1].actions.pacman, vec!["solaar".to_string()]);
+        // Now the list matches the catalog: a second look changes nothing.
+        // (If it did, the job's tries would start over at every run.)
+        assert!(!revive(&mut q, &c, "5.81", 1001));
     }
 
     #[test]

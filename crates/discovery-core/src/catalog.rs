@@ -358,9 +358,23 @@ impl Queue {
     }
     /// Add jobs that are not in the list yet (used when adding apps later).
     pub fn merge(&mut self, other: Queue) {
+        self.merge_how(other, false)
+    }
+
+    /// The same, for things asked for by name ('discovery apps --add', which
+    /// Change your apps uses): one that was set up before is set up again.
+    /// The list is kept for good, so an app set up once and removed since in
+    /// the app store was still "done" here: adding it again said "Added" and
+    /// nothing ever arrived. Setting up what is still there changes nothing.
+    pub fn merge_again(&mut self, other: Queue) {
+        self.merge_how(other, true)
+    }
+
+    fn merge_how(&mut self, other: Queue, again: bool) {
         for j in other.jobs {
             match self.jobs.iter_mut().find(|x| x.id == j.id) {
-                Some(existing) if !existing.done => {
+                Some(existing) if !existing.done || again => {
+                    existing.done = false;
                     existing.attempts = 0;
                     existing.waits = 0;
                     existing.error = None;
@@ -582,5 +596,43 @@ mod tests {
         q.merge(more);
         assert_eq!(q.pending(), 1);
         assert!(q.has("app/vlc"));
+    }
+
+    /// A part with nothing of its own to set up only changes how another part
+    /// is set up, and that one has finished long before the part is added
+    /// later in Change your apps: it is then marked ready and nothing happens.
+    /// microG was one of these until it got its own step. The two left are
+    /// known; a new part should not join them.
+    #[test]
+    fn parts_with_nothing_of_their_own_to_set_up_are_known() {
+        let c = Catalog::built_in();
+        let nothing: Vec<String> = c.extras.iter().flat_map(|e| e.parts.iter().filter(|p| p.actions == Actions::default()).map(move |p| format!("{}/{}", e.id, p.id))).collect();
+        assert_eq!(nothing, ["android/play", "ai/voice"]);
+        let q = c.queue("al", &[], &["android/microg".into()]);
+        assert_eq!(q.jobs.iter().find(|j| j.id == "android/microg").unwrap().actions.run, ["android-microg"]);
+    }
+
+    #[test]
+    fn an_app_removed_since_can_be_added_again() {
+        let c = Catalog::built_in();
+        // Signal was set up at first start, and removed in the app store later.
+        let mut q = c.queue("al", &["signal".into()], &[]);
+        q.jobs.iter_mut().for_each(|j| j.done = true);
+        let ask = || {
+            let mut add = c.queue("al", &["signal".into()], &[]);
+            add.jobs.retain(|j| !j.id.starts_with("always/"));
+            add
+        };
+        q.merge_again(ask());
+        let signal = q.jobs.iter().find(|j| j.id == "app/signal").unwrap();
+        assert!(!signal.done, "asked for by name: it is set up again");
+        assert_eq!(q.pending(), 1, "and only that one");
+        assert_eq!(q.jobs.iter().filter(|j| j.id == "app/signal").count(), 1, "never listed twice");
+        // One that failed for good starts over, as before.
+        let j = q.jobs.iter_mut().find(|j| j.id == "app/signal").unwrap();
+        (j.attempts, j.failed_at, j.rounds, j.error) = (crate::setup::MAX_ATTEMPTS, 5, 2, Some("x".into()));
+        q.merge_again(ask());
+        let j = q.jobs.iter().find(|j| j.id == "app/signal").unwrap();
+        assert_eq!((j.done, j.attempts, j.failed_at, j.rounds, j.error.clone()), (false, 0, 0, 0, None));
     }
 }

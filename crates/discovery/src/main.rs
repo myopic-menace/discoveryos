@@ -3122,7 +3122,9 @@ fn apps(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                 }
                 let mut add = c.queue(&q.user, &app_ids, &part_ids);
                 add.jobs.retain(|j| !j.id.starts_with("always/"));
-                q.merge(add);
+                // Asked for by name: set up again even if it was set up once
+                // before (an app removed in the app store since).
+                q.merge_again(add);
                 Ok(())
             })?;
             start_setup();
