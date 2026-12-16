@@ -174,6 +174,25 @@ pub fn covered_by(folders: &[String], home: &Path, name: &str) -> Option<String>
     }).cloned()
 }
 
+/// Whether two names mean one folder, however they were typed: "Documents",
+/// "./Documents", its full path, or a link to it. (`discovery ai unshare
+/// Documents` after `discovery ai share ~/Documents` compared the letters,
+/// found nothing to take back, and still said it had.)
+pub fn same_folder(home: &Path, a: &str, b: &str) -> bool {
+    let real = |name: &str| {
+        let p = under(home, name);
+        fs::canonicalize(&p).unwrap_or(p)
+    };
+    a == b || real(a) == real(b)
+}
+
+/// Whether `name` is the home folder itself or a folder around it: "." typed
+/// in a terminal counts from the home folder, so it is all of it.
+pub fn holds_home(home: &Path, name: &str) -> bool {
+    let real = |p: PathBuf| fs::canonicalize(&p).unwrap_or(p);
+    real(home.to_path_buf()).starts_with(real(under(home, name)))
+}
+
 impl Guard {
     pub fn new(s: &Settings, home: &Path) -> Guard {
         let real = |name: &String| fs::canonicalize(under(home, name)).ok();
@@ -1049,6 +1068,39 @@ mod tests {
         for q in ["diary", "secret"] {
             let (_, v) = handle(&g, &home, "/search", &json!({ "query": q, "inside_files": true }));
             assert!(v["matches"].as_array().unwrap().is_empty(), "{q}: {v}");
+        }
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_folder_is_the_same_however_it_is_typed() {
+        let home = scratch("same");
+        let full = home.join("Documents").display().to_string();
+        symlink(home.join("Documents"), home.join("Papers")).unwrap();
+        for typed in ["Documents", "./Documents", "Documents/.", full.as_str(), "Papers"] {
+            assert!(same_folder(&home, "Documents", typed), "{typed}");
+            assert!(same_folder(&home, typed, "Documents"), "{typed}");
+        }
+        for other in ["Documents/Taxes", "Pictures", "documents", "Documents2", "/Documents"] {
+            assert!(!same_folder(&home, "Documents", other), "{other}");
+        }
+        // A folder that is not there (yet) is still told apart by its name.
+        assert!(same_folder(&home, "Projects", "./Projects"));
+        assert!(!same_folder(&home, "Projects", "Projects/a"));
+        // What `discovery ai unshare Documents` does after `share /full/path/Documents`.
+        let mut s = Settings { folders: vec![full.clone(), "Pictures".into()], ..Default::default() };
+        s.folders.retain(|x| !same_folder(&home, x, "Documents"));
+        assert_eq!(s.folders, ["Pictures"]);
+        assert!(Guard::new(&s, &home).existing("Documents/notes.txt", &home).is_err());
+
+        // The whole home folder, or a folder around it, under any name.
+        let around = home.parent().unwrap().display().to_string();
+        let whole = home.display().to_string();
+        for typed in [".", "./", "", whole.as_str(), around.as_str(), "/", "Documents/.."] {
+            assert!(holds_home(&home, typed), "{typed}");
+        }
+        for typed in ["Documents", "./Documents", full.as_str(), "Projects", "/mnt/big"] {
+            assert!(!holds_home(&home, typed), "{typed}");
         }
         let _ = fs::remove_dir_all(&home);
     }

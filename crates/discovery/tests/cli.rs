@@ -27,6 +27,69 @@ fn output_cut_short_stops_quietly() {
         assert_eq!(err, "", "nothing is said about it");
         assert_eq!(out.status.code(), Some(141), "the status a shell expects for a command whose reader went away");
     }
+    // The same when it is the error message that nobody reads.
+    let out = Command::new(env!("CARGO_BIN_EXE_discovery")).arg("xyzzy").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::from(pipe_with_no_reader())).output().unwrap();
+    assert_eq!(out.status.code(), Some(141));
+}
+
+#[test]
+fn output_onto_a_full_drive_is_a_plain_failure() {
+    // /dev/full answers every write with "No space left on device".
+    let Ok(full) = std::fs::File::options().write(true).open("/dev/full") else { return };
+    let out = Command::new(env!("CARGO_BIN_EXE_discovery")).arg("help").stdin(Stdio::null()).stdout(full).stderr(Stdio::piped()).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("could not be written: No space left on device"), "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+}
+
+#[test]
+fn ai_folders_are_one_folder_however_they_are_typed() {
+    // `discovery ai` changes your own settings and refuses to run as administrator.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let home = std::env::temp_dir().join(format!("discovery-ai-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(home.join("Documents/Notes")).unwrap();
+    std::fs::create_dir_all(home.join("Projects")).unwrap();
+    let ai = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_discovery")).arg("ai").args(args).env("HOME", &home).env("PATH", "").current_dir(home.join("Projects")).output().unwrap();
+    let saved = || -> serde_json::Value { serde_json::from_str(&std::fs::read_to_string(home.join(".config/discovery/ai.json")).unwrap()).unwrap() };
+    let full = home.join("Documents").display().to_string();
+
+    // Shared by its full path (what `~/Documents` becomes), taken back by its name.
+    assert!(ai(&["share", &full]).status.success());
+    assert!(ai(&["share", "Projects"]).status.success());
+    assert!(ai(&["unshare", "Documents"]).status.success());
+    assert_eq!(saved()["folders"], serde_json::json!(["Projects"]));
+
+    // Shared again under another spelling: one entry, and its choice is kept.
+    assert!(ai(&["share", "Documents"]).status.success());
+    assert!(ai(&["edit", "on", &full]).status.success());
+    assert!(ai(&["share", "./Documents"]).status.success());
+    assert_eq!(saved()["folders"], serde_json::json!(["Projects", "Documents"]));
+    assert_eq!(saved()["editable"], serde_json::json!(["Documents"]));
+
+    // "Only read" for a folder inside one it may change would change nothing: said, not done.
+    let out = ai(&["edit", "off", "Documents/Notes"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("is inside Documents"), "{out:?}");
+    assert!(ai(&["edit", "off", "./Documents/"]).status.success());
+    assert_eq!(saved()["editable"], serde_json::json!([]));
+
+    // Never, under any spelling, also ends the sharing.
+    assert!(ai(&["never", &full]).status.success());
+    assert_eq!(saved()["folders"], serde_json::json!(["Projects"]));
+    assert_eq!(saved()["never"], serde_json::json!([full]));
+
+    // "." in a terminal is not the folder it is open in: it would be the whole home folder.
+    for all in [".", "./", home.to_str().unwrap()] {
+        let out = ai(&["share", all]);
+        assert_eq!(out.status.code(), Some(1), "{all}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("not all of it"), "{out:?}");
+    }
+    assert_eq!(saved()["folders"], serde_json::json!(["Projects"]));
+    std::fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
