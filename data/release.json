@@ -1,6 +1,15 @@
 {
-  "version": "5.107",
+  "version": "5.108",
   "history": [
+    {
+      "version": "5.108",
+      "date": "2026-12-16",
+      "changes": [
+        "Ground Control › Settings › Microphone shows which microphone apps hear and has a Test button: it listens for five seconds with a level meter and says what it found, from \"it heard you clearly\" to only silence (a mute key or switch below the sound settings). It also spots a muted or turned-down microphone, apps set to record the speakers instead of a microphone, or a headset jack with nothing in it, and puts the first ones right with one button. Other microphones can be picked there too",
+        "discovery mic does the same check in the terminal (discovery mic fix, discovery mic use NUMBER)",
+        "When Local AI's microphone button hears nothing, it now says why if the sound settings show it, and points to the new microphone test"
+      ]
+    },
     {
       "version": "5.107",
       "date": "2026-12-15",

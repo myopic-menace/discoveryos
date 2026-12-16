@@ -4,7 +4,7 @@
 # (the test "tab_completion_knows_every_command"): keep one word per choice.
 _discovery() {
     local cur=${COMP_WORDS[COMP_CWORD]} cmd=${COMP_WORDS[1]:-} sub=${COMP_WORDS[2]:-} words=""
-    local commands="status update back undo history restore apps backup space doctor fix upgrade recovery failed-update read-only apparmor boxes hotspot-updates weekly-updates pin unpin cleanup added reset firmware secureboot pin-unlock fingerprint sign-in-once scheduler power-saver adaptive-refresh unlock-screen icons zen-menu ask bug ai dictate android mouse windows power deck-steam drives permissions about changelog version help animations sky orbit moon library report"
+    local commands="status update back undo history restore apps backup space doctor fix upgrade recovery failed-update read-only apparmor boxes hotspot-updates weekly-updates pin unpin cleanup added reset firmware secureboot pin-unlock fingerprint sign-in-once scheduler power-saver adaptive-refresh unlock-screen icons zen-menu ask bug ai dictate android mouse windows power deck-steam drives permissions about changelog version help animations sky orbit moon library report mic"
     local fixes="usb-wait boot-entry desktop-session steam-twice steam app-store apps android-store mouse sleep drive-names"
     local designs="orbit horizon koi"
     if ((COMP_CWORD == 1)); then
@@ -35,6 +35,7 @@ _discovery() {
             drives) words="open close" ;;
             about) words="--all" ;;
             report) words="--open" ;;
+            mic) words="test fix use" ;;
             apps) words="--retry" ;;
             permissions) words="list" ;;
         esac

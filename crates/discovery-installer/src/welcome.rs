@@ -59,6 +59,26 @@ pub enum Page {
     Guide,
 }
 
+/// Settings › Microphone (5.108): which microphone apps hear, and a test.
+#[derive(Default)]
+struct MicUi {
+    open: bool,
+    state: Option<discovery_core::mic::State>,
+    testing: bool,
+    /// The level now, and the loudest so far in this test, 0 to 1.
+    level: f32,
+    peak: f32,
+    heard: Option<discovery_core::mic::Heard>,
+    /// What the last change said, and whether it worked.
+    note: Option<(String, bool)>,
+}
+
+impl MicUi {
+    fn read(&mut self) {
+        self.state = discovery_core::mic::state();
+    }
+}
+
 /// The side bar: None draws a dividing line.
 const NAV: &[Option<(Page, &str, Icon)>] = &[
     Some((Page::Home, "Home", Icon::Home)),
@@ -309,8 +329,15 @@ pub enum Msg {
     /// Open the KDE Store's icon themes in the browser.
     IconsFind,
     /// Fold or unfold: 0 more fixes, 1 every check, 2 older versions,
-    /// 3 Claude settings, 4 Local AI settings.
+    /// 3 Claude settings, 4 Local AI settings, 8 the microphone.
     Fold(u8),
+    /// Settings › Microphone (5.108): listen for a few seconds, each
+    /// moment's level, what it heard; unmute or turn up; pick another.
+    MicTest,
+    MicLevel(f32),
+    MicHeard(discovery_core::mic::Heard),
+    MicFix(discovery_core::mic::Problem),
+    MicUse(String),
     /// Settings › App permissions: allow or not (5.47).
     PermSet(String, discovery_core::perms::Kind, bool),
     /// Open or close an app's folder chooser (5.67).
@@ -1020,6 +1047,8 @@ pub struct Welcome {
     /// The app whose folder chooser is open.
     perm_folders: Option<String>,
     perms: Vec<discovery_core::perms::AppView>,
+    /// Settings › Microphone (5.108).
+    mic: MicUi,
     /// The Android page (5.28).
     android: AndroidUi,
     android_reset_ask: bool,
@@ -1518,6 +1547,7 @@ impl Welcome {
             perm_open: false,
             perm_folders: None,
             perms: Vec::new(),
+            mic: MicUi::default(),
             android: AndroidUi::default(),
             android_reset_ask: false,
             local_settings: false,
@@ -2019,6 +2049,58 @@ impl Welcome {
                         self.perms = discovery_core::perms::list(Path::new("/"), &h);
                     }
                 }
+            }
+            Msg::Fold(8) => {
+                self.mic.open = !self.mic.open;
+                if self.mic.open {
+                    self.mic.read();
+                }
+            }
+            Msg::MicTest => {
+                if self.mic.testing {
+                    return Task::none();
+                }
+                self.mic.read();
+                self.mic.testing = true;
+                self.mic.heard = None;
+                self.mic.note = None;
+                self.mic.level = 0.0;
+                self.mic.peak = 0.0;
+                let (tx, rx) = mpsc::unbounded();
+                std::thread::spawn(move || {
+                    let h = discovery_core::mic::listen(5, &mut |l| {
+                        let _ = tx.unbounded_send(Msg::MicLevel(l));
+                    });
+                    let _ = tx.unbounded_send(Msg::MicHeard(h));
+                });
+                return Task::run(rx, |m| m);
+            }
+            Msg::MicLevel(l) => {
+                self.mic.level = l;
+                self.mic.peak = self.mic.peak.max(l);
+            }
+            Msg::MicHeard(h) => {
+                self.mic.testing = false;
+                self.mic.level = 0.0;
+                self.mic.heard = Some(h);
+            }
+            Msg::MicFix(p) => {
+                if let Some(st) = self.mic.state.clone() {
+                    self.mic.note = Some(match discovery_core::mic::fix(&st, &p) {
+                        Ok(()) => ("Done. Test it again to hear the difference.".into(), true),
+                        Err(e) => (format!("That could not be changed: {e}"), false),
+                    });
+                }
+                self.mic.heard = None;
+                self.mic.read();
+            }
+            Msg::MicUse(name) => {
+                self.mic.note = Some(match discovery_core::mic::use_mic(&name) {
+                    Ok(()) => ("Apps hear this microphone now. Test it to check.".into(), true),
+                    Err(e) => (format!("That could not be changed: {e}"), false),
+                });
+                self.mic.heard = None;
+                self.mic.read();
             }
             Msg::PermSet(id, k, v) => self.perm_change(&id, |h| discovery_core::perms::answer(Path::new("/"), h, &id, &[(k, v)])),
             Msg::PermFolders(id) => self.perm_folders = if self.perm_folders.as_deref() == Some(id.as_str()) { None } else { Some(id) },
@@ -3208,6 +3290,11 @@ impl Welcome {
         if !self.mouse.found.mice.is_empty() || !self.mouse.conf.mice.is_empty() {
             page = page.push(self.fold("Mouse buttons", "What the extra buttons of your mouse do".into(), self.mouse.open, 5, self.mouse_section()));
         }
+        let mic_about = match self.mic.state.as_ref().and_then(|st| st.current()) {
+            Some(m) => m.description.clone(),
+            None => "Which microphone apps hear, and a test".into(),
+        };
+        page = page.push(self.fold("Microphone", mic_about, self.mic.open, 8, self.mic_section()));
         if Path::new("/usr/bin/flatpak").exists() {
             page = page.push(self.fold("App permissions", "What each App Store app may use".into(), self.perm_open, 7, self.perm_section()));
         }
@@ -3314,6 +3401,66 @@ impl Welcome {
             col = col.push(list(rows));
         }
         col.push(row![btn_q("Share a folder\u{2026}", free.then_some(Msg::AndroidPick))]).into()
+    }
+
+    /// Settings › Microphone (5.108): the microphone apps hear, anything
+    /// that keeps it from hearing, a five-second test with a level meter,
+    /// and the other microphones to pick from.
+    fn mic_section(&self) -> Element<'_, Msg> {
+        use discovery_core::mic::{Heard, Problem};
+        let m = &self.mic;
+        let mut col = Column::new().spacing(14);
+        let Some(st) = &m.state else {
+            return small("The sound server isn't answering, so no microphone can be read. Signing out and in again restarts it.").into();
+        };
+        if let Some(p) = st.problem() {
+            let label = match &p {
+                Problem::Muted => Some("Unmute"),
+                Problem::Quiet(_) => Some("Turn up"),
+                p if p.fixable() => Some("Use the first microphone"),
+                _ => None,
+            };
+            let fix = label.map(|l| -> Element<'_, Msg> { btn_q(l, (!m.testing).then(|| Msg::MicFix(p.clone()))).into() });
+            col = col.push(list(vec![list_row("Something keeps apps from hearing you", p.say(), fix)]));
+        }
+        // While listening: the level now. After: the loudest it heard.
+        let shown = if m.testing { m.level } else { m.peak };
+        let meter = iced::widget::progress_bar(0.0..=1.0, shown).height(10).style(move |_: &Theme| iced::widget::progress_bar::Style {
+            background: RAISED.into(),
+            bar: Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, TEAL).add_stop(1.0, style::VIOLET))),
+            border: bordered(Color::TRANSPARENT, 0.0, 99.0),
+        });
+        let words = match (m.testing, m.heard) {
+            (true, _) => "Listening for 5 seconds. Say something in your normal voice…".to_string(),
+            (false, Some(h)) => h.say().to_string(),
+            (false, None) => "Press Test, say something, and watch the bar move. It's the same microphone every app hears.".into(),
+        };
+        let colour = match (m.testing, m.heard) {
+            (false, Some(Heard::Fine)) => GREEN,
+            (false, Some(Heard::Quiet)) => TEXT2,
+            (false, Some(_)) => AMBER,
+            _ => MUTED,
+        };
+        let name = st.current().map(|c| c.description.clone()).unwrap_or_else(|| "No microphone chosen".into());
+        let test = btn_q(if m.testing { "Listening…" } else { "Test" }, (!m.testing).then_some(Msg::MicTest));
+        col = col.push(list(vec![column![list_row(name, "The microphone apps hear", Some(test.into())), meter, text(words).size(13.5).color(colour)].spacing(12).into()]));
+        if let Some((t, ok)) = &m.note {
+            col = col.push(text(t.clone()).size(13.5).color(if *ok { GREEN } else { RED }));
+        }
+        let others: Vec<Element<'_, Msg>> = st
+            .mics
+            .iter()
+            .filter(|x| x.name != st.default)
+            .map(|x| {
+                let about = if x.unplugged { "Nothing plugged into it".to_string() } else if x.muted { "Muted".into() } else { format!("Turned to {}%", x.volume) };
+                list_row(x.description.clone(), about, Some(btn_q("Use this", (!m.testing).then(|| Msg::MicUse(x.name.clone()))).into()))
+            })
+            .collect();
+        if !others.is_empty() {
+            col = col.push(small("Other microphones"));
+            col = col.push(list(others));
+        }
+        col.push(small("The same check in the terminal: discovery mic")).into()
     }
 
     /// Change an app's permissions, say how it went, and read the list again.
@@ -4662,6 +4809,7 @@ mod tests {
             perm_open: false,
             perm_folders: None,
             perms: Vec::new(),
+            mic: MicUi::default(),
             android: AndroidUi::default(),
             android_reset_ask: false,
             local_settings: false,
