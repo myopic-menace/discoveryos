@@ -5118,6 +5118,20 @@ fn upgrade_cmd(rest: &[String]) -> Result<u8> {
                 if !file_wins {
                     return upgrade_online(&l, &pass);
                 }
+                // Only a file signed by DiscoveryOS may stand in for GitHub's
+                // build. Any web page can put a file in Downloads, named like
+                // a newer build: that one is passed over (and never run), and
+                // the signed build from GitHub is installed instead.
+                if !unsigned {
+                    let file = local.clone().unwrap_or_default();
+                    return match upgrade_from_file(&file, &pass, true, Trust::Check) {
+                        Err(e) if e.to_string().starts_with(NOT_SIGNED) => {
+                            println!("Passed over {}: it is not signed by DiscoveryOS, so nothing in it was run.\nInstalling DiscoveryOS {} from GitHub instead.\n", file.display(), l.version);
+                            upgrade_online(&l, &pass)
+                        }
+                        r => r,
+                    };
+                }
             }
             Ok(l) => {
                 let file_newer = local_v.as_ref().map(|v| discovery_core::release::newer(v, &current)).unwrap_or(false);
@@ -5137,6 +5151,9 @@ fn upgrade_cmd(rest: &[String]) -> Result<u8> {
     let file = local.ok_or("no upgrade was found in your Downloads folder (a file named discovery-upgrade-build….tar.gz). Download it first, or give its place: discovery upgrade FILE")?;
     upgrade_from_file(&file, &pass, true, if unsigned { Trust::AskIfUnsigned } else { Trust::Check })
 }
+
+/// The start of the refusal for an upgrade file without a DiscoveryOS signature.
+const NOT_SIGNED: &str = "this upgrade file is not signed by DiscoveryOS";
 
 /// How far an upgrade file is trusted before its upgrade.sh runs (5.84).
 #[derive(Clone, Copy, PartialEq)]
@@ -5217,7 +5234,7 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool, trust: Tr
                     }
                 }
                 Err(e) => bail!(
-                    "this upgrade file is not signed by DiscoveryOS, so it was not installed and nothing was changed ({e}). Get the upgrade with discovery upgrade (from GitHub), or put the release's SHA256SUMS and SHA256SUMS.minisig next to the file and try again"
+                    "{NOT_SIGNED}, so it was not installed and nothing was changed ({e}). Get the upgrade with discovery upgrade (from GitHub), or put the release's SHA256SUMS and SHA256SUMS.minisig next to the file and try again"
                 ),
             }
         }

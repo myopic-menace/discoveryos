@@ -1856,8 +1856,11 @@ impl Welcome {
             Msg::UpgradeNow => {
                 let opened = match (&self.upgrade, &self.online) {
                     // A downloaded file of the same build or newer needs no download.
-                    (Some((file, v)), o) if o.as_ref().map(|o| !discovery_core::release::newer(&o.version, v)).unwrap_or(true) => {
-                        in_terminal(&["upgrade", &file.to_string_lossy()]);
+                    // `discovery upgrade` takes the newest file in Downloads
+                    // itself, and passes over one that is not signed by
+                    // DiscoveryOS for GitHub's build.
+                    (Some((_, v)), o) if o.as_ref().map(|o| !discovery_core::release::newer(&o.version, v)).unwrap_or(true) => {
+                        in_terminal(&["upgrade"]);
                         true
                     }
                     (_, Some(_)) => {
