@@ -579,7 +579,10 @@ fn parse_devices(text: &str) -> Found {
         let by_name = Model::from_device_name(&name);
         let Some(m) = by_name.or_else(|| ids.as_ref().and_then(|(v, p)| Model::from_product_id(v, p))) else { continue };
         if m == Model::Pebble && f.pebble_id.is_none() {
-            if let Some((v, p)) = &ids {
+            // Not the empty ids of a Bluetooth mouse that was just paired
+            // (see Nameless): keyd would be told to look for 0000:0000, and
+            // lose the Pebble as soon as it came back as itself.
+            if let Some((v, p)) = ids.as_ref().filter(|(v, _)| v != "0000") {
                 f.pebble_id = Some(format!("{v}:{p}"));
             }
         }
@@ -870,6 +873,14 @@ fn rule_docs(device: Option<&str>, solaar: &str, a: &Action) -> Vec<String> {
     }
 }
 
+/// Whether a rule Discovery understands is about a button or gesture it sets
+/// itself. One for any other key (a keyboard's, a button Discovery doesn't
+/// offer) is someone's own: it was never brought into the settings, so
+/// leaving it out of rules.yaml lost it at the first save.
+fn ours(k: &Known) -> bool {
+    GESTURE_NAMES.contains(&k.trigger.as_str()) || MX3_BUTTONS.iter().chain(&MX4_BUTTONS).any(|b| b.solaar == k.trigger)
+}
+
 /// rules.yaml with Discovery's rules in place of the button rules it
 /// understands; every other rule stays exactly as it was, after them.
 pub fn merged_rules(old: &str, c: &Conf) -> String {
@@ -880,7 +891,7 @@ pub fn merged_rules(old: &str, c: &Conf) -> String {
         s.push_str("...\n");
     }
     for (items, raw) in docs(old) {
-        if known(&items).is_some() {
+        if known(&items).map(|k| ours(&k)).unwrap_or(false) {
             continue;
         }
         s.push_str("---\n");
@@ -1379,7 +1390,13 @@ pub fn keep_solaar_ready(home: PathBuf) {
         }
         let missed = pids.iter().find_map(|p| solaar_log(*p).as_deref().and_then(missed_mx));
         let Some(m) = missed else {
-            tries = 0;
+            // Only once the wait since the last start over has passed: a
+            // Solaar that has just started hasn't asked the mouse yet, so its
+            // log is still clean, and counting from nothing again here made
+            // every try the first one (the waits never grew longer).
+            if std::time::Instant::now() >= next {
+                tries = 0;
+            }
             continue;
         };
         if std::time::Instant::now() < next {
@@ -1512,8 +1529,14 @@ pub fn apply_keyd(a: &Action, found: &Found) -> Result<String> {
         }
         return Ok("The Pebble's wheel click is back to a normal middle click.".into());
     }
-    let id = found.pebble_id.clone().or_else(|| util::read_opt(path).and_then(|t| keyd_id(&t)));
-    let Some(id) = id else { crate::bail!("turn the Pebble on first, so Discovery can find it") };
+    let id = found.pebble_id.clone().or_else(|| util::read_opt(path).and_then(|t| keyd_id(&t)).filter(|id| !id.starts_with("0000:")));
+    let Some(id) = id else {
+        // Connected, but without its ids yet (just paired over Bluetooth).
+        if found.mice.iter().any(|(m, _)| *m == Model::Pebble) {
+            crate::bail!("the Pebble isn't ready yet. Turn it off and on, then try again");
+        }
+        crate::bail!("turn the Pebble on first, so Discovery can find it")
+    };
     let Some(text) = keyd_text(&id, a) else { crate::bail!("that can't be done with the Pebble") };
     if !keyd_installed() {
         let o = crate::pkg::run(&["pacman", "-S", "--needed", "--noconfirm", "keyd"])?;
@@ -1705,6 +1728,8 @@ mod tests {
         assert!(tried_recently(log, "F1:E2:D3:C4:B5:A6", 1300));
         assert!(!tried_recently(log, "F1:E2:D3:C4:B5:A6", 1700));
         assert!(!tried_recently(log, "11:22:33:44:55:66", 1300));
+        assert!(!tried_recently(log, "F1:E2:D3:C4:B5:A6", 400), "noted while the clock was ahead: not held back until it catches up");
+        assert!(tried_recently(log, "F1:E2:D3:C4:B5:A6", 1000));
         assert!(logitech_bt_named("HID_ID=0005:0000046D:0000B042\nHID_NAME=MX Master 4\n", "MX Master 4"));
         assert!(!logitech_bt_named("HID_ID=0005:00000000:00000000\nHID_NAME=MX Master 4\n", "MX Master 4"));
     }
@@ -1737,12 +1762,12 @@ mod tests {
     }
 
     // The owner's laptop (2026-12-07), as Solaar writes it.
-    const EV_RULES: &str = "%YAML 1.3\n---\n- Key: [Back Button, pressed]\n- KeyPress: [Control_L, Insert]\n...\n---\n- Key: [Forward Button, pressed]\n- KeyPress: [Shift_L, Insert]\n...\n---\n- Key: [Smart Shift, pressed]\n- KeyPress: [Control_L, Super_L, Down]\n...\n---\n- Key: [Mouse Gesture Button, pressed]\n- KeyPress:\n  - [Control_L, Super_L, Shift_L, Down]\n  - click\n...\n---\n- Key: [Middle Button, pressed]\n- Execute: [discovery, dictate]\n...\n---\n- Key: [Middle Button, released]\n- Execute: [discovery, dictate]\n...\n---\n- Rule: [Test: thumb_wheel_up, KeyPress: XF86_AudioRaiseVolume]\n...\n";
+    const LAPTOP_RULES: &str = "%YAML 1.3\n---\n- Key: [Back Button, pressed]\n- KeyPress: [Control_L, Insert]\n...\n---\n- Key: [Forward Button, pressed]\n- KeyPress: [Shift_L, Insert]\n...\n---\n- Key: [Smart Shift, pressed]\n- KeyPress: [Control_L, Super_L, Down]\n...\n---\n- Key: [Mouse Gesture Button, pressed]\n- KeyPress:\n  - [Control_L, Super_L, Shift_L, Down]\n  - click\n...\n---\n- Key: [Middle Button, pressed]\n- Execute: [discovery, dictate]\n...\n---\n- Key: [Middle Button, released]\n- Execute: [discovery, dictate]\n...\n---\n- Rule: [Test: thumb_wheel_up, KeyPress: XF86_AudioRaiseVolume]\n...\n";
 
     #[test]
-    fn evs_rules_are_brought_in_and_written_back_the_same() {
+    fn rules_already_there_are_brought_in_and_written_back_the_same() {
         let mut c = Conf::default();
-        import_rules(&mut c, EV_RULES);
+        import_rules(&mut c, LAPTOP_RULES);
         for m in [Model::Mx3, Model::Mx4] {
             assert_eq!(c.get(m, "back"), Action::Keys("Ctrl+Insert".into()));
             assert_eq!(c.get(m, "fwd"), Action::Keys("Shift+Insert".into()));
@@ -1750,7 +1775,7 @@ mod tests {
             assert_eq!(c.get(m, "gesture"), Action::Keys("Ctrl+Super+Shift+Down".into()));
             assert_eq!(c.get(m, "middle"), Action::DictateHold);
         }
-        let out = merged_rules(EV_RULES, &c);
+        let out = merged_rules(LAPTOP_RULES, &c);
         // Same on both mice: one rule each, for any mouse; the rule Discovery doesn't know stays.
         assert!(!out.contains("Device:"), "{out}");
         assert_eq!(out.matches("Key: [Back Button, pressed]").count(), 1, "{out}");
@@ -1761,6 +1786,56 @@ mod tests {
         let mut again = Conf::default();
         import_rules(&mut again, &out);
         assert_eq!(again, c);
+    }
+
+    #[test]
+    fn someones_own_rules_for_other_keys_are_kept() {
+        // Rules made in Solaar itself, of the same simple shape as Discovery's:
+        // a keyboard's key, and a button Discovery doesn't offer.
+        let own = "- Key: [Dictation, pressed]\n- Execute: [discovery, dictate]\n";
+        let other = "- Key: [Haptic, pressed]\n- KeyPress: [Control_L, z]\n";
+        let old = format!("{LAPTOP_RULES}---\n{own}...\n---\n{other}...\n");
+        let mut c = Conf::default();
+        import_rules(&mut c, &old);
+        let out = merged_rules(&old, &c);
+        assert!(out.contains(&format!("---\n{own}...\n")), "{out}");
+        assert!(out.contains(&format!("---\n{other}...\n")), "{out}");
+        // Discovery's own buttons are still written once, however often it is saved.
+        let again = merged_rules(&out, &c);
+        assert_eq!(again, out);
+        assert_eq!(again.matches("Execute: [discovery, dictate]").count(), 3, "{again}");
+        // A button put back to normal loses its rule; the others' rules stay.
+        c.set(Model::Mx3, "back", Action::Default);
+        c.set(Model::Mx4, "back", Action::Default);
+        let out = merged_rules(&again, &c);
+        assert!(!out.contains("Back Button") && out.contains("[Dictation, pressed]") && out.contains("[Haptic, pressed]"), "{out}");
+    }
+
+    #[test]
+    fn a_mouse_is_behind_only_where_solaar_saved_its_buttons_differently() {
+        let mut c = Conf::default();
+        c.add(Model::Mx4);
+        c.set(Model::Mx4, "gesture", Action::Gestures(vec![Action::Keys("Super+W".into()), Action::Default, Action::Default, Action::Default]));
+        c.set(Model::Mx4, "back", Action::Dictate);
+        let with = |keys: &str| parse_solaar_conf(&format!("- 1.1.20\n- _NAME: MX Master 4\n  _wpid: B042\n  divert-keys: {{{keys}}}\n- _NAME: MX Master 3 Wireless Mouse\n  _modelId: B02340820000\n  divert-keys: {{82: 0, 83: 0}}\n"));
+        // Gestures are 2 in Solaar's file, any other change 1. The MX Master 3
+        // is in Solaar's file only, not in the settings: never behind.
+        assert!(not_set_up(&c, &with("82: 0, 83: 1, 86: 0, 195: 2, 196: 0")).is_empty());
+        assert_eq!(not_set_up(&c, &with("82: 0, 83: 1, 86: 0, 195: 1, 196: 0")), vec![Model::Mx4], "diverted, but not for gestures");
+        assert_eq!(not_set_up(&c, &with("82: 0, 83: 0, 86: 0, 195: 2, 196: 0")), vec![Model::Mx4]);
+        // A button Solaar has saved nothing for is left out.
+        assert!(not_set_up(&c, &with("82: 0, 86: 0, 195: 2, 196: 0")).is_empty());
+    }
+
+    #[test]
+    fn a_pebble_just_paired_without_its_ids_is_not_given_to_keyd() {
+        let bad = "I: Bus=0005 Vendor=0000 Product=0000 Version=0000\nN: Name=\"Logitech Pebble Mouse\"\n";
+        let f = parse_devices(bad);
+        assert_eq!(f.mice, vec![(Model::Pebble, "Pebble".to_string())], "still shown");
+        assert_eq!(f.pebble_id, None, "0000:0000 would stop matching once it reconnects");
+        // The same Pebble listed again with its ids (after reconnecting) gives them.
+        let both = format!("{bad}\nI: Bus=0005 Vendor=046d Product=b021 Version=0001\nN: Name=\"Logitech Pebble Mouse\"\n");
+        assert_eq!(parse_devices(&both).pebble_id.as_deref(), Some("046d:b021"));
     }
 
     #[test]
@@ -1784,9 +1859,9 @@ mod tests {
 
     #[test]
     fn the_pebble_file_is_read_and_written() {
-        let ev = "[ids]\nm:046d:b021\n\n[main]\nmiddlemouse = C-M-down\n";
-        assert_eq!(import_keyd(ev), Some(Action::Keys("Ctrl+Super+Down".into())));
-        assert_eq!(keyd_id(ev).as_deref(), Some("046d:b021"));
+        let old = "[ids]\nm:046d:b021\n\n[main]\nmiddlemouse = C-M-down\n";
+        assert_eq!(import_keyd(old), Some(Action::Keys("Ctrl+Super+Down".into())));
+        assert_eq!(keyd_id(old).as_deref(), Some("046d:b021"));
         let t = keyd_text("046d:b021", &Action::Dictate).unwrap();
         assert!(t.contains("[ids]\nm:046d:b021\n") && t.contains("middlemouse = M-h"), "{t}");
         assert_eq!(import_keyd(&t), Some(Action::Dictate));
