@@ -29,3 +29,17 @@ requests.get, so a download on a connection that went silent ends with
 Changed in 5.62: stuff/general.py download() stops after three downloads
 whose checksum is wrong ("could not be downloaded") instead of looping for
 ever, so set-up tries again later.
+
+Also used by 'discovery fix android-store' (setup::microg_to_minimal), which
+fetches the small bundle before it takes the old one out, with the script's
+own address and checksum and without main.py:
+
+    python3 -I -c "... from stuff.microg import MicroG; MicroG('11', 'Minimal').download()" FOLDER Minimal
+
+So stuff/microg.py must keep a MicroG(android_version, variant) with the
+download() it gets from stuff/general.py. A unit test in setup.rs runs exactly
+this against the copy here and fails if a newer copy changes it.
+
+Every microG bundle unpacks into /tmp/microg/extract and copy() takes
+whatever is there, so Discovery empties /tmp/microg before each install in
+that swap (a second bundle would otherwise bring the first one's apps along).

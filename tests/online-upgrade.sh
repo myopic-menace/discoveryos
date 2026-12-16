@@ -170,6 +170,17 @@ DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" run --yes
 check "refused: a file the signed list does not name" '[ "$r" = 1 ] && grep -q "extra.sh is not in its signed list" "$T/out.log" && [ ! -s "$T/ran.log" ]'
 rm -f "$T/home/Downloads/"*
 
+echo "6f. A Downloads file without a signature never stands in for GitHub's signed build"
+rm -f "$T/home/Downloads/"*
+mkdir -p "$T/fake/discovery-upgrade-build$V"
+printf '#!/bin/bash\necho "FAKE RAN" >> "%s/ran.log"\n' "$T" > "$T/fake/discovery-upgrade-build$V/upgrade.sh"
+(cd "$T/fake/discovery-upgrade-build$V" && sha256sum upgrade.sh > SHA256SUMS)
+tar -czf "$T/home/Downloads/$name" -C "$T/fake" "discovery-upgrade-build$V"
+api 1; cp "$T/sig-good" "$T/www/SHA256SUMS.minisig"
+run --yes
+check "the file is passed over and GitHub's build is installed" 'grep -q "Passed over" "$T/out.log" && grep -q "UPGRADE RAN --yes" "$T/ran.log" && ! grep -q "FAKE RAN" "$T/ran.log"'
+rm -f "$T/home/Downloads/"*
+
 echo "7. A download that drops half-way carries on"
 # A pretend server that hangs up in the middle of the upgrade file each time
 # it is asked from the start, and can carry on from the middle when asked to.

@@ -251,8 +251,11 @@ inside() {
     step 5 "Downloading packages and building the ISO"
     export SOURCE_DATE_EPOCH="$epoch"
     # Older ISOs may sit in the out folder: only one written by this run counts.
-    local stamp="$work/build-started"
-    : > "$stamp"
+    # They are told apart by what the folder held before, not by the clock: an
+    # older ISO dated in the future (a clock that was once wrong) would pass
+    # for this run's, and be the one that gets summed and signed.
+    local before
+    before="$(stat -c '%n %Y %s' "$out"/discovery-os-*.iso 2>/dev/null || true)"
     # A slow or busy package archive can stop a download; packages already
     # fetched stay in pacman's cache, so a second or third try goes quicker.
     local try
@@ -267,7 +270,9 @@ inside() {
     step 6 "Finishing"
     local iso="" f
     for f in "$out"/discovery-os-*.iso; do
-        if [ ! -f "$f" ] || [ ! "$f" -nt "$stamp" ]; then continue; fi
+        [ -f "$f" ] || continue
+        # Already there and untouched (same name, time and size): not this run's.
+        if grep -qxF -- "$(stat -c '%n %Y %s' "$f")" <<<"$before"; then continue; fi
         if [ -z "$iso" ] || [ "$f" -nt "$iso" ]; then iso="$f"; fi
     done
     [ -n "$iso" ] || fail "mkarchiso finished but no new ISO appeared in the out folder."
@@ -286,7 +291,7 @@ inside() {
     sign_iso "$iso"
     [ -z "${DISCOVERY_OWNER:-}" ] || chown "$DISCOVERY_OWNER" "$iso" "$iso.sha256" "$out"
     [ -z "${DISCOVERY_OWNER:-}" ] || chown "$DISCOVERY_OWNER" "$out/.last-iso"
-    rm -rf "$work/archiso" "$work/profile" "$work/src" "$db" "$stamp"
+    rm -rf "$work/archiso" "$work/profile" "$work/src" "$db"
     printf '@@discovery done %s %s\n' "$(basename "$iso")" "$(du -h "$iso" | cut -f1)"
 }
 

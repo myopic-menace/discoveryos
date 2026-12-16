@@ -244,6 +244,11 @@ pub const FIXES: &[(&str, &str, &str)] = &[
         "Name the system drive \"DiscoveryOS\" as new installs do (it was \"Discovery OS\" or \"discovery\"). Repair mode then needs a USB stick from build 4.2 or later.",
         "sudo discovery fix drive-names --undo",
     ),
+    (
+        "drive-open",
+        "For a second drive that is in the computer but did not open at startup (often one that Windows used last): try opening it again and, if it still won't open, check the drive in its careful mode, which never deletes files, and try once more.",
+        "Nothing to undo: it only checks the drive and opens it.",
+    ),
 ];
 
 /// The store copy of Steam: (whether it is installed for everyone, the

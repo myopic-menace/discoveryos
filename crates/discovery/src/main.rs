@@ -30,16 +30,36 @@ fn main() -> ExitCode {
 /// used to crash with a long message (and leave a crash record) the next time
 /// it printed a line. Now it stops quietly, with the exit status a shell
 /// expects for it (5.46).
+/// Output that cannot be written for another reason (sent to a file on a
+/// full drive) was still that crash; it is now one plain line and a failure.
 fn quiet_when_output_is_cut_short() {
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let said = info.payload().downcast_ref::<String>().map(String::as_str).or_else(|| info.payload().downcast_ref::<&str>().copied()).unwrap_or("");
-        // "failed printing to stdout: Broken pipe (os error 32)"
-        if said.starts_with("failed printing to std") && said.contains("os error 32") {
-            std::process::exit(141);
+        match output_failure(said) {
+            Some((code, None)) => std::process::exit(code),
+            Some((code, Some(why))) => {
+                use std::io::Write;
+                // Not eprintln!: if this cannot be written either, that is the end of it.
+                let _ = writeln!(std::io::stderr(), "\nWhat this command says could not be written: {why}");
+                std::process::exit(code);
+            }
+            None => usual(info),
         }
-        usual(info);
     }));
+}
+
+/// A crash message that only says the output could not be written: the exit
+/// status to end with, and the reason when there is still someone to tell.
+/// (tests/cli.rs checks the wording against the real thing.)
+fn output_failure(said: &str) -> Option<(i32, Option<&str>)> {
+    // "failed printing to stdout: Broken pipe (os error 32)", and the
+    // same from a terminal window that was closed: "Input/output error
+    // (os error 5)". Backup now lives on after its window is closed, to
+    // unmount and lock the drive; its last words then have no reader.
+    let rest = said.strip_prefix("failed printing to std")?;
+    let why = rest.split_once(": ").map(|(_, why)| why).unwrap_or(said);
+    Some(if said.contains("(os error 32)") || said.contains("(os error 5)") { (141, None) } else { (1, Some(why)) })
 }
 
 fn run(args: &[String]) -> Result<u8> {
@@ -608,6 +628,25 @@ mod command_words {
     }
 
     #[test]
+    fn every_fix_the_health_check_offers_is_one_discovery_fix_knows() {
+        // 'discovery fix NAME' (and the Fix button, which runs it) refuses a
+        // name that is not in health::FIXES. "drive-open" was offered for a
+        // second drive that did not open, and refused every time.
+        let offered = |src: &str| -> Vec<String> { src.split(".with_fix(\"").skip(1).filter_map(|s| s.split('"').next()).map(String::from).collect() };
+        let mut names = offered(include_str!("main.rs"));
+        names.extend(offered(include_str!("../../discovery-core/src/health.rs")));
+        assert!(names.iter().any(|n| n == "drive-open") && names.iter().any(|n| n == "sleep"), "the fixes on offer were not found in the source");
+        for n in &names {
+            assert!(health::fix_about(n).is_some(), "the health check offers 'discovery fix {n}', which discovery fix does not know");
+        }
+        // And each one it knows does something ('_ => 2' is "nothing done").
+        let src = include_str!("main.rs");
+        for (n, _, _) in health::FIXES {
+            assert!(src.contains(&format!("(\"{n}\", ")) || src.contains(&format!("name == \"{n}\"")), "discovery fix {n} is listed but does nothing");
+        }
+    }
+
+    #[test]
     fn tab_completion_knows_every_command() {
         // The ISO build compiles from a copy that holds only the crates and
         // their data, without iso/: there is nothing to compare there (the
@@ -701,7 +740,8 @@ fn library_cmd(args: &[String], rest: &[String]) -> Result<u8> {
 
 fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
     use discovery_core::drives;
-    let tab = std::fs::read_to_string("/etc/fstab").unwrap_or_default();
+    let tab_read = std::fs::read_to_string("/etc/fstab");
+    let tab = tab_read.as_deref().unwrap_or_default().to_string();
     let found = drives::find(&drives::lsblk(), &[]);
     let pick = |name: &str| -> Result<drives::DataDrive> {
         found
@@ -731,6 +771,11 @@ fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         (Some("open"), Some(name)) => {
             let d = pick(name)?;
             as_root(args, || {
+                // A list that could not be read (damaged, or not plain text) is
+                // never written back: it would then hold this one line only.
+                if let Err(e) = &tab_read {
+                    bail!("/etc/fstab could not be read ({e}), so nothing was changed");
+                }
                 // By a line of Discovery's or one the owner wrote: never a second line for one drive.
                 if let Some(at) = drives::opened_at(&tab, &d) {
                     println!("{} already opens at startup ({at}).", d.name);
@@ -1000,6 +1045,15 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
         if State::load(l).staged.is_some() {
             println!("An update is already waiting for a restart.");
             return Ok(0);
+        }
+        // "Go back" was chosen and waits for its restart. An update prepared
+        // now would be made from the version being left, and would start in
+        // place of the one gone back to. After the restart it is made from
+        // that one.
+        if deploy::going_back(l) {
+            util::log("background update skipped: a go back is waiting for a restart");
+            println!("Skipped: the computer goes back to another version at the next restart. It is tried again in a few hours.");
+            return Ok(75);
         }
         // Offline at this moment (just woken from sleep, the Wi-Fi still
         // connecting): like on battery, look again in a few hours instead of
@@ -1737,7 +1791,12 @@ fn backup_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             backup_now(l, false)
         }
         Some("choose") | Some("to") => as_root(args, || backup_choose(l, rest.get(1).map(|s| s.as_str()))),
-        Some("now") => as_root(args, || backup_now(l, true)),
+        Some("now") => {
+            // Ctrl-C stops the copy. This one waits for the one with
+            // administrator rights, which unmounts and locks the drive first.
+            let _stay = (!util::is_root()).then(util::Unstopped::hold);
+            as_root(args, || backup_now(l, true))
+        }
         Some("off") => as_root(args, || {
             match backup::load(l) {
                 Some(c) => {
@@ -2068,6 +2127,13 @@ fn added_packages(l: &Layout) -> Result<Option<Vec<String>>> {
     Ok(Some(explicit_packages()?.into_iter().filter(|p| !base.contains(p.as_str())).collect()))
 }
 
+/// A name from a setup list that may be handed to the package manager. One
+/// that starts with a hyphen is not a package but an option for it
+/// ("--noconfirm", "-dd"), which a list from somewhere else must not carry.
+fn package_name_ok(name: &str) -> bool {
+    !name.starts_with('-') && name.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_.+@".contains(ch))
+}
+
 fn installed_app_ids() -> Vec<String> {
     util::run(&["flatpak", "list", "--system", "--app", "--columns=application"])
         .map(|o| o.out.split_whitespace().map(|s| s.to_string()).collect())
@@ -2088,7 +2154,7 @@ fn added(l: &Layout, rest: &[String]) -> Result<u8> {
                     packages = list.split_whitespace().map(|s| s.to_string()).collect();
                 }
             }
-            if packages.iter().any(|p| !p.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_.+@".contains(ch))) {
+            if !packages.iter().all(|p| package_name_ok(p)) {
                 bail!("that file has a package name that does not look like one; nothing was changed");
             }
             if !app_ids.is_empty() {
@@ -3114,7 +3180,9 @@ fn apps(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                 }
                 let mut add = c.queue(&q.user, &app_ids, &part_ids);
                 add.jobs.retain(|j| !j.id.starts_with("always/"));
-                q.merge(add);
+                // Asked for by name: set up again even if it was set up once
+                // before (an app removed in the app store since).
+                q.merge_again(add);
                 Ok(())
             })?;
             start_setup();
@@ -4653,11 +4721,28 @@ fn yes_no(question: &str) -> Result<bool> {
     Ok(matches!(a.trim(), "y" | "Y" | "yes" | "Yes"))
 }
 
+/// Whether the recovery menu ends when its input does (Ctrl-D), the
+/// `ends`-th time in a row.
+fn recovery_menu_ends(nothing_behind: bool, ends: u32) -> bool {
+    !nothing_behind || ends >= 20
+}
+
 fn recovery_menu(_l: &Layout) -> Result<u8> {
     use std::io::Write;
     let exe = std::env::current_exe()?;
     let me = util::path_str(&exe).to_string();
     let at_startup = !unit_is("is-active", "graphical.target", "active");
+    // Started by the system in place of the sign-in screen, there is nothing
+    // behind this menu: when it ended, the screen stayed dark until the power
+    // button was held. So there Ctrl-C (pressed to stop a step that takes
+    // long) stops that step only, and Ctrl-D or q ask again. Opened by hand,
+    // all three leave it as before.
+    let nothing_behind = at_startup && std::os::unix::process::parent_id() == 1;
+    if nothing_behind {
+        // SAFETY: the handler only stores a number. The steps get Ctrl-C as always.
+        unsafe { libc::signal(libc::SIGINT, note_a_stop as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    }
+    let mut ends = 0;
     loop {
         let r = discovery_core::release::Release::load();
         let version = deploy::booted_id().map(|id| deploy::id_when(&id)).unwrap_or_default();
@@ -4675,8 +4760,15 @@ fn recovery_menu(_l: &Layout) -> Result<u8> {
         std::io::stdout().flush()?;
         let mut a = String::new();
         if std::io::stdin().read_line(&mut a)? == 0 {
-            return Ok(0);
+            // (A keyboard that is really gone ends every read at once: then it does end.)
+            ends += 1;
+            if recovery_menu_ends(nothing_behind, ends) {
+                return Ok(0);
+            }
+            println!();
+            continue;
         }
+        ends = 0;
         println!();
         let step = |argv: &[&str]| {
             if let Err(e) = util::run_tty(argv, &[]) {
@@ -4684,10 +4776,12 @@ fn recovery_menu(_l: &Layout) -> Result<u8> {
             }
         };
         match a.trim() {
-            "1" if at_startup => {
-                util::run_ok(&["systemctl", "--no-block", "isolate", "graphical.target"])?;
-                return Ok(0);
-            }
+            "1" if at_startup => match util::run_ok(&["systemctl", "--no-block", "isolate", "graphical.target"]) {
+                Ok(_) => return Ok(0),
+                // Said here, with the menu still there to pick something else from.
+                Err(e) => println!("The desktop could not be started: {e}"),
+            },
+            "q" if nothing_behind => println!("Type one of the numbers shown."),
             "1" | "q" => return Ok(0),
             "2" => step(&[&me, "back"]),
             "3" => step(&[&me, "undo"]),
@@ -4808,10 +4902,16 @@ fn read_only_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                 Err(e) => eprintln!("DiscoveryOS: could not save an undo copy ({e}). Continuing."),
             }
             let hold = readonly::Unlocked::take();
-            let status = std::process::Command::new(prog).args(args).status();
+            // Ctrl-C stops the command, not this: stopped together with it,
+            // nothing locked the files again until the next health check.
+            let (status, stop) = sitting_out_a_stop(|| std::process::Command::new(prog).args(args).status());
             drop(hold);
             match status {
-                Ok(s) => Ok(s.code().unwrap_or(1).clamp(0, 255) as u8),
+                Ok(s) => Ok(match (s.code(), stop) {
+                    (Some(code), _) => code.clamp(0, 255) as u8,
+                    (None, Some(sig)) => 128 + sig as u8,
+                    (None, None) => 1,
+                }),
                 Err(e) => {
                     eprintln!("{prog}: {e}");
                     Ok(127)
@@ -5018,6 +5118,20 @@ fn upgrade_cmd(rest: &[String]) -> Result<u8> {
                 if !file_wins {
                     return upgrade_online(&l, &pass);
                 }
+                // Only a file signed by DiscoveryOS may stand in for GitHub's
+                // build. Any web page can put a file in Downloads, named like
+                // a newer build: that one is passed over (and never run), and
+                // the signed build from GitHub is installed instead.
+                if !unsigned {
+                    let file = local.clone().unwrap_or_default();
+                    return match upgrade_from_file(&file, &pass, true, Trust::Check) {
+                        Err(e) if e.to_string().starts_with(NOT_SIGNED) => {
+                            println!("Passed over {}: it is not signed by DiscoveryOS, so nothing in it was run.\nInstalling DiscoveryOS {} from GitHub instead.\n", file.display(), l.version);
+                            upgrade_online(&l, &pass)
+                        }
+                        r => r,
+                    };
+                }
             }
             Ok(l) => {
                 let file_newer = local_v.as_ref().map(|v| discovery_core::release::newer(v, &current)).unwrap_or(false);
@@ -5037,6 +5151,9 @@ fn upgrade_cmd(rest: &[String]) -> Result<u8> {
     let file = local.ok_or("no upgrade was found in your Downloads folder (a file named discovery-upgrade-build….tar.gz). Download it first, or give its place: discovery upgrade FILE")?;
     upgrade_from_file(&file, &pass, true, if unsigned { Trust::AskIfUnsigned } else { Trust::Check })
 }
+
+/// The start of the refusal for an upgrade file without a DiscoveryOS signature.
+const NOT_SIGNED: &str = "this upgrade file is not signed by DiscoveryOS";
 
 /// How far an upgrade file is trusted before its upgrade.sh runs (5.84).
 #[derive(Clone, Copy, PartialEq)]
@@ -5080,7 +5197,7 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool, trust: Tr
     }
     let work = PathBuf::from(util::run_ok(&["mktemp", "-d", "/tmp/discovery-upgrade.XXXXXX"])?.trim());
     let mut lists_beside: Vec<PathBuf> = Vec::new();
-    let result = (|| -> Result<u8> {
+    let (result, stop) = sitting_out_a_stop(|| -> Result<u8> {
         util::run_ok(&["tar", "-xf", util::path_str(file), "-C", util::path_str(&work)]).map_err(|_| "the file could not be unpacked. It may be incomplete: download it again")?;
         let script = std::fs::read_dir(&work)?
             .flatten()
@@ -5117,15 +5234,20 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool, trust: Tr
                     }
                 }
                 Err(e) => bail!(
-                    "this upgrade file is not signed by DiscoveryOS, so it was not installed and nothing was changed ({e}). Get the upgrade with discovery upgrade (from GitHub), or put the release's SHA256SUMS and SHA256SUMS.minisig next to the file and try again"
+                    "{NOT_SIGNED}, so it was not installed and nothing was changed ({e}). Get the upgrade with discovery upgrade (from GitHub), or put the release's SHA256SUMS and SHA256SUMS.minisig next to the file and try again"
                 ),
             }
         }
         let mut argv = vec!["bash", util::path_str(&script)];
         argv.extend(pass.iter().map(|s| s.as_str()));
         Ok(child_code(util::run_tty(&argv, &[])?))
-    })();
+    });
     let _ = std::fs::remove_dir_all(&work);
+    // Stopped with Ctrl-C (or its window was closed) before the upgrade was
+    // done: nothing more to say, and the exit status a shell expects for it.
+    if let (Some(sig), false) = (stop, matches!(result, Ok(0))) {
+        return Ok(128 + sig as u8);
+    }
     let code = result?;
     // 10: the person answered "no" (upgrade.sh, build 5.15 on). Nothing was
     // changed and the download is kept for later.
@@ -5144,6 +5266,43 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool, trust: Tr
         }
     }
     Ok(code)
+}
+
+static STOP_ASKED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+extern "C" fn note_a_stop(sig: libc::c_int) {
+    STOP_ASKED.store(sig, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Ctrl-C, or the terminal window closed, while a program this one started
+/// owns the terminal (the upgrade's script, a command run with the system
+/// files unlocked). Both reach that program as well, and it stops by itself.
+/// This one used to stop at the same instant, before it could tidy up: the
+/// unpacked upgrade stayed in /tmp, which is memory, until the next restart,
+/// and the system files stayed unlocked until the next health check. While
+/// `f` runs, the two are only noted here, so whatever follows `f` still
+/// happens. Gives `f`'s answer and which of the two arrived, if any. The
+/// programs `f` starts get them exactly as before.
+fn sitting_out_a_stop<T>(f: impl FnOnce() -> T) -> (T, Option<libc::c_int>) {
+    use std::sync::atomic::Ordering;
+    let sigs = [libc::SIGINT, libc::SIGHUP];
+    STOP_ASKED.store(0, Ordering::SeqCst);
+    // SAFETY: the handler only stores a number, which is safe at any moment.
+    let old = sigs.map(|s| unsafe { libc::signal(s, note_a_stop as extern "C" fn(libc::c_int) as libc::sighandler_t) });
+    for (s, o) in sigs.iter().zip(old) {
+        // One that someone chose to ignore (nohup) stays ignored, for the script too.
+        if o == libc::SIG_IGN {
+            unsafe { libc::signal(*s, libc::SIG_IGN) };
+        }
+    }
+    let answer = f();
+    for (s, o) in sigs.iter().zip(old) {
+        if o != libc::SIG_ERR {
+            unsafe { libc::signal(*s, o) };
+        }
+    }
+    let sig = STOP_ASKED.swap(0, Ordering::SeqCst);
+    (answer, (sig != 0).then_some(sig))
 }
 
 fn newest_download() -> Option<PathBuf> {
@@ -6258,8 +6417,18 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             let Some(f) = rest.get(1).map(|f| f.trim_end_matches('/').to_string()).filter(|f| !f.is_empty() && !f.contains("..")) else {
                 bail!("say which folder, for example: discovery ai {word} Projects");
             };
-            s.folders.retain(|x| x != &f);
-            s.never.retain(|x| x != &f);
+            // "." and the like count from the home folder: all of it, not the
+            // folder the terminal happens to be in.
+            if word != "unshare" && ai::holds_home(&home, &f) {
+                bail!("choose a folder inside your home folder, not all of it. Names count from your home folder, for example: discovery ai {word} Documents/Notes");
+            }
+            // One folder under two spellings (Documents, ~/Documents) is one folder.
+            let same = |x: &String| ai::same_folder(&home, x, &f);
+            let shared_before = s.folders.iter().any(same);
+            if word != "share" {
+                s.folders.retain(|x| !same(x));
+            }
+            s.never.retain(|x| !same(x));
             // A folder inside one that stays shared is still reachable through
             // it, so "unshare" then means "never" (said plainly below).
             let covered = word == "unshare" && ai::covered_by(&s.folders, &home, &f).is_some();
@@ -6268,7 +6437,10 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             }
             match word {
                 "share" => {
-                    s.folders.push(f.clone());
+                    // Already shared: it keeps its place and its read-or-edit choice.
+                    if !shared_before {
+                        s.folders.push(f.clone());
+                    }
                     s.files = true;
                     println!("The assistant may now look in {f}.");
                 }
@@ -6296,9 +6468,23 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 _ => bail!("use: discovery ai edit on|off   (every shared folder)   or   discovery ai edit on|off FOLDER"),
             };
             let before = !s.editable().is_empty();
-            let folder = rest.get(2).map(|f| f.trim_end_matches('/').to_string());
+            let typed = rest.get(2).map(|f| f.trim_end_matches('/'));
+            // Off for a folder inside one it may change files in would change
+            // nothing: it reaches the folder through the one around it.
+            if let (false, Some(f)) = (on, typed) {
+                if let Some(around) = ai::covered_by(&s.editable(), &home, f) {
+                    bail!("{f} is inside {around}, where the assistant may change files. To stop that: discovery ai edit off {around}. To keep it out of {f} altogether: discovery ai never {f}");
+                }
+            }
+            // The folder by the name it was shared under (Documents for ~/Documents).
+            let folder = match typed {
+                Some(f) => match s.folders.iter().find(|x| ai::same_folder(&home, x, f)) {
+                    Some(shared) => Some(shared.clone()),
+                    None => bail!("{f} is not shared with the assistant. Share it first: discovery ai share {f}"),
+                },
+                None => None,
+            };
             match &folder {
-                Some(f) if !s.folders.contains(f) => bail!("{f} is not shared with the assistant. Share it first: discovery ai share {f}"),
                 Some(f) => s.set_edit(f, on),
                 None => s.set_edit_all(on),
             }
@@ -6365,6 +6551,63 @@ mod exit_code_tests {
         assert_eq!(child_code(255), 255);
         assert_eq!(child_code(-1), 1, "ended by a signal");
         assert_eq!(child_code(256), 1);
+    }
+
+    #[test]
+    fn the_recovery_menu_at_startup_stays_when_ctrl_d_is_pressed() {
+        assert!(recovery_menu_ends(false, 1), "opened by hand: Ctrl-D leaves it");
+        assert!(!recovery_menu_ends(true, 1), "in place of the sign-in screen there is nothing behind it");
+        assert!(!recovery_menu_ends(true, 19));
+        assert!(recovery_menu_ends(true, 20), "a keyboard that is gone: it must not ask for ever");
+    }
+
+    #[test]
+    fn a_setup_list_carries_package_names_only() {
+        for name in ["firefox", "gtk4", "libc++", "python-pip", "qt6-base", "r8168-dkms", "xorg-server", "lib32-mesa", "foo_bar", "a.b@c"] {
+            assert!(package_name_ok(name), "{name}");
+        }
+        // Options for the package manager, a path, a shell word.
+        for name in ["--noconfirm", "-dd", "--config", "-", "../x", "a/b", "a;b", "$(x)", "a b"] {
+            assert!(!package_name_ok(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn output_that_cannot_be_written_is_not_a_crash() {
+        assert_eq!(output_failure("failed printing to stdout: Broken pipe (os error 32)"), Some((141, None)));
+        assert_eq!(output_failure("failed printing to stderr: Broken pipe (os error 32)"), Some((141, None)));
+        assert_eq!(output_failure("failed printing to stdout: No space left on device (os error 28)"), Some((1, Some("No space left on device (os error 28)"))));
+        // A real mistake in the program is still reported as one.
+        assert_eq!(output_failure("called `Option::unwrap()` on a `None` value"), None);
+        assert_eq!(output_failure("index out of bounds: the len is 32 but the index is 32"), None);
+    }
+
+    #[test]
+    fn a_stop_while_the_upgrade_script_runs_is_sat_out_and_remembered() {
+        assert_eq!(sitting_out_a_stop(|| 7), (7, None), "nothing arrived");
+        for sig in [libc::SIGINT, libc::SIGHUP] {
+            // Whoever started the tests may have chosen to ignore it (nohup,
+            // a background job): then it stays ignored and nothing is noted.
+            let ignored = unsafe {
+                let was = libc::signal(sig, libc::SIG_DFL);
+                libc::signal(sig, was);
+                was == libc::SIG_IGN
+            };
+            let (answer, stop) = sitting_out_a_stop(|| {
+                unsafe { libc::raise(sig) };
+                "still here"
+            });
+            assert_eq!(answer, "still here");
+            assert_eq!(stop, (!ignored).then_some(sig));
+            // And afterwards it is handled as it was before.
+            let now = unsafe {
+                let now = libc::signal(sig, libc::SIG_DFL);
+                libc::signal(sig, now);
+                now
+            };
+            assert_eq!(now == libc::SIG_IGN, ignored);
+            assert_ne!(now, note_a_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        }
     }
 
     #[test]

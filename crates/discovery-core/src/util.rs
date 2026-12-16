@@ -472,17 +472,41 @@ fn drop_stale_tmp(dir: &Path, path: &Path, proc: &Path) {
 pub fn copy_flush_rename(src: &Path, dst: &Path) -> Result<()> {
     let dir = dst.parent().ok_or_else(|| Error("no parent".into()))?;
     fs::create_dir_all(dir)?;
-    let tmp = dir.join("discovery.tmp");
+    // A name of this program's own. With one shared name ("discovery.tmp"),
+    // an update placing its image at the very moment a startup image
+    // rebuilt by a package change was being placed (two programs, the same
+    // folder) each removed and renamed the other's half-written copy: the
+    // running version's startup entry could end up holding the other
+    // version's image, and the computer would not start from it.
+    let tmp = dir.join(startup_tmp_name(std::process::id()));
     let _ = fs::remove_file(&tmp);
-    {
+    let res = (|| -> Result<()> {
         let mut input = File::open(src).ctx(format!("cannot read {}", src.display()))?;
         let mut out = File::create(&tmp).ctx(format!("cannot write {}", tmp.display()))?;
         io::copy(&mut input, &mut out).ctx("copy failed (is the boot partition full?)")?;
         out.sync_all()?;
+        drop(out);
+        fs::rename(&tmp, dst)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        // A copy that did not fit must not keep the room it took.
+        let _ = fs::remove_file(&tmp);
     }
-    fs::rename(&tmp, dst)?;
     sync_dir(dir);
-    Ok(())
+    res
+}
+
+/// The name `copy_flush_rename` writes under before the file has its own.
+pub fn startup_tmp_name(pid: u32) -> String {
+    format!("discovery-{pid}.tmp")
+}
+
+/// True for a temporary name of `copy_flush_rename`, this build's or an
+/// earlier one's ("discovery.tmp").
+pub fn is_startup_tmp_name(name: &str) -> bool {
+    name == "discovery.tmp"
+        || name.strip_prefix("discovery-").and_then(|r| r.strip_suffix(".tmp")).is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
 }
 
 pub fn sync_dir(dir: &Path) {
@@ -739,6 +763,46 @@ impl Lock {
     }
 }
 
+/// While one of these is held, Ctrl-C and a closed terminal window stop the
+/// programs this one has started (a long copy), not this one itself: it
+/// lives on to finish what must not be left half-done, such as unmounting a
+/// drive and locking it again. Programs started meanwhile are stopped by
+/// Ctrl-C as always (a handler is not handed on to them).
+pub struct Unstopped {
+    before: [libc::sighandler_t; 2],
+}
+
+const STOPS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGHUP];
+
+impl Unstopped {
+    pub fn hold() -> Unstopped {
+        extern "C" fn carry_on(_: libc::c_int) {}
+        let mut before = [libc::SIG_DFL; 2];
+        for (n, sig) in STOPS.iter().enumerate() {
+            // SAFETY: a handler that does nothing is safe whenever it runs.
+            before[n] = unsafe { libc::signal(*sig, carry_on as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+            // Told to pay no heed already (nohup): that stays, for the
+            // programs started from here too.
+            if before[n] == libc::SIG_IGN {
+                // SAFETY: puts back what was there a moment ago.
+                unsafe { libc::signal(*sig, libc::SIG_IGN) };
+            }
+        }
+        Unstopped { before }
+    }
+}
+
+impl Drop for Unstopped {
+    fn drop(&mut self) {
+        for (n, sig) in STOPS.iter().enumerate() {
+            if self.before[n] != libc::SIG_ERR {
+                // SAFETY: puts back what was there before `hold`.
+                unsafe { libc::signal(*sig, self.before[n]) };
+            }
+        }
+    }
+}
+
 /// True when some program holds the lock on this lock file right now. Only
 /// looks (in the kernel's list of locks); it never takes the lock itself, so
 /// asking can't get in the way of a task that is just starting.
@@ -790,6 +854,32 @@ pub(crate) mod tests {
         assert!(!log.exists(), "a big one makes way for a new one");
         assert_eq!(fs::read(&before).unwrap(), vec![b'b'; 101], "and is kept, in place of the one before");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_startup_image_copy_uses_a_name_of_its_own_and_leaves_nothing_behind() {
+        let d = std::env::temp_dir().join(format!("discovery-ukicopy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("esp")).unwrap();
+        let (src, esp) = (d.join("image"), d.join("esp"));
+        fs::write(&src, b"startup image").unwrap();
+        // Two programs copying at once never share a temporary name.
+        assert_ne!(startup_tmp_name(100), startup_tmp_name(101));
+        assert!(is_startup_tmp_name(&startup_tmp_name(100)) && is_startup_tmp_name("discovery.tmp"));
+        assert!(!is_startup_tmp_name("discovery-20261101.090000.efi") && !is_startup_tmp_name("discovery-.tmp") && !is_startup_tmp_name("discovery-x.tmp"));
+        // Another program's copy in progress is left alone.
+        let theirs = esp.join(startup_tmp_name(std::process::id() + 1));
+        fs::write(&theirs, b"half of another image").unwrap();
+        copy_flush_rename(&src, &esp.join("a.efi")).unwrap();
+        assert_eq!(fs::read(esp.join("a.efi")).unwrap(), b"startup image");
+        assert_eq!(fs::read(&theirs).unwrap(), b"half of another image");
+        // A copy that cannot be put in place (here: a folder is in the way) is removed.
+        fs::create_dir_all(esp.join("b.efi/inner")).unwrap();
+        assert!(copy_flush_rename(&src, &esp.join("b.efi")).is_err());
+        let mut left: Vec<String> = fs::read_dir(&esp).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, vec!["a.efi".to_string(), "b.efi".to_string(), startup_tmp_name(std::process::id() + 1)]);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -846,6 +936,34 @@ pub(crate) mod tests {
             }
             yes
         })
+    }
+
+    #[test]
+    fn ctrl_c_is_outlived_only_while_asked() {
+        use std::os::unix::process::ExitStatusExt as _;
+        // SAFETY: only reads what Ctrl-C does now, and puts it straight back.
+        let now = || unsafe {
+            let h = libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGINT, h);
+            h
+        };
+        let usual = now();
+        {
+            let _stay = Unstopped::hold();
+            if usual != libc::SIG_IGN {
+                assert_ne!(now(), usual);
+                // SAFETY: sends this program the signals Ctrl-C and a closed window send.
+                unsafe {
+                    libc::raise(libc::SIGINT);
+                    libc::raise(libc::SIGHUP);
+                    libc::raise(libc::SIGINT); // a second Ctrl-C, from someone in a hurry
+                }
+                // Still here. A program started meanwhile is stopped as always.
+                let st = Command::new("sh").args(["-c", "kill -INT $$; sleep 5"]).status().unwrap();
+                assert_eq!(st.signal(), Some(libc::SIGINT), "{st:?}");
+            }
+        }
+        assert_eq!(now(), usual, "and afterwards everything is as it was");
     }
 
     #[test]

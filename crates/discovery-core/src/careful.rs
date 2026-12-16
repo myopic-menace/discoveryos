@@ -127,6 +127,15 @@ fn base(cmd: &str) -> &str {
     cmd.rsplit('/').next().unwrap_or(cmd)
 }
 
+/// In a word of one-letter options ("-vt", "-tDIR", "-Eu"), the first letter
+/// that takes a value, and whether that value is the next word (true) or
+/// the rest of this one.
+fn short_value(word: &str, takes: &[char]) -> Option<(char, bool)> {
+    let s = word.strip_prefix('-').filter(|s| !s.starts_with('-'))?;
+    let (at, c) = s.char_indices().find(|(_, c)| takes.contains(c))?;
+    Some((c, at + c.len_utf8() == s.len()))
+}
+
 /// Take away what stands in front of the real command: sudo and its options,
 /// env and its assignments, nice, time and the like.
 pub fn unwrap_command(argv: &[String]) -> &[String] {
@@ -145,13 +154,15 @@ pub fn unwrap_command(argv: &[String]) -> &[String] {
         };
         // `env A=1 cmd`, and sudo's own `sudo A=1 cmd`.
         let is_env = matches!(base(first), "env" | "sudo");
+        // The one-letter ones, for when they are written together: `sudo -Eu root`.
+        let letters: Vec<char> = takes_value.iter().filter(|t| t.len() == 2).filter_map(|t| t.chars().nth(1)).collect();
         a = &a[1..];
         while let Some(w) = a.first() {
             if w == "--" {
                 a = &a[1..];
                 break;
             }
-            if takes_value.contains(&w.as_str()) {
+            if takes_value.contains(&w.as_str()) || matches!(short_value(w, &letters), Some((_, true))) {
                 a = &a[a.len().min(2)..];
             } else if w.starts_with('-') || (is_env && w.contains('=')) {
                 a = &a[1..];
@@ -299,17 +310,29 @@ fn check_one(argv: &[String], s: &Scene) -> Option<String> {
         "mv" => {
             // `mv -t FOLDER things`: the folder comes first and everything
             // else is moved; -S takes a word that is not a file either.
+            // Both also come written together with other letters (`-vt
+            // FOLDER`, `-tFOLDER`) and with their long names cut short
+            // (`--target=FOLDER`), as mv itself reads them.
             let (mut plain, mut all_moved, mut skip) = (Vec::new(), false, false);
             for a in args {
                 if std::mem::take(&mut skip) {
                     continue;
                 }
-                match a.as_str() {
-                    "-t" | "--target-directory" => (all_moved, skip) = (true, true),
-                    "-S" | "--suffix" => skip = true,
-                    _ if a.starts_with("--target-directory=") || (a.starts_with("-t") && !a.starts_with("--") && a.len() > 2) => all_moved = true,
-                    _ if a.starts_with('-') => {}
-                    _ => plain.push(tidy(a, s.cwd)),
+                if let Some(long) = a.strip_prefix("--") {
+                    let (name, apart) = long.split_once('=').map_or((long, true), |(n, _)| (n, false));
+                    if !name.is_empty() && "target-directory".starts_with(name) {
+                        (all_moved, skip) = (true, apart);
+                    } else if name.len() > 1 && "suffix".starts_with(name) {
+                        skip = apart;
+                    }
+                } else if a.starts_with('-') {
+                    match short_value(a, &['t', 'S']) {
+                        Some(('t', apart)) => (all_moved, skip) = (true, apart),
+                        Some((_, apart)) => skip = apart,
+                        None => {}
+                    }
+                } else {
+                    plain.push(tidy(a, s.cwd));
                 }
             }
             let moved = if all_moved { plain.len() } else { plain.len().saturating_sub(1) };
@@ -528,5 +551,51 @@ mod tests {
         for line in ["sudo parted /dev/sda unit GB print free", "sudo parted /dev/sda p", "sudo parted /dev/sda print 2", "sudo mv -t /etc my.conf", "mv -S .old a /etc", "mv a b"] {
             assert!(v(line).is_none(), "{line}");
         }
+    }
+
+    /// One-letter options written together, and long names cut short, are
+    /// read as the commands themselves read them.
+    #[test]
+    fn options_written_together_are_read_right() {
+        assert_eq!(short_value("-vt", &['t', 'S']), Some(('t', true)));
+        assert_eq!(short_value("-t/tmp", &['t', 'S']), Some(('t', false)));
+        assert_eq!(short_value("-bS.old", &['t', 'S']), Some(('S', false)));
+        assert_eq!(short_value("-v", &['t', 'S']), None);
+        assert_eq!(short_value("-", &['t', 'S']), None);
+        assert_eq!(short_value("--target-directory", &['t', 'S']), None);
+        for line in [
+            "mv -vt /tmp /etc",
+            "sudo mv -fvt /tmp /usr /opt/x",
+            "mv -t/tmp /etc",
+            "mv -vt/tmp /etc",
+            "sudo mv --target=/tmp /usr",
+            "sudo mv --target /tmp /usr",
+            "mv -vS .old /etc /tmp/etc",
+            "mv -bS.old /etc /tmp/etc",
+            "mv --suff .old /etc /tmp/etc",
+            "sudo -Eu root rm -rf /usr",
+            "sudo -Hu root -- rm -rf /usr",
+            "sudo -u root rm -rf /usr",
+            "env -iu LANG rm -rf /usr",
+        ] {
+            assert!(v(line).is_some(), "should stop: {line}");
+        }
+        for line in [
+            "sudo mv -vt /etc my.conf",
+            "sudo mv -vt /etc my.conf other.conf",
+            "sudo mv --target=/etc my.conf",
+            "mv -vS .old a /etc",
+            "mv -bS.old a /etc",
+            "mv --suffix=.old a /etc",
+            "mv -v a /etc",
+            "sudo -Eu root rm -rf Downloads/old",
+            "sudo -Eu root mv Downloads/a.zip /etc",
+        ] {
+            assert_eq!(v(line), None, "should run: {line}");
+        }
+        let a: Vec<String> = "sudo -Eu root nice -n5 rm -rf /usr".split(' ').map(|s| s.to_string()).collect();
+        assert_eq!(unwrap_command(&a)[0], "rm");
+        let b: Vec<String> = "sudo -uroot rm -rf /usr".split(' ').map(|s| s.to_string()).collect();
+        assert_eq!(unwrap_command(&b)[0], "rm", "a value written onto its letter takes no second word");
     }
 }

@@ -62,6 +62,7 @@ if ! grep -q '\[\[ -f /usr/lib/discovery/initrd/unlock-pick \]\]' iso/airootfs/u
     || ! grep -q 'chmod 755 .*BUILDROOT/usr/lib/discovery/initrd/unlock-pick' iso/airootfs/usr/lib/initcpio/install/discovery; then
     echo "  the unlock design picker would be left out of the startup image after an upgrade"; exit 1
 fi
+command -v visudo >/dev/null || echo "  visudo not installed, sudo's own reading of its files skipped"
 echo "  ok"
 echo "== service lists agree"
 for u in $(grep '^enable ' iso/airootfs/usr/lib/systemd/system-preset/50-discovery.preset | awk '{print $2}'); do
@@ -83,6 +84,8 @@ if command -v shellcheck >/dev/null; then
 else
     echo "  shellcheck not installed, skipped"
 fi
+echo "== the ISO build takes the ISO it made"
+bash tests/iso-pick.sh | tail -1
 echo "== defaults script"
 bash tests/defaults.sh | tail -1
 echo "== dev boxes"

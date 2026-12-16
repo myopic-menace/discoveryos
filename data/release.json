@@ -1,6 +1,23 @@
 {
-  "version": "5.109",
+  "version": "5.110",
   "history": [
+    {
+      "version": "5.110",
+      "date": "2026-12-16",
+      "changes": [
+        "discovery upgrade and Ground Control's Upgrade now pass over a file in Downloads that is named like a newer build but carries no DiscoveryOS signature, and install the signed build from GitHub instead. Nothing in such a file is ever run",
+        "Updates are safer around restarts and power cuts: two programs placing a startup image at the same moment can no longer swap each other's files, \"go back\" can no longer be undone by the weekly update before the restart, and a full drive no longer stops old versions from being cleared to make room",
+        "With Secure Boot keys, a signed startup image is on the drive before it is put in place, so a power cut right after an update can't leave an unsigned one",
+        "Backups: Ctrl-C or closing the window stops the copy but still unmounts and locks the drive; a backup left open by one that was stopped is closed by the next; file history keeps the snapshot a long backup is copying from; folders left out with [ ] or ? in their names are left out exactly",
+        "The mistake guard reads mv and sudo options written together (mv -vt, sudo -Eu) the way the commands do",
+        "Power Saver no longer stays on after a quick unplug and plug, or when the drive is full. discovery drives open never rewrites a list of drives it could not read, and a monthly drive check that was cut short carries on the next day",
+        "discovery command: Ctrl-C during an upgrade or a command run with the system files unlocked tidies up at once; the recovery menu can't be closed by accident when it stands in for the sign-in screen; discovery ai share, unshare, never and edit understand folder names however they are typed; output to a full drive is one plain line instead of a crash",
+        "Android: switching store bundles can no longer leave the old store behind or fail offline, microG picked later is really installed, and an app removed and added again is set up again",
+        "Mouse buttons keep your own Solaar rules for other keys, and a mouse paired a moment ago over Bluetooth no longer gets an empty id written into its settings",
+        "AppArmor watch-only copies, the Fix button for a second drive that did not open, and a clearer message for a mistyped drive password",
+        "Building the ISO takes the ISO it just made, never an older one with a later date"
+      ]
+    },
     {
       "version": "5.109",
       "date": "2026-12-16",
