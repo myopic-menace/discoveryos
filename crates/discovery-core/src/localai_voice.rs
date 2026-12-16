@@ -461,7 +461,12 @@ pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_afte
     let started = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         if one_turn && !turns.talking() && started.elapsed() > Duration::from_secs(15) && !stop.load(Ordering::Relaxed) {
-            on(Heard::Failed("I didn't hear anything. Is the right microphone picked in Settings › Sound, and turned up?".into()));
+            // Say what is wrong when the sound settings show it (5.108).
+            let why = crate::mic::state().and_then(|st| st.problem()).map(|p| p.say());
+            on(Heard::Failed(match why {
+                Some(w) => format!("I didn't hear anything. {w} Ground Control › Settings › Microphone can test it and put it right."),
+                None => "I didn't hear anything. Ground Control › Settings › Microphone tests the microphone and shows how loud it hears you.".into(),
+            }));
             break;
         }
         match out.read(&mut buf[filled..]) {
@@ -481,7 +486,7 @@ pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_afte
                 // Stopped on purpose: a newer listener may own the screen now.
                 if !stop.load(Ordering::Relaxed) {
                     on(Heard::Failed(if started.elapsed() < Duration::from_secs(2) {
-                        "The microphone couldn't be opened. Is one plugged in, and allowed in Settings \u{203a} Sound?".into()
+                        "The microphone couldn't be opened. Is one plugged in? Ground Control \u{203a} Settings \u{203a} Microphone shows which one apps hear.".into()
                     } else {
                         "The microphone stopped sending sound. Try it again.".into()
                     }));

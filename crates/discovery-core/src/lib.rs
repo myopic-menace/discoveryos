@@ -23,6 +23,7 @@ pub mod hwreport;
 pub mod icons;
 pub mod keyboard;
 pub mod look;
+pub mod mic;
 pub mod mouse;
 pub mod names;
 pub mod news;
@@ -135,6 +136,7 @@ Extras:
   discovery ai edit on|off FOLDER   The same for one shared folder
   discovery ai models FOLDER     Keep downloaded models in another folder
   discovery dictate              Start or stop dictation (the Dictation extra; also Super + H)
+  discovery mic                  Which microphone apps hear, what's wrong with it, and a 5-second test
   discovery permissions          What App Store apps may use: internet, camera, microphone, files
   discovery permissions APP camera off   Change one (allow or deny; files deny = only files you pick)
   discovery android              Folders Android (Waydroid) can see

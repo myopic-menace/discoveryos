@@ -220,6 +220,7 @@ fn run(args: &[String]) -> Result<u8> {
         "bug" => bug_cmd(rest),
         "report" | "hardware" => report_cmd(rest),
         "dictate" => dictate(),
+        "mic" | "microphone" => mic_cmd(rest),
         "mouse" => mouse_cmd(args, rest),
         "icons" => {
             use discovery_core::icons;
@@ -538,7 +539,7 @@ const COMMANDS: &[&str] = &[
     "status", "update", "back", "undo", "history", "restore", "apps", "backup", "space", "doctor", "fix", "upgrade", "recovery", "failed-update", "read-only", "apparmor", "boxes",
     "hotspot-updates", "weekly-updates", "pin", "unpin", "cleanup", "added", "reset", "firmware", "secureboot", "pin-unlock", "fingerprint", "sign-in-once", "scheduler", "power-saver",
     "adaptive-refresh", "unlock-screen", "icons", "zen-menu", "ask", "bug", "ai", "dictate", "android", "mouse", "windows", "power", "deck-steam", "drives", "permissions", "about", "changelog",
-    "version", "help", "animations", "sky", "orbit", "moon", "library", "report",
+    "version", "help", "animations", "sky", "orbit", "moon", "library", "report", "mic",
 ];
 
 /// How many single-letter changes turn one word into the other.
@@ -5653,6 +5654,76 @@ fn bug_cmd(rest: &[String]) -> Result<u8> {
 }
 
 /// `discovery dictate`: start or stop dictation (Super + H, or a mouse button).
+/// `discovery mic` (5.108): which microphone apps hear, anything wrong
+/// with it, and a five-second listen with a level meter.
+fn mic_cmd(rest: &[String]) -> Result<u8> {
+    use discovery_core::mic;
+    let Some(st) = mic::state() else {
+        println!("The sound server isn't answering, so no microphone can be read. Signing out and in again restarts it.");
+        return Ok(1);
+    };
+    match rest.first().map(|s| s.as_str()) {
+        Some("use") => {
+            let pick = rest.get(1).and_then(|n| n.parse::<usize>().ok()).and_then(|n| st.mics.get(n.wrapping_sub(1)));
+            let Some(m) = pick else { bail!("Say which one by its number from 'discovery mic', e.g. discovery mic use 2") };
+            mic::use_mic(&m.name)?;
+            println!("Apps now hear {}.", m.description);
+            return Ok(0);
+        }
+        Some("fix") => {
+            let Some(p) = st.problem() else {
+                println!("Nothing looks wrong with the microphone settings.");
+                return Ok(0);
+            };
+            if !p.fixable() {
+                println!("{}", p.say());
+                return Ok(1);
+            }
+            mic::fix(&st, &p)?;
+            println!("Fixed: {}", p.say());
+            return Ok(0);
+        }
+        Some(other) if other != "test" => bail!("'{other}' is not a choice here. Use: discovery mic, discovery mic fix, or discovery mic use NUMBER"),
+        _ => {}
+    }
+    println!("Microphones:");
+    for (i, m) in st.mics.iter().enumerate() {
+        let mark = if m.name == st.default { "*" } else { " " };
+        let how = if m.muted { "muted".to_string() } else { format!("{}%", m.volume) };
+        let plug = if m.unplugged { ", nothing plugged in" } else { "" };
+        println!(" {mark}{}. {} ({how}{plug})", i + 1, m.description);
+    }
+    if st.current().is_none() {
+        println!("  Apps record from: {}", if st.default.is_empty() { "nothing" } else { &st.default });
+    }
+    if let Some(p) = st.problem() {
+        println!("\n{}", p.say());
+        if p.fixable() {
+            println!("'discovery mic fix' puts that right.");
+        }
+        if matches!(p, mic::Problem::NoMic) {
+            return Ok(1);
+        }
+    }
+    println!("\nListening for 5 seconds. Say something...");
+    let tty = flair::is_tty(1);
+    let h = mic::listen(5, &mut |l| {
+        if tty {
+            let n = (l * 40.0).round() as usize;
+            print!("\r  [{}{}]", "#".repeat(n), " ".repeat(40 - n.min(40)));
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+        }
+    });
+    if tty {
+        println!();
+    }
+    println!("{}", h.say());
+    if st.mics.len() > 1 && h != mic::Heard::Fine {
+        println!("Try another with: discovery mic use NUMBER (the * marks the one in use)");
+    }
+    Ok(if h == mic::Heard::Fine { 0 } else { 1 })
+}
+
 fn dictate() -> Result<u8> {
     let handy = Path::new("/usr/local/bin/handy");
     if !handy.exists() {
