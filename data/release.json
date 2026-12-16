@@ -1,6 +1,14 @@
 {
-  "version": "5.108",
+  "version": "5.109",
   "history": [
+    {
+      "version": "5.109",
+      "date": "2026-12-16",
+      "changes": [
+        "The microphone Test in Ground Control › Settings › Microphone listens to every microphone at once, with a level bar for each, and says which ones hear you. Any of them can be made the one every app and website uses with Use this one, and it stays that way after a restart or replugging a webcam",
+        "When the microphone apps use barely hears you but another one hears you clearly (a webcam's microphone next to a working built-in one, say), the test says so and offers to switch. discovery mic does the same in the terminal"
+      ]
+    },
     {
       "version": "5.108",
       "date": "2026-12-16",
