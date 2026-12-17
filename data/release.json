@@ -1,6 +1,15 @@
 {
-  "version": "5.110",
+  "version": "5.111",
   "history": [
+    {
+      "version": "5.111",
+      "date": "2026-12-17",
+      "changes": [
+        "Brave and other apps that keep passwords no longer ask to create a new keyring every time they open: signing in now opens your login keyring with the password you type, so saved passwords stay encrypted and open by themselves",
+        "With \"type your password only once\", the keyring opens with the password that unlocked the drive. Changing your password with passwd changes the keyring's too",
+        "discovery keyring says whether this is set up; discovery keyring reset starts a new keyring that opens with your password, keeping the old one aside"
+      ]
+    },
     {
       "version": "5.110",
       "date": "2026-12-16",
