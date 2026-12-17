@@ -6,6 +6,10 @@ Target = filesystem
 Target = pacman
 Target = pacman-mirrorlist
 Target = bash
+Target = greetd
+Target = cosmic-greeter
+Target = util-linux
+Target = shadow
 
 [Action]
 Description = Applying DiscoveryOS defaults...

@@ -116,4 +116,16 @@ run
 check "Open WebUI and its folder helper no longer start by themselves; the library helper still does" '[ ! -e "$W/discovery-ai-webui.service" ] && [ ! -L "$W/discovery-ai-files.service" ] && [ -L "$W/discovery-ai-library.service" ]'
 check "a force-quit Open WebUI stays stopped" 'grep -qx "RestartPreventExitStatus=SIGKILL" iso/airootfs/usr/lib/systemd/user/discovery-ai-webui.service'
 check "Ollama gives way to the desktop and the network" 'grep -qx "Nice=5" iso/airootfs/usr/lib/systemd/system/ollama.service.d/discovery-share.conf'
+# The login keyring opens at sign-in (5.111): Arch's rule files get the lines once.
+P="$T/etc/pam.d"; mkdir -p "$P"
+printf '#%%PAM-1.0\n\nauth       required     pam_securetty.so\nauth       requisite    pam_nologin.so\nauth       include      system-local-login\naccount    include      system-local-login\nsession    include      system-local-login\n' > "$P/greetd"
+printf '#%%PAM-1.0\n#password optional pam_gnome_keyring.so\npassword include system-auth\n' > "$P/passwd"
+printf 'auth include system-local-login\nauth optional pam_gnome_keyring.so\naccount include system-local-login\nsession include system-local-login\n' > "$P/cosmic-greeter"
+cp "$P/greetd" "$T/greetd.before"
+run; run
+check "signing in opens the keyring: after the last auth rule and the last session rule, once" '[ "$(grep -c pam_gnome_keyring "$P/greetd")" = 2 ] && [ "$(sed -n 6p "$P/greetd" | tr -s " ")" = "auth optional pam_gnome_keyring.so # discovery-keyring" ] && tail -1 "$P/greetd" | grep -q "^session .*pam_gnome_keyring.so auto_start  # discovery-keyring$" && diff <(grep -v discovery-keyring "$P/greetd") "$T/greetd.before" >/dev/null'
+check "changing the password changes the keyring's too" 'tail -1 "$P/passwd" | grep -q "^password .*optional .*pam_gnome_keyring.so  # discovery-keyring$"'
+check "a file that already opens the keyring keeps its own rule; only the missing kind is added" '[ "$(grep -c "^auth.*pam_gnome_keyring" "$P/cosmic-greeter")" = 1 ] && ! grep -q "^auth.*discovery-keyring" "$P/cosmic-greeter" && grep -q "^session .*auto_start  # discovery-keyring" "$P/cosmic-greeter"'
+check "a missing rule file is not made" '[ ! -e "$P/login" ]'
+check "signing in once opens it with the drive's password, never stopping the sign-in" 'grep -q "^session   optional  pam_exec.so quiet /usr/bin/discovery keyring sign-in-once$" iso/airootfs/etc/pam.d/discovery-sign-in-once && grep -qx "etc/pam.d/discovery-sign-in-once" tools/upgrade-etc.txt && grep -qx gnome-keyring iso/packages.x86_64'
 echo; echo "All $pass checks passed."

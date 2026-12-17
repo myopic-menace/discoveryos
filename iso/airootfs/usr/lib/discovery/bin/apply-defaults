@@ -191,4 +191,26 @@ fi
 for u in discovery-ai-webui.service discovery-ai-files.service; do
     rm -f "$R/etc/systemd/user/default.target.wants/$u"
 done
+# The login keyring opens with the password typed at sign-in (5.111), so
+# apps that keep passwords (Brave, Chrome, Element, Zoom) find it open and
+# no longer ask to create a new keyring each time they start. The keyring
+# keeps the account's password, so what is saved in it stays encrypted, and
+# changing the password with passwd changes the keyring's too. A line goes
+# in only where none is yet (Arch's own files usually have none), after the
+# last rule of its kind, and is marked so it can be found again.
+keyring_line() { # FILE KIND LINE
+    local f="$R/etc/pam.d/$1"
+    [ -f "$f" ] && [ ! -L "$f" ] || return 0
+    awk -v kind="$2" '{ t = $1; sub(/^-/, "", t) } $1 !~ /^#/ && t == kind && $0 ~ /pam_gnome_keyring/ { found = 1 } END { exit !found }' "$f" && return 0
+    awk -v kind="$2" -v line="$3  # discovery-keyring" '
+        { lines[NR] = $0; t = $1; sub(/^-/, "", t); if (t == kind) last = NR }
+        END { for (i = 1; i <= NR; i++) { print lines[i]; if (i == last) print line } if (!last) print line }
+    ' "$f" > "$f.discovery-new" && cat "$f.discovery-new" > "$f"
+    rm -f "$f.discovery-new"
+}
+for svc in cosmic-greeter greetd login; do
+    keyring_line "$svc" auth "auth       optional     pam_gnome_keyring.so"
+    keyring_line "$svc" session "session    optional     pam_gnome_keyring.so auto_start"
+done
+keyring_line passwd password "password   optional     pam_gnome_keyring.so"
 exit 0

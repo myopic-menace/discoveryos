@@ -8,3 +8,7 @@ account   include   greetd
 password  include   greetd
 session   required  pam_env.so conffile=/usr/share/discovery/pam/sign-in-once.env readenv=0 user_readenv=0
 session   include   greetd
+# No password is typed here, so the login keyring is opened with the one that
+# unlocked the drive moments ago (the same password when installed). Never
+# stops the sign-in; nothing happens when the drive opened without one.
+session   optional  pam_exec.so quiet /usr/bin/discovery keyring sign-in-once

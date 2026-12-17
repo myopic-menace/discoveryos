@@ -241,6 +241,7 @@ fn run(args: &[String]) -> Result<u8> {
         "report" | "hardware" => report_cmd(rest),
         "dictate" => dictate(),
         "mic" | "microphone" => mic_cmd(rest),
+        "keyring" => keyring_cmd(rest),
         "mouse" => mouse_cmd(args, rest),
         "icons" => {
             use discovery_core::icons;
@@ -559,7 +560,7 @@ const COMMANDS: &[&str] = &[
     "status", "update", "back", "undo", "history", "restore", "apps", "backup", "space", "doctor", "fix", "upgrade", "recovery", "failed-update", "read-only", "apparmor", "boxes",
     "hotspot-updates", "weekly-updates", "pin", "unpin", "cleanup", "added", "reset", "firmware", "secureboot", "pin-unlock", "fingerprint", "sign-in-once", "scheduler", "power-saver",
     "adaptive-refresh", "unlock-screen", "icons", "zen-menu", "ask", "bug", "ai", "dictate", "android", "mouse", "windows", "power", "deck-steam", "drives", "permissions", "about", "changelog",
-    "version", "help", "animations", "sky", "orbit", "moon", "library", "report", "mic",
+    "version", "help", "animations", "sky", "orbit", "moon", "library", "report", "mic", "keyring",
 ];
 
 /// How many single-letter changes turn one word into the other.
@@ -5815,6 +5816,114 @@ fn bug_cmd(rest: &[String]) -> Result<u8> {
 /// `discovery dictate`: start or stop dictation (Super + H, or a mouse button).
 /// `discovery mic` (5.108): which microphone apps hear, anything wrong
 /// with it, and a five-second listen with a level meter.
+/// The login keyring, where Brave and other apps keep the key to their saved
+/// passwords (5.111). It opens with the password typed at sign-in.
+fn keyring_cmd(rest: &[String]) -> Result<u8> {
+    use discovery_core::keyring;
+    match rest.first().map(|s| s.as_str()) {
+        // Run by the sign-in rules when signing in once (etc/pam.d/discovery-sign-in-once).
+        Some("sign-in-once") => {
+            keyring_sign_in_once();
+            Ok(0)
+        }
+        // The same, inside: as the person, the password on standard input.
+        Some("unlock-from-stdin") => {
+            let mut pw = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut pw)?;
+            let run = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() })));
+            let r = keyring::unlock(&run.join("keyring/control"), &pw, Duration::from_secs(8));
+            keyring::wipe(&mut pw);
+            Ok(match r? {
+                keyring::RESULT_OK => 0,
+                keyring::RESULT_DENIED => 2,
+                _ => 1,
+            })
+        }
+        Some("reset") => {
+            if util::is_root() {
+                bail!("Run this as yourself, not with sudo: it resets your own keyring");
+            }
+            let dir = keyring::folder(&home_dir()?);
+            if !dir.exists() {
+                println!("You have no keyring yet. The next time you sign in with your password, one is made that opens with it.");
+                return Ok(0);
+            }
+            let aside = dir.with_file_name(format!("keyrings.before-reset-{}", util::fmt_time(util::now_unix(), "%Y%m%d-%H%M%S", true)));
+            std::fs::rename(&dir, &aside)?;
+            println!("Your old keyrings were moved to {} (nothing was deleted).", aside.display());
+            println!("Now restart the computer. When you sign in, a new login keyring is made with your password and opens by itself from then on.");
+            println!("Brave keeps passwords it saved earlier; if it asks you to sign in to some sites again, that is the old keyring's part.");
+            Ok(0)
+        }
+        Some(other) => bail!("'{other}' is not a choice here. Use: discovery keyring, or discovery keyring reset"),
+        None => {
+            let wired: Vec<&str> = keyring::PAM_FILES
+                .iter()
+                .copied()
+                .filter(|f| util::read_opt(&Path::new("/etc/pam.d").join(f)).is_some_and(|t| keyring::pam_opens_keyring(&t)))
+                .collect();
+            if wired.is_empty() {
+                println!("Signing in does not open the keyring yet. An upgrade to 5.111 or later sets that up.");
+            } else {
+                println!("Signing in with your password opens your login keyring, so Brave and other apps don't ask for one.");
+            }
+            let dir = keyring::folder(&home_dir()?);
+            if dir.join("login.keyring").exists() {
+                println!("Your login keyring is there. If an app still asks for a keyring password at every start, the keyring has an older password: run 'discovery keyring reset', then restart.");
+            } else {
+                println!("You have no login keyring yet: the next time you sign in, one is made with your password.");
+            }
+            Ok(0)
+        }
+    }
+}
+
+/// Signing in once types no password: open the login keyring with the one
+/// that unlocked the drive. Never fails the sign-in and says nothing.
+fn keyring_sign_in_once() {
+    use discovery_core::keyring;
+    use std::os::unix::process::CommandExt;
+    if std::env::var("PAM_TYPE").as_deref() != Ok("open_session") || !util::is_root() {
+        return;
+    }
+    let Ok(user) = std::env::var("PAM_USER") else { return };
+    let Some(mut pw) = keyring::drive_password() else { return };
+    let (uid, gid) = match std::ffi::CString::new(user.as_str()) {
+        Ok(c) => {
+            let p = unsafe { libc::getpwnam(c.as_ptr()) };
+            if p.is_null() {
+                keyring::wipe(&mut pw);
+                return;
+            }
+            unsafe { ((*p).pw_uid, (*p).pw_gid) }
+        }
+        Err(_) => return,
+    };
+    if uid == 0 {
+        keyring::wipe(&mut pw);
+        return;
+    }
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/discovery"));
+    let child = std::process::Command::new(exe)
+        .args(["keyring", "unlock-from-stdin"])
+        .env_clear()
+        .env("PATH", "/usr/bin")
+        .env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"))
+        .uid(uid)
+        .gid(gid)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Ok(mut c) = child {
+        if let Some(mut i) = c.stdin.take() {
+            let _ = std::io::Write::write_all(&mut i, &pw);
+        }
+        let _ = c.wait();
+    }
+    keyring::wipe(&mut pw);
+}
+
 fn mic_cmd(rest: &[String]) -> Result<u8> {
     use discovery_core::mic;
     let Some(st) = mic::state() else {
