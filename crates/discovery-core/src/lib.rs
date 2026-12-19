@@ -11,6 +11,7 @@ pub mod bug;
 pub mod careful;
 pub mod catalog;
 pub mod deploy;
+pub mod dictate;
 pub mod display;
 pub mod drivehealth;
 pub mod drives;
@@ -137,6 +138,7 @@ Extras:
   discovery ai edit on|off FOLDER   The same for one shared folder
   discovery ai models FOLDER     Keep downloaded models in another folder
   discovery dictate              Start or stop dictation (the Dictation extra; also Super + H)
+  discovery dictate status       What dictation is doing and did last, for when it misbehaves
   discovery mic                  Which microphone apps hear, what's wrong with it, and a 5-second test
   discovery keyring              Whether signing in opens the keyring apps keep passwords in
   discovery keyring reset        Start a new keyring that opens with your password (the old one is kept aside)

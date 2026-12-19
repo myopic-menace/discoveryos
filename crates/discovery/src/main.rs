@@ -239,7 +239,7 @@ fn run(args: &[String]) -> Result<u8> {
         "ask" => ask_cmd(rest),
         "bug" => bug_cmd(rest),
         "report" | "hardware" => report_cmd(rest),
-        "dictate" => dictate(),
+        "dictate" => dictate(rest),
         "mic" | "microphone" => mic_cmd(rest),
         "keyring" => keyring_cmd(rest),
         "mouse" => mouse_cmd(args, rest),
@@ -5813,7 +5813,6 @@ fn bug_cmd(rest: &[String]) -> Result<u8> {
     Ok(0)
 }
 
-/// `discovery dictate`: start or stop dictation (Super + H, or a mouse button).
 /// `discovery mic` (5.108): which microphone apps hear, anything wrong
 /// with it, and a five-second listen with a level meter.
 /// The login keyring, where Brave and other apps keep the key to their saved
@@ -6001,66 +6000,22 @@ fn mic_cmd(rest: &[String]) -> Result<u8> {
     }
 }
 
-fn dictate() -> Result<u8> {
-    let handy = Path::new("/usr/local/bin/handy");
-    if !handy.exists() {
-        let msg = "Dictation isn't set up. Add it in Ground Control: Change your apps, Use cases, AI assistants, Dictation.";
-        if stdin_is_tty() {
-            println!("{msg}");
-        } else {
-            let _ = std::process::Command::new("notify-send").args(["-a", "DiscoveryOS", "Dictation", msg]).status();
+/// `discovery dictate`: start or stop dictation (Super + H, or a mouse
+/// button). `start` and `stop` are a hold-to-talk button going down and
+/// coming up (5.112); `status` says what dictation is doing.
+fn dictate(rest: &[String]) -> Result<u8> {
+    use discovery_core::dictate::{self, Event};
+    let ev = match rest.first().map(|s| s.as_str()) {
+        None | Some("toggle") => Event::Tap,
+        Some("start") => Event::Press,
+        Some("stop") => Event::Release,
+        Some("status") => {
+            print!("{}", dictate::status());
+            return Ok(0);
         }
-        return Ok(1);
-    }
-    // One press at a time: with hold-to-talk, the release can come while
-    // the press is still starting Handy, and must then wait for it.
-    let runtime = util::runtime_dir();
-    let _lock = Lock::take_wait(&runtime.join("discovery-dictate.lock"), 20).ok();
-    if handy_listening() {
-        let st = std::process::Command::new(handy).arg("--toggle-transcription").stdin(std::process::Stdio::null()).status()?;
-        return Ok(if st.success() { 0 } else { 1 });
-    }
-    // Not running: start it hidden, with no tray icon, already listening.
-    // Started plainly, Handy opens its window (5.68: the mouse button opened it).
-    std::process::Command::new("setsid")
-        .args(["-f", "/usr/local/bin/handy", "--start-hidden", "--no-tray", "--toggle-transcription"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()?;
-    // Hold the lock until it answers, so a second press goes to it instead of
-    // starting a second Handy.
-    for _ in 0..150 {
-        if handy_listening() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    Ok(0)
-}
-
-/// True when a Handy is running for this person and takes commands: it has
-/// its single-instance name on the session bus (com.pais.handy.SingleInstance,
-/// sometimes with a version after it).
-fn handy_listening() -> bool {
-    util::run(&["busctl", "--user", "list", "--no-legend", "--acquired"])
-        .map(|o| handy_on_bus(&o.out))
-        .unwrap_or(false)
-}
-
-fn handy_on_bus(list: &str) -> bool {
-    list.lines().any(|l| l.split_whitespace().next().is_some_and(|n| n.starts_with("com.pais.handy.SingleInstance")))
-}
-
-#[cfg(test)]
-mod dictate_tests {
-    #[test]
-    fn handy_is_found_on_the_session_bus() {
-        assert!(super::handy_on_bus("org.freedesktop.Notifications 1234 cosmic-notifi alex :1.20 user@1000.service - -\ncom.pais.handy.SingleInstance 5678 handy alex :1.44 app-handy.scope - -\n"));
-        assert!(super::handy_on_bus("com.pais.handy.SingleInstance_v0_8 5678 handy alex :1.44 - - -"));
-        assert!(!super::handy_on_bus("org.freedesktop.Notifications 1234 cosmic-notifi alex :1.20 - - -\n"));
-        assert!(!super::handy_on_bus(""));
-    }
+        Some(other) => bail!("'{other}' is not something dictation does. Use: discovery dictate [start|stop|status]"),
+    };
+    dictate::run(ev, stdin_is_tty())
 }
 
 // ---------------------------------------------------------------- mouse buttons
@@ -6168,6 +6123,11 @@ fn mouse_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         // was asleep when Solaar started was otherwise missed).
         Some("watch") => {
             let home = home_dir()?;
+            // A hold-to-talk button set up before 5.112 toggled dictation on
+            // the press and on the release: its rules are brought up to date.
+            if let Err(e) = mouse::update_hold_rules(&home) {
+                eprintln!("mouse: {}", e.0);
+            }
             std::thread::spawn(move || mouse::keep_solaar_ready(home));
             mouse::watch_bluetooth()?;
             Ok(0)
