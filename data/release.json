@@ -1,6 +1,14 @@
 {
-  "version": "5.112",
+  "version": "5.113",
   "history": [
+    {
+      "version": "5.113",
+      "date": "2026-12-18",
+      "changes": [
+        "With \"type your password only once\", the login keyring now really opens at sign-in. Since 5.111 it was meant to open with the password that unlocked the drive, but the sign-in step looked for that password in a place it cannot see from inside a sign-in, found nothing and quietly left the keyring locked, so Brave could still ask. It now looks where the password is kept. Nothing changes for sign-ins where you type your password",
+        "Undoing the move of AI models to another drive (tools/move-ai-models.sh FOLDER --undo) first checks that the home drive has room. Before, a full drive could stop the copy back partway. Models that don't fit are left where they are and keep working from there"
+      ]
+    },
     {
       "version": "5.112",
       "date": "2026-12-18",
