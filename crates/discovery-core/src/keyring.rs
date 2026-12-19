@@ -41,23 +41,64 @@ pub fn last_password(raw: &[u8]) -> Option<&[u8]> {
 
 /// The password that unlocked the drive at startup, while systemd still keeps
 /// it (root only). None when the drive opened without one (no encryption,
-/// TPM, a PIN) or it has expired.
+/// TPM, a PIN) or it has expired. Only for a short-lived helper: see
+/// `cached_user_key`.
 pub fn drive_password() -> Option<Vec<u8>> {
-    let serial = unsafe {
-        libc::syscall(libc::SYS_request_key, c"user".as_ptr(), c"cryptsetup".as_ptr(), std::ptr::null::<libc::c_char>(), 0)
-    };
-    if serial < 0 {
-        return None;
-    }
-    const KEYCTL_READ: libc::c_long = 11;
+    let mut raw = cached_user_key(c"cryptsetup")?;
+    let out = last_password(&raw).map(<[u8]>::to_vec);
+    wipe(&mut raw);
+    out
+}
+
+const KEYCTL_JOIN_SESSION_KEYRING: libc::c_long = 1;
+const KEYCTL_LINK: libc::c_long = 8;
+const KEYCTL_UNLINK: libc::c_long = 9;
+const KEYCTL_READ: libc::c_long = 11;
+const KEY_SPEC_SESSION_KEYRING: libc::c_long = -3;
+const KEY_SPEC_USER_KEYRING: libc::c_long = -4;
+
+fn request_user_key(name: &std::ffi::CStr) -> Option<libc::c_long> {
+    let serial = unsafe { libc::syscall(libc::SYS_request_key, c"user".as_ptr(), name.as_ptr(), std::ptr::null::<libc::c_char>(), 0) };
+    (serial >= 0).then_some(serial)
+}
+
+fn read_key(serial: libc::c_long) -> Option<Vec<u8>> {
     let mut buf = vec![0u8; 4096];
     let n = unsafe { libc::syscall(libc::SYS_keyctl, KEYCTL_READ, serial, buf.as_mut_ptr(), buf.len()) };
     if n <= 0 || n as usize > buf.len() {
         wipe(&mut buf);
         return None;
     }
-    let out = last_password(&buf[..n as usize]).map(<[u8]>::to_vec);
+    let out = buf[..n as usize].to_vec();
     wipe(&mut buf);
+    Some(out)
+}
+
+/// What a key kept in this account's own kernel keyring holds (systemd keeps
+/// the drive password in root's, as "cryptsetup").
+///
+/// The sign-in rules give each sign-in a session keyring of its own
+/// (pam_keyinit) that is joined to the keyring of the person signing in, not
+/// to root's, so from there the key is not found, and a key found any other
+/// way may not be read (the reason signing in once never opened the
+/// login keyring before). When the plain search finds nothing, this gives the
+/// calling thread a private session keyring, joins this account's keyring to
+/// it just long enough to read the key, and takes it out again. The private
+/// session keyring stays with the caller, so this is for a short-lived helper.
+pub fn cached_user_key(name: &std::ffi::CStr) -> Option<Vec<u8>> {
+    if let Some(found) = request_user_key(name).and_then(read_key) {
+        return Some(found);
+    }
+    unsafe {
+        if libc::syscall(libc::SYS_keyctl, KEYCTL_JOIN_SESSION_KEYRING, std::ptr::null::<libc::c_char>()) < 0 {
+            return None;
+        }
+        if libc::syscall(libc::SYS_keyctl, KEYCTL_LINK, KEY_SPEC_USER_KEYRING, KEY_SPEC_SESSION_KEYRING) < 0 {
+            return None;
+        }
+    }
+    let out = request_user_key(name).and_then(read_key);
+    unsafe { libc::syscall(libc::SYS_keyctl, KEYCTL_UNLINK, KEY_SPEC_USER_KEYRING, KEY_SPEC_SESSION_KEYRING) };
     out
 }
 
@@ -115,6 +156,35 @@ mod tests {
         assert_eq!(last_password(b"only"), Some(&b"only"[..]));
         assert_eq!(last_password(b"only\0"), Some(&b"only"[..]));
         assert_eq!(last_password(b""), None);
+    }
+
+    /// A sign-in's own session keyring does not reach this account's keys;
+    /// the key is still read, and the session keyring is left without them.
+    #[test]
+    fn reads_a_key_from_inside_a_sign_in_session() {
+        let name = std::ffi::CString::new(format!("discovery-keyring-test-{}", std::process::id())).unwrap();
+        let payload = b"first\0second";
+        let serial = unsafe { libc::syscall(libc::SYS_add_key, c"user".as_ptr(), name.as_ptr(), payload.as_ptr(), payload.len(), KEY_SPEC_USER_KEYRING) };
+        if serial < 0 {
+            eprintln!("skipped: this system does not let the test keep a key in the kernel keyring");
+            return;
+        }
+        // Keyrings are per thread, so the other tests keep theirs.
+        let n = name.clone();
+        let (hidden, got, after) = std::thread::spawn(move || {
+            // What pam_keyinit leaves: a new session keyring without this account's keys.
+            unsafe { libc::syscall(libc::SYS_keyctl, KEYCTL_JOIN_SESSION_KEYRING, std::ptr::null::<libc::c_char>()) };
+            let hidden = request_user_key(&n).is_none();
+            let got = cached_user_key(&n);
+            (hidden, got, request_user_key(&n).is_none())
+        })
+        .join()
+        .unwrap();
+        unsafe { libc::syscall(libc::SYS_keyctl, KEYCTL_UNLINK, serial, KEY_SPEC_USER_KEYRING) };
+        assert!(hidden, "the plain search should not find the key from a new session keyring");
+        assert_eq!(got.as_deref(), Some(&payload[..]));
+        assert_eq!(last_password(&got.unwrap()), Some(&b"second"[..]));
+        assert!(after, "the account's keys must not stay joined to the session keyring");
     }
 
     #[test]

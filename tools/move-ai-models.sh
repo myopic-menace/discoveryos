@@ -109,6 +109,10 @@ move_link() {  # src dst
 unlink_back() {  # src dst
   local src="$1" dst="$2"
   [ -L "$src" ] && [ "$(readlink -f "$src")" = "$(readlink -f "$dst")" ] || { echo "Not moved, left alone: $src"; return; }
+  # Room first: a copy that ran out half way would leave the app with part of its models.
+  local need free
+  need=$(du -sb "$dst" | cut -f1); free=$(df --output=avail -B1 "$(dirname "$src")" | tail -1)
+  [ "$need" -lt $((free - 2000000000)) ] || die "There isn't room to put $src back ($((need / 1000000000)) GB, $((free / 1000000000)) GB free). It was left on $DEST and still works from there."
   say "Putting back $src"
   rm "$src"; mkdir -p "$src"
   rsync -aH --info=progress2 "$dst/" "$src/"
@@ -150,6 +154,8 @@ else
   for it in "${ITEMS[@]}"; do unlink_back "${it%%|*}" "${it#*|}"; done
   if [ -f "$DEST/Ollama.moved-from" ]; then
     back=$(cat "$DEST/Ollama.moved-from")
+    need=$(sudo du -sbc "$DEST/Ollama/blobs" "$DEST/Ollama/manifests" | tail -1 | cut -f1); free=$(df --output=avail -B1 "$(dirname "$back")" | tail -1)
+    [ "$need" -lt $((free - 2000000000)) ] || die "There isn't room to put Ollama's text models back in $back ($((need / 1000000000)) GB, $((free / 1000000000)) GB free). They were left in $DEST/Ollama and still work from there."
     move_ollama "$DEST/Ollama" "$back"
     sudo rm -rf "$DEST/Ollama" "$DEST/Ollama.moved-from"
   fi
