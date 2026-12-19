@@ -1,6 +1,16 @@
 {
-  "version": "5.111",
+  "version": "5.112",
   "history": [
+    {
+      "version": "5.112",
+      "date": "2026-12-18",
+      "changes": [
+        "Hold to talk on a mouse button no longer leaves the microphone on with nothing typed: the press now tells dictation to start and the release tells it to stop, and each first looks at whether Handy is really listening. Before, both sent Handy the same on/off switch, so after one start that didn't happen (the microphone was slow to open, Handy was still starting, a press was missed) every release started a recording instead of ending one",
+        "A release that comes while Handy is still getting ready waits, and ends the recording the moment it begins",
+        "When dictation can't start listening, a notice says so and points to Handy and the microphone test. discovery dictate status shows what dictation is doing and what it did last",
+        "A hold-to-talk button set up before this build is switched over by itself at the next sign-in. Super + H works as before"
+      ]
+    },
     {
       "version": "5.111",
       "date": "2026-12-17",

@@ -665,6 +665,8 @@ struct Known {
     trigger: String,
     released: bool,
     action: RuleAction,
+    /// What `discovery dictate` is told: "start", "stop", or nothing (toggle).
+    how: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -678,6 +680,7 @@ fn known(items: &Doc) -> Option<Known> {
     let mut trigger = None;
     let mut released = false;
     let mut action = None;
+    let mut how = String::new();
     for it in items {
         let (name, value) = it.split_once(':').map(|(a, b)| (a.trim(), b.trim()))?;
         match name {
@@ -707,8 +710,10 @@ fn known(items: &Doc) -> Option<Known> {
             }
             "Execute" => {
                 let v = scalars(value);
-                if v.len() == 2 && v[0].ends_with("discovery") && v[1] == "dictate" {
+                let told = v.get(2).map(|s| s.as_str()).unwrap_or("");
+                if (2..=3).contains(&v.len()) && v[0].ends_with("discovery") && v[1] == "dictate" && ["", "start", "stop"].contains(&told) {
                     action = Some(RuleAction::Dictate);
+                    how = told.to_string();
                 } else {
                     return None;
                 }
@@ -716,7 +721,7 @@ fn known(items: &Doc) -> Option<Known> {
             _ => return None,
         }
     }
-    Some(Known { device, trigger: trigger?, released, action: action? })
+    Some(Known { device, trigger: trigger?, released, action: action?, how })
 }
 
 fn from_x11(k: &str) -> Option<String> {
@@ -861,10 +866,13 @@ fn rule_docs(device: Option<&str>, solaar: &str, a: &Action) -> Vec<String> {
     match a {
         Action::Default => vec![],
         Action::Keys(_) | Action::Dictate => act(a).map(|x| vec![head(format!("- Key: [{solaar}, pressed]\n")) + &x]).unwrap_or_default(),
-        Action::DictateHold => {
-            let x = act(a).unwrap_or_default();
-            vec![head(format!("- Key: [{solaar}, pressed]\n")) + &x, head(format!("- Key: [{solaar}, released]\n")) + &x]
-        }
+        // The press and the release each say what they mean (5.112). Both
+        // used to run plain `discovery dictate`, a toggle, and one that
+        // didn't take left the microphone on with the button up.
+        Action::DictateHold => vec![
+            head(format!("- Key: [{solaar}, pressed]\n")) + "- Execute: [discovery, dictate, start]\n",
+            head(format!("- Key: [{solaar}, released]\n")) + "- Execute: [discovery, dictate, stop]\n",
+        ],
         Action::Gestures(g) => g
             .iter()
             .zip(GESTURE_NAMES)
@@ -879,6 +887,65 @@ fn rule_docs(device: Option<&str>, solaar: &str, a: &Action) -> Vec<String> {
 /// leaving it out of rules.yaml lost it at the first save.
 fn ours(k: &Known) -> bool {
     GESTURE_NAMES.contains(&k.trigger.as_str()) || MX3_BUTTONS.iter().chain(&MX4_BUTTONS).any(|b| b.solaar == k.trigger)
+}
+
+/// The two halves of a hold-to-talk button in rules.yaml: for each, its
+/// place among the documents and whether it says what 5.112 has it say
+/// (`dictate start` on the press, `dictate stop` on the release).
+fn hold_halves(all: &[(Doc, String)]) -> Vec<(usize, Known, bool)> {
+    let rules: Vec<Option<Known>> = all.iter().map(|(d, _)| known(d)).collect();
+    let half = |k: &Known| k.action == RuleAction::Dictate && !GESTURE_NAMES.contains(&k.trigger.as_str());
+    rules
+        .iter()
+        .enumerate()
+        .filter_map(|(i, k)| k.as_ref().map(|k| (i, k)))
+        .filter(|(_, k)| half(k) && rules.iter().flatten().any(|o| half(o) && o.device == k.device && o.trigger == k.trigger && o.released != k.released))
+        .map(|(i, k)| (i, k.clone(), k.how == if k.released { "stop" } else { "start" }))
+        .collect()
+}
+
+/// Does rules.yaml hold a hold-to-talk button the way it was written before
+/// 5.112 (plain `discovery dictate` on the press and on the release)?
+pub fn old_hold_rules(text: &str) -> bool {
+    hold_halves(&docs(text)).iter().any(|(_, _, new)| !new)
+}
+
+/// rules.yaml with every hold-to-talk button written the 5.112 way, and
+/// everything else exactly as it was. None when there is nothing to change.
+pub fn with_new_hold_rules(old: &str) -> Option<String> {
+    let all = docs(old);
+    let halves = hold_halves(&all);
+    if halves.iter().all(|(_, _, new)| *new) {
+        return None;
+    }
+    let mut s = String::from("%YAML 1.3\n");
+    for (i, (_, raw)) in all.iter().enumerate() {
+        s.push_str("---\n");
+        match halves.iter().find(|(at, _, _)| *at == i) {
+            Some((_, k, _)) => s.push_str(&rule_docs(k.device.as_deref(), &k.trigger, &Action::DictateHold)[k.released as usize]),
+            None => {
+                s.push_str(raw.trim_end_matches('\n'));
+                s.push('\n');
+            }
+        }
+        s.push_str("...\n");
+    }
+    Some(s)
+}
+
+/// Bring a hold-to-talk button set up before 5.112 up to date, and start
+/// Solaar over so it reads the rules. Run at sign-in (`discovery mouse
+/// watch`): the settings themselves don't change, only how the rules say
+/// it. True when something was changed.
+pub fn update_hold_rules(home: &Path) -> Result<bool> {
+    let file = home.join(RULES);
+    let Some(old) = util::read_opt(&file) else { return Ok(false) };
+    let Some(new) = with_new_hold_rules(&old) else { return Ok(false) };
+    util::write_atomic(&file.with_extension("yaml.before-5.112"), old.as_bytes(), 0o644)?;
+    util::write_atomic(&file, new.as_bytes(), 0o644)?;
+    say("hold to talk now starts on the press and stops on the release: rules updated");
+    restart_solaar(false)?;
+    Ok(true)
 }
 
 /// rules.yaml with Discovery's rules in place of the button rules it
@@ -1765,7 +1832,7 @@ mod tests {
     const LAPTOP_RULES: &str = "%YAML 1.3\n---\n- Key: [Back Button, pressed]\n- KeyPress: [Control_L, Insert]\n...\n---\n- Key: [Forward Button, pressed]\n- KeyPress: [Shift_L, Insert]\n...\n---\n- Key: [Smart Shift, pressed]\n- KeyPress: [Control_L, Super_L, Down]\n...\n---\n- Key: [Mouse Gesture Button, pressed]\n- KeyPress:\n  - [Control_L, Super_L, Shift_L, Down]\n  - click\n...\n---\n- Key: [Middle Button, pressed]\n- Execute: [discovery, dictate]\n...\n---\n- Key: [Middle Button, released]\n- Execute: [discovery, dictate]\n...\n---\n- Rule: [Test: thumb_wheel_up, KeyPress: XF86_AudioRaiseVolume]\n...\n";
 
     #[test]
-    fn rules_already_there_are_brought_in_and_written_back_the_same() {
+    fn rules_already_there_are_brought_in_and_written_back() {
         let mut c = Conf::default();
         import_rules(&mut c, LAPTOP_RULES);
         for m in [Model::Mx3, Model::Mx4] {
@@ -1779,7 +1846,10 @@ mod tests {
         // Same on both mice: one rule each, for any mouse; the rule Discovery doesn't know stays.
         assert!(!out.contains("Device:"), "{out}");
         assert_eq!(out.matches("Key: [Back Button, pressed]").count(), 1, "{out}");
-        assert_eq!(out.matches("Execute: [discovery, dictate]").count(), 2, "{out}");
+        // Hold to talk says what each half means (5.112), not a toggle twice.
+        assert!(out.contains("- Key: [Middle Button, pressed]\n- Execute: [discovery, dictate, start]\n"), "{out}");
+        assert!(out.contains("- Key: [Middle Button, released]\n- Execute: [discovery, dictate, stop]\n"), "{out}");
+        assert!(!out.contains("Execute: [discovery, dictate]"), "{out}");
         assert!(out.contains("- Rule: [Test: thumb_wheel_up, KeyPress: XF86_AudioRaiseVolume]"), "{out}");
         assert!(out.starts_with("%YAML 1.3\n---\n"));
         // Reading it again gives the same settings.
@@ -1803,12 +1873,41 @@ mod tests {
         // Discovery's own buttons are still written once, however often it is saved.
         let again = merged_rules(&out, &c);
         assert_eq!(again, out);
-        assert_eq!(again.matches("Execute: [discovery, dictate]").count(), 3, "{again}");
+        assert_eq!(again.matches("Execute: [discovery, dictate").count(), 3, "{again}");
         // A button put back to normal loses its rule; the others' rules stay.
         c.set(Model::Mx3, "back", Action::Default);
         c.set(Model::Mx4, "back", Action::Default);
         let out = merged_rules(&again, &c);
         assert!(!out.contains("Back Button") && out.contains("[Dictation, pressed]") && out.contains("[Haptic, pressed]"), "{out}");
+    }
+
+    #[test]
+    fn hold_to_talk_from_before_5_112_is_brought_up_to_date_and_nothing_else() {
+        assert!(old_hold_rules(LAPTOP_RULES));
+        let new = with_new_hold_rules(LAPTOP_RULES).unwrap();
+        // Only the two halves of the hold-to-talk button changed, in place.
+        let want = LAPTOP_RULES
+            .replace("- Key: [Middle Button, pressed]\n- Execute: [discovery, dictate]\n", "- Key: [Middle Button, pressed]\n- Execute: [discovery, dictate, start]\n")
+            .replace("- Key: [Middle Button, released]\n- Execute: [discovery, dictate]\n", "- Key: [Middle Button, released]\n- Execute: [discovery, dictate, stop]\n");
+        assert_eq!(new, want);
+        // Done once: nothing left to change, and the settings read the same.
+        assert!(!old_hold_rules(&new));
+        assert_eq!(with_new_hold_rules(&new), None);
+        let (mut a, mut b) = (Conf::default(), Conf::default());
+        import_rules(&mut a, LAPTOP_RULES);
+        import_rules(&mut b, &new);
+        assert_eq!(a, b);
+        assert_eq!(b.get(Model::Mx3, "middle"), Action::DictateHold);
+        // A button that starts and stops with a press each is a toggle, and stays one.
+        let press = "%YAML 1.3\n---\n- Key: [Middle Button, pressed]\n- Execute: [discovery, dictate]\n...\n";
+        assert!(!old_hold_rules(press));
+        assert_eq!(with_new_hold_rules(press), None);
+        // One for a single mouse keeps naming it.
+        let named = "%YAML 1.3\n---\n- Device: MX Master 4\n- Key: [Back Button, pressed]\n- Execute: [discovery, dictate]\n...\n---\n- Device: MX Master 4\n- Key: [Back Button, released]\n- Execute: [discovery, dictate]\n...\n";
+        let new = with_new_hold_rules(named).unwrap();
+        assert!(new.contains("- Device: MX Master 4\n- Key: [Back Button, pressed]\n- Execute: [discovery, dictate, start]\n"), "{new}");
+        assert!(new.contains("- Device: MX Master 4\n- Key: [Back Button, released]\n- Execute: [discovery, dictate, stop]\n"), "{new}");
+        assert_eq!(with_new_hold_rules(""), None);
     }
 
     #[test]
