@@ -359,20 +359,21 @@ impl<M> canvas::Program<M> for HealthRing {
         f.scale(s);
         let c = Point::new(70.0, 70.0);
         let r = 58.0;
-        // The moon (15 wide, a little wider than the line) sits in the gap with
-        // clear space on both sides: the round line ends reach 5 into the gap,
-        // so the gap is moon + 2 x 6 clearance + 2 x 5 for the ends, along the ring.
-        let gap = (15.0 + 12.0 + 10.0) / r;
+        // The moon (13 wide, a little wider than the line) sits in the gap with
+        // clear space on both sides: the round line ends reach 3.5 into the
+        // gap, so the gap is moon + 2 x 6 clearance + 2 x 3.5 for the ends.
+        let gap = (13.0 + 12.0 + 7.0) / r;
         let turn = -PI / 2.0 + phase(self.t, 14.0) * TAU;
-        // Northlight (5.101): the thick aurora, teal into blue into violet, as
-        // one clean arc. No track: the moon's orbit keeps its open gap.
+        // Skyglass (5.114): the aurora, mint into blue into violet, as one
+        // clean arc, thinner than Northlight's (7, was 10). No track: the
+        // moon's orbit keeps its open gap.
         let ring = Path::new(|b| b.arc(canvas::path::Arc { center: c, radius: r, start_angle: (turn + gap / 2.0).into(), end_angle: (turn + TAU - gap / 2.0).into() }));
-        f.stroke(&ring, Stroke { style: Style::Gradient(aurora(Point::new(14.0, 126.0), Point::new(126.0, 14.0), 1.0).into()), width: 10.0, line_cap: LineCap::Round, ..Stroke::default() });
+        f.stroke(&ring, Stroke { style: Style::Gradient(aurora(Point::new(14.0, 126.0), Point::new(126.0, 14.0), 1.0).into()), width: 7.0, line_cap: LineCap::Round, ..Stroke::default() });
         let moon = Point::new(c.x + r * turn.cos(), c.y + r * turn.sin());
-        f.fill(&Path::circle(moon, 11.0), alpha(AQUA, 0.25));
-        f.fill(&Path::circle(moon, 7.5), ICE);
+        f.fill(&Path::circle(moon, 11.0), alpha(PERI, 0.28));
+        f.fill(&Path::circle(moon, 6.5), ICE);
         match self.mark {
-            Mark::Good => f.stroke(&path("M52 71l12 12 24-26"), stroke(GREEN, 8.0)),
+            Mark::Good => f.stroke(&path("M55 71l10 10 21-23"), stroke(ICE, 6.0)),
             Mark::Note => {
                 f.stroke(&path("M70 48v26"), stroke(AMBER, 8.0));
                 f.fill(&Path::circle(Point::new(70.0, 90.0), 5.0), AMBER);

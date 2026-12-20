@@ -3388,7 +3388,7 @@ fn md_view<'a>(items: &'a [markdown::Item], msg: usize, copied: Option<usize>) -
     c.into()
 }
 
-/// Markdown's bold and italic ask for the default font family; DiscoveryOS's is Sora (Northlight, 5.101).
+/// Markdown's bold and italic ask for the default font family; DiscoveryOS's is Inter (Skyglass, 5.114).
 fn spans_of(t: &markdown::Text) -> Vec<iced::advanced::text::Span<'static, markdown::Url>> {
     t.spans(md_style())
         .iter()
@@ -3396,7 +3396,7 @@ fn spans_of(t: &markdown::Text) -> Vec<iced::advanced::text::Span<'static, markd
         .map(|mut s| {
             if let Some(f) = s.font.as_mut() {
                 if f.family == iced::font::Family::SansSerif {
-                    f.family = iced::font::Family::Name("Sora");
+                    f.family = iced::font::Family::Name("Inter");
                     if f.weight == iced::font::Weight::Bold {
                         f.weight = iced::font::Weight::Semibold;
                     }
@@ -3499,7 +3499,7 @@ fn srow<'a>(title: &str, what: &str, right: Option<Element<'a, Msg>>) -> Element
 
 fn side_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| button::Style {
-        // Northlight: the current item is a blue-slate pill with a hairline edge.
+        // Skyglass: the current item is a raised glass pill with a hairline edge.
         background: Some(if on { RAISED.into() } else if matches!(s, button::Status::Hovered) { FAINT.into() } else { Color::TRANSPARENT.into() }),
         text_color: if on { TEXT } else { TEXT2 },
         border: Border { color: if on { style::ice_edge(0.30) } else { Color::TRANSPARENT }, width: 1.0, radius: 12.0.into() },
@@ -3821,7 +3821,7 @@ pub fn run() -> iced::Result {
         .font(crate::textimg::SORA)
         .font(crate::textimg::SORA_LIGHT)
         .font(crate::textimg::SORA_SEMIBOLD)
-        .font(crate::textimg::MICHROMA)
+        .font(crate::textimg::SORA_BOLD)
         .font(crate::textimg::INTER_BOLD)
         .font(crate::textimg::SPACE_GROTESK_MEDIUM)
         .font(crate::textimg::SPACE_GROTESK_LIGHT)

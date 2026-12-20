@@ -161,7 +161,7 @@ pub fn run(id: &str) -> u8 {
         .font(crate::textimg::SORA)
         .font(crate::textimg::SORA_LIGHT)
         .font(crate::textimg::SORA_SEMIBOLD)
-        .font(crate::textimg::MICHROMA)
+        .font(crate::textimg::SORA_BOLD)
         .font(crate::textimg::INTER_BOLD)
         .font(crate::textimg::SPACE_GROTESK_MEDIUM)
         .default_font(style::BODY)

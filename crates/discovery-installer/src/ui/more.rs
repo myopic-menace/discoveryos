@@ -4,7 +4,7 @@
 
 use super::{h1, lede, small, switch_card, App, Msg};
 use crate::repair::{Found, Opened};
-use crate::style::{self, AMBER, AQUA, BOLD, DISPLAY, GREEN, MUTED, RED, TEXT2};
+use crate::style::{self, AMBER, AQUA, BOLD, DISPLAY, GREEN, MUTED, RED, TEXT, TEXT2};
 use discovery_core::ai;
 use iced::widget::{button, column, container, horizontal_space, row, scrollable, text, text_input, Column, Row, Space};
 use iced::{Alignment, Element, Length};
@@ -257,19 +257,22 @@ impl App {
             Some(true) => "The computer is running on battery: plug in the charger now. You can leave it and come back.",
             _ => "You can leave it and come back.",
         };
-        let mut col = column![
-            h1("Installing DiscoveryOS"),
-            lede(power),
-            iced::widget::progress_bar(0.0..=100.0, self.progress).height(12).style(style::meter),
-            row![
-                text(&self.stage).size(14.5).color(TEXT2),
-                horizontal_space(),
-                button(text(if self.details { "Hide details" } else { "Show details" }).size(14)).padding(0).style(style::link).on_press(Msg::Details),
-                text(format!("{:.0}%", self.progress.floor())).size(14.5).color(TEXT2)
+        let details = button(text(if self.details { "Hide details" } else { "Show details" }).size(14)).padding(0).style(style::link).on_press(Msg::Details);
+        // Skyglass (5.114): a wide window shows a ring beside what is
+        // happening; a narrow one keeps the bar.
+        let mut col = if self.narrow {
+            column![
+                h1("Installing DiscoveryOS"),
+                lede(power),
+                iced::widget::progress_bar(0.0..=100.0, self.progress).height(8).style(style::meter),
+                row![text(&self.stage).size(14.5).color(TEXT2), horizontal_space(), details, text(format!("{:.0}%", self.progress.floor())).size(14.5).color(TEXT2)].spacing(14),
             ]
-            .spacing(14),
-        ]
-        .spacing(16);
+            .spacing(16)
+        } else {
+            let ring = iced::widget::canvas(crate::sky::ProgressRing { pct: self.progress }).width(176).height(176);
+            column![row![ring, column![h1("Installing DiscoveryOS"), text(&self.stage).font(BOLD).size(15.5).color(TEXT), lede(power), details].spacing(10).width(Length::Fill)].spacing(30).align_y(Alignment::Center)]
+                .spacing(22)
+        };
         if self.details {
             col = col.push(self.log_box(220.0));
         } else {

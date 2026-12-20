@@ -152,48 +152,91 @@ impl<Message> canvas::Program<Message> for Sky {
             f.fill(&four_point_star(c, 12.5), TEXT);
         }
 
-        // Brand: the Orbit logo (an open ring, a satellite in its gap, a solid
-        // core) and the wordmark. Geometry and colours follow Brand/Logo.md,
-        // using the heavier strokes it gives for small sizes.
-        let size = 30.0;
-        let (bx, by) = (22.0, 14.0);
-        let u = size / 200.0;
-        let at_logo = |x: f32, y: f32| Point::new(bx + x * u, by + y * u);
-        let logo = gradient::Linear::new(at_logo(40.0, 40.0), at_logo(160.0, 160.0))
-            .add_stop(0.0, TEAL)
-            .add_stop(0.5, PERI)
-            .add_stop(1.0, VIOLET);
-        let orbit = Path::new(|b| {
-            b.arc(canvas::path::Arc {
-                center: at_logo(100.0, 100.0),
-                radius: 70.0 * u,
-                start_angle: Radians(-23.0_f32.to_radians()),
-                end_angle: Radians(293.0_f32.to_radians()),
-            });
-        });
-        f.stroke(
-            &orbit,
-            Stroke { style: Style::Gradient(logo.into()), width: 18.0 * u, line_cap: canvas::LineCap::Round, ..Stroke::default() },
-        );
-        f.fill(&Path::circle(at_logo(149.5, 50.5), 13.0 * u), logo);
-        f.fill(&Path::circle(at_logo(100.0, 100.0), 30.0 * u), logo);
+        draw_brand(&mut f, 22.0, 14.0);
 
-        let word_x = bx + size + 11.0;
-        let word_y = by + size / 2.0;
-        let word = |content: &str, x: f32, color: Color, font: iced::Font| canvas::Text {
-            content: content.to_string(),
-            position: Point::new(x, word_y),
-            color,
-            size: 18.0.into(),
-            font,
-            horizontal_alignment: Horizontal::Left,
+        vec![f.into_geometry()]
+    }
+}
+
+/// The Orbit logo (an open ring, a satellite in its gap, a solid core) and
+/// the wordmark, with the logo's top left at (bx, by). Geometry and colours
+/// follow Brand/Logo.md, using the heavier strokes it gives for small sizes.
+fn draw_brand(f: &mut Frame, bx: f32, by: f32) {
+    let size = 30.0;
+    let u = size / 200.0;
+    let at_logo = |x: f32, y: f32| Point::new(bx + x * u, by + y * u);
+    let logo = gradient::Linear::new(at_logo(40.0, 40.0), at_logo(160.0, 160.0)).add_stop(0.0, TEAL).add_stop(0.5, PERI).add_stop(1.0, VIOLET);
+    let orbit = Path::new(|b| {
+        b.arc(canvas::path::Arc { center: at_logo(100.0, 100.0), radius: 70.0 * u, start_angle: Radians(-23.0_f32.to_radians()), end_angle: Radians(293.0_f32.to_radians()) });
+    });
+    f.stroke(&orbit, Stroke { style: Style::Gradient(logo.into()), width: 18.0 * u, line_cap: canvas::LineCap::Round, ..Stroke::default() });
+    f.fill(&Path::circle(at_logo(149.5, 50.5), 13.0 * u), logo);
+    f.fill(&Path::circle(at_logo(100.0, 100.0), 30.0 * u), logo);
+
+    let word_x = bx + size + 11.0;
+    let word_y = by + size / 2.0;
+    let word = |content: &str, x: f32, color: Color, font: iced::Font| canvas::Text {
+        content: content.to_string(),
+        position: Point::new(x, word_y),
+        color,
+        size: 18.0.into(),
+        font,
+        horizontal_alignment: Horizontal::Left,
+        vertical_alignment: Vertical::Center,
+        ..canvas::Text::default()
+    };
+    f.fill_text(word("Discovery", word_x, style::WORDMARK, style::WORD));
+    let advance = crate::textimg::text_width(crate::textimg::SPACE_GROTESK_MEDIUM, "Discovery", 18.0);
+    f.fill_text(word("OS", word_x + advance, PERI, style::WORD_LIGHT));
+}
+
+/// The logo and wordmark alone, for the top of the side steps (5.114).
+pub struct Brand;
+
+impl<Message> canvas::Program<Message> for Brand {
+    type State = ();
+
+    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
+        let mut f = Frame::new(renderer, bounds.size());
+        draw_brand(&mut f, 4.0, (bounds.height - 30.0) / 2.0);
+        vec![f.into_geometry()]
+    }
+}
+
+/// How far the installation is: the aurora round a faint track, the
+/// percentage in the middle (Skyglass, 5.114).
+pub struct ProgressRing {
+    /// 0 to 100.
+    pub pct: f32,
+}
+
+impl<Message> canvas::Program<Message> for ProgressRing {
+    type State = ();
+
+    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
+        let mut f = Frame::new(renderer, bounds.size());
+        let d = bounds.width.min(bounds.height);
+        let c = Point::new(bounds.width / 2.0, bounds.height / 2.0);
+        let w = (d / 12.0).max(8.0);
+        let r = d / 2.0 - w / 2.0 - 3.0;
+        f.stroke(&Path::circle(c, r), Stroke { style: Style::Solid(style::TRACK), width: w, ..Stroke::default() });
+        let k = (self.pct / 100.0).clamp(0.0, 1.0);
+        if k > 0.0 {
+            let start = -std::f32::consts::FRAC_PI_2;
+            let arc = Path::new(|b| b.arc(canvas::path::Arc { center: c, radius: r, start_angle: Radians(start), end_angle: Radians(start + k * std::f32::consts::TAU) }));
+            let g = gradient::Linear::new(Point::new(c.x - r, c.y + r), Point::new(c.x + r, c.y - r)).add_stop(0.0, style::AURORA_TEAL).add_stop(0.5, PERI).add_stop(1.0, VIOLET);
+            f.stroke(&arc, Stroke { style: Style::Gradient(g.into()), width: w, line_cap: canvas::LineCap::Round, ..Stroke::default() });
+        }
+        f.fill_text(canvas::Text {
+            content: format!("{:.0}%", self.pct.floor()),
+            position: c,
+            color: TEXT,
+            size: (d * 0.19).into(),
+            font: style::LIGHT,
+            horizontal_alignment: Horizontal::Center,
             vertical_alignment: Vertical::Center,
             ..canvas::Text::default()
-        };
-        f.fill_text(word("Discovery", word_x, style::WORDMARK, style::WORD));
-        let advance = crate::textimg::text_width(crate::textimg::SPACE_GROTESK_MEDIUM, "Discovery", 18.0);
-        f.fill_text(word("OS", word_x + advance, PERI, style::WORD_LIGHT));
-
+        });
         vec![f.into_geometry()]
     }
 }
