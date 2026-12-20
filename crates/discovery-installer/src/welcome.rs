@@ -235,7 +235,6 @@ pub enum Msg {
     TourEnd,
     TourAgain,
     Go(Page),
-    Tick,
     Focus(bool),
     Resized(Size),
     CloseRequested,
@@ -1026,10 +1025,10 @@ pub struct Welcome {
     icon_sets: Vec<discovery_core::icons::Added>,
     /// Icon-looking archives in Downloads, offered for adding.
     icon_downloads: Vec<PathBuf>,
-    /// For the drawings: when the window opened, when the tour page opened, and now.
+    /// For the drawings: when the window opened and when the tour page
+    /// opened. The drawings read the time themselves as they are drawn.
     started: Instant,
     tour_since: Instant,
-    now: Instant,
     focused: bool,
     /// When the state on disk was last read (see `Msg::Focus`).
     read_at: Instant,
@@ -1523,7 +1522,6 @@ impl Welcome {
             icon_downloads: home().map(|h| discovery_core::icons::icon_downloads(&h)).unwrap_or_default(),
             started: now,
             tour_since: now,
-            now,
             focused: true,
             read_at: Instant::now(),
             size: Size::new(980.0, 720.0),
@@ -1590,11 +1588,6 @@ impl Welcome {
 
     fn narrow(&self) -> bool {
         self.size.width < NARROW
-    }
-
-    /// Seconds since `since`, for the drawings.
-    fn secs(&self, since: Instant) -> f32 {
-        self.now.saturating_duration_since(since).as_secs_f32()
     }
 
     /// Keep a Local AI change. The file helper reads it again for every question.
@@ -1681,25 +1674,21 @@ impl Welcome {
             Msg::TourNext => {
                 self.tour = self.tour.map(|i| i + 1).filter(|i| *i < TOUR.len());
                 self.tour_since = Instant::now();
-                self.now = self.tour_since;
             }
             Msg::TourBack => {
                 self.tour = self.tour.map(|i| i.saturating_sub(1));
                 self.tour_since = Instant::now();
-                self.now = self.tour_since;
             }
             Msg::TourTo(i) => {
                 if self.tour.is_some() && i < TOUR.len() {
                     self.tour = Some(i);
                     self.tour_since = Instant::now();
-                    self.now = self.tour_since;
                 }
             }
             Msg::TourEnd => self.tour = None,
             Msg::TourAgain => {
                 self.tour = Some(0);
                 self.tour_since = Instant::now();
-                self.now = self.tour_since;
             }
             Msg::Go(p) => {
                 self.page = p;
@@ -1707,7 +1696,6 @@ impl Welcome {
                     return Task::perform(async { AndroidUi::read() }, Msg::AndroidRead);
                 }
             }
-            Msg::Tick => self.now = Instant::now(),
             Msg::Focus(on) => {
                 self.focused = on;
                 // A window left open for days: when it is looked at again it
@@ -1720,7 +1708,6 @@ impl Welcome {
                 if on && self.page == Page::Personal {
                     self.icon_downloads = home().map(|h| discovery_core::icons::icon_downloads(&h)).unwrap_or_default();
                 }
-                self.now = Instant::now();
             }
             Msg::Resized(s) => self.size = s,
             Msg::CloseRequested => {
@@ -2706,34 +2693,10 @@ impl Welcome {
                 }),
             ));
         }
-        // The drawings move only while they can be seen.
-        let every = if self.tour.is_some() {
-            33
-        } else if self.page == Page::Updates && self.upd.running {
-            50
-        } else {
-            0
-        };
-        // The tour keeps moving even when another window has focus. Home's
-        // orbit and the sky move without this: fx::backdrop asks for frames.
-        if every > 0 && (self.focused || self.tour.is_some()) {
-            subs.push(Subscription::run_with_id(
-                ("tick", every),
-                iced::stream::channel(1, move |mut out| async move {
-                    let (mut tx, mut rx) = mpsc::channel::<()>(1);
-                    std::thread::spawn(move || loop {
-                        std::thread::sleep(Duration::from_millis(every));
-                        match tx.try_send(()) {
-                            Err(e) if e.is_disconnected() => break,
-                            _ => {}
-                        }
-                    });
-                    while rx.next().await.is_some() {
-                        let _ = out.send(Msg::Tick).await;
-                    }
-                }),
-            ));
-        }
+        // The drawings that move (the tour, the update ring, Home's orbit)
+        // read the time as they are drawn and ask fx::backdrop for frames,
+        // so the page is not rebuilt to move them (it was, 30 times a second
+        // in the tour and 20 on Updates).
         if self.upd.running {
             let anyway = self.upd.anyway;
             subs.push(Subscription::run_with_id(
@@ -2983,7 +2946,7 @@ impl Welcome {
             }
         };
         let ring_size = if n { 76.0 } else { 140.0 };
-        let ring = Canvas::new(HealthRing { mark, t: if crate::fx::calm() { 0.0 } else { crate::fx::clock() } }).width(ring_size).height(ring_size);
+        let ring = Canvas::new(HealthRing { mark }).width(ring_size).height(ring_size);
         let hero_text = column![
             style::kicker("This computer", true),
             text(title).font(DISPLAY).size(if n { 19.0 } else { 24.0 }).color(TEXT),
@@ -3138,9 +3101,18 @@ impl Welcome {
                 let dot: Element<'_, Msg> = if *done {
                     container(Space::new(8, 8)).style(style::tile(TEAL, 4.0)).into()
                 } else {
-                    // The step being worked on blinks.
-                    let on = (self.secs(self.started) * 2.0) as u32 % 2 == 0;
-                    container(Space::new(8, 8)).style(move |_: &Theme| container::Style { border: bordered(if on { soft() } else { style::DIVIDER }, 1.5, 4.0), ..Default::default() }).into()
+                    // The step being worked on blinks, twice a second.
+                    let started = self.started;
+                    container(Space::new(8, 8))
+                        .style(move |_: &Theme| {
+                            let half = started.elapsed().as_secs_f32() * 2.0;
+                            if crate::fx::focused() {
+                                crate::fx::frame_in((1.0 - half.fract()) / 2.0);
+                            }
+                            let on = half as u32 % 2 == 0;
+                            container::Style { border: bordered(if on { soft() } else { style::DIVIDER }, 1.5, 4.0), ..Default::default() }
+                        })
+                        .into()
                 };
                 steps = steps.push(row![dot, text(label.clone()).size(14).color(if now { TEXT } else { TEXT2 })].spacing(10).align_y(Alignment::Center));
             }
@@ -3179,7 +3151,7 @@ impl Welcome {
             side = side.push(l);
         }
         let ring_size = if n { 132.0 } else { 180.0 };
-        let ring = Canvas::new(UpdateRing { state: st, pct: self.upd.pct, t: self.secs(self.started) }).width(ring_size).height(ring_size);
+        let ring = Canvas::new(UpdateRing { state: st, pct: self.upd.pct, since: self.started }).width(ring_size).height(ring_size);
         let hero: Element<'_, Msg> = if n {
             column![container(ring).center_x(Length::Fill), side].spacing(14).into()
         } else {
@@ -4748,10 +4720,10 @@ impl Welcome {
         let big = w >= 1200.0 && self.size.height >= 800.0;
         let words_h = if big { 330.0 } else { 280.0 };
         let h = (self.size.height - words_h).max(160.0).min(if n { w * 2.0 / 3.0 } else { w * 0.6 });
-        let t = self.secs(self.tour_since);
+        let since = self.tour_since;
         let mut art = iced::widget::Stack::new().width(Length::Fill).height(h);
         for layer in gc_art::tour_layers(i) {
-            art = art.push(Canvas::new(TourArt { screen: i, t, layer: *layer }).width(Length::Fill).height(h));
+            art = art.push(Canvas::new(TourArt { screen: i, since, layer: *layer }).width(Length::Fill).height(h));
         }
 
         let mut dots = Row::new().spacing(4).align_y(Alignment::Center);
@@ -4875,7 +4847,6 @@ mod tests {
             jobs: Vec::new(),
             started: now,
             tour_since: now,
-            now,
             focused: true,
             read_at: Instant::now(),
             size: Size::new(980.0, 720.0),

@@ -5,9 +5,14 @@
 //! choice is made, and glare gliding across glass.
 //!
 //! Keeping slow computers fast: the sky's still parts are drawn into one
-//! picture per window size; what moves is a few dots and lines. Nothing is
-//! rebuilt to move it: the window is only redrawn, at 20 frames a second
-//! and only while it has the focus. Rising in and the spark are short.
+//! picture per window size (away from the window, while it is resized);
+//! what moves is a few dots and lines. Nothing is rebuilt to move it: the
+//! window is only redrawn, and only as often as what is on screen needs
+//! (5.118): 10 frames a second for the twinkle, 20 while a moon (or Home's
+//! ring) is in view, 30 while a comet crosses or a shimmer or glare passes,
+//! and none at all without the focus. Effects run on a clock that stops while the
+//! window is in the background, so nothing jumps when it comes back. Rising
+//! in and the spark are short.
 //! Everything stops, and appears in place, when the computer asks for less
 //! motion (`still`): GNOME's "animations" setting off, `discovery animations
 //! off`, or DISCOVERY_ANIMATIONS=off. On computers with two cores or fewer
@@ -70,8 +75,79 @@ static FOCUSED: AtomicBool = AtomicBool::new(true);
 
 /// The continuous effects run only while the window has the focus.
 pub fn moving() -> bool {
-    !calm() && FOCUSED.load(Ordering::Relaxed)
+    !calm() && focused()
 }
+
+/// Whether the window has the focus.
+pub fn focused() -> bool {
+    FOCUSED.load(Ordering::Relaxed)
+}
+
+fn ms() -> u64 {
+    epoch().elapsed().as_millis() as u64
+}
+
+/// Milliseconds spent without the focus, and when the current spell began.
+static AWAY_MS: AtomicU64 = AtomicU64::new(0);
+static AWAY_SINCE: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Seconds of motion: the clock with the time spent in the background left
+/// out. The moons, comets and rings run on it, so they carry on from where
+/// they stopped when the window comes back instead of jumping ahead.
+pub fn motion_clock() -> f32 {
+    let now = match AWAY_SINCE.load(Ordering::Relaxed) {
+        u64::MAX => ms(),
+        since => since,
+    };
+    now.saturating_sub(AWAY_MS.load(Ordering::Relaxed)) as f32 / 1000.0
+}
+
+fn set_focused(on: bool) {
+    if FOCUSED.swap(on, Ordering::Relaxed) == on {
+        return;
+    }
+    if on {
+        let since = AWAY_SINCE.swap(u64::MAX, Ordering::Relaxed);
+        if since != u64::MAX {
+            AWAY_MS.fetch_add(ms().saturating_sub(since), Ordering::Relaxed);
+        }
+    } else {
+        AWAY_SINCE.store(ms(), Ordering::Relaxed);
+    }
+}
+
+/// The shortest wait until the next frame that something drawn last time
+/// asked for, in ms.
+static WANT_IN: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Something on screen changes again in `secs`: the window draws another
+/// frame that long after this one (the backdrop asks for it as the next
+/// frame begins, so the frames of everything moving stay in step). Drawings
+/// that move call this as they draw, so a window with nothing moving on it
+/// is not redrawn at all.
+pub fn frame_in(secs: f32) {
+    WANT_IN.fetch_min((secs.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
+}
+
+fn take_wanted() -> Option<Duration> {
+    match WANT_IN.swap(u64::MAX, Ordering::Relaxed) {
+        u64::MAX => None,
+        ms => Some(Duration::from_millis(ms)),
+    }
+}
+
+/// When the screen now showing opened, on the motion clock (ms).
+static SCREEN_AT: AtomicU64 = AtomicU64::new(0);
+
+/// A new screen opened (rising in): its glass catches the glare once.
+pub fn screen_opened() {
+    SCREEN_AT.store((motion_clock() * 1000.0) as u64, Ordering::Relaxed);
+}
+
+/// The two kinds of frame a window draws: the next as soon as the screen
+/// can show it, or one at a set time.
+const SMOOTH: f32 = 1.0 / 60.0;
+const SWEEP: f32 = 1.0 / 30.0;
 
 /// The Moonglass curve, `cubic-bezier(.45,.05,.25,1)`: slow and
 /// weightless, never past where it is going.
@@ -128,27 +204,48 @@ fn banded(mut g: Linear, base: &[(f32, Color)], band: Option<(f32, f32, f32)>) -
     g
 }
 
-/// Shimmer: a light sweep crosses palette fills every 3.2 seconds
+/// The part of each shimmer pass when the band is over the fill (it starts
+/// and ends well outside it).
+const SHIM_ON: (f32, f32) = (0.625 / 3.15, 2.375 / 3.15);
+
+/// Shimmer: a light sweep crosses the main button every 3.2 seconds
 /// (`sk-shim`: the band travels from well before the fill to well after).
+/// Frames are asked for only while the band is over it.
 pub fn with_shimmer(g: Linear, base: &[(f32, Color)]) -> Linear {
     if !moving() {
         return banded(g, base, None);
     }
-    let p = (clock() / 3.2).fract();
+    let p = (motion_clock() / 3.2).fract();
+    if p < SHIM_ON.0 {
+        frame_in((SHIM_ON.0 - p) * 3.2);
+        return banded(g, base, None);
+    }
+    if p > SHIM_ON.1 {
+        frame_in((1.0 - p + SHIM_ON.0) * 3.2);
+        return banded(g, base, None);
+    }
+    frame_in(SWEEP);
     banded(g, base, Some((-1.0 + 3.15 * p, 0.375, 0.55)))
 }
 
-/// Glare: a reflection glides across glass every 8 seconds (`sk-glare`:
-/// still for the first 15%, across by 60%, eased in and out).
+/// Glare: a reflection glides across the glass once as a screen opens
+/// (`sk-glare`, 8 seconds: still for the first 15%, across by 60%, eased in
+/// and out). It used to pass every 8 seconds, which kept the window
+/// redrawing for nearly half of every minute; Lumen made the same change.
 pub fn with_glare(g: Linear, base: &[(f32, Color)]) -> Linear {
     if !moving() {
         return banded(g, base, None);
     }
-    let p = (clock() / 8.0).fract();
-    let k = bezier(0.42, 0.0, 0.58, 1.0, (p - 0.15) / 0.45);
-    if !(0.15..0.6).contains(&p) {
+    let p = (motion_clock() - SCREEN_AT.load(Ordering::Relaxed) as f32 / 1000.0) / 8.0;
+    if !(0.0..0.6).contains(&p) {
         return banded(g, base, None);
     }
+    if p < 0.15 {
+        frame_in((0.15 - p) * 8.0);
+        return banded(g, base, None);
+    }
+    frame_in(SWEEP);
+    let k = bezier(0.42, 0.0, 0.58, 1.0, (p - 0.15) / 0.45);
     banded(g, base, Some((-0.5 + 2.0 * k, 0.24, 0.15)))
 }
 
@@ -184,7 +281,7 @@ fn sparking() -> bool {
 // ---------------------------------------------------------------- the night sky
 
 thread_local! {
-    static STILL_SKY: std::cell::RefCell<Option<((u32, u32, &'static str), iced::widget::image::Handle)>> = const { std::cell::RefCell::new(None) };
+    static STILL_SKY: std::cell::RefCell<Option<(SkyKey, iced::widget::image::Handle)>> = const { std::cell::RefCell::new(None) };
 }
 
 fn px(c: Color) -> [f32; 3] {
@@ -201,7 +298,38 @@ pub fn still_sky(w: u32, h: u32, p: &style::Pal) -> Vec<u8> {
     let (g1, g2) = (px(style::alpha(p.glow1, 1.0)), px(style::alpha(p.glow2, 1.0)));
     let far = (wf * wf + hf * hf).sqrt();
     let mut buf = vec![0u8; (w * h * 4) as usize];
-    for y in 0..h {
+    // Rows are independent: shared out between the cores (a big window's
+    // sky took 50 to 85 ms on one).
+    let parts = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
+    let rows_each = (h as usize).div_ceil(parts).max(1);
+    std::thread::scope(|sc| {
+        for (i, chunk) in buf.chunks_mut(rows_each * w as usize * 4).enumerate() {
+            let y0 = (i * rows_each) as u32;
+            sc.spawn(move || sky_rows(chunk, y0, w, wf, hf, far, top, bottom, g1, g2, p));
+        }
+    });
+    // The quiet stars: six in every 200 by 210.
+    const QUIET: [(f32, f32, f32, f32); 6] = [(20.0, 30.0, 0.6, 0.9), (120.0, 80.0, 0.5, 0.6), (60.0, 150.0, 0.7, 0.8), (170.0, 20.0, 0.5, 0.5), (90.0, 190.0, 0.5, 0.7), (185.0, 120.0, 0.5, 0.4)];
+    let star = [p.star[0] as f32, p.star[1] as f32, p.star[2] as f32];
+    let mut ty = 0.0;
+    while ty < hf {
+        let mut tx = 0.0;
+        while tx < wf {
+            for (sx, sy, r, a) in QUIET {
+                dot(&mut buf, w, h, tx + sx, ty + sy, r, star, a);
+            }
+            tx += 200.0;
+        }
+        ty += 210.0;
+    }
+    buf
+}
+
+/// The rows of the still sky from `y0` on, into `out`.
+#[allow(clippy::too_many_arguments)]
+fn sky_rows(out: &mut [u8], y0: u32, w: u32, wf: f32, hf: f32, far: f32, top: [f32; 3], bottom: [f32; 3], g1: [f32; 3], g2: [f32; 3], p: &style::Pal) {
+    let rows = out.len() as u32 / (w * 4);
+    for y in y0..y0 + rows {
         let yf = y as f32 + 0.5;
         let v = yf / hf;
         let row = [0, 1, 2].map(|i| top[i] + (bottom[i] - top[i]) * v);
@@ -228,28 +356,13 @@ pub fn still_sky(w: u32, h: u32, p: &style::Pal) -> Vec<u8> {
                 let cov = (1.0 - (off - 0.5)).clamp(0.0, 1.0);
                 blend(&mut c, [255.0; 3], 0.1 * cov * mask);
             }
-            let i = ((y * w + x) * 4) as usize;
-            buf[i] = c[0].round() as u8;
-            buf[i + 1] = c[1].round() as u8;
-            buf[i + 2] = c[2].round() as u8;
-            buf[i + 3] = 255;
+            let i = (((y - y0) * w + x) * 4) as usize;
+            out[i] = c[0].round() as u8;
+            out[i + 1] = c[1].round() as u8;
+            out[i + 2] = c[2].round() as u8;
+            out[i + 3] = 255;
         }
     }
-    // The quiet stars: six in every 200 by 210.
-    const QUIET: [(f32, f32, f32, f32); 6] = [(20.0, 30.0, 0.6, 0.9), (120.0, 80.0, 0.5, 0.6), (60.0, 150.0, 0.7, 0.8), (170.0, 20.0, 0.5, 0.5), (90.0, 190.0, 0.5, 0.7), (185.0, 120.0, 0.5, 0.4)];
-    let star = [p.star[0] as f32, p.star[1] as f32, p.star[2] as f32];
-    let mut ty = 0.0;
-    while ty < hf {
-        let mut tx = 0.0;
-        while tx < wf {
-            for (sx, sy, r, a) in QUIET {
-                dot(&mut buf, w, h, tx + sx, ty + sy, r, star, a);
-            }
-            tx += 200.0;
-        }
-        ty += 210.0;
-    }
-    buf
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -271,24 +384,124 @@ fn dot(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, r: f32, col: [f32; 3], 
     }
 }
 
-fn still_handle(w: u32, h: u32) -> iced::widget::image::Handle {
+type SkyKey = (u32, u32, &'static str);
+
+/// The sky being drawn away from the window: the size and palette wanted
+/// next, the one finished, and whether a helper thread is at work.
+#[derive(Default)]
+struct SkyJob {
+    want: Option<(SkyKey, &'static style::Pal)>,
+    done: Option<(SkyKey, iced::widget::image::Handle)>,
+    busy: bool,
+}
+
+static SKY_JOB: std::sync::Mutex<SkyJob> = std::sync::Mutex::new(SkyJob { want: None, done: None, busy: false });
+
+/// The still sky for a `w` by `h` window, and whether it is that size yet.
+/// The first is drawn at once. After that (the window resized, maximised or
+/// given another palette) the last one is shown stretched while a helper
+/// thread draws the new one, so resizing does not stutter.
+fn still_handle(w: u32, h: u32) -> (iced::widget::image::Handle, bool) {
     let p = style::pal();
     let key = (w, h, p.id);
     STILL_SKY.with(|s| {
         let mut s = s.borrow_mut();
-        if let Some((k, hd)) = s.as_ref() {
-            if *k == key {
-                return hd.clone();
-            }
+        let mut job = SKY_JOB.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(done) = job.done.take() {
+            *s = Some(done);
         }
+        match s.as_ref() {
+            Some((k, hd)) if *k == key => return (hd.clone(), true),
+            Some((_, hd)) => {
+                let hd = hd.clone();
+                if job.want.map(|(k, _)| k) != Some(key) {
+                    job.want = Some((key, p));
+                    if !job.busy {
+                        job.busy = true;
+                        std::thread::spawn(sky_worker);
+                    }
+                }
+                return (hd, false);
+            }
+            None => {}
+        }
+        drop(job);
         let hd = iced::widget::image::Handle::from_rgba(w, h, still_sky(w, h, p));
         *s = Some((key, hd.clone()));
-        hd
+        (hd, true)
     })
+}
+
+/// Draws the skies asked for, newest only, until none is waiting.
+fn sky_worker() {
+    loop {
+        let next = {
+            let mut job = SKY_JOB.lock().unwrap_or_else(|e| e.into_inner());
+            match job.want.take() {
+                Some(n) => n,
+                None => {
+                    job.busy = false;
+                    return;
+                }
+            }
+        };
+        let ((w, h, id), p) = next;
+        let hd = iced::widget::image::Handle::from_rgba(w, h, still_sky(w, h, p));
+        let mut job = SKY_JOB.lock().unwrap_or_else(|e| e.into_inner());
+        job.done = Some(((w, h, id), hd));
+    }
+}
+
+fn sky_pending() -> bool {
+    let job = SKY_JOB.lock().unwrap_or_else(|e| e.into_inner());
+    job.busy || job.done.is_some()
 }
 
 /// The bright stars that twinkle: four in every 317 by 293.
 const BRIGHT: [(f32, f32, f32, f32); 4] = [(50.0, 60.0, 0.9, 1.0), (240.0, 210.0, 0.75, 0.9), (160.0, 260.0, 1.0, 0.8), (290.0, 40.0, 0.7, 0.9)];
+
+/// Moons: one on the ring 240 out every 48 seconds (the first colour), one
+/// on the ring 480 out every 90 seconds (the third), clockwise: ring,
+/// period, starting angle, size.
+const MOONS: [(f32, f32, f32, f32); 2] = [(240.0, 48.0, 90.0, 5.0), (480.0, 90.0, 180.0, 4.0)];
+
+/// Where moon `i` is at `t`, when it is in the window.
+fn moon_at(i: usize, size: Size, t: f32) -> Option<Point> {
+    let (r, period, start, _) = MOONS[i];
+    let a = (start + 360.0 * (t / period).fract()).to_radians();
+    let c = Point::new(size.width + r * a.cos(), r * a.sin());
+    (c.x >= -10.0 && c.y <= size.height + 10.0 && c.y >= -10.0).then_some(c)
+}
+
+/// Comets: across at 24 degrees, one every 11 seconds and one every 13 (5.5
+/// seconds later), each crossing in an eighth of its time: period, delay,
+/// height it starts at, length.
+const COMETS: [(f32, f32, f32, f32); 2] = [(11.0, 0.0, 0.06, 180.0), (13.0, 5.5, 0.38, 130.0)];
+const COMET_ON: f32 = 0.12;
+
+/// How long until the moving sky looks different at `t`: a comet crossing
+/// needs 30 frames a second (it moved 50 at a time at 20) and a moon in
+/// view 20; otherwise only the twinkle changes, slowly enough for 10, or a
+/// comet is about to start.
+fn sky_wait(size: Size, t: f32) -> f32 {
+    let mut wait: f32 = 0.1;
+    for (period, delay, _, _) in COMETS {
+        let until = if t < delay {
+            delay - t
+        } else {
+            let q = ((t - delay) / period).fract();
+            if q < COMET_ON {
+                return SWEEP;
+            }
+            (1.0 - q) * period
+        };
+        wait = wait.min(until);
+    }
+    if (0..MOONS.len()).any(|i| moon_at(i, size, t).is_some()) {
+        wait = wait.min(0.05);
+    }
+    wait
+}
 
 /// The sky's moving parts at `t` seconds: the bright stars, the two moons on
 /// their orbits and the comets.
@@ -315,14 +528,9 @@ fn moving_sky(f: &mut Frame, size: Size, t: f32, live: bool) {
         }
         ty += 293.0;
     }
-    // Moons: one on the ring 240 out every 48 seconds (the first colour),
-    // one on the ring 480 out every 90 seconds (the third), clockwise.
-    for (r, period, start, color, size_) in [(240.0f32, 48.0f32, 90.0f32, p.a1, 5.0f32), (480.0, 90.0, 180.0, p.a3, 4.0)] {
-        let a = (start + 360.0 * (t / period).fract()).to_radians();
-        let c = Point::new(w + r * a.cos(), r * a.sin());
-        if c.x < -10.0 || c.y > h + 10.0 || c.y < -10.0 {
-            continue;
-        }
+    for (i, (_, _, _, size_)) in MOONS.into_iter().enumerate() {
+        let Some(c) = moon_at(i, size, t) else { continue };
+        let color = if i == 0 { p.a1 } else { p.a3 };
         f.fill(&Path::circle(c, size_ + 6.0), style::alpha(color, 0.10));
         f.fill(&Path::circle(c, size_ + 2.5), style::alpha(color, 0.30));
         f.fill(&Path::circle(c, size_ * 0.75), color);
@@ -330,14 +538,12 @@ fn moving_sky(f: &mut Frame, size: Size, t: f32, live: bool) {
     if !live {
         return;
     }
-    // Comets: across at 24 degrees, one every 11 seconds and one every 13
-    // (5.5 seconds later), each crossing in an eighth of its time.
-    for (period, delay, top, len) in [(11.0f32, 0.0f32, 0.06f32, 180.0f32), (13.0, 5.5, 0.38, 130.0)] {
+    for (period, delay, top, len) in COMETS {
         if t < delay {
             continue;
         }
         let q = ((t - delay) / period).fract();
-        if q >= 0.12 {
+        if q >= COMET_ON {
             continue;
         }
         let op = if q < 0.02 { q / 0.02 } else { 1.0 - (q - 0.02) / 0.10 };
@@ -380,36 +586,82 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Backdrop {
             return;
         }
         r.draw_image(
-            iced::advanced::image::Image { handle: still_handle(w, h), filter_method: iced::advanced::image::FilterMethod::Linear, rotation: iced::Radians(0.0), opacity: 1.0, snap: true },
+            iced::advanced::image::Image { handle: still_handle(w, h).0, filter_method: iced::advanced::image::FilterMethod::Linear, rotation: iced::Radians(0.0), opacity: 1.0, snap: true },
             b,
         );
         let mut f = Frame::new(r, b.size());
-        moving_sky(&mut f, b.size(), clock(), moving());
+        moving_sky(&mut f, b.size(), motion_clock(), moving());
         r.with_translation(Vector::new(b.x, b.y), |r| r.draw_geometry(f.into_geometry()));
     }
 
-    fn on_event(&mut self, _: &mut Tree, event: Event, _: Layout<'_>, _: mouse::Cursor, _: &iced::Renderer, _: &mut dyn Clipboard, shell: &mut Shell<'_, M>, _: &Rectangle) -> event::Status {
+    fn on_event(&mut self, _: &mut Tree, event: Event, layout: Layout<'_>, _: mouse::Cursor, _: &iced::Renderer, _: &mut dyn Clipboard, shell: &mut Shell<'_, M>, _: &Rectangle) -> event::Status {
         match event {
             Event::Window(window::Event::Focused) => {
-                FOCUSED.store(true, Ordering::Relaxed);
+                set_focused(true);
                 shell.request_redraw(window::RedrawRequest::NextFrame);
             }
             Event::Window(window::Event::Unfocused) => {
-                FOCUSED.store(false, Ordering::Relaxed);
+                set_focused(false);
                 // One more frame, so nothing is left half way across.
                 shell.request_redraw(window::RedrawRequest::NextFrame);
             }
             Event::Window(window::Event::RedrawRequested(now)) => {
+                // The next frame: the soonest of what the sky needs, what
+                // the drawings on it asked for last time, and the new sky
+                // being drawn for a new size.
+                let mut next = take_wanted().map(|d| now + d);
+                let mut soon = |at: Instant| next = Some(next.map_or(at, |n| n.min(at)));
+                if moving() {
+                    soon(now + Duration::from_secs_f32(sky_wait(layout.bounds().size(), motion_clock())));
+                }
+                if sky_pending() {
+                    soon(now + Duration::from_millis(30));
+                }
+                // Never faster than 60 a second, whatever the screen's own
+                // rate (and on screens that do not pace frames at all).
                 if sparking() {
-                    shell.request_redraw(window::RedrawRequest::NextFrame);
-                } else if moving() {
-                    shell.request_redraw(window::RedrawRequest::At(now + Duration::from_millis(50)));
+                    next = Some(now);
+                }
+                if let Some(at) = next {
+                    shell.request_redraw(window::RedrawRequest::At(at.max(now + Duration::from_secs_f32(SMOOTH))));
                 }
             }
             _ => {}
         }
         event::Status::Ignored
     }
+}
+
+// ---------------------------------------------------------------- drawings kept
+
+/// A canvas drawing kept between frames (`type State = fx::Kept`): it is
+/// worked out again only when what it shows (`key`) or its size changes,
+/// not every time the window is redrawn for the sky.
+#[derive(Default)]
+pub struct Kept {
+    cache: canvas::Cache,
+    key: std::cell::Cell<Option<u64>>,
+}
+
+impl Kept {
+    pub fn draw(&self, r: &iced::Renderer, size: Size, key: u64, paint: impl FnOnce(&mut Frame)) -> canvas::Geometry {
+        if self.key.get() != Some(key) {
+            self.cache.clear();
+            self.key.set(Some(key));
+        }
+        self.cache.draw(r, size, paint)
+    }
+}
+
+/// A key for `Kept` from what a drawing shows.
+pub fn key_of(parts: impl std::hash::Hash) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault};
+    BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(parts)
+}
+
+/// The bits of a colour, for `key_of`.
+pub fn color_key(c: Color) -> [u32; 4] {
+    [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]
 }
 
 // ---------------------------------------------------------------- the inner line
@@ -654,6 +906,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Rise<'_, M> {
             if st.key != Some(self.key) {
                 st.key = Some(self.key);
                 st.start = (!still()).then_some(now);
+                screen_opened();
             }
             if let Some(s) = st.start {
                 if now.saturating_duration_since(s).as_secs_f32() < RISE + STAGGER * 6.0 {
@@ -724,6 +977,46 @@ mod tests {
             let offs: Vec<f32> = g.stops.iter().flatten().map(|s| s.offset).collect();
             assert!(offs.len() >= 2 && offs.len() <= 8, "{c}: {offs:?}");
             assert!(offs.windows(2).all(|w| w[0] < w[1]), "{c}: {offs:?}");
+        }
+    }
+
+    #[test]
+    fn every_row_of_the_still_sky_is_drawn_whatever_the_size() {
+        for (w, h) in [(101, 37), (3, 2), (640, 1)] {
+            let buf = still_sky(w, h, &style::HOLO);
+            assert!(buf.chunks(4).all(|p| p[3] == 255), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn the_sky_asks_for_frames_only_as_often_as_it_changes() {
+        let size = Size::new(980.0, 720.0);
+        // The first comet is crossing.
+        assert_eq!(sky_wait(size, 0.5), SWEEP);
+        // No comet, the first moon in view.
+        assert_eq!(sky_wait(size, 5.0), 0.05);
+        // Neither moon in view, no comet: only the twinkle.
+        assert_eq!(sky_wait(size, 30.0), 0.1);
+        // Just before a comet, the frame comes as it starts.
+        let w = sky_wait(size, 32.95);
+        assert!(w > 0.0 && w < 0.1, "{w}");
+    }
+
+    #[test]
+    fn a_new_window_size_is_drawn_away_from_the_window() {
+        let (first, exact) = still_handle(64, 48);
+        assert!(exact);
+        let (shown, exact) = still_handle(80, 60);
+        assert!(!exact && shown == first, "the old sky is shown, stretched, meanwhile");
+        let t = Instant::now();
+        loop {
+            let (now, exact) = still_handle(80, 60);
+            if exact {
+                assert!(now != first);
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "the new sky never came");
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 

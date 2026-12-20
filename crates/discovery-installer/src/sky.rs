@@ -45,10 +45,16 @@ fn four_point_star(c: Point, r: f32) -> Path {
 }
 
 impl<Message> canvas::Program<Message> for Sky {
-    type State = ();
+    type State = crate::fx::Kept;
 
-    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
-        let mut f = Frame::new(renderer, bounds.size());
+    fn draw(&self, kept: &crate::fx::Kept, renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
+        let key = crate::fx::key_of((self.stop, self.complete, self.glow.to_bits(), style::pal().id));
+        vec![kept.draw(renderer, bounds.size(), key, |f| self.paint(f, bounds))]
+    }
+}
+
+impl Sky {
+    fn paint(&self, f: &mut Frame, bounds: Rectangle) {
         let (w, h) = (bounds.width, bounds.height);
 
         // Sky gradient, darkest at the top.
@@ -152,9 +158,7 @@ impl<Message> canvas::Program<Message> for Sky {
             f.fill(&four_point_star(c, 12.5), TEXT);
         }
 
-        draw_brand(&mut f, 22.0, 14.0);
-
-        vec![f.into_geometry()]
+        draw_brand(f, 22.0, 14.0);
     }
 }
 
@@ -194,12 +198,17 @@ fn draw_brand(f: &mut Frame, bx: f32, by: f32) {
 pub struct Brand;
 
 impl<Message> canvas::Program<Message> for Brand {
-    type State = ();
+    type State = crate::fx::Kept;
 
-    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
-        let mut f = Frame::new(renderer, bounds.size());
-        draw_brand(&mut f, 4.0, (bounds.height - 30.0) / 2.0);
-        vec![f.into_geometry()]
+    fn draw(&self, kept: &crate::fx::Kept, renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
+        let key = crate::fx::key_of(style::pal().id);
+        vec![kept.draw(renderer, bounds.size(), key, |f| self.paint(f, bounds))]
+    }
+}
+
+impl Brand {
+    fn paint(&self, f: &mut Frame, bounds: Rectangle) {
+        draw_brand(f, 4.0, (bounds.height - 30.0) / 2.0);
     }
 }
 
@@ -211,10 +220,16 @@ pub struct ProgressRing {
 }
 
 impl<Message> canvas::Program<Message> for ProgressRing {
-    type State = ();
+    type State = crate::fx::Kept;
 
-    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
-        let mut f = Frame::new(renderer, bounds.size());
+    fn draw(&self, kept: &crate::fx::Kept, renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
+        let key = crate::fx::key_of((self.pct.to_bits(), style::pal().id));
+        vec![kept.draw(renderer, bounds.size(), key, |f| self.paint(f, bounds))]
+    }
+}
+
+impl ProgressRing {
+    fn paint(&self, f: &mut Frame, bounds: Rectangle) {
         let d = bounds.width.min(bounds.height);
         let c = Point::new(bounds.width / 2.0, bounds.height / 2.0);
         let w = (d / 12.0).max(8.0);
@@ -237,7 +252,6 @@ impl<Message> canvas::Program<Message> for ProgressRing {
             vertical_alignment: Vertical::Center,
             ..canvas::Text::default()
         });
-        vec![f.into_geometry()]
     }
 }
 
@@ -245,10 +259,16 @@ impl<Message> canvas::Program<Message> for ProgressRing {
 pub struct Check;
 
 impl<Message> canvas::Program<Message> for Check {
-    type State = ();
+    type State = crate::fx::Kept;
 
-    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
-        let mut f = Frame::new(renderer, bounds.size());
+    fn draw(&self, kept: &crate::fx::Kept, renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
+        let key = 0;
+        vec![kept.draw(renderer, bounds.size(), key, |f| self.paint(f, bounds))]
+    }
+}
+
+impl Check {
+    fn paint(&self, f: &mut Frame, bounds: Rectangle) {
         let c = Point::new(bounds.width / 2.0, bounds.height / 2.0);
         let r = bounds.width.min(bounds.height) / 2.0 - 2.0;
         let stroke = |w: f32| Stroke {
@@ -265,6 +285,5 @@ impl<Message> canvas::Program<Message> for Check {
             b.line_to(Point::new(c.x + r * 0.48, c.y - r * 0.32));
         });
         f.stroke(&mark, stroke(3.2));
-        vec![f.into_geometry()]
     }
 }
