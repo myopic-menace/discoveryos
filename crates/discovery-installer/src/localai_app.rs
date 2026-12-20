@@ -441,6 +441,7 @@ pub struct App {
     chats: Vec<ChatInfo>,
     projects: Vec<Project>,
     chat: Chat,
+    images: Arc<ai::ImageCache>,
     /// The project whose page shows while its new chat is empty.
     in_project: Option<String>,
     draft: text_editor::Content,
@@ -527,6 +528,7 @@ impl App {
             chats: ai::list_chats(&h),
             projects: ai::list_projects(&h),
             chat: Chat::new("", "", prefs.default_effort),
+            images: Arc::default(),
             home: h,
             prefs,
             models: Vec::new(),
@@ -712,6 +714,7 @@ impl App {
     /// Leaving a chat: discard unsent attachment copies. For private chats,
     /// also remove the files that were used or made during the conversation.
     fn leave_chat(&mut self) {
+        self.images = Arc::default();
         self.online_choice = None;
         self.popup = Popup::None;
         self.follow_reply = true;
@@ -883,8 +886,9 @@ impl App {
         }
         let req = ai::Request { home: self.home.clone(), chat, model, carry_on };
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+        let images = self.images.clone();
         std::thread::spawn(move || {
-            ai::run(&req, &stop, &mut |e| {
+            ai::run_with_images(&req, &stop, images, &mut |e| {
                 let _ = tx.unbounded_send(e);
             });
         });
