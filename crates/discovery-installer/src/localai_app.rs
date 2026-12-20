@@ -471,6 +471,8 @@ pub struct App {
     found: Vec<(ChatInfo, String)>,
     side_open: bool,
     width: f32,
+    window_height: f32,
+    row_heights: std::cell::RefCell<Vec<f32>>,
     copied: Option<usize>,
     notice: Option<String>,
     proj_name: String,
@@ -570,6 +572,8 @@ impl App {
             found: Vec::new(),
             side_open: true,
             width: 1100.0,
+            window_height: 900.0,
+            row_heights: Default::default(),
             copied: None,
             notice: None,
             proj_name: String::new(),
@@ -793,6 +797,7 @@ impl App {
             self.notice = Some(format!("Settings couldn't be saved ({e}). Your previous settings are still active."));
             return false;
         }
+        if self.prefs.text_scale != next.text_scale { self.row_heights.get_mut().clear(); }
         self.prefs = next;
         true
     }
@@ -802,6 +807,7 @@ impl App {
     }
 
     fn reparse(&mut self) {
+        self.row_heights.get_mut().clear();
         self.md = self.chat.msgs.iter().map(|m| md_parse(m)).collect();
     }
 
@@ -841,6 +847,7 @@ impl App {
         self.chat = Chat::new(project, &model, self.prefs.default_effort);
         self.in_project = (!project.is_empty()).then(|| project.to_string());
         self.md.clear();
+        self.row_heights.get_mut().clear();
         self.think_open.clear();
         self.editing = None;
         self.cut_short = false;
@@ -897,6 +904,7 @@ impl App {
         // Editing can replace a question and discard its entire suffix.
         let unchanged = self.chat.msgs.len().saturating_sub(if carry_on { 1 } else { 2 });
         self.md.truncate(unchanged);
+        self.row_heights.get_mut().truncate(unchanged);
         let start = self.md.len();
         self.md.extend(self.chat.msgs[start..].iter().map(md_parse));
         let stop = Arc::new(AtomicBool::new(false));
@@ -1122,12 +1130,17 @@ impl App {
             }
             Msg::Resized(s) => {
                 let was = self.narrow();
+                if self.width != s.width { self.row_heights.get_mut().clear(); }
                 self.width = s.width;
+                self.window_height = s.height;
                 if self.narrow() != was {
                     self.side_open = !self.narrow();
                 }
             }
-            Msg::ToggleSide => self.side_open = !self.side_open,
+            Msg::ToggleSide => {
+                self.side_open = !self.side_open;
+                self.row_heights.get_mut().clear();
+            }
             Msg::NewChat | Msg::TempChat | Msg::NewProject | Msg::OpenChat(_) | Msg::OpenProject(_) if self.busy.is_some() => {
                 // A click that seems to do nothing feels broken: say why.
                 self.notice = Some(WAIT_FIRST.into());
@@ -2881,13 +2894,30 @@ impl App {
     fn messages_view(&self) -> Element<'_, Msg> {
         let mut c = Column::new().spacing(18).padding(Padding { top: 16.0, bottom: 20.0, left: 18.0, right: 18.0 }).max_width(820);
         let n = self.chat.msgs.len();
+        // Measure wrapped rows once. Keep exact space for distant messages so
+        // scrolling and text selection near the viewport remain stable.
+        let mut top = 16.0;
+        let mut heights = self.row_heights.borrow_mut();
+        heights.resize(n, 0.0);
+        let total = heights.iter().sum::<f32>() + n.saturating_sub(1) as f32 * 18.0 + 36.0;
+        let bottom = if self.follow_reply { total } else { self.chat_offset + self.window_height };
         for (i, m) in self.chat.msgs.iter().enumerate() {
-            if m.user {
-                c = c.push(self.user_view(i, m));
+            let h = heights[i];
+            let editing = self.editing.as_ref().is_some_and(|(index, _)| *index == i);
+            if n > 24 && !editing && i + 2 < n && outside_chat(top, h, bottom, self.window_height) {
+                c = c.push(Space::new(Length::Fill, h));
             } else {
-                c = c.push(self.answer_view(i, m, i + 1 == n));
+                let row = if m.user { self.user_view(i, m) } else { self.answer_view(i, m, i + 1 == n) };
+                if n > 24 {
+                    let marker: Element<'_, Msg> = Element::new(RowMeasure(i, &self.row_heights));
+                    c = c.push(stack![row, marker]);
+                } else {
+                    c = c.push(row);
+                }
             }
+            top += h + 18.0;
         }
+        drop(heights);
         scrollable(container(c).width(Length::Fill).center_x(Length::Fill)).id(scrollable::Id::new("chat")).height(Length::Fill).style(style::scroll)
             .on_scroll(|v| {
                 let y = v.absolute_offset().y;
@@ -3705,6 +3735,33 @@ impl App {
 
 // ---------------------------------------------------------------- Markdown
 
+// Leave one screen of overscan on either side. Unmeasured rows must
+// always be laid out before they can be replaced with spacers.
+fn outside_chat(top: f32, height: f32, bottom: f32, screen: f32) -> bool {
+    screen > 0.0 && height > 0.0 && height.is_finite()
+        && (top + height < bottom - screen * 2.0 || top > bottom + screen)
+}
+
+// The second layer gets the first layer's size. It has no drawing or input.
+struct RowMeasure<'a>(usize, &'a std::cell::RefCell<Vec<f32>>);
+
+impl iced::advanced::Widget<Msg, Theme, iced::Renderer> for RowMeasure<'_> {
+    fn size(&self) -> Size<Length> { Size::new(Length::Shrink, Length::Shrink) }
+
+    fn layout(&self, _: &mut iced::advanced::widget::Tree, _: &iced::Renderer,
+              limits: &iced::advanced::layout::Limits) -> iced::advanced::layout::Node {
+        let height = limits.max().height;
+        if height.is_finite() && height > 0.0 {
+            if let Some(slot) = self.1.borrow_mut().get_mut(self.0) { *slot = height; }
+        }
+        iced::advanced::layout::Node::new(Size::new(0.0, 0.0))
+    }
+
+    fn draw(&self, _: &iced::advanced::widget::Tree, _: &mut iced::Renderer, _: &Theme,
+            _: &iced::advanced::renderer::Style, _: iced::advanced::Layout<'_>,
+            _: iced::advanced::mouse::Cursor, _: &iced::Rectangle) {}
+}
+
 /// A turn's Markdown. Your own questions keep their line breaks, as typed.
 fn md_parse(m: &Turn) -> Vec<markdown::Item> {
     if m.user {
@@ -4276,6 +4333,21 @@ mod tests {
         let file = ai::Attachment { path: f.display().to_string(), ..Default::default() };
         let _ = a.update(Msg::CopiedFiles(epoch, vec![file], vec![]));
         assert!(!f.exists() && a.pending.is_empty());
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn viewport_preserves_unknown_and_nearby_rows() {
+        assert!(!outside_chat(0.0, 0.0, 4000.0, 600.0));
+        assert!(!outside_chat(2000.0, 1300.0, 4000.0, 600.0));
+        assert!(outside_chat(0.0, 400.0, 4000.0, 600.0));
+        assert!(outside_chat(4900.0, 100.0, 4000.0, 600.0));
+        let mut a = app("viewport");
+        a.chat.msgs = vec![Turn::default(); 80];
+        a.row_heights.get_mut().resize(80, 100.0);
+        let _ = a.messages_view();
+        let _ = a.update(Msg::ToggleSide);
+        assert!(a.row_heights.borrow().is_empty());
         let _ = std::fs::remove_dir_all(&a.home);
     }
 
