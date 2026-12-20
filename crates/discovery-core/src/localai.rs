@@ -273,9 +273,15 @@ pub fn tidy_old(home: &Path, keep_days: u32) {
 /// Chats whose title or words hold every word asked for, with a bit of
 /// text around the first match.
 pub fn search(home: &Path, query: &str) -> Vec<(ChatInfo, String)> {
+    search_list(home, query, list_chats(home), usize::MAX, &AtomicBool::new(false))
+}
+
+/// Search an existing sidebar snapshot, yielding to a newer query between files.
+pub fn search_list(home: &Path, query: &str, chats: Vec<ChatInfo>, limit: usize, cancel: &AtomicBool) -> Vec<(ChatInfo, String)> {
     let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_string).collect();
     let mut out = Vec::new();
-    for info in list_chats(home) {
+    for info in chats {
+        if out.len() >= limit || cancel.load(Ordering::Relaxed) { break; }
         let Some(c) = load_chat(home, &info.id) else { continue };
         let all = format!("{}\n{}", c.title, c.msgs.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n"));
         let low = all.to_lowercase();
