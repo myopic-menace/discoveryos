@@ -341,6 +341,7 @@ pub enum Msg {
     TextSize(f32),
     /// The shortcut or the dock was used while the window was open.
     Raise,
+    TimersChanged,
     // Voice
     Mic,
     VoiceMode,
@@ -489,6 +490,7 @@ pub struct App {
     /// Timers already announced.
     rung: HashSet<String>,
     now: i64,
+    timers: Vec<extras::Timer>,
     /// Words heard while the last answer was still stopping.
     queued: Option<String>,
     /// When the chat was last written down while its answer was still coming.
@@ -530,6 +532,7 @@ impl App {
             projects: ai::list_projects(&h),
             chat: Chat::new("", "", prefs.default_effort),
             images: Arc::default(),
+            timers: extras::timers(&h),
             home: h,
             prefs,
             models: Vec::new(),
@@ -1889,8 +1892,14 @@ impl App {
                 }
             }
             Msg::Focus(f) => self.focused = f,
+            Msg::TimersChanged => {
+                self.timers = extras::timers(&self.home);
+                self.now = discovery_core::util::now_unix();
+            }
             Msg::Tick => {
                 self.now = discovery_core::util::now_unix();
+                let now = self.now;
+                self.timers.retain(|t| t.id == "stopwatch" || t.ends > now.saturating_sub(60));
                 // A notice goes by itself after eight seconds.
                 match (&self.notice, &self.notice_seen) {
                     (Some(n), Some((seen, at))) if n == seen => {
@@ -1904,7 +1913,7 @@ impl App {
                 }
                 let live = self.voice.as_ref().map(|v| v.live).unwrap_or(false);
                 let mut say = Vec::new();
-                for t in extras::timers(&self.home) {
+                for t in &self.timers {
                     if t.ends > 0 && t.ends <= self.now && self.now - t.ends < 30 && self.rung.insert(t.id.clone()) {
                         say.push(format!("Your {} is done.", t.label.trim_end_matches(" timer")));
                     }
@@ -2020,7 +2029,10 @@ impl App {
                     return Task::perform(async { std::thread::spawn(discovery_core::library::books).join().unwrap_or_default() }, Msg::BooksLoaded);
                 }
             }
-            Msg::CancelTimer(id) => extras::cancel_timer(&self.home, &id),
+            Msg::CancelTimer(id) => {
+                extras::cancel_timer(&self.home, &id);
+                return self.update(Msg::TimersChanged);
+            }
             Msg::CancelJob(id) => extras::cancel_job(&self.home, &id),
             Msg::RunJobsNow => {
                 let h = self.home.clone();
@@ -2350,27 +2362,33 @@ impl App {
             _ => None,
         });
         // A second start of Local AI only leaves this file and quits; this window answers it.
+        let timer_file = ai::data_dir(&self.home).join("timers.json");
         let raise = Subscription::run_with_id(
             "raise",
             iced::stream::channel(1, move |mut out| async move {
                 use iced::futures::{SinkExt, StreamExt};
-                let (mut tx, mut rx) = iced::futures::channel::mpsc::channel::<()>(1);
-                std::thread::spawn(move || loop {
-                    std::thread::sleep(std::time::Duration::from_millis(600));
-                    if raise_file().exists() {
-                        match tx.try_send(()) {
-                            Err(e) if e.is_disconnected() => break,
-                            _ => {}
+                let (mut tx, mut rx) = iced::futures::channel::mpsc::channel::<Msg>(2);
+                let timer_file = timer_file.clone();
+                std::thread::spawn(move || {
+                    use std::os::unix::fs::MetadataExt;
+                    let mut seen = None;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(600));
+                        if tx.is_closed() { break; }
+                        if raise_file().exists() { let _ = tx.try_send(Msg::Raise); }
+                        let stamp = std::fs::metadata(&timer_file).ok().map(|m| (m.ino(), m.mtime(), m.mtime_nsec()));
+                        if seen != Some(stamp) && tx.try_send(Msg::TimersChanged).is_ok() {
+                            seen = Some(stamp);
                         }
                     }
                 });
-                while rx.next().await.is_some() {
-                    let _ = out.send(Msg::Raise).await;
+                while let Some(msg) = rx.next().await {
+                    if out.send(msg).await.is_err() { break; }
                 }
             }),
         );
         // A second hand for timers, the stopwatch and voice mode.
-        let busy_clock = extras::clock_needed(&extras::timers(&self.home), discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.waiting_for_models();
+        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.waiting_for_models();
         let tick = if busy_clock {
             Subscription::run_with_id(
                 "tick",
@@ -2946,10 +2964,10 @@ impl App {
 
     /// Running timers and the stopwatch, as little chips over the box.
     fn timers_row(&self) -> Option<Element<'_, Msg>> {
-        let ts = extras::timers(&self.home);
+        let ts = &self.timers;
         let mut r = Row::new().spacing(6);
         let mut any = false;
-        for t in &ts {
+        for t in ts {
             let words = if t.id == "stopwatch" {
                 format!("Stopwatch {}", extras::mmss(t.banked + if t.started > 0 { self.now - t.started } else { 0 }))
             } else if t.ends > self.now {
@@ -3308,7 +3326,7 @@ impl App {
                 format!("{n} thing{} remembered", if n == 1 { "" } else { "s" })
             }
             "time" => {
-                let n = extras::timers(&self.home).len();
+                let n = self.timers.len();
                 if n == 0 { "Nothing running".into() } else { format!("{n} running") }
             }
             _ => {
@@ -3446,7 +3464,7 @@ impl App {
             "time" => {
                 let now = discovery_core::util::now_unix();
                 let mut rows: Vec<Element<Msg>> = Vec::new();
-                for t in extras::timers(&self.home) {
+                for t in &self.timers {
                     let left = if t.id == "stopwatch" { extras::mmss(t.banked + if t.started > 0 { now - t.started } else { 0 }) } else { extras::mmss(t.ends - now) };
                     rows.push(srow(&t.label, &left, Some(small_btn(if t.id == "stopwatch" { "Clear" } else { "Cancel" }, Msg::CancelTimer(t.id.clone())).into())));
                 }
@@ -4146,6 +4164,18 @@ mod tests {
         let items = md_parse(&Turn { text: "```\nhello\n```".into(), ..Default::default() });
         assert_eq!(code_text(&items, 0, CODE_KEYS + 1).as_deref(), Some("hello"));
         assert!(code_text(&items, 0, CODE_KEYS + 2).is_none());
+    }
+
+    #[test]
+    fn timer_snapshot_expires_and_preserves_stopwatch() {
+        let mut a = app("timer-snapshot");
+        a.timers = vec![extras::Timer::default(), extras::Timer { id: "stopwatch".into(), ..Default::default() }];
+        let _ = a.update(Msg::Tick);
+        assert_eq!(a.timers.len(), 1);
+        assert_eq!(a.timers[0].id, "stopwatch");
+        let _ = a.update(Msg::TimersChanged);
+        assert!(a.timers.is_empty());
+        let _ = std::fs::remove_dir_all(&a.home);
     }
 
     #[test]
