@@ -1,6 +1,17 @@
 {
-  "version": "5.115",
+  "version": "5.116",
   "history": [
+    {
+      "version": "5.116",
+      "date": "2026-12-20",
+      "changes": [
+        "Local AI checks Offline only before sending an online request. If no model is ready, sending, editing or retrying leaves your draft and chat history intact.",
+        "New project waits for the current answer to finish. Saved chats keep separate drafts while the window is open. Leaving a private chat clears its draft.",
+        "Local AI tells you when a chat export is incomplete or a settings change could not be saved. Project edits stay open if saving fails.",
+        "Scroll up during an answer to keep reading, then choose Jump to latest to follow along again. Long project lists scroll separately from your chats.",
+        "Chat search runs in the background after you pause typing. New replies reuse the existing sidebar and formatted conversation history."
+      ]
+    },
     {
       "version": "5.115",
       "date": "2026-12-20",
