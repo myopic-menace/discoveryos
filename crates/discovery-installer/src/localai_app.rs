@@ -450,6 +450,8 @@ pub struct App {
     cut_short: bool,
     /// Ticks spent waiting for Local AI's models to show up after opening.
     model_looks: u32,
+    scanning: bool,
+    scan_again: bool,
     md: Vec<Vec<markdown::Item>>,
     think_open: HashSet<usize>,
     editing: Option<(usize, String)>,
@@ -539,6 +541,8 @@ impl App {
             busy: None,
             cut_short: false,
             model_looks: 0,
+            scanning: false,
+            scan_again: false,
             md: Vec::new(),
             think_open: HashSet::new(),
             editing: None,
@@ -611,7 +615,7 @@ impl App {
         // The offline library's small server, so it is ready by the first question.
         let _ = std::process::Command::new("systemctl").args(["--user", "--no-block", "start", "discovery-ai-library.service"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
         // DISCOVERY_DEMO_* open a chat or a sheet straight away, to look at it.
-        let mut t = Task::batch([Self::load_models(), window::get_oldest().and_then(window::get_size).map(Msg::Resized)]);
+        let mut t = Task::batch([a.load_models(), window::get_oldest().and_then(window::get_size).map(Msg::Resized)]);
         // A voice got with an older build whose engine changed: fetch the new engine (small) by itself.
         if addons::needs_update(&a.home, "voice") && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
             t = Task::batch([t, Task::done(Msg::AddonGet("voice"))]);
@@ -664,19 +668,18 @@ impl App {
         (a, t)
     }
 
-    fn load_models() -> Task<Msg> {
-        let h = home();
-        Task::perform(
-            async move {
-                std::thread::spawn(move || {
-                    let p = ai::load_prefs(&h);
-                    ai::models(&h, &p)
-                })
-                .join()
-                .unwrap_or_default()
-            },
-            Msg::Loaded,
-        )
+    fn load_models(&mut self) -> Task<Msg> {
+        if self.scanning {
+            // Coalesce explicit changes (download, removal, offline mode).
+            self.scan_again = true;
+            return Task::none();
+        }
+        self.scanning = true;
+        let home = self.home.clone();
+        let prefs = self.prefs.clone();
+        let (tx, rx) = iced::futures::channel::oneshot::channel();
+        std::thread::spawn(move || { let _ = tx.send(ai::models(&home, &prefs)); });
+        Task::perform(rx, |result| Msg::Loaded(result.unwrap_or_default()))
     }
 
     /// No model of this computer's yet, while Ollama may still be starting
@@ -1052,6 +1055,8 @@ impl App {
         }
         match msg {
             Msg::Loaded(mut m) => {
+                self.scanning = false;
+                if std::mem::take(&mut self.scan_again) { return self.load_models(); }
                 if self.prefs.offline { m.retain(|model| !model.online); }
                 self.models = m;
                 self.loaded = true;
@@ -1505,7 +1510,7 @@ impl App {
                 let mut next = self.prefs.clone();
                 next.offline = on;
                 if !self.commit_prefs(next) { return Task::none(); }
-                return Self::load_models();
+                return self.load_models();
             }
             Msg::Forget(i) => {
                 let mut m = ai::memory(&self.home);
@@ -1647,7 +1652,7 @@ impl App {
                     (_, true) => self.notice = Some("Download stopped. Press Get again to carry on where it left off.".into()),
                     _ => {}
                 }
-                return Self::load_models();
+                return self.load_models();
             }
             Msg::PullStop => {
                 if let Some(p) = &self.pulling {
@@ -1670,7 +1675,7 @@ impl App {
                 if let Err(e) = r {
                     self.notice = Some(e);
                 }
-                return Self::load_models();
+                return self.load_models();
             }
             Msg::Raise => {
                 let _ = std::fs::remove_file(raise_file());
@@ -1899,8 +1904,8 @@ impl App {
                 // again every few seconds, so the models appear by themselves.
                 if self.waiting_for_models() {
                     self.model_looks += 1;
-                    if self.model_looks % 4 == 0 {
-                        return Self::load_models();
+                    if self.model_looks % 4 == 0 && !self.scanning {
+                        return self.load_models();
                     }
                 }
             }
@@ -4084,6 +4089,21 @@ mod tests {
         let _ = a.update(Msg::PickModel(pick.clone()));
         let _ = a.update(Msg::ConfirmOnline(a.chat.id.clone(), pick.id));
         assert!(a.can_ask());
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn model_refreshes_coalesce_while_busy() {
+        let mut a = app("refresh-busy");
+        a.scanning = true;
+        a.loaded = true;
+        a.models.clear();
+        a.model_looks = 3;
+        let _ = a.update(Msg::Tick);
+        assert!(!a.scan_again);
+        let _ = a.load_models();
+        let _ = a.load_models();
+        assert!(a.scan_again && a.scanning);
         let _ = std::fs::remove_dir_all(&a.home);
     }
 
