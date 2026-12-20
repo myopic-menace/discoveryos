@@ -293,7 +293,8 @@ pub enum Msg {
     EditText(String),
     EditSend,
     EditCancel,
-    CopyText(String, usize),
+    CopyTurn(usize),
+    CopyBlock(usize, usize),
     Copied,
     ThinkToggle(usize),
     Link(markdown::Url),
@@ -1409,7 +1410,14 @@ impl App {
                     }
                 }
             }
-            Msg::CopyText(t, i) => {
+            Msg::CopyTurn(i) | Msg::CopyBlock(i, _) => {
+                let (t, i) = if let Msg::CopyBlock(_, key) = msg {
+                    let Some(raw) = self.md.get(i).and_then(|items| code_text(items, i, key)) else { return Task::none() };
+                    (raw, key)
+                } else {
+                    let Some(turn) = self.chat.msgs.get(i) else { return Task::none() };
+                    (turn.text.clone(), i)
+                };
                 self.copied = Some(i);
                 return Task::batch([iced::clipboard::write(t), Task::perform(async { std::thread::sleep(std::time::Duration::from_millis(1500)) }, |_| Msg::Copied)]);
             }
@@ -2809,7 +2817,7 @@ impl App {
             }
         }
         let bubble = container(b).padding([10, 14]).max_width(560).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { radius: border::Radius { top_left: 16.0, top_right: 16.0, bottom_right: 4.0, bottom_left: 16.0 }, ..Default::default() }, ..Default::default() });
-        let acts = row![Space::with_width(Length::Fill), tiny_btn(if self.copied == Some(i) { "Copied" } else { "Copy" }, Some(Msg::CopyText(m.text.clone(), i))), tiny_btn("Edit", self.busy.is_none().then_some(Msg::EditStart(i)))].spacing(2);
+        let acts = row![Space::with_width(Length::Fill), tiny_btn(if self.copied == Some(i) { "Copied" } else { "Copy" }, Some(Msg::CopyTurn(i))), tiny_btn("Edit", self.busy.is_none().then_some(Msg::EditStart(i)))].spacing(2);
         column![row![Space::with_width(Length::Fill), bubble], acts].spacing(2).into()
     }
 
@@ -2851,7 +2859,7 @@ impl App {
         if !busy_here {
             let mut acts = Row::new().spacing(2);
             if !m.text.trim().is_empty() {
-                acts = acts.push(tiny_btn(if self.copied == Some(i) { "Copied" } else { "Copy" }, Some(Msg::CopyText(m.text.clone(), i))));
+                acts = acts.push(tiny_btn(if self.copied == Some(i) { "Copied" } else { "Copy" }, Some(Msg::CopyTurn(i))));
             }
             if last {
                 acts = acts.push(tiny_btn("Try again", Some(Msg::Retry)));
@@ -3614,7 +3622,7 @@ fn md_view<'a>(items: &'a [markdown::Item], msg: usize, copied: Option<usize>) -
     for (k, it) in items.iter().enumerate() {
         // Code blocks' Copy keys sit above every message number, so copying a
         // block never also says "Copied" under another message (and back).
-        c = c.push(md_item(it, CODE_KEYS + msg * 1000 + k + 1, copied));
+        c = c.push(md_item(it, msg, CODE_KEYS + msg * 1000 + k + 1, copied));
     }
     c.into()
 }
@@ -3638,7 +3646,30 @@ fn spans_of(t: &markdown::Text) -> Vec<iced::advanced::text::Span<'static, markd
         .collect()
 }
 
-fn md_item<'a>(it: &'a markdown::Item, key: usize, copied: Option<usize>) -> Element<'a, Msg> {
+fn code_text(items: &[markdown::Item], msg: usize, wanted: usize) -> Option<String> {
+    fn find(it: &markdown::Item, key: usize, wanted: usize) -> Option<String> {
+        match it {
+            markdown::Item::CodeBlock(t) if key == wanted => {
+                let mut raw: String = t.spans(md_style()).iter().map(|s| s.text.as_ref()).collect();
+                raw.truncate(raw.trim_end().len());
+                Some(raw)
+            }
+            markdown::Item::List { items, .. } => {
+                for (n, sub) in items.iter().enumerate() {
+                    for (j, child) in sub.iter().enumerate() {
+                        let k = key.wrapping_mul(31).wrapping_add(n * 7 + j + 1);
+                        if let Some(raw) = find(child, k, wanted) { return Some(raw); }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+    items.iter().enumerate().find_map(|(i, it)| find(it, CODE_KEYS + msg * 1000 + i + 1, wanted))
+}
+
+fn md_item<'a>(it: &'a markdown::Item, msg: usize, key: usize, copied: Option<usize>) -> Element<'a, Msg> {
     let st = md_style();
     match it {
         markdown::Item::Heading(level, t) => {
@@ -3652,11 +3683,10 @@ fn md_item<'a>(it: &'a markdown::Item, key: usize, copied: Option<usize>) -> Ele
         markdown::Item::Paragraph(t) => sel_rich::rich(spans_of(t)).size(15.5).line_height(1.45).on_link(Msg::Link).into(),
         markdown::Item::CodeBlock(t) => {
             let spans = t.spans(st);
-            let raw: String = spans.iter().map(|s| s.text.as_ref()).collect();
             let label = if copied == Some(key) { "Copied" } else { "Copy" };
             // Long lines wrap rather than scroll sideways, so a drag can select across the whole chat.
             let code: Element<Msg> = sel_rich::rich(spans.to_vec()).font(Font::MONOSPACE).size(13.5).wrapping(iced::widget::text::Wrapping::WordOrGlyph).on_link(Msg::Link).into();
-            container(column![row![Space::with_width(Length::Fill), tiny_btn(label, Some(Msg::CopyText(raw.trim_end().to_string(), key)))], container(code).padding(Padding { top: 0.0, bottom: 10.0, left: 4.0, right: 4.0 })].spacing(0))
+            container(column![row![Space::with_width(Length::Fill), tiny_btn(label, Some(Msg::CopyBlock(msg, key)))], container(code).padding(Padding { top: 0.0, bottom: 10.0, left: 4.0, right: 4.0 })].spacing(0))
                 .width(Length::Fill)
                 .padding([4, 10])
                 .style(|_: &Theme| container::Style { background: Some(style::SUNKEN.into()), border: Border { color: EDGE, width: 1.0, radius: 12.0.into() }, ..Default::default() })
@@ -3671,7 +3701,7 @@ fn md_item<'a>(it: &'a markdown::Item, key: usize, copied: Option<usize>) -> Ele
                 };
                 let mut inner = Column::new().spacing(6);
                 for (j, x) in sub.iter().enumerate() {
-                    inner = inner.push(md_item(x, key.wrapping_mul(31).wrapping_add(n * 7 + j + 1), copied));
+                    inner = inner.push(md_item(x, msg, key.wrapping_mul(31).wrapping_add(n * 7 + j + 1), copied));
                 }
                 col = col.push(row![text(mark).size(15.5).color(TEXT2).width(18), inner].spacing(6));
             }
@@ -4109,6 +4139,13 @@ mod tests {
         let _ = a.load_models();
         assert!(a.scan_again && a.scanning);
         let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn code_is_extracted_only_for_the_requested_copy() {
+        let items = md_parse(&Turn { text: "```\nhello\n```".into(), ..Default::default() });
+        assert_eq!(code_text(&items, 0, CODE_KEYS + 1).as_deref(), Some("hello"));
+        assert!(code_text(&items, 0, CODE_KEYS + 2).is_none());
     }
 
     #[test]
