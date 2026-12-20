@@ -582,7 +582,10 @@ impl App {
         if !a.prefs.shortcut_added && !cfg!(test) && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
             if discovery_core::setup::add_shortcut(&a.home, &["Super", "Shift"], "a", "local-ai").is_ok() {
                 a.prefs.shortcut_added = true;
-                let _ = ai::save_prefs(&a.home, &a.prefs);
+                if let Err(e) = ai::save_prefs(&a.home, &a.prefs) {
+                    a.prefs.shortcut_added = false;
+                    a.notice = Some(format!("Shortcut settings couldn't be saved ({e})."));
+                }
             }
         }
         // Echo cancelling left by a window that was stopped from outside goes.
@@ -709,8 +712,19 @@ impl App {
         let f = self.home.join(".config/discovery/ai.json");
         let ok = f.parent().map(|d| std::fs::create_dir_all(d).is_ok()).unwrap_or(false) && self.folders.save(&f).is_ok();
         if !ok {
+            self.folders = discovery_core::ai::Settings::for_user(&self.home);
             self.notice = Some("That couldn't be saved.".into());
         }
+    }
+
+    fn commit_prefs(&mut self, next: Prefs) -> bool {
+        if let Err(e) = ai::save_prefs(&self.home, &next) {
+            self.place_text = self.prefs.place.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+            self.notice = Some(format!("Settings couldn't be saved ({e}). Your previous settings are still active."));
+            return false;
+        }
+        self.prefs = next;
+        true
     }
 
     fn narrow(&self) -> bool {
@@ -1378,27 +1392,33 @@ impl App {
                 self.found = ai::search(&self.home, &self.search);
             }
             Msg::PrefAbout(t) => {
-                self.prefs.about = t;
-                let _ = ai::save_prefs(&self.home, &self.prefs);
+                let mut next = self.prefs.clone();
+                next.about = t;
+                if !self.commit_prefs(next) { return Task::none(); }
             }
             Msg::PrefDefault(p) => {
-                self.prefs.default_model = p.id;
-                let _ = ai::save_prefs(&self.home, &self.prefs);
+                let mut next = self.prefs.clone();
+                next.default_model = p.id;
+                if !self.commit_prefs(next) { return Task::none(); }
             }
             Msg::PrefKeep(d) => {
-                self.prefs.keep_days = d;
-                let _ = ai::save_prefs(&self.home, &self.prefs);
+                let mut next = self.prefs.clone();
+                next.keep_days = d;
+                if !self.commit_prefs(next) { return Task::none(); }
             }
             Msg::PrefOffline(on) => {
-                self.prefs.offline = on;
-                let _ = ai::save_prefs(&self.home, &self.prefs);
+                let mut next = self.prefs.clone();
+                next.offline = on;
+                if !self.commit_prefs(next) { return Task::none(); }
                 return Self::load_models();
             }
             Msg::Forget(i) => {
                 let mut m = ai::memory(&self.home);
                 if i < m.len() {
                     m.remove(i);
-                    let _ = ai::save_memory(&self.home, &m);
+                    if let Err(e) = ai::save_memory(&self.home, &m) {
+                        self.notice = Some(format!("That memory couldn't be removed ({e})."));
+                    }
                 }
             }
             Msg::ToolUrl(t) => self.tool_url = t,
@@ -1407,8 +1427,9 @@ impl App {
                 let url = self.tool_url.trim().to_string();
                 if url.starts_with("http://") || url.starts_with("https://") {
                     let name = if self.tool_name.trim().is_empty() { url.split("://").nth(1).unwrap_or("tool").split(['/', ':']).next().unwrap_or("tool").to_string() } else { self.tool_name.trim().to_string() };
-                    self.prefs.extra_tools.push(ai::ExtraTool { name, kind: "server".into(), url, token: String::new() });
-                    let _ = ai::save_prefs(&self.home, &self.prefs);
+                    let mut next = self.prefs.clone();
+                    next.extra_tools.push(ai::ExtraTool { name, kind: "server".into(), url, token: String::new() });
+                    if !self.commit_prefs(next) { return Task::none(); }
                     self.tool_url.clear();
                     self.tool_name.clear();
                 } else {
@@ -1422,15 +1443,17 @@ impl App {
                 let dst = dir.join(p.file_name().unwrap_or_default());
                 if std::fs::copy(&p, &dst).is_ok() {
                     let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "tool".into());
-                    self.prefs.extra_tools.push(ai::ExtraTool { name, kind: "file".into(), url: dst.display().to_string(), token: String::new() });
-                    let _ = ai::save_prefs(&self.home, &self.prefs);
+                    let mut next = self.prefs.clone();
+                    next.extra_tools.push(ai::ExtraTool { name, kind: "file".into(), url: dst.display().to_string(), token: String::new() });
+                    if !self.commit_prefs(next) { return Task::none(); }
                 }
             }
             Msg::ToolFile(None) => {}
             Msg::RemoveTool(i) => {
                 if i < self.prefs.extra_tools.len() {
-                    self.prefs.extra_tools.remove(i);
-                    let _ = ai::save_prefs(&self.home, &self.prefs);
+                    let mut next = self.prefs.clone();
+                    next.extra_tools.remove(i);
+                    if !self.commit_prefs(next) { return Task::none(); }
                 }
             }
             Msg::ExportAll => return Task::perform(export_all(self.home.clone()), Msg::Exported),
@@ -1441,7 +1464,10 @@ impl App {
                     if let Some(mut p) = self.projects.iter().find(|p| p.id == id).cloned() {
                         p.name = if self.proj_name.trim().is_empty() { "Project".into() } else { self.proj_name.trim().to_string() };
                         p.instructions = self.proj_text.text().trim().to_string();
-                        let _ = ai::save_project(&self.home, &p);
+                        if let Err(e) = ai::save_project(&self.home, &p) {
+                            self.notice = Some(format!("Project couldn't be saved ({e}). Your edits are still here."));
+                            return Task::none();
+                        }
                         self.refresh_lists();
                     }
                 }
@@ -1709,13 +1735,15 @@ impl App {
                 }
             }
             Msg::PrefVoice(v) => {
-                self.prefs.voice = v.0.to_string();
-                let _ = ai::save_prefs(&self.home, &self.prefs);
+                let mut next = self.prefs.clone();
+                next.voice = v.0.to_string();
+                if !self.commit_prefs(next) { return Task::none(); }
                 return self.update(Msg::HearVoice);
             }
             Msg::PrefSpeed(x) => {
-                self.prefs.speed = (x * 20.0).round() / 20.0;
-                let _ = ai::save_prefs(&self.home, &self.prefs);
+                let mut next = self.prefs.clone();
+                next.speed = (x * 20.0).round() / 20.0;
+                if !self.commit_prefs(next) { return Task::none(); }
             }
             Msg::HearVoice => {
                 let name = voice::VOICES[voice::voice_id(&self.voice_key())].1.split(' ').next().unwrap_or("").to_string();
@@ -1813,8 +1841,9 @@ impl App {
                 if key == "pictures" && err.is_none() {
                     // The model just got is the one used from now on.
                     if let Some(m) = model {
-                        self.prefs.picture_model = m;
-                        let _ = ai::save_prefs(&self.home, &self.prefs);
+                        let mut next = self.prefs.clone();
+                        next.picture_model = m;
+                        if !self.commit_prefs(next) { return Task::none(); }
                         self.notice = Some("Ready. Ask for a picture in any chat.".into());
                     }
                 }
@@ -1836,15 +1865,17 @@ impl App {
                 addons::remove(&self.home, key);
             }
             Msg::PrefBrief(on) => {
-                self.prefs.morning_brief = on;
-                let _ = ai::save_prefs(&self.home, &self.prefs);
+                let mut next = self.prefs.clone();
+                next.morning_brief = on;
+                if !self.commit_prefs(next) { return Task::none(); }
             }
             Msg::PlaceText(t) => self.place_text = t,
             Msg::PlaceFind => {
                 let name = self.place_text.trim().to_string();
                 if name.is_empty() {
-                    self.prefs.place = None;
-                    let _ = ai::save_prefs(&self.home, &self.prefs);
+                    let mut next = self.prefs.clone();
+                    next.place = None;
+                    if !self.commit_prefs(next) { return Task::none(); }
                     return Task::none();
                 }
                 return Task::perform(async move { std::thread::spawn(move || extras::find_place(&name)).join().ok().flatten() }, Msg::PlaceFound);
@@ -1852,8 +1883,9 @@ impl App {
             Msg::PlaceFound(p) => match p {
                 Some(p) => {
                     self.place_text = p.name.clone();
-                    self.prefs.place = Some(p);
-                    let _ = ai::save_prefs(&self.home, &self.prefs);
+                    let mut next = self.prefs.clone();
+                    next.place = Some(p);
+                    if !self.commit_prefs(next) { return Task::none(); }
                     self.notice = None;
                 }
                 None => self.notice = Some("That town wasn't found (or there's no internet). Try its name and country, like \u{201c}Denver, US\u{201d}.".into()),
@@ -2007,32 +2039,38 @@ impl App {
             }
             Msg::BooksLoaded(b) => self.books = b,
             Msg::BookOn(name, on) => {
-                self.prefs.books_off.retain(|x| x != &name);
+                let mut next = self.prefs.clone();
+                next.books_off.retain(|x| x != &name);
                 if !on {
-                    self.prefs.books_off.push(name);
+                    next.books_off.push(name);
                 }
-                let _ = ai::save_prefs(&self.home, &self.prefs);
+                if !self.commit_prefs(next) { return Task::none(); }
             }
             Msg::SearchResults(n) => {
-                self.prefs.search_results = n;
-                let _ = ai::save_prefs(&self.home, &self.prefs);
+                let mut next = self.prefs.clone();
+                next.search_results = n;
+                if !self.commit_prefs(next) { return Task::none(); }
             }
             Msg::SafeSearch(on) => {
-                self.prefs.safe_search = on;
-                let _ = ai::save_prefs(&self.home, &self.prefs);
+                let mut next = self.prefs.clone();
+                next.safe_search = on;
+                if !self.commit_prefs(next) { return Task::none(); }
             }
             Msg::CodeSeconds(n) => {
-                self.prefs.code_seconds = n;
-                let _ = ai::save_prefs(&self.home, &self.prefs);
+                let mut next = self.prefs.clone();
+                next.code_seconds = n;
+                if !self.commit_prefs(next) { return Task::none(); }
             }
             Msg::CodeNet(on) => {
-                self.prefs.code_net = on;
-                let _ = ai::save_prefs(&self.home, &self.prefs);
+                let mut next = self.prefs.clone();
+                next.code_net = on;
+                if !self.commit_prefs(next) { return Task::none(); }
             }
             Msg::Units(f) => {
-                if let Some(p) = &mut self.prefs.place {
+                let mut next = self.prefs.clone();
+                if let Some(p) = &mut next.place {
                     p.fahrenheit = f;
-                    let _ = ai::save_prefs(&self.home, &self.prefs);
+                    if !self.commit_prefs(next) { return Task::none(); }
                 }
             }
             Msg::FolderEdit(f, on) => {
@@ -2119,8 +2157,9 @@ impl App {
                         self.pic_query.clear();
                         let key = o.key.clone();
                         if !self.prefs.own_pictures.iter().any(|x| x.key == o.key) {
-                            self.prefs.own_pictures.push(o);
-                            let _ = ai::save_prefs(&self.home, &self.prefs);
+                            let mut next = self.prefs.clone();
+                            next.own_pictures.push(o);
+                            if !self.commit_prefs(next) { return Task::none(); }
                         }
                         return self.update(Msg::PicGet(key));
                     }
@@ -2149,12 +2188,14 @@ impl App {
                 return Task::run(rx, Msg::AddonEvent);
             }
             Msg::PicFull(on) => {
-                self.prefs.picture_full_size = on;
-                let _ = ai::save_prefs(&self.home, &self.prefs);
+                let mut next = self.prefs.clone();
+                next.picture_full_size = on;
+                if !self.commit_prefs(next) { return Task::none(); }
             }
             Msg::PicUse(key) => {
-                self.prefs.picture_model = key;
-                let _ = ai::save_prefs(&self.home, &self.prefs);
+                let mut next = self.prefs.clone();
+                next.picture_model = key;
+                if !self.commit_prefs(next) { return Task::none(); }
             }
             Msg::PicRemove(key) => {
                 addons::remove_picture_model(&self.home, &key);
@@ -2164,8 +2205,9 @@ impl App {
             Msg::TextSize(z) => {
                 // NAN: a step bigger; -1: a step smaller (from the keys); else that size.
                 let z = if z.is_nan() { self.prefs.text_scale + 0.1 } else if z < 0.0 { self.prefs.text_scale - 0.1 } else { z };
-                self.prefs.text_scale = (z.clamp(0.8, 1.6) * 10.0).round() / 10.0;
-                let _ = ai::save_prefs(&self.home, &self.prefs);
+                let mut next = self.prefs.clone();
+                next.text_scale = (z.clamp(0.8, 1.6) * 10.0).round() / 10.0;
+                if !self.commit_prefs(next) { return Task::none(); }
             }
         }
         Task::none()
@@ -2869,6 +2911,10 @@ impl App {
             Sheet::Settings => Space::new(0, 0).into(),
             Sheet::Project(id) => self.project_sheet(id),
             Sheet::Models => Space::new(0, 0).into(),
+        };
+        let inner = match (&self.sheet, &self.notice) {
+            (Sheet::Project(_), Some(message)) => column![text(message.clone()).color(RED), inner].spacing(10).into(),
+            _ => inner,
         };
         container(scrollable(container(inner).padding(20)).style(style::scroll))
             .max_width(560)
@@ -3933,6 +3979,17 @@ mod tests {
         let _ = a.update(Msg::OpenChat(id));
         assert_eq!(a.draft.text().trim(), "unfinished");
         assert!(a.drafts.is_empty());
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn failed_preference_write_keeps_previous_value() {
+        let mut a = app("prefs-error");
+        std::fs::create_dir_all(ai::data_dir(&a.home).join("prefs.json")).unwrap();
+        let old = a.prefs.keep_days;
+        let _ = a.update(Msg::PrefKeep(if old == 0 { 30 } else { 0 }));
+        assert_eq!(a.prefs.keep_days, old);
+        assert!(a.notice.as_deref().unwrap().contains("saved"));
         let _ = std::fs::remove_dir_all(&a.home);
     }
 
