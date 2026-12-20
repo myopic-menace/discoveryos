@@ -747,6 +747,23 @@ impl App {
         self.cut_short = false;
     }
 
+    // Check before consuming a draft, removing a reply or shortening history.
+    fn can_ask(&mut self) -> bool {
+        let available = if self.auto() {
+            self.models.iter().any(|m| !m.online)
+        } else {
+            self.model().is_some_and(|m| !m.online || !self.prefs.offline)
+        };
+        if !available {
+            self.notice = Some(if self.prefs.offline || self.auto() {
+                "Choose a model on this computer in Settings › Models before sending.".into()
+            } else {
+                "No model is ready. Check Settings › Models and try again.".into()
+            });
+        }
+        available
+    }
+
     /// Send the chat to the model; the answer streams into a new message.
     fn ask(&mut self, carry_on: bool) -> Task<Msg> {
         let picked = if self.auto() {
@@ -963,7 +980,8 @@ impl App {
             }
         }
         match msg {
-            Msg::Loaded(m) => {
+            Msg::Loaded(mut m) => {
+                if self.prefs.offline { m.retain(|model| !model.online); }
                 self.models = m;
                 self.loaded = true;
                 self.room = ai::model_room();
@@ -1123,7 +1141,7 @@ impl App {
             }
             Msg::Send => {
                 let q = ai::from_box(self.draft.text().trim());
-                if (q.is_empty() && self.pending.is_empty()) || self.busy.is_some() {
+                if (q.is_empty() && self.pending.is_empty()) || self.busy.is_some() || !self.can_ask() {
                     return Task::none();
                 }
                 self.draft = text_editor::Content::new();
@@ -1236,12 +1254,13 @@ impl App {
             }
             Msg::Retry => {
                 if self.busy.is_none() && self.chat.msgs.last().map(|m| !m.user).unwrap_or(false) {
+                    if !self.can_ask() { return Task::none(); }
                     self.chat.msgs.pop();
                     return self.ask(false);
                 }
             }
             Msg::Continue => {
-                if self.busy.is_none() {
+                if self.busy.is_none() && self.can_ask() {
                     if let Some(m) = self.chat.msgs.last_mut() {
                         m.text.push(' ');
                     }
@@ -1262,6 +1281,7 @@ impl App {
             }
             Msg::EditCancel => self.editing = None,
             Msg::EditSend => {
+                if self.busy.is_some() || !self.can_ask() { return Task::none(); }
                 if let Some((i, t)) = self.editing.take() {
                     if self.busy.is_none() && i < self.chat.msgs.len() && !t.trim().is_empty() {
                         self.chat.msgs.truncate(i + 1);
@@ -1653,6 +1673,10 @@ impl App {
                         if let Some(b) = &self.busy {
                             b.store(true, Ordering::Relaxed);
                             self.queued = Some(t);
+                            return Task::none();
+                        }
+                        if !self.can_ask() {
+                            self.end_voice();
                             return Task::none();
                         }
                         self.chat.msgs.push(Turn { user: true, text: t, ..Default::default() });
@@ -3852,6 +3876,30 @@ mod tests {
         a.models = vec![Model { id: "m:7b".into(), name: "M".into(), size: "7B".into(), think: true, tools: true, bytes: 4 << 30, ..Default::default() }];
         a.chat.model = "m:7b".into();
         a
+    }
+
+    #[test]
+    fn unavailable_model_preserves_work() {
+        let mut a = app("unavailable");
+        a.models.clear();
+        a.draft = text_editor::Content::with_text("waiting");
+        let _ = a.update(Msg::Send);
+        assert_eq!(a.draft.text().trim(), "waiting");
+        assert!(a.chat.msgs.is_empty());
+        a.chat.msgs.push(Turn { user: true, text: "before".into(), ..Default::default() });
+        a.chat.msgs.push(Turn { text: "reply".into(), ..Default::default() });
+        let _ = a.update(Msg::Retry);
+        a.editing = Some((0, "after".into()));
+        let _ = a.update(Msg::EditSend);
+        assert_eq!(a.chat.msgs[0].text, "before");
+        assert_eq!(a.chat.msgs[1].text, "reply");
+        assert!(a.editing.is_some());
+        a.prefs.offline = true;
+        a.models.push(Model { online: true, ..Default::default() });
+        assert!(!a.can_ask());
+        let _ = a.update(Msg::Loaded(a.models.clone()));
+        assert!(a.models.is_empty());
+        let _ = std::fs::remove_dir_all(&a.home);
     }
 
     #[test]
