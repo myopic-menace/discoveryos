@@ -416,7 +416,11 @@ pub fn add_project_file(home: &Path, id: &str, src: &Path) -> Result<PathBuf> {
     fs::create_dir_all(&dir)?;
     let name = tools::safe_name(&src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     let dst = tools::unique(&dir.join(name));
-    fs::copy(src, &dst)?;
+    // Project context may be read while the background copy is running.
+    let temp = dir.with_file_name(new_id(".adding-"));
+    let result = fs::copy(src, &temp).and_then(|_| fs::rename(&temp, &dst));
+    if result.is_err() { let _ = fs::remove_file(&temp); }
+    result?;
     Ok(dst)
 }
 
@@ -646,7 +650,10 @@ pub fn attach(home: &Path, chat: &str, src: &Path) -> Result<Attachment> {
     fs::create_dir_all(&dir)?;
     let name = tools::safe_name(&src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     let dst = tools::unique(&dir.join(&name));
-    fs::copy(src, &dst)?;
+    if let Err(e) = fs::copy(src, &dst) {
+        let _ = fs::remove_file(&dst);
+        return Err(e.into());
+    }
     Ok(Attachment { name, path: dst.display().to_string(), image: is_image(&dst) })
 }
 
