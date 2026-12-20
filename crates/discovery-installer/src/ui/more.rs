@@ -4,7 +4,7 @@
 
 use super::{h1, lede, small, switch_card, App, Msg};
 use crate::repair::{Found, Opened};
-use crate::style::{self, AMBER, AQUA, BOLD, DISPLAY, GREEN, MUTED, RED, TEXT, TEXT2};
+use crate::style::{self, AMBER, soft, BOLD, DISPLAY, GREEN, MUTED, RED, TEXT, TEXT2};
 use discovery_core::ai;
 use iced::widget::{button, column, container, horizontal_space, row, scrollable, text, text_input, Column, Row, Space};
 use iced::{Alignment, Element, Length};
@@ -138,7 +138,7 @@ impl App {
                 61..=80 => "\u{2582}\u{2584}\u{2586}",
                 _ => "\u{2582}\u{2584}\u{2586}\u{2588}",
             };
-            let mut line = Row::new().spacing(10).align_y(Alignment::Center).push(text(bars).size(12).color(AQUA).width(34)).push(text(&n.ssid).size(14.5).width(Length::Fill));
+            let mut line = Row::new().spacing(10).align_y(Alignment::Center).push(text(bars).font(style::SYMBOL).size(12).color(soft()).width(34)).push(text(&n.ssid).size(14.5).width(Length::Fill));
             if n.in_use {
                 line = line.push(text("Connected").font(BOLD).size(13).color(GREEN));
             } else if n.locked {
@@ -168,7 +168,7 @@ impl App {
             ]
             .spacing(3),
         );
-        container(col).padding(16).width(Length::Fill).style(style::card).into()
+        crate::fx::lined(container(col).padding(16).width(Length::Fill).style(style::card), style::R_S).into()
     }
 
     /// "Found in this computer", above the use cases: one line until opened.
@@ -186,7 +186,7 @@ impl App {
         let mut col = Column::new().spacing(10).push(
             button(
                 row![
-                    text(if self.hw_open { "\u{2212}" } else { "+" }).font(style::SYMBOL).size(18).color(AQUA).width(14),
+                    text(if self.hw_open { "\u{2212}" } else { "+" }).font(style::SYMBOL).size(18).color(soft()).width(14),
                     column![text(title).font(BOLD).size(14.5), text(summary).size(13.5).color(MUTED)].spacing(1).width(Length::Fill)
                 ]
                 .spacing(10)
@@ -228,7 +228,7 @@ impl App {
                 col = col.push(mark(0, format!("Also found: {d}")));
             }
         }
-        container(col).padding([10, 16]).width(Length::Fill).style(style::card).into()
+        crate::fx::lined(container(col).padding([10, 16]).width(Length::Fill).style(style::card), style::R_S).into()
     }
 
     /// Under Local AI: what downloads, and where the rest is set up.
@@ -276,7 +276,7 @@ impl App {
         if self.details {
             col = col.push(self.log_box(220.0));
         } else {
-            col = col.push(container(column![text(tip.0).font(DISPLAY).size(19), text(tip.1).size(15).color(TEXT2)].spacing(4)).padding([18, 20]).width(Length::Fill).style(style::card));
+            col = col.push(crate::fx::lined(container(column![text(tip.0).font(DISPLAY).size(19), text(tip.1).size(15).color(TEXT2)].spacing(4)).padding([18, 20]).width(Length::Fill).style(style::card), style::R_S));
         }
         col.into()
     }
@@ -371,7 +371,7 @@ impl App {
         for b in &open.builds {
             let mut line = Row::new().spacing(10).align_y(Alignment::Center).push(text(&b.when).size(14.5).width(Length::Fill));
             if !b.kept.is_empty() {
-                line = line.push(container(text(&b.kept).font(BOLD).size(12.5)).padding([2, 9]).style(style::word_tag(AQUA)));
+                line = line.push(container(text(&b.kept).font(BOLD).size(12.5)).padding([2, 9]).style(style::word_tag(soft())));
             }
             if b.current {
                 line = line.push(text("Starts now").font(BOLD).size(13).color(GREEN));

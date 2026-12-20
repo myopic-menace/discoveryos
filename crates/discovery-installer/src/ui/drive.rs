@@ -3,7 +3,7 @@
 
 use super::{h1, lede, small, App, Msg};
 use crate::disk::{self, Disk, DiskPlan, Level, Role, Seg, SegKind, SlotKind, Tag, GIB};
-use crate::style::{self, AMBER, AQUA, BOLD, DISPLAY, GREEN, MUTED, PERI, RED, TEAL, TEXT, TEXT2};
+use crate::style::{self, AMBER, soft, BOLD, DISPLAY, GREEN, MUTED, a2, RED, TEAL, TEXT, TEXT2};
 use discovery_core::util::human_size;
 use iced::widget::{button, checkbox, column, container, horizontal_space, pick_list, row, slider, text, text_input, Column, Row, Space};
 use iced::{Alignment, Color, Element, Length};
@@ -43,9 +43,9 @@ impl Swap {
 
 fn seg_color(k: SegKind) -> (Color, bool) {
     match k {
-        SegKind::Ours => (AQUA, false),
+        SegKind::Ours => (soft(), false),
         SegKind::Startup => (TEAL, false),
-        SegKind::Windows => (PERI, false),
+        SegKind::Windows => (a2(), false),
         SegKind::Kept => (MUTED, false),
         SegKind::Going => (RED, false),
         SegKind::Free => (MUTED, true),
@@ -298,7 +298,7 @@ impl App {
             button(text(if self.more { "Hide more options" } else { "More options" }).size(14.5)).padding(0).style(style::link).on_press(Msg::More),
         );
         if self.more {
-            col = col.push(container(self.more_options()).padding(16).width(Length::Fill).style(style::card));
+            col = col.push(crate::fx::lined(container(self.more_options()).padding(16).width(Length::Fill).style(style::card), style::R_S));
         }
         if self.strict_drive {
             if let Some(p) = self.drive_problem() {
@@ -324,9 +324,9 @@ impl App {
                 col = col.push(slider(lo..=hi, room, Msg::Room));
                 col = col.push(
                     row![
-                        text(format!("Windows keeps {}", human_size(windows_after))).size(14).color(PERI),
+                        text(format!("Windows keeps {}", human_size(windows_after))).size(14).color(a2()),
                         horizontal_space(),
-                        text(format!("DiscoveryOS gets {}", human_size(room as u64 * GIB))).size(14).color(AQUA)
+                        text(format!("DiscoveryOS gets {}", human_size(room as u64 * GIB))).size(14).color(soft())
                     ]
                     .wrap(),
                 );
@@ -557,7 +557,7 @@ impl App {
             let color = match tag {
                 Tag::Erase => RED,
                 Tag::Shrink => AMBER,
-                Tag::Add => AQUA,
+                Tag::Add => soft(),
                 Tag::Keep => GREEN,
             };
             lines = lines.push(

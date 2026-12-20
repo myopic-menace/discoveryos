@@ -45,12 +45,16 @@ fn view(a: &Ask) -> Element<'_, Msg> {
     ]
     .spacing(10)
     .align_y(Alignment::Center);
+    iced::widget::stack![
+        crate::fx::backdrop(),
     container(column![scrollable(body).height(Length::Fill).style(style::scroll), buttons].spacing(18))
         .padding(26)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(style::window)
-        .into()
+        .style(style::clear)
+        
+    ]
+    .into()
 }
 
 pub fn run(file: &str) -> bool {
@@ -58,12 +62,11 @@ pub fn run(file: &str) -> bool {
     let first = !std::path::Path::new("/var/lib/waydroid/images/system.img").exists() || std::process::Command::new("waydroid").arg("status").output().map(|o| !discovery_core::android::session_running(&String::from_utf8_lossy(&o.stdout))).unwrap_or(true);
     let r = iced::application("Install into Android", update, view)
         .theme(|_| style::theme())
-        .font(crate::textimg::INTER)
-        .font(crate::textimg::SORA)
-        .font(crate::textimg::SORA_LIGHT)
-        .font(crate::textimg::SORA_SEMIBOLD)
-        .font(crate::textimg::SORA_BOLD)
-        .font(crate::textimg::INTER_BOLD)
+        .font(crate::textimg::BAI)
+        .font(crate::textimg::BAI_MEDIUM)
+        .font(crate::textimg::BAI_SEMIBOLD)
+        .font(crate::textimg::SYMBOLS)
+        .font(crate::textimg::SYMBOLS_BOLD)
         .font(crate::textimg::SPACE_GROTESK_MEDIUM)
         .default_font(style::BODY)
         .window(window::Settings {

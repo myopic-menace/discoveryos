@@ -6,7 +6,7 @@
 
 use crate::gc_art::{Icon, IconArt};
 use crate::sel_rich;
-use crate::style::{self, alpha, AQUA, BODY, BOLD, CARD, DIVIDER, EDGE, FAINT, GREEN, MUTED, RAISED, RED, TEAL, TEXT, TEXT2, VOID, AMBER, PERI, VIOLET, ROSE};
+use crate::style::{self, alpha, soft, BODY, BOLD, CARD, DIVIDER, EDGE, FAINT, GREEN, MUTED, RAISED, RED, TEAL, TEXT, TEXT2, VOID, AMBER, a2, a3, ROSE};
 use discovery_core::localai::{self as ai, Chat, ChatInfo, Event, Model, Msg as Turn, Prefs, Project};
 use discovery_core::localai_addons as addons;
 use discovery_core::localai_extras as extras;
@@ -20,7 +20,9 @@ use std::sync::Arc;
 
 pub const APP_ID: &str = "org.discoveryos.LocalAI";
 const NARROW: f32 = 760.0;
-const DOTS: [Color; 6] = [GREEN, AQUA, AMBER, PERI, VIOLET, ROSE];
+fn dots() -> [Color; 6] {
+    [GREEN, soft(), AMBER, a2(), a3(), ROSE]
+}
 const EFFORTS: [&str; 3] = ["Quick", "Normal", "Think hard"];
 
 fn home() -> PathBuf {
@@ -2215,7 +2217,7 @@ impl App {
         } else {
             main
         };
-        let mut layers = stack![container(body).width(Length::Fill).height(Length::Fill).style(|_: &Theme| container::Style { background: Some(style::glass(1.0)), ..Default::default() })];
+        let mut layers = stack![crate::fx::backdrop(), container(body).width(Length::Fill).height(Length::Fill)];
         if self.side_open && self.narrow() {
             layers = layers.push(opaque(mouse_area(container(Space::new(Length::Fill, Length::Fill)).style(|_: &Theme| container::Style { background: Some(alpha(VOID, 0.6).into()), ..Default::default() })).on_press(Msg::ToggleSide)));
             layers = layers.push(row![self.side_view(), Space::with_width(Length::Fill)]);
@@ -2245,7 +2247,7 @@ impl App {
         c = c.push(label("Projects"));
         for p in &self.projects {
             let on = self.in_project.as_deref() == Some(p.id.as_str()) || (self.chat.project == p.id && !self.chat.msgs.is_empty());
-            let dot = container(Space::new(10, 10)).style(tile(DOTS[p.color as usize % 6], 3.0));
+            let dot = container(Space::new(10, 10)).style(tile(dots()[p.color as usize % 6], 3.0));
             c = c.push(button(row![dot, text(p.name.clone()).size(14.5)].spacing(12).align_y(Alignment::Center)).width(Length::Fill).padding([10, 10]).style(side_style(on)).on_press(Msg::OpenProject(p.id.clone())));
         }
         c = c.push(side_btn(Icon::Folder, "New project", false, Msg::NewProject));
@@ -2280,7 +2282,7 @@ impl App {
             r = r.push(ic(Icon::Pin, 13.0, MUTED));
         }
         if let Some(p) = self.projects.iter().find(|p| p.id == ch.project) {
-            r = r.push(container(Space::new(8, 8)).style(tile(DOTS[p.color as usize % 6], 2.5)));
+            r = r.push(container(Space::new(8, 8)).style(tile(dots()[p.color as usize % 6], 2.5)));
         }
         r = r.push(text(if ch.title.is_empty() { "Chat".to_string() } else { ch.title.clone() }).size(14).color(if on { TEXT } else { TEXT2 }).wrapping(text::Wrapping::None));
         let show_more = on || menu.is_some() || self.narrow() || self.hover_chat.as_deref() == Some(ch.id.as_str());
@@ -2310,10 +2312,10 @@ impl App {
                 m = m.push(button(row![text("\u{2039}").size(18).color(MUTED), text("Move to project").size(14).color(TEXT2)].spacing(10).align_y(Alignment::Center)).width(Length::Fill).padding([6, 10]).style(side_style(false)).on_press(Msg::MenuPart(MenuPart::Main)));
                 for p in &self.projects {
                     let here = p.id == ch.project;
-                    let dot = container(Space::new(10, 10)).style(tile(DOTS[p.color as usize % 6], 3.0));
+                    let dot = container(Space::new(10, 10)).style(tile(dots()[p.color as usize % 6], 3.0));
                     let mut r = row![dot, text(p.name.clone()).size(14).color(TEXT2)].spacing(10).align_y(Alignment::Center);
                     if here {
-                        r = r.push(Space::with_width(Length::Fill)).push(ic(Icon::Check, 14.0, AQUA));
+                        r = r.push(Space::with_width(Length::Fill)).push(ic(Icon::Check, 14.0, soft()));
                     }
                     m = m.push(button(r).width(Length::Fill).padding([8, 10]).style(side_style(false)).on_press(Msg::MoveChat(id.clone(), p.id.clone())));
                 }
@@ -2334,7 +2336,7 @@ impl App {
                 .padding([2, 10]));
             }
         }
-        let card = container(m).padding(5).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: EDGE, width: 1.0, radius: 12.0.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
+        let card = container(m).padding(5).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: EDGE, width: 1.0, radius: style::R_S.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
         column![line, container(card).padding(Padding { top: 2.0, bottom: 6.0, left: 8.0, right: 0.0 })].into()
     }
 
@@ -2348,12 +2350,12 @@ impl App {
         } else {
             // Just a mark and the name (5.91): what each model is for is in the menu.
             let (mark, color, name) = if self.auto() {
-                (Icon::Ai, AQUA, "Auto".to_string())
+                (Icon::Ai, soft(), "Auto".to_string())
             } else {
                 match self.model() {
                     Some(m) if m.online => (Icon::Globe, AMBER, m.label()),
-                    Some(m) => (Icon::Box, AQUA, m.label()),
-                    None => (Icon::Box, AQUA, String::new()),
+                    Some(m) => (Icon::Box, soft(), m.label()),
+                    None => (Icon::Box, soft(), String::new()),
                 }
             };
             let tag = container(ic(mark, 13.0, color)).width(24).height(24).center_x(24).center_y(24).style(tile(alpha(color, 0.14), 7.0));
@@ -2376,7 +2378,7 @@ impl App {
             r = r.push(text("Private").size(13).color(AMBER));
         }
         let n = self.tools_on();
-        let count = container(text(n.to_string()).size(12).font(BOLD).color(VOID)).padding([0, 7]).style(tile(AQUA, 999.0));
+        let count = container(text(n.to_string()).size(12).font(BOLD).color(VOID)).padding([0, 7]).style(tile(soft(), 999.0));
         let mut tb = Row::new().spacing(7).align_y(Alignment::Center).push(ic(Icon::Sliders, 16.0, TEXT2));
         if !self.narrow() {
             tb = tb.push(text("Tools").size(14).color(TEXT2));
@@ -2407,11 +2409,11 @@ impl App {
     /// The menus that open from the top bar: models, effort and tools.
     fn popup_view(&self) -> Element<'_, Msg> {
         let row_btn = |sel: bool, name: Element<'static, Msg>, what: String, m: Msg| -> Element<'static, Msg> {
-            let check: Element<Msg> = if sel { ic(Icon::Check, 15.0, AQUA) } else { Space::new(15, 15).into() };
+            let check: Element<Msg> = if sel { ic(Icon::Check, 15.0, soft()) } else { Space::new(15, 15).into() };
             button(row![container(check).padding(Padding { top: 3.0, ..Padding::ZERO }), column![name, text(what).size(12.5).color(MUTED)].spacing(2).width(Length::Fill)].spacing(10))
                 .width(Length::Fill)
                 .padding([8, 10])
-                .style(move |_: &Theme, s| button::Style { background: Some(if sel { alpha(AQUA, 0.08).into() } else if matches!(s, button::Status::Hovered) { CARD.into() } else { Color::TRANSPARENT.into() }), text_color: TEXT, border: border::rounded(10), shadow: Shadow::default() })
+                .style(move |_: &Theme, s| button::Style { background: Some(if sel { alpha(soft(), 0.08).into() } else if matches!(s, button::Status::Hovered) { CARD.into() } else { Color::TRANSPARENT.into() }), text_color: TEXT, border: border::rounded(10), shadow: Shadow::default() })
                 .on_press(m)
                 .into()
         };
@@ -2432,7 +2434,7 @@ impl App {
                         n = n.push(tag("Online", AMBER));
                     }
                     if m.think {
-                        n = n.push(tag("Thinks", PERI));
+                        n = n.push(tag("Thinks", a2()));
                     }
                     if m.vision {
                         n = n.push(tag("Sees pictures", TEAL));
@@ -2457,7 +2459,7 @@ impl App {
                     }
                 }
                 c = c.push(divider());
-                c = c.push(button(text("Get or remove models\u{2026}").size(14).color(AQUA)).width(Length::Fill).padding([9, 10]).style(side_style(false)).on_press(Msg::Sheet(Sheet::Models)));
+                c = c.push(button(text("Get or remove models\u{2026}").size(14).color(soft())).width(Length::Fill).padding([9, 10]).style(side_style(false)).on_press(Msg::Sheet(Sheet::Models)));
                 380.0
             }
             Popup::Effort => {
@@ -2473,18 +2475,18 @@ impl App {
                     let (on, why) = self.tool_state(k);
                     let tg = toggler(on).style(style::switch);
                     let tg = if why.is_none() { tg.on_toggle(move |v| Msg::ChatTool(k, v)) } else { tg };
-                    let tile_ = container(ic(tool_icon(k), 15.0, AQUA)).width(30).height(30).center_x(30).center_y(30).style(tile(RAISED, 8.0));
+                    let tile_ = container(ic(tool_icon(k), 15.0, soft())).width(30).height(30).center_x(30).center_y(30).style(tile(RAISED, 8.0));
                     c = c.push(container(row![tile_, column![text(name).size(14.5).color(if why.is_some() { MUTED } else { TEXT }), text(why.unwrap_or(what)).size(12.5).color(MUTED)].spacing(1).width(Length::Fill), tg].spacing(12).align_y(Alignment::Center)).padding([4, 10]));
                 }
                 c = c.push(divider());
                 let tile_ = container(ic(Icon::Shield, 15.0, AMBER)).width(30).height(30).center_x(30).center_y(30).style(tile(RAISED, 8.0));
                 c = c.push(container(row![tile_, column![text("Offline only").size(14.5), text("Nothing leaves this computer: web search, weather and Claude pause").size(12.5).color(MUTED)].spacing(1).width(Length::Fill), toggler(self.prefs.offline).on_toggle(Msg::PrefOffline).style(style::switch)].spacing(12).align_y(Alignment::Center)).padding([6, 10]));
-                c = c.push(button(text("Choose library books, folders and more\u{2026}").size(14).color(AQUA)).width(Length::Fill).padding([9, 10]).style(side_style(false)).on_press(Msg::OpenSettingsAt(Tab::Tools)));
+                c = c.push(button(text("Choose library books, folders and more\u{2026}").size(14).color(soft())).width(Length::Fill).padding([9, 10]).style(side_style(false)).on_press(Msg::OpenSettingsAt(Tab::Tools)));
                 360.0
             }
             Popup::None => 0.0,
         };
-        let panel = container(scrollable(c).height(Length::Shrink).style(style::scroll)).padding(6).max_height(if self.narrow() { 560.0 } else { 600.0 }).style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: EDGE, width: 1.0, radius: 16.0.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
+        let panel = container(scrollable(c).height(Length::Shrink).style(style::scroll)).padding(6).max_height(if self.narrow() { 560.0 } else { 600.0 }).style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: EDGE, width: 1.0, radius: style::R_S.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
         if self.narrow() {
             // A sheet from the bottom on a narrow window.
             return container(opaque(panel.width(Length::Fill))).width(Length::Fill).height(Length::Fill).align_bottom(Length::Fill).padding(8).into();
@@ -2522,7 +2524,7 @@ impl App {
             let toast = container(row![text(n.clone()).size(14).color(TEXT), button(ic(Icon::Close, 14.0, MUTED)).padding(4).style(bare).on_press(Msg::Note(String::new()))].spacing(10).align_y(Alignment::Center))
                 .padding([8, 12])
                 .max_width(640)
-                .style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: EDGE, width: 1.0, radius: 12.0.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
+                .style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: EDGE, width: 1.0, radius: style::R_S.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
             c = c.push(container(toast).width(Length::Fill).center_x(Length::Fill).padding([4, 14]));
         }
         if let Some(t) = self.timers_row() {
@@ -2535,7 +2537,7 @@ impl App {
     fn empty_view(&self) -> Element<'_, Msg> {
         let mut c = Column::new().spacing(10).align_x(Alignment::Center).max_width(560);
         if let Some(p) = self.in_project.as_ref().and_then(|id| self.projects.iter().find(|p| &p.id == id)) {
-            c = c.push(container(Space::new(16, 16)).style(tile(DOTS[p.color as usize % 6], 4.0)));
+            c = c.push(container(Space::new(16, 16)).style(tile(dots()[p.color as usize % 6], 4.0)));
             c = c.push(text(p.name.clone()).font(style::DISPLAY).size(30));
             let n = ai::project_files(&self.home, &p.id).len();
             c = c.push(text(format!("Chats here follow this project's instructions{}.", if n > 0 { format!(" and can read its {n} file{}", if n == 1 { "" } else { "s" }) } else { String::new() })).size(15).color(TEXT2).center().width(Length::Fill));
@@ -2597,7 +2599,7 @@ impl App {
         }
         let mut b = Column::new().spacing(8);
         for a in &m.attachments {
-            b = b.push(row![ic(if a.image { Icon::Palette } else { Icon::File }, 16.0, AQUA), text(a.name.clone()).size(13.5).color(TEXT2)].spacing(8).align_y(Alignment::Center));
+            b = b.push(row![ic(if a.image { Icon::Palette } else { Icon::File }, 16.0, soft()), text(a.name.clone()).size(13.5).color(TEXT2)].spacing(8).align_y(Alignment::Center));
         }
         if !m.text.is_empty() {
             match self.md.get(i) {
@@ -2615,10 +2617,10 @@ impl App {
         let busy_here = last && self.busy.is_some();
         if !m.thinking.is_empty() {
             let open = self.think_open.contains(&i);
-            let head = button(row![ic(Icon::Ai, 14.0, VIOLET), text(if busy_here && m.text.is_empty() { "Thinking\u{2026}" } else if open { "Hide thinking" } else { "Show thinking" }).size(13.5).color(VIOLET)].spacing(6).align_y(Alignment::Center)).padding([4, 0]).style(bare).on_press(Msg::ThinkToggle(i));
+            let head = button(row![ic(Icon::Ai, 14.0, a3()), text(if busy_here && m.text.is_empty() { "Thinking\u{2026}" } else if open { "Hide thinking" } else { "Show thinking" }).size(13.5).color(a3())].spacing(6).align_y(Alignment::Center)).padding([4, 0]).style(bare).on_press(Msg::ThinkToggle(i));
             c = c.push(head);
             if open {
-                c = c.push(container(text(m.thinking.trim().to_string()).size(13.5).color(MUTED)).padding([6, 12]).style(|_: &Theme| container::Style { border: Border { color: alpha(VIOLET, 0.4), width: 1.0, radius: 8.0.into() }, ..Default::default() }));
+                c = c.push(container(text(m.thinking.trim().to_string()).size(13.5).color(MUTED)).padding([6, 12]).style(|_: &Theme| container::Style { border: Border { color: alpha(a3(), 0.4), width: 1.0, radius: 8.0.into() }, ..Default::default() }));
             }
         }
         // What it used, as one quiet line each; a made file shows as its card below instead.
@@ -2632,7 +2634,7 @@ impl App {
         }
         if busy_here && !self.status.is_empty() {
             let drawing = ["draw", "picture"].iter().any(|w| self.status.to_lowercase().contains(w));
-            c = c.push(row![ic(if drawing { Icon::Image } else { Icon::Ai }, 15.0, PERI), text(self.status.clone()).size(14).color(PERI)].spacing(8).align_y(Alignment::Center));
+            c = c.push(row![ic(if drawing { Icon::Image } else { Icon::Ai }, 15.0, a2()), text(self.status.clone()).size(14).color(a2())].spacing(8).align_y(Alignment::Center));
         } else if busy_here && m.text.is_empty() && m.thinking.is_empty() {
             c = c.push(text(if m.tools.is_empty() { "\u{2026}" } else { "Working\u{2026}" }).size(15).color(MUTED));
         }
@@ -2697,24 +2699,24 @@ impl App {
         if ai::is_image(path) {
             col = col.push(container(image(f.to_string()).content_fit(iced::ContentFit::Contain)).max_width(520).max_height(520));
         } else {
-            let badge = container(text(ext.to_uppercase().chars().take(4).collect::<String>()).size(11.5).font(BOLD).color(AQUA)).width(46).height(46).center_x(46).center_y(46).style(tile(alpha(AQUA, 0.12), 10.0));
+            let badge = container(text(ext.to_uppercase().chars().take(4).collect::<String>()).size(11.5).font(BOLD).color(soft())).width(46).height(46).center_x(46).center_y(46).style(tile(alpha(soft(), 0.12), 10.0));
             col = col.push(row![badge, column![text(name).font(BOLD).size(15), text(format!("{kind} \u{00b7} {size}")).size(13).color(MUTED)].spacing(2)].spacing(12).align_y(Alignment::Center));
         }
         col = col.push(row![open_btn, dl, save_as].spacing(6).align_y(Alignment::Center).wrap());
         if let Some(to) = saved {
             let place = Path::new(to).parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            col = col.push(row![ic(Icon::Check, 14.0, GREEN), text(format!("In {place}")).size(13).color(GREEN), button(text("Show in folder").size(13).color(AQUA)).padding([2, 4]).style(bare).on_press(Msg::ShowFile(to.clone()))].spacing(6).align_y(Alignment::Center));
+            col = col.push(row![ic(Icon::Check, 14.0, GREEN), text(format!("In {place}")).size(13).color(GREEN), button(text("Show in folder").size(13).color(soft())).padding([2, 4]).style(bare).on_press(Msg::ShowFile(to.clone()))].spacing(6).align_y(Alignment::Center));
         }
-        container(col).padding([12, 14]).max_width(540).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: DIVIDER, width: 1.0, radius: 14.0.into() }, ..Default::default() }).into()
+        container(col).padding([12, 14]).max_width(540).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: EDGE, width: 1.0, radius: style::R_S.into() }, ..Default::default() }).into()
     }
 
     /// Voice mode: a ring that breathes with the sound, what it is doing, and End.
     fn voice_panel(&self) -> Element<'_, Msg> {
         let phase = self.voice.as_ref().map(|v| v.phase).unwrap_or(Phase::Listening);
         let (words, color) = match phase {
-            Phase::Listening => ("Listening", AQUA),
-            Phase::Hearing => ("Got it\u{2026}", PERI),
-            Phase::Thinking => ("Thinking\u{2026}", VIOLET),
+            Phase::Listening => ("Listening", soft()),
+            Phase::Hearing => ("Got it\u{2026}", a2()),
+            Phase::Thinking => ("Thinking\u{2026}", a3()),
             Phase::Speaking => ("Speaking \u{00b7} talk any time to cut in", TEAL),
         };
         let grow = if phase == Phase::Listening { self.level } else { 0.25 };
@@ -2726,7 +2728,7 @@ impl App {
             .center_y(84);
         let end = button(text("End").font(BOLD).size(14)).padding([9, 18]).style(style::plain).on_press(Msg::VoiceMode);
         let body = row![orb, column![text(words).size(16).font(BOLD), text("Voice mode: just talk. It answers when you stop.").size(13).color(MUTED)].spacing(3).width(Length::Fill), end].spacing(16).align_y(Alignment::Center);
-        container(container(body).padding([10, 16]).max_width(820).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: DIVIDER, width: 1.0, radius: 18.0.into() }, ..Default::default() }))
+        container(container(body).padding([10, 16]).max_width(820).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: EDGE, width: 1.0, radius: style::R_S.into() }, ..Default::default() }))
             .width(Length::Fill)
             .center_x(Length::Fill)
             .padding(Padding { top: 4.0, bottom: 14.0, left: 14.0, right: 14.0 })
@@ -2771,7 +2773,7 @@ impl App {
         for t in &b.timers {
             c = c.push(text(format!("Timer running: {t}")).size(13.5).color(MUTED));
         }
-        Some(container(c).padding([14, 16]).max_width(560).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: alpha(AMBER, 0.35), width: 1.0, radius: 16.0.into() }, ..Default::default() }).into())
+        Some(container(c).padding([14, 16]).max_width(560).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: alpha(AMBER, 0.35), width: 1.0, radius: style::R_S.into() }, ..Default::default() }).into())
     }
 
     fn composer(&self) -> Element<'_, Msg> {
@@ -2782,7 +2784,7 @@ impl App {
         if !self.pending.is_empty() {
             let mut r = Row::new().spacing(6);
             for (i, a) in self.pending.iter().enumerate() {
-                r = r.push(button(row![ic(if a.image { Icon::Palette } else { Icon::File }, 14.0, AQUA), text(a.name.clone()).size(13), ic(Icon::Close, 12.0, MUTED)].spacing(6).align_y(Alignment::Center)).padding([5, 10]).style(chip_style).on_press(Msg::Unattach(i)));
+                r = r.push(button(row![ic(if a.image { Icon::Palette } else { Icon::File }, 14.0, soft()), text(a.name.clone()).size(13), ic(Icon::Close, 12.0, MUTED)].spacing(6).align_y(Alignment::Center)).padding([5, 10]).style(chip_style).on_press(Msg::Unattach(i)));
             }
             c = c.push(r.wrap());
         }
@@ -2793,7 +2795,7 @@ impl App {
             .padding(6)
             .height(Length::Shrink)
             .key_binding(composer_keys)
-            .style(|_: &Theme, _| text_editor::Style { background: Background::Color(Color::TRANSPARENT), border: Border::default(), icon: TEXT2, placeholder: style::FAINT_TEXT, value: TEXT, selection: alpha(AQUA, 0.35) });
+            .style(|_: &Theme, _| text_editor::Style { background: Background::Color(Color::TRANSPARENT), border: Border::default(), icon: TEXT2, placeholder: style::FAINT_TEXT, value: TEXT, selection: alpha(soft(), 0.35) });
         c = c.push(container(editor).max_height(200));
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
         r = r.push(icon_btn(Icon::Attach, Msg::Attach, false));
@@ -2804,7 +2806,7 @@ impl App {
             r = r.push(text(match self.voice.as_ref().map(|v| v.phase) {
                 Some(Phase::Hearing) => "Writing it down\u{2026}",
                 _ => "Listening\u{2026} stop talking when you're done",
-            }).size(13).color(AQUA));
+            }).size(13).color(soft()));
         }
         r = r.push(icon_btn(Icon::Mic, Msg::Mic, listening));
         r = r.push(icon_btn(Icon::Waves, Msg::VoiceMode, false));
@@ -2815,7 +2817,7 @@ impl App {
             r = r.push(button(ic(Icon::Send, 18.0, VOID)).padding(10).style(round_primary).on_press_maybe(ready.then_some(Msg::Send)));
         }
         c = c.push(r);
-        container(container(c).padding([8, 10]).max_width(820).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: DIVIDER, width: 1.0, radius: 18.0.into() }, ..Default::default() }))
+        container(container(c).padding([8, 10]).max_width(820).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: EDGE, width: 1.0, radius: style::R_S.into() }, ..Default::default() }))
             .width(Length::Fill)
             .center_x(Length::Fill)
             .padding(Padding { top: 4.0, bottom: 14.0, left: 14.0, right: 14.0 })
@@ -2835,7 +2837,7 @@ impl App {
         container(scrollable(container(inner).padding(20)).style(style::scroll))
             .max_width(560)
             .max_height(680)
-            .style(|_: &Theme| container::Style { background: Some(style::frost()), border: Border { color: EDGE, width: 1.0, radius: 20.0.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() })
+            .style(|_: &Theme| container::Style { background: Some(style::frost()), border: Border { color: EDGE, width: 1.0, radius: style::R_S.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() })
             .into()
     }
 
@@ -2873,7 +2875,7 @@ impl App {
             }
             row![nav, container(Space::new(1, Length::Fill)).style(|_: &Theme| container::Style { background: Some(FAINT.into()), ..Default::default() }), content].into()
         };
-        container(column![top, body]).width(Length::Fill).height(Length::Fill).style(|_: &Theme| container::Style { background: Some(style::glass(1.0)), ..Default::default() }).into()
+        iced::widget::stack![crate::fx::backdrop(), container(column![top, body]).width(Length::Fill).height(Length::Fill)].into()
     }
 
     fn settings_part(&self) -> Element<'_, Msg> {
@@ -2883,7 +2885,7 @@ impl App {
             c = c.push(text(title).font(style::DISPLAY).size(26));
         }
         if let Some(n) = &self.notice {
-            c = c.push(container(text(n.clone()).size(14).color(AMBER)).padding([10, 14]).style(|_: &Theme| container::Style { background: Some(alpha(AMBER, 0.08).into()), border: Border { color: alpha(AMBER, 0.3), width: 1.0, radius: 12.0.into() }, ..Default::default() }));
+            c = c.push(container(text(n.clone()).size(14).color(AMBER)).padding([10, 14]).style(|_: &Theme| container::Style { background: Some(alpha(AMBER, 0.08).into()), border: Border { color: alpha(AMBER, 0.3), width: 1.0, radius: style::R_S.into() }, ..Default::default() }));
         }
         match self.tab {
             Tab::General => {
@@ -2933,8 +2935,8 @@ impl App {
                 }
                 c = c.push(card(vec![column![
                     text("Two ways to talk").size(15),
-                    row![ic(Icon::Mic, 18.0, AQUA), text("The microphone by the question box writes what you say into the box, to check before sending. It stops when you stop talking.").size(13.5).color(TEXT2)].spacing(10),
-                    row![ic(Icon::Waves, 18.0, AQUA), text("Voice mode is a conversation: it answers out loud as soon as you stop, and listens again. Talk over it any time to cut in. Ask it to set a timer or start the stopwatch, too.").size(13.5).color(TEXT2)].spacing(10),
+                    row![ic(Icon::Mic, 18.0, soft()), text("The microphone by the question box writes what you say into the box, to check before sending. It stops when you stop talking.").size(13.5).color(TEXT2)].spacing(10),
+                    row![ic(Icon::Waves, 18.0, soft()), text("Voice mode is a conversation: it answers out loud as soon as you stop, and listens again. Talk over it any time to cut in. Ask it to set a timer or start the stopwatch, too.").size(13.5).color(TEXT2)].spacing(10),
                     text("With speakers rather than headphones, speak up a little to cut in, so it doesn't hear itself.").size(13).color(MUTED),
                 ]
                 .spacing(8)
@@ -3085,7 +3087,7 @@ impl App {
         c = c.push(sub("Local AI offers each question only the tools it needs, so the rest cost nothing. Click a tool for its own choices; a chat's Tools button switches them for just that chat."));
         let mut rows: Vec<Element<Msg>> = Vec::new();
         for (k, name, _) in discovery_core::localai_tools::SWITCHES {
-            let tile_ = container(ic(tool_icon(k), 16.0, AQUA)).width(34).height(34).center_x(34).center_y(34).style(tile(RAISED, 9.0));
+            let tile_ = container(ic(tool_icon(k), 16.0, soft())).width(34).height(34).center_x(34).center_y(34).style(tile(RAISED, 9.0));
             // The switch and the navigation button have separate hit targets.
             let label = column![text(name).size(15), text(self.tool_summary(k)).size(13).color(MUTED)].spacing(2).width(Length::Fill);
             let details = button(row![tile_, label].spacing(12).align_y(Alignment::Center))
@@ -3117,8 +3119,8 @@ impl App {
     fn tool_page_view(&self, k: &'static str) -> Element<'_, Msg> {
         let (_, name, what) = discovery_core::localai_tools::SWITCHES.iter().copied().find(|x| x.0 == k).unwrap_or(("", "Tool", ""));
         let mut c = Column::new().spacing(14);
-        c = c.push(button(row![text("\u{2039}").size(20).color(AQUA), text("Tools").size(14.5).color(AQUA)].spacing(6).align_y(Alignment::Center)).padding([4, 0]).style(bare).on_press(Msg::ToolPage(None)));
-        let tile_ = container(ic(tool_icon(k), 22.0, AQUA)).width(48).height(48).center_x(48).center_y(48).style(tile(RAISED, 12.0));
+        c = c.push(button(row![text("\u{2039}").size(20).color(soft()), text("Tools").size(14.5).color(soft())].spacing(6).align_y(Alignment::Center)).padding([4, 0]).style(bare).on_press(Msg::ToolPage(None)));
+        let tile_ = container(ic(tool_icon(k), 22.0, soft())).width(48).height(48).center_x(48).center_y(48).style(tile(RAISED, 12.0));
         c = c.push(row![tile_, column![text(name).font(style::DISPLAY).size(26), text(what).size(13.5).color(MUTED)].spacing(2).width(Length::Fill), toggler(self.prefs.tool_on(k)).on_toggle(move |v| Msg::PrefTool(k, v)).style(style::switch)].spacing(14).align_y(Alignment::Center));
         let seg = |on: bool, t: String, m: Msg| -> Element<'_, Msg> { button(text(t).size(13.5)).padding([6, 11]).style(style::pick(on)).on_press(m).into() };
         let p = &self.prefs;
@@ -3154,7 +3156,7 @@ impl App {
                     rows.push(if self.narrow() {
                         column![text(f.clone()).size(15), row![choice, Space::with_width(Length::Fill), stop].align_y(Alignment::Center)].spacing(8).padding([12, 0]).into()
                     } else {
-                        row![row![ic(Icon::Folder, 16.0, AQUA), text(f.clone()).size(15)].spacing(10).align_y(Alignment::Center).width(Length::Fill), choice, stop].spacing(10).align_y(Alignment::Center).padding([12, 0]).into()
+                        row![row![ic(Icon::Folder, 16.0, soft()), text(f.clone()).size(15)].spacing(10).align_y(Alignment::Center).width(Length::Fill), choice, stop].spacing(10).align_y(Alignment::Center).padding([12, 0]).into()
                     });
                 }
                 if rows.is_empty() {
@@ -3272,7 +3274,7 @@ impl App {
             } else {
                 button(text(format!("Get \u{00b7} {}", gb(more))).font(BOLD).size(13.5)).padding([7, 14]).style(style::primary).on_press_maybe(self.addon.is_none().then(|| Msg::PicGet(m.key.clone()))).into()
             };
-            let tag = container(text(m.tag.clone()).size(11).font(BOLD).color(PERI)).padding([1, 7]).style(tile(alpha(PERI, 0.14), 999.0));
+            let tag = container(text(m.tag.clone()).size(11).font(BOLD).color(a2())).padding([1, 7]).style(tile(alpha(a2(), 0.14), 999.0));
             let facts = if here { format!("{} on this computer", gb(m.bytes())) } else if more < m.bytes() { format!("{} more to download (shares {} with what's here)", gb(more), gb(m.bytes() - more)) } else { format!("{} to download", gb(more)) };
             let facts = if m.edits { format!("{facts} \u{00b7} can change a picture") } else { facts };
             let mut col = Column::new().spacing(6).padding([12, 0]);
@@ -3342,7 +3344,7 @@ impl App {
         .spacing(8);
         for f in ai::project_files(&self.home, id) {
             let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let mut r = row![ic(Icon::File, 16.0, AQUA), text(name.clone()).size(14).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
+            let mut r = row![ic(Icon::File, 16.0, soft()), text(name.clone()).size(14).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
             if self.busy.is_none() {
                 r = r.push(icon_btn(Icon::Trash, Msg::ProjRemoveFile(name), false));
             }
@@ -3374,7 +3376,7 @@ fn md_parse(m: &Turn) -> Vec<markdown::Item> {
 }
 
 fn md_style() -> markdown::Style {
-    markdown::Style { inline_code_highlight: iced::advanced::text::Highlight { background: alpha(style::ICE, 0.08).into(), border: border::rounded(3) }, inline_code_padding: Padding::from([0, 3]), inline_code_color: TEXT, link_color: AQUA }
+    markdown::Style { inline_code_highlight: iced::advanced::text::Highlight { background: alpha(style::ICE, 0.08).into(), border: border::rounded(3) }, inline_code_padding: Padding::from([0, 3]), inline_code_color: TEXT, link_color: soft() }
 }
 
 /// An answer's Markdown, with a Copy button on every code block.
@@ -3388,7 +3390,7 @@ fn md_view<'a>(items: &'a [markdown::Item], msg: usize, copied: Option<usize>) -
     c.into()
 }
 
-/// Markdown's bold and italic ask for the default font family; DiscoveryOS's is Inter (Skyglass, 5.114).
+/// Markdown's bold and italic ask for the default font family; DiscoveryOS's is Bai Jamjuree (Moonglass, 5.115).
 fn spans_of(t: &markdown::Text) -> Vec<iced::advanced::text::Span<'static, markdown::Url>> {
     t.spans(md_style())
         .iter()
@@ -3396,7 +3398,7 @@ fn spans_of(t: &markdown::Text) -> Vec<iced::advanced::text::Span<'static, markd
         .map(|mut s| {
             if let Some(f) = s.font.as_mut() {
                 if f.family == iced::font::Family::SansSerif {
-                    f.family = iced::font::Family::Name("Inter");
+                    f.family = iced::font::Family::Name("Bai Jamjuree");
                     if f.weight == iced::font::Weight::Bold {
                         f.weight = iced::font::Weight::Semibold;
                     }
@@ -3481,7 +3483,7 @@ fn card<'a>(rows: Vec<Element<'a, Msg>>) -> Element<'a, Msg> {
             c = c.push(container(Space::new(Length::Fill, 1)).style(|_: &Theme| container::Style { background: Some(FAINT.into()), ..Default::default() }));
         }
     }
-    container(c).padding([2, 16]).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: EDGE, width: 1.0, radius: 16.0.into() }, shadow: style::SHADOW_CARD, ..Default::default() }).into()
+    crate::fx::lined(container(c).padding([2, 16]).width(Length::Fill).style(style::card), style::R_S)
 }
 
 /// One row in a settings card: what it is on the left, its control on the right.
@@ -3502,7 +3504,7 @@ fn side_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
         // Skyglass: the current item is a raised glass pill with a hairline edge.
         background: Some(if on { RAISED.into() } else if matches!(s, button::Status::Hovered) { FAINT.into() } else { Color::TRANSPARENT.into() }),
         text_color: if on { TEXT } else { TEXT2 },
-        border: Border { color: if on { style::ice_edge(0.30) } else { Color::TRANSPARENT }, width: 1.0, radius: 12.0.into() },
+        border: Border { color: if on { style::ice_edge(0.30) } else { Color::TRANSPARENT }, width: 1.0, radius: 999.0.into() },
         shadow: Shadow::default(),
     }
 }
@@ -3515,7 +3517,7 @@ fn icon_btn<'a>(i: Icon, m: Msg, on: bool) -> Element<'a, Msg> {
     button(ic(i, 19.0, if on { VOID } else { TEXT2 }))
         .padding(9)
         .style(move |_: &Theme, s| button::Style {
-            background: Some(if on { AQUA.into() } else if matches!(s, button::Status::Hovered | button::Status::Pressed) { FAINT.into() } else { Color::TRANSPARENT.into() }),
+            background: Some(if on { soft().into() } else if matches!(s, button::Status::Hovered | button::Status::Pressed) { FAINT.into() } else { Color::TRANSPARENT.into() }),
             text_color: TEXT,
             border: border::rounded(10),
             shadow: Shadow::default(),
@@ -3526,7 +3528,7 @@ fn icon_btn<'a>(i: Icon, m: Msg, on: bool) -> Element<'a, Msg> {
 
 /// A small thumb under an answer; lit when chosen.
 fn thumb<'a>(i: Icon, on: bool, m: Msg) -> Element<'a, Msg> {
-    button(ic(i, 15.0, if on { AQUA } else { alpha(MUTED, 0.8) }))
+    button(ic(i, 15.0, if on { soft() } else { alpha(MUTED, 0.8) }))
         .padding([5, 7])
         .style(|_: &Theme, s| button::Style { background: Some(if matches!(s, button::Status::Hovered) { FAINT.into() } else { Color::TRANSPARENT.into() }), text_color: TEXT, border: border::rounded(8), shadow: Shadow::default() })
         .on_press(m)
@@ -3565,7 +3567,7 @@ fn chip<'a>(t: &str, m: Msg) -> Element<'a, Msg> {
 fn round_primary(_: &Theme, s: button::Status) -> button::Style {
     button::Style {
         background: Some(match s {
-            button::Status::Disabled => alpha(AQUA, 0.3).into(),
+            button::Status::Disabled => alpha(soft(), 0.3).into(),
             button::Status::Hovered => style::ICE.into(),
             _ => style::aqua_fill(1.0),
         }),
@@ -3817,12 +3819,11 @@ pub fn run() -> iced::Result {
     iced::application("Local AI", App::update, App::view)
         .subscription(App::subscription)
         .theme(|_| style::theme())
-        .font(crate::textimg::INTER)
-        .font(crate::textimg::SORA)
-        .font(crate::textimg::SORA_LIGHT)
-        .font(crate::textimg::SORA_SEMIBOLD)
-        .font(crate::textimg::SORA_BOLD)
-        .font(crate::textimg::INTER_BOLD)
+        .font(crate::textimg::BAI)
+        .font(crate::textimg::BAI_MEDIUM)
+        .font(crate::textimg::BAI_SEMIBOLD)
+        .font(crate::textimg::SYMBOLS)
+        .font(crate::textimg::SYMBOLS_BOLD)
         .font(crate::textimg::SPACE_GROTESK_MEDIUM)
         .font(crate::textimg::SPACE_GROTESK_LIGHT)
         .default_font(BODY)

@@ -1,7 +1,7 @@
 //! The night-sky header: stars and the horizon line that carries the steps,
 //! with a four-pointed star marking the current one.
 
-use crate::style::{self, AQUA, MUTED, PERI, ROSE, TEAL, TEXT, TEXT2, VIOLET, VOID};
+use crate::style::{self, soft, MUTED, a2, ROSE, TEAL, TEXT, TEXT2, a3, VOID};
 use iced::Radians;
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
@@ -95,7 +95,7 @@ impl<Message> canvas::Program<Message> for Sky {
                     );
                     b.close();
                 });
-                f.fill(&glow, style::alpha(AQUA, alpha * self.glow));
+                f.fill(&glow, style::alpha(soft(), alpha * self.glow));
             }
         }
 
@@ -106,9 +106,9 @@ impl<Message> canvas::Program<Message> for Sky {
         let travelled = if self.complete { right } else { here };
         let aurora = gradient::Linear::new(Point::new(left, 0.0), Point::new(right, 0.0))
             .add_stop(0.0, TEAL)
-            .add_stop(0.25, AQUA)
-            .add_stop(0.5, PERI)
-            .add_stop(0.75, VIOLET)
+            .add_stop(0.25, soft())
+            .add_stop(0.5, a2())
+            .add_stop(0.75, a3())
             .add_stop(1.0, ROSE);
         f.stroke(
             &Path::line(Point::new(left, line_y), Point::new(travelled, line_y)),
@@ -123,7 +123,7 @@ impl<Message> canvas::Program<Message> for Sky {
             if !current {
                 let dot = Path::circle(Point::new(x, line_y), 5.0);
                 if done {
-                    f.fill(&dot, AQUA);
+                    f.fill(&dot, soft());
                 } else {
                     f.fill(&dot, VOID);
                     f.stroke(&dot, Stroke { style: Style::Solid(style::alpha(TEXT2, 0.4)), width: 2.0, ..Stroke::default() });
@@ -147,7 +147,7 @@ impl<Message> canvas::Program<Message> for Sky {
             // A four-pointed star rides the line, with a soft glow around it.
             let c = Point::new(here, line_y);
             for (rad, a) in [(16.0, 0.07), (12.0, 0.11), (8.0, 0.16)] {
-                f.fill(&Path::circle(c, rad), style::alpha(AQUA, a));
+                f.fill(&Path::circle(c, rad), style::alpha(soft(), a));
             }
             f.fill(&four_point_star(c, 12.5), TEXT);
         }
@@ -165,7 +165,7 @@ fn draw_brand(f: &mut Frame, bx: f32, by: f32) {
     let size = 30.0;
     let u = size / 200.0;
     let at_logo = |x: f32, y: f32| Point::new(bx + x * u, by + y * u);
-    let logo = gradient::Linear::new(at_logo(40.0, 40.0), at_logo(160.0, 160.0)).add_stop(0.0, TEAL).add_stop(0.5, PERI).add_stop(1.0, VIOLET);
+    let logo = gradient::Linear::new(at_logo(40.0, 40.0), at_logo(160.0, 160.0)).add_stop(0.0, TEAL).add_stop(0.5, a2()).add_stop(1.0, a3());
     let orbit = Path::new(|b| {
         b.arc(canvas::path::Arc { center: at_logo(100.0, 100.0), radius: 70.0 * u, start_angle: Radians(-23.0_f32.to_radians()), end_angle: Radians(293.0_f32.to_radians()) });
     });
@@ -187,7 +187,7 @@ fn draw_brand(f: &mut Frame, bx: f32, by: f32) {
     };
     f.fill_text(word("Discovery", word_x, style::WORDMARK, style::WORD));
     let advance = crate::textimg::text_width(crate::textimg::SPACE_GROTESK_MEDIUM, "Discovery", 18.0);
-    f.fill_text(word("OS", word_x + advance, PERI, style::WORD_LIGHT));
+    f.fill_text(word("OS", word_x + advance, a2(), style::WORD_LIGHT));
 }
 
 /// The logo and wordmark alone, for the top of the side steps (5.114).
@@ -224,7 +224,7 @@ impl<Message> canvas::Program<Message> for ProgressRing {
         if k > 0.0 {
             let start = -std::f32::consts::FRAC_PI_2;
             let arc = Path::new(|b| b.arc(canvas::path::Arc { center: c, radius: r, start_angle: Radians(start), end_angle: Radians(start + k * std::f32::consts::TAU) }));
-            let g = gradient::Linear::new(Point::new(c.x - r, c.y + r), Point::new(c.x + r, c.y - r)).add_stop(0.0, style::AURORA_TEAL).add_stop(0.5, PERI).add_stop(1.0, VIOLET);
+            let g = gradient::Linear::new(Point::new(c.x - r, c.y + r), Point::new(c.x + r, c.y - r)).add_stop(0.0, style::a1()).add_stop(0.5, a2()).add_stop(1.0, a3());
             f.stroke(&arc, Stroke { style: Style::Gradient(g.into()), width: w, line_cap: canvas::LineCap::Round, ..Stroke::default() });
         }
         f.fill_text(canvas::Text {

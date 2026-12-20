@@ -3,7 +3,7 @@
 //! approved demo (mockups/ground-control/ground-control-demo.html), which was
 //! drawn as SVG on an 800 x 360 stage; the same coordinates are used here.
 
-use crate::style::{alpha, AMBER, AQUA, GREEN, ICE, PERI, RED, TEAL, VIOLET};
+use crate::style::{alpha, AMBER, soft, GREEN, ICE, a2, RED, TEAL, a3};
 use crate::svgpath::{self, path};
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
@@ -43,16 +43,16 @@ fn stroke(color: Color, width: f32) -> Stroke<'static> {
     Stroke { style: Style::Solid(color), width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() }
 }
 fn ln() -> Stroke<'static> {
-    stroke(PERI, 2.0)
+    stroke(a2(), 2.0)
 }
 fn ln_o(o: f32) -> Stroke<'static> {
-    stroke(alpha(PERI, o), 2.0)
+    stroke(alpha(a2(), o), 2.0)
 }
 fn ln2() -> Stroke<'static> {
-    stroke(alpha(PERI, 0.35), 1.6)
+    stroke(alpha(a2(), 0.35), 1.6)
 }
 fn ln2_o(o: f32) -> Stroke<'static> {
-    stroke(alpha(PERI, 0.35 * o), 1.6)
+    stroke(alpha(a2(), 0.35 * o), 1.6)
 }
 fn hi() -> Stroke<'static> {
     stroke(TEAL, 2.4)
@@ -331,7 +331,7 @@ impl<M> canvas::Program<M> for IconArt {
 
 /// The thick aurora along a line (teal into blue into violet), at strength `a`.
 fn aurora(from: Point, to: Point, a: f32) -> gradient::Linear {
-    gradient::Linear::new(from, to).add_stop(0.0, alpha(crate::style::AURORA_TEAL, a)).add_stop(0.55, alpha(PERI, a)).add_stop(1.0, alpha(VIOLET, a))
+    gradient::Linear::new(from, to).add_stop(0.0, alpha(crate::style::a1(), a)).add_stop(0.55, alpha(a2(), a)).add_stop(1.0, alpha(a3(), a))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -370,7 +370,7 @@ impl<M> canvas::Program<M> for HealthRing {
         let ring = Path::new(|b| b.arc(canvas::path::Arc { center: c, radius: r, start_angle: (turn + gap / 2.0).into(), end_angle: (turn + TAU - gap / 2.0).into() }));
         f.stroke(&ring, Stroke { style: Style::Gradient(aurora(Point::new(14.0, 126.0), Point::new(126.0, 14.0), 1.0).into()), width: 7.0, line_cap: LineCap::Round, ..Stroke::default() });
         let moon = Point::new(c.x + r * turn.cos(), c.y + r * turn.sin());
-        f.fill(&Path::circle(moon, 11.0), alpha(PERI, 0.28));
+        f.fill(&Path::circle(moon, 11.0), alpha(a2(), 0.28));
         f.fill(&Path::circle(moon, 6.5), ICE);
         match self.mark {
             Mark::Good => f.stroke(&path("M55 71l10 10 21-23"), stroke(ICE, 6.0)),
@@ -382,7 +382,7 @@ impl<M> canvas::Program<M> for HealthRing {
                 f.stroke(&path("M70 48v26"), stroke(RED, 8.0));
                 f.fill(&Path::circle(Point::new(70.0, 90.0), 5.0), RED);
             }
-            Mark::Unknown => f.stroke(&path("M60 60a10 10 0 1 1 14 9c-3 1.5-4 3-4 7M70 88v1"), stroke(PERI, 7.0)),
+            Mark::Unknown => f.stroke(&path("M60 60a10 10 0 1 1 14 9c-3 1.5-4 3-4 7M70 88v1"), stroke(a2(), 7.0)),
         }
         vec![f.into_geometry()]
     }
@@ -440,7 +440,7 @@ impl<M> canvas::Program<M> for UpdateRing {
                 let a = phase(self.t, 1.2) * TAU;
                 f.stroke(
                     &Path::new(|b| b.arc(canvas::path::Arc { center: c, radius: 40.0, start_angle: (a - PI / 2.0).into(), end_angle: a.into() })),
-                    stroke(AQUA, 8.0),
+                    stroke(soft(), 8.0),
                 );
             }
             UpdState::Preparing => {
@@ -561,7 +561,7 @@ fn night(f: &mut Frame, t: f32, layer: u8) {
             // Fades in from the ground: clear at the bottom, warm near the rocket.
             let y = (w[0].y + w[1].y) / 2.0;
             let k = ((330.0 - y) / 290.0).clamp(0.0, 1.0);
-            let (c, o) = if k < 0.55 { (PERI, 0.35 * k / 0.55) } else { (AMBER, 0.35 + 0.55 * (k - 0.55) / 0.45) };
+            let (c, o) = if k < 0.55 { (a2(), 0.35 * k / 0.55) } else { (AMBER, 0.35 + 0.55 * (k - 0.55) / 0.45) };
             f.stroke(&Path::line(w[0], w[1]), Stroke { line_cap: LineCap::Butt, ..stroke(alpha(c, o * trail_o), 5.0) });
         }
     }
@@ -590,7 +590,7 @@ fn night(f: &mut Frame, t: f32, layer: u8) {
             f.fill(&fl, Fill { style: Style::Gradient(fg.into()), ..Fill::default() });
             f.fill(&path("M-6 -6L-15 -14L-11 -5ZM-6 6L-15 14L-11 5Z"), alpha(TEAL, rocket_o));
             f.fill(&path("M24 0C17 -8 2 -9 -12 -6.5V6.5C2 9 17 8 24 0Z"), alpha(STAR, rocket_o));
-            f.stroke(&path("M-12 -6.5V6.5"), stroke(alpha(PERI, rocket_o), 2.0));
+            f.stroke(&path("M-12 -6.5V6.5"), stroke(alpha(a2(), rocket_o), 2.0));
             let win = Path::circle(Point::new(7.0, 0.0), 3.6);
             f.fill(&win, alpha(NAVY, rocket_o));
             f.stroke(&win, stroke(alpha(TEAL, rocket_o), 2.0));
@@ -616,11 +616,11 @@ fn telescope(f: &mut Frame, t: f32) {
             f.fill(&p, INK);
             f.stroke(&p, stroke(c, sw));
         };
-        tube(f, -16.0, -7.0, 62.0, 14.0, 4.0, alpha(PERI, 0.7), 1.6);
+        tube(f, -16.0, -7.0, 62.0, 14.0, 4.0, alpha(a2(), 0.7), 1.6);
         tube(f, 44.0, -9.0, 10.0, 18.0, 3.0, TEAL, 1.8);
-        tube(f, -22.0, -4.0, 7.0, 8.0, 2.0, alpha(PERI, 0.7), 1.4);
+        tube(f, -22.0, -4.0, 7.0, 8.0, 2.0, alpha(a2(), 0.7), 1.4);
     });
-    f.fill(&Path::circle(Point::new(212.0, 318.0), 3.2), PERI);
+    f.fill(&Path::circle(Point::new(212.0, 318.0), 3.2), a2());
 }
 
 /// Screen 2: the panel rises, its four apps pop in, Super opens the search.
@@ -640,7 +640,7 @@ fn panel(f: &mut Frame, t: f32) {
         let lo = pop(0.0);
         for gx in [353.0, 358.0, 363.0] {
             for gy in [265.0, 270.0, 275.0] {
-                f.fill(&Path::circle(Point::new(gx, gy), 1.3), alpha(PERI, lo));
+                f.fill(&Path::circle(Point::new(gx, gy), 1.3), alpha(a2(), lo));
             }
         }
         for i in 0..4 {
@@ -677,7 +677,7 @@ fn panel(f: &mut Frame, t: f32) {
             f.stroke(&key, stroke(alpha(TEAL, 0.35 * press), 8.0));
         }
         f.stroke(&key, if press > 0.3 { hi() } else { ln() });
-        label(f, "Super", 661.0, 281.0, 13.0, PERI);
+        label(f, "Super", 661.0, 281.0, 13.0, a2());
     });
 }
 
@@ -703,10 +703,10 @@ fn tiling(f: &mut Frame, t: f32) {
         let k = [0.0, 0.7, 0.76, 0.88, 1.0];
         let kv = |v: [f32; 5]| keys_linear(p, &[(k[0], v[0]), (k[1], v[1]), (k[2], v[2]), (k[3], v[3]), (k[4], v[4])]);
         let (x, y, h) = (kv([200.0, 200.0, 400.0, 400.0, 200.0]), kv([44.0, 44.0, 44.0, 154.0, 44.0]), kv([222.0, 222.0, 112.0, 112.0, 222.0]));
-        let dash = Stroke { line_dash: canvas::LineDash { segments: &[6.0, 6.0], offset: 0 }, ..stroke(alpha(AQUA, mo), 2.0) };
+        let dash = Stroke { line_dash: canvas::LineDash { segments: &[6.0, 6.0], offset: 0 }, ..stroke(alpha(soft(), mo), 2.0) };
         f.stroke(&rrect(x, y, 200.0, h, 10.0), dash);
         f.stroke(&rrect(640.0, 140.0, 64.0, 34.0, 8.0), ln_o(mo));
-        label(f, "Super", 672.0, 165.0, 12.0, alpha(PERI, mo));
+        label(f, "Super", 672.0, 165.0, 12.0, alpha(a2(), mo));
         f.stroke(&rrect(640.0, 184.0, 64.0, 34.0, 8.0), ln_o(mo));
         f.stroke(&path("M660 201h24M676 194l8 7-8 7"), ln_o(mo));
     }
@@ -726,7 +726,7 @@ fn store(f: &mut Frame, t: f32) {
             let k = (r * 3 + c) % 9;
             f.stroke(&rrect(x, y, 96.0, 70.0, 10.0), if k == 4 { hi() } else { ln() });
             let icon = rrect(x + 12.0, y + 12.0, 22.0, 22.0, 6.0);
-            f.fill(&icon, alpha(PERI, 0.08));
+            f.fill(&icon, alpha(a2(), 0.08));
             f.stroke(&icon, ln2());
             f.stroke(&path(&format!("M{} {}h56M{} {}h36", x + 12.0, y + 46.0, x + 12.0, y + 56.0)), ln2());
         }
@@ -761,7 +761,7 @@ fn update(f: &mut Frame, t: f32) {
     let p = phase(t, 9.0);
     let old_o = keys(p, &[(0.0, 1.0), (0.68, 1.0), (0.76, 0.4), (0.94, 0.4), (1.0, 1.0)]);
     f.stroke(&rrect(150.0, 80.0, 200.0, 150.0, 14.0), ln_o(old_o));
-    label(f, "This version", 250.0, 72.0, 14.0, alpha(PERI, old_o));
+    label(f, "This version", 250.0, 72.0, 14.0, alpha(a2(), old_o));
     f.stroke(&path("M172 110h120M172 130h90M172 150h130"), ln2_o(old_o));
     f.stroke(&path("M226 186l14 14 28-28"), hi_o(old_o));
 
@@ -773,7 +773,7 @@ fn update(f: &mut Frame, t: f32) {
             f.stroke(&card, stroke(alpha(TEAL, 0.25 * lift), 10.0));
         }
         f.stroke(&card, Stroke { line_dash: canvas::LineDash { segments: &[8.0, 7.0], offset: 0 }, ..ln() });
-        label(f, "The update", 550.0, 72.0, 14.0, PERI);
+        label(f, "The update", 550.0, 72.0, 14.0, a2());
         let fill = keys(p, &[(0.0, 0.0), (0.4, 1.0), (1.0, 1.0)]) * 130.0;
         for (y, len) in [(110.0, 120.0), (130.0, 90.0), (150.0, 130.0)] {
             let l = fill.min(len);
@@ -795,7 +795,7 @@ fn helpers(f: &mut Frame, t: f32) {
     use iced::widget::canvas::Image;
     static STARS: LazyLock<Vec<(f32, f32, f32, f32, f32)>> = LazyLock::new(|| stars(30, 3));
     draw_stars(f, t, &STARS, &[]);
-    dashed_circle(f, Point::new(400.0, 180.0), 120.0, 4.0, 10.0, phase(t, 40.0) * TAU, stroke(alpha(PERI, 0.3), 1.6));
+    dashed_circle(f, Point::new(400.0, 180.0), 120.0, 4.0, 10.0, phase(t, 40.0) * TAU, stroke(alpha(a2(), 0.3), 1.6));
     f.draw_image(Rectangle::new(Point::new(340.0, 120.0), Size::new(120.0, 120.0)), Image::new(ICON.clone()));
     let sats = [(Icon::Heart, 400.0, 60.0), (Icon::Updates, 560.0, 180.0), (Icon::Settings, 400.0, 300.0), (Icon::Guide, 240.0, 180.0)];
     for (i, (icon, x, y)) in sats.into_iter().enumerate() {
@@ -807,7 +807,7 @@ fn helpers(f: &mut Frame, t: f32) {
         }
         f.fill(&Path::circle(c, 26.0), NAVY);
         f.stroke(&Path::circle(c, 26.0), ln_o(o));
-        icon.draw(f, Point::new(x - 12.0, y - 12.0), 24.0, alpha(PERI, o));
+        icon.draw(f, Point::new(x - 12.0, y - 12.0), 24.0, alpha(a2(), o));
     }
 }
 

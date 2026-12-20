@@ -16,6 +16,7 @@ mod welcome;
 mod svgpath;
 mod gc_art;
 mod even_row;
+mod fx;
 mod sel_rich;
 mod sel_text;
 mod localai_app;
@@ -37,6 +38,8 @@ fn main() -> ExitCode {
     if called.rsplit('/').next() == Some("local-ai") {
         args.insert(0, "--local-ai".into());
     }
+    // Moonglass's palette, as the person's desktop has it (5.115).
+    style::load_palette();
     match args.first().map(|s| s.as_str()) {
         Some("--backend") => ExitCode::from(backend::main()),
         Some("--repair") => ExitCode::from(repair::main(&args[1..])),
@@ -165,14 +168,13 @@ fn gui(apps_only: bool) -> iced::Result {
     iced::application(if apps_only { "Change your apps" } else { "Install DiscoveryOS" }, ui::App::update, ui::App::view)
         .subscription(ui::App::subscription)
         .theme(|_| style::theme())
-        .font(textimg::INTER)
-        .font(textimg::INTER_BOLD)
+        .font(textimg::BAI)
+        .font(textimg::BAI_MEDIUM)
+        .font(textimg::BAI_SEMIBOLD)
+        .font(textimg::SYMBOLS)
+        .font(textimg::SYMBOLS_BOLD)
         .font(textimg::SPACE_GROTESK_MEDIUM)
         .font(textimg::SPACE_GROTESK_LIGHT)
-        .font(textimg::SORA)
-        .font(textimg::SORA_LIGHT)
-        .font(textimg::SORA_SEMIBOLD)
-        .font(textimg::SORA_BOLD)
         .default_font(style::BODY)
         .antialiasing(true)
         .exit_on_close_request(false)

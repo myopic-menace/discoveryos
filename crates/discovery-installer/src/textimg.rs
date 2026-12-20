@@ -8,15 +8,16 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 
-pub const INTER: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
-pub const INTER_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
 pub const SPACE_GROTESK_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/SpaceGrotesk-Medium.ttf");
 pub const SPACE_GROTESK_LIGHT: &[u8] = include_bytes!("../../../assets/fonts/SpaceGrotesk-Light.ttf");
-/// Skyglass's type (5.114): Sora for headlines and numbers, Inter for the rest.
-pub const SORA: &[u8] = include_bytes!("../../../assets/fonts/Sora-Regular.ttf");
-pub const SORA_LIGHT: &[u8] = include_bytes!("../../../assets/fonts/Sora-Light.ttf");
-pub const SORA_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Sora-SemiBold.ttf");
-pub const SORA_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Sora-Bold.ttf");
+/// Moonglass's type (5.115): Bai Jamjuree for everything.
+pub const BAI: &[u8] = include_bytes!("../../../assets/fonts/BaiJamjuree-Regular.ttf");
+pub const BAI_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/BaiJamjuree-Medium.ttf");
+pub const BAI_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/BaiJamjuree-SemiBold.ttf");
+/// The few signs Bai Jamjuree does not have (● ○ ✓ − and so on): Inter's,
+/// cut down to just those.
+pub const SYMBOLS: &[u8] = include_bytes!("../../../assets/fonts/InterSymbols-Regular.ttf");
+pub const SYMBOLS_BOLD: &[u8] = include_bytes!("../../../assets/fonts/InterSymbols-SemiBold.ttf");
 
 /// How wide a piece of text is in the given font, in pixels.
 pub fn text_width(font_bytes: &[u8], text: &str, px: f32) -> f32 {
@@ -39,7 +40,20 @@ pub fn text_width(font_bytes: &[u8], text: &str, px: f32) -> f32 {
 
 /// Returns (width, height, RGBA pixels).
 pub fn rasterize(text: &str, px: f32, rgb: [u8; 3]) -> Result<(u32, u32, Vec<u8>)> {
-    let font = FontRef::try_from_slice(INTER).map_err(|e| format!("font: {e}"))?;
+    rasterize_with(BAI, text, px, 0.0, rgb)
+}
+
+/// A line of text in one colour, `px` in ems as iced's text sizes are, with
+/// `tracking` (in ems) between letters, which iced's own text cannot do: the
+/// kickers' 0.16em. Returns (width, height, RGBA pixels).
+pub fn rasterize_tracked(font_bytes: &[u8], text: &str, px: f32, tracking: f32, rgb: [u8; 3]) -> Result<(u32, u32, Vec<u8>)> {
+    let em = FontRef::try_from_slice(font_bytes).map_err(|e| format!("font: {e}"))?;
+    let k = em.height_unscaled() / em.units_per_em().unwrap_or(1000.0);
+    rasterize_with(font_bytes, text, px * k, tracking * px, rgb)
+}
+
+fn rasterize_with(font_bytes: &[u8], text: &str, px: f32, gap: f32, rgb: [u8; 3]) -> Result<(u32, u32, Vec<u8>)> {
+    let font = FontRef::try_from_slice(font_bytes).map_err(|e| format!("font: {e}"))?;
     let scale = PxScale::from(px);
     let sf = font.as_scaled(scale);
     let pad = 2.0f32;
@@ -52,9 +66,10 @@ pub fn rasterize(text: &str, px: f32, rgb: [u8; 3]) -> Result<(u32, u32, Vec<u8>
             x += sf.kern(p, id);
         }
         glyphs.push(id.with_scale_and_position(scale, point(x, pad + sf.ascent())));
-        x += sf.h_advance(id);
+        x += sf.h_advance(id) + if ch == ' ' { 0.0 } else { gap };
         prev = Some(id);
     }
+    let x = if gap > 0.0 { x - gap } else { x };
     let w = (x + pad).ceil().max(1.0) as u32;
     let h = (sf.ascent() - sf.descent() + 2.0 * pad).ceil().max(1.0) as u32;
     let mut buf = vec![0u8; (w * h * 4) as usize];
@@ -78,10 +93,10 @@ pub fn rasterize(text: &str, px: f32, rgb: [u8; 3]) -> Result<(u32, u32, Vec<u8>
     Ok((w, h, buf))
 }
 
-/// A line of text filled with the aurora (mint, blue, violet, left to right),
-/// for the screen headline. `px` is the size in ems, as iced's text sizes
+/// A line of text filled with the palette gradient (`stops`, first colour to
+/// third, left to right), for the screen headline. `px` is the size in ems, as iced's text sizes
 /// are. Returns (width, height, RGBA pixels, baseline from the top).
-pub fn rasterize_aurora(font_bytes: &[u8], text: &str, px: f32) -> Result<(u32, u32, Vec<u8>)> {
+pub fn rasterize_aurora(font_bytes: &[u8], text: &str, px: f32, stops: [[u8; 3]; 3]) -> Result<(u32, u32, Vec<u8>)> {
     let font = FontRef::try_from_slice(font_bytes).map_err(|e| format!("font: {e}"))?;
     let em = font.units_per_em().unwrap_or(1000.0);
     let scale = PxScale::from(px * font.height_unscaled() / em);
@@ -101,10 +116,10 @@ pub fn rasterize_aurora(font_bytes: &[u8], text: &str, px: f32) -> Result<(u32, 
     }
     let w = (x + pad).ceil().max(1.0) as u32;
     let h = (sf.ascent() - sf.descent() + 2.0 * pad).ceil().max(1.0) as u32;
-    // Skyglass's aurora stops, in sRGB.
-    const STOPS: [(f32, [f32; 3]); 3] = [(0.0, [53.0, 224.0, 166.0]), (0.5, [111.0, 168.0, 255.0]), (1.0, [169.0, 139.0, 255.0])];
+    let f = |c: [u8; 3]| c.map(|v| v as f32);
+    let stops_: [(f32, [f32; 3]); 3] = [(0.0, f(stops[0])), (0.5, f(stops[1])), (1.0, f(stops[2]))];
     let at = |t: f32| -> [u8; 3] {
-        let (a, b) = if t <= 0.5 { (STOPS[0], STOPS[1]) } else { (STOPS[1], STOPS[2]) };
+        let (a, b) = if t <= 0.5 { (stops_[0], stops_[1]) } else { (stops_[1], stops_[2]) };
         let k = ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
         [0, 1, 2].map(|i| (a.1[i] + (b.1[i] - a.1[i]) * k).round() as u8)
     };
@@ -158,10 +173,10 @@ mod tests {
 
     #[test]
     fn draws_aurora_text() {
-        let (w, h, buf) = rasterize_aurora(SORA_BOLD, "Good Evening", 30.0).unwrap();
+        let (w, h, buf) = rasterize_aurora(BAI_SEMIBOLD, "Good Evening", 30.0, [[0xBD, 0xF5, 0xEE], [0xB4, 0xC0, 0xFF], [0xE3, 0xC2, 0xF2]]).unwrap();
         assert!(w > 150 && w < 260, "{w}");
         assert!(h >= 34 && h <= 50, "{h}");
-        // Mint on the left, violet on the right.
+        // Selenite: mint on the left, lilac on the right.
         let inked: Vec<(u32, &[u8])> = buf.chunks(4).enumerate().filter(|(_, p)| p[3] == 255).map(|(i, p)| (i as u32 % w, p)).collect();
         let left = inked.iter().min_by_key(|(x, _)| *x).unwrap().1;
         let right = inked.iter().max_by_key(|(x, _)| *x).unwrap().1;

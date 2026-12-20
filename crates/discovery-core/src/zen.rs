@@ -191,16 +191,34 @@ pub fn apply_defaults(home: &Path, defaults_js: &Path) -> usize {
 }
 
 /// Zen's accent colour as each look shipped it, oldest first: Northlight's
-/// teal (5.101), then Skyglass's blue (5.114).
-pub const ACCENTS: [&str; 2] = ["#8de3d4", "#6fa8ff"];
+/// teal (5.101), Skyglass's blue (5.114), then Moonglass Selenite's
+/// periwinkle (5.115), the palette's second colour.
+pub const ACCENTS: [&str; 3] = ["#8de3d4", "#6fa8ff", "#b4c0ff"];
+
+/// Moonglass's palettes' accents for Zen: Selenite, Moonstone, Holo.
+pub const PALETTE_ACCENTS: [(&str, &str); 3] = [("selenite", "#b4c0ff"), ("moonstone", "#a9c4ff"), ("holo", "#c3b5ff")];
 
 /// Moves Zen's accent colour to the current look's in every profile where it
 /// is still exactly an earlier look's (set by `apply_defaults`), leaving a
 /// colour the person chose alone. Returns false while a profile is open in
 /// Zen and could not be looked at, so the caller can try again later.
 pub fn follow_look_accent(home: &Path) -> bool {
+    follow_accent(home, ACCENTS[ACCENTS.len() - 1])
+}
+
+/// Gives Zen the accent of a Moonglass palette (`selenite`, `moonstone` or
+/// `holo`) wherever its accent is still one DiscoveryOS set. False while Zen
+/// has a profile open (it then keeps its colour until the next time).
+pub fn follow_palette(home: &Path, palette: &str) -> bool {
+    match PALETTE_ACCENTS.iter().find(|p| p.0 == palette) {
+        Some(p) => follow_accent(home, p.1),
+        None => true,
+    }
+}
+
+fn follow_accent(home: &Path, to: &str) -> bool {
     let line = |c: &str| format!("user_pref(\"zen.theme.accent-color\", \"{c}\");");
-    let new = line(ACCENTS[ACCENTS.len() - 1]);
+    let new = line(to);
     let mut done = true;
     for p in profiles(home) {
         if in_use(&p) {
@@ -209,8 +227,10 @@ pub fn follow_look_accent(home: &Path) -> bool {
         }
         let Some(prefs) = text_of(&p.join("prefs.js")) else { continue };
         let mut out = prefs.clone();
-        for old in &ACCENTS[..ACCENTS.len() - 1] {
-            out = out.replace(&line(old), &new);
+        for old in ACCENTS.iter().chain(PALETTE_ACCENTS.iter().map(|p| &p.1)) {
+            if *old != to {
+                out = out.replace(&line(old), &new);
+            }
         }
         if out != prefs {
             let _ = util::write_atomic(&p.join("prefs.js"), out.as_bytes(), 0o644);
@@ -233,7 +253,11 @@ mod tests {
             fs::write(d.join("prefs.js"), format!("user_pref(\"x\", 1);\nuser_pref(\"zen.theme.accent-color\", \"{c}\");\n")).unwrap();
         }
         assert!(follow_look_accent(&home));
-        assert!(fs::read_to_string(ours.join("prefs.js")).unwrap().contains("\"#6fa8ff\""));
+        assert!(fs::read_to_string(ours.join("prefs.js")).unwrap().contains("\"#b4c0ff\""));
+        assert!(fs::read_to_string(theirs.join("prefs.js")).unwrap().contains("\"#ff8800\""));
+        // A palette picked later: ours follows, theirs stays.
+        assert!(follow_palette(&home, "holo"));
+        assert!(fs::read_to_string(ours.join("prefs.js")).unwrap().contains("\"#c3b5ff\""));
         assert!(fs::read_to_string(theirs.join("prefs.js")).unwrap().contains("\"#ff8800\""));
         // A profile open in Zen is left for later.
         std::os::unix::fs::symlink("x", theirs.join("lock")).unwrap();

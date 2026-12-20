@@ -128,6 +128,8 @@ fn view(a: &Ask) -> Element<'_, Msg> {
         body = body.push(text(format!("Your answers could not be saved: {e}")).size(13.5).color(style::RED));
     }
     let foot = column![open, text("Change these any time in Ground Control \u{203a} Settings \u{203a} App permissions.").size(13).color(MUTED)].spacing(10).align_x(Alignment::Center);
+    iced::widget::stack![
+        crate::fx::backdrop(),
     container(
         column![
             scrollable(container(body).padding(iced::Padding { top: 0.0, right: 14.0, bottom: 0.0, left: 0.0 })).height(Length::Fill).style(style::scroll),
@@ -139,7 +141,9 @@ fn view(a: &Ask) -> Element<'_, Msg> {
     .padding(24)
     .width(Length::Fill)
     .height(Length::Fill)
-    .style(style::window)
+    .style(style::clear)
+    
+    ]
     .into()
 }
 
@@ -157,12 +161,11 @@ pub fn run(id: &str) -> u8 {
     let ask = Ask { id: id.to_string(), name: name.clone(), wants, rows, error: None };
     let r = iced::application(|a: &Ask| format!("{}: permissions", a.name), update, view)
         .theme(|_| style::theme())
-        .font(crate::textimg::INTER)
-        .font(crate::textimg::SORA)
-        .font(crate::textimg::SORA_LIGHT)
-        .font(crate::textimg::SORA_SEMIBOLD)
-        .font(crate::textimg::SORA_BOLD)
-        .font(crate::textimg::INTER_BOLD)
+        .font(crate::textimg::BAI)
+        .font(crate::textimg::BAI_MEDIUM)
+        .font(crate::textimg::BAI_SEMIBOLD)
+        .font(crate::textimg::SYMBOLS)
+        .font(crate::textimg::SYMBOLS_BOLD)
         .font(crate::textimg::SPACE_GROTESK_MEDIUM)
         .default_font(style::BODY)
         .window(window::Settings {

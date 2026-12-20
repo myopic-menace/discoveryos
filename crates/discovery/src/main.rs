@@ -293,42 +293,57 @@ fn run(args: &[String]) -> Result<u8> {
                 }
             }
         }
-        // The desktop's look: Skyglass (5.114), Northlight (5.101 to 5.113),
+        // The desktop's look: Moonglass (5.115) in one of its three palettes,
+        // or an earlier look: Skyglass (5.114), Northlight (5.101 to 5.113),
         // Frostline (5.96 to 5.100) or the Noctilucent one before them.
         "look" => {
             use discovery_core::look;
             let home = home_dir()?;
-            match rest.first().map(|s| s.to_lowercase()).as_deref() {
+            let pick = rest.first().map(|s| s.to_lowercase());
+            match pick.as_deref() {
                 None => {
-                    let now = if look::is_skyglass(&home) {
-                        "Skyglass"
+                    let now = if look::is_moonglass(&home) {
+                        let id = look::palette(&home);
+                        let name = look::PALETTES.iter().find(|p| p.0 == id).map(|p| p.1).unwrap_or("Selenite");
+                        format!("Moonglass, {name}")
+                    } else if look::is_skyglass(&home) {
+                        "Skyglass".into()
                     } else if look::is_northlight(&home) {
-                        "Northlight"
+                        "Northlight".into()
                     } else if look::is_frostline(&home) {
-                        "Frostline"
+                        "Frostline".into()
                     } else {
-                        "your own (or Classic)"
+                        "your own (or Classic)".into()
                     };
                     println!("Look: {now}");
-                    println!("Change with: discovery look skyglass|northlight|frostline|classic");
+                    println!("Moonglass palettes: discovery look selenite|moonstone|holo");
+                    println!("Earlier looks: discovery look skyglass|northlight|frostline|classic");
+                    Ok(0)
+                }
+                Some(p @ ("selenite" | "moonstone" | "holo" | "moonglass")) => {
+                    let id = if p == "moonglass" { "selenite" } else { p };
+                    look::set_palette(&home, id)?;
+                    discovery_core::zen::follow_palette(&home, id);
+                    let name = look::PALETTES.iter().find(|x| x.0 == id).map(|x| x.1).unwrap_or("Selenite");
+                    println!("Moonglass {name} is on. The desktop redraws in a moment; apps already open, Ground Control and Local AI too, follow when reopened.");
                     Ok(0)
                 }
                 Some("skyglass") => {
-                    look::apply(&home, Path::new(look::SHARE), true)?;
-                    look::apply_apps(&home, Path::new(look::SHARE))?;
-                    println!("Skyglass is on. The desktop redraws in a moment; apps already open follow when reopened.");
+                    look::apply(&home, Path::new(look::SKYGLASS), true)?;
+                    look::apply_apps(&home, Path::new(look::SKYGLASS))?;
+                    println!("Skyglass is on. The desktop redraws in a moment; apps already open follow when reopened. Ground Control and Local AI keep Moonglass.");
                     Ok(0)
                 }
                 Some("northlight") => {
                     look::apply(&home, Path::new(look::NORTHLIGHT), true)?;
                     look::apply_apps(&home, Path::new(look::NORTHLIGHT))?;
-                    println!("Northlight is on. The desktop redraws in a moment; apps already open follow when reopened. Ground Control and Local AI keep Skyglass.");
+                    println!("Northlight is on. The desktop redraws in a moment; apps already open follow when reopened. Ground Control and Local AI keep Moonglass.");
                     Ok(0)
                 }
                 Some("frostline") => {
                     look::apply(&home, Path::new(look::FROSTLINE), true)?;
                     look::apply_apps(&home, Path::new(look::FROSTLINE))?;
-                    println!("Frostline is on. The desktop redraws in a moment; apps already open follow when reopened. Ground Control and Local AI keep Skyglass.");
+                    println!("Frostline is on. The desktop redraws in a moment; apps already open follow when reopened. Ground Control and Local AI keep Moonglass.");
                     Ok(0)
                 }
                 Some("classic") => {
@@ -342,7 +357,7 @@ fn run(args: &[String]) -> Result<u8> {
                     }
                     Ok(0)
                 }
-                Some(_) => bail!("choose skyglass, northlight, frostline or classic"),
+                Some(_) => bail!("choose selenite, moonstone or holo (Moonglass), or skyglass, northlight, frostline or classic"),
             }
         }
         // Zen's right-click menu: short (the default since 5.15) or full.
@@ -3316,10 +3331,12 @@ fn notify(l: &Layout) -> Result<u8> {
     if let (true, Ok(home)) = (marker_exists("zen-defaults"), home_dir()) {
         discovery_core::zen::apply_defaults(&home, Path::new(discovery_core::zen::DEFAULTS_JS));
     }
-    // Zen's accent follows the desktop to Skyglass's blue (5.114) where it is
-    // still Northlight's teal as DiscoveryOS set it.
-    if let (false, Ok(home)) = (marker_exists("zen-accent-skyglass"), home_dir()) {
+    // Zen's accent follows the desktop to Moonglass Selenite's periwinkle
+    // (5.115; Skyglass's blue in 5.114) where it is still an earlier look's
+    // as DiscoveryOS set it.
+    if let (false, Ok(home)) = (marker_exists("zen-accent-moonglass"), home_dir()) {
         if discovery_core::zen::follow_look_accent(&home) {
+            set_marker("zen-accent-moonglass");
             set_marker("zen-accent-skyglass");
         }
     }
@@ -3353,13 +3370,24 @@ fn notify(l: &Layout) -> Result<u8> {
         // Skyglass (5.114): once per account, for accounts still on Northlight
         // as shipped (a floating dock, a light violet edge on the focused
         // window). 'discovery look northlight' goes back.
+        let mut to_skyglass = false;
         if !marker_exists("look-skyglass") {
-            if discovery_core::look::skyglass_once(&home, Path::new(discovery_core::look::SHARE), Path::new(discovery_core::look::NORTHLIGHT)) {
+            to_skyglass = discovery_core::look::skyglass_once(&home, Path::new(discovery_core::look::SKYGLASS), Path::new(discovery_core::look::NORTHLIGHT));
+            set_marker("look-skyglass");
+        }
+        // Moonglass (5.115): once per account, for accounts still on Skyglass
+        // as shipped (Selenite, the default palette, with the same floating
+        // dock). 'discovery look skyglass' goes back. One note for whichever
+        // move happened last.
+        if !marker_exists("look-moonglass") {
+            if discovery_core::look::moonglass_once(&home, Path::new(discovery_core::look::SHARE), Path::new(discovery_core::look::SKYGLASS)) {
+                note_once("note-look-moonglass", "Your desktop has the new Moonglass look", "Pick Selenite, Moonstone or Holo in Ground Control \u{203a} Personalization. Prefer Skyglass? Run: discovery look skyglass");
+            } else if to_skyglass {
                 note_once("note-look-skyglass", "Your desktop has the new Skyglass look", "Prefer Northlight? Run: discovery look northlight");
             } else if to_northlight {
                 note_once("note-look-northlight", "Your desktop has the new Northlight look", "Prefer Frostline? Run: discovery look frostline");
             }
-            set_marker("look-skyglass");
+            set_marker("look-moonglass");
         }
         // Shorter app names ("Settings", not "COSMIC Settings"), kept in step
         // with the apps' own desktop files (5.26).

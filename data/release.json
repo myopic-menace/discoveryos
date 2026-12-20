@@ -1,6 +1,17 @@
 {
-  "version": "5.114",
+  "version": "5.115",
   "history": [
+    {
+      "version": "5.115",
+      "date": "2026-12-20",
+      "changes": [
+        "A new look, Moonglass, the same one as Lumen, Folio and Prism: a quiet night sky with faint orbit rings, stars and two slow moons behind everything, frosted satin glass for cards with a fine inner line, and the palette's three colours on each screen's headline, its main button and its ring. Bai Jamjuree for all the words",
+        "Three palettes to pick from in Ground Control › Personalization › Palette, or with discovery look selenite|moonstone|holo: Selenite (moonlit mint, periwinkle and lilac, the default), Moonstone (cool blue) and Holo (mint, violet and pink). The desktop, GTK apps, the terminal and Zen's accent follow the pick",
+        "Things move a little: a page's cards rise into place, the side bar's highlight slides to the page you pick, a pick sends a small spark, a light glare crosses the cards now and then, and the main button shimmers. The sky's moons and comets move only while the window is in front. When animations are turned off, or on computers with two cores or fewer, nothing moves",
+        "Your layouts stay: the floating dock, the Home hero card with the thin ring and its moon, the installer's steps down the side, and the Aurora wallpaper. A Moonglass night sky wallpaper is there to pick. The window you are working in has an edge in the palette's third colour",
+        "Accounts that still have Skyglass as shipped move to Moonglass Selenite once at the next sign-in; colours or a panel you changed yourself are left alone. To go back: discovery look skyglass"
+      ]
+    },
     {
       "version": "5.114",
       "date": "2026-12-20",

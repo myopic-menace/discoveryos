@@ -11,7 +11,7 @@ use crate::probe::{self, Drive, Hardware, Lang, Network, Zone, LANGS};
 use crate::repair::{self, Found, Opened};
 use crate::icons::Icon;
 use crate::sky::{Brand, Check, Sky};
-use crate::style::{self, AMBER, AQUA, BODY, BOLD, DISPLAY, GREEN, MUTED, RED, TEXT, TEXT2, VOID};
+use crate::style::{self, AMBER, soft, BODY, BOLD, DISPLAY, GREEN, MUTED, RED, TEXT, TEXT2, VOID};
 use discovery_core::catalog::{self, Catalog};
 use discovery_core::keyboard::{self, KeyLayout};
 use iced::futures::channel::mpsc;
@@ -1410,7 +1410,7 @@ impl App {
         let tabs = row![tab("Apps", Step::Apps), tab("Use cases", Step::Extras)].spacing(8);
         let body = if self.step == Step::Extras { self.extras_step() } else { self.apps_step() };
         let page = scrollable(container(column![tabs, body].spacing(18)).padding([24.0, pad]).width(Length::Fill)).height(Length::Fill).width(Length::Fill).style(style::scroll);
-        container(column![page, container(foot).padding(iced::Padding { top: 12.0, right: pad, bottom: 22.0, left: pad })]).width(Length::Fill).height(Length::Fill).style(style::window).into()
+        iced::widget::stack![crate::fx::backdrop(), container(column![page, container(foot).padding(iced::Padding { top: 12.0, right: pad, bottom: 22.0, left: pad })]).width(Length::Fill).height(Length::Fill).style(style::clear)].into()
     }
 
     pub fn view(&self) -> Element<'_, Msg> {
@@ -1451,7 +1451,7 @@ impl App {
             Step::Repair => self.repair_step(),
         };
         let pad = if self.narrow { 18.0 } else { 34.0 };
-        let mut page = Column::new().spacing(16);
+        let mut page = crate::fx::Rise::new(self.step as u64).spacing(16);
         if self.demo {
             page = page.push(
                 container(small("Demonstration. This is not a DiscoveryOS USB session, so nothing on this computer will be changed.", AMBER))
@@ -1490,9 +1490,9 @@ impl App {
         }
         if side {
             let line = container(Space::new(1, Length::Fill)).style(|_: &iced::Theme| container::Style { background: Some(style::FAINT.into()), ..Default::default() });
-            return container(row![self.side_steps(), line, layout]).width(Length::Fill).height(Length::Fill).style(style::window).into();
+            return iced::widget::stack![crate::fx::backdrop(), container(row![self.side_steps(), line, layout]).width(Length::Fill).height(Length::Fill).style(style::clear)].into();
         }
-        container(layout).width(Length::Fill).height(Length::Fill).style(style::window).into()
+        iced::widget::stack![crate::fx::backdrop(), container(layout).width(Length::Fill).height(Length::Fill).style(style::clear)].into()
     }
 
     /// The steps down the left side (Skyglass, 5.114): finished ones carry the
@@ -1505,7 +1505,7 @@ impl App {
             let done = done_all || i < now;
             let cur = !done_all && i == now;
             let mark: Element<'_, Msg> = if done {
-                container(text("\u{2713}").font(style::SYMBOL_BOLD).size(12).color(style::INK))
+                container(text("\u{2713}").font(style::SYMBOL_BOLD).size(12).color(style::ink()))
                     .width(22)
                     .height(22)
                     .center_x(22)
@@ -1513,7 +1513,7 @@ impl App {
                     .style(|_: &iced::Theme| container::Style { background: Some(style::aurora_diag()), border: iced::Border { radius: 11.0.into(), ..Default::default() }, ..Default::default() })
                     .into()
             } else {
-                container(text(format!("{}", i + 1)).font(BOLD).size(11).color(if cur { style::INK } else { MUTED }))
+                container(text(format!("{}", i + 1)).font(BOLD).size(11).color(if cur { style::ink() } else { MUTED }))
                     .width(22)
                     .height(22)
                     .center_x(22)
@@ -1532,7 +1532,7 @@ impl App {
                     .width(Length::Fill)
                     .style(move |_: &iced::Theme| container::Style {
                         background: if cur { Some(style::RAISED.into()) } else { None },
-                        border: iced::Border { color: if cur { style::ice_edge(0.30) } else { iced::Color::TRANSPARENT }, width: 1.0, radius: 12.0.into() },
+                        border: iced::Border { color: if cur { style::ice_edge(0.30) } else { iced::Color::TRANSPARENT }, width: 1.0, radius: 999.0.into() },
                         ..Default::default()
                     }),
             );
@@ -1719,7 +1719,7 @@ impl App {
             let mut keys = Row::new().spacing(4);
             for (i, cap) in row.iter().enumerate() {
                 keys = keys.push(
-                    container(text(*cap).font(DISPLAY).size(13.5).color(if differs[i] { AQUA } else { TEXT }))
+                    container(text(*cap).font(DISPLAY).size(13.5).color(if differs[i] { soft() } else { TEXT }))
                         .center_x(if self.narrow { 22 } else { 28 })
                         .center_y(28)
                         .style(style::keycap(differs[i])),
@@ -1736,7 +1736,7 @@ impl App {
         card = card.push(
             text_input("Try it here: type a few letters and symbols to check they match", &self.kb_test).on_input(Msg::KbTest).padding(11).size(15).style(style::input),
         );
-        col = col.push(container(card).padding([12, 14]).width(Length::Fill).style(style::card));
+        col = col.push(crate::fx::lined(container(card).padding([12, 14]).width(Length::Fill).style(style::card), style::R_S));
         col.push(small("Used everywhere, including the unlock screen at startup. You can change it later in Settings.", MUTED)).into()
     }
 
@@ -1923,14 +1923,14 @@ impl App {
         for (i, g) in self.catalog.app_groups.iter().enumerate() {
             let on = i == cat;
             let picked = g.apps.iter().filter(|a| !a.fixed && self.apps.contains(&a.id)).count();
-            let icon = container(canvas(Icon::new(&g.id, if on { VOID } else { AQUA })).width(18).height(18))
+            let icon = container(canvas(Icon::new(&g.id, if on { VOID } else { soft() })).width(18).height(18))
                 .center_x(30)
                 .center_y(30)
-                .style(style::tile(if on { AQUA } else { VOID }, 9.0));
+                .style(style::tile(if on { soft() } else { VOID }, 9.0));
             // Only what was picked is counted; an untouched category just shows its name.
             let mut label = Column::new().spacing(1).width(Length::Fill).push(text(&g.name).font(DISPLAY).size(14));
             if picked > 0 {
-                label = label.push(text(format!("{picked} picked")).font(BOLD).size(12).color(AQUA));
+                label = label.push(text(format!("{picked} picked")).font(BOLD).size(12).color(soft()));
             }
             tiles.push(
                 button(row![icon, label].spacing(10).align_y(Alignment::Center))
@@ -2043,7 +2043,7 @@ impl App {
             tiles,
             head,
             list,
-            container(tray).padding([12, 16]).width(Length::Fill).style(style::card)
+            crate::fx::lined(container(tray).padding([12, 16]).width(Length::Fill).style(style::card), style::R_S)
         ]
         .spacing(14)
         .into()
@@ -2156,7 +2156,7 @@ impl App {
                 .push(lede("Turn on anything you'll use this computer for, then pick what comes with it. All optional. They download after you restart."))
                 .push(self.hardware_found());
         }
-        col.push(container(list).width(Length::Fill).style(style::card)).into()
+        col.push(crate::fx::lined(container(list).width(Length::Fill).style(style::card), style::R_S)).into()
     }
 
     fn review(&self) -> Element<'_, Msg> {
@@ -2247,8 +2247,8 @@ impl App {
         }
         column![
             h1("Ready to install"),
-            container(self.drive_review()).padding(16).width(Length::Fill).style(style::card),
-            container(table).width(Length::Fill).style(style::card),
+            crate::fx::lined(container(self.drive_review()).padding(16).width(Length::Fill).style(style::card), style::R_S),
+            crate::fx::lined(container(table).width(Length::Fill).style(style::card), style::R_S),
             small("Nothing has been changed yet. Pressing the button below starts the installation.", MUTED)
         ]
         .spacing(18)
@@ -2373,7 +2373,7 @@ fn field<'a>(label: &'a str, control: Element<'a, Msg>, hint: String, hint_color
 fn fold<'a>(title: &'a str, summary: String, open: bool, msg: Msg) -> Element<'a, Msg> {
     button(
         row![
-            text(if open { "\u{2212}" } else { "+" }).font(style::SYMBOL).size(18).color(AQUA).width(14),
+            text(if open { "\u{2212}" } else { "+" }).font(style::SYMBOL).size(18).color(soft()).width(14),
             column![text(title).font(BOLD).size(14.5), text(summary).size(13.5).color(MUTED)].spacing(1).width(Length::Fill)
         ]
         .spacing(10)
