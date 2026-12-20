@@ -1,7 +1,7 @@
-//! The Northlight look (5.101): colours, fonts and widget styles for every
+//! The Skyglass look (5.114): colours, fonts and widget styles for every
 //! DiscoveryOS window. New screens use only what is here, never colours of
-//! their own (see docs/DESIGN.md). Northlight follows Frostline (5.96 to 5.100):
-//! the same names, so every screen moved over with it.
+//! their own (see docs/DESIGN.md). Skyglass follows Northlight (5.101 to 5.113)
+//! and Frostline before it, with the same names, so every screen moved over.
 
 use iced::font::{Family, Weight};
 use iced::overlay::menu;
@@ -12,113 +12,188 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 }
 }
 
-// Northlight (5.101), the "Open" style: blue frosted window glass over the
-// night, no boxes where space will do, hairline edges, a soft teal for what
-// is on, and the thick aurora (teal, blue, violet, in full colour) only on
-// rings, sliders and progress.
-/// The night behind everything, and text on teal.
-pub const VOID: Color = rgb(0x07, 0x0B, 0x15);
-/// Window body: the middle of the blue glass (see `window`).
-pub const NAVY: Color = rgb(0x13, 0x1A, 0x2E);
+// Skyglass (5.114): a dark sky with a faint blue glow top left and violet
+// bottom right, everything on frosted glass, and one ribbon of aurora light
+// (mint, blue, violet, always in that order) for the main action, progress,
+// the current choice and the screen headline. The standard itself is
+// docs/Skyglass-Standard.html; these are its tokens for iced.
+/// The night behind everything (sky).
+pub const VOID: Color = rgb(0x05, 0x08, 0x14);
+/// Ink: text on aurora fills.
+pub const INK: Color = rgb(0x04, 0x10, 0x1F);
+/// Window body: the sky's top (see `window`).
+pub const NAVY: Color = rgb(0x08, 0x0C, 0x1C);
 /// Inputs, wells and unpicked chips.
-pub const SUNKEN: Color = rgb(0x10, 0x16, 0x2A);
-/// Solid surfaces where one is needed (pop-ups, rows that are buttons).
-pub const CARD: Color = rgb(0x18, 0x21, 0x38);
+pub const SUNKEN: Color = rgb(0x0C, 0x11, 0x26);
+/// Solid glass where one is needed (pop-ups, rows that are buttons).
+pub const CARD: Color = rgb(0x13, 0x19, 0x33);
 /// Dialogs, menus, hover.
-pub const LIFT: Color = rgb(0x1F, 0x2A, 0x42);
-/// The side bar: the window's own glass (Open: no panel of its own).
-pub const SIDEBAR: Color = rgb(0x16, 0x1D, 0x33);
-/// A selected row or the current page.
-pub const RAISED: Color = rgb(0x26, 0x32, 0x50);
-pub const TEXT: Color = rgb(0xEE, 0xF3, 0xFA);
-pub const TEXT2: Color = rgb(0xC5, 0xCF, 0xDD);
-pub const MUTED: Color = rgb(0xAA, 0xB6, 0xC6);
-/// The soft teal accent: action, the current page, things that are on.
-pub const AQUA: Color = rgb(0x8D, 0xE3, 0xD4);
-/// A lighter teal, for the top of a lit control.
-pub const AQUA_TOP: Color = rgb(0xBF, 0xF1, 0xE8);
-/// The aurora's own teal, where the thick aurora starts (full colour).
-pub const AURORA_TEAL: Color = rgb(0x5E, 0xE9, 0xD4);
-/// Glyphs on tiles and the point of light on a control.
-pub const ICE: Color = rgb(0xDF, 0xF9, 0xFF);
-/// Good and done (the sleep-stage teal).
-pub const TEAL: Color = rgb(0x58, 0xD8, 0xC5);
-/// Aurora blue.
-pub const PERI: Color = rgb(0x7A, 0xA7, 0xFF);
+pub const LIFT: Color = rgb(0x1A, 0x21, 0x40);
+/// The side bar: the window's own sky.
+pub const SIDEBAR: Color = rgb(0x0A, 0x0F, 0x22);
+/// A selected row or the current page: the glass highlight.
+pub const RAISED: Color = rgb(0x24, 0x2B, 0x4A);
+pub const TEXT: Color = rgb(0xFF, 0xFF, 0xFF);
+/// Secondary text: Skyglass muted, soft blue-grey.
+pub const TEXT2: Color = rgb(0xC6, 0xCF, 0xE6);
+pub const MUTED: Color = rgb(0xC6, 0xCF, 0xE6);
+/// Soft mint: links, the current page's icon, quiet actions (`sk-btn-text`).
+pub const AQUA: Color = rgb(0x9F, 0xE8, 0xD2);
+/// A lighter mint, for the top of a lit control.
+pub const AQUA_TOP: Color = rgb(0xCF, 0xF5, 0xEA);
+/// The aurora's mint, where the aurora starts.
+pub const AURORA_TEAL: Color = rgb(0x35, 0xE0, 0xA6);
+/// Glyphs on tiles and the moon on Home's ring.
+pub const ICE: Color = rgb(0xF2, 0xF6, 0xFF);
+/// Status: good (mint).
+pub const TEAL: Color = rgb(0x7F, 0xEB, 0xC6);
+/// Aurora blue, and status "close".
+pub const PERI: Color = rgb(0x6F, 0xA8, 0xFF);
+/// Status: close.
+#[allow(dead_code)]
+pub const NEAR: Color = rgb(0x9C, 0xC3, 0xFF);
 /// Aurora violet.
-pub const VIOLET: Color = rgb(0xA7, 0x8B, 0xFA);
-pub const ROSE: Color = rgb(0xEF, 0xA8, 0xC8);
-/// The rare notice colour.
+pub const VIOLET: Color = rgb(0xA9, 0x8B, 0xFF);
+/// Status: behind, and danger.
+pub const ROSE: Color = rgb(0xFF, 0xA9, 0xC4);
+/// The rare notice colour (Skyglass has none; kept for warnings).
 pub const AMBER: Color = rgb(0xE9, 0xD2, 0x9C);
 /// Alerts and danger: rose (no reds).
 pub const RED: Color = ROSE;
-/// Good and done: teal (no greens).
+/// Good and done: status mint (no greens).
 pub const GREEN: Color = TEAL;
-/// App and setting tiles: dark tints of the aurora with an ice glyph and a
-/// hairline edge.
-pub const TILE_TEAL: Color = rgb(0x1F, 0x43, 0x4F);
-pub const TILE_BLUE: Color = rgb(0x24, 0x38, 0x6A);
-pub const TILE_VIOLET: Color = rgb(0x38, 0x2F, 0x66);
-pub const TILE_ROSE: Color = rgb(0x50, 0x33, 0x52);
-pub const TILE_SLATE: Color = rgb(0x28, 0x33, 0x4E);
+/// App and setting tiles: dark tints of the aurora with a light glyph and a
+/// hairline edge (app initials in the picker). Home's tiles use `ICON_TILE`.
+pub const TILE_TEAL: Color = rgb(0x17, 0x3B, 0x47);
+pub const TILE_BLUE: Color = rgb(0x1C, 0x2F, 0x63);
+pub const TILE_VIOLET: Color = rgb(0x30, 0x27, 0x63);
+pub const TILE_ROSE: Color = rgb(0x48, 0x2B, 0x4F);
+pub const TILE_SLATE: Color = rgb(0x20, 0x29, 0x48);
 pub const TILES: [Color; 5] = [TILE_TEAL, TILE_BLUE, TILE_VIOLET, TILE_ROSE, TILE_SLATE];
+/// The small glass square an icon sits in (`ri` in the mock-ups).
+pub const ICON_TILE: Color = rgb(0x1D, 0x23, 0x40);
 /// Placeholder text in a field.
-pub const FAINT_TEXT: Color = rgb(0x7F, 0x8C, 0xA0);
+pub const FAINT_TEXT: Color = rgb(0x9A, 0xA4, 0xC2);
 /// The glass edge at a given strength.
 pub const fn ice_edge(a: f32) -> Color {
     ice(a)
 }
 const fn ice(a: f32) -> Color {
-    Color { r: 0xAD as f32 / 255.0, g: 0xCD as f32 / 255.0, b: 0xFC as f32 / 255.0, a }
+    Color { r: 0xE6 as f32 / 255.0, g: 0xEC as f32 / 255.0, b: 0xFF as f32 / 255.0, a }
 }
 /// The hairline edge on windows, pop-ups and controls.
-pub const EDGE: Color = ice(0.18);
+pub const EDGE: Color = ice(0.14);
 /// Lines between rows, quiet hover fills.
-pub const FAINT: Color = ice(0.09);
+pub const FAINT: Color = ice(0.07);
 /// Outlines of inputs and quiet buttons.
-pub const DIVIDER: Color = ice(0.24);
+pub const DIVIDER: Color = ice(0.22);
 
-// Northlight type: Sora for everything you read, Michroma (wide caps) for the
-// small labels; the wordmark stays Space Grotesk. The apps carry both inside.
-pub const BODY: Font = Font::with_name("Sora");
-pub const BOLD: Font = Font { family: Family::Name("Sora"), weight: Weight::Semibold, ..Font::DEFAULT };
-/// Headings: Sora, regular (Open: bigger and lighter, not bolder).
-pub const DISPLAY: Font = Font::with_name("Sora");
-/// Large light numbers (a clock, a percentage).
-pub const LIGHT: Font = Font { family: Family::Name("Sora"), weight: Weight::Light, ..Font::DEFAULT };
-/// Small signs Sora lacks (● ○ ✓ −): Inter, which the apps carry inside.
+// Skyglass type: Sora 600 and 700 for headlines and numbers, Inter 400 to 600
+// for everything else. The wordmark stays Space Grotesk. The apps carry them inside.
+pub const BODY: Font = Font::with_name("Inter");
+pub const BOLD: Font = Font { family: Family::Name("Inter"), weight: Weight::Semibold, ..Font::DEFAULT };
+/// Card titles and headings: Sora 600.
+pub const DISPLAY: Font = Font { family: Family::Name("Sora"), weight: Weight::Semibold, ..Font::DEFAULT };
+/// The screen headline: Sora 700 (drawn in the aurora by `aurora_title`).
+pub const HEADLINE: Font = Font { family: Family::Name("Sora"), weight: Weight::Bold, ..Font::DEFAULT };
+/// Large numbers (a clock, a percentage): Sora 600.
+pub const LIGHT: Font = Font { family: Family::Name("Sora"), weight: Weight::Semibold, ..Font::DEFAULT };
+/// Small signs (● ○ ✓ −): Inter.
 pub const SYMBOL: Font = Font::with_name("Inter");
 pub const SYMBOL_BOLD: Font = Font { family: Family::Name("Inter"), weight: Weight::Semibold, ..Font::DEFAULT };
-/// Kickers ("THIS COMPUTER"): Michroma, small wide caps.
-pub const KICKER: Font = Font::with_name("Michroma");
+/// Kickers ("THIS COMPUTER"): Inter 600, small caps.
+pub const KICKER: Font = Font { family: Family::Name("Inter"), weight: Weight::Semibold, ..Font::DEFAULT };
 /// The wordmark: Space Grotesk, medium for "Discovery" and light for "OS".
 pub const WORD: Font = Font { family: Family::Name("Space Grotesk"), weight: Weight::Medium, ..Font::DEFAULT };
 pub const WORD_LIGHT: Font = Font { family: Family::Name("Space Grotesk"), weight: Weight::Light, ..Font::DEFAULT };
 pub const WORDMARK: Color = rgb(0xE6, 0xEC, 0xF8);
 
-pub const R_S: f32 = 12.0;
-pub const R_M: f32 = 16.0;
+/// Skyglass corners: 14 for cards and fields, pills for buttons and chips.
+pub const R_S: f32 = 14.0;
+pub const R_M: f32 = 14.0;
 
 pub fn alpha(c: Color, a: f32) -> Color {
     Color { a, ..c }
 }
 
-/// A breath of light on the glass, for Open's barely-there groups: a lighter
-/// blue at a low strength (`hot` a little more, for hover). Not white:
-/// the GPU renderer blends in linear light, where even a few percent of white
-/// reads as grey.
+/// Group glass (Skyglass's frosted card, worked out over the sky, since iced
+/// has no backdrop blur): `hot` a little lighter, for hover. Opaque on
+/// purpose: the GPU renderer blends in linear light, where white at a few
+/// percent reads as grey.
 pub fn breath(hot: bool) -> Color {
-    alpha(rgb(0x2A, 0x36, 0x55), if hot { 0.75 } else { 0.40 })
+    if hot { rgb(0x1A, 0x21, 0x40) } else { rgb(0x10, 0x16, 0x2E) }
 }
 
-/// The faint track a bar or slider runs in.
-pub const TRACK: Color = rgb(0x22, 0x2B, 0x45);
+/// The faint track a bar, ring or slider runs in.
+pub const TRACK: Color = rgb(0x22, 0x29, 0x45);
 
-/// A kicker: one short label in Michroma's wide caps above a title ("THIS
-/// COMPUTER"). Teal for the screen's own label, muted for a section. Never a
-/// sentence.
+/// A kicker: one short label in small caps above a title ("THIS COMPUTER").
+/// Soft mint for the screen's own label, muted for a section. Never a sentence.
 pub fn kicker<'a>(label: &str, aqua: bool) -> text::Text<'a> {
-    text(label.to_uppercase()).font(KICKER).size(10.0).color(if aqua { AQUA } else { MUTED })
+    text(spaced(&label.to_uppercase())).font(KICKER).size(11.0).color(if aqua { AQUA } else { MUTED })
+}
+
+/// iced has no letter spacing: a hair space between letters stands in for
+/// Skyglass's 0.16em.
+fn spaced(s: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && c != ' ' {
+            out.push('\u{200A}');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The screen headline in the aurora (`sk-h1 sk-aurora-text`): Sora 700
+/// drawn into a picture once, as iced's text takes only one colour.
+pub fn aurora_title<'a, M: 'a>(label: &str, size: f32) -> iced::Element<'a, M> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static MADE: RefCell<HashMap<(String, u32), Option<(iced::widget::image::Handle, f32, f32)>>> = RefCell::new(HashMap::new());
+    }
+    // Drawn at twice the size, so it stays sharp on high-density screens and
+    // with Larger text.
+    let made = MADE.with(|m| {
+        m.borrow_mut()
+            .entry((label.to_string(), (size * 10.0) as u32))
+            .or_insert_with(|| {
+                crate::textimg::rasterize_aurora(crate::textimg::SORA_BOLD, label, size * 2.0)
+                    .ok()
+                    .map(|(w, h, px)| (iced::widget::image::Handle::from_rgba(w, h, px), w as f32 / 2.0, h as f32 / 2.0))
+            })
+            .clone()
+    });
+    match made {
+        Some((h, w, ht)) => iced::widget::image(h).width(w).height(ht).into(),
+        None => text(label.to_string()).font(HEADLINE).size(size).color(TEXT).into(),
+    }
+}
+
+/// Title case for headings and buttons ("Ready for Today"): small words stay
+/// small unless they come first, and words with capitals or digits inside
+/// (names, versions) are left as they are.
+pub fn title_case(s: &str) -> String {
+    const SMALL: [&str; 16] = ["a", "an", "and", "as", "at", "but", "by", "for", "in", "of", "on", "or", "the", "to", "via", "with"];
+    let mut out = String::with_capacity(s.len());
+    for (i, w) in s.split(' ').enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let keep = w.chars().skip(1).any(|c| c.is_uppercase() || c.is_ascii_digit()) || w.contains('.') || w.contains('/');
+        if keep || (i > 0 && SMALL.contains(&w)) {
+            out.push_str(w);
+            continue;
+        }
+        let mut cs = w.chars();
+        if let Some(f) = cs.next() {
+            out.extend(f.to_uppercase());
+            out.push_str(cs.as_str());
+        }
+    }
+    out
 }
 
 /// A dark tinted tile with a hairline edge and an ice glyph or initials inside.
@@ -151,52 +226,71 @@ pub const SHADOW_CARD: Shadow = Shadow { color: Color { r: 0.0, g: 0.0, b: 0.0, 
 /// Floating controls and pop-ups.
 pub const SHADOW_FLOAT: Shadow = Shadow { color: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.50 }, offset: Vector { x: 0.0, y: 20.0 }, blur_radius: 48.0 };
 
-/// The blue window glass, softly lit from the top left (152 degrees
-/// in CSS).
+/// The window: the Skyglass sky, a faint blue glow from the top left and a
+/// faint violet one at the bottom right (150 degrees in CSS). `o` makes it
+/// see-through over the desktop.
 pub fn glass(o: f32) -> Background {
     Background::Gradient(Gradient::Linear(
-        gradient::Linear::new(Radians(2.65))
-            .add_stop(0.0, alpha(rgb(0x20, 0x2B, 0x42), o))
-            .add_stop(0.24, alpha(rgb(0x1B, 0x24, 0x3B), o))
-            .add_stop(0.52, alpha(rgb(0x13, 0x1A, 0x2E), o))
-            .add_stop(1.0, alpha(rgb(0x0E, 0x14, 0x27), o)),
+        gradient::Linear::new(Radians(2.62))
+            .add_stop(0.0, alpha(rgb(0x12, 0x1B, 0x45), o))
+            .add_stop(0.30, alpha(rgb(0x0A, 0x10, 0x28), o))
+            .add_stop(0.62, alpha(rgb(0x06, 0x09, 0x18), o))
+            .add_stop(1.0, alpha(rgb(0x11, 0x0E, 0x2E), o)),
     ))
 }
 
-/// Frost: the window glass, a little see-through. iced has no backdrop blur,
-/// so this is used only over the night-sky art and the desktop.
-pub fn frost() -> Background {
-    glass(0.82)
+/// A frosted card on the sky: white sheen from the top left fading at the
+/// middle, over the glass tint (worked out as solid colours, see `breath`).
+pub fn card_glass() -> Background {
+    Background::Gradient(Gradient::Linear(
+        gradient::Linear::new(Radians(2.62)).add_stop(0.0, rgb(0x23, 0x2A, 0x48)).add_stop(0.5, rgb(0x12, 0x18, 0x31)).add_stop(1.0, rgb(0x0E, 0x13, 0x2A)),
+    ))
 }
 
-/// The thick aurora: teal into blue into violet, left to right.
+/// Frost: the sky a little see-through. iced has no backdrop blur, so this
+/// is used only over the night-sky art and the desktop.
+pub fn frost() -> Background {
+    glass(0.86)
+}
+
+/// The aurora: mint into blue into violet, left to right.
 pub fn aurora_fill() -> Background {
     Background::Gradient(Gradient::Linear(
-        gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, AURORA_TEAL).add_stop(0.55, PERI).add_stop(1.0, VIOLET),
+        gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, AURORA_TEAL).add_stop(0.5, PERI).add_stop(1.0, VIOLET),
     ))
 }
 
-/// A lit teal fill (a pressed or chosen control): light at the top.
+/// The aurora on a slant (135 degrees), for small squares such as a ticked box.
+pub fn aurora_diag() -> Background {
+    Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(2.356)).add_stop(0.0, AURORA_TEAL).add_stop(0.5, PERI).add_stop(1.0, VIOLET)))
+}
+
+/// A lit mint fill (kept for older callers): light at the top.
 pub fn aqua_fill(o: f32) -> Background {
     Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::PI)).add_stop(0.0, alpha(AQUA_TOP, o)).add_stop(1.0, alpha(AQUA, o))))
 }
 
-/// Progress fill: the thick aurora.
+/// Progress fill: the aurora.
 pub fn progress_fill() -> Background {
     aurora_fill()
 }
 
-/// The soft teal glow around something that is on: `a` strong, reaching
-/// `blur` out. Keep it close and faint: the GPU renderer blends in linear
-/// light, so a wide glow reads as a haze rather than light.
-pub fn glow(a: f32, blur: f32) -> Shadow {
-    Shadow { color: alpha(AQUA, a), offset: Vector::ZERO, blur_radius: blur }
+/// A card wrapped in an aurora edge (`sk-edge`): put the card inside a
+/// container with this style and 1.5 of padding. For the one card that
+/// matters most on a screen.
+pub fn aurora_edge(radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style { background: Some(aurora_fill()), border: border(Color::TRANSPARENT, 0.0, radius), shadow: SHADOW_CARD, ..Default::default() }
+}
+
+/// The card inside `aurora_edge`.
+pub fn edge_inner(radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style { background: Some(card_glass()), border: border(Color::TRANSPARENT, 0.0, radius - 1.5), text_color: Some(TEXT), ..Default::default() }
 }
 
 pub fn theme() -> Theme {
     Theme::custom(
-        "Northlight".to_string(),
-        iced::theme::Palette { background: NAVY, text: TEXT, primary: AQUA, success: GREEN, danger: RED },
+        "Skyglass".to_string(),
+        iced::theme::Palette { background: NAVY, text: TEXT, primary: PERI, success: GREEN, danger: RED },
     )
 }
 
@@ -206,21 +300,19 @@ fn border(color: Color, width: f32, radius: f32) -> Border {
 
 // ---------------------------------------------------------------- containers
 
-/// The window: blue glass.
+/// The window: the sky.
 pub fn window(_: &Theme) -> container::Style {
     container::Style { background: Some(glass(1.0)), text_color: Some(TEXT), ..Default::default() }
 }
 
-/// Open: a group of rows is barely a box, a breath of light and a hairline,
-/// so the window's glass carries the screen.
+/// A group of rows or a tile: frosted glass with a hairline edge, 14 corners.
 pub fn card(_: &Theme) -> container::Style {
-    container::Style { background: Some(breath(false).into()), border: border(FAINT, 1.0, 20.0), ..Default::default() }
+    container::Style { background: Some(card_glass()), border: border(EDGE, 1.0, R_S), shadow: SHADOW_CARD, ..Default::default() }
 }
 
-/// The one card that sums up a screen: the window glass, lit from the top
-/// left, with a hairline edge and a soft shadow.
+/// The hero card that sums up a screen: the same glass, a little more shadow.
 pub fn hero_card(_: &Theme) -> container::Style {
-    container::Style { background: Some(glass(1.0)), border: border(EDGE, 1.0, 24.0), shadow: SHADOW_CARD, ..Default::default() }
+    container::Style { background: Some(card_glass()), border: border(EDGE, 1.0, R_S), shadow: SHADOW_FLOAT, ..Default::default() }
 }
 
 pub fn inset(_: &Theme) -> container::Style {
@@ -283,16 +375,17 @@ fn pill(bg: Color, fg: Color, edge: Color) -> button::Style {
     button::Style { background: Some(bg.into()), text_color: fg, border: border(edge, 1.0, 999.0), shadow: Shadow::default() }
 }
 
-/// The one main button on a screen: a lit teal ring on the glass, as the
-/// switches on the desktop's widget are (Open: no filled buttons).
+/// The one main button on a screen: the aurora fill with dark ink and a soft
+/// blue glow under it (`sk-btn-primary`).
 pub fn primary(_: &Theme, s: button::Status) -> button::Style {
     match s {
-        button::Status::Hovered | button::Status::Pressed => button::Style { background: Some(alpha(AQUA, 0.20).into()), text_color: TEXT, border: border(AQUA, 1.5, 999.0), shadow: glow(0.22, 10.0) },
-        button::Status::Disabled => pill(Color::TRANSPARENT, alpha(TEXT, 0.45), alpha(AQUA, 0.30)),
-        button::Status::Active => button::Style { background: Some(alpha(AQUA, 0.10).into()), text_color: TEXT, border: border(AQUA, 1.5, 999.0), shadow: glow(0.12, 8.0) },
+        button::Status::Disabled => pill(TRACK, alpha(TEXT, 0.5), Color::TRANSPARENT),
+        button::Status::Hovered | button::Status::Pressed => {
+            button::Style { background: Some(aurora_fill()), text_color: INK, border: border(alpha(TEXT, 0.35), 1.0, 999.0), shadow: Shadow { color: alpha(PERI, 0.45), offset: Vector { x: 0.0, y: 6.0 }, blur_radius: 22.0 } }
+        }
+        button::Status::Active => button::Style { background: Some(aurora_fill()), text_color: INK, border: border(Color::TRANSPARENT, 0.0, 999.0), shadow: Shadow { color: alpha(PERI, 0.32), offset: Vector { x: 0.0, y: 6.0 }, blur_radius: 18.0 } },
     }
 }
-
 
 /// Danger: a rose tint, not a solid red.
 pub fn danger(_: &Theme, s: button::Status) -> button::Style {
@@ -303,11 +396,12 @@ pub fn danger(_: &Theme, s: button::Status) -> button::Style {
     }
 }
 
+/// The second action: a glass pill with a light edge (`sk-btn-glass`).
 pub fn plain(_: &Theme, s: button::Status) -> button::Style {
     match s {
-        button::Status::Hovered | button::Status::Pressed => pill(FAINT, TEXT, DIVIDER),
-        button::Status::Disabled => pill(Color::TRANSPARENT, alpha(TEXT, 0.4), FAINT),
-        button::Status::Active => pill(Color::TRANSPARENT, TEXT, DIVIDER),
+        button::Status::Hovered | button::Status::Pressed => pill(LIFT, TEXT, alpha(TEXT, 0.75)),
+        button::Status::Disabled => pill(Color::TRANSPARENT, alpha(TEXT, 0.45), FAINT),
+        button::Status::Active => pill(CARD, TEXT, alpha(TEXT, 0.55)),
     }
 }
 
@@ -316,19 +410,20 @@ pub fn link(_: &Theme, s: button::Status) -> button::Style {
     button::Style { background: None, text_color: fg, border: Border::default(), shadow: Shadow::default() }
 }
 
-/// The two large choices on the welcome screen: the main one lit teal.
+/// The two large choices on the welcome screen. The main one sits inside an
+/// `aurora_edge` (14 corners, 1.5 padding), so it has no edge of its own.
 pub fn choice_main(_: &Theme, s: button::Status) -> button::Style {
     let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
-    button::Style { background: Some(alpha(AQUA, if hot { 0.20 } else { 0.10 }).into()), text_color: TEXT, border: border(AQUA, 1.5, R_M), shadow: if hot { glow(0.22, 10.0) } else { glow(0.12, 8.0) } }
+    button::Style { background: Some(if hot { breath(true).into() } else { card_glass() }), text_color: TEXT, border: border(Color::TRANSPARENT, 0.0, R_M - 1.5), shadow: Shadow::default() }
 }
 
 pub fn choice(_: &Theme, s: button::Status) -> button::Style {
     let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: Some(breath(hot).into()),
+        background: Some(if hot { breath(true).into() } else { card_glass() }),
         text_color: TEXT,
-        border: border(if hot { ice(0.30) } else { EDGE }, 1.0, R_M),
-        shadow: Shadow::default(),
+        border: border(if hot { ice(0.36) } else { EDGE }, 1.0, R_M),
+        shadow: SHADOW_CARD,
     }
 }
 
@@ -341,7 +436,7 @@ pub fn row_card(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
             background: Some(if selected { RAISED } else if hot { LIFT } else { CARD }.into()),
             text_color: if disabled { alpha(TEXT, 0.5) } else { TEXT },
             border: border(
-                if selected { AQUA } else if hot { ice(0.30) } else { EDGE },
+                if selected { PERI } else if hot { ice(0.36) } else { EDGE },
                 1.0,
                 R_M,
             ),
@@ -350,16 +445,19 @@ pub fn row_card(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
     }
 }
 
-/// An app that can be ticked.
+/// A chip that can be picked: a hairline pill, or the aurora with ink once
+/// picked (`sk-chip`).
 pub fn pick(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
         let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
-        // Chips: a hairline when not picked, a lit teal ring when picked.
+        if selected {
+            return button::Style { background: Some(aurora_fill()), text_color: INK, border: border(Color::TRANSPARENT, 0.0, 999.0), shadow: Shadow::default() };
+        }
         button::Style {
-            background: Some(if selected { alpha(AQUA, 0.12) } else if hot { FAINT } else { Color::TRANSPARENT }.into()),
-            text_color: if selected { TEXT } else { TEXT2 },
-            border: border(if selected { AQUA } else if hot { ice(0.30) } else { DIVIDER }, 1.0, 999.0),
-            shadow: if selected { glow(0.10, 6.0) } else { Shadow::default() },
+            background: Some(if hot { LIFT } else { SUNKEN }.into()),
+            text_color: TEXT,
+            border: border(if hot { ice(0.45) } else { DIVIDER }, 1.0, 999.0),
+            shadow: Shadow::default(),
         }
     }
 }
@@ -368,8 +466,8 @@ pub fn pick(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
 
 pub fn input(_: &Theme, s: text_input::Status) -> text_input::Style {
     let edge = match s {
-        text_input::Status::Focused => AQUA,
-        text_input::Status::Hovered => alpha(AQUA, 0.45),
+        text_input::Status::Focused => PERI,
+        text_input::Status::Hovered => alpha(PERI, 0.55),
         _ => DIVIDER,
     };
     text_input::Style {
@@ -378,19 +476,19 @@ pub fn input(_: &Theme, s: text_input::Status) -> text_input::Style {
         icon: TEXT2,
         placeholder: FAINT_TEXT,
         value: TEXT,
-        selection: alpha(AQUA, 0.35),
+        selection: alpha(PERI, 0.40),
     }
 }
 
 pub fn switch(_: &Theme, s: toggler::Status) -> toggler::Style {
     let on = matches!(s, toggler::Status::Active { is_toggled: true } | toggler::Status::Hovered { is_toggled: true });
-    // On: a lit teal track with a bright knob, as the desktop widget's
-    // switches; off: a hairline on the glass.
+    // On: Skyglass blue, the middle of the aurora (iced fills a switch with
+    // one colour), with a white knob; off: a light hairline on the glass.
     toggler::Style {
-        background: if on { alpha(AQUA, 0.30) } else { Color::TRANSPARENT },
-        background_border_width: if on { 1.5 } else { 1.0 },
-        background_border_color: if on { AQUA } else { DIVIDER },
-        foreground: if on { ICE } else { MUTED },
+        background: if on { PERI } else { CARD },
+        background_border_width: 1.0,
+        background_border_color: if on { PERI } else { alpha(TEXT, 0.32) },
+        foreground: TEXT,
         foreground_border_width: 0.0,
         foreground_border_color: Color::TRANSPARENT,
     }
@@ -402,10 +500,10 @@ pub fn switch(_: &Theme, s: toggler::Status) -> toggler::Style {
 pub fn switch_showing(on: bool) -> impl Fn(&Theme, toggler::Status) -> toggler::Style {
     move |t, s| match s {
         toggler::Status::Disabled if on => toggler::Style {
-            background: alpha(AQUA, 0.15),
-            background_border_width: 1.5,
-            background_border_color: alpha(AQUA, 0.45),
-            foreground: alpha(ICE, 0.7),
+            background: alpha(PERI, 0.45),
+            background_border_width: 1.0,
+            background_border_color: alpha(PERI, 0.45),
+            foreground: alpha(TEXT, 0.7),
             foreground_border_width: 0.0,
             foreground_border_color: Color::TRANSPARENT,
         },
@@ -418,12 +516,12 @@ pub fn tick(_: &Theme, s: checkbox::Status) -> checkbox::Style {
         s,
         checkbox::Status::Active { is_checked: true } | checkbox::Status::Hovered { is_checked: true } | checkbox::Status::Disabled { is_checked: true }
     );
-    // Rounded squares (never circles): a hairline when empty, a lit teal
-    // outline with a teal tick when ticked.
+    // Rounded squares (never circles): a light hairline when empty, the
+    // aurora with a dark tick when ticked (`sk-check`).
     checkbox::Style {
-        background: if on { alpha(AQUA, 0.12) } else { Color::TRANSPARENT }.into(),
-        icon_color: AQUA,
-        border: border(if on { AQUA } else { ice(0.55) }, 1.5, 5.5),
+        background: if on { aurora_diag() } else { Color::TRANSPARENT.into() },
+        icon_color: INK,
+        border: border(if on { Color::TRANSPARENT } else { alpha(TEXT, 0.55) }, if on { 0.0 } else { 1.5 }, 8.0),
         text_color: Some(TEXT),
     }
 }
@@ -434,28 +532,25 @@ pub fn meter(_: &Theme) -> progress_bar::Style {
     progress_bar::Style { background: TRACK.into(), bar: progress_fill(), border: border(Color::TRANSPARENT, 0.0, 999.0) }
 }
 
-/// Sliders: the thick aurora up to a bright knob with a violet halo.
+/// Sliders: the aurora up to a white knob with a soft white halo; empty to the
+/// right of the knob (`sk-range`).
 pub fn slide(_: &Theme, s: slider::Status) -> slider::Style {
     let hot = matches!(s, slider::Status::Hovered | slider::Status::Dragged);
     slider::Style {
-        rail: slider::Rail {
-            backgrounds: (aurora_fill(), TRACK.into()),
-            width: 6.0,
-            border: border(Color::TRANSPARENT, 0.0, 3.0),
-        },
+        rail: slider::Rail { backgrounds: (aurora_fill(), TRACK.into()), width: 8.0, border: border(Color::TRANSPARENT, 0.0, 4.0) },
         handle: slider::Handle {
-            shape: slider::HandleShape::Circle { radius: if hot { 10.0 } else { 9.0 } },
-            background: rgb(0xF4, 0xF1, 0xFF).into(),
-            border_width: 3.0,
-            border_color: alpha(VIOLET, 0.40),
+            shape: slider::HandleShape::Circle { radius: if hot { 13.0 } else { 12.0 } },
+            background: TEXT.into(),
+            border_width: 5.0,
+            border_color: alpha(TEXT, 0.18),
         },
     }
 }
 
 pub fn select(_: &Theme, s: pick_list::Status) -> pick_list::Style {
     let edge = match s {
-        pick_list::Status::Opened => AQUA,
-        pick_list::Status::Hovered => alpha(AQUA, 0.45),
+        pick_list::Status::Opened => PERI,
+        pick_list::Status::Hovered => alpha(PERI, 0.55),
         pick_list::Status::Active => DIVIDER,
     };
     pick_list::Style {
@@ -486,7 +581,7 @@ pub fn app_card(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
         button::Style {
             background: Some(if selected { RAISED } else if hot { LIFT } else { CARD }.into()),
             text_color: TEXT,
-            border: border(if selected { alpha(AQUA, 0.7) } else if hot { ice(0.30) } else { EDGE }, 1.0, 12.0),
+            border: border(if selected { PERI } else if hot { ice(0.36) } else { EDGE }, 1.0, R_S),
             shadow: Shadow::default(),
         }
     }
@@ -543,7 +638,7 @@ pub fn result_row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::
 pub fn keycap(highlight: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(SUNKEN.into()),
-        border: border(if highlight { AQUA } else { EDGE }, 1.0, 9.0),
+        border: border(if highlight { PERI } else { EDGE }, 1.0, 9.0),
         ..Default::default()
     }
 }
@@ -573,9 +668,9 @@ pub fn header_button(on: bool) -> impl Fn(&Theme, button::Status) -> button::Sty
         let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
         // Floating over the sky: the window glass, a little see-through.
         button::Style {
-            background: Some(if on { Background::Color(alpha(RAISED, 0.9)) } else if hot { Background::Color(alpha(LIFT, 0.85)) } else { frost() }),
-            text_color: if on { TEXT } else { TEXT2 },
-            border: border(if on { ice(0.45) } else { EDGE }, 1.0, 999.0),
+            background: Some(if on { Background::Color(RAISED) } else if hot { Background::Color(LIFT) } else { Background::Color(CARD) }),
+            text_color: TEXT,
+            border: border(if on { ice(0.45) } else { DIVIDER }, 1.0, 999.0),
             shadow: Shadow { color: Color::TRANSPARENT, offset: Vector::ZERO, blur_radius: 0.0 },
         }
     }
@@ -584,4 +679,19 @@ pub fn header_button(on: bool) -> impl Fn(&Theme, button::Status) -> button::Sty
 /// A box for the detailed log.
 pub fn log_box(_: &Theme) -> container::Style {
     container::Style { background: Some(SUNKEN.into()), border: border(EDGE, 1.0, R_S), text_color: Some(TEXT2), ..Default::default() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::title_case;
+
+    #[test]
+    fn title_case_keeps_small_words_names_and_numbers() {
+        assert_eq!(title_case("set up your account"), "Set Up Your Account");
+        assert_eq!(title_case("back up your files"), "Back Up Your Files");
+        assert_eq!(title_case("guide and what's new"), "Guide and What's New");
+        assert_eq!(title_case("install DiscoveryOS"), "Install DiscoveryOS");
+        assert_eq!(title_case("build 5.114 is ready"), "Build 5.114 Is Ready");
+        assert_eq!(title_case("a look at the drive"), "A Look at the Drive");
+    }
 }

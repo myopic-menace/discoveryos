@@ -30,5 +30,6 @@ pref("browser.download.useDownloadDir", false); // ask where to save every downl
 // Extensions button (build 5.57): keep the puzzle-piece button in the toolbar,
 // so an add-on can always be pinned from its menu.
 pref("extensions.unifiedExtensions.button.always_visible", true);
-// The Northlight look (build 5.101): Zen's accent is the desktop's teal.
-pref("zen.theme.accent-color", "#8de3d4");
+// The Skyglass look (build 5.114): Zen's accent is the desktop's blue
+// (Northlight's teal from 5.101 to 5.113).
+pref("zen.theme.accent-color", "#6fa8ff");

@@ -190,8 +190,60 @@ pub fn apply_defaults(home: &Path, defaults_js: &Path) -> usize {
     n
 }
 
+/// Zen's accent colour as each look shipped it, oldest first: Northlight's
+/// teal (5.101), then Skyglass's blue (5.114).
+pub const ACCENTS: [&str; 2] = ["#8de3d4", "#6fa8ff"];
+
+/// Moves Zen's accent colour to the current look's in every profile where it
+/// is still exactly an earlier look's (set by `apply_defaults`), leaving a
+/// colour the person chose alone. Returns false while a profile is open in
+/// Zen and could not be looked at, so the caller can try again later.
+pub fn follow_look_accent(home: &Path) -> bool {
+    let line = |c: &str| format!("user_pref(\"zen.theme.accent-color\", \"{c}\");");
+    let new = line(ACCENTS[ACCENTS.len() - 1]);
+    let mut done = true;
+    for p in profiles(home) {
+        if in_use(&p) {
+            done = false;
+            continue;
+        }
+        let Some(prefs) = text_of(&p.join("prefs.js")) else { continue };
+        let mut out = prefs.clone();
+        for old in &ACCENTS[..ACCENTS.len() - 1] {
+            out = out.replace(&line(old), &new);
+        }
+        if out != prefs {
+            let _ = util::write_atomic(&p.join("prefs.js"), out.as_bytes(), 0o644);
+        }
+    }
+    done
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_accent_follows_the_look_unless_the_person_chose_one() {
+        let home = std::env::temp_dir().join(format!("discovery-zen-accent-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let ours = home.join(".zen/a.default");
+        let theirs = home.join(".zen/b.default");
+        for (d, c) in [(&ours, "#8de3d4"), (&theirs, "#ff8800")] {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join("prefs.js"), format!("user_pref(\"x\", 1);\nuser_pref(\"zen.theme.accent-color\", \"{c}\");\n")).unwrap();
+        }
+        assert!(follow_look_accent(&home));
+        assert!(fs::read_to_string(ours.join("prefs.js")).unwrap().contains("\"#6fa8ff\""));
+        assert!(fs::read_to_string(theirs.join("prefs.js")).unwrap().contains("\"#ff8800\""));
+        // A profile open in Zen is left for later.
+        std::os::unix::fs::symlink("x", theirs.join("lock")).unwrap();
+        assert!(!follow_look_accent(&home));
+        let js = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../iso/airootfs").join(DEFAULTS_JS.trim_start_matches('/')));
+        if let Ok(js) = js {
+            assert!(js.contains(&format!("pref(\"zen.theme.accent-color\", \"{}\");", ACCENTS[ACCENTS.len() - 1])), "discovery.js has the current accent");
+        }
+        let _ = fs::remove_dir_all(&home);
+    }
     use super::*;
 
     #[test]

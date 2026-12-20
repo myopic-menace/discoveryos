@@ -13,7 +13,7 @@
 
 use crate::even_row::even_row;
 use crate::gc_art::{self, HealthRing, Icon, IconArt, Mark, TourArt, UpdState, UpdateRing};
-use crate::style::{self, alpha, AMBER, AQUA, BOLD, DISPLAY, EDGE, FAINT, GREEN, MUTED, RAISED, RED, TEAL, TEXT, TEXT2};
+use crate::style::{self, alpha, AMBER, AQUA, BOLD, DISPLAY, EDGE, GREEN, MUTED, RAISED, RED, TEAL, TEXT, TEXT2};
 use discovery_core::deploy::{self, State};
 use discovery_core::health::{self, Level, Report};
 use discovery_core::layout::Layout;
@@ -34,7 +34,6 @@ use std::time::{Duration, Instant};
 
 pub const APP_ID: &str = "org.discoveryos.Welcome";
 /// Whether this computer has a battery of its own (read once: it does not change).
-static HAS_BATTERY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(policy::has_battery);
 const REMOTE_HELP: &str = "com.rustdesk.RustDesk";
 const DISCOVERY: &str = "/usr/bin/discovery";
 const GUIDE: &str = "/usr/share/doc/discovery/guide.html";
@@ -1281,9 +1280,9 @@ fn level_color(l: Level) -> Color {
 
 fn greeting() -> &'static str {
     match util::fmt_time(util::now_unix(), "%H", true).trim().parse::<u32>().unwrap_or(12) {
-        4..=11 => "Good morning",
-        12..=17 => "Good afternoon",
-        _ => "Good evening",
+        4..=11 => "Good Morning",
+        12..=17 => "Good Afternoon",
+        _ => "Good Evening",
     }
 }
 
@@ -1293,10 +1292,10 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 // ---------------------------------------------------------------- looks
 //
-// Northlight (5.101), the Open style: the window's blue frosted glass carries the
-// screen; the side bar is part of it, the current page is a teal icon with a
-// point of light beside it (no pill), rows sit in barely-there groups with
-// hairlines between them, and one lit teal button per screen.
+// Skyglass (5.114): the sky carries the screen and everything sits on frosted
+// glass. The side bar is part of the window; the current page sits on the
+// glass highlight with a mint icon. The headline is in the aurora, and so is
+// the one main button per screen.
 
 fn bordered(color: Color, width: f32, radius: f32) -> Border {
     Border { color, width, radius: radius.into() }
@@ -1305,11 +1304,6 @@ fn bordered(color: Color, width: f32, radius: f32) -> Border {
 fn side_style(_: &Theme) -> container::Style {
     // Open: no panel of its own, the window's glass shows through.
     container::Style { background: None, text_color: Some(TEXT), ..Default::default() }
-}
-
-/// The point of light beside the current page.
-fn glow_dot(_: &Theme) -> container::Style {
-    container::Style { background: Some(AQUA.into()), border: bordered(AQUA, 0.0, 999.0), shadow: style::glow(0.55, 5.0), ..Default::default() }
 }
 
 fn edge_line(_: &Theme) -> container::Style {
@@ -1338,13 +1332,12 @@ fn pill_style(_: &Theme) -> container::Style {
 fn nav_style(on: bool, narrow: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
         let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
-        // Open: no pill for the current page, only its teal icon, brighter
-        // words and the point of light; on a narrow window, a teal ring.
-        let edge = if on && narrow { alpha(AQUA, 0.8) } else if narrow { EDGE } else { Color::TRANSPARENT };
+        // The current page sits on the glass highlight (as Skyglass's
+        // segmented switch), with a light rim; others are bare.
         button::Style {
-            background: if on && narrow { Some(alpha(AQUA, 0.10).into()) } else if hot { Some(FAINT.into()) } else { None },
+            background: if on { Some(style::RAISED.into()) } else if hot { Some(style::breath(true).into()) } else { None },
             text_color: if on { TEXT } else { TEXT2 },
-            border: bordered(edge, 1.0, if narrow { 999.0 } else { 14.0 }),
+            border: bordered(if on { style::ice_edge(0.30) } else if narrow { EDGE } else { Color::TRANSPARENT }, 1.0, if narrow { 999.0 } else { 12.0 }),
             shadow: Shadow::default(),
         }
     }
@@ -1353,52 +1346,44 @@ fn nav_style(on: bool, narrow: bool) -> impl Fn(&Theme, button::Status) -> butto
 fn tile_style(_: &Theme, s: button::Status) -> button::Style {
     let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: Some(style::breath(hot).into()),
+        background: Some(if hot { style::breath(true).into() } else { style::card_glass() }),
         text_color: TEXT,
-        border: bordered(if hot { style::ice_edge(0.30) } else { FAINT }, 1.0, 20.0),
-        shadow: Shadow::default(),
+        border: bordered(if hot { style::ice_edge(0.36) } else { EDGE }, 1.0, style::R_S),
+        shadow: style::SHADOW_CARD,
     }
 }
 
-/// The main button: a lit teal ring (one per screen).
+/// The main button: the aurora fill (one per screen).
 fn btn_style(t: &Theme, s: button::Status) -> button::Style {
     style::primary(t, s)
 }
 
-/// The quieter button beside it: a hairline pill.
-fn btn_q_style(_: &Theme, s: button::Status) -> button::Style {
-    let bg = match s {
-        button::Status::Hovered | button::Status::Pressed => style::FAINT,
-        _ => Color::TRANSPARENT,
-    };
-    button::Style {
-        background: Some(bg.into()),
-        text_color: if matches!(s, button::Status::Disabled) { alpha(TEXT, 0.5) } else { TEXT },
-        border: bordered(if matches!(s, button::Status::Disabled) { style::FAINT } else { style::DIVIDER }, 1.0, 999.0),
-        shadow: Shadow::default(),
-    }
+/// The second button beside it: a glass pill.
+fn btn_q_style(t: &Theme, s: button::Status) -> button::Style {
+    style::plain(t, s)
 }
 
 fn icon<'a>(i: Icon, size: f32, color: Color) -> Element<'a, Msg> {
     Canvas::new(IconArt { icon: i, color }).width(size).height(size).into()
 }
 
-/// An icon in its soft square, as on the tiles and setting cards.
+/// An icon in its small glass square, as on the tiles and setting cards: a
+/// soft mint glyph.
 fn icon_tile<'a>(i: Icon, size: f32) -> Element<'a, Msg> {
-    tinted_tile(i, size, style::TILE_TEAL)
+    container(icon(i, size * 0.52, AQUA)).width(size).height(size).center_x(size).center_y(size).style(style::app_tile(style::ICON_TILE, size / 3.6)).into()
 }
 
-/// The same in one of the other aurora tile tints (each Home tile its own).
-fn tinted_tile<'a>(i: Icon, size: f32, tint: Color) -> Element<'a, Msg> {
-    container(icon(i, size * 0.56, style::ICE)).width(size).height(size).center_x(size).center_y(size).style(style::app_tile(tint, size / 3.0)).into()
+/// Kept for callers that named a tint: every icon square is the same glass now.
+fn tinted_tile<'a>(i: Icon, size: f32, _tint: Color) -> Element<'a, Msg> {
+    icon_tile(i, size)
 }
 
 fn btn<'a>(label: impl Into<String>, msg: Option<Msg>) -> button::Button<'a, Msg> {
-    button(iced::widget::text(label.into()).font(BOLD).size(14.5)).padding([11, 18]).style(btn_style).on_press_maybe(msg)
+    button(iced::widget::text(style::title_case(&label.into())).font(BOLD).size(14.5)).padding([12, 22]).style(btn_style).on_press_maybe(msg)
 }
 
 fn btn_q<'a>(label: impl Into<String>, msg: Option<Msg>) -> button::Button<'a, Msg> {
-    button(iced::widget::text(label.into()).size(14.5)).padding([11, 18]).style(btn_q_style).on_press_maybe(msg)
+    button(iced::widget::text(style::title_case(&label.into())).font(BOLD).size(14.5)).padding([12, 22]).style(btn_q_style).on_press_maybe(msg)
 }
 
 fn small(s: impl Into<String>) -> SelText {
@@ -1407,7 +1392,7 @@ fn small(s: impl Into<String>) -> SelText {
 
 /// A section under the page heading.
 fn section<'a>(title: &'a str, body: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
-    // A kicker: Michroma's small wide caps in muted, never a sentence.
+    // A kicker: small caps in muted, never a sentence.
     column![style::kicker(title, false), body.into()].spacing(10).into()
 }
 
@@ -2809,12 +2794,7 @@ impl Welcome {
         let nav_button = |p: Page, label: &'static str, i: Icon| {
             let on = self.page == p;
             let mut r = Row::new().spacing(12).align_y(Alignment::Center);
-            if !narrow {
-                // The point of light beside the current page (Open), with the
-                // same room kept beside the others so the icons line up.
-                r = r.push(if on { container(Space::new(5, 5)).style(glow_dot) } else { container(Space::new(5, 5)) });
-            }
-            r = r.push(icon(i, 19.0, if on { AQUA } else { TEXT2 })).push(text(label).font(if on { BOLD } else { style::BODY }).size(if narrow { 14.0 } else { 15.0 }));
+            r = r.push(icon(i, 19.0, if on { AQUA } else { TEXT2 })).push(text(style::title_case(label)).font(if on { BOLD } else { style::BODY }).size(if narrow { 14.0 } else { 15.0 }));
             if p == Page::Updates && ready {
                 if !narrow {
                     r = r.push(iced::widget::horizontal_space());
@@ -2840,7 +2820,7 @@ impl Welcome {
         }
         let who = row![
             iced::widget::image(gc_art::ICON.clone()).width(38).height(38),
-            column![text("Ground Control").font(DISPLAY).size(18), text(format!("Build {}", self.release.version)).size(12.5).color(MUTED)].spacing(1)
+            column![text("Ground Control").font(DISPLAY).size(17), text(format!("Build {}", self.release.version)).size(12.5).color(MUTED)].spacing(1)
         ]
         .spacing(10)
         .align_y(Alignment::Center);
@@ -2856,8 +2836,13 @@ impl Welcome {
     }
 
     fn heading<'a>(&self, title: impl Into<String>, sub: impl Into<String>) -> Element<'a, Msg> {
-        // Open: bigger, lighter headings with more air under them.
-        column![text(title.into()).font(style::LIGHT).size(if self.narrow() { 26.0 } else { 30.0 }).color(TEXT), text(sub.into()).size(15).color(MUTED)].spacing(6).into()
+        // Skyglass: the screen headline in the aurora, title case.
+        let sub: String = sub.into();
+        let mut c = Column::new().spacing(6).push(style::aurora_title(&style::title_case(&title.into()), if self.narrow() { 26.0 } else { 30.0 }));
+        if !sub.is_empty() {
+            c = c.push(text(sub).size(15).color(MUTED));
+        }
+        c.into()
     }
 
     fn tile<'a>(&self, page: Page, i: Icon, title: &'a str, about: String, color: Color) -> Element<'a, Msg> {
@@ -2871,8 +2856,8 @@ impl Welcome {
             _ => style::TILE_SLATE,
         };
         button(
-            column![tinted_tile(i, if n { 30.0 } else { 36.0 }, tint), text(title).font(BOLD).size(if n { 14.0 } else { 15.0 }), text(about).size(if n { 12.5 } else { 13.5 }).color(color)]
-                .spacing(6),
+            column![tinted_tile(i, if n { 32.0 } else { 40.0 }, tint), text(style::title_case(title)).font(BOLD).size(if n { 14.0 } else { 15.0 }), text(about).size(if n { 13.0 } else { 14.0 }).color(color)]
+                .spacing(8),
         )
         .padding(if n { 12 } else { 16 })
         .width(Length::Fill)
@@ -2922,7 +2907,11 @@ impl Welcome {
     fn home_page(&self) -> Element<'_, Msg> {
         let n = self.narrow();
         let free = self.free();
-        let mut page = Column::new().spacing(22).push(self.heading(greeting(), "Everything you need to look after this computer, in one place."));
+        // Skyglass: the day as a kicker, the greeting in the aurora, no more words.
+        let today = util::fmt_time(util::now_unix(), "%A \u{00b7} %b %-d", true);
+        let mut page = Column::new()
+            .spacing(16)
+            .push(column![style::kicker(&today, true), style::aurora_title(greeting(), if n { 26.0 } else { 30.0 })].spacing(6));
 
         if let Some(r) = self.rollback.as_ref().filter(|r| !r.answered) {
             let mut b = column![
@@ -2949,34 +2938,49 @@ impl Welcome {
 
         // The hero: the ring and how things are.
         let (mark, title, about) = match &self.report {
-            None => (Mark::Unknown, "Not checked yet".to_string(), "The check runs by itself a few minutes after the computer starts.".to_string()),
+            None => (Mark::Unknown, "Not Checked Yet".to_string(), "It checks by itself soon after the computer starts.".to_string()),
             Some(r) => {
-                let total = r.checks.len();
-                let fine = r.checks.iter().filter(|c| c.level == Level::Good).count();
-                // A desktop has no battery to check.
-                let areas = if *HAS_BATTERY { "drive, startup, updates, battery and backups" } else { "drive, startup, updates and backups" };
-                let about = format!("Checked {}. {fine} of {total} checks look healthy: {areas}.", ago(r.when));
+                // Skyglass: one short line; the checks that need a look are listed below.
+                let about = format!("Checked {}", ago(r.when));
                 match r.worst() {
-                    Level::Good => (Mark::Good, "Everything is in order".to_string(), about),
-                    Level::Note => (Mark::Note, "All good, with a note or two".to_string(), about),
+                    Level::Good => (Mark::Good, "All Good".to_string(), about),
+                    Level::Note => (Mark::Note, "All Good, With a Note".to_string(), about),
                     Level::Problem => {
                         let k = r.problems();
-                        (Mark::Problem, format!("{} need{} attention", plural(k, "thing", "things"), if k == 1 { "s" } else { "" }), about)
+                        (Mark::Problem, format!("{} Need{} a Look", style::title_case(&plural(k, "thing", "things")), if k == 1 { "s" } else { "" }), about)
                     }
                 }
             }
         };
-        let ring_size = if n { 72.0 } else { 132.0 };
+        let ring_size = if n { 76.0 } else { 140.0 };
         let ring = Canvas::new(HealthRing { mark, t: self.secs(self.started) }).width(ring_size).height(ring_size);
         let hero_text = column![
             style::kicker("This computer", true),
             text(title).font(DISPLAY).size(if n { 19.0 } else { 24.0 }).color(TEXT),
-            text(about).size(if n { 14.0 } else { 14.5 }).color(TEXT2),
+            text(about).size(14).color(MUTED),
             row![btn_q(if self.checking { "Checking\u{2026}" } else { "Check again" }, (!self.checking).then_some(Msg::CheckAgain))].spacing(10).wrap(),
         ]
         .spacing(8);
         let hero = row![ring, hero_text.width(Length::Fill)].spacing(if n { 14 } else { 26 }).align_y(if n { Alignment::Start } else { Alignment::Center });
         page = page.push(container(hero).padding(if n { [16, 16] } else { [22, 26] }).width(Length::Fill).style(hero_style));
+
+        // Up next: a prepared update, in the aurora edge, with the main button.
+        if let Some(waiting) = &self.updates.waiting {
+            let what = match self.updates.waiting_build.as_deref().filter(|b| discovery_core::release::newer(b, &self.release.version)) {
+                Some(b) => format!("Build {b} Is Ready"),
+                None => "An Update Is Ready".to_string(),
+            };
+            let _ = waiting;
+            let body = row![
+                icon_tile(Icon::Updates, 40.0),
+                column![style::kicker("Up next", true), text(what).font(DISPLAY).size(19).color(TEXT), text("Restart when it suits you.").size(14).color(MUTED)].spacing(4).width(Length::Fill),
+                btn("Restart", Some(Msg::UpdRestart)),
+            ]
+            .spacing(16)
+            .align_y(Alignment::Center);
+            let inner = container(body).padding(if n { [14, 14] } else { [18, 20] }).width(Length::Fill).style(style::edge_inner(style::R_S));
+            page = page.push(container(inner).padding(1.5).width(Length::Fill).style(style::aurora_edge(style::R_S)));
+        }
 
         // What needs a look, with its one-click fix.
         if let Some(l) = self.needs_look() {
@@ -2991,15 +2995,14 @@ impl Welcome {
         // The tiles.
         let u = &self.updates;
         let (upd_about, upd_color) = match &u.waiting {
-            Some(_) => ("An update is ready: restart to use it".to_string(), GREEN),
-            None if self.upd.running => ("Preparing an update\u{2026}".to_string(), AQUA),
+            Some(_) => ("Ready to restart".to_string(), GREEN),
+            None if self.upd.running => ("Preparing\u{2026}".to_string(), AQUA),
             // Not "Up to date" right after an update that did not finish.
-            None if self.upd.failed.is_some() => ("The last update did not finish".to_string(), AMBER),
-            None if u.held_reminder.is_some() => ("An update is still waiting for your OK".to_string(), AMBER),
-            None if u.held.is_some() => ("An update is waiting for your OK".to_string(), AMBER),
-            None => (format!("Up to date \u{00b7} build {}", self.release.version), MUTED),
+            None if self.upd.failed.is_some() => ("Last one didn't finish".to_string(), AMBER),
+            None if u.held.is_some() => ("Waiting for your OK".to_string(), AMBER),
+            None => (format!("Up to date \u{00b7} {}", self.release.version), MUTED),
         };
-        let history = if self.file_history { ("A copy every hour, kept a week".to_string(), MUTED) } else { ("Not keeping copies right now".to_string(), AMBER) };
+        let history = if self.file_history { ("Every hour".to_string(), MUTED) } else { ("Not keeping copies".to_string(), AMBER) };
         let boxes = if self.boxes.list.is_empty() {
             None
         } else {
@@ -3022,7 +3025,7 @@ impl Welcome {
         let mut tiles = vec![
             self.tile(Page::Updates, Icon::Updates, "Updates", upd_about, upd_color),
             self.tile(Page::Backup, Icon::Back, "File history", history.0, history.1),
-            self.tile(Page::Apps, Icon::Apps, "Your apps", "Add apps and use cases".to_string(), MUTED),
+            self.tile(Page::Apps, Icon::Apps, "Your apps", "Add apps".to_string(), MUTED),
             self.tile(Page::Ai, Icon::Ai, "AI helpers", ai, MUTED),
         ];
         if let Some(b) = boxes {
@@ -4749,7 +4752,7 @@ pub fn run(first: bool, page: Option<String>) -> iced::Result {
         .font(crate::textimg::SORA)
         .font(crate::textimg::SORA_LIGHT)
         .font(crate::textimg::SORA_SEMIBOLD)
-        .font(crate::textimg::MICHROMA)
+        .font(crate::textimg::SORA_BOLD)
         .font(crate::textimg::INTER_BOLD)
         .font(crate::textimg::SPACE_GROTESK_MEDIUM)
         .font(crate::textimg::SPACE_GROTESK_LIGHT)

@@ -1,5 +1,14 @@
-//! The desktop's look: Northlight (5.101), after Frostline (5.96 to 5.100).
+//! The desktop's look: Skyglass (5.114), after Northlight (5.101 to 5.113)
+//! and Frostline (5.96 to 5.100).
 //!
+//! From 5.114 new accounts get Skyglass from /etc/skel: a floating dock (one
+//! pill holding everything), a blue accent and panel marker, a light violet
+//! edge on the focused window, Inter for the interface. Accounts that still
+//! have Northlight as shipped move to Skyglass once, the panel too while it
+//! is still Northlight's. The wallpaper stays. `discovery look northlight`
+//! keeps Northlight available, its files exactly as 5.113 shipped them.
+//!
+//! Northlight (5.101):
 //! From 5.101 new accounts get Northlight from /etc/skel, and accounts that still
 //! have Frostline as shipped move to Northlight once (theme, panel, terminal and
 //! GTK colours), unless the person changed the colours. The wallpaper stays.
@@ -22,9 +31,11 @@
 use crate::util::{self, Result};
 use std::path::{Path, PathBuf};
 
-/// The current look's (Northlight's) theme and panel files, laid out like
+/// The current look's (Skyglass's) theme and panel files, laid out like
 /// ~/.config/cosmic, with the app files under config/.
-pub const SHARE: &str = "/usr/share/discovery/look/northlight";
+pub const SHARE: &str = "/usr/share/discovery/look/skyglass";
+/// Northlight's, kept as 5.113 shipped them.
+pub const NORTHLIGHT: &str = "/usr/share/discovery/look/northlight";
 /// Frostline's, kept as 5.100 shipped them.
 pub const FROSTLINE: &str = "/usr/share/discovery/look/frostline";
 
@@ -33,9 +44,11 @@ pub const FROSTLINE: &str = "/usr/share/discovery/look/frostline";
 const THEME_DIRS: [&str; 2] = ["com.system76.CosmicTheme.Dark/v2", "com.system76.CosmicTheme.Dark.Builder/v2"];
 const PANEL_DIR: &str = "com.system76.CosmicPanel.Panel/v1";
 /// The panel settings the look changes: floating, 12px from the edges,
-/// rounded (20 in Frostline, 24 in Northlight), a 1px edge, see-through for
-/// the frost (0.82 in Frostline, 0.65 in Northlight).
-pub const PANEL_KEYS: [&str; 5] = ["anchor_gap", "margin", "border_radius_override", "border_width", "opacity"];
+/// rounded (20 in Frostline, 24 in Northlight, a full pill in Skyglass), a
+/// 1px edge, see-through for the frost (0.82 in Frostline, 0.65 since
+/// Northlight), and from Skyglass only as wide as what it holds. A look
+/// without a file for one of these leaves it as it is.
+pub const PANEL_KEYS: [&str; 6] = ["anchor_gap", "margin", "border_radius_override", "border_width", "opacity", "expand_to_edges"];
 /// App files that follow the look, laid out like ~/.config (in the share
 /// under config/). Kept in step with /etc/skel/.config.
 pub const APP_FILES: [&str; 3] = ["gtk-4.0/gtk.css", TERM_SCHEMES, TERM_PICK];
@@ -84,12 +97,17 @@ pub fn is_northlight(home: &Path) -> bool {
     read(&cosmic(home).join("com.system76.CosmicTheme.Dark.Builder/v2/primary_container_bg")).contains("#131A2E")
 }
 
-/// The other looks' shipped files, beside this one (northlight and frostline
-/// under the same folder), so a file still as one of them shipped it can be
-/// swapped for this look's.
+/// True when the account's theme already is Skyglass.
+pub fn is_skyglass(home: &Path) -> bool {
+    read(&cosmic(home).join("com.system76.CosmicTheme.Dark.Builder/v2/primary_container_bg")).contains("#121833")
+}
+
+/// The other looks' shipped files, beside this one (skyglass, northlight and
+/// frostline under the same folder), so a file still as one of them shipped
+/// it can be swapped for this look's.
 fn siblings(share: &Path) -> Vec<PathBuf> {
     let Some(up) = share.parent() else { return Vec::new() };
-    ["northlight", "frostline"].iter().map(|n| up.join(n)).filter(|p| p.as_path() != share).collect()
+    ["skyglass", "northlight", "frostline"].iter().map(|n| up.join(n)).filter(|p| p.as_path() != share).collect()
 }
 
 /// True when `data` is exactly what one of the looks beside `share` ships at
@@ -137,7 +155,7 @@ pub fn apply(home: &Path, share: &Path, panel: bool) -> Result<Vec<&'static str>
     // the look; a font the person chose stays.
     let font_default = {
         let f = read(&cosmic(home).join(THEME_DIRS[1]).join("font"));
-        f.is_empty() || ["\"Open Sans\"", "\"Noto Sans\"", "\"Sora\""].iter().any(|n| f.contains(n))
+        f.is_empty() || ["\"Open Sans\"", "\"Noto Sans\"", "\"Sora\"", "\"Inter\""].iter().any(|n| f.contains(n))
     };
     for rel in THEME_DIRS {
         for name in files_in(&share.join(rel)) {
@@ -192,7 +210,7 @@ pub fn apply_apps(home: &Path, share: &Path) -> Result<bool> {
     let ours = std::fs::read(src.join(TERM_SCHEMES)).ok();
     let schemes_ours = ours.is_some() && std::fs::read(config(home).join(TERM_SCHEMES)).ok() == ours;
     let picked = read(&pick);
-    if schemes_ours && ["", "\"COSMIC Dark\"", "\"Frostline\"", "\"Northlight\""].contains(&picked.trim()) {
+    if schemes_ours && ["", "\"COSMIC Dark\"", "\"Frostline\"", "\"Northlight\"", "\"Skyglass\""].contains(&picked.trim()) {
         if let Ok(data) = std::fs::read(src.join(TERM_PICK)) {
             if std::fs::read(&pick).ok().as_deref() != Some(&data[..]) {
                 std::fs::create_dir_all(pick.parent().unwrap_or(home))?;
@@ -232,9 +250,13 @@ pub fn upgrade_once(home: &Path, share: &Path) -> bool {
     apply(home, share, panel).map(|d| !d.is_empty()).unwrap_or(false)
 }
 
-/// True while the panel's look settings are exactly as `share` ships them.
+/// True while the panel's look settings are exactly as `share` ships them
+/// (the ones it ships: Northlight and Frostline have no expand_to_edges).
 fn panel_as(home: &Path, share: &Path) -> bool {
-    PANEL_KEYS.iter().all(|k| std::fs::read(cosmic(home).join(PANEL_DIR).join(k)).ok() == std::fs::read(share.join(PANEL_DIR).join(k)).ok())
+    PANEL_KEYS.iter().all(|k| match std::fs::read(share.join(PANEL_DIR).join(k)) {
+        Ok(theirs) => std::fs::read(cosmic(home).join(PANEL_DIR).join(k)).ok() == Some(theirs),
+        Err(_) => true,
+    })
 }
 
 /// Once per account, after the upgrade to 5.101: an account that still has
@@ -248,6 +270,27 @@ pub fn northlight_once(home: &Path, share: &Path, frostline: &Path) -> bool {
         return false;
     }
     let panel = panel_as(home, frostline);
+    if apply(home, share, panel).is_err() {
+        return false;
+    }
+    let _ = apply_apps(home, share);
+    true
+}
+
+/// Once per account, after the upgrade to 5.114: an account that still has
+/// Northlight as shipped (its colours untouched) moves to Skyglass, with the
+/// panel and the app colours wherever those are still Northlight's too. The
+/// wallpaper stays as it is. Returns true when anything changed.
+pub fn skyglass_once(home: &Path, share: &Path, northlight: &Path) -> bool {
+    let b = cosmic(home).join(THEME_DIRS[1]);
+    let untouched = is_northlight(home)
+        && read(&b.join("accent")).contains("#8DE3D4")
+        && read(&b.join("window_hint")).contains("#8DE3D4")
+        && read(&b.join("bg_color")).contains("#0E1427");
+    if !untouched {
+        return false;
+    }
+    let panel = panel_as(home, northlight);
     if apply(home, share, panel).is_err() {
         return false;
     }
@@ -303,6 +346,11 @@ mod tests {
         share.exists().then_some(share)
     }
 
+    fn northlight() -> Option<PathBuf> {
+        let share = repo().join("iso/airootfs").join(NORTHLIGHT.trim_start_matches('/'));
+        share.exists().then_some(share)
+    }
+
     fn frostline() -> Option<PathBuf> {
         let share = repo().join("iso/airootfs").join(FROSTLINE.trim_start_matches('/'));
         share.exists().then_some(share)
@@ -328,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_frostline_files_match_what_new_accounts_get() {
+    fn the_shipped_look_files_match_what_new_accounts_get() {
         let Some(share) = shipped() else { return };
         let skel = repo().join("iso/airootfs/etc/skel/.config/cosmic");
         for rel in THEME_DIRS {
@@ -350,11 +398,11 @@ mod tests {
         old_account(&home);
         assert!(has_old_theme(&home));
         assert!(upgrade_once(&home, &share));
-        assert!(is_northlight(&home));
+        assert!(is_skyglass(&home));
         let c = home.join(".config/cosmic");
-        // Icons are kept; the default font moves to Sora; the panel floats.
+        // Icons are kept; the default font moves to Inter; the panel floats.
         assert_eq!(read(&c.join("com.system76.CosmicTheme.Dark/v2/icon_theme")), "\"Discovery-Nebula\"");
-        assert!(read(&c.join("com.system76.CosmicTheme.Dark.Builder/v2/font")).contains("Sora"));
+        assert!(read(&c.join("com.system76.CosmicTheme.Dark.Builder/v2/font")).contains("Inter"));
         assert_eq!(read(&c.join(PANEL_DIR).join("margin")).trim(), "12");
         // A second time does nothing.
         assert!(!upgrade_once(&home, &share));
@@ -378,12 +426,17 @@ mod tests {
         // writes gtk.css itself: skel must not carry one for it to push aside.
         assert!(!skel.join("gtk-4.0/gtk.css").exists());
         assert_eq!(read(&skel.join("cosmic/com.system76.CosmicTk/v1/apply_theme_global")).trim(), "true");
-        assert_eq!(std::fs::read(share.join("config/gtk-4.0/gtk.css")).unwrap(), std::fs::read(repo().join("data/theme/northlight-gtk.css")).unwrap());
+        assert_eq!(std::fs::read(share.join("config/gtk-4.0/gtk.css")).unwrap(), std::fs::read(repo().join("data/theme/skyglass-gtk.css")).unwrap());
         let css = read(&share.join("config/gtk-4.0/gtk.css"));
         assert!(css.contains("@media (prefers-color-scheme: dark)"), "light mode keeps light apps");
-        assert!(css.contains("--accent-bg-color: #8DE3D4;") && css.contains("--window-bg-color: #131A2E;"));
-        assert!(read(&share.join("config").join(TERM_SCHEMES)).contains("name: \"Northlight\""));
-        assert_eq!(read(&share.join("config").join(TERM_PICK)).trim(), "\"Northlight\"");
+        assert!(css.contains("--accent-bg-color: #6FA8FF;") && css.contains("--window-bg-color: #0C1126;"));
+        assert!(read(&share.join("config").join(TERM_SCHEMES)).contains("name: \"Skyglass\""));
+        assert_eq!(read(&share.join("config").join(TERM_PICK)).trim(), "\"Skyglass\"");
+        // Northlight's files stay as 5.113 shipped them, for 'discovery look northlight'.
+        let nl = northlight().unwrap();
+        assert_eq!(std::fs::read(nl.join("config/gtk-4.0/gtk.css")).unwrap(), std::fs::read(repo().join("data/theme/northlight-gtk.css")).unwrap());
+        assert_eq!(read(&nl.join("config").join(TERM_PICK)).trim(), "\"Northlight\"");
+        assert!(read(&nl.join("com.system76.CosmicTheme.Dark.Builder/v2/primary_container_bg")).contains("#131A2E"));
         // Frostline's files stay as 5.100 shipped them, for 'discovery look frostline'.
         let fl = frostline().unwrap();
         assert_eq!(std::fs::read(fl.join("config/gtk-4.0/gtk.css")).unwrap(), std::fs::read(repo().join("data/theme/frostline-gtk.css")).unwrap());
@@ -397,8 +450,8 @@ mod tests {
         let home = scratch("apps");
         let cfg = home.join(".config");
         assert!(apply_apps(&home, &share).unwrap());
-        assert!(read(&cfg.join("gtk-4.0/gtk.css")).contains("Northlight"));
-        assert_eq!(read(&cfg.join(TERM_PICK)).trim(), "\"Northlight\"");
+        assert!(read(&cfg.join("gtk-4.0/gtk.css")).contains("Skyglass"));
+        assert_eq!(read(&cfg.join(TERM_PICK)).trim(), "\"Skyglass\"");
         assert!(!apply_apps(&home, &share).unwrap(), "a second time changes nothing");
         assert!(restore_apps(&home, &share));
         for rel in APP_FILES {
@@ -458,7 +511,7 @@ mod tests {
 
     #[test]
     fn a_frostline_account_moves_to_northlight_once_and_frostline_stays_available() {
-        let (Some(share), Some(fl)) = (shipped(), frostline()) else { return };
+        let (Some(share), Some(fl)) = (northlight(), frostline()) else { return };
         let home = scratch("fl");
         frostline_account(&home, &fl);
         assert!(is_frostline(&home));
@@ -485,7 +538,7 @@ mod tests {
 
     #[test]
     fn frostline_colours_the_person_changed_are_left_alone() {
-        let (Some(share), Some(fl)) = (shipped(), frostline()) else { return };
+        let (Some(share), Some(fl)) = (northlight(), frostline()) else { return };
         // Their own accent colour: no move at all.
         let home = scratch("fl-own");
         frostline_account(&home, &fl);
@@ -502,6 +555,71 @@ mod tests {
         assert!(is_northlight(&home2));
         assert_eq!(read(&c.join(PANEL_DIR).join("margin")), "4");
         assert_eq!(read(&home2.join(".config").join(TERM_PICK)), "\"Tokyo Night\"");
+        for d in [home, home2] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// An account as 5.101 to 5.113 left it: Northlight everywhere.
+    fn northlight_account(home: &Path, nl: &Path, fl: &Path) {
+        frostline_account(home, fl);
+        assert!(northlight_once(home, nl, fl));
+        // Panels made from /etc/skel before 5.114 stretch edge to edge.
+        w(home.join(".config/cosmic").join(PANEL_DIR).join("expand_to_edges"), "true");
+    }
+
+    #[test]
+    fn a_northlight_account_moves_to_skyglass_once_and_northlight_stays_available() {
+        let (Some(share), Some(nl), Some(fl)) = (shipped(), northlight(), frostline()) else { return };
+        let home = scratch("nl");
+        northlight_account(&home, &nl, &fl);
+        assert!(is_northlight(&home));
+        assert!(skyglass_once(&home, &share, &nl));
+        assert!(is_skyglass(&home));
+        let c = home.join(".config/cosmic");
+        let b = c.join("com.system76.CosmicTheme.Dark.Builder/v2");
+        // Blue accent, light violet window edge, Inter, a floating dock.
+        assert!(read(&b.join("accent")).contains("#6FA8FF"));
+        assert!(read(&b.join("window_hint")).contains("#CBB9FF"));
+        assert!(read(&b.join("font")).contains("Inter"));
+        assert_eq!(read(&c.join(PANEL_DIR).join("expand_to_edges")), "false");
+        assert_eq!(read(&c.join(PANEL_DIR).join("border_radius_override")), read(&share.join(PANEL_DIR).join("border_radius_override")));
+        assert_eq!(read(&home.join(".config").join(TERM_PICK)).trim(), "\"Skyglass\"");
+        assert!(read(&home.join(".config/gtk-4.0/gtk.css")).contains("Skyglass"));
+        // Icons are kept.
+        assert_eq!(read(&c.join("com.system76.CosmicTheme.Dark/v2/icon_theme")), "\"Discovery-Nebula\"");
+        // A second time does nothing.
+        assert!(!skyglass_once(&home, &share, &nl));
+        // Northlight back, by choice: theme and apps (the dock stays as it is,
+        // as Northlight has no say over the panel's width).
+        apply(&home, &nl, true).unwrap();
+        apply_apps(&home, &nl).unwrap();
+        assert!(is_northlight(&home));
+        assert_eq!(read(&home.join(".config").join(TERM_PICK)).trim(), "\"Northlight\"");
+        // Classic still takes every look's app files away.
+        assert!(restore_apps(&home, &share));
+        assert!(!home.join(".config/gtk-4.0/gtk.css").exists());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn northlight_colours_or_a_panel_the_person_changed_are_left_alone() {
+        let (Some(share), Some(nl), Some(fl)) = (shipped(), northlight(), frostline()) else { return };
+        // Their own focused-window colour: no move at all.
+        let home = scratch("nl-own");
+        northlight_account(&home, &nl, &fl);
+        w(home.join(".config/cosmic/com.system76.CosmicTheme.Dark.Builder/v2/window_hint"), "Some(\"#FF8800FF\")");
+        assert!(!skyglass_once(&home, &share, &nl));
+        assert!(is_northlight(&home));
+        // Their own panel stays through the move.
+        let home2 = scratch("nl-own2");
+        northlight_account(&home2, &nl, &fl);
+        let c = home2.join(".config/cosmic");
+        w(c.join(PANEL_DIR).join("opacity"), "0.9");
+        assert!(skyglass_once(&home2, &share, &nl));
+        assert!(is_skyglass(&home2));
+        assert_eq!(read(&c.join(PANEL_DIR).join("opacity")), "0.9");
+        assert_eq!(read(&c.join(PANEL_DIR).join("expand_to_edges")), "true");
         for d in [home, home2] {
             let _ = std::fs::remove_dir_all(d);
         }

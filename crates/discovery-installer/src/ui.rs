@@ -10,7 +10,7 @@ use crate::disk::{self, Disk, Role};
 use crate::probe::{self, Drive, Hardware, Lang, Network, Zone, LANGS};
 use crate::repair::{self, Found, Opened};
 use crate::icons::Icon;
-use crate::sky::{Check, Sky};
+use crate::sky::{Brand, Check, Sky};
 use crate::style::{self, AMBER, AQUA, BODY, BOLD, DISPLAY, GREEN, MUTED, RED, TEXT, TEXT2, VOID};
 use discovery_core::catalog::{self, Catalog};
 use discovery_core::keyboard::{self, KeyLayout};
@@ -1422,11 +1422,19 @@ impl App {
             Step::Installing => 0.45 + self.progress / 100.0 * 0.55,
             s => s.stop() as f32 / 7.0 * 0.45,
         };
+        // Skyglass (5.114): on a wide window the steps run down the left
+        // side; a narrow one keeps the night-sky header with the steps along
+        // its horizon.
+        let side = !self.narrow;
         let sky = canvas(Sky { stop: self.step.stop(), complete: self.step == Step::Done, glow })
             .width(Length::Fill)
             .height(if self.narrow { 118.0 } else { 128.0 });
         // Internet and larger text are within reach from every screen.
-        let sky = stack![sky, container(self.header_buttons()).width(Length::Fill).align_x(Alignment::End).padding([12, 18])];
+        let sky: Element<'_, Msg> = if side {
+            container(self.header_buttons()).width(Length::Fill).align_x(Alignment::End).padding(iced::Padding { top: 16.0, right: 22.0, bottom: 0.0, left: 22.0 }).into()
+        } else {
+            stack![sky, container(self.header_buttons()).width(Length::Fill).align_x(Alignment::End).padding([12, 18])].into()
+        };
 
         let body: Element<'_, Msg> = match self.step {
             Step::Welcome => self.welcome(),
@@ -1480,7 +1488,56 @@ impl App {
                     .padding(iced::Padding { top: 12.0, right: pad, bottom: 22.0, left: pad }),
             );
         }
+        if side {
+            let line = container(Space::new(1, Length::Fill)).style(|_: &iced::Theme| container::Style { background: Some(style::FAINT.into()), ..Default::default() });
+            return container(row![self.side_steps(), line, layout]).width(Length::Fill).height(Length::Fill).style(style::window).into();
+        }
         container(layout).width(Length::Fill).height(Length::Fill).style(style::window).into()
+    }
+
+    /// The steps down the left side (Skyglass, 5.114): finished ones carry the
+    /// aurora check, the current one sits on the glass highlight.
+    fn side_steps(&self) -> Element<'_, Msg> {
+        let now = self.step.stop();
+        let done_all = self.step == Step::Done;
+        let mut col = Column::new().spacing(2).push(container(canvas(Brand).width(Length::Fill).height(44)).padding(iced::Padding { top: 0.0, right: 0.0, bottom: 14.0, left: 4.0 }));
+        for (i, name) in crate::sky::STOPS.iter().enumerate() {
+            let done = done_all || i < now;
+            let cur = !done_all && i == now;
+            let mark: Element<'_, Msg> = if done {
+                container(text("\u{2713}").font(style::SYMBOL_BOLD).size(12).color(style::INK))
+                    .width(22)
+                    .height(22)
+                    .center_x(22)
+                    .center_y(22)
+                    .style(|_: &iced::Theme| container::Style { background: Some(style::aurora_diag()), border: iced::Border { radius: 11.0.into(), ..Default::default() }, ..Default::default() })
+                    .into()
+            } else {
+                container(text(format!("{}", i + 1)).font(BOLD).size(11).color(if cur { style::INK } else { MUTED }))
+                    .width(22)
+                    .height(22)
+                    .center_x(22)
+                    .center_y(22)
+                    .style(move |_: &iced::Theme| container::Style {
+                        background: if cur { Some(TEXT.into()) } else { None },
+                        border: iced::Border { color: if cur { TEXT } else { style::alpha(TEXT, 0.45) }, width: if cur { 0.0 } else { 1.5 }, radius: 11.0.into() },
+                        ..Default::default()
+                    })
+                    .into()
+            };
+            let label = text(style::title_case(name)).font(if cur { BOLD } else { BODY }).size(14.5).color(if cur || done { TEXT } else { MUTED });
+            col = col.push(
+                container(row![mark, label].spacing(12).align_y(Alignment::Center))
+                    .padding([10, 12])
+                    .width(Length::Fill)
+                    .style(move |_: &iced::Theme| container::Style {
+                        background: if cur { Some(style::RAISED.into()) } else { None },
+                        border: iced::Border { color: if cur { style::ice_edge(0.30) } else { iced::Color::TRANSPARENT }, width: 1.0, radius: 12.0.into() },
+                        ..Default::default()
+                    }),
+            );
+        }
+        container(col).padding([18, 14]).width(214).height(Length::Fill).into()
     }
 
     fn pair<'a>(&self, a: Element<'a, Msg>, b: Element<'a, Msg>) -> Element<'a, Msg> {
@@ -1493,7 +1550,7 @@ impl App {
 
     fn welcome(&self) -> Element<'_, Msg> {
         let main = button(
-            column![text("Install DiscoveryOS").font(DISPLAY).size(20), text("A few questions, then about 10 minutes").size(14)].spacing(4),
+            column![text("Install DiscoveryOS").font(DISPLAY).size(19), text("About 10 minutes").size(14).color(MUTED)].spacing(4),
         )
         .padding([20, 22])
         .width(Length::Fill)
@@ -1501,8 +1558,8 @@ impl App {
         .on_press(Msg::Start);
         let explore = button(
             column![
-                text("Keep exploring first").font(DISPLAY).size(20),
-                text("Try the desktop and install later").size(14).color(TEXT2)
+                text("Keep Exploring").font(DISPLAY).size(19),
+                text("Install later").size(14).color(MUTED)
             ]
             .spacing(4),
         )
@@ -1512,10 +1569,9 @@ impl App {
         .on_press(Msg::Leave);
         let col = column![
             h1("Welcome to DiscoveryOS"),
-            lede("You're running it from the USB stick right now, so look around as long as you like."),
-            text("Nothing on this computer changes until you choose Install on the last step.").font(BOLD).size(16),
+            lede("Running from the USB stick. Nothing changes until you choose Install."),
             Space::with_height(4),
-            self.pair(main.into(), explore.into()),
+            self.pair(container(main).padding(1.5).width(Length::Fill).style(style::aurora_edge(style::R_M)).into(), explore.into()),
             self.precheck_line(),
             small("You can reopen this window any time from Install DiscoveryOS in your apps.", MUTED),
         ]
@@ -1820,7 +1876,7 @@ impl App {
         // The app's own icon when the ISO carries it, otherwise its initials.
         let mono: Element<'a, Msg> = match self.icons.get(&a.flatpak) {
             Some(icon) => iced::widget::image(icon.clone()).width(40).height(40).into(),
-            // Northlight tiles: a dark tint with ice initials and a hairline edge.
+            // Skyglass tiles: a dark tint with ice initials and a hairline edge.
             None => container(text(initials(&a.name)).font(DISPLAY).size(15).color(style::ICE))
                 .center_x(40)
                 .center_y(40)
@@ -2294,8 +2350,9 @@ fn size_text(mb: u32) -> String {
     }
 }
 
+/// The screen headline: title case, in the aurora (Skyglass).
 fn h1<'a>(s: &'a str) -> Element<'a, Msg> {
-    text(s).font(DISPLAY).size(31).color(TEXT).into()
+    style::aurora_title(&style::title_case(s), 30.0)
 }
 
 fn lede<'a>(s: impl text::IntoFragment<'a>) -> Element<'a, Msg> {

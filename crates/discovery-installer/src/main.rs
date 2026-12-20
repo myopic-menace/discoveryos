@@ -172,7 +172,7 @@ fn gui(apps_only: bool) -> iced::Result {
         .font(textimg::SORA)
         .font(textimg::SORA_LIGHT)
         .font(textimg::SORA_SEMIBOLD)
-        .font(textimg::MICHROMA)
+        .font(textimg::SORA_BOLD)
         .default_font(style::BODY)
         .antialiasing(true)
         .exit_on_close_request(false)

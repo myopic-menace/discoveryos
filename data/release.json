@@ -1,6 +1,17 @@
 {
-  "version": "5.113",
+  "version": "5.114",
   "history": [
+    {
+      "version": "5.114",
+      "date": "2026-12-20",
+      "changes": [
+        "A new look, Skyglass, the same one as Lumen, Folio and Prism: a dark sky with a soft glow, frosted glass for windows and cards, and the aurora (mint into blue into violet) on each screen's headline, its main button and its ring. Sora for headlines, Inter for everything else",
+        "The desktop's panel is now one floating dock: a rounded pill above the bottom edge, only as wide as what it holds, with the apps, the clock and the status icons together. The window you are working in has a light violet edge; the accent and the open-app marker are Skyglass blue. The Aurora wallpaper stays",
+        "Ground Control's Home opens with the date and a greeting in the aurora, then the health ring, thinner now and still with its moon riding round the open gap. When an update is ready, an Up Next card says so with a Restart button. Tiles say less: \"Up to date · 5.114\"",
+        "The installer shows its steps down the left side, done ones ticked in the aurora, and while installing a progress ring beside what it is doing. Narrow windows keep the bar along the top",
+        "Accounts that still have Northlight as shipped move to Skyglass once at the next sign-in, the panel too; colours or a panel you changed yourself are left alone. To go back: discovery look northlight. GTK apps, the terminal and Zen's accent follow wherever they still had Northlight's colours"
+      ]
+    },
     {
       "version": "5.113",
       "date": "2026-12-18",

@@ -1,0 +1,57 @@
+/* DiscoveryOS: the Skyglass look for GTK 4 and libadwaita apps (5.114).
+   Given to accounts that don't have COSMIC's "Apply current theme to GNOME
+   apps" on (new installs have it on, and COSMIC then writes its own).
+   Only in dark mode, so a light desktop keeps light apps. `discovery look
+   classic` removes this file while it is still as shipped; edit it freely
+   and DiscoveryOS leaves it alone. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --accent-color: #6FA8FF;
+    --accent-bg-color: #6FA8FF;
+    --accent-fg-color: #04101F;
+    --destructive-color: #FFA9C4;
+    --destructive-bg-color: #54304A;
+    --destructive-fg-color: #FFFFFF;
+    --success-color: #7FEBC6;
+    --success-bg-color: #1C4A45;
+    --success-fg-color: #FFFFFF;
+    --warning-color: #E9D29C;
+    --warning-bg-color: #4F4A3E;
+    --warning-fg-color: #FFFFFF;
+    --error-color: #FFA9C4;
+    --error-bg-color: #54304A;
+    --error-fg-color: #FFFFFF;
+    --window-bg-color: #0C1126;
+    --window-fg-color: #FFFFFF;
+    --view-bg-color: #0C1126;
+    --view-fg-color: #FFFFFF;
+    --headerbar-bg-color: #121833;
+    --headerbar-fg-color: #FFFFFF;
+    --headerbar-border-color: rgba(255, 255, 255, 0.14);
+    --headerbar-backdrop-color: #0C1126;
+    --headerbar-shade-color: rgba(0, 0, 0, 0.40);
+    --headerbar-darker-shade-color: rgba(0, 0, 0, 0.55);
+    --sidebar-bg-color: #0A0F22;
+    --sidebar-fg-color: #FFFFFF;
+    --sidebar-backdrop-color: #0A0F22;
+    --sidebar-border-color: rgba(255, 255, 255, 0.10);
+    --sidebar-shade-color: rgba(0, 0, 0, 0.30);
+    --secondary-sidebar-bg-color: #0C1126;
+    --secondary-sidebar-fg-color: #FFFFFF;
+    --secondary-sidebar-backdrop-color: #0C1126;
+    --secondary-sidebar-border-color: rgba(255, 255, 255, 0.10);
+    --secondary-sidebar-shade-color: rgba(0, 0, 0, 0.30);
+    --card-bg-color: rgba(255, 255, 255, 0.05);
+    --card-fg-color: #FFFFFF;
+    --card-shade-color: rgba(0, 0, 0, 0.30);
+    --dialog-bg-color: #121833;
+    --dialog-fg-color: #FFFFFF;
+    --popover-bg-color: #121833;
+    --popover-fg-color: #FFFFFF;
+    --popover-shade-color: rgba(0, 0, 0, 0.45);
+    --thumbnail-bg-color: #131933;
+    --thumbnail-fg-color: #FFFFFF;
+    --shade-color: rgba(0, 0, 0, 0.40);
+    --scrollbar-outline-color: rgba(0, 0, 0, 0.55);
+  }
+}
