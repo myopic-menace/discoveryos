@@ -838,14 +838,17 @@ impl App {
         self.status.clear();
         self.follow_reply = true;
         self.asked_at = Some(std::time::Instant::now());
-        self.reparse();
+        // Editing can replace a question and discard its entire suffix.
+        let unchanged = self.chat.msgs.len().saturating_sub(if carry_on { 1 } else { 2 });
+        self.md.truncate(unchanged);
+        let start = self.md.len();
+        self.md.extend(self.chat.msgs[start..].iter().map(md_parse));
         let stop = Arc::new(AtomicBool::new(false));
         self.busy = Some(stop.clone());
         let live = self.voice.as_ref().map(|v| v.live).unwrap_or(false);
         self.chat.spoken = live;
         // The question is kept from the moment it is sent.
         self.keep_unfinished();
-        self.refresh_lists();
         let mut speech = Task::none();
         if live {
             self.spoken_upto = if carry_on { self.chat.msgs.last().map(|m| m.text.len()).unwrap_or(0) } else { 0 };
@@ -1003,7 +1006,11 @@ impl App {
             m.text = m.text.trim_end().to_string();
             m.stopped = true;
         }
-        let _ = ai::save_chat(&self.home, &c);
+        if let Err(e) = ai::save_chat(&self.home, &c) {
+            self.notice = Some(format!("This unfinished answer couldn't be saved ({e}). Keep this window open."));
+        } else {
+            self.refresh_current();
+        }
     }
 
     fn save(&mut self) {
@@ -1012,7 +1019,21 @@ impl App {
             self.notice = Some(format!("This chat couldn't be saved ({e}). Keep this window open, make room on the drive, or export the chat."));
             return;
         }
-        self.refresh_lists();
+        self.refresh_current();
+    }
+
+    fn refresh_current(&mut self) {
+        let c = &self.chat;
+        if c.temporary || c.msgs.is_empty() { return; }
+        let row = ChatInfo {
+            id: c.id.clone(), title: c.title.clone(), project: c.project.clone(),
+            updated: c.updated, pinned: c.pinned,
+        };
+        self.chats.retain(|old| old.id != row.id);
+        let at = self.chats.partition_point(|old| {
+            (old.pinned, old.updated, &old.id) > (row.pinned, row.updated, &row.id)
+        });
+        self.chats.insert(at, row);
     }
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
@@ -1270,7 +1291,7 @@ impl App {
                                 m.error = e;
                             }
                         }
-                        self.reparse();
+                        self.reparse_last();
                         self.save();
                         self.status.clear();
                         // Say the rest; when it has all been said, voice mode listens again.
@@ -4106,6 +4127,26 @@ mod tests {
         assert!(a.search_cancel.is_some());
         let _ = a.update(Msg::SearchText(String::new()));
         assert!(a.search_cancel.is_none());
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn incremental_sidebar_matches_disk_order() {
+        let mut a = app("sidebar-order");
+        a.refresh_lists();
+        for pinned in [false, true, false] {
+            a.start_chat("");
+            a.chat.pinned = pinned;
+            a.chat.msgs.push(Turn { user: true, text: "hi".into(), ..Default::default() });
+            a.keep_unfinished();
+            a.save();
+            assert_eq!(a.chats, ai::list_chats(&a.home));
+        }
+        a.start_chat("");
+        a.chat.temporary = true;
+        a.chat.msgs.push(Turn { user: true, text: "private".into(), ..Default::default() });
+        a.save();
+        assert_eq!(a.chats, ai::list_chats(&a.home));
         let _ = std::fs::remove_dir_all(&a.home);
     }
 
