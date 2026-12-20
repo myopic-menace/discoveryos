@@ -14,6 +14,7 @@ ok() { pass=$((pass + 1)); printf '  ok   %s\n' "$1"; }
 fail() { printf '  FAIL %s\n' "$1"; [ -f /var/log/discovery-install.log ] && tail -15 /var/log/discovery-install.log; exit 1; }
 check() { if eval "$2"; then ok "$1"; else fail "$1   [$2]"; fi; }
 cleanup() {
+  umount "$T/source-img" 2>/dev/null || true
   for m in $(grep "$T/repair" /proc/mounts | awk '{print $2}' | sort -r); do umount "$m" 2>/dev/null || true; done
   umount -R "$T/look" 2>/dev/null || true; umount -R "$T/work/target" 2>/dev/null || true; umount "$T/work/top" 2>/dev/null || true
   [ -z "${ESP:-}" ] || losetup -d "$ESP" 2>/dev/null || true
@@ -75,7 +76,7 @@ cfg() { cat <<JSON
  "encrypt":false,"autologin":$1,"secure_boot":true,"pin_unlock":true,"timezone":"America/Denver","locale":"fr_FR.UTF-8",
  "kb_layout":"us","kb_variant":"colemak","kb_name":"English (Colemak)",
  "apps":["collabora","signal"],"parts":["games/steam","dev/zed"],
- "test":{"esp_dev":"$ESP","root_dev":"$ROOT","source":"$S","work":"$T/work","esp_fs":"$ESPFS"}}
+ "test":{"esp_dev":"$ESP","root_dev":"$ROOT","source":"${SRC:-$S}","work":"$T/work","esp_fs":"$ESPFS"}}
 JSON
 }
 
@@ -132,12 +133,34 @@ mount "$ESP" "$T/look"
 check "boot partition: loader, settings and this version's image" '[ -f "$T/look/EFI/systemd/systemd-bootx64.efi" ] && [ -f "$T/look/EFI/BOOT/BOOTX64.EFI" ] && grep -q "^editor no" "$T/look/loader/loader.conf" && [ "$(stat -c %s $T/look/EFI/Linux/discovery-$ID.efi)" = 9000000 ]'
 umount "$T/look"
 
-echo "2. Installing again over the top works (the drive is wiped first)"
+echo "2. Installing again over the top works (the drive is wiped first), from a system image as on the USB stick"
 sleep 1.1   # version names are timestamps to the second; make sure this one differs
-cfg false | DISCOVERY_CHROOT="$T/fake-chroot" "$BIN" --backend > "$T/events2" || fail "second install finished"
+# The USB session's system is a squashfs image mounted read-only (archiso): it
+# is unpacked with unsquashfs on every processor core instead of copied by rsync (5.119).
+mkdir -p "$T/source-img" "$S/efi/EFI"; echo stick > "$S/efi/EFI/stick-only"
+ln "$S/usr/bin/bash" "$S/usr/bin/sh-hard"; ln -s bash "$S/usr/bin/sh"; chmod 4755 "$S/usr/bin/bash"
+touch -d "2020-02-03 04:05:06" "$S/usr/big.bin"
+if command -v setfattr >/dev/null; then setfattr -n security.capability -v 0x0100000200200000000000000000000000000000 "$S/usr/bin/bash"; fi
+mksquashfs "$S" "$T/source.sfs" -comp xz -b 1M -noappend -quiet -no-progress
+rm -rf "$S/efi/EFI" "$S/usr/bin/sh-hard" "$S/usr/bin/sh"
+mount -o loop,ro "$T/source.sfs" "$T/source-img"
+SRC="$T/source-img" cfg false | DISCOVERY_CHROOT="$T/fake-chroot" "$BIN" --backend > "$T/events2" || { tail -3 "$T/events2"; fail "second install finished"; }
+umount "$T/source-img"
 mount "$ROOT" "$T/look"
+R2="$T/look/@sys/$(ls $T/look/@sys)"
 check "only the new version is there" '[ "$(ls $T/look/@sys | wc -l)" = 1 ] && [ "$(ls $T/look/@sys)" != "$ID" ]'
-check "no automatic sign-in unless asked" '! grep -q initial_session "$T/look/@sys/$(ls $T/look/@sys)/etc/greetd/cosmic-greeter.toml"'
+check "no automatic sign-in unless asked" '! grep -q initial_session "$R2/etc/greetd/cosmic-greeter.toml"'
+check "the image was unpacked, not copied file by file" 'grep -q "the system was unpacked in" /var/log/discovery-install.log && ! grep -qF "run: rsync $T/source-img/ ->" /var/log/discovery-install.log'
+check "copy progress was reported while unpacking" 'grep -c "Copying DiscoveryOS" "$T/events2" | awk "{exit !(\$1>=2)}"'
+check "files, times, modes and links arrive as they are in the image" 'cmp -s "$S/usr/big.bin" "$R2/usr/big.bin" && [ "$(stat -c %Y "$R2/usr/big.bin")" = "$(stat -c %Y "$S/usr/big.bin")" ] && [ "$(stat -c %a "$R2/usr/bin/bash")" = 4755 ] && [ "$(stat -c %i "$R2/usr/bin/bash")" = "$(stat -c %i "$R2/usr/bin/sh-hard")" ] && [ "$(readlink "$R2/usr/bin/sh")" = bash ]'
+if command -v getfattr >/dev/null; then
+  check "and so do extended attributes (file capabilities)" 'getfattr -n security.capability "$R2/usr/bin/bash" >/dev/null 2>&1'
+fi
+check "the stick's startup files and the bundled apps image stay behind" '[ ! -e "$R2/efi/EFI/stick-only" ] && [ ! -e "$R2/usr/share/discovery/flatpak.sfs" ]'
+check "the bundled app is still unpacked from inside the image" '[ -x "$T/look/@var/lib/flatpak/app/app.zen_browser.zen/bin/zen" ]'
+umount "$T/look"
+mount "$ESP" "$T/look"
+check "and the startup partition holds only what the installer put there" '[ ! -e "$T/look/EFI/stick-only" ] && [ -f "$T/look/EFI/systemd/systemd-bootx64.efi" ]'
 umount "$T/look"
 
 echo "2b. Repair mode can open that installation"
@@ -169,6 +192,25 @@ chmod +x "$T/fake-fail"
 out=$({ cfg false | DISCOVERY_CHROOT="$T/fake-fail" "$BIN" --backend || true; } | tail -1)
 check "a failing step gives a clear message" 'echo "$out" | grep -q "\"t\":\"error\"" && echo "$out" | grep -q "startup image"'
 check "and leaves nothing mounted" '! grep -q "$T/work" /proc/mounts'
+
+echo "3b. An image that will not unpack is copied file by file instead"
+mkdir -p "$T/shim"
+cat > "$T/shim/unsquashfs" <<'SHIM'
+#!/usr/bin/env bash
+# Half an unpack: some output, a cut-off file, then a failure.
+d=""; while [ $# -gt 0 ]; do [ "$1" = -d ] && d="$2"; shift; done
+printf '0\n7\n'; mkdir -p "$d/usr"; head -c 1000 /dev/zero > "$d/usr/big.bin"
+echo "FATAL ERROR: read_block: failed to read block" >&2; exit 1
+SHIM
+chmod +x "$T/shim/unsquashfs"
+sleep 1.1
+mount -o loop,ro "$T/source.sfs" "$T/source-img"
+SRC="$T/source-img" cfg false | PATH="$T/shim:$PATH" DISCOVERY_CHROOT="$T/fake-chroot" "$BIN" --backend > "$T/events3" || { tail -3 "$T/events3"; fail "the install with a failing unpack finished"; }
+umount "$T/source-img"
+check "it finished, by copying" 'tail -1 "$T/events3" | grep -q "\"t\":\"done\"" && grep -q "copying it file by file instead" /var/log/discovery-install.log && grep -qF "run: rsync $T/source-img/ ->" /var/log/discovery-install.log'
+mount "$ROOT" "$T/look"
+check "and the file the unpack cut short is whole" 'cmp -s "$S/usr/big.bin" "$T/look/@sys/$(ls $T/look/@sys)/usr/big.bin"'
+umount "$T/look"
 
 echo "4. Next to Windows, start to finish, with the choices from the extras step"
 if command -v mkntfs >/dev/null && command -v sfdisk >/dev/null; then

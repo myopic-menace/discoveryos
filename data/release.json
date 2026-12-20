@@ -1,6 +1,14 @@
 {
-  "version": "5.118",
+  "version": "5.119",
   "history": [
+    {
+      "version": "5.119",
+      "date": "2026-12-20",
+      "changes": [
+        "Installing is quicker. The installer unpacks DiscoveryOS straight from the USB stick's system image with every processor core, instead of copying it file by file through a reader that uses only one: about four times as fast on a four-core computer, with the same files, owners and permissions. If unpacking stops part way, it copies file by file as before.",
+        "Less work for the processor when memory is full. Arch's kernel switches on zswap, a second store of compressed memory in front of DiscoveryOS's own (zram), so a page could be squeezed twice. When compressed memory is the only swap, zswap is now switched off at start-up and zram does the job alone. With the 8 GB swap file, zswap stays on, where it helps."
+      ]
+    },
     {
       "version": "5.118",
       "date": "2026-12-20",

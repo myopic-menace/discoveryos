@@ -92,6 +92,8 @@ echo "== dev boxes"
 bash tests/boxes.sh | tail -1
 echo "== Power Saver on battery"
 bash tests/power.sh | tail -1
+echo "== memory settings for compressed memory"
+bash tests/memory.sh | tail -1
 echo "== apps set up in the background (stand-in programs)"
 bash tests/setup-queue.sh target/debug/discovery | tail -1
 echo "== updates, going back, clean-up (scratch Btrfs)"
