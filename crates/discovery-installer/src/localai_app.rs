@@ -283,6 +283,8 @@ pub enum Msg {
     Engine(Event),
     /// Show words that came in since the answer was last drawn (see `REDRAW_EVERY`).
     ShowNewText,
+    ChatScrolled(f32, f32),
+    JumpLatest,
     Retry,
     Continue,
     EditStart(usize),
@@ -484,6 +486,8 @@ pub struct App {
     /// words have come since (shown at most every `REDRAW_EVERY`).
     drawn_at: Option<std::time::Instant>,
     undrawn: bool,
+    follow_reply: bool,
+    chat_offset: f32,
     // 5.91
     hover_chat: Option<String>,
     chat_menu: Option<(String, MenuPart)>,
@@ -560,6 +564,8 @@ impl App {
             kept_at: None,
             drawn_at: None,
             undrawn: false,
+            follow_reply: true,
+            chat_offset: 0.0,
             hover_chat: None,
             chat_menu: None,
             renaming: None,
@@ -693,6 +699,8 @@ impl App {
     /// Leaving a chat: discard unsent attachment copies. For private chats,
     /// also remove the files that were used or made during the conversation.
     fn leave_chat(&mut self) {
+        self.follow_reply = true;
+        self.chat_offset = 0.0;
         let draft = std::mem::replace(&mut self.draft, text_editor::Content::new());
         // Only saved conversations can be reopened. Private text stays out of the cache.
         if !self.chat.temporary && !self.chat.msgs.is_empty() && !draft.text().trim().is_empty() {
@@ -749,7 +757,15 @@ impl App {
     fn draw_new_text(&mut self) -> Task<Msg> {
         self.reparse_last();
         (self.drawn_at, self.undrawn) = (Some(std::time::Instant::now()), false);
-        scrollable::snap_to(scrollable::Id::new("chat"), scrollable::RelativeOffset::END)
+        self.follow_end()
+    }
+
+    fn follow_end(&self) -> Task<Msg> {
+        if self.follow_reply {
+            scrollable::snap_to(scrollable::Id::new("chat"), scrollable::RelativeOffset::END)
+        } else {
+            Task::none()
+        }
     }
 
     fn refresh_lists(&mut self) {
@@ -814,6 +830,7 @@ impl App {
         self.cut_short = false;
         self.notice = None;
         self.status.clear();
+        self.follow_reply = true;
         self.asked_at = Some(std::time::Instant::now());
         self.reparse();
         let stop = Arc::new(AtomicBool::new(false));
@@ -1059,7 +1076,7 @@ impl App {
                     if self.narrow() {
                         self.side_open = false;
                     }
-                    return scrollable::snap_to(scrollable::Id::new("chat"), scrollable::RelativeOffset::END);
+                    return self.update(Msg::JumpLatest);
                 }
             }
             Msg::OpenProject(id) => {
@@ -1269,8 +1286,21 @@ impl App {
                         if let Some(q) = self.queued.take() {
                             return self.update(Msg::HeardText(Ok(q)));
                         }
+                        return self.follow_end();
                     }
                 }
+            }
+            Msg::ChatScrolled(y, remaining) => {
+                if remaining <= 12.0 {
+                    self.follow_reply = true;
+                } else if y < self.chat_offset {
+                    self.follow_reply = false;
+                }
+                self.chat_offset = y;
+            }
+            Msg::JumpLatest => {
+                self.follow_reply = true;
+                return self.follow_end();
             }
             Msg::ShowNewText => {
                 if self.undrawn && self.busy.is_some() {
@@ -2597,6 +2627,9 @@ impl App {
         c = c.push(container(Space::new(Length::Fill, 1)).style(|_: &Theme| container::Style { background: Some(FAINT.into()), ..Default::default() }));
         let body: Element<Msg> = if self.chat.msgs.is_empty() { self.empty_view() } else { self.messages_view() };
         c = c.push(container(body).height(Length::Fill));
+        if !self.follow_reply && !self.chat.msgs.is_empty() {
+            c = c.push(container(small_btn("Jump to latest", Msg::JumpLatest)).center_x(Length::Fill));
+        }
         if let Some(n) = &self.notice {
             // A small note that goes by itself (5.91: was an orange line).
             let toast = container(row![text(n.clone()).size(14).color(TEXT), button(ic(Icon::Close, 14.0, MUTED)).padding(4).style(bare).on_press(Msg::Note(String::new()))].spacing(10).align_y(Alignment::Center))
@@ -2661,7 +2694,11 @@ impl App {
                 c = c.push(self.answer_view(i, m, i + 1 == n));
             }
         }
-        scrollable(container(c).width(Length::Fill).center_x(Length::Fill)).id(scrollable::Id::new("chat")).height(Length::Fill).style(style::scroll).into()
+        scrollable(container(c).width(Length::Fill).center_x(Length::Fill)).id(scrollable::Id::new("chat")).height(Length::Fill).style(style::scroll)
+            .on_scroll(|v| {
+                let y = v.absolute_offset().y;
+                Msg::ChatScrolled(y, v.content_bounds().height - v.bounds().height - y)
+            }).into()
     }
 
     fn user_view<'a>(&'a self, i: usize, m: &'a Turn) -> Element<'a, Msg> {
@@ -3990,6 +4027,20 @@ mod tests {
         let _ = a.update(Msg::PrefKeep(if old == 0 { 30 } else { 0 }));
         assert_eq!(a.prefs.keep_days, old);
         assert!(a.notice.as_deref().unwrap().contains("saved"));
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn scrolling_up_pauses_following_until_jump() {
+        let mut a = app("scroll");
+        let _ = a.update(Msg::ChatScrolled(700.0, 0.0));
+        let _ = a.update(Msg::ChatScrolled(700.0, 50.0));
+        assert!(a.follow_reply);
+        let _ = a.update(Msg::ChatScrolled(300.0, 450.0));
+        let _ = a.update(Msg::Engine(Event::Text("more".into())));
+        assert!(!a.follow_reply);
+        let _ = a.update(Msg::JumpLatest);
+        assert!(a.follow_reply);
         let _ = std::fs::remove_dir_all(&a.home);
     }
 
