@@ -691,20 +691,38 @@ pub fn rsync_percent(chunk: &str) -> Option<f32> {
         .filter(|p| (0.0..=100.0).contains(p))
 }
 
-fn copy_system(ctx: &Ctx) -> Result<()> {
-    let src = format!("{}/", ctx.source.display());
-    let dst = format!("{}/", ctx.target.display());
-    util::log(&format!("run: rsync {src} -> {dst}"));
-    let mut child = Command::new("rsync")
-        .args(["-aHAX", "--numeric-ids", "--info=progress2", "--no-inc-recursive", "--exclude=/efi/*", "--exclude=/usr/share/discovery/flatpak.sfs", &src, &dst])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ctx("could not start copying")?;
-    // Read the error output at the same time: if it filled up unread, rsync
-    // would stop and wait, and the installer would hang on the copy screen.
+/// The percentage in one line of `unsquashfs -percentage` (a bare number).
+pub fn unsquashfs_percent(line: &str) -> Option<f32> {
+    line.trim().parse::<f32>().ok().filter(|p| (0.0..=100.0).contains(p))
+}
+
+/// The squashfs image behind the read-only system at `source`, from
+/// /proc/self/mountinfo: the USB session mounts airootfs.sfs (on the stick,
+/// or the copy archiso keeps in memory) from a loop device there. None for
+/// anything else, such as the plain folder the installer's rehearsals copy.
+pub fn squashfs_image(mountinfo: &str, source: &Path) -> Option<String> {
+    let at = source.to_str()?.trim_end_matches('/');
+    // id parent major:minor root mountpoint options [optional...] - type source super-options;
+    // the last match wins (the top mount).
+    mountinfo
+        .lines()
+        .filter_map(|l| {
+            let (mine, theirs) = l.split_once(" - ")?;
+            let mut t = theirs.split(' ');
+            let (fstype, dev) = (t.next()?, t.next()?);
+            Some((mine.split(' ').nth(4)? == at, fstype == "squashfs" && dev.starts_with("/dev/"), dev))
+        })
+        .filter(|(here, _, _)| *here)
+        .last()
+        .and_then(|(_, squashfs, dev)| squashfs.then(|| dev.to_string()))
+}
+
+/// Read a child's error output while it runs, keeping its end: if it filled
+/// up unread, the child would stop and wait, and the installer would hang on
+/// the copy screen.
+fn error_tail(child: &mut std::process::Child) -> Result<std::thread::JoinHandle<String>> {
     let stderr = child.stderr.take().ok_or("no error output from the copy")?;
-    let err_reader = std::thread::spawn(move || {
+    Ok(std::thread::spawn(move || {
         let mut tail: Vec<u8> = Vec::new();
         let mut chunk = [0u8; 4096];
         let mut e = stderr;
@@ -718,7 +736,81 @@ fn copy_system(ctx: &Ctx) -> Result<()> {
             }
         }
         String::from_utf8_lossy(&tail).into_owned()
-    });
+    }))
+}
+
+fn copy_system(ctx: &Ctx) -> Result<()> {
+    // The USB session's system is one squashfs image. archiso mounts it with
+    // the kernel's single decompressor, so rsync, reading file by file
+    // through the mount, waited on one processor core unpacking everything.
+    // unsquashfs reads the image straight through and unpacks it on every
+    // core, to the same files, owners, times, links and extended attributes:
+    // about four times as fast on four cores (5.119).
+    let info = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    if let Some(image) = squashfs_image(&info, &ctx.source).filter(|_| util::have("unsquashfs")) {
+        let started = std::time::Instant::now();
+        match unpack_system(ctx, &image) {
+            Ok(()) => {
+                util::log(&format!("the system was unpacked in {} s", started.elapsed().as_secs()));
+                return Ok(());
+            }
+            // rsync passes over whatever arrived whole, so the time is not lost.
+            Err(e) => util::log(&format!("unpacking the system image did not finish ({e}); copying it file by file instead")),
+        }
+    }
+    let started = std::time::Instant::now();
+    rsync_system(ctx)?;
+    util::log(&format!("the system was copied in {} s", started.elapsed().as_secs()));
+    Ok(())
+}
+
+fn unpack_system(ctx: &Ctx, image: &str) -> Result<()> {
+    let dst = util::path_str(&ctx.target).to_string();
+    util::log(&format!("run: unsquashfs {image} -> {dst}"));
+    // The startup partition is already mounted at efi; the bundled apps image
+    // is unpacked on its own (copy_bundled_apps). Queues of 64 MB instead of
+    // unsquashfs's 256 each: as fast, with at most about 150 MB of memory
+    // instead of 500, which matters when the USB session runs from memory.
+    let mut child = Command::new("unsquashfs")
+        .args(["-f", "-d", &dst, "-da", "64", "-fr", "64", "-percentage", "-excludes", image, "efi", "usr/share/discovery/flatpak.sfs"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ctx("could not start unpacking")?;
+    let err_reader = error_tail(&mut child)?;
+    let stdout = child.stdout.take().ok_or("no output from unpacking")?;
+    let mut last = -1.0f32;
+    for line in BufReader::new(stdout).lines() {
+        let Ok(line) = line else { break };
+        if let Some(p) = unsquashfs_percent(&line) {
+            if p - last >= 1.0 {
+                last = p;
+                emit(&Event::Progress { percent: 12.0 + p * 0.60, stage: "Copying DiscoveryOS".into() });
+            }
+        }
+    }
+    let status = child.wait()?;
+    let err = err_reader.join().unwrap_or_default();
+    if !status.success() {
+        util::log(&format!("unsquashfs: {}", err.trim()));
+        let code = status.code().map(|c| c.to_string()).unwrap_or_else(|| "stopped".into());
+        bail!("unsquashfs code {code}: {}", err.trim().lines().last().unwrap_or(""))
+    }
+    Ok(())
+}
+
+fn rsync_system(ctx: &Ctx) -> Result<()> {
+    let src = format!("{}/", ctx.source.display());
+    let dst = format!("{}/", ctx.target.display());
+    util::log(&format!("run: rsync {src} -> {dst}"));
+    let mut child = Command::new("rsync")
+        .args(["-aHAX", "--numeric-ids", "--info=progress2", "--no-inc-recursive", "--exclude=/efi/*", "--exclude=/usr/share/discovery/flatpak.sfs", &src, &dst])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ctx("could not start copying")?;
+    let err_reader = error_tail(&mut child)?;
     let stdout = child.stdout.take().ok_or("no output from the copy")?;
     let mut reader = BufReader::new(stdout);
     let mut buf: Vec<u8> = Vec::new();
@@ -1370,6 +1462,35 @@ mod tests {
         assert_eq!(rsync_percent("          0   0%    0.00kB/s    0:00:00  \r"), Some(0.0));
         assert_eq!(rsync_percent("3,456,789,012 100%   95.21MB/s    0:00:34 (xfr#91234, to-chk=0/123456)\n"), Some(100.0));
         assert_eq!(rsync_percent("sending incremental file list\n"), None);
+    }
+
+    #[test]
+    fn unsquashfs_progress() {
+        assert_eq!(unsquashfs_percent("38"), Some(38.0));
+        assert_eq!(unsquashfs_percent("100\n"), Some(100.0));
+        assert_eq!(unsquashfs_percent("Parallel unsquashfs: Using 4 processors"), None);
+        assert_eq!(unsquashfs_percent("19877 inodes (13376 blocks) to write"), None);
+        assert_eq!(unsquashfs_percent(""), None);
+        assert_eq!(unsquashfs_percent("19877"), None, "a count, not a percentage");
+    }
+
+    #[test]
+    fn system_image_behind_the_usb_session() {
+        // archiso: airootfs.sfs on a loop device, the live root an overlay over it.
+        let live = "22 1 0:21 / /run/archiso/bootmnt ro,relatime shared:2 - iso9660 /dev/sdb1 ro\n\
+                    23 1 7:0 / /run/archiso/airootfs ro,relatime shared:3 - squashfs /dev/loop0 ro,errors=continue\n\
+                    24 1 0:30 / / rw,relatime shared:1 - overlay airootfs rw,lowerdir=/run/archiso/airootfs\n";
+        assert_eq!(squashfs_image(live, Path::new("/run/archiso/airootfs")).as_deref(), Some("/dev/loop0"));
+        assert_eq!(squashfs_image(live, Path::new("/run/archiso/airootfs/")).as_deref(), Some("/dev/loop0"));
+        // The installer's rehearsals copy a plain folder.
+        assert_eq!(squashfs_image(live, Path::new("/tmp/source")), None);
+        assert_eq!(squashfs_image(live, Path::new("/")), None, "an overlay is not an image");
+        // Something mounted over the image afterwards is what a copy would read.
+        let covered = format!("{live}25 23 0:40 / /run/archiso/airootfs rw shared:9 - tmpfs tmpfs rw\n");
+        assert_eq!(squashfs_image(&covered, Path::new("/run/archiso/airootfs")), None);
+        // Optional fields before the separator, and a mount point with a space.
+        let more = "30 1 7:1 / /mnt/a\\040b ro master:4 shared:7 - squashfs /dev/loop1 ro\n31 1 7:2 / /mnt/c ro master:4 shared:7 - squashfs /dev/loop2 ro\n";
+        assert_eq!(squashfs_image(more, Path::new("/mnt/c")).as_deref(), Some("/dev/loop2"));
     }
 
     #[test]
