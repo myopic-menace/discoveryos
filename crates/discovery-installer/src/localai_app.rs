@@ -437,6 +437,7 @@ pub struct App {
     /// The project whose page shows while its new chat is empty.
     in_project: Option<String>,
     draft: text_editor::Content,
+    drafts: std::collections::HashMap<String, text_editor::Content>,
     pending: Vec<ai::Attachment>,
     busy: Option<Arc<AtomicBool>>,
     cut_short: bool,
@@ -521,6 +522,7 @@ impl App {
             run_room: 0,
             in_project: None,
             draft: text_editor::Content::new(),
+            drafts: std::collections::HashMap::new(),
             pending: Vec::new(),
             busy: None,
             cut_short: false,
@@ -688,6 +690,11 @@ impl App {
     /// Leaving a chat: discard unsent attachment copies. For private chats,
     /// also remove the files that were used or made during the conversation.
     fn leave_chat(&mut self) {
+        let draft = std::mem::replace(&mut self.draft, text_editor::Content::new());
+        // Only saved conversations can be reopened. Private text stays out of the cache.
+        if !self.chat.temporary && !self.chat.msgs.is_empty() && !draft.text().trim().is_empty() {
+            self.drafts.insert(self.chat.id.clone(), draft);
+        }
         for a in self.pending.drain(..) {
             let _ = std::fs::remove_file(a.path);
         }
@@ -1024,6 +1031,9 @@ impl App {
                 if let Some(c) = ai::load_chat(&self.home, &id) {
                     if self.chat.id != c.id {
                         self.leave_chat();
+                        if let Some(draft) = self.drafts.remove(&c.id) {
+                            self.draft = draft;
+                        }
                     }
                     self.chat = c;
                     self.in_project = None;
@@ -1960,6 +1970,7 @@ impl App {
                     ai::delete_chat(&self.home, &id);
                     self.refresh_lists();
                 }
+                self.drafts.remove(&id);
             }
             // ------------------------------------------------ menus and tools
             Msg::Popup(p) => {
@@ -3906,6 +3917,22 @@ mod tests {
         let result = ai::export_chats(&a.home, &a.home.join("out"));
         let _ = a.update(Msg::Exported(Err(result.unwrap_err().to_string())));
         assert!(a.notice.unwrap().contains("incomplete"));
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn drafts_belong_to_saved_chats_only() {
+        let mut a = app("draft-scope");
+        a.chat.msgs.push(Turn { user: true, text: "sent".into(), ..Default::default() });
+        a.save();
+        let id = a.chat.id.clone();
+        a.draft = text_editor::Content::with_text("unfinished");
+        let _ = a.update(Msg::TempChat);
+        assert!(a.draft.text().trim().is_empty());
+        a.draft = text_editor::Content::with_text("private");
+        let _ = a.update(Msg::OpenChat(id));
+        assert_eq!(a.draft.text().trim(), "unfinished");
+        assert!(a.drafts.is_empty());
         let _ = std::fs::remove_dir_all(&a.home);
     }
 
