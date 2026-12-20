@@ -980,7 +980,7 @@ impl App {
                 }
             }
             Msg::ToggleSide => self.side_open = !self.side_open,
-            Msg::NewChat | Msg::TempChat | Msg::OpenChat(_) | Msg::OpenProject(_) if self.busy.is_some() => {
+            Msg::NewChat | Msg::TempChat | Msg::NewProject | Msg::OpenChat(_) | Msg::OpenProject(_) if self.busy.is_some() => {
                 // A click that seems to do nothing feels broken: say why.
                 self.notice = Some(WAIT_FIRST.into());
             }
@@ -4026,6 +4026,13 @@ mod tests {
         let _ = a.update(Msg::NewChat);
         assert_eq!(a.notice.as_deref(), Some(WAIT_FIRST));
         assert_eq!(a.chat.msgs.len(), 2);
+        let before = ai::list_projects(&a.home).len();
+        let id = a.chat.id.clone();
+        let _ = a.update(Msg::NewProject);
+        assert_eq!(a.chat.id, id);
+        assert_eq!(ai::list_projects(&a.home).len(), before);
+        let _ = a.update(Msg::Engine(Event::Text("Still here".into())));
+        assert_eq!(a.chat.msgs.last().unwrap().text, "Still here");
         // Esc first closes what is open, then stops the answer.
         let _ = a.update(Msg::Sheet(Sheet::Search));
         let _ = a.update(Msg::Escape);
