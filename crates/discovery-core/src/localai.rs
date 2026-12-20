@@ -201,7 +201,10 @@ pub fn save_chat(home: &Path, c: &Chat) -> Result<()> {
     if c.temporary || c.msgs.is_empty() {
         return Ok(());
     }
-    save_json(&chats_dir(home).join(format!("{}.json", safe_id(&c.id))), c)
+    let dir = chats_dir(home);
+    fs::create_dir_all(&dir)?;
+    let data = serde_json::to_vec(c)?;
+    util::write_atomic(&dir.join(format!("{}.json", safe_id(&c.id))), &data, 0o600)
 }
 
 pub fn load_chat(home: &Path, id: &str) -> Option<Chat> {
