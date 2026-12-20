@@ -1417,6 +1417,10 @@ pub fn run(req: &Request, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) {
         return;
     }
     let mut prefs = load_prefs(&req.home);
+    if req.model.online && (prefs.offline || !prefs_readable(&req.home)) {
+        emit(Event::Done(Some("Online answers are paused. Check Offline only in Settings and choose a local model.".into())));
+        return;
+    }
     // Tools switched off for just this chat count too.
     for g in &req.chat.tools_off {
         if prefs.tool_on(g) {
