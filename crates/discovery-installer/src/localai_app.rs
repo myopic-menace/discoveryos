@@ -302,7 +302,8 @@ pub enum Msg {
     SaveFileAs(String),
     Saved(Option<String>),
     Attach,
-    Attached(Vec<PathBuf>),
+    Attached(u64, Vec<PathBuf>),
+    CopiedFiles(u64, Vec<ai::Attachment>, Vec<String>),
     Dropped(PathBuf),
     Unattach(usize),
     Sheet(Sheet),
@@ -327,7 +328,8 @@ pub enum Msg {
     ProjText(text_editor::Action),
     ProjSave,
     ProjAddFile,
-    ProjFiles(Vec<PathBuf>),
+    ProjFiles(String, Vec<PathBuf>),
+    ProjectFilesDone(Vec<String>),
     ProjRemoveFile(String),
     ProjDelete,
     ProjExport,
@@ -449,6 +451,10 @@ pub struct App {
     draft: text_editor::Content,
     drafts: std::collections::HashMap<String, text_editor::Content>,
     pending: Vec<ai::Attachment>,
+    attachment_epoch: u64,
+    copying: Option<u64>,
+    copy_queue: Vec<PathBuf>,
+    copying_project: bool,
     busy: Option<Arc<AtomicBool>>,
     cut_short: bool,
     /// Ticks spent waiting for Local AI's models to show up after opening.
@@ -545,6 +551,10 @@ impl App {
             draft: text_editor::Content::new(),
             drafts: std::collections::HashMap::new(),
             pending: Vec::new(),
+            attachment_epoch: 0,
+            copying: None,
+            copy_queue: vec![],
+            copying_project: false,
             busy: None,
             cut_short: false,
             model_looks: 0,
@@ -717,10 +727,38 @@ impl App {
         self.prefs.text_scale as f64
     }
 
+    fn start_copies(&mut self) -> Task<Msg> {
+        if self.copying.is_some() || self.copy_queue.is_empty() { return Task::none(); }
+        let epoch = self.attachment_epoch;
+        self.copying = Some(epoch);
+        let files = std::mem::take(&mut self.copy_queue);
+        let (home, chat) = (self.home.clone(), self.chat.id.clone());
+        let (tx, rx) = iced::futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let (mut added, mut errors) = (Vec::new(), Vec::new());
+            for file in files {
+                if tx.is_canceled() { break; }
+                match ai::attach(&home, &chat, &file) {
+                    Ok(a) => added.push(a),
+                    Err(e) => errors.push(e.0),
+                }
+            }
+            if let Err((unused, _)) = tx.send((added, errors)) {
+                for a in unused { let _ = std::fs::remove_file(a.path); }
+            }
+        });
+        Task::perform(rx, move |r| {
+            let (files, errors) = r.unwrap_or_else(|_| (vec![], vec!["Adding files stopped.".into()]));
+            Msg::CopiedFiles(epoch, files, errors)
+        })
+    }
+
     /// Leaving a chat: discard unsent attachment copies. For private chats,
     /// also remove the files that were used or made during the conversation.
     fn leave_chat(&mut self) {
         self.images = Arc::default();
+        self.attachment_epoch = self.attachment_epoch.wrapping_add(1);
+        self.copy_queue.clear();
         self.online_choice = None;
         self.popup = Popup::None;
         self.follow_reply = true;
@@ -1253,6 +1291,9 @@ impl App {
                 }
                 return self.update(Msg::Send);
             }
+            Msg::Send if self.copying == Some(self.attachment_epoch) || !self.copy_queue.is_empty() || self.copying_project => {
+                self.notice = Some("Files are still being added. Send when they finish.".into());
+            }
             Msg::Send => {
                 let q = ai::from_box(self.draft.text().trim());
                 if (q.is_empty() && self.pending.is_empty()) || self.busy.is_some() || !self.can_ask() {
@@ -1444,16 +1485,27 @@ impl App {
             Msg::Link(u) => open(u.as_str()),
             Msg::OpenFile(f) => open(&f),
             Msg::SaveFileAs(f) => return Task::perform(save_copy(PathBuf::from(f.clone())), move |r| Msg::FileSaved(f.clone(), r)),
-            Msg::Attach => return Task::perform(pick_files(), Msg::Attached),
-            Msg::Attached(files) => {
-                for f in files {
-                    match ai::attach(&self.home, &self.chat.id, &f) {
-                        Ok(a) => self.pending.push(a),
-                        Err(e) => self.notice = Some(e.0),
-                    }
+            Msg::Attach => {
+                let epoch = self.attachment_epoch;
+                return Task::perform(pick_files(), move |files| Msg::Attached(epoch, files));
+            }
+            Msg::Attached(epoch, files) => {
+                if epoch == self.attachment_epoch {
+                    self.copy_queue.extend(files);
+                    return self.start_copies();
                 }
             }
-            Msg::Dropped(f) => return self.update(Msg::Attached(vec![f])),
+            Msg::CopiedFiles(epoch, files, errors) => {
+                self.copying = None;
+                if epoch == self.attachment_epoch {
+                    self.pending.extend(files);
+                    if !errors.is_empty() { self.notice = Some(errors.join("\n")); }
+                } else {
+                    for f in files { let _ = std::fs::remove_file(f.path); }
+                }
+                return self.start_copies();
+            }
+            Msg::Dropped(f) => return self.update(Msg::Attached(self.attachment_epoch, vec![f])),
             Msg::Unattach(i) => {
                 if i < self.pending.len() {
                     let a = self.pending.remove(i);
@@ -1599,15 +1651,32 @@ impl App {
                 }
                 self.sheet = Sheet::None;
             }
-            Msg::ProjAddFile => return Task::perform(pick_files(), Msg::ProjFiles),
-            Msg::ProjFiles(files) => {
-                if let Sheet::Project(id) = &self.sheet {
-                    for f in files {
-                        if let Err(e) = ai::add_project_file(&self.home, id, &f) {
-                            self.notice = Some(e.0);
-                        }
+            Msg::ProjAddFile => {
+                if let Sheet::Project(id) = self.sheet.clone() {
+                    if self.copying_project {
+                        self.notice = Some("Project files are still being added.".into());
+                    } else {
+                        return Task::perform(pick_files(), move |files| Msg::ProjFiles(id.clone(), files));
                     }
                 }
+            }
+            Msg::ProjFiles(id, files) => {
+                if self.sheet != Sheet::Project(id.clone()) || files.is_empty() || self.copying_project { return Task::none(); }
+                self.copying_project = true;
+                let home = self.home.clone();
+                let (tx, rx) = iced::futures::channel::oneshot::channel();
+                std::thread::spawn(move || {
+                    let errors: Vec<_> = files.into_iter().filter_map(|f| ai::add_project_file(&home, &id, &f).err().map(|e| e.0)).collect();
+                    let _ = tx.send(errors);
+                });
+                return Task::perform(rx, |r| Msg::ProjectFilesDone(r.unwrap_or_else(|_| vec!["Adding project files stopped.".into()])));
+            }
+            Msg::ProjectFilesDone(errors) => {
+                self.copying_project = false;
+                if !errors.is_empty() { self.notice = Some(errors.join("\n")); }
+            }
+            Msg::ProjDelete | Msg::ProjRemoveFile(_) | Msg::ProjExport if self.copying_project => {
+                self.notice = Some("Please wait for the project files to finish copying.".into());
             }
             Msg::ProjRemoveFile(n) => {
                 if self.busy.is_some() {
@@ -1877,16 +1946,18 @@ impl App {
             }
             Msg::Snap => {
                 let dir = runtime_dir();
-                return Task::perform(snap(dir), |r| match r {
-                    Ok(Some(p)) => Msg::Attached(vec![p]),
+                let epoch = self.attachment_epoch;
+                return Task::perform(snap(dir), move |r| match r {
+                    Ok(Some(p)) => Msg::Attached(epoch, vec![p]),
                     Ok(None) => Msg::Saved(None),
                     Err(e) => Msg::Note(e),
                 });
             }
             Msg::PasteImage => {
                 if self.sheet == Sheet::None {
-                    return Task::perform(paste_image(runtime_dir()), |r| match r {
-                        Some(p) => Msg::Attached(vec![p]),
+                    let epoch = self.attachment_epoch;
+                    return Task::perform(paste_image(runtime_dir()), move |r| match r {
+                        Some(p) => Msg::Attached(epoch, vec![p]),
                         None => Msg::Saved(None),
                     });
                 }
@@ -3019,6 +3090,8 @@ impl App {
             return self.voice_panel();
         }
         let mut c = Column::new().spacing(6);
+        let copying = self.copying == Some(self.attachment_epoch) || !self.copy_queue.is_empty();
+        if copying || self.copying_project { c = c.push(text("Adding files…").size(13).color(MUTED)); }
         if !self.pending.is_empty() {
             let mut r = Row::new().spacing(6);
             for (i, a) in self.pending.iter().enumerate() {
@@ -3051,7 +3124,7 @@ impl App {
         if self.busy.is_some() {
             r = r.push(button(ic(Icon::Stop, 18.0, VOID)).padding(10).style(round_primary).on_press(Msg::Stop));
         } else {
-            let ready = !self.draft.text().trim().is_empty() || !self.pending.is_empty();
+            let ready = !copying && !self.copying_project && (!self.draft.text().trim().is_empty() || !self.pending.is_empty());
             r = r.push(button(ic(Icon::Send, 18.0, VOID)).padding(10).style(round_primary).on_press_maybe(ready.then_some(Msg::Send)));
         }
         c = c.push(r);
@@ -4186,6 +4259,23 @@ mod tests {
         assert_eq!(a.timers[0].id, "stopwatch");
         let _ = a.update(Msg::TimersChanged);
         assert!(a.timers.is_empty());
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn late_attachment_cannot_cross_chats() {
+        let mut a = app("copy-epoch");
+        let epoch = a.attachment_epoch;
+        a.copying = Some(epoch);
+        a.draft = text_editor::Content::with_text("hold");
+        let _ = a.update(Msg::Send);
+        assert!(a.chat.msgs.is_empty());
+        let f = a.home.join("old.txt");
+        std::fs::write(&f, "old").unwrap();
+        let _ = a.update(Msg::NewChat);
+        let file = ai::Attachment { path: f.display().to_string(), ..Default::default() };
+        let _ = a.update(Msg::CopiedFiles(epoch, vec![file], vec![]));
+        assert!(!f.exists() && a.pending.is_empty());
         let _ = std::fs::remove_dir_all(&a.home);
     }
 
