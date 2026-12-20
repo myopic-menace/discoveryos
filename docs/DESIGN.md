@@ -80,10 +80,20 @@ rare warning.
 9. **Motion.** One curve, `cubic-bezier(.45,.05,.25,1)`. A page's blocks
    rise 34 px into place over 1.1 s, 0.06 s apart (`fx::Rise`, movement
    only: iced cannot fade a block). The side bar pill slides in 0.7 s. A
-   pick sends a spark (a 14 px glow, 0.7 s). Glare crosses a card every
-   8 s. The moons, comets, twinkle, shimmer and glare run only while the
-   window has focus, at 20 frames a second, and not at all on computers
-   with two cores or fewer.
+   pick sends a spark (a 14 px glow, 0.7 s). Glare crosses the cards once
+   as a page opens. Only the main button shimmers (every 3.2 s); picked
+   chips and bars keep the gradient still. The moons, comets, twinkle,
+   ring, shimmer and glare run only while the window has focus, on a clock
+   that stops without it (nothing jumps on return), and not at all on
+   computers with two cores or fewer.
+   **Frames (5.118).** iced redraws the whole window for any movement, so a
+   window is redrawn only as often as what is on it needs: 10 a second for
+   the twinkle, 20 while a moon or Home's ring is in view, 30 while a comet,
+   shimmer or glare passes, the tour at 30. Drawings that move work out the
+   time as they are drawn and ask for their next frame (`fx::frame_in`); a
+   page is never rebuilt to animate. Still canvas drawings keep their
+   shapes (`fx::Kept`). A resized window's sky is drawn on a helper thread
+   while the old one stretches.
 10. **Reduced motion.** When animations are off (COSMIC/GNOME
     `enable-animations`, `discovery flair` off, or `DISCOVERY_ANIMATIONS=off`)
     nothing moves: the sky is a still picture and pages appear in place.

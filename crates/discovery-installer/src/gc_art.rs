@@ -11,7 +11,9 @@ use iced::widget::canvas::{self, gradient, Fill, Frame, Geometry, LineCap, LineJ
 use iced::widget::image::Handle;
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector};
 use std::f32::consts::{PI, TAU};
+use crate::fx::{self, Kept};
 use std::sync::LazyLock;
+use std::time::Instant;
 
 /// The dish in the side bar's corner: the same picture as in the app list
 /// (5.69; it was still the old dish on a dark tile). Starlight's is built in;
@@ -188,7 +190,7 @@ fn stage(f: &mut Frame, bounds: Size, fill: bool) -> f32 {
 
 /// The side-bar and tile icons, drawn on a 24 x 24 grid.
 #[allow(dead_code)] // a few are kept for Local AI's speech (part 2)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
     Home,
     Updates,
@@ -318,12 +320,13 @@ pub struct IconArt {
 }
 
 impl<M> canvas::Program<M> for IconArt {
-    type State = ();
-    fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
-        let mut f = Frame::new(renderer, bounds.size());
-        let s = bounds.width.min(bounds.height);
-        self.icon.draw(&mut f, Point::new((bounds.width - s) / 2.0, (bounds.height - s) / 2.0), s, self.color);
-        vec![f.into_geometry()]
+    type State = Kept;
+    fn draw(&self, kept: &Kept, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
+        let key = fx::key_of((self.icon, fx::color_key(self.color)));
+        vec![kept.draw(renderer, bounds.size(), key, |f| {
+            let s = bounds.width.min(bounds.height);
+            self.icon.draw(f, Point::new((bounds.width - s) / 2.0, (bounds.height - s) / 2.0), s, self.color);
+        })]
     }
 }
 
@@ -343,16 +346,21 @@ pub enum Mark {
 }
 
 /// The Home page's ring: an open ring with a moon riding in its gap, slowly
-/// orbiting, and a mark in the middle saying how things are.
+/// orbiting, and a mark in the middle saying how things are. The moon runs
+/// on the effects' clock as the window redraws (it used to move only when
+/// the page was rebuilt, so it jumped).
 pub struct HealthRing {
     pub mark: Mark,
-    /// Seconds, for the orbit.
-    pub t: f32,
 }
 
 impl<M> canvas::Program<M> for HealthRing {
     type State = ();
     fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
+        let t = if fx::calm() { 0.0 } else { fx::motion_clock() };
+        if fx::moving() {
+            // 26 a second along the ring at full size: 20 frames keep it smooth.
+            fx::frame_in(0.05);
+        }
         let mut f = Frame::new(renderer, bounds.size());
         let s = bounds.width.min(bounds.height) / 140.0;
         f.translate(Vector::new((bounds.width - 140.0 * s) / 2.0, (bounds.height - 140.0 * s) / 2.0));
@@ -363,7 +371,7 @@ impl<M> canvas::Program<M> for HealthRing {
         // clear space on both sides: the round line ends reach 3.5 into the
         // gap, so the gap is moon + 2 x 6 clearance + 2 x 3.5 for the ends.
         let gap = (13.0 + 12.0 + 7.0) / r;
-        let turn = -PI / 2.0 + phase(self.t, 14.0) * TAU;
+        let turn = -PI / 2.0 + phase(t, 14.0) * TAU;
         // Skyglass (5.114): the aurora, mint into blue into violet, as one
         // clean arc, thinner than Northlight's (7, was 10). No track: the
         // moon's orbit keeps its open gap.
@@ -403,13 +411,26 @@ pub struct UpdateRing {
     pub state: UpdState,
     /// 0 to 100 while preparing.
     pub pct: f32,
-    pub t: f32,
+    /// When the window opened, for the turning arc while checking.
+    pub since: Instant,
 }
 
 impl<M> canvas::Program<M> for UpdateRing {
-    type State = ();
-    fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
-        let mut f = Frame::new(renderer, bounds.size());
+    type State = Kept;
+    fn draw(&self, kept: &Kept, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
+        // Only the arc while checking moves (20 frames a second, while the
+        // window has the focus); every other state is drawn once.
+        let t = if self.state == UpdState::Checking { self.since.elapsed().as_secs_f32() } else { 0.0 };
+        if self.state == UpdState::Checking && fx::focused() {
+            fx::frame_in(0.05);
+        }
+        let key = fx::key_of((self.state as u8, self.pct.to_bits(), t.to_bits(), crate::style::pal().id));
+        vec![kept.draw(renderer, bounds.size(), key, |f| self.paint(f, bounds, t))]
+    }
+}
+
+impl UpdateRing {
+    fn paint(&self, f: &mut Frame, bounds: Rectangle, t: f32) {
         let s = bounds.width.min(bounds.height) / 180.0;
         f.translate(Vector::new((bounds.width - 180.0 * s) / 2.0, (bounds.height - 180.0 * s) / 2.0));
         f.scale(s);
@@ -423,21 +444,21 @@ impl<M> canvas::Program<M> for UpdateRing {
         };
         match self.state {
             UpdState::UpToDate => {
-                lit(&mut f);
+                lit(f);
                 f.stroke(&path("M70 92l14 14 28-30"), stroke(GREEN, 9.0));
             }
             UpdState::Ready => {
-                lit(&mut f);
+                lit(f);
                 f.stroke(&path("M66 90a24 24 0 1 0 8-18"), stroke(GREEN, 8.0));
                 f.stroke(&path("M70 60v14h14"), stroke(GREEN, 8.0));
             }
             UpdState::Failed => {
-                full(&mut f, AMBER);
+                full(f, AMBER);
                 f.stroke(&path("M90 66v30"), stroke(AMBER, 9.0));
                 f.fill(&Path::circle(Point::new(90.0, 114.0), 5.5), AMBER);
             }
             UpdState::Checking => {
-                let a = phase(self.t, 1.2) * TAU;
+                let a = phase(t, 1.2) * TAU;
                 f.stroke(
                     &Path::new(|b| b.arc(canvas::path::Arc { center: c, radius: 40.0, start_angle: (a - PI / 2.0).into(), end_angle: a.into() })),
                     stroke(soft(), 8.0),
@@ -461,7 +482,6 @@ impl<M> canvas::Program<M> for UpdateRing {
                 });
             }
         }
-        vec![f.into_geometry()]
     }
 }
 
@@ -475,7 +495,9 @@ impl<M> canvas::Program<M> for UpdateRing {
 /// picture, 4 the telescope. 0 draws a whole screen (the other five).
 pub struct TourArt {
     pub screen: usize,
-    pub t: f32,
+    /// When the screen opened: the picture works out its own time as it is
+    /// drawn, so the tour moves without the page being rebuilt.
+    pub since: Instant,
     pub layer: u8,
 }
 
@@ -491,6 +513,9 @@ pub fn tour_layers(screen: usize) -> &'static [u8] {
 impl<M> canvas::Program<M> for TourArt {
     type State = ();
     fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
+        // 30 frames a second, also while another window has the focus.
+        fx::frame_in(1.0 / 30.0);
+        let t = self.since.elapsed().as_secs_f32();
         let mut f = Frame::new(renderer, bounds.size());
         if self.layer <= 1 {
             // The picture's own background, the same as the demo's.
@@ -500,12 +525,12 @@ impl<M> canvas::Program<M> for TourArt {
         f.with_save(|f| {
             stage(f, bounds.size(), self.screen == 0);
             match self.screen {
-                0 => night(f, self.t, self.layer),
-                1 => panel(f, self.t),
-                2 => tiling(f, self.t),
-                3 => store(f, self.t),
-                4 => update(f, self.t),
-                _ => helpers(f, self.t),
+                0 => night(f, t, self.layer),
+                1 => panel(f, t),
+                2 => tiling(f, t),
+                3 => store(f, t),
+                4 => update(f, t),
+                _ => helpers(f, t),
             }
         });
         vec![f.into_geometry()]

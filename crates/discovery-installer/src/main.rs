@@ -40,6 +40,11 @@ fn main() -> ExitCode {
     }
     // Moonglass's palette, as the person's desktop has it (5.115).
     style::load_palette();
+    // Whether to move asks gsettings (a separate program): a window asks
+    // now, while it opens, not in its first frame.
+    if !matches!(args.first().map(String::as_str), Some("--backend" | "--repair" | "--probe-disk" | "--label" | "--keyboard-labels" | "--help" | "-h")) {
+        std::thread::spawn(fx::calm);
+    }
     match args.first().map(|s| s.as_str()) {
         Some("--backend") => ExitCode::from(backend::main()),
         Some("--repair") => ExitCode::from(repair::main(&args[1..])),

@@ -18,10 +18,16 @@ impl Icon {
 }
 
 impl<Message> canvas::Program<Message> for Icon {
-    type State = ();
+    type State = crate::fx::Kept;
 
-    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
-        let mut f = Frame::new(renderer, bounds.size());
+    fn draw(&self, kept: &crate::fx::Kept, renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
+        let key = crate::fx::key_of((self.kind.as_str(), crate::fx::color_key(self.color)));
+        vec![kept.draw(renderer, bounds.size(), key, |f| self.paint(f, bounds))]
+    }
+}
+
+impl Icon {
+    fn paint(&self, f: &mut Frame, bounds: Rectangle) {
         let u = bounds.width.min(bounds.height) / 20.0;
         let p = |x: f32, y: f32| Point::new(x * u, y * u);
         let pen = Stroke {
@@ -97,6 +103,5 @@ impl<Message> canvas::Program<Message> for Icon {
                 true,
             )),
         }
-        vec![f.into_geometry()]
     }
 }

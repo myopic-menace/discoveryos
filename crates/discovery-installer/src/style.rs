@@ -415,7 +415,7 @@ fn satin() -> [Color; 3] {
 }
 
 /// A frosted card on the sky (Frosted Satin), with the glare passing over it
-/// every 8 seconds while motion is on (`fx::glare`).
+/// once as its screen opens while motion is on (`fx::with_glare`).
 pub fn card_glass() -> Background {
     let [a, b, c] = satin();
     let base = [(0.0, a), (0.5, b), (1.0, c)];
@@ -429,7 +429,7 @@ pub fn frost() -> Background {
 }
 
 /// The palette gradient, first colour to third, left to right, with the
-/// shimmer crossing it while motion is on.
+/// shimmer crossing it while motion is on: for the main button.
 pub fn aurora_fill() -> Background {
     let base = [(0.0, a1()), (0.5, a2()), (1.0, a3())];
     Background::Gradient(Gradient::Linear(crate::fx::with_shimmer(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)), &base)))
@@ -450,9 +450,11 @@ pub fn aqua_fill(o: f32) -> Background {
     Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::PI)).add_stop(0.0, alpha(mix(soft(), Color::WHITE, 0.4), o)).add_stop(1.0, alpha(soft(), o))))
 }
 
-/// Progress fill: the palette, shimmering.
+/// Progress fill: the palette, holding still (5.118: a shimmer on every bar
+/// and picked chip kept the window redrawing; only the main button keeps it,
+/// as in Lumen).
 pub fn progress_fill() -> Background {
-    aurora_fill()
+    aurora_plain()
 }
 
 /// A card wrapped in the gradient edge (`sk-edge`): put the card inside a
@@ -644,12 +646,12 @@ pub fn row_card(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
 }
 
 /// A chip that can be picked (`sk-chip`): a glass pill with a light edge, or
-/// the palette gradient with ink once picked, sparking as it is picked.
+/// the palette gradient (still) with ink once picked, sparking as it is picked.
 pub fn pick(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
         let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
         if selected {
-            return button::Style { background: Some(aurora_fill()), text_color: ink(), border: border(Color::TRANSPARENT, 0.0, 999.0), shadow: crate::fx::spark_shadow() };
+            return button::Style { background: Some(aurora_plain()), text_color: ink(), border: border(Color::TRANSPARENT, 0.0, 999.0), shadow: crate::fx::spark_shadow() };
         }
         button::Style {
             background: Some(if hot { LIFT } else { CARD }.into()),

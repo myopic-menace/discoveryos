@@ -1,6 +1,15 @@
 {
-  "version": "5.117",
+  "version": "5.118",
   "history": [
+    {
+      "version": "5.118",
+      "date": "2026-12-20",
+      "changes": [
+        "Smoother Moonglass motion. The moon on Home's ring glides round instead of jumping now and then, comets cross in even steps, and the sky, moons and ring carry on from where they were when you come back to a window instead of jumping ahead.",
+        "Windows redraw only as often as what is moving needs. Glass catches the glare once as a page opens, and only the main button shimmers; picked chips and progress bars keep the palette and hold still, as in Lumen.",
+        "Resizing or maximising a window no longer stutters: the night sky for the new size is drawn on the side while the old one stretches to fit. The tour and the Updates page move without rebuilding the page 20 to 30 times a second, and icons and the installer's drawings are drawn once instead of every frame."
+      ]
+    },
     {
       "version": "5.117",
       "date": "2026-12-20",
