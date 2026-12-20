@@ -917,6 +917,7 @@ struct DocumentCacheState {
 #[derive(Default)]
 pub struct ExtractionCache {
     state: std::cell::RefCell<DocumentCacheState>,
+    images: Arc<ImageCache>,
 }
 
 impl ExtractionCache {
@@ -1467,12 +1468,82 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, cache: &ExtractionCache, stop:
     t
 }
 
-fn images_of(m: &Msg) -> Vec<(String, &'static str)> {
-    m.attachments.iter().filter(|a| a.image).filter_map(|a| fs::read(&a.path).ok().map(|b| (base64(&b), media_type(Path::new(&a.path))))).collect()
+// Owned by one open conversation. The window drops its reference on navigation.
+#[derive(Default)]
+pub struct ImageCache(std::sync::Mutex<std::collections::VecDeque<(PathBuf, FileStamp, String)>>);
+
+impl ImageCache {
+    fn encoded(&self, path: &Path, stop: &AtomicBool) -> std::result::Result<String, ExtractError> {
+        const LIMIT: usize = 32 << 20;
+        doc_check_stop(stop)?;
+        let stamp = FileStamp::at(path)?;
+        if stamp.len > DOC_INPUT_LIMIT as u64 { return Err(ExtractError::TooLarge); }
+        let file = stamp.open(path)?;
+        {
+            let mut entries = self.0.lock().unwrap();
+            if let Some(i) = entries.iter().position(|(p, _, _)| p == path) {
+                let old = entries.remove(i).unwrap();
+                if old.1 == stamp {
+                    let result = old.2.clone();
+                    entries.push_back(old);
+                    return Ok(result);
+                }
+            }
+        }
+        let mut bytes = Vec::new();
+        doc_copy(file, &mut bytes, DOC_INPUT_LIMIT, stop)?;
+        if FileStamp::at(path)? != stamp { return Err(ExtractError::Changed); }
+        let data = base64(&bytes);
+        drop(bytes);
+        if data.len() <= LIMIT {
+            let mut entries = self.0.lock().unwrap();
+            let mut used: usize = entries.iter().map(|e| e.2.len()).sum();
+            while used + data.len() > LIMIT || entries.len() >= 64 {
+                if let Some(old) = entries.pop_front() { used -= old.2.len(); } else { break; }
+            }
+            entries.push_back((path.into(), stamp, data.clone()));
+        }
+        Ok(data)
+    }
+}
+
+fn images_of(m: &Msg, cache: &ImageCache, stop: &AtomicBool, historical: bool) -> std::result::Result<Vec<(String, &'static str)>, String> {
+    let mut images = Vec::new();
+    for a in m.attachments.iter().filter(|a| a.image) {
+        let path = Path::new(&a.path);
+        match cache.encoded(path, stop) {
+            Ok(data) => images.push((data, media_type(path))),
+            Err(_) if historical && !stop.load(Ordering::Relaxed) => continue,
+            Err(e) => return Err(format!("Couldn't include {} ({}).", a.name, e.words())),
+        }
+    }
+    Ok(images)
+}
+
+#[test]
+fn cached_images_follow_file_changes_and_stop() {
+    let home = std::env::temp_dir().join(new_id("cached-images"));
+    fs::create_dir_all(&home).unwrap();
+    let path = home.join("sample.png");
+    let cache = ImageCache::default();
+    let stop = AtomicBool::new(false);
+    fs::write(&path, b"foo").unwrap();
+    for _ in 0..2 { assert_eq!(cache.encoded(&path, &stop).unwrap(), "Zm9v"); }
+    assert_eq!(cache.0.lock().unwrap().len(), 1);
+    fs::write(&path, b"foobar").unwrap();
+    assert_eq!(cache.encoded(&path, &stop).unwrap(), "Zm9vYmFy");
+    assert!(cache.encoded(&path, &AtomicBool::new(true)).is_err());
+    fs::remove_file(&path).unwrap();
+    assert!(cache.encoded(&path, &stop).is_err());
+    let _ = fs::remove_dir_all(home);
 }
 
 /// Answer the last question in the chat, sending events as it goes.
 pub fn run(req: &Request, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) {
+    run_with_images(req, stop, Arc::default(), emit)
+}
+
+pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageCache>, emit: &mut dyn FnMut(Event)) {
     // A model that can't see would answer as if it had: say so instead.
     if !req.model.online && !req.model.vision && req.chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| m.attachments.iter().any(|a| a.image)) {
         emit(Event::Done(Some("This model can't see pictures. Pick one marked \u{201c}Sees pictures\u{201d}, then press Try again.".into())));
@@ -1490,7 +1561,7 @@ pub fn run(req: &Request, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) {
         }
     }
     let project = load_project(&req.home, &req.chat.project);
-    let cache = ExtractionCache::default();
+    let cache = ExtractionCache { images, ..Default::default() };
     let system = system_prompt_cached(&req.home, &req.chat, &req.model, &prefs, project.as_ref(), &cache, stop);
     let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, chat: &req.chat, stop, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary, cache: &cache };
     let last_user = req.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
@@ -1702,9 +1773,9 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             }
             let mut u = json!({ "role": "user", "content": text });
             if m.vision {
-                let imgs: Vec<String> = images_of(x).into_iter().map(|i| i.0).collect();
+                let imgs: Vec<Value> = images_of(x, &ctx.cache.images, stop, i + 1 < req.chat.msgs.len())?.into_iter().map(|i| Value::String(i.0)).collect();
                 if !imgs.is_empty() {
-                    u["images"] = json!(imgs);
+                    u["images"] = Value::Array(imgs);
                 }
             }
             msgs.push(u);
@@ -1961,11 +2032,15 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     for (i, x) in req.chat.msgs.iter().enumerate().skip(from) {
         if x.user {
             let mut content = vec![];
-            for (data, mt) in images_of(x) {
-                content.push(json!({ "type": "image", "source": { "type": "base64", "media_type": mt, "data": data } }));
+            for (data, mt) in images_of(x, &ctx.cache.images, stop, i + 1 < req.chat.msgs.len())? {
+                let mut image = json!({ "type": "image", "source": { "type": "base64", "media_type": mt } });
+                image["source"]["data"] = Value::String(data);
+                content.push(image);
             }
             content.push(json!({ "type": "text", "text": user_text(x, &req.home, &req.chat.id, ctx.cache, stop).if_blank("(see attachment)") }));
-            msgs.push(json!({ "role": "user", "content": content }));
+            let mut user = json!({ "role": "user" });
+            user["content"] = Value::Array(content);
+            msgs.push(user);
         } else if !x.text.is_empty() || !x.files.is_empty() {
             msgs.push(json!({ "role": "assistant", "content": with_made_files(x, Some(i) == newest_made) }));
         }
