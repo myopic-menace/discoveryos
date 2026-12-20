@@ -270,7 +270,7 @@ pub enum Msg {
     OpenChat(String),
     OpenProject(String),
     NewProject,
-    Exported(Option<String>),
+    Exported(Result<Option<String>, String>),
     ProjectExported(Result<Option<String>, String>),
     PickModel(Pick),
     PickEffort(&'static str),
@@ -1058,7 +1058,8 @@ impl App {
                 Ok(None) => {}
                 Err(e) => self.notice = Some(format!("The project couldn't be fully exported: {e}")),
             },
-            Msg::Exported(r) | Msg::Saved(r) => {
+            Msg::Exported(Err(e)) => self.notice = Some(format!("Export incomplete. {e}")),
+            Msg::Exported(Ok(r)) | Msg::Saved(r) => {
                 if let Some(p) = r {
                     self.notice = Some(format!("Saved to {p}"));
                 }
@@ -3725,24 +3726,18 @@ async fn save_copy(src: PathBuf) -> Option<String> {
     Some(f.path().display().to_string())
 }
 
-async fn save_text(name: String, body: String) -> Option<String> {
+async fn save_text(name: String, body: String) -> Result<Option<String>, String> {
     let docs = home().join("Documents");
-    let f = rfd::AsyncFileDialog::new().set_title("Export the chat").set_directory(if docs.is_dir() { docs } else { home() }).set_file_name(&name).save_file().await?;
-    std::fs::write(f.path(), body).ok()?;
-    Some(f.path().display().to_string())
+    let Some(f) = rfd::AsyncFileDialog::new().set_title("Export the chat").set_directory(if docs.is_dir() { docs } else { home() }).set_file_name(&name).save_file().await else { return Ok(None) };
+    std::fs::write(f.path(), body).map_err(|e| e.to_string())?;
+    Ok(Some(f.path().display().to_string()))
 }
 
-async fn export_all(h: PathBuf) -> Option<String> {
-    let dir = rfd::AsyncFileDialog::new().set_title("Export all chats to a folder").set_directory(&h).pick_folder().await?;
+async fn export_all(h: PathBuf) -> Result<Option<String>, String> {
+    let Some(dir) = rfd::AsyncFileDialog::new().set_title("Export all chats to a folder").set_directory(&h).pick_folder().await else { return Ok(None) };
     let to = discovery_core::localai_tools::unique(&dir.path().join("Local AI chats"));
-    std::fs::create_dir_all(&to).ok()?;
-    for c in ai::list_chats(&h) {
-        if let Some(chat) = ai::load_chat(&h, &c.id) {
-            let f = discovery_core::localai_tools::unique(&to.join(format!("{}.md", discovery_core::localai_tools::safe_name(&format!("{}.x", if chat.title.is_empty() { "Chat" } else { &chat.title })).trim_end_matches(".x"))));
-            let _ = std::fs::write(f, ai::chat_markdown(&chat));
-        }
-    }
-    Some(to.display().to_string())
+    ai::export_chats(&h, &to).map_err(|e| format!("{} ({e})", to.display()))?;
+    Ok(Some(to.display().to_string()))
 }
 
 async fn export_project(h: PathBuf, p: Project) -> Result<Option<String>, String> {
@@ -3899,6 +3894,18 @@ mod tests {
         assert!(!a.can_ask());
         let _ = a.update(Msg::Loaded(a.models.clone()));
         assert!(a.models.is_empty());
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn incomplete_export_is_reported() {
+        let mut a = app("export-error");
+        let dir = ai::data_dir(&a.home).join("chats");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("bad.json"), "{").unwrap();
+        let result = ai::export_chats(&a.home, &a.home.join("out"));
+        let _ = a.update(Msg::Exported(Err(result.unwrap_err().to_string())));
+        assert!(a.notice.unwrap().contains("incomplete"));
         let _ = std::fs::remove_dir_all(&a.home);
     }
 
