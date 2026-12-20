@@ -1,6 +1,17 @@
 {
-  "version": "5.116",
+  "version": "5.117",
   "history": [
+    {
+      "version": "5.117",
+      "date": "2026-12-20",
+      "changes": [
+        "Local AI asks before switching a chat from a local model to Claude. If a selected model disappears, choose another in the model menu.",
+        "Model discovery reuses capability information and waits for a running scan to finish before starting another.",
+        "Long conversations use measured spacing for distant messages. Copy buttons collect text only when pressed, and timer updates reuse a shared snapshot.",
+        "Local AI adds files in the background and keeps a bounded image cache for the current chat. Switching chats clears the cache.",
+        "Recovery saves skip unchanged answers and avoid copying the entire conversation in memory."
+      ]
+    },
     {
       "version": "5.116",
       "date": "2026-12-20",
