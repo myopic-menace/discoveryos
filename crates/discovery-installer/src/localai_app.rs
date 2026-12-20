@@ -2352,6 +2352,8 @@ impl App {
         c = c.push(side_btn(Icon::Plus, "New chat", false, Msg::NewChat));
         c = c.push(side_btn(Icon::Shield, "Private chat", self.chat.temporary, Msg::TempChat));
         c = c.push(side_btn(Icon::Search, "Search chats", false, Msg::Sheet(Sheet::Search)));
+        let header = c;
+        let mut c = Column::new().spacing(2);
         c = c.push(label("Projects"));
         for p in &self.projects {
             let on = self.in_project.as_deref() == Some(p.id.as_str()) || (self.chat.project == p.id && !self.chat.msgs.is_empty());
@@ -2359,7 +2361,7 @@ impl App {
             c = c.push(button(row![dot, text(p.name.clone()).size(14.5)].spacing(12).align_y(Alignment::Center)).width(Length::Fill).padding([10, 10]).style(side_style(on)).on_press(Msg::OpenProject(p.id.clone())));
         }
         c = c.push(side_btn(Icon::Folder, "New project", false, Msg::NewProject));
-        c = c.push(label("Chats"));
+        // Keep the Chats label outside the projects viewport.
         let mut list = Column::new().spacing(2);
         for ch in self.chats.iter().take(200) {
             list = list.push(self.chat_row(ch));
@@ -2367,8 +2369,10 @@ impl App {
         if self.chats.is_empty() {
             list = list.push(text("Your chats will be here.").size(13.5).color(MUTED));
         }
+        let projects = scrollable(c).height(Length::Fill).style(style::scroll);
+        let c = column![header, container(projects).padding([0, 12]).height(Length::FillPortion(2)), container(label("Chats")).padding([0, 12])];
         let lower = column![scrollable(list).height(Length::Fill).style(style::scroll), side_btn(Icon::Settings, "Settings", false, Msg::Sheet(Sheet::Settings))].spacing(4);
-        container(column![c, container(lower).padding([0, 12]).height(Length::Fill)].height(Length::Fill))
+        container(c.push(container(lower).padding([0, 12]).height(Length::FillPortion(3))).height(Length::Fill))
             .width(272)
             .height(Length::Fill)
             .style(|_: &Theme| container::Style { background: Some(style::SIDEBAR.into()), border: Border { color: EDGE, width: 1.0, radius: 0.0.into() }, ..Default::default() })
