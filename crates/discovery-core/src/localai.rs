@@ -1127,9 +1127,46 @@ pub fn ollama_up() -> bool {
     ollama_get("/api/version").is_some()
 }
 
+// Cache only successful capability lists for content-addressed models. Never
+// retain /api/show's potentially large template or model metadata.
+#[derive(Default)]
+pub struct ModelCache(std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>);
+
+impl ModelCache {
+    fn capabilities(&self, digest: &str, fetch: impl FnOnce() -> Value) -> Vec<String> {
+        if !digest.is_empty() {
+            if let Some(hit) = self.0.lock().unwrap().get(digest) { return hit.clone(); }
+        }
+        let show = fetch();
+        let caps: Vec<_> = show["capabilities"].as_array().into_iter().flatten()
+            .filter_map(|item| item.as_str().map(str::to_owned)).collect();
+        if !digest.is_empty() && !caps.is_empty() {
+            let mut map = self.0.lock().unwrap();
+            if map.len() >= 256 { map.clear(); }
+            map.insert(digest.to_owned(), caps.clone());
+        }
+        caps
+    }
+}
+
+#[test]
+fn model_capability_cache_requires_a_digest_and_success() {
+    let cache = ModelCache::default();
+    assert!(cache.capabilities("a", || Value::Null).is_empty());
+    let show = || json!({"capabilities":["completion","vision"]});
+    let caps = cache.capabilities("a", show);
+    assert_eq!(caps.len(), 2);
+    assert_eq!(cache.capabilities("a", || panic!("duplicate lookup")), caps);
+    assert!(cache.capabilities("b", || Value::Null).is_empty());
+    cache.capabilities("", show);
+    assert!(cache.capabilities("", || Value::Null).is_empty());
+}
+
 /// The models there are: this computer's (biggest first), then Claude's
 /// when a key was added and the app may go online.
 pub fn models(home: &Path, prefs: &Prefs) -> Vec<Model> {
+    static CACHE: std::sync::OnceLock<ModelCache> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(ModelCache::default);
     let mut out = Vec::new();
     if let Some(v) = ollama_get("/api/tags") {
         // Models fetched from Hugging Face keep the long repository name; the
@@ -1140,8 +1177,7 @@ pub fn models(home: &Path, prefs: &Prefs) -> Vec<Model> {
             if id.is_empty() || id.contains("embed") {
                 continue;
             }
-            let show = ollama_show(&id);
-            let caps: Vec<String> = show["capabilities"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let caps = cache.capabilities(m["digest"].as_str().unwrap_or(""), || ollama_show(&id));
             if !caps.is_empty() && !caps.iter().any(|c| c == "completion") {
                 continue; // embedding-only and the like
             }
