@@ -13,7 +13,7 @@
 
 use crate::even_row::even_row;
 use crate::gc_art::{self, HealthRing, Icon, IconArt, Mark, TourArt, UpdState, UpdateRing};
-use crate::style::{self, alpha, AMBER, AQUA, BOLD, DISPLAY, EDGE, GREEN, MUTED, RAISED, RED, TEAL, TEXT, TEXT2};
+use crate::style::{self, alpha, AMBER, soft, BOLD, DISPLAY, EDGE, GREEN, MUTED, RAISED, RED, TEAL, TEXT, TEXT2};
 use discovery_core::deploy::{self, State};
 use discovery_core::health::{self, Level, Report};
 use discovery_core::layout::Layout;
@@ -324,6 +324,8 @@ pub enum Msg {
     Explained(String, Result<String, String>),
     ExplainClose,
     Icons(String),
+    /// One of Moonglass's palettes, for the desktop and these apps (5.115).
+    Palette(&'static str),
     /// Add an icon set: a downloaded file (false) or a folder (true).
     IconsAdd(bool),
     IconsAddPicked(Option<PathBuf>),
@@ -668,7 +670,7 @@ fn read_only_style(_: &Theme, _: iced::widget::text_editor::Status) -> iced::wid
         icon: TEXT2,
         placeholder: MUTED,
         value: TEXT,
-        selection: alpha(AQUA, 0.35),
+        selection: alpha(soft(), 0.35),
     }
 }
 
@@ -716,7 +718,7 @@ fn answer_text<'a>(t: &str) -> Element<'a, Msg> {
     for line in t.lines() {
         let cmd = (line.starts_with("  ") || line.starts_with('\t')) && !line.trim().is_empty();
         if cmd {
-            col = col.push(container(text(line.trim().to_string()).size(13.5).font(iced::Font::MONOSPACE).color(AQUA)).padding([4, 10]).style(style::chip));
+            col = col.push(container(text(line.trim().to_string()).size(13.5).font(iced::Font::MONOSPACE).color(soft())).padding([4, 10]).style(style::chip));
         } else if line.trim().is_empty() {
             col = col.push(Space::with_height(4));
         } else {
@@ -1320,7 +1322,7 @@ fn card_style(t: &Theme) -> container::Style {
 }
 
 fn amber_card(_: &Theme) -> container::Style {
-    container::Style { background: Some(alpha(AMBER, 0.07).into()), border: bordered(alpha(AMBER, 0.4), 1.0, 16.0), ..Default::default() }
+    container::Style { background: Some(alpha(AMBER, 0.07).into()), border: bordered(alpha(AMBER, 0.4), 1.0, style::R_S), ..Default::default() }
 }
 
 
@@ -1335,9 +1337,10 @@ fn nav_style(on: bool, narrow: bool) -> impl Fn(&Theme, button::Status) -> butto
         // The current page sits on the glass highlight (as Skyglass's
         // segmented switch), with a light rim; others are bare.
         button::Style {
-            background: if on { Some(style::RAISED.into()) } else if hot { Some(style::breath(true).into()) } else { None },
+            // Wide, the current page's highlight is fx::slider's, which slides.
+            background: if on && narrow { Some(style::RAISED.into()) } else if hot && !on { Some(style::breath(true).into()) } else { None },
             text_color: if on { TEXT } else { TEXT2 },
-            border: bordered(if on { style::ice_edge(0.30) } else if narrow { EDGE } else { Color::TRANSPARENT }, 1.0, if narrow { 999.0 } else { 12.0 }),
+            border: bordered(if on && narrow { style::ice_edge(0.30) } else if narrow { EDGE } else { Color::TRANSPARENT }, 1.0, 999.0),
             shadow: Shadow::default(),
         }
     }
@@ -1370,7 +1373,7 @@ fn icon<'a>(i: Icon, size: f32, color: Color) -> Element<'a, Msg> {
 /// An icon in its small glass square, as on the tiles and setting cards: a
 /// soft mint glyph.
 fn icon_tile<'a>(i: Icon, size: f32) -> Element<'a, Msg> {
-    container(icon(i, size * 0.52, AQUA)).width(size).height(size).center_x(size).center_y(size).style(style::app_tile(style::ICON_TILE, size / 3.6)).into()
+    container(icon(i, size * 0.52, soft())).width(size).height(size).center_x(size).center_y(size).style(style::app_tile(style::ICON_TILE, size / 3.6)).into()
 }
 
 /// Kept for callers that named a tint: every icon square is the same glass now.
@@ -1405,7 +1408,7 @@ fn list<'a>(rows: Vec<Element<'a, Msg>>) -> Element<'a, Msg> {
         }
         col = col.push(container(r).padding([14, 16]).width(Length::Fill));
     }
-    container(col).width(Length::Fill).style(card_style).into()
+    crate::fx::lined(container(col).width(Length::Fill).style(card_style), style::R_S).into()
 }
 
 /// The Local AI fold's summary: how many folders, and what it may do there.
@@ -1435,7 +1438,7 @@ fn list_row<'a>(title: impl Into<String>, about: impl Into<String>, right: Optio
 /// One row in its own card, centred top to bottom: the AI helper tiles,
 /// which `even_row` stretches to the same height.
 fn tile_card<'a>(r: Element<'a, Msg>) -> Element<'a, Msg> {
-    container(r).padding([14, 16]).width(Length::Fill).align_y(Alignment::Center).style(card_style).into()
+    crate::fx::lined(container(r).padding([14, 16]).width(Length::Fill).align_y(Alignment::Center).style(card_style), style::R_S).into()
 }
 
 /// Lay items out in `cols` equal columns.
@@ -1581,7 +1584,7 @@ impl Welcome {
                         .into(),
                 )
             }
-            _ => Some(button(text("Explain this").size(13.5).color(AQUA)).padding([4, 0]).style(style::ghost).on_press(Msg::Explain(id, log)).into()),
+            _ => Some(button(text("Explain this").size(13.5).color(soft())).padding([4, 0]).style(style::ghost).on_press(Msg::Explain(id, log)).into()),
         }
     }
 
@@ -2638,6 +2641,23 @@ impl Welcome {
                     Err(e) => (Page::Personal, format!("It could not be removed: {e}."), false),
                 });
             }
+            Msg::Palette(id) => {
+                // These apps change at once; the desktop follows its theme files.
+                style::set_palette(id);
+                crate::fx::spark();
+                let ok = home()
+                    .map(|h| {
+                        discovery_core::zen::follow_palette(&h, id);
+                        discovery_core::look::set_palette(&h, id).is_ok()
+                    })
+                    .unwrap_or(false);
+                let name = style::pal().name;
+                self.note = Some(if ok {
+                    (Page::Personal, format!("{name} is on. The desktop redraws in a moment; apps already open follow when reopened."), true)
+                } else {
+                    (Page::Personal, format!("{name} is on here, but the desktop's colours could not be changed."), false)
+                });
+            }
             Msg::Icons(theme) => {
                 let ok = home().map(|h| discovery_core::icons::set(&h, &theme).is_ok()).unwrap_or(false);
                 if ok {
@@ -2689,12 +2709,13 @@ impl Welcome {
         // The drawings move only while they can be seen.
         let every = if self.tour.is_some() {
             33
-        } else if matches!(self.page, Page::Home) || (self.page == Page::Updates && self.upd.running) {
+        } else if self.page == Page::Updates && self.upd.running {
             50
         } else {
             0
         };
-        // The tour keeps moving even when another window has focus; Home's slow orbit rests.
+        // The tour keeps moving even when another window has focus. Home's
+        // orbit and the sky move without this: fx::backdrop asks for frames.
         if every > 0 && (self.focused || self.tour.is_some()) {
             subs.push(Subscription::run_with_id(
                 ("tick", every),
@@ -2736,7 +2757,7 @@ impl Welcome {
     fn status_line(&self, page: Page) -> Option<Element<'_, Msg>> {
         if let Some((p, doing)) = &self.busy {
             if *p == page {
-                return Some(text(doing.clone()).size(14).color(AQUA).into());
+                return Some(text(doing.clone()).size(14).color(soft()).into());
             }
         }
         if let Some((p, t, ok)) = &self.note {
@@ -2785,7 +2806,7 @@ impl Welcome {
         } else {
             row![self.side_bar(), container(Space::new(1, Length::Fill)).style(edge_line), pane].into()
         };
-        container(body).width(Length::Fill).height(Length::Fill).style(style::window).into()
+        iced::widget::stack![crate::fx::backdrop(), container(body).width(Length::Fill).height(Length::Fill).style(style::clear)].into()
     }
 
     fn side_bar(&self) -> Element<'_, Msg> {
@@ -2794,7 +2815,7 @@ impl Welcome {
         let nav_button = |p: Page, label: &'static str, i: Icon| {
             let on = self.page == p;
             let mut r = Row::new().spacing(12).align_y(Alignment::Center);
-            r = r.push(icon(i, 19.0, if on { AQUA } else { TEXT2 })).push(text(style::title_case(label)).font(if on { BOLD } else { style::BODY }).size(if narrow { 14.0 } else { 15.0 }));
+            r = r.push(icon(i, 19.0, if on { soft() } else { TEXT2 })).push(text(style::title_case(label)).font(if on { BOLD } else { style::BODY }).size(if narrow { 14.0 } else { 15.0 }));
             if p == Page::Updates && ready {
                 if !narrow {
                     r = r.push(iced::widget::horizontal_space());
@@ -2825,14 +2846,23 @@ impl Welcome {
         .spacing(10)
         .align_y(Alignment::Center);
         let mut col = Column::new().spacing(2).push(container(who).padding(iced::Padding { top: 4.0, right: 8.0, bottom: 18.0, left: 8.0 }));
+        // The current page's highlight slides there (fx::slider); count the
+        // column's children to say which it is.
+        let (mut at, mut current) = (1, None);
         for n in NAV {
             col = match n {
-                Some((Page::Android, _, _)) if !android_installed() => col,
-                Some((p, label, i)) => col.push(nav_button(*p, label, *i)),
+                Some((Page::Android, _, _)) if !android_installed() => continue,
+                Some((p, label, i)) => {
+                    if *p == self.page {
+                        current = Some(at);
+                    }
+                    col.push(nav_button(*p, label, *i))
+                }
                 None => col.push(container(container(Space::new(Length::Fill, 1)).style(edge_line)).padding([10, 8])),
             };
+            at += 1;
         }
-        container(scrollable(col.padding([18, 12])).style(style::scroll)).width(SIDE_W).height(Length::Fill).style(side_style).into()
+        container(scrollable(crate::fx::slider(col.padding([18, 12]), current)).style(style::scroll)).width(SIDE_W).height(Length::Fill).style(side_style).into()
     }
 
     fn heading<'a>(&self, title: impl Into<String>, sub: impl Into<String>) -> Element<'a, Msg> {
@@ -2855,7 +2885,7 @@ impl Welcome {
             Page::Ai => style::TILE_ROSE,
             _ => style::TILE_SLATE,
         };
-        button(
+        let b = button(
             column![tinted_tile(i, if n { 32.0 } else { 40.0 }, tint), text(style::title_case(title)).font(BOLD).size(if n { 14.0 } else { 15.0 }), text(about).size(if n { 13.0 } else { 14.0 }).color(color)]
                 .spacing(8),
         )
@@ -2864,8 +2894,8 @@ impl Welcome {
         // The same height for every tile in a row (a scrolling page cannot stretch them).
         .height(if n { 140 } else { 142 })
         .style(tile_style)
-        .on_press(Msg::Go(page))
-        .into()
+        .on_press(Msg::Go(page));
+        crate::fx::lined(b, style::R_S)
     }
 
     /// The checks that are not fine, problems first, each with its one-click fix.
@@ -2909,7 +2939,7 @@ impl Welcome {
         let free = self.free();
         // Skyglass: the day as a kicker, the greeting in the aurora, no more words.
         let today = util::fmt_time(util::now_unix(), "%A \u{00b7} %b %-d", true);
-        let mut page = Column::new()
+        let mut page = crate::fx::Rise::new(self.page as u64)
             .spacing(16)
             .push(column![style::kicker(&today, true), style::aurora_title(greeting(), if n { 26.0 } else { 30.0 })].spacing(6));
 
@@ -2953,7 +2983,7 @@ impl Welcome {
             }
         };
         let ring_size = if n { 76.0 } else { 140.0 };
-        let ring = Canvas::new(HealthRing { mark, t: self.secs(self.started) }).width(ring_size).height(ring_size);
+        let ring = Canvas::new(HealthRing { mark, t: if crate::fx::calm() { 0.0 } else { crate::fx::clock() } }).width(ring_size).height(ring_size);
         let hero_text = column![
             style::kicker("This computer", true),
             text(title).font(DISPLAY).size(if n { 19.0 } else { 24.0 }).color(TEXT),
@@ -2962,7 +2992,7 @@ impl Welcome {
         ]
         .spacing(8);
         let hero = row![ring, hero_text.width(Length::Fill)].spacing(if n { 14 } else { 26 }).align_y(if n { Alignment::Start } else { Alignment::Center });
-        page = page.push(container(hero).padding(if n { [16, 16] } else { [22, 26] }).width(Length::Fill).style(hero_style));
+        page = page.push(crate::fx::lined(container(hero).padding(if n { [16, 16] } else { [22, 26] }).width(Length::Fill).style(hero_style), style::R_S));
 
         // Up next: a prepared update, in the aurora edge, with the main button.
         if let Some(waiting) = &self.updates.waiting {
@@ -2996,7 +3026,7 @@ impl Welcome {
         let u = &self.updates;
         let (upd_about, upd_color) = match &u.waiting {
             Some(_) => ("Ready to restart".to_string(), GREEN),
-            None if self.upd.running => ("Preparing\u{2026}".to_string(), AQUA),
+            None if self.upd.running => ("Preparing\u{2026}".to_string(), soft()),
             // Not "Up to date" right after an update that did not finish.
             None if self.upd.failed.is_some() => ("Last one didn't finish".to_string(), AMBER),
             None if u.held.is_some() => ("Waiting for your OK".to_string(), AMBER),
@@ -3110,7 +3140,7 @@ impl Welcome {
                 } else {
                     // The step being worked on blinks.
                     let on = (self.secs(self.started) * 2.0) as u32 % 2 == 0;
-                    container(Space::new(8, 8)).style(move |_: &Theme| container::Style { border: bordered(if on { AQUA } else { style::DIVIDER }, 1.5, 4.0), ..Default::default() }).into()
+                    container(Space::new(8, 8)).style(move |_: &Theme| container::Style { border: bordered(if on { soft() } else { style::DIVIDER }, 1.5, 4.0), ..Default::default() }).into()
                 };
                 steps = steps.push(row![dot, text(label.clone()).size(14).color(if now { TEXT } else { TEXT2 })].spacing(10).align_y(Alignment::Center));
             }
@@ -3183,10 +3213,10 @@ impl Welcome {
             ));
         }
 
-        let mut page = Column::new()
+        let mut page = crate::fx::Rise::new(self.page as u64)
             .spacing(24)
             .push(self.heading("Updates", "The system and your apps keep themselves up to date. You can also check by hand."))
-            .push(container(hero).padding(if n { [20, 16] } else { [24, 28] }).width(Length::Fill).style(hero_style));
+            .push(crate::fx::lined(container(hero).padding(if n { [20, 16] } else { [24, 28] }).width(Length::Fill).style(hero_style), style::R_S));
         // A newer DiscoveryOS build downloaded (Check for updates looks for one too).
         let from_file = self.upgrade.as_ref().filter(|(_, v)| self.online.as_ref().map(|o| !discovery_core::release::newer(&o.version, v)).unwrap_or(true));
         // Not when the version waiting for a restart already carries that
@@ -3213,7 +3243,7 @@ impl Welcome {
             let card: Element<'_, Msg> = if n { column![about, b].spacing(12).into() } else { row![about.width(Length::Fill), b].spacing(16).align_y(Alignment::Center).into() };
             page = page.push(container(card).padding([16, 18]).width(Length::Fill).style(|_: &Theme| container::Style {
                 background: Some(Background::Color(alpha(TEAL, 0.08))),
-                border: bordered(alpha(TEAL, 0.35), 1.0, 16.0),
+                border: bordered(alpha(TEAL, 0.35), 1.0, style::R_S),
                 ..Default::default()
             }));
         }
@@ -3261,7 +3291,7 @@ impl Welcome {
             if let Some(on) = state {
                 hd = hd.push(toggler(on).size(24).style(style::switch_showing(on)).on_toggle_maybe(free.then_some(move |v| Msg::Set(which, v))));
             }
-            container(column![hd, small(about)].spacing(10)).padding(16).width(Length::Fill).height(CARD_H).style(card_style).into()
+            crate::fx::lined(container(column![hd, small(about)].spacing(10)).padding(16).width(Length::Fill).height(CARD_H).style(card_style), style::R_S).into()
         };
         let mut cards = vec![
             card(
@@ -3296,7 +3326,7 @@ impl Welcome {
             Some(s.apparmor),
             Switch::AppArmor,
         ));
-        let mut page = Column::new()
+        let mut page = crate::fx::Rise::new(self.page as u64)
             .spacing(24)
             .push(self.heading("Settings", "Sign-in and protection. Each switch asks for your password and can be turned back."))
             .push(grid(cards, self.cols(260.0), 12.0));
@@ -3338,7 +3368,7 @@ impl Welcome {
     fn android_page(&self) -> Element<'_, Msg> {
         let free = self.free();
         let a = &self.android;
-        let mut page = Column::new().spacing(24).push(self.heading("Android", "Phone apps on this computer. Nothing from Android is in your app list until you pick it here."));
+        let mut page = crate::fx::Rise::new(self.page as u64).spacing(24).push(self.heading("Android", "Phone apps on this computer. Nothing from Android is in your app list until you pick it here."));
         if let Some(l) = self.status_line(Page::Android) {
             page = page.push(l);
         }
@@ -3353,7 +3383,7 @@ impl Welcome {
         let card = |title: &'static str, about: String, on: bool, set: Vec<String>, unset: Vec<String>| -> Element<'_, Msg> {
             let t = toggler(on).size(24).style(style::switch_showing(on)).on_toggle_maybe(free.then_some(move |v: bool| Msg::AndroidRun(if v { set.clone() } else { unset.clone() })));
             let hd = Row::new().spacing(12).align_y(Alignment::Center).push(icon_tile(Icon::Phone, 34.0)).push(text(title).font(BOLD).size(15).width(Length::Fill)).push(t);
-            container(column![hd, small(about)].spacing(10)).padding(16).width(Length::Fill).height(CARD_H).style(card_style).into()
+            crate::fx::lined(container(column![hd, small(about)].spacing(10)).padding(16).width(Length::Fill).height(CARD_H).style(card_style), style::R_S).into()
         };
         let v = |x: &[&str]| -> Vec<String> { x.iter().map(|s| s.to_string()).collect() };
         let cards = vec![
@@ -3471,7 +3501,7 @@ impl Welcome {
             };
             let meter = iced::widget::progress_bar(0.0..=1.0, shown).height(8).style(move |_: &Theme| iced::widget::progress_bar::Style {
                 background: RAISED.into(),
-                bar: Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, TEAL).add_stop(1.0, style::VIOLET))),
+                bar: Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, TEAL).add_stop(1.0, style::a3()))),
                 border: bordered(Color::TRANSPARENT, 0.0, 99.0),
             });
             let setting = if x.unplugged { "nothing plugged into it".to_string() } else if x.muted { "muted".into() } else { format!("turned to {}%", x.volume) };
@@ -3613,7 +3643,7 @@ impl Welcome {
             }
             card = card.push(container(block).padding([11, 16]).width(Length::Fill));
         }
-        col.push(container(card).width(Length::Fill).style(card_style)).push(small("New apps ask the first time they open. Apps that came with DiscoveryOS are not listed.")).into()
+        col.push(crate::fx::lined(container(card).width(Length::Fill).style(card_style), style::R_S)).push(small("New apps ask the first time they open. Apps that came with DiscoveryOS are not listed.")).into()
     }
 
     /// Settings › Mouse buttons: the mouse's picture, numbered, and a choice
@@ -3631,7 +3661,7 @@ impl Welcome {
                 r = r.push(button(text(label).size(14)).padding([8, 14]).style(move |t: &Theme, st| {
                     let mut x = tile_style(t, st);
                     if on {
-                        x.border = bordered(TEAL, 1.5, 12.0);
+                        x.border = bordered(TEAL, 1.5, style::R_S);
                     }
                     x
                 }).on_press(Msg::MouseSel(*m)));
@@ -3752,9 +3782,33 @@ impl Welcome {
     fn personal_page(&self) -> Element<'_, Msg> {
         let free = self.free();
         let s = &self.settings;
-        let mut page = Column::new().spacing(24).push(self.heading("Personalization", "How DiscoveryOS looks, from the first screen you see."));
+        let mut page = crate::fx::Rise::new(self.page as u64).spacing(24).push(self.heading("Personalization", "How DiscoveryOS looks, from the first screen you see."));
         if let Some(l) = self.status_line(Page::Personal) {
             page = page.push(l);
+        }
+        // Moonglass's three palettes: the desktop, Ground Control and Local AI
+        // follow the one picked. Offer no others.
+        {
+            let mut cards = Vec::new();
+            for p in style::PALETTES {
+                let in_use = style::pal().id == p.id;
+                let swatch = container(Space::new(Length::Fill, 40)).style(move |_: &Theme| container::Style {
+                    background: Some(Background::Gradient(iced::Gradient::Linear(
+                        iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, p.a1).add_stop(0.5, p.a2).add_stop(1.0, p.a3),
+                    ))),
+                    border: bordered(Color::TRANSPARENT, 0.0, 12.0),
+                    ..Default::default()
+                });
+                let tile = column![
+                    swatch,
+                    row![text(p.name).font(BOLD).size(15), text(if in_use { "In use" } else { "" }).size(12.5).color(GREEN)].spacing(8).align_y(Alignment::Center),
+                    small(p.about)
+                ]
+                .spacing(10);
+                let b = button(tile).padding(14).width(Length::Fill).style(style::row_card(in_use)).on_press(Msg::Palette(p.id));
+                cards.push(crate::fx::lined(b, style::R_S));
+            }
+            page = page.push(section("Palette", column![small("The colours of the Moonglass look, on the desktop and in these apps. Selenite is the default."), grid(cards, self.cols(220.0).clamp(1, 3), 10.0)].spacing(10)));
         }
         if !s.designs.is_empty() {
             let mut picks = Vec::new();
@@ -3776,7 +3830,7 @@ impl Welcome {
                 let b = button(tile).padding(8).width(Length::Fill).style(move |t: &Theme, st| {
                     let mut x = tile_style(t, st);
                     if in_use {
-                        x.border = bordered(TEAL, 1.5, 16.0);
+                        x.border = bordered(TEAL, 1.5, style::R_S);
                     }
                     x
                 });
@@ -3798,7 +3852,7 @@ impl Welcome {
                     .style(move |t: &Theme, st| {
                         let mut x = tile_style(t, st);
                         if in_use {
-                            x.border = bordered(TEAL, 1.5, 16.0);
+                            x.border = bordered(TEAL, 1.5, style::R_S);
                         }
                         x
                     })
@@ -3905,7 +3959,7 @@ impl Welcome {
             row![
                 text(title).font(BOLD).size(15).color(TEXT),
                 text(about).size(13.5).color(MUTED).width(Length::Fill),
-                text(if open { "Hide" } else { "Show" }).size(14).color(AQUA)
+                text(if open { "Hide" } else { "Show" }).size(14).color(soft())
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -3918,14 +3972,14 @@ impl Welcome {
         if open {
             c = c.push(container(body).padding(iced::Padding { top: 0.0, right: 16.0, bottom: 16.0, left: 16.0 }));
         }
-        container(c).width(Length::Fill).style(card_style).into()
+        crate::fx::lined(container(c).width(Length::Fill).style(card_style), style::R_S).into()
     }
 
     /// Fix a problem: what is wrong first, then the three usual fixes; the
     /// rare ones and every check are folded away (calmer since 5.14).
     fn tools_page(&self) -> Element<'_, Msg> {
         let free = self.free();
-        let mut page = Column::new().spacing(24).push(self.heading("Fix a problem", "Each fix asks for your password when it needs it. One that changes a setting can be undone."));
+        let mut page = crate::fx::Rise::new(self.page as u64).spacing(24).push(self.heading("Fix a problem", "Each fix asks for your password when it needs it. One that changes a setting can be undone."));
         match (self.needs_look(), &self.report) {
             (Some(l), _) => page = page.push(l),
             (None, r) => {
@@ -3939,7 +3993,7 @@ impl Welcome {
                 let checked = r.is_some();
                 page = page.push(container(calm).padding([16, 18]).width(Length::Fill).style(move |t: &Theme| {
                     if checked {
-                        container::Style { background: Some(Background::Color(alpha(GREEN, 0.07))), border: bordered(alpha(GREEN, 0.3), 1.0, 16.0), ..Default::default() }
+                        container::Style { background: Some(Background::Color(alpha(GREEN, 0.07))), border: bordered(alpha(GREEN, 0.3), 1.0, style::R_S), ..Default::default() }
                     } else {
                         card_style(t)
                     }
@@ -4023,9 +4077,9 @@ impl Welcome {
                 buttons = buttons.push(button(text("Remove").size(13.5)).padding([10, 10]).style(style::link).on_press(Msg::BoxRemove(name.to_string())));
             }
             cards.push(
-                container(
+                crate::fx::lined(container(
                     column![
-                        row![icon(Icon::Box, 20.0, AQUA), text(box_title(name)).font(BOLD).size(15).width(Length::Fill), text(state).size(12.5).color(color)].spacing(12).align_y(Alignment::Center),
+                        row![icon(Icon::Box, 20.0, soft()), text(box_title(name)).font(BOLD).size(15).width(Length::Fill), text(state).size(12.5).color(color)].spacing(12).align_y(Alignment::Center),
                         small(about),
                         buttons
                     ]
@@ -4033,11 +4087,10 @@ impl Welcome {
                 )
                 .padding(16)
                 .width(Length::Fill)
-                .style(card_style)
-                .into(),
+                .style(card_style), style::R_S),
             );
         }
-        let mut page = Column::new()
+        let mut page = crate::fx::Rise::new(self.page as u64)
             .spacing(24)
             .push(self.heading("Dev boxes", "Run commands made for other Linux systems without changing this one. Boxes make, update and clear themselves away."))
             .push(grid(cards, self.cols(260.0), 12.0))
@@ -4051,7 +4104,7 @@ impl Welcome {
             column![
                 iced::widget::progress_bar(0.0..=1.0, frac).height(8).style(move |_: &Theme| iced::widget::progress_bar::Style {
                     background: RAISED.into(),
-                    bar: Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, TEAL).add_stop(1.0, style::VIOLET))),
+                    bar: Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, TEAL).add_stop(1.0, style::a3()))),
                     border: bordered(Color::TRANSPARENT, 0.0, 99.0),
                 }),
                 text(if big {
@@ -4085,7 +4138,7 @@ impl Welcome {
             col = col.push(
                 iced::widget::progress_bar(0.0..=1.0, done as f32 / total as f32).height(8).style(move |_: &Theme| iced::widget::progress_bar::Style {
                     background: RAISED.into(),
-                    bar: Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, TEAL).add_stop(1.0, style::VIOLET))),
+                    bar: Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, TEAL).add_stop(1.0, style::a3()))),
                     border: bordered(Color::TRANSPARENT, 0.0, 99.0),
                 }),
             );
@@ -4202,7 +4255,7 @@ impl Welcome {
                     let done = c.copied == Some((i, j));
                     let copy = button(if done { Element::from(text("Copied").size(13)) } else { icon(Icon::Copy, 15.0, TEXT2) }).padding([6, 8]).style(style::ghost).on_press(Msg::CopyCmd(i, j));
                     ans = ans.push(
-                        container(row![ed.font(iced::Font::MONOSPACE).size(13.5).style(|t: &Theme, st| iced::widget::text_editor::Style { value: AQUA, ..read_only_style(t, st) }), copy].spacing(8).align_y(Alignment::Center))
+                        container(row![ed.font(iced::Font::MONOSPACE).size(13.5).style(|t: &Theme, st| iced::widget::text_editor::Style { value: soft(), ..read_only_style(t, st) }), copy].spacing(8).align_y(Alignment::Center))
                             .padding(iced::Padding { top: 3.0, right: 4.0, bottom: 3.0, left: 12.0 })
                             .style(|_: &Theme| container::Style { background: Some(style::SUNKEN.into()), border: bordered(EDGE, 1.0, 12.0), ..Default::default() }),
                     );
@@ -4267,7 +4320,7 @@ impl Welcome {
     fn ai_page(&self) -> Element<'_, Msg> {
         let c = &self.claude;
         let n = self.narrow();
-        let mut page = Column::new().spacing(24).push(self.heading("AI helpers", "Claude beside Local AI. You choose who answers; neither ever runs anything for you."));
+        let mut page = crate::fx::Rise::new(self.page as u64).spacing(24).push(self.heading("AI helpers", "Claude beside Local AI. You choose who answers; neither ever runs anything for you."));
 
         // The two helpers, side by side and always the same height (5.39).
         let local_job = self.jobs.iter().find(|j| j.id == "ai/local");
@@ -4582,7 +4635,7 @@ impl Welcome {
         } else {
             "Only these folders are copied. Other drives are never copied, even when you see one in your home folder."
         }));
-        container(col).padding([14, 16]).width(Length::Fill).style(card_style).into()
+        crate::fx::lined(container(col).padding([14, 16]).width(Length::Fill).style(card_style), style::R_S).into()
     }
 
     fn help_page(&self) -> Element<'_, Msg> {
@@ -4630,7 +4683,7 @@ impl Welcome {
                     done = done.push(answer_text(summary));
                 }
                 done = done.push(small(by.clone())).push(btn_q("Show the file", Some(Msg::BugOpen)));
-                col = col.push(container(done).padding([12, 14]).width(Length::Fill).style(card_style));
+                col = col.push(crate::fx::lined(container(done).padding([12, 14]).width(Length::Fill).style(card_style), style::R_S));
             }
             Some(Err(e)) => col = col.push(text(e.clone()).size(14).color(AMBER)),
             None => {}
@@ -4654,14 +4707,14 @@ impl Welcome {
         let mut rows: Vec<Element<'_, Msg>> = Vec::new();
         let mut now = Column::new().spacing(8).push(text(format!("Build {} (this one)", self.release.version)).font(BOLD).size(14.5));
         for c in self.release.changes() {
-            now = now.push(row![text("\u{2022}").size(14).color(AQUA), small(c.clone())].spacing(8));
+            now = now.push(row![text("\u{2022}").size(14).color(soft()), small(c.clone())].spacing(8));
         }
         rows.push(now.into());
         for (i, b) in self.release.earlier().enumerate() {
             let open = self.build_open == Some(i);
             let when = if b.date.is_empty() { String::new() } else { format!("  \u{00b7}  {}", b.date) };
             let mut col = Column::new().spacing(8).push(
-                button(row![text(format!("Build {}{}", b.version, when)).font(BOLD).size(14.5).width(Length::Fill), text(if open { "\u{2212}" } else { "+" }).font(style::SYMBOL).size(16).color(AQUA)])
+                button(row![text(format!("Build {}{}", b.version, when)).font(BOLD).size(14.5).width(Length::Fill), text(if open { "\u{2212}" } else { "+" }).font(style::SYMBOL).size(16).color(soft())])
                     .padding(0)
                     .width(Length::Fill)
                     .style(style::ghost)
@@ -4669,7 +4722,7 @@ impl Welcome {
             );
             if open {
                 for c in &b.changes {
-                    col = col.push(row![text("\u{2022}").size(14).color(AQUA), small(c.clone())].spacing(8));
+                    col = col.push(row![text("\u{2022}").size(14).color(soft()), small(c.clone())].spacing(8));
                 }
             }
             rows.push(col.into());
@@ -4704,7 +4757,7 @@ impl Welcome {
         let mut dots = Row::new().spacing(4).align_y(Alignment::Center);
         for j in 0..TOUR.len() {
             let on = j == i;
-            let dot = container(Space::new(if on { 24 } else { 8 }, 8)).style(style::tile(if on { AQUA } else { style::DIVIDER }, 4.0));
+            let dot = container(Space::new(if on { 24 } else { 8 }, 8)).style(style::tile(if on { soft() } else { style::DIVIDER }, 4.0));
             dots = dots.push(button(container(dot).center_x(28).center_y(32)).padding(0).style(style::ghost).on_press(Msg::TourTo(j)));
         }
         let back = btn_q("Back", (i > 0).then_some(Msg::TourBack));
@@ -4717,7 +4770,7 @@ impl Welcome {
             row![dots, iced::widget::horizontal_space(), skip, back, next].spacing(10).align_y(Alignment::Center).into()
         };
         let words = column![
-            text(format!("{} of {}", i + 1, TOUR.len())).size(13).color(AQUA),
+            text(format!("{} of {}", i + 1, TOUR.len())).size(13).color(soft()),
             text(head).font(DISPLAY).size(if n { 24.0 } else if big { 40.0 } else { 30.0 }).color(TEXT),
             text(body).size(if big { 19.0 } else { 16.0 }).color(TEXT2),
         ]
@@ -4730,7 +4783,7 @@ impl Welcome {
         ]
         .width(Length::Fill)
         .height(Length::Fill);
-        container(inner).center_x(Length::Fill).height(Length::Fill).style(style::window).into()
+        iced::widget::stack![crate::fx::backdrop(), container(inner).center_x(Length::Fill).height(Length::Fill).style(style::clear)].into()
     }
 }
 
@@ -4748,12 +4801,11 @@ pub fn run(first: bool, page: Option<String>) -> iced::Result {
     iced::application("Ground Control", Welcome::update, Welcome::view)
         .subscription(Welcome::subscription)
         .theme(|_| style::theme())
-        .font(crate::textimg::INTER)
-        .font(crate::textimg::SORA)
-        .font(crate::textimg::SORA_LIGHT)
-        .font(crate::textimg::SORA_SEMIBOLD)
-        .font(crate::textimg::SORA_BOLD)
-        .font(crate::textimg::INTER_BOLD)
+        .font(crate::textimg::BAI)
+        .font(crate::textimg::BAI_MEDIUM)
+        .font(crate::textimg::BAI_SEMIBOLD)
+        .font(crate::textimg::SYMBOLS)
+        .font(crate::textimg::SYMBOLS_BOLD)
         .font(crate::textimg::SPACE_GROTESK_MEDIUM)
         .font(crate::textimg::SPACE_GROTESK_LIGHT)
         .default_font(style::BODY)

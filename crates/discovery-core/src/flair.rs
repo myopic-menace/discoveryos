@@ -1,4 +1,4 @@
-//! Colour and motion in the terminal, in the desktop's Skyglass look, and
+//! Colour and motion in the terminal, in the desktop's Moonglass look, and
 //! the password prompt that shows a dot for each letter (build 5.75).
 //!
 //! The rules everything here follows:
@@ -17,17 +17,17 @@ use std::time::{Duration, Instant};
 
 pub type Rgb = (u8, u8, u8);
 
-/// The desktop's colours, Skyglass's since 5.114 (names kept from the
-/// night-sky look): the aurora's mint, blue and violet, and rose; soft mint
-/// for good and done; muted blue-grey; the track a bar runs in; the rare
-/// notice colour.
-pub const SKY: Rgb = (53, 224, 166);
-pub const BLUE: Rgb = (111, 168, 255);
-pub const VIOLET: Rgb = (169, 139, 255);
-pub const PINK: Rgb = (255, 169, 196);
-pub const MINT: Rgb = (127, 235, 198);
-pub const SOFT: Rgb = (198, 207, 230);
-pub const TRACK: Rgb = (34, 41, 69);
+/// The desktop's colours, Moonglass Selenite's since 5.115 (names kept from
+/// the night-sky look): the palette's mint, periwinkle and lilac, and rose;
+/// status mint for good and done; muted blue-grey; the track a bar runs in;
+/// the rare notice colour.
+pub const SKY: Rgb = (189, 245, 238);
+pub const BLUE: Rgb = (180, 192, 255);
+pub const VIOLET: Rgb = (227, 194, 242);
+pub const PINK: Rgb = (255, 176, 200);
+pub const MINT: Rgb = (159, 255, 230);
+pub const SOFT: Rgb = (198, 205, 224);
+pub const TRACK: Rgb = (42, 44, 54);
 pub const GOLD: Rgb = (233, 210, 156);
 
 pub const OFF: &str = "\x1b[0m";
@@ -107,10 +107,10 @@ pub fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
     (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
 }
 
-/// Teal to blue to violet (the thick aurora), for t from 0 to 1.
+/// The palette gradient, first colour to third, for t from 0 to 1.
 pub fn gradient(t: f64) -> Rgb {
     let t = t.clamp(0.0, 1.0);
-    // The thick aurora: teal into blue into violet.
+    // Mint into periwinkle into lilac.
     if t < 0.5 {
         mix(SKY, BLUE, t * 2.0)
     } else {

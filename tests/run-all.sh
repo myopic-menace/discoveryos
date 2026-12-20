@@ -15,7 +15,7 @@ if grep -rnE 'include_(str|bytes)!\("(\.\./)+(iso|tools|tests|docs|\.github)/' c
     echo "  the lines above build in a file the ISO build does not have (read it at run time instead)"; exit 1
 fi
 echo "  ok"
-echo "== every window takes its colours from style.rs (the Skyglass look, docs/DESIGN.md)"
+echo "== every window takes its colours from style.rs (the Moonglass look, docs/DESIGN.md)"
 # Screens may not type colours of their own; drawings (icons, art, the sky) may.
 if grep -nE 'from_rgba?8?\(|Color \{ r:|Color::(BLACK|WHITE)\b' crates/discovery-installer/src/{welcome,ui,ask,apk,localai_app,repair}.rs crates/discovery-installer/src/ui/*.rs; then
     echo "  the lines above use a colour of their own: add it to style.rs and use it from there"; exit 1
