@@ -495,6 +495,7 @@ pub struct App {
     queued: Option<String>,
     /// When the chat was last written down while its answer was still coming.
     kept_at: Option<std::time::Instant>,
+    checkpoint_dirty: bool,
     /// When the answer coming in was last read for drawing, and whether
     /// words have come since (shown at most every `REDRAW_EVERY`).
     drawn_at: Option<std::time::Instant>,
@@ -582,6 +583,7 @@ impl App {
             now: discovery_core::util::now_unix(),
             queued: None,
             kept_at: None,
+            checkpoint_dirty: false,
             drawn_at: None,
             undrawn: false,
             follow_reply: true,
@@ -1018,12 +1020,18 @@ impl App {
             return;
         }
         self.chat.updated = discovery_core::util::now_unix();
-        let mut c = self.chat.clone();
-        if let Some(m) = c.msgs.last_mut().filter(|m| !m.user) {
-            m.text = m.text.trim_end().to_string();
-            m.stopped = true;
+        // Only the on-disk tail is stopped. Restore it before handling either result.
+        let tail = self.chat.msgs.last_mut().filter(|m| !m.user).map(|m| {
+            let whitespace = m.text.split_off(m.text.trim_end().len());
+            (whitespace, std::mem::replace(&mut m.stopped, true))
+        });
+        let result = ai::save_chat(&self.home, &self.chat);
+        if let (Some((suffix, stopped)), Some(m)) = (tail, self.chat.msgs.last_mut()) {
+            m.text.push_str(&suffix);
+            m.stopped = stopped;
         }
-        if let Err(e) = ai::save_chat(&self.home, &c) {
+        self.checkpoint_dirty = result.is_err();
+        if let Err(e) = result {
             self.notice = Some(format!("This unfinished answer couldn't be saved ({e}). Keep this window open."));
         } else {
             self.refresh_current();
@@ -1271,8 +1279,11 @@ impl App {
             }
             Msg::Engine(e) => {
                 let last = self.chat.msgs.len().saturating_sub(1);
-                if !matches!(e, Event::Done(_)) && self.busy.is_some() && self.kept_at.map(|t| t.elapsed().as_secs() >= KEEP_EVERY).unwrap_or(true) {
+                if self.checkpoint_dirty && !matches!(e, Event::Done(_)) && self.busy.is_some() && self.kept_at.map(|t| t.elapsed().as_secs() >= KEEP_EVERY).unwrap_or(true) {
                     self.keep_unfinished();
+                }
+                if matches!(&e, Event::Text(_) | Event::Thinking(_) | Event::File(_) | Event::Tool(_) | Event::Summary(..)) {
+                    self.checkpoint_dirty = true;
                 }
                 match e {
                     Event::Text(t) => {
@@ -4365,12 +4376,17 @@ mod tests {
         let kept = ai::load_chat(&a.home, &a.chat.id).unwrap();
         assert_eq!(kept.msgs[0].text, "What is a comet?");
         assert!(kept.msgs[1].stopped && kept.msgs[1].text.is_empty());
+        a.kept_at = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(KEEP_EVERY + 1));
+        let old = a.kept_at;
+        let _ = a.update(Msg::Engine(Event::Status("loading".into())));
+        assert_eq!(a.kept_at, old);
         // Soon after, nothing is written again; later on, it is.
         let _ = a.update(Msg::Engine(Event::Text("A comet is ".into())));
         assert!(ai::load_chat(&a.home, &a.chat.id).unwrap().msgs[1].text.is_empty());
         a.kept_at = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(KEEP_EVERY + 1));
         let _ = a.update(Msg::Engine(Event::Text("a ball of ice ".into())));
         assert_eq!(ai::load_chat(&a.home, &a.chat.id).unwrap().msgs[1].text, "A comet is");
+        assert_eq!(a.chat.msgs[1].text, "A comet is a ball of ice ");
         // In the window itself the answer is still being written, not stopped.
         assert!(!a.chat.msgs[1].stopped && a.busy.is_some());
         // Closing the window: the answer so far is kept, marked as stopped, and its work is told to stop.
