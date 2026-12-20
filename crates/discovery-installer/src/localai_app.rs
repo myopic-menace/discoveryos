@@ -304,6 +304,8 @@ pub enum Msg {
     Unattach(usize),
     Sheet(Sheet),
     SearchText(String),
+    SearchReady(u64),
+    SearchDone(u64, Vec<(ChatInfo, String)>),
     // Settings
     PrefAbout(String),
     PrefDefault(Pick),
@@ -450,6 +452,8 @@ pub struct App {
     editing: Option<(usize, String)>,
     sheet: Sheet,
     search: String,
+    search_generation: u64,
+    search_cancel: Option<Arc<AtomicBool>>,
     found: Vec<(ChatInfo, String)>,
     side_open: bool,
     width: f32,
@@ -536,6 +540,8 @@ impl App {
             editing: None,
             sheet: Sheet::None,
             search: String::new(),
+            search_generation: 0,
+            search_cancel: None,
             found: Vec::new(),
             side_open: true,
             width: 1100.0,
@@ -1066,6 +1072,7 @@ impl App {
                             self.draft = draft;
                         }
                     }
+                    self.cancel_search();
                     self.chat = c;
                     self.in_project = None;
                     self.editing = None;
@@ -1399,9 +1406,7 @@ impl App {
                         self.proj_text = text_editor::Content::with_text(&p.instructions);
                     }
                 }
-                if s == Sheet::Search {
-                    self.found = ai::search(&self.home, &self.search);
-                }
+                self.cancel_search();
                 if s == Sheet::None {
                     self.notice = None;
                     if self.sheet == Sheet::None && self.voice.is_some() {
@@ -1414,12 +1419,28 @@ impl App {
                     self.side_open = false;
                 }
                 if self.sheet == Sheet::Search {
-                    return text_input::focus(text_input::Id::new("search"));
+                    return Task::batch([text_input::focus(text_input::Id::new("search")), self.begin_search()]);
                 }
             }
             Msg::SearchText(t) => {
                 self.search = t;
-                self.found = ai::search(&self.home, &self.search);
+                return self.begin_search();
+            }
+            Msg::SearchReady(generation) => {
+                if self.sheet != Sheet::Search || generation != self.search_generation { return Task::none(); }
+                let Some(cancel) = self.search_cancel.clone() else { return Task::none() };
+                let (home, query, chats) = (self.home.clone(), self.search.clone(), self.chats.clone());
+                let (tx, rx) = iced::futures::channel::oneshot::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(ai::search_list(&home, &query, chats, 60, &cancel));
+                });
+                return Task::perform(rx, move |result| Msg::SearchDone(generation, result.unwrap_or_default()));
+            }
+            Msg::SearchDone(generation, matches) => {
+                if generation == self.search_generation && self.sheet == Sheet::Search {
+                    self.search_cancel = None;
+                    self.found = matches;
+                }
             }
             Msg::PrefAbout(t) => {
                 let mut next = self.prefs.clone();
@@ -2964,13 +2985,37 @@ impl App {
             .into()
     }
 
+    fn cancel_search(&mut self) {
+        self.search_generation = self.search_generation.wrapping_add(1);
+        if let Some(cancel) = self.search_cancel.take() { cancel.store(true, Ordering::Relaxed); }
+    }
+
+    fn begin_search(&mut self) -> Task<Msg> {
+        self.cancel_search();
+        self.found.clear();
+        if self.search.trim().is_empty() {
+            self.found.extend(self.chats.iter().take(60).cloned().map(|info| (info, String::new())));
+            return Task::none();
+        }
+        self.search_cancel = Some(Arc::new(AtomicBool::new(false)));
+        let generation = self.search_generation;
+        let (tx, rx) = iced::futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let _ = tx.send(());
+        });
+        Task::perform(rx, move |_| Msg::SearchReady(generation))
+    }
+
     fn search_sheet(&self) -> Element<'_, Msg> {
         let mut c = column![heading("Search chats"), text_input("Type a word", &self.search).id(text_input::Id::new("search")).on_input(Msg::SearchText).padding(12).size(16).style(style::input)].spacing(12);
         let mut l = Column::new().spacing(2);
         for (info, snip) in self.found.iter().take(60) {
             l = l.push(button(column![text(info.title.clone()).size(14.5), text(snip.clone()).size(13).color(MUTED)].spacing(2)).width(Length::Fill).padding([8, 10]).style(side_style(false)).on_press(Msg::OpenChat(info.id.clone())));
         }
-        if self.found.is_empty() {
+        if self.search_cancel.is_some() {
+            l = l.push(text("Searching…").size(14).color(MUTED));
+        } else if self.found.is_empty() {
             l = l.push(text("No chats mention that.").size(14).color(MUTED));
         }
         c = c.push(l);
@@ -4045,6 +4090,22 @@ mod tests {
         assert!(!a.follow_reply);
         let _ = a.update(Msg::JumpLatest);
         assert!(a.follow_reply);
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn stale_search_cannot_replace_current_query() {
+        let mut a = app("search-generation");
+        a.sheet = Sheet::Search;
+        let _ = a.update(Msg::SearchText("first".into()));
+        let old = a.search_generation;
+        let cancel = a.search_cancel.clone().unwrap();
+        let _ = a.update(Msg::SearchText("second".into()));
+        assert!(cancel.load(Ordering::Relaxed));
+        let _ = a.update(Msg::SearchDone(old, vec![]));
+        assert!(a.search_cancel.is_some());
+        let _ = a.update(Msg::SearchText(String::new()));
+        assert!(a.search_cancel.is_none());
         let _ = std::fs::remove_dir_all(&a.home);
     }
 
