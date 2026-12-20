@@ -56,6 +56,7 @@ const TABS: [(Tab, &str, Icon); 7] = [
 pub enum Popup {
     None,
     Model,
+    ConfirmOnline,
     Effort,
     Tools,
 }
@@ -273,6 +274,7 @@ pub enum Msg {
     Exported(Result<Option<String>, String>),
     ProjectExported(Result<Option<String>, String>),
     PickModel(Pick),
+    ConfirmOnline(String, String),
     PickEffort(&'static str),
     Draft(text_editor::Action),
     EnterKey,
@@ -432,6 +434,7 @@ pub struct App {
     home: PathBuf,
     prefs: Prefs,
     models: Vec<Model>,
+    online_choice: Option<Pick>,
     loaded: bool,
     room: u64,
     run_room: u64,
@@ -525,6 +528,7 @@ impl App {
             home: h,
             prefs,
             models: Vec::new(),
+            online_choice: None,
             loaded: false,
             room: 0,
             run_room: 0,
@@ -682,7 +686,7 @@ impl App {
     }
 
     fn model(&self) -> Option<&Model> {
-        self.models.iter().find(|m| m.id == self.chat.model).or_else(|| self.models.first())
+        self.models.iter().find(|m| m.id == self.chat.model)
     }
 
     fn auto(&self) -> bool {
@@ -705,6 +709,8 @@ impl App {
     /// Leaving a chat: discard unsent attachment copies. For private chats,
     /// also remove the files that were used or made during the conversation.
     fn leave_chat(&mut self) {
+        self.online_choice = None;
+        self.popup = Popup::None;
         self.follow_reply = true;
         self.chat_offset = 0.0;
         let draft = std::mem::replace(&mut self.draft, text_editor::Content::new());
@@ -801,7 +807,7 @@ impl App {
             self.notice = Some(if self.prefs.offline || self.auto() {
                 "Choose a model on this computer in Settings › Models before sending.".into()
             } else {
-                "No model is ready. Check Settings › Models and try again.".into()
+                "Choose an available model at the top of this chat or open Settings › Models.".into()
             });
         }
         available
@@ -1051,7 +1057,7 @@ impl App {
                 self.loaded = true;
                 self.room = ai::model_room();
                 self.run_room = ai::run_room();
-                if self.chat.msgs.is_empty() || self.chat.model.is_empty() || (!self.auto() && !self.models.iter().any(|x| x.id == self.chat.model)) {
+                if self.chat.msgs.is_empty() && self.chat.model.is_empty() {
                     self.chat.model = self.new_chat_model();
                 }
             }
@@ -1134,11 +1140,28 @@ impl App {
                 }
             }
             Msg::PickModel(p) => {
+                if self.models.iter().any(|m| m.id == p.id && m.online) && !self.model().is_some_and(|m| m.online) {
+                    self.online_choice = Some(p);
+                    self.popup = Popup::ConfirmOnline;
+                    return Task::none();
+                }
                 self.popup = Popup::None;
                 self.chat.model = p.id;
                 if !self.chat.msgs.is_empty() {
                     self.save();
                 }
+            }
+            Msg::ConfirmOnline(chat, id) => {
+                if self.popup != Popup::ConfirmOnline || self.chat.id != chat || self.prefs.offline
+                    || !self.online_choice.as_ref().is_some_and(|p| p.id == id)
+                    || !self.models.iter().any(|m| m.id == id && m.online) {
+                    self.popup = Popup::None;
+                    return Task::none();
+                }
+                self.popup = Popup::None;
+                self.online_choice = None;
+                self.chat.model = id;
+                if !self.chat.msgs.is_empty() { self.save(); }
             }
             Msg::PickEffort(e) => {
                 self.popup = Popup::None;
@@ -2509,7 +2532,7 @@ impl App {
                 match self.model() {
                     Some(m) if m.online => (Icon::Globe, AMBER, m.label()),
                     Some(m) => (Icon::Box, soft(), m.label()),
-                    None => (Icon::Box, soft(), String::new()),
+                    None => (Icon::Box, soft(), "Choose model".into()),
                 }
             };
             let tag = container(ic(mark, 13.0, color)).width(24).height(24).center_x(24).center_y(24).style(tile(alpha(color, 0.14), 7.0));
@@ -2521,7 +2544,7 @@ impl App {
         r = r.push(Space::with_width(Length::Fill));
         // Online or not, at a glance.
         let online = !self.auto() && self.model().map(|m| m.online).unwrap_or(false);
-        let (words, color) = if online { ("Online", AMBER) } else { ("On this computer", GREEN) };
+        let (words, color) = if online { ("Online", AMBER) } else if !self.auto() && self.model().is_none() { ("No selection", MUTED) } else { ("On this computer", GREEN) };
         let dot = container(Space::new(8, 8)).style(tile(color, 4.0));
         if self.narrow() {
             r = r.push(container(dot).padding([5, 4]));
@@ -2638,6 +2661,14 @@ impl App {
                 c = c.push(button(text("Choose library books, folders and more\u{2026}").size(14).color(soft())).width(Length::Fill).padding([9, 10]).style(side_style(false)).on_press(Msg::OpenSettingsAt(Tab::Tools)));
                 360.0
             }
+            Popup::ConfirmOnline => {
+                if let Some(p) = &self.online_choice {
+                    c = c.push(heading("Switch to an online model?"))
+                        .push(text(format!("Sending a message to {} can share this conversation and attachments with Claude over the internet.", p.label)).size(14))
+                        .push(row![small_btn("Cancel", Msg::Popup(Popup::None)), small_btn("Use online model", Msg::ConfirmOnline(self.chat.id.clone(), p.id.clone()))].spacing(8)).spacing(12).padding(12);
+                }
+                380.0
+            }
             Popup::None => 0.0,
         };
         let panel = container(scrollable(c).height(Length::Shrink).style(style::scroll)).padding(6).max_height(if self.narrow() { 560.0 } else { 600.0 }).style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: EDGE, width: 1.0, radius: style::R_S.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
@@ -2647,7 +2678,7 @@ impl App {
         }
         let side = if self.side_open { 272.0 } else { 0.0 };
         let left = match self.popup {
-            Popup::Model => side + 12.0,
+            Popup::Model | Popup::ConfirmOnline => side + 12.0,
             Popup::Effort => side + 12.0 + 74.0 + self.model_name_len() as f32 * 8.6,
             _ => 0.0,
         };
@@ -4035,6 +4066,25 @@ mod tests {
         a.models = vec![Model { id: "m:7b".into(), name: "M".into(), size: "7B".into(), think: true, tools: true, bytes: 4 << 30, ..Default::default() }];
         a.chat.model = "m:7b".into();
         a
+    }
+
+    #[test]
+    fn missing_local_model_requires_explicit_online_confirmation() {
+        let mut a = app("online-choice");
+        a.prefs.offline = false;
+        a.chat.msgs.push(Turn { user: true, text: "local".into(), ..Default::default() });
+        a.prefs.default_model = "remote".into();
+        let _ = a.update(Msg::Loaded(vec![Model { id: "remote".into(), online: true, ..Default::default() }]));
+        assert!(!a.can_ask());
+        let pick = Pick { id: "remote".into(), label: "Claude".into() };
+        let _ = a.update(Msg::PickModel(pick.clone()));
+        assert!(!a.can_ask());
+        let _ = a.update(Msg::ConfirmOnline("other".into(), pick.id.clone()));
+        assert!(!a.can_ask());
+        let _ = a.update(Msg::PickModel(pick.clone()));
+        let _ = a.update(Msg::ConfirmOnline(a.chat.id.clone(), pick.id));
+        assert!(a.can_ask());
+        let _ = std::fs::remove_dir_all(&a.home);
     }
 
     #[test]
