@@ -296,6 +296,26 @@ pub fn search(home: &Path, query: &str) -> Vec<(ChatInfo, String)> {
     out
 }
 
+/// A backup must surface unreadable transcripts, even those missing from the sidebar.
+pub fn export_chats(home: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir(to)?;
+    let entries = match fs::read_dir(chats_dir(home)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    for entry in entries {
+        let path = entry?.path();
+        if !path.extension().is_some_and(|x| x == "json") { continue; }
+        let chat: Chat = serde_json::from_slice(&fs::read(&path)?)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {e}", path.display())))?;
+        let title = if chat.title.is_empty() { "Chat" } else { &chat.title };
+        let name = tools::safe_name(&format!("{title}.x"));
+        let file = tools::unique(&to.join(format!("{}.md", name.trim_end_matches(".x"))));
+        fs::write(file, chat_markdown(&chat))?;
+    }
+    Ok(())
+}
+
 /// A chat as Markdown, for Export.
 pub fn chat_markdown(c: &Chat) -> String {
     let mut s = format!("# {}\n\n", if c.title.is_empty() { "Chat" } else { &c.title });
