@@ -1303,12 +1303,17 @@ fn bordered(color: Color, width: f32, radius: f32) -> Border {
 }
 
 fn side_style(_: &Theme) -> container::Style {
-    // Open: no panel of its own, the window's glass shows through.
-    container::Style { background: None, text_color: Some(TEXT), ..Default::default() }
+    // Duskfall's desktop side bar: a little deeper than the page, no outline.
+    container::Style { background: Some(alpha(style::VOID, 0.28).into()), text_color: Some(TEXT), ..Default::default() }
 }
 
 fn edge_line(_: &Theme) -> container::Style {
     container::Style { background: Some(style::FAINT.into()), ..Default::default() }
+}
+
+/// Nothing between the side bar and the page: Duskfall has no outlines.
+fn no_line(_: &Theme) -> container::Style {
+    container::Style::default()
 }
 
 fn hero_style(_: &Theme) -> container::Style {
@@ -1326,21 +1331,21 @@ fn amber_card(_: &Theme) -> container::Style {
 
 
 fn pill_style(_: &Theme) -> container::Style {
-    // A status chip: tinted pill (teal = all good).
-    container::Style { background: Some(alpha(GREEN, 0.14).into()), text_color: Some(GREEN), border: bordered(alpha(GREEN, 0.40), 1.0, 999.0), ..Default::default() }
+    // A count on the side bar: accent gradient, ink.
+    container::Style { background: Some(style::aurora_plain()), text_color: Some(style::ink()), border: bordered(Color::TRANSPARENT, 0.0, 999.0), ..Default::default() }
 }
 
 fn nav_style(on: bool, narrow: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
         let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
-        // The current page sits on the glass highlight (as Skyglass's
-        // segmented switch), with a light rim; others are bare.
+        // The current page sits on a raised surface (Duskfall's desktop side
+        // bar); others are bare, a faint lift under the pointer.
         button::Style {
-            // Wide, the current page's highlight is fx::slider's, which slides.
-            background: if on && narrow { Some(style::RAISED.into()) } else if hot && !on { Some(style::breath(true).into()) } else { None },
+            // Wide, the current page's surface is fx::slider's, which travels.
+            background: if on && narrow { Some(style::CARD.into()) } else if hot && !on { Some(style::ice(0.05).into()) } else { None },
             text_color: if on { TEXT } else { TEXT2 },
-            border: bordered(if on && narrow { style::ice_edge(0.30) } else if narrow { EDGE } else { Color::TRANSPARENT }, 1.0, 999.0),
-            shadow: Shadow::default(),
+            border: bordered(Color::TRANSPARENT, 0.0, style::R_S),
+            shadow: if on && narrow { style::SHADOW_CONTACT } else { Shadow::default() },
         }
     }
 }
@@ -1348,9 +1353,9 @@ fn nav_style(on: bool, narrow: bool) -> impl Fn(&Theme, button::Status) -> butto
 fn tile_style(_: &Theme, s: button::Status) -> button::Style {
     let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: Some(if hot { style::breath(true).into() } else { style::card_glass() }),
+        background: Some(if hot { style::ice(0.06).into() } else { style::card_glass() }),
         text_color: TEXT,
-        border: bordered(if hot { style::ice_edge(0.36) } else { EDGE }, 1.0, style::R_S),
+        border: bordered(Color::TRANSPARENT, 0.0, style::R_S),
         shadow: style::SHADOW_CARD,
     }
 }
@@ -1375,17 +1380,21 @@ fn icon_tile<'a>(i: Icon, size: f32) -> Element<'a, Msg> {
     container(icon(i, size * 0.52, soft())).width(size).height(size).center_x(size).center_y(size).style(style::app_tile(style::ICON_TILE, size / 3.6)).into()
 }
 
-/// Kept for callers that named a tint: every icon square is the same glass now.
+/// A card's own line icon in its top right corner (Duskfall's cards: single
+/// colour, unfilled, no square behind it).
 fn tinted_tile<'a>(i: Icon, size: f32, _tint: Color) -> Element<'a, Msg> {
-    icon_tile(i, size)
+    icon(i, size, TEXT)
 }
 
-fn btn<'a>(label: impl Into<String>, msg: Option<Msg>) -> button::Button<'a, Msg> {
-    button(iced::widget::text(style::title_case(&label.into())).font(BOLD).size(14.5)).padding([12, 22]).style(btn_style).on_press_maybe(msg)
+/// The main button (`sk-btn-primary`): uppercase, tracked, with its soft
+/// glow, swelling slightly when pressed.
+fn btn<'a>(label: impl Into<String>, msg: Option<Msg>) -> Element<'a, Msg> {
+    crate::fx::glow(button(style::label(&label.into(), 13.5)).padding([12, 22]).height(44).style(btn_style).on_press_maybe(msg))
 }
 
-fn btn_q<'a>(label: impl Into<String>, msg: Option<Msg>) -> button::Button<'a, Msg> {
-    button(iced::widget::text(style::title_case(&label.into())).font(BOLD).size(14.5)).padding([12, 22]).style(btn_q_style).on_press_maybe(msg)
+/// A second action (`sk-btn-glass`).
+fn btn_q<'a>(label: impl Into<String>, msg: Option<Msg>) -> Element<'a, Msg> {
+    crate::fx::pop(button(style::label(&label.into(), 13.5)).padding([12, 20]).height(44).style(btn_q_style).on_press_maybe(msg))
 }
 
 fn small(s: impl Into<String>) -> SelText {
@@ -2629,20 +2638,17 @@ impl Welcome {
                 });
             }
             Msg::Palette(id) => {
-                // These apps change at once; the desktop follows its theme files.
-                style::set_palette(id);
-                crate::fx::spark();
+                // Duskfall back on the desktop; these apps always have it.
                 let ok = home()
                     .map(|h| {
                         discovery_core::zen::follow_palette(&h, id);
                         discovery_core::look::set_palette(&h, id).is_ok()
                     })
                     .unwrap_or(false);
-                let name = style::pal().name;
                 self.note = Some(if ok {
-                    (Page::Personal, format!("{name} is on. The desktop redraws in a moment; apps already open follow when reopened."), true)
+                    (Page::Personal, "Duskfall is on the desktop. It redraws in a moment; apps already open follow when reopened.".to_string(), true)
                 } else {
-                    (Page::Personal, format!("{name} is on here, but the desktop's colours could not be changed."), false)
+                    (Page::Personal, "The desktop's colours could not be changed.".to_string(), false)
                 });
             }
             Msg::Icons(theme) => {
@@ -2765,9 +2771,9 @@ impl Welcome {
         let pad = if self.narrow() { [20.0, 14.0] } else { [28.0, 36.0] };
         let pane = scrollable(container(pane).padding(pad).width(Length::Fill).max_width(1100)).height(Length::Fill).width(Length::Fill).style(style::scroll);
         let body: Element<'_, Msg> = if self.narrow() {
-            column![self.side_bar(), container(Space::new(Length::Fill, 1)).style(edge_line), pane].into()
+            column![self.side_bar(), container(Space::new(Length::Fill, 1)).style(no_line), pane].into()
         } else {
-            row![self.side_bar(), container(Space::new(1, Length::Fill)).style(edge_line), pane].into()
+            row![self.side_bar(), pane].into()
         };
         iced::widget::stack![crate::fx::backdrop(), container(body).width(Length::Fill).height(Length::Fill).style(style::clear)].into()
     }
@@ -2778,14 +2784,15 @@ impl Welcome {
         let nav_button = |p: Page, label: &'static str, i: Icon| {
             let on = self.page == p;
             let mut r = Row::new().spacing(12).align_y(Alignment::Center);
-            r = r.push(icon(i, 19.0, if on { soft() } else { TEXT2 })).push(text(style::title_case(label)).font(if on { BOLD } else { style::BODY }).size(if narrow { 14.0 } else { 15.0 }));
+            // Duskfall: sentence case, the current page's icon in mint.
+            r = r.push(icon(i, 20.0, if on { style::a1() } else { TEXT2 })).push(text(label).font(if on { style::MEDIUM } else { style::BODY }).size(if narrow { 14.0 } else { 15.0 }).color(if on { style::a1() } else { TEXT }));
             if p == Page::Updates && ready {
                 if !narrow {
                     r = r.push(iced::widget::horizontal_space());
                 }
                 r = r.push(container(text("1").font(BOLD).size(11.5)).padding([1, 8]).style(pill_style));
             }
-            let b = button(r).padding(if narrow { [8, 12] } else { [10, 12] }).style(nav_style(on, narrow)).on_press(Msg::Go(p));
+            let b = button(r).padding(if narrow { [8, 12] } else { [11, 14] }).style(nav_style(on, narrow)).on_press(Msg::Go(p));
             if narrow {
                 b
             } else {
@@ -2803,12 +2810,12 @@ impl Welcome {
                 .into();
         }
         let who = row![
-            iced::widget::image(gc_art::ICON.clone()).width(38).height(38),
-            column![text("Ground Control").font(DISPLAY).size(17), text(format!("Build {}", self.release.version)).size(12.5).color(MUTED)].spacing(1)
+            iced::widget::image(gc_art::ICON.clone()).width(36).height(36),
+            column![text("GROUND CONTROL").font(style::HEADLINE).size(14), text(format!("Build {}", self.release.version)).size(12.5).color(MUTED)].spacing(2)
         ]
         .spacing(10)
         .align_y(Alignment::Center);
-        let mut col = Column::new().spacing(2).push(container(who).padding(iced::Padding { top: 4.0, right: 8.0, bottom: 18.0, left: 8.0 }));
+        let mut col = Column::new().spacing(4).push(container(who).padding(iced::Padding { top: 6.0, right: 8.0, bottom: 22.0, left: 8.0 }));
         // The current page's highlight slides there (fx::slider); count the
         // column's children to say which it is.
         let (mut at, mut current) = (1, None);
@@ -2821,7 +2828,7 @@ impl Welcome {
                     }
                     col.push(nav_button(*p, label, *i))
                 }
-                None => col.push(container(container(Space::new(Length::Fill, 1)).style(edge_line)).padding([10, 8])),
+                None => col.push(container(Space::new(Length::Fill, 1)).padding([8, 8])),
             };
             at += 1;
         }
@@ -2829,11 +2836,12 @@ impl Welcome {
     }
 
     fn heading<'a>(&self, title: impl Into<String>, sub: impl Into<String>) -> Element<'a, Msg> {
-        // Skyglass: the screen headline in the aurora, title case.
+        // Duskfall: the page title in tracked capitals (`sk-h1`), the line
+        // under it muted.
         let sub: String = sub.into();
-        let mut c = Column::new().spacing(6).push(style::aurora_title(&style::title_case(&title.into()), if self.narrow() { 26.0 } else { 30.0 }));
+        let mut c = Column::new().spacing(8).push(style::aurora_title(&title.into(), if self.narrow() { 21.0 } else { 23.0 }));
         if !sub.is_empty() {
-            c = c.push(text(sub).size(15).color(MUTED));
+            c = c.push(text(sub).size(14.5).color(MUTED));
         }
         c.into()
     }
@@ -2849,10 +2857,13 @@ impl Welcome {
             _ => style::TILE_SLATE,
         };
         let b = button(
-            column![tinted_tile(i, if n { 32.0 } else { 40.0 }, tint), text(style::title_case(title)).font(BOLD).size(if n { 14.0 } else { 15.0 }), text(about).size(if n { 13.0 } else { 14.0 }).color(color)]
-                .spacing(8),
+            column![
+                row![text(title.to_uppercase()).font(style::CARD_HEAD).size(if n { 13.0 } else { 14.0 }).width(Length::Fill), tinted_tile(i, if n { 22.0 } else { 24.0 }, tint)].align_y(Alignment::Center),
+                text(about).size(if n { 13.5 } else { 14.5 }).color(color)
+            ]
+            .spacing(14),
         )
-        .padding(if n { 12 } else { 16 })
+        .padding(if n { 14 } else { 20 })
         .width(Length::Fill)
         // The same height for every tile in a row (a scrolling page cannot stretch them).
         .height(if n { 140 } else { 142 })
@@ -2903,8 +2914,8 @@ impl Welcome {
         // Skyglass: the day as a kicker, the greeting in the aurora, no more words.
         let today = util::fmt_time(util::now_unix(), "%A \u{00b7} %b %-d", true);
         let mut page = crate::fx::Rise::new(self.page as u64)
-            .spacing(16)
-            .push(column![style::kicker(&today, true), style::aurora_title(greeting(), if n { 26.0 } else { 30.0 })].spacing(6));
+            .spacing(26)
+            .push(column![style::kicker(&today, false), style::aurora_title(greeting(), if n { 21.0 } else { 23.0 })].spacing(8));
 
         if let Some(r) = self.rollback.as_ref().filter(|r| !r.answered) {
             let mut b = column![
@@ -2931,48 +2942,48 @@ impl Welcome {
 
         // The hero: the ring and how things are.
         let (mark, title, about) = match &self.report {
-            None => (Mark::Unknown, "Not Checked Yet".to_string(), "It checks by itself soon after the computer starts.".to_string()),
+            None => (Mark::Unknown, "Not checked yet".to_string(), "It checks by itself soon after the computer starts.".to_string()),
             Some(r) => {
                 // Skyglass: one short line; the checks that need a look are listed below.
                 let about = format!("Checked {}", ago(r.when));
                 match r.worst() {
-                    Level::Good => (Mark::Good, "All Good".to_string(), about),
-                    Level::Note => (Mark::Note, "All Good, With a Note".to_string(), about),
+                    Level::Good => (Mark::Good, "All good".to_string(), about),
+                    Level::Note => (Mark::Note, "All good, with a note".to_string(), about),
                     Level::Problem => {
                         let k = r.problems();
-                        (Mark::Problem, format!("{} Need{} a Look", style::title_case(&plural(k, "thing", "things")), if k == 1 { "s" } else { "" }), about)
+                        (Mark::Problem, format!("{} need{} a look", plural(k, "thing", "things"), if k == 1 { "s" } else { "" }), about)
                     }
                 }
             }
         };
-        let ring_size = if n { 76.0 } else { 140.0 };
+        // Duskfall: the status mark, one concise line and when, the action on the right.
+        let ring_size = if n { 64.0 } else { 96.0 };
         let ring = Canvas::new(HealthRing { mark }).width(ring_size).height(ring_size);
-        let hero_text = column![
-            style::kicker("This computer", true),
-            text(title).font(DISPLAY).size(if n { 19.0 } else { 24.0 }).color(TEXT),
-            text(about).size(14).color(MUTED),
-            row![btn_q(if self.checking { "Checking\u{2026}" } else { "Check again" }, (!self.checking).then_some(Msg::CheckAgain))].spacing(10).wrap(),
-        ]
-        .spacing(8);
-        let hero = row![ring, hero_text.width(Length::Fill)].spacing(if n { 14 } else { 26 }).align_y(if n { Alignment::Start } else { Alignment::Center });
-        page = page.push(crate::fx::lined(container(hero).padding(if n { [16, 16] } else { [22, 26] }).width(Length::Fill).style(hero_style), style::R_S));
+        let hero_text = column![style::kicker("This computer", true), text(title).font(DISPLAY).size(if n { 21.0 } else { 26.0 }).color(TEXT), text(about).size(14).color(MUTED)].spacing(6);
+        let check = btn_q(if self.checking { "Checking\u{2026}" } else { "Check again" }, (!self.checking).then_some(Msg::CheckAgain));
+        let hero: Element<'_, Msg> = if n {
+            column![row![ring, hero_text.width(Length::Fill)].spacing(14).align_y(Alignment::Center), check].spacing(14).into()
+        } else {
+            row![ring, hero_text.width(Length::Fill), check].spacing(26).align_y(Alignment::Center).into()
+        };
+        page = page.push(crate::fx::lined(container(hero).padding(if n { [18, 18] } else { [26, 26] }).width(Length::Fill).style(hero_style), style::R_S));
 
         // Up next: a prepared update, in the aurora edge, with the main button.
         if let Some(waiting) = &self.updates.waiting {
             let what = match self.updates.waiting_build.as_deref().filter(|b| discovery_core::release::newer(b, &self.release.version)) {
-                Some(b) => format!("Build {b} Is Ready"),
-                None => "An Update Is Ready".to_string(),
+                Some(b) => format!("Build {b} is ready"),
+                None => "An update is ready".to_string(),
             };
             let _ = waiting;
             let body = row![
                 icon_tile(Icon::Updates, 40.0),
-                column![style::kicker("Up next", true), text(what).font(DISPLAY).size(19).color(TEXT), text("Restart when it suits you.").size(14).color(MUTED)].spacing(4).width(Length::Fill),
+                column![style::kicker("Up next", true), text(what).font(DISPLAY).size(21).color(TEXT), text("Restart when it suits you.").size(14).color(MUTED)].spacing(4).width(Length::Fill),
                 btn("Restart", Some(Msg::UpdRestart)),
             ]
             .spacing(16)
             .align_y(Alignment::Center);
-            let inner = container(body).padding(if n { [14, 14] } else { [18, 20] }).width(Length::Fill).style(style::edge_inner(style::R_S));
-            page = page.push(container(inner).padding(1.5).width(Length::Fill).style(style::aurora_edge(style::R_S)));
+            let inner = container(body).padding(if n { [16, 16] } else { [22, 26] }).width(Length::Fill).style(style::edge_inner(style::R_S));
+            page = page.push(crate::fx::lined(inner, style::R_S));
         }
 
         // What needs a look, with its one-click fix.
@@ -3024,7 +3035,7 @@ impl Welcome {
         if let Some(b) = boxes {
             tiles.push(self.tile(Page::Boxes, Icon::Box, "Dev boxes", b.0, b.1));
         }
-        page = page.push(grid(tiles, self.cols(155.0).min(4), if n { 10.0 } else { 12.0 }));
+        page = page.push(grid(tiles, self.cols(250.0).min(4), if n { 14.0 } else { 26.0 }));
         if let Some(l) = self.setup_progress() {
             page = page.push(l);
         }
@@ -3758,29 +3769,27 @@ impl Welcome {
         if let Some(l) = self.status_line(Page::Personal) {
             page = page.push(l);
         }
-        // Moonglass's three palettes: the desktop, Ground Control and Local AI
-        // follow the one picked. Offer no others.
+        // Duskfall has one palette and no theme picker (5.120). The card says
+        // which look the desktop has, and puts Duskfall back on a desktop
+        // that has another (an earlier look put back with `discovery look`).
         {
-            let mut cards = Vec::new();
-            for p in style::PALETTES {
-                let in_use = style::pal().id == p.id;
-                let swatch = container(Space::new(Length::Fill, 40)).style(move |_: &Theme| container::Style {
-                    background: Some(Background::Gradient(iced::Gradient::Linear(
-                        iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, p.a1).add_stop(0.5, p.a2).add_stop(1.0, p.a3),
-                    ))),
-                    border: bordered(Color::TRANSPARENT, 0.0, 12.0),
-                    ..Default::default()
-                });
-                let tile = column![
-                    swatch,
-                    row![text(p.name).font(BOLD).size(15), text(if in_use { "In use" } else { "" }).size(12.5).color(GREEN)].spacing(8).align_y(Alignment::Center),
-                    small(p.about)
+            let on_desk = home().map(|h| discovery_core::look::is_duskfall(&h)).unwrap_or(true);
+            let swatch = container(Space::new(Length::Fill, 40)).style(|_: &Theme| container::Style { background: Some(style::aurora_plain()), border: bordered(Color::TRANSPARENT, 0.0, style::R_BTN), ..Default::default() });
+            let mut about = row![
+                column![
+                    row![text("Duskfall").font(BOLD).size(15), text(if on_desk { "In use" } else { "In these apps" }).size(12.5).color(if on_desk { GREEN } else { MUTED })].spacing(8).align_y(Alignment::Center),
+                    small("Soft raised surfaces, quiet motion and one sweep of colour, on the desktop and in these apps.")
                 ]
-                .spacing(10);
-                let b = button(tile).padding(14).width(Length::Fill).style(style::row_card(in_use)).on_press(Msg::Palette(p.id));
-                cards.push(crate::fx::lined(b, style::R_S));
+                .spacing(4)
+                .width(Length::Fill)
+            ]
+            .spacing(14)
+            .align_y(Alignment::Center);
+            if !on_desk {
+                about = about.push(btn_q("Use on the desktop", Some(Msg::Palette("duskfall"))));
             }
-            page = page.push(section("Palette", column![small("The colours of the Moonglass look, on the desktop and in these apps. Selenite is the default."), grid(cards, self.cols(220.0).clamp(1, 3), 10.0)].spacing(10)));
+            let body = column![swatch, about].spacing(14);
+            page = page.push(section("Look", crate::fx::lined(container(body).padding([18, 20]).width(Length::Fill).style(card_style), style::R_S)));
         }
         if !s.designs.is_empty() {
             let mut picks = Vec::new();
@@ -4737,7 +4746,7 @@ impl Welcome {
         let skip = button(text(if last { "" } else { "Skip the tour" }).size(14.5).color(MUTED)).padding([10, 12]).style(style::link).on_press_maybe((!last).then_some(Msg::TourEnd));
         let pad = if n { 18.0 } else if big { 64.0 } else { 40.0 };
         let nav: Element<'_, Msg> = if n {
-            column![container(dots).center_x(Length::Fill), row![back.width(Length::Fill), next.width(Length::Fill)].spacing(8), container(skip).center_x(Length::Fill)].spacing(8).into()
+            column![container(dots).center_x(Length::Fill), row![container(back).center_x(Length::Fill), container(next).center_x(Length::Fill)].spacing(8), container(skip).center_x(Length::Fill)].spacing(8).into()
         } else {
             row![dots, iced::widget::horizontal_space(), skip, back, next].spacing(10).align_y(Alignment::Center).into()
         };
@@ -4773,13 +4782,15 @@ pub fn run(first: bool, page: Option<String>) -> iced::Result {
     iced::application("Ground Control", Welcome::update, Welcome::view)
         .subscription(Welcome::subscription)
         .theme(|_| style::theme())
-        .font(crate::textimg::BAI)
-        .font(crate::textimg::BAI_MEDIUM)
-        .font(crate::textimg::BAI_SEMIBOLD)
-        .font(crate::textimg::SYMBOLS)
-        .font(crate::textimg::SYMBOLS_BOLD)
-        .font(crate::textimg::SPACE_GROTESK_MEDIUM)
-        .font(crate::textimg::SPACE_GROTESK_LIGHT)
+        .font(crate::textimg::FONTS[0])
+        .font(crate::textimg::FONTS[1])
+        .font(crate::textimg::FONTS[2])
+        .font(crate::textimg::FONTS[3])
+        .font(crate::textimg::FONTS[4])
+        .font(crate::textimg::FONTS[5])
+        .font(crate::textimg::FONTS[6])
+        .font(crate::textimg::FONTS[7])
+        .font(crate::textimg::FONTS[8])
         .default_font(style::BODY)
         .antialiasing(true)
         .exit_on_close_request(false)

@@ -304,10 +304,10 @@ impl App {
         .spacing(16);
         col = col.push(
             row![
-                button(text("Try again").font(BOLD).size(15)).padding([12, 24]).style(style::primary).on_press(Msg::Rescan),
-                button(text("Copy the log").font(BOLD).size(15)).padding([12, 24]).style(style::plain).on_press(Msg::CopyLog),
-                button(text("Save the log").font(BOLD).size(15)).padding([12, 24]).style(style::plain).on_press(Msg::SaveLog),
-                button(text("Close").font(BOLD).size(15)).padding([12, 24]).style(style::plain).on_press(Msg::Leave)
+                button(style::label("Try again", 14.5)).padding([12, 24]).height(48).style(style::primary).on_press(Msg::Rescan),
+                button(style::label("Copy the log", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::CopyLog),
+                button(style::label("Save the log", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::SaveLog),
+                button(style::label("Close", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::Leave)
             ]
             .spacing(12)
             .wrap(),
@@ -324,7 +324,7 @@ impl App {
     pub(super) fn repair_step(&self) -> Element<'_, Msg> {
         let r = &self.rep;
         let mut col = column![h1("Repair this computer"), lede("For a computer that already has DiscoveryOS on it and won't start, or to get files off it. Nothing is erased here.")].spacing(16);
-        let back = button(text("Back to the start").font(BOLD).size(15)).padding([12, 24]).style(style::plain).on_press(Msg::RepClose);
+        let back = button(style::label("Back to the start", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::RepClose);
         if !r.error.is_empty() {
             col = col.push(container(text(&r.error).size(14.5)).padding(12).width(Length::Fill).style(style::warn));
         }
@@ -338,7 +338,7 @@ impl App {
             }
             if r.found.is_empty() {
                 col = col.push(container(text("No DiscoveryOS installation was found on this computer's drives.").size(14.5)).padding(12).width(Length::Fill).style(style::warn));
-                return col.push(row![button(text("Open Disks").font(BOLD).size(15)).padding([12, 24]).style(style::plain).on_press(Msg::OpenDisks), back].spacing(12)).into();
+                return col.push(row![button(style::label("Open Disks", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::OpenDisks), back].spacing(12)).into();
             }
             let mut list = Column::new().spacing(8);
             for (i, f) in r.found.iter().enumerate() {
@@ -349,7 +349,7 @@ impl App {
             }
             col = col.push(list);
             let locked = r.found.get(r.pick).map(|f| f.locked).unwrap_or(false);
-            let mut go = button(text(if locked { "Unlock" } else { "Open" }).font(BOLD).size(15)).padding([12, 24]).style(style::primary);
+            let mut go = button(style::label(if locked { "Unlock" } else { "Open" }, 14.5)).padding([12, 24]).height(48).style(style::primary);
             if !r.busy && (!locked || !r.pw.is_empty()) {
                 go = go.on_press(Msg::RepOpen);
             }
@@ -401,7 +401,7 @@ impl App {
         col = col.push(card("Rescue your files", "Opens your home folders in the file manager, read-only, so you can copy them to a USB drive.", act("Open my files", Msg::RepFiles)));
         col = col.push(card("Disks", "Look at the drives and their health.", act("Open Disks", Msg::OpenDisks)));
         col = col.push(card("Terminal", "For experienced users: a terminal inside the installed system.", act("Open a terminal", Msg::RepTerminal)));
-        col.push(row![button(text("Lock it again and go back").font(BOLD).size(15)).padding([12, 24]).style(style::primary).on_press(Msg::RepClose)].spacing(12)).into()
+        col.push(row![button(style::label("Lock it again and go back", 14.5)).padding([12, 24]).height(48).style(style::primary).on_press(Msg::RepClose)].spacing(12)).into()
     }
 
     /// The last lines of the detailed log, for "Show details".

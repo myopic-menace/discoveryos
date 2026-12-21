@@ -30,7 +30,7 @@ pref("browser.download.useDownloadDir", false); // ask where to save every downl
 // Extensions button (build 5.57): keep the puzzle-piece button in the toolbar,
 // so an add-on can always be pinned from its menu.
 pref("extensions.unifiedExtensions.button.always_visible", true);
-// The Moonglass look (build 5.115): Zen's accent is the desktop's, Selenite's
+// The Duskfall look (build 5.120): Zen's accent is the desktop's, Duskfall's
 // periwinkle (Skyglass's blue in 5.114, Northlight's teal from 5.101 to 5.113).
 // Another palette picked with 'discovery look' moves it there too.
 pref("zen.theme.accent-color", "#b4c0ff");

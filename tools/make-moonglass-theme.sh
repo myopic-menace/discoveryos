@@ -1,11 +1,13 @@
 #!/bin/bash
-# Builds the Moonglass COSMIC theme (5.115) in its three palettes, Selenite
-# (the default), Moonstone and Holo, from the Selenite builder files in
-# iso/airootfs/etc/skel/.config/cosmic/com.system76.CosmicTheme.Dark.Builder/v2:
-# for each palette the computed theme, the copy that `discovery look` gives
+# Builds the Moonglass COSMIC theme (5.115) in its three palettes, Selenite,
+# Moonstone and Holo, from the Selenite builder files in
+# iso/airootfs/usr/share/discovery/look/selenite: for each palette the
+# computed theme, the copy that `discovery look` gives
 # (usr/share/discovery/look/<palette>) with the panel, terminal and GTK
 # colours, and data/theme/Moonglass-<Palette>.ron for COSMIC Settings'
-# import. New accounts get Selenite (/etc/skel).
+# import. Since 5.120 Moonglass is an earlier look (`discovery look
+# selenite|moonstone|holo`); new accounts get Duskfall
+# (tools/make-duskfall-theme.sh), so this script leaves /etc/skel alone.
 # Needs Rust and network access to GitHub (libcosmic). Run from anywhere.
 #
 # The Skyglass (5.114), Northlight (5.101 to 5.113) and Frostline (5.96 to
@@ -18,9 +20,11 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 SKEL="$HERE/iso/airootfs/etc/skel/.config/cosmic"
 LOOKS="$HERE/iso/airootfs/usr/share/discovery/look"
 GEN="${TMPDIR:-/tmp}/cosmic-theme-gen"
+BASE="$(mktemp -d)"
+cp -r "$LOOKS/selenite/." "$BASE/"
 cargo build --release --quiet --manifest-path "$HERE/tools/cosmic-theme-gen/Cargo.toml" --target-dir "$GEN"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "$work" "$BASE"' EXIT
 
 # id Name sky-top container secondary neutral-tint text-tint accent(a2) window-edge(a3) a1 soft extra-accent
 PALETTES=(
@@ -37,7 +41,7 @@ for row in "${PALETTES[@]}"; do
     read -r id name sky box box2 tint text a2 a3 a1 soft extra <<<"$row"
     b="$work/$id/cosmic/com.system76.CosmicTheme.Dark.Builder/v2"
     mkdir -p "$b"
-    cp -r "$SKEL/com.system76.CosmicTheme.Dark.Builder/v2/." "$b/"
+    cp -r "$BASE/com.system76.CosmicTheme.Dark.Builder/v2/." "$b/"
     some "$sky" >"$b/bg_color"
     some "$box" >"$b/primary_container_bg"
     some "$box2" >"$b/secondary_container_bg"
@@ -63,7 +67,7 @@ for row in "${PALETTES[@]}"; do
     XDG_CONFIG_HOME="$work/$id" "$GEN/release/cosmic-theme-gen" "$HERE/data/theme/Moonglass-$name.ron"
     t="$work/$id/cosmic/com.system76.CosmicTheme.Dark/v2"
     # The icon theme is DiscoveryOS's own setting, not the builder's.
-    cp "$SKEL/com.system76.CosmicTheme.Dark/v2/icon_theme" "$t/icon_theme"
+    cp "$BASE/com.system76.CosmicTheme.Dark/v2/icon_theme" "$t/icon_theme"
 
     share="$LOOKS/$id"
     rm -rf "$share"
@@ -71,7 +75,7 @@ for row in "${PALETTES[@]}"; do
     cp -r "$t" "$share/com.system76.CosmicTheme.Dark/"
     cp -r "$b" "$share/com.system76.CosmicTheme.Dark.Builder/"
     for k in anchor_gap margin border_radius_override border_width opacity expand_to_edges; do
-        cp "$SKEL/com.system76.CosmicPanel.Panel/v1/$k" "$share/com.system76.CosmicPanel.Panel/v1/"
+        cp "$BASE/com.system76.CosmicPanel.Panel/v1/$k" "$share/com.system76.CosmicPanel.Panel/v1/"
     done
 
     # COSMIC Terminal: the palette's colours, named Moonglass in each.
@@ -185,12 +189,5 @@ EOF
     mkdir -p "$share/config/gtk-4.0"
     cp "$css" "$share/config/gtk-4.0/gtk.css"
 
-    if [ "$id" = selenite ]; then
-        # New accounts: Selenite.
-        cp -r "$b/." "$SKEL/com.system76.CosmicTheme.Dark.Builder/v2/"
-        rm -rf "$SKEL/com.system76.CosmicTheme.Dark/v2"
-        cp -r "$t" "$SKEL/com.system76.CosmicTheme.Dark/"
-        cp "$term/color_schemes_dark" "$term/syntax_theme_dark" "$HERE/iso/airootfs/etc/skel/.config/cosmic/com.system76.CosmicTerm/v1/"
-    fi
 done
 echo "Moonglass theme rebuilt: Selenite, Moonstone, Holo."

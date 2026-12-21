@@ -3,7 +3,7 @@
 //! approved demo (mockups/ground-control/ground-control-demo.html), which was
 //! drawn as SVG on an 800 x 360 stage; the same coordinates are used here.
 
-use crate::style::{alpha, AMBER, soft, GREEN, ICE, a2, RED, TEAL, a3};
+use crate::style::{alpha, AMBER, soft, GREEN, a2, RED, TEAL, a3};
 use crate::svgpath::{self, path};
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
@@ -354,45 +354,40 @@ pub struct HealthRing {
 }
 
 impl<M> canvas::Program<M> for HealthRing {
-    type State = ();
-    fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
-        let t = if fx::calm() { 0.0 } else { fx::motion_clock() };
-        if fx::moving() {
-            // 26 a second along the ring at full size: 20 frames keep it smooth.
-            fx::frame_in(0.05);
-        }
-        let mut f = Frame::new(renderer, bounds.size());
-        let s = bounds.width.min(bounds.height) / 140.0;
-        f.translate(Vector::new((bounds.width - 140.0 * s) / 2.0, (bounds.height - 140.0 * s) / 2.0));
-        f.scale(s);
-        let c = Point::new(70.0, 70.0);
-        let r = 58.0;
-        // The moon (13 wide, a little wider than the line) sits in the gap with
-        // clear space on both sides: the round line ends reach 3.5 into the
-        // gap, so the gap is moon + 2 x 6 clearance + 2 x 3.5 for the ends.
-        let gap = (13.0 + 12.0 + 7.0) / r;
-        let turn = -PI / 2.0 + phase(t, 14.0) * TAU;
-        // Skyglass (5.114): the aurora, mint into blue into violet, as one
-        // clean arc, thinner than Northlight's (7, was 10). No track: the
-        // moon's orbit keeps its open gap.
-        let ring = Path::new(|b| b.arc(canvas::path::Arc { center: c, radius: r, start_angle: (turn + gap / 2.0).into(), end_angle: (turn + TAU - gap / 2.0).into() }));
-        f.stroke(&ring, Stroke { style: Style::Gradient(aurora(Point::new(14.0, 126.0), Point::new(126.0, 14.0), 1.0).into()), width: 7.0, line_cap: LineCap::Round, ..Stroke::default() });
-        let moon = Point::new(c.x + r * turn.cos(), c.y + r * turn.sin());
-        f.fill(&Path::circle(moon, 11.0), alpha(a2(), 0.28));
-        f.fill(&Path::circle(moon, 6.5), ICE);
-        match self.mark {
-            Mark::Good => f.stroke(&path("M55 71l10 10 21-23"), stroke(ICE, 6.0)),
-            Mark::Note => {
-                f.stroke(&path("M70 48v26"), stroke(AMBER, 8.0));
-                f.fill(&Path::circle(Point::new(70.0, 90.0), 5.0), AMBER);
+    type State = Kept;
+    /// Duskfall (5.120): a still mark, as the standard's Ground Control
+    /// example. All good: a disc in the accent gradient with an ink tick. A
+    /// note, a problem or not checked yet: the faint ring track with the
+    /// status sign in its colour (a shape and words beside it, never colour
+    /// alone). Nothing turns or rides round it: no perpetual motion.
+    fn draw(&self, kept: &Kept, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
+        let key = fx::key_of(self.mark as u8);
+        vec![kept.draw(renderer, bounds.size(), key, |f| {
+            let s = bounds.width.min(bounds.height) / 140.0;
+            f.translate(Vector::new((bounds.width - 140.0 * s) / 2.0, (bounds.height - 140.0 * s) / 2.0));
+            f.scale(s);
+            let c = Point::new(70.0, 70.0);
+            match self.mark {
+                Mark::Good => {
+                    f.fill(&Path::circle(c, 64.0), aurora(Point::new(6.0, 70.0), Point::new(134.0, 70.0), 1.0));
+                    f.stroke(&path("M50 71l13 13 28-29"), stroke(crate::style::ink(), 7.0));
+                }
+                other => {
+                    f.stroke(&Path::circle(c, 60.0), stroke(crate::style::TRACK, 7.0));
+                    match other {
+                        Mark::Note => {
+                            f.stroke(&path("M70 44v30"), stroke(AMBER, 8.0));
+                            f.fill(&Path::circle(Point::new(70.0, 93.0), 5.0), AMBER);
+                        }
+                        Mark::Problem => {
+                            f.stroke(&path("M70 44v30"), stroke(RED, 8.0));
+                            f.fill(&Path::circle(Point::new(70.0, 93.0), 5.0), RED);
+                        }
+                        _ => f.stroke(&path("M58 58a12 12 0 1 1 17 11c-3.5 1.8-5 3.6-5 8M70 92v1"), stroke(a2(), 7.5)),
+                    }
+                }
             }
-            Mark::Problem => {
-                f.stroke(&path("M70 48v26"), stroke(RED, 8.0));
-                f.fill(&Path::circle(Point::new(70.0, 90.0), 5.0), RED);
-            }
-            Mark::Unknown => f.stroke(&path("M60 60a10 10 0 1 1 14 9c-3 1.5-4 3-4 7M70 88v1"), stroke(a2(), 7.0)),
-        }
-        vec![f.into_geometry()]
+        })]
     }
 }
 

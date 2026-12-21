@@ -1392,13 +1392,13 @@ impl App {
             (a, 0) => format!("Add {a} app{}", if a == 1 { "" } else { "s" }),
             _ => format!("Add {n} item{}", if n == 1 { "" } else { "s" }),
         };
-        let mut add = button(text(words).font(BOLD).size(15)).padding([12, 24]).style(style::primary);
+        let mut add = button(style::label(&words, 14.5)).padding([12, 24]).height(48).style(style::primary);
         if n > 0 && !self.apps_busy {
             add = add.on_press(Msg::AddApps);
         }
         let note = if self.apps_busy { "Asking for your password\u{2026}".to_string() } else { self.apps_note.clone() };
         let foot = row![
-            button(text("Close").font(BOLD).size(15)).padding([12, 24]).style(style::plain).on_press(Msg::Leave),
+            button(style::label("Close", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::Leave),
             horizontal_space(),
             text(note).size(14).color(MUTED),
             add
@@ -1472,9 +1472,8 @@ impl App {
                 Step::Review => self.install_button(),
                 _ => ("Continue", false),
             };
-            let mut next = button(text(label).font(BOLD).size(15)).padding([12, 24]);
-            next = if red { next.style(style::danger) } else { next.style(style::primary) };
-            next = next.on_press(Msg::Next);
+            let next = button(style::label(label, 14.5)).padding([12, 26]).height(48).style(if red { style::danger } else { style::primary }).on_press(Msg::Next);
+            let next: Element<'_, Msg> = if red { crate::fx::pop(next) } else { crate::fx::glow(next) };
             // The picks summary sits further down the Apps page, so keep a count in view.
             let note = if self.step == Step::Apps {
                 let n = self.picked().len();
@@ -1482,15 +1481,15 @@ impl App {
             } else {
                 String::new()
             };
-            let back = button(text("Back").font(BOLD).size(15)).padding([12, 24]).style(style::plain).on_press(Msg::Back);
+            let back = crate::fx::pop(button(style::label("Back", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::Back));
             layout = layout.push(
                 container(row![back, horizontal_space(), text(note).size(14).color(MUTED), next].spacing(16).align_y(Alignment::Center))
                     .padding(iced::Padding { top: 12.0, right: pad, bottom: 22.0, left: pad }),
             );
         }
         if side {
-            let line = container(Space::new(1, Length::Fill)).style(|_: &iced::Theme| container::Style { background: Some(style::FAINT.into()), ..Default::default() });
-            return iced::widget::stack![crate::fx::backdrop(), container(row![self.side_steps(), line, layout]).width(Length::Fill).height(Length::Fill).style(style::clear)].into();
+            // Duskfall: no outline between the steps and the page.
+            return iced::widget::stack![crate::fx::backdrop(), container(row![self.side_steps(), layout]).width(Length::Fill).height(Length::Fill).style(style::clear)].into();
         }
         iced::widget::stack![crate::fx::backdrop(), container(layout).width(Length::Fill).height(Length::Fill).style(style::clear)].into()
     }
@@ -1525,19 +1524,21 @@ impl App {
                     })
                     .into()
             };
-            let label = text(style::title_case(name)).font(if cur { BOLD } else { BODY }).size(14.5).color(if cur || done { TEXT } else { MUTED });
+            // Duskfall: sentence case; the current step on a raised surface in accent 1.
+            let label = text(*name).font(if cur { style::MEDIUM } else { BODY }).size(14.5).color(if cur { style::a1() } else if done { TEXT } else { MUTED });
             col = col.push(
                 container(row![mark, label].spacing(12).align_y(Alignment::Center))
                     .padding([10, 12])
                     .width(Length::Fill)
                     .style(move |_: &iced::Theme| container::Style {
-                        background: if cur { Some(style::RAISED.into()) } else { None },
-                        border: iced::Border { color: if cur { style::ice_edge(0.30) } else { iced::Color::TRANSPARENT }, width: 1.0, radius: 999.0.into() },
+                        background: if cur { Some(style::CARD.into()) } else { None },
+                        border: iced::Border { color: iced::Color::TRANSPARENT, width: 0.0, radius: style::R_S.into() },
+                        shadow: if cur { style::SHADOW_CONTACT } else { iced::Shadow::default() },
                         ..Default::default()
                     }),
             );
         }
-        container(col).padding([18, 14]).width(214).height(Length::Fill).into()
+        container(col).padding([18, 14]).width(214).height(Length::Fill).style(|_: &iced::Theme| container::Style { background: Some(style::alpha(style::VOID, 0.28).into()), ..Default::default() }).into()
     }
 
     fn pair<'a>(&self, a: Element<'a, Msg>, b: Element<'a, Msg>) -> Element<'a, Msg> {
@@ -2269,8 +2270,8 @@ impl App {
             lede(format!("Restart, and pull out the USB stick when the screen goes dark. {unlock}")),
             lede("The first time the computer is online, your browser and the apps you picked download in the background."),
             row![
-                button(text("Restart now").font(BOLD).size(15)).padding([12, 24]).style(style::primary).on_press(Msg::Restart),
-                button(text("Keep exploring").font(BOLD).size(15)).padding([12, 24]).style(style::plain).on_press(Msg::Leave)
+                button(style::label("Restart now", 14.5)).padding([12, 24]).height(48).style(style::primary).on_press(Msg::Restart),
+                button(style::label("Keep exploring", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::Leave)
             ]
             .spacing(12),
         ]
@@ -2350,9 +2351,9 @@ fn size_text(mb: u32) -> String {
     }
 }
 
-/// The screen headline: title case, in the aurora (Skyglass).
+/// The page title (Duskfall `sk-h1`): tracked capitals, 23.
 fn h1<'a>(s: &'a str) -> Element<'a, Msg> {
-    style::aurora_title(&style::title_case(s), 30.0)
+    style::aurora_title(s, 23.0)
 }
 
 fn lede<'a>(s: impl text::IntoFragment<'a>) -> Element<'a, Msg> {

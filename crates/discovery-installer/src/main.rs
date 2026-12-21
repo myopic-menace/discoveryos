@@ -39,7 +39,6 @@ fn main() -> ExitCode {
         args.insert(0, "--local-ai".into());
     }
     // Moonglass's palette, as the person's desktop has it (5.115).
-    style::load_palette();
     // Whether to move asks gsettings (a separate program): a window asks
     // now, while it opens, not in its first frame.
     if !matches!(args.first().map(String::as_str), Some("--backend" | "--repair" | "--probe-disk" | "--label" | "--keyboard-labels" | "--help" | "-h")) {
@@ -173,13 +172,15 @@ fn gui(apps_only: bool) -> iced::Result {
     iced::application(if apps_only { "Change your apps" } else { "Install DiscoveryOS" }, ui::App::update, ui::App::view)
         .subscription(ui::App::subscription)
         .theme(|_| style::theme())
-        .font(textimg::BAI)
-        .font(textimg::BAI_MEDIUM)
-        .font(textimg::BAI_SEMIBOLD)
-        .font(textimg::SYMBOLS)
-        .font(textimg::SYMBOLS_BOLD)
-        .font(textimg::SPACE_GROTESK_MEDIUM)
-        .font(textimg::SPACE_GROTESK_LIGHT)
+        .font(textimg::FONTS[0])
+        .font(textimg::FONTS[1])
+        .font(textimg::FONTS[2])
+        .font(textimg::FONTS[3])
+        .font(textimg::FONTS[4])
+        .font(textimg::FONTS[5])
+        .font(textimg::FONTS[6])
+        .font(textimg::FONTS[7])
+        .font(textimg::FONTS[8])
         .default_font(style::BODY)
         .antialiasing(true)
         .exit_on_close_request(false)

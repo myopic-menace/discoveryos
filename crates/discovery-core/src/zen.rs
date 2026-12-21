@@ -195,8 +195,9 @@ pub fn apply_defaults(home: &Path, defaults_js: &Path) -> usize {
 /// periwinkle (5.115), the palette's second colour.
 pub const ACCENTS: [&str; 3] = ["#8de3d4", "#6fa8ff", "#b4c0ff"];
 
-/// Moonglass's palettes' accents for Zen: Selenite, Moonstone, Holo.
-pub const PALETTE_ACCENTS: [(&str, &str); 3] = [("selenite", "#b4c0ff"), ("moonstone", "#a9c4ff"), ("holo", "#c3b5ff")];
+/// The looks' accents for Zen: Duskfall (5.120, the same periwinkle as
+/// Selenite), then Moonglass's palettes, Selenite, Moonstone, Holo.
+pub const PALETTE_ACCENTS: [(&str, &str); 4] = [("duskfall", "#b4c0ff"), ("selenite", "#b4c0ff"), ("moonstone", "#a9c4ff"), ("holo", "#c3b5ff")];
 
 /// Moves Zen's accent colour to the current look's in every profile where it
 /// is still exactly an earlier look's (set by `apply_defaults`), leaving a
@@ -206,8 +207,8 @@ pub fn follow_look_accent(home: &Path) -> bool {
     follow_accent(home, ACCENTS[ACCENTS.len() - 1])
 }
 
-/// Gives Zen the accent of a Moonglass palette (`selenite`, `moonstone` or
-/// `holo`) wherever its accent is still one DiscoveryOS set. False while Zen
+/// Gives Zen the accent of a look (`duskfall`, or a Moonglass palette:
+/// `selenite`, `moonstone` or `holo`) wherever its accent is still one DiscoveryOS set. False while Zen
 /// has a profile open (it then keeps its colour until the next time).
 pub fn follow_palette(home: &Path, palette: &str) -> bool {
     match PALETTE_ACCENTS.iter().find(|p| p.0 == palette) {
