@@ -61,8 +61,10 @@ one is missing, add it there, never as a local colour.
 8. **Motion.** One curve, `cubic-bezier(.45,.05,.25,1)`. A page's blocks
    rise 24 px into place over 0.9 s, 0.065 s apart, at most 0.325 s late
    (`fx::Rise`). The side bar highlight travels in 0.48 s. A pressed main
-   button swells to 1.045 over 0.16 s and settles (`fx::pop`). Nothing
-   else moves: no shimmer, flash, ripple or anything that runs by itself.
+   button swells to 1.045 over 0.16 s and settles (`fx::pop`). One thing
+   moves by itself, Ev's pick over the standard: the moon riding round Home's
+   ring in its open gap, one turn every 14 s (`gc_art::HealthRing`), only
+   while the window has the focus. Nothing else: no shimmer, flash or ripple.
    A page is never rebuilt to animate, and still drawings keep their shapes
    (`fx::Kept`).
 9. **Reduced motion.** When animations are off (COSMIC/GNOME

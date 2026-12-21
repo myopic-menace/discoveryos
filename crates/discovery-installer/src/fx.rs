@@ -70,6 +70,22 @@ fn ms() -> u64 {
     epoch().elapsed().as_millis() as u64
 }
 
+/// The one continuous motion Ev kept (5.120): the moon on Home's ring. It
+/// runs only while the window has the focus, and never with reduced motion.
+pub fn moving() -> bool {
+    !calm() && focused()
+}
+
+/// Seconds of motion: the clock with the time spent in the background left
+/// out, so the moon carries on from where it stopped instead of jumping.
+pub fn motion_clock() -> f32 {
+    let now = match AWAY_SINCE.load(Ordering::Relaxed) {
+        u64::MAX => ms(),
+        since => since,
+    };
+    now.saturating_sub(AWAY_MS.load(Ordering::Relaxed)) as f32 / 1000.0
+}
+
 /// Milliseconds spent without the focus, and when the current spell began.
 static AWAY_MS: AtomicU64 = AtomicU64::new(0);
 static AWAY_SINCE: AtomicU64 = AtomicU64::new(u64::MAX);
