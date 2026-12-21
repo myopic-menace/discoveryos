@@ -1,22 +1,15 @@
-//! Moonglass motion and the things iced has no widget for (5.115): the night
-//! sky behind every window (glow, stars, orbits with their moons, a comet
-//! every few seconds), the inner line inside each card, new content rising
-//! in, and the three effects: shimmer across palette fills, a spark when a
-//! choice is made, and glare gliding across glass.
+//! Duskfall motion and the things iced has no widget for (5.120): the dusk
+//! fade behind every window, the raised surface's light and shading
+//! (`lined`), Glide (new content rising in, the side bar's marker travelling,
+//! a pressed control swelling slightly) and the main button's soft glow.
 //!
-//! Keeping slow computers fast: the sky's still parts are drawn into one
-//! picture per window size (away from the window, while it is resized);
-//! what moves is a few dots and lines. Nothing is rebuilt to move it: the
-//! window is only redrawn, and only as often as what is on screen needs
-//! (5.118): 10 frames a second for the twinkle, 20 while a moon (or Home's
-//! ring) is in view, 30 while a comet crosses or a shimmer or glare passes,
-//! and none at all without the focus. Effects run on a clock that stops while the
-//! window is in the background, so nothing jumps when it comes back. Rising
-//! in and the spark are short.
-//! Everything stops, and appears in place, when the computer asks for less
-//! motion (`still`): GNOME's "animations" setting off, `discovery animations
-//! off`, or DISCOVERY_ANIMATIONS=off. On computers with two cores or fewer
-//! the continuous effects rest too (`calm`).
+//! Duskfall's background is quiet: no stars, moving glows or anything that
+//! keeps moving, so a window with nothing changing on it is not redrawn at
+//! all. The fade is drawn into one dithered picture per window size (away
+//! from the window, while it is resized). Movement is short and runs on the
+//! standard's curve. Everything appears in place, at once, when the computer
+//! asks for less motion (`still`): GNOME's "animations" setting off,
+//! `discovery animations off`, or DISCOVERY_ANIMATIONS=off.
 
 use crate::style;
 use iced::advanced::graphics::geometry::Renderer as _;
@@ -25,7 +18,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{mouse, overlay, renderer, Clipboard, Shell, Widget};
 use iced::event::{self, Event};
-use iced::widget::canvas::{self, gradient, Frame, Path, Stroke};
+use iced::widget::canvas::{self, Frame, Path, Stroke};
 use iced::{gradient::Linear, window, Border, Color, Element, Length, Point, Rectangle, Shadow, Size, Vector};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -36,11 +29,6 @@ use std::time::{Duration, Instant};
 fn epoch() -> Instant {
     static E: OnceLock<Instant> = OnceLock::new();
     *E.get_or_init(Instant::now)
-}
-
-/// Seconds since the app started: the one clock every effect runs on.
-pub fn clock() -> f32 {
-    epoch().elapsed().as_secs_f32()
 }
 
 /// True when the computer asks for less motion: everything appears in place.
@@ -73,11 +61,6 @@ pub fn calm() -> bool {
 
 static FOCUSED: AtomicBool = AtomicBool::new(true);
 
-/// The continuous effects run only while the window has the focus.
-pub fn moving() -> bool {
-    !calm() && focused()
-}
-
 /// Whether the window has the focus.
 pub fn focused() -> bool {
     FOCUSED.load(Ordering::Relaxed)
@@ -87,13 +70,14 @@ fn ms() -> u64 {
     epoch().elapsed().as_millis() as u64
 }
 
-/// Milliseconds spent without the focus, and when the current spell began.
-static AWAY_MS: AtomicU64 = AtomicU64::new(0);
-static AWAY_SINCE: AtomicU64 = AtomicU64::new(u64::MAX);
+/// The one continuous motion Ev kept (5.120): the moon on Home's ring. It
+/// runs only while the window has the focus, and never with reduced motion.
+pub fn moving() -> bool {
+    !calm() && focused()
+}
 
 /// Seconds of motion: the clock with the time spent in the background left
-/// out. The moons, comets and rings run on it, so they carry on from where
-/// they stopped when the window comes back instead of jumping ahead.
+/// out, so the moon carries on from where it stopped instead of jumping.
 pub fn motion_clock() -> f32 {
     let now = match AWAY_SINCE.load(Ordering::Relaxed) {
         u64::MAX => ms(),
@@ -101,6 +85,10 @@ pub fn motion_clock() -> f32 {
     };
     now.saturating_sub(AWAY_MS.load(Ordering::Relaxed)) as f32 / 1000.0
 }
+
+/// Milliseconds spent without the focus, and when the current spell began.
+static AWAY_MS: AtomicU64 = AtomicU64::new(0);
+static AWAY_SINCE: AtomicU64 = AtomicU64::new(u64::MAX);
 
 fn set_focused(on: bool) {
     if FOCUSED.swap(on, Ordering::Relaxed) == on {
@@ -136,20 +124,11 @@ fn take_wanted() -> Option<Duration> {
     }
 }
 
-/// When the screen now showing opened, on the motion clock (ms).
-static SCREEN_AT: AtomicU64 = AtomicU64::new(0);
-
-/// A new screen opened (rising in): its glass catches the glare once.
-pub fn screen_opened() {
-    SCREEN_AT.store((motion_clock() * 1000.0) as u64, Ordering::Relaxed);
-}
-
 /// The two kinds of frame a window draws: the next as soon as the screen
 /// can show it, or one at a set time.
 const SMOOTH: f32 = 1.0 / 60.0;
-const SWEEP: f32 = 1.0 / 30.0;
 
-/// The Moonglass curve, `cubic-bezier(.45,.05,.25,1)`: slow and
+/// The Duskfall curve (Glide), `cubic-bezier(.45,.05,.25,1)`: slow and
 /// weightless, never past where it is going.
 pub fn float(x: f32) -> f32 {
     bezier(0.45, 0.05, 0.25, 1.0, x)
@@ -170,115 +149,7 @@ fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
     at(y1, y2, (lo + hi) / 2.0)
 }
 
-// ---------------------------------------------------------------- shimmer, glare, spark
-
-/// Colour of a few stops at `u`, straight between them.
-fn base_at(base: &[(f32, Color)], u: f32) -> Color {
-    let u = u.clamp(0.0, 1.0);
-    for w in base.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        if u <= b.0 {
-            let k = if b.0 > a.0 { (u - a.0) / (b.0 - a.0) } else { 0.0 };
-            return style::mix(a.1, b.1, k);
-        }
-    }
-    base.last().map(|s| s.1).unwrap_or(Color::BLACK)
-}
-
-/// `base` with a band of white at `c` (half as wide as `h`, `peak` strong)
-/// worked into it: at most seven stops, in order.
-fn banded(mut g: Linear, base: &[(f32, Color)], band: Option<(f32, f32, f32)>) -> Linear {
-    let Some((c, h, peak)) = band.filter(|(c, h, _)| c + h > 0.0 && c - h < 1.0) else {
-        for (o, col) in base {
-            g = g.add_stop(*o, *col);
-        }
-        return g;
-    };
-    let mut at: Vec<f32> = base.iter().map(|s| s.0).chain([c - h, c, c + h]).filter(|u| (0.0..=1.0).contains(u)).collect();
-    at.sort_by(|a, b| a.total_cmp(b));
-    at.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
-    for u in at {
-        let k = (1.0 - (u - c).abs() / h).max(0.0) * peak;
-        g = g.add_stop(u, style::mix(base_at(base, u), Color::WHITE, k));
-    }
-    g
-}
-
-/// The part of each shimmer pass when the band is over the fill (it starts
-/// and ends well outside it).
-const SHIM_ON: (f32, f32) = (0.625 / 3.15, 2.375 / 3.15);
-
-/// Shimmer: a light sweep crosses the main button every 3.2 seconds
-/// (`sk-shim`: the band travels from well before the fill to well after).
-/// Frames are asked for only while the band is over it.
-pub fn with_shimmer(g: Linear, base: &[(f32, Color)]) -> Linear {
-    if !moving() {
-        return banded(g, base, None);
-    }
-    let p = (motion_clock() / 3.2).fract();
-    if p < SHIM_ON.0 {
-        frame_in((SHIM_ON.0 - p) * 3.2);
-        return banded(g, base, None);
-    }
-    if p > SHIM_ON.1 {
-        frame_in((1.0 - p + SHIM_ON.0) * 3.2);
-        return banded(g, base, None);
-    }
-    frame_in(SWEEP);
-    banded(g, base, Some((-1.0 + 3.15 * p, 0.375, 0.55)))
-}
-
-/// Glare: a reflection glides across the glass once as a screen opens
-/// (`sk-glare`, 8 seconds: still for the first 15%, across by 60%, eased in
-/// and out). It used to pass every 8 seconds, which kept the window
-/// redrawing for nearly half of every minute; Lumen made the same change.
-pub fn with_glare(g: Linear, base: &[(f32, Color)]) -> Linear {
-    if !moving() {
-        return banded(g, base, None);
-    }
-    let p = (motion_clock() - SCREEN_AT.load(Ordering::Relaxed) as f32 / 1000.0) / 8.0;
-    if !(0.0..0.6).contains(&p) {
-        return banded(g, base, None);
-    }
-    if p < 0.15 {
-        frame_in((0.15 - p) * 8.0);
-        return banded(g, base, None);
-    }
-    frame_in(SWEEP);
-    let k = bezier(0.42, 0.0, 0.58, 1.0, (p - 0.15) / 0.45);
-    banded(g, base, Some((-0.5 + 2.0 * k, 0.24, 0.15)))
-}
-
-static SPARK_AT: AtomicU64 = AtomicU64::new(u64::MAX);
-
-/// A choice was just made: what is picked sparks for 0.7 seconds.
-pub fn spark() {
-    if !still() {
-        SPARK_AT.store((clock() * 1000.0) as u64, Ordering::Relaxed);
-    }
-}
-
-/// The spark (`sk-spark`): a ring of the second colour that grows to 14 and
-/// fades in 0.7 seconds; nothing otherwise.
-pub fn spark_shadow() -> Shadow {
-    let at = SPARK_AT.load(Ordering::Relaxed);
-    if at == u64::MAX {
-        return Shadow::default();
-    }
-    let age = clock() - at as f32 / 1000.0;
-    if !(0.0..0.7).contains(&age) {
-        return Shadow::default();
-    }
-    let k = 1.0 - (1.0 - age / 0.7).powi(2);
-    Shadow { color: style::alpha(style::a2(), 0.75 * (1.0 - k)), offset: Vector::ZERO, blur_radius: 2.0 + 14.0 * k }
-}
-
-fn sparking() -> bool {
-    let at = SPARK_AT.load(Ordering::Relaxed);
-    at != u64::MAX && clock() - at as f32 / 1000.0 < 0.8
-}
-
-// ---------------------------------------------------------------- the night sky
+// ---------------------------------------------------------------- the dusk fade
 
 thread_local! {
     static STILL_SKY: std::cell::RefCell<Option<(SkyKey, iced::widget::image::Handle)>> = const { std::cell::RefCell::new(None) };
@@ -288,106 +159,40 @@ fn px(c: Color) -> [f32; 3] {
     [c.r * 255.0, c.g * 255.0, c.b * 255.0]
 }
 
-/// The sky's still parts, as the standard draws them: the palette's sky top
-/// to bottom, its glow top left (90% by 55%) and bottom right (80% by 50%),
-/// a quiet starfield, and orbit rings every 120 from the top-right corner,
-/// fading out away from it.
+/// The backdrop (`.sk-backdrop`, Dusk Fade): sky top to dusk blue at 55% to
+/// true black, top to bottom, and nothing else. Dark fades band on 8-bit
+/// screens, so each pixel is nudged by a fixed pattern (ordered dither) to
+/// smooth the steps.
 pub fn still_sky(w: u32, h: u32, p: &style::Pal) -> Vec<u8> {
-    let (wf, hf) = (w as f32, h as f32);
-    let (top, bottom) = (px(p.sky_top), px(p.sky));
-    let (g1, g2) = (px(style::alpha(p.glow1, 1.0)), px(style::alpha(p.glow2, 1.0)));
-    let far = (wf * wf + hf * hf).sqrt();
+    const BAYER: [[f32; 4]; 4] = [[0.0, 8.0, 2.0, 10.0], [12.0, 4.0, 14.0, 6.0], [3.0, 11.0, 1.0, 9.0], [15.0, 7.0, 13.0, 5.0]];
+    let (top, mid, bottom) = (px(p.sky_top), px(p.sky_mid), px(p.sky));
+    let hf = h as f32;
     let mut buf = vec![0u8; (w * h * 4) as usize];
-    // Rows are independent: shared out between the cores (a big window's
-    // sky took 50 to 85 ms on one).
-    let parts = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
-    let rows_each = (h as usize).div_ceil(parts).max(1);
-    std::thread::scope(|sc| {
-        for (i, chunk) in buf.chunks_mut(rows_each * w as usize * 4).enumerate() {
-            let y0 = (i * rows_each) as u32;
-            sc.spawn(move || sky_rows(chunk, y0, w, wf, hf, far, top, bottom, g1, g2, p));
-        }
-    });
-    // The quiet stars: six in every 200 by 210.
-    const QUIET: [(f32, f32, f32, f32); 6] = [(20.0, 30.0, 0.6, 0.9), (120.0, 80.0, 0.5, 0.6), (60.0, 150.0, 0.7, 0.8), (170.0, 20.0, 0.5, 0.5), (90.0, 190.0, 0.5, 0.7), (185.0, 120.0, 0.5, 0.4)];
-    let star = [p.star[0] as f32, p.star[1] as f32, p.star[2] as f32];
-    let mut ty = 0.0;
-    while ty < hf {
-        let mut tx = 0.0;
-        while tx < wf {
-            for (sx, sy, r, a) in QUIET {
-                dot(&mut buf, w, h, tx + sx, ty + sy, r, star, a);
+    for y in 0..h {
+        let v = (y as f32 + 0.5) / hf;
+        let row = if v < 0.55 {
+            let k = v / 0.55;
+            [0, 1, 2].map(|i| top[i] + (mid[i] - top[i]) * k)
+        } else {
+            let k = (v - 0.55) / 0.45;
+            [0, 1, 2].map(|i| mid[i] + (bottom[i] - mid[i]) * k)
+        };
+        for x in 0..w {
+            let d = BAYER[(y % 4) as usize][(x % 4) as usize] / 16.0 - 0.47;
+            let i = ((y * w + x) * 4) as usize;
+            for c in 0..3 {
+                buf[i + c] = (row[c] + d).round().clamp(0.0, 255.0) as u8;
             }
-            tx += 200.0;
+            buf[i + 3] = 255;
         }
-        ty += 210.0;
     }
     buf
 }
 
-/// The rows of the still sky from `y0` on, into `out`.
-#[allow(clippy::too_many_arguments)]
-fn sky_rows(out: &mut [u8], y0: u32, w: u32, wf: f32, hf: f32, far: f32, top: [f32; 3], bottom: [f32; 3], g1: [f32; 3], g2: [f32; 3], p: &style::Pal) {
-    let rows = out.len() as u32 / (w * 4);
-    for y in y0..y0 + rows {
-        let yf = y as f32 + 0.5;
-        let v = yf / hf;
-        let row = [0, 1, 2].map(|i| top[i] + (bottom[i] - top[i]) * v);
-        for x in 0..w {
-            let xf = x as f32 + 0.5;
-            let mut c = row;
-            let blend = |c: &mut [f32; 3], with: [f32; 3], a: f32| {
-                if a > 0.0 {
-                    for i in 0..3 {
-                        c[i] += (with[i] - c[i]) * a;
-                    }
-                }
-            };
-            let t1 = ((xf / (0.9 * wf)).powi(2) + (yf / (0.55 * hf)).powi(2)).sqrt();
-            blend(&mut c, g1, p.glow1.a * (1.0 - t1 / 0.7).max(0.0));
-            let t2 = (((wf - xf) / (0.8 * wf)).powi(2) + ((hf - yf) / (0.5 * hf)).powi(2)).sqrt();
-            blend(&mut c, g2, p.glow2.a * (1.0 - t2 / 0.7).max(0.0));
-            // Rings 1 wide at 119 to 120, 239 to 240... from the top right.
-            let d = ((wf - xf).powi(2) + yf * yf).sqrt();
-            let mask = ((0.8 * far - d) / (0.45 * far)).clamp(0.0, 1.0);
-            if mask > 0.0 && d > 100.0 {
-                let m = d % 120.0;
-                let off = (m - 119.5).abs().min(m + 0.5);
-                let cov = (1.0 - (off - 0.5)).clamp(0.0, 1.0);
-                blend(&mut c, [255.0; 3], 0.1 * cov * mask);
-            }
-            let i = (((y - y0) * w + x) * 4) as usize;
-            out[i] = c[0].round() as u8;
-            out[i + 1] = c[1].round() as u8;
-            out[i + 2] = c[2].round() as u8;
-            out[i + 3] = 255;
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn dot(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, r: f32, col: [f32; 3], a: f32) {
-    let reach = (r + 1.0).ceil() as i32;
-    for dy in -reach..=reach {
-        for dx in -reach..=reach {
-            let (x, y) = (cx as i32 + dx, cy as i32 + dy);
-            if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
-                continue;
-            }
-            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
-            let k = (1.0 - d / (r + 0.6)).clamp(0.0, 1.0) * a;
-            let i = ((y as u32 * w + x as u32) * 4) as usize;
-            for c in 0..3 {
-                buf[i + c] = (buf[i + c] as f32 + (col[c] - buf[i + c] as f32) * k).round() as u8;
-            }
-        }
-    }
-}
-
 type SkyKey = (u32, u32, &'static str);
 
-/// The sky being drawn away from the window: the size and palette wanted
-/// next, the one finished, and whether a helper thread is at work.
+/// The backdrop being drawn away from the window: the size wanted next, the
+/// one finished, and whether a helper thread is at work.
 #[derive(Default)]
 struct SkyJob {
     want: Option<(SkyKey, &'static style::Pal)>,
@@ -397,10 +202,10 @@ struct SkyJob {
 
 static SKY_JOB: std::sync::Mutex<SkyJob> = std::sync::Mutex::new(SkyJob { want: None, done: None, busy: false });
 
-/// The still sky for a `w` by `h` window, and whether it is that size yet.
-/// The first is drawn at once. After that (the window resized, maximised or
-/// given another palette) the last one is shown stretched while a helper
-/// thread draws the new one, so resizing does not stutter.
+/// The backdrop for a `w` by `h` window, and whether it is that size yet.
+/// The first is drawn at once. After that (the window resized or
+/// maximised) the last one is shown stretched while a helper thread draws
+/// the new one, so resizing does not stutter.
 fn still_handle(w: u32, h: u32) -> (iced::widget::image::Handle, bool) {
     let p = style::pal();
     let key = (w, h, p.id);
@@ -432,7 +237,7 @@ fn still_handle(w: u32, h: u32) -> (iced::widget::image::Handle, bool) {
     })
 }
 
-/// Draws the skies asked for, newest only, until none is waiting.
+/// Draws the backdrops asked for, newest only, until none is waiting.
 fn sky_worker() {
     loop {
         let next = {
@@ -457,112 +262,9 @@ fn sky_pending() -> bool {
     job.busy || job.done.is_some()
 }
 
-/// The bright stars that twinkle: four in every 317 by 293.
-const BRIGHT: [(f32, f32, f32, f32); 4] = [(50.0, 60.0, 0.9, 1.0), (240.0, 210.0, 0.75, 0.9), (160.0, 260.0, 1.0, 0.8), (290.0, 40.0, 0.7, 0.9)];
-
-/// Moons: one on the ring 240 out every 48 seconds (the first colour), one
-/// on the ring 480 out every 90 seconds (the third), clockwise: ring,
-/// period, starting angle, size.
-const MOONS: [(f32, f32, f32, f32); 2] = [(240.0, 48.0, 90.0, 5.0), (480.0, 90.0, 180.0, 4.0)];
-
-/// Where moon `i` is at `t`, when it is in the window.
-fn moon_at(i: usize, size: Size, t: f32) -> Option<Point> {
-    let (r, period, start, _) = MOONS[i];
-    let a = (start + 360.0 * (t / period).fract()).to_radians();
-    let c = Point::new(size.width + r * a.cos(), r * a.sin());
-    (c.x >= -10.0 && c.y <= size.height + 10.0 && c.y >= -10.0).then_some(c)
-}
-
-/// Comets: across at 24 degrees, one every 11 seconds and one every 13 (5.5
-/// seconds later), each crossing in an eighth of its time: period, delay,
-/// height it starts at, length.
-const COMETS: [(f32, f32, f32, f32); 2] = [(11.0, 0.0, 0.06, 180.0), (13.0, 5.5, 0.38, 130.0)];
-const COMET_ON: f32 = 0.12;
-
-/// How long until the moving sky looks different at `t`: a comet crossing
-/// needs 30 frames a second (it moved 50 at a time at 20) and a moon in
-/// view 20; otherwise only the twinkle changes, slowly enough for 10, or a
-/// comet is about to start.
-fn sky_wait(size: Size, t: f32) -> f32 {
-    let mut wait: f32 = 0.1;
-    for (period, delay, _, _) in COMETS {
-        let until = if t < delay {
-            delay - t
-        } else {
-            let q = ((t - delay) / period).fract();
-            if q < COMET_ON {
-                return SWEEP;
-            }
-            (1.0 - q) * period
-        };
-        wait = wait.min(until);
-    }
-    if (0..MOONS.len()).any(|i| moon_at(i, size, t).is_some()) {
-        wait = wait.min(0.05);
-    }
-    wait
-}
-
-/// The sky's moving parts at `t` seconds: the bright stars, the two moons on
-/// their orbits and the comets.
-fn moving_sky(f: &mut Frame, size: Size, t: f32, live: bool) {
-    let p = style::pal();
-    let (w, h) = (size.width, size.height);
-    let star = Color::from_rgb8(p.star[0], p.star[1], p.star[2]);
-    // Twinkle: from full to a quarter and back, 3.6 seconds each way.
-    let tw = if live {
-        let q = (t / 3.6) % 2.0;
-        let q = if q > 1.0 { 2.0 - q } else { q };
-        1.0 - 0.75 * bezier(0.42, 0.0, 0.58, 1.0, q)
-    } else {
-        1.0
-    };
-    let mut ty = 0.0;
-    while ty < h {
-        let mut tx = 0.0;
-        while tx < w {
-            for (sx, sy, r, a) in BRIGHT {
-                f.fill(&Path::circle(Point::new(tx + sx, ty + sy), r), style::alpha(star, a * tw));
-            }
-            tx += 317.0;
-        }
-        ty += 293.0;
-    }
-    for (i, (_, _, _, size_)) in MOONS.into_iter().enumerate() {
-        let Some(c) = moon_at(i, size, t) else { continue };
-        let color = if i == 0 { p.a1 } else { p.a3 };
-        f.fill(&Path::circle(c, size_ + 6.0), style::alpha(color, 0.10));
-        f.fill(&Path::circle(c, size_ + 2.5), style::alpha(color, 0.30));
-        f.fill(&Path::circle(c, size_ * 0.75), color);
-    }
-    if !live {
-        return;
-    }
-    for (period, delay, top, len) in COMETS {
-        if t < delay {
-            continue;
-        }
-        let q = ((t - delay) / period).fract();
-        if q >= COMET_ON {
-            continue;
-        }
-        let op = if q < 0.02 { q / 0.02 } else { 1.0 - (q - 0.02) / 0.10 };
-        let k = q / 0.12;
-        let (dx, dy) = (1.3 * w * k, 0.58 * w * k);
-        let ang = 24f32.to_radians();
-        let mid = Point::new(-0.2 * w + len / 2.0 + dx, top * h + dy);
-        let half = Vector::new(ang.cos() * len / 2.0, ang.sin() * len / 2.0);
-        let (tail, head) = (mid - half, mid + half);
-        let line = Path::line(tail, head);
-        let g = |a: f32| gradient::Linear::new(tail, head).add_stop(0.0, style::alpha(star, 0.0)).add_stop(1.0, style::alpha(star, a * op));
-        f.stroke(&line, Stroke { style: canvas::Style::Gradient(g(0.25).into()), width: 5.0, line_cap: canvas::LineCap::Round, ..Stroke::default() });
-        f.stroke(&line, Stroke { style: canvas::Style::Gradient(g(0.95).into()), width: 1.5, line_cap: canvas::LineCap::Round, ..Stroke::default() });
-    }
-}
-
-/// The Moonglass night sky, to put behind a window's content (in a stack).
-/// It also keeps the window's effects moving: while motion is on and the
-/// window has the focus, it asks for a new frame 20 times a second.
+/// The Duskfall backdrop, to put behind a window's content (in a stack). It
+/// also paces the window's frames: drawings that move ask for their next one
+/// (`frame_in`), and it asks for it as the next frame begins.
 pub struct Backdrop;
 
 pub fn backdrop<'a, M: 'a>() -> Element<'a, M> {
@@ -589,9 +291,6 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Backdrop {
             iced::advanced::image::Image { handle: still_handle(w, h).0, filter_method: iced::advanced::image::FilterMethod::Linear, rotation: iced::Radians(0.0), opacity: 1.0, snap: true },
             b,
         );
-        let mut f = Frame::new(r, b.size());
-        moving_sky(&mut f, b.size(), motion_clock(), moving());
-        r.with_translation(Vector::new(b.x, b.y), |r| r.draw_geometry(f.into_geometry()));
     }
 
     fn on_event(&mut self, _: &mut Tree, event: Event, layout: Layout<'_>, _: mouse::Cursor, _: &iced::Renderer, _: &mut dyn Clipboard, shell: &mut Shell<'_, M>, _: &Rectangle) -> event::Status {
@@ -606,22 +305,17 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Backdrop {
                 shell.request_redraw(window::RedrawRequest::NextFrame);
             }
             Event::Window(window::Event::RedrawRequested(now)) => {
-                // The next frame: the soonest of what the sky needs, what
-                // the drawings on it asked for last time, and the new sky
-                // being drawn for a new size.
+                // The next frame: the soonest of what the drawings on it
+                // asked for last time, and the new backdrop being drawn for
+                // a new size. Nothing else moves on its own.
+                let _ = layout;
                 let mut next = take_wanted().map(|d| now + d);
-                let mut soon = |at: Instant| next = Some(next.map_or(at, |n| n.min(at)));
-                if moving() {
-                    soon(now + Duration::from_secs_f32(sky_wait(layout.bounds().size(), motion_clock())));
-                }
                 if sky_pending() {
-                    soon(now + Duration::from_millis(30));
+                    let at = now + Duration::from_millis(30);
+                    next = Some(next.map_or(at, |n| n.min(at)));
                 }
                 // Never faster than 60 a second, whatever the screen's own
                 // rate (and on screens that do not pace frames at all).
-                if sparking() {
-                    next = Some(now);
-                }
                 if let Some(at) = next {
                     shell.request_redraw(window::RedrawRequest::At(at.max(now + Duration::from_secs_f32(SMOOTH))));
                 }
@@ -664,10 +358,15 @@ pub fn color_key(c: Color) -> [u32; 4] {
     [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]
 }
 
-// ---------------------------------------------------------------- the inner line
+// ---------------------------------------------------------------- the raised surface
 
-/// A card with the inner line (`sk-card::after`): a second hairline 6 inside
-/// its edge. `radius` is the card's own.
+/// A raised surface (`sk-glass`, Soft Raised) round `content`, a container
+/// styled `style::card` (or any surface with corners of `radius`). iced
+/// draws one shadow per box and none for gradients, so this draws the rest
+/// of the standard's light and shade: the upper light (white 9.5%, up and to
+/// the left), the contact shadow, the 145 degree sheen (white 7% fading to
+/// nothing) and the inset edges, light along the top and left, shade along
+/// the bottom and right. The cast shadow is the style's own.
 pub struct Lined<'a, M> {
     content: Element<'a, M>,
     radius: f32,
@@ -677,7 +376,56 @@ pub fn lined<'a, M: 'a>(content: impl Into<Element<'a, M>>, radius: f32) -> Elem
     Element::new(Lined { content: content.into(), radius })
 }
 
+/// The inset edges, kept between frames for each size.
+#[derive(Default)]
+struct Edges {
+    cache: canvas::Cache,
+    size: std::cell::Cell<Option<(u32, u32)>>,
+}
+
+/// A box with no fill of its own, only a shadow: how a second shadow is drawn.
+fn shadow_only(r: &mut iced::Renderer, b: Rectangle, radius: f32, shadow: Shadow) {
+    r.fill_quad(renderer::Quad { bounds: b, border: Border { color: Color::TRANSPARENT, width: 0.0, radius: radius.into() }, shadow }, Color::TRANSPARENT);
+}
+
+/// The sheen at 145 degrees (`linear-gradient(145deg, white 7%, transparent)`).
+fn sheen(b: Rectangle) -> iced::Background {
+    let g = Linear::new(iced::Radians(145f32.to_radians()))
+        .add_stop(0.0, style::ice(0.07))
+        .add_stop(1.0, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0 });
+    let _ = b;
+    iced::Background::Gradient(g.into())
+}
+
+/// The inset edges as two strokes round the corners: light from the bottom
+/// left corner over the top to the top right, shade back round the bottom.
+fn edges(f: &mut Frame, size: Size, radius: f32) {
+    let (w, h) = (size.width, size.height);
+    let r = radius.min(w / 2.0).min(h / 2.0);
+    let i = 0.75;
+    let lit = Path::new(|p| {
+        p.move_to(Point::new(i, h - r));
+        p.line_to(Point::new(i, r));
+        p.arc_to(Point::new(i, i), Point::new(r, i), r - i);
+        p.line_to(Point::new(w - r, i));
+    });
+    let dark = Path::new(|p| {
+        p.move_to(Point::new(w - i, r));
+        p.line_to(Point::new(w - i, h - r));
+        p.arc_to(Point::new(w - i, h - i), Point::new(w - r, h - i), r - i);
+        p.line_to(Point::new(r, h - i));
+    });
+    f.stroke(&lit, Stroke { style: canvas::Style::Solid(style::ice(0.125)), width: 1.2, line_cap: canvas::LineCap::Round, ..Stroke::default() });
+    f.stroke(&dark, Stroke { style: canvas::Style::Solid(style::shade(0.22)), width: 2.0, line_cap: canvas::LineCap::Round, ..Stroke::default() });
+}
+
 impl<M> Widget<M, iced::Theme, iced::Renderer> for Lined<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Edges>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(Edges::default())
+    }
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.content)]
     }
@@ -706,10 +454,175 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Lined<'_, M> {
     }
     fn draw(&self, tree: &Tree, r: &mut iced::Renderer, theme: &iced::Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle) {
         use iced::advanced::Renderer as _;
+        let b = layout.bounds();
+        let rad = self.radius;
+        if b.width > 4.0 && b.height > 4.0 {
+            // Upper light, then the contact shadow, under the surface.
+            shadow_only(r, b, rad, Shadow { color: style::ice(0.095), offset: Vector::new(-5.0, -6.0), blur_radius: 16.0 });
+            shadow_only(r, b, rad, Shadow { color: style::shade(0.38), offset: Vector::new(2.0, 4.0), blur_radius: 6.0 });
+        }
         self.content.as_widget().draw(&tree.children[0], r, theme, style, layout.children().next().unwrap(), cursor, vp);
-        let b = layout.bounds().shrink(6.0);
         if b.width > 12.0 && b.height > 12.0 {
-            r.fill_quad(renderer::Quad { bounds: b, border: Border { color: style::INNER, width: 1.0, radius: (self.radius - 6.0).max(4.0).into() }, shadow: Shadow::default() }, Color::TRANSPARENT);
+            // The sheen over it, as light falling on it from the top left.
+            r.fill_quad(renderer::Quad { bounds: b, border: Border { color: Color::TRANSPARENT, width: 0.0, radius: rad.into() }, shadow: Shadow::default() }, sheen(b));
+            let st = tree.state.downcast_ref::<Edges>();
+            let key = (b.width.round() as u32, b.height.round() as u32);
+            if st.size.get() != Some(key) {
+                st.cache.clear();
+                st.size.set(Some(key));
+            }
+            let g = st.cache.draw(r, b.size(), |f| edges(f, b.size(), rad));
+            r.with_translation(Vector::new(b.x, b.y), |r| r.draw_geometry(g));
+        }
+    }
+    fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'_>, r: &iced::Renderer, t: Vector) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(&mut tree.children[0], layout.children().next().unwrap(), r, t)
+    }
+}
+
+// ---------------------------------------------------------------- the soft glow and the press
+
+/// The main button's soft accent glow (`0 10px 26px`, accent 2 at 45%),
+/// which iced cannot give a gradient fill, drawn under `content`.
+pub struct Glow<'a, M> {
+    content: Element<'a, M>,
+}
+
+pub fn glow<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    pop(Element::new(Glow { content: content.into() }))
+}
+
+impl<M> Widget<M, iced::Theme, iced::Renderer> for Glow<'_, M> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+    fn layout(&self, tree: &mut Tree, r: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        let node = self.content.as_widget().layout(&mut tree.children[0], r, limits);
+        let size = node.size();
+        layout::Node::with_children(size, vec![node])
+    }
+    fn operate(&self, tree: &mut Tree, layout: Layout<'_>, r: &iced::Renderer, op: &mut dyn Operation) {
+        self.content.as_widget().operate(&mut tree.children[0], layout.children().next().unwrap(), r, op);
+    }
+    fn on_event(&mut self, tree: &mut Tree, event: Event, layout: Layout<'_>, cursor: mouse::Cursor, r: &iced::Renderer, cb: &mut dyn Clipboard, shell: &mut Shell<'_, M>, vp: &Rectangle) -> event::Status {
+        self.content.as_widget_mut().on_event(&mut tree.children[0], event, layout.children().next().unwrap(), cursor, r, cb, shell, vp)
+    }
+    fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle, r: &iced::Renderer) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(&tree.children[0], layout.children().next().unwrap(), cursor, vp, r)
+    }
+    fn draw(&self, tree: &Tree, r: &mut iced::Renderer, theme: &iced::Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle) {
+        let b = layout.bounds();
+        let interaction = self.content.as_widget().mouse_interaction(&tree.children[0], layout.children().next().unwrap(), cursor, vp, r);
+        // Only while it can be pressed: a waiting button has no glow.
+        if interaction == mouse::Interaction::Pointer || cursor.is_over(b) {
+            let hot = cursor.is_over(b);
+            shadow_only(r, b, style::R_BTN, Shadow { color: style::alpha(style::a2(), if hot { 0.45 } else { 0.32 }), offset: Vector::new(0.0, 10.0), blur_radius: 26.0 });
+        }
+        self.content.as_widget().draw(&tree.children[0], r, theme, style, layout.children().next().unwrap(), cursor, vp);
+    }
+    fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'_>, r: &iced::Renderer, t: Vector) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(&mut tree.children[0], layout.children().next().unwrap(), r, t)
+    }
+}
+
+/// Pop: a pressed control swells to 1.045 over 160 ms, then eases back over
+/// 160 ms (`button:active{transform:scale(1.045)}`). It never holds up the
+/// press itself. Nothing swells when the computer asks for less motion.
+pub struct Pop<'a, M> {
+    content: Element<'a, M>,
+}
+
+pub fn pop<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    Element::new(Pop { content: content.into() })
+}
+
+const PRESS: f32 = 0.16;
+
+#[derive(Default)]
+struct PopState {
+    at: Option<Instant>,
+}
+
+/// How much a press `secs` ago has swollen the control: up to 1.045 and
+/// back, each over 160 ms on the Glide curve.
+fn pop_scale(secs: f32) -> f32 {
+    if !(0.0..2.0 * PRESS).contains(&secs) {
+        return 1.0;
+    }
+    let k = if secs < PRESS { float(secs / PRESS) } else { 1.0 - float((secs - PRESS) / PRESS) };
+    1.0 + 0.045 * k
+}
+
+impl<M> Widget<M, iced::Theme, iced::Renderer> for Pop<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<PopState>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(PopState::default())
+    }
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+    fn layout(&self, tree: &mut Tree, r: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        let node = self.content.as_widget().layout(&mut tree.children[0], r, limits);
+        let size = node.size();
+        layout::Node::with_children(size, vec![node])
+    }
+    fn operate(&self, tree: &mut Tree, layout: Layout<'_>, r: &iced::Renderer, op: &mut dyn Operation) {
+        self.content.as_widget().operate(&mut tree.children[0], layout.children().next().unwrap(), r, op);
+    }
+    fn on_event(&mut self, tree: &mut Tree, event: Event, layout: Layout<'_>, cursor: mouse::Cursor, r: &iced::Renderer, cb: &mut dyn Clipboard, shell: &mut Shell<'_, M>, vp: &Rectangle) -> event::Status {
+        let inner = layout.children().next().unwrap();
+        let pressing = matches!(event, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) | Event::Touch(iced::touch::Event::FingerPressed { .. }));
+        let redraw = matches!(event, Event::Window(window::Event::RedrawRequested(_)));
+        let st = self.content.as_widget_mut().on_event(&mut tree.children[0], event, inner, cursor, r, cb, shell, vp);
+        let ps = tree.state.downcast_mut::<PopState>();
+        // Only a press the control took (a button that can be pressed).
+        if pressing && st == event::Status::Captured && cursor.is_over(layout.bounds()) && !still() {
+            ps.at = Some(Instant::now());
+            shell.request_redraw(window::RedrawRequest::NextFrame);
+        } else if redraw {
+            if let Some(at) = ps.at {
+                if at.elapsed().as_secs_f32() < 2.0 * PRESS {
+                    shell.request_redraw(window::RedrawRequest::NextFrame);
+                } else {
+                    ps.at = None;
+                }
+            }
+        }
+        st
+    }
+    fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle, r: &iced::Renderer) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(&tree.children[0], layout.children().next().unwrap(), cursor, vp, r)
+    }
+    fn draw(&self, tree: &Tree, r: &mut iced::Renderer, theme: &iced::Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle) {
+        use iced::advanced::Renderer as _;
+        let inner = layout.children().next().unwrap();
+        let k = tree.state.downcast_ref::<PopState>().at.map(|a| pop_scale(a.elapsed().as_secs_f32())).unwrap_or(1.0);
+        if k > 1.0001 {
+            let c = layout.bounds().center();
+            let t = iced::Transformation::translate(c.x, c.y) * iced::Transformation::scale(k) * iced::Transformation::translate(-c.x, -c.y);
+            r.with_transformation(t, |r| self.content.as_widget().draw(&tree.children[0], r, theme, style, inner, cursor, vp));
+        } else {
+            self.content.as_widget().draw(&tree.children[0], r, theme, style, inner, cursor, vp);
         }
     }
     fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'_>, r: &iced::Renderer, t: Vector) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
@@ -719,9 +632,9 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Lined<'_, M> {
 
 // ---------------------------------------------------------------- the sliding highlight
 
-/// A list (a column) whose current item sits on the glass highlight
-/// (`sk-ind`), which slides to a new choice in 0.7 seconds on the
-/// Moonglass curve instead of jumping. `current` is the index of the current
+/// A list (a column) whose current item sits on a raised surface, which
+/// travels to a new choice in 480 ms on the Glide curve instead of jumping
+/// (the standard's desktop side bar). `current` is the index of the current
 /// item among the column's children; the items draw no highlight of their own.
 pub struct Slider<'a, M> {
     content: Element<'a, M>,
@@ -739,7 +652,7 @@ struct SlideState {
     start: Option<Instant>,
 }
 
-const SLIDE: f32 = 0.7;
+const SLIDE: f32 = 0.48;
 
 fn lerp_rect(a: Rectangle, b: Rectangle, k: f32) -> Rectangle {
     Rectangle { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, width: a.width + (b.width - a.width) * k, height: a.height + (b.height - a.height) * k }
@@ -813,9 +726,11 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Slider<'_, M> {
         // current item is.
         let at = st.at(Instant::now()).or_else(|| self.current.and_then(|i| inner.children().nth(i)).map(|l| l.bounds()));
         if let Some(b) = at {
+            // The raised surface: upper light, cast shadow, the fill.
+            shadow_only(r, b, style::R_S, Shadow { color: style::ice(0.07), offset: Vector::new(-4.0, -5.0), blur_radius: 12.0 });
             r.fill_quad(
-                renderer::Quad { bounds: b, border: Border { color: style::ice(0.30), width: 1.0, radius: (b.height / 2.0).into() }, shadow: Shadow::default() },
-                style::RAISED,
+                renderer::Quad { bounds: b, border: Border { color: style::ice(0.06), width: 1.0, radius: style::R_S.into() }, shadow: Shadow { color: style::shade(0.75), offset: Vector::new(6.0, 9.0), blur_radius: 16.0 } },
+                style::CARD,
             );
         }
         self.content.as_widget().draw(&tree.children[0], r, theme, style, inner, cursor, vp);
@@ -828,8 +743,8 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Slider<'_, M> {
 // ---------------------------------------------------------------- rising in
 
 /// A column whose blocks rise in when it first shows (`sk-rise`): each comes
-/// up 34 over 1.1 seconds on the Moonglass curve, 0.06 seconds after the one
-/// before. `key` says which screen it is: a new key rises again, the same one
+/// up 24 over 900 ms on the Glide curve, 65 ms after the one before, up to
+/// 325 ms. It never holds up input. `key` says which screen it is: a new key rises again, the same one
 /// (the screen updating) does not.
 pub struct Rise<'a, M> {
     key: u64,
@@ -837,9 +752,9 @@ pub struct Rise<'a, M> {
     children: Vec<Element<'a, M>>,
 }
 
-const RISE: f32 = 1.1;
-const RISE_Y: f32 = 34.0;
-const STAGGER: f32 = 0.06;
+const RISE: f32 = 0.9;
+const RISE_Y: f32 = 24.0;
+const STAGGER: f32 = 0.065;
 
 #[derive(Default)]
 struct RiseState {
@@ -906,10 +821,9 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Rise<'_, M> {
             if st.key != Some(self.key) {
                 st.key = Some(self.key);
                 st.start = (!still()).then_some(now);
-                screen_opened();
             }
             if let Some(s) = st.start {
-                if now.saturating_duration_since(s).as_secs_f32() < RISE + STAGGER * 6.0 {
+                if now.saturating_duration_since(s).as_secs_f32() < RISE + STAGGER * 5.0 {
                     shell.request_redraw(window::RedrawRequest::NextFrame);
                 } else {
                     st.start = None;
@@ -938,7 +852,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Rise<'_, M> {
         let since = st.start.map(|s| s.elapsed().as_secs_f32());
         for (i, ((c, t), l)) in self.children.iter().zip(&tree.children).zip(layout.children()).enumerate() {
             let dy = match since {
-                Some(s) => RISE_Y * (1.0 - float((s - STAGGER * i.min(6) as f32) / RISE)),
+                Some(s) => RISE_Y * (1.0 - float((s - STAGGER * i.min(5) as f32) / RISE)),
                 None => 0.0,
             };
             if dy > 0.05 {
@@ -970,36 +884,32 @@ mod tests {
     }
 
     #[test]
-    fn a_band_keeps_the_stops_in_order_and_within_eight() {
-        let base = [(0.0, Color::BLACK), (0.5, Color::from_rgb(0.5, 0.5, 0.5)), (1.0, Color::WHITE)];
-        for c in [-0.6, -0.2, 0.0, 0.3, 0.5, 0.9, 1.2, 1.5] {
-            let g = banded(Linear::new(iced::Radians(0.0)), &base, Some((c, 0.375, 0.55)));
-            let offs: Vec<f32> = g.stops.iter().flatten().map(|s| s.offset).collect();
-            assert!(offs.len() >= 2 && offs.len() <= 8, "{c}: {offs:?}");
-            assert!(offs.windows(2).all(|w| w[0] < w[1]), "{c}: {offs:?}");
-        }
-    }
-
-    #[test]
-    fn every_row_of_the_still_sky_is_drawn_whatever_the_size() {
+    fn every_row_of_the_backdrop_is_drawn_whatever_the_size() {
         for (w, h) in [(101, 37), (3, 2), (640, 1)] {
-            let buf = still_sky(w, h, &style::HOLO);
+            let buf = still_sky(w, h, &style::DUSKFALL);
             assert!(buf.chunks(4).all(|p| p[3] == 255), "{w}x{h}");
         }
     }
 
     #[test]
-    fn the_sky_asks_for_frames_only_as_often_as_it_changes() {
-        let size = Size::new(980.0, 720.0);
-        // The first comet is crossing.
-        assert_eq!(sky_wait(size, 0.5), SWEEP);
-        // No comet, the first moon in view.
-        assert_eq!(sky_wait(size, 5.0), 0.05);
-        // Neither moon in view, no comet: only the twinkle.
-        assert_eq!(sky_wait(size, 30.0), 0.1);
-        // Just before a comet, the frame comes as it starts.
-        let w = sky_wait(size, 32.95);
-        assert!(w > 0.0 && w < 0.1, "{w}");
+    fn the_backdrop_is_the_dusk_fade_and_nothing_else() {
+        let (w, h) = (64, 400);
+        let buf = still_sky(w, h, &style::DUSKFALL);
+        let at = |y: u32| {
+            let row = &buf[(y * w * 4) as usize..((y + 1) * w * 4) as usize];
+            let n = w as f32;
+            [0, 1, 2].map(|c| row.chunks(4).map(|p| p[c] as f32).sum::<f32>() / n)
+        };
+        let near = |a: [f32; 3], b: [u8; 3]| (0..3).all(|i| (a[i] - b[i] as f32).abs() < 1.5);
+        assert!(near(at(0), [0x04, 0x09, 0x1A]), "{:?}", at(0));
+        assert!(near(at(220), [0x14, 0x1F, 0x38]), "{:?}", at(220));
+        assert!(near(at(399), [0x00, 0x01, 0x03]), "{:?}", at(399));
+        // Quiet: every row is one colour give or take the dither, no stars.
+        for y in [10, 150, 300] {
+            let row = &buf[(y * w * 4) as usize..((y + 1) * w * 4) as usize];
+            let (lo, hi) = row.chunks(4).fold((255u8, 0u8), |(l, h), p| (l.min(p[2]), h.max(p[2])));
+            assert!(hi - lo <= 1, "row {y}: {lo}..{hi}");
+        }
     }
 
     #[test]
@@ -1007,7 +917,7 @@ mod tests {
         let (first, exact) = still_handle(64, 48);
         assert!(exact);
         let (shown, exact) = still_handle(80, 60);
-        assert!(!exact && shown == first, "the old sky is shown, stretched, meanwhile");
+        assert!(!exact && shown == first, "the old backdrop is shown, stretched, meanwhile");
         let t = Instant::now();
         loop {
             let (now, exact) = still_handle(80, 60);
@@ -1015,18 +925,17 @@ mod tests {
                 assert!(now != first);
                 break;
             }
-            assert!(t.elapsed() < Duration::from_secs(5), "the new sky never came");
+            assert!(t.elapsed() < Duration::from_secs(5), "the new backdrop never came");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
 
     #[test]
-    fn the_still_sky_is_dark_with_faint_rings() {
-        let (w, h) = (320, 200);
-        let buf = still_sky(w, h, &style::SELENITE);
-        assert_eq!(buf.len(), (w * h * 4) as usize);
-        // Nothing bright behind the glass: the brightest pixel is a star.
-        let mean: f32 = buf.chunks(4).map(|p| p[0] as f32 + p[1] as f32 + p[2] as f32).sum::<f32>() / (w * h) as f32 / 3.0;
-        assert!(mean < 24.0, "{mean}");
+    fn a_press_swells_to_1045_and_settles() {
+        assert_eq!(pop_scale(-0.1), 1.0);
+        assert!((pop_scale(PRESS) - 1.045).abs() < 1e-3);
+        assert!(pop_scale(PRESS * 0.5) > 1.0 && pop_scale(PRESS * 0.5) < 1.045);
+        assert!((pop_scale(2.0 * PRESS) - 1.0).abs() < 1e-6);
+        assert_eq!(pop_scale(1.0), 1.0);
     }
 }

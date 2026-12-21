@@ -9,6 +9,6 @@
     on: "#B4C0FFFF",
     disabled: "#00000000",
     on_disabled: "#5A608080",
-    border: "#B6BDD5FF",
-    disabled_border: "#B6BDD580",
+    border: "#AEBEDFFF",
+    disabled_border: "#AEBEDF80",
 )

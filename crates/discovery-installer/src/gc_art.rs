@@ -3,7 +3,7 @@
 //! approved demo (mockups/ground-control/ground-control-demo.html), which was
 //! drawn as SVG on an 800 x 360 stage; the same coordinates are used here.
 
-use crate::style::{alpha, AMBER, soft, GREEN, ICE, a2, RED, TEAL, a3};
+use crate::style::{alpha, AMBER, soft, GREEN, a2, RED, TEAL, a3};
 use crate::svgpath::{self, path};
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
@@ -355,10 +355,15 @@ pub struct HealthRing {
 
 impl<M> canvas::Program<M> for HealthRing {
     type State = ();
+    /// Duskfall (5.120) with Ev's orbit kept: the ring is one clean arc in
+    /// the accent gradient with an open gap, and a moon rides round in the
+    /// gap, one turn every 14 s. It is the only thing in the apps that moves
+    /// by itself (Ev's call over the standard's "no perpetual motion"): it
+    /// stops without the focus, on two cores or fewer, and with reduced
+    /// motion, where the moon rests at the top.
     fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
         let t = if fx::calm() { 0.0 } else { fx::motion_clock() };
         if fx::moving() {
-            // 26 a second along the ring at full size: 20 frames keep it smooth.
             fx::frame_in(0.05);
         }
         let mut f = Frame::new(renderer, bounds.size());
@@ -367,21 +372,17 @@ impl<M> canvas::Program<M> for HealthRing {
         f.scale(s);
         let c = Point::new(70.0, 70.0);
         let r = 58.0;
-        // The moon (13 wide, a little wider than the line) sits in the gap with
-        // clear space on both sides: the round line ends reach 3.5 into the
-        // gap, so the gap is moon + 2 x 6 clearance + 2 x 3.5 for the ends.
+        // The moon (13 wide) sits in the gap with clear space on both sides;
+        // the round line ends reach 3.5 into the gap.
         let gap = (13.0 + 12.0 + 7.0) / r;
         let turn = -PI / 2.0 + phase(t, 14.0) * TAU;
-        // Skyglass (5.114): the aurora, mint into blue into violet, as one
-        // clean arc, thinner than Northlight's (7, was 10). No track: the
-        // moon's orbit keeps its open gap.
         let ring = Path::new(|b| b.arc(canvas::path::Arc { center: c, radius: r, start_angle: (turn + gap / 2.0).into(), end_angle: (turn + TAU - gap / 2.0).into() }));
         f.stroke(&ring, Stroke { style: Style::Gradient(aurora(Point::new(14.0, 126.0), Point::new(126.0, 14.0), 1.0).into()), width: 7.0, line_cap: LineCap::Round, ..Stroke::default() });
         let moon = Point::new(c.x + r * turn.cos(), c.y + r * turn.sin());
         f.fill(&Path::circle(moon, 11.0), alpha(a2(), 0.28));
-        f.fill(&Path::circle(moon, 6.5), ICE);
+        f.fill(&Path::circle(moon, 6.5), crate::style::TEXT);
         match self.mark {
-            Mark::Good => f.stroke(&path("M55 71l10 10 21-23"), stroke(ICE, 6.0)),
+            Mark::Good => f.stroke(&path("M55 71l10 10 21-23"), stroke(crate::style::a1(), 6.0)),
             Mark::Note => {
                 f.stroke(&path("M70 48v26"), stroke(AMBER, 8.0));
                 f.fill(&Path::circle(Point::new(70.0, 90.0), 5.0), AMBER);

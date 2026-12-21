@@ -1,6 +1,14 @@
-//! The desktop's look: Moonglass (5.115), after Skyglass (5.114), Northlight
-//! (5.101 to 5.113) and Frostline (5.96 to 5.100).
+//! The desktop's look: Duskfall (5.120), after Moonglass (5.115), Skyglass
+//! (5.114), Northlight (5.101 to 5.113) and Frostline (5.96 to 5.100).
 //!
+//! Duskfall has one palette and no theme picker; its files are in
+//! /usr/share/discovery/look/duskfall and new accounts get them from
+//! /etc/skel. Accounts that still have a Moonglass palette as shipped move to
+//! Duskfall once, the panel too while it is still Moonglass's. `discovery
+//! look selenite|moonstone|holo` keeps Moonglass available, its files as
+//! 5.115 shipped them, and `discovery look duskfall` comes back.
+//!
+//! Moonglass (5.115):
 //! Moonglass comes in three palettes, Selenite (the default), Moonstone and
 //! Holo, each a full set of files in /usr/share/discovery/look/<palette>.
 //! New accounts get Selenite from /etc/skel. Accounts that still have
@@ -40,15 +48,17 @@
 use crate::util::{self, Result};
 use std::path::{Path, PathBuf};
 
-/// The current look's (Moonglass Selenite's) theme and panel files, laid out
-/// like ~/.config/cosmic, with the app files under config/.
-pub const SHARE: &str = "/usr/share/discovery/look/selenite";
+/// The current look's (Duskfall's) theme and panel files, laid out like
+/// ~/.config/cosmic, with the app files under config/.
+pub const SHARE: &str = "/usr/share/discovery/look/duskfall";
 /// Where every look's files are, each in a folder of its own.
 pub const LOOKS: &str = "/usr/share/discovery/look";
 /// Moonglass's three palettes: what `discovery look` calls them, their name,
 /// and the accent that tells them apart on the desktop (the palette's second
 /// colour). Selenite is the default. Offer no others.
 pub const PALETTES: [(&str, &str, &str); 3] = [("selenite", "Selenite", "#B4C0FF"), ("moonstone", "Moonstone", "#A9C4FF"), ("holo", "Holo", "#C3B5FF")];
+/// The container colour that tells Duskfall apart (its accent is Selenite's).
+const DUSKFALL_BOX: &str = "#131620";
 /// Skyglass's, kept as 5.114 shipped them.
 pub const SKYGLASS: &str = "/usr/share/discovery/look/skyglass";
 /// Northlight's, kept as 5.113 shipped them.
@@ -122,6 +132,11 @@ pub fn palette(home: &Path) -> &'static str {
     PALETTES.iter().find(|p| accent.contains(p.2)).map(|p| p.0).unwrap_or("selenite")
 }
 
+/// True when the account's theme is Duskfall.
+pub fn is_duskfall(home: &Path) -> bool {
+    read(&cosmic(home).join("com.system76.CosmicTheme.Dark.Builder/v2/primary_container_bg")).to_uppercase().contains(DUSKFALL_BOX)
+}
+
 /// True when the account's theme is Moonglass, in any of its palettes.
 pub fn is_moonglass(home: &Path) -> bool {
     let bg = read(&cosmic(home).join("com.system76.CosmicTheme.Dark.Builder/v2/primary_container_bg")).to_uppercase();
@@ -143,7 +158,7 @@ pub fn is_skyglass(home: &Path) -> bool {
 /// it can be swapped for this look's.
 fn siblings(share: &Path) -> Vec<PathBuf> {
     let Some(up) = share.parent() else { return Vec::new() };
-    ["selenite", "moonstone", "holo", "skyglass", "northlight", "frostline"].iter().map(|n| up.join(n)).filter(|p| p.as_path() != share).collect()
+    ["duskfall", "selenite", "moonstone", "holo", "skyglass", "northlight", "frostline"].iter().map(|n| up.join(n)).filter(|p| p.as_path() != share).collect()
 }
 
 /// True when `data` is exactly what one of the looks beside `share` ships at
@@ -191,7 +206,7 @@ pub fn apply(home: &Path, share: &Path, panel: bool) -> Result<Vec<&'static str>
     // the look; a font the person chose stays.
     let font_default = {
         let f = read(&cosmic(home).join(THEME_DIRS[1]).join("font"));
-        f.is_empty() || ["\"Open Sans\"", "\"Noto Sans\"", "\"Sora\"", "\"Inter\"", "\"Bai Jamjuree\""].iter().any(|n| f.contains(n))
+        f.is_empty() || ["\"Open Sans\"", "\"Noto Sans\"", "\"Sora\"", "\"Inter\"", "\"Bai Jamjuree\"", "\"Jost\""].iter().any(|n| f.contains(n))
     };
     for rel in THEME_DIRS {
         for name in files_in(&share.join(rel)) {
@@ -246,7 +261,7 @@ pub fn apply_apps(home: &Path, share: &Path) -> Result<bool> {
     let ours = std::fs::read(src.join(TERM_SCHEMES)).ok();
     let schemes_ours = ours.is_some() && std::fs::read(config(home).join(TERM_SCHEMES)).ok() == ours;
     let picked = read(&pick);
-    if schemes_ours && ["", "\"COSMIC Dark\"", "\"Frostline\"", "\"Northlight\"", "\"Skyglass\"", "\"Moonglass\""].contains(&picked.trim()) {
+    if schemes_ours && ["", "\"COSMIC Dark\"", "\"Frostline\"", "\"Northlight\"", "\"Skyglass\"", "\"Moonglass\"", "\"Duskfall\""].contains(&picked.trim()) {
         if let Ok(data) = std::fs::read(src.join(TERM_PICK)) {
             if std::fs::read(&pick).ok().as_deref() != Some(&data[..]) {
                 std::fs::create_dir_all(pick.parent().unwrap_or(home))?;
@@ -356,13 +371,38 @@ pub fn moonglass_once(home: &Path, share: &Path, skyglass: &Path) -> bool {
     true
 }
 
-/// Gives the account one of Moonglass's palettes: theme, terminal and GTK
-/// colours. Coming from another look, the floating dock comes too; between
-/// palettes the panel stays as it is (they share it). A font, icons or a
-/// terminal pick of the person's own stay.
+/// Once per account, after the upgrade to 5.120: an account that still has
+/// one of Moonglass's palettes as shipped (its colours untouched) moves to
+/// Duskfall (`share`), with the panel and the app colours wherever those are
+/// still Moonglass's too. The wallpaper stays as it is. `moonglass` is the
+/// folder holding Moonglass's palettes. Returns true when anything changed.
+pub fn duskfall_once(home: &Path, share: &Path, moonglass: &Path) -> bool {
+    let b = cosmic(home).join(THEME_DIRS[1]);
+    let shipped = PALETTES.iter().map(|p| moonglass.join(p.0)).find(|m| {
+        let mb = m.join(THEME_DIRS[1]);
+        ["accent", "window_hint", "bg_color", "primary_container_bg"].iter().all(|k| {
+            let theirs = read(&mb.join(k));
+            !theirs.is_empty() && read(&b.join(k)) == theirs
+        })
+    });
+    let Some(was) = shipped else { return false };
+    let panel = panel_as(home, &was);
+    if apply(home, share, panel).is_err() {
+        return false;
+    }
+    let _ = apply_apps(home, share);
+    true
+}
+
+/// Gives the account Duskfall (`duskfall`) or one of Moonglass's palettes:
+/// theme, terminal and GTK colours. The panel comes too while it is still as
+/// a look shipped it; one the person changed stays as it is. A font, icons or
+/// a terminal pick of the person's own stay.
 pub fn set_palette(home: &Path, id: &str) -> Result<()> {
-    let Some(share) = palette_share(id) else { return Err(format!("choose {}", PALETTES.map(|p| p.0).join(", ")).into()) };
-    let panel = !is_moonglass(home);
+    let share = if id == "duskfall" { Some(Path::new(SHARE).to_path_buf()) } else { palette_share(id) };
+    let Some(share) = share else { return Err(format!("choose duskfall, {}", PALETTES.map(|p| p.0).join(", ")).into()) };
+    let looks = Path::new(LOOKS);
+    let panel = !(is_moonglass(home) || is_duskfall(home)) || ["duskfall", "selenite", "moonstone", "holo", "skyglass"].iter().any(|n| panel_as(home, &looks.join(n)));
     apply(home, &share, panel)?;
     apply_apps(home, &share)?;
     Ok(())
@@ -414,6 +454,11 @@ mod tests {
     fn shipped() -> Option<PathBuf> {
         let share = repo().join("iso/airootfs").join(SHARE.trim_start_matches('/'));
         share.exists().then_some(share)
+    }
+
+    /// Moonglass Selenite's shipped files (the default look from 5.115 to 5.119).
+    fn moonglass() -> Option<PathBuf> {
+        palette_dir("selenite")
     }
 
     fn skyglass() -> Option<PathBuf> {
@@ -478,13 +523,12 @@ mod tests {
         old_account(&home);
         assert!(has_old_theme(&home));
         assert!(upgrade_once(&home, &share));
-        assert!(is_moonglass(&home));
-        assert_eq!(palette(&home), "selenite");
+        assert!(is_duskfall(&home) && !is_moonglass(&home));
         let c = home.join(".config/cosmic");
-        // Icons are kept; the default font moves to Bai Jamjuree; the panel floats.
+        // Icons are kept; the default font moves to Jost; the panel floats.
         assert_eq!(read(&c.join("com.system76.CosmicTheme.Dark/v2/icon_theme")), "\"Discovery-Nebula\"");
-        assert!(read(&c.join("com.system76.CosmicTheme.Dark.Builder/v2/font")).contains("Bai Jamjuree"));
-        assert_eq!(read(&c.join(PANEL_DIR).join("margin")).trim(), "12");
+        assert!(read(&c.join("com.system76.CosmicTheme.Dark.Builder/v2/font")).contains("Jost"));
+        assert_eq!(read(&c.join(PANEL_DIR).join("margin")).trim(), "14");
         // A second time does nothing.
         assert!(!upgrade_once(&home, &share));
         // Classic puts every file back as it was, and removes what was not there.
@@ -507,14 +551,29 @@ mod tests {
         // writes gtk.css itself: skel must not carry one for it to push aside.
         assert!(!skel.join("gtk-4.0/gtk.css").exists());
         assert_eq!(read(&skel.join("cosmic/com.system76.CosmicTk/v1/apply_theme_global")).trim(), "true");
-        assert_eq!(std::fs::read(share.join("config/gtk-4.0/gtk.css")).unwrap(), std::fs::read(repo().join("data/theme/moonglass-selenite-gtk.css")).unwrap());
+        assert_eq!(std::fs::read(share.join("config/gtk-4.0/gtk.css")).unwrap(), std::fs::read(repo().join("data/theme/duskfall-gtk.css")).unwrap());
         let css = read(&share.join("config/gtk-4.0/gtk.css"));
         assert!(css.contains("@media (prefers-color-scheme: dark)"), "light mode keeps light apps");
-        assert!(css.contains("--accent-bg-color: #B4C0FF;") && css.contains("--window-bg-color: #0A0D16;"));
-        assert!(read(&share.join("config").join(TERM_SCHEMES)).contains("name: \"Moonglass\""));
-        assert_eq!(read(&share.join("config").join(TERM_PICK)).trim(), "\"Moonglass\"");
-        // Every palette: its own accent and focused-window edge, the same
-        // dock, Bai Jamjuree, 22 corners.
+        assert!(css.contains("--accent-bg-color: #B4C0FF;") && css.contains("--window-bg-color: #04091A;"));
+        assert!(read(&share.join("config").join(TERM_SCHEMES)).contains("name: \"Duskfall\""));
+        assert_eq!(read(&share.join("config").join(TERM_PICK)).trim(), "\"Duskfall\"");
+        // Duskfall: Jost, 14 corners on cards and 12 on buttons, the accent
+        // periwinkle, the lilac edge on the focused window, a floating dock
+        // with 14 corners 14 above the edge.
+        let b = share.join(THEME_DIRS[1]);
+        assert!(read(&b.join("font")).contains("\"Jost\""));
+        assert!(read(&b.join("corner_radii")).contains("radius_s: (12.0") && read(&b.join("corner_radii")).contains("radius_m: (14.0"));
+        assert!(read(&b.join("accent")).contains("#B4C0FF") && read(&b.join("window_hint")).contains("#E4C0F4"));
+        assert!(read(&b.join("primary_container_bg")).contains(DUSKFALL_BOX));
+        assert_eq!(read(&share.join(PANEL_DIR).join("border_radius_override")), "Some(14)");
+        assert_eq!(read(&share.join(PANEL_DIR).join("margin")), "14");
+        assert!(share.join(THEME_DIRS[0]).join("accent_button").exists());
+        // Moonglass's files stay as 5.115 shipped them, for 'discovery look
+        // selenite|moonstone|holo': each its own accent, the same dock, Bai
+        // Jamjuree, 22 corners.
+        let sel = moonglass().unwrap();
+        assert_eq!(std::fs::read(sel.join("config/gtk-4.0/gtk.css")).unwrap(), std::fs::read(repo().join("data/theme/moonglass-selenite-gtk.css")).unwrap());
+        assert_eq!(read(&sel.join("config").join(TERM_PICK)).trim(), "\"Moonglass\"");
         for (id, _, accent) in PALETTES {
             let p = palette_dir(id).unwrap();
             let b = p.join(THEME_DIRS[1]);
@@ -523,7 +582,7 @@ mod tests {
             assert!(read(&b.join("corner_radii")).contains("radius_s: (22.0"), "{id}");
             assert!(p.join(THEME_DIRS[0]).join("accent_button").exists(), "{id}");
             for k in PANEL_KEYS {
-                assert_eq!(std::fs::read(p.join(PANEL_DIR).join(k)).unwrap(), std::fs::read(share.join(PANEL_DIR).join(k)).unwrap(), "{id} panel {k}");
+                assert_eq!(std::fs::read(p.join(PANEL_DIR).join(k)).unwrap(), std::fs::read(sel.join(PANEL_DIR).join(k)).unwrap(), "{id} panel {k}");
             }
             assert!(read(&p.join("config/gtk-4.0/gtk.css")).contains(&format!("--accent-bg-color: {accent};")), "{id}");
         }
@@ -550,8 +609,8 @@ mod tests {
         let home = scratch("apps");
         let cfg = home.join(".config");
         assert!(apply_apps(&home, &share).unwrap());
-        assert!(read(&cfg.join("gtk-4.0/gtk.css")).contains("Moonglass"));
-        assert_eq!(read(&cfg.join(TERM_PICK)).trim(), "\"Moonglass\"");
+        assert!(read(&cfg.join("gtk-4.0/gtk.css")).contains("Duskfall"));
+        assert_eq!(read(&cfg.join(TERM_PICK)).trim(), "\"Duskfall\"");
         assert!(!apply_apps(&home, &share).unwrap(), "a second time changes nothing");
         assert!(restore_apps(&home, &share));
         for rel in APP_FILES {
@@ -733,7 +792,7 @@ mod tests {
 
     #[test]
     fn a_skyglass_account_moves_to_moonglass_once_and_can_pick_a_palette() {
-        let (Some(share), Some(sg), Some(nl), Some(fl)) = (shipped(), skyglass(), northlight(), frostline()) else { return };
+        let (Some(share), Some(sg), Some(nl), Some(fl)) = (moonglass(), skyglass(), northlight(), frostline()) else { return };
         let home = scratch("sg");
         skyglass_account(&home, &sg, &nl, &fl);
         assert!(is_skyglass(&home));
@@ -781,7 +840,7 @@ mod tests {
 
     #[test]
     fn skyglass_colours_or_a_panel_the_person_changed_are_left_alone() {
-        let (Some(share), Some(sg), Some(nl), Some(fl)) = (shipped(), skyglass(), northlight(), frostline()) else { return };
+        let (Some(share), Some(sg), Some(nl), Some(fl)) = (moonglass(), skyglass(), northlight(), frostline()) else { return };
         let home = scratch("sg-own");
         skyglass_account(&home, &sg, &nl, &fl);
         w(home.join(".config/cosmic").join(THEME_DIRS[1]).join("accent"), "Some(\"#FF8800FF\")");
@@ -793,6 +852,72 @@ mod tests {
         let c = home2.join(".config/cosmic");
         w(c.join(PANEL_DIR).join("margin"), "4");
         assert!(moonglass_once(&home2, &share, &sg));
+        assert_eq!(read(&c.join(PANEL_DIR).join("margin")), "4");
+        for d in [home, home2] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// An account as 5.115 to 5.119 left it: Moonglass in the palette `id`.
+    fn moonglass_account(home: &Path, id: &str, sg: &Path, nl: &Path, fl: &Path) {
+        skyglass_account(home, sg, nl, fl);
+        assert!(moonglass_once(home, &moonglass().unwrap(), sg));
+        if id != "selenite" {
+            let p = palette_dir(id).unwrap();
+            apply(home, &p, false).unwrap();
+            apply_apps(home, &p).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_moonglass_account_moves_to_duskfall_once_in_any_palette_and_moonglass_stays_available() {
+        let (Some(share), Some(sg), Some(nl), Some(fl)) = (shipped(), skyglass(), northlight(), frostline()) else { return };
+        let looks = repo().join("iso/airootfs/usr/share/discovery/look");
+        for id in ["selenite", "holo"] {
+            let home = scratch(&format!("mg-{id}"));
+            moonglass_account(&home, id, &sg, &nl, &fl);
+            assert!(is_moonglass(&home) && !is_duskfall(&home));
+            assert!(duskfall_once(&home, &share, &looks), "{id}");
+            assert!(is_duskfall(&home) && !is_moonglass(&home), "{id}");
+            let c = home.join(".config/cosmic");
+            let b = c.join(THEME_DIRS[1]);
+            assert!(read(&b.join("font")).contains("Jost"), "{id}");
+            assert!(read(&b.join("window_hint")).contains("#E4C0F4"), "{id}");
+            assert_eq!(read(&c.join(PANEL_DIR).join("border_radius_override")), "Some(14)", "{id}");
+            assert_eq!(read(&home.join(".config").join(TERM_PICK)).trim(), "\"Duskfall\"", "{id}");
+            assert!(read(&home.join(".config/gtk-4.0/gtk.css")).contains("Duskfall"), "{id}");
+            assert_eq!(read(&c.join("com.system76.CosmicTheme.Dark/v2/icon_theme")), "\"Discovery-Nebula\"");
+            // A second time does nothing.
+            assert!(!duskfall_once(&home, &share, &looks));
+            // Moonglass back, by choice.
+            let p = palette_dir(id).unwrap();
+            apply(&home, &p, true).unwrap();
+            apply_apps(&home, &p).unwrap();
+            assert!(is_moonglass(&home));
+            assert_eq!(palette(&home), id);
+            assert_eq!(read(&home.join(".config").join(TERM_PICK)).trim(), "\"Moonglass\"");
+            // Classic still takes every look's app files away.
+            assert!(restore_apps(&home, &share));
+            assert!(!home.join(".config/gtk-4.0/gtk.css").exists());
+            let _ = std::fs::remove_dir_all(home);
+        }
+    }
+
+    #[test]
+    fn moonglass_colours_or_a_panel_the_person_changed_are_left_alone() {
+        let (Some(share), Some(sg), Some(nl), Some(fl)) = (shipped(), skyglass(), northlight(), frostline()) else { return };
+        let looks = repo().join("iso/airootfs/usr/share/discovery/look");
+        let home = scratch("mg-own");
+        moonglass_account(&home, "selenite", &sg, &nl, &fl);
+        w(home.join(".config/cosmic").join(THEME_DIRS[1]).join("window_hint"), "Some(\"#FF8800FF\")");
+        assert!(!duskfall_once(&home, &share, &looks));
+        assert!(is_moonglass(&home));
+        let home2 = scratch("mg-own2");
+        moonglass_account(&home2, "moonstone", &sg, &nl, &fl);
+        let c = home2.join(".config/cosmic");
+        w(c.join(PANEL_DIR).join("margin"), "4");
+        assert!(duskfall_once(&home2, &share, &looks));
+        assert!(is_duskfall(&home2));
         assert_eq!(read(&c.join(PANEL_DIR).join("margin")), "4");
         for d in [home, home2] {
             let _ = std::fs::remove_dir_all(d);

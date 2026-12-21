@@ -183,15 +183,14 @@ fn draw_brand(f: &mut Frame, bx: f32, by: f32) {
         content: content.to_string(),
         position: Point::new(x, word_y),
         color,
-        size: 18.0.into(),
+        size: 14.0.into(),
         font,
         horizontal_alignment: Horizontal::Left,
         vertical_alignment: Vertical::Center,
         ..canvas::Text::default()
     };
-    f.fill_text(word("Discovery", word_x, style::WORDMARK, style::WORD));
-    let advance = crate::textimg::text_width(crate::textimg::SPACE_GROTESK_MEDIUM, "Discovery", 18.0);
-    f.fill_text(word("OS", word_x + advance, a2(), style::WORD_LIGHT));
+    // Duskfall: the name in tracked capitals, as the standard's example.
+    f.fill_text(word("DISCOVERYOS", word_x, style::WORDMARK, style::WORD));
 }
 
 /// The logo and wordmark alone, for the top of the side steps (5.114).

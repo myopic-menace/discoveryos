@@ -161,12 +161,15 @@ pub fn run(id: &str) -> u8 {
     let ask = Ask { id: id.to_string(), name: name.clone(), wants, rows, error: None };
     let r = iced::application(|a: &Ask| format!("{}: permissions", a.name), update, view)
         .theme(|_| style::theme())
-        .font(crate::textimg::BAI)
-        .font(crate::textimg::BAI_MEDIUM)
-        .font(crate::textimg::BAI_SEMIBOLD)
-        .font(crate::textimg::SYMBOLS)
-        .font(crate::textimg::SYMBOLS_BOLD)
-        .font(crate::textimg::SPACE_GROTESK_MEDIUM)
+        .font(crate::textimg::FONTS[0])
+        .font(crate::textimg::FONTS[1])
+        .font(crate::textimg::FONTS[2])
+        .font(crate::textimg::FONTS[3])
+        .font(crate::textimg::FONTS[4])
+        .font(crate::textimg::FONTS[5])
+        .font(crate::textimg::FONTS[6])
+        .font(crate::textimg::FONTS[7])
+        .font(crate::textimg::FONTS[8])
         .default_font(style::BODY)
         .window(window::Settings {
             size: Size::new(480.0, height.min(800.0)),

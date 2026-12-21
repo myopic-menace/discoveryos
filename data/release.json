@@ -1,6 +1,15 @@
 {
-  "version": "5.119",
+  "version": "5.120",
   "history": [
+    {
+      "version": "5.120",
+      "date": "2026-12-21",
+      "changes": [
+        "DiscoveryOS takes on the new Duskfall look. Ground Control, the installer and Local AI sit on a still dusk fade with softly raised cards, Jost type with spaced capitals for headings and buttons, and one sweep of colour on the main button.",
+        "Calmer motion: pages rise gently into place, the side bar highlight glides to the new page and a pressed main button swells a touch. The night sky, comets, shimmer and glare are gone; the moon still rides round Home's ring.",
+        "The desktop moves to Duskfall once at your next sign-in if it still had a Moonglass palette as shipped: periwinkle accent, lilac edge on the focused window, Jost, rounder corners and a floating panel. Colours you changed yourself are left alone. `discovery look selenite`, `moonstone` or `holo` puts Moonglass back."
+      ]
+    },
     {
       "version": "5.119",
       "date": "2026-12-20",

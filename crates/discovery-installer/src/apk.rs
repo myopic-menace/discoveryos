@@ -62,12 +62,15 @@ pub fn run(file: &str) -> bool {
     let first = !std::path::Path::new("/var/lib/waydroid/images/system.img").exists() || std::process::Command::new("waydroid").arg("status").output().map(|o| !discovery_core::android::session_running(&String::from_utf8_lossy(&o.stdout))).unwrap_or(true);
     let r = iced::application("Install into Android", update, view)
         .theme(|_| style::theme())
-        .font(crate::textimg::BAI)
-        .font(crate::textimg::BAI_MEDIUM)
-        .font(crate::textimg::BAI_SEMIBOLD)
-        .font(crate::textimg::SYMBOLS)
-        .font(crate::textimg::SYMBOLS_BOLD)
-        .font(crate::textimg::SPACE_GROTESK_MEDIUM)
+        .font(crate::textimg::FONTS[0])
+        .font(crate::textimg::FONTS[1])
+        .font(crate::textimg::FONTS[2])
+        .font(crate::textimg::FONTS[3])
+        .font(crate::textimg::FONTS[4])
+        .font(crate::textimg::FONTS[5])
+        .font(crate::textimg::FONTS[6])
+        .font(crate::textimg::FONTS[7])
+        .font(crate::textimg::FONTS[8])
         .default_font(style::BODY)
         .window(window::Settings {
             // Tall enough for every line and the buttons (5.99: at 300 the

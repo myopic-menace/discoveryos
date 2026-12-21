@@ -2643,7 +2643,7 @@ impl App {
                 .padding([2, 10]));
             }
         }
-        let card = container(m).padding(5).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: EDGE, width: 1.0, radius: style::R_S.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
+        let card = container(m).padding(5).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: Color::TRANSPARENT, width: 0.0, radius: style::R_S.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
         column![line, container(card).padding(Padding { top: 2.0, bottom: 6.0, left: 8.0, right: 0.0 })].into()
     }
 
@@ -2679,13 +2679,13 @@ impl App {
         if self.narrow() {
             r = r.push(container(dot).padding([5, 4]));
         } else {
-            r = r.push(container(row![dot, text(words).size(13).color(TEXT2)].spacing(7).align_y(Alignment::Center)).padding([5, 10]).style(|_: &Theme| container::Style { background: Some(FAINT.into()), border: border::rounded(999), ..Default::default() }));
+            r = r.push(container(row![dot, text(words).size(13).color(TEXT2)].spacing(7).align_y(Alignment::Center)).padding([5, 10]).style(|_: &Theme| container::Style { background: Some(FAINT.into()), border: border::rounded(style::R_BTN), ..Default::default() }));
         }
         if self.chat.temporary {
             r = r.push(text("Private").size(13).color(AMBER));
         }
         let n = self.tools_on();
-        let count = container(text(n.to_string()).size(12).font(BOLD).color(VOID)).padding([0, 7]).style(tile(soft(), 999.0));
+        let count = container(text(n.to_string()).size(12).font(BOLD).color(VOID)).padding([0, 7]).style(tile(soft(), style::R_BTN));
         let mut tb = Row::new().spacing(7).align_y(Alignment::Center).push(ic(Icon::Sliders, 16.0, TEXT2));
         if !self.narrow() {
             tb = tb.push(text("Tools").size(14).color(TEXT2));
@@ -2725,7 +2725,7 @@ impl App {
                 .into()
         };
         let head = |t: &str| -> Element<'static, Msg> { container(text(t.to_uppercase()).size(11.5).color(MUTED)).padding(Padding { top: 10.0, bottom: 4.0, left: 10.0, right: 10.0 }).into() };
-        let tag = |t: &str, c: Color| -> Element<'static, Msg> { container(text(t.to_string()).size(11).font(BOLD).color(c)).padding([1, 7]).style(tile(alpha(c, 0.14), 999.0)).into() };
+        let tag = |t: &str, c: Color| -> Element<'static, Msg> { container(text(t.to_string()).size(11).font(BOLD).color(c)).padding([1, 7]).style(tile(alpha(c, 0.14), style::R_BTN)).into() };
         let mut c = Column::new().spacing(1);
         let width = match self.popup {
             Popup::Model => {
@@ -2801,7 +2801,7 @@ impl App {
             }
             Popup::None => 0.0,
         };
-        let panel = container(scrollable(c).height(Length::Shrink).style(style::scroll)).padding(6).max_height(if self.narrow() { 560.0 } else { 600.0 }).style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: EDGE, width: 1.0, radius: style::R_S.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
+        let panel = container(scrollable(c).height(Length::Shrink).style(style::scroll)).padding(6).max_height(if self.narrow() { 560.0 } else { 600.0 }).style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: Color::TRANSPARENT, width: 0.0, radius: style::R_S.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
         if self.narrow() {
             // A sheet from the bottom on a narrow window.
             return container(opaque(panel.width(Length::Fill))).width(Length::Fill).height(Length::Fill).align_bottom(Length::Fill).padding(8).into();
@@ -2842,7 +2842,7 @@ impl App {
             let toast = container(row![text(n.clone()).size(14).color(TEXT), button(ic(Icon::Close, 14.0, MUTED)).padding(4).style(bare).on_press(Msg::Note(String::new()))].spacing(10).align_y(Alignment::Center))
                 .padding([8, 12])
                 .max_width(640)
-                .style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: EDGE, width: 1.0, radius: style::R_S.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
+                .style(|_: &Theme| container::Style { background: Some(style::LIFT.into()), border: Border { color: Color::TRANSPARENT, width: 0.0, radius: style::R_S.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() });
             c = c.push(container(toast).width(Length::Fill).center_x(Length::Fill).padding([4, 14]));
         }
         if let Some(t) = self.timers_row() {
@@ -3046,7 +3046,7 @@ impl App {
             let place = Path::new(to).parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             col = col.push(row![ic(Icon::Check, 14.0, GREEN), text(format!("In {place}")).size(13).color(GREEN), button(text("Show in folder").size(13).color(soft())).padding([2, 4]).style(bare).on_press(Msg::ShowFile(to.clone()))].spacing(6).align_y(Alignment::Center));
         }
-        container(col).padding([12, 14]).max_width(540).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: EDGE, width: 1.0, radius: style::R_S.into() }, ..Default::default() }).into()
+        container(col).padding([12, 14]).max_width(540).style(|_: &Theme| container::Style { background: Some(style::card_glass()), border: border::rounded(style::R_S), shadow: style::SHADOW_CARD, ..Default::default() }).into()
     }
 
     /// Voice mode: a ring that breathes with the sound, what it is doing, and End.
@@ -3067,7 +3067,7 @@ impl App {
             .center_y(84);
         let end = button(text("End").font(BOLD).size(14)).padding([9, 18]).style(style::plain).on_press(Msg::VoiceMode);
         let body = row![orb, column![text(words).size(16).font(BOLD), text("Voice mode: just talk. It answers when you stop.").size(13).color(MUTED)].spacing(3).width(Length::Fill), end].spacing(16).align_y(Alignment::Center);
-        container(container(body).padding([10, 16]).max_width(820).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: EDGE, width: 1.0, radius: style::R_S.into() }, ..Default::default() }))
+        container(container(body).padding([10, 16]).max_width(820).style(|_: &Theme| container::Style { background: Some(style::card_glass()), border: border::rounded(style::R_S), shadow: style::SHADOW_CARD, ..Default::default() }))
             .width(Length::Fill)
             .center_x(Length::Fill)
             .padding(Padding { top: 4.0, bottom: 14.0, left: 14.0, right: 14.0 })
@@ -3158,7 +3158,7 @@ impl App {
             r = r.push(button(ic(Icon::Send, 18.0, VOID)).padding(10).style(round_primary).on_press_maybe(ready.then_some(Msg::Send)));
         }
         c = c.push(r);
-        container(container(c).padding([8, 10]).max_width(820).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: EDGE, width: 1.0, radius: style::R_S.into() }, ..Default::default() }))
+        container(container(c).padding([8, 10]).max_width(820).style(|_: &Theme| container::Style { background: Some(style::card_glass()), border: border::rounded(style::R_S), shadow: style::SHADOW_CARD, ..Default::default() }))
             .width(Length::Fill)
             .center_x(Length::Fill)
             .padding(Padding { top: 4.0, bottom: 14.0, left: 14.0, right: 14.0 })
@@ -3182,7 +3182,7 @@ impl App {
         container(scrollable(container(inner).padding(20)).style(style::scroll))
             .max_width(560)
             .max_height(680)
-            .style(|_: &Theme| container::Style { background: Some(style::frost()), border: Border { color: EDGE, width: 1.0, radius: style::R_S.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() })
+            .style(|_: &Theme| container::Style { background: Some(style::frost()), border: Border { color: Color::TRANSPARENT, width: 0.0, radius: style::R_S.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() })
             .into()
     }
 
@@ -3238,7 +3238,7 @@ impl App {
             column![container(pills.wrap()).padding([0, 16]), content].spacing(8).into()
         } else {
             let mut nav = Column::new().spacing(2).width(240).padding([8, 12]);
-            nav = nav.push(container(text("Settings").font(style::DISPLAY).size(24)).padding(Padding { top: 0.0, bottom: 12.0, left: 10.0, right: 0.0 }));
+            nav = nav.push(container(style::aurora_title("Settings", 21.0)).padding(Padding { top: 0.0, bottom: 12.0, left: 10.0, right: 0.0 }));
             for (t, name, i) in TABS {
                 nav = nav.push(side_btn(i, name, self.tab == t, Msg::SettingsTab(t)));
             }
@@ -3251,7 +3251,7 @@ impl App {
         let mut c = Column::new().spacing(14);
         let title = TABS.iter().find(|(t, _, _)| *t == self.tab).map(|x| x.1).unwrap_or("Settings");
         if self.tool_page.is_none() {
-            c = c.push(text(title).font(style::DISPLAY).size(26));
+            c = c.push(style::aurora_title(title, 22.0));
         }
         if let Some(n) = &self.notice {
             c = c.push(container(text(n.clone()).size(14).color(AMBER)).padding([10, 14]).style(|_: &Theme| container::Style { background: Some(alpha(AMBER, 0.08).into()), border: Border { color: alpha(AMBER, 0.3), width: 1.0, radius: style::R_S.into() }, ..Default::default() }));
@@ -3490,7 +3490,7 @@ impl App {
         let mut c = Column::new().spacing(14);
         c = c.push(button(row![text("\u{2039}").size(20).color(soft()), text("Tools").size(14.5).color(soft())].spacing(6).align_y(Alignment::Center)).padding([4, 0]).style(bare).on_press(Msg::ToolPage(None)));
         let tile_ = container(ic(tool_icon(k), 22.0, soft())).width(48).height(48).center_x(48).center_y(48).style(tile(RAISED, 12.0));
-        c = c.push(row![tile_, column![text(name).font(style::DISPLAY).size(26), text(what).size(13.5).color(MUTED)].spacing(2).width(Length::Fill), toggler(self.prefs.tool_on(k)).on_toggle(move |v| Msg::PrefTool(k, v)).style(style::switch)].spacing(14).align_y(Alignment::Center));
+        c = c.push(row![tile_, column![style::aurora_title(name, 22.0), text(what).size(13.5).color(MUTED)].spacing(2).width(Length::Fill), toggler(self.prefs.tool_on(k)).on_toggle(move |v| Msg::PrefTool(k, v)).style(style::switch)].spacing(14).align_y(Alignment::Center));
         let seg = |on: bool, t: String, m: Msg| -> Element<'_, Msg> { button(text(t).size(13.5)).padding([6, 11]).style(style::pick(on)).on_press(m).into() };
         let p = &self.prefs;
         match k {
@@ -3643,7 +3643,7 @@ impl App {
             } else {
                 button(text(format!("Get \u{00b7} {}", gb(more))).font(BOLD).size(13.5)).padding([7, 14]).style(style::primary).on_press_maybe(self.addon.is_none().then(|| Msg::PicGet(m.key.clone()))).into()
             };
-            let tag = container(text(m.tag.clone()).size(11).font(BOLD).color(a2())).padding([1, 7]).style(tile(alpha(a2(), 0.14), 999.0));
+            let tag = container(text(m.tag.clone()).size(11).font(BOLD).color(a2())).padding([1, 7]).style(tile(alpha(a2(), 0.14), style::R_BTN));
             let facts = if here { format!("{} on this computer", gb(m.bytes())) } else if more < m.bytes() { format!("{} more to download (shares {} with what's here)", gb(more), gb(m.bytes() - more)) } else { format!("{} to download", gb(more)) };
             let facts = if m.edits { format!("{facts} \u{00b7} can change a picture") } else { facts };
             let mut col = Column::new().spacing(6).padding([12, 0]);
@@ -3880,7 +3880,7 @@ fn tile(c: Color, r: f32) -> impl Fn(&Theme) -> container::Style {
 }
 
 fn heading<'a>(t: &str) -> Element<'a, Msg> {
-    text(t.to_string()).font(style::DISPLAY).size(22).into()
+    style::aurora_title(t, 21.0)
 }
 
 fn sub<'a>(t: &str) -> Element<'a, Msg> {
@@ -3922,7 +3922,7 @@ fn side_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
         // Skyglass: the current item is a raised glass pill with a hairline edge.
         background: Some(if on { RAISED.into() } else if matches!(s, button::Status::Hovered) { FAINT.into() } else { Color::TRANSPARENT.into() }),
         text_color: if on { TEXT } else { TEXT2 },
-        border: Border { color: if on { style::ice_edge(0.30) } else { Color::TRANSPARENT }, width: 1.0, radius: 999.0.into() },
+        border: Border { color: if on { style::ice_edge(0.30) } else { Color::TRANSPARENT }, width: 1.0, radius: style::R_BTN.into() },
         shadow: Shadow::default(),
     }
 }
@@ -3975,7 +3975,7 @@ fn small_btn<'a>(t: &str, m: Msg) -> button::Button<'a, Msg> {
 }
 
 fn chip_style(_: &Theme, s: button::Status) -> button::Style {
-    button::Style { background: Some(if matches!(s, button::Status::Hovered) { RAISED.into() } else { FAINT.into() }), text_color: TEXT, border: Border { color: EDGE, width: 1.0, radius: 999.0.into() }, shadow: Shadow::default() }
+    button::Style { background: Some(if matches!(s, button::Status::Hovered) { RAISED.into() } else { FAINT.into() }), text_color: TEXT, border: Border { color: Color::TRANSPARENT, width: 0.0, radius: style::R_BTN.into() }, shadow: Shadow::default() }
 }
 
 fn chip<'a>(t: &str, m: Msg) -> Element<'a, Msg> {
@@ -3987,7 +3987,7 @@ fn round_primary(_: &Theme, s: button::Status) -> button::Style {
         background: Some(match s {
             button::Status::Disabled => alpha(soft(), 0.3).into(),
             button::Status::Hovered => style::ICE.into(),
-            _ => style::aqua_fill(1.0),
+            _ => style::aurora_plain(),
         }),
         text_color: VOID,
         border: border::rounded(12),
@@ -4231,13 +4231,15 @@ pub fn run() -> iced::Result {
     iced::application("Local AI", App::update, App::view)
         .subscription(App::subscription)
         .theme(|_| style::theme())
-        .font(crate::textimg::BAI)
-        .font(crate::textimg::BAI_MEDIUM)
-        .font(crate::textimg::BAI_SEMIBOLD)
-        .font(crate::textimg::SYMBOLS)
-        .font(crate::textimg::SYMBOLS_BOLD)
-        .font(crate::textimg::SPACE_GROTESK_MEDIUM)
-        .font(crate::textimg::SPACE_GROTESK_LIGHT)
+        .font(crate::textimg::FONTS[0])
+        .font(crate::textimg::FONTS[1])
+        .font(crate::textimg::FONTS[2])
+        .font(crate::textimg::FONTS[3])
+        .font(crate::textimg::FONTS[4])
+        .font(crate::textimg::FONTS[5])
+        .font(crate::textimg::FONTS[6])
+        .font(crate::textimg::FONTS[7])
+        .font(crate::textimg::FONTS[8])
         .default_font(BODY)
         .antialiasing(true)
         .scale_factor(App::scale)

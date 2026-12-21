@@ -1,4 +1,4 @@
-//! Colour and motion in the terminal, in the desktop's Moonglass look, and
+//! Colour and motion in the terminal, in the desktop's Duskfall look, and
 //! the password prompt that shows a dot for each letter (build 5.75).
 //!
 //! The rules everything here follows:
@@ -17,17 +17,17 @@ use std::time::{Duration, Instant};
 
 pub type Rgb = (u8, u8, u8);
 
-/// The desktop's colours, Moonglass Selenite's since 5.115 (names kept from
-/// the night-sky look): the palette's mint, periwinkle and lilac, and rose;
-/// status mint for good and done; muted blue-grey; the track a bar runs in;
-/// the rare notice colour.
-pub const SKY: Rgb = (189, 245, 238);
+/// The desktop's colours, Duskfall's since 5.120 (names kept from the
+/// night-sky look): accents 1 to 3, and rose; status mint for good and done;
+/// muted text; the track a bar runs in; the rare notice colour (kept for the
+/// flourishes; Duskfall itself has none).
+pub const SKY: Rgb = (186, 248, 240);
 pub const BLUE: Rgb = (180, 192, 255);
-pub const VIOLET: Rgb = (227, 194, 242);
+pub const VIOLET: Rgb = (228, 192, 244);
 pub const PINK: Rgb = (255, 176, 200);
 pub const MINT: Rgb = (159, 255, 230);
-pub const SOFT: Rgb = (198, 205, 224);
-pub const TRACK: Rgb = (42, 44, 54);
+pub const SOFT: Rgb = (174, 182, 204);
+pub const TRACK: Rgb = (42, 46, 57);
 pub const GOLD: Rgb = (233, 210, 156);
 
 pub const OFF: &str = "\x1b[0m";
