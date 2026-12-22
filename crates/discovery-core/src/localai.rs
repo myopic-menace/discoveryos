@@ -158,6 +158,9 @@ pub struct Chat {
     /// A helper thread (5.127): the chat that handed it its part.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub parent: String,
+    /// Research mode (5.130): plan, search and read before answering with a report.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub research: bool,
     /// A temporary chat is never written down.
     #[serde(skip)]
     pub temporary: bool,
@@ -1760,6 +1763,32 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
             prefs.tools_off.push(g.clone());
         }
     }
+    // Research mode: plan, search and read first, then answer from what was
+    // read, as a report (only the save and calculator tools stay at hand).
+    if req.chat.research && !req.carry_on && !req.chat.spoken {
+        let question = req.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
+        if !question.trim().is_empty() {
+            let gathered = crate::localai_research::gather(&req.home, &prefs, &req.model, &question, stop, emit);
+            if stop.load(Ordering::Relaxed) {
+                emit(Event::Done(None));
+                return;
+            }
+            let mut chat = req.chat.clone();
+            chat.research = false;
+            if let Some(b) = gathered {
+                if let Some(m) = chat.msgs.iter_mut().rev().find(|m| m.user) {
+                    m.text = b;
+                }
+                for (g, _, _) in tools::GROUPS {
+                    if g != "save" && g != "calc" && !chat.tools_off.iter().any(|x| x == g) {
+                        chat.tools_off.push(g.to_string());
+                    }
+                }
+            }
+            let again = Request { home: req.home.clone(), chat, model: req.model.clone(), carry_on: false };
+            return run_with_images(&again, stop, images, emit);
+        }
+    }
     let project = load_project(&req.home, &req.chat.project);
     let cache = ExtractionCache { images, ..Default::default() };
     let system = system_prompt_cached(&req.home, &req.chat, &req.model, &prefs, project.as_ref(), &cache, stop);
@@ -2660,6 +2689,65 @@ pub fn from_box(text: &str) -> String {
 }
 
 /// Your own words keep the line breaks you typed when drawn as Markdown.
+/// Markdown tables as lined-up text in a box (5.130): the chat's Markdown
+/// reader shows no tables, and research reports and comparisons use them.
+pub fn tables_as_text(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let is_row = |l: &str| {
+        let t = l.trim();
+        t.starts_with('|') && t.len() > 1 && t[1..].contains('|')
+    };
+    let is_rule = |l: &str| {
+        let t = l.trim().trim_matches('|');
+        !t.is_empty() && t.contains('-') && t.chars().all(|c| matches!(c, '-' | ':' | '|' | ' '))
+    };
+    let cells = |l: &str| -> Vec<String> {
+        let t = l.trim();
+        let t = t.strip_prefix('|').unwrap_or(t);
+        let t = t.strip_suffix('|').unwrap_or(t);
+        t.split('|').map(|c| c.trim().replace("**", "").replace("__", "").replace('`', "")).collect()
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut fence = false;
+    let mut i = 0;
+    while i < lines.len() {
+        let l = lines[i];
+        if l.trim_start().starts_with("```") {
+            fence = !fence;
+        }
+        if !fence && is_row(l) && lines.get(i + 1).is_some_and(|n| is_rule(n)) {
+            let mut rows = vec![cells(l)];
+            let mut j = i + 2;
+            while j < lines.len() && is_row(lines[j]) {
+                rows.push(cells(lines[j]));
+                j += 1;
+            }
+            let n = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+            let mut w = vec![0usize; n];
+            for r in &rows {
+                for (k, c) in r.iter().enumerate() {
+                    w[k] = w[k].max(c.chars().count());
+                }
+            }
+            let line = |r: &Vec<String>| -> String {
+                (0..n).map(|k| { let c = r.get(k).map(String::as_str).unwrap_or(""); format!("{c}{}", " ".repeat(w[k] - c.chars().count())) }).collect::<Vec<_>>().join("   ").trim_end().to_string()
+            };
+            out.push("```".into());
+            out.push(line(&rows[0]));
+            out.push(w.iter().map(|x| "\u{2500}".repeat(*x)).collect::<Vec<_>>().join("\u{2500}\u{2500}\u{2500}"));
+            for r in &rows[1..] {
+                out.push(line(r));
+            }
+            out.push("```".into());
+            i = j;
+            continue;
+        }
+        out.push(l.to_string());
+        i += 1;
+    }
+    out.join("\n")
+}
+
 pub fn hard_breaks(text: &str) -> String {
     let text = from_box(text);
     let lines: Vec<&str> = text.split('\n').collect();
@@ -2678,6 +2766,18 @@ pub fn hard_breaks(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod table_tests {
+    #[test]
+    fn tables_line_up_in_a_box() {
+        let t = super::tables_as_text("Costs:\n\n| | Low | High |\n|---|---:|---|\n| **Installed** | $14,000 | $22,000 |\n| Rebate | $2,250 | |\n\nAfter.");
+        assert_eq!(t, format!("Costs:\n\n```\n            Low       High\n{}\nInstalled   $14,000   $22,000\nRebate      $2,250\n```\n\nAfter.", "\u{2500}".repeat(29)));
+        let code = "```\n| a | b |\n|---|---|\n```";
+        assert_eq!(super::tables_as_text(code), code);
+        assert_eq!(super::tables_as_text("a | b"), "a | b");
+    }
 }
 
 #[cfg(test)]
