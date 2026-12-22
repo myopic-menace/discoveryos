@@ -250,7 +250,20 @@ impl Imap {
     fn cmd(&mut self, c: &str) -> Result<Vec<Reply>, String> {
         self.n += 1;
         let tag = format!("a{}", self.n);
-        self.w.write_all(format!("{tag} {c}\r\n").as_bytes()).and_then(|_| self.w.flush()).map_err(|_| "The mail server closed the connection.".to_string())?;
+        // Pieces after a {size} go out when the server says it's ready for them ("+").
+        let full = format!("{tag} {c}\r\n");
+        let mut pieces: std::collections::VecDeque<&str> = std::collections::VecDeque::new();
+        let mut rest = full.as_str();
+        while let Some(i) = rest.find("}\r\n") {
+            pieces.push_back(&rest[..i + 3]);
+            rest = &rest[i + 3..];
+        }
+        if !rest.is_empty() {
+            pieces.push_back(rest);
+        }
+        let mut say = |w: &mut Box<dyn Write + Send>| -> Result<(), String> { w.write_all(pieces.pop_front().unwrap_or("\r\n").as_bytes()).and_then(|_| w.flush()).map_err(|_| "The mail server closed the connection.".to_string()) };
+        say(&mut self.w)?;
+        let more = c.contains("}\r\n");
         let mut out: Vec<Reply> = Vec::new();
         let mut cur: Option<Reply> = None;
         loop {
@@ -266,6 +279,10 @@ impl Imap {
             if !continuing {
                 if let Some(rest) = s.strip_prefix(&format!("{tag} ")) {
                     return if rest.starts_with("OK") { Ok(out) } else { Err(rest.splitn(2, ' ').nth(1).unwrap_or(rest).to_string()) };
+                }
+                if s.starts_with('+') && more {
+                    say(&mut self.w)?;
+                    continue;
                 }
                 if s.starts_with('+') {
                     return Err("The mail server asked for something unexpected.".into());
@@ -342,6 +359,13 @@ pub fn name_of(s: &str) -> String {
         Some(a) if a > 0 => s[..a].trim().trim_matches('"').trim().to_string(),
         _ => address_of(s),
     }
+}
+
+/// Who a message goes to, with the address always in sight: a name alone
+/// could be anyone's ("Mum <someone.else@example.com>").
+pub fn who(s: &str) -> String {
+    let (n, a) = (name_of(s), address_of(s));
+    if n.is_empty() || n == a { a } else { format!("{n} ({a})") }
 }
 
 fn imap_date(unix: i64) -> String {
@@ -421,12 +445,18 @@ pub fn search_mail(acc: &Account, words: &str, days: u32) -> Result<Vec<Mail>, S
     m.cmd("EXAMINE INBOX")?;
     let since = imap_date(util::now_unix() - i64::from(days.clamp(1, 365)) * 86400);
     let words: String = words.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').collect();
-    let q = if words.trim().is_empty() { format!("UID SEARCH SINCE {since}") } else { format!("UID SEARCH SINCE {since} TEXT {}", quoted(words.trim())) };
-    // Non-English words need the server's UTF-8 search.
-    let q = if words.is_ascii() { q } else { q.replacen("UID SEARCH", "UID SEARCH CHARSET UTF-8", 1) };
+    // Each word on its own: all of them in the message, in any order.
+    // Words with letters outside English need the server's UTF-8 search, and
+    // may only be sent as a counted piece ({size}), not in quotes.
+    let mut q = format!("UID SEARCH{} SINCE {since}", if words.is_ascii() { "" } else { " CHARSET UTF-8" });
+    for w in words.split_whitespace().take(8) {
+        q.push_str(" TEXT ");
+        q.push_str(&if w.is_ascii() { quoted(w) } else { format!("{{{}}}\r\n{w}", w.len()) });
+    }
     let found = m.cmd(&q)?;
     let mut uids: Vec<u64> = found.iter().filter(|r| r.text.starts_with("* SEARCH")).flat_map(|r| r.text.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect::<Vec<u64>>()).collect();
     uids.sort_unstable();
+    uids.dedup();
     let newest: Vec<u64> = uids.into_iter().rev().take(6).collect();
     let mut mails = fetch(&mut m, &newest)?;
     m.logout();
@@ -665,16 +695,40 @@ fn encode_header(s: &str) -> String {
 
 /// The message as sent: plain text, UTF-8, with the reply's threading headers.
 pub fn message(acc: &Account, d: &Draft) -> String {
-    let from = if acc.name.trim().is_empty() { acc.address.clone() } else { format!("{} <{}>", encode_header(acc.name.trim()), acc.address) };
+    // A line break in a subject or an address would start a header of its own.
+    let one_line = |s: &str| s.split(|c: char| c.is_control()).collect::<Vec<_>>().join(" ").trim().to_string();
+    let person = |shown: &str, address: &str| {
+        let shown = one_line(shown);
+        if shown.is_empty() || shown == address {
+            address.to_string()
+        } else if shown.is_ascii() && shown.chars().any(|c| "()<>[]:;@\\,.\"".contains(c)) {
+            format!("{} <{address}>", quoted(&shown))
+        } else {
+            format!("{} <{address}>", encode_header(&shown))
+        }
+    };
+    let from = person(&acc.name, &acc.address);
     let domain = acc.address.rsplit('@').next().unwrap_or("localhost");
     let mut m = String::new();
     m.push_str(&format!("Date: {}\r\n", util::fmt_time(util::now_unix(), "%a, %d %b %Y %H:%M:%S %z", true)));
-    m.push_str(&format!("From: {from}\r\nTo: {}\r\nSubject: {}\r\n", d.to.trim(), encode_header(d.subject.trim())));
+    m.push_str(&format!("From: {from}\r\nTo: {}\r\nSubject: {}\r\n", person(&name_of(&d.to), &one_line(&address_of(&d.to))), encode_header(&one_line(&d.subject))));
     m.push_str(&format!("Message-ID: <{}@{}>\r\n", localai::new_id("m"), domain));
     if !d.in_reply_to.is_empty() {
-        m.push_str(&format!("In-Reply-To: {}\r\nReferences: {}\r\n", d.in_reply_to, format!("{} {}", d.references, d.in_reply_to).trim()));
+        m.push_str(&format!("In-Reply-To: {}\r\nReferences: {}\r\n", one_line(&d.in_reply_to), one_line(&format!("{} {}", d.references, d.in_reply_to))));
     }
-    m.push_str("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n");
+    m.push_str("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n");
+    // Mail lines may be 998 letters at most, and some servers still turn
+    // plain accents into question marks: then the text goes packed as base64.
+    if !d.body.is_ascii() || d.body.lines().any(|l| l.len() > 900) {
+        m.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
+        let packed = localai::base64_pub(d.body.replace("\r\n", "\n").replace('\n', "\r\n").as_bytes());
+        for l in packed.as_bytes().chunks(76) {
+            m.push_str(&String::from_utf8_lossy(l));
+            m.push_str("\r\n");
+        }
+        return m;
+    }
+    m.push_str("Content-Transfer-Encoding: 7bit\r\n\r\n");
     for l in d.body.replace("\r\n", "\n").lines() {
         m.push_str(l);
         m.push_str("\r\n");
@@ -1500,7 +1554,10 @@ pub fn check_in(home: &Path, model_ok: bool) -> Found {
                     }
                     if gpu.is_some() {
                         if let Some(model) = sorting_model(home) {
-                            let ask = sort_prompt(&mails, &prefs.about, &acc.name);
+                            // All of them have to fit in what the model keeps in mind.
+                            let each = (localai::room_for(&model) * 2 / mails.len()).clamp(200, 1500);
+                            let short: Vec<Mail> = mails.iter().map(|m| Mail { text: crate::library::clip(&m.text, each).0, ..m.clone() }).collect();
+                            let ask = sort_prompt(&short, &prefs.about, &acc.name);
                             if let Ok(a) = localai::one_answer(home, &model, &ask, &AtomicBool::new(false)) {
                                 picks = sorted(&a);
                             }
@@ -1580,6 +1637,57 @@ mod tests {
         let m = parse_mail(html);
         assert!(m.bulk);
         assert_eq!(m.text, "It\u{2019}s here");
+    }
+
+    #[test]
+    fn what_is_sent_cannot_carry_headers_of_its_own() {
+        let acc = Account { address: "me@example.com".into(), name: "Doe, Sam".into(), ..Default::default() };
+        let m = message(&acc, &Draft { to: "Ana <ana@example.com>".into(), subject: "Hi\r\nBcc: x@example.com".into(), body: "See you at the caf\u{e9}".into(), ..Default::default() });
+        assert!(m.contains("From: \"Doe, Sam\" <me@example.com>\r\nTo: Ana <ana@example.com>\r\n") && !m.contains("\nBcc:"), "{m}");
+        let (head, body) = m.split_once("\r\n\r\n").unwrap();
+        assert!(head.contains("base64"));
+        assert_eq!(String::from_utf8(base64_decode(body.as_bytes())).unwrap(), "See you at the caf\u{e9}");
+        assert_eq!(who("Mum <someone.else@example.com>"), "Mum (someone.else@example.com)");
+        assert_eq!(who("ana@example.com"), "ana@example.com");
+    }
+
+    #[test]
+    fn words_with_accents_are_searched_in_counted_pieces() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut w = s;
+            let mut asked = String::new();
+            let mut line = || {
+                let mut b = String::new();
+                r.read_line(&mut b).unwrap();
+                b
+            };
+            w.write_all(b"* OK hello\r\n").unwrap();
+            loop {
+                let c = line();
+                let tag = c.split(' ').next().unwrap_or("").to_string();
+                if c.contains("SEARCH") {
+                    asked = c.clone();
+                    while asked.ends_with("}\r\n") {
+                        w.write_all(b"+ go on\r\n").unwrap();
+                        asked.push_str(&line());
+                    }
+                    w.write_all(format!("* SEARCH\r\n{tag} OK\r\n").as_bytes()).unwrap();
+                } else {
+                    w.write_all(format!("{tag} OK\r\n").as_bytes()).unwrap();
+                }
+                if c.contains("LOGOUT") {
+                    return asked;
+                }
+            }
+        });
+        let acc = Account { address: "me@example.com".into(), password: "p".into(), imap: format!("127.0.0.1:{port}"), ..Default::default() };
+        assert_eq!(search_mail(&acc, "caf\u{e9} \"plans\"", 30), Ok(Vec::new()));
+        let asked = server.join().unwrap();
+        assert!(asked.contains("CHARSET UTF-8") && asked.ends_with("TEXT {5}\r\ncaf\u{e9} TEXT \"plans\"\r\n"), "{asked}");
     }
 
     #[test]

@@ -1,6 +1,19 @@
 {
-  "version": "5.134",
+  "version": "5.135",
   "history": [
+    {
+      "version": "5.135",
+      "date": "2026-12-22",
+      "changes": [
+        "Dictation always lets go of the microphone. A missed button release, very quick presses, a restarted mouse program, a frozen or crashed Handy, or a sound restart no longer leave it listening: Discovery watches each recording, ends it, and starts Handy over if it has to, with a short notice when words were lost",
+        "Dictation is ready right after installing: Handy comes with its speech model, settings and hold to talk already in place, is checked against its maker's signature, and keeps itself up to date. If the microphone hears nothing, is muted, or your words can't be typed, it tells you why. On a computer that has it already, 'sudo discovery dictate setup' does the same",
+        "Local AI is safer: after it has read your files or mail, it only opens web addresses that were written out somewhere, so a web page can't talk it into sending them off in a link, keys for online models never go to another service, Obsidian's private folders stay private, and code it runs has a memory limit",
+        "Local AI is steadier: web search has fallbacks and says so when it is refused, long tool results fit the model, online models work for quick answers too, mail search handles accents, links in answers open only web, mail and notes, and an answer that takes too many steps ends with a clear message",
+        "Local AI's timers ring to the second (they could be up to a minute late) and carry on after a restart or sleep",
+        "Going back to earlier settings stops, with nothing changed, if a folder can't be read; an app that couldn't be built leaves no build tools behind; app limits are cleaned up fully after an app is removed; and your own Solaar start-up choice is kept",
+        "The installer can let go of a drive whose name has a space in it, or that holds an older Linux in LVM or RAID, instead of stopping with \u201cthe drive is still in use\u201d"
+      ]
+    },
     {
       "version": "5.134",
       "date": "2026-12-22",

@@ -166,6 +166,12 @@ pub fn gather(home: &Path, prefs: &Prefs, chat_model: &Model, question: &str, st
         emit(note("No pages could be read, so this answer is from the model alone".into()));
         return None;
     }
+    // All of it has to fit in what the model can keep in mind, with room to
+    // write: a smaller one gets less of each page, not the first pages only.
+    let each = (localai::room_for(chat_model) * 2 / pages.len()).clamp(500, PAGE_CHARS);
+    for p in &mut pages {
+        p.text = crate::library::clip(&p.text, each).0;
+    }
     emit(Event::Status(format!("Writing the report from {} pages\u{2026}", pages.len())));
     Some(brief(question, &plan, &pages))
 }

@@ -50,7 +50,10 @@ fn short(p: &str) -> String {
 /// One step in plain words, for the plan card.
 pub fn words(s: &Step) -> String {
     match s.action.as_str() {
-        "write_file" => format!("{} {} ({} words)", if Path::new(&s.path).exists() { "Change" } else { "Make" }, short(&s.path), s.text.split_whitespace().count()),
+        "write_file" => {
+            let n = s.text.split_whitespace().count();
+            format!("{} {} ({n} word{})", if Path::new(&s.path).exists() { "Change" } else { "Make" }, short(&s.path), if n == 1 { "" } else { "s" })
+        },
         "make_folder" => format!("Make the folder {}", short(&s.path)),
         "move" => {
             let same_folder = Path::new(&s.path).parent() == Path::new(&s.to).parent();
@@ -60,7 +63,7 @@ pub fn words(s: &Step) -> String {
                 format!("Move {} to {}", short(&s.path), short(&s.to))
             }
         }
-        "send_email" => format!("Send an email to {}: \u{201c}{}\u{201d}", crate::localai_today::name_of(&s.to), s.subject),
+        "send_email" => format!("Send an email to {}: \u{201c}{}\u{201d}", crate::localai_today::who(&s.to), s.subject),
         "add_todo" => format!("Add to Today: {}", s.text),
         "save_skill" => format!("Save the skill \u{201c}{}\u{201d}: {}", crate::localai_skills::title(&crate::localai_skills::tidy_name(&s.path)), s.subject),
         "add_to_note" => format!("Add to the note \u{201c}{}\u{201d}: {}", crate::localai_obsidian::note_name(Path::new(&s.path)), first_words(&s.text)),

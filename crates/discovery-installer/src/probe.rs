@@ -317,7 +317,7 @@ const RESERVED: &[&str] = &[
     "root", "live", "bin", "daemon", "mail", "ftp", "http", "nobody", "dbus", "git", "games", "admin", "wheel", "users",
     "sys", "adm", "tty", "disk", "lp", "mem", "kmem", "log", "uucp", "audio", "video", "input", "kvm", "render",
     "network", "power", "storage", "optical", "scanner", "rfkill", "lock", "utmp", "proc", "greeter", "polkitd",
-    "avahi", "colord", "cups", "rtkit", "geoclue", "flatpak", "tss", "uuidd", "ntp", "systemd", "cosmic",
+    "avahi", "colord", "cups", "rtkit", "geoclue", "flatpak", "keyd", "ollama", "clock", "sgx", "floppy", "usbmux", "tss", "uuidd", "ntp", "systemd", "cosmic",
 ];
 
 fn fold(ch: char) -> Option<char> {

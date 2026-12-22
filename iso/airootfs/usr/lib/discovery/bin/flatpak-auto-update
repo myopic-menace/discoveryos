@@ -49,4 +49,9 @@ case "$rt" in
             || echo "The video codecs for Zen ($codecs) could not be added; tried again tomorrow."
         ;;
 esac
+# Dictation (Handy) comes from its maker, not from Flathub: a newer one, checked
+# against its maker's signature, is put in the same way (5.135).
+if [ -x /usr/local/bin/handy ]; then
+    "${DISCOVERY_CMD:-/usr/bin/discovery}" dictate setup --quiet || echo "Dictation could not be updated; tried again tomorrow."
+fi
 mkdir -p "$(dirname "$STAMP")" && touch "$STAMP"

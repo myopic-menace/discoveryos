@@ -16,6 +16,13 @@
 //! isn't listening, a release only when it is. A release that comes while a
 //! start is still under way waits for the recording to begin and ends it
 //! then.
+//!
+//! And nothing is taken on trust (5.135): every order leaves a small guard
+//! behind (`dictate guard TURN`, a unit of its own, so it outlives Solaar)
+//! that sees it through. It ends a recording whose release never came
+//! (Solaar was started over, or nobody holds a button for five minutes) and
+//! checks that a stop really closed the microphone: if not it asks again,
+//! then cancels, then starts Handy over.
 
 use crate::util::{self, Lock, Result};
 use serde_json::Value;
@@ -86,6 +93,10 @@ pub enum Do {
     Launch,
     /// A start that was asked for never began: say so.
     GaveUp,
+    /// It was listening and its microphone went away (unplugged, or the sound
+    /// server was started over). Handy still counts it as a recording, so the
+    /// next press would end that instead of starting: cancel it, and say so.
+    Lost,
 }
 
 /// Handy gives its microphone ten seconds to open; a start asked for can
@@ -118,6 +129,26 @@ pub struct State {
     pub on: bool,
     /// When the notice about a start that led nowhere was last shown.
     pub warned: Option<u64>,
+    /// What the last order wants of the microphone, and when it came.
+    pub want: Want,
+    pub since: u64,
+    /// The Solaar that will report the release of a held button (0: another
+    /// way in, such as keyd).
+    pub solaar: u32,
+    /// When the button behind the newest order moved (the clock ticks at
+    /// which its process began).
+    pub born: u64,
+}
+
+/// What the microphone should be doing after the last order.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Want {
+    #[default]
+    Off,
+    /// Listening for as long as the button is down.
+    Held,
+    /// Listening until the next press.
+    Tapped,
 }
 
 impl State {
@@ -145,18 +176,33 @@ impl State {
                 "stopped" => s.stopped = n,
                 "on" => s.on = n == Some(1),
                 "warned" => s.warned = n,
+                "want" => {
+                    s.want = match v.trim() {
+                        "held" => Want::Held,
+                        "tapped" => Want::Tapped,
+                        _ => Want::Off,
+                    }
+                }
+                "since" => s.since = n.unwrap_or(0),
+                "born" => s.born = n.unwrap_or(0),
+                "solaar" => s.solaar = n.unwrap_or(0) as u32,
                 _ => {}
             }
         }
         // Times from before the computer was last started mean nothing now.
-        if [s.asked, s.stopped, s.warned].iter().flatten().any(|t| *t > now) {
+        if [s.asked, s.stopped, s.warned, Some(s.since)].iter().flatten().any(|t| *t > now) {
             return State { turn: s.turn, ..State::default() };
         }
         s
     }
 
     pub fn render(&self) -> String {
-        let mut out = format!("turn={}\ncold={}\non={}\n", self.turn, self.cold as u8, self.on as u8);
+        let want = match self.want {
+            Want::Off => "off",
+            Want::Held => "held",
+            Want::Tapped => "tapped",
+        };
+        let mut out = format!("turn={}\ncold={}\non={}\nwant={want}\nsince={}\nsolaar={}\nborn={}\n", self.turn, self.cold as u8, self.on as u8, self.since, self.solaar, self.born);
         for (k, v) in [("asked", self.asked), ("stopped", self.stopped), ("warned", self.warned)] {
             if let Some(v) = v {
                 out.push_str(&format!("{k}={v}\n"));
@@ -238,9 +284,11 @@ fn settle(s: &mut State, seen: Seen, now: u64) -> Do {
             if s.pending(now) && !lost {
                 return Do::Nothing;
             }
-            s.on = false;
+            let was_on = std::mem::replace(&mut s.on, false);
             if s.asked.take().is_some() {
                 Do::GaveUp
+            } else if was_on && s.want != Want::Off && seen == Seen::Up(Mic::Off) {
+                Do::Lost
             } else {
                 Do::Nothing
             }
@@ -248,10 +296,19 @@ fn settle(s: &mut State, seen: Seen, now: u64) -> Do {
     }
 }
 
+/// Every order is a process of its own, and quick ones can overtake each
+/// other on the way here: a press handled after its own release would leave
+/// the microphone on with nobody holding the button. One that comes late like
+/// that no longer counts. A tap always does: each one turns it around.
+pub fn too_late(s: &State, ev: Event, born: u64) -> bool {
+    ev != Event::Tap && born != 0 && born < s.born
+}
+
 /// What one order does, given what Handy is seen doing.
 pub fn decide(s: &mut State, ev: Event, seen: Seen, now: u64) -> Do {
     s.turn += 1;
-    match ev {
+    s.since = now;
+    let what = match ev {
         Event::Press => ask(s, seen, now),
         Event::Release => settle(s, seen, now),
         Event::Tap => match seen {
@@ -274,6 +331,111 @@ pub fn decide(s: &mut State, ev: Event, seen: Seen, now: u64) -> Do {
                 Do::Toggle
             }
         },
+    };
+    s.want = match ev {
+        Event::Press => Want::Held,
+        Event::Release => Want::Off,
+        // `on` says which way this one went.
+        Event::Tap if s.on => Want::Tapped,
+        Event::Tap => Want::Off,
+    };
+    what
+}
+
+/// Nobody holds a button this long: its release was missed.
+const HELD_MS: u64 = 5 * 60_000;
+/// Dictation started with a press and forgotten.
+const TAPPED_MS: u64 = 30 * 60_000;
+/// How long a stop may take to close the microphone before it is asked again,
+/// and between one attempt and the next.
+const LETTING_GO_MS: u64 = 4_000;
+
+/// What the guard does next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    Wait,
+    /// All is as the last order wants it: nothing left to guard.
+    Done,
+    /// The release never came: end the recording (the words are typed).
+    Missed,
+    /// Listening for far too long: end it.
+    TooLong,
+    /// The stop never reached Handy: send it again.
+    Again,
+    /// Handy had the stop and kept the microphone: cancel the recording.
+    Cancel,
+    /// That didn't help either: end Handy, which closes it for certain.
+    Restart,
+    /// Handy went away while it was listening.
+    Crashed,
+    /// Only its microphone did.
+    Lost,
+}
+
+/// What the guard keeps in mind from one look to the next.
+#[derive(Debug, Clone, Default)]
+pub struct Watch {
+    /// The microphone was seen open.
+    seen_on: bool,
+    /// Attempts at closing it, and when the last one was.
+    tries: u32,
+    tried: u64,
+    /// It was told to cancel, or is past listening to orders.
+    cancelled: bool,
+    /// Looks in a row at a microphone that closed by itself: one can be the
+    /// stream moving to another microphone.
+    gone: u32,
+}
+
+/// One look by the guard. `solaar_there`: the Solaar that saw the press still
+/// runs.
+pub fn guard(s: &State, w: &mut Watch, seen: Seen, now: u64, tail_ms: u64, solaar_there: bool) -> Act {
+    let on = seen == Seen::Up(Mic::On);
+    let blind = seen == Seen::Up(Mic::Unknown);
+    let was_on = w.seen_on;
+    w.seen_on |= on;
+    let age = now.saturating_sub(s.since);
+    if s.want == Want::Off {
+        if blind {
+            // Nothing to go by; don't wait for ever.
+            return if age > 60_000 { Act::Done } else { Act::Wait };
+        }
+        if !on {
+            return if s.asked.is_some() && s.pending(now) { Act::Wait } else { Act::Done };
+        }
+        // Counted from the last thing done about it.
+        let from = s.since.max(s.stopped.unwrap_or(0)).max(w.tried);
+        if now.saturating_sub(from) < LETTING_GO_MS + tail_ms {
+            return Act::Wait;
+        }
+        w.tries += 1;
+        w.tried = now;
+        let sent = s.asked.is_none() && s.stopped.is_some_and(|t| t >= s.since);
+        if w.tries == 1 && !sent {
+            return Act::Again;
+        }
+        return if std::mem::replace(&mut w.cancelled, true) { Act::Restart } else { Act::Cancel };
+    }
+    if on || blind {
+        w.gone = 0;
+        let limit = if s.want == Want::Held { HELD_MS } else { TAPPED_MS };
+        return match () {
+            _ if s.want == Want::Held && !solaar_there => Act::Missed,
+            _ if age > limit => Act::TooLong,
+            _ => Act::Wait,
+        };
+    }
+    if was_on && seen == Seen::Gone {
+        return Act::Crashed;
+    }
+    if was_on {
+        w.gone += 1;
+        return if w.gone > 1 { Act::Lost } else { Act::Wait };
+    }
+    if s.pending(now) || age < LETTING_GO_MS {
+        Act::Wait
+    } else {
+        Act::Done
     }
 }
 
@@ -359,6 +521,9 @@ pub struct HandySettings {
     pub always_open: bool,
     /// Milliseconds Handy keeps recording after a stop.
     pub tail_ms: u64,
+    /// Handy was told which microphone to use, so the one other apps use
+    /// says nothing about it.
+    pub own_mic: bool,
 }
 
 pub fn parse_settings(json: &str) -> HandySettings {
@@ -367,6 +532,7 @@ pub fn parse_settings(json: &str) -> HandySettings {
     HandySettings {
         always_open: s["always_on_microphone"].as_bool() == Some(true) || s["lazy_stream_close"].as_bool() == Some(true),
         tail_ms: s["extra_recording_buffer_ms"].as_u64().unwrap_or(0).min(5000),
+        own_mic: s["selected_microphone"].as_str().is_some_and(|m| !m.is_empty() && !m.eq_ignore_ascii_case("default")),
     }
 }
 
@@ -396,11 +562,11 @@ fn look(set: &HandySettings) -> (Seen, Option<u32>) {
 
 // ---------------------------------------------------------------- telling Handy
 
-fn handy_command() -> Command {
+fn handy_command(order: &str) -> Command {
     let mut c = Command::new(HANDY);
     // Should Handy have just gone away, this one becomes Handy itself:
     // hidden, with no tray icon (5.74), and listening.
-    c.args(["--start-hidden", "--no-tray", "--toggle-transcription"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c.args(["--start-hidden", "--no-tray", order]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     c
 }
 
@@ -427,7 +593,14 @@ fn signal(pid: u32) -> bool {
 /// error, and the signal is sent instead. One that hangs is ended after four
 /// seconds, so a release never queues up behind it.
 fn toggle(pid: Option<u32>) -> (bool, String) {
-    let mut child = match handy_command().spawn() {
+    order_handy(TOGGLE, pid)
+}
+
+const TOGGLE: &str = "--toggle-transcription";
+const CANCEL: &str = "--cancel";
+
+fn order_handy(what: &str, pid: Option<u32>) -> (bool, String) {
+    let mut child = match handy_command(what).spawn() {
         Ok(c) => c,
         Err(e) => return (false, format!("handy could not be started: {e}")),
     };
@@ -436,7 +609,7 @@ fn toggle(pid: Option<u32>) -> (bool, String) {
             Ok(Some(st)) if st.success() => return (true, "sent".into()),
             Ok(Some(st)) => {
                 return match pid {
-                    Some(p) if signal(p) => (true, format!("handy ended with {st}, sent as a signal instead")),
+                    Some(p) if what == TOGGLE && signal(p) => (true, format!("handy ended with {st}, sent as a signal instead")),
                     _ => (false, format!("handy ended with {st}")),
                 };
             }
@@ -455,8 +628,8 @@ fn toggle(pid: Option<u32>) -> (bool, String) {
 }
 
 /// Start Handy hidden and already listening; it carries on by itself.
-fn launch() -> (bool, String) {
-    let st = Command::new("setsid").arg("-f").arg(HANDY).args(["--start-hidden", "--no-tray", "--toggle-transcription"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+fn launch(listening: bool) -> (bool, String) {
+    let st = Command::new("setsid").arg("-f").arg(HANDY).args(["--start-hidden", "--no-tray"]).args(listening.then_some(TOGGLE)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     match st {
         Ok(s) if s.success() => (true, "starting Handy".into()),
         Ok(s) => (false, format!("Handy could not be started ({s})")),
@@ -465,6 +638,12 @@ fn launch() -> (bool, String) {
 }
 
 // ---------------------------------------------------------------- the command
+
+/// The clock tick at which this process began, from its /proc/self/stat (the
+/// name in it may hold spaces and brackets). 0: can't be told.
+pub fn began_at(stat: &str) -> u64 {
+    stat.rsplit_once(')').and_then(|(_, t)| t.split_whitespace().nth(19)).and_then(|n| n.parse().ok()).unwrap_or(0)
+}
 
 fn now_ms() -> u64 {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
@@ -506,6 +685,8 @@ fn tell(tty: bool, msg: &str) {
 const NOT_SET_UP: &str = "Dictation isn't set up. Add it in Ground Control: Change your apps, Use cases, AI assistants, Dictation.";
 const NO_START: &str = "Dictation didn't start listening. Open Handy from your apps to see why: it may have no speech model, or it couldn't open the microphone (Ground Control, Settings, Microphone has a test).";
 
+const LOST: &str = "The microphone went away while you were speaking. Say that last part again.";
+
 struct Files {
     home: PathBuf,
     lock: PathBuf,
@@ -519,6 +700,15 @@ fn step(f: &Files, set: &HandySettings, tty: bool, order: Option<Event>, waiting
     let now = now_ms();
     let before = State::parse(&util::read_opt(&f.state).unwrap_or_default(), now);
     let mut s = before.clone();
+    if let Some(ev) = order {
+        let born = began_at(&util::read_opt(Path::new("/proc/self/stat")).unwrap_or_default());
+        if too_late(&s, ev, born) {
+            note(&f.home, &format!("{}: overtaken by a newer order, nothing to do", ev.word()));
+            // Someone else's turn: nothing to wait for.
+            return (State { turn: 0, asked: None, want: Want::Off, on: false, ..s }, Do::Nothing, true);
+        }
+        s.born = s.born.max(born);
+    }
     let (raw, pid) = look(set);
     let seen = settled(raw, &s, now, set.tail_ms);
     let what = match (order, waiting) {
@@ -526,14 +716,21 @@ fn step(f: &Files, set: &HandySettings, tty: bool, order: Option<Event>, waiting
         (None, Some((turn, ev))) => tick(&mut s, turn, ev, seen, now),
         (None, None) => Do::Nothing,
     };
+    if order == Some(Event::Press) {
+        // The one that ran this: a rule's command is Solaar's own child.
+        let all = crate::mouse::solaar_pids();
+        let parent = std::os::unix::process::parent_id();
+        s.solaar = all.iter().find(|p| **p == parent).copied().unwrap_or(0);
+    }
     let (ok, how) = match what {
         Do::Toggle => toggle(pid),
-        Do::Launch => launch(),
+        Do::Launch => launch(true),
+        Do::Lost => (true, order_handy(CANCEL, pid).1),
         Do::Nothing | Do::GaveUp => (true, String::new()),
     };
     if !ok {
         // Handy never got it: as if it hadn't been asked.
-        s = State { turn: s.turn, warned: s.warned, ..before.clone() };
+        s = State { turn: s.turn, warned: s.warned, want: s.want, since: s.since, born: s.born, ..before.clone() };
     }
     let mut warn = false;
     if what == Do::GaveUp && s.warned.is_none_or(|t| now.saturating_sub(t) > 60_000) {
@@ -549,6 +746,7 @@ fn step(f: &Files, set: &HandySettings, tty: bool, order: Option<Event>, waiting
         Do::Toggle => note(&f.home, &format!("{name}{later}: {}, toggled ({how})", seen.words())),
         Do::Launch => note(&f.home, &format!("{name}: {} ({how})", seen.words())),
         Do::GaveUp => note(&f.home, &format!("{name}{later}: {}, the start that was asked for never began", seen.words())),
+        Do::Lost => note(&f.home, &format!("{name}: the microphone went away while listening, cancelled ({how})")),
         Do::Nothing if order.is_some() => note(&f.home, &format!("{name}: {}, nothing to do{}", seen.words(), if s.asked.is_some() { " yet" } else { "" })),
         Do::Nothing => {}
     }
@@ -556,7 +754,48 @@ fn step(f: &Files, set: &HandySettings, tty: bool, order: Option<Event>, waiting
     if warn {
         tell(tty, NO_START);
     }
+    if what == Do::Lost {
+        tell(tty, LOST);
+    }
     (s, what, ok)
+}
+
+/// How seldom the notice about an unheard microphone comes back.
+const UNHEARD_AGAIN_MS: u64 = 10 * 60_000;
+
+/// While Handy listens, listen along: words that never reach the microphone
+/// (it is muted, or apps use a webcam's that hears nothing) otherwise just
+/// vanish, with nothing on the screen to say why (5.135).
+fn listen_along(f: &Files, turn: u64, tty: bool) {
+    let Some(st) = crate::mic::state() else { return };
+    let said = f.state.with_extension("unheard");
+    let recently = util::read_opt(&said).and_then(|t| t.trim().parse::<u64>().ok()).is_some_and(|t| t <= now_ms() && now_ms() - t < UNHEARD_AGAIN_MS);
+    if recently {
+        return;
+    }
+    let say = |msg: &str| {
+        let _ = util::write_atomic(&said, now_ms().to_string().as_bytes(), 0o600);
+        note(&f.home, msg);
+        tell(tty, msg);
+    };
+    if let Some(p) = st.problem() {
+        say(&format!("{} Ground Control, Settings, Microphone can fix it.", p.say()));
+        return;
+    }
+    // A Bluetooth headset is only listened to when it is the one in use:
+    // opening its microphone turns its music into phone-call sound.
+    let mics: Vec<_> = st.mics.iter().filter(|m| m.name == st.default || !(m.name.starts_with("bluez") || m.muted || m.unplugged)).take(4).cloned().collect();
+    let began = now_ms();
+    let state = &f.state;
+    let going = move || State::parse(&util::read_opt(state).unwrap_or_default(), now_ms()).turn == turn;
+    let heard = crate::mic::listen_while(&mics, 20, &going);
+    // A quick tap says nothing about the microphone.
+    if now_ms() - began < 2500 {
+        return;
+    }
+    if let Some(msg) = crate::mic::unheard(&crate::mic::State { default: st.default, mics }, &heard) {
+        say(&msg);
+    }
 }
 
 /// `discovery dictate` (toggle), `dictate start` and `dictate stop`.
@@ -569,15 +808,175 @@ pub fn run(ev: Event, tty: bool) -> Result<u8> {
     let dir = util::runtime_dir();
     let f = Files { lock: dir.join("discovery-dictate.lock"), state: dir.join("discovery-dictate.state"), home };
     let set = handy_settings(&f.home);
-    let (mut s, _, ok) = step(&f, &set, tty, Some(ev), None);
+    let (mut s, did, ok) = step(&f, &set, tty, Some(ev), None);
     let turn = s.turn;
+    // Seen through by a guard, unless there is nothing to see through.
+    if s.want != Want::Off || s.asked.is_some() || did != Do::Nothing {
+        post_guard(turn);
+    }
+    let began = ok && s.on && matches!(did, Do::Toggle | Do::Launch);
     // A start is on its way: see it begin (a press), or end it once it has
     // (a release), until a newer order takes over.
     while s.turn == turn && s.asked.is_some() {
         std::thread::sleep(Duration::from_millis(150));
         s = step(&f, &set, tty, None, Some((turn, ev))).0;
     }
+    if began && s.turn == turn && s.on && !set.own_mic {
+        listen_along(&f, turn, tty);
+    }
     Ok(if ok { 0 } else { 1 })
+}
+
+/// Leave the guard for this order behind. As a unit of its own it outlives
+/// Solaar (which ran this, and may be started over at any moment) and is
+/// started again should it fail.
+fn post_guard(turn: u64) {
+    let me = std::env::current_exe().ok().filter(|p| p.exists()).unwrap_or_else(|| "/usr/bin/discovery".into());
+    let turn = turn.to_string();
+    let mut c = Command::new("systemd-run");
+    c.args(["--user", "--collect", "--quiet", "--slice=app.slice", "-p", "Restart=on-failure", "-p", "RestartSec=1", "-p", "KillMode=process"]);
+    // Handy may have to be started from there: it needs the desktop.
+    for k in ["WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_DATA_HOME", "DBUS_SESSION_BUS_ADDRESS"] {
+        if let Some(v) = std::env::var_os(k).filter(|v| !v.is_empty()) {
+            let mut a = std::ffi::OsString::from(format!("--setenv={k}="));
+            a.push(v);
+            c.arg(a);
+        }
+    }
+    c.arg("--").arg(&me).args(["dictate", "guard", &turn]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if !c.status().map(|s| s.success()).unwrap_or(false) {
+        let _ = Command::new("setsid").arg("-f").arg(&me).args(["dictate", "guard", &turn]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+}
+
+const RESTARTED: &str = "Handy didn't let go of the microphone, so it was started over. The microphone is off; say that last part again.";
+const CRASHED: &str = "Handy stopped while it was listening. It was started again; say that last part again.";
+
+/// `discovery dictate guard TURN`: see one order through (5.135).
+pub fn guard_run(turn: u64) -> Result<u8> {
+    let home = home();
+    let dir = util::runtime_dir();
+    let f = Files { lock: dir.join("discovery-dictate.lock"), state: dir.join("discovery-dictate.state"), home };
+    let set = handy_settings(&f.home);
+    let mut w = Watch::default();
+    let mut readied = false;
+    loop {
+        let lock = Lock::take_wait(&f.lock, 6).ok();
+        let now = now_ms();
+        let mut s = State::parse(&util::read_opt(&f.state).unwrap_or_default(), now);
+        // A newer order has its own guard.
+        if s.turn != turn {
+            return Ok(0);
+        }
+        let (seen, pid) = look(&set);
+        let solaar_there = s.solaar == 0 || Path::new(&format!("/proc/{}", s.solaar)).exists();
+        let act = guard(&s, &mut w, seen, now, set.tail_ms, solaar_there);
+        let mut said = None;
+        match act {
+            Act::Wait => {}
+            Act::Done => return Ok(0),
+            Act::Missed | Act::TooLong | Act::Again => {
+                let (ok, how) = toggle(pid);
+                // No use cancelling with a Handy that answers nothing.
+                w.cancelled |= !ok;
+                let why = match act {
+                    Act::Missed => "Solaar went away while the button was down, so its release can't come",
+                    Act::TooLong => "listening for far too long",
+                    _ => "still listening after the stop",
+                };
+                note(&f.home, &format!("guard: {why}, {} ({how})", if ok { "stopped" } else { "not stopped yet" }));
+                if act == Act::TooLong {
+                    said = Some("Dictation had been listening for a long time, so it was stopped.");
+                }
+                s.want = Want::Off;
+                s.on = false;
+                s.asked = None;
+                s.since = now;
+                s.stopped = ok.then(now_ms);
+                let _ = util::write_atomic(&f.state, s.render().as_bytes(), 0o600);
+            }
+            Act::Cancel => {
+                let (_, how) = order_handy(CANCEL, pid);
+                note(&f.home, &format!("guard: still listening after the stop, cancelled ({how})"));
+            }
+            Act::Restart => {
+                note(&f.home, "guard: Handy won't let go of the microphone, starting it over");
+                if let Some(p) = pid {
+                    end(p);
+                }
+                launch(false);
+                said = Some(RESTARTED);
+            }
+            Act::Lost => {
+                let (_, how) = order_handy(CANCEL, pid);
+                note(&f.home, &format!("guard: the microphone went away while listening, cancelled ({how})"));
+                (s.want, s.on, s.asked, s.since) = (Want::Off, false, None, now);
+                let _ = util::write_atomic(&f.state, s.render().as_bytes(), 0o600);
+                said = Some(LOST);
+            }
+            Act::Crashed => {
+                note(&f.home, "guard: Handy went away while listening, starting it again");
+                launch(false);
+                said = Some(CRASHED);
+            }
+        }
+        drop(lock);
+        if let Some(m) = said {
+            tell(false, m);
+        }
+        if matches!(act, Act::Restart | Act::Crashed | Act::Lost) {
+            return Ok(0);
+        }
+        // The words are typed by ydotoold: up by the time they are ready.
+        if !readied && s.want != Want::Off {
+            readied = true;
+            let _ = util::run(&["timeout", "3", "systemctl", "--user", "start", "discovery-ydotoold.service"]);
+            if let Some(m) = cannot_type() {
+                note(&f.home, &format!("guard: {m}"));
+                tell(false, m);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(if s.want == Want::Off { 400 } else { 1000 }));
+    }
+}
+
+/// Why the words would be heard and never typed: Handy pastes them with
+/// ydotool, whose helper needs the kernel's uinput device.
+fn cannot_type() -> Option<&'static str> {
+    // Only where a session manager answers at all (3: known, not running).
+    let running = util::run(&["timeout", "3", "systemctl", "--user", "is-active", "discovery-ydotoold.service"]).ok()?;
+    if running.code != 3 {
+        return None;
+    }
+    let c = std::ffi::CString::new("/dev/uinput").ok()?;
+    // SAFETY: a question about a fixed path.
+    let allowed = unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0;
+    Some(if allowed {
+        "Your words can't be typed right now: the helper that types them (ydotoold) isn't running. Sign out and in again to start it."
+    } else {
+        "Your words can't be typed right now: this account may not press keys yet (/dev/uinput). Restart the computer; if that doesn't help, run: sudo discovery dictate setup"
+    })
+}
+
+/// End Handy: asked first, made to after a second and a half.
+fn end(pid: u32) {
+    let there = || Path::new(&format!("/proc/{pid}")).exists();
+    // SAFETY: signals to the process that holds Handy's name on this
+    // account's session bus.
+    unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+    for _ in 0..30 {
+        if !there() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    for _ in 0..40 {
+        if !there() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// `discovery dictate status`: what dictation is doing, and what it did
@@ -591,6 +990,9 @@ pub fn status() -> String {
     let version = util::read_opt(Path::new("/var/lib/discovery-handy/app/Handy.desktop")).and_then(|t| t.lines().find_map(|l| l.strip_prefix("X-AppImage-Version=").map(|v| v.trim().to_string())));
     out.push_str(&format!("Dictation (Handy{}): set up\n", version.map(|v| format!(" {v}")).unwrap_or_default()));
     let set = handy_settings(&home);
+    if let Some(m) = crate::handy::missing(&home) {
+        out.push_str(&format!("{m}\n"));
+    }
     match look(&set) {
         (Seen::Gone, _) => out.push_str("Handy isn't running. The next start of dictation starts it, which takes a few seconds.\n"),
         (Seen::Up(m), pid) => {
@@ -598,10 +1000,13 @@ pub fn status() -> String {
             out.push_str(match m {
                 Mic::On => "It is listening now.\n",
                 Mic::Off => "It isn't listening now.\n",
-                Mic::Unknown if set.always_open => "Whether it is listening can't be seen: Handy is set to keep the microphone open, so hold to talk goes by its own count of presses.\n",
+                Mic::Unknown if set.always_open => "Handy is set to keep the microphone open all the time, so its light stays on and whether it is listening can't be seen. To let the microphone rest, turn off Always-On Microphone in Handy's settings.\n",
                 Mic::Unknown => "Whether it is listening can't be seen: the sound server didn't answer.\n",
             });
         }
+    }
+    if let Some(m) = cannot_type() {
+        out.push_str(&format!("{m}\n"));
     }
     let rules = util::read_opt(&home.join(crate::mouse::RULES)).unwrap_or_default();
     if crate::mouse::old_hold_rules(&rules) {
@@ -961,7 +1366,7 @@ mod tests {
 
     #[test]
     fn the_state_survives_being_written_and_forgets_another_start_of_the_computer() {
-        let s = State { turn: 7, asked: Some(5000), cold: true, stopped: Some(4000), on: true, warned: None };
+        let s = State { turn: 7, asked: Some(5000), cold: true, stopped: Some(4000), on: true, warned: None, want: Want::Held, since: 3000, solaar: 9, born: 77 };
         assert_eq!(State::parse(&s.render(), 6000), s);
         assert_eq!(State::parse(&s.render(), 100), State { turn: 7, ..State::default() }, "times ahead of now are from before");
         assert_eq!(State::parse("", 100), State::default());
@@ -1015,5 +1420,140 @@ mod tests {
         assert!(!catches(up, libc::SIGTERM));
         assert!(!catches("Name:\thandy\nSigCgt:\t0000000000000000\n", libc::SIGUSR2));
         assert!(!catches("", libc::SIGUSR2));
+    }
+
+    /// The guard over a stand-in Handy, looked at every 200 ms.
+    fn watch(s: &mut State, from: u64, to: u64, mut seen: impl FnMut(u64, &[Act]) -> Seen, solaar: impl Fn(u64) -> bool) -> Vec<(u64, Act)> {
+        let mut w = Watch::default();
+        let mut acts: Vec<(u64, Act)> = Vec::new();
+        for now in (from..to).step_by(200) {
+            let so_far: Vec<Act> = acts.iter().map(|a| a.1).collect();
+            let act = guard(s, &mut w, seen(now, &so_far), now, 0, solaar(now));
+            if act == Act::Wait {
+                continue;
+            }
+            acts.push((now, act));
+            match act {
+                Act::Missed | Act::TooLong | Act::Again => {
+                    (s.want, s.on, s.asked, s.since, s.stopped) = (Want::Off, false, None, now, Some(now));
+                }
+                Act::Cancel => {}
+                _ => break,
+            }
+        }
+        acts
+    }
+
+    fn pressed(now: u64) -> State {
+        let mut s = State::default();
+        assert_eq!(decide(&mut s, Event::Press, UP_OFF, now), Do::Toggle);
+        assert_eq!(s.want, Want::Held);
+        s
+    }
+
+    #[test]
+    fn a_release_that_never_comes_still_ends_the_recording() {
+        // Solaar is started over while the button is down.
+        let mut s = pressed(1000);
+        let acts = watch(&mut s, 1000, 60_000, |_, a| if a.contains(&Act::Missed) { UP_OFF } else { UP_ON }, |t| t < 5000);
+        assert_eq!(acts, [(5000, Act::Missed), (5200, Act::Done)]);
+        // It is still there, and nothing more is heard of the button.
+        let mut s = pressed(1000);
+        let acts = watch(&mut s, 1000, 600_000, |_, a| if a.contains(&Act::TooLong) { UP_OFF } else { UP_ON }, |_| true);
+        assert_eq!(acts.iter().map(|a| a.1).collect::<Vec<_>>(), [Act::TooLong, Act::Done]);
+        assert!(acts[0].0 <= 1000 + HELD_MS + 400);
+    }
+
+    #[test]
+    fn a_handy_that_keeps_the_microphone_is_started_over() {
+        let mut s = pressed(1000);
+        assert_eq!(decide(&mut s, Event::Release, UP_ON, 4000), Do::Toggle);
+        assert_eq!(s.want, Want::Off);
+        let acts = watch(&mut s, 4000, 60_000, |_, _| UP_ON, |_| true);
+        assert_eq!(acts.iter().map(|a| a.1).collect::<Vec<_>>(), [Act::Cancel, Act::Restart]);
+        assert!(acts[1].0 < 4000 + 10_000);
+        // The stop never got there (the state keeps no `stopped`): asked again first.
+        let mut s = State { stopped: None, want: Want::Off, since: 4000, ..pressed(1000) };
+        s.asked = None;
+        let acts = watch(&mut s, 4000, 60_000, |_, _| UP_ON, |_| true);
+        assert_eq!(acts.iter().map(|a| a.1).collect::<Vec<_>>(), [Act::Again, Act::Cancel, Act::Restart]);
+    }
+
+    #[test]
+    fn the_guard_leaves_a_good_recording_alone() {
+        // Held for a minute, let go, closed at once.
+        let mut s = pressed(1000);
+        assert!(watch(&mut s, 1000, 61_000, |_, _| UP_ON, |_| true).is_empty());
+        decide(&mut s, Event::Release, UP_ON, 61_000);
+        assert_eq!(watch(&mut s, 61_000, 90_000, |t, _| if t < 61_400 { UP_ON } else { UP_OFF }, |_| true), [(61_400, Act::Done)]);
+        // Super + H may go on far longer than a held button.
+        let mut s = State::default();
+        decide(&mut s, Event::Tap, UP_OFF, 1000);
+        assert_eq!(s.want, Want::Tapped);
+        assert!(watch(&mut s, 1000, 20 * 60_000, |_, _| UP_ON, |_| false).is_empty());
+        decide(&mut s, Event::Tap, UP_ON, 21 * 60_000);
+        assert_eq!(s.want, Want::Off);
+        // A start that never begins is left to the press that asked for it.
+        let mut s = pressed(1000);
+        let acts = watch(&mut s, 1000, 60_000, |_, _| UP_OFF, |_| true);
+        assert_eq!(acts.last().map(|a| a.1), Some(Act::Done));
+        assert_eq!(acts.len(), 1);
+    }
+
+    #[test]
+    fn a_late_start_after_the_release_is_ended_even_without_the_release_waiting() {
+        let mut s = pressed(1000);
+        assert_eq!(decide(&mut s, Event::Release, UP_OFF, 1200), Do::Nothing);
+        assert!(s.asked.is_some());
+        let acts = watch(&mut s, 1200, 60_000, |t, a| if t < 3000 || a.contains(&Act::Again) { UP_OFF } else { UP_ON }, |_| true);
+        assert_eq!(acts.iter().map(|a| a.1).collect::<Vec<_>>(), [Act::Again, Act::Done]);
+        assert!(acts[0].0 < 8000);
+    }
+
+    #[test]
+    fn a_handy_that_falls_over_is_noticed() {
+        let mut s = pressed(1000);
+        assert_eq!(watch(&mut s, 1000, 60_000, |t, _| if t < 4000 { UP_ON } else { Seen::Gone }, |_| true), [(4000, Act::Crashed)]);
+        // Ended by hand after the button came up: nothing lost.
+        decide(&mut s, Event::Release, Seen::Gone, 4100);
+        assert_eq!(watch(&mut s, 4100, 9000, |_, _| Seen::Gone, |_| true), [(4100, Act::Done)]);
+    }
+
+    #[test]
+    fn what_the_guard_needs_is_remembered() {
+        let mut s = pressed(5000);
+        s.solaar = 4321;
+        assert_eq!(State::parse(&s.render(), 6000), s);
+        // Written before 5.135.
+        assert_eq!(State::parse("turn=3\ncold=0\non=1\n", 6000).want, Want::Off);
+    }
+
+    #[test]
+    fn an_order_that_was_overtaken_no_longer_counts() {
+        let s = State { born: 500, ..State::default() };
+        assert!(too_late(&s, Event::Press, 490));
+        assert!(too_late(&s, Event::Release, 499));
+        assert!(!too_late(&s, Event::Release, 500));
+        assert!(!too_late(&s, Event::Press, 501));
+        assert!(!too_late(&s, Event::Tap, 490));
+        assert!(!too_late(&s, Event::Press, 0));
+        let stat = "4242 (a (b) c) S 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 50";
+        assert_eq!(began_at(stat), 987654);
+        assert_eq!(began_at(""), 0);
+    }
+
+    #[test]
+    fn a_microphone_that_goes_away_leaves_nothing_behind() {
+        // Seen listening, then the webcam is pulled out: the guard says so.
+        let mut s = pressed(1000);
+        assert_eq!(tick(&mut s, 1, Event::Press, UP_ON, 1200), Do::Nothing);
+        let acts = watch(&mut s.clone(), 1200, 60_000, |t, _| if t < 4000 { UP_ON } else { UP_OFF }, |_| true);
+        assert_eq!(acts, [(4200, Act::Lost)]);
+        // Moving to another microphone takes a moment, and is fine.
+        assert!(watch(&mut s.clone(), 1200, 60_000, |t, _| if t == 4000 { UP_OFF } else { UP_ON }, |_| true).is_empty());
+        // Let go before the guard looked again.
+        assert_eq!(decide(&mut s, Event::Release, UP_OFF, 4100), Do::Lost);
+        assert_eq!(decide(&mut s, Event::Release, UP_OFF, 4200), Do::Nothing);
+        assert_eq!(decide(&mut s, Event::Press, UP_OFF, 6000), Do::Toggle);
     }
 }

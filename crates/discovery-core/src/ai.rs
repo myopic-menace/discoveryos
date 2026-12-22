@@ -211,6 +211,10 @@ impl Guard {
         &self.allowed
     }
 
+    pub fn never(&self) -> &[PathBuf] {
+        &self.never
+    }
+
     fn inside(&self, real: &Path) -> bool {
         self.allowed.iter().any(|a| real.starts_with(a)) && !self.never.iter().any(|n| real.starts_with(n))
     }

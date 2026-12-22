@@ -210,6 +210,17 @@ pub fn changes(copy_etc: &Path, live: &Path) -> Vec<Change> {
     out
 }
 
+/// Every folder below can be listed; if not, which one can't.
+fn readable(d: &Path) -> Result<()> {
+    for e in fs::read_dir(d).ctx(&format!("{} could not be read, so nothing was changed", d.display()))? {
+        let e = e.ctx(&format!("{} could not be read, so nothing was changed", d.display()))?;
+        if e.file_type().ctx(&format!("{} could not be read, so nothing was changed", e.path().display()))?.is_dir() {
+            readable(&e.path())?;
+        }
+    }
+    Ok(())
+}
+
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     util::run_ok(&["cp", "-a", "--reflink=auto", util::path_str(from), util::path_str(to)]).map(|_| ())
 }
@@ -292,7 +303,8 @@ fn remove_any(p: &Path) -> Result<()> {
     match fs::symlink_metadata(p) {
         Ok(m) if m.is_dir() => fs::remove_dir_all(p).ctx(&format!("could not remove {}", p.display())),
         Ok(_) => fs::remove_file(p).ctx(&format!("could not remove {}", p.display())),
-        Err(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("could not remove {}: {e}", p.display()).into()),
     }
 }
 
@@ -328,6 +340,10 @@ fn put_one(copy_etc: &Path, live: &Path, c: &Change) -> Result<()> {
 /// The settings as they are now are kept first, so this can be undone the
 /// same way. Returns what was put back and what could not be.
 pub fn put_back(l: &Layout, version: &str, copy: &Copy, live: &Path, only: Option<&[String]>) -> Result<(Vec<Change>, Vec<(Change, String)>)> {
+    // What can't be read is not the same as what isn't there: nothing is
+    // taken away on the word of a folder that gave no answer (5.135).
+    readable(&copy.etc())?;
+    readable(live)?;
     let todo: Vec<Change> = changes(&copy.etc(), live).into_iter().filter(|c| only.map(|o| o.iter().any(|r| r == &c.rel)).unwrap_or(true)).collect();
     if todo.is_empty() {
         return Ok((Vec::new(), Vec::new()));

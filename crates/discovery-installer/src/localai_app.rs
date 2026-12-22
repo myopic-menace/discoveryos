@@ -1710,7 +1710,11 @@ impl App {
                     self.think_open.insert(i);
                 }
             }
-            Msg::Link(u) => open(u.as_str()),
+            // A link in an answer can come from a web page or an email the
+            // model read: it opens pages, mail and notes, never a file or a
+            // program on this computer.
+            Msg::Link(u) if link_opens(u.as_str()) => open(u.as_str()),
+            Msg::Link(u) => self.notice = Some(format!("That link isn't a web page, so it wasn't opened: {}", u.as_str().chars().take(80).collect::<String>())),
             Msg::OpenFile(f) => open(&f),
             Msg::SaveFileAs(f) => return Task::perform(save_copy(PathBuf::from(f.clone())), move |r| Msg::FileSaved(f.clone(), r)),
             Msg::Attach => {
@@ -5351,9 +5355,9 @@ fn downloads_dir(home: &Path) -> PathBuf {
 /// Open the folder a file is in with the file picked out (the file
 /// manager's ShowItems), or just the folder.
 fn show_in_folder(p: &str) {
-    let uri = format!("file://{}", p.replace(' ', "%20"));
+    let uri = format!("file://{}", p.bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>());
     let ok = std::process::Command::new("gdbus")
-        .args(["call", "--session", "--dest", "org.freedesktop.FileManager1", "--object-path", "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems", &format!("['{}']", uri.replace('\'', "%27")), ""])
+        .args(["call", "--session", "--dest", "org.freedesktop.FileManager1", "--object-path", "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems", &format!("['{uri}']"), ""])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
@@ -5372,6 +5376,11 @@ async fn pick_skill_folder() -> Option<PathBuf> {
 
 async fn pick_folder() -> Option<PathBuf> {
     rfd::AsyncFileDialog::new().set_title("A folder Local AI may look in").set_directory(home()).pick_folder().await.map(|f| f.path().to_path_buf())
+}
+
+fn link_opens(url: &str) -> bool {
+    let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+    matches!(scheme.as_str(), "http" | "https" | "mailto" | "obsidian")
 }
 
 fn open(target: &str) {
@@ -5623,6 +5632,12 @@ mod tests {
         let _ = a.load_models();
         assert!(a.scan_again && a.scanning);
         let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn links_in_answers_open_pages_not_files() {
+        assert!(link_opens("https://a.org") && link_opens("HTTP://127.0.0.1:8080/x") && link_opens("obsidian://open?vault=v"));
+        assert!(!link_opens("file:///usr/share/applications/x.desktop") && !link_opens("steam://run/1") && !link_opens("javascript:alert(1)"));
     }
 
     #[test]

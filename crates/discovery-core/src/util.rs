@@ -589,6 +589,11 @@ pub fn download_carrying_on(dest: &Path, pause_secs: u64, restart_ok: bool, mut 
     Ok(last)
 }
 
+/// The computer's memory in bytes (0: it can't be read).
+pub fn ram_bytes() -> u64 {
+    read_opt(Path::new("/proc/meminfo")).and_then(|t| t.lines().find_map(|l| l.strip_prefix("MemTotal:")).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())).unwrap_or(0) << 10
+}
+
 /// Free bytes available to root on the filesystem holding `path`.
 pub fn free_bytes(path: &Path) -> Result<u64> {
     let c = CString::new(path.as_os_str().as_bytes()).map_err(|_| Error("bad path".into()))?;

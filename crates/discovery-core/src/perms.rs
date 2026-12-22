@@ -1086,8 +1086,11 @@ pub fn refresh(root: &Path, home: &Path) -> Result<Refresh> {
     }
     let gone: Vec<String> = store.apps.keys().filter(|id| !apps.contains_key(*id)).cloned().collect();
     for id in &gone {
-        if let Some(a) = store.apps.remove(id) {
-            let _ = apply_override(home, id, &a.applied, &[]);
+        let Some(a) = store.apps.get(id) else { continue };
+        // Remembered until its limits are really gone (5.135): forgotten too
+        // early, they would still hold when the app is installed again.
+        if apply_override(home, id, &a.applied, &[]).is_ok() {
+            store.apps.remove(id);
         }
     }
     r.forgotten = gone;
