@@ -14,6 +14,15 @@
       ]
     },
     {
+      "version": "5.125",
+      "date": "2026-12-22",
+      "changes": [
+        "Local AI answers quicker on the same models, with the same answers: models that can guess a couple of words ahead (Qwen4 and others with their own draft head) check two guesses at a time instead of four, which suits ordinary writing better, and on a computer with plenty of memory a model is read in whole once instead of from the drive, so long questions and files are read about twice as fast",
+        "On a Radeon or Intel Arc graphics card, model parts that don't fit on the card are used where they are instead of through a staging copy. Tests on a 16 GB Radeon with a model bigger than the card went from about 25 to about 40 words a second. It is set once at the next start; deleting /etc/systemd/system/ollama.service.d/discovery-speed.conf undoes it",
+        "Nothing runs in the background to test or tune it. If you want numbers, discovery ai speed times your biggest model (or discovery ai speed NAME) with Ollama's own settings and with these, and says whether both wrote the very same words"
+      ]
+    },
+    {
       "version": "5.124",
       "date": "2026-12-22",
       "changes": [

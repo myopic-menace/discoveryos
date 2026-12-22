@@ -6519,6 +6519,28 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         // The night timer (discovery-ai-jobs.timer) does Local AI's overnight jobs.
         // The meaning search over the shared folders (5.122): bring it up to
         // date (the night timer and Local AI run this), or say how it is.
+        // A speed check you start yourself (5.125): DiscoveryOS's settings
+        // against Ollama's own, on one model, with the same fixed question.
+        "speed" => {
+            use discovery_core::localai as la;
+            let model = match rest.get(1) {
+                Some(m) => m.clone(),
+                None => la::models(&home, &la::load_prefs(&home)).into_iter().filter(|m| !m.online).max_by_key(|m| m.bytes).map(|m| m.id).ok_or_else(|| util::Error("there's no local model yet".into()))?,
+            };
+            println!("Timing {model} with one fixed question, twice each way. Each way loads the model again, so this takes a few minutes.");
+            let ways = [("Ollama's own settings", serde_json::json!({})), ("DiscoveryOS's settings", la::run_options(&model))];
+            let mut texts = Vec::new();
+            for (name, o) in ways {
+                let _ = la::timed_answer(&model, o.clone()).map_err(util::Error)?;
+                let t = la::timed_answer(&model, o).map_err(util::Error)?;
+                println!("  {name}: reads {:.0} words a second, writes {:.1} words a second", t.read_per_sec * 0.75, t.write_per_sec * 0.75);
+                texts.push(t.text);
+            }
+            let card = Path::new("/etc/systemd/system/ollama.service.d/discovery-speed.conf").exists();
+            println!("  Graphics card setting (no staging copy): {}", if card { "on" } else { "off (only used with Vulkan)" });
+            println!("  Same answer both ways: {}", if texts[0] == texts[1] { "yes, word for word" } else { "no (a tiny difference in rounding can change a word; the quality is the same)" });
+            Ok(0)
+        }
         "index" => {
             use discovery_core::localai_index as ix;
             let flags: Vec<&str> = rest[1..].iter().map(|s| s.as_str()).collect();

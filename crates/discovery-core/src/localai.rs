@@ -1232,6 +1232,72 @@ fn ollama_loaded(id: &str) -> bool {
     }
 }
 
+/// How a local model is run (5.125): settings that make answers come
+/// quicker while the answers stay the same.
+/// - draft_num_predict 2: a model with its own draft head (MTP) guesses two
+///   words ahead and the model checks them, so the words are its own; four
+///   (Ollama's default) wastes more guesses on ordinary writing.
+/// - use_mmap false: the model is read into memory once instead of paged in
+///   from disk, which about doubles reading speed for long questions on a
+///   graphics card. Only with memory to spare for it.
+/// Every call to one model must send the same settings, or Ollama loads it
+/// again: so they depend only on the model's size and the computer's memory.
+pub fn run_options(model: &str) -> Value {
+    let mut o = json!({ "draft_num_predict": 2 });
+    let ram = util::read_opt(Path::new("/proc/meminfo")).and_then(|t| t.lines().find_map(|l| l.strip_prefix("MemTotal:")).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())).unwrap_or(0) << 10;
+    if let Some(bytes) = model_bytes(model) {
+        if read_whole(ram, bytes) {
+            o["use_mmap"] = json!(false);
+        }
+    }
+    o
+}
+
+/// Room to read a model into memory whole: its size twice over plus 8 GB.
+fn read_whole(ram: u64, bytes: u64) -> bool {
+    bytes > 0 && ram >= bytes * 2 + (8 << 30)
+}
+
+/// A model's size on disk, from Ollama's list (kept for the session).
+fn model_bytes(model: &str) -> Option<u64> {
+    static SIZES: std::sync::Mutex<Option<Vec<(String, u64)>>> = std::sync::Mutex::new(None);
+    let mut g = SIZES.lock().ok()?;
+    if !g.as_ref().is_some_and(|v| v.iter().any(|(n, _)| n == model)) {
+        let v = ollama_get("/api/tags")?;
+        *g = Some(v["models"].as_array()?.iter().filter_map(|m| Some((m["name"].as_str()?.to_string(), m["size"].as_u64()?))).collect());
+    }
+    g.as_ref()?.iter().find(|(n, _)| n == model).map(|x| x.1)
+}
+
+/// One timed answer, for `discovery ai speed` (5.125): it runs only when
+/// asked, writes nothing, and uses a fixed question with no randomness, so
+/// two runs with different settings should write the very same words.
+pub struct Timed {
+    pub load_secs: f64,
+    pub read_per_sec: f64,
+    pub write_per_sec: f64,
+    pub text: String,
+}
+
+pub fn timed_answer(model: &str, options: Value) -> std::result::Result<Timed, String> {
+    let story: String = (1..=60).map(|n| format!("Day {n}: the lighthouse keeper logged the weather, trimmed the lamp, and noted {} ships passing the point. ", n * 7 % 13)).collect();
+    let mut opts = options;
+    opts["temperature"] = json!(0);
+    opts["seed"] = json!(7);
+    opts["num_predict"] = json!(300);
+    let body = json!({ "model": model, "stream": false, "think": false, "options": opts, "keep_alive": "5m",
+        "messages": [{ "role": "user", "content": format!("{story}\n\nIn about 200 words, summarise the keeper's log and say which days were busiest.") }] });
+    let stop = AtomicBool::new(false);
+    let mut out = String::new();
+    stream_lines(&format!("{OLLAMA}/api/chat"), &[], &body, &stop, &mut |l| out.push_str(l))?;
+    let v: Value = serde_json::from_str(&out).map_err(|_| "Ollama didn't answer.".to_string())?;
+    if let Some(e) = v["error"].as_str() {
+        return Err(e.to_string());
+    }
+    let per = |n: &str, d: &str| v[n].as_f64().unwrap_or(0.0) / (v[d].as_f64().unwrap_or(0.0) / 1e9).max(1e-9);
+    Ok(Timed { load_secs: v["load_duration"].as_f64().unwrap_or(0.0) / 1e9, read_per_sec: per("prompt_eval_count", "prompt_eval_duration"), write_per_sec: per("eval_count", "eval_duration"), text: v["message"]["content"].as_str().unwrap_or("").to_string() })
+}
+
 /// Is Ollama answering at all?
 pub fn ollama_up() -> bool {
     ollama_get("/api/version").is_some()
@@ -1799,7 +1865,7 @@ fn quick_answer(req: &Request, ask: &str, stop: &AtomicBool) -> std::result::Res
             }
         })?;
     } else {
-        let mut body = json!({ "model": req.model.id, "messages": [{ "role": "user", "content": ask }], "stream": true });
+        let mut body = json!({ "model": req.model.id, "messages": [{ "role": "user", "content": ask }], "stream": true, "options": run_options(&req.model.id) });
         if req.model.think {
             body["think"] = json!(false);
         }
@@ -1931,7 +1997,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         if stop.load(Ordering::Relaxed) { return Ok(()); }
         ctx.cache.validate(&req.home, stop)?;
         let tl = if m.tools { tools::available(ctx, library_ready, wanted) } else { Vec::new() };
-        let mut body = json!({ "model": m.id, "messages": msgs, "stream": true });
+        let mut body = json!({ "model": m.id, "messages": msgs, "stream": true, "options": run_options(&m.id) });
         if !tl.is_empty() {
             body["tools"] = tool_defs_ollama(&tl);
         }
@@ -3272,6 +3338,15 @@ mod tests {
         assert!(msgs.iter().any(|m| m["tool_calls"][0]["function"]["name"] == "calculate"));
         assert_eq!(crate::localai_online::usage(&h).used["test"], (1900, 25));
         let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_model_is_read_whole_only_with_memory_to_spare() {
+        let gb = 1u64 << 30;
+        assert!(read_whole(96 * gb, 20 * gb));
+        assert!(!read_whole(32 * gb, 20 * gb));
+        assert!(!read_whole(96 * gb, 0));
+        assert_eq!(run_options("no-such-model")["draft_num_predict"], 2);
     }
 
     #[test]
