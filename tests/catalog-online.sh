@@ -64,7 +64,9 @@ n=0
 for p in $(printf '%s\n' "$all" | sed 's/[[:space:]]//g' | grep -v '^$' | sort -u); do
     n=$((n + 1))
     # -Sp also accepts a group or something another package provides, as an install would.
-    pacman -Sp --print-format '%n' "$p" >/dev/null 2>&1 || miss "package $p (not in Arch's own lists; is it only in the AUR?)"
+    # A name in the lists counts even when this container's older parts clash
+    # with it (systemd-ukify and the container's own systemd did, Dec 2026).
+    pacman -Si "$p" >/dev/null 2>&1 || pacman -Sp --print-format '%n' "$p" >/dev/null 2>&1 || miss "package $p (not in Arch's own lists; is it only in the AUR?)"
 done
 echo "  $n names asked"
 
@@ -86,7 +88,9 @@ done
 
 echo "== Android app stores (F-Droid)"
 for a in $(names run | sed -n 's/^android-app://p'); do
-    get "https://f-droid.org/api/v1/packages/$a" 2>/dev/null | grep -c 'suggestedVersionCode' >/dev/null || miss "F-Droid app $a"
+    # Its answer now and then comes back empty: the app's own page counts too.
+    get "https://f-droid.org/api/v1/packages/$a" 2>/dev/null | grep -c 'suggestedVersionCode' >/dev/null \
+        || get -o /dev/null "https://f-droid.org/en/packages/$a/" 2>/dev/null || miss "F-Droid app $a"
 done
 
 echo "== files from other places"
