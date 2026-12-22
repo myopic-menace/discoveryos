@@ -158,6 +158,9 @@ pub struct Chat {
     /// A helper thread (5.127): the chat that handed it its part.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub parent: String,
+    /// Research mode (5.130): plan, search and read before answering with a report.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub research: bool,
     /// A temporary chat is never written down.
     #[serde(skip)]
     pub temporary: bool,
@@ -1758,6 +1761,32 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
     for g in &req.chat.tools_off {
         if prefs.tool_on(g) {
             prefs.tools_off.push(g.clone());
+        }
+    }
+    // Research mode: plan, search and read first, then answer from what was
+    // read, as a report (only the save and calculator tools stay at hand).
+    if req.chat.research && !req.carry_on && !req.chat.spoken {
+        let question = req.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
+        if !question.trim().is_empty() {
+            let gathered = crate::localai_research::gather(&req.home, &prefs, &req.model, &question, stop, emit);
+            if stop.load(Ordering::Relaxed) {
+                emit(Event::Done(None));
+                return;
+            }
+            let mut chat = req.chat.clone();
+            chat.research = false;
+            if let Some(b) = gathered {
+                if let Some(m) = chat.msgs.iter_mut().rev().find(|m| m.user) {
+                    m.text = b;
+                }
+                for (g, _, _) in tools::GROUPS {
+                    if g != "save" && g != "calc" && !chat.tools_off.iter().any(|x| x == g) {
+                        chat.tools_off.push(g.to_string());
+                    }
+                }
+            }
+            let again = Request { home: req.home.clone(), chat, model: req.model.clone(), carry_on: false };
+            return run_with_images(&again, stop, images, emit);
         }
     }
     let project = load_project(&req.home, &req.chat.project);
