@@ -1141,6 +1141,9 @@ impl Model {
     /// One line on what it is good at, for the picker.
     pub fn about(&self) -> String {
         if self.online {
+            if let Some((_, rest)) = self.name.split_once(" \u{00b7} ").filter(|_| self.id.starts_with(crate::localai_online::PREFIX)) {
+                return format!("Uses the internet and your {rest} key");
+            }
             return "Uses the internet and your Claude key".into();
         }
         let mut can = Vec::new();
@@ -1300,6 +1303,14 @@ pub fn models(home: &Path, prefs: &Prefs) -> Vec<Model> {
         let s = crate::claude::Settings::load(home);
         for (id, name) in s.claude_models() {
             out.push(Model { id, name, size: "online".into(), online: true, think: true, tools: true, vision: true, bytes: 0 });
+        }
+    }
+    // Any other service the person added a key for (5.124).
+    if !prefs.offline {
+        for (id, name) in crate::localai_online::picked(home) {
+            // DeepSeek's chat models read words only.
+            let vision = !id.starts_with("online:deepseek/");
+            out.push(Model { id, name, size: "online".into(), online: true, think: false, tools: true, vision, bytes: 0 });
         }
     }
     out
@@ -1653,7 +1664,7 @@ pub fn run(req: &Request, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) {
 
 pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageCache>, emit: &mut dyn FnMut(Event)) {
     // A model that can't see would answer as if it had: say so instead.
-    if !req.model.online && !req.model.vision && req.chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| m.attachments.iter().any(|a| a.image)) {
+    if !req.model.vision && req.chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| m.attachments.iter().any(|a| a.image)) {
         emit(Event::Done(Some("This model can't see pictures. Pick one marked \u{201c}Sees pictures\u{201d}, then press Try again.".into())));
         return;
     }
@@ -1686,7 +1697,7 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
         }
         emit(e)
     };
-    let result = if stop.load(Ordering::Relaxed) { Ok(()) } else if req.model.online { run_claude(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) } else { run_ollama(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) };
+    let result = if stop.load(Ordering::Relaxed) { Ok(()) } else if req.model.id.starts_with(crate::localai_online::PREFIX) { run_openai(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) } else if req.model.online { run_claude(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) } else { run_ollama(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) };
     let result = result.and_then(|()| match (said || req.carry_on || stop.load(Ordering::Relaxed), cut) {
         (true, _) => Ok(()),
         (false, true) => Err("It used all its room thinking and didn't get to the answer. Press Continue to let it finish, or ask again with less effort.".into()),
@@ -2267,6 +2278,143 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     let (pin, pout) = s.price(&req.model.id);
     crate::claude::add_usage(&req.home, (used_in as f64 * pin + used_out as f64 * pout) / 1e6);
     Ok(())
+}
+
+/// Any other online service (5.124), in the "chat completions" language
+/// that ChatGPT made and most services speak: streamed, with tools.
+fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wanted: &mut Vec<&'static str>, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) -> std::result::Result<(), String> {
+    let (url, headers, name, ask_usage, model) = crate::localai_online::endpoint(&req.home, &req.model.id)?;
+    let service = crate::localai_online::split(&req.model.id).map(|x| x.0.to_string()).unwrap_or_default();
+    let mut msgs: Vec<Value> = vec![json!({ "role": "system", "content": system })];
+    let (summary, from) = make_room_cached(req, system, ctx.cache, stop, emit);
+    if stop.load(Ordering::Relaxed) { return Ok(()); }
+    ctx.cache.validate(&req.home, stop)?;
+    if !summary.is_empty() {
+        msgs.push(json!({ "role": "user", "content": format!("(Summary of our conversation so far: {summary})") }));
+        msgs.push(json!({ "role": "assistant", "content": "Thanks, I have that in mind." }));
+    }
+    let newest_made = req.chat.msgs.iter().rposition(|x| !x.user && x.files.iter().any(|f| !is_image(Path::new(f))));
+    for (i, x) in req.chat.msgs.iter().enumerate().skip(from) {
+        if x.user {
+            let words = user_text(x, &req.home, &req.chat.id, ctx.cache, stop).if_blank("(see attachment)");
+            let pics = images_of(x, &ctx.cache.images, stop, i + 1 < req.chat.msgs.len())?;
+            if pics.is_empty() {
+                msgs.push(json!({ "role": "user", "content": words }));
+            } else {
+                let mut content = vec![json!({ "type": "text", "text": words })];
+                for (data, mt) in pics {
+                    content.push(json!({ "type": "image_url", "image_url": { "url": format!("data:{mt};base64,{data}") } }));
+                }
+                msgs.push(json!({ "role": "user", "content": content }));
+            }
+        } else if !x.text.is_empty() || !x.files.is_empty() {
+            msgs.push(json!({ "role": "assistant", "content": with_made_files(x, Some(i) == newest_made) }));
+        }
+    }
+    if req.carry_on {
+        msgs.push(json!({ "role": "user", "content": "Your last answer was cut off. Carry on exactly where it stopped, without repeating anything." }));
+    }
+    let (mut used_in, mut used_out) = (0u64, 0u64);
+    let mut asked: Vec<String> = Vec::new();
+    let mut result = Ok(());
+    for _round in 0..MAX_ROUNDS {
+        if stop.load(Ordering::Relaxed) { break; }
+        ctx.cache.validate(&req.home, stop)?;
+        let tl = if req.model.tools { tools::available(ctx, library_ready, wanted) } else { Vec::new() };
+        let body = crate::localai_online::body(&model, &msgs, &tool_defs_ollama(&tl), ask_usage);
+        let mut text = String::new();
+        // Tool calls come in pieces, by their place in the list.
+        let mut calls: Vec<(String, String, String)> = Vec::new();
+        let (mut finish, mut err, mut other) = (String::new(), None::<String>, String::new());
+        let (mut round_in, mut round_out) = (0u64, 0u64);
+        stream_lines(&url, &headers, &body, stop, &mut |line| {
+            let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+                if !line.trim().is_empty() && !line.starts_with(':') && !line.starts_with("event:") {
+                    other.push_str(line);
+                }
+                return;
+            };
+            if data == "[DONE]" {
+                return;
+            }
+            let v: Value = serde_json::from_str(data).unwrap_or(Value::Null);
+            if let Some(e) = v["error"]["message"].as_str() {
+                err = Some(e.to_string());
+            }
+            if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
+                round_in = round_in.max(u["prompt_tokens"].as_u64().unwrap_or(0));
+                round_out = round_out.max(u["completion_tokens"].as_u64().unwrap_or(0));
+            }
+            let c = &v["choices"][0];
+            let d = &c["delta"];
+            if let Some(t) = d["reasoning_content"].as_str().or_else(|| d["reasoning"].as_str()).filter(|t| !t.is_empty()) {
+                emit(Event::Thinking(t.to_string()));
+            }
+            if let Some(t) = d["content"].as_str().filter(|t| !t.is_empty()) {
+                text.push_str(t);
+                emit(Event::Text(t.to_string()));
+            }
+            for tc in d["tool_calls"].as_array().cloned().unwrap_or_default() {
+                let i = tc["index"].as_u64().unwrap_or(calls.len() as u64) as usize;
+                while calls.len() <= i {
+                    calls.push(Default::default());
+                }
+                let slot = &mut calls[i];
+                if let Some(id) = tc["id"].as_str() {
+                    slot.0 = id.to_string();
+                }
+                if let Some(n) = tc["function"]["name"].as_str() {
+                    slot.1.push_str(n);
+                }
+                if let Some(a) = tc["function"]["arguments"].as_str() {
+                    slot.2.push_str(a);
+                }
+            }
+            if let Some(f) = c["finish_reason"].as_str() {
+                finish = f.to_string();
+            }
+        })?;
+        // Each round is paid for: the words add up.
+        used_in += round_in;
+        used_out += round_out;
+        if let Some(e) = err {
+            result = Err(format!("{name} said: {e}"));
+            break;
+        }
+        if text.is_empty() && calls.is_empty() && !other.is_empty() {
+            // Not a stream at all: an error answer (a bad key, no credit).
+            let code = if other.contains("401") || other.to_lowercase().contains("invalid api key") || other.to_lowercase().contains("incorrect api key") { 401 } else if other.contains("insufficient") || other.contains("402") { 402 } else if other.contains("429") || other.to_lowercase().contains("rate limit") { 429 } else { 400 };
+            result = Err(crate::localai_online::error_words(&name, code, &other));
+            break;
+        }
+        if finish == "length" {
+            emit(Event::CutShort);
+        }
+        calls.retain(|c| !c.1.is_empty());
+        if calls.is_empty() || stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let parsed: Vec<(String, String, Value)> = calls.iter().enumerate().map(|(i, (id, n, a))| (if id.is_empty() { format!("call_{i}") } else { id.clone() }, n.clone(), serde_json::from_str(a).unwrap_or(json!({})))).collect();
+        if asked_again(&mut asked, parsed.iter().map(|c| (c.1.as_str(), &c.2))) {
+            result = Err(SAME_TOOL.into());
+            break;
+        }
+        let tool_calls: Vec<Value> = parsed.iter().map(|(id, n, a)| json!({ "id": id, "type": "function", "function": { "name": n, "arguments": a.to_string() } })).collect();
+        msgs.push(json!({ "role": "assistant", "content": if text.is_empty() { Value::Null } else { json!(text) }, "tool_calls": tool_calls }));
+        for (id, n, a) in &parsed {
+            let r = run_tool(ctx, n, a, wanted, emit);
+            msgs.push(json!({ "role": "tool", "tool_call_id": id, "content": r.to_string() }));
+        }
+        if !text.is_empty() {
+            emit(Event::Text("\n\n".into()));
+        }
+    }
+    if used_in + used_out == 0 {
+        // Not reported: a rough count of what went each way.
+        used_in = tokens_of(&msgs.iter().map(|m| m.to_string()).collect::<String>()) as u64;
+    }
+    crate::localai_online::add_usage(&req.home, &service, used_in, used_out);
+    result
 }
 
 trait IfBlank {
@@ -3030,6 +3178,92 @@ mod tests {
         assert_eq!(more.len(), 3);
         let bodies = srv.join().unwrap();
         assert!(bodies[0].contains("\"stream\":true"));
+    }
+
+    /// A stand-in ChatGPT-style service (5.124): a tool call sent in pieces,
+    /// then a streamed answer and the words used.
+    #[test]
+    fn online_services_run_tools_and_count_words() {
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for n in 0..2 {
+                let (mut s, _) = l.accept().unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut len = 0;
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    head.push_str(&line);
+                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut b = vec![0; len];
+                std::io::Read::read_exact(&mut r, &mut b).unwrap();
+                seen.push((head, String::from_utf8(b).unwrap()));
+                let out = if n == 0 {
+                    concat!(
+                        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"calculate\",\"arguments\":\"\"}}]}}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"expression\\\":\"}}]}}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"6*7\\\"}\"}}]}}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":900,\"completion_tokens\":20}}\n\n",
+                        "data: [DONE]\n\n"
+                    )
+                } else {
+                    concat!(
+                        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Six sevens.\"}}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"It's \"}}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"42.\"},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":5}}\n\n",
+                        "data: [DONE]\n\n"
+                    )
+                };
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
+            }
+            seen
+        });
+        let h = std::env::temp_dir().join(format!("discovery-online-run-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(h.join(".config/discovery/keys")).unwrap();
+        fs::write(h.join(".config/discovery/keys/test.key"), "sk-test-1234567890abcdef").unwrap();
+        let o = crate::localai_online::Online { services: vec![crate::localai_online::Service { id: "test".into(), name: "Test".into(), url: format!("http://127.0.0.1:{port}/v1"), models: vec!["big-1".into()] }] };
+        crate::localai_online::save(&h, &o).unwrap();
+        let picked = crate::localai_online::picked(&h);
+        assert_eq!(picked[0].0, "online:test/big-1");
+        let model = Model { id: picked[0].0.clone(), name: picked[0].1.clone(), online: true, tools: true, ..Default::default() };
+        let chat = Chat { id: "t".into(), msgs: vec![Msg { user: true, text: "What is six times seven?".into(), ..Default::default() }], ..Default::default() };
+        let req = Request { home: h.clone(), chat, model, carry_on: false };
+        let stop = Arc::new(AtomicBool::new(false));
+        let (mut words, mut thought, mut done, mut tools) = (String::new(), String::new(), None, 0);
+        run_with_images(&req, &stop, Arc::new(ImageCache::default()), &mut |e| match e {
+            Event::Text(t) => words.push_str(&t),
+            Event::Thinking(t) => thought.push_str(&t),
+            Event::Tool { .. } => tools += 1,
+            Event::Done(e) => done = Some(e),
+            _ => {}
+        });
+        let seen = srv.join().unwrap();
+        assert_eq!(done, Some(None), "{words}");
+        assert!(words.ends_with("It's 42."), "{words}");
+        assert_eq!(thought, "Six sevens.");
+        assert!(tools >= 1);
+        // The key goes in a header, the tool's answer back with its call id.
+        assert!(seen[0].0.contains("POST /v1/chat/completions") && seen[0].0.to_lowercase().contains("authorization: bearer sk-test-1234567890abcdef"));
+        let second: Value = serde_json::from_str(&seen[1].1).unwrap();
+        let msgs = second["messages"].as_array().unwrap();
+        assert_eq!(second["model"], "big-1");
+        assert!(msgs.iter().any(|m| m["role"] == "tool" && m["tool_call_id"] == "call_a" && m["content"].as_str().unwrap().contains("42")));
+        assert!(msgs.iter().any(|m| m["tool_calls"][0]["function"]["name"] == "calculate"));
+        assert_eq!(crate::localai_online::usage(&h).used["test"], (1900, 25));
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]
