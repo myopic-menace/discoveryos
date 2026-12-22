@@ -16,6 +16,13 @@ line() { REPLY=""; [ -r "$1" ] && IFS= read -r REPLY < "$1" 2>/dev/null; :; }
 # A whole number, or nothing.
 number() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
 
+# The first field includes suspend time and ignores wall-clock adjustments.
+uptime_seconds() {
+    line "${DISCOVERY_SLEEP_UPTIME:-/proc/uptime}"
+    REPLY="${REPLY%% *}"
+    REPLY="${REPLY%%.*}"
+}
+
 # Microseconds in the deepest sleep state (Intel: S0ix), if the computer says.
 # It only means something for the modern kind of sleep (s2idle): the older
 # kind (S3) and hibernation leave it standing still or start it over, which
@@ -36,49 +43,97 @@ residency() {
 # voltage, so the normal drop in voltage over a night is not taken for
 # energy used. Empty when any battery cannot be read.
 energy() {
-    local d charge volts total=""
+    local d charge volts total="" id missing=0
+    batteries=""; charging=0; levels=""
     for d in "$SYS"/class/power_supply/*; do
         line "$d/type"; [ "$REPLY" = Battery ] || continue
         line "$d/scope"; [ "$REPLY" = Device ] && continue
         line "$d/present"; [ "$REPLY" = 0 ] && continue
+        # Compare the same batteries in the same bays. The identities
+        # stay in the temporary pre-sleep record, never in the report.
+        line "$d/serial_number"
+        printf -v id '%q/%q' "${d##*/}" "$REPLY"
+        batteries+=" $id"
+        line "$d/status"; [ "$REPLY" = Charging ] && charging=1
         line "$d/energy_now"
         if ! number "$REPLY"; then
             line "$d/charge_now"; charge="$REPLY"
             line "$d/voltage_min_design"; volts="$REPLY"
             if ! number "$volts" || [ "$volts" -eq 0 ]; then line "$d/voltage_now"; volts="$REPLY"; fi
-            if ! number "$charge" || ! number "$volts"; then REPLY=""; return; fi
+            if ! number "$charge" || ! number "$volts" || [ "$volts" -eq 0 ]; then missing=1; continue; fi
             REPLY=$(( charge * volts / 1000000 ))   # uAh x uV, in uWh
         fi
+        levels+="$REPLY "
         total=$(( ${total:-0} + REPLY ))
     done
-    REPLY="$total"
+    if [ "$missing" = 1 ]; then REPLY=""; else REPLY="$total"; fi
+}
+
+battery_result() {
+    local level prior
+    if [ "$before" != "$batteries" ]; then
+        echo battery=changed
+    elif [ -z "$batteries" ]; then
+        return 0
+    elif ! number "$en" || ! number "$en2"; then
+        echo battery=unavailable
+    else
+        # A gain in one pack can be hidden by a larger drop in another.
+        while [ -n "$levels" ]; do
+            level="${levels%% *}"; levels="${levels#* }"
+            prior="${previous%% *}"; previous="${previous#* }"
+            if ! number "$prior"; then echo battery=unavailable; return; fi
+            if [ "$level" -gt "$prior" ]; then charging=1; fi
+        done
+        if [ "$was_charging" = 1 ] || [ "$charging" = 1 ]; then
+            echo battery=charging
+        else
+            echo "used_uwh=$((en - en2))"
+        fi
+    fi
 }
 
 case "${1:-}" in
     pre)
         mkdir -p "${PRE%/*}"
         printf -v now '%(%s)T' -1
+        uptime_seconds; up="$REPLY"
         residency; res="$REPLY"
         energy; en="$REPLY"
-        printf 'when=%s\nres=%s\nenergy=%s\n' "$now" "$res" "$en" > "$PRE"
+        umask 077
+        printf 'when=%s\nuptime=%s\nres=%s\nenergy=%s\nbatteries=%s\ncharging=%s\nlevels=%s\n' \
+            "$now" "$up" "$res" "$en" "$batteries" "$charging" "$levels" > "$PRE"
         ;;
     post)
         [ -n "${DISCOVERY_SLEEP_SYS:-}" ] || /usr/bin/systemctl --no-block start discovery-power.service
         if [ -r "$PRE" ]; then
-            when=""; res=""; en=""
+            when=""; up=""; res=""; en=""; before=""; was_charging=""; previous=""
             while IFS='=' read -r k v; do
-                case "$k" in when) when="$v" ;; res) res="$v" ;; energy) en="$v" ;; esac
+                case "$k" in
+                    when) when="$v" ;;
+                    uptime) up="$v" ;;
+                    res) res="$v" ;;
+                    energy) en="$v" ;;
+                    batteries) before="$v" ;;
+                    charging) was_charging="$v" ;;
+                    levels) previous="$v" ;;
+                esac
             done < "$PRE"
             printf -v now '%(%s)T' -1
+            uptime_seconds; up2="$REPLY"
             residency; res2="$REPLY"
             energy; en2="$REPLY"
             if number "$when"; then
                 {
                     echo "ended=$now"
-                    echo "seconds=$((now - when))"
+                    if number "$up" && number "$up2" && [ "$up2" -ge "$up" ]; then
+                        echo "seconds=$((up2 - up))"
+                    elif [ "$now" -ge "$when" ]; then
+                        echo "seconds=$((now - when))"
+                    fi
                     # A counter that went backwards (started over) says nothing.
                     number "$res" && number "$res2" && [ "$res2" -ge "$res" ] && echo "deep_us=$((res2 - res))"
-                    number "$en" && number "$en2" && echo "used_uwh=$((en - en2))"
+                    battery_result
                     :   # a computer that reports neither still gets its record
                 } > "$LAST.tmp" && mv "$LAST.tmp" "$LAST"
             fi
