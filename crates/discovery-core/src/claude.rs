@@ -780,7 +780,8 @@ fn ask_local(model: &str, system: &str, turns: &[Turn]) -> Result<Answer> {
     if let Value::Array(m) = messages(turns) {
         msgs.extend(m);
     }
-    let body = json!({ "model": model, "messages": msgs, "stream": false });
+    // The same settings as Local AI's chats, so the model isn't loaded again.
+    let body = json!({ "model": model, "messages": msgs, "stream": false, "options": crate::localai::run_options(model) });
     let (code, reply) = post(&format!("{OLLAMA}/api/chat"), &["content-type: application/json".to_string()], &body, 600)?;
     let v: Value = serde_json::from_str(&reply).unwrap_or(Value::Null);
     if code != 200 {
