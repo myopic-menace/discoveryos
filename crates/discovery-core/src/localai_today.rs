@@ -1434,6 +1434,16 @@ pub fn check_in(home: &Path, model_ok: bool) -> Found {
         match got {
             Err(e) => found.errors.push(bridge_words(&acc, e)),
             Ok((v, mails)) => {
+                // UIDs can start over when UIDVALIDITY changes, even if
+                // the fresh search found no messages. Count every fetched
+                // UID before filtering out messages we sent ourselves.
+                if v != 0 && v != t.uid_validity {
+                    t.uid_validity = v;
+                    t.last_uid = 0;
+                }
+                if let Some(last) = mails.iter().map(|m| m.uid).max() {
+                    t.last_uid = t.last_uid.max(last);
+                }
                 found.new_mail = mails.len();
                 // Mail sent by the person themselves isn't for the list.
                 let mine = acc.address.to_lowercase();
@@ -1474,12 +1484,6 @@ pub fn check_in(home: &Path, model_ok: bool) -> Found {
                 }
                 if found.new_mail > 0 {
                     t.quiet = quiet;
-                }
-                if let Some(last) = mails.iter().map(|m| m.uid).max() {
-                    t.last_uid = t.last_uid.max(last);
-                }
-                if v != 0 && v != t.uid_validity {
-                    t.uid_validity = v;
                 }
             }
         }
@@ -1708,6 +1712,36 @@ BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261222T200000Z\r\nSTATUS:CANCELLED\r\nSUMMARY
             }
         });
         port
+    }
+
+    #[test]
+    fn checkins_follow_the_current_mailbox_even_for_filtered_mail() {
+        for (address, validity, last, expected) in [
+            ("me@example.org", 8, 900, 1), // the server started numbering over
+            ("ana@example.com", 9, 6, 0), // newest message was our own
+        ] {
+            let home = std::env::temp_dir().join(localai::new_id("today-cursor"));
+            let port = fake_server(true, Default::default());
+            let acc = Account { address: address.into(), password: "right".into(), imap: format!("127.0.0.1:{port}"), ..Default::default() };
+            save_account(&home, &acc).unwrap();
+            let previous = json!({ "uid_validity": validity, "last_uid": last });
+            util::write_atomic(&today_file(&home), previous.to_string().as_bytes(), 0o600).unwrap();
+            let found = check_in(&home, false);
+            assert!(found.errors.is_empty(), "{:?}", found.errors);
+            let t = load(&home);
+            assert_eq!((t.uid_validity, t.last_uid), (9, 7), "{address}");
+            assert_eq!(t.waiting(), expected);
+            let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let port = fake_server(true, log.clone());
+            let next_acc = Account { imap: format!("127.0.0.1:{port}"), ..acc };
+            let mut server = Imap::open(&next_acc).unwrap();
+            server.login(&next_acc).unwrap();
+            let (_, next) = new_uids(&mut server, t.last_uid, t.uid_validity, 25).unwrap();
+            server.logout();
+            assert!(next.is_empty());
+            assert!(log.lock().unwrap().iter().any(|line| line.ends_with("UID SEARCH UID 8:*")));
+            let _ = fs::remove_dir_all(&home);
+        }
     }
 
     #[test]
