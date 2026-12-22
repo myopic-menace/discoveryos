@@ -1,6 +1,16 @@
 {
-  "version": "5.121",
+  "version": "5.122",
   "history": [
+    {
+      "version": "5.122",
+      "date": "2026-12-22",
+      "changes": [
+        "Local AI finds things in your own files by what they mean, not only by their names: ask “what did the landlord say about the deposit?” and it finds the lease's page 4, even when the words differ. The files it used show as cards under the answer, with the page, and open with a click",
+        "The folders you share (Settings › Tools › Your folders, the same as Ground Control › AI helpers) are read once, then only changed files: when Local AI opens and at night while plugged in. A small search model (about 0.6 GB) does it on the processor, so the chat model keeps the graphics card. On a hotspot it waits for Get it instead of downloading by itself",
+        "Scanned PDFs and photos of letters are read by their printed words too. New computers get the reader with Local AI; on this one, Add it in the same place puts it on (or: sudo discovery ai scans)",
+        "Everything stays on this computer, in a private folder outside your backups. A folder you stop sharing drops out of answers at once. discovery ai index status says how far it has got, and discovery ai index forget starts it over"
+      ]
+    },
     {
       "version": "5.121",
       "date": "2026-12-22",

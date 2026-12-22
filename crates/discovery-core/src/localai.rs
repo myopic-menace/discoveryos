@@ -79,6 +79,15 @@ pub struct Attachment {
     pub image: bool,
 }
 
+/// A passage the answer came from, in one of the person's own files (5.122).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Source {
+    pub path: String,
+    /// The page, for a PDF (0 when the file has no pages).
+    #[serde(default, skip_serializing_if = "is_zero32")]
+    pub page: u32,
+}
+
 /// A tool the model used, in plain words.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ToolNote {
@@ -97,6 +106,9 @@ pub struct Msg {
     /// Files the model made for this answer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// The person's own files it quoted, shown as cards under the answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Source>,
     /// Which model wrote it ("Qwen4 35B").
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
@@ -996,6 +1008,90 @@ impl ExtractionCache {
     }
 }
 
+/// A file's text for the meaning search (5.122): the same readers as a
+/// file dropped into a chat, with a PDF's pages still apart (form feeds).
+/// A scanned PDF or a photo of a page is read by its letters (OCR) when
+/// tesseract is on the computer.
+pub fn index_text(p: &Path, stop: &AtomicBool) -> ExtractResult {
+    let stamp = FileStamp::at(p)?;
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if OCR_IMAGE_EXT.contains(&ext.as_str()) {
+        return ocr_image(p, &stamp, stop);
+    }
+    match extract_document(p, &stamp, stop) {
+        Err(ExtractError::Empty) if ext == "pdf" => ocr_pdf(p, &stamp, stop),
+        r => r,
+    }
+}
+
+/// Pictures that may be a photo or scan of a page.
+pub const OCR_IMAGE_EXT: [&str; 6] = ["png", "jpg", "jpeg", "webp", "tif", "tiff"];
+/// Pages of a scanned PDF read by their letters (the rest wait: a scanned
+/// book would take an hour).
+const OCR_PAGES: u32 = 30;
+const OCR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// Can scans and photos of pages be read here?
+pub fn ocr_ready() -> bool {
+    util::have("tesseract")
+}
+
+fn ocr_one(img: &Path, scratch: &Path, n: usize, stop: &AtomicBool) -> std::result::Result<String, ExtractError> {
+    let out = scratch.join(format!("ocr-{n}"));
+    let mut cmd = Command::new("tesseract");
+    cmd.arg(img).arg(&out).args(["-l", "eng", "--psm", "3"]).stdout(Stdio::null()).stderr(Stdio::null());
+    let status = run_document_converter(&mut cmd, stop, OCR_TIMEOUT)?;
+    if !status.success() {
+        return Err(ExtractError::Failed);
+    }
+    let txt = out.with_extension("txt");
+    let stamp = FileStamp::at(&txt).map_err(|_| ExtractError::Failed)?;
+    Ok(String::from_utf8_lossy(&doc_bytes(&txt, &stamp, stop)?).into_owned())
+}
+
+/// Only text that reads like words counts: a photo of a cat gives a few
+/// stray letters, which are not worth keeping.
+fn worded(text: &str) -> bool {
+    text.split_whitespace().filter(|w| w.chars().filter(|c| c.is_alphabetic()).count() >= 3).count() >= 12
+}
+
+fn ocr_image(p: &Path, stamp: &FileStamp, stop: &AtomicBool) -> ExtractResult {
+    if !ocr_ready() { return Err(ExtractError::MissingConverter); }
+    if stamp.len > (25 << 20) { return Err(ExtractError::TooLarge); }
+    let scratch = DocScratch::new()?;
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let input = scratch.0.join(format!("picture.{ext}"));
+    doc_copy(stamp.open(p)?, fs::File::create(&input).map_err(|_| ExtractError::Failed)?, 25 << 20, stop)?;
+    let text = ocr_one(&input, &scratch.0, 0, stop)?;
+    if !worded(&text) { return Err(ExtractError::Empty); }
+    doc_text(text.into_bytes(), false)
+}
+
+fn ocr_pdf(p: &Path, stamp: &FileStamp, stop: &AtomicBool) -> ExtractResult {
+    if !ocr_ready() || !util::have("pdftoppm") { return Err(ExtractError::Empty); }
+    if stamp.len > DOC_INPUT_LIMIT as u64 { return Err(ExtractError::TooLarge); }
+    let scratch = DocScratch::new()?;
+    let input = scratch.0.join("document.pdf");
+    doc_copy(stamp.open(p)?, fs::File::create(&input).map_err(|_| ExtractError::Failed)?, DOC_INPUT_LIMIT, stop)?;
+    let mut cmd = Command::new("pdftoppm");
+    cmd.args(["-r", "150", "-gray", "-png", "-f", "1", "-l", &OCR_PAGES.to_string()]).arg(&input).arg(scratch.0.join("page")).stdout(Stdio::null()).stderr(Stdio::null());
+    let status = run_document_converter(&mut cmd, stop, OCR_TIMEOUT)?;
+    if !status.success() { return Err(ExtractError::Failed); }
+    let mut pages: Vec<PathBuf> = fs::read_dir(&scratch.0).map_err(|_| ExtractError::Failed)?.flatten().map(|e| e.path())
+        .filter(|f| f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("page-"))).collect();
+    pages.sort();
+    let mut all = String::new();
+    for (i, pg) in pages.iter().enumerate() {
+        let t = ocr_one(pg, &scratch.0, i, stop).unwrap_or_default();
+        let _ = fs::remove_file(pg);
+        if i > 0 { all.push('\u{c}'); }
+        all.push_str(&t);
+        if all.len() > DOC_TEXT_LIMIT { break; }
+    }
+    if !worded(&all) { return Err(ExtractError::Empty); }
+    doc_text(all.into_bytes(), false)
+}
+
 /// Compatibility entry point for one-off callers, without a retained cache.
 pub fn file_text(p: &Path) -> Option<String> {
     let path = fs::canonicalize(p).ok()?;
@@ -1369,6 +1465,8 @@ pub enum Event {
     Thinking(String),
     Tool(ToolNote),
     File(String),
+    /// One of the person's own files the answer comes from (5.122).
+    Source(Source),
     /// The model ran out of room for this answer: offer Continue.
     CutShort,
     /// The start of the chat was summed up to make room: (summary, messages it covers).
@@ -1398,7 +1496,7 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         "You are Local AI, a helpful assistant in DiscoveryOS{}. It is {now}.\n\
          Answer plainly and warmly, as briefly as the question allows. Use Markdown: short paragraphs, lists when they help, code in fenced blocks with the language named.\n\
          Use your tools whenever they make the answer more right: calculate for any arithmetic, dates for anything about days, save_file when the person wants a file. Don't mention tools by name. If a tool fails, say so plainly and carry on as best you can.\n\
-         When you answer from the offline library, a web page or a search, end with a short Sources list of the pages you used, as Markdown links.\n\
+         When you answer from the offline library, a web page or a search, end with a short Sources list of the pages you used, as Markdown links. When you answer from the person's own files, name the file and page in the answer (the files also show as cards under it).\n\
          Never claim you did something you didn't.\n\
          Be honest about guesses: when an answer gives facts you didn't get from a tool or a source in this chat and you aren't sure of them, end with one short italic line such as _From memory, not checked against a source._ Leave it off opinions, writing, sums you worked out and small talk.",
         if model.online { "" } else { ", running on the person's own computer, so the chat stays private" }
@@ -1742,7 +1840,17 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     if let Some(f) = &o.file {
         emit(Event::File(f.clone()));
     }
-    o.result
+    let mut result = o.result;
+    // The meaning search names the files it found for the cards; the model
+    // gets the passages, not this list.
+    if let Some(list) = result.as_object_mut().and_then(|m| m.remove("_sources")) {
+        for s in list.as_array().cloned().unwrap_or_default() {
+            if let Some(path) = s["path"].as_str() {
+                emit(Event::Source(Source { path: path.to_string(), page: s["page"].as_u64().unwrap_or(0) as u32 }));
+            }
+        }
+    }
+    result
 }
 
 /// Drawing takes a while and reports how far along it is, so it runs here.
