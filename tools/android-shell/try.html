@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Shell Check</title>
+<meta name="theme-color" content="#7A4B9A">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><path d='M4 13l5 5L20 7'/></svg>">
+<style>
+body{margin:0;font:17px/1.5 system-ui,sans-serif;background:#f6f1fa;color:#2b1f36;min-height:100vh;display:flex;flex-direction:column}
+main{flex:1;padding:20px}h1{font-size:28px;margin:0 0 12px}li{margin:6px 0}
+nav{display:flex;background:#fff;border-top:1px solid #ddd}button{flex:1;min-height:56px;border:0;background:none;font:inherit;color:#7A4B9A}
+</style></head><body>
+<main><h1>Shell Check</h1><ul id="out"></ul></main>
+<nav><button id="a">First</button><button id="b">Second</button></nav>
+<script>
+const say = (k, v) => { console.log('CHECK ' + k + '=' + v); const li = document.createElement('li'); li.textContent = k + ': ' + v; out.append(li); };
+const n = +(localStorage.opened || 0) + 1; localStorage.opened = n;
+say('opened', n);
+say('phone', typeof window.Phone);
+say('width', innerWidth);
+fetch('https://example.com/').then(() => say('internet', 'reached')).catch(() => say('internet', 'none'));
+if (window.Phone) {
+  Phone.remind('tea', 'Tea is ready', 'Take the bag out', Date.now() + 8000, false);
+  Phone.vibrate(50);
+  say('calls', 'done');
+}
+a.onclick = () => say('tap', 'first');
+b.onclick = () => Phone.saveFile('shell-check.txt', 'saved ' + n);
+</script></body></html>

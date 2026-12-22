@@ -1,6 +1,18 @@
 {
-  "version": "5.136",
+  "version": "5.137",
   "history": [
+    {
+      "version": "5.137",
+      "date": "2026-12-22",
+      "changes": [
+        "Local AI makes finished things on your own computer, offline: ask for a web page, an infographic, a Word document, a spreadsheet, a slide deck or an Android app, and the real file appears under the answer",
+        "Android apps are new. Ask for one, or press Make Android app under any page it made. It takes seconds, needs no download, and gives a signed app with its own name and icon that works offline, keeps what you enter, and can ring reminders. A newer version installs over the older one and keeps your entries",
+        "Slide decks are real PowerPoint files, with charts and tables you can change and notes for what to say. Infographics come out as a picture or a PDF. Documents and spreadsheets no longer need LibreOffice to be made",
+        "It checks its work: each page is opened out of sight and offline, its buttons are pressed, and anything broken, cut off or missing is put right before you see it",
+        "Asking for a change is quick: it changes only the lines that need it, and keeps the earlier version. Drop in an HTML file of your own and it can change that too",
+        "Auto picks the biggest model your computer runs well when you ask it to make something"
+      ]
+    },
     {
       "version": "5.136",
       "date": "2026-12-22",
@@ -22,7 +34,7 @@
         "Local AI is steadier: web search has fallbacks and says so when it is refused, long tool results fit the model, online models work for quick answers too, mail search handles accents, links in answers open only web, mail and notes, and an answer that takes too many steps ends with a clear message",
         "Local AI's timers ring to the second (they could be up to a minute late) and carry on after a restart or sleep",
         "Going back to earlier settings stops, with nothing changed, if a folder can't be read; an app that couldn't be built leaves no build tools behind; app limits are cleaned up fully after an app is removed; and your own Solaar start-up choice is kept",
-        "The installer can let go of a drive whose name has a space in it, or that holds an older Linux in LVM or RAID, instead of stopping with \u201cthe drive is still in use\u201d"
+        "The installer can let go of a drive whose name has a space in it, or that holds an older Linux in LVM or RAID, instead of stopping with “the drive is still in use”"
       ]
     },
     {

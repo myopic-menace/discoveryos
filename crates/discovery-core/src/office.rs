@@ -71,7 +71,7 @@ pub fn available() -> bool {
 }
 
 /// A path as a file:// address (LibreOffice wants its settings folder so).
-fn file_url(p: &Path) -> String {
+pub(crate) fn file_url(p: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let mut s = String::from("file://");
     for &b in p.as_os_str().as_bytes() {

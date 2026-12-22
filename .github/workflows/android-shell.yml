@@ -1,0 +1,29 @@
+# Builds the small Android app Local AI puts pages into (tools/android-shell).
+# It is checked in; this makes it again and hands it over as an artifact.
+name: Android shell
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+    paths: ['tools/android-shell/**', '.github/workflows/android-shell.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          set -euo pipefail
+          ls "$ANDROID_HOME/platforms" | grep -qx android-35 || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' >/dev/null
+          bash tools/android-shell/build.sh "$PWD/android-shell.apk"
+          unzip -l android-shell.apk
+          # In the log too, for where artifacts can't be downloaded.
+          echo BEGIN-APK; base64 -w 120 android-shell.apk; echo END-APK
+      - uses: actions/upload-artifact@v4
+        with: { name: android-shell, path: android-shell.apk, retention-days: 7 }

@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 pub const OLLAMA: &str = "http://127.0.0.1:11434";
 /// Most tool rounds in one answer, so a confused model can't loop for ever.
-const MAX_ROUNDS: usize = 10;
+const MAX_ROUNDS: usize = 14;
 
 // ---------------------------------------------------------------- where things live
 
@@ -122,6 +122,24 @@ pub struct Msg {
     /// Thumbs up (true) or down (false) from the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub liked: Option<bool>,
+}
+
+impl Msg {
+    /// Without the end of it, which was taken back.
+    pub fn take_back(&mut self, end: &str) {
+        if self.text.ends_with(end) {
+            self.text.truncate(self.text.len() - end.len());
+        }
+    }
+
+    /// A file made for this answer: shown once, or in place of the try before it.
+    pub fn add_file(&mut self, f: String, instead_of: Option<&str>) {
+        match self.files.iter().position(|x| Some(x.as_str()) == instead_of) {
+            Some(i) => self.files[i] = f,
+            None if self.files.contains(&f) => {}
+            None => self.files.push(f),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1138,7 +1156,7 @@ pub fn file_text(p: &Path) -> Option<String> {
     extract_document(&path, &stamp, &AtomicBool::new(false)).ok().map(|s| s.to_string())
 }
 
-fn base64(data: &[u8]) -> String {
+pub(crate) fn base64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for c in data.chunks(3) {
@@ -1451,7 +1469,7 @@ pub fn looks_hard(text: &str, effort: u8) -> bool {
     let words = t.split_whitespace().count();
     words > 80
         || t.contains("```")
-        || ["why ", "explain", "prove", "plan ", "analy", "compare", "debug", "code", "program", "script", "step by step", "strategy", "essay", "write a", "draft", "review", "pros and cons", "difference between", "calculate", "summar", "translate"].iter().any(|k| t.contains(k))
+        || ["why ", "explain", "prove", "plan ", "analy", "compare", "debug", "code", "program", "script", "step by step", "strategy", "essay", "write a", "draft", "review", "pros and cons", "difference between", "calculate", "summar", "translate", "infographic", "slide", "powerpoint", "presentation", " deck", "web page", "webpage", "website", "html", " app", "game", "calculator", "tracker", "poster", "flyer", "document", "letter", "resume", "report"].iter().any(|k| t.contains(k))
 }
 
 /// Auto: the quick model for quick questions and the most capable one for
@@ -1587,9 +1605,13 @@ pub fn pull(id: &str, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Text(String),
+    /// The end of what it said so far, taken back: it was a file, saved now.
+    TakeBack(String),
     Thinking(String),
     Tool(ToolNote),
     File(String),
+    /// A file it made in this answer was made again under a new name: (old, new).
+    FileInstead(String, String),
     /// One of the person's own files the answer comes from (5.122).
     Source(Source),
     /// The model ran out of room for this answer: offer Continue.
@@ -1650,6 +1672,11 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         s.push_str("\n\nThings you remember about the person (from earlier chats):");
         for n in &notes {
             s.push_str(&format!("\n- {}", n.text));
+        }
+    }
+    if model.tools && !chat.spoken {
+        if let Some(g) = crate::localai_make::guide(chat) {
+            s.push_str(&g);
         }
     }
     if prefs.tool_on("skills") {
@@ -1834,7 +1861,7 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
     let mut watch = |e: Event| {
         match &e {
             Event::Text(t) if !t.trim().is_empty() => said = true,
-            Event::File(_) => said = true,
+            Event::File(_) | Event::FileInstead(..) | Event::TakeBack(_) => said = true,
             Event::CutShort => cut = true,
             _ => {}
         }
@@ -1846,6 +1873,10 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
         (false, true) => Err("It used all its room thinking and didn't get to the answer. Press Continue to let it finish, or ask again with less effort.".into()),
         (false, false) => Err("It finished without writing an answer. Press Try again, or ask in other words.".into()),
     });
+    // Said here and not left to the model, which may call it ready.
+    if let Some(b) = ctx.trail.borrow().broken.as_ref().filter(|_| result.is_ok() && !stop.load(Ordering::Relaxed)) {
+        emit(Event::Text(format!("\n\n*{b} Say \u{201c}fix it\u{201d}, or pick a bigger model.*")));
+    }
     drop(ctx);
     drop(cache);
     match result {
@@ -2029,6 +2060,9 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     if name == "more_tools" {
         widen(wanted, args);
     }
+    if matches!(name, "save_file" | "edit_file" | "page_to_android_app") {
+        emit(Event::Status("Making the file and looking it over\u{2026}".into()));
+    }
     let o = if name == "open_web_page" && !ctx.trail.borrow().may_open(ctx.chat, args["url"].as_str().unwrap_or("").trim()) {
         tools::steered()
     } else if name == "use_computer" {
@@ -2044,10 +2078,14 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     if !o.words.is_empty() {
         emit(Event::Tool(ToolNote { name: name.to_string(), words: o.words.clone() }));
     }
-    if let Some(f) = &o.file {
-        emit(Event::File(f.clone()));
-    }
     let mut result = o.result;
+    if let Some(f) = &o.file {
+        let instead = result.as_object_mut().and_then(|m| m.remove("_instead_of"));
+        match instead.as_ref().and_then(|v| v.as_str()) {
+            Some(old) => emit(Event::FileInstead(old.to_string(), f.clone())),
+            None => emit(Event::File(f.clone())),
+        }
+    }
     // The meaning search names the files it found for the cards; the model
     // gets the passages, not this list.
     if let Some(list) = result.as_object_mut().and_then(|m| m.remove("_sources")) {
@@ -2087,7 +2125,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         msgs.push(json!({ "role": "user", "content": format!("(Summary of our conversation so far: {summary})") }));
         msgs.push(json!({ "role": "assistant", "content": "Thanks, I have that in mind." }));
     }
-    let newest_made = req.chat.msgs.iter().rposition(|x| !x.user && x.files.iter().any(|f| !is_image(Path::new(f))));
+    let newest_made = req.chat.msgs.iter().rposition(|x| !x.user && x.files.iter().any(|f| can_change(Path::new(f))));
     for (i, x) in req.chat.msgs.iter().enumerate().skip(from) {
         if x.user {
             let mut text = user_text(x, &req.home, &req.chat.id, ctx.cache, stop);
@@ -2105,13 +2143,13 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             }
             msgs.push(u);
         } else if !x.text.is_empty() || !x.files.is_empty() {
-            msgs.push(json!({ "role": "assistant", "content": with_made_files(x, Some(i) == newest_made) }));
+            msgs.push(json!({ "role": "assistant", "content": with_made_files(x, Some(i) == newest_made, room_for(m)) }));
         }
     }
     if req.carry_on {
         msgs.push(json!({ "role": "user", "content": "Your last answer was cut off. Carry on exactly where it stopped, without repeating anything." }));
     }
-    let mut made_file = false;
+    let (mut made_file, mut file_failed) = (false, false);
     let mut nudged = false;
     let mut asked: Vec<String> = Vec::new();
     // A model that isn't in memory takes a while before its first word (Strata
@@ -2209,18 +2247,30 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         if halt.load(Ordering::Relaxed) {
             return Err(format!("{} started repeating itself, so it was stopped. Press Try again, or pick another model.", m.label()));
         }
-        if calls.is_empty() && !made_file && !cut && !stop.load(Ordering::Relaxed) && claims_saved(&text) && tl.iter().any(|t| t.name == "save_file") {
+        // Small models also write the whole file into the answer (seen with
+        // Qwen 3.5 9B): save it for them, without writing it all again.
+        if calls.is_empty() && !made_file && !cut && !stop.load(Ordering::Relaxed) && tl.iter().any(|t| t.name == "save_file") {
+            if let Some((before, name, content, after)) = crate::localai_make::written_out(&req.chat, &text) {
+                emit(Event::TakeBack(text.clone()));
+                text = [before, after].iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join("\n\n");
+                if !text.is_empty() {
+                    emit(Event::Text(text.clone()));
+                }
+                calls.push(json!({ "function": { "name": "save_file", "arguments": { "name": name, "content": content } } }));
+            }
+        }
+        if calls.is_empty() && !made_file && !cut && !stop.load(Ordering::Relaxed) && (file_failed || claims_saved(&text)) && tl.iter().any(|t| t.name == "save_file") {
             // Small models sometimes say "I've saved it" without saving
             // anything (5.91, seen with Gemma 4 7.5B): ask once for the
             // real thing, and say so plainly if it still doesn't come.
             if !nudged {
                 nudged = true;
                 msgs.push(json!({ "role": "assistant", "content": text }));
-                msgs.push(json!({ "role": "user", "content": "You said a file was saved, but it wasn't: no save_file call was made, so the person has no file. Call save_file now with the file's name and its whole content. Write nothing else." }));
+                msgs.push(json!({ "role": "user", "content": if file_failed { "The change didn't go through, so the person's file is still as it was. Read the error above and call edit_file again with it put right, or save_file with the whole file. Write nothing else." } else { "You said a file was saved, but it wasn't: no save_file call was made, so the person has no file. Call save_file now with the file's name and its whole content. Write nothing else." } }));
                 emit(Event::Status("Saving the file it described\u{2026}".into()));
                 continue;
             }
-            emit(Event::Text("\n\n*No file was saved: the model said it saved one but didn't. Ask again, or pick a bigger model for files.*".into()));
+            emit(Event::Text(if file_failed { "\n\n*The file wasn't changed: the model's change didn't fit it. Ask again, or pick a bigger model for files.*" } else { "\n\n*No file was saved: the model said it saved one but didn't. Ask again, or pick a bigger model for files.*" }.into()));
             return Ok(());
         }
         if calls.is_empty() || stop.load(Ordering::Relaxed) {
@@ -2229,27 +2279,45 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             }
             return Ok(());
         }
-        if calls.iter().any(|c| c["function"]["name"] == "save_file") {
-            made_file = true;
-        }
         if asked_again(&mut asked, calls.iter().map(|c| (c["function"]["name"].as_str().unwrap_or(""), &c["function"]["arguments"]))) {
             return Err(SAME_TOOL.into());
         }
         msgs.push(json!({ "role": "assistant", "content": text, "tool_calls": calls }));
+        let mut look = None;
         for c in &calls {
             let name = c["function"]["name"].as_str().unwrap_or("").to_string();
             let args = match &c["function"]["arguments"] {
                 Value::String(s) => serde_json::from_str(s).unwrap_or(json!({})),
                 v => v.clone(),
             };
-            let result = run_tool(ctx, &name, &args, wanted, emit);
+            let mut result = run_tool(ctx, &name, &args, wanted, emit);
+            if matches!(name.as_str(), "save_file" | "edit_file" | "page_to_android_app") {
+                let ok = result["error"].is_null();
+                made_file |= ok;
+                file_failed = !ok;
+            }
+            if let Some(p) = take_look(&mut result) {
+                look = Some(p);
+            }
             msgs.push(json!({ "role": "tool", "tool_name": name, "content": result.to_string() }));
+        }
+        // A model that sees looks at what it made, once, as a person would.
+        if let Some(png) = look.filter(|_| m.vision).and_then(|p| fs::read(p).ok()) {
+            msgs.push(json!({ "role": "user", "content": LOOK, "images": [base64(&png)] }));
         }
         if !text.is_empty() {
             emit(Event::Text("\n\n".into()));
         }
     }
     Err(TOO_MANY_ROUNDS.into())
+}
+
+/// Goes with the picture of a page the model just made.
+const LOOK: &str = "(This is how the file looks now, for you to check; the person hasn't written anything new.) If something is cut off, overlapping, crowded, uneven or hard to read, put it right with edit_file. If it looks good, answer the person in a sentence or two without mentioning this check.";
+
+/// The picture that came with a made file, out of what the model reads.
+fn take_look(result: &mut Value) -> Option<PathBuf> {
+    result.as_object_mut()?.remove("_look")?.as_str().map(PathBuf::from)
 }
 
 const TOO_MANY_ROUNDS: &str = "The model kept asking for tools without answering, so it was stopped. Try asking again in other words.";
@@ -2331,11 +2399,11 @@ pub fn claims_saved(text: &str) -> bool {
 /// An earlier answer as the model sees it again: its words, plus a note of
 /// the files it made, with the newest file's text in full (up to 24,000
 /// characters) so "change the page" has the page to change.
-fn with_made_files(x: &Msg, newest: bool) -> String {
+fn with_made_files(x: &Msg, newest: bool, room: usize) -> String {
     let mut out = x.text.clone();
-    for f in x.files.iter().filter(|f| !is_image(Path::new(f))) {
+    for f in x.files.iter().filter(|f| can_change(Path::new(f))) {
         let name = Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let body = if newest { small_made_file(Path::new(f)) } else { None };
+        let body = if newest { small_made_file(Path::new(f), room) } else { None };
         match body {
             Some(b) => out.push_str(&format!("\n\n(Saved with save_file as {name}. Its content now:)\n```\n{b}\n```")),
             None => out.push_str(&format!("\n\n(Saved with save_file as {name}.)")),
@@ -2344,16 +2412,25 @@ fn with_made_files(x: &Msg, newest: bool) -> String {
     out
 }
 
+/// A made file that has a text to change: a page, or a deck, document or
+/// picture whose text was kept.
+fn can_change(p: &Path) -> bool {
+    !is_image(p) || crate::localai_make::written(p).is_some_and(|w| w != p)
+}
+
 /// Read no more than the inline limit plus one byte, even if the file grows.
-fn small_made_file(path: &Path) -> Option<String> {
-    const LIMIT: u64 = 24_000;
-    let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > LIMIT {
+/// A model with room to spare gets files up to twice as long whole; longer
+/// ones it reads part by part with look_in_file.
+fn small_made_file(path: &Path, room: usize) -> Option<String> {
+    let limit: u64 = if room >= 32_000 { 48_000 } else { 24_000 };
+    let path = crate::localai_make::written(path)?;
+    let meta = fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > limit {
         return None;
     }
     let mut text = String::new();
-    fs::File::open(path).ok()?.take(LIMIT + 1).read_to_string(&mut text).ok()?;
-    (text.len() as u64 <= LIMIT).then_some(text)
+    fs::File::open(path).ok()?.take(limit + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= limit).then_some(text)
 }
 
 #[test]
@@ -2392,7 +2469,7 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         msgs.push(json!({ "role": "user", "content": format!("(Summary of our conversation so far: {summary})") }));
         msgs.push(json!({ "role": "assistant", "content": "Thanks, I have that in mind." }));
     }
-    let newest_made = req.chat.msgs.iter().rposition(|x| !x.user && x.files.iter().any(|f| !is_image(Path::new(f))));
+    let newest_made = req.chat.msgs.iter().rposition(|x| !x.user && x.files.iter().any(|f| can_change(Path::new(f))));
     for (i, x) in req.chat.msgs.iter().enumerate().skip(from) {
         if x.user {
             let mut content = vec![];
@@ -2406,7 +2483,7 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             user["content"] = Value::Array(content);
             msgs.push(user);
         } else if !x.text.is_empty() || !x.files.is_empty() {
-            msgs.push(json!({ "role": "assistant", "content": with_made_files(x, Some(i) == newest_made) }));
+            msgs.push(json!({ "role": "assistant", "content": with_made_files(x, Some(i) == newest_made, room_for(&req.model)) }));
         }
     }
     if req.carry_on {
@@ -2513,7 +2590,8 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         msgs.push(json!({ "role": "assistant", "content": blocks }));
         let mut results = Vec::new();
         for c in &calls {
-            let r = run_tool(ctx, c["name"].as_str().unwrap_or(""), &c["input"], wanted, emit);
+            let mut r = run_tool(ctx, c["name"].as_str().unwrap_or(""), &c["input"], wanted, emit);
+            take_look(&mut r);
             results.push(json!({ "type": "tool_result", "tool_use_id": c["id"], "content": r.to_string() }));
         }
         msgs.push(json!({ "role": "user", "content": results }));
@@ -2536,7 +2614,7 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         msgs.push(json!({ "role": "user", "content": format!("(Summary of our conversation so far: {summary})") }));
         msgs.push(json!({ "role": "assistant", "content": "Thanks, I have that in mind." }));
     }
-    let newest_made = req.chat.msgs.iter().rposition(|x| !x.user && x.files.iter().any(|f| !is_image(Path::new(f))));
+    let newest_made = req.chat.msgs.iter().rposition(|x| !x.user && x.files.iter().any(|f| can_change(Path::new(f))));
     for (i, x) in req.chat.msgs.iter().enumerate().skip(from) {
         if x.user {
             let words = user_text(x, &req.home, &req.chat.id, ctx.cache, stop).if_blank("(see attachment)");
@@ -2551,7 +2629,7 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 msgs.push(json!({ "role": "user", "content": content }));
             }
         } else if !x.text.is_empty() || !x.files.is_empty() {
-            msgs.push(json!({ "role": "assistant", "content": with_made_files(x, Some(i) == newest_made) }));
+            msgs.push(json!({ "role": "assistant", "content": with_made_files(x, Some(i) == newest_made, room_for(&req.model)) }));
         }
     }
     if req.carry_on {
@@ -2651,7 +2729,8 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         let tool_calls: Vec<Value> = parsed.iter().map(|(id, n, a)| json!({ "id": id, "type": "function", "function": { "name": n, "arguments": a.to_string() } })).collect();
         msgs.push(json!({ "role": "assistant", "content": if text.is_empty() { Value::Null } else { json!(text) }, "tool_calls": tool_calls }));
         for (id, n, a) in &parsed {
-            let r = run_tool(ctx, n, a, wanted, emit);
+            let mut r = run_tool(ctx, n, a, wanted, emit);
+            take_look(&mut r);
             msgs.push(json!({ "role": "tool", "tool_call_id": id, "content": r.to_string() }));
         }
         if !text.is_empty() {
@@ -2971,13 +3050,14 @@ mod tests {
         let f = h.join("page.html");
         let msg = Msg { text: "Created it.".into(), files: vec![f.display().to_string()], ..Default::default() };
         fs::write(&f, "z".repeat(24_000)).unwrap();
-        assert!(with_made_files(&msg, true).contains(&"z".repeat(24_000)));
-        assert!(!with_made_files(&msg, false).contains("Its content now"));
+        assert!(with_made_files(&msg, true, 8_192).contains(&"z".repeat(24_000)));
+        assert!(!with_made_files(&msg, false, 8_192).contains("Its content now"));
         fs::write(&f, "z".repeat(24_001)).unwrap();
-        assert_eq!(with_made_files(&msg, true), "Created it.\n\n(Saved with save_file as page.html.)");
+        assert!(with_made_files(&msg, true, 32_768).contains("Its content now"));
+        assert_eq!(with_made_files(&msg, true, 8_192), "Created it.\n\n(Saved with save_file as page.html.)");
         fs::write(&f, [0xff]).unwrap();
-        assert!(small_made_file(&f).is_none());
-        assert!(small_made_file(&h).is_none());
+        assert!(small_made_file(&f, 8_192).is_none());
+        assert!(small_made_file(&h, 8_192).is_none());
         let _ = fs::remove_dir_all(&h);
     }
 
