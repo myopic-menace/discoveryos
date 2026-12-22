@@ -851,7 +851,7 @@ struct Rule {
     bymonth: Vec<u32>,
 }
 
-fn rule(s: &str) -> Rule {
+fn rule(s: &str, clock: &mut Clock) -> Rule {
     let mut r = Rule { interval: 1, ..Default::default() };
     for part in s.split(';') {
         let Some((k, v)) = part.split_once('=') else { continue };
@@ -859,7 +859,7 @@ fn rule(s: &str) -> Rule {
             "FREQ" => r.freq = v.to_string(),
             "INTERVAL" => r.interval = v.parse().unwrap_or(1).max(1),
             "COUNT" => r.count = v.parse().ok(),
-            "UNTIL" => r.until = ical_time(v, "").map(|(d, s, _, _)| d * 86400 + s),
+            "UNTIL" => r.until = ical_time(v, "").map(|(d, s, z, _)| clock.unix(d, s, &z)),
             "BYMONTHDAY" => r.bymonthday = v.split(',').filter_map(|x| x.parse().ok()).collect(),
             "BYMONTH" => r.bymonth = v.split(',').filter_map(|x| x.parse().ok()).collect(),
             "BYDAY" => {
@@ -985,29 +985,31 @@ pub fn events_in(ics: &str, from: i64, to: i64) -> Vec<CalEvent> {
         let Some(st) = get(e, "DTSTART") else { continue };
         let Some((sday, ssec, zone, all_day)) = ical_time(&st.2, &st.1) else { continue };
         let length = match get(e, "DTEND").and_then(|x| ical_time(&x.2, &x.1)) {
-            Some((d, s, _, _)) => (d * 86400 + s) - (sday * 86400 + ssec),
-            None if all_day => 86400,
-            None => get(e, "DURATION").map(|x| duration(&x.2)).unwrap_or(0),
+            // Dates count calendar days. Timed endpoints can be in
+            // different zones or on opposite sides of a clock change.
+            Some((d, _, _, _)) if all_day => (d - sday) * 86400,
+            Some((d, s, z, _)) => clock.unix(d, s, &z) - clock.unix(sday, ssec, &zone),
+            None => get(e, "DURATION").map(|x| duration(&x.2)).unwrap_or(if all_day { 86400 } else { 0 }),
         }
         .max(0);
         let title = get(e, "SUMMARY").map(|x| unescape(&x.2)).unwrap_or_else(|| "(No title)".into());
         let place = get(e, "LOCATION").map(|x| unescape(&x.2)).unwrap_or_default();
         let uid = get(e, "UID").map(|x| x.2).unwrap_or_default();
-        let push = |start: i64, out: &mut Vec<CalEvent>| {
-            let end = start + length;
+        let push = |day: i64, start: i64, out: &mut Vec<CalEvent>| {
+            let end = if all_day { local_unix(day * 86400 + length) } else { start + length };
             if start < to && (end > from || (end == start && start >= from)) {
                 out.push(CalEvent { title: title.clone(), start, end, all_day, place: place.clone() });
             }
         };
         let Some(rr) = get(e, "RRULE") else {
-            push(clock.unix(sday, ssec, &zone), &mut out);
+            push(sday, clock.unix(sday, ssec, &zone), &mut out);
             continue;
         };
         if get(e, "RECURRENCE-ID").is_some() {
-            push(clock.unix(sday, ssec, &zone), &mut out);
+            push(sday, clock.unix(sday, ssec, &zone), &mut out);
             continue;
         }
-        let r = rule(&rr.2);
+        let r = rule(&rr.2, &mut clock);
         let mut skip: Vec<i64> = Vec::new();
         for x in e.iter().filter(|p| p.0 == "EXDATE") {
             for v in x.2.split(',') {
@@ -1017,7 +1019,7 @@ pub fn events_in(ics: &str, from: i64, to: i64) -> Vec<CalEvent> {
             }
         }
         // Walk day by day from the first one to the end of the window (at most 40 years).
-        let last_day = (to / 86400) + 2;
+        let last_day = r.until.unwrap_or(to).min(to).div_euclid(86400) + 2;
         let mut n = 0u32;
         let mut day = sday.max(last_day - 40 * 366);
         if r.count.is_some() {
@@ -1029,13 +1031,14 @@ pub fn events_in(ics: &str, from: i64, to: i64) -> Vec<CalEvent> {
                 if r.count.is_some_and(|c| n > c) {
                     break;
                 }
-                if r.until.is_some_and(|u| day * 86400 + ssec > u + if all_day { 86399 } else { 0 }) {
-                    break;
-                }
                 if day * 86400 + ssec + length + 2 * 86400 >= from {
                     let start = clock.unix(day, ssec, &zone);
+                    // UNTIL is inclusive and often UTC even for a local meeting.
+                    if r.until.is_some_and(|u| start > u) {
+                        break;
+                    }
                     if !skip.contains(&start) && !moved.iter().any(|(u, t)| u == &uid && *t == start) {
-                        push(start, &mut out);
+                        push(day, start, &mut out);
                     }
                 }
             }
@@ -1097,9 +1100,24 @@ fn fetch_calendar(url: &str) -> Result<String, String> {
     Ok(t)
 }
 
+/// End a calendar query at the same local time, including on 23- and 25-hour days.
+fn calendar_end(from: i64, days: u32) -> i64 {
+    let t: libc::time_t = from;
+    // SAFETY: both calls use a local tm and a valid time_t.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return from;
+        }
+        tm.tm_mday += days.clamp(1, 31) as i32;
+        tm.tm_isdst = -1;
+        libc::mktime(&mut tm)
+    }
+}
+
 /// Everything on the calendars from `from`, for `days` days.
 pub fn calendar(acc: &Account, from: i64, days: u32) -> (Vec<CalEvent>, Vec<String>) {
-    let to = from + i64::from(days.clamp(1, 31)) * 86400;
+    let to = calendar_end(from, days);
     let mut all = Vec::new();
     let mut errors = Vec::new();
     for u in &acc.calendars {
@@ -1511,6 +1529,38 @@ BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261222T200000Z\r\nSTATUS:CANCELLED\r\nSUMMARY
         assert_eq!(d.end - d.start, 3600);
         assert_eq!(ev.iter().find(|e| e.title == "Book club").unwrap().end - ev.iter().find(|e| e.title == "Book club").unwrap().start, 1800);
         assert_eq!(duration("P1DT2H"), 93600);
+    }
+
+    #[test]
+    fn calendar_cutoffs_compare_instants_across_time_zones() {
+        let from = days_from_civil(2026, 12, 22) * 86400;
+        let ics = "BEGIN:VEVENT\nDTSTART;TZID=America/Denver:20261222T220000\nRRULE:FREQ=DAILY;UNTIL=20261224T045959Z\nSUMMARY:Late\nEND:VEVENT\n\
+                   BEGIN:VEVENT\nDTSTART;TZID=Asia/Tokyo:20261222T090000\nRRULE:FREQ=DAILY;UNTIL=20261223T000000Z\nSUMMARY:Early\nEND:VEVENT";
+        let ev = events_in(ics, from, from + 4 * 86400);
+        assert_eq!(ev.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["Early", "Early", "Late"]);
+        let trip = "BEGIN:VEVENT\nDTSTART;TZID=America/Denver:20261222T100000\nDTEND;TZID=America/New_York:20261222T160000\nEND:VEVENT";
+        let ev = events_in(trip, from, from + 86400);
+        assert_eq!(ev[0].end - ev[0].start, 4 * 3600);
+    }
+
+    #[test]
+    fn calendar_days_end_at_local_midnight_even_when_the_clocks_change() {
+        for (month, day) in [(3, 8), (11, 1)] {
+            let d = days_from_civil(2026, month, day);
+            let from = local_unix(d * 86400);
+            let tomorrow = local_unix((d + 1) * 86400);
+            assert_eq!(calendar_end(from, 1), tomorrow);
+            let ics = format!("BEGIN:VEVENT\nDTSTART;VALUE=DATE:2026{month:02}{day:02}\nRRULE:FREQ=DAILY;COUNT=2\nEND:VEVENT");
+            let ev = events_in(&ics, from, tomorrow);
+            assert_eq!(ev.len(), 1);
+            assert_eq!(ev[0].end, tomorrow);
+            let spanning = ics.replace("RRULE:FREQ=DAILY;COUNT=2", "DURATION:P2D");
+            assert_eq!(events_in(&spanning, from, tomorrow)[0].end, local_unix((d + 2) * 86400));
+        }
+        let from = days_from_civil(2026, 3, 8) * 86400;
+        let ics = "BEGIN:VEVENT\nDTSTART;TZID=America/Denver:20260308T013000\nDTEND;TZID=America/Denver:20260308T033000\nEND:VEVENT";
+        let ev = events_in(ics, from, from + 86400);
+        assert_eq!(ev[0].end - ev[0].start, 3600);
     }
 
     #[test]
