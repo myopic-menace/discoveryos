@@ -1,6 +1,15 @@
 {
-  "version": "5.124",
+  "version": "5.126",
   "history": [
+    {
+      "version": "5.126",
+      "date": "2026-12-22",
+      "changes": [
+        "Local AI can use MCP tool servers, the ready-made tools that Claude and ChatGPT apps share: thousands exist for things like web pages, calendars, notes, code and smart homes. Add one in Settings › Tools › Tool servers by its command (npx …, uvx …) or its https:// address, with a token if it asks for one",
+        "Four are ready to add with a click: Web pages (reads a whole page as text), Time zones, Git (the history of a code folder) and Sequential thinking (step-by-step reasoning for hard problems). If one needs uv or npm first, Get it adds it",
+        "A server is asked for its tools once, when you add it (Refresh asks again), and a program is started only when a model uses one of its tools, so nothing runs in the background. Online models can use them too"
+      ]
+    },
     {
       "version": "5.124",
       "date": "2026-12-22",

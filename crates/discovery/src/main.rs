@@ -6481,6 +6481,22 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             Ok(0)
         });
     }
+    // Ready-made tool servers (5.126) run with uv (Python) or npm (Node).
+    if word == "tool-helper" {
+        let pkg = match rest.get(1).map(|s| s.as_str()) {
+            Some("uv") => "uv",
+            Some("npm") => "npm",
+            _ => bail!("say which: discovery ai tool-helper uv (or npm)"),
+        };
+        return as_root(args, || {
+            let code = discovery_core::pkg::run_tty(&["pacman", "-S", "--needed", "--noconfirm", pkg])?;
+            if code != 0 {
+                bail!("{pkg} could not be installed (pacman returned {code})");
+            }
+            println!("{pkg} is ready: Local AI's tool servers that use it can start now.");
+            Ok(0)
+        });
+    }
     // Reading scans and photos of pages (5.122) needs tesseract, a system package.
     if word == "scans" {
         return as_root(args, || {

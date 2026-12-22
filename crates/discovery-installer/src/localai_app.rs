@@ -321,6 +321,15 @@ pub enum Msg {
     Forget(usize),
     ToolUrl(String),
     ToolName(String),
+    /// MCP tool servers (5.126): fill in, add (its tools are asked for), refresh.
+    McpName(String),
+    McpTarget(String),
+    McpToken(String),
+    McpReady(usize),
+    McpAdd,
+    McpAdded(ai::ExtraTool, Result<usize, String>),
+    McpRefresh(usize),
+    McpHelper(&'static str),
     AddServer,
     AddToolFile,
     ToolFile(Option<PathBuf>),
@@ -457,6 +466,16 @@ pub enum PullEvent {
     Done(Option<String>),
 }
 
+/// Settings › Tools › Tool servers: the one being added.
+#[derive(Default)]
+struct McpForm {
+    name: String,
+    target: String,
+    token: String,
+    busy: bool,
+    error: Option<String>,
+}
+
 /// Settings › Models › Online models: the service being added or changed.
 #[derive(Default)]
 struct OnlineForm {
@@ -517,6 +536,7 @@ pub struct App {
     proj_text: text_editor::Content,
     tool_url: String,
     tool_name: String,
+    mcp: McpForm,
     pull_name: String,
     pulling: Option<(String, u64, u64, Arc<AtomicBool>)>,
     /// A few words on long work ("Drawing… step 2 of 4").
@@ -626,6 +646,7 @@ impl App {
             proj_text: text_editor::Content::new(),
             tool_url: String::new(),
             tool_name: String::new(),
+            mcp: McpForm::default(),
             pull_name: String::new(),
             pulling: None,
             status: String::new(),
@@ -1694,6 +1715,61 @@ impl App {
                     self.tool_name.clear();
                 } else {
                     self.notice = Some("A tool's address starts with http:// or https://".into());
+                }
+            }
+            Msg::McpHelper(pkg) => {
+                let _ = std::process::Command::new("pkexec").args(["/usr/bin/discovery", "ai", "tool-helper", pkg]).spawn();
+                self.notice = Some(format!("Enter your password to add {pkg}; then press Add again."));
+            }
+            Msg::McpName(t) => self.mcp.name = t,
+            Msg::McpTarget(t) => self.mcp.target = t,
+            Msg::McpToken(t) => self.mcp.token = t,
+            Msg::McpReady(i) => {
+                if let Some((name, _, cmd, _)) = discovery_core::localai_mcp::READY.get(i) {
+                    self.mcp = McpForm { name: name.to_string(), target: cmd.to_string(), ..Default::default() };
+                }
+            }
+            Msg::McpAdd => {
+                let target = self.mcp.target.trim().to_string();
+                if self.mcp.busy || target.is_empty() {
+                    return Task::none();
+                }
+                if target.starts_with("http://") && !discovery_core::localai_mcp::is_web(&target) {
+                    self.mcp.error = Some("A server on the internet needs an https:// address.".into());
+                    return Task::none();
+                }
+                let base = if self.mcp.name.trim().is_empty() { target.split(['/', ' ']).filter(|w| !w.is_empty() && !w.starts_with('-') && !w.contains(':')).last().unwrap_or("tools").to_string() } else { self.mcp.name.trim().to_string() };
+                // A name of its own, since tools are told apart by it.
+                let taken = |n: &str| self.prefs.extra_tools.iter().any(|x| discovery_core::localai_tools::slug(&x.name) == discovery_core::localai_tools::slug(n));
+                let name = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") }).find(|n| !taken(n)).unwrap_or(base);
+                let x = ai::ExtraTool { name, kind: "mcp".into(), url: target, token: self.mcp.token.trim().to_string() };
+                self.mcp.busy = true;
+                self.mcp.error = None;
+                let h = self.home.clone();
+                let x2 = x.clone();
+                return Task::perform(async move { std::thread::spawn(move || discovery_core::localai_mcp::refresh(&h, &discovery_core::localai_tools::slug(&x2.name), &x2.url, &x2.token)).join().unwrap_or_else(|_| Err("Something went wrong.".into())) }, move |r| Msg::McpAdded(x.clone(), r));
+            }
+            Msg::McpAdded(x, r) => {
+                self.mcp.busy = false;
+                match r {
+                    Ok(n) => {
+                        if !self.prefs.extra_tools.iter().any(|t| t.name == x.name) {
+                            let mut next = self.prefs.clone();
+                            next.extra_tools.push(x.clone());
+                            if !self.commit_prefs(next) { return Task::none(); }
+                        }
+                        self.mcp = McpForm::default();
+                        self.notice = Some(format!("{} added, with {n} tool{}.", x.name, if n == 1 { "" } else { "s" }));
+                    }
+                    Err(e) => self.mcp.error = Some(e),
+                }
+            }
+            Msg::McpRefresh(i) => {
+                if let Some(x) = self.prefs.extra_tools.get(i).cloned() {
+                    self.mcp.busy = true;
+                    let h = self.home.clone();
+                    let x2 = x.clone();
+                    return Task::perform(async move { std::thread::spawn(move || discovery_core::localai_mcp::refresh(&h, &discovery_core::localai_tools::slug(&x2.name), &x2.url, &x2.token)).join().unwrap_or_else(|_| Err("Something went wrong.".into())) }, move |r| Msg::McpAdded(x.clone(), r));
                 }
             }
             Msg::AddToolFile => return Task::perform(pick_one(), Msg::ToolFile),
@@ -3706,6 +3782,40 @@ impl App {
         c.into()
     }
 
+    /// Add a ready-made MCP tool server, or any other by its command or address.
+    fn mcp_card(&self) -> Element<'_, Msg> {
+        let f = &self.mcp;
+        let mut col = Column::new().spacing(10).padding([12, 0]);
+        col = col.push(text("The tools Claude and ChatGPT apps share. Pick a ready one or add your own; it is asked for its tools once, and started only when a model uses one.").size(13).color(MUTED));
+        let mut chips = Row::new().spacing(6);
+        for (i, (name, _, cmd, _)) in discovery_core::localai_mcp::READY.iter().enumerate() {
+            let have = self.prefs.extra_tools.iter().any(|x| x.kind == "mcp" && x.url == *cmd);
+            let on = f.target == *cmd;
+            let b = button(text(*name).font(style::pick_font(on)).size(13)).padding([5, 11]).style(style::pick(on || have));
+            chips = chips.push(if have { b } else { b.on_press(Msg::McpReady(i)) });
+        }
+        col = col.push(chips.wrap());
+        if let Some((_, what, _, _)) = discovery_core::localai_mcp::READY.iter().find(|r| r.2 == f.target.trim()) {
+            col = col.push(text(*what).size(13).color(TEXT2));
+        }
+        col = col.push(row![
+            text_input("Name", &f.name).id(text_input::Id::new("mcp-name")).on_input(Msg::McpName).padding(9).size(14).width(130).style(style::input),
+            text_input("A command (npx -y \u{2026}, uvx \u{2026}) or an https:// address", &f.target).id(text_input::Id::new("mcp-target")).on_input(Msg::McpTarget).on_submit(Msg::McpAdd).padding(9).size(14).style(style::input),
+        ].spacing(6));
+        if discovery_core::localai_mcp::is_web(f.target.trim()) {
+            col = col.push(text_input("Its key or token, if it asks for one", &f.token).id(text_input::Id::new("mcp-token")).secure(true).on_input(Msg::McpToken).padding(9).size(14).style(style::input));
+        }
+        if let Some(pkg) = discovery_core::localai_mcp::missing(f.target.trim()) {
+            col = col.push(row![text(format!("This one needs {pkg} first.")).size(13).color(AMBER), small_btn(&format!("Get {pkg}"), Msg::McpHelper(pkg))].spacing(10).align_y(Alignment::Center));
+        }
+        col = col.push(row![button(text(if f.busy { "Asking for its tools\u{2026}" } else { "Add" }).font(BOLD).size(14)).padding([8, 16]).style(style::primary).on_press_maybe((!f.busy && !f.target.trim().is_empty()).then_some(Msg::McpAdd))].spacing(8));
+        if let Some(e) = &f.error {
+            col = col.push(text(e.clone()).size(13.5).color(RED));
+        }
+        col = col.push(text("A program added here runs as you, like any app you install, so add only ones you trust.").size(12.5).color(MUTED));
+        card(vec![col.into()])
+    }
+
     /// One line on how a tool is set, for its row in Settings › Tools.
     fn tool_summary(&self, k: &str) -> String {
         if !self.prefs.tool_on(k) {
@@ -3761,6 +3871,12 @@ impl App {
         c = c.push(card(rows));
         let mut t: Vec<Element<Msg>> = Vec::new();
         for (i, x) in self.prefs.extra_tools.iter().enumerate() {
+            if x.kind == "mcp" {
+                let n = discovery_core::localai_mcp::tools(&self.home, &discovery_core::localai_tools::slug(&x.name)).len();
+                let what = format!("{} \u{00b7} {}", if n == 0 { "No tools found yet".to_string() } else { format!("{n} tool{}", if n == 1 { "" } else { "s" }) }, x.url);
+                t.push(srow(&x.name, &what, Some(row![small_btn("Refresh", Msg::McpRefresh(i)), icon_btn(Icon::Trash, Msg::RemoveTool(i), false)].spacing(6).align_y(Alignment::Center).into())));
+                continue;
+            }
             t.push(srow(&x.name, if x.kind == "server" { &x.url } else { "Tool file" }, Some(icon_btn(Icon::Trash, Msg::RemoveTool(i), false))));
         }
         t.push(column![
@@ -3772,6 +3888,8 @@ impl App {
         .spacing(8)
         .padding([12, 0])
         .into());
+        c = c.push(text("Tool servers (MCP)").size(15).color(TEXT2));
+        c = c.push(self.mcp_card());
         c = c.push(text("Tools you added").size(15).color(TEXT2));
         c = c.push(card(t));
         c.into()

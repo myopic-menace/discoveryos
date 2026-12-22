@@ -1206,6 +1206,12 @@ pub fn extra_tools(home: &Path) -> Vec<Tool> {
     let mut out = Vec::new();
     for x in localai::load_prefs(home).extra_tools {
         match x.kind.as_str() {
+            // MCP tool servers (5.126): their kept list of tools.
+            "mcp" => {
+                for (name, desc, params) in crate::localai_mcp::tools(home, &slug(&x.name)) {
+                    out.push(Tool { name: format!("{}__{}", slug(&x.name), slug(&name)), description: desc, params, group: "extra" });
+                }
+            }
             "server" => {
                 if let Some(spec) = server_spec(&x.url, &x.token) {
                     for (name, desc, params, _) in openapi_ops(&spec) {
@@ -1289,6 +1295,13 @@ fn command_tool(p: &Path) -> Option<(String, Value, Vec<String>)> {
 fn extra_call(home: &Path, name: &str, args: &Value) -> Option<Outcome> {
     for x in localai::load_prefs(home).extra_tools {
         let pre = slug(&x.name);
+        if x.kind == "mcp" {
+            let Some(op) = name.strip_prefix(&format!("{pre}__")) else { continue };
+            let (real, _, _) = crate::localai_mcp::tools(home, &pre).into_iter().find(|t| slug(&t.0) == op)?;
+            let result = crate::localai_mcp::call(&x.url, &x.token, &real, args);
+            let words = if result.get("error").is_some() { format!("{} couldn't do that", x.name) } else { format!("Used {}", x.name) };
+            return Some(Outcome { result, words, file: None });
+        }
         if x.kind == "server" {
             let Some(op) = name.strip_prefix(&format!("{pre}__")) else { continue };
             let spec = server_spec(&x.url, &x.token)?;
