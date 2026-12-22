@@ -4047,7 +4047,7 @@ impl App {
             let place = Path::new(to).parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             col = col.push(row![ic(Icon::Check, 14.0, GREEN), text(format!("In {place}")).size(13).color(GREEN), button(text("Show in folder").size(13).color(soft())).padding([2, 4]).style(bare).on_press(Msg::ShowFile(to.clone()))].spacing(6).align_y(Alignment::Center));
         }
-        container(col).padding([12, 14]).max_width(540).style(|_: &Theme| container::Style { background: Some(style::card_glass()), border: border::rounded(style::R_S), shadow: style::SHADOW_CARD, ..Default::default() }).into()
+        container(col).padding([12, 14]).max_width(640).style(|_: &Theme| container::Style { background: Some(style::card_glass()), border: border::rounded(style::R_S), shadow: style::SHADOW_CARD, ..Default::default() }).into()
     }
 
     /// Voice mode: a disc that grows with the sound (no glow, Duskfall 2.0), what it is doing, and End.
