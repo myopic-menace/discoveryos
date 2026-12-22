@@ -1,6 +1,17 @@
 {
-  "version": "5.133",
+  "version": "5.134",
   "history": [
+    {
+      "version": "5.134",
+      "date": "2026-12-22",
+      "changes": [
+        "Power Saver on battery is steadier: if switching to Power Saver is interrupted, the profile you use plugged in is still the one that comes back when you plug in, and two power changes at once no longer trip over each other",
+        "The sleep report no longer shows a false battery drain after the computer charged during sleep or a battery was swapped; it says so instead, and sleep length now counts correctly even if the clock was adjusted",
+        "Local AI's Today list keeps what you tick off, edit or add while a check-in is running, never overwrites a list it can't read, and keeps an unsaved reply open instead of losing it when you open another draft",
+        "Check-ins keep up when your mail server renumbers its messages, so new mail isn't missed; removing your last calendar sticks and turns check-ins off when nothing is left to check",
+        "Calendars handle time zones and daylight saving changes correctly, and an event with an impossible date or a broken time is skipped instead of moving other events"
+      ]
+    },
     {
       "version": "5.133",
       "date": "2026-12-22",
