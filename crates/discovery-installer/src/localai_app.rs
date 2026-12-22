@@ -2521,6 +2521,11 @@ impl App {
             }
             Msg::MailSaved(r) => {
                 self.mail.busy = false;
+                // Calendar edits can finish while the mail sign-in is being checked.
+                let r = r.map(|mut acc| {
+                    acc.calendars = self.account.calendars.clone();
+                    acc
+                });
                 match r {
                     Ok(acc) => match td::save_account(&self.home, &acc) {
                         Ok(()) => {
@@ -2570,11 +2575,20 @@ impl App {
             }
             Msg::CalRemove(i) => {
                 let mut acc = td::account(&self.home);
-                if i < acc.calendars.len() {
-                    acc.calendars.remove(i);
+                if i >= acc.calendars.len() || acc.calendars.get(i) != self.account.calendars.get(i) {
+                    self.account = acc;
+                    return Task::none();
                 }
-                let _ = if acc.set_up() { td::save_account(&self.home, &acc) } else { td::forget_mail(&self.home) };
-                self.account = td::account(&self.home);
+                acc.calendars.remove(i);
+                // forget_mail reloads the old calendars from disk, including the one just removed.
+                if let Err(e) = td::save_account(&self.home, &acc) {
+                    self.notice = Some(format!("Couldn't remove the calendar: {e}"));
+                    return Task::none();
+                }
+                self.account = acc;
+                if !self.account.set_up() && self.prefs.checkins {
+                    return self.update(Msg::PrefCheckins(false));
+                }
             }
             Msg::SkillOn(name, on) => {
                 let mut next = self.prefs.clone();
@@ -2644,7 +2658,9 @@ impl App {
                 let mut next = self.prefs.clone();
                 next.checkins = on && self.account.set_up();
                 if !self.commit_prefs(next) { return Task::none(); }
-                td::set_checkins(self.prefs.checkins);
+                if !cfg!(test) {
+                    td::set_checkins(self.prefs.checkins);
+                }
                 if self.prefs.checkins {
                     return self.update(Msg::TodayCheck);
                 }
@@ -5770,6 +5786,34 @@ mod tests {
         assert!(!stored.exists());
         let _ = a.update(Msg::ProjDelete);
         assert!(ai::load_project(&a.home, &project.id).is_none());
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn removing_the_last_calendar_sticks_and_stops_checkins_only_when_empty() {
+        let mut a = app("calendar-removal");
+        a.prefs.checkins = true;
+        a.account = td::Account { calendars: vec!["https://example.org/a.ics".into(), "https://example.org/b.ics".into()], ..Default::default() };
+        td::save_account(&a.home, &a.account).unwrap();
+        let _ = a.update(Msg::CalRemove(0));
+        assert_eq!(td::account(&a.home).calendars, ["https://example.org/b.ics"]);
+        assert!(a.prefs.checkins);
+        let mut connecting = a.account.clone();
+        connecting.address = "user@example.org".into();
+        connecting.password = "sample".into();
+        connecting.imap = "imap.example.org".into();
+        let _ = a.update(Msg::CalRemove(0));
+        assert!(!td::account(&a.home).set_up());
+        assert!(!a.prefs.checkins && !ai::load_prefs(&a.home).checkins);
+        // A sign-in started before removal must not bring the calendar back.
+        let _ = a.update(Msg::MailSaved(Ok(connecting)));
+        assert!(td::account(&a.home).calendars.is_empty());
+        a.prefs.checkins = true;
+        let _ = a.update(Msg::CalText("https://example.org/c.ics".into()));
+        let _ = a.update(Msg::CalAdd);
+        let _ = a.update(Msg::CalRemove(0));
+        assert!(a.prefs.checkins && td::account(&a.home).has_mail());
+        assert!(td::account(&a.home).calendars.is_empty());
         let _ = std::fs::remove_dir_all(&a.home);
     }
 
