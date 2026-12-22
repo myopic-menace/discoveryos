@@ -361,6 +361,11 @@ pub enum Msg {
     Rate(usize, Option<bool>),
     Focus(bool),
     Tick,
+    /// The meaning search: its state looked up, Get (or Read now), Forget, scans.
+    IndexStatus(discovery_core::localai_index::Status),
+    IndexStart,
+    IndexForget,
+    IndexScans,
     // Add-ons
     AddonGet(&'static str),
     AddonEvent(AddonEvent),
@@ -529,6 +534,9 @@ pub struct App {
     addon_model: Option<String>,
     /// The folders shared with Local AI (the same file Ground Control › AI helpers keeps).
     folders: discovery_core::ai::Settings,
+    /// The meaning search over those folders (5.122), as last looked at.
+    index: Option<discovery_core::localai_index::Status>,
+    index_looking: bool,
 }
 
 impl App {
@@ -616,6 +624,8 @@ impl App {
             pic_looking: false,
             addon_model: None,
             folders: discovery_core::ai::Settings::default(),
+            index: None,
+            index_looking: false,
         };
         a.folders = discovery_core::ai::Settings::for_user(&a.home);
         a.place_text = a.prefs.place.as_ref().map(|p| p.name.clone()).unwrap_or_default();
@@ -636,6 +646,12 @@ impl App {
         }
         // The offline library's small server, so it is ready by the first question.
         let _ = std::process::Command::new("systemctl").args(["--user", "--no-block", "start", "discovery-ai-library.service"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        // The meaning search over the shared folders catches up on changed
+        // files now and then (5.122), in a quiet process of its own.
+        if !cfg!(test) && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
+            let h = a.home.clone();
+            std::thread::spawn(move || discovery_core::localai_index::maybe_start(&h));
+        }
         // DISCOVERY_DEMO_* open a chat or a sheet straight away, to look at it.
         let mut t = Task::batch([a.load_models(), window::get_oldest().and_then(window::get_size).map(Msg::Resized)]);
         // A voice got with an older build whose engine changed: fetch the new engine (small) by itself.
@@ -1336,7 +1352,7 @@ impl App {
                 if self.checkpoint_dirty && !matches!(e, Event::Done(_)) && self.busy.is_some() && self.kept_at.map(|t| t.elapsed().as_secs() >= KEEP_EVERY).unwrap_or(true) {
                     self.keep_unfinished();
                 }
-                if matches!(&e, Event::Text(_) | Event::Thinking(_) | Event::File(_) | Event::Tool(_) | Event::Summary(..)) {
+                if matches!(&e, Event::Text(_) | Event::Thinking(_) | Event::File(_) | Event::Source(_) | Event::Tool(_) | Event::Summary(..)) {
                     self.checkpoint_dirty = true;
                 }
                 match e {
@@ -1373,6 +1389,13 @@ impl App {
                     Event::File(f) => {
                         if let Some(m) = self.chat.msgs.last_mut() {
                             m.files.push(f);
+                        }
+                    }
+                    Event::Source(src) => {
+                        if let Some(m) = self.chat.msgs.last_mut() {
+                            if !m.sources.iter().any(|x| x.path == src.path) {
+                                m.sources.push(src);
+                            }
                         }
                     }
                     Event::CutShort => self.cut_short = true,
@@ -2016,6 +2039,10 @@ impl App {
                 if live && !say.is_empty() {
                     return self.say_now(&say.join(" "));
                 }
+                // The files being read: how far along, every few seconds.
+                if self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running) && self.now % 3 == 0 && !self.index_looking {
+                    return self.look_at_index();
+                }
                 // Local AI was still starting when the window opened: look
                 // again every few seconds, so the models appear by themselves.
                 if self.waiting_for_models() {
@@ -2254,9 +2281,31 @@ impl App {
                 self.notice = None;
                 if k == Some("files") {
                     self.folders = discovery_core::ai::Settings::for_user(&self.home);
+                    return self.look_at_index();
                 }
             }
             Msg::BooksLoaded(b) => self.books = b,
+            Msg::IndexStatus(st) => {
+                self.index_looking = false;
+                self.index = Some(st);
+            }
+            Msg::IndexStart => {
+                let get = !self.index.as_ref().map(|s| s.model).unwrap_or(false);
+                if !discovery_core::localai_index::start(&self.home, get) {
+                    self.notice = Some("The search couldn't be started. Is Local AI's engine running?".into());
+                }
+                if let Some(st) = self.index.as_mut() {
+                    st.running = true;
+                }
+            }
+            Msg::IndexForget => {
+                discovery_core::localai_index::forget(&self.home);
+                return self.look_at_index();
+            }
+            Msg::IndexScans => {
+                let _ = std::process::Command::new("pkexec").args(["/usr/bin/discovery", "ai", "scans"]).spawn();
+                self.notice = Some("Enter your password to add the reader for scans; it is read at the next update.".into());
+            }
             Msg::BookOn(name, on) => {
                 let mut next = self.prefs.clone();
                 next.books_off.retain(|x| x != &name);
@@ -2483,7 +2532,7 @@ impl App {
             }),
         );
         // A second hand for timers, the stopwatch and voice mode.
-        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.waiting_for_models();
+        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.waiting_for_models() || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running));
         let tick = if busy_clock {
             Subscription::run_with_id(
                 "tick",
@@ -2980,6 +3029,13 @@ impl App {
         for f in &m.files {
             c = c.push(self.file_card(f));
         }
+        if !m.sources.is_empty() {
+            let mut cards = Row::new().spacing(6);
+            for src in &m.sources {
+                cards = cards.push(self.source_card(src));
+            }
+            c = c.push(column![text("From your files").size(12.5).color(MUTED), cards.wrap()].spacing(5));
+        }
         if !m.error.is_empty() {
             c = c.push(text(m.error.clone()).size(14).color(RED));
         }
@@ -3007,6 +3063,27 @@ impl App {
             c = c.push(acts.align_y(Alignment::Center));
         }
         c.into()
+    }
+
+    /// Look up the meaning search's state off the window's thread (it asks the engine).
+    fn look_at_index(&mut self) -> Task<Msg> {
+        self.index_looking = true;
+        let h = self.home.clone();
+        Task::perform(async move { std::thread::spawn(move || discovery_core::localai_index::status(&h)).join().unwrap_or_default() }, Msg::IndexStatus)
+    }
+
+    /// The person's own files an answer came from (5.122): name, page, Open.
+    fn source_card<'a>(&'a self, src: &'a ai::Source) -> Element<'a, Msg> {
+        let path = Path::new(&src.path);
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let place = path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let under = if src.page > 0 { format!("Page {} \u{00b7} {place}", src.page) } else { place };
+        let body = column![text(name).font(BOLD).size(13.5), text(under).size(12.5).color(MUTED)].spacing(1);
+        button(row![ic(Icon::Folder, 15.0, soft()), body].spacing(9).align_y(Alignment::Center))
+            .padding([7, 12])
+            .style(style::plain)
+            .on_press(Msg::OpenFile(src.path.clone()))
+            .into()
     }
 
     /// A file it made, like Claude's (5.91): what it is, Open first, then
@@ -3484,6 +3561,41 @@ impl App {
         c.into()
     }
 
+    /// Settings › Tools › Your folders: finding things by meaning (5.122).
+    fn index_rows(&self) -> Element<'_, Msg> {
+        use discovery_core::localai_index as ix;
+        let mut c = Column::new().spacing(10);
+        c = c.push(label("Find by meaning"));
+        let mut rows: Vec<Element<Msg>> = Vec::new();
+        match &self.index {
+            None => rows.push(srow("Looking\u{2026}", "", None)),
+            Some(st) if st.running => {
+                let p = st.progress.clone().unwrap_or_default();
+                let words = if p.state == "getting" { format!("Getting the search model: {}%", p.done) } else if p.total > 0 { format!("Reading your folders: {} of {} files", p.done, p.total) } else { "Starting\u{2026}".into() };
+                rows.push(srow(&words, "It carries on in the background, also with Local AI closed.", None));
+            }
+            Some(st) => {
+                let when = if st.updated > 0 { discovery_core::util::run(&["date", "-d", &format!("@{}", st.updated), "+%a %-d %b, %H:%M"]).map(|o| o.out.trim().to_string()).unwrap_or_default() } else { String::new() };
+                if !st.model {
+                    rows.push(srow("Not set up yet", &format!("Ask about what your files say, not just their names. Needs a small search model (about {} GB), then your folders are read once.", ix::MODEL_GB), Some(small_btn("Get it", Msg::IndexStart).into())));
+                } else if st.updated == 0 {
+                    rows.push(srow("Your folders haven't been read yet", "Reading takes a while the first time; only changed files after that.", Some(small_btn("Read now", Msg::IndexStart).into())));
+                } else {
+                    rows.push(srow(&format!("{} files can be searched by meaning", st.with_text), &format!("Kept up to date at night and when Local AI opens. Last read {when}."), Some(small_btn("Read now", Msg::IndexStart).into())));
+                }
+                if !st.scans {
+                    rows.push(srow("Scans and photos of pages", "Skipped for now: they need a reader for printed letters.", Some(small_btn("Add it", Msg::IndexScans).into())));
+                }
+                if st.updated > 0 {
+                    rows.push(srow("Start the search over", "Throws away what was read; it is read again at the next update.", Some(small_btn("Clear", Msg::IndexForget).into())));
+                }
+            }
+        }
+        c = c.push(card(rows));
+        c = c.push(text("All of this happens on this computer. Folders you stop sharing drop out of answers at once.").size(13).color(MUTED));
+        c.into()
+    }
+
     /// One tool's own page in Settings › Tools.
     fn tool_page_view(&self, k: &'static str) -> Element<'_, Msg> {
         let (_, name, what) = discovery_core::localai_tools::SWITCHES.iter().copied().find(|x| x.0 == k).unwrap_or(("", "Tool", ""));
@@ -3541,6 +3653,7 @@ impl App {
                 add = add.push(small_btn("Add another folder\u{2026}", Msg::FolderPick));
                 c = c.push(add.wrap());
                 c = c.push(sub("\u{201c}Read and edit\u{201d} also lets it save and change files there, and it asks you first each time; the earlier copy of a changed file is kept. These are the same folders as Ground Control \u{203a} AI helpers."));
+                c = c.push(self.index_rows());
             }
             "code" => {
                 let s = |v: u32, t: &str| seg(p.code_seconds == v, t.to_string(), Msg::CodeSeconds(v));
