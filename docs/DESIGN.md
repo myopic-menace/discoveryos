@@ -1,8 +1,9 @@
 # Design: the Duskfall look
 
-Every DiscoveryOS window, page and message uses **Duskfall 1.1** (5.120),
+Every DiscoveryOS window, page and message uses **Duskfall 2.0** (5.121),
 and so does anything new. Duskfall is one look shared with its sister apps
-(Lumen, Folio, Prism): a still dusk fade behind softly raised surfaces, one
+(Lumen, Folio, Prism): art at the top of the opening screen with frosted glass
+over it, softly raised surfaces on a still dusk fade everywhere else, one
 sweep of colour for the one thing a screen is about, and calm motion that
 only answers what the person does. It follows Moonglass (5.115). This page
 is the short version for contributors; the colours and widget styles
@@ -10,7 +11,7 @@ themselves live in code, in one place each.
 
 | Where | The one place it lives |
 | --- | --- |
-| Our own apps (Ground Control, the installer, Local AI, the permission and Android windows) | `crates/discovery-installer/src/style.rs` (colours, surfaces, widget styles) and `fx.rs` (backdrop, raised layers, motion) |
+| Our own apps (Ground Control, the installer, Local AI, the permission and Android windows) | `crates/discovery-installer/src/style.rs` (colours, surfaces, widget styles) `fx.rs` (backdrop, raised layers, motion) and `art.rs` (the art, frosted glass, the glass outline) |
 | The desktop (COSMIC theme and panel) | `/usr/share/discovery/look/duskfall`, made with `tools/make-duskfall-theme.sh` (never edit the generated theme files); also copied to `/etc/skel/.config/cosmic` |
 | GTK 4 apps on accounts without COSMIC's GNOME theming | `data/theme/duskfall-gtk.css` |
 | COSMIC Terminal | the "Duskfall" scheme in the look folder and in `/etc/skel/.config/cosmic/com.system76.CosmicTerm/v1` |
@@ -27,8 +28,11 @@ one is missing, add it there, never as a local colour.
 | Token | Value | Use |
 | --- | --- | --- |
 | Backdrop | `#04091A` → `#141F38` at 55% → `#000103`, top to bottom | Behind everything, still |
-| Raised surface | `#050810` at 38% over the fade (no blur in iced) | Cards, side bars, menus |
-| Text / muted | `#F4F6FA` / `#AEB6CC` | |
+| Under the art | `#04091A` → `#0D1529` at 46% → `#0B1224` at 62% → `#000103` | Ground Control's Home only |
+| Frosted glass | art blurred by 20, `#090D1B` at 46%, a 145° sheen, the outline | Cards that start over the art |
+| Outline glass | a wash of the three accents over `#090D1B`, the outline | Ground Control's side bar |
+| Raised surface | `#050810` at 38% over the fade (no blur in iced) | Cards |
+| Text / muted | `#F4F6FA` / `#AEB6CC`; muted is `#CBD3E8` on glass, `#DDE4F6` on the art | |
 | Ink | `#060A14` | Text on the gradient |
 | Gradient | `#BAF8F0` → `#B4C0FF` at 55% → `#E4C0F4` | The main button, the hero mark, a picked chip |
 | Soft | `#D6F6F2` | Icons, links |
@@ -36,49 +40,60 @@ one is missing, add it there, never as a local colour.
 
 ## The rules
 
-1. **Still backdrop, raised surfaces.** The backdrop (`fx::backdrop`) is the
+1. **Art on one screen.** Ground Control's Home, and only that, has the fan of
+   petals at its top (`art::on_art`). It is still, scrolls with the page and
+   is gone 520 px down. Only the date, the greeting and the ring with its
+   words sit straight on it. A card (`art::surface`) that starts over the art
+   is frosted glass; the same card further down is raised. iced has no blur,
+   so the glass is worked out once per card from a small blurred copy
+   (`assets/duskfall/fan-blur.png`).
+2. **Still backdrop, raised surfaces.** The backdrop (`fx::backdrop`) is the
    three-stop fade, dithered so it never bands, and nothing else: no stars,
    moons, glows or outlines. A raised surface (`style::card_glass` plus
    `fx::lined`) has the standard's layers: an upper light, a cast shadow, a
    contact shadow, a 145° sheen and light/dark inner edges. Every alpha goes
    through `style::ice` (white) or `style::shade` (black) because the GPU
    blends in linear light.
-2. **The gradient marks the one thing.** The main button is filled with it,
+3. **The gradient marks the one thing.** The main button is filled with it,
    ink text, with a soft glow under it (`fx::glow`, because iced cannot cast
    a shadow from a gradient). Others are quiet buttons (`style::plain`).
-3. **One colour for "on" and "current"**: the gradient's middle. The current
-   page in a side bar is a raised surface that slides to the new page
-   (`fx::slider`), with its label in colour 1.
-4. **Status colours mean status.** Never for decoration.
-5. **Type.** Jost only: 300 for big numbers, 400 for titles and body, 500
+4. **One colour for "on" and "current"**: the gradient's middle. The current
+   page in Ground Control's side bar has its icon and label in colour 1 and a
+   3 by 20 gradient bar that slides to the new page (`fx::slider`).
+5. **Status colours mean status.** Never for decoration.
+6. **Type.** Jost only: 300 for big numbers, 400 for titles and body, 500
    and 600 for labels. Headings, kickers, card titles and buttons are
    uppercase and tracked 0.16em, using "Jost Tracked", a copy of Jost with
    the spacing built in (iced has no letter spacing). Sentences stay
    sentence case. A tiny Inter subset draws ● ○ ✓ ✗.
-6. **Few words.**
-7. **Shapes.** 14 for cards and the side bar, 12 for buttons, fields, chips
-   and tiles, 22 for sheets, 7 for checkboxes. Buttons are 44 to 48 px tall.
-8. **Motion.** One curve, `cubic-bezier(.45,.05,.25,1)`. A page's blocks
+7. **Few words.**
+8. **Shapes.** 22 for cards and sheets, 12 for buttons, fields, chips, tiles
+   and side bar rows, 7 for checkboxes, circles for icon buttons and icon
+   badges (`style::badge`). Cards are 20 apart with 20 inside. Icons are bold
+   lines: 2.1 on a 24 grid, round ends, no fill. Buttons are 44 to 48 px tall.
+9. **Motion.** One curve, `cubic-bezier(.45,.05,.25,1)`. A page's blocks
    rise 24 px into place over 0.9 s, 0.065 s apart, at most 0.325 s late
-   (`fx::Rise`). The side bar highlight travels in 0.48 s. A pressed main
+   (`fx::Rise`). The side bar's marker keeps one length and slides in
+   0.32 s on `cubic-bezier(.3,.7,.2,1)`. A pressed main
    button swells to 1.045 over 0.16 s and settles (`fx::pop`). One thing
    moves by itself, Ev's pick over the standard: the moon riding round Home's
    ring in its open gap, one turn every 14 s (`gc_art::HealthRing`), only
    while the window has the focus. Nothing else: no shimmer, flash or ripple.
    A page is never rebuilt to animate, and still drawings keep their shapes
    (`fx::Kept`).
-9. **Reduced motion.** When animations are off (COSMIC/GNOME
+10. **Reduced motion.** When animations are off (COSMIC/GNOME
    `enable-animations`, `discovery flair` off, or `DISCOVERY_ANIMATIONS=off`)
    everything appears in place.
-10. **Every scrollable** uses `style::scroll`. Every checkbox `style::tick`.
-11. **Contrast.** All text at 4.5:1 or better.
+11. **Every scrollable** uses `style::scroll`. Every checkbox `style::tick`.
+12. **Contrast.** All text at 4.5:1 or better.
 
 ## The desktop
 
 COSMIC takes one accent: Duskfall's periwinkle `#B4C0FF` (the panel marker
 and toggles); the focused window's edge is lilac `#E4C0F4`. Windows have the
-standard's corners (7/12/14/22), Jost is the interface font, and the panel
-is a floating pill 14 px from the edge.
+standard's corners (7/12/22), Jost is the interface font, and the panel
+floats 14 px from the edge with 22 corners and a thin outline (2.0's Outline
+Glass, in the one colour COSMIC draws it).
 
 ## Earlier looks
 

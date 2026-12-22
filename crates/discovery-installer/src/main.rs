@@ -2,6 +2,7 @@
 //! helper (`--backend`) that prepares the drive.
 
 mod apk;
+mod art;
 mod ask;
 mod backend;
 mod disk;

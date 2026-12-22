@@ -1,4 +1,4 @@
-//! The Duskfall look (5.120): colours, fonts and widget styles for every
+//! The Duskfall look (5.120, 2.0 since 5.121): colours, fonts and widget styles for every
 //! DiscoveryOS window. New screens use only what is here, never colours of
 //! their own (see docs/DESIGN.md). Duskfall follows Moonglass (5.115),
 //! Skyglass (5.114), Northlight (5.101 to 5.113) and Frostline before it,
@@ -23,10 +23,6 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
 #[derive(Debug, Clone, Copy)]
 pub struct Pal {
     pub id: &'static str,
-    /// The backdrop, top to bottom: sky top, dusk blue at 55%, true black.
-    pub sky_top: Color,
-    pub sky_mid: Color,
-    pub sky: Color,
     pub ink: Color,
     pub a1: Color,
     pub a2: Color,
@@ -34,18 +30,31 @@ pub struct Pal {
     pub soft: Color,
 }
 
-/// Duskfall 1.1: the one palette.
+/// Duskfall 2.0: the one palette (the same colours as 1.1).
 pub const DUSKFALL: Pal = Pal {
     id: "duskfall",
-    sky_top: rgb(0x04, 0x09, 0x1A),
-    sky_mid: rgb(0x14, 0x1F, 0x38),
-    sky: rgb(0x00, 0x01, 0x03),
     ink: rgb(0x06, 0x0A, 0x14),
     a1: rgb(0xBA, 0xF8, 0xF0),
     a2: rgb(0xB4, 0xC0, 0xFF),
     a3: rgb(0xE4, 0xC0, 0xF4),
     soft: rgb(0xD6, 0xF6, 0xF2),
 };
+
+/// A backdrop: its colours from top to bottom, each at its share of the height.
+#[derive(Debug, PartialEq)]
+pub struct Sky {
+    pub id: &'static str,
+    pub stops: &'static [(f32, Color)],
+}
+
+/// The dusk fade behind every window (`.sk-backdrop`): sky top, dusk blue at
+/// 55%, true black.
+pub static SKY: Sky = Sky { id: "dusk", stops: &[(0.0, NAVY), (0.55, rgb(0x14, 0x1F, 0x38)), (1.0, VOID)] };
+/// The darker fade under the art, on the one screen that has it
+/// (`.sk-backdrop-art`).
+pub static SKY_ART: Sky = Sky { id: "art", stops: &[(0.0, NAVY), (0.46, rgb(0x0D, 0x15, 0x29)), (0.62, rgb(0x0B, 0x12, 0x24)), (1.0, VOID)] };
+/// About the middle of `SKY_ART`, which the art and its glass blend against.
+pub const UNDER_MID: Color = rgb(0x0A, 0x11, 0x23);
 
 /// The palette in use: always Duskfall (the standard has no theme picker).
 pub fn pal() -> &'static Pal {
@@ -103,6 +112,14 @@ pub const TEXT: Color = rgb(0xF4, 0xF6, 0xFA);
 /// Secondary text, `#AEB6CC`.
 pub const TEXT2: Color = rgb(0xAE, 0xB6, 0xCC);
 pub const MUTED: Color = rgb(0xAE, 0xB6, 0xCC);
+/// Secondary text straight on the art (`--sk-text-art`).
+pub const ON_ART: Color = rgb(0xDD, 0xE4, 0xF6);
+/// Secondary text on frosted glass and the glass side bar (`--sk-muted-frost`).
+pub const ON_FROST: Color = rgb(0xCB, 0xD3, 0xE8);
+/// The tint of frosted glass, under its sheen (see `art.rs`).
+pub const GLASS: Color = rgb(0x09, 0x0D, 0x1B);
+/// The outline over glass, from the top left (`--sk-outline`).
+pub const OUTLINE: [Color; 3] = [Color::WHITE, rgb(0xE3, 0xEA, 0xFF), rgb(0xF3, 0xEB, 0xFF)];
 /// Glyphs on tiles.
 pub const ICE: Color = rgb(0xF4, 0xF6, 0xFA);
 /// Status: good, mint.
@@ -126,8 +143,6 @@ pub const TILE_VIOLET: Color = TILE_TEAL;
 pub const TILE_ROSE: Color = TILE_TEAL;
 pub const TILE_SLATE: Color = TILE_TEAL;
 pub const TILES: [Color; 5] = [TILE_TEAL, TILE_BLUE, TILE_VIOLET, TILE_ROSE, TILE_SLATE];
-/// The small raised square an icon sits in.
-pub const ICON_TILE: Color = rgb(0x14, 0x18, 0x23);
 /// Placeholder text in a field: muted, as the standard has it.
 pub const FAINT_TEXT: Color = MUTED;
 
@@ -154,7 +169,7 @@ pub fn ice_edge(a: f32) -> Color {
 pub const EDGE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.020 };
 /// Lines between rows (`--sk-line`, 10%), quiet hover fills.
 pub const FAINT: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.020 };
-/// Outlines of chips and the off switch (28 to 30%).
+/// Outlines of chips and the off switch (22 to 30%).
 pub const DIVIDER: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.085 };
 
 // Duskfall type: Jost. 300 for numbers, 400 for titles and body, 500 to 600
@@ -190,11 +205,12 @@ pub const WORD: Font = Font { family: Family::Name(TRACKED), weight: Weight::Nor
 pub const WORD_LIGHT: Font = WORD;
 pub const WORDMARK: Color = TEXT;
 
-/// Duskfall corners: 14 for cards and navigation (`R_S`, `R_M`), 12 for
-/// buttons, fields, chips and tiles (`R_BTN`), 22 at sheet tops, 7 on
-/// checkboxes. Icon buttons are round; toasts and pill rows use full radii.
-pub const R_S: f32 = 14.0;
-pub const R_M: f32 = 14.0;
+/// Duskfall corners: 22 for cards, large panels and sheet tops (`R_S`,
+/// `R_M`), 12 for buttons, fields, chips, tiles and side bar rows (`R_BTN`),
+/// 7 on checkboxes. Icon buttons and icon badges are round; toasts and pill
+/// rows use full radii.
+pub const R_S: f32 = 22.0;
+pub const R_M: f32 = 22.0;
 pub const R_BTN: f32 = 12.0;
 #[allow(dead_code)]
 pub const R_SHEET: f32 = 22.0;
@@ -207,11 +223,11 @@ pub fn alpha(c: Color, a: f32) -> Color {
 /// The faint track a bar, ring or slider runs in (`--sk-track`, white 16%).
 pub const TRACK: Color = rgb(0x2A, 0x2E, 0x39);
 
-/// A kicker (`sk-kicker`): one short label in uppercase, 11 high, 600, with
+/// A kicker (`sk-kicker`): one short label in uppercase, 11.5 high, 600, with
 /// 0.16em between letters, muted; soft accent for the screen's own label.
 /// Never a sentence.
 pub fn kicker<'a, M: 'a>(label: &str, aqua: bool) -> iced::Element<'a, M> {
-    text(label.to_uppercase()).font(KICKER).size(11.0).color(if aqua { soft() } else { MUTED }).into()
+    text(label.to_uppercase()).font(KICKER).size(11.5).color(if aqua { soft() } else { MUTED }).into()
 }
 
 /// A button's label (`sk-btn`): 600, uppercase, tracked. `size` 15 for the
@@ -230,6 +246,11 @@ pub fn aurora_title<'a, M: 'a>(label: &str, size: f32) -> iced::Element<'a, M> {
 /// A raised tile with a light glyph or initials inside (`sk-tile`).
 pub fn app_tile(color: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style { background: Some(color.into()), border: border(Color::TRANSPARENT, 0.0, radius), text_color: Some(ICE), shadow: SHADOW_CONTACT, ..Default::default() }
+}
+
+/// The round badge behind a card's or row's icon (`sk-badge`): white at 10%.
+pub fn badge(_: &Theme) -> container::Style {
+    container::Style { background: Some(ice(0.10).into()), border: border(Color::TRANSPARENT, 0.0, 999.0), text_color: Some(TEXT), ..Default::default() }
 }
 
 /// Scroll bars: a slim pill on no rail, brighter while used.
@@ -258,10 +279,8 @@ pub const SHADOW_FLOAT: Shadow = SHADOW_CARD;
 /// The window: the dusk fade, top to bottom (`.sk-backdrop`). `o` makes it
 /// see-through over the desktop. `fx::backdrop` draws the same, dithered.
 pub fn glass(o: f32) -> Background {
-    let p = pal();
-    Background::Gradient(Gradient::Linear(
-        gradient::Linear::new(Radians(std::f32::consts::PI)).add_stop(0.0, alpha(p.sky_top, o)).add_stop(0.55, alpha(p.sky_mid, o)).add_stop(1.0, alpha(p.sky, o)),
-    ))
+    let fade = SKY.stops.iter().fold(gradient::Linear::new(Radians(std::f32::consts::PI)), |g, (at, c)| g.add_stop(*at, alpha(*c, o)));
+    Background::Gradient(Gradient::Linear(fade))
 }
 
 /// The raised surface's own fill: `#050810` at 38% over the backdrop. iced
@@ -276,6 +295,18 @@ pub const PANEL: Color = Color { r: 5.0 / 255.0, g: 8.0 / 255.0, b: 16.0 / 255.0
 /// `fx::lined`; the cast shadow is the style's.
 pub fn card_glass() -> Background {
     PANEL.into()
+}
+
+/// The side bar's Outline Glass (`--sk-frost-nav`): a wash of the three
+/// accents over `GLASS`, nearly solid as iced cannot blur what passes behind.
+/// Put it in `art::outlined` for its outline.
+pub fn nav_glass(_: &Theme) -> container::Style {
+    let wash = |c: Color, k: f32| alpha(mix(GLASS, c, k), 0.95);
+    let fill = gradient::Linear::new(Radians(std::f32::consts::PI))
+        .add_stop(0.0, wash(rgb(0x8F, 0xE0, 0xDE), 0.16))
+        .add_stop(0.5, wash(rgb(0x93, 0xA0, 0xF2), 0.13))
+        .add_stop(1.0, wash(rgb(0xCB, 0xA2, 0xEA), 0.16));
+    container::Style { background: Some(Background::Gradient(Gradient::Linear(fill))), border: border(Color::TRANSPARENT, 0.0, R_S), text_color: Some(TEXT), ..Default::default() }
 }
 
 /// The sheet surface (`--sk-glass-sheet`): nearly opaque, for menus, pop-ups
@@ -295,6 +326,11 @@ pub fn aurora_plain() -> Background {
     Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, a1()).add_stop(0.55, a2()).add_stop(1.0, a3())))
 }
 
+/// The same from top to bottom, for the side bar's marker.
+pub fn aurora_down() -> Background {
+    Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::PI)).add_stop(0.0, a1()).add_stop(0.55, a2()).add_stop(1.0, a3())))
+}
+
 /// The accent gradient on a slant (135 degrees, `--sk-aurora-diag`), for
 /// small squares such as a ticked box.
 pub fn aurora_diag() -> Background {
@@ -311,11 +347,6 @@ pub fn progress_fill() -> Background {
 /// any card; the content says it matters. Put the card inside with 0 padding.
 pub fn aurora_edge(radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style { background: None, border: border(Color::TRANSPARENT, 0.0, radius), ..Default::default() }
-}
-
-/// The card inside `aurora_edge`.
-pub fn edge_inner(radius: f32) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style { background: Some(card_glass()), border: border(Color::TRANSPARENT, 0.0, radius), text_color: Some(TEXT), shadow: SHADOW_CARD }
 }
 
 pub fn theme() -> Theme {
@@ -339,7 +370,7 @@ pub fn clear(_: &Theme) -> container::Style {
     container::Style { background: None, text_color: Some(TEXT), ..Default::default() }
 }
 
-/// A group of rows or a tile: the raised surface, 14 corners, no outline.
+/// A group of rows or a tile: the raised surface, 22 corners, no outline.
 /// Wrap it in `fx::lined` for the sheen, light and edges.
 pub fn card(_: &Theme) -> container::Style {
     container::Style { background: Some(card_glass()), border: border(Color::TRANSPARENT, 0.0, R_S), shadow: SHADOW_CARD, ..Default::default() }
@@ -374,7 +405,7 @@ pub fn chip_safe(_: &Theme) -> container::Style {
 }
 
 pub fn chip_hint(_: &Theme) -> container::Style {
-    container::Style { background: Some(ice(0.07).into()), border: border(ice(0.28), 1.0, R_BTN), text_color: Some(soft()), ..Default::default() }
+    container::Style { background: Some(ice(0.09).into()), border: border(ice(0.22), 1.0, R_BTN), text_color: Some(soft()), ..Default::default() }
 }
 
 pub fn line(_: &Theme) -> container::Style {
@@ -459,8 +490,22 @@ pub fn row_card(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
     }
 }
 
-/// A chip that can be picked (`sk-chip`): white at 7% with an edge of white
-/// at 28%, 12 corners; once picked, accent 1 to 3 with ink, 600.
+/// The lettering of a chip: 600 once picked (`sk-chip[aria-pressed]`).
+pub fn pick_font(selected: bool) -> Font {
+    if selected { BOLD } else { BODY }
+}
+
+/// A small tile that can be picked (an app category): as `row_card`, with a
+/// tile's 12 corners.
+pub fn tile_card(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |t, s| {
+        let b = row_card(selected)(t, s);
+        button::Style { border: Border { radius: R_BTN.into(), ..b.border }, ..b }
+    }
+}
+
+/// A chip that can be picked (`sk-chip`): white at 9% with an edge of white
+/// at 22%, 12 corners; once picked, accent 1 to 3 with ink, 600.
 pub fn pick(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
         let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
@@ -473,7 +518,7 @@ pub fn pick(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
                 Shadow::default(),
             );
         }
-        flat(Some(ice(if hot { 0.12 } else { 0.07 }).into()), TEXT, ice(if hot { 0.40 } else { 0.28 }), R_BTN, Shadow::default())
+        flat(Some(ice(if hot { 0.14 } else { 0.09 }).into()), TEXT, ice(if hot { 0.40 } else { 0.22 }), R_BTN, Shadow::default())
     }
 }
 
@@ -603,7 +648,7 @@ pub fn tick_mark(on: bool) -> impl Fn(&Theme) -> container::Style {
 }
 
 pub fn chip(_: &Theme) -> container::Style {
-    container::Style { background: Some(ice(0.07).into()), border: border(ice(0.28), 1.0, R_BTN), ..Default::default() }
+    container::Style { background: Some(ice(0.09).into()), border: border(ice(0.22), 1.0, R_BTN), ..Default::default() }
 }
 
 /// A quiet round button (`sk-icon-btn`, remove a pick).

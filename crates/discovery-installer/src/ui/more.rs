@@ -168,7 +168,7 @@ impl App {
             ]
             .spacing(3),
         );
-        crate::fx::lined(container(col).padding(16).width(Length::Fill).style(style::card), style::R_S).into()
+        crate::fx::lined(container(col).padding(20).width(Length::Fill).style(style::card), style::R_S).into()
     }
 
     /// "Found in this computer", above the use cases: one line until opened.
@@ -228,7 +228,7 @@ impl App {
                 col = col.push(mark(0, format!("Also found: {d}")));
             }
         }
-        crate::fx::lined(container(col).padding([10, 16]).width(Length::Fill).style(style::card), style::R_S).into()
+        crate::fx::lined(container(col).padding([12, 20]).width(Length::Fill).style(style::card), style::R_S).into()
     }
 
     /// Under Local AI: what downloads, and where the rest is set up.

@@ -152,31 +152,29 @@ fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
 // ---------------------------------------------------------------- the dusk fade
 
 thread_local! {
-    static STILL_SKY: std::cell::RefCell<Option<(SkyKey, iced::widget::image::Handle)>> = const { std::cell::RefCell::new(None) };
+    /// The last backdrop drawn of each kind.
+    static STILL_SKY: std::cell::RefCell<Vec<(SkyKey, iced::widget::image::Handle)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn px(c: Color) -> [f32; 3] {
     [c.r * 255.0, c.g * 255.0, c.b * 255.0]
 }
 
-/// The backdrop (`.sk-backdrop`, Dusk Fade): sky top to dusk blue at 55% to
-/// true black, top to bottom, and nothing else. Dark fades band on 8-bit
+/// The backdrop (`.sk-backdrop`, Dusk Fade): sky top to dusk blue to true
+/// black, top to bottom, and nothing else. Dark fades band on 8-bit
 /// screens, so each pixel is nudged by a fixed pattern (ordered dither) to
 /// smooth the steps.
-pub fn still_sky(w: u32, h: u32, p: &style::Pal) -> Vec<u8> {
+pub fn still_sky(w: u32, h: u32, sky: &style::Sky) -> Vec<u8> {
     const BAYER: [[f32; 4]; 4] = [[0.0, 8.0, 2.0, 10.0], [12.0, 4.0, 14.0, 6.0], [3.0, 11.0, 1.0, 9.0], [15.0, 7.0, 13.0, 5.0]];
-    let (top, mid, bottom) = (px(p.sky_top), px(p.sky_mid), px(p.sky));
+    let stops: Vec<(f32, [f32; 3])> = sky.stops.iter().map(|(at, c)| (*at, px(*c))).collect();
     let hf = h as f32;
     let mut buf = vec![0u8; (w * h * 4) as usize];
     for y in 0..h {
         let v = (y as f32 + 0.5) / hf;
-        let row = if v < 0.55 {
-            let k = v / 0.55;
-            [0, 1, 2].map(|i| top[i] + (mid[i] - top[i]) * k)
-        } else {
-            let k = (v - 0.55) / 0.45;
-            [0, 1, 2].map(|i| mid[i] + (bottom[i] - mid[i]) * k)
-        };
+        let i = (1..stops.len() - 1).find(|i| v < stops[*i].0).unwrap_or(stops.len() - 1);
+        let ((from, a), (to, b)) = (stops[i - 1], stops[i]);
+        let k = ((v - from) / (to - from).max(1e-3)).clamp(0.0, 1.0);
+        let row = [0, 1, 2].map(|c| a[c] + (b[c] - a[c]) * k);
         for x in 0..w {
             let d = BAYER[(y % 4) as usize][(x % 4) as usize] / 16.0 - 0.47;
             let i = ((y * w + x) * 4) as usize;
@@ -195,7 +193,7 @@ type SkyKey = (u32, u32, &'static str);
 /// one finished, and whether a helper thread is at work.
 #[derive(Default)]
 struct SkyJob {
-    want: Option<(SkyKey, &'static style::Pal)>,
+    want: Option<(SkyKey, &'static style::Sky)>,
     done: Option<(SkyKey, iced::widget::image::Handle)>,
     busy: bool,
 }
@@ -206,33 +204,31 @@ static SKY_JOB: std::sync::Mutex<SkyJob> = std::sync::Mutex::new(SkyJob { want: 
 /// The first is drawn at once. After that (the window resized or
 /// maximised) the last one is shown stretched while a helper thread draws
 /// the new one, so resizing does not stutter.
-fn still_handle(w: u32, h: u32) -> (iced::widget::image::Handle, bool) {
-    let p = style::pal();
-    let key = (w, h, p.id);
+fn still_handle(w: u32, h: u32, sky: &'static style::Sky) -> (iced::widget::image::Handle, bool) {
+    let key = (w, h, sky.id);
     STILL_SKY.with(|s| {
         let mut s = s.borrow_mut();
         let mut job = SKY_JOB.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(done) = job.done.take() {
-            *s = Some(done);
+            s.retain(|(k, _)| k.2 != done.0 .2);
+            s.push(done);
         }
-        match s.as_ref() {
-            Some((k, hd)) if *k == key => return (hd.clone(), true),
-            Some((_, hd)) => {
-                let hd = hd.clone();
-                if job.want.map(|(k, _)| k) != Some(key) {
-                    job.want = Some((key, p));
-                    if !job.busy {
-                        job.busy = true;
-                        std::thread::spawn(sky_worker);
-                    }
+        if let Some((_, hd)) = s.iter().find(|(k, _)| *k == key) {
+            return (hd.clone(), true);
+        }
+        if let Some((_, hd)) = s.iter().find(|(k, _)| k.2 == sky.id).or(s.first()) {
+            if job.want.as_ref().map(|(k, _)| *k) != Some(key) {
+                job.want = Some((key, sky));
+                if !job.busy {
+                    job.busy = true;
+                    std::thread::spawn(sky_worker);
                 }
-                return (hd, false);
             }
-            None => {}
+            return (hd.clone(), false);
         }
         drop(job);
-        let hd = iced::widget::image::Handle::from_rgba(w, h, still_sky(w, h, p));
-        *s = Some((key, hd.clone()));
+        let hd = iced::widget::image::Handle::from_rgba(w, h, still_sky(w, h, sky));
+        s.push((key, hd.clone()));
         (hd, true)
     })
 }
@@ -250,8 +246,8 @@ fn sky_worker() {
                 }
             }
         };
-        let ((w, h, id), p) = next;
-        let hd = iced::widget::image::Handle::from_rgba(w, h, still_sky(w, h, p));
+        let ((w, h, id), sky) = next;
+        let hd = iced::widget::image::Handle::from_rgba(w, h, still_sky(w, h, sky));
         let mut job = SKY_JOB.lock().unwrap_or_else(|e| e.into_inner());
         job.done = Some(((w, h, id), hd));
     }
@@ -265,10 +261,17 @@ fn sky_pending() -> bool {
 /// The Duskfall backdrop, to put behind a window's content (in a stack). It
 /// also paces the window's frames: drawings that move ask for their next one
 /// (`frame_in`), and it asks for it as the next frame begins.
-pub struct Backdrop;
+pub struct Backdrop {
+    sky: &'static style::Sky,
+}
 
 pub fn backdrop<'a, M: 'a>() -> Element<'a, M> {
-    Element::new(Backdrop)
+    Element::new(Backdrop { sky: &style::SKY })
+}
+
+/// The darker fade for the screen with the art (`art::on_art`).
+pub fn backdrop_art<'a, M: 'a>() -> Element<'a, M> {
+    Element::new(Backdrop { sky: &style::SKY_ART })
 }
 
 impl<M> Widget<M, iced::Theme, iced::Renderer> for Backdrop {
@@ -288,7 +291,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Backdrop {
             return;
         }
         r.draw_image(
-            iced::advanced::image::Image { handle: still_handle(w, h).0, filter_method: iced::advanced::image::FilterMethod::Linear, rotation: iced::Radians(0.0), opacity: 1.0, snap: true },
+            iced::advanced::image::Image { handle: still_handle(w, h, self.sky).0, filter_method: iced::advanced::image::FilterMethod::Linear, rotation: iced::Radians(0.0), opacity: 1.0, snap: true },
             b,
         );
     }
@@ -378,7 +381,7 @@ pub fn lined<'a, M: 'a>(content: impl Into<Element<'a, M>>, radius: f32) -> Elem
 
 /// The inset edges, kept between frames for each size.
 #[derive(Default)]
-struct Edges {
+pub struct Edges {
     cache: canvas::Cache,
     size: std::cell::Cell<Option<(u32, u32)>>,
 }
@@ -397,12 +400,19 @@ fn sheen(b: Rectangle) -> iced::Background {
     iced::Background::Gradient(g.into())
 }
 
-/// The inset edges as two strokes round the corners: light from the bottom
-/// left corner over the top to the top right, shade back round the bottom.
+/// The inset edges: light along the left, round the top left corner and
+/// along the top, shade along the right and the bottom. At the other two
+/// corners each fades out over half the turn, as the standard's inset
+/// shadows do, so neither line stops short.
 fn edges(f: &mut Frame, size: Size, radius: f32) {
+    use canvas::path::Arc;
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
     let (w, h) = (size.width, size.height);
     let r = radius.min(w / 2.0).min(h / 2.0);
     let i = 0.75;
+    let pen = |style, width| Stroke { style, width, ..Stroke::default() };
+    let arc = |center: Point, from: f32, to: f32| Path::new(|p| p.arc(Arc { center, radius: r - i, start_angle: from.into(), end_angle: to.into() }));
+    let at = |c: Point, a: f32| Point::new(c.x + (r - i) * a.cos(), c.y + (r - i) * a.sin());
     let lit = Path::new(|p| {
         p.move_to(Point::new(i, h - r));
         p.line_to(Point::new(i, r));
@@ -415,8 +425,50 @@ fn edges(f: &mut Frame, size: Size, radius: f32) {
         p.arc_to(Point::new(w - i, h - i), Point::new(w - r, h - i), r - i);
         p.line_to(Point::new(r, h - i));
     });
-    f.stroke(&lit, Stroke { style: canvas::Style::Solid(style::ice(0.125)), width: 1.2, line_cap: canvas::LineCap::Round, ..Stroke::default() });
-    f.stroke(&dark, Stroke { style: canvas::Style::Solid(style::shade(0.22)), width: 2.0, line_cap: canvas::LineCap::Round, ..Stroke::default() });
+    let (light, shade) = (style::ice(0.125), style::shade(0.22));
+    f.stroke(&lit, pen(canvas::Style::Solid(light), 1.2));
+    f.stroke(&dark, pen(canvas::Style::Solid(shade), 2.0));
+    // Each fading end: its corner, where the line meets it, and where it is gone.
+    let (top_right, bottom_left) = (Point::new(w - r, r), Point::new(r, h - r));
+    for (c, full, gone, color, width) in [
+        (top_right, -FRAC_PI_2, -FRAC_PI_4, light, 1.2),
+        (bottom_left, PI, PI - FRAC_PI_4, light, 1.2),
+        (top_right, 0.0, -FRAC_PI_4, shade, 2.0),
+        (bottom_left, FRAC_PI_2, PI - FRAC_PI_4, shade, 2.0),
+    ] {
+        let fade = canvas::gradient::Linear::new(at(c, full), at(c, gone)).add_stop(0.0, color).add_stop(1.0, style::alpha(color, 0.0));
+        f.stroke(&arc(c, full.min(gone), full.max(gone)), pen(canvas::Style::Gradient(fade.into()), width));
+    }
+}
+
+/// Under a raised surface: its upper light, then the contact shadow.
+fn raised_light(r: &mut iced::Renderer, b: Rectangle, radius: f32) {
+    if b.width > 4.0 && b.height > 4.0 {
+        shadow_only(r, b, radius, Shadow { color: style::ice(0.095), offset: Vector::new(-5.0, -6.0), blur_radius: 16.0 });
+        shadow_only(r, b, radius, Shadow { color: style::shade(0.38), offset: Vector::new(2.0, 4.0), blur_radius: 6.0 });
+    }
+}
+
+/// A whole raised surface under content that has no fill of its own.
+pub fn raised_under(r: &mut iced::Renderer, b: Rectangle, radius: f32) {
+    raised_light(r, b, radius);
+    r.fill_quad(renderer::Quad { bounds: b, border: Border { color: Color::TRANSPARENT, width: 0.0, radius: radius.into() }, shadow: style::SHADOW_CARD }, style::card_glass());
+}
+
+/// Over a raised surface's content: the sheen, as light falling on it from
+/// the top left, and the inset edges.
+pub fn raised_over(r: &mut iced::Renderer, b: Rectangle, radius: f32, st: &Edges) {
+    if b.width <= 12.0 || b.height <= 12.0 {
+        return;
+    }
+    r.fill_quad(renderer::Quad { bounds: b, border: Border { color: Color::TRANSPARENT, width: 0.0, radius: radius.into() }, shadow: Shadow::default() }, sheen(b));
+    let key = (b.width.round() as u32, b.height.round() as u32);
+    if st.size.get() != Some(key) {
+        st.cache.clear();
+        st.size.set(Some(key));
+    }
+    let g = st.cache.draw(r, b.size(), |f| edges(f, b.size(), radius));
+    r.with_translation(Vector::new(b.x, b.y), |r| r.draw_geometry(g));
 }
 
 impl<M> Widget<M, iced::Theme, iced::Renderer> for Lined<'_, M> {
@@ -453,27 +505,10 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Lined<'_, M> {
         self.content.as_widget().mouse_interaction(&tree.children[0], layout.children().next().unwrap(), cursor, vp, r)
     }
     fn draw(&self, tree: &Tree, r: &mut iced::Renderer, theme: &iced::Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle) {
-        use iced::advanced::Renderer as _;
         let b = layout.bounds();
-        let rad = self.radius;
-        if b.width > 4.0 && b.height > 4.0 {
-            // Upper light, then the contact shadow, under the surface.
-            shadow_only(r, b, rad, Shadow { color: style::ice(0.095), offset: Vector::new(-5.0, -6.0), blur_radius: 16.0 });
-            shadow_only(r, b, rad, Shadow { color: style::shade(0.38), offset: Vector::new(2.0, 4.0), blur_radius: 6.0 });
-        }
+        raised_light(r, b, self.radius);
         self.content.as_widget().draw(&tree.children[0], r, theme, style, layout.children().next().unwrap(), cursor, vp);
-        if b.width > 12.0 && b.height > 12.0 {
-            // The sheen over it, as light falling on it from the top left.
-            r.fill_quad(renderer::Quad { bounds: b, border: Border { color: Color::TRANSPARENT, width: 0.0, radius: rad.into() }, shadow: Shadow::default() }, sheen(b));
-            let st = tree.state.downcast_ref::<Edges>();
-            let key = (b.width.round() as u32, b.height.round() as u32);
-            if st.size.get() != Some(key) {
-                st.cache.clear();
-                st.size.set(Some(key));
-            }
-            let g = st.cache.draw(r, b.size(), |f| edges(f, b.size(), rad));
-            r.with_translation(Vector::new(b.x, b.y), |r| r.draw_geometry(g));
-        }
+        raised_over(r, b, self.radius, tree.state.downcast_ref::<Edges>());
     }
     fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'_>, r: &iced::Renderer, t: Vector) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
         self.content.as_widget_mut().overlay(&mut tree.children[0], layout.children().next().unwrap(), r, t)
@@ -632,17 +667,28 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Pop<'_, M> {
 
 // ---------------------------------------------------------------- the sliding highlight
 
-/// A list (a column) whose current item sits on a raised surface, which
-/// travels to a new choice in 480 ms on the Glide curve instead of jumping
-/// (the standard's desktop side bar). `current` is the index of the current
-/// item among the column's children; the items draw no highlight of their own.
+/// A list (a column, or a row with `across`) whose current item is marked by
+/// a short bar in the accent gradient, 3 by 20, at its left (under it in a
+/// row). The bar keeps its one length and slides to a new choice in 320 ms
+/// instead of jumping. `current` is the index of the current item among the
+/// list's children.
 pub struct Slider<'a, M> {
     content: Element<'a, M>,
     current: Option<usize>,
+    across: bool,
 }
 
-pub fn slider<'a, M: 'a>(content: impl Into<Element<'a, M>>, current: Option<usize>) -> Element<'a, M> {
-    Element::new(Slider { content: content.into(), current })
+pub fn slider<'a, M: 'a>(content: impl Into<Element<'a, M>>, current: Option<usize>, across: bool) -> Element<'a, M> {
+    Element::new(Slider { content: content.into(), current, across })
+}
+
+/// Where the bar sits for an item at `b`.
+fn marker(b: Rectangle, across: bool) -> Rectangle {
+    if across {
+        Rectangle { x: b.center_x() - 10.0, y: b.y + b.height - 3.0, width: 20.0, height: 3.0 }
+    } else {
+        Rectangle { x: b.x + 4.0, y: b.center_y() - 10.0, width: 3.0, height: 20.0 }
+    }
 }
 
 #[derive(Default)]
@@ -652,7 +698,12 @@ struct SlideState {
     start: Option<Instant>,
 }
 
-const SLIDE: f32 = 0.48;
+const SLIDE: f32 = 0.32;
+
+/// The marker's own curve, `cubic-bezier(.3,.7,.2,1)`.
+fn slide_ease(x: f32) -> f32 {
+    bezier(0.3, 0.7, 0.2, 1.0, x)
+}
 
 fn lerp_rect(a: Rectangle, b: Rectangle, k: f32) -> Rectangle {
     Rectangle { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, width: a.width + (b.width - a.width) * k, height: a.height + (b.height - a.height) * k }
@@ -662,7 +713,7 @@ impl SlideState {
     fn at(&self, now: Instant) -> Option<Rectangle> {
         let to = self.to?;
         match (self.from, self.start) {
-            (Some(from), Some(s)) => Some(lerp_rect(from, to, float(now.saturating_duration_since(s).as_secs_f32() / SLIDE))),
+            (Some(from), Some(s)) => Some(lerp_rect(from, to, slide_ease(now.saturating_duration_since(s).as_secs_f32() / SLIDE))),
             _ => Some(to),
         }
     }
@@ -695,12 +746,12 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Slider<'_, M> {
     fn on_event(&mut self, tree: &mut Tree, event: Event, layout: Layout<'_>, cursor: mouse::Cursor, r: &iced::Renderer, cb: &mut dyn Clipboard, shell: &mut Shell<'_, M>, vp: &Rectangle) -> event::Status {
         if let Event::Window(window::Event::RedrawRequested(now)) = event {
             let inner = layout.children().next().unwrap();
-            let target = self.current.and_then(|i| inner.children().nth(i)).map(|l| l.bounds());
+            let target = self.current.and_then(|i| inner.children().nth(i)).map(|l| marker(l.bounds(), self.across));
             let st = tree.state.downcast_mut::<SlideState>();
             if target != st.to {
                 let was = st.at(now);
                 // A new place (not the window resizing, which moves both).
-                let moved = matches!((was, target), (Some(a), Some(b)) if (a.x - b.x).abs() < 1.0 && (a.width - b.width).abs() < 1.0 && (a.y - b.y).abs() > 1.0);
+                let moved = matches!((was, target), (Some(a), Some(b)) if if self.across { (a.y - b.y).abs() < 1.0 } else { (a.x - b.x).abs() < 1.0 });
                 st.from = if moved && !still() { was } else { None };
                 st.start = st.from.map(|_| now);
                 st.to = target;
@@ -722,18 +773,13 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Slider<'_, M> {
     fn draw(&self, tree: &Tree, r: &mut iced::Renderer, theme: &iced::Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle) {
         let inner = layout.children().next().unwrap();
         let st = tree.state.downcast_ref::<SlideState>();
-        // Before the first frame has placed it, the highlight is where the
-        // current item is.
-        let at = st.at(Instant::now()).or_else(|| self.current.and_then(|i| inner.children().nth(i)).map(|l| l.bounds()));
-        if let Some(b) = at {
-            // The raised surface: upper light, cast shadow, the fill.
-            shadow_only(r, b, style::R_S, Shadow { color: style::ice(0.07), offset: Vector::new(-4.0, -5.0), blur_radius: 12.0 });
-            r.fill_quad(
-                renderer::Quad { bounds: b, border: Border { color: style::ice(0.06), width: 1.0, radius: style::R_S.into() }, shadow: Shadow { color: style::shade(0.75), offset: Vector::new(6.0, 9.0), blur_radius: 16.0 } },
-                style::CARD,
-            );
-        }
         self.content.as_widget().draw(&tree.children[0], r, theme, style, inner, cursor, vp);
+        // Before the first frame has placed it, the bar is by the current item.
+        let at = st.at(Instant::now()).or_else(|| self.current.and_then(|i| inner.children().nth(i)).map(|l| marker(l.bounds(), self.across)));
+        if let Some(b) = at {
+            let fill = if self.across { style::aurora_plain() } else { style::aurora_down() };
+            r.fill_quad(renderer::Quad { bounds: b, border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 3.0.into() }, shadow: Shadow::default() }, fill);
+        }
     }
     fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'_>, r: &iced::Renderer, t: Vector) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
         self.content.as_widget_mut().overlay(&mut tree.children[0], layout.children().next().unwrap(), r, t)
@@ -886,7 +932,7 @@ mod tests {
     #[test]
     fn every_row_of_the_backdrop_is_drawn_whatever_the_size() {
         for (w, h) in [(101, 37), (3, 2), (640, 1)] {
-            let buf = still_sky(w, h, &style::DUSKFALL);
+            let buf = still_sky(w, h, &style::SKY);
             assert!(buf.chunks(4).all(|p| p[3] == 255), "{w}x{h}");
         }
     }
@@ -894,7 +940,7 @@ mod tests {
     #[test]
     fn the_backdrop_is_the_dusk_fade_and_nothing_else() {
         let (w, h) = (64, 400);
-        let buf = still_sky(w, h, &style::DUSKFALL);
+        let buf = still_sky(w, h, &style::SKY);
         let at = |y: u32| {
             let row = &buf[(y * w * 4) as usize..((y + 1) * w * 4) as usize];
             let n = w as f32;
@@ -914,13 +960,13 @@ mod tests {
 
     #[test]
     fn a_new_window_size_is_drawn_away_from_the_window() {
-        let (first, exact) = still_handle(64, 48);
+        let (first, exact) = still_handle(64, 48, &style::SKY);
         assert!(exact);
-        let (shown, exact) = still_handle(80, 60);
+        let (shown, exact) = still_handle(80, 60, &style::SKY);
         assert!(!exact && shown == first, "the old backdrop is shown, stretched, meanwhile");
         let t = Instant::now();
         loop {
-            let (now, exact) = still_handle(80, 60);
+            let (now, exact) = still_handle(80, 60, &style::SKY);
             if exact {
                 assert!(now != first);
                 break;
@@ -928,6 +974,19 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(5), "the new backdrop never came");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn the_marker_keeps_one_length() {
+        let item = |y: f32, w: f32| Rectangle { x: 8.0, y, width: w, height: 42.0 };
+        let (a, b) = (marker(item(0.0, 200.0), false), marker(item(80.0, 200.0), false));
+        for k in [0.0, 0.3, 1.0] {
+            let m = lerp_rect(a, b, slide_ease(k));
+            assert_eq!((m.width, m.height), (3.0, 20.0));
+        }
+        let (a, b) = (marker(item(0.0, 90.0), true), marker(item(0.0, 160.0), true));
+        assert_eq!((a.width, b.width), (20.0, 20.0), "whatever the item's width");
+        assert!(slide_ease(0.5) > 0.5 && (slide_ease(1.0) - 1.0).abs() < 1e-3);
     }
 
     #[test]

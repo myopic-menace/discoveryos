@@ -212,7 +212,7 @@ impl App {
             ]
             .spacing(14)
             .align_y(Alignment::Center);
-            let mut b = button(head).padding([13, 16]).width(Length::Fill).style(style::row_card(on));
+            let mut b = button(head).padding([14, 20]).width(Length::Fill).style(style::row_card(on));
             if possible {
                 b = b.on_press(Msg::Mode(mode));
             }
@@ -253,7 +253,7 @@ impl App {
     }
 
     pub(super) fn drive_step(&self) -> Element<'_, Msg> {
-        let mut list = Column::new().spacing(10);
+        let mut list = Column::new().spacing(20);
         for (i, d) in self.drives.iter().enumerate() {
             let selected = self.drive == Some(i);
             let mut line = Row::new().spacing(14).align_y(Alignment::Center).push(
@@ -263,7 +263,7 @@ impl App {
                 let (label, st) = self.drive_chip(selected);
                 line = line.push(container(text(label).font(BOLD).size(13)).padding([4, 11]).style(st));
             }
-            let mut b = button(line).padding([14, 16]).width(Length::Fill).style(style::row_card(selected));
+            let mut b = button(line).padding([14, 20]).width(Length::Fill).style(style::row_card(selected));
             if d.usable {
                 b = b.on_press(Msg::Drive(i));
             }
@@ -298,7 +298,7 @@ impl App {
             button(text(if self.more { "Hide more options" } else { "More options" }).size(14.5)).padding(0).style(style::link).on_press(Msg::More),
         );
         if self.more {
-            col = col.push(crate::fx::lined(container(self.more_options()).padding(16).width(Length::Fill).style(style::card), style::R_S));
+            col = col.push(crate::fx::lined(container(self.more_options()).padding(20).width(Length::Fill).style(style::card), style::R_S));
         }
         if self.strict_drive {
             if let Some(p) = self.drive_problem() {
@@ -388,7 +388,7 @@ impl App {
     }
 
     fn more_options(&self) -> Element<'_, Msg> {
-        let chip = |label: &'static str, on: bool, msg: Msg| button(text(label).size(14.5)).padding([8, 14]).style(style::pick(on)).on_press(msg);
+        let chip = |label: &'static str, on: bool, msg: Msg| button(text(label).font(style::pick_font(on)).size(14.5)).padding([8, 14]).style(style::pick(on)).on_press(msg);
         let mut col = Column::new().spacing(14);
         let others = self.more_choices();
         if !others.is_empty() {

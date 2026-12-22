@@ -1,4 +1,4 @@
-//! The desktop's look: Duskfall (5.120), after Moonglass (5.115), Skyglass
+//! The desktop's look: Duskfall (5.120, 2.0 since 5.121), after Moonglass (5.115), Skyglass
 //! (5.114), Northlight (5.101 to 5.113) and Frostline (5.96 to 5.100).
 //!
 //! Duskfall has one palette and no theme picker; its files are in
@@ -394,6 +394,30 @@ pub fn duskfall_once(home: &Path, share: &Path, moonglass: &Path) -> bool {
     true
 }
 
+/// Duskfall 1.1's dock, as 5.120 shipped it (its files are not kept: 2.0
+/// replaces it), in the order of `PANEL_KEYS`.
+const DOCK_1_1: [&str; 6] = ["true", "14", "Some(14)", "0.0", "0.7", "false"];
+
+/// Once per account, after the upgrade to 5.121: an account that has Duskfall
+/// 1.1 as 5.120 shipped it (its colours and corners untouched) gets 2.0's
+/// corners (`share`), and the dock its corners and outline while it is still
+/// 1.1's. Returns true when anything changed.
+pub fn duskfall_2_once(home: &Path, share: &Path) -> bool {
+    let (b, sb) = (cosmic(home).join(THEME_DIRS[1]), share.join(THEME_DIRS[1]));
+    let same = ["accent", "window_hint", "bg_color", "primary_container_bg"].iter().all(|k| {
+        let ours = read(&sb.join(k));
+        !ours.is_empty() && read(&b.join(k)) == ours
+    });
+    let corners = read(&b.join("corner_radii"));
+    let has = |k: &str, r: &str| corners.contains(&format!("{k}: ({r}, {r}, {r}, {r})"));
+    if !same || !has("radius_xs", "7.0") || !has("radius_s", "12.0") || !has("radius_m", "14.0") || !has("radius_l", "22.0") {
+        return false;
+    }
+    let p = cosmic(home).join(PANEL_DIR);
+    let dock = PANEL_KEYS.iter().zip(DOCK_1_1).all(|(k, v)| read(&p.join(k)).trim() == v);
+    apply(home, share, dock).is_ok()
+}
+
 /// Gives the account Duskfall (`duskfall`) or one of Moonglass's palettes:
 /// theme, terminal and GTK colours. The panel comes too while it is still as
 /// a look shipped it; one the person changed stays as it is. A font, icons or
@@ -557,15 +581,16 @@ mod tests {
         assert!(css.contains("--accent-bg-color: #B4C0FF;") && css.contains("--window-bg-color: #04091A;"));
         assert!(read(&share.join("config").join(TERM_SCHEMES)).contains("name: \"Duskfall\""));
         assert_eq!(read(&share.join("config").join(TERM_PICK)).trim(), "\"Duskfall\"");
-        // Duskfall: Jost, 14 corners on cards and 12 on buttons, the accent
+        // Duskfall 2.0: Jost, 22 corners on cards and 12 on buttons, the accent
         // periwinkle, the lilac edge on the focused window, a floating dock
-        // with 14 corners 14 above the edge.
+        // with 22 corners and an outline, 14 above the edge.
         let b = share.join(THEME_DIRS[1]);
         assert!(read(&b.join("font")).contains("\"Jost\""));
-        assert!(read(&b.join("corner_radii")).contains("radius_s: (12.0") && read(&b.join("corner_radii")).contains("radius_m: (14.0"));
+        assert!(read(&b.join("corner_radii")).contains("radius_s: (12.0") && read(&b.join("corner_radii")).contains("radius_m: (22.0"));
         assert!(read(&b.join("accent")).contains("#B4C0FF") && read(&b.join("window_hint")).contains("#E4C0F4"));
         assert!(read(&b.join("primary_container_bg")).contains(DUSKFALL_BOX));
-        assert_eq!(read(&share.join(PANEL_DIR).join("border_radius_override")), "Some(14)");
+        assert_eq!(read(&share.join(PANEL_DIR).join("border_radius_override")), "Some(22)");
+        assert_eq!(read(&share.join(PANEL_DIR).join("border_width")), "1.0");
         assert_eq!(read(&share.join(PANEL_DIR).join("margin")), "14");
         assert!(share.join(THEME_DIRS[0]).join("accent_button").exists());
         // Moonglass's files stay as 5.115 shipped them, for 'discovery look
@@ -883,7 +908,7 @@ mod tests {
             let b = c.join(THEME_DIRS[1]);
             assert!(read(&b.join("font")).contains("Jost"), "{id}");
             assert!(read(&b.join("window_hint")).contains("#E4C0F4"), "{id}");
-            assert_eq!(read(&c.join(PANEL_DIR).join("border_radius_override")), "Some(14)", "{id}");
+            assert_eq!(read(&c.join(PANEL_DIR).join("border_radius_override")), "Some(22)", "{id}");
             assert_eq!(read(&home.join(".config").join(TERM_PICK)).trim(), "\"Duskfall\"", "{id}");
             assert!(read(&home.join(".config/gtk-4.0/gtk.css")).contains("Duskfall"), "{id}");
             assert_eq!(read(&c.join("com.system76.CosmicTheme.Dark/v2/icon_theme")), "\"Discovery-Nebula\"");
@@ -900,6 +925,45 @@ mod tests {
             assert!(restore_apps(&home, &share));
             assert!(!home.join(".config/gtk-4.0/gtk.css").exists());
             let _ = std::fs::remove_dir_all(home);
+        }
+    }
+
+    #[test]
+    fn a_duskfall_1_1_account_gets_the_new_corners_once_and_own_changes_stay() {
+        let Some(share) = shipped() else { return };
+        let old = |tag: &str| {
+            let home = scratch(tag);
+            apply(&home, &share, true).unwrap();
+            let c = home.join(".config/cosmic");
+            for d in THEME_DIRS {
+                let f = c.join(d).join("corner_radii");
+                let t = read(&f).replace("radius_m: (22.0, 22.0, 22.0, 22.0)", "radius_m: (14.0, 14.0, 14.0, 14.0)");
+                assert!(t.contains("radius_m: (14.0"), "{d}");
+                w(f, &t);
+            }
+            for (k, v) in PANEL_KEYS.iter().zip(DOCK_1_1) {
+                w(c.join(PANEL_DIR).join(k), v);
+            }
+            (home, c)
+        };
+        let (home, c) = old("d2");
+        assert!(duskfall_2_once(&home, &share));
+        for d in THEME_DIRS {
+            assert_eq!(read(&c.join(d).join("corner_radii")), read(&share.join(d).join("corner_radii")));
+        }
+        assert_eq!(read(&c.join(PANEL_DIR).join("border_radius_override")), "Some(22)");
+        assert!(!duskfall_2_once(&home, &share), "only once");
+        // A dock the person changed stays; the corners still move.
+        let (home2, c2) = old("d2-dock");
+        w(c2.join(PANEL_DIR).join("margin"), "4");
+        assert!(duskfall_2_once(&home2, &share));
+        assert_eq!(read(&c2.join(PANEL_DIR).join("border_radius_override")), "Some(14)");
+        // Colours or corners the person changed stay.
+        let (home3, c3) = old("d2-own");
+        w(c3.join(THEME_DIRS[1]).join("accent"), "Some(\"#FF8800FF\")");
+        assert!(!duskfall_2_once(&home3, &share));
+        for d in [home, home2, home3] {
+            let _ = std::fs::remove_dir_all(d);
         }
     }
 

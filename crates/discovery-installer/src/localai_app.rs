@@ -2594,13 +2594,13 @@ impl App {
         r = r.push(text(if ch.title.is_empty() { "Chat".to_string() } else { ch.title.clone() }).size(14).color(if on { TEXT } else { TEXT2 }).wrapping(text::Wrapping::None));
         let show_more = on || menu.is_some() || self.narrow() || self.hover_chat.as_deref() == Some(ch.id.as_str());
         let more: Element<Msg> = if show_more {
-            button(ic(Icon::More, 16.0, if menu.is_some() { TEXT } else { MUTED })).padding([6, 6]).style(move |_: &Theme, s| button::Style { background: Some(if menu.is_some() || matches!(s, button::Status::Hovered) { RAISED.into() } else { Color::TRANSPARENT.into() }), text_color: TEXT, border: border::rounded(8), shadow: Shadow::default() }).on_press(Msg::ChatMenu(Some(ch.id.clone()))).into()
+            button(ic(Icon::More, 16.0, if menu.is_some() { TEXT } else { MUTED })).padding([6, 6]).style(move |_: &Theme, s| button::Style { background: Some(if menu.is_some() || matches!(s, button::Status::Hovered) { RAISED.into() } else { Color::TRANSPARENT.into() }), text_color: TEXT, border: border::rounded(999), shadow: Shadow::default() }).on_press(Msg::ChatMenu(Some(ch.id.clone()))).into()
         } else {
             Space::new(28, 28).into()
         };
         let hovered = self.hover_chat.as_deref() == Some(ch.id.as_str());
         let line = container(row![button(r).width(Length::Fill).padding([9, 10]).style(bare).on_press(Msg::OpenChat(ch.id.clone())), more].spacing(0).align_y(Alignment::Center).padding(Padding { top: 0.0, bottom: 0.0, left: 0.0, right: 4.0 }))
-            .style(move |_: &Theme| container::Style { background: Some(if on || menu.is_some() { CARD.into() } else if hovered { alpha(CARD, 0.7).into() } else { Color::TRANSPARENT.into() }), border: border::rounded(10), ..Default::default() });
+            .style(move |_: &Theme| container::Style { background: Some(if on || menu.is_some() { CARD.into() } else if hovered { alpha(CARD, 0.7).into() } else { Color::TRANSPARENT.into() }), border: border::rounded(style::R_BTN), ..Default::default() });
         let line = mouse_area(line).on_enter(Msg::HoverChat(Some(ch.id.clone()))).on_exit(Msg::HoverChat(None));
         let Some(part) = menu else { return line.into() };
         let item = |i: Icon, t: &str, color: Color, m: Msg| -> Element<'a, Msg> { button(row![ic(i, 15.0, color), text(t.to_string()).size(14).color(color)].spacing(10).align_y(Alignment::Center)).width(Length::Fill).padding([8, 10]).style(side_style(false)).on_press(m).into() };
@@ -2720,7 +2720,7 @@ impl App {
             button(row![container(check).padding(Padding { top: 3.0, ..Padding::ZERO }), column![name, text(what).size(12.5).color(MUTED)].spacing(2).width(Length::Fill)].spacing(10))
                 .width(Length::Fill)
                 .padding([8, 10])
-                .style(move |_: &Theme, s| button::Style { background: Some(if sel { alpha(soft(), 0.08).into() } else if matches!(s, button::Status::Hovered) { CARD.into() } else { Color::TRANSPARENT.into() }), text_color: TEXT, border: border::rounded(10), shadow: Shadow::default() })
+                .style(move |_: &Theme, s| button::Style { background: Some(if sel { alpha(soft(), 0.08).into() } else if matches!(s, button::Status::Hovered) { CARD.into() } else { Color::TRANSPARENT.into() }), text_color: TEXT, border: border::rounded(style::R_BTN), shadow: Shadow::default() })
                 .on_press(m)
                 .into()
         };
@@ -3049,7 +3049,7 @@ impl App {
         container(col).padding([12, 14]).max_width(540).style(|_: &Theme| container::Style { background: Some(style::card_glass()), border: border::rounded(style::R_S), shadow: style::SHADOW_CARD, ..Default::default() }).into()
     }
 
-    /// Voice mode: a ring that breathes with the sound, what it is doing, and End.
+    /// Voice mode: a disc that grows with the sound (no glow, Duskfall 2.0), what it is doing, and End.
     fn voice_panel(&self) -> Element<'_, Msg> {
         let phase = self.voice.as_ref().map(|v| v.phase).unwrap_or(Phase::Listening);
         let (words, color) = match phase {
@@ -3060,7 +3060,7 @@ impl App {
         };
         let grow = if phase == Phase::Listening { self.level } else { 0.25 };
         let size = 46.0 + 30.0 * grow.clamp(0.0, 1.0);
-        let orb = container(container(ic(Icon::Waves, 22.0, VOID)).width(size).height(size).center_x(size).center_y(size).style(move |_: &Theme| container::Style { background: Some(color.into()), border: border::rounded(999), shadow: Shadow { color: alpha(color, 0.5), offset: iced::Vector::new(0.0, 0.0), blur_radius: 10.0 + 30.0 * grow }, ..Default::default() }))
+        let orb = container(container(ic(Icon::Waves, 22.0, VOID)).width(size).height(size).center_x(size).center_y(size).style(move |_: &Theme| container::Style { background: Some(color.into()), border: border::rounded(999), ..Default::default() }))
             .width(84)
             .height(84)
             .center_x(84)
@@ -3112,7 +3112,7 @@ impl App {
         for t in &b.timers {
             c = c.push(text(format!("Timer running: {t}")).size(13.5).color(MUTED));
         }
-        Some(container(c).padding([14, 16]).max_width(560).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: alpha(AMBER, 0.35), width: 1.0, radius: style::R_S.into() }, ..Default::default() }).into())
+        Some(container(c).padding([14, 20]).max_width(560).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: alpha(AMBER, 0.35), width: 1.0, radius: style::R_S.into() }, ..Default::default() }).into())
     }
 
     fn composer(&self) -> Element<'_, Msg> {
@@ -3233,7 +3233,7 @@ impl App {
         let body: Element<Msg> = if self.narrow() {
             let mut pills = Row::new().spacing(6);
             for (t, name, i) in TABS {
-                pills = pills.push(button(row![ic(i, 15.0, if self.tab == t { VOID } else { TEXT2 }), text(name).size(13.5)].spacing(6).align_y(Alignment::Center)).padding([7, 12]).style(style::pick(self.tab == t)).on_press(Msg::SettingsTab(t)));
+                pills = pills.push(button(row![ic(i, 15.0, if self.tab == t { VOID } else { TEXT2 }), text(name).font(style::pick_font(self.tab == t)).size(13.5)].spacing(6).align_y(Alignment::Center)).padding([7, 12]).style(style::pick(self.tab == t)).on_press(Msg::SettingsTab(t)));
             }
             column![container(pills.wrap()).padding([0, 16]), content].spacing(8).into()
         } else {
@@ -3248,7 +3248,7 @@ impl App {
     }
 
     fn settings_part(&self) -> Element<'_, Msg> {
-        let mut c = Column::new().spacing(14);
+        let mut c = Column::new().spacing(20);
         let title = TABS.iter().find(|(t, _, _)| *t == self.tab).map(|x| x.1).unwrap_or("Settings");
         if self.tool_page.is_none() {
             c = c.push(style::aurora_title(title, 22.0));
@@ -3273,7 +3273,7 @@ impl App {
                 .padding([12, 0])
                 .into()]));
                 c = c.push(card(vec![srow("Morning brief", "The day, the weather and what finished overnight, the first time you open Local AI each day. Your town is set in Tools \u{203a} Weather.", Some(toggler(self.prefs.morning_brief).on_toggle(Msg::PrefBrief).style(style::switch).into()))]));
-                let size = |z: f32, l: &'static str| -> Element<'_, Msg> { button(text(l).size(13.5)).padding([6, 10]).style(style::pick((self.prefs.text_scale - z).abs() < 0.05)).on_press(Msg::TextSize(z)).into() };
+                let size = |z: f32, l: &'static str| -> Element<'_, Msg> { button(text(l).font(style::pick_font((self.prefs.text_scale - z).abs() < 0.05)).size(13.5)).padding([6, 10]).style(style::pick((self.prefs.text_scale - z).abs() < 0.05)).on_press(Msg::TextSize(z)).into() };
                 c = c.push(card(vec![srow("Text size", "Ctrl + and Ctrl \u{2212} change it too", Some(row![size(0.9, "Smaller"), size(1.0, "Normal"), size(1.2, "Bigger"), size(1.4, "Biggest")].spacing(4).wrap().into()))]));
                 c = c.push(card(vec![column![
                     text("Keyboard shortcuts").size(15),
@@ -3337,7 +3337,7 @@ impl App {
             },
             Tab::Models => c = c.push(self.models_part()),
             Tab::Data => {
-                let keep = |d: u32, l: &'static str| -> Element<'_, Msg> { button(text(l).size(13.5)).padding([6, 10]).style(style::pick(self.prefs.keep_days == d)).on_press(Msg::PrefKeep(d)).into() };
+                let keep = |d: u32, l: &'static str| -> Element<'_, Msg> { button(text(l).font(style::pick_font(self.prefs.keep_days == d)).size(13.5)).padding([6, 10]).style(style::pick(self.prefs.keep_days == d)).on_press(Msg::PrefKeep(d)).into() };
                 c = c.push(card(vec![
                     srow("Offline only", "Nothing in Local AI uses the internet: no web search, weather or Claude models", Some(toggler(self.prefs.offline).on_toggle(Msg::PrefOffline).style(style::switch).into())),
                     srow("Delete chats after", "Pinned chats and chats in projects are kept", Some(row![keep(30, "30 days"), keep(365, "1 year"), keep(0, "Never")].spacing(4).into())),
@@ -3355,7 +3355,7 @@ impl App {
     /// with filters and one box to search it or type any name from ollama.com.
     fn models_part(&self) -> Element<'_, Msg> {
         let room = self.room;
-        let mut c = Column::new().spacing(14);
+        let mut c = Column::new().spacing(20);
         c = c.push(sub(&format!("Bigger models are cleverer and slower. This computer runs models up to about {} at full speed.", gb(room))));
         let mut here: Vec<Element<Msg>> = Vec::new();
         for m in self.models.iter().filter(|m| !m.online) {
@@ -3382,7 +3382,7 @@ impl App {
         .align_y(Alignment::Center));
         let mut chips = Row::new().spacing(6);
         for (k, name) in KINDS {
-            chips = chips.push(button(text(name).size(13)).padding([5, 11]).style(style::pick(self.model_filter == k)).on_press(Msg::ModelFilter(k)));
+            chips = chips.push(button(text(name).font(style::pick_font(self.model_filter == k)).size(13)).padding([5, 11]).style(style::pick(self.model_filter == k)).on_press(Msg::ModelFilter(k)));
         }
         box_ = box_.push(chips.wrap());
         let have: HashSet<&str> = self.models.iter().map(|m| m.id.as_str()).collect();
@@ -3452,7 +3452,7 @@ impl App {
 
     /// Settings › Tools: each tool with its switch, and a page of its own.
     fn tools_part(&self) -> Element<'_, Msg> {
-        let mut c = Column::new().spacing(14);
+        let mut c = Column::new().spacing(20);
         c = c.push(sub("Local AI offers each question only the tools it needs, so the rest cost nothing. Click a tool for its own choices; a chat's Tools button switches them for just that chat."));
         let mut rows: Vec<Element<Msg>> = Vec::new();
         for (k, name, _) in discovery_core::localai_tools::SWITCHES {
@@ -3487,11 +3487,11 @@ impl App {
     /// One tool's own page in Settings › Tools.
     fn tool_page_view(&self, k: &'static str) -> Element<'_, Msg> {
         let (_, name, what) = discovery_core::localai_tools::SWITCHES.iter().copied().find(|x| x.0 == k).unwrap_or(("", "Tool", ""));
-        let mut c = Column::new().spacing(14);
+        let mut c = Column::new().spacing(20);
         c = c.push(button(row![text("\u{2039}").size(20).color(soft()), text("Tools").size(14.5).color(soft())].spacing(6).align_y(Alignment::Center)).padding([4, 0]).style(bare).on_press(Msg::ToolPage(None)));
         let tile_ = container(ic(tool_icon(k), 22.0, soft())).width(48).height(48).center_x(48).center_y(48).style(tile(RAISED, 12.0));
         c = c.push(row![tile_, column![style::aurora_title(name, 22.0), text(what).size(13.5).color(MUTED)].spacing(2).width(Length::Fill), toggler(self.prefs.tool_on(k)).on_toggle(move |v| Msg::PrefTool(k, v)).style(style::switch)].spacing(14).align_y(Alignment::Center));
-        let seg = |on: bool, t: String, m: Msg| -> Element<'_, Msg> { button(text(t).size(13.5)).padding([6, 11]).style(style::pick(on)).on_press(m).into() };
+        let seg = |on: bool, t: String, m: Msg| -> Element<'_, Msg> { button(text(t).font(style::pick_font(on)).size(13.5)).padding([6, 11]).style(style::pick(on)).on_press(m).into() };
         let p = &self.prefs;
         match k {
             "search" => {
@@ -3613,7 +3613,7 @@ impl App {
     /// Settings › Pictures: the picture models, a box to search them or
     /// Hugging Face, or to paste a link to one.
     fn pictures_part(&self) -> Element<'_, Msg> {
-        let mut c = Column::new().spacing(14);
+        let mut c = Column::new().spacing(20);
         if !addons::pictures_fit() && !addons::ready(&self.home, "pictures") && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
             c = c.push(card(vec![srow("Not on this computer", "Making pictures needs a graphics chip and at least 16 GB of memory, so it isn't offered here.", None)]));
             return c.into();
@@ -3901,7 +3901,7 @@ fn card<'a>(rows: Vec<Element<'a, Msg>>) -> Element<'a, Msg> {
             c = c.push(container(Space::new(Length::Fill, 1)).style(|_: &Theme| container::Style { background: Some(FAINT.into()), ..Default::default() }));
         }
     }
-    crate::fx::lined(container(c).padding([2, 16]).width(Length::Fill).style(style::card), style::R_S)
+    crate::fx::lined(container(c).padding([2, 20]).width(Length::Fill).style(style::card), style::R_S)
 }
 
 /// One row in a settings card: what it is on the left, its control on the right.
@@ -3937,7 +3937,7 @@ fn icon_btn<'a>(i: Icon, m: Msg, on: bool) -> Element<'a, Msg> {
         .style(move |_: &Theme, s| button::Style {
             background: Some(if on { soft().into() } else if matches!(s, button::Status::Hovered | button::Status::Pressed) { FAINT.into() } else { Color::TRANSPARENT.into() }),
             text_color: TEXT,
-            border: border::rounded(10),
+            border: border::rounded(999),
             shadow: Shadow::default(),
         })
         .on_press(m)
@@ -3948,7 +3948,7 @@ fn icon_btn<'a>(i: Icon, m: Msg, on: bool) -> Element<'a, Msg> {
 fn thumb<'a>(i: Icon, on: bool, m: Msg) -> Element<'a, Msg> {
     button(ic(i, 15.0, if on { soft() } else { alpha(MUTED, 0.8) }))
         .padding([5, 7])
-        .style(|_: &Theme, s| button::Style { background: Some(if matches!(s, button::Status::Hovered) { FAINT.into() } else { Color::TRANSPARENT.into() }), text_color: TEXT, border: border::rounded(8), shadow: Shadow::default() })
+        .style(|_: &Theme, s| button::Style { background: Some(if matches!(s, button::Status::Hovered) { FAINT.into() } else { Color::TRANSPARENT.into() }), text_color: TEXT, border: border::rounded(999), shadow: Shadow::default() })
         .on_press(m)
         .into()
 }
@@ -3963,7 +3963,7 @@ fn tiny_btn<'a>(t: &str, m: Option<Msg>) -> Element<'a, Msg> {
         .style(|_: &Theme, s| button::Style {
             background: Some(if matches!(s, button::Status::Hovered) { FAINT.into() } else { Color::TRANSPARENT.into() }),
             text_color: if matches!(s, button::Status::Disabled) { alpha(MUTED, 0.5) } else { MUTED },
-            border: border::rounded(8),
+            border: border::rounded(style::R_BTN),
             shadow: Shadow::default(),
         })
         .on_press_maybe(m)
@@ -3990,7 +3990,7 @@ fn round_primary(_: &Theme, s: button::Status) -> button::Style {
             _ => style::aurora_plain(),
         }),
         text_color: VOID,
-        border: border::rounded(12),
+        border: border::rounded(999),
         shadow: Shadow::default(),
     }
 }
@@ -4000,7 +4000,7 @@ fn pop_btn(open: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| button::Style {
         background: Some(if open { RAISED.into() } else if matches!(s, button::Status::Hovered | button::Status::Pressed) { FAINT.into() } else { Color::TRANSPARENT.into() }),
         text_color: TEXT,
-        border: border::rounded(12),
+        border: border::rounded(style::R_BTN),
         shadow: Shadow::default(),
     }
 }
