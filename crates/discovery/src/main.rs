@@ -3322,6 +3322,10 @@ fn news_notice(i: &discovery_core::news::Item) -> (String, String) {
 
 /// Runs in the desktop session: tells the person about app set-up and updates.
 fn notify(l: &Layout) -> Result<u8> {
+    // Local AI's timers go on after a restart (5.135).
+    if let Ok(home) = home_dir() {
+        discovery_core::localai_extras::wake_timers(&home);
+    }
     // Android apps stay out of the app list unless picked (5.28).
     if util::have("waydroid") {
         if let Ok(home) = home_dir() {

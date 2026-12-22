@@ -561,23 +561,40 @@ pub fn mmss(secs: i64) -> String {
 }
 
 /// Start a timer. It rings with a notice even if Local AI is closed.
+/// Have the desktop ring this timer at its time by the clock, to the second
+/// (5.135: it could ring up to a minute late before, and a timer running
+/// while the computer slept lost that time).
+fn ring_at(t: &Timer) -> util::Result<bool> {
+    // notify-send, then a sound if the desktop has one.
+    let script = "notify-send -a 'Local AI' -u critical -i org.discoveryos.LocalAI -- 'Time is up' \"$1\"; for s in /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga /usr/share/sounds/freedesktop/stereo/complete.oga; do [ -f \"$s\" ] && exec pw-play \"$s\"; done";
+    let status = Command::new("systemd-run")
+        .args(["--user", "--quiet", "--collect", &format!("--unit=discovery-ai-{}", t.id), &format!("--on-calendar=@{}", t.ends), "--timer-property=AccuracySec=200ms", "--description=Local AI timer", "/bin/sh", "-c", script, "timer", &t.label])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    Ok(status.success())
+}
+
+/// Timers still running when the computer was restarted (or the person signed
+/// out) are only a note in a file afterwards: set them again (5.135).
+pub fn wake_timers(home: &Path) {
+    let now = util::now_unix();
+    for t in timers(home).iter().filter(|t| t.id != "stopwatch" && t.ends > now + 1) {
+        let set = util::run(&["timeout", "5", "systemctl", "--user", "is-active", &format!("discovery-ai-{}.timer", t.id)]).map(|o| o.code == 0).unwrap_or(true);
+        if !set {
+            let _ = ring_at(t);
+        }
+    }
+}
+
 pub fn set_timer(home: &Path, secs: i64, label: &str) -> util::Result<Timer> {
     let id = localai::new_id("t");
     let label = if label.trim().is_empty() { format!("{} timer", mmss(secs)) } else { label.trim().to_string() };
     let t = Timer { id: id.clone(), label: label.clone(), ends: util::now_unix() + secs, ..Default::default() };
     let mut all = timers(home);
     all.push(t.clone());
-    if !cfg!(test) {
-        // notify-send, then a sound if the desktop has one.
-        let script = "notify-send -a 'Local AI' -u critical -i org.discoveryos.LocalAI 'Time is up' \"$1\"; for s in /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga /usr/share/sounds/freedesktop/stereo/complete.oga; do [ -f \"$s\" ] && exec pw-play \"$s\"; done";
-        let status = Command::new("systemd-run")
-            .args(["--user", "--quiet", "--collect", &format!("--unit=discovery-ai-{id}"), &format!("--on-active={secs}s"), "--description=Local AI timer", "/bin/sh", "-c", script, "timer", &label])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        if !status.success() {
-            crate::bail!("The timer couldn't be started. Try again after signing in to the desktop.");
-        }
+    if !cfg!(test) && !ring_at(&t)? {
+        crate::bail!("The timer couldn't be started. Try again after signing in to the desktop.");
     }
     if let Err(e) = save_timers(home, &all) {
         if !cfg!(test) {

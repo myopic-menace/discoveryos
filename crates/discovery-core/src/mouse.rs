@@ -1608,8 +1608,12 @@ pub fn restart_solaar_since(only_if_missing: bool, since: Option<std::time::Syst
 fn ensure_autostart(home: &Path) {
     let f = home.join(".config/autostart/solaar.desktop");
     let want = "[Desktop Entry]\nType=Application\nName=Solaar\nComment=Mouse buttons, hidden in the background (Discovery)\nExec=solaar --window=hide\nIcon=solaar\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n";
-    if util::read_opt(&f).as_deref() == Some(want) {
-        return;
+    // One the person wrote or switched off themselves stays theirs (5.135).
+    match std::fs::read_to_string(&f) {
+        Ok(t) if t == want || !(t.contains("(Discovery)") || t.trim().is_empty()) => return,
+        Ok(t) if t.lines().any(|l| matches!(l.trim(), "Hidden=true" | "X-GNOME-Autostart-enabled=false")) => return,
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return,
+        _ => {}
     }
     if let Some(d) = f.parent() {
         let _ = std::fs::create_dir_all(d);

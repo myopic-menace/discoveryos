@@ -930,10 +930,32 @@ pub fn guard_run(turn: u64) -> Result<u8> {
         // The words are typed by ydotoold: up by the time they are ready.
         if !readied && s.want != Want::Off {
             readied = true;
-            let _ = util::run(&["timeout", "3", "systemctl", "--user", "start", "--no-block", "discovery-ydotoold.service"]);
+            let _ = util::run(&["timeout", "3", "systemctl", "--user", "start", "discovery-ydotoold.service"]);
+            if let Some(m) = cannot_type() {
+                note(&f.home, &format!("guard: {m}"));
+                tell(false, m);
+            }
         }
         std::thread::sleep(Duration::from_millis(if s.want == Want::Off { 400 } else { 1000 }));
     }
+}
+
+/// Why the words would be heard and never typed: Handy pastes them with
+/// ydotool, whose helper needs the kernel's uinput device.
+fn cannot_type() -> Option<&'static str> {
+    // Only where a session manager answers at all (3: known, not running).
+    let running = util::run(&["timeout", "3", "systemctl", "--user", "is-active", "discovery-ydotoold.service"]).ok()?;
+    if running.code != 3 {
+        return None;
+    }
+    let c = std::ffi::CString::new("/dev/uinput").ok()?;
+    // SAFETY: a question about a fixed path.
+    let allowed = unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0;
+    Some(if allowed {
+        "Your words can't be typed right now: the helper that types them (ydotoold) isn't running. Sign out and in again to start it."
+    } else {
+        "Your words can't be typed right now: this account may not press keys yet (/dev/uinput). Restart the computer; if that doesn't help, run: sudo discovery dictate setup"
+    })
 }
 
 /// End Handy: asked first, made to after a second and a half.
@@ -978,10 +1000,13 @@ pub fn status() -> String {
             out.push_str(match m {
                 Mic::On => "It is listening now.\n",
                 Mic::Off => "It isn't listening now.\n",
-                Mic::Unknown if set.always_open => "Whether it is listening can't be seen: Handy is set to keep the microphone open, so hold to talk goes by its own count of presses.\n",
+                Mic::Unknown if set.always_open => "Handy is set to keep the microphone open all the time, so its light stays on and whether it is listening can't be seen. To let the microphone rest, turn off Always-On Microphone in Handy's settings.\n",
                 Mic::Unknown => "Whether it is listening can't be seen: the sound server didn't answer.\n",
             });
         }
+    }
+    if let Some(m) = cannot_type() {
+        out.push_str(&format!("{m}\n"));
     }
     let rules = util::read_opt(&home.join(crate::mouse::RULES)).unwrap_or_default();
     if crate::mouse::old_hold_rules(&rules) {

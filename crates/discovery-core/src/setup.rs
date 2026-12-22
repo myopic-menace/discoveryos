@@ -1004,7 +1004,7 @@ unset _i
 /// package is installed, with pacman (so 'discovery undo' takes it back). The
 /// build tools it needed are removed again afterwards.
 pub fn aur_host(pkg: &str) -> Result<()> {
-    if !pkg.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+@".contains(c)) || pkg.is_empty() {
+    if !pkg.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+@".contains(c)) || pkg.is_empty() || pkg.starts_with(['-', '.']) {
         return Err(format!("not a package name: {pkg}").into());
     }
     if util::run(&["pacman", "-Q", pkg]).map(|o| o.code == 0).unwrap_or(false) {
@@ -1012,11 +1012,30 @@ pub fn aur_host(pkg: &str) -> Result<()> {
     }
     let before = installed_packages();
     let work = Path::new(AUR_WORK).join(pkg);
+    let r = aur_build(pkg, &work);
+    // The build tools that came only for this go again, also when it did not
+    // work out (5.135; what the app itself needs stays, since it is no longer
+    // unneeded). A list that could not be read names nothing as ours.
+    for _ in 0..if before.is_empty() { 0 } else { 3 } {
+        let orphans: Vec<String> = util::run(&["pacman", "-Qdtq"]).map(|o| o.out.lines().map(|l| l.trim().to_string()).collect()).unwrap_or_default();
+        let ours: Vec<&str> = orphans.iter().filter(|p| !before.contains(p)).map(|s| s.as_str()).collect();
+        if ours.is_empty() {
+            break;
+        }
+        let mut argv = vec!["pacman", "-Rns", "--noconfirm"];
+        argv.extend(ours);
+        let _ = crate::pkg::run(&argv);
+    }
     let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work)?;
+    r
+}
+
+fn aur_build(pkg: &str, work: &Path) -> Result<()> {
+    let _ = std::fs::remove_dir_all(work);
+    std::fs::create_dir_all(work)?;
     util::run_ok(&["chmod", "755", AUR_WORK])?;
     step(&["pacman", "-S", "--needed", "--noconfirm", "--asdeps", "base-devel", "git"]).ctx("the build tools could not be installed")?;
-    util::run_ok(&["chown", "nobody:nobody", util::path_str(&work)])?;
+    util::run_ok(&["chown", "nobody:nobody", util::path_str(work)])?;
     let _ = std::fs::write(work.join(".makepkg.conf"), MAKEPKG_STALL_CONF);
     let home = format!("HOME={}", work.display());
     let src = work.join("src");
@@ -1048,19 +1067,6 @@ pub fn aur_host(pkg: &str) -> Result<()> {
     let mut argv = vec!["pacman", "-U", "--needed", "--noconfirm"];
     argv.extend(files.iter().map(|s| s.as_str()));
     step(&argv).ctx(format!("{pkg} could not be installed"))?;
-    // The build tools that came only for this go again (what the app itself
-    // needs stays, since it is no longer unneeded).
-    for _ in 0..3 {
-        let orphans: Vec<String> = util::run(&["pacman", "-Qdtq"]).map(|o| o.out.lines().map(|l| l.trim().to_string()).collect()).unwrap_or_default();
-        let ours: Vec<&str> = orphans.iter().filter(|p| !before.contains(p)).map(|s| s.as_str()).collect();
-        if ours.is_empty() {
-            break;
-        }
-        let mut argv = vec!["pacman", "-Rns", "--noconfirm"];
-        argv.extend(ours);
-        let _ = crate::pkg::run(&argv);
-    }
-    let _ = std::fs::remove_dir_all(&work);
     Ok(())
 }
 
