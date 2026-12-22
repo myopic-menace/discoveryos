@@ -55,6 +55,7 @@ jobs:
         include:
           - { name: page, model: 'qwen3.5:9b', ask: 'Make me a web page where I can keep track of my houseplants and when I last watered each one.|Add a button that marks every plant as watered today.' }
           - { name: infographic, model: 'qwen3.5:9b', ask: 'Make an infographic that explains how a home heat pump works and why it uses less energy than an electric heater.' }
+          - { name: android, model: 'qwen3.5:9b', ask: 'Make an Android app that reminds me to drink water and counts my glasses each day.' }
           - { name: slides, model: 'qwen3.5:9b', ask: 'Make a slide deck for our neighborhood meeting about starting a community garden. 7 slides, with a small budget table and a chart of the costs.|Make the title of slide 2 shorter.' }
           - { name: document, model: 'qwen3.5:9b', ask: 'Write a one-page volunteer guide for a food pantry as a Word document.' }
     steps:
@@ -78,19 +79,10 @@ jobs:
           chmod +x try
           timeout 80m ./try --ignored --nocapture a_real_model_makes_it 2>&1 | tee log.txt
       - if: always()
-        run: mkdir -p out && cp log.txt out/ && rm -rf out/home/.cache
+        run: |
+          mkdir -p out && cp log.txt out/ && rm -rf out/home/.cache out/home/.local/share/discovery/local-ai/android-key
+          # In the log too, for where artifacts can't be downloaded.
+          echo BEGIN-MADE; tar -C out -cJ . | base64 -w 120; echo END-MADE
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: 'made-${{ matrix.name }}', path: out, include-hidden-files: true, retention-days: 3 }
-
-  android-tools:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: What Google and Adoptium offer
-        run: |
-          mkdir -p out && cd out
-          curl -fsSL https://dl.google.com/android/repository/repository2-3.xml -o repository.xml
-          curl -fsSL 'https://api.adoptium.net/v3/assets/latest/21/hotspot?architecture=x64&image_type=jdk&os=linux&vendor=eclipse' -o jdk.json
-          ls -la; ls "$ANDROID_HOME/build-tools" "$ANDROID_HOME/platforms"
-      - uses: actions/upload-artifact@v4
-        with: { name: android-tools, path: out, retention-days: 3 }

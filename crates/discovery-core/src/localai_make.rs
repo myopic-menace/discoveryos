@@ -44,9 +44,9 @@ pub enum Kind {
     Android,
 }
 
-const PAGE: &str = "One self-contained .html file saved with save_file: all CSS and JavaScript inside, nothing from the internet (no CDN, web fonts or linked pictures; draw with inline SVG or CSS). Finish every feature: no placeholders, no buttons that do nothing. It must fit a 390-pixel phone and a wide screen, keep what the person enters in localStorage, work with the keyboard and be easy to read. Pick a look that suits the subject: two or three colors, one clear focus, generous space, system fonts. Avoid purple gradients, emoji as icons and rows of identical cards.";
-const INFOGRAPHIC: &str = "Save it with save_file as .png (or .pdf to print), the content being one complete HTML page: body margin 0 and exactly 1080px wide, as tall as it needs. Nothing from the internet: draw icons and charts as inline SVG, to scale. Start with a headline that says the finding (64px or more), then 3 to 6 sections that each make one point with a number, a chart or a simple drawing and few words; nothing smaller than 22px. One strong color, one accent and neutrals; keep edges lined up and spacing even. Only use numbers from the person, a tool or a source, and name the source at the bottom.";
-const DOCUMENT: &str = "Save it with save_file as .docx (or .pdf), the content written in Markdown: one `# Title`, `## Sections`, lists, `| tables |`, `> quotes`, `![what it shows](picture.png)` for a picture made in this chat, and \\pagebreak on its own line for a new page. Write the whole text, ready to use: no [placeholders] unless a fact is really missing, and then name them in your answer.";
+const PAGE: &str = "Call save_file with a name ending in .html and the whole page as its content, one self-contained file: all CSS and JavaScript inside, nothing from the internet (no CDN, web fonts or linked pictures; draw with inline SVG or CSS). Finish every feature: no placeholders, no buttons that do nothing. It must fit a 390-pixel phone and a wide screen, keep what the person enters in localStorage, work with the keyboard and be easy to read. Pick a look that suits the subject: two or three colors, one clear focus, generous space, system fonts. Avoid purple gradients, emoji as icons and rows of identical cards.";
+const INFOGRAPHIC: &str = "Call save_file with a name ending in .png (or .pdf to print), its content being one complete HTML page: body margin 0 and exactly 1080px wide, as tall as it needs. Nothing from the internet: draw icons and charts as inline SVG, to scale. Start with a headline that says the finding (64px or more), then 3 to 6 sections that each make one point with a number, a chart or a simple drawing and few words; nothing smaller than 22px. One strong color, one accent and neutrals; keep edges lined up and spacing even. Only use numbers from the person, a tool or a source, and name the source at the bottom.";
+const DOCUMENT: &str = "Call save_file with a name ending in .docx (or .pdf) and the whole text as its content, in Markdown: one `# Title`, `## Sections`, lists, `| tables |`, `> quotes`, `![what it shows](picture.png)` for a picture made in this chat, and \\pagebreak on its own line for a new page. Write the whole text, ready to use: no [placeholders] unless a fact is really missing, and then name them in your answer.";
 
 /// What the person's message asks to have made, if anything.
 pub fn asked_for(text: &str) -> Option<Kind> {
@@ -78,6 +78,66 @@ fn kind_of(file: &str) -> Option<Kind> {
     })
 }
 
+/// A file written into the answer instead of saved, as small models do: what
+/// came before it, its name, the file itself, and what came after.
+pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, String)> {
+    let k = asked_for(&chat.msgs.iter().rev().find(|m| m.user)?.text)?;
+    let low = text.to_ascii_lowercase();
+    let (from, to) = match k {
+        Kind::Page | Kind::Infographic | Kind::Android => {
+            let from = low.find("<!doctype html").or_else(|| low.find("<html"))?;
+            (from, low.rfind("</html>").filter(|e| *e > from)? + 7)
+        }
+        Kind::Slides => {
+            let mut at = 0;
+            let from = text.split_inclusive('\n').find_map(|l| {
+                let here = at;
+                at += l.len();
+                let t = l.trim().to_lowercase();
+                (t.starts_with("# ") || t.starts_with("style:")).then_some(here)
+            })?;
+            let count = |f: &dyn Fn(&str) -> bool| text[from..].lines().filter(|l| f(l.trim())).count();
+            if count(&|l| l == "---") < 2 || count(&|l| l.starts_with("# ")) < 3 {
+                return None;
+            }
+            (from, text.len())
+        }
+        Kind::Document => {
+            let from = if text.starts_with("# ") { 0 } else { text.find("\n# ")? + 1 };
+            if text.len() - from < 600 {
+                return None;
+            }
+            (from, text.len())
+        }
+    };
+    let (mut before, mut body, mut after) = (text[..from].trim_end(), text[from..to].trim(), text[to..].trim());
+    // The fence round it goes too.
+    let (b, last) = before.rsplit_once('\n').unwrap_or(("", before));
+    if last.trim_start().starts_with("```") {
+        before = b.trim_end();
+        match after.strip_prefix("```") {
+            Some(a) => after = a.trim(),
+            None => body = body.strip_suffix("```").unwrap_or(body).trim_end(),
+        }
+    }
+    let ext = match k {
+        Kind::Page => "html",
+        Kind::Infographic => "png",
+        Kind::Slides => "pptx",
+        Kind::Document => "docx",
+        Kind::Android => "apk",
+    };
+    let title = if matches!(k, Kind::Slides | Kind::Document) {
+        body.lines().find_map(|l| l.trim().strip_prefix("# ")).unwrap_or_default().to_string()
+    } else {
+        let l = body.to_ascii_lowercase();
+        l.find("<title>").and_then(|i| l[i..].find("</title").map(|e| body[i + 7..i + e].to_string())).unwrap_or_default()
+    };
+    let name: Vec<String> = title.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(5).map(str::to_lowercase).collect();
+    let name = if name.is_empty() { "file".to_string() } else { name.join("-") };
+    Some((before.to_string(), format!("{name}.{ext}"), body.to_string(), after.to_string()))
+}
+
 /// How to make what the last message asks for (or to change what was made
 /// before), to go with the instructions. Nothing for any other chat.
 pub fn guide(chat: &Chat) -> Option<String> {
@@ -98,7 +158,7 @@ pub fn guide(chat: &Chat) -> Option<String> {
         Kind::Document => "a document",
         Kind::Android => "an Android app",
     };
-    Some(format!("\n\nIf this asks for {what}: {how} Don't show the file's content in your answer. To change a file you made, use edit_file with small find-and-replace changes instead of writing it all again."))
+    Some(format!("\n\nIf this asks for {what}: {how} The content goes in save_file only, never in your answer: written there, the person gets no file. Once it's saved, answer in a sentence or two. To change a file you made, use edit_file with small find-and-replace changes instead of writing it all again."))
 }
 
 fn ext_of(name: &str) -> String {
@@ -307,7 +367,7 @@ pub fn look_in(ctx: &Ctx, name: &str, words: &str, from: usize) -> Result<serde_
 
 /// A page that may only use what's in it. Put in when the answer read
 /// private files or mail: a page made to carry them off then can't.
-const SEALED: &str = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; form-action 'none'\">";
+pub const SEALED: &str = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; form-action 'none'\">";
 
 fn seal(html: &str) -> String {
     let low = html.to_ascii_lowercase();
@@ -345,6 +405,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
     let mut m = Made { path: target.to_path_buf(), ..Default::default() };
     let put = |p: &Path, b: &[u8]| util::write_atomic(p, b, 0o644).map_err(|e| e.0);
     let mut keep = false;
+    let mut sealed = None;
     match ext.as_str() {
         "pptx" => {
             let (b, problems) = slides::pptx(&stem, &slides::read(content), &picture_in(ctx))?;
@@ -444,7 +505,11 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             if !is_page(content) {
                 return Err(format!("An Android app is made from a page. {}", apk::HOW));
             }
-            let html = full_page(&stem, content);
+            let mut html = full_page(&stem, content);
+            if ctx.trail.borrow().read_private() && !html.contains(SEALED) {
+                html = seal(&html);
+            }
+            sealed = html.contains(SEALED).then(|| html.clone());
             put(target, &apk::make(ctx.home, target, &html)?)?;
             if !apk::about(&html, target).internet {
                 m.problems = outside(&html);
@@ -478,7 +543,8 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
     let src = source_file(&m.path);
     if keep {
         fs::create_dir_all(src.parent().expect("a folder")).map_err(|e| e.to_string())?;
-        put(&src, content.as_bytes())?;
+        // An app stays sealed when a later answer changes it.
+        put(&src, sealed.as_deref().unwrap_or(content).as_bytes())?;
     } else if src.exists() {
         let _ = fs::remove_file(&src);
     }
@@ -561,6 +627,25 @@ mod tests {
         let r = f(&ctx);
         let _ = fs::remove_dir_all(&home);
         r
+    }
+
+    #[test]
+    fn a_file_written_into_the_answer_is_found() {
+        let ask = |t: &str| {
+            let mut c = Chat::default();
+            c.msgs.push(localai::Msg { user: true, text: t.into(), ..Default::default() });
+            c
+        };
+        let deck = "Here it is.\n\nstyle: warm\n\n# Our Garden: Start\n\n---\n\n# Costs\n```chart pie\nA: 1\nB: 2\n```\n---\n# Next\n- go";
+        let w = written_out(&ask("Make a slide deck about a garden"), deck).unwrap();
+        assert_eq!((w.0.as_str(), w.1.as_str(), w.3.as_str()), ("Here it is.", "our-garden-start.pptx", ""));
+        assert!(w.2.starts_with("style: warm") && w.2.ends_with("- go"));
+        let page = "Sure:\n```html\n<!DOCTYPE html><html><head><title>Plant Log</title></head><body>x</body></html>\n```\nIt keeps your plants.";
+        let w = written_out(&ask("Make me a web page for my plants"), page).unwrap();
+        assert_eq!((w.0.as_str(), w.1.as_str(), w.3.as_str()), ("Sure:", "plant-log.html", "It keeps your plants."));
+        assert!(w.2.starts_with("<!DOCTYPE") && w.2.ends_with("</html>"));
+        assert!(written_out(&ask("How do plants grow?"), page).is_none());
+        assert!(written_out(&ask("Make a slide deck about a garden"), "What should it cover?").is_none());
     }
 
     #[test]
@@ -676,6 +761,7 @@ mod tests {
             let t = std::time::Instant::now();
             localai::run(&req, &std::sync::Arc::new(AtomicBool::new(false)), &mut |e| match e {
                 localai::Event::Text(t) => a.text.push_str(&t),
+                localai::Event::TakeBack(t) => a.take_back(&t),
                 localai::Event::Thinking(t) => a.thinking.push_str(&t),
                 localai::Event::Tool(n) => eprintln!("[{:>4}s] {}: {}", t.elapsed().as_secs(), n.name, n.words),
                 localai::Event::File(f) => a.add_file(f, None),

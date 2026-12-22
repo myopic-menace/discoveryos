@@ -466,6 +466,7 @@ pub fn run_jobs(home: &Path) -> usize {
                 localai::Event::Text(t) => last.text.push_str(&t),
                 localai::Event::Tool(t) => last.tools.push(t),
                 localai::Event::File(f) => last.add_file(f, None),
+                localai::Event::TakeBack(t) => last.take_back(&t),
                 localai::Event::FileInstead(old, f) => last.add_file(f, Some(&old)),
                 localai::Event::Done(e) => err = e,
                 _ => {}

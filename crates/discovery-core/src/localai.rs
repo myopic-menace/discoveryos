@@ -125,6 +125,13 @@ pub struct Msg {
 }
 
 impl Msg {
+    /// Without the end of it, which was taken back.
+    pub fn take_back(&mut self, end: &str) {
+        if self.text.ends_with(end) {
+            self.text.truncate(self.text.len() - end.len());
+        }
+    }
+
     /// A file made for this answer: shown once, or in place of the try before it.
     pub fn add_file(&mut self, f: String, instead_of: Option<&str>) {
         match self.files.iter().position(|x| Some(x.as_str()) == instead_of) {
@@ -1598,6 +1605,8 @@ pub fn pull(id: &str, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Text(String),
+    /// The end of what it said so far, taken back: it was a file, saved now.
+    TakeBack(String),
     Thinking(String),
     Tool(ToolNote),
     File(String),
@@ -1852,7 +1861,7 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
     let mut watch = |e: Event| {
         match &e {
             Event::Text(t) if !t.trim().is_empty() => said = true,
-            Event::File(_) | Event::FileInstead(..) => said = true,
+            Event::File(_) | Event::FileInstead(..) | Event::TakeBack(_) => said = true,
             Event::CutShort => cut = true,
             _ => {}
         }
@@ -2233,6 +2242,18 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         }
         if halt.load(Ordering::Relaxed) {
             return Err(format!("{} started repeating itself, so it was stopped. Press Try again, or pick another model.", m.label()));
+        }
+        // Small models also write the whole file into the answer (seen with
+        // Qwen 3.5 9B): save it for them, without writing it all again.
+        if calls.is_empty() && !made_file && !cut && !stop.load(Ordering::Relaxed) && tl.iter().any(|t| t.name == "save_file") {
+            if let Some((before, name, content, after)) = crate::localai_make::written_out(&req.chat, &text) {
+                emit(Event::TakeBack(text.clone()));
+                text = [before, after].iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join("\n\n");
+                if !text.is_empty() {
+                    emit(Event::Text(text.clone()));
+                }
+                calls.push(json!({ "function": { "name": "save_file", "arguments": { "name": name, "content": content } } }));
+            }
         }
         if calls.is_empty() && !made_file && !cut && !stop.load(Ordering::Relaxed) && claims_saved(&text) && tl.iter().any(|t| t.name == "save_file") {
             // Small models sometimes say "I've saved it" without saving

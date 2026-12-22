@@ -41,7 +41,7 @@ pub struct Deck {
 }
 
 /// How to write a deck, for the model.
-pub const HOW: &str = "Write a .pptx as Markdown, slides separated by a line with only ---. The first line may be `style: clean` (or dark, warm, forest). Each slide starts with `# Title` (say the point, not just the topic). First slide: the title and one line under it. After the title use ONE of these: up to 6 short `- bullets`; two or three `### Heading` parts with bullets under each (they become columns); up to 4 lines like `Number: 42% | fewer calls`; a Markdown table (up to 7 rows); `> a quote` then a line `\u{2014} who`; or a chart: ```chart column (or bar, line, pie), then `title: ...`, optional `unit: %`, optional `series: 2025, 2026`, then one `Label: 12` (or `Label: 12, 15`) per line, then ```. A chart or a picture may stand beside 2 to 4 bullets. A slide with only a title opens a new part. `![what it shows](name.png)` puts in a picture made in this chat. End a slide with `Notes: ...` for what to say. Vary the slides; keep words few.";
+pub const HOW: &str = "Call save_file with a name ending in .pptx and the whole deck as its content, in Markdown: slides separated by a line with only ---. The first line may be `style: clean` (or dark, warm, forest). Each slide starts with `# Title` (say the point, not just the topic). First slide: the title and one line under it. After the title use ONE of these: up to 6 short `- bullets`; two or three `### Heading` parts with bullets under each (they become columns); up to 4 lines like `Number: 42% | fewer calls`; a Markdown table (up to 7 rows); `> a quote` then a line `\u{2014} who`; or a chart: ```chart column (or bar, line, pie), then `title: ...`, optional `unit: %`, optional `series: 2025, 2026`, then one line for each bar with its own name, like `Tools: 250` (or `Tools: 250, 310` with two series), then ```. One table or one chart on a slide, always with a `# Title` too. A chart or a picture may stand beside 2 to 4 bullets. A slide with only a title opens a new part. `![what it shows](name.png)` puts in a picture made in this chat. End a slide with `Notes: ...` for what to say. Vary the slides; keep words few.";
 
 const STYLES: [(&str, [&str; 11]); 4] = [
     // background, words, card, quiet words, six accents, title-slide background
@@ -82,6 +82,12 @@ fn read_chart(head: &str, body: &[&str]) -> Option<Chart> {
             }
         }
     }
+    // Every line called the same, with the names under series: read as meant.
+    if c.rows.len() > 1 && c.rows.len() == c.series.len() && c.rows.iter().all(|r| r.0 == c.rows[0].0) {
+        for (r, n) in c.rows.iter_mut().zip(std::mem::take(&mut c.series)) {
+            r.0 = n;
+        }
+    }
     if c.series.is_empty() {
         c.series.push(if c.title.is_empty() { "Value".into() } else { c.title.clone() });
     }
@@ -89,6 +95,15 @@ fn read_chart(head: &str, body: &[&str]) -> Option<Chart> {
     c.rows.iter_mut().for_each(|r| r.1.resize(n, 0.0));
     c.rows.truncate(24);
     (!c.rows.is_empty()).then_some(c)
+}
+
+/// A second big thing on a slide goes on one of its own, under the same title.
+fn split(s: &mut Slide, d: &mut Deck) {
+    let mut next = Slide { title: s.title.clone(), ..Default::default() };
+    if s.columns.last().is_some_and(|c| c.1.is_empty()) {
+        next.paras.extend(s.columns.pop().map(|c| c.0));
+    }
+    d.slides.push(std::mem::replace(s, next));
 }
 
 pub fn read(text: &str) -> Deck {
@@ -136,6 +151,9 @@ pub fn read(text: &str) -> Deck {
             i += 1;
             let head = t.trim_start_matches('`').trim();
             if head.to_lowercase().starts_with("chart") {
+                if s.chart.is_some() || !s.table.is_empty() || s.columns.iter().any(|c| !c.1.is_empty()) {
+                    split(&mut s, &mut d);
+                }
                 s.chart = read_chart(head, body);
             } else {
                 s.paras.extend(body.iter().map(|b| vec![Run { text: b.to_string(), code: true, ..Default::default() }]));
@@ -191,6 +209,9 @@ pub fn read(text: &str) -> Deck {
                 i += 1;
             }
             let n = rows.iter().map(Vec::len).max().unwrap_or(1).min(10);
+            if s.chart.is_some() || !s.table.is_empty() {
+                split(&mut s, &mut d);
+            }
             s.table = rows.iter().map(|r| (0..n).map(|c| inline(r.get(c).map_or("", String::as_str))).collect()).collect();
             continue;
         }
@@ -217,6 +238,15 @@ pub fn read(text: &str) -> Deck {
     done(&mut s, &mut d);
     // Columns of one are just a list with a heading.
     for s in &mut d.slides {
+        // A heading with only a table or chart under it names that.
+        if !s.table.is_empty() || s.chart.is_some() {
+            let (bare, full) = std::mem::take(&mut s.columns).into_iter().partition(|c| c.1.is_empty());
+            s.columns = full;
+            s.paras.extend(Vec::<(Line, _)>::into_iter(bare).map(|c| c.0));
+        }
+        if let Some(c) = s.chart.as_mut().filter(|c| s.title.is_empty() && !c.title.is_empty()) {
+            s.title = inline(&std::mem::take(&mut c.title));
+        }
         if s.columns.len() == 1 && s.items.is_empty() {
             let (h, its) = s.columns.remove(0);
             s.paras.push(h);
@@ -604,6 +634,11 @@ fn slide(o: &mut Out, s: &Slide, at: usize, picture: &dyn Fn(&str) -> Option<Pat
     let nothing = s.items.is_empty() && s.numbers.is_empty() && s.columns.is_empty() && s.table.is_empty() && s.chart.is_none() && s.quote.is_empty() && s.picture.is_none();
     let head = |l: &Line, pt: f64, c: &str, al: &str| format!("<a:p><a:pPr algn=\"{al}\"/>{}</a:p>", a_runs(l, pt, c, true));
     // The opening slide, and one that opens a new part.
+    // A few bullets under the deck's own title still open the deck.
+    let opening = Slide { items: Vec::new(), paras: s.paras.iter().cloned().chain(s.items.iter().map(|i| i.2.clone())).collect(), ..s.clone() };
+    if at == 1 && !s.items.is_empty() && s.items.len() < 5 && s.numbers.is_empty() && s.columns.is_empty() && s.table.is_empty() && s.chart.is_none() && s.quote.is_empty() && s.picture.is_none() && opening.paras.iter().map(|p| plain(p).chars().count()).sum::<usize>() < 220 {
+        return slide(o, &opening, at, picture);
+    }
     if nothing && (at == 1 || s.paras.is_empty()) && s.paras.iter().map(|p| plain(p).chars().count()).sum::<usize>() < 220 {
         let mut pt = if at == 1 { 48.0 } else { 40.0 };
         while pt > 28.0 && tall(&[(0.0, t.clone())], pt, 10.5, 0.0) > 2.4 {
@@ -872,6 +907,27 @@ mod tests {
         if std::env::var_os("DISCOVERY_KEEP_DECK").is_none() {
             let _ = std::fs::remove_dir_all(&d);
         }
+    }
+
+    /// As a small model wrote it (Qwen 3.5 9B).
+    #[test]
+    fn two_tables_and_a_chart_without_a_title_are_put_right() {
+        let d = read("# Budget\n**Year 1**\n### Once\n| Item | Cost |\n| :--- | :--- |\n| Beds | $600 |\n### Yearly\n| Item | Cost |\n|---|---|\n| Water | $40 |\nNotes: ask\n---\n```chart column\ntitle: Cost by kind\nunit: $\nseries: Setup, Yearly\nLabel: 1075\nLabel: 2520\n```\nNotes: explain");
+        let t: Vec<String> = d.slides.iter().map(|s| plain(&s.title)).collect();
+        assert_eq!(t, ["Budget", "Budget", "Cost by kind"]);
+        assert_eq!(d.slides[0].paras.iter().map(|p| plain(p)).collect::<Vec<_>>(), ["Year 1", "Once"]);
+        assert_eq!((plain(&d.slides[1].paras[0]), plain(&d.slides[1].table[1][0]), d.slides[1].notes.as_str()), ("Yearly".into(), "Water".into(), "ask"));
+        assert_eq!(d.slides[2].chart.as_ref().unwrap().rows, [("Setup".to_string(), vec![1075.0]), ("Yearly".to_string(), vec![2520.0])]);
+        assert_eq!(pptx("x", &d, &|_| None).unwrap().1, Vec::<String>::new());
+    }
+
+    #[test]
+    #[ignore = "makes a deck out of a file you name"]
+    fn one_from_a_file() {
+        let f = PathBuf::from(std::env::var_os("DISCOVERY_DECK").expect("DISCOVERY_DECK"));
+        let (b, p) = pptx("Deck", &read(&std::fs::read_to_string(&f).unwrap()), &|_| None).unwrap();
+        eprintln!("{p:?}");
+        std::fs::write(f.with_extension("pptx"), b).unwrap();
     }
 
     #[test]

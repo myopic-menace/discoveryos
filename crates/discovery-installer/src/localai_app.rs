@@ -514,6 +514,9 @@ pub enum Msg {
     DownloadFile(String),
     /// Small apps (5.126): add a made page to the app menu, or take one away.
     AddApp(String),
+    /// A page into an Android app (5.137), then the app's file for that chat.
+    MakeAndroid(String),
+    AndroidMade(String, String, Result<String, String>),
     RemoveApp(String),
     FileSaved(String, Option<String>),
     ShowFile(String),
@@ -691,6 +694,8 @@ pub struct App {
     model_filter: &'static str,
     /// Made files saved somewhere: file -> where.
     saved: std::collections::HashMap<String, String>,
+    /// The page being made into an Android app right now.
+    android_making: Option<String>,
     /// The notice and when it first showed: it goes by itself after a while.
     notice_seen: Option<(String, std::time::Instant)>,
     pic_query: String,
@@ -807,6 +812,7 @@ impl App {
             books: Vec::new(),
             model_filter: "",
             saved: std::collections::HashMap::new(),
+            android_making: None,
             notice_seen: None,
             pic_query: String::new(),
             pic_found: Vec::new(),
@@ -1557,7 +1563,7 @@ impl App {
                 if self.checkpoint_dirty && !matches!(e, Event::Done(_)) && self.busy.is_some() && self.kept_at.map(|t| t.elapsed().as_secs() >= KEEP_EVERY).unwrap_or(true) {
                     self.keep_unfinished();
                 }
-                if matches!(&e, Event::Text(_) | Event::Thinking(_) | Event::File(_) | Event::FileInstead(..) | Event::Source(_) | Event::Tool(_) | Event::Summary(..)) {
+                if matches!(&e, Event::Text(_) | Event::TakeBack(_) | Event::Thinking(_) | Event::File(_) | Event::FileInstead(..) | Event::Source(_) | Event::Tool(_) | Event::Summary(..)) {
                     self.checkpoint_dirty = true;
                 }
                 match e {
@@ -1575,6 +1581,13 @@ impl App {
                             self.undrawn = true;
                             // One reminder to show what came, in case nothing else does.
                             return if first { show_new_text_later() } else { Task::none() };
+                        }
+                        return self.draw_new_text();
+                    }
+                    Event::TakeBack(t) => {
+                        if let Some(m) = self.chat.msgs.last_mut() {
+                            m.take_back(&t);
+                            self.spoken_upto = self.spoken_upto.min(m.text.len());
                         }
                         return self.draw_new_text();
                     }
@@ -3106,6 +3119,33 @@ impl App {
                     Err(e) => self.notice = Some(e),
                 }
             }
+            Msg::MakeAndroid(f) => {
+                if self.android_making.is_none() && self.busy.is_none() {
+                    self.android_making = Some(f.clone());
+                    let (h, id, page) = (self.home.clone(), self.chat.id.clone(), f.clone());
+                    return Task::perform(async move { std::thread::spawn(move || discovery_core::localai_make::app_of(&h, Path::new(&page))).join().unwrap_or_else(|_| Err("The app couldn't be made.".into())) }, move |r| Msg::AndroidMade(id.clone(), f.clone(), r.map(|p| p.display().to_string())));
+                }
+            }
+            Msg::AndroidMade(id, page, made) => {
+                self.android_making = None;
+                let app = match made {
+                    Ok(a) => a,
+                    Err(e) => {
+                        self.notice = Some(e);
+                        return Task::none();
+                    }
+                };
+                let add = |c: &mut Chat| c.msgs.iter_mut().rev().find(|m| m.files.contains(&page)).map(|m| m.add_file(app.clone(), None)).is_some();
+                if self.chat.id == id {
+                    if add(&mut self.chat) {
+                        self.save();
+                    }
+                } else if let Some(mut c) = ai::load_chat(&self.home, &id) {
+                    if add(&mut c) && !c.temporary {
+                        let _ = ai::save_chat(&self.home, &c);
+                    }
+                }
+            }
             Msg::RemoveApp(name) => {
                 extras::remove_app(&self.home, &name);
                 self.notice = Some(format!("{name} was taken out of the app menu."));
@@ -3966,6 +4006,7 @@ impl App {
             "xlsx" | "ods" => "Spreadsheet",
             "docx" | "odt" => "Document",
             "pptx" | "odp" => "Slide deck",
+            "apk" => "Android app",
             "pdf" => "PDF",
             "txt" => "Text",
             "svg" => "Drawing",
@@ -3993,6 +4034,13 @@ impl App {
             } else {
                 button(text("Add to apps").size(14).color(TEXT2)).padding([8, 12]).style(bare).on_press(Msg::AddApp(f.to_string())).into()
             });
+            // An app already made from this very page is right below it.
+            let when = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+            if self.android_making.as_deref() == Some(f) {
+                buttons = buttons.push(container(text("Making the app\u{2026}").size(14).color(MUTED)).padding([8, 12]));
+            } else if when(&path.with_extension("apk")).is_none_or(|a| when(path).is_some_and(|p| p > a)) {
+                buttons = buttons.push(button(text("Make Android app").size(14).color(TEXT2)).padding([8, 12]).style(bare).on_press_maybe(self.busy.is_none().then(|| Msg::MakeAndroid(f.to_string()))));
+            }
         }
         col = col.push(buttons.wrap());
         if let Some(to) = saved {

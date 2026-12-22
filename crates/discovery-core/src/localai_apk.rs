@@ -77,7 +77,7 @@ pub fn about(html: &str, file: &Path) -> About {
         name: if title.is_empty() || title.chars().count() > 30 { of_file } else { title },
         color,
         icon: attr(html, "link", "icon", "href").filter(|h| h.starts_with("data:image/")).unwrap_or_default(),
-        internet: attr(html, "meta", "\"internet\"", "content").or_else(|| attr(html, "meta", "'internet'", "content")).is_some(),
+        internet: !html.contains(crate::localai_make::SEALED) && attr(html, "meta", "\"internet\"", "content").or_else(|| attr(html, "meta", "'internet'", "content")).is_some(),
     }
 }
 
