@@ -171,10 +171,13 @@ SS="$T/sleepsys"; mkdir -p "$SS/class/power_supply/BAT1" "$SS/class/power_supply
 echo Battery > "$SS/class/power_supply/mouse/type"; echo Device > "$SS/class/power_supply/mouse/scope"; echo 5 > "$SS/class/power_supply/mouse/energy_now"
 echo Battery > "$SS/class/power_supply/BAT1/type"; echo 50000000 > "$SS/class/power_supply/BAT1/energy_now"
 echo 1000000 > "$SS/devices/system/cpu/cpuidle/low_power_idle_system_residency_us"
-hook() { DISCOVERY_SLEEP_SYS="$SS" DISCOVERY_SLEEP_PRE="$T/run/sleep-before" DISCOVERY_SLEEP_LAST="$T/last-sleep" bash iso/airootfs/usr/lib/systemd/system-sleep/discovery-power "$1" "${2:-suspend}"; }
+echo "100.00 30.00" > "$T/uptime"
+hook() { DISCOVERY_SLEEP_UPTIME="$T/uptime" DISCOVERY_SLEEP_SYS="$SS" DISCOVERY_SLEEP_PRE="$T/run/sleep-before" DISCOVERY_SLEEP_LAST="$T/last-sleep" bash iso/airootfs/usr/lib/systemd/system-sleep/discovery-power "$1" "${2:-suspend}"; }
 hook pre
 check "before sleep: the time, the deep-sleep counter and the battery are noted" 'grep -q "^res=1000000$" "$T/run/sleep-before" && grep -q "^energy=50000000$" "$T/run/sleep-before" && grep -Eq "^when=[0-9]+$" "$T/run/sleep-before"'
-sed -i "s/^when=.*/when=$(( $(date +%s) - 1200 ))/" "$T/run/sleep-before"
+# The clock jumped. Uptime, including sleep, advanced 20 minutes.
+sed -i 's/^when=.*/when=1/' "$T/run/sleep-before"
+echo "1300.00 70.00" > "$T/uptime"
 echo 49600000 > "$SS/class/power_supply/BAT1/energy_now"; echo 901000000 > "$SS/devices/system/cpu/cpuidle/low_power_idle_system_residency_us"
 hook post
 check "after waking: how long, how deep and how much battery" 'grep -Eq "^seconds=120[0-9]$" "$T/last-sleep" && grep -q "^deep_us=900000000$" "$T/last-sleep" && grep -q "^used_uwh=400000$" "$T/last-sleep" && [ ! -e "$T/run/sleep-before" ]'
@@ -198,6 +201,19 @@ echo Battery > "$P/BAT0/type"; echo Battery > "$P/BAT2/type"; echo 0 > "$P/BAT2/
 echo 20000000 > "$P/BAT0/energy_now"; echo 30000000 > "$P/BAT1/energy_now"
 hook pre; echo 28000000 > "$P/BAT1/energy_now"; hook post
 check "two batteries are added up" 'grep -qx "used_uwh=2000000" "$T/last-sleep"'
+hook pre; echo 0 > "$P/BAT0/present"; hook post
+check "dropping a whole battery is not counted as drain" 'grep -qx "battery=changed" "$T/last-sleep" && ! grep -q used_uwh "$T/last-sleep"'
+hook pre; echo 1 > "$P/BAT0/present"; hook post
+check "adding a battery makes the readings incomparable" 'grep -qx "battery=changed" "$T/last-sleep" && ! grep -q used_uwh "$T/last-sleep"'
+echo original > "$P/BAT0/serial_number"; hook pre
+echo other > "$P/BAT0/serial_number"; echo 5000000 > "$P/BAT0/energy_now"; hook post
+check "a replacement in the same bay is detected without saving its serial in the report" 'grep -qx "battery=changed" "$T/last-sleep" && ! grep -Eq "other|original|used_uwh" "$T/last-sleep"'
+hook pre; echo 6000000 > "$P/BAT0/energy_now"; echo 25000000 > "$P/BAT1/energy_now"; hook post
+check "one battery gaining charge hides a misleading total even when the other loses more" 'grep -qx "battery=charging" "$T/last-sleep" && ! grep -q used_uwh "$T/last-sleep"'
+echo Charging > "$P/BAT1/status"; hook pre; rm "$P/BAT1/status"; hook post
+check "a battery charging at bedtime is not a drain sample" 'grep -qx "battery=charging" "$T/last-sleep" && ! grep -q used_uwh "$T/last-sleep"'
+hook pre; rm "$P/BAT0/energy_now"; hook post
+check "a missing reading does not use the remaining battery alone" 'grep -qx "battery=unavailable" "$T/last-sleep" && ! grep -q used_uwh "$T/last-sleep"'
 rm -rf "$P/BAT0" "$P/BAT2"
 # The deepest-state counter says nothing about the older kind of sleep (S3),
 # hibernation, or a counter that started over.

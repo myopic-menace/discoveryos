@@ -2383,7 +2383,13 @@ fn sleep_words(t: &str) -> Option<String> {
             line += &format!(" (low: something kept the computer partly awake; a USB device or a busy app is the usual cause)");
         }
     }
-    if let Some(uwh) = get("used_uwh").filter(|u| *u > 0) {
+    if let Some(reason) = t.lines().find_map(|l| l.strip_prefix("battery=")) {
+        line += match reason {
+            "changed" => ", the batteries changed, so usage couldn't be measured",
+            "charging" => ", the battery was charging, so usage couldn't be measured",
+            _ => ", battery readings unavailable",
+        };
+    } else if let Some(uwh) = get("used_uwh").filter(|u| *u >= 0) {
         line += &format!(", {:.1} Wh used ({:.2} W)", uwh as f64 / 1e6, uwh as f64 / 1e6 / (secs as f64 / 3600.0));
     }
     Some(line)
@@ -6983,5 +6989,10 @@ mod sleep_tests {
         assert_eq!(l, "Last sleep: 8h 00m, 95% of it in the deepest power state, 2.4 Wh used (0.30 W)");
         assert!(sleep_words("seconds=7200\ndeep_us=0\n").unwrap().contains("(low:"));
         assert!(sleep_words("seconds=20\n").is_none());
+        for (status, words) in [("changed", "batteries changed"), ("charging", "was charging"), ("unavailable", "readings unavailable")] {
+            let l = sleep_words(&format!("seconds=3600\nbattery={status}\n")).unwrap();
+            assert!(l.contains(words) && !l.contains("Wh used"));
+        }
+        assert!(sleep_words("seconds=3600\nused_uwh=0\n").unwrap().contains("0.0 Wh used"));
     }
 }
