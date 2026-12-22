@@ -3412,6 +3412,12 @@ fn notify(l: &Layout) -> Result<u8> {
             }
             set_marker("look-duskfall");
         }
+        // Duskfall 2.0 (5.121): once per account, rounder cards and an outlined
+        // dock for accounts still on 5.120's Duskfall as shipped.
+        if !marker_exists("look-duskfall-2") {
+            discovery_core::look::duskfall_2_once(&home, Path::new(discovery_core::look::SHARE));
+            set_marker("look-duskfall-2");
+        }
         // Shorter app names ("Settings", not "COSMIC Settings"), kept in step
         // with the apps' own desktop files (5.26).
         let _ = discovery_core::names::apply_default(&home);

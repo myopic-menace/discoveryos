@@ -397,12 +397,19 @@ fn sheen(b: Rectangle) -> iced::Background {
     iced::Background::Gradient(g.into())
 }
 
-/// The inset edges as two strokes round the corners: light from the bottom
-/// left corner over the top to the top right, shade back round the bottom.
+/// The inset edges: light along the left, round the top left corner and
+/// along the top, shade along the right and the bottom. At the other two
+/// corners each fades out over half the turn, as the standard's inset
+/// shadows do, so neither line stops short.
 fn edges(f: &mut Frame, size: Size, radius: f32) {
+    use canvas::path::Arc;
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
     let (w, h) = (size.width, size.height);
     let r = radius.min(w / 2.0).min(h / 2.0);
     let i = 0.75;
+    let pen = |style, width| Stroke { style, width, ..Stroke::default() };
+    let arc = |center: Point, from: f32, to: f32| Path::new(|p| p.arc(Arc { center, radius: r - i, start_angle: from.into(), end_angle: to.into() }));
+    let at = |c: Point, a: f32| Point::new(c.x + (r - i) * a.cos(), c.y + (r - i) * a.sin());
     let lit = Path::new(|p| {
         p.move_to(Point::new(i, h - r));
         p.line_to(Point::new(i, r));
@@ -415,8 +422,20 @@ fn edges(f: &mut Frame, size: Size, radius: f32) {
         p.arc_to(Point::new(w - i, h - i), Point::new(w - r, h - i), r - i);
         p.line_to(Point::new(r, h - i));
     });
-    f.stroke(&lit, Stroke { style: canvas::Style::Solid(style::ice(0.125)), width: 1.2, line_cap: canvas::LineCap::Round, ..Stroke::default() });
-    f.stroke(&dark, Stroke { style: canvas::Style::Solid(style::shade(0.22)), width: 2.0, line_cap: canvas::LineCap::Round, ..Stroke::default() });
+    let (light, shade) = (style::ice(0.125), style::shade(0.22));
+    f.stroke(&lit, pen(canvas::Style::Solid(light), 1.2));
+    f.stroke(&dark, pen(canvas::Style::Solid(shade), 2.0));
+    // Each fading end: its corner, where the line meets it, and where it is gone.
+    let (top_right, bottom_left) = (Point::new(w - r, r), Point::new(r, h - r));
+    for (c, full, gone, color, width) in [
+        (top_right, -FRAC_PI_2, -FRAC_PI_4, light, 1.2),
+        (bottom_left, PI, PI - FRAC_PI_4, light, 1.2),
+        (top_right, 0.0, -FRAC_PI_4, shade, 2.0),
+        (bottom_left, FRAC_PI_2, PI - FRAC_PI_4, shade, 2.0),
+    ] {
+        let fade = canvas::gradient::Linear::new(at(c, full), at(c, gone)).add_stop(0.0, color).add_stop(1.0, style::alpha(color, 0.0));
+        f.stroke(&arc(c, full.min(gone), full.max(gone)), pen(canvas::Style::Gradient(fade.into()), width));
+    }
 }
 
 impl<M> Widget<M, iced::Theme, iced::Renderer> for Lined<'_, M> {
@@ -727,9 +746,9 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Slider<'_, M> {
         let at = st.at(Instant::now()).or_else(|| self.current.and_then(|i| inner.children().nth(i)).map(|l| l.bounds()));
         if let Some(b) = at {
             // The raised surface: upper light, cast shadow, the fill.
-            shadow_only(r, b, style::R_S, Shadow { color: style::ice(0.07), offset: Vector::new(-4.0, -5.0), blur_radius: 12.0 });
+            shadow_only(r, b, style::R_BTN, Shadow { color: style::ice(0.07), offset: Vector::new(-4.0, -5.0), blur_radius: 12.0 });
             r.fill_quad(
-                renderer::Quad { bounds: b, border: Border { color: style::ice(0.06), width: 1.0, radius: style::R_S.into() }, shadow: Shadow { color: style::shade(0.75), offset: Vector::new(6.0, 9.0), blur_radius: 16.0 } },
+                renderer::Quad { bounds: b, border: Border { color: style::ice(0.06), width: 1.0, radius: style::R_BTN.into() }, shadow: Shadow { color: style::shade(0.75), offset: Vector::new(6.0, 9.0), blur_radius: 16.0 } },
                 style::CARD,
             );
         }

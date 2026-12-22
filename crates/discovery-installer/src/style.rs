@@ -1,4 +1,4 @@
-//! The Duskfall look (5.120): colours, fonts and widget styles for every
+//! The Duskfall look (5.120, 2.0 since 5.121): colours, fonts and widget styles for every
 //! DiscoveryOS window. New screens use only what is here, never colours of
 //! their own (see docs/DESIGN.md). Duskfall follows Moonglass (5.115),
 //! Skyglass (5.114), Northlight (5.101 to 5.113) and Frostline before it,
@@ -34,7 +34,7 @@ pub struct Pal {
     pub soft: Color,
 }
 
-/// Duskfall 1.1: the one palette.
+/// Duskfall 2.0: the one palette (the same colours as 1.1).
 pub const DUSKFALL: Pal = Pal {
     id: "duskfall",
     sky_top: rgb(0x04, 0x09, 0x1A),
@@ -126,8 +126,6 @@ pub const TILE_VIOLET: Color = TILE_TEAL;
 pub const TILE_ROSE: Color = TILE_TEAL;
 pub const TILE_SLATE: Color = TILE_TEAL;
 pub const TILES: [Color; 5] = [TILE_TEAL, TILE_BLUE, TILE_VIOLET, TILE_ROSE, TILE_SLATE];
-/// The small raised square an icon sits in.
-pub const ICON_TILE: Color = rgb(0x14, 0x18, 0x23);
 /// Placeholder text in a field: muted, as the standard has it.
 pub const FAINT_TEXT: Color = MUTED;
 
@@ -154,7 +152,7 @@ pub fn ice_edge(a: f32) -> Color {
 pub const EDGE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.020 };
 /// Lines between rows (`--sk-line`, 10%), quiet hover fills.
 pub const FAINT: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.020 };
-/// Outlines of chips and the off switch (28 to 30%).
+/// Outlines of chips and the off switch (22 to 30%).
 pub const DIVIDER: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.085 };
 
 // Duskfall type: Jost. 300 for numbers, 400 for titles and body, 500 to 600
@@ -190,11 +188,12 @@ pub const WORD: Font = Font { family: Family::Name(TRACKED), weight: Weight::Nor
 pub const WORD_LIGHT: Font = WORD;
 pub const WORDMARK: Color = TEXT;
 
-/// Duskfall corners: 14 for cards and navigation (`R_S`, `R_M`), 12 for
-/// buttons, fields, chips and tiles (`R_BTN`), 22 at sheet tops, 7 on
-/// checkboxes. Icon buttons are round; toasts and pill rows use full radii.
-pub const R_S: f32 = 14.0;
-pub const R_M: f32 = 14.0;
+/// Duskfall corners: 22 for cards, large panels and sheet tops (`R_S`,
+/// `R_M`), 12 for buttons, fields, chips, tiles and side bar rows (`R_BTN`),
+/// 7 on checkboxes. Icon buttons and icon badges are round; toasts and pill
+/// rows use full radii.
+pub const R_S: f32 = 22.0;
+pub const R_M: f32 = 22.0;
 pub const R_BTN: f32 = 12.0;
 #[allow(dead_code)]
 pub const R_SHEET: f32 = 22.0;
@@ -207,11 +206,11 @@ pub fn alpha(c: Color, a: f32) -> Color {
 /// The faint track a bar, ring or slider runs in (`--sk-track`, white 16%).
 pub const TRACK: Color = rgb(0x2A, 0x2E, 0x39);
 
-/// A kicker (`sk-kicker`): one short label in uppercase, 11 high, 600, with
+/// A kicker (`sk-kicker`): one short label in uppercase, 11.5 high, 600, with
 /// 0.16em between letters, muted; soft accent for the screen's own label.
 /// Never a sentence.
 pub fn kicker<'a, M: 'a>(label: &str, aqua: bool) -> iced::Element<'a, M> {
-    text(label.to_uppercase()).font(KICKER).size(11.0).color(if aqua { soft() } else { MUTED }).into()
+    text(label.to_uppercase()).font(KICKER).size(11.5).color(if aqua { soft() } else { MUTED }).into()
 }
 
 /// A button's label (`sk-btn`): 600, uppercase, tracked. `size` 15 for the
@@ -230,6 +229,11 @@ pub fn aurora_title<'a, M: 'a>(label: &str, size: f32) -> iced::Element<'a, M> {
 /// A raised tile with a light glyph or initials inside (`sk-tile`).
 pub fn app_tile(color: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style { background: Some(color.into()), border: border(Color::TRANSPARENT, 0.0, radius), text_color: Some(ICE), shadow: SHADOW_CONTACT, ..Default::default() }
+}
+
+/// The round badge behind a card's or row's icon (`sk-badge`): white at 10%.
+pub fn badge(_: &Theme) -> container::Style {
+    container::Style { background: Some(ice(0.10).into()), border: border(Color::TRANSPARENT, 0.0, 999.0), text_color: Some(TEXT), ..Default::default() }
 }
 
 /// Scroll bars: a slim pill on no rail, brighter while used.
@@ -339,7 +343,7 @@ pub fn clear(_: &Theme) -> container::Style {
     container::Style { background: None, text_color: Some(TEXT), ..Default::default() }
 }
 
-/// A group of rows or a tile: the raised surface, 14 corners, no outline.
+/// A group of rows or a tile: the raised surface, 22 corners, no outline.
 /// Wrap it in `fx::lined` for the sheen, light and edges.
 pub fn card(_: &Theme) -> container::Style {
     container::Style { background: Some(card_glass()), border: border(Color::TRANSPARENT, 0.0, R_S), shadow: SHADOW_CARD, ..Default::default() }
@@ -374,7 +378,7 @@ pub fn chip_safe(_: &Theme) -> container::Style {
 }
 
 pub fn chip_hint(_: &Theme) -> container::Style {
-    container::Style { background: Some(ice(0.07).into()), border: border(ice(0.28), 1.0, R_BTN), text_color: Some(soft()), ..Default::default() }
+    container::Style { background: Some(ice(0.09).into()), border: border(ice(0.22), 1.0, R_BTN), text_color: Some(soft()), ..Default::default() }
 }
 
 pub fn line(_: &Theme) -> container::Style {
@@ -459,8 +463,22 @@ pub fn row_card(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
     }
 }
 
-/// A chip that can be picked (`sk-chip`): white at 7% with an edge of white
-/// at 28%, 12 corners; once picked, accent 1 to 3 with ink, 600.
+/// The lettering of a chip: 600 once picked (`sk-chip[aria-pressed]`).
+pub fn pick_font(selected: bool) -> Font {
+    if selected { BOLD } else { BODY }
+}
+
+/// A small tile that can be picked (an app category): as `row_card`, with a
+/// tile's 12 corners.
+pub fn tile_card(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |t, s| {
+        let b = row_card(selected)(t, s);
+        button::Style { border: Border { radius: R_BTN.into(), ..b.border }, ..b }
+    }
+}
+
+/// A chip that can be picked (`sk-chip`): white at 9% with an edge of white
+/// at 22%, 12 corners; once picked, accent 1 to 3 with ink, 600.
 pub fn pick(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
         let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
@@ -473,7 +491,7 @@ pub fn pick(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
                 Shadow::default(),
             );
         }
-        flat(Some(ice(if hot { 0.12 } else { 0.07 }).into()), TEXT, ice(if hot { 0.40 } else { 0.28 }), R_BTN, Shadow::default())
+        flat(Some(ice(if hot { 0.14 } else { 0.09 }).into()), TEXT, ice(if hot { 0.40 } else { 0.22 }), R_BTN, Shadow::default())
     }
 }
 
@@ -603,7 +621,7 @@ pub fn tick_mark(on: bool) -> impl Fn(&Theme) -> container::Style {
 }
 
 pub fn chip(_: &Theme) -> container::Style {
-    container::Style { background: Some(ice(0.07).into()), border: border(ice(0.28), 1.0, R_BTN), ..Default::default() }
+    container::Style { background: Some(ice(0.09).into()), border: border(ice(0.22), 1.0, R_BTN), ..Default::default() }
 }
 
 /// A quiet round button (`sk-icon-btn`, remove a pick).

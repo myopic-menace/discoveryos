@@ -1,6 +1,15 @@
 {
-  "version": "5.120",
+  "version": "5.121",
   "history": [
+    {
+      "version": "5.121",
+      "date": "2026-12-21",
+      "changes": [
+        "Ground Control, the installer and Local AI move to Duskfall 2.0's shapes: rounder cards with even space between them, bolder line icons in round badges, and card edges whose light fades softly round the corners instead of stopping short.",
+        "Local AI's voice disc grows with the sound without a glow, and its send button is round.",
+        "The desktop follows once at your next sign-in if it still had Duskfall as shipped: rounder corners, and the dock gets a thin glass outline. Colours or a dock you changed yourself are left alone."
+      ]
+    },
     {
       "version": "5.120",
       "date": "2026-12-21",

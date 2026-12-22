@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the Duskfall COSMIC look (5.120) from the builder files in
+# Builds the Duskfall COSMIC look (5.120, 2.0 since 5.121) from the builder files in
 # iso/airootfs/etc/skel/.config/cosmic/com.system76.CosmicTheme.Dark.Builder/v2
 # with Duskfall's colours, corners and type: the computed theme, the copy that
 # `discovery look duskfall` gives (usr/share/discovery/look/duskfall) with the
@@ -20,7 +20,7 @@ cargo build --release --quiet --manifest-path "$HERE/tools/cosmic-theme-gen/Carg
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# Duskfall 1.1 tokens. The window is the sky's top; containers are the
+# Duskfall 2.0 tokens. The window is the sky's top; containers are the
 # raised surface (#0A0E18) with its 7% sheen worked in, as COSMIC has no
 # sheen of its own; the neutral tint is the dusk blue.
 SKY="#04091A"; BOX="#131620"; BOX2="#1A1D28"; TINT="#141F38"; TEXT="#F4F6FA"; MUTED="#AEB6CC"
@@ -43,14 +43,14 @@ some "$A3" >"$b/window_hint"
 some "$OK" >"$b/success"
 some "$NEAR" >"$b/warning"
 some "$LOW" >"$b/destructive"
-# Corners: 7 checkboxes, 12 buttons and fields, 14 cards and navigation,
-# 22 sheets; COSMIC's largest stays round.
+# Corners: 7 checkboxes, 12 buttons and fields, 22 cards, navigation and
+# sheets; COSMIC's largest stays round.
 cat >"$b/corner_radii" <<EOF
 (
     radius_0: (0.0, 0.0, 0.0, 0.0),
     radius_xs: (7.0, 7.0, 7.0, 7.0),
     radius_s: (12.0, 12.0, 12.0, 12.0),
-    radius_m: (14.0, 14.0, 14.0, 14.0),
+    radius_m: (22.0, 22.0, 22.0, 22.0),
     radius_l: (22.0, 22.0, 22.0, 22.0),
     radius_xl: (160.0, 160.0, 160.0, 160.0),
 )
@@ -85,13 +85,15 @@ mkdir -p "$share/com.system76.CosmicTheme.Dark" "$share/com.system76.CosmicTheme
 cp -r "$t" "$share/com.system76.CosmicTheme.Dark/"
 cp -r "$b" "$share/com.system76.CosmicTheme.Dark.Builder/"
 # The dock: Ev's floating dock, only as wide as what it holds, raised 14
-# above the bottom edge with 14 corners (Duskfall's navigation), no outline.
+# above the bottom edge. Duskfall 2.0's bottom bar is Outline Glass: 22
+# corners, a thin clean outline, and the panel at 72% over COSMIC's own blur.
+# (COSMIC draws the outline in one colour and has no left-to-right tint.)
 p="$share/com.system76.CosmicPanel.Panel/v1"
 printf 'true' >"$p/anchor_gap"
 printf '14' >"$p/margin"
-printf 'Some(14)' >"$p/border_radius_override"
-printf '0.0' >"$p/border_width"
-printf '0.7' >"$p/opacity"
+printf 'Some(22)' >"$p/border_radius_override"
+printf '1.0' >"$p/border_width"
+printf '0.72' >"$p/opacity"
 printf 'false' >"$p/expand_to_edges"
 
 # COSMIC Terminal: Duskfall's colours.

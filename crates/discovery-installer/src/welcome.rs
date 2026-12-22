@@ -101,7 +101,7 @@ const NAV: &[Option<(Page, &str, Icon)>] = &[
 
 /// Every card in a grid of cards has this height, so the tiles line up
 /// (the longest text in a 260-wide column still fits).
-const CARD_H: f32 = 168.0;
+const CARD_H: f32 = 176.0;
 
 /// Below this width the side bar becomes a row of buttons across the top.
 const NARROW: f32 = 760.0;
@@ -1344,7 +1344,7 @@ fn nav_style(on: bool, narrow: bool) -> impl Fn(&Theme, button::Status) -> butto
             // Wide, the current page's surface is fx::slider's, which travels.
             background: if on && narrow { Some(style::CARD.into()) } else if hot && !on { Some(style::ice(0.05).into()) } else { None },
             text_color: if on { TEXT } else { TEXT2 },
-            border: bordered(Color::TRANSPARENT, 0.0, style::R_S),
+            border: bordered(Color::TRANSPARENT, 0.0, style::R_BTN),
             shadow: if on && narrow { style::SHADOW_CONTACT } else { Shadow::default() },
         }
     }
@@ -1374,10 +1374,9 @@ fn icon<'a>(i: Icon, size: f32, color: Color) -> Element<'a, Msg> {
     Canvas::new(IconArt { icon: i, color }).width(size).height(size).into()
 }
 
-/// An icon in its small glass square, as on the tiles and setting cards: a
-/// soft mint glyph.
+/// An icon in its round badge, as on the setting cards.
 fn icon_tile<'a>(i: Icon, size: f32) -> Element<'a, Msg> {
-    container(icon(i, size * 0.52, soft())).width(size).height(size).center_x(size).center_y(size).style(style::app_tile(style::ICON_TILE, size / 3.6)).into()
+    container(icon(i, size * 0.56, TEXT)).width(size).height(size).center_x(size).center_y(size).style(style::badge).into()
 }
 
 /// A card's own line icon in its top right corner (Duskfall's cards: single
@@ -1414,7 +1413,7 @@ fn list<'a>(rows: Vec<Element<'a, Msg>>) -> Element<'a, Msg> {
         if i > 0 {
             col = col.push(container(Space::new(Length::Fill, 1)).style(edge_line));
         }
-        col = col.push(container(r).padding([14, 16]).width(Length::Fill));
+        col = col.push(container(r).padding([14, 20]).width(Length::Fill));
     }
     crate::fx::lined(container(col).width(Length::Fill).style(card_style), style::R_S).into()
 }
@@ -1446,7 +1445,7 @@ fn list_row<'a>(title: impl Into<String>, about: impl Into<String>, right: Optio
 /// One row in its own card, centred top to bottom: the AI helper tiles,
 /// which `even_row` stretches to the same height.
 fn tile_card<'a>(r: Element<'a, Msg>) -> Element<'a, Msg> {
-    crate::fx::lined(container(r).padding([14, 16]).width(Length::Fill).align_y(Alignment::Center).style(card_style), style::R_S).into()
+    crate::fx::lined(container(r).padding([14, 20]).width(Length::Fill).align_y(Alignment::Center).style(card_style), style::R_S).into()
 }
 
 /// Lay items out in `cols` equal columns.
@@ -2747,7 +2746,7 @@ impl Welcome {
             return if min < 240.0 { 2 } else { 1 };
         }
         let pane = self.size.width - SIDE_W - 72.0;
-        (((pane + 12.0) / (min + 12.0)).floor() as usize).max(1)
+        (((pane + 20.0) / (min + 20.0)).floor() as usize).max(1)
     }
 
     fn view(&self) -> Element<'_, Msg> {
@@ -2863,7 +2862,7 @@ impl Welcome {
             ]
             .spacing(14),
         )
-        .padding(if n { 14 } else { 20 })
+        .padding(20)
         .width(Length::Fill)
         // The same height for every tile in a row (a scrolling page cannot stretch them).
         .height(if n { 140 } else { 142 })
@@ -2914,7 +2913,7 @@ impl Welcome {
         // Skyglass: the day as a kicker, the greeting in the aurora, no more words.
         let today = util::fmt_time(util::now_unix(), "%A \u{00b7} %b %-d", true);
         let mut page = crate::fx::Rise::new(self.page as u64)
-            .spacing(26)
+            .spacing(20)
             .push(column![style::kicker(&today, false), style::aurora_title(greeting(), if n { 21.0 } else { 23.0 })].spacing(8));
 
         if let Some(r) = self.rollback.as_ref().filter(|r| !r.answered) {
@@ -2966,7 +2965,7 @@ impl Welcome {
         } else {
             row![ring, hero_text.width(Length::Fill), check].spacing(26).align_y(Alignment::Center).into()
         };
-        page = page.push(crate::fx::lined(container(hero).padding(if n { [18, 18] } else { [26, 26] }).width(Length::Fill).style(hero_style), style::R_S));
+        page = page.push(crate::fx::lined(container(hero).padding(if n { [20, 20] } else { [26, 26] }).width(Length::Fill).style(hero_style), style::R_S));
 
         // Up next: a prepared update, in the aurora edge, with the main button.
         if let Some(waiting) = &self.updates.waiting {
@@ -2982,7 +2981,7 @@ impl Welcome {
             ]
             .spacing(16)
             .align_y(Alignment::Center);
-            let inner = container(body).padding(if n { [16, 16] } else { [22, 26] }).width(Length::Fill).style(style::edge_inner(style::R_S));
+            let inner = container(body).padding(if n { [18, 20] } else { [22, 26] }).width(Length::Fill).style(style::edge_inner(style::R_S));
             page = page.push(crate::fx::lined(inner, style::R_S));
         }
 
@@ -3035,7 +3034,7 @@ impl Welcome {
         if let Some(b) = boxes {
             tiles.push(self.tile(Page::Boxes, Icon::Box, "Dev boxes", b.0, b.1));
         }
-        page = page.push(grid(tiles, self.cols(250.0).min(4), if n { 14.0 } else { 26.0 }));
+        page = page.push(grid(tiles, self.cols(250.0).min(4), 20.0));
         if let Some(l) = self.setup_progress() {
             page = page.push(l);
         }
@@ -3197,9 +3196,9 @@ impl Welcome {
         }
 
         let mut page = crate::fx::Rise::new(self.page as u64)
-            .spacing(24)
+            .spacing(20)
             .push(self.heading("Updates", "The system and your apps keep themselves up to date. You can also check by hand."))
-            .push(crate::fx::lined(container(hero).padding(if n { [20, 16] } else { [24, 28] }).width(Length::Fill).style(hero_style), style::R_S));
+            .push(crate::fx::lined(container(hero).padding(if n { [20, 20] } else { [24, 28] }).width(Length::Fill).style(hero_style), style::R_S));
         // A newer DiscoveryOS build downloaded (Check for updates looks for one too).
         let from_file = self.upgrade.as_ref().filter(|(_, v)| self.online.as_ref().map(|o| !discovery_core::release::newer(&o.version, v)).unwrap_or(true));
         // Not when the version waiting for a restart already carries that
@@ -3274,7 +3273,7 @@ impl Welcome {
             if let Some(on) = state {
                 hd = hd.push(toggler(on).size(24).style(style::switch_showing(on)).on_toggle_maybe(free.then_some(move |v| Msg::Set(which, v))));
             }
-            crate::fx::lined(container(column![hd, small(about)].spacing(10)).padding(16).width(Length::Fill).height(CARD_H).style(card_style), style::R_S).into()
+            crate::fx::lined(container(column![hd, small(about)].spacing(10)).padding(20).width(Length::Fill).height(CARD_H).style(card_style), style::R_S).into()
         };
         let mut cards = vec![
             card(
@@ -3310,9 +3309,9 @@ impl Welcome {
             Switch::AppArmor,
         ));
         let mut page = crate::fx::Rise::new(self.page as u64)
-            .spacing(24)
+            .spacing(20)
             .push(self.heading("Settings", "Sign-in and protection. Each switch asks for your password and can be turned back."))
-            .push(grid(cards, self.cols(260.0), 12.0));
+            .push(grid(cards, self.cols(260.0), 20.0));
         if let Some(l) = self.status_line(Page::Settings) {
             page = page.push(l);
         }
@@ -3351,7 +3350,7 @@ impl Welcome {
     fn android_page(&self) -> Element<'_, Msg> {
         let free = self.free();
         let a = &self.android;
-        let mut page = crate::fx::Rise::new(self.page as u64).spacing(24).push(self.heading("Android", "Phone apps on this computer. Nothing from Android is in your app list until you pick it here."));
+        let mut page = crate::fx::Rise::new(self.page as u64).spacing(20).push(self.heading("Android", "Phone apps on this computer. Nothing from Android is in your app list until you pick it here."));
         if let Some(l) = self.status_line(Page::Android) {
             page = page.push(l);
         }
@@ -3366,7 +3365,7 @@ impl Welcome {
         let card = |title: &'static str, about: String, on: bool, set: Vec<String>, unset: Vec<String>| -> Element<'_, Msg> {
             let t = toggler(on).size(24).style(style::switch_showing(on)).on_toggle_maybe(free.then_some(move |v: bool| Msg::AndroidRun(if v { set.clone() } else { unset.clone() })));
             let hd = Row::new().spacing(12).align_y(Alignment::Center).push(icon_tile(Icon::Phone, 34.0)).push(text(title).font(BOLD).size(15).width(Length::Fill)).push(t);
-            crate::fx::lined(container(column![hd, small(about)].spacing(10)).padding(16).width(Length::Fill).height(CARD_H).style(card_style), style::R_S).into()
+            crate::fx::lined(container(column![hd, small(about)].spacing(10)).padding(20).width(Length::Fill).height(CARD_H).style(card_style), style::R_S).into()
         };
         let v = |x: &[&str]| -> Vec<String> { x.iter().map(|s| s.to_string()).collect() };
         let cards = vec![
@@ -3375,7 +3374,7 @@ impl Welcome {
             card("Stop by itself", format!("Android stops {} minutes after its last app closes, to save battery and memory.", discovery_core::android::AUTOSTOP_MINUTES), a.autostop, v(&["android", "autostop", "on"]), v(&["android", "autostop", "off"])),
             card("Apps in their own windows", "Each Android app opens in its own window, like your other apps. Off: inside Android's full screen.".into(), a.own_windows, v(&["android", "windows", "own"]), v(&["android", "windows", "full"])),
         ];
-        page = page.push(grid(cards, self.cols(260.0), 12.0));
+        page = page.push(grid(cards, self.cols(260.0), 20.0));
         if a.arm.is_some() {
             page = page.push(list(vec![list_row(
                 "An app still says it isn't compatible?",
@@ -3624,7 +3623,7 @@ impl Welcome {
                 }
                 block = block.push(container(inner).width(Length::Fill).style(style::inset));
             }
-            card = card.push(container(block).padding([11, 16]).width(Length::Fill));
+            card = card.push(container(block).padding([11, 20]).width(Length::Fill));
         }
         col.push(crate::fx::lined(container(card).width(Length::Fill).style(card_style), style::R_S)).push(small("New apps ask the first time they open. Apps that came with DiscoveryOS are not listed.")).into()
     }
@@ -3765,7 +3764,7 @@ impl Welcome {
     fn personal_page(&self) -> Element<'_, Msg> {
         let free = self.free();
         let s = &self.settings;
-        let mut page = crate::fx::Rise::new(self.page as u64).spacing(24).push(self.heading("Personalization", "How DiscoveryOS looks, from the first screen you see."));
+        let mut page = crate::fx::Rise::new(self.page as u64).spacing(20).push(self.heading("Personalization", "How DiscoveryOS looks, from the first screen you see."));
         if let Some(l) = self.status_line(Page::Personal) {
             page = page.push(l);
         }
@@ -3820,7 +3819,7 @@ impl Welcome {
             }
             page = page.push(section(
                 "Unlock screen",
-                column![small("What you see when typing the drive password at startup. Pick one to use it from the next start; Play it shows it full screen."), grid(picks, self.cols(170.0).min(4), 10.0)].spacing(10),
+                column![small("What you see when typing the drive password at startup. Pick one to use it from the next start; Play it shows it full screen."), grid(picks, self.cols(170.0).min(4), 20.0)].spacing(10),
             ));
         }
         if Path::new("/").join(discovery_core::icons::THEME_INDEX).exists() {
@@ -3916,7 +3915,7 @@ impl Welcome {
                 "Icons",
                 column![
                     small("The icons for apps, folders and files. COSMIC Settings, under Appearance, has the same choice."),
-                    grid(cards, self.cols(250.0).clamp(1, 3), 10.0),
+                    grid(cards, self.cols(250.0).clamp(1, 3), 20.0),
                     add
                 ]
                 .spacing(12),
@@ -3945,7 +3944,7 @@ impl Welcome {
             .spacing(12)
             .align_y(Alignment::Center),
         )
-        .padding([14, 16])
+        .padding([14, 20])
         .width(Length::Fill)
         .style(style::link)
         .on_press(Msg::Fold(which));
@@ -3960,7 +3959,7 @@ impl Welcome {
     /// rare ones and every check are folded away (calmer since 5.14).
     fn tools_page(&self) -> Element<'_, Msg> {
         let free = self.free();
-        let mut page = crate::fx::Rise::new(self.page as u64).spacing(24).push(self.heading("Fix a problem", "Each fix asks for your password when it needs it. One that changes a setting can be undone."));
+        let mut page = crate::fx::Rise::new(self.page as u64).spacing(20).push(self.heading("Fix a problem", "Each fix asks for your password when it needs it. One that changes a setting can be undone."));
         match (self.needs_look(), &self.report) {
             (Some(l), _) => page = page.push(l),
             (None, r) => {
@@ -4072,9 +4071,9 @@ impl Welcome {
             );
         }
         let mut page = crate::fx::Rise::new(self.page as u64)
-            .spacing(24)
+            .spacing(20)
             .push(self.heading("Dev boxes", "Run commands made for other Linux systems without changing this one. Boxes make, update and clear themselves away."))
-            .push(grid(cards, self.cols(260.0), 12.0))
+            .push(grid(cards, self.cols(260.0), 20.0))
             .push(small(
                 "Paste an apt or dnf command into the terminal and it offers the right box, or type ubuntu, fedora or debian in front of a command. For an app from the AUR, type aur install and the app's name: it shows up in your apps.",
             ));
@@ -4301,7 +4300,7 @@ impl Welcome {
     fn ai_page(&self) -> Element<'_, Msg> {
         let c = &self.claude;
         let n = self.narrow();
-        let mut page = crate::fx::Rise::new(self.page as u64).spacing(24).push(self.heading("AI helpers", "Claude beside Local AI. You choose who answers; neither ever runs anything for you."));
+        let mut page = crate::fx::Rise::new(self.page as u64).spacing(20).push(self.heading("AI helpers", "Claude beside Local AI. You choose who answers; neither ever runs anything for you."));
 
         // The two helpers, side by side and always the same height (5.39).
         let local_job = self.jobs.iter().find(|j| j.id == "ai/local");
@@ -4319,7 +4318,7 @@ impl Welcome {
             list_row("Claude", "Smarter answers, about 1\u{a2} a question. Needs a key from the Claude Console.", Some(btn_q("Add key", Some(Msg::KeyOpen(true))).into()))
         };
         page = page.push(if n {
-            Element::from(column![tile_card(local_row), tile_card(claude_row)].spacing(12))
+            Element::from(column![tile_card(local_row), tile_card(claude_row)].spacing(20))
         } else {
             even_row(vec![tile_card(local_row), tile_card(claude_row)], 12.0).into()
         });
@@ -4367,7 +4366,7 @@ impl Welcome {
         }
         // Settings are folded away: the page is for asking, most days (5.15).
         if c.has_key || self.ai.is_some() {
-            let chip = |w: claude::Who| button(text(w.words()).size(14)).padding([7, 13]).style(style::pick(c.who == Some(w))).on_press(Msg::Who(w));
+            let chip = |w: claude::Who| button(text(w.words()).font(style::pick_font(c.who == Some(w))).size(14)).padding([7, 13]).style(style::pick(c.who == Some(w))).on_press(Msg::Who(w));
             let mut set = Column::new().spacing(16);
             let who = column![
                 text("Who answers").font(BOLD).size(14.5).color(TEXT),
@@ -4410,7 +4409,7 @@ impl Welcome {
             return page.into();
         };
         let free = self.free();
-        let chip = |label: String, on: bool, msg: Msg| button(text(label).size(14)).padding([7, 13]).style(style::pick(on)).on_press(msg);
+        let chip = |label: String, on: bool, msg: Msg| button(text(label).font(style::pick_font(on)).size(14)).padding([7, 13]).style(style::pick(on)).on_press(msg);
         let remove = |label: String, msg: Msg| {
             container(row![text(label).size(13.5), button(text("\u{00d7}").size(15)).padding([0, 6]).style(style::ghost).on_press(msg)].spacing(2).align_y(Alignment::Center))
                 .padding(iced::Padding { top: 3.0, right: 4.0, bottom: 3.0, left: 11.0 })
@@ -4616,7 +4615,7 @@ impl Welcome {
         } else {
             "Only these folders are copied. Other drives are never copied, even when you see one in your home folder."
         }));
-        crate::fx::lined(container(col).padding([14, 16]).width(Length::Fill).style(card_style), style::R_S).into()
+        crate::fx::lined(container(col).padding([16, 20]).width(Length::Fill).style(card_style), style::R_S).into()
     }
 
     fn help_page(&self) -> Element<'_, Msg> {

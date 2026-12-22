@@ -1,6 +1,6 @@
 # Design: the Duskfall look
 
-Every DiscoveryOS window, page and message uses **Duskfall 1.1** (5.120),
+Every DiscoveryOS window, page and message uses **Duskfall 2.0** (5.121),
 and so does anything new. Duskfall is one look shared with its sister apps
 (Lumen, Folio, Prism): a still dusk fade behind softly raised surfaces, one
 sweep of colour for the one thing a screen is about, and calm motion that
@@ -56,8 +56,10 @@ one is missing, add it there, never as a local colour.
    the spacing built in (iced has no letter spacing). Sentences stay
    sentence case. A tiny Inter subset draws ● ○ ✓ ✗.
 6. **Few words.**
-7. **Shapes.** 14 for cards and the side bar, 12 for buttons, fields, chips
-   and tiles, 22 for sheets, 7 for checkboxes. Buttons are 44 to 48 px tall.
+7. **Shapes.** 22 for cards and sheets, 12 for buttons, fields, chips, tiles
+   and side bar rows, 7 for checkboxes, circles for icon buttons and icon
+   badges (`style::badge`). Cards are 20 apart with 20 inside. Icons are bold
+   lines: 2.1 on a 24 grid, round ends, no fill. Buttons are 44 to 48 px tall.
 8. **Motion.** One curve, `cubic-bezier(.45,.05,.25,1)`. A page's blocks
    rise 24 px into place over 0.9 s, 0.065 s apart, at most 0.325 s late
    (`fx::Rise`). The side bar highlight travels in 0.48 s. A pressed main
@@ -77,8 +79,9 @@ one is missing, add it there, never as a local colour.
 
 COSMIC takes one accent: Duskfall's periwinkle `#B4C0FF` (the panel marker
 and toggles); the focused window's edge is lilac `#E4C0F4`. Windows have the
-standard's corners (7/12/14/22), Jost is the interface font, and the panel
-is a floating pill 14 px from the edge.
+standard's corners (7/12/22), Jost is the interface font, and the panel
+floats 14 px from the edge with 22 corners and a thin outline (2.0's Outline
+Glass, in the one colour COSMIC draws it).
 
 ## Earlier looks
 

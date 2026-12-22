@@ -32,7 +32,7 @@ impl Icon {
         let p = |x: f32, y: f32| Point::new(x * u, y * u);
         let pen = Stroke {
             style: Style::Solid(self.color),
-            width: 1.6 * u,
+            width: 1.75 * u,
             line_cap: canvas::LineCap::Round,
             line_join: canvas::LineJoin::Round,
             ..Stroke::default()

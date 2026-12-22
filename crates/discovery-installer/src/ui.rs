@@ -1532,7 +1532,7 @@ impl App {
                     .width(Length::Fill)
                     .style(move |_: &iced::Theme| container::Style {
                         background: if cur { Some(style::CARD.into()) } else { None },
-                        border: iced::Border { color: iced::Color::TRANSPARENT, width: 0.0, radius: style::R_S.into() },
+                        border: iced::Border { color: iced::Color::TRANSPARENT, width: 0.0, radius: style::R_BTN.into() },
                         shadow: if cur { style::SHADOW_CONTACT } else { iced::Shadow::default() },
                         ..Default::default()
                     }),
@@ -1543,9 +1543,9 @@ impl App {
 
     fn pair<'a>(&self, a: Element<'a, Msg>, b: Element<'a, Msg>) -> Element<'a, Msg> {
         if self.narrow {
-            column![a, b].spacing(16).into()
+            column![a, b].spacing(20).into()
         } else {
-            row![container(a).width(Length::FillPortion(1)), container(b).width(Length::FillPortion(1))].spacing(18).into()
+            row![container(a).width(Length::FillPortion(1)), container(b).width(Length::FillPortion(1))].spacing(20).into()
         }
     }
 
@@ -1625,7 +1625,7 @@ impl App {
             MUTED,
         );
 
-        let chip = |label: &'static str, on: bool, msg: Msg| button(text(label).size(15)).padding([9, 15]).style(style::pick(on)).on_press(msg);
+        let chip = |label: &'static str, on: bool, msg: Msg| button(text(label).font(style::pick_font(on)).size(15)).padding([9, 15]).style(style::pick(on)).on_press(msg);
         let clock = field(
             "Clock",
             row![chip("12-hour (3:15 PM)", self.clock12, Msg::Clock(true)), chip("24-hour (15:15)", !self.clock12, Msg::Clock(false))].spacing(8).into(),
@@ -1646,7 +1646,7 @@ impl App {
         let current = self.layout.as_ref();
         let cur_layout = current.map(|k| k.layout.as_str()).unwrap_or("us");
         let in_families = keyboard::FAMILIES.iter().any(|(l, _)| *l == cur_layout);
-        let chip = |label: String, on: bool, msg: Msg| button(text(label).size(15)).padding([9, 15]).style(style::pick(on)).on_press(msg);
+        let chip = |label: String, on: bool, msg: Msg| button(text(label).font(style::pick_font(on)).size(15)).padding([9, 15]).style(style::pick(on)).on_press(msg);
 
         // Language: the common ones as buttons, the rest behind "More".
         let mut langs = Row::new().spacing(8);
@@ -1737,7 +1737,7 @@ impl App {
         card = card.push(
             text_input("Try it here: type a few letters and symbols to check they match", &self.kb_test).on_input(Msg::KbTest).padding(11).size(15).style(style::input),
         );
-        col = col.push(crate::fx::lined(container(card).padding([12, 14]).width(Length::Fill).style(style::card), style::R_S));
+        col = col.push(crate::fx::lined(container(card).padding([14, 20]).width(Length::Fill).style(style::card), style::R_S));
         col.push(small("Used everywhere, including the unlock screen at startup. You can change it later in Settings.", MUTED)).into()
     }
 
@@ -1938,12 +1938,12 @@ impl App {
                     .padding([8, 10])
                     .width(Length::Fill)
                     .height(56)
-                    .style(style::row_card(on))
+                    .style(style::tile_card(on))
                     .on_press(Msg::Cat(i))
                     .into(),
             );
         }
-        let tiles = grid(tiles, if self.narrow { 2 } else { 4 }, 10);
+        let tiles = grid(tiles, if self.narrow { 2 } else { 4 }, 12);
 
         // The apps to show: one category, or matches from all of them.
         let mut shown: Vec<&catalog::App> = Vec::new();
@@ -1970,7 +1970,7 @@ impl App {
                 .center_x(Length::Fill)
                 .into()
         } else {
-            grid(shown.into_iter().map(|a| self.app_card(a)).collect(), if self.narrow { 1 } else { 2 }, 8)
+            grid(shown.into_iter().map(|a| self.app_card(a)).collect(), if self.narrow { 1 } else { 2 }, 20)
         };
 
         // What's picked so far, and setup codes.
@@ -2044,7 +2044,7 @@ impl App {
             tiles,
             head,
             list,
-            crate::fx::lined(container(tray).padding([12, 16]).width(Length::Fill).style(style::card), style::R_S)
+            crate::fx::lined(container(tray).padding([14, 20]).width(Length::Fill).style(style::card), style::R_S)
         ]
         .spacing(14)
         .into()
@@ -2147,7 +2147,7 @@ impl App {
                     block = block.push(Space::with_height(12)).push(body);
                 }
             }
-            list = list.push(container(block).padding([13, 16]).width(Length::Fill));
+            list = list.push(container(block).padding([14, 20]).width(Length::Fill));
         }
         let mut col = column![h1("Use cases")].spacing(16);
         if self.apps_only {
@@ -2244,11 +2244,11 @@ impl App {
             } else {
                 row![text(label).size(14).color(MUTED).width(110), container(value).width(Length::Fill), change].spacing(12).into()
             };
-            table = table.push(container(line).padding([12, 16]).width(Length::Fill));
+            table = table.push(container(line).padding([12, 20]).width(Length::Fill));
         }
         column![
             h1("Ready to install"),
-            crate::fx::lined(container(self.drive_review()).padding(16).width(Length::Fill).style(style::card), style::R_S),
+            crate::fx::lined(container(self.drive_review()).padding(20).width(Length::Fill).style(style::card), style::R_S),
             crate::fx::lined(container(table).width(Length::Fill).style(style::card), style::R_S),
             small("Nothing has been changed yet. Pressing the button below starts the installation.", MUTED)
         ]

@@ -308,7 +308,8 @@ impl Icon {
                     svgpath::add(b, d);
                 }
             });
-            f.stroke(&p, stroke(color, 1.7));
+            // Bold line icons: 2.1, round ends, no fill (Duskfall 2.0).
+            f.stroke(&p, stroke(color, 2.1));
         });
     }
 }
