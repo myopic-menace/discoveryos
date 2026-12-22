@@ -610,7 +610,7 @@ fn still_wrong(name: &str, problems: &[String]) -> Option<String> {
     if let Some(p) = problems.iter().find_map(|p| p.strip_prefix(page::ERROR)) {
         return Some(format!("{name} still has a mistake in its code, so part of it won't work ({}).", first(p, ". Until")));
     }
-    let p = problems.iter().find(|p| ["On a phone", "Reminders won't", "Pressing one"].iter().any(|w| p.starts_with(w)))?;
+    let p = problems.iter().find(|p| ["On a phone", "Reminders won't", "Pressing one"].iter().any(|w| p.starts_with(w)) || p.contains("on top of each other"))?;
     Some(format!("{name} isn't right yet: {}.", first(first(p, " (").as_str(), ": browser")))
 }
 

@@ -1,6 +1,14 @@
 {
-  "version": "5.138",
+  "version": "5.139",
   "history": [
+    {
+      "version": "5.139",
+      "date": "2026-12-22",
+      "changes": [
+        "Local AI no longer leaves a page or app half right: when its check finds buttons off the screen, words on top of each other or a mistake in the code, it goes back and fixes them, and tells you plainly if something is still wrong",
+        "Reminders in the Android apps it makes ring even when the app asks for them as “in two hours” instead of a time"
+      ]
+    },
     {
       "version": "5.138",
       "date": "2026-12-22",

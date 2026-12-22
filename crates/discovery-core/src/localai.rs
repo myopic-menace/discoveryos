@@ -2252,6 +2252,11 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         if halt.load(Ordering::Relaxed) {
             return Err(format!("{} started repeating itself, so it was stopped. Press Try again, or pick another model.", m.label()));
         }
+        // A note meant for the model, copied from an earlier answer.
+        if let Some(i) = text.find("(Saved with save_file as ").filter(|_| calls.is_empty()) {
+            emit(Event::TakeBack(text[text[..i].trim_end().len()..].to_string()));
+            text.truncate(text[..i].trim_end().len());
+        }
         // Said to be done with what the check found left as it was: once more.
         let to_fix = if calls.is_empty() && !cut && !stop.load(Ordering::Relaxed) { std::mem::take(&mut ctx.trail.borrow_mut().to_fix) } else { Vec::new() };
         if !to_fix.is_empty() && !fixing {

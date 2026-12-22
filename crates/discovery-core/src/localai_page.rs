@@ -295,11 +295,19 @@ const READ: &str = r#"(() => {
   const behind = e => { for (let p = e; p; p = p.parentElement) { const s = getComputedStyle(p); if (s.backgroundImage !== 'none' || s.position === 'absolute' && p !== e) return null; const c = rgb(s.backgroundColor); if (c.length < 4 || c[3] > 0.95) return c; if (c[3] > 0) return null; } return [255, 255, 255]; };
   if (!document.body || (document.body.innerText.trim() === '' && !document.querySelector('canvas,svg,img,input,button,video'))) return JSON.stringify(['The page is empty: nothing shows on it.']);
   let pale = 0, cut = 0;
+  const boxes = [];
   for (const e of document.querySelectorAll('body *')) {
     if (e.closest('svg') || !seen(e)) continue;
     const words = [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim().length > 1);
     if (!words) continue;
     const s = getComputedStyle(e);
+    // Where the words themselves are, not their box.
+    let stuck = false;
+    for (let p = e; p; p = p.parentElement) if (/fixed|sticky/.test(getComputedStyle(p).position)) stuck = true;
+    if (!stuck && boxes.length < 300) for (const n of e.childNodes) if (n.nodeType === 3 && n.textContent.trim().length > 1) {
+      const g = document.createRange(); g.selectNodeContents(n);
+      for (const r of g.getClientRects()) if (r.width > 8 && r.height > 6) boxes.push([e, r]);
+    }
     if (cut < 3 && (s.overflowX === 'hidden' || s.overflowX === 'clip') && s.textOverflow !== 'ellipsis' && e.scrollWidth > e.clientWidth + 3 && e.clientWidth > 20) { cut++; out.push('The text ' + say(e) + ' is cut off: it is wider than its box.'); }
     const fill = rgb(s.webkitTextFillColor || s.color), b = behind(e);
     if (pale < 4 && b && !(fill.length > 3 && fill[3] < 0.5)) {
@@ -307,6 +315,18 @@ const READ: &str = r#"(() => {
       if (c < 2.2) { pale++; out.push('The text ' + say(e) + ' can hardly be read: its color is too close to its background.'); }
     }
   }
+  const pairs = new Set();
+  for (let i = 0; i < boxes.length && pairs.size < 3; i++) for (let j = i + 1; j < boxes.length && pairs.size < 3; j++) {
+    const [a, p] = boxes[i], [b, q] = boxes[j];
+    if (a === b || a.contains(b) || b.contains(a)) continue;
+    const w = Math.min(p.right, q.right) - Math.max(p.left, q.left), h = Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top);
+    if (w < 8 || h < 5 || w * h < 0.2 * Math.min(p.width * p.height, q.width * q.height)) continue;
+    // Words hidden under a card aren't seen on top of each other.
+    const top = document.elementFromPoint((Math.max(p.left, q.left) + w / 2), (Math.max(p.top, q.top) + h / 2));
+    if (top && top !== a && top !== b && !top.contains(a) && !top.contains(b)) continue;
+    pairs.add('The text ' + say(a) + ' and the text ' + say(b) + ' are on top of each other. Give each its own place.');
+  }
+  out.push(...pairs);
   for (const i of document.images) if (i.complete && i.naturalWidth === 0 && out.length < 9) out.push('A picture does not show: ' + (i.getAttribute('src') || '').slice(0, 60) + '. Draw it with SVG or CSS in the page instead.');
   return JSON.stringify(out);
 })()"#;
@@ -638,6 +658,15 @@ mod tests {
         assert_eq!(from_outside(h), ["fonts.googleapis.com", "cdn.jsdelivr.net", "img.example.com"]);
     }
 
+    /// What's wrong with pages you name: DISCOVERY_LOOK_AT="a.html b.html"
+    #[test]
+    #[ignore = "looks at pages you name"]
+    fn pages_you_name() {
+        for f in std::env::var("DISCOVERY_LOOK_AT").expect("DISCOVERY_LOOK_AT").split_whitespace() {
+            eprintln!("{f}: {:#?}", look(&std::fs::read_to_string(f).unwrap(), Size::Phone).unwrap().problems);
+        }
+    }
+
     /// With a real browser (DISCOVERY_PAGE_BROWSER, or the one installed):
     /// skipped where there is none.
     #[test]
@@ -656,6 +685,8 @@ mod tests {
         assert!(l.problems[0].contains("function b(c)") && l.problems.len() == 1, "{:?}", l.problems);
         let l = look("<!doctype html><h1>Hi</h1><script>\nlet a = 1;\n  gone.x = a;\n</script>", Size::Screen).unwrap();
         assert!(l.problems[0].ends_with("in this line: gone.x = a;"), "{:?}", l.problems);
+        let l = look("<!doctype html><h1>Hi</h1><p style='margin:0'>Seven days</p><p style='margin:-1.1em 0 0'>Eight glasses</p>", Size::Phone).unwrap();
+        assert!(l.problems[0].contains("on top of each other") && l.problems.len() == 1, "{:?}", l.problems);
         let good = "<!doctype html><meta name=viewport content='width=device-width'><h1>Hi</h1><button onclick=\"document.querySelector('h1').textContent='Bye';alert(1)\">Go</button>";
         assert_eq!(look(good, Size::Screen).unwrap().problems, Vec::<String>::new());
         let stuck = "<!doctype html><h1>Hi</h1><button onclick='for(;;){}'>Go</button>";
