@@ -321,6 +321,18 @@ pub enum Msg {
     Forget(usize),
     ToolUrl(String),
     ToolName(String),
+    /// MCP tool servers (5.126): fill in, add (its tools are asked for), refresh.
+    McpName(String),
+    McpTarget(String),
+    McpToken(String),
+    McpReady(usize),
+    McpAdd,
+    McpAdded(ai::ExtraTool, Result<usize, String>),
+    McpRefresh(usize),
+    McpHelper(&'static str),
+    /// A big download: Get it (true) or Not now (false).
+    PullAnswer(bool),
+    PullNow(String),
     AddServer,
     AddToolFile,
     ToolFile(Option<PathBuf>),
@@ -438,6 +450,9 @@ pub enum Msg {
     ModelFilter(&'static str),
     // Made files
     DownloadFile(String),
+    /// Small apps (5.126): add a made page to the app menu, or take one away.
+    AddApp(String),
+    RemoveApp(String),
     FileSaved(String, Option<String>),
     ShowFile(String),
     // Picture models
@@ -455,6 +470,16 @@ pub enum Msg {
 pub enum PullEvent {
     Progress(u64, u64),
     Done(Option<String>),
+}
+
+/// Settings › Tools › Tool servers: the one being added.
+#[derive(Default)]
+struct McpForm {
+    name: String,
+    target: String,
+    token: String,
+    busy: bool,
+    error: Option<String>,
 }
 
 /// Settings › Models › Online models: the service being added or changed.
@@ -517,6 +542,9 @@ pub struct App {
     proj_text: text_editor::Content,
     tool_url: String,
     tool_name: String,
+    mcp: McpForm,
+    /// A big download waiting for the person's OK (id, GB).
+    pull_ask: Option<(String, f64)>,
     pull_name: String,
     pulling: Option<(String, u64, u64, Arc<AtomicBool>)>,
     /// A few words on long work ("Drawing… step 2 of 4").
@@ -626,6 +654,8 @@ impl App {
             proj_text: text_editor::Content::new(),
             tool_url: String::new(),
             tool_name: String::new(),
+            mcp: McpForm::default(),
+            pull_ask: None,
             pull_name: String::new(),
             pulling: None,
             status: String::new(),
@@ -1696,6 +1726,61 @@ impl App {
                     self.notice = Some("A tool's address starts with http:// or https://".into());
                 }
             }
+            Msg::McpHelper(pkg) => {
+                let _ = std::process::Command::new("pkexec").args(["/usr/bin/discovery", "ai", "tool-helper", pkg]).spawn();
+                self.notice = Some(format!("Enter your password to add {pkg}; then press Add again."));
+            }
+            Msg::McpName(t) => self.mcp.name = t,
+            Msg::McpTarget(t) => self.mcp.target = t,
+            Msg::McpToken(t) => self.mcp.token = t,
+            Msg::McpReady(i) => {
+                if let Some((name, _, cmd, _)) = discovery_core::localai_mcp::READY.get(i) {
+                    self.mcp = McpForm { name: name.to_string(), target: cmd.to_string(), ..Default::default() };
+                }
+            }
+            Msg::McpAdd => {
+                let target = self.mcp.target.trim().to_string();
+                if self.mcp.busy || target.is_empty() {
+                    return Task::none();
+                }
+                if target.starts_with("http://") && !discovery_core::localai_mcp::is_web(&target) {
+                    self.mcp.error = Some("A server on the internet needs an https:// address.".into());
+                    return Task::none();
+                }
+                let base = if self.mcp.name.trim().is_empty() { target.split(['/', ' ']).filter(|w| !w.is_empty() && !w.starts_with('-') && !w.contains(':')).last().unwrap_or("tools").to_string() } else { self.mcp.name.trim().to_string() };
+                // A name of its own, since tools are told apart by it.
+                let taken = |n: &str| self.prefs.extra_tools.iter().any(|x| discovery_core::localai_tools::slug(&x.name) == discovery_core::localai_tools::slug(n));
+                let name = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") }).find(|n| !taken(n)).unwrap_or(base);
+                let x = ai::ExtraTool { name, kind: "mcp".into(), url: target, token: self.mcp.token.trim().to_string() };
+                self.mcp.busy = true;
+                self.mcp.error = None;
+                let h = self.home.clone();
+                let x2 = x.clone();
+                return Task::perform(async move { std::thread::spawn(move || discovery_core::localai_mcp::refresh(&h, &discovery_core::localai_tools::slug(&x2.name), &x2.url, &x2.token)).join().unwrap_or_else(|_| Err("Something went wrong.".into())) }, move |r| Msg::McpAdded(x.clone(), r));
+            }
+            Msg::McpAdded(x, r) => {
+                self.mcp.busy = false;
+                match r {
+                    Ok(n) => {
+                        if !self.prefs.extra_tools.iter().any(|t| t.name == x.name) {
+                            let mut next = self.prefs.clone();
+                            next.extra_tools.push(x.clone());
+                            if !self.commit_prefs(next) { return Task::none(); }
+                        }
+                        self.mcp = McpForm::default();
+                        self.notice = Some(format!("{} added, with {n} tool{}.", x.name, if n == 1 { "" } else { "s" }));
+                    }
+                    Err(e) => self.mcp.error = Some(e),
+                }
+            }
+            Msg::McpRefresh(i) => {
+                if let Some(x) = self.prefs.extra_tools.get(i).cloned() {
+                    self.mcp.busy = true;
+                    let h = self.home.clone();
+                    let x2 = x.clone();
+                    return Task::perform(async move { std::thread::spawn(move || discovery_core::localai_mcp::refresh(&h, &discovery_core::localai_tools::slug(&x2.name), &x2.url, &x2.token)).join().unwrap_or_else(|_| Err("Something went wrong.".into())) }, move |r| Msg::McpAdded(x.clone(), r));
+                }
+            }
             Msg::AddToolFile => return Task::perform(pick_one(), Msg::ToolFile),
             Msg::ToolFile(Some(p)) => {
                 let dir = ai::data_dir(&self.home).join("tools");
@@ -1789,7 +1874,25 @@ impl App {
                 }
             }
             Msg::PullName(t) => self.pull_name = t,
+            Msg::PullAnswer(go) => {
+                if let Some((id, _)) = self.pull_ask.take() {
+                    if go {
+                        return self.update(Msg::PullNow(id));
+                    }
+                }
+            }
             Msg::Pull(id) => {
+                // Over 30 GB: say the size first and wait for Get it (5.126).
+                let id = id.trim().to_string();
+                if let Some(o) = ai::offers().into_iter().find(|o| o.id == id).filter(|o| o.gb >= 30.0) {
+                    if self.pulling.is_none() {
+                        self.pull_ask = Some((id, o.gb));
+                    }
+                    return Task::none();
+                }
+                return self.update(Msg::PullNow(id));
+            }
+            Msg::PullNow(id) => {
                 if self.pulling.is_some() {
                     return Task::none();
                 }
@@ -2498,6 +2601,16 @@ impl App {
             }
             Msg::ModelFilter(k) => self.model_filter = k,
             // ------------------------------------------------ made files
+            Msg::AddApp(f) => {
+                match extras::add_app(&self.home, Path::new(&f)) {
+                    Ok(name) => self.notice = Some(format!("{name} is in your app menu now. Settings \u{203a} General lists your apps.")),
+                    Err(e) => self.notice = Some(e),
+                }
+            }
+            Msg::RemoveApp(name) => {
+                extras::remove_app(&self.home, &name);
+                self.notice = Some(format!("{name} was taken out of the app menu."));
+            }
             Msg::DownloadFile(f) => {
                 let src = PathBuf::from(&f);
                 let dir = downloads_dir(&self.home);
@@ -2930,6 +3043,8 @@ impl App {
                         let mut what = if m.bytes > 0 { format!("{} \u{00b7} {}", m.about(), gb(m.bytes)) } else { m.about() };
                         if self.too_big(m) {
                             what.push_str(" \u{00b7} May not fit in this computer's memory");
+                        } else if m.bytes >= ai::BIG_BRAIN {
+                            what.push_str(" \u{00b7} Big brain: slow, for hard questions");
                         }
                         c = c.push(row_btn(cur == m.id, line(m), what, Msg::PickModel(Pick { id: m.id.clone(), label: m.label() })));
                     }
@@ -3232,7 +3347,7 @@ impl App {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let kind = match ext.as_str() {
-            "html" | "htm" => "Web page",
+            "html" | "htm" => "App or web page",
             "md" => "Markdown",
             "csv" => "Spreadsheet (CSV)",
             "xlsx" | "ods" => "Spreadsheet",
@@ -3257,7 +3372,15 @@ impl App {
             let badge = container(text(ext.to_uppercase().chars().take(4).collect::<String>()).size(11.5).font(BOLD).color(soft())).width(46).height(46).center_x(46).center_y(46).style(tile(alpha(soft(), 0.12), 10.0));
             col = col.push(row![badge, column![text(name).font(BOLD).size(15), text(format!("{kind} \u{00b7} {size}")).size(13).color(MUTED)].spacing(2)].spacing(12).align_y(Alignment::Center));
         }
-        col = col.push(row![open_btn, dl, save_as].spacing(6).align_y(Alignment::Center).wrap());
+        let mut buttons = row![open_btn, dl, save_as].spacing(6).align_y(Alignment::Center);
+        if ext == "html" || ext == "htm" {
+            buttons = buttons.push(if extras::is_app(&self.home, path) {
+                Element::from(row![ic(Icon::Check, 14.0, GREEN), text("In your apps").size(13).color(GREEN)].spacing(6).align_y(Alignment::Center))
+            } else {
+                button(text("Add to apps").size(14).color(TEXT2)).padding([8, 12]).style(bare).on_press(Msg::AddApp(f.to_string())).into()
+            });
+        }
+        col = col.push(buttons.wrap());
         if let Some(to) = saved {
             let place = Path::new(to).parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             col = col.push(row![ic(Icon::Check, 14.0, GREEN), text(format!("In {place}")).size(13).color(GREEN), button(text("Show in folder").size(13).color(soft())).padding([2, 4]).style(bare).on_press(Msg::ShowFile(to.clone()))].spacing(6).align_y(Alignment::Center));
@@ -3488,6 +3611,15 @@ impl App {
                 .spacing(6)
                 .padding([12, 0])
                 .into()]));
+                let apps = extras::apps(&self.home);
+                if !apps.is_empty() {
+                    let mut rows: Vec<Element<Msg>> = Vec::new();
+                    for (name, file) in apps {
+                        rows.push(srow(&name, "In the app menu \u{00b7} opens in your web browser", Some(row![small_btn("Open", Msg::OpenFile(file.display().to_string())), icon_btn(Icon::Trash, Msg::RemoveApp(name.clone()), false)].spacing(6).align_y(Alignment::Center).into())));
+                    }
+                    c = c.push(text("Your apps").size(15).color(TEXT2));
+                    c = c.push(card(rows));
+                }
                 c = c.push(card(vec![srow("Morning brief", "The day, the weather and what finished overnight, the first time you open Local AI each day. Your town is set in Tools \u{203a} Weather.", Some(toggler(self.prefs.morning_brief).on_toggle(Msg::PrefBrief).style(style::switch).into()))]));
                 let size = |z: f32, l: &'static str| -> Element<'_, Msg> { button(text(l).font(style::pick_font((self.prefs.text_scale - z).abs() < 0.05)).size(13.5)).padding([6, 10]).style(style::pick((self.prefs.text_scale - z).abs() < 0.05)).on_press(Msg::TextSize(z)).into() };
                 c = c.push(card(vec![srow("Text size", "Ctrl + and Ctrl \u{2212} change it too", Some(row![size(0.9, "Smaller"), size(1.0, "Normal"), size(1.2, "Bigger"), size(1.4, "Biggest")].spacing(4).wrap().into()))]));
@@ -3588,6 +3720,16 @@ impl App {
             let pct = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
             c = c.push(card(vec![column![text(format!("Getting {id}\u{2026} {}", if *total > 0 { format!("{} of {}", gb(*done), gb(*total)) } else { String::new() })).size(14), row![iced::widget::progress_bar(0.0..=1.0, pct).height(6).style(style::meter), small_btn("Stop", Msg::PullStop)].spacing(8).align_y(Alignment::Center)].spacing(6).padding([12, 0]).into()]));
         }
+        if let Some((id, gb)) = &self.pull_ask {
+            let name = ai::offers().into_iter().find(|o| &o.id == id).map(|o| o.name).unwrap_or_else(|| id.clone());
+            let hours = gb * 8.0 / 100.0 / 3.6; // at about 100 Mbit/s
+            let hotspot = if discovery_core::localai_index::metered() { " You're on a metered connection (like a phone hotspot), so it would use that much of your data." } else { "" };
+            c = c.push(card(vec![column![
+                text(format!("Get {name}?")).size(15),
+                text(format!("It's a {gb:.0} GB download (about {} on a 100 Mbit/s connection) and needs {gb:.0} GB free on the drive.{hotspot} It keeps downloading in the background, and Stop pauses it.", if hours < 1.0 { "under an hour".to_string() } else { format!("{hours:.0} hour{}", if hours.round() == 1.0 { "" } else { "s" }) })).size(13.5).color(MUTED),
+                row![button(text("Get it").font(BOLD).size(14)).padding([8, 16]).style(style::primary).on_press(Msg::PullAnswer(true)), small_btn("Not now", Msg::PullAnswer(false))].spacing(8).align_y(Alignment::Center),
+            ].spacing(8).padding([12, 0]).into()]));
+        }
         c = c.push(text("Get more").size(15).color(TEXT2));
         let q = self.pull_name.trim().to_lowercase();
         let mut box_ = Column::new().spacing(10).padding([12, 0]);
@@ -3613,7 +3755,16 @@ impl App {
             }
             n += 1;
             let bytes = (o.gb * 1e9) as u64;
-            let (speed, fits) = if room == 0 || bytes <= room { ("Quick here", true) } else if bytes <= room * 2 { ("Slow here", true) } else { ("Too big for this computer", false) };
+            let most = self.run_room.max(room * 2);
+            let (speed, fits) = if room == 0 || bytes <= room {
+                ("Quick here", true)
+            } else if bytes > most {
+                ("Too big for this computer", false)
+            } else if bytes >= ai::BIG_BRAIN {
+                ("Big brain: runs mostly from memory, a few words a second", true)
+            } else {
+                ("Runs partly from memory here: slower", true)
+            };
             let action: Element<Msg> = if have.contains(o.id.as_str()) || have.contains(format!("{}:latest", o.id).as_str()) {
                 text("Installed").size(13).color(GREEN).into()
             } else if !fits {
@@ -3706,6 +3857,40 @@ impl App {
         c.into()
     }
 
+    /// Add a ready-made MCP tool server, or any other by its command or address.
+    fn mcp_card(&self) -> Element<'_, Msg> {
+        let f = &self.mcp;
+        let mut col = Column::new().spacing(10).padding([12, 0]);
+        col = col.push(text("The tools Claude and ChatGPT apps share. Pick a ready one or add your own; it is asked for its tools once, and started only when a model uses one.").size(13).color(MUTED));
+        let mut chips = Row::new().spacing(6);
+        for (i, (name, _, cmd, _)) in discovery_core::localai_mcp::READY.iter().enumerate() {
+            let have = self.prefs.extra_tools.iter().any(|x| x.kind == "mcp" && x.url == *cmd);
+            let on = f.target == *cmd;
+            let b = button(text(*name).font(style::pick_font(on)).size(13)).padding([5, 11]).style(style::pick(on || have));
+            chips = chips.push(if have { b } else { b.on_press(Msg::McpReady(i)) });
+        }
+        col = col.push(chips.wrap());
+        if let Some((_, what, _, _)) = discovery_core::localai_mcp::READY.iter().find(|r| r.2 == f.target.trim()) {
+            col = col.push(text(*what).size(13).color(TEXT2));
+        }
+        col = col.push(row![
+            text_input("Name", &f.name).id(text_input::Id::new("mcp-name")).on_input(Msg::McpName).padding(9).size(14).width(130).style(style::input),
+            text_input("A command (npx -y \u{2026}, uvx \u{2026}) or an https:// address", &f.target).id(text_input::Id::new("mcp-target")).on_input(Msg::McpTarget).on_submit(Msg::McpAdd).padding(9).size(14).style(style::input),
+        ].spacing(6));
+        if discovery_core::localai_mcp::is_web(f.target.trim()) {
+            col = col.push(text_input("Its key or token, if it asks for one", &f.token).id(text_input::Id::new("mcp-token")).secure(true).on_input(Msg::McpToken).padding(9).size(14).style(style::input));
+        }
+        if let Some(pkg) = discovery_core::localai_mcp::missing(f.target.trim()) {
+            col = col.push(row![text(format!("This one needs {pkg} first.")).size(13).color(AMBER), small_btn(&format!("Get {pkg}"), Msg::McpHelper(pkg))].spacing(10).align_y(Alignment::Center));
+        }
+        col = col.push(row![button(text(if f.busy { "Asking for its tools\u{2026}" } else { "Add" }).font(BOLD).size(14)).padding([8, 16]).style(style::primary).on_press_maybe((!f.busy && !f.target.trim().is_empty()).then_some(Msg::McpAdd))].spacing(8));
+        if let Some(e) = &f.error {
+            col = col.push(text(e.clone()).size(13.5).color(RED));
+        }
+        col = col.push(text("A program added here runs as you, like any app you install, so add only ones you trust.").size(12.5).color(MUTED));
+        card(vec![col.into()])
+    }
+
     /// One line on how a tool is set, for its row in Settings › Tools.
     fn tool_summary(&self, k: &str) -> String {
         if !self.prefs.tool_on(k) {
@@ -3761,6 +3946,12 @@ impl App {
         c = c.push(card(rows));
         let mut t: Vec<Element<Msg>> = Vec::new();
         for (i, x) in self.prefs.extra_tools.iter().enumerate() {
+            if x.kind == "mcp" {
+                let n = discovery_core::localai_mcp::tools(&self.home, &discovery_core::localai_tools::slug(&x.name)).len();
+                let what = format!("{} \u{00b7} {}", if n == 0 { "No tools found yet".to_string() } else { format!("{n} tool{}", if n == 1 { "" } else { "s" }) }, x.url);
+                t.push(srow(&x.name, &what, Some(row![small_btn("Refresh", Msg::McpRefresh(i)), icon_btn(Icon::Trash, Msg::RemoveTool(i), false)].spacing(6).align_y(Alignment::Center).into())));
+                continue;
+            }
             t.push(srow(&x.name, if x.kind == "server" { &x.url } else { "Tool file" }, Some(icon_btn(Icon::Trash, Msg::RemoveTool(i), false))));
         }
         t.push(column![
@@ -3772,6 +3963,8 @@ impl App {
         .spacing(8)
         .padding([12, 0])
         .into());
+        c = c.push(text("Tool servers (MCP)").size(15).color(TEXT2));
+        c = c.push(self.mcp_card());
         c = c.push(text("Tools you added").size(15).color(TEXT2));
         c = c.push(card(t));
         c.into()
