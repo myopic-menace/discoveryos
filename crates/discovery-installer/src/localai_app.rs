@@ -330,6 +330,9 @@ pub enum Msg {
     McpAdded(ai::ExtraTool, Result<usize, String>),
     McpRefresh(usize),
     McpHelper(&'static str),
+    /// A big download: Get it (true) or Not now (false).
+    PullAnswer(bool),
+    PullNow(String),
     AddServer,
     AddToolFile,
     ToolFile(Option<PathBuf>),
@@ -537,6 +540,8 @@ pub struct App {
     tool_url: String,
     tool_name: String,
     mcp: McpForm,
+    /// A big download waiting for the person's OK (id, GB).
+    pull_ask: Option<(String, f64)>,
     pull_name: String,
     pulling: Option<(String, u64, u64, Arc<AtomicBool>)>,
     /// A few words on long work ("Drawing… step 2 of 4").
@@ -647,6 +652,7 @@ impl App {
             tool_url: String::new(),
             tool_name: String::new(),
             mcp: McpForm::default(),
+            pull_ask: None,
             pull_name: String::new(),
             pulling: None,
             status: String::new(),
@@ -1865,7 +1871,25 @@ impl App {
                 }
             }
             Msg::PullName(t) => self.pull_name = t,
+            Msg::PullAnswer(go) => {
+                if let Some((id, _)) = self.pull_ask.take() {
+                    if go {
+                        return self.update(Msg::PullNow(id));
+                    }
+                }
+            }
             Msg::Pull(id) => {
+                // Over 30 GB: say the size first and wait for Get it (5.126).
+                let id = id.trim().to_string();
+                if let Some(o) = ai::offers().into_iter().find(|o| o.id == id).filter(|o| o.gb >= 30.0) {
+                    if self.pulling.is_none() {
+                        self.pull_ask = Some((id, o.gb));
+                    }
+                    return Task::none();
+                }
+                return self.update(Msg::PullNow(id));
+            }
+            Msg::PullNow(id) => {
                 if self.pulling.is_some() {
                     return Task::none();
                 }
@@ -3006,6 +3030,8 @@ impl App {
                         let mut what = if m.bytes > 0 { format!("{} \u{00b7} {}", m.about(), gb(m.bytes)) } else { m.about() };
                         if self.too_big(m) {
                             what.push_str(" \u{00b7} May not fit in this computer's memory");
+                        } else if m.bytes >= ai::BIG_BRAIN {
+                            what.push_str(" \u{00b7} Big brain: slow, for hard questions");
                         }
                         c = c.push(row_btn(cur == m.id, line(m), what, Msg::PickModel(Pick { id: m.id.clone(), label: m.label() })));
                     }
@@ -3664,6 +3690,16 @@ impl App {
             let pct = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
             c = c.push(card(vec![column![text(format!("Getting {id}\u{2026} {}", if *total > 0 { format!("{} of {}", gb(*done), gb(*total)) } else { String::new() })).size(14), row![iced::widget::progress_bar(0.0..=1.0, pct).height(6).style(style::meter), small_btn("Stop", Msg::PullStop)].spacing(8).align_y(Alignment::Center)].spacing(6).padding([12, 0]).into()]));
         }
+        if let Some((id, gb)) = &self.pull_ask {
+            let name = ai::offers().into_iter().find(|o| &o.id == id).map(|o| o.name).unwrap_or_else(|| id.clone());
+            let hours = gb * 8.0 / 100.0 / 3.6; // at about 100 Mbit/s
+            let hotspot = if discovery_core::localai_index::metered() { " You're on a metered connection (like a phone hotspot), so it would use that much of your data." } else { "" };
+            c = c.push(card(vec![column![
+                text(format!("Get {name}?")).size(15),
+                text(format!("It's a {gb:.0} GB download (about {} on a 100 Mbit/s connection) and needs {gb:.0} GB free on the drive.{hotspot} It keeps downloading in the background, and Stop pauses it.", if hours < 1.0 { "under an hour".to_string() } else { format!("{hours:.0} hour{}", if hours.round() == 1.0 { "" } else { "s" }) })).size(13.5).color(MUTED),
+                row![button(text("Get it").font(BOLD).size(14)).padding([8, 16]).style(style::primary).on_press(Msg::PullAnswer(true)), small_btn("Not now", Msg::PullAnswer(false))].spacing(8).align_y(Alignment::Center),
+            ].spacing(8).padding([12, 0]).into()]));
+        }
         c = c.push(text("Get more").size(15).color(TEXT2));
         let q = self.pull_name.trim().to_lowercase();
         let mut box_ = Column::new().spacing(10).padding([12, 0]);
@@ -3689,7 +3725,16 @@ impl App {
             }
             n += 1;
             let bytes = (o.gb * 1e9) as u64;
-            let (speed, fits) = if room == 0 || bytes <= room { ("Quick here", true) } else if bytes <= room * 2 { ("Slow here", true) } else { ("Too big for this computer", false) };
+            let most = self.run_room.max(room * 2);
+            let (speed, fits) = if room == 0 || bytes <= room {
+                ("Quick here", true)
+            } else if bytes > most {
+                ("Too big for this computer", false)
+            } else if bytes >= ai::BIG_BRAIN {
+                ("Big brain: runs mostly from memory, a few words a second", true)
+            } else {
+                ("Runs partly from memory here: slower", true)
+            };
             let action: Element<Msg> = if have.contains(o.id.as_str()) || have.contains(format!("{}:latest", o.id).as_str()) {
                 text("Installed").size(13).color(GREEN).into()
             } else if !fits {

@@ -1347,8 +1347,12 @@ pub fn looks_hard(text: &str, effort: u8) -> bool {
 /// Auto: the quick model for quick questions and the most capable one for
 /// hard ones (local models only, so Auto never spends money). A question
 /// with a picture goes to a model that can see.
+/// A "big brain" (5.126): a model this size runs mostly from memory, a few
+/// words a second. Auto never picks one; the person does, for hard work.
+pub const BIG_BRAIN: u64 = 55_000_000_000;
+
 pub fn auto_pick(models: &[Model], text: &str, effort: u8, pictures: bool, room: u64) -> Option<Model> {
-    let mut local: Vec<&Model> = models.iter().filter(|m| !m.online && (room == 0 || m.bytes <= room)).collect();
+    let mut local: Vec<&Model> = models.iter().filter(|m| !m.online && (room == 0 || m.bytes <= room) && m.bytes < BIG_BRAIN).collect();
     if local.is_empty() {
         local = models.iter().filter(|m| !m.online).collect();
     }
@@ -2705,6 +2709,10 @@ mod tests {
         let online = Model { id: "claude".into(), online: true, ..Default::default() };
         assert!(auto_pick(&[online], "hello", 1, false, 0).is_none());
         assert!(auto_pick(&[], "hello", 1, false, 0).is_none());
+        // A big brain is only ever picked by hand.
+        let brain = Model { id: "brain".into(), bytes: 81_000_000_000, tools: true, ..Default::default() };
+        let small = Model { id: "small".into(), bytes: 5_000_000_000, tools: true, ..Default::default() };
+        assert_eq!(auto_pick(&[brain, small], "Explain why the sky is blue", 2, false, 0).unwrap().id, "small");
     }
 
     #[test]
