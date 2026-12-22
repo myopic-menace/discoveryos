@@ -1,6 +1,14 @@
 {
-  "version": "5.137",
+  "version": "5.138",
   "history": [
+    {
+      "version": "5.138",
+      "date": "2026-12-22",
+      "changes": [
+        "While Local AI uses your computer, moving your own mouse or touchpad pauses it at once, and a card lets you carry on",
+        "It listens while it works: say “stop” to end it, “wait” to pause it, or tell it what to change and it follows along. Turn this off in Settings › Tools › Use the computer › Listen while it works"
+      ]
+    },
     {
       "version": "5.137",
       "date": "2026-12-22",
