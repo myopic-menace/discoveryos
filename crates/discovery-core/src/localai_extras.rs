@@ -722,6 +722,9 @@ mod helper_tests {
         assert!(wraps[0].task.contains("## Compare flights (Done)") && wraps[0].task.contains("## Find hotels (Didn't finish)"));
         assert_eq!(helpers(&h, &parent.id).len(), 2);
         let _ = fs::remove_dir_all(&h);
+    }
+}
+
 // ---------------------------------------------------------------- small apps (5.126)
 
 /// Small apps Local AI made (one .html file each) that the person added to
