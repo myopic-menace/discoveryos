@@ -129,6 +129,9 @@ pub struct Brief {
     /// Overnight jobs finished since the last brief: (title, chat id).
     pub done: Vec<(String, String)>,
     pub timers: Vec<String>,
+    /// Open things on the Today list, and today's calendar (5.128).
+    pub today: usize,
+    pub events: Vec<String>,
 }
 
 pub fn today() -> String {
@@ -149,7 +152,11 @@ pub fn brief(home: &Path, prefs: &localai::Prefs) -> Brief {
     };
     let weather = if prefs.offline { None } else { prefs.place.as_ref().and_then(weather) };
     let done = jobs(home).into_iter().filter(|j| j.done && !j.told).map(|j| (j.task.clone(), j.chat.clone())).collect();
-    Brief { hello: hello.into(), day: util::fmt_time(util::now_unix(), "%A, %-d %B", true), weather, done, timers: timers(home).iter().filter(|t| t.ends > util::now_unix()).map(|t| t.label.clone()).collect() }
+    let t = crate::localai_today::load(home);
+    let now = util::now_unix();
+    let tonight = crate::localai_today::start_of_today() + 86400;
+    let events = t.events.iter().filter(|e| e.start < tonight && (e.end > now || e.all_day)).map(|e| format!("{}{}", if e.all_day { "All day".to_string() } else { util::fmt_time(e.start, "%-I:%M %p", true) }, format!(" \u{00b7} {}", e.title))).collect();
+    Brief { hello: hello.into(), day: util::fmt_time(now, "%A, %-d %B", true), weather, done, timers: timers(home).iter().filter(|t| t.ends > now).map(|t| t.label.clone()).collect(), today: t.waiting(), events }
 }
 
 /// The brief was seen: not again today, and finished jobs are told.
@@ -269,6 +276,14 @@ fn jobs_lock(home: &Path) -> Option<JobsLock> {
     // SAFETY: flock on a descriptor this function owns.
     let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     (r == 0).then_some(JobsLock(f))
+}
+
+/// The graphics card's turn for short work (the check-in's sorting): held
+/// while it lives, and None while a long job has the card.
+pub struct GpuTurn(#[allow(dead_code)] JobsLock);
+
+pub fn gpu_turn(home: &Path) -> Option<GpuTurn> {
+    jobs_lock(home).map(GpuTurn)
 }
 
 /// How long one job may hold the graphics card before the next one gets a

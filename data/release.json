@@ -1,6 +1,17 @@
 {
-  "version": "5.127",
+  "version": "5.128",
   "history": [
+    {
+      "version": "5.128",
+      "date": "2026-12-22",
+      "changes": [
+        "Local AI has a helper that checks in: every three hours while the computer is on, it reads your new mail and your calendar and fills a Today list (the Today button in the side bar) with what needs you, replies written for you, your own to-dos and what's coming up today and tomorrow. A notice tells you when something new needs you",
+        "Each reply waits for you: Send, Edit or Skip. Nothing is ever sent without you pressing Send, and mail is only read: nothing is marked as read, moved or deleted",
+        "Set it up in Settings › Check-ins with Gmail, iCloud, Fastmail, Yahoo or any other IMAP mail, using an app password, and add calendars by their private iCal address (Google Calendar, iCloud, Fastmail and others). It's off until you switch it on",
+        "It stays light: the model only runs when new mail came, mail is sorted by the most capable model on this computer (never an online one), and a check waits its turn behind a long job. The morning brief now shows today's calendar and your Today list too",
+        "In any chat you can ask about your calendar, search your mail (“find the email about the lease”), add to or tick off your Today list, or ask for an email to be written, which then waits on Today for your Send"
+      ]
+    },
     {
       "version": "5.127",
       "date": "2026-12-22",

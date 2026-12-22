@@ -11,6 +11,7 @@ use discovery_core::localai::{self as ai, Chat, ChatInfo, Event, Model, Msg as T
 use discovery_core::localai_addons as addons;
 use discovery_core::localai_extras as extras;
 use discovery_core::localai_online as online;
+use discovery_core::localai_today as td;
 use discovery_core::localai_voice::{self as voice, Heard};
 use iced::widget::{button, column, container, image, markdown, mouse_area, opaque, pick_list, row, scrollable, slider, stack, text, text_editor, text_input, toggler, Canvas, Column, Row, Space};
 use iced::{border, keyboard, window, Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Size, Subscription, Task, Theme};
@@ -36,16 +37,18 @@ pub enum Tab {
     General,
     Models,
     Tools,
+    Checkins,
     Voice,
     Pictures,
     Memory,
     Data,
 }
 
-const TABS: [(Tab, &str, Icon); 7] = [
+const TABS: [(Tab, &str, Icon); 8] = [
     (Tab::General, "General", Icon::Settings),
     (Tab::Models, "Models", Icon::Box),
     (Tab::Tools, "Tools", Icon::Sliders),
+    (Tab::Checkins, "Check-ins", Icon::Clock),
     (Tab::Voice, "Voice", Icon::Mic),
     (Tab::Pictures, "Pictures", Icon::Image),
     (Tab::Memory, "Memory and taste", Icon::Ai),
@@ -248,6 +251,8 @@ pub enum Sheet {
     Settings,
     Project(String),
     Models,
+    /// The Today list (5.128).
+    Today,
 }
 
 /// A choice in the model list.
@@ -403,6 +408,31 @@ pub enum Msg {
     AddonRemove(&'static str),
     // Brief, place, timers, jobs, taste
     PrefBrief(bool),
+    // The helper that checks in (5.128).
+    TodayCheck,
+    TodayChecked(td::Found),
+    TodayNew(String),
+    TodayAdd,
+    TodayDone(String, bool),
+    TodaySend(String),
+    TodaySent(Result<(), String>),
+    TodayEdit(String),
+    TodayEditAct(text_editor::Action),
+    TodayEditSave,
+    TodayEditCancel,
+    MailPreset(&'static str),
+    MailAddress(String),
+    MailPassword(String),
+    MailImap(String),
+    MailSmtp(String),
+    MailName(String),
+    MailSave,
+    MailSaved(Result<td::Account, String>),
+    MailForget,
+    CalText(String),
+    CalAdd,
+    CalRemove(usize),
+    PrefCheckins(bool),
     PlaceText(String),
     PlaceFind,
     PlaceFound(Option<extras::Place>),
@@ -469,6 +499,20 @@ pub enum Msg {
 pub enum PullEvent {
     Progress(u64, u64),
     Done(Option<String>),
+}
+
+/// Settings › Check-ins: the mail account being connected.
+#[derive(Default)]
+struct MailForm {
+    preset: &'static str,
+    address: String,
+    password: String,
+    imap: String,
+    smtp: String,
+    name: String,
+    cal: String,
+    busy: bool,
+    error: Option<String>,
 }
 
 /// Settings › Tools › Tool servers: the one being added.
@@ -558,6 +602,15 @@ pub struct App {
     /// An add-on on its way: (key, done, total, stop).
     addon: Option<(&'static str, u64, u64, Arc<AtomicBool>)>,
     brief: Option<extras::Brief>,
+    /// The Today list as last read, the to-do being typed, a reply being
+    /// changed, the reply going out and whether a check is going (5.128).
+    today: td::Today,
+    today_new: String,
+    today_edit: Option<(String, text_editor::Content)>,
+    today_sending: Option<String>,
+    checking: bool,
+    account: td::Account,
+    mail: MailForm,
     tab: Tab,
     place_text: String,
     /// Timers already announced.
@@ -668,6 +721,13 @@ impl App {
             level: 0.0,
             addon: None,
             brief: None,
+            today: td::Today::default(),
+            today_new: String::new(),
+            today_edit: None,
+            today_sending: None,
+            checking: false,
+            account: td::Account::default(),
+            mail: MailForm::default(),
             tab: Tab::General,
             place_text: String::new(),
             rung: HashSet::new(),
@@ -735,6 +795,8 @@ impl App {
             // Pictures got with an older build: the newer picture maker (small) by itself (5.104).
             t = Task::batch([t, Task::done(Msg::PicGet(addons::picture_model(&a.home).key))]);
         }
+        a.today = td::load(&a.home);
+        a.account = td::account(&a.home);
         // The morning brief, on the first opening of the day (the weather takes a moment).
         if extras::brief_due(&a.prefs) {
             let (h, p) = (a.home.clone(), a.prefs.clone());
@@ -750,6 +812,7 @@ impl App {
                 Ok("tools") => t = Task::batch([t, Task::done(Msg::Popup(Popup::Tools))]),
                 Ok("model-menu") => t = Task::batch([t, Task::done(Msg::Popup(Popup::Model))]),
                 Ok("ask-other") => t = Task::batch([t, Task::done(Msg::Popup(Popup::AskOther))]),
+                Ok("today") => t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Today))]),
                 Ok("chat-menu") => {
                     if let Some(c) = a.chats.first() {
                         t = Task::batch([t, Task::done(Msg::ChatMenu(Some(c.id.clone())))]);
@@ -766,6 +829,7 @@ impl App {
                         "settings-memory" => Tab::Memory,
                         "settings-tools" | "settings-later" => Tab::Tools,
                         "settings-models" => Tab::Models,
+                        "settings-checkins" => Tab::Checkins,
                         "settings-data" => Tab::Data,
                         _ => Tab::General,
                     };
@@ -1659,6 +1723,10 @@ impl App {
                     }
                 }
                 self.sheet = s;
+                if self.sheet == Sheet::Today || self.sheet == Sheet::Settings {
+                    self.today = td::load(&self.home);
+                    self.account = td::account(&self.home);
+                }
                 if self.narrow() {
                     self.side_open = false;
                 }
@@ -2270,6 +2338,158 @@ impl App {
                 }
                 addons::remove(&self.home, key);
             }
+            Msg::TodayCheck => {
+                if !self.checking && self.account.set_up() {
+                    self.checking = true;
+                    let h = self.home.clone();
+                    return Task::perform(async move { std::thread::spawn(move || td::check_in(&h, true)).join().unwrap_or_default() }, Msg::TodayChecked);
+                }
+            }
+            Msg::TodayChecked(f) => {
+                self.checking = false;
+                self.today = td::load(&self.home);
+                self.notice = Some(if !f.errors.is_empty() && f.new_mail == 0 && f.events == 0 {
+                    f.errors.join(" ")
+                } else if f.new_items.is_empty() {
+                    format!("Checked. {} new email{}, nothing new that needs you.", f.new_mail, if f.new_mail == 1 { "" } else { "s" })
+                } else {
+                    format!("Checked. {} new thing{} for you.", f.new_items.len(), if f.new_items.len() == 1 { "" } else { "s" })
+                });
+            }
+            Msg::TodayNew(t) => self.today_new = t,
+            Msg::TodayAdd => {
+                let t = self.today_new.trim().to_string();
+                if !t.is_empty() {
+                    if let Err(e) = td::add_todo(&self.home, &t) {
+                        self.notice = Some(format!("Couldn't add that: {e}"));
+                    }
+                    self.today_new.clear();
+                    self.today = td::load(&self.home);
+                }
+            }
+            Msg::TodayDone(id, done) => {
+                let skipped = self.today.items.iter().any(|i| i.id == id && i.draft.is_some());
+                let _ = td::set_done(&self.home, &id, done, if skipped && done { "Skipped" } else { "" });
+                self.today = td::load(&self.home);
+            }
+            Msg::TodaySend(id) => {
+                if self.today_sending.is_none() {
+                    self.today_sending = Some(id.clone());
+                    let h = self.home.clone();
+                    return Task::perform(async move { std::thread::spawn(move || { let r = td::send_item(&h, &id); (id, r) }).join().unwrap_or_else(|_| (String::new(), Err("It stopped unexpectedly.".into()))) }, |(_, r)| Msg::TodaySent(r));
+                }
+            }
+            Msg::TodaySent(r) => {
+                self.today_sending = None;
+                self.today = td::load(&self.home);
+                self.notice = Some(match r {
+                    Ok(()) => "Sent.".into(),
+                    Err(e) => e,
+                });
+            }
+            Msg::TodayEdit(id) => {
+                if let Some(d) = self.today.items.iter().find(|i| i.id == id).and_then(|i| i.draft.as_ref()) {
+                    self.today_edit = Some((id, text_editor::Content::with_text(&d.body)));
+                }
+            }
+            Msg::TodayEditAct(a) => {
+                if let Some((_, c)) = self.today_edit.as_mut() {
+                    c.perform(a);
+                }
+            }
+            Msg::TodayEditSave => {
+                if let Some((id, c)) = self.today_edit.take() {
+                    let _ = td::set_draft(&self.home, &id, c.text().trim_end());
+                    self.today = td::load(&self.home);
+                }
+            }
+            Msg::TodayEditCancel => self.today_edit = None,
+            Msg::MailPreset(p) => {
+                let pr = td::preset(p);
+                self.mail.preset = p;
+                self.mail.imap = pr.imap.into();
+                self.mail.smtp = pr.smtp.into();
+                self.mail.error = None;
+            }
+            Msg::MailAddress(t) => self.mail.address = t,
+            Msg::MailPassword(t) => self.mail.password = t,
+            Msg::MailImap(t) => self.mail.imap = t,
+            Msg::MailSmtp(t) => self.mail.smtp = t,
+            Msg::MailName(t) => self.mail.name = t,
+            Msg::MailSave => {
+                if self.mail.busy {
+                    return Task::none();
+                }
+                let f = &self.mail;
+                // Gmail shows app passwords in groups of four with spaces.
+                let password: String = if f.preset == "other" { f.password.trim().to_string() } else { f.password.chars().filter(|c| !c.is_whitespace()).collect() };
+                let acc = td::Account { preset: f.preset.into(), address: f.address.trim().into(), password, imap: f.imap.trim().into(), smtp: f.smtp.trim().into(), name: f.name.trim().into(), calendars: self.account.calendars.clone() };
+                if !acc.address.contains('@') || acc.password.is_empty() || acc.imap.is_empty() {
+                    self.mail.error = Some("Fill in the address and the app password.".into());
+                    return Task::none();
+                }
+                self.mail.busy = true;
+                self.mail.error = None;
+                return Task::perform(async move { std::thread::spawn(move || td::test_mail(&acc).map(|_| acc)).join().unwrap_or_else(|_| Err("It stopped unexpectedly.".into())) }, Msg::MailSaved);
+            }
+            Msg::MailSaved(r) => {
+                self.mail.busy = false;
+                match r {
+                    Ok(acc) => match td::save_account(&self.home, &acc) {
+                        Ok(()) => {
+                            self.account = acc;
+                            self.mail = MailForm::default();
+                            self.notice = Some("Your mail is connected. Local AI reads it, and sends only when you press Send.".into());
+                        }
+                        Err(e) => self.mail.error = Some(format!("Couldn't keep the sign-in: {e}")),
+                    },
+                    Err(e) => self.mail.error = Some(e),
+                }
+            }
+            Msg::MailForget => {
+                let _ = td::forget_mail(&self.home);
+                self.account = td::account(&self.home);
+                if !self.account.set_up() && self.prefs.checkins {
+                    return self.update(Msg::PrefCheckins(false));
+                }
+            }
+            Msg::CalText(t) => self.mail.cal = t,
+            Msg::CalAdd => {
+                match td::calendar_url(&self.mail.cal) {
+                    Some(u) => {
+                        let mut acc = td::account(&self.home);
+                        if !acc.calendars.contains(&u) {
+                            acc.calendars.push(u);
+                        }
+                        match td::save_account(&self.home, &acc) {
+                            Ok(()) => {
+                                self.account = acc;
+                                self.mail.cal.clear();
+                                self.mail.error = None;
+                            }
+                            Err(e) => self.mail.error = Some(format!("Couldn't keep it: {e}")),
+                        }
+                    }
+                    None => self.mail.error = Some("That isn't a calendar address. It starts with https:// or webcal:// and usually ends in .ics.".into()),
+                }
+            }
+            Msg::CalRemove(i) => {
+                let mut acc = td::account(&self.home);
+                if i < acc.calendars.len() {
+                    acc.calendars.remove(i);
+                }
+                let _ = if acc.set_up() { td::save_account(&self.home, &acc) } else { td::forget_mail(&self.home) };
+                self.account = td::account(&self.home);
+            }
+            Msg::PrefCheckins(on) => {
+                let mut next = self.prefs.clone();
+                next.checkins = on && self.account.set_up();
+                if !self.commit_prefs(next) { return Task::none(); }
+                td::set_checkins(self.prefs.checkins);
+                if self.prefs.checkins {
+                    return self.update(Msg::TodayCheck);
+                }
+            }
             Msg::PrefBrief(on) => {
                 let mut next = self.prefs.clone();
                 next.morning_brief = on;
@@ -2847,6 +3067,9 @@ impl App {
         c = c.push(side_btn(Icon::Plus, "New chat", false, Msg::NewChat));
         c = c.push(side_btn(Icon::Shield, "Private chat", self.chat.temporary, Msg::TempChat));
         c = c.push(side_btn(Icon::Search, "Search chats", false, Msg::Sheet(Sheet::Search)));
+        let waiting = self.today.waiting();
+        let today_words = if waiting > 0 { format!("Today \u{00b7} {waiting}") } else { "Today".to_string() };
+        c = c.push(side_btn(Icon::Sun, &today_words, self.sheet == Sheet::Today, Msg::Sheet(Sheet::Today)));
         let header = c;
         let mut c = Column::new().spacing(2);
         c = c.push(label("Projects"));
@@ -3499,6 +3722,12 @@ impl App {
         for t in &b.timers {
             c = c.push(text(format!("Timer running: {t}")).size(13.5).color(MUTED));
         }
+        for e in &b.events {
+            c = c.push(text(e.clone()).size(13.5).color(TEXT2));
+        }
+        if b.today > 0 {
+            c = c.push(button(row![ic(Icon::Check, 14.0, soft()), text(format!("{} thing{} on your Today list", b.today, if b.today == 1 { "" } else { "s" })).size(13.5).color(soft())].spacing(6).align_y(Alignment::Center)).padding([4, 0]).style(bare).on_press(Msg::Sheet(Sheet::Today)));
+        }
         Some(container(c).padding([14, 20]).max_width(560).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: alpha(AMBER, 0.35), width: 1.0, radius: style::R_S.into() }, ..Default::default() }).into())
     }
 
@@ -3561,6 +3790,7 @@ impl App {
             Sheet::Settings => Space::new(0, 0).into(),
             Sheet::Project(id) => self.project_sheet(id),
             Sheet::Models => Space::new(0, 0).into(),
+            Sheet::Today => self.today_sheet(),
         };
         let inner = match (&self.sheet, &self.notice) {
             (Sheet::Project(_), Some(message)) => column![text(message.clone()).color(RED), inner].spacing(10).into(),
@@ -3593,6 +3823,189 @@ impl App {
             let _ = tx.send(());
         });
         Task::perform(rx, move |_| Msg::SearchReady(generation))
+    }
+
+    /// The Today list (5.128): what needs you from your mail, replies ready
+    /// for Send, Edit or Skip, your own to-dos, and the calendar.
+    fn today_sheet(&self) -> Element<'_, Msg> {
+        let t = &self.today;
+        let mut top = row![heading("Today"), Space::with_width(Length::Fill)].spacing(10).align_y(Alignment::Center);
+        if self.account.set_up() {
+            top = top.push(button(text(if self.checking { "Checking\u{2026}" } else { "Check now" }).size(14)).padding([8, 14]).style(style::plain).on_press_maybe((!self.checking).then_some(Msg::TodayCheck)));
+        }
+        top = top.push(icon_btn(Icon::Close, Msg::Sheet(Sheet::None), false));
+        let mut c = column![top].spacing(12);
+        let mut status = util_day(self.now);
+        if t.checked > 0 {
+            status.push_str(&format!(" \u{00b7} mail and calendar looked at {}", discovery_core::util::fmt_time(t.checked, "%-I:%M %p", true)));
+        }
+        c = c.push(text(status).size(13.5).color(MUTED));
+        if let Some(n) = &self.notice {
+            c = c.push(text(n.clone()).size(13.5).color(AMBER));
+        }
+        if !t.error.is_empty() {
+            c = c.push(text(t.error.clone()).size(13.5).color(AMBER));
+        }
+        if !self.account.set_up() {
+            c = c.push(card(vec![srow("Let Local AI look at your mail and calendar", "Every three hours it reads new mail and your calendar, lists what needs you here and writes replies for you to send. Nothing is sent without you.", Some(small_btn("Set up\u{2026}", Msg::SettingsTab(Tab::Checkins)).into()))]));
+        }
+        // What needs you, from mail.
+        let mail: Vec<&td::Item> = t.open().filter(|i| i.kind == "mail").collect();
+        if !mail.is_empty() {
+            c = c.push(label("Needs you"));
+            for i in mail {
+                c = c.push(self.today_item(i));
+            }
+        } else if self.account.has_mail() && t.checked > 0 {
+            c = c.push(text("Nothing in your mail needs you right now.").size(14).color(TEXT2));
+        }
+        if !t.quiet.is_empty() {
+            c = c.push(text(t.quiet.clone()).size(13).color(MUTED));
+        }
+        // Your own list.
+        c = c.push(label("Your list"));
+        let mut l = Column::new().spacing(2);
+        for i in t.open().filter(|i| i.kind == "todo") {
+            l = l.push(button(row![container(Space::new(16, 16)).style(|_: &Theme| container::Style { border: Border { color: TEXT2, width: 1.5, radius: 5.0.into() }, ..Default::default() }), text(i.title.clone()).size(14.5)].spacing(12).align_y(Alignment::Center)).width(Length::Fill).padding([8, 6]).style(side_style(false)).on_press(Msg::TodayDone(i.id.clone(), true)));
+        }
+        l = l.push(row![
+            text_input("Add something to do", &self.today_new).id(text_input::Id::new("today-new")).on_input(Msg::TodayNew).on_submit(Msg::TodayAdd).padding(9).size(14).style(style::input),
+            small_btn("Add", Msg::TodayAdd),
+        ].spacing(8).align_y(Alignment::Center));
+        c = c.push(l);
+        // The calendar.
+        let coming: Vec<&td::CalEvent> = t.events.iter().filter(|e| e.all_day || e.end.max(e.start) > self.now).collect();
+        if !coming.is_empty() {
+            c = c.push(label("Coming up"));
+            for e in coming {
+                let mut words = Column::new().spacing(2).width(Length::Fill).push(text(e.title.clone()).size(14.5));
+                let mut when = td::when_words(e, self.now);
+                if !e.place.is_empty() {
+                    when.push_str(&format!(" \u{00b7} {}", e.place));
+                }
+                words = words.push(text(when).size(13).color(MUTED));
+                c = c.push(row![ic(Icon::Clock, 15.0, TEAL), words].spacing(12).align_y(Alignment::Center).padding([4, 6]));
+            }
+        }
+        // Done today, so a tick can be taken back.
+        let done: Vec<&td::Item> = t.items.iter().filter(|i| i.done > 0).collect();
+        if !done.is_empty() {
+            c = c.push(label("Done today"));
+            for i in done {
+                let what = if i.outcome.is_empty() { i.title.clone() } else { format!("{} \u{00b7} {}", i.title, i.outcome) };
+                let mut r = row![ic(Icon::Check, 14.0, GREEN), text(what).size(13.5).color(MUTED).width(Length::Fill)].spacing(10).align_y(Alignment::Center);
+                if i.outcome != "Sent" {
+                    r = r.push(tiny_btn("Undo", Some(Msg::TodayDone(i.id.clone(), false))));
+                }
+                c = c.push(container(r).padding([2, 6]));
+            }
+        }
+        // Helpers and overnight work that finished.
+        for h in self.helpers.iter().filter(|j| j.done) {
+            c = c.push(text(format!("Finished: {}", if h.title.is_empty() { &h.task } else { &h.title })).size(13).color(TEAL));
+        }
+        c.into()
+    }
+
+    fn today_item<'a>(&'a self, i: &'a td::Item) -> Element<'a, Msg> {
+        let mut col = Column::new().spacing(6);
+        col = col.push(text(i.title.clone()).font(BOLD).size(15));
+        let mut who = i.from.clone();
+        if !i.why.is_empty() {
+            if !who.is_empty() {
+                who.push_str(" \u{00b7} ");
+            }
+            who.push_str(&i.why);
+        }
+        if !who.is_empty() {
+            col = col.push(text(who).size(13).color(MUTED));
+        }
+        let sending = self.today_sending.as_deref() == Some(i.id.as_str());
+        match (&i.draft, &self.today_edit) {
+            (Some(_), Some((id, content))) if id == &i.id => {
+                col = col.push(container(text_editor(content).on_action(Msg::TodayEditAct).size(14).padding(8).height(Length::Shrink).style(|_: &Theme, _| text_editor::Style { background: Background::Color(alpha(VOID, 0.35)), border: Border { color: style::ice_edge(0.3), width: 1.0, radius: 10.0.into() }, icon: TEXT2, placeholder: style::FAINT_TEXT, value: TEXT, selection: alpha(soft(), 0.35) })).max_height(260));
+                col = col.push(row![Space::with_width(Length::Fill), small_btn("Cancel", Msg::TodayEditCancel), button(text("Keep").font(BOLD).size(14)).padding([8, 16]).style(style::primary).on_press(Msg::TodayEditSave)].spacing(8));
+            }
+            (Some(d), _) => {
+                col = col.push(text(format!("Draft to {}", td::name_of(&d.to))).size(12.5).color(MUTED));
+                col = col.push(container(text(d.body.clone()).size(14).color(TEXT2)).padding([8, 12]).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(alpha(VOID, 0.25).into()), border: border::rounded(10), ..Default::default() }));
+                col = col.push(row![
+                    Space::with_width(Length::Fill),
+                    tiny_btn("Skip", (!sending).then(|| Msg::TodayDone(i.id.clone(), true))),
+                    small_btn("Edit", Msg::TodayEdit(i.id.clone())),
+                    button(text(if sending { "Sending\u{2026}" } else { "Send" }).font(BOLD).size(14)).padding([8, 16]).style(style::primary).on_press_maybe((!sending && self.today_sending.is_none()).then(|| Msg::TodaySend(i.id.clone()))),
+                ].spacing(8).align_y(Alignment::Center));
+            }
+            (None, _) => {
+                col = col.push(row![Space::with_width(Length::Fill), small_btn("Done", Msg::TodayDone(i.id.clone(), true))]);
+            }
+        }
+        container(col).padding([12, 16]).width(Length::Fill).style(style::card).into()
+    }
+
+    /// Settings › Check-ins: mail, calendars and the every-three-hours check.
+    fn checkins_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(16);
+        let a = &self.account;
+        c = c.push(sub("Every three hours while the computer is on, Local AI reads new mail and your calendar on this computer and fills your Today list: what needs you, replies written for you to Send, Edit or Skip, and what's coming up. It only reads: nothing is marked as read, moved or deleted, and nothing is sent until you press Send."));
+        let mut rows = vec![srow("Check every three hours", if a.set_up() { "A notice tells you when something new needs you" } else { "Connect your mail or a calendar below first" }, Some(toggler(self.prefs.checkins && a.set_up()).on_toggle_maybe(a.set_up().then_some(Msg::PrefCheckins)).style(style::switch).into()))];
+        if a.set_up() {
+            let when = if self.today.checked > 0 { format!("Last looked {}", discovery_core::util::fmt_time(self.today.checked, "%-I:%M %p, %A", true)) } else { "Not looked yet".into() };
+            rows.push(srow("Check now", &when, Some(button(text(if self.checking { "Checking\u{2026}" } else { "Check now" }).size(14)).padding([8, 14]).style(style::plain).on_press_maybe((!self.checking).then_some(Msg::TodayCheck)).into())));
+        }
+        c = c.push(card(rows));
+        // Mail.
+        c = c.push(label("Mail"));
+        if a.has_mail() {
+            c = c.push(card(vec![srow(&a.address, &format!("{} \u{00b7} read-only, replies only when you press Send", td::preset(&a.preset).name), Some(small_btn("Remove", Msg::MailForget).into()))]));
+        } else {
+            let f = &self.mail;
+            let mut chips = Row::new().spacing(6);
+            for p in td::PRESETS.iter() {
+                chips = chips.push(button(text(p.name).font(style::pick_font(f.preset == p.id)).size(13.5)).padding([7, 12]).style(style::pick(f.preset == p.id)).on_press(Msg::MailPreset(p.id)));
+            }
+            let mut col = column![text("Your mail service").size(15), chips.wrap()].spacing(10);
+            if !f.preset.is_empty() {
+                let p = td::preset(f.preset);
+                col = col.push(text(p.password_at).size(13).color(MUTED));
+                col = col.push(text_input("Your email address", &f.address).id(text_input::Id::new("mail-address")).on_input(Msg::MailAddress).padding(9).size(14).style(style::input));
+                col = col.push(text_input("App password", &f.password).id(text_input::Id::new("mail-password")).secure(true).on_input(Msg::MailPassword).on_submit(Msg::MailSave).padding(9).size(14).style(style::input));
+                if f.preset == "other" {
+                    col = col.push(row![
+                        text_input("Incoming (IMAP) server, e.g. imap.example.com:993", &f.imap).on_input(Msg::MailImap).padding(9).size(14).style(style::input),
+                        text_input("Outgoing (SMTP) server, e.g. smtp.example.com:465", &f.smtp).on_input(Msg::MailSmtp).padding(9).size(14).style(style::input),
+                    ].spacing(8));
+                }
+                col = col.push(text_input("Your name, for replies (optional)", &f.name).on_input(Msg::MailName).padding(9).size(14).style(style::input));
+                if let Some(e) = &f.error {
+                    col = col.push(text(e.clone()).size(13).color(AMBER));
+                }
+                col = col.push(row![Space::with_width(Length::Fill), button(text(if f.busy { "Checking the sign-in\u{2026}" } else { "Connect" }).font(BOLD).size(14)).padding([8, 16]).style(style::primary).on_press_maybe((!f.busy).then_some(Msg::MailSave))]);
+            }
+            c = c.push(crate::fx::lined(container(col).padding([16, 20]).width(Length::Fill).style(style::card), style::R_S));
+        }
+        // Calendars.
+        c = c.push(label("Calendars"));
+        let mut rows: Vec<Element<Msg>> = Vec::new();
+        for (n, u) in a.calendars.iter().enumerate() {
+            let host = u.trim_start_matches("https://").split('/').next().unwrap_or("").to_string();
+            rows.push(srow(&format!("Calendar {}", n + 1), &format!("From {host} \u{00b7} read-only"), Some(small_btn("Remove", Msg::CalRemove(n)).into())));
+        }
+        let help = td::preset(if a.preset.is_empty() { if self.mail.preset.is_empty() { "gmail" } else { self.mail.preset } } else { &a.preset }).calendar_at;
+        let mut add = column![
+            text("Add a calendar by its private address").size(15),
+            text(format!("{help} The address is kept on this computer only.")).size(13).color(MUTED),
+            row![text_input("https://\u{2026}.ics", &self.mail.cal).id(text_input::Id::new("cal-url")).on_input(Msg::CalText).on_submit(Msg::CalAdd).padding(9).size(14).style(style::input), small_btn("Add", Msg::CalAdd)].spacing(8).align_y(Alignment::Center),
+        ].spacing(8);
+        if a.has_mail() {
+            if let Some(e) = &self.mail.error {
+                add = add.push(text(e.clone()).size(13).color(AMBER));
+            }
+        }
+        rows.push(container(add).padding([12, 0]).into());
+        c = c.push(card(rows));
+        c = c.push(sub("The sign-in is kept in your home folder, readable only by you. Mail is sorted by the most capable model on this computer, never an online one, and only when new mail has come; a check waits its turn behind a long job. You can also ask in any chat: \u{201c}what's on my calendar this week?\u{201d} or \u{201c}find the email about the lease\u{201d}."));
+        c.into()
     }
 
     fn search_sheet(&self) -> Element<'_, Msg> {
@@ -3732,6 +4145,7 @@ impl App {
                 None => c = c.push(self.tools_part()),
             },
             Tab::Models => c = c.push(self.models_part()),
+            Tab::Checkins => c = c.push(self.checkins_part()),
             Tab::Data => {
                 let keep = |d: u32, l: &'static str| -> Element<'_, Msg> { button(text(l).font(style::pick_font(self.prefs.keep_days == d)).size(13.5)).padding([6, 10]).style(style::pick(self.prefs.keep_days == d)).on_press(Msg::PrefKeep(d)).into() };
                 c = c.push(card(vec![
@@ -4440,6 +4854,11 @@ fn md_item<'a>(it: &'a markdown::Item, msg: usize, key: usize, copied: Option<us
 }
 
 // ---------------------------------------------------------------- small parts
+
+/// "Tuesday 22 December".
+fn util_day(now: i64) -> String {
+    discovery_core::util::fmt_time(now, "%A %-d %B", true)
+}
 
 fn ic<'a>(i: Icon, size: f32, color: Color) -> Element<'a, Msg> {
     Canvas::new(IconArt { icon: i, color }).width(size).height(size).into()

@@ -38,7 +38,7 @@ pub struct Outcome {
 }
 
 /// The tool groups, as the Tools sheet lists them: (key, name, what it does).
-pub const GROUPS: [(&str, &str, &str); 13] = [
+pub const GROUPS: [(&str, &str, &str); 14] = [
     ("library", "Offline library", "Wikipedia, iFixit and your other Kiwix books"),
     ("files", "Your folders", "The folders shared in Ground Control \u{203a} AI helpers"),
     ("save", "Save as a file", "Hands you a document, spreadsheet or page"),
@@ -51,6 +51,7 @@ pub const GROUPS: [(&str, &str, &str); 13] = [
     ("time", "Timers", "Timers and a stopwatch that ring even with Local AI closed"),
     ("weather", "Weather", "The forecast for your town or anywhere"),
     ("later", "Overnight jobs", "Long jobs done while the computer is idle at night"),
+    ("today", "Mail, calendar and Today", "Your Today list, calendar and mail, read-only; replies wait for your Send"),
     ("extra", "Tools you added", "From Settings \u{203a} Tools"),
 ];
 
@@ -114,6 +115,9 @@ pub fn route(text: &str) -> Vec<&'static str> {
     if has(&["tonight", "overnight", "by morning", "by tomorrow", "while i sleep", "in the background", "when you have time", "later on", "helper", "split this", "split it", "in parallel", "break this", "break it into", "delegate", "threads", "how are the", "check on"]) {
         g.push("later");
     }
+    if has(&["email", "e-mail", " mail", "inbox", "calendar", "schedule", "meeting", "appointment", "agenda", "today list", "to-do", "todo", "to do list", "what's on", "whats on", "my day", "reply to", "write back", "answer her", "answer him", "answer them"]) {
+        g.push("today");
+    }
     // Each group once ("web" is asked for by two of the lists above).
     let mut once: Vec<&'static str> = Vec::new();
     for x in g {
@@ -162,6 +166,7 @@ fn group_words(g: &str) -> &'static str {
         "time" => "timers and a stopwatch",
         "weather" => "the weather forecast",
         "later" => "do a long job overnight",
+        "today" => "the person's Today list, calendar and email",
         _ => "more",
     }
 }
@@ -214,6 +219,17 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         add("check_helpers", "later", "See how this chat's helper threads are getting on, with what the finished ones found.", obj(json!({}), &[]));
         add("do_overnight", "later", "Put a long job on tonight's list: it runs while the computer is idle overnight with the most capable model on this computer, and the answer appears in this chat by morning. Use when asked for something by morning, overnight or later.", obj(json!({ "task": s("The whole job, written so it can be done without asking anything") }), &["task"]));
     }
+    {
+        let acc = crate::localai_today::account(ctx.home);
+        add("today_list", "today", "The person's Today list: what needs them (from their mail, with replies drafted for them to send), their own to-dos and today's and tomorrow's calendar. Read it, add a to-do, or tick one off.", obj(json!({ "action": { "type": "string", "enum": ["read", "add", "done"] }, "text": s("For add: the to-do. For done: words from its title") }), &["action"]));
+        if !p.offline && !acc.calendars.is_empty() {
+            add("read_calendar", "today", "Read the person's calendar (read-only) for the coming days.", obj(json!({ "days": { "type": "integer", "description": "How many days from today, 1 to 31" } }), &[]));
+        }
+        if !p.offline && acc.has_mail() {
+            add("search_mail", "today", "Search the person's email (read-only; nothing is marked or moved). Gives the newest matches with sender, subject, date and text.", obj(json!({ "words": s("Words to look for; empty for the newest mail"), "days": { "type": "integer", "description": "How far back, in days (default 30)" } }), &[]));
+            add("draft_email", "today", "Write an email or a reply for the person. It is NOT sent: it waits on their Today list, where they press Send, Edit or Skip. Tell them it's there.", obj(json!({ "to": s("The address, e.g. Ana <ana@example.com>"), "subject": s("Subject"), "body": s("The whole message, signed"), "reply_to_subject": s("Optional: words from the subject of the email this answers, so it joins that conversation") }), &["to", "subject", "body"]));
+        }
+    }
     if let Some(pr) = ctx.project {
         if !localai::project_files(ctx.home, &pr.id).is_empty() {
             add("read_project_file", "project", "Read one of this project's files in full.", obj(json!({ "name": s("File name") }), &["name"]));
@@ -233,7 +249,7 @@ fn library_all_off(p: &localai::Prefs) -> bool {
 }
 
 /// Tool groups a person can switch off, in the order shown: (group, name, what it does).
-pub const SWITCHES: [(&str, &str, &str); 9] = [
+pub const SWITCHES: [(&str, &str, &str); 10] = [
     ("search", "Web search", "Looks things up and reads web pages"),
     ("library", "Offline library", "Wikipedia and your other Kiwix books"),
     ("files", "Your folders", "Reads, and where allowed edits, the folders you share"),
@@ -243,6 +259,7 @@ pub const SWITCHES: [(&str, &str, &str); 9] = [
     ("memory", "Memory", "Notes about you carried into new chats"),
     ("time", "Timers", "Timers and a stopwatch"),
     ("later", "Overnight jobs", "Long jobs done at night"),
+    ("today", "Mail and calendar", "Your Today list, calendar and mail; replies wait for your Send"),
 ];
 
 /// Is there a way to run code sealed off from everything?
@@ -433,6 +450,71 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 .collect();
             Outcome { result: json!({ "helpers": list }), words: "Checked on the helpers".into(), file: None }
         }
+        "today_list" => {
+            use crate::localai_today as td;
+            match a("action").as_str() {
+                "add" if a("text").is_empty() => err("Say what to add.", "Nothing to add"),
+                "add" => match td::add_todo(ctx.home, &a("text")) {
+                    Ok(i) => Outcome { result: json!({ "added": i.title }), words: format!("Added \u{201c}{}\u{201d} to Today", i.title), file: None },
+                    Err(e) => err(&e.to_string(), "Couldn't add it"),
+                },
+                "done" => {
+                    let want = a("text").to_lowercase();
+                    let t = td::load(ctx.home);
+                    let hit = t.open().find(|i| !want.is_empty() && (i.title.to_lowercase().contains(&want) || want.contains(&i.title.to_lowercase()))).cloned();
+                    match hit {
+                        Some(i) if i.draft.is_some() => err("That one has a reply waiting: the person sends or skips it on the Today list.", "Left the reply for you"),
+                        Some(i) => {
+                            let _ = td::set_done(ctx.home, &i.id, true, "");
+                            Outcome { result: json!({ "done": i.title }), words: format!("Ticked off \u{201c}{}\u{201d}", i.title), file: None }
+                        }
+                        None => err("Nothing open on the Today list matches those words.", "Didn't find it on Today"),
+                    }
+                }
+                _ => Outcome { result: td::today_words(ctx.home), words: "Looked at your Today list".into(), file: None },
+            }
+        }
+        "read_calendar" => {
+            let days = args.get("days").and_then(|v| v.as_u64()).unwrap_or(7).clamp(1, 31) as u32;
+            let acc = crate::localai_today::account(ctx.home);
+            let now = util::now_unix();
+            let (ev, errs) = crate::localai_today::calendar(&acc, crate::localai_today::start_of_today(), days);
+            let list: Vec<String> = ev.iter().map(|e| format!("{}: {}{}", crate::localai_today::when_words(e, now), e.title, if e.place.is_empty() { String::new() } else { format!(" ({})", e.place) })).collect();
+            Outcome { result: json!({ "events": list, "problems": errs }), words: format!("Read your calendar ({} day{})", days, if days == 1 { "" } else { "s" }), file: None }
+        }
+        "search_mail" => {
+            let acc = crate::localai_today::account(ctx.home);
+            let days = args.get("days").and_then(|v| v.as_u64()).unwrap_or(30) as u32;
+            match crate::localai_today::search_mail(&acc, &a("words"), days) {
+                Ok(m) => {
+                    let list: Vec<Value> = m.iter().map(|x| json!({ "from": x.from, "subject": x.subject, "date": x.date, "text": crate::library::clip(&x.text, 1500).0 })).collect();
+                    Outcome { result: json!({ "mail": list }), words: if a("words").is_empty() { "Looked at your newest mail".into() } else { format!("Searched your mail for \u{201c}{}\u{201d}", a("words")) }, file: None }
+                }
+                Err(e) => err(&e, "Couldn't read your mail"),
+            }
+        }
+        "draft_email" => {
+            use crate::localai_today as td;
+            let mut d = td::Draft { to: a("to"), subject: a("subject"), body: a("body"), ..Default::default() };
+            if !td::address_of(&d.to).contains('@') {
+                return err("The To address isn't an email address. Ask the person for it.", "Needs an address");
+            }
+            // Joining the conversation it answers, when the model named it.
+            let about = a("reply_to_subject");
+            if !about.is_empty() {
+                if let Ok(found) = td::search_mail(&td::account(ctx.home), &about, 60) {
+                    if let Some(m) = found.iter().find(|m| m.subject.to_lowercase().contains(&about.to_lowercase())) {
+                        d.in_reply_to = m.message_id.clone();
+                        d.references = m.references.clone();
+                    }
+                }
+            }
+            let title = format!("Send: {}", d.subject);
+            match td::add_draft(ctx.home, &title, d) {
+                Ok(_) => Outcome { result: json!({ "waiting": true, "note": "It is on the Today list (the Today button in the side bar). Nothing is sent until the person presses Send there." }), words: "Put a draft on your Today list".into(), file: None },
+                Err(e) => err(&e.to_string(), "Couldn't keep the draft"),
+            }
+        }
         "do_overnight" if ctx.private => err("Private chats can't leave work for later.", "Not in a private chat"),
         "do_overnight" => match crate::localai_extras::add_job(ctx.home, ctx.chat_id, &a("task")) {
             Ok(_) => Outcome { result: json!({ "queued": true, "note": "It runs tonight while the computer is idle (plugged in); the answer will be in this chat, with a notice." }), words: "Put it on tonight's list".into(), file: None },
@@ -461,6 +543,7 @@ pub fn group_of(name: &str) -> Option<&'static str> {
         "set_timer" | "timers" | "stopwatch" => "time",
         "get_weather" => "weather",
         "do_overnight" | "start_helper" | "check_helpers" => "later",
+        "today_list" | "read_calendar" | "search_mail" | "draft_email" => "today",
         _ => return None,
     })
 }
@@ -476,6 +559,9 @@ pub fn refusal(ctx: &Ctx, name: &str) -> Option<Outcome> {
     if !ctx.prefs.tool_on(group) {
         let label = SWITCHES.iter().find(|x| x.0 == group || (group == "web" && x.0 == "search")).map(|x| x.1).unwrap_or("That tool");
         return no(&format!("{label} is switched off, so this can't be done. Tell the person; they can switch it on in the chat's Tools button or in Settings \u{203a} Tools."), &format!("Skipped: {label} is switched off"));
+    }
+    if matches!(name, "read_calendar" | "search_mail") && ctx.prefs.offline {
+        return no("Local AI is set to stay offline, so mail and calendars can't be read.", "Skipped mail and calendar (offline)");
     }
     if name == "get_weather" && ctx.prefs.offline {
         return no("Local AI is set to stay offline, so the weather can't be looked up.", "Skipped the weather (offline)");

@@ -1,0 +1,1652 @@
+//! Local AI's helper that checks in (build 5.128).
+//!
+//! Every three hours while the computer is on (only when switched on in
+//! Settings › Check-ins), Local AI looks at new mail and the calendar and
+//! fills a Today list: what needs the person, replies drafted for them to
+//! Send, Edit or Skip, what's on today and tomorrow, and their own to-dos.
+//! A notice on the desktop says when something new needs them.
+//!
+//! - Mail is read with IMAP, read-only (EXAMINE and BODY.PEEK: nothing is
+//!   marked as read, moved or deleted), over `openssl s_client` for the
+//!   encryption, because curl drops the message text of a custom FETCH.
+//!   A reply goes out only when Send is pressed, through curl's SMTP.
+//! - The calendar is the private iCal address that Google Calendar, iCloud,
+//!   Fastmail and others give out: read-only, no sign-in.
+//! - The sign-in is kept in ~/.config/discovery/keys/mail.json, readable
+//!   only by the person. Nothing goes anywhere but their own mail server and
+//!   their own computer's model.
+//! - It is light on purpose: no model runs unless new mail came, the list is
+//!   written only when it changes, and the check waits its turn behind a
+//!   long job instead of competing for the graphics card.
+
+use crate::localai::{self, Model};
+use crate::util;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+// ---------------------------------------------------------------- the account
+
+/// A mail service whose settings are known.
+pub struct Preset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub imap: &'static str,
+    pub smtp: &'static str,
+    /// Where an app password is made.
+    pub password_at: &'static str,
+    /// Where the calendar's private address is found.
+    pub calendar_at: &'static str,
+}
+
+pub const PRESETS: [Preset; 5] = [
+    Preset { id: "gmail", name: "Gmail", imap: "imap.gmail.com:993", smtp: "smtp.gmail.com:465", password_at: "Make an app password at myaccount.google.com/apppasswords (it needs 2-Step Verification on). Use it here instead of your Google password.", calendar_at: "Google Calendar on the web \u{203a} Settings \u{203a} your calendar \u{203a} Secret address in iCal format." },
+    Preset { id: "icloud", name: "iCloud Mail", imap: "imap.mail.me.com:993", smtp: "smtp.mail.me.com:587", password_at: "Make an app-specific password at account.apple.com \u{203a} Sign-In and Security. Your address is your full iCloud address.", calendar_at: "Calendar on iCloud.com \u{203a} share the calendar as a Public Calendar \u{203a} copy its link." },
+    Preset { id: "fastmail", name: "Fastmail", imap: "imap.fastmail.com:993", smtp: "smtp.fastmail.com:465", password_at: "Make an app password in Fastmail \u{203a} Settings \u{203a} Privacy & Security \u{203a} Manage app passwords.", calendar_at: "Fastmail \u{203a} Settings \u{203a} Calendars \u{203a} your calendar \u{203a} Export or share \u{203a} the read-only iCal link." },
+    Preset { id: "yahoo", name: "Yahoo Mail", imap: "imap.mail.yahoo.com:993", smtp: "smtp.mail.yahoo.com:465", password_at: "Make an app password at login.yahoo.com \u{203a} Account security \u{203a} Generate app password.", calendar_at: "Yahoo Calendar \u{203a} the calendar's \u{22ee} menu \u{203a} Share \u{203a} the link to import into calendar apps (.ics)." },
+    Preset { id: "other", name: "Another service", imap: "", smtp: "", password_at: "Your mail service's IMAP and SMTP servers are in its help pages. Outlook.com and Hotmail no longer let other apps sign in with a password, so they can't be used here.", calendar_at: "Most calendars can give a private address ending in .ics: paste it here." },
+];
+
+pub fn preset(id: &str) -> &'static Preset {
+    PRESETS.iter().find(|p| p.id == id).unwrap_or(&PRESETS[4])
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Account {
+    #[serde(default)]
+    pub preset: String,
+    /// The mail address ("" = calendar only).
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub password: String,
+    /// host:port
+    #[serde(default)]
+    pub imap: String,
+    #[serde(default)]
+    pub smtp: String,
+    /// The name replies are signed with and sent from.
+    #[serde(default)]
+    pub name: String,
+    /// Private iCal addresses.
+    #[serde(default)]
+    pub calendars: Vec<String>,
+}
+
+impl Account {
+    pub fn has_mail(&self) -> bool {
+        !self.address.is_empty() && !self.password.is_empty() && !self.imap.is_empty()
+    }
+    pub fn set_up(&self) -> bool {
+        self.has_mail() || !self.calendars.is_empty()
+    }
+}
+
+fn account_file(home: &Path) -> PathBuf {
+    home.join(".config/discovery/keys/mail.json")
+}
+
+pub fn account(home: &Path) -> Account {
+    fs::read(account_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn save_account(home: &Path, a: &Account) -> util::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let p = account_file(home);
+    let d = p.parent().expect("keys folder");
+    fs::create_dir_all(d)?;
+    let _ = fs::set_permissions(d, fs::Permissions::from_mode(0o700));
+    util::write_atomic(&p, serde_json::to_string_pretty(a).unwrap_or_default().as_bytes(), 0o600)
+}
+
+/// Forget the mail sign-in (the calendars stay).
+pub fn forget_mail(home: &Path) -> util::Result<()> {
+    let mut a = account(home);
+    let cals = std::mem::take(&mut a.calendars);
+    a = Account { calendars: cals, ..Default::default() };
+    if a.set_up() {
+        save_account(home, &a)
+    } else {
+        let _ = fs::remove_file(account_file(home));
+        Ok(())
+    }
+}
+
+/// A calendar address as pasted: webcal:// is https://.
+pub fn calendar_url(s: &str) -> Option<String> {
+    let s = s.trim();
+    let s = if let Some(r) = s.strip_prefix("webcal://") { format!("https://{r}") } else { s.to_string() };
+    (s.starts_with("https://") && !s.chars().any(|c| c.is_whitespace() || c.is_control()) && s.len() > 12).then_some(s)
+}
+
+/// "host:port" with the port the service usually uses.
+fn host_port(s: &str, default: u16) -> (String, u16) {
+    let s = s.trim().trim_start_matches("imaps://").trim_start_matches("smtps://").trim_start_matches("imap://").trim_start_matches("smtp://").trim_end_matches('/');
+    match s.rsplit_once(':') {
+        Some((h, p)) => (h.to_string(), p.parse().unwrap_or(default)),
+        None => (s.to_string(), default),
+    }
+}
+
+fn valid_host(h: &str) -> bool {
+    !h.is_empty() && h.len() < 254 && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
+// ---------------------------------------------------------------- reading mail (IMAP)
+
+/// One untagged reply from the server: its words, with each literal's bytes kept apart.
+#[derive(Debug, Default)]
+struct Reply {
+    text: String,
+    literals: Vec<Vec<u8>>,
+}
+
+struct Imap {
+    r: BufReader<Box<dyn Read + Send>>,
+    w: Box<dyn Write + Send>,
+    n: u32,
+    child: Option<std::process::Child>,
+    done: Arc<AtomicBool>,
+}
+
+impl Drop for Imap {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Relaxed);
+        if let Some(c) = self.child.as_mut() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// How long one visit to the mail server may take.
+const MAIL_SECONDS: u64 = 90;
+
+fn fail_words(e: &str) -> String {
+    let l = e.to_lowercase();
+    if l.contains("authenticat") || l.contains("invalid credentials") || l.contains("login") && (l.contains("fail") || l.contains("denied") || l.contains("no ")) || l.contains("password") {
+        "The mail server didn't accept the address and app password. Check them in Settings \u{203a} Check-ins (for Gmail, iCloud and Yahoo it must be an app password, not your usual one).".into()
+    } else if l.contains("connect") || l.contains("resolve") || l.contains("unreach") || l.contains("closed") || l.contains("timed out") {
+        "Couldn't reach the mail server. Is the computer online?".into()
+    } else if l.contains("verif") || l.contains("certificate") {
+        "The mail server's identity couldn't be checked, so Local AI didn't sign in.".into()
+    } else {
+        format!("The mail server said: {}", e.trim())
+    }
+}
+
+impl Imap {
+    fn open(acc: &Account) -> Result<Imap, String> {
+        let (host, port) = host_port(&acc.imap, 993);
+        if !valid_host(&host) {
+            return Err("That mail server's name doesn't look right.".into());
+        }
+        let done = Arc::new(AtomicBool::new(false));
+        let mut greeted = true;
+        let (r, w, child): (Box<dyn Read + Send>, Box<dyn Write + Send>, _) = if cfg!(test) && host == "127.0.0.1" {
+            let s = std::net::TcpStream::connect((host.as_str(), port)).map_err(|e| e.to_string())?;
+            s.set_read_timeout(Some(std::time::Duration::from_secs(20))).ok();
+            (Box::new(s.try_clone().map_err(|e| e.to_string())?), Box::new(s), None)
+        } else {
+            let mut c = Command::new("openssl");
+            c.args(["s_client", "-quiet", "-nocommands", "-verify_return_error", "-verify_hostname", &host, "-servername", &host, "-connect", &format!("{host}:{port}")]);
+            if port == 143 {
+                // The plain port: encryption is switched on first (STARTTLS); s_client reads the greeting.
+                c.args(["-starttls", "imap"]);
+                greeted = false;
+            }
+            let mut ch = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| "Couldn't start the encryption program (openssl).".to_string())?;
+            let pid = ch.id() as i32;
+            let d = done.clone();
+            std::thread::spawn(move || {
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(MAIL_SECONDS);
+                while std::time::Instant::now() < end {
+                    if d.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                // SAFETY: the pid is our own child's, which is waited for in Drop.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            });
+            let out = ch.stdout.take().expect("piped");
+            let inp = ch.stdin.take().expect("piped");
+            (Box::new(out), Box::new(inp), Some(ch))
+        };
+        let mut m = Imap { r: BufReader::new(r), w, n: 0, child, done };
+        if greeted {
+            let mut first = Vec::new();
+            m.r.read_until(b'\n', &mut first).map_err(|e| e.to_string())?;
+            let g = String::from_utf8_lossy(&first);
+            if !g.starts_with("* OK") && !g.starts_with("* PREAUTH") {
+                return Err(if g.trim().is_empty() { "Couldn't reach the mail server. Is the computer online?".into() } else { fail_words(&g) });
+            }
+        }
+        Ok(m)
+    }
+
+    /// Send one command; the untagged replies, or the server's words when it says no.
+    fn cmd(&mut self, c: &str) -> Result<Vec<Reply>, String> {
+        self.n += 1;
+        let tag = format!("a{}", self.n);
+        self.w.write_all(format!("{tag} {c}\r\n").as_bytes()).and_then(|_| self.w.flush()).map_err(|_| "The mail server closed the connection.".to_string())?;
+        let mut out: Vec<Reply> = Vec::new();
+        let mut cur: Option<Reply> = None;
+        loop {
+            let mut line = Vec::new();
+            let n = self.r.read_until(b'\n', &mut line).map_err(|_| "The mail server took too long to answer.".to_string())?;
+            if n == 0 {
+                return Err("The mail server closed the connection.".into());
+            }
+            let s = String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']).to_string();
+            // A literal: {size} at the end of the line, then that many bytes.
+            let lit = s.strip_suffix('}').and_then(|x| x.rsplit_once('{')).and_then(|(_, n)| n.parse::<usize>().ok());
+            let continuing = cur.is_some();
+            if !continuing {
+                if let Some(rest) = s.strip_prefix(&format!("{tag} ")) {
+                    return if rest.starts_with("OK") { Ok(out) } else { Err(rest.splitn(2, ' ').nth(1).unwrap_or(rest).to_string()) };
+                }
+                if s.starts_with('+') {
+                    return Err("The mail server asked for something unexpected.".into());
+                }
+                cur = Some(Reply::default());
+            }
+            let r = cur.as_mut().expect("set above");
+            r.text.push_str(&s);
+            if let Some(size) = lit {
+                if size > 2_000_000 {
+                    return Err("A message was too big to read.".into());
+                }
+                let mut buf = vec![0u8; size];
+                self.r.read_exact(&mut buf).map_err(|_| "The mail server took too long to answer.".to_string())?;
+                r.literals.push(buf);
+                // The reply carries on after the literal.
+                continue;
+            }
+            out.push(cur.take().expect("set above"));
+        }
+    }
+
+    fn login(&mut self, acc: &Account) -> Result<(), String> {
+        if acc.password.chars().any(|c| c.is_control()) || acc.address.chars().any(|c| c.is_control()) {
+            return Err("The address or password has a character that can't be sent.".into());
+        }
+        self.cmd(&format!("LOGIN {} {}", quoted(&acc.address), quoted(&acc.password))).map(|_| ()).map_err(|e| fail_words(&format!("login failed: {e}")))
+    }
+
+    fn logout(&mut self) {
+        let _ = self.cmd("LOGOUT");
+    }
+}
+
+fn quoted(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// One email, as much as the helper needs.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Mail {
+    pub uid: u64,
+    pub from: String,
+    #[serde(default)]
+    pub reply_to: String,
+    pub subject: String,
+    pub date: String,
+    #[serde(default)]
+    pub message_id: String,
+    #[serde(default)]
+    pub references: String,
+    #[serde(default)]
+    pub text: String,
+    /// A newsletter or other mail sent to many (it has List-Unsubscribe or Precedence: bulk).
+    #[serde(default)]
+    pub bulk: bool,
+    /// Already opened elsewhere.
+    #[serde(default)]
+    pub seen: bool,
+}
+
+/// "Ana Silva <ana@example.com>" → "ana@example.com".
+pub fn address_of(s: &str) -> String {
+    match (s.rfind('<'), s.rfind('>')) {
+        (Some(a), Some(b)) if b > a => s[a + 1..b].trim().to_string(),
+        _ => s.trim().trim_matches('"').to_string(),
+    }
+}
+
+/// "Ana Silva <ana@example.com>" → "Ana Silva".
+pub fn name_of(s: &str) -> String {
+    match s.rfind('<') {
+        Some(a) if a > 0 => s[..a].trim().trim_matches('"').trim().to_string(),
+        _ => address_of(s),
+    }
+}
+
+fn imap_date(unix: i64) -> String {
+    util::fmt_time(unix, "%d-%b-%Y", false)
+}
+
+/// The mailbox's id and the UIDs of new mail: after `after`, or from the
+/// last day on the first look. At most `most`, newest kept.
+fn new_uids(m: &mut Imap, after: u64, validity: u64, most: usize) -> Result<(u64, Vec<u64>), String> {
+    let sel = m.cmd("EXAMINE INBOX")?;
+    let v = sel.iter().find_map(|r| r.text.split("[UIDVALIDITY ").nth(1).and_then(|x| x.split(']').next()).and_then(|x| x.trim().parse::<u64>().ok())).unwrap_or(0);
+    let fresh = after == 0 || (v != 0 && v != validity);
+    let q = if fresh { format!("UID SEARCH SINCE {}", imap_date(util::now_unix() - 86400)) } else { format!("UID SEARCH UID {}:*", after + 1) };
+    let found = m.cmd(&q)?;
+    let mut uids: Vec<u64> = found.iter().filter(|r| r.text.starts_with("* SEARCH")).flat_map(|r| r.text.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect::<Vec<u64>>()).filter(|u| fresh || *u > after).collect();
+    uids.sort_unstable();
+    uids.dedup();
+    if uids.len() > most {
+        uids.drain(..uids.len() - most);
+    }
+    Ok((v, uids))
+}
+
+fn fetch(m: &mut Imap, uids: &[u64]) -> Result<Vec<Mail>, String> {
+    if uids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let set: Vec<String> = uids.iter().map(|u| u.to_string()).collect();
+    // BODY.PEEK: reading doesn't mark it as read. The first 60 kB is plenty.
+    let rs = m.cmd(&format!("UID FETCH {} (UID FLAGS BODY.PEEK[]<0.60000>)", set.join(",")))?;
+    let mut out = Vec::new();
+    for r in rs {
+        if !r.text.contains("FETCH") {
+            continue;
+        }
+        let uid = r.text.split("UID ").nth(1).and_then(|x| x.split(|c: char| !c.is_ascii_digit()).next()).and_then(|x| x.parse().ok()).unwrap_or(0);
+        let Some(raw) = r.literals.first() else { continue };
+        let mut mail = parse_mail(raw);
+        mail.uid = uid;
+        mail.seen = r.text.contains("\\Seen");
+        out.push(mail);
+    }
+    out.sort_by_key(|x| x.uid);
+    Ok(out)
+}
+
+/// Sign in and out once: are the address and password right?
+pub fn test_mail(acc: &Account) -> Result<(), String> {
+    let mut m = Imap::open(acc)?;
+    m.login(acc)?;
+    m.cmd("EXAMINE INBOX").map_err(|e| fail_words(&e))?;
+    m.logout();
+    Ok(())
+}
+
+/// Mail with these words in the last `days` days, newest first (for the chat).
+pub fn search_mail(acc: &Account, words: &str, days: u32) -> Result<Vec<Mail>, String> {
+    let mut m = Imap::open(acc)?;
+    m.login(acc)?;
+    m.cmd("EXAMINE INBOX")?;
+    let since = imap_date(util::now_unix() - i64::from(days.clamp(1, 365)) * 86400);
+    let words: String = words.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').collect();
+    let q = if words.trim().is_empty() { format!("UID SEARCH SINCE {since}") } else { format!("UID SEARCH SINCE {since} TEXT {}", quoted(words.trim())) };
+    // Non-English words need the server's UTF-8 search.
+    let q = if words.is_ascii() { q } else { q.replacen("UID SEARCH", "UID SEARCH CHARSET UTF-8", 1) };
+    let found = m.cmd(&q)?;
+    let mut uids: Vec<u64> = found.iter().filter(|r| r.text.starts_with("* SEARCH")).flat_map(|r| r.text.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect::<Vec<u64>>()).collect();
+    uids.sort_unstable();
+    let newest: Vec<u64> = uids.into_iter().rev().take(6).collect();
+    let mut mails = fetch(&mut m, &newest)?;
+    m.logout();
+    mails.reverse();
+    Ok(mails)
+}
+
+// ---------------------------------------------------------------- reading a message (MIME)
+
+fn headers_of(raw: &[u8]) -> (Vec<(String, String)>, &[u8]) {
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| (i, i + 4)).or_else(|| raw.windows(2).position(|w| w == b"\n\n").map(|i| (i, i + 2))).unwrap_or((raw.len(), raw.len()));
+    let head = String::from_utf8_lossy(&raw[..end.0]).replace("\r\n", "\n");
+    let mut hs: Vec<(String, String)> = Vec::new();
+    for line in head.split('\n') {
+        if (line.starts_with(' ') || line.starts_with('\t')) && !hs.is_empty() {
+            let last = hs.last_mut().expect("checked");
+            last.1.push(' ');
+            last.1.push_str(line.trim());
+        } else if let Some((k, v)) = line.split_once(':') {
+            hs.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+        }
+    }
+    (hs, &raw[end.1.min(raw.len())..])
+}
+
+fn header<'a>(hs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    hs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+}
+
+/// A header's parameter, such as charset or boundary.
+fn param(v: &str, name: &str) -> Option<String> {
+    for part in v.split(';').skip(1) {
+        if let Some((k, x)) = part.split_once('=') {
+            if k.trim().eq_ignore_ascii_case(name) {
+                return Some(x.trim().trim_matches('"').to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn base64_decode(s: &[u8]) -> Vec<u8> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for &c in s {
+        if c == b'=' {
+            break;
+        }
+        let Some(v) = val(c) else { continue };
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    out
+}
+
+fn qp_decode(s: &[u8], header: bool) -> Vec<u8> {
+    let hex = |c: u8| (c as char).to_digit(16);
+    let mut out = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        let c = s[i];
+        if c == b'=' {
+            if s.get(i + 1) == Some(&b'\r') && s.get(i + 2) == Some(&b'\n') {
+                i += 3;
+                continue;
+            }
+            if s.get(i + 1) == Some(&b'\n') {
+                i += 2;
+                continue;
+            }
+            if let (Some(a), Some(b)) = (s.get(i + 1).and_then(|&x| hex(x)), s.get(i + 2).and_then(|&x| hex(x))) {
+                out.push((a * 16 + b) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if header && c == b'_' { b' ' } else { c });
+        i += 1;
+    }
+    out
+}
+
+/// Windows-1252's own letters in 0x80..0x9F (curly quotes, dashes, the euro).
+const CP1252: [char; 32] = ['\u{20ac}', '\u{fffd}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{fffd}', '\u{17d}', '\u{fffd}', '\u{fffd}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{fffd}', '\u{17e}', '\u{178}'];
+
+fn decode_charset(b: &[u8], charset: &str) -> String {
+    let cs = charset.to_ascii_lowercase();
+    if cs.contains("8859") || cs.contains("1252") || cs.contains("latin") {
+        b.iter().map(|&c| if (0x80..0xa0).contains(&c) { CP1252[(c - 0x80) as usize] } else { c as char }).collect()
+    } else {
+        String::from_utf8_lossy(b).into_owned()
+    }
+}
+
+/// Words in a header, with =?charset?B?...?= parts decoded.
+pub fn decode_words(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    let mut last_was_word = false;
+    while let Some(start) = rest.find("=?") {
+        let before = &rest[..start];
+        let after = &rest[start + 2..];
+        let parts: Vec<&str> = after.splitn(3, '?').collect();
+        let end = parts.get(2).and_then(|x| x.find("?="));
+        match (parts.len(), end) {
+            (3, Some(e)) => {
+                if !(last_was_word && before.trim().is_empty()) {
+                    out.push_str(before);
+                }
+                let data = &parts[2][..e];
+                let bytes = if parts[1].eq_ignore_ascii_case("b") { base64_decode(data.as_bytes()) } else { qp_decode(data.as_bytes(), true) };
+                out.push_str(&decode_charset(&bytes, parts[0]));
+                let used = 2 + parts[0].len() + 1 + parts[1].len() + 1 + e + 2;
+                rest = &rest[start + used..];
+                last_was_word = true;
+            }
+            _ => {
+                out.push_str(&rest[..start + 2]);
+                rest = &rest[start + 2..];
+                last_was_word = false;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The readable text of a message part: plain text first, else the page's words.
+fn part_text(hs: &[(String, String)], body: &[u8], depth: u8) -> Option<(String, bool)> {
+    let ct = header(hs, "content-type").unwrap_or("text/plain");
+    let kind = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    if kind.starts_with("multipart/") && depth < 6 {
+        let b = param(ct, "boundary")?;
+        let marker = format!("--{b}");
+        let text = body;
+        let mut parts: Vec<&[u8]> = Vec::new();
+        let mut idx: Vec<usize> = Vec::new();
+        let mut i = 0;
+        while let Some(p) = text[i..].windows(marker.len()).position(|w| w == marker.as_bytes()) {
+            idx.push(i + p);
+            i += p + marker.len();
+        }
+        for w in idx.windows(2) {
+            let mut s = w[0] + marker.len();
+            while s < w[1] && (text[s] == b'\r' || text[s] == b'\n') {
+                s += 1;
+            }
+            parts.push(&text[s..w[1]]);
+        }
+        let mut html: Option<(String, bool)> = None;
+        for p in parts {
+            let (h, b) = headers_of(p);
+            if header(&h, "content-disposition").is_some_and(|d| d.to_ascii_lowercase().starts_with("attachment")) {
+                continue;
+            }
+            match part_text(&h, b, depth + 1) {
+                Some((t, false)) if !t.trim().is_empty() => return Some((t, false)),
+                Some((t, true)) if html.is_none() => html = Some((t, true)),
+                _ => {}
+            }
+        }
+        return html;
+    }
+    if !kind.starts_with("text/") && !kind.is_empty() {
+        return None;
+    }
+    let enc = header(hs, "content-transfer-encoding").unwrap_or("").to_ascii_lowercase();
+    let bytes = if enc.contains("base64") { base64_decode(body) } else if enc.contains("quoted") { qp_decode(body, false) } else { body.to_vec() };
+    let t = decode_charset(&bytes, &param(ct, "charset").unwrap_or_else(|| "utf-8".into()));
+    if kind == "text/html" {
+        Some((crate::library::text_of(&t), true))
+    } else {
+        Some((t, false))
+    }
+}
+
+/// The parts of a raw message the helper uses.
+pub fn parse_mail(raw: &[u8]) -> Mail {
+    let (hs, body) = headers_of(raw);
+    let h = |n: &str| header(&hs, n).map(decode_words).unwrap_or_default();
+    let text = part_text(&hs, body, 0).map(|x| x.0).unwrap_or_default();
+    // Quoted earlier messages add nothing for sorting.
+    let mut kept = Vec::new();
+    for l in text.replace("\r\n", "\n").lines() {
+        let t = l.trim_end();
+        if t.starts_with('>') {
+            continue;
+        }
+        if (t.starts_with("On ") && t.ends_with("wrote:")) || t.starts_with("-----Original Message") {
+            break;
+        }
+        kept.push(t.to_string());
+    }
+    let mut text = kept.join("\n");
+    while text.contains("\n\n\n") {
+        text = text.replace("\n\n\n", "\n\n");
+    }
+    Mail {
+        uid: 0,
+        from: h("from"),
+        reply_to: h("reply-to"),
+        subject: h("subject"),
+        date: h("date"),
+        message_id: h("message-id"),
+        references: h("references"),
+        text: crate::library::clip(text.trim(), 4000).0,
+        bulk: header(&hs, "list-unsubscribe").is_some() || header(&hs, "precedence").is_some_and(|p| p.eq_ignore_ascii_case("bulk") || p.eq_ignore_ascii_case("list")),
+        seen: false,
+    }
+}
+
+// ---------------------------------------------------------------- sending a reply (SMTP)
+
+fn encode_header(s: &str) -> String {
+    if s.is_ascii() {
+        s.to_string()
+    } else {
+        format!("=?UTF-8?B?{}?=", localai::base64_pub(s.as_bytes()))
+    }
+}
+
+/// The message as sent: plain text, UTF-8, with the reply's threading headers.
+pub fn message(acc: &Account, d: &Draft) -> String {
+    let from = if acc.name.trim().is_empty() { acc.address.clone() } else { format!("{} <{}>", encode_header(acc.name.trim()), acc.address) };
+    let domain = acc.address.rsplit('@').next().unwrap_or("localhost");
+    let mut m = String::new();
+    m.push_str(&format!("Date: {}\r\n", util::fmt_time(util::now_unix(), "%a, %d %b %Y %H:%M:%S %z", true)));
+    m.push_str(&format!("From: {from}\r\nTo: {}\r\nSubject: {}\r\n", d.to.trim(), encode_header(d.subject.trim())));
+    m.push_str(&format!("Message-ID: <{}@{}>\r\n", localai::new_id("m"), domain));
+    if !d.in_reply_to.is_empty() {
+        m.push_str(&format!("In-Reply-To: {}\r\nReferences: {}\r\n", d.in_reply_to, format!("{} {}", d.references, d.in_reply_to).trim()));
+    }
+    m.push_str("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n");
+    for l in d.body.replace("\r\n", "\n").lines() {
+        m.push_str(l);
+        m.push_str("\r\n");
+    }
+    m
+}
+
+fn curl_cfg(pairs: &[(&str, &str)]) -> String {
+    pairs.iter().map(|(k, v)| format!("{k} = \"{}\"\n", v.replace('\\', "\\\\").replace('"', "\\\""))).collect()
+}
+
+/// Send one reply. Only ever called when Send is pressed.
+pub fn send(acc: &Account, d: &Draft) -> Result<(), String> {
+    if !acc.has_mail() {
+        return Err("Connect your mail in Settings \u{203a} Check-ins first.".into());
+    }
+    let to = address_of(&d.to);
+    if !to.contains('@') || to.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"') {
+        return Err("The To address doesn't look right.".into());
+    }
+    let (host, port) = host_port(if acc.smtp.is_empty() { &acc.imap } else { &acc.smtp }, 465);
+    if !valid_host(&host) {
+        return Err("That mail server's name doesn't look right.".into());
+    }
+    let plain = cfg!(test) && host == "127.0.0.1";
+    // The address's path is the name the computer greets the server with (and keeps curl from adding the file's name).
+    let url = if plain || port == 587 || port == 25 { format!("smtp://{host}:{port}/localhost") } else { format!("smtps://{host}:{port}/localhost") };
+    // The message goes through a file in memory (the runtime folder), not the drive.
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(std::env::temp_dir);
+    let file = dir.join(format!("discovery-mail-{}.eml", localai::new_id("s")));
+    util::write_atomic(&file, message(acc, d).as_bytes(), 0o600).map_err(|e| e.to_string())?;
+    let user = format!("{}:{}", acc.address, acc.password);
+    let mut cfg = curl_cfg(&[("url", &url), ("user", &user), ("mail-from", &acc.address), ("mail-rcpt", &to), ("upload-file", &file.to_string_lossy()), ("max-time", "60")]);
+    if !plain && url.starts_with("smtp://") {
+        cfg.push_str("ssl-reqd\n");
+    }
+    let out = Command::new("curl").args(["-sS", "-K", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().and_then(|mut c| {
+        c.stdin.take().expect("piped").write_all(cfg.as_bytes())?;
+        c.wait_with_output()
+    });
+    let _ = fs::remove_file(&file);
+    let o = out.map_err(|e| e.to_string())?;
+    if o.status.success() {
+        return Ok(());
+    }
+    Err(match o.status.code() {
+        Some(67) => "The mail server didn't accept the address and app password, so nothing was sent.".into(),
+        Some(6) | Some(7) | Some(28) => "Couldn't reach the mail server, so nothing was sent. Is the computer online?".into(),
+        Some(55) => "The mail server turned the message down, so nothing was sent.".into(),
+        _ => format!("Nothing was sent: {}", String::from_utf8_lossy(&o.stderr).trim().trim_start_matches("curl: ")),
+    })
+}
+
+// ---------------------------------------------------------------- the calendar (iCal)
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CalEvent {
+    pub title: String,
+    pub start: i64,
+    pub end: i64,
+    #[serde(default)]
+    pub all_day: bool,
+    #[serde(default)]
+    pub place: String,
+}
+
+/// Days since 1970-01-01 for a date (proleptic Gregorian).
+pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Monday = 0 .. Sunday = 6.
+fn weekday(days: i64) -> u32 {
+    (days + 3).rem_euclid(7) as u32
+}
+
+fn days_in_month(y: i64, m: u32) -> u32 {
+    let next = if m == 12 { days_from_civil(y + 1, 1, 1) } else { days_from_civil(y, m + 1, 1) };
+    (next - days_from_civil(y, m, 1)) as u32
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Zone {
+    Utc,
+    Local,
+    Named(String),
+}
+
+/// Wall-clock time in a zone to seconds since 1970.
+struct Clock {
+    local_name: String,
+    cache: HashMap<(String, i64), i64>,
+}
+
+impl Clock {
+    fn new() -> Clock {
+        let local_name = std::env::var("TZ").ok().map(|s| s.trim_start_matches(':').to_string()).filter(|s| !s.is_empty()).or_else(|| fs::read_link("/etc/localtime").ok().and_then(|p| p.to_string_lossy().split("zoneinfo/").nth(1).map(|s| s.to_string()))).unwrap_or_default();
+        Clock { local_name, cache: HashMap::new() }
+    }
+
+    fn unix(&mut self, days: i64, secs: i64, zone: &Zone) -> i64 {
+        let naive = days * 86400 + secs;
+        match zone {
+            Zone::Utc => naive,
+            Zone::Named(n) if n != &self.local_name && valid_zone(n) => {
+                if let Some(v) = self.cache.get(&(n.clone(), naive)) {
+                    return *v;
+                }
+                let (y, m, d) = civil_from_days(days);
+                let spec = format!("TZ=\"{n}\" {y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60);
+                let v = Command::new("date").args(["-d", &spec, "+%s"]).env("LC_ALL", "C").output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).unwrap_or_else(|| local_unix(naive));
+                self.cache.insert((n.clone(), naive), v);
+                v
+            }
+            _ => local_unix(naive),
+        }
+    }
+}
+
+fn valid_zone(n: &str) -> bool {
+    !n.is_empty() && !n.contains("..") && n.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c)) && Path::new("/usr/share/zoneinfo").join(n).is_file()
+}
+
+/// Wall-clock seconds (as if UTC) in this computer's own zone to real seconds.
+fn local_unix(naive: i64) -> i64 {
+    let (y, m, d) = civil_from_days(naive.div_euclid(86400));
+    let s = naive.rem_euclid(86400);
+    // SAFETY: mktime fills a tm that this function owns.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        tm.tm_year = (y - 1900) as i32;
+        tm.tm_mon = m as i32 - 1;
+        tm.tm_mday = d as i32;
+        tm.tm_hour = (s / 3600) as i32;
+        tm.tm_min = (s / 60 % 60) as i32;
+        tm.tm_sec = (s % 60) as i32;
+        tm.tm_isdst = -1;
+        libc::mktime(&mut tm) as i64
+    }
+}
+
+/// The local date (days since 1970) of a moment.
+fn local_days(unix: i64) -> i64 {
+    let y: i64 = util::fmt_time(unix, "%Y", true).parse().unwrap_or(1970);
+    let m: u32 = util::fmt_time(unix, "%m", true).parse().unwrap_or(1);
+    let d: u32 = util::fmt_time(unix, "%d", true).parse().unwrap_or(1);
+    days_from_civil(y, m, d)
+}
+
+/// Midnight today, here.
+pub fn start_of_today() -> i64 {
+    local_unix(local_days(util::now_unix()) * 86400)
+}
+
+/// An iCal time: (days, seconds into the day, zone, all day).
+fn ical_time(value: &str, params: &str) -> Option<(i64, i64, Zone, bool)> {
+    let v = value.trim();
+    let date = v.get(0..8)?;
+    let (y, m, d) = (date[0..4].parse().ok()?, date[4..6].parse().ok()?, date[6..8].parse().ok()?);
+    let days = days_from_civil(y, m, d);
+    if v.len() < 15 {
+        return Some((days, 0, Zone::Local, true));
+    }
+    let t = v.get(9..15)?;
+    let secs = t[0..2].parse::<i64>().ok()? * 3600 + t[2..4].parse::<i64>().ok()? * 60 + t[4..6].parse::<i64>().ok()?;
+    let zone = if v.ends_with('Z') {
+        Zone::Utc
+    } else if let Some(z) = params.split(';').find_map(|p| p.strip_prefix("TZID=")) {
+        Zone::Named(z.trim_matches('"').to_string())
+    } else {
+        Zone::Local
+    };
+    Some((days, secs, zone, false))
+}
+
+fn unescape(s: &str) -> String {
+    s.replace("\\n", "\n").replace("\\N", "\n").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\")
+}
+
+#[derive(Debug, Default)]
+struct Rule {
+    freq: String,
+    interval: i64,
+    count: Option<u32>,
+    until: Option<i64>,
+    byday: Vec<(i32, u32)>,
+    bymonthday: Vec<i32>,
+    bymonth: Vec<u32>,
+}
+
+fn rule(s: &str) -> Rule {
+    let mut r = Rule { interval: 1, ..Default::default() };
+    for part in s.split(';') {
+        let Some((k, v)) = part.split_once('=') else { continue };
+        match k {
+            "FREQ" => r.freq = v.to_string(),
+            "INTERVAL" => r.interval = v.parse().unwrap_or(1).max(1),
+            "COUNT" => r.count = v.parse().ok(),
+            "UNTIL" => r.until = ical_time(v, "").map(|(d, s, _, _)| d * 86400 + s),
+            "BYMONTHDAY" => r.bymonthday = v.split(',').filter_map(|x| x.parse().ok()).collect(),
+            "BYMONTH" => r.bymonth = v.split(',').filter_map(|x| x.parse().ok()).collect(),
+            "BYDAY" => {
+                for d in v.split(',') {
+                    let (n, w) = d.split_at(d.len().saturating_sub(2));
+                    let wd = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"].iter().position(|x| *x == w);
+                    if let Some(wd) = wd {
+                        r.byday.push((n.parse().unwrap_or(0), wd as u32));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    r
+}
+
+fn rule_hits(r: &Rule, start: i64, day: i64) -> bool {
+    let (sy, sm, sd) = civil_from_days(start);
+    let (y, m, d) = civil_from_days(day);
+    let wd = weekday(day);
+    let in_month = |nth: i32| -> bool {
+        if nth == 0 {
+            return true;
+        }
+        if nth > 0 {
+            (d as i32 - 1) / 7 + 1 == nth
+        } else {
+            (days_in_month(y, m) as i32 - d as i32) / 7 + 1 == -nth
+        }
+    };
+    if !r.bymonth.is_empty() && !r.bymonth.contains(&m) {
+        return false;
+    }
+    match r.freq.as_str() {
+        "DAILY" => (day - start) % r.interval == 0 && (r.byday.is_empty() || r.byday.iter().any(|x| x.1 == wd)),
+        "WEEKLY" => {
+            let weeks = ((day - weekday(day) as i64) - (start - weekday(start) as i64)) / 7;
+            weeks % r.interval == 0 && if r.byday.is_empty() { wd == weekday(start) } else { r.byday.iter().any(|x| x.1 == wd) }
+        }
+        "MONTHLY" => {
+            let months = (y * 12 + m as i64) - (sy * 12 + sm as i64);
+            months % r.interval == 0
+                && if !r.byday.is_empty() {
+                    r.byday.iter().any(|x| x.1 == wd && in_month(x.0))
+                } else if !r.bymonthday.is_empty() {
+                    r.bymonthday.iter().any(|&x| x == d as i32 || (x < 0 && days_in_month(y, m) as i32 + x + 1 == d as i32))
+                } else {
+                    d == sd
+                }
+        }
+        "YEARLY" => {
+            (y - sy) % r.interval == 0
+                && (if r.bymonth.is_empty() { m == sm } else { true })
+                && if !r.byday.is_empty() {
+                    r.byday.iter().any(|x| x.1 == wd && in_month(x.0))
+                } else if !r.bymonthday.is_empty() {
+                    r.bymonthday.contains(&(d as i32))
+                } else {
+                    d == sd
+                }
+        }
+        _ => day == start,
+    }
+}
+
+/// The events of an iCal file that touch the time from `from` to `to`, by start.
+pub fn events_in(ics: &str, from: i64, to: i64) -> Vec<CalEvent> {
+    let mut clock = Clock::new();
+    // Lines that carry on start with a space or a tab.
+    let mut lines: Vec<String> = Vec::new();
+    for l in ics.replace("\r\n", "\n").split('\n') {
+        if (l.starts_with(' ') || l.starts_with('\t')) && !lines.is_empty() {
+            lines.last_mut().expect("checked").push_str(&l[1..]);
+        } else {
+            lines.push(l.to_string());
+        }
+    }
+    type Props = Vec<(String, String, String)>;
+    let mut events: Vec<Props> = Vec::new();
+    let mut cur: Option<Props> = None;
+    let mut depth = 0;
+    for l in lines {
+        if l == "BEGIN:VEVENT" {
+            cur = Some(Vec::new());
+            depth = 0;
+            continue;
+        }
+        if l == "END:VEVENT" {
+            if let Some(c) = cur.take() {
+                events.push(c);
+            }
+            continue;
+        }
+        let Some(c) = cur.as_mut() else { continue };
+        // Alarms inside an event have their own words.
+        if l.starts_with("BEGIN:") {
+            depth += 1;
+        } else if l.starts_with("END:") {
+            depth -= 1;
+        } else if depth == 0 {
+            if let Some((k, v)) = l.split_once(':') {
+                let (name, params) = k.split_once(';').unwrap_or((k, ""));
+                c.push((name.to_ascii_uppercase(), params.to_string(), v.to_string()));
+            }
+        }
+    }
+    let get = |e: &Props, n: &str| e.iter().find(|p| p.0 == n).cloned();
+    // Changed single occurrences of a repeating event: (uid, the time they replace).
+    let mut moved: Vec<(String, i64)> = Vec::new();
+    for e in &events {
+        if let (Some(uid), Some(rid)) = (get(e, "UID"), get(e, "RECURRENCE-ID")) {
+            if let Some((d, s, z, _)) = ical_time(&rid.2, &rid.1) {
+                moved.push((uid.2, clock.unix(d, s, &z)));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for e in &events {
+        if get(e, "STATUS").is_some_and(|s| s.2.eq_ignore_ascii_case("CANCELLED")) {
+            continue;
+        }
+        let Some(st) = get(e, "DTSTART") else { continue };
+        let Some((sday, ssec, zone, all_day)) = ical_time(&st.2, &st.1) else { continue };
+        let length = match get(e, "DTEND").and_then(|x| ical_time(&x.2, &x.1)) {
+            Some((d, s, _, _)) => (d * 86400 + s) - (sday * 86400 + ssec),
+            None if all_day => 86400,
+            None => get(e, "DURATION").map(|x| duration(&x.2)).unwrap_or(0),
+        }
+        .max(0);
+        let title = get(e, "SUMMARY").map(|x| unescape(&x.2)).unwrap_or_else(|| "(No title)".into());
+        let place = get(e, "LOCATION").map(|x| unescape(&x.2)).unwrap_or_default();
+        let uid = get(e, "UID").map(|x| x.2).unwrap_or_default();
+        let push = |start: i64, out: &mut Vec<CalEvent>| {
+            let end = start + length;
+            if start < to && (end > from || (end == start && start >= from)) {
+                out.push(CalEvent { title: title.clone(), start, end, all_day, place: place.clone() });
+            }
+        };
+        let Some(rr) = get(e, "RRULE") else {
+            push(clock.unix(sday, ssec, &zone), &mut out);
+            continue;
+        };
+        if get(e, "RECURRENCE-ID").is_some() {
+            push(clock.unix(sday, ssec, &zone), &mut out);
+            continue;
+        }
+        let r = rule(&rr.2);
+        let mut skip: Vec<i64> = Vec::new();
+        for x in e.iter().filter(|p| p.0 == "EXDATE") {
+            for v in x.2.split(',') {
+                if let Some((d, s, z, _)) = ical_time(v, &x.1) {
+                    skip.push(clock.unix(d, s, &z));
+                }
+            }
+        }
+        // Walk day by day from the first one to the end of the window (at most 40 years).
+        let last_day = (to / 86400) + 2;
+        let mut n = 0u32;
+        let mut day = sday.max(last_day - 40 * 366);
+        if r.count.is_some() {
+            day = sday;
+        }
+        while day <= last_day {
+            if rule_hits(&r, sday, day) {
+                n += 1;
+                if r.count.is_some_and(|c| n > c) {
+                    break;
+                }
+                if r.until.is_some_and(|u| day * 86400 + ssec > u + if all_day { 86399 } else { 0 }) {
+                    break;
+                }
+                if day * 86400 + ssec + length + 2 * 86400 >= from {
+                    let start = clock.unix(day, ssec, &zone);
+                    if !skip.contains(&start) && !moved.iter().any(|(u, t)| u == &uid && *t == start) {
+                        push(start, &mut out);
+                    }
+                }
+            }
+            day += 1;
+        }
+    }
+    out.sort_by(|a, b| (a.start, &a.title).cmp(&(b.start, &b.title)));
+    out.dedup();
+    out
+}
+
+/// "PT1H30M" → seconds.
+fn duration(s: &str) -> i64 {
+    let mut total = 0;
+    let mut num = String::new();
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            num.push(c);
+            continue;
+        }
+        let n: i64 = num.parse().unwrap_or(0);
+        num.clear();
+        total += n * match c {
+            'W' => 7 * 86400,
+            'D' => 86400,
+            'H' => 3600,
+            'M' => 60,
+            'S' => 1,
+            _ => 0,
+        };
+    }
+    if s.starts_with('-') {
+        -total
+    } else {
+        total
+    }
+}
+
+fn fetch_calendar(url: &str) -> Result<String, String> {
+    let o = Command::new("curl")
+        .args(["-sSL", "--compressed", "--max-time", "40", "--max-filesize", "20000000", "--proto", "=https", "-K", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|mut c| {
+            // The address is private, so it goes in on stdin, not the command line.
+            c.stdin.take().expect("piped").write_all(curl_cfg(&[("url", url)]).as_bytes())?;
+            c.wait_with_output()
+        })
+        .map_err(|e| e.to_string())?;
+    if !o.status.success() {
+        return Err(if matches!(o.status.code(), Some(6) | Some(7) | Some(28)) { "Couldn't reach the calendar. Is the computer online?".into() } else { "Couldn't read the calendar from that address.".into() });
+    }
+    let t = String::from_utf8_lossy(&o.stdout).into_owned();
+    if !t.contains("BEGIN:VCALENDAR") {
+        return Err("That address didn't give a calendar. Use the private iCal address (it ends in .ics).".into());
+    }
+    Ok(t)
+}
+
+/// Everything on the calendars from `from`, for `days` days.
+pub fn calendar(acc: &Account, from: i64, days: u32) -> (Vec<CalEvent>, Vec<String>) {
+    let to = from + i64::from(days.clamp(1, 31)) * 86400;
+    let mut all = Vec::new();
+    let mut errors = Vec::new();
+    for u in &acc.calendars {
+        match fetch_calendar(u) {
+            Ok(t) => all.extend(events_in(&t, from, to)),
+            Err(e) => errors.push(e),
+        }
+    }
+    all.sort_by(|a, b| (a.start, &a.title).cmp(&(b.start, &b.title)));
+    all.dedup();
+    (all, errors)
+}
+
+/// "Today 3:00 PM", "Tomorrow, all day".
+pub fn when_words(e: &CalEvent, now: i64) -> String {
+    let today = local_days(now);
+    let d = local_days(e.start);
+    let day = match d - today {
+        0 => "Today".to_string(),
+        1 => "Tomorrow".to_string(),
+        -1 => "Yesterday".to_string(),
+        _ => util::fmt_time(e.start, "%A %-d %B", true),
+    };
+    if e.all_day {
+        format!("{day}, all day")
+    } else {
+        format!("{day} {}", util::fmt_time(e.start, "%-I:%M %p", true))
+    }
+}
+
+// ---------------------------------------------------------------- the Today list
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Draft {
+    pub to: String,
+    pub subject: String,
+    pub body: String,
+    #[serde(default)]
+    pub in_reply_to: String,
+    #[serde(default)]
+    pub references: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    pub id: String,
+    /// "mail" (something that needs the person) or "todo" (their own).
+    pub kind: String,
+    pub title: String,
+    #[serde(default)]
+    pub why: String,
+    /// Who it's from, for mail.
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub made: i64,
+    /// When it was done, sent or skipped (0 = still open).
+    #[serde(default)]
+    pub done: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<Draft>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Today {
+    /// When mail and calendars were last looked at.
+    #[serde(default)]
+    pub checked: i64,
+    #[serde(default)]
+    pub last_uid: u64,
+    #[serde(default)]
+    pub uid_validity: u64,
+    /// What went wrong at the last check, in plain words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    /// New mail at the last check that didn't need the person, in a sentence.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub quiet: String,
+    #[serde(default)]
+    pub items: Vec<Item>,
+    /// Today's and tomorrow's events, as of the last check.
+    #[serde(default)]
+    pub events: Vec<CalEvent>,
+}
+
+impl Today {
+    pub fn open(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(|i| i.done == 0)
+    }
+    /// Things that need the person (open items).
+    pub fn waiting(&self) -> usize {
+        self.open().count()
+    }
+}
+
+fn today_file(home: &Path) -> PathBuf {
+    localai::data_dir(home).join("today.json")
+}
+
+pub fn load(home: &Path) -> Today {
+    fs::read(today_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Saved only when it changed, so a quiet check writes nothing.
+pub fn save(home: &Path, t: &Today) -> util::Result<()> {
+    let mut t = t.clone();
+    tidy(&mut t, util::now_unix());
+    if load(home) == t {
+        return Ok(());
+    }
+    fs::create_dir_all(localai::data_dir(home))?;
+    util::write_atomic(&today_file(home), serde_json::to_string_pretty(&t).unwrap_or_default().as_bytes(), 0o600)
+}
+
+/// Done things go the next day; mail nobody acted on goes after a week.
+fn tidy(t: &mut Today, now: i64) {
+    let today = start_of_today().min(now);
+    t.items.retain(|i| if i.done > 0 { i.done >= today } else { i.kind != "mail" || i.made > now - 7 * 86400 });
+    t.events.retain(|e| e.end.max(e.start) >= today);
+}
+
+pub fn add_todo(home: &Path, text: &str) -> util::Result<Item> {
+    let mut t = load(home);
+    let i = Item { id: localai::new_id("t"), kind: "todo".into(), title: text.trim().chars().take(200).collect(), made: util::now_unix(), ..Default::default() };
+    t.items.push(i.clone());
+    save(home, &t)?;
+    Ok(i)
+}
+
+/// Mark done (or not done again).
+pub fn set_done(home: &Path, id: &str, done: bool, outcome: &str) -> util::Result<()> {
+    let mut t = load(home);
+    if let Some(i) = t.items.iter_mut().find(|i| i.id == id) {
+        i.done = if done { util::now_unix() } else { 0 };
+        i.outcome = if done { outcome.into() } else { String::new() };
+    }
+    save(home, &t)
+}
+
+pub fn set_draft(home: &Path, id: &str, body: &str) -> util::Result<()> {
+    let mut t = load(home);
+    if let Some(d) = t.items.iter_mut().find(|i| i.id == id).and_then(|i| i.draft.as_mut()) {
+        d.body = body.to_string();
+    }
+    save(home, &t)
+}
+
+/// Add a draft written in a chat, for the person to Send, Edit or Skip.
+pub fn add_draft(home: &Path, title: &str, d: Draft) -> util::Result<Item> {
+    let mut t = load(home);
+    let i = Item { id: localai::new_id("t"), kind: "mail".into(), title: title.trim().chars().take(120).collect(), why: "Drafted in a chat".into(), from: d.to.clone(), made: util::now_unix(), draft: Some(d), ..Default::default() };
+    t.items.push(i.clone());
+    save(home, &t)?;
+    Ok(i)
+}
+
+/// Send an item's draft and mark it done.
+pub fn send_item(home: &Path, id: &str) -> Result<(), String> {
+    let acc = account(home);
+    let t = load(home);
+    let d = t.items.iter().find(|i| i.id == id).and_then(|i| i.draft.clone()).ok_or("That draft is gone.")?;
+    send(&acc, &d)?;
+    set_done(home, id, true, "Sent").map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------- the check-in
+
+/// Switch the every-three-hours check on or off.
+pub fn set_checkins(on: bool) {
+    if cfg!(test) {
+        return;
+    }
+    let verb = if on { "enable" } else { "disable" };
+    let _ = Command::new("systemctl").args(["--user", verb, "--now", "discovery-ai-checkin.timer"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// Check now, in the background (it carries on with Local AI closed).
+pub fn check_soon() {
+    let _ = Command::new("systemctl").args(["--user", "start", "--no-block", "discovery-ai-checkin.service"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// What one check found.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Found {
+    pub new_mail: usize,
+    pub new_items: Vec<String>,
+    pub events: usize,
+    pub errors: Vec<String>,
+}
+
+struct Lock(#[allow(dead_code)] fs::File);
+
+fn lock(home: &Path, name: &str) -> Option<Lock> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    fs::create_dir_all(localai::data_dir(home)).ok()?;
+    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(localai::data_dir(home).join(name)).ok()?;
+    // SAFETY: flock on a descriptor this function owns.
+    let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    (r == 0).then_some(Lock(f))
+}
+
+/// The ask that sorts new mail. The answer is JSON (see `sorted`).
+pub fn sort_prompt(mails: &[Mail], about: &str, name: &str) -> String {
+    let who = if name.trim().is_empty() { "the person".to_string() } else { name.trim().to_string() };
+    let mut s = format!(
+        "You look through {who}'s new email for their Today list.{}\n\
+         An email needs them when a real person asks or tells them something that wants an answer or an action, or when there is a bill, a deadline, an appointment, a delivery problem, a security warning or money involved. Newsletters, adverts, receipts, social media and automatic notices don't, unless they hold a deadline or a problem.\n\
+         For each email that needs them, write a short action as the title (\"Reply to Ana about Saturday\", \"Pay the water bill by Friday\"), one sentence on why, and, when a reply is wanted and you have what you need to write it, a short ready-to-send reply in their voice: friendly, plain, no subject line, no placeholders like [your name]{}. Leave reply empty when they must decide something first.\n\
+         Answer with JSON only, like this: {{\"items\":[{{\"n\":1,\"title\":\"...\",\"why\":\"...\",\"reply\":\"...\"}}],\"quiet\":\"One sentence about the rest, or empty\"}}\n\
+         List only emails that need them. Today is {}.\n\nThe emails:\n",
+        if about.trim().is_empty() { String::new() } else { format!(" About them: {}", about.trim()) },
+        if name.trim().is_empty() { String::new() } else { format!(", signed {}", name.trim().split_whitespace().next().unwrap_or("")) },
+        util::fmt_time(util::now_unix(), "%A %-d %B %Y", true)
+    );
+    for (i, m) in mails.iter().enumerate() {
+        s.push_str(&format!("\n[{}] From: {} | Subject: {}{}{}{}\n{}\n", i + 1, m.from, m.subject, if m.date.is_empty() { String::new() } else { format!(" | {}", m.date) }, if m.bulk { " | sent to a list" } else { "" }, if m.seen { " | already opened" } else { "" }, crate::library::clip(&m.text, 1500).0));
+    }
+    s
+}
+
+/// Read the model's answer: (mail number from 1, title, why, reply), and the quiet sentence.
+pub fn sorted(answer: &str) -> Option<(Vec<(usize, String, String, String)>, String)> {
+    let a = answer.find('{')?;
+    let b = answer.rfind('}')?;
+    let v: Value = serde_json::from_str(answer.get(a..=b)?).ok()?;
+    let mut out = Vec::new();
+    for x in v["items"].as_array().cloned().unwrap_or_default() {
+        let n = x["n"].as_u64().or_else(|| x["n"].as_str().and_then(|s| s.trim().parse().ok())).unwrap_or(0) as usize;
+        let title = x["title"].as_str().unwrap_or("").trim().to_string();
+        if n == 0 || title.is_empty() {
+            continue;
+        }
+        out.push((n, title, x["why"].as_str().unwrap_or("").trim().to_string(), x["reply"].as_str().unwrap_or("").trim().to_string()));
+    }
+    Some((out, v["quiet"].as_str().unwrap_or("").trim().to_string()))
+}
+
+/// Without a model: everything from a person (not a list) needs a look.
+fn plain_sort(mails: &[Mail]) -> Vec<(usize, String, String, String)> {
+    mails.iter().enumerate().filter(|(_, m)| !m.bulk && !m.seen).map(|(i, m)| (i + 1, format!("Read: {}", if m.subject.is_empty() { "(no subject)" } else { &m.subject }), "New mail from a person.".to_string(), String::new())).collect()
+}
+
+/// The model the sorting uses: the most capable one that fits on this
+/// computer (a big brain is too slow for this), never an online one.
+fn sorting_model(home: &Path) -> Option<Model> {
+    let prefs = localai::load_prefs(home);
+    let models = localai::models(home, &prefs);
+    localai::auto_pick(&models, "plan", 2, false, localai::run_room())
+}
+
+/// Look at new mail and the calendars once and bring the Today list up to
+/// date. `model_ok`: the model may sort the mail (else a plain sort).
+pub fn check_in(home: &Path, model_ok: bool) -> Found {
+    let mut found = Found::default();
+    let Some(_me) = lock(home, "today.lock") else {
+        found.errors.push("A check is already going.".into());
+        return found;
+    };
+    let prefs = localai::load_prefs(home);
+    if prefs.offline {
+        found.errors.push("Local AI is set to stay offline.".into());
+        return found;
+    }
+    let acc = account(home);
+    let mut t = load(home);
+    let now = util::now_unix();
+    t.error.clear();
+    if !acc.calendars.is_empty() {
+        let (ev, errs) = calendar(&acc, start_of_today(), 2);
+        found.events = ev.len();
+        if errs.is_empty() || !ev.is_empty() {
+            t.events = ev;
+        }
+        found.errors.extend(errs);
+    } else {
+        t.events.clear();
+    }
+    if acc.has_mail() {
+        let got = (|| -> Result<(u64, Vec<Mail>), String> {
+            let mut m = Imap::open(&acc)?;
+            m.login(&acc)?;
+            let (v, uids) = new_uids(&mut m, t.last_uid, t.uid_validity, 25)?;
+            let mails = fetch(&mut m, &uids)?;
+            m.logout();
+            Ok((v, mails))
+        })();
+        match got {
+            Err(e) => found.errors.push(e),
+            Ok((v, mails)) => {
+                found.new_mail = mails.len();
+                // Mail sent by the person themselves isn't for the list.
+                let mine = acc.address.to_lowercase();
+                let mails: Vec<Mail> = mails.into_iter().filter(|m| address_of(&m.from).to_lowercase() != mine).collect();
+                let mut picks = None;
+                if !mails.is_empty() && model_ok {
+                    // Wait for the graphics card if a long job holds it (up to 20 minutes), never alongside.
+                    let mut gpu = None;
+                    for _ in 0..240 {
+                        gpu = crate::localai_extras::gpu_turn(home);
+                        if gpu.is_some() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                    }
+                    if gpu.is_some() {
+                        if let Some(model) = sorting_model(home) {
+                            let ask = sort_prompt(&mails, &prefs.about, &acc.name);
+                            if let Ok(a) = localai::one_answer(home, &model, &ask, &AtomicBool::new(false)) {
+                                picks = sorted(&a);
+                            }
+                        }
+                    }
+                }
+                let (picks, quiet) = picks.unwrap_or_else(|| (plain_sort(&mails), String::new()));
+                for (n, title, why, reply) in picks {
+                    let Some(m) = mails.get(n - 1) else { continue };
+                    let back = if m.reply_to.is_empty() { m.from.clone() } else { m.reply_to.clone() };
+                    let draft = (!reply.is_empty()).then(|| Draft {
+                        to: back,
+                        subject: if m.subject.to_lowercase().starts_with("re:") { m.subject.clone() } else { format!("Re: {}", m.subject) },
+                        body: reply,
+                        in_reply_to: m.message_id.clone(),
+                        references: m.references.clone(),
+                    });
+                    found.new_items.push(title.clone());
+                    t.items.push(Item { id: localai::new_id("t"), kind: "mail".into(), title, why, from: name_of(&m.from), made: now, draft, ..Default::default() });
+                }
+                if found.new_mail > 0 {
+                    t.quiet = quiet;
+                }
+                if let Some(last) = mails.iter().map(|m| m.uid).max() {
+                    t.last_uid = t.last_uid.max(last);
+                }
+                if v != 0 && v != t.uid_validity {
+                    t.uid_validity = v;
+                }
+            }
+        }
+    }
+    t.checked = now;
+    t.error = found.errors.join(" ");
+    let _ = save(home, &t);
+    found
+}
+
+/// The words of a check's notice, or None when there is nothing new to tell.
+pub fn notice(f: &Found) -> Option<(String, String)> {
+    match f.new_items.len() {
+        0 => None,
+        1 => Some(("Something new needs you".into(), f.new_items[0].clone())),
+        n => Some((format!("{n} new things need you"), f.new_items.iter().take(3).cloned().collect::<Vec<_>>().join("\n"))),
+    }
+}
+
+/// The Today list in words, for a chat.
+pub fn today_words(home: &Path) -> Value {
+    let t = load(home);
+    let now = util::now_unix();
+    let items: Vec<Value> = t.open().map(|i| json!({ "title": i.title, "why": i.why, "from": i.from, "kind": if i.kind == "todo" { "your own to-do" } else { "from mail" }, "draft_waiting": i.draft.is_some() })).collect();
+    let done: Vec<String> = t.items.iter().filter(|i| i.done > 0).map(|i| format!("{} ({})", i.title, if i.outcome.is_empty() { "done" } else { &i.outcome })).collect();
+    let events: Vec<String> = t.events.iter().map(|e| format!("{}: {}{}", when_words(e, now), e.title, if e.place.is_empty() { String::new() } else { format!(" at {}", e.place) })).collect();
+    json!({ "open": items, "done_today": done, "calendar": events, "last_checked": if t.checked > 0 { util::fmt_time(t.checked, "%-I:%M %p", true) } else { "never".into() }, "note": "Drafts are sent only when the person presses Send on the Today list." })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mail_text_is_read_from_any_kind_of_message() {
+        let raw = b"From: =?UTF-8?B?QW5hIFNpbHZh?= <ana@example.com>\r\nSubject: =?utf-8?Q?Caf=C3=A9_on?=\r\n =?utf-8?Q?_Saturday?=\r\nMessage-ID: <x1@example.com>\r\nContent-Type: multipart/alternative; boundary=\"b1\"\r\n\r\n--b1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nAre we still on for caf=C3=A9 at 10?=\r\n See you.\r\n> old quoted line\r\n--b1\r\nContent-Type: text/html\r\n\r\n<p>html</p>\r\n--b1--\r\n";
+        let m = parse_mail(raw);
+        assert_eq!(m.from, "Ana Silva <ana@example.com>");
+        assert_eq!(name_of(&m.from), "Ana Silva");
+        assert_eq!(address_of(&m.from), "ana@example.com");
+        assert_eq!(m.subject, "Caf\u{e9} on Saturday");
+        assert_eq!(m.message_id, "<x1@example.com>");
+        assert_eq!(m.text, "Are we still on for caf\u{e9} at 10? See you.");
+        assert!(!m.bulk);
+        let html = b"Subject: News\r\nList-Unsubscribe: <mailto:x>\r\nContent-Type: text/html; charset=windows-1252\r\nContent-Transfer-Encoding: base64\r\n\r\nPHA+SXSScyBoZXJlPC9wPg==\r\n";
+        let m = parse_mail(html);
+        assert!(m.bulk);
+        assert_eq!(m.text, "It\u{2019}s here");
+    }
+
+    #[test]
+    fn days_and_repeating_events() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(civil_from_days(days_from_civil(2026, 12, 22)), (2026, 12, 22));
+        assert_eq!(weekday(days_from_civil(2026, 12, 22)), 1); // a Tuesday
+        assert_eq!(days_in_month(2028, 2), 29);
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261222T150000Z\r\nDTEND:20261222T160000Z\r\nSUMMARY:Dentist\r\nLOCATION:Main St\\, 4\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:b\r\nDTSTART;VALUE=DATE:20261201\r\nDTEND;VALUE=DATE:20261202\r\nRRULE:FREQ=WEEKLY;BYDAY=TU,WE\r\nEXDATE;VALUE=DATE:20261223\r\nSUMMARY:Bins out\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:c\r\nDTSTART:20261101T170000Z\r\nDURATION:PT30M\r\nRRULE:FREQ=MONTHLY;BYDAY=4TU\r\nSUMMARY:Book club\r\nBEGIN:VALARM\r\nSUMMARY:Not this\r\nEND:VALARM\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:d\r\nDTSTART:20261201T090000Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Over\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261222T200000Z\r\nSTATUS:CANCELLED\r\nSUMMARY:Off\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let from = days_from_civil(2026, 12, 22) * 86400;
+        let ev = events_in(ics, from, from + 2 * 86400);
+        let names: Vec<&str> = ev.iter().map(|e| e.title.as_str()).collect();
+        assert!(names.contains(&"Dentist"), "{names:?}");
+        assert!(names.contains(&"Book club"), "{names:?}"); // 22 Dec 2026 is the fourth Tuesday
+        assert_eq!(names.iter().filter(|n| **n == "Bins out").count(), 1, "{names:?}"); // Wednesday's is left out
+        assert!(!names.contains(&"Over") && !names.contains(&"Off") && !names.contains(&"Not this"));
+        let d = ev.iter().find(|e| e.title == "Dentist").unwrap();
+        assert_eq!(d.place, "Main St, 4");
+        assert_eq!(d.end - d.start, 3600);
+        assert_eq!(ev.iter().find(|e| e.title == "Book club").unwrap().end - ev.iter().find(|e| e.title == "Book club").unwrap().start, 1800);
+        assert_eq!(duration("P1DT2H"), 93600);
+    }
+
+    #[test]
+    fn the_models_sorting_is_read_and_tidied() {
+        let (items, quiet) = sorted("Sure!\n```json\n{\"items\":[{\"n\":2,\"title\":\"Reply to Ana\",\"why\":\"She asks about Saturday.\",\"reply\":\"Yes, see you at 10.\"},{\"n\":0,\"title\":\"x\"}],\"quiet\":\"Two newsletters.\"}\n```").unwrap();
+        assert_eq!(items, vec![(2, "Reply to Ana".to_string(), "She asks about Saturday.".to_string(), "Yes, see you at 10.".to_string())]);
+        assert_eq!(quiet, "Two newsletters.");
+        assert!(sorted("no json here").is_none());
+        let p = sort_prompt(&[Mail { from: "A <a@x>".into(), subject: "Hi".into(), bulk: true, ..Default::default() }], "Lives in Denver.", "Ev Smith");
+        assert!(p.contains("Ev Smith's new email") && p.contains("signed Ev") && p.contains("sent to a list") && p.contains("Lives in Denver."));
+    }
+
+    #[test]
+    fn the_list_keeps_todos_and_drafts_and_tidies_done_things() {
+        let h = std::env::temp_dir().join(format!("today-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        let todo = add_todo(&h, "Call the garage").unwrap();
+        let d = add_draft(&h, "Reply to Ana", Draft { to: "ana@example.com".into(), subject: "Re: Hi".into(), body: "Yes!".into(), ..Default::default() }).unwrap();
+        assert_eq!(load(&h).waiting(), 2);
+        set_draft(&h, &d.id, "Yes, see you then.").unwrap();
+        assert_eq!(load(&h).items[1].draft.as_ref().unwrap().body, "Yes, see you then.");
+        set_done(&h, &todo.id, true, "").unwrap();
+        assert_eq!(load(&h).waiting(), 1);
+        let mut t = load(&h);
+        t.items[0].done = 1; // done long ago
+        t.items.push(Item { id: "old".into(), kind: "mail".into(), title: "Old".into(), made: 5, ..Default::default() });
+        tidy(&mut t, util::now_unix());
+        assert_eq!(t.items.len(), 1);
+        assert!(notice(&Found::default()).is_none());
+        assert_eq!(notice(&Found { new_items: vec!["Reply to Ana".into()], ..Default::default() }).unwrap().1, "Reply to Ana");
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    /// A pretend mail server (IMAP and SMTP) on this computer.
+    fn fake_server(imap: bool, log: Arc<std::sync::Mutex<Vec<String>>>) -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut w = s;
+            let raw = b"From: Ana <ana@example.com>\r\nSubject: Saturday\r\nMessage-ID: <m7@example.com>\r\n\r\nAre we still on?\r\n";
+            if imap {
+                w.write_all(b"* OK ready\r\n").unwrap();
+            } else {
+                w.write_all(b"220 hi\r\n").unwrap();
+            }
+            let mut data = false;
+            let mut auth = false;
+            loop {
+                let mut line = String::new();
+                if r.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                log.lock().unwrap().push(line.trim_end().to_string());
+                if imap {
+                    let (tag, c) = line.trim_end().split_once(' ').unwrap();
+                    let up = c.to_uppercase();
+                    let reply: Vec<u8> = if up.starts_with("LOGIN") {
+                        if c.contains("\"right\"") { format!("{tag} OK\r\n").into_bytes() } else { format!("{tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n").into_bytes() }
+                    } else if up.starts_with("EXAMINE") {
+                        format!("* 2 EXISTS\r\n* OK [UIDVALIDITY 9] ok\r\n{tag} OK [READ-ONLY]\r\n").into_bytes()
+                    } else if up.starts_with("UID SEARCH") {
+                        format!("* SEARCH 6 7\r\n{tag} OK\r\n").into_bytes()
+                    } else if up.starts_with("UID FETCH") {
+                        let mut v = format!("* 2 FETCH (UID 7 FLAGS () BODY[]<0> {{{}}}\r\n", raw.len()).into_bytes();
+                        v.extend_from_slice(raw);
+                        v.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
+                        v
+                    } else if up.starts_with("LOGOUT") {
+                        let _ = w.write_all(format!("* BYE\r\n{tag} OK\r\n").as_bytes());
+                        break;
+                    } else {
+                        format!("{tag} OK\r\n").into_bytes()
+                    };
+                    w.write_all(&reply).unwrap();
+                } else if auth {
+                    auth = false;
+                    w.write_all(b"235 ok\r\n").unwrap();
+                } else if data {
+                    if line == ".\r\n" {
+                        data = false;
+                        w.write_all(b"250 queued\r\n").unwrap();
+                    }
+                } else {
+                    let up = line.to_uppercase();
+                    let reply = if up.starts_with("EHLO") {
+                        "250-hi\r\n250 AUTH PLAIN\r\n"
+                    } else if up.trim_end() == "AUTH PLAIN" {
+                        auth = true;
+                        "334 \r\n"
+                    } else if up.starts_with("AUTH") {
+                        "235 ok\r\n"
+                    } else if up.starts_with("DATA") {
+                        data = true;
+                        "354 go\r\n"
+                    } else if up.starts_with("QUIT") {
+                        let _ = w.write_all(b"221 bye\r\n");
+                        break;
+                    } else {
+                        "250 ok\r\n"
+                    };
+                    w.write_all(reply.as_bytes()).unwrap();
+                }
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn mail_is_read_without_marking_it_and_replies_are_sent() {
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = fake_server(true, log.clone());
+        let mut acc = Account { address: "ev@example.com".into(), password: "wrong".into(), imap: format!("127.0.0.1:{port}"), smtp: String::new(), name: "Ev".into(), ..Default::default() };
+        assert!(test_mail(&acc).unwrap_err().contains("didn't accept"));
+        acc.password = "right".into();
+        let port = fake_server(true, log.clone());
+        acc.imap = format!("127.0.0.1:{port}");
+        let mut m = Imap::open(&acc).unwrap();
+        m.login(&acc).unwrap();
+        let (v, uids) = new_uids(&mut m, 6, 9, 25).unwrap();
+        assert_eq!((v, uids.clone()), (9, vec![7]));
+        let mails = fetch(&mut m, &uids).unwrap();
+        m.logout();
+        assert_eq!(mails.len(), 1);
+        assert_eq!((mails[0].uid, mails[0].subject.as_str(), mails[0].text.as_str()), (7, "Saturday", "Are we still on?"));
+        let said = log.lock().unwrap().join("\n");
+        assert!(said.contains("EXAMINE INBOX") && said.contains("BODY.PEEK[]") && !said.contains("STORE") && !said.contains("SELECT"), "{said}");
+        // A reply, with its threading.
+        let log2 = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sport = fake_server(false, log2.clone());
+        acc.smtp = format!("127.0.0.1:{sport}");
+        let d = Draft { to: "Ana <ana@example.com>".into(), subject: "Re: Saturday".into(), body: "Yes, see you at 10.\n.\nEv".into(), in_reply_to: "<m7@example.com>".into(), references: String::new() };
+        send(&acc, &d).unwrap();
+        let said = log2.lock().unwrap().join("\n");
+        assert!(said.contains("RCPT TO:<ana@example.com>") && said.contains("In-Reply-To: <m7@example.com>") && said.contains("Yes, see you at 10."), "{said}");
+        assert!(send(&acc, &Draft { to: "not an address".into(), ..Default::default() }).is_err());
+    }
+}
