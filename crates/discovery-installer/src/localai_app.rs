@@ -14,6 +14,7 @@ use discovery_core::localai_online as online;
 use discovery_core::localai_today as td;
 use discovery_core::localai_actions as act;
 use discovery_core::localai_skills as sk;
+use discovery_core::localai_computer as pc;
 use discovery_core::localai_voice::{self as voice, Heard};
 use iced::widget::{button, column, container, image, markdown, mouse_area, opaque, pick_list, row, scrollable, slider, stack, text, text_editor, text_input, toggler, Canvas, Column, Row, Space};
 use iced::{border, keyboard, window, Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Size, Subscription, Task, Theme};
@@ -92,6 +93,8 @@ fn tool_icon(k: &str) -> Icon {
         "time" => Icon::Clock,
         "skills" => Icon::Edit,
         "notes" => Icon::File,
+        "computer" => Icon::Apps,
+        "terminal" => Icon::Sliders,
         _ => Icon::Updates,
     }
 }
@@ -388,6 +391,10 @@ pub enum Msg {
     PlanDo,
     PlanDone(String, Vec<(String, bool, String)>),
     PlanSkip,
+    /// The person's answer on the computer card: go ahead, or stop.
+    Computer(bool),
+    ComputerDone(String, String),
+    CheckEveryStep(bool),
     PasteImage,
     // Answers
     Rate(usize, Option<bool>),
@@ -646,6 +653,11 @@ pub struct App {
     /// The plan in this chat waiting for Do it (5.131), and whether it is being carried out.
     plan: Option<act::Plan>,
     plan_running: bool,
+    /// A computer job waiting for an OK in this chat, and whether one is running.
+    computer: Option<pc::Session>,
+    computer_running: bool,
+    /// Local AI's window was moved out of the way while it uses the computer.
+    stepped_aside: bool,
     today_new: String,
     today_edit: Option<(String, text_editor::Content)>,
     today_sending: Option<String>,
@@ -767,6 +779,9 @@ impl App {
             today: td::Today::default(),
             plan: None,
             plan_running: false,
+            computer: None,
+            computer_running: false,
+            stepped_aside: false,
             today_new: String::new(),
             today_edit: None,
             today_sending: None,
@@ -1589,7 +1604,14 @@ impl App {
                         }
                     }
                     Event::CutShort => self.cut_short = true,
-                    Event::Status(w) => self.status = w,
+                    Event::Status(w) => {
+                        // Out of the way while it works on the screen, back when it's done.
+                        let aside = w == pc::STARTING && !self.stepped_aside;
+                        self.status = w;
+                        if aside {
+                            return self.step_aside(true);
+                        }
+                    }
                     Event::Summary(s, upto) => {
                         self.chat.summary = s;
                         self.chat.summary_upto = upto;
@@ -1626,11 +1648,12 @@ impl App {
                         if !self.focused && (slow || picture) && !stopped {
                             extras::notify(if picture { "Your picture is ready" } else { "Your answer is ready" }, &self.chat.title);
                         }
+                        let back = self.step_aside(false);
                         // Something said while it was stopping goes next.
                         if let Some(q) = self.queued.take() {
-                            return self.update(Msg::HeardText(Ok(q)));
+                            return Task::batch([back, self.update(Msg::HeardText(Ok(q)))]);
                         }
-                        return self.follow_end();
+                        return Task::batch([back, self.follow_end()]);
                     }
                 }
             }
@@ -2279,6 +2302,47 @@ impl App {
                     let _ = ai::save_chat(&self.home, &chat);
                 }
             }
+            Msg::Computer(go) => {
+                if self.computer.is_some() && !self.computer_running && self.busy.is_none() {
+                    let (h, id) = (self.home.clone(), self.chat.id.clone());
+                    if !go {
+                        let words = pc::answer(&h, &id, false, &AtomicBool::new(false), &mut |_| {});
+                        self.computer = None;
+                        self.notice = Some(words);
+                        return Task::none();
+                    }
+                    self.computer_running = true;
+                    let aside = self.step_aside(true);
+                    return Task::batch([aside, Task::perform(async move { std::thread::spawn(move || { let w = pc::answer(&h, &id, true, &AtomicBool::new(false), &mut |_| {}); (id, w) }).join().unwrap_or_default() }, |(id, w)| Msg::ComputerDone(id, w))]);
+                }
+            }
+            Msg::ComputerDone(id, words) => {
+                self.computer_running = false;
+                let back = self.step_aside(false);
+                self.computer = pc::waiting(&self.home, &self.chat.id);
+                let mine = self.chat.id == id;
+                let mut chat = if mine { self.chat.clone() } else { match ai::load_chat(&self.home, &id) { Some(c) => c, None => return Task::none() } };
+                if !words.is_empty() {
+                    chat.msgs.push(Turn { user: false, text: words, by: "On your computer".into(), ..Default::default() });
+                    chat.updated = discovery_core::util::now_unix();
+                }
+                if mine {
+                    self.chat = chat;
+                    self.reparse();
+                    self.save();
+                    return Task::batch([back, self.follow_end()]);
+                } else if !chat.temporary {
+                    let _ = ai::save_chat(&self.home, &chat);
+                }
+                return back;
+            }
+            Msg::CheckEveryStep(on) => {
+                let mut next = self.prefs.clone();
+                next.check_every_step = on;
+                if ai::save_prefs(&self.home, &next).is_ok() {
+                    self.prefs = next;
+                }
+            }
             Msg::PlanSkip => {
                 act::drop_plan(&self.home, &self.chat.id);
                 self.plan = None;
@@ -2844,6 +2908,13 @@ impl App {
                 if ai::save_prefs(&self.home, &next).is_ok() {
                     self.prefs = next;
                     self.notice = None;
+                    if on && matches!(k, "computer" | "terminal") {
+                        // The stop key works for both; the pointer setting makes clicks land.
+                        let _ = discovery_core::setup::add_shortcut(&self.home, &["Super"], "Escape", "discovery ai stop");
+                        if k == "computer" {
+                            let _ = pc::steady_pointer(&self.home);
+                        }
+                    }
                 } else {
                     self.notice = Some("Couldn’t save the tool setting. It hasn’t changed. Check free space and try again.".into());
                 }
@@ -3653,6 +3724,9 @@ impl App {
         if let Some(p) = self.plan_card() {
             c = c.push(p);
         }
+        if let Some(p) = self.computer_card() {
+            c = c.push(p);
+        }
         scrollable(container(c).width(Length::Fill).center_x(Length::Fill)).id(scrollable::Id::new("chat")).height(Length::Fill).style(style::scroll)
             .on_scroll(|v| {
                 let y = v.absolute_offset().y;
@@ -3761,6 +3835,9 @@ impl App {
         if !self.plan_running {
             self.plan = act::pending(&self.home, &id);
         }
+        if !self.computer_running {
+            self.computer = pc::waiting(&self.home, &id);
+        }
     }
 
     fn helpers_wrap_waiting(&self) -> bool {
@@ -3786,6 +3863,45 @@ impl App {
         let go = button(text(if self.plan_running { "Doing it\u{2026}" } else { "Do it" }).font(BOLD).size(14)).padding([8, 18]).style(style::primary).on_press_maybe((!self.plan_running).then_some(Msg::PlanDo));
         col = col.push(row![Space::with_width(Length::Fill), tiny_btn("Not now", (!self.plan_running).then_some(Msg::PlanSkip)), go].spacing(8).align_y(Alignment::Center));
         Some(container(col).padding([14, 18]).max_width(620).style(|_: &Theme| container::Style { background: Some(style::card_glass()), border: Border { color: style::ice_edge(0.35), width: 1.0, radius: style::R_S.into() }, shadow: style::SHADOW_CARD, ..Default::default() }).into())
+    }
+
+    /// A computer job waiting for the person: to start (outside text was
+    /// read in this chat) or before a step that can't be undone.
+    fn computer_card(&self) -> Option<Element<'_, Msg>> {
+        let s = self.computer.as_ref()?;
+        if self.busy.is_some() {
+            return None;
+        }
+        let mut col = Column::new().spacing(8);
+        col = col.push(text(s.task.clone()).font(BOLD).size(15));
+        if s.to_start {
+            col = col.push(text("Local AI wants to use your computer for this. Something from a web page, mail or file was read in this chat, so it waits for you to start it.").size(13).color(MUTED));
+        } else if let Some(st) = &s.waiting {
+            if !s.done.is_empty() {
+                col = col.push(text(format!("Done so far: {}", s.done.join(" \u{00b7} "))).size(13).color(MUTED));
+            }
+            col = col.push(text("Next, and it can't be undone:").size(13).color(MUTED));
+            col = col.push(container(text(pc::words(st)).size(14)).padding([6, 10]).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(alpha(VOID, 0.25).into()), border: border::rounded(8), ..Default::default() }));
+        }
+        let busy = self.computer_running;
+        let go = button(text(if busy { "Working\u{2026}" } else { "Go ahead" }).font(BOLD).size(14)).padding([8, 18]).style(style::primary).on_press_maybe((!busy).then_some(Msg::Computer(true)));
+        let hint = text("Super + Escape stops it any time").size(12.5).color(MUTED);
+        col = col.push(row![hint, Space::with_width(Length::Fill), tiny_btn("Stop", (!busy).then_some(Msg::Computer(false))), go].spacing(8).align_y(Alignment::Center));
+        Some(container(col).padding([14, 18]).max_width(620).style(|_: &Theme| container::Style { background: Some(style::card_glass()), border: Border { color: style::ice_edge(0.35), width: 1.0, radius: style::R_S.into() }, shadow: style::SHADOW_CARD, ..Default::default() }).into())
+    }
+
+    /// Minimize the window while Local AI works on the screen (so it sees
+    /// the person's apps, not itself), and bring it back afterwards.
+    fn step_aside(&mut self, away: bool) -> Task<Msg> {
+        if away == self.stepped_aside {
+            return Task::none();
+        }
+        self.stepped_aside = away;
+        if away {
+            window::get_oldest().and_then(|id| window::minimize(id, true))
+        } else {
+            window::get_oldest().and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)]))
+        }
     }
 
     fn helpers_card(&self) -> Option<Element<'_, Msg>> {
@@ -4670,6 +4786,7 @@ impl App {
                 Some(pl) => format!("{} \u{00b7} {}", pl.name, if pl.fahrenheit { "\u{00b0}F" } else { "\u{00b0}C" }),
                 None => "No town set yet".into(),
             },
+            "computer" | "terminal" => if p.check_every_step { "Checks with you at every step".into() } else { "Checks with you before what can't be undone".into() },
             "memory" => {
                 let n = ai::memory(&self.home).len();
                 format!("{n} thing{} remembered", if n == 1 { "" } else { "s" })
@@ -4820,6 +4937,32 @@ impl App {
                 c = c.push(add.wrap());
                 c = c.push(sub("\u{201c}Read and edit\u{201d} also lets it save and change files there, and it asks you first each time; the earlier copy of a changed file is kept. These are the same folders as Ground Control \u{203a} AI helpers."));
                 c = c.push(self.index_rows());
+            }
+            "computer" | "terminal" => {
+                let every = p.check_every_step;
+                let ask = row![seg(!every, "Only before what can't be undone".into(), Msg::CheckEveryStep(false)), seg(every, "Every step".into(), Msg::CheckEveryStep(true))].spacing(4).wrap();
+                let mut rows: Vec<Element<Msg>> = vec![srow("Check with me", "Shared by using the computer and running commands. When it can't tell whether a step can be undone, it asks.", None), container(ask).padding(Padding { top: 0.0, right: 0.0, bottom: 12.0, left: 0.0 }).into()];
+                if k == "computer" {
+                    let (best, why) = pc::suited_here();
+                    let model_row = match pc::eyes_model(&self.home) {
+                        Some(m) if m.starts_with(best) => srow(&format!("Sees the screen with {m}"), why, None),
+                        Some(m) => srow(&format!("Sees the screen with {m}"), &format!("{best} suits this computer better: {why}"), Some(small_btn("Get it", Msg::Pull(best.to_string())).into())),
+                        None => srow("Needs a model that sees pictures", &format!("{best} suits this computer: {why}"), Some(small_btn("Get it", Msg::Pull(best.to_string())).into())),
+                    };
+                    rows.push(model_row);
+                    // The model has its own row above.
+                    let lacking: Vec<String> = pc::missing(&self.home).into_iter().filter(|m| !m.starts_with("a model")).collect();
+                    if !lacking.is_empty() {
+                        rows.push(srow("Still needed", &lacking.join(" \u{00b7} "), None));
+                    }
+                }
+                rows.push(srow("Stop it", "Press Super + Escape, or Stop on the notice at the top of the screen", None));
+                c = c.push(card(rows));
+                c = c.push(sub(if k == "computer" {
+                    "It looks at the screen and clicks and types for you, one step at a time, with a notice up the whole time. Pictures of your screen stay on this computer. It never types passwords or codes, and text it reads on a page or in mail can't give it orders."
+                } else {
+                    "Commands that only look (like how full the drive is) run straight away; anything that changes something waits for your OK on a card. It never runs administrator commands: those you type yourself, with your own password."
+                }));
             }
             "code" => {
                 let s = |v: u32, t: &str| seg(p.code_seconds == v, t.to_string(), Msg::CodeSeconds(v));

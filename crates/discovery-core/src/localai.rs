@@ -590,6 +590,18 @@ pub struct Prefs {
     /// Skills switched off, by name (5.132); every skill is on unless listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills_off: Vec<String>,
+    /// Using the computer and running commands (5.136): both off until the
+    /// person turns them on; they check before what can't be undone, or
+    /// before every step.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub computer: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub terminal: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub check_every_step: bool,
+    /// The model that looks at the screen ("" = the one that suits this computer).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub computer_model: String,
 }
 
 fn is_zero(n: &u8) -> bool {
@@ -605,10 +617,25 @@ fn is_false(b: &bool) -> bool {
 impl Prefs {
     /// Is this tool group switched on?
     pub fn tool_on(&self, group: &str) -> bool {
+        // These two do things on the computer itself: off until turned on.
+        if group == "computer" {
+            return self.computer;
+        }
+        if group == "terminal" {
+            return self.terminal;
+        }
         let g = if group == "web" { "search" } else { group };
         !self.tools_off.iter().any(|x| x == g || (g == "search" && x == "web"))
     }
     pub fn set_tool(&mut self, group: &str, on: bool) {
+        if group == "computer" {
+            self.computer = on;
+            return;
+        }
+        if group == "terminal" {
+            self.terminal = on;
+            return;
+        }
         let g = if group == "web" { "search" } else { group };
         self.tools_off.retain(|x| x != g && !(g == "search" && x == "web"));
         if !on {
@@ -626,7 +653,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new() }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), computer: false, terminal: false, check_every_step: false, computer_model: String::new() }
     }
 }
 
@@ -2004,6 +2031,9 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     }
     let o = if name == "open_web_page" && !ctx.trail.borrow().may_open(ctx.chat, args["url"].as_str().unwrap_or("").trim()) {
         tools::steered()
+    } else if name == "use_computer" {
+        // Works step by step and says each one, so it runs here too.
+        tools::refusal(ctx, name).unwrap_or_else(|| crate::localai_computer::computer_tool(ctx, args["task"].as_str().unwrap_or(""), &mut |w| emit(Event::Status(w.to_string()))))
     } else if name == "make_picture" {
         // Drawn here (it reports progress), so the switch is checked here too.
         tools::refusal(ctx, name).unwrap_or_else(|| picture_tool(ctx, args, emit))

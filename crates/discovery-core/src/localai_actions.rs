@@ -38,7 +38,7 @@ pub struct Plan {
     pub made: i64,
 }
 
-pub const ACTIONS: [&str; 8] = ["write_file", "make_folder", "move", "send_email", "add_todo", "save_skill", "add_to_note", "add_to_daily_note"];
+pub const ACTIONS: [&str; 9] = ["write_file", "make_folder", "move", "send_email", "add_todo", "save_skill", "add_to_note", "add_to_daily_note", "run_command"];
 
 fn short(p: &str) -> String {
     let p = p.trim_end_matches('/');
@@ -68,6 +68,7 @@ pub fn words(s: &Step) -> String {
         "save_skill" => format!("Save the skill \u{201c}{}\u{201d}: {}", crate::localai_skills::title(&crate::localai_skills::tidy_name(&s.path)), s.subject),
         "add_to_note" => format!("Add to the note \u{201c}{}\u{201d}: {}", crate::localai_obsidian::note_name(Path::new(&s.path)), first_words(&s.text)),
         "add_to_daily_note" => format!("Add to today's daily note: {}", first_words(&s.text)),
+        "run_command" => format!("Run the command `{}`", s.text.trim()),
         other => format!("{other} (not something Local AI can do)"),
     }
 }
@@ -110,6 +111,7 @@ pub fn from_args(args: &Value) -> Result<Plan, String> {
                 need(&s.text, "what to add, in text")?;
             }
             "add_to_daily_note" => need(&s.text, "what to add, in text")?,
+            "run_command" => need(&s.text, "the command, in text")?,
             "save_skill" => {
                 need(&s.path, "a short name in path")?;
                 need(&s.subject, "when to use it, in subject")?;
@@ -159,6 +161,8 @@ pub fn carry_out(home: &Path, chat: &str) -> Vec<(String, bool, String)> {
     let ai = crate::ai::Settings::for_user(home);
     let g = crate::ai::Guard::new(&ai, home);
     let mut out = Vec::new();
+    // What commands printed, shown under their step.
+    let mut outputs: Vec<String> = Vec::new();
     for s in &p.steps {
         let w = words(s);
         let r: Result<(), String> = match s.action.as_str() {
@@ -184,6 +188,17 @@ pub fn carry_out(home: &Path, chat: &str) -> Vec<(String, bool, String)> {
             }
             "add_todo" => crate::localai_today::add_todo(home, &s.text).map(|_| ()).map_err(|e| e.to_string()),
             "save_skill" => crate::localai_skills::save(home, &s.path, &s.subject, &s.text).map(|_| ()),
+            "run_command" => {
+                if !localai::load_prefs(home).terminal {
+                    Err("Run commands is switched off (Settings \u{203a} Tools)".to_string())
+                } else if let Some(why) = crate::localai_computer::command_refused(&s.text) {
+                    Err(why)
+                } else {
+                    let (ok, out) = crate::localai_computer::run_command(home, &s.text);
+                    outputs.push(out.clone());
+                    if ok { Ok(()) } else { Err(if out.trim().is_empty() { "the command failed".into() } else { format!("it failed:\n```\n{}\n```", out.trim()) }) }
+                }
+            }
             "add_to_note" => {
                 let vs = crate::localai_obsidian::shared(home);
                 crate::localai_obsidian::target(&vs, &s.path).and_then(|p| crate::localai_obsidian::add_to(home, &p, &s.text, None))
@@ -198,6 +213,10 @@ pub fn carry_out(home: &Path, chat: &str) -> Vec<(String, bool, String)> {
             _ => Err("not something Local AI can do".into()),
         };
         match r {
+            Ok(()) if s.action == "run_command" => {
+                let o = outputs.pop().unwrap_or_default();
+                out.push((if o.trim().is_empty() { w } else { format!("{w}\n\n```\n{}\n```", o.trim()) }, true, String::new()))
+            }
             Ok(()) => out.push((w, true, String::new())),
             Err(e) => out.push((w, false, e)),
         }
