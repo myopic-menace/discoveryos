@@ -73,6 +73,7 @@ jobs:
           open() { "$adb" logcat -c; "$adb" shell monkey -p $id -c android.intent.category.LAUNCHER 1 >/dev/null; sleep "$1"; "$adb" logcat -d | grep -E 'CHECK |AndroidRuntime|FATAL' ; }
           open 14 | tee one.txt
           "$adb" exec-out screencap -p > open.png
+          sleep 10
           "$adb" shell dumpsys notification --noredact | grep -E 'Tea is ready|Take the bag' | head -3 | tee ring.txt
           # The second button, bottom right: the phone asks where to save.
           read -r w h < <("$adb" shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1 | tr x ' ')
