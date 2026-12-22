@@ -45,7 +45,8 @@ pub struct Preset {
     pub calendar_at: &'static str,
 }
 
-pub const PRESETS: [Preset; 5] = [
+pub const PRESETS: [Preset; 6] = [
+    Preset { id: "proton", name: "Proton Mail", imap: "127.0.0.1:1143", smtp: "127.0.0.1:1025", password_at: "Proton Mail is read through Proton's Bridge app on this computer (it comes with paid Proton plans: Mail Plus, Unlimited, Duo, Family and business plans). Get it below, sign in to it with your Proton account, and leave it running. Then copy the address and the Bridge password that Bridge shows for your account (not your Proton password), and its IMAP and SMTP ports if they differ from these.", calendar_at: "Proton Calendar on the web \u{203a} Settings \u{203a} Calendars \u{203a} your calendar \u{203a} Share with anyone \u{203a} Create link with Full view \u{203a} Copy link (paid plans). Changes can take a few hours to show." },
     Preset { id: "gmail", name: "Gmail", imap: "imap.gmail.com:993", smtp: "smtp.gmail.com:465", password_at: "Make an app password at myaccount.google.com/apppasswords (it needs 2-Step Verification on). Use it here instead of your Google password.", calendar_at: "Google Calendar on the web \u{203a} Settings \u{203a} your calendar \u{203a} Secret address in iCal format." },
     Preset { id: "icloud", name: "iCloud Mail", imap: "imap.mail.me.com:993", smtp: "smtp.mail.me.com:587", password_at: "Make an app-specific password at account.apple.com \u{203a} Sign-In and Security. Your address is your full iCloud address.", calendar_at: "Calendar on iCloud.com \u{203a} share the calendar as a Public Calendar \u{203a} copy its link." },
     Preset { id: "fastmail", name: "Fastmail", imap: "imap.fastmail.com:993", smtp: "smtp.fastmail.com:465", password_at: "Make an app password in Fastmail \u{203a} Settings \u{203a} Privacy & Security \u{203a} Manage app passwords.", calendar_at: "Fastmail \u{203a} Settings \u{203a} Calendars \u{203a} your calendar \u{203a} Export or share \u{203a} the read-only iCal link." },
@@ -54,7 +55,7 @@ pub const PRESETS: [Preset; 5] = [
 ];
 
 pub fn preset(id: &str) -> &'static Preset {
-    PRESETS.iter().find(|p| p.id == id).unwrap_or(&PRESETS[4])
+    PRESETS.iter().find(|p| p.id == id).unwrap_or(&PRESETS[PRESETS.len() - 1])
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -134,6 +135,17 @@ fn host_port(s: &str, default: u16) -> (String, u16) {
     }
 }
 
+/// This computer itself (Proton's Bridge): its certificate is its own, made
+/// on this computer, and nothing leaves the machine, so it isn't checked.
+pub fn on_this_computer(h: &str) -> bool {
+    h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+/// Is Proton's Bridge installed?
+pub fn bridge_installed() -> bool {
+    util::have("protonmail-bridge") || util::have("protonmail-bridge-core") || util::have("proton-mail-bridge")
+}
+
 fn valid_host(h: &str) -> bool {
     !h.is_empty() && h.len() < 254 && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
 }
@@ -195,8 +207,11 @@ impl Imap {
             (Box::new(s.try_clone().map_err(|e| e.to_string())?), Box::new(s), None)
         } else {
             let mut c = Command::new("openssl");
-            c.args(["s_client", "-quiet", "-nocommands", "-verify_return_error", "-verify_hostname", &host, "-servername", &host, "-connect", &format!("{host}:{port}")]);
-            if port == 143 {
+            c.args(["s_client", "-quiet", "-nocommands", "-connect", &format!("{host}:{port}")]);
+            if !on_this_computer(&host) {
+                c.args(["-verify_return_error", "-verify_hostname", &host, "-servername", &host]);
+            }
+            if port != 993 {
                 // The plain port: encryption is switched on first (STARTTLS); s_client reads the greeting.
                 c.args(["-starttls", "imap"]);
                 greeted = false;
@@ -277,7 +292,8 @@ impl Imap {
         if acc.password.chars().any(|c| c.is_control()) || acc.address.chars().any(|c| c.is_control()) {
             return Err("The address or password has a character that can't be sent.".into());
         }
-        self.cmd(&format!("LOGIN {} {}", quoted(&acc.address), quoted(&acc.password))).map(|_| ()).map_err(|e| fail_words(&format!("login failed: {e}")))
+        // The server's own "no" is about the sign-in; a lost connection isn't.
+        self.cmd(&format!("LOGIN {} {}", quoted(&acc.address), quoted(&acc.password))).map(|_| ()).map_err(|e| if e.starts_with("The mail server") { e } else { fail_words(&format!("login failed: {e}")) })
     }
 
     fn logout(&mut self) {
@@ -372,13 +388,30 @@ fn fetch(m: &mut Imap, uids: &[u64]) -> Result<Vec<Mail>, String> {
     Ok(out)
 }
 
+/// With Proton, a server that can't be reached is Bridge not running.
+fn bridge_words(acc: &Account, e: String) -> String {
+    let (host, _) = host_port(&acc.imap, 993);
+    if on_this_computer(&host) && !cfg!(test) && (e.contains("reach") || e.contains("closed") || e.contains("too long")) {
+        if bridge_installed() {
+            "Proton's Bridge isn't answering. Open Proton Mail Bridge, make sure you're signed in there, and leave it running (it can start by itself when you sign in to the computer: Bridge \u{203a} Settings \u{203a} Open on startup).".into()
+        } else {
+            "Proton Mail needs Proton's Bridge app on this computer. Get it in Local AI \u{203a} Settings \u{203a} Check-ins.".into()
+        }
+    } else {
+        e
+    }
+}
+
 /// Sign in and out once: are the address and password right?
 pub fn test_mail(acc: &Account) -> Result<(), String> {
-    let mut m = Imap::open(acc)?;
-    m.login(acc)?;
-    m.cmd("EXAMINE INBOX").map_err(|e| fail_words(&e))?;
-    m.logout();
-    Ok(())
+    (|| {
+        let mut m = Imap::open(acc)?;
+        m.login(acc)?;
+        m.cmd("EXAMINE INBOX").map_err(|e| fail_words(&e))?;
+        m.logout();
+        Ok(())
+    })()
+    .map_err(|e| bridge_words(acc, e))
 }
 
 /// Mail with these words in the last `days` days, newest first (for the chat).
@@ -668,7 +701,7 @@ pub fn send(acc: &Account, d: &Draft) -> Result<(), String> {
     }
     let plain = cfg!(test) && host == "127.0.0.1";
     // The address's path is the name the computer greets the server with (and keeps curl from adding the file's name).
-    let url = if plain || port == 587 || port == 25 { format!("smtp://{host}:{port}/localhost") } else { format!("smtps://{host}:{port}/localhost") };
+    let url = if plain || port != 465 { format!("smtp://{host}:{port}/localhost") } else { format!("smtps://{host}:{port}/localhost") };
     // The message goes through a file in memory (the runtime folder), not the drive.
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(std::env::temp_dir);
     let file = dir.join(format!("discovery-mail-{}.eml", localai::new_id("s")));
@@ -677,6 +710,9 @@ pub fn send(acc: &Account, d: &Draft) -> Result<(), String> {
     let mut cfg = curl_cfg(&[("url", &url), ("user", &user), ("mail-from", &acc.address), ("mail-rcpt", &to), ("upload-file", &file.to_string_lossy()), ("max-time", "60")]);
     if !plain && url.starts_with("smtp://") {
         cfg.push_str("ssl-reqd\n");
+    }
+    if !plain && on_this_computer(&host) {
+        cfg.push_str("insecure\n");
     }
     let out = Command::new("curl").args(["-sS", "-K", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().and_then(|mut c| {
         c.stdin.take().expect("piped").write_all(cfg.as_bytes())?;
@@ -1390,7 +1426,7 @@ pub fn check_in(home: &Path, model_ok: bool) -> Found {
             Ok((v, mails))
         })();
         match got {
-            Err(e) => found.errors.push(e),
+            Err(e) => found.errors.push(bridge_words(&acc, e)),
             Ok((v, mails)) => {
                 found.new_mail = mails.len();
                 // Mail sent by the person themselves isn't for the list.

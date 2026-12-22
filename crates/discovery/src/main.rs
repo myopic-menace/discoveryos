@@ -6486,14 +6486,20 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         let pkg = match rest.get(1).map(|s| s.as_str()) {
             Some("uv") => "uv",
             Some("npm") => "npm",
-            _ => bail!("say which: discovery ai tool-helper uv (or npm)"),
+            // Proton Mail's Bridge, for Local AI's check-ins (5.130).
+            Some("bridge") => "protonmail-bridge",
+            _ => bail!("say which: discovery ai tool-helper uv (or npm, or bridge)"),
         };
         return as_root(args, || {
             let code = discovery_core::pkg::run_tty(&["pacman", "-S", "--needed", "--noconfirm", pkg])?;
             if code != 0 {
                 bail!("{pkg} could not be installed (pacman returned {code})");
             }
-            println!("{pkg} is ready: Local AI's tool servers that use it can start now.");
+            if pkg == "protonmail-bridge" {
+                println!("Proton Mail Bridge is installed. Open it from your apps, sign in with your Proton account, then copy its Bridge password into Local AI \u{203a} Settings \u{203a} Check-ins.");
+            } else {
+                println!("{pkg} is ready: Local AI's tool servers that use it can start now.");
+            }
             Ok(0)
         });
     }

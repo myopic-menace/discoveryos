@@ -376,6 +376,8 @@ pub enum Msg {
     HearVoice,
     // Pictures and screenshots
     Snap,
+    /// The Research switch by the question box (5.130).
+    Research,
     PasteImage,
     // Answers
     Rate(usize, Option<bool>),
@@ -429,6 +431,8 @@ pub enum Msg {
     MailSave,
     MailSaved(Result<td::Account, String>),
     MailForget,
+    GetBridge,
+    OpenBridge,
     CalText(String),
     CalAdd,
     CalRemove(usize),
@@ -813,6 +817,7 @@ impl App {
                 Ok("model-menu") => t = Task::batch([t, Task::done(Msg::Popup(Popup::Model))]),
                 Ok("ask-other") => t = Task::batch([t, Task::done(Msg::Popup(Popup::AskOther))]),
                 Ok("today") => t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Today))]),
+                Ok("research") => t = Task::batch([t, Task::done(Msg::Research)]),
                 Ok("chat-menu") => {
                     if let Some(c) = a.chats.first() {
                         t = Task::batch([t, Task::done(Msg::ChatMenu(Some(c.id.clone())))]);
@@ -2202,6 +2207,15 @@ impl App {
                 let name = voice::VOICES[voice::voice_id(&self.voice_key())].1.split(' ').next().unwrap_or("").to_string();
                 return self.say_now(&format!("Hi, I'm {name}. This is how I'll sound when we talk."));
             }
+            Msg::Research => {
+                self.chat.research = !self.chat.research;
+                if !self.chat.msgs.is_empty() && !self.chat.temporary {
+                    let _ = ai::save_chat(&self.home, &self.chat);
+                }
+                if self.chat.research {
+                    self.notice = Some("Research is on for this chat: each question gets a plan, several searches and pages read, then a report with numbered sources. It takes a few minutes.".into());
+                }
+            }
             Msg::Snap => {
                 let dir = runtime_dir();
                 let epoch = self.attachment_epoch;
@@ -2445,6 +2459,14 @@ impl App {
                     },
                     Err(e) => self.mail.error = Some(e),
                 }
+            }
+            Msg::GetBridge => {
+                let _ = std::process::Command::new("pkexec").args(["/usr/bin/discovery", "ai", "tool-helper", "bridge"]).spawn();
+                self.mail.error = Some("Enter your computer's password to add Proton Mail Bridge. Then press Open Bridge and sign in there with your Proton account.".into());
+            }
+            Msg::OpenBridge => {
+                let prog = ["protonmail-bridge", "proton-mail-bridge", "protonmail-bridge-core"].into_iter().find(|p| discovery_core::util::have(p)).unwrap_or("protonmail-bridge");
+                let _ = std::process::Command::new(prog).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
             }
             Msg::MailForget => {
                 let _ = td::forget_mail(&self.home);
@@ -3757,6 +3779,10 @@ impl App {
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
         r = r.push(icon_btn(Icon::Attach, Msg::Attach, false));
         r = r.push(icon_btn(Icon::Camera, Msg::Snap, false));
+        if !self.prefs.offline && self.prefs.tool_on("search") {
+            let on = self.chat.research;
+            r = r.push(button(row![ic(Icon::Globe, 15.0, if on { VOID } else { TEXT2 }), text("Research").font(style::pick_font(on)).size(13.5)].spacing(6).align_y(Alignment::Center)).padding([6, 11]).style(style::pick(on)).on_press(Msg::Research));
+        }
         r = r.push(Space::with_width(Length::Fill));
         let listening = self.voice.as_ref().map(|v| !v.live).unwrap_or(false);
         if listening {
@@ -3969,8 +3995,15 @@ impl App {
                 let p = td::preset(f.preset);
                 col = col.push(text(p.password_at).size(13).color(MUTED));
                 col = col.push(text_input("Your email address", &f.address).id(text_input::Id::new("mail-address")).on_input(Msg::MailAddress).padding(9).size(14).style(style::input));
-                col = col.push(text_input("App password", &f.password).id(text_input::Id::new("mail-password")).secure(true).on_input(Msg::MailPassword).on_submit(Msg::MailSave).padding(9).size(14).style(style::input));
-                if f.preset == "other" {
+                col = col.push(text_input(if f.preset == "proton" { "Bridge password (from Bridge, not your Proton password)" } else { "App password" }, &f.password).id(text_input::Id::new("mail-password")).secure(true).on_input(Msg::MailPassword).on_submit(Msg::MailSave).padding(9).size(14).style(style::input));
+                if f.preset == "proton" {
+                    col = col.push(if td::bridge_installed() {
+                        row![text("Proton Mail Bridge is on this computer.").size(13).color(TEXT2).width(Length::Fill), small_btn("Open Bridge", Msg::OpenBridge)].spacing(8).align_y(Alignment::Center)
+                    } else {
+                        row![text("Proton Mail Bridge isn't on this computer yet.").size(13).color(TEXT2).width(Length::Fill), small_btn("Get Proton Mail Bridge", Msg::GetBridge)].spacing(8).align_y(Alignment::Center)
+                    });
+                }
+                if f.preset == "other" || f.preset == "proton" {
                     col = col.push(row![
                         text_input("Incoming (IMAP) server, e.g. imap.example.com:993", &f.imap).on_input(Msg::MailImap).padding(9).size(14).style(style::input),
                         text_input("Outgoing (SMTP) server, e.g. smtp.example.com:465", &f.smtp).on_input(Msg::MailSmtp).padding(9).size(14).style(style::input),
@@ -4751,7 +4784,7 @@ fn md_parse(m: &Turn) -> Vec<markdown::Item> {
     if m.user {
         markdown::parse(&ai::hard_breaks(&m.text)).collect()
     } else {
-        markdown::parse(&m.text).collect()
+        markdown::parse(&ai::tables_as_text(&m.text)).collect()
     }
 }
 

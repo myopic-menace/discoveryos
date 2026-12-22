@@ -1,6 +1,16 @@
 {
-  "version": "5.129",
+  "version": "5.130",
   "history": [
+    {
+      "version": "5.130",
+      "date": "2026-12-22",
+      "changes": [
+        "Local AI has a research mode: press Research by the question box, and for each question it plans a few web searches, shows the plan, then shows every search and page as it goes, before writing a report with a short summary, sections and numbered sources you can open",
+        "The report only states what the pages said, notes where they disagree and what they didn't settle, and lists its sources at the end. Save as file works on it as on any answer. Research stays on for that chat until you press it again",
+        "Check-ins work with Proton Mail and Proton Calendar: pick Proton Mail in Settings › Check-ins, press Get Proton Mail Bridge (Proton's own app, part of paid Proton plans), sign in to Bridge, and paste the Bridge password it shows. Proton Calendar is added by its share link. If Bridge isn't running, Local AI says so plainly",
+        "Tables in answers now show as neat lined-up columns instead of disappearing"
+      ]
+    },
     {
       "version": "5.129",
       "date": "2026-12-22",
