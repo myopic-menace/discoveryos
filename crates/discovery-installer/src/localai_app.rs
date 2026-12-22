@@ -2479,7 +2479,10 @@ impl App {
                 });
             }
             Msg::TodayEdit(id) => {
-                if let Some(d) = self.today.items.iter().find(|i| i.id == id).and_then(|i| i.draft.as_ref()) {
+                if !self.can_edit_reply(&id) {
+                    return Task::none();
+                }
+                if let Some(d) = self.today.open().find(|i| i.id == id).and_then(|i| i.draft.as_ref()) {
                     self.today_edit = Some((id, text_editor::Content::with_text(&d.body)));
                 }
             }
@@ -4125,6 +4128,15 @@ impl App {
         c.into()
     }
 
+    // One editor holds the unsaved reply. Keep or cancel it before
+    // opening another. A draft that disappeared must not block the rest.
+    fn can_edit_reply(&self, id: &str) -> bool {
+        self.today_sending.as_deref() != Some(id)
+            && !self.today_edit.as_ref().is_some_and(|(open, _)| {
+                self.today.open().any(|i| &i.id == open && i.draft.is_some())
+            })
+    }
+
     fn today_item<'a>(&'a self, i: &'a td::Item) -> Element<'a, Msg> {
         let mut col = Column::new().spacing(6);
         col = col.push(text(i.title.clone()).font(BOLD).size(15));
@@ -4150,7 +4162,8 @@ impl App {
                 col = col.push(row![
                     Space::with_width(Length::Fill),
                     tiny_btn("Skip", (!sending).then(|| Msg::TodayDone(i.id.clone(), true))),
-                    small_btn("Edit", Msg::TodayEdit(i.id.clone())),
+                    button(text("Edit").size(14)).padding([8, 14]).style(style::plain)
+                        .on_press_maybe(self.can_edit_reply(&i.id).then(|| Msg::TodayEdit(i.id.clone()))),
                     button(text(if sending { "Sending\u{2026}" } else { "Send" }).font(BOLD).size(14)).padding([8, 16]).style(style::primary).on_press_maybe((!sending && self.today_sending.is_none()).then(|| Msg::TodaySend(i.id.clone()))),
                 ].spacing(8).align_y(Alignment::Center));
             }
@@ -5696,6 +5709,27 @@ mod tests {
         let result = ai::export_chats(&a.home, &a.home.join("out"));
         let _ = a.update(Msg::Exported(Err(result.unwrap_err().to_string())));
         assert!(a.notice.unwrap().contains("incomplete"));
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn another_reply_cannot_replace_an_open_or_sending_draft() {
+        let mut a = app("today-two-replies");
+        let first = td::add_draft(&a.home, "First", td::Draft { body: "Original".into(), ..Default::default() }).unwrap();
+        let second = td::add_draft(&a.home, "Second", td::Draft { body: "Second".into(), ..Default::default() }).unwrap();
+        a.today = td::load(&a.home);
+        let _ = a.update(Msg::TodayEdit(first.id.clone()));
+        let _ = a.update(Msg::TodayEditAct(text_editor::Action::Edit(text_editor::Edit::Insert('!'))));
+        let _ = a.update(Msg::TodayEdit(second.id.clone()));
+        let (id, text) = a.today_edit.as_ref().unwrap();
+        assert_eq!(id, &first.id);
+        assert!(text.text().contains('!'));
+        let _ = a.update(Msg::TodayEditCancel);
+        a.today_sending = Some(first.id.clone());
+        let _ = a.update(Msg::TodayEdit(first.id));
+        assert!(a.today_edit.is_none());
+        let _ = a.update(Msg::TodayEdit(second.id.clone()));
+        assert_eq!(a.today_edit.as_ref().unwrap().0, second.id);
         let _ = std::fs::remove_dir_all(&a.home);
     }
 
