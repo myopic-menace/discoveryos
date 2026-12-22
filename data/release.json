@@ -10,7 +10,8 @@
         "Local AI is safer: after it has read your files or mail, it only opens web addresses that were written out somewhere, so a web page can't talk it into sending them off in a link, keys for online models never go to another service, Obsidian's private folders stay private, and code it runs has a memory limit",
         "Local AI is steadier: web search has fallbacks and says so when it is refused, long tool results fit the model, online models work for quick answers too, mail search handles accents, links in answers open only web, mail and notes, and an answer that takes too many steps ends with a clear message",
         "Local AI's timers ring to the second (they could be up to a minute late) and carry on after a restart or sleep",
-        "Going back to earlier settings stops, with nothing changed, if a folder can't be read; an app that couldn't be built leaves no build tools behind; app limits are cleaned up fully after an app is removed; and your own Solaar start-up choice is kept"
+        "Going back to earlier settings stops, with nothing changed, if a folder can't be read; an app that couldn't be built leaves no build tools behind; app limits are cleaned up fully after an app is removed; and your own Solaar start-up choice is kept",
+        "The installer can let go of a drive whose name has a space in it, or that holds an older Linux in LVM or RAID, instead of stopping with \u201cthe drive is still in use\u201d"
       ]
     },
     {

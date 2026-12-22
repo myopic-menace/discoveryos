@@ -324,6 +324,26 @@ fn lsblk_children(disk: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// `lsblk --raw` writes a space, and anything else odd, in a name as \x20: a
+/// drive called "My Files" could not be let go, and the install stopped
+/// (5.135).
+fn unescape(name: &str) -> String {
+    let b = name.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = (b[i] == b'\\' && b.get(i + 1) == Some(&b'x')).then(|| name.get(i + 2..i + 4)).flatten().and_then(|h| u8::from_str_radix(h, 16).ok());
+        if let Some(c) = hex {
+            out.push(c);
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Stop everything that uses the drive: mounts, swap, unlocked volumes.
 fn release_disk(disk: &str) -> Result<()> {
     for _ in 0..3 {
@@ -341,13 +361,22 @@ fn release_disk(disk: &str) -> Result<()> {
                     if m == "[SWAP]" {
                         let _ = util::run(&["swapoff", name]);
                     } else if !m.is_empty() {
-                        let _ = util::run(&["umount", "-R", m]);
+                        let _ = util::run(&["umount", "-R", &unescape(m)]);
                     }
                 }
             }
             if typ == "crypt" {
                 busy = true;
                 let _ = util::run(&["cryptsetup", "close", name]);
+            }
+            // An older Linux on the drive may keep its volumes in LVM or RAID.
+            if typ == "lvm" {
+                busy = true;
+                let _ = util::run(&["dmsetup", "remove", name]);
+            }
+            if typ.starts_with("raid") && util::have("mdadm") {
+                busy = true;
+                let _ = util::run(&["mdadm", "--stop", name]);
             }
         }
         if !busy {
@@ -356,7 +385,7 @@ fn release_disk(disk: &str) -> Result<()> {
         let _ = util::run(&["udevadm", "settle"]);
     }
     let out = util::run(&["lsblk", "-nrpo", "NAME,TYPE,MOUNTPOINTS", disk])?.out;
-    if out.lines().any(|l| l.split_whitespace().count() > 2 || l.contains(" crypt")) {
+    if out.lines().any(|l| l.split_whitespace().count() > 2 || l.contains(" crypt") || l.contains(" lvm")) {
         bail!("the drive is still in use by something else. Close anything that uses it and try again.");
     }
     Ok(())
@@ -1417,6 +1446,14 @@ fn teardown(ctx: &Ctx) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mounts_with_spaces_can_be_let_go() {
+        assert_eq!(super::unescape("/run/media/live/My\\x20Files"), "/run/media/live/My Files");
+        assert_eq!(super::unescape("/mnt/caf\\xc3\\xa9"), "/mnt/café");
+        assert_eq!(super::unescape("/mnt/a\\x"), "/mnt/a\\x");
+        assert_eq!(super::unescape("/mnt/\\xé"), "/mnt/\\xé");
+    }
+
     #[test]
     fn a_shared_boot_menu_keeps_its_settings() {
         use super::shared_loader_conf as f;
