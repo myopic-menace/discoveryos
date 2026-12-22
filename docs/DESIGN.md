@@ -2,7 +2,7 @@
 
 Every DiscoveryOS window, page and message uses **Duskfall 2.0** (5.121),
 and so does anything new. Duskfall is one look shared with its sister apps
-(Lumen, Folio, Prism): art at the top of the opening screen with frosted glass
+(Lumen, Folio, Prism): art behind the opening screen with frosted glass
 over it, softly raised surfaces on a still dusk fade everywhere else, one
 sweep of colour for the one thing a screen is about, and calm motion that
 only answers what the person does. It follows Moonglass (5.115). This page
@@ -28,8 +28,8 @@ one is missing, add it there, never as a local colour.
 | Token | Value | Use |
 | --- | --- | --- |
 | Backdrop | `#04091A` → `#141F38` at 55% → `#000103`, top to bottom | Behind everything, still |
-| Under the art | `#04091A` → `#0D1529` at 46% → `#0B1224` at 62% → `#000103` | Ground Control's Home only |
-| Frosted glass | art blurred by 20, `#090D1B` at 46%, a 145° sheen, the outline | Cards that start over the art |
+| Sunrise | a planet's edge lit `#5CE6D6` → `#788FFF` → `#C280FA`, left to right, with the sun coming up on the right | Ground Control's Home only |
+| Frosted glass | art blurred by 20, `#090D1B` at 46%, a 145° sheen, the outline | Cards on Home |
 | Outline glass | a wash of the three accents over `#090D1B`, the outline | Ground Control's side bar |
 | Raised surface | `#050810` at 38% over the fade (no blur in iced) | Cards |
 | Text / muted | `#F4F6FA` / `#AEB6CC`; muted is `#CBD3E8` on glass, `#DDE4F6` on the art | |
@@ -40,16 +40,20 @@ one is missing, add it there, never as a local colour.
 
 ## The rules
 
-1. **Art on one screen.** Ground Control's Home, and only that, has the fan of
-   petals at its top (`art::on_art`). It is still, scrolls with the page and
-   is gone 520 px down. Only the date, the greeting and the ring with its
-   words sit straight on it. A card (`art::surface`) that starts over the art
-   is frosted glass; the same card further down is raised. iced has no blur,
-   so the glass is worked out once per card from a small blurred copy
-   (`assets/duskfall/fan-blur.png`).
+1. **Art on one screen.** Ground Control's Home, and only that, has Sunrise
+   behind it (`art::on_art`, 5.122): stars, and the sun coming up over the
+   edge of a planet. It is DiscoveryOS's own, Ev's pick over the standard's
+   fan of petals. It is still, covers a window of any shape, goes to black
+   down the window and scrolls with the page. Only the date, the greeting, the
+   ring with its words and the last line sit straight on it. Cards
+   (`art::surface`) are frosted glass there and raised on every other page.
+   The tiles rest at the bottom of the window (`fx::Rise::rest_at_the_bottom`)
+   so the planet stays in view. iced has no blur, so the glass is worked out
+   once per card from a small blurred copy (`assets/space/sunrise-blur.png`).
+   `tools/make-sunrise.py` draws both pictures.
 2. **Still backdrop, raised surfaces.** The backdrop (`fx::backdrop`) is the
    three-stop fade, dithered so it never bands, and nothing else: no stars,
-   moons, glows or outlines. A raised surface (`style::card_glass` plus
+   moons, glows or outlines outside Home. A raised surface (`style::card_glass` plus
    `fx::lined`) has the standard's layers: an upper light, a cast shadow, a
    contact shadow, a 145° sheen and light/dark inner edges. Every alpha goes
    through `style::ice` (white) or `style::shade` (black) because the GPU

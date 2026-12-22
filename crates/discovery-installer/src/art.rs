@@ -1,12 +1,13 @@
-//! Duskfall 2.0's art and the glass over it (5.121): the fan of petals at
-//! the top of the opening screen (Ground Control's Home, the one screen that
-//! has it), the frosted cards that start over it, and the glass outline.
+//! Sunrise and the glass over it (5.122): the sun coming up over the edge of
+//! a planet, behind the opening screen (Ground Control's Home, the one screen
+//! that has art). It is Ev's pick over the standard's fan of petals.
 //!
-//! The art is a still picture made once from the standard's own drawing
-//! (`assets/duskfall/fan.png`). It scrolls with the page. iced cannot blur
-//! what is behind a surface, but the art never moves under a card, so each
-//! frosted card's glass is worked out here once, from a small blurred copy of
-//! the art (`fan-blur.png`), and kept until the card changes size or place.
+//! The art is a still picture (`assets/space/sunrise.png`, drawn by
+//! `tools/make-sunrise.py`). It is part of the page: it fills the window when
+//! the page is at its top and scrolls with it. iced cannot blur what is behind
+//! a surface, but the art never moves under a card, so each frosted card's
+//! glass is worked out here once, from a small blurred copy of the art
+//! (`sunrise-blur.png`), and kept until the card changes size or place.
 
 use crate::fx;
 use crate::style;
@@ -21,14 +22,12 @@ use iced::{Color, Element, Length, Point, Rectangle, Size, Vector};
 use std::cell::{Cell, RefCell};
 use std::sync::LazyLock;
 
-/// The art's size at its largest, in the window's own units.
-const W: f32 = 1232.0;
-const H: f32 = 741.0;
-/// It is whole down to here, then fades out, gone at `GONE`.
-const WHOLE: f32 = 330.0;
-const GONE: f32 = 520.0;
-/// The outer edges fade too, for windows wider than the art.
-const SIDE: f32 = 90.0;
+/// The art's size, in its own units.
+const W: f32 = 1440.0;
+const H: f32 = 1200.0;
+/// The top of the planet's edge, and where the sun is along it.
+const EDGE: f32 = 500.0;
+const SUN: f32 = 1130.0;
 /// The blurred copy has one point for each 8 by 8 of the art.
 const STEP: f32 = 8.0;
 
@@ -40,25 +39,6 @@ fn to_linear(c: f32) -> f32 {
 
 fn to_srgb(c: f32) -> f32 {
     if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
-}
-
-/// About what lies under the art and the cards over it, to work the colours
-/// out against (`style::UNDER_MID`).
-fn under() -> [f32; 3] {
-    let c = style::UNDER_MID;
-    [c.r, c.g, c.b]
-}
-
-/// The colour to paint at strength `a` so that it ends up looking like `want`
-/// over the backdrop. The standard blends as CSS does; the GPU blends in
-/// linear light, where the same colour at the same strength comes out
-/// lighter.
-fn painted(want: [f32; 3], a: f32) -> [f32; 3] {
-    if a <= 0.004 {
-        return want;
-    }
-    let u = under();
-    [0, 1, 2].map(|i| to_srgb(((to_linear(want[i]) - (1.0 - a) * to_linear(u[i])) / a).clamp(0.0, 1.0)))
 }
 
 /// A fixed pattern that hides the steps between dark colours (ordered dither).
@@ -84,61 +64,93 @@ fn read(data: &[u8]) -> Option<Pixels> {
     Some(Pixels(info.width as usize, info.height as usize, buf))
 }
 
-/// How much of the art shows at a place on it.
-fn mask(x: f32, y: f32) -> f32 {
-    ((GONE - y) / (GONE - WHOLE)).clamp(0.0, 1.0) * (x / SIDE).clamp(0.0, 1.0) * ((W - x) / SIDE).clamp(0.0, 1.0)
-}
-
-/// The art, faded at its lower and outer edges.
-static FAN: LazyLock<Option<Handle>> = LazyLock::new(|| {
-    let Pixels(w, h, rgb) = read(include_bytes!("../../../assets/duskfall/fan.png"))?;
-    let u = under();
-    // Nothing shows below the fade, so those rows are left out.
-    let rows = h.min((GONE / H * h as f32).ceil() as usize);
-    let mut out = Vec::with_capacity(w * rows * 4);
-    for y in 0..rows {
-        for x in 0..w {
-            let i = (y * w + x) * 3;
-            let a = mask((x as f32 + 0.5) / w as f32 * W, (y as f32 + 0.5) / h as f32 * H);
-            let d = dither(x, y);
-            if a >= 1.0 {
-                out.extend([0, 1, 2].map(|c| byte(rgb[i + c] as f32 / 255.0, d)));
-                out.push(255);
-            } else {
-                let want = [0, 1, 2].map(|c| rgb[i + c] as f32 / 255.0 * a + u[c] * (1.0 - a));
-                out.extend(painted(want, a).map(|v| byte(v, d)));
-                out.push(byte(a, d));
-            }
-        }
-    }
-    Some(Handle::from_rgba(w as u32, rows as u32, out))
+/// The art.
+static SUNRISE: LazyLock<Option<Handle>> = LazyLock::new(|| {
+    let Pixels(w, h, rgb) = read(include_bytes!("../../../assets/space/sunrise.png"))?;
+    let rgba = rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect::<Vec<u8>>();
+    Some(Handle::from_rgba(w as u32, h as u32, rgba))
 });
 
-/// The blurred copy: colours already weighed by how much of the art shows.
-static BLUR: LazyLock<Option<Pixels>> = LazyLock::new(|| read(include_bytes!("../../../assets/duskfall/fan-blur.png")));
+/// The blurred copy.
+static BLUR: LazyLock<Option<Pixels>> = LazyLock::new(|| read(include_bytes!("../../../assets/space/sunrise-blur.png")));
 
 /// Gets the pictures ready away from the window, so opening it does not wait.
 pub fn prepare() {
     std::thread::spawn(|| {
-        LazyLock::force(&FAN);
+        LazyLock::force(&SUNRISE);
         LazyLock::force(&BLUR);
     });
 }
 
-/// The blurred art at a place on it: its colour, weighed, and how much shows.
-fn blurred(b: &Pixels, x: f32, y: f32) -> [f32; 4] {
+/// The blurred art's colour at a place on it.
+fn blurred(b: &Pixels, x: f32, y: f32) -> [f32; 3] {
     let (w, h) = (b.0, b.1);
     let fx = (x / STEP - 0.5).clamp(0.0, w as f32 - 1.0);
     let fy = (y / STEP - 0.5).clamp(0.0, h as f32 - 1.0);
     let (x0, y0) = (fx as usize, fy as usize);
     let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
     let (kx, ky) = (fx - x0 as f32, fy - y0 as f32);
-    let at = |x: usize, y: usize, c: usize| b.2[(y * w + x) * 4 + c] as f32;
-    [0, 1, 2, 3].map(|c| {
+    let at = |x: usize, y: usize, c: usize| b.2[(y * w + x) * 3 + c] as f32;
+    [0, 1, 2].map(|c| {
         let top = at(x0, y0, c) * (1.0 - kx) + at(x1, y0, c) * kx;
         let low = at(x0, y1, c) * (1.0 - kx) + at(x1, y1, c) * kx;
         (top * (1.0 - ky) + low * ky) / 255.0
     })
+}
+
+// ---------------------------------------------------------------- how it lies in the window
+
+/// How the art lies behind a page: the window's size, and where the page's
+/// words begin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Scene {
+    window: Size,
+    words: Point,
+}
+
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let k = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    k * k * (3.0 - 2.0 * k)
+}
+
+impl Scene {
+    /// Where the art's top left corner goes on the page, and its scale. It
+    /// covers the whole window whatever its shape, with the planet's edge
+    /// just under the ring and the sun well to the right.
+    fn place(&self) -> (Point, f32) {
+        let Size { width: w, height: h } = self.window;
+        // A narrow window has the row of pages above the ring.
+        let edge = (322.0 + (h - 720.0) * 0.345).max(self.words.y + 268.0);
+        let scale = (w / 1400.0).max(edge / EDGE).max((h - edge) / (H - EDGE));
+        let x = (w * 0.8 - SUN * scale).clamp((w - W * scale).min(0.0), 0.0);
+        (Point::new(x, edge - EDGE * scale), scale)
+    }
+
+    /// How much of the art's light comes through at a place on the page (in
+    /// linear light): it goes to black down the window, and there is a soft
+    /// shade behind the words that sit straight on it.
+    fn light(&self, x: f32, y: f32) -> f32 {
+        let h = self.window.height;
+        let shade = |cx: f32, cy: f32, rx: f32, ry: f32, a: f32| {
+            let d = (((x - self.words.x - cx) / rx).powi(2) + ((y - self.words.y - cy) / ry).powi(2)).sqrt();
+            1.0 - a * (1.0 - d).clamp(0.0, 1.0)
+        };
+        let words = shade(142.0, 32.0, 330.0, 90.0, 0.5) * shade(212.0, 178.0, 330.0, 170.0, 0.42);
+        words.powf(2.2) * (1.0 - 0.93 * smooth(h * 0.60, h * 1.02, y))
+    }
+
+    /// The same as a small picture of black, to lay over the art.
+    fn veil(&self) -> Handle {
+        let (w, h) = ((self.window.width / 4.0).ceil().max(1.0), (self.window.height / 4.0).ceil().max(1.0));
+        let mut out = Vec::with_capacity((w * h * 4.0) as usize);
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let l = self.light((x as f32 + 0.5) / w * self.window.width, (y as f32 + 0.5) / h * self.window.height);
+                out.extend([0, 0, 0, byte(1.0 - l, dither(x, y))]);
+            }
+        }
+        Handle::from_rgba(w as u32, h as u32, out)
+    }
 }
 
 /// How much of a point lies inside a box with round corners (0 to 1, soft
@@ -151,38 +163,34 @@ fn inside(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
 }
 
 /// Frosted Glass (`--sk-frost`) for a card of `w` by `h` whose top left
-/// corner is at `at` on the art, which is drawn at `scale`: the art behind it
-/// blurred by 20 and a little more colourful, `#090D1B` over that at `tint`,
-/// and a sheen at 145 degrees.
-fn glass(blur: &Pixels, w: usize, h: usize, at: Point, scale: f32, radius: f32, tint: f32) -> Vec<u8> {
-    let u = under();
+/// corner is at `at` on the page: the art behind it blurred by 20 and a little
+/// more colourful, `#090D1B` over that at `tint`, and a sheen at 145 degrees.
+fn glass(blur: &Pixels, w: usize, h: usize, at: Point, scene: &Scene, radius: f32, tint: f32) -> Vec<u8> {
+    let (corner, scale) = scene.place();
     let base = [style::GLASS.r, style::GLASS.g, style::GLASS.b];
     let (sheen_a, sheen_b) = ([0.839, 0.886, 1.0], [0.627, 0.667, 0.902]);
     let (dir_x, dir_y) = (145f32.to_radians().sin(), -145f32.to_radians().cos());
     let (wf, hf) = (w as f32, h as f32);
     let long = wf * dir_x.abs() + hf * dir_y.abs();
-    let tone = |px: f32, py: f32| -> [f32; 4] {
-        let b = blurred(blur, (at.x + px) / scale, (at.y + py) / scale);
-        let behind = [0, 1, 2].map(|c| b[c] + u[c] * (1.0 - b[3]));
+    let tone = |px: f32, py: f32| -> [f32; 3] {
+        let (x, y) = (at.x + px, at.y + py);
+        let light = scene.light(x, y);
+        let behind = blurred(blur, (x - corner.x) / scale, (y - corner.y) / scale).map(|c| to_srgb(to_linear(c) * light));
         // saturate(1.35)
         let grey = 0.213 * behind[0] + 0.715 * behind[1] + 0.072 * behind[2];
         let k = (((px - wf / 2.0) * dir_x + (py - hf / 2.0) * dir_y) / long + 0.5).clamp(0.0, 1.0);
         let sheen = 0.14 + (0.04 - 0.14) * k;
-        let want = [0, 1, 2].map(|c| {
+        [0, 1, 2].map(|c| {
             let v = (grey + (behind[c] - grey) * 1.35).clamp(0.0, 1.0);
             let v = v * (1.0 - tint) + base[c] * tint;
             v * (1.0 - sheen) + (sheen_a[c] + (sheen_b[c] - sheen_a[c]) * k) * sheen
-        });
-        // Where the art has faded the backdrop shows through the glass.
-        let a = 1.0 - (1.0 - tint) * (1.0 - b[3]) * (1.0 - sheen);
-        let [r, g, b] = painted(want, a);
-        [r, g, b, a]
+        })
     };
     // It is smooth all over, so it is worked out at every fourth place and
     // filled in between: quick enough to keep up with a window being resized.
-    let mix = |a: [f32; 4], b: [f32; 4], k: f32| [0, 1, 2, 3].map(|c| a[c] + (b[c] - a[c]) * k);
+    let mix = |a: [f32; 3], b: [f32; 3], k: f32| [0, 1, 2].map(|c| a[c] + (b[c] - a[c]) * k);
     let across = w / 4 + 2;
-    let line = |j: usize| -> Vec<[f32; 4]> { (0..across).map(|i| tone(i as f32 * 4.0, j as f32 * 4.0)).collect() };
+    let line = |j: usize| -> Vec<[f32; 3]> { (0..across).map(|i| tone(i as f32 * 4.0, j as f32 * 4.0)).collect() };
     let (mut above, mut below) = (line(0), line(1));
     let mut out = Vec::with_capacity(w * h * 4);
     for y in 0..h {
@@ -192,10 +200,10 @@ fn glass(blur: &Pixels, w: usize, h: usize, at: Point, scale: f32, radius: f32, 
         let ky = ((y % 4) as f32 + 0.5) / 4.0;
         for x in 0..w {
             let (i, kx) = (x / 4, ((x % 4) as f32 + 0.5) / 4.0);
-            let [r, g, b, a] = mix(mix(above[i], above[i + 1], kx), mix(below[i], below[i + 1], kx), ky);
+            let [r, g, b] = mix(mix(above[i], above[i + 1], kx), mix(below[i], below[i + 1], kx), ky);
             let d = dither(x, y);
             out.extend([byte(r, d), byte(g, d), byte(b, d)]);
-            out.push(byte(a * inside(x as f32 + 0.5, y as f32 + 0.5, wf, hf, radius), 0.0));
+            out.push(byte(inside(x as f32 + 0.5, y as f32 + 0.5, wf, hf, radius), 0.0));
         }
     }
     out
@@ -221,34 +229,27 @@ pub fn outline(f: &mut Frame, size: Size, radius: f32) {
 
 // ---------------------------------------------------------------- where the art is
 
-/// Where the art lies, in the page's own places, and how large it is drawn.
+/// A page with art: where its top left corner is now, and the art's scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Placed {
     at: Point,
-    scale: f32,
+    scene: Scene,
 }
 
 thread_local! {
-    /// The art under what is being drawn now, if any.
+    /// The page being drawn now, if it has art.
     static ART: Cell<Option<Placed>> = const { Cell::new(None) };
 }
 
-/// The art's size for a window: the standard's `width / 412`, from .85 to
-/// 1.3, against the picture's own 1.3.
-fn scale_for(window: f32) -> f32 {
-    (window / 412.0).clamp(0.85, 1.3) / 1.3
-}
-
-/// A page with the art at its top. The art is part of the page, so it
-/// scrolls away with it. `center` is the middle of the page's column.
+/// A page with the art behind it, filling the window. The art is part of the
+/// page, so it scrolls with it. `words` is where the page's words begin.
 pub struct OnArt<'a, M> {
     content: Element<'a, M>,
-    center: f32,
-    window: f32,
+    scene: Scene,
 }
 
-pub fn on_art<'a, M: 'a>(content: impl Into<Element<'a, M>>, center: f32, window: f32) -> Element<'a, M> {
-    Element::new(OnArt { content: content.into(), center, window })
+pub fn on_art<'a, M: 'a>(content: impl Into<Element<'a, M>>, window: Size, words: Point) -> Element<'a, M> {
+    Element::new(OnArt { content: content.into(), scene: Scene { window, words } })
 }
 
 /// The parts of a wrapper that only pass on to what it holds.
@@ -289,22 +290,41 @@ fn picture(handle: Handle) -> pic::Image<Handle> {
     pic::Image { handle, filter_method: pic::FilterMethod::Linear, rotation: iced::Radians(0.0), opacity: 1.0, snap: true }
 }
 
+/// The shade over the art, kept until the window's size changes.
+#[derive(Default)]
+struct Veil(RefCell<Option<(Scene, Handle)>>);
+
 impl<M> Widget<M, iced::Theme, iced::Renderer> for OnArt<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Veil>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(Veil::default())
+    }
+
     pass_on!();
 
     fn draw(&self, tree: &Tree, r: &mut iced::Renderer, theme: &iced::Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle) {
         use pic::Renderer as _;
         let b = layout.bounds();
-        let scale = scale_for(self.window);
-        let placed = Placed { at: Point::new((b.x + self.center - W * scale / 2.0).round(), b.y), scale };
-        if let Some(fan) = FAN.as_ref() {
-            let Size { width, height } = r.measure_image(fan);
-            let area = Rectangle { x: placed.at.x, y: placed.at.y, width: W * scale, height: W * scale * height as f32 / width as f32 };
-            if area.intersects(vp) {
-                r.draw_image(picture(fan.clone()), area);
+        let scene = self.scene;
+        // Under the art's end the page is black.
+        r.fill_quad(renderer::Quad { bounds: b, ..renderer::Quad::default() }, style::VOID);
+        let seen = Rectangle { height: scene.window.height, ..b };
+        if let (Some(art), Some(clip)) = (SUNRISE.as_ref(), seen.intersection(vp)) {
+            let mut veil = tree.state.downcast_ref::<Veil>().0.borrow_mut();
+            if veil.as_ref().map(|v| v.0) != Some(scene) {
+                *veil = Some((scene, scene.veil()));
             }
+            let (corner, scale) = scene.place();
+            r.with_layer(clip, |r| {
+                r.draw_image(picture(art.clone()), Rectangle { x: b.x + corner.x, y: b.y + corner.y, width: W * scale, height: H * scale });
+                if let Some((_, veil)) = veil.as_ref() {
+                    r.draw_image(picture(veil.clone()), seen);
+                }
+            });
         }
-        let before = ART.replace(Some(placed));
+        let before = ART.replace(Some(Placed { at: b.position(), scene }));
         // Pictures are drawn over the boxes beside them, so the page goes in
         // a layer of its own.
         r.with_layer(*vp, |r| self.content.as_widget().draw(&tree.children[0], r, theme, style, layout.children().next().unwrap(), cursor, vp));
@@ -314,8 +334,8 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for OnArt<'_, M> {
 
 // ---------------------------------------------------------------- a card on a page with art
 
-/// A card's surface: frosted glass if the card starts over the art, the
-/// raised surface anywhere else (the standard's rule: glass only over art).
+/// A card's surface: frosted glass on the page with the art, the raised
+/// surface anywhere else (the standard's rule: glass only over art).
 /// The content brings no fill or shadow of its own.
 pub struct Surface<'a, M> {
     content: Element<'a, M>,
@@ -327,14 +347,14 @@ pub fn surface<'a, M: 'a>(content: impl Into<Element<'a, M>>, radius: f32) -> El
     Element::new(Surface { content: content.into(), radius, tint: 0.46 })
 }
 
-/// The same for a button that sits straight on the art, where its brightest
-/// petals may run behind the label: a deeper tint keeps the words clear.
+/// The same for a button that sits straight on the art: a deeper tint keeps
+/// its label clear.
 pub fn deep<'a, M: 'a>(content: impl Into<Element<'a, M>>, radius: f32) -> Element<'a, M> {
     Element::new(Surface { content: content.into(), radius, tint: 0.72 })
 }
 
-/// What a frosted surface was worked out for: its size, place and scale.
-type GlassKey = (u32, u32, i32, i32, u32);
+/// What a frosted surface was worked out for: its size, place and scene.
+type GlassKey = (u32, u32, i32, i32, Scene);
 
 #[derive(Default)]
 struct SurfaceState {
@@ -347,11 +367,6 @@ struct SurfaceState {
 fn snapped(b: Rectangle) -> Rectangle {
     let (x, y) = (b.x.round(), b.y.round());
     Rectangle { x, y, width: (b.x + b.width).round() - x, height: (b.y + b.height).round() - y }
-}
-
-/// Whether a card at `b` starts over the art.
-fn over(art: Option<Placed>, b: Rectangle) -> Option<Placed> {
-    art.filter(|a| b.y - a.at.y < GONE * a.scale)
 }
 
 impl<M> Widget<M, iced::Theme, iced::Renderer> for Surface<'_, M> {
@@ -369,7 +384,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Surface<'_, M> {
         let b = layout.bounds();
         let st = tree.state.downcast_ref::<SurfaceState>();
         let inner = layout.children().next().unwrap();
-        let (art, blur) = match (over(ART.get(), b), BLUR.as_ref()) {
+        let (art, blur) = match (ART.get(), BLUR.as_ref()) {
             (Some(a), Some(blur)) if b.width >= 8.0 && b.height >= 8.0 => (a, blur),
             _ => {
                 fx::raised_under(r, b, self.radius);
@@ -383,10 +398,10 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Surface<'_, M> {
         }
         let b = snapped(b);
         let at = Point::new(b.x - art.at.x, b.y - art.at.y);
-        let key = (b.width.round() as u32, b.height.round() as u32, at.x.round() as i32, at.y.round() as i32, art.scale.to_bits());
+        let key = (b.width.round() as u32, b.height.round() as u32, at.x.round() as i32, at.y.round() as i32, art.scene);
         let mut kept = st.glass.borrow_mut();
         if kept.as_ref().map(|k| k.0) != Some(key) {
-            let px = glass(blur, key.0 as usize, key.1 as usize, at, art.scale, self.radius, self.tint);
+            let px = glass(blur, key.0 as usize, key.1 as usize, at, &art.scene, self.radius, self.tint);
             *kept = Some((key, Handle::from_rgba(key.0, key.1, px)));
             st.line.clear();
         }
@@ -437,66 +452,91 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Outlined<'_, M> {
 mod tests {
     use super::*;
 
+    /// Windows of every shape, with where Home's words begin in them.
+    fn scenes() -> Vec<Scene> {
+        [(980.0, 720.0), (1440.0, 900.0), (1920.0, 1080.0), (3440.0, 1440.0), (800.0, 1400.0), (760.0, 480.0), (600.0, 900.0), (380.0, 700.0)]
+            .map(|(w, h)| Scene { window: Size::new(w, h), words: if w < 760.0 { Point::new(14.0, 86.0) } else { Point::new(288.0, 28.0) } })
+            .to_vec()
+    }
+
+    fn lum(c: [f32; 3]) -> f32 {
+        0.2126 * to_linear(c[0]) + 0.7152 * to_linear(c[1]) + 0.0722 * to_linear(c[2])
+    }
+
+    fn contrast(ink: Color, under: f32) -> f32 {
+        (lum([ink.r, ink.g, ink.b]) + 0.05) / (under + 0.05)
+    }
+
     #[test]
     fn the_pictures_open_and_match_in_shape() {
-        let Pixels(w, h, px) = read(include_bytes!("../../../assets/duskfall/fan.png")).unwrap();
+        let Pixels(w, h, px) = read(include_bytes!("../../../assets/space/sunrise.png")).unwrap();
         assert_eq!(px.len(), w * h * 3);
         assert!((w as f32 / h as f32 - W / H).abs() < 0.005, "{w}x{h}");
+        assert!(w <= 2048 && h <= 2048, "larger would be cut in pieces on the graphics card");
         let b = BLUR.as_ref().unwrap();
-        assert_eq!(b.2.len(), b.0 * b.1 * 4);
-        assert_eq!(b.0, (W / STEP) as usize);
-        assert!(FAN.is_some());
+        assert_eq!((b.0, b.1), ((W / STEP) as usize, (H / STEP) as usize));
+        assert_eq!(b.2.len(), b.0 * b.1 * 3);
     }
 
     #[test]
-    fn the_art_is_whole_at_the_top_and_gone_at_520() {
-        assert_eq!(mask(W / 2.0, 0.0), 1.0);
-        assert_eq!(mask(W / 2.0, WHOLE), 1.0);
-        assert!((mask(W / 2.0, 425.0) - 0.5).abs() < 1e-3);
-        assert_eq!(mask(W / 2.0, GONE), 0.0);
-        assert_eq!(mask(0.0, 100.0), 0.0);
-        let b = BLUR.as_ref().unwrap();
-        assert!(blurred(b, W / 2.0, 620.0)[3] < 0.01, "nothing is left below the fade");
+    fn the_art_covers_a_window_of_any_shape() {
+        for s in scenes() {
+            let (at, k) = s.place();
+            let Size { width, height } = s.window;
+            assert!(at.x <= 0.01 && at.y <= 0.01, "{s:?}: {at:?}");
+            assert!(at.x + W * k >= width - 0.01 && at.y + H * k >= height - 0.01, "{s:?}: {at:?} at {k}");
+            let sun = (at.x + SUN * k) / width;
+            assert!((0.70..0.90).contains(&sun), "{s:?}: the sun is at {sun}");
+        }
     }
 
     #[test]
-    fn only_cards_that_start_over_the_art_are_glass() {
-        let art = Some(Placed { at: Point::new(0.0, 0.0), scale: 1.0 });
-        let card = |y: f32| Rectangle { x: 300.0, y, width: 300.0, height: 130.0 };
-        assert!(over(art, card(400.0)).is_some());
-        assert!(over(art, card(519.0)).is_some());
-        assert!(over(art, card(521.0)).is_none());
-        assert!(over(None, card(10.0)).is_none(), "other pages have no art");
+    fn the_art_goes_to_black_down_the_window() {
+        for s in scenes() {
+            // Away from the shade behind the words.
+            let s = Scene { words: Point::new(-1000.0, -1000.0), ..s };
+            let h = s.window.height;
+            assert!(s.light(s.window.width, h * 0.6) > 0.99);
+            assert!(s.light(s.window.width, h) < 0.09);
+        }
+    }
+
+    #[test]
+    fn words_straight_on_the_art_can_be_read() {
+        // The kicker, the greeting and the ring's words against the art,
+        // stars left out (a star is a point, not a ground).
+        let b = BLUR.as_ref().unwrap();
+        for s in scenes() {
+            let (at, k) = s.place();
+            for (x, y) in (0..40).flat_map(|i| (0..25).map(move |j| (i as f32 * 10.0, j as f32 * 10.0))) {
+                let (x, y) = (s.words.x + x, s.words.y + y);
+                let under = lum(blurred(b, (x - at.x) / k, (y - at.y) / k)) * s.light(x, y);
+                let ratio = contrast(style::ON_ART, under);
+                assert!(ratio >= 7.0, "{s:?} at {x},{y}: {ratio}");
+            }
+        }
     }
 
     #[test]
     fn words_on_the_glass_can_be_read_wherever_it_sits() {
-        // Secondary text on frost, `#CBD3E8`, against the brightest pixel of
-        // the glass, for a card anywhere over the art: 4.5 to 1 or better.
-        let lum = |c: [f32; 3]| 0.2126 * to_linear(c[0]) + 0.7152 * to_linear(c[1]) + 0.0722 * to_linear(c[2]);
-        let ink = lum([style::ON_FROST.r, style::ON_FROST.g, style::ON_FROST.b]);
-        let (b, u) = (BLUR.as_ref().unwrap(), under());
-        for (y, tint) in [(330.0, 0.46), (200.0, 0.72)] {
-            let (w, h) = (900usize, 150usize);
-            let px = glass(b, w, h, Point::new(166.0, y), 1.0, 22.0, tint);
-            let worst = px
-                .chunks(4)
-                .filter(|p| p[3] > 100)
-                .map(|p| {
-                    let a = p[3] as f32 / 255.0;
-                    lum([0, 1, 2].map(|c| to_srgb(to_linear(p[c] as f32 / 255.0) * a + to_linear(u[c]) * (1.0 - a))))
-                })
-                .fold(0.0, f32::max);
-            let ratio = (ink + 0.05) / (worst + 0.05);
-            assert!(ratio >= 4.5, "at {y}: {ratio}");
+        // Secondary text on frost against the brightest pixel of the glass,
+        // for a card anywhere on the page, the sun behind it too.
+        let b = BLUR.as_ref().unwrap();
+        for s in scenes() {
+            let w = (s.window.width - s.words.x) as usize;
+            for y in (0..s.window.height as usize).step_by(60) {
+                let px = glass(b, w, 60, Point::new(s.words.x, y as f32), &s, 22.0, 0.46);
+                let worst = px.chunks(4).map(|p| lum([0, 1, 2].map(|c| p[c] as f32 / 255.0))).fold(0.0, f32::max);
+                let ratio = contrast(style::ON_FROST, worst);
+                assert!(ratio >= 4.5, "{s:?} at {y}: {ratio}");
+            }
         }
     }
 
     #[test]
     fn the_glass_has_round_corners() {
-        let b = BLUR.as_ref().unwrap();
-        let px = glass(b, 200, 100, Point::new(400.0, 300.0), 1.0, 22.0, 0.46);
+        let px = glass(BLUR.as_ref().unwrap(), 200, 100, Point::new(400.0, 300.0), &scenes()[0], 22.0, 0.46);
         assert_eq!(px[3], 0, "the corner is clear");
-        assert!(px[(50 * 200 + 100) * 4 + 3] > 100, "the middle is not");
+        assert_eq!(px[(50 * 200 + 100) * 4 + 3], 255, "the middle is not");
     }
 }

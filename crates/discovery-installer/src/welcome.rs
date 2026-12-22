@@ -115,6 +115,8 @@ const TOP_H: f32 = 56.0;
 const TOP_FLOAT: f32 = 10.0;
 /// Pages are never wider than this.
 const PAGE_W: f32 = 1100.0;
+/// Home is wider, so its row of tiles runs under the planet.
+const HOME_W: f32 = 1480.0;
 
 /// Present once the Local AI use case has been set up.
 const AI_INSTALLED: &str = "/var/lib/discovery-ai/bin/open-webui";
@@ -1362,7 +1364,7 @@ fn btn_on_art<'a>(label: impl Into<String>, msg: Option<Msg>) -> Element<'a, Msg
     crate::fx::pop(crate::art::deep(b, style::R_BTN))
 }
 
-/// A card on Home: frosted over the art, raised below it.
+/// A card on Home, frosted over the art.
 fn home_card<'a>(content: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
     crate::art::surface(container(content).padding(20).width(Length::Fill), style::R_S)
 }
@@ -1394,12 +1396,6 @@ fn icon<'a>(i: Icon, size: f32, color: Color) -> Element<'a, Msg> {
 /// An icon in its round badge, as on the setting cards.
 fn icon_tile<'a>(i: Icon, size: f32) -> Element<'a, Msg> {
     container(icon(i, size * 0.56, TEXT)).width(size).height(size).center_x(size).center_y(size).style(style::badge).into()
-}
-
-/// A card's own line icon in its top right corner (Duskfall's cards: single
-/// colour, unfilled, no square behind it).
-fn tinted_tile<'a>(i: Icon, size: f32, _tint: Color) -> Element<'a, Msg> {
-    icon(i, size, TEXT)
 }
 
 /// The main button (`sk-btn-primary`): uppercase, tracked, with its soft
@@ -2770,6 +2766,15 @@ impl Welcome {
         (((pane + 20.0) / (min + 20.0)).floor() as usize).max(1)
     }
 
+    /// The room round a page.
+    fn page_pad(&self) -> iced::Padding {
+        if self.narrow() {
+            iced::Padding { top: TOP_FLOAT + TOP_H + 20.0, right: 14.0, bottom: 20.0, left: 14.0 }
+        } else {
+            iced::Padding::from([28.0, 36.0])
+        }
+    }
+
     fn view(&self) -> Element<'_, Msg> {
         if let Some(i) = self.tour {
             return self.tour_view(i);
@@ -2791,15 +2796,14 @@ impl Welcome {
         // The page runs the whole window and the side bar floats over it, so
         // Home's art passes behind the glass as it scrolls.
         let n = self.narrow();
-        let pad = if n { iced::Padding { top: TOP_FLOAT + TOP_H + 20.0, right: 14.0, bottom: 20.0, left: 14.0 } } else { iced::Padding::from([28.0, 36.0]) };
-        let left = if n { 0.0 } else { SIDE_W };
-        let pane = container(container(pane).padding(pad).width(Length::Fill).max_width(PAGE_W)).padding(iced::Padding { left, ..iced::Padding::ZERO }).width(Length::Fill);
+        let pad = self.page_pad();
         let home = self.page == Page::Home;
-        let pane: Element<'_, Msg> = if home { crate::art::on_art(pane, left + (self.size.width - left).min(PAGE_W) / 2.0, self.size.width) } else { pane.into() };
+        let left = if n { 0.0 } else { SIDE_W };
+        let pane = container(container(pane).padding(pad).width(Length::Fill).max_width(if home { HOME_W } else { PAGE_W })).padding(iced::Padding { left, ..iced::Padding::ZERO }).width(Length::Fill);
+        let pane: Element<'_, Msg> = if home { crate::art::on_art(pane, self.size, iced::Point::new(left + pad.left, pad.top)) } else { pane.into() };
         let pane = scrollable(pane).height(Length::Fill).width(Length::Fill).style(style::scroll);
         let bar = container(iced::widget::opaque(self.side_bar())).padding(if n { TOP_FLOAT } else { FLOAT });
-        let sky = if home { crate::fx::backdrop_art() } else { crate::fx::backdrop() };
-        iced::widget::stack![sky, container(pane).width(Length::Fill).height(Length::Fill).style(style::clear), bar].into()
+        iced::widget::stack![crate::fx::backdrop(), container(pane).width(Length::Fill).height(Length::Fill).style(style::clear), bar].into()
     }
 
     fn side_bar(&self) -> Element<'_, Msg> {
@@ -2874,28 +2878,9 @@ impl Welcome {
     }
 
     fn tile<'a>(&self, page: Page, i: Icon, title: &'a str, about: String, color: Color) -> Element<'a, Msg> {
-        let n = self.narrow();
-        // Each Home tile in its own aurora tint, as the dock's icons are.
-        let tint = match page {
-            Page::Updates => style::TILE_TEAL,
-            Page::Backup => style::TILE_BLUE,
-            Page::Apps => style::TILE_VIOLET,
-            Page::Ai => style::TILE_ROSE,
-            _ => style::TILE_SLATE,
-        };
-        let b = button(
-            column![
-                row![text(title.to_uppercase()).font(style::CARD_HEAD).size(if n { 13.0 } else { 14.0 }).width(Length::Fill), tinted_tile(i, if n { 22.0 } else { 24.0 }, tint)].align_y(Alignment::Center),
-                text(about).size(if n { 13.5 } else { 14.5 }).color(color)
-            ]
-            .spacing(14),
-        )
-        .padding(20)
-        .width(Length::Fill)
-        // The same height for every tile in a row (a scrolling page cannot stretch them).
-        .height(134)
-        .style(home_tile_style)
-        .on_press(Msg::Go(page));
+        let words = column![icon(i, 22.0, TEXT), text(title.to_uppercase()).font(style::CARD_HEAD).size(13), text(about).size(14).color(color)].spacing(9);
+        // At least this tall; `even_row` stretches a row's tiles to its tallest.
+        let b = button(row![Space::new(0, 106), words]).padding(16).width(Length::Fill).style(home_tile_style).on_press(Msg::Go(page));
         crate::art::surface(b, style::R_S)
     }
 
@@ -2987,18 +2972,15 @@ impl Welcome {
                 }
             }
         };
-        // Duskfall 2.0: the ring straight on the art, one concise line and
-        // when, the action on the right on its own glass.
-        let ring_size = if n { 104.0 } else { 168.0 };
+        // The ring straight on the art, one concise line and when, and the
+        // action under them on its own glass.
+        let ring_size = if n { 104.0 } else if self.size.width < 1200.0 { 156.0 } else { 184.0 };
         let ring = Canvas::new(HealthRing { mark }).width(ring_size).height(ring_size);
-        let hero_text = column![style::kicker("This computer", true), text(title).font(DISPLAY).size(if n { 22.0 } else { 26.0 }).color(TEXT), text(about).size(14).color(style::ON_ART)].spacing(5);
+        let hero_text = column![style::kicker("This computer", true), text(title).font(DISPLAY).size(if n { 22.0 } else { 28.0 }).color(TEXT), text(about).size(14).color(style::ON_ART)].spacing(5);
         let check = btn_on_art(if self.checking { "Checking\u{2026}" } else { "Check again" }, (!self.checking).then_some(Msg::CheckAgain));
-        let hero: Element<'_, Msg> = if n {
-            column![row![ring, hero_text.width(Length::Fill)].spacing(18).align_y(Alignment::Center), check].spacing(18).into()
-        } else {
-            row![ring, hero_text.width(Length::Fill), check].spacing(28).align_y(Alignment::Center).into()
-        };
-        page = page.push(container(hero).padding(iced::Padding { top: if n { 16.0 } else { 34.0 }, right: 0.0, bottom: if n { 10.0 } else { 20.0 }, left: 0.0 }).width(Length::Fill));
+        let hero = row![ring, column![hero_text, check].spacing(14).width(Length::Fill)].spacing(if n { 18 } else { 26 }).align_y(Alignment::Center);
+        let top = if n { 6.0 } else if ring_size > 160.0 { 40.0 } else { 14.0 };
+        page = page.push(container(hero).padding(iced::Padding { top, ..iced::Padding::ZERO }).width(Length::Fill));
 
         // Up next: a prepared update, in the aurora edge, with the main button.
         if let Some(waiting) = &self.updates.waiting {
@@ -3028,7 +3010,10 @@ impl Welcome {
             }
         }
 
-        // The tiles.
+        // The tiles, resting at the bottom of the window with the planet
+        // above them. A longer page scrolls.
+        let pad = self.page_pad();
+        page = page.rest_at_the_bottom(self.size.height - pad.top - pad.bottom);
         let u = &self.updates;
         let (upd_about, upd_color) = match &u.waiting {
             Some(_) => ("Ready to restart".to_string(), GREEN),
@@ -3068,11 +3053,21 @@ impl Welcome {
             tiles.push(self.tile(Page::Boxes, Icon::Box, "Dev boxes", b.0, b.1));
         }
         // Four tiles sit four or two across, never three and one.
-        let cols = match self.cols(240.0).min(4) {
-            3 if tiles.len() == 4 => 2,
-            k => k,
+        let wide = if n { self.size.width - 28.0 } else { (self.size.width - SIDE_W).min(HOME_W) - 72.0 };
+        let gap = if wide > 900.0 { 20.0 } else { 14.0 };
+        let cols = match ((wide + gap) / (150.0 + gap)) as usize {
+            0 | 1 => 1,
+            2 | 3 => 2,
+            k => k.min(tiles.len()),
         };
-        page = page.push(grid(tiles, cols, 20.0));
+        let mut rows = Column::new().spacing(gap);
+        let mut left = tiles.into_iter().peekable();
+        while left.peek().is_some() {
+            let mut r: Vec<Element<'_, Msg>> = left.by_ref().take(cols).collect();
+            r.resize_with(cols, || Space::with_width(Length::Fill).into());
+            rows = rows.push(even_row(r, gap));
+        }
+        page = page.push(rows);
         if let Some(l) = self.setup_progress() {
             page = page.push(l);
         }

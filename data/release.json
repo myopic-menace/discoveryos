@@ -1,6 +1,15 @@
 {
-  "version": "5.121",
+  "version": "5.122",
   "history": [
+    {
+      "version": "5.122",
+      "date": "2026-12-22",
+      "changes": [
+        "Space is back in Ground Control. Home opens on Sunrise: a field of stars and the sun coming up over the edge of a planet, with clouds and city lights below. It takes the place of the fan of petals, and it fits a window of any size.",
+        "Home leaves room for the view. The ring and its moon sit among the stars with Check again right under the words, and the tiles make one row at the bottom of the window. Updates and anything that needs a look still show between them.",
+        "The side bar stays as it was."
+      ]
+    },
     {
       "version": "5.121",
       "date": "2026-12-22",

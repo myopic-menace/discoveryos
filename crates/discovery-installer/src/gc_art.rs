@@ -378,7 +378,7 @@ impl<M> canvas::Program<M> for HealthRing {
         let gap = (13.0 + 12.0 + 7.0) / r;
         let turn = -PI / 2.0 + phase(t, 14.0) * TAU;
         // It sits straight on the art: a soft dark edge keeps it clear of the
-        // petals behind.
+        // stars behind.
         for (w, a) in [(23.0, 0.07), (18.0, 0.08), (13.0, 0.10)] {
             f.stroke(&Path::circle(c, r), Stroke { style: Style::Solid(crate::style::shade(a)), width: w, ..Stroke::default() });
         }

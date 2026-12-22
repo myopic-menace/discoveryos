@@ -50,11 +50,6 @@ pub struct Sky {
 /// The dusk fade behind every window (`.sk-backdrop`): sky top, dusk blue at
 /// 55%, true black.
 pub static SKY: Sky = Sky { id: "dusk", stops: &[(0.0, NAVY), (0.55, rgb(0x14, 0x1F, 0x38)), (1.0, VOID)] };
-/// The darker fade under the art, on the one screen that has it
-/// (`.sk-backdrop-art`).
-pub static SKY_ART: Sky = Sky { id: "art", stops: &[(0.0, NAVY), (0.46, rgb(0x0D, 0x15, 0x29)), (0.62, rgb(0x0B, 0x12, 0x24)), (1.0, VOID)] };
-/// About the middle of `SKY_ART`, which the art and its glass blend against.
-pub const UNDER_MID: Color = rgb(0x0A, 0x11, 0x23);
 
 /// The palette in use: always Duskfall (the standard has no theme picker).
 pub fn pal() -> &'static Pal {
