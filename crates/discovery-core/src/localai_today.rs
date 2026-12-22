@@ -1241,15 +1241,27 @@ pub fn load(home: &Path) -> Today {
     fs::read(today_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-/// Saved only when it changed, so a quiet check writes nothing.
-pub fn save(home: &Path, t: &Today) -> util::Result<()> {
-    let mut t = t.clone();
+/// Serialize only the read/modify/write, never a network request or model run.
+/// A damaged or inaccessible list must not become an empty list on the next edit.
+fn edit_list(home: &Path, edit: impl FnOnce(&mut Today)) -> util::Result<()> {
+    let _writer = util::Lock::take_wait(&localai::data_dir(home).join("today-write.lock"), 2)?;
+    let path = today_file(home);
+    let old = match fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let mut t = match &old {
+        Some(bytes) => serde_json::from_slice(bytes)?,
+        None => Today::default(),
+    };
+    edit(&mut t);
     tidy(&mut t, util::now_unix());
-    if load(home) == t {
-        return Ok(());
+    let bytes = serde_json::to_vec_pretty(&t)?;
+    if old.as_ref() != Some(&bytes) {
+        util::write_atomic(&path, &bytes, 0o600)?;
     }
-    fs::create_dir_all(localai::data_dir(home))?;
-    util::write_atomic(&today_file(home), serde_json::to_string_pretty(&t).unwrap_or_default().as_bytes(), 0o600)
+    Ok(())
 }
 
 /// Done things go the next day; mail nobody acted on goes after a week.
@@ -1260,37 +1272,33 @@ fn tidy(t: &mut Today, now: i64) {
 }
 
 pub fn add_todo(home: &Path, text: &str) -> util::Result<Item> {
-    let mut t = load(home);
     let i = Item { id: localai::new_id("t"), kind: "todo".into(), title: text.trim().chars().take(200).collect(), made: util::now_unix(), ..Default::default() };
-    t.items.push(i.clone());
-    save(home, &t)?;
+    edit_list(home, |t| t.items.push(i.clone()))?;
     Ok(i)
 }
 
 /// Mark done (or not done again).
 pub fn set_done(home: &Path, id: &str, done: bool, outcome: &str) -> util::Result<()> {
-    let mut t = load(home);
-    if let Some(i) = t.items.iter_mut().find(|i| i.id == id) {
-        i.done = if done { util::now_unix() } else { 0 };
-        i.outcome = if done { outcome.into() } else { String::new() };
-    }
-    save(home, &t)
+    edit_list(home, |t| {
+        if let Some(i) = t.items.iter_mut().find(|i| i.id == id) {
+            i.done = if done { util::now_unix() } else { 0 };
+            i.outcome = if done { outcome.into() } else { String::new() };
+        }
+    })
 }
 
 pub fn set_draft(home: &Path, id: &str, body: &str) -> util::Result<()> {
-    let mut t = load(home);
-    if let Some(d) = t.items.iter_mut().find(|i| i.id == id).and_then(|i| i.draft.as_mut()) {
-        d.body = body.to_string();
-    }
-    save(home, &t)
+    edit_list(home, |t| {
+        if let Some(d) = t.items.iter_mut().find(|i| i.id == id).and_then(|i| i.draft.as_mut()) {
+            d.body = body.to_string();
+        }
+    })
 }
 
 /// Add a draft written in a chat, for the person to Send, Edit or Skip.
 pub fn add_draft(home: &Path, title: &str, d: Draft) -> util::Result<Item> {
-    let mut t = load(home);
     let i = Item { id: localai::new_id("t"), kind: "mail".into(), title: title.trim().chars().take(120).collect(), why: "Drafted in a chat".into(), from: d.to.clone(), made: util::now_unix(), draft: Some(d), ..Default::default() };
-    t.items.push(i.clone());
-    save(home, &t)?;
+    edit_list(home, |t| t.items.push(i.clone()))?;
     Ok(i)
 }
 
@@ -1399,6 +1407,9 @@ pub fn check_in(home: &Path, model_ok: bool) -> Found {
     }
     let acc = account(home);
     let mut t = load(home);
+    // Collect only new mail items. The current tasks, drafts and completion
+    // states will come from disk when the check finishes.
+    t.items.clear();
     let now = util::now_unix();
     t.error.clear();
     if !acc.calendars.is_empty() {
@@ -1475,7 +1486,16 @@ pub fn check_in(home: &Path, model_ok: bool) -> Found {
     }
     t.checked = now;
     t.error = found.errors.join(" ");
-    let _ = save(home, &t);
+    if account(home) != acc {
+        return Found { errors: vec!["The connected accounts changed. Check again.".into()], ..Default::default() };
+    }
+    if let Err(e) = edit_list(home, |latest| {
+        latest.items.append(&mut t.items);
+        t.items = std::mem::take(&mut latest.items);
+        *latest = t;
+    }) {
+        return Found { errors: vec![format!("Couldn't save the Today list: {e}")], ..Default::default() };
+    }
     found
 }
 
@@ -1575,12 +1595,51 @@ BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261222T200000Z\r\nSTATUS:CANCELLED\r\nSUMMARY
         let _ = fs::remove_dir_all(&h);
     }
 
+    #[test]
+    fn a_check_keeps_edits_made_while_it_waits_for_mail() {
+        let h = std::env::temp_dir().join(localai::new_id("today-edits"));
+        let todo = add_todo(&h, "Call").unwrap();
+        let draft = add_draft(&h, "Reply", Draft { body: "Before".into(), ..Default::default() }).unwrap();
+        let other = h.clone();
+        let port = fake_server_during(true, Default::default(), move || {
+            set_done(&other, &todo.id, true, "Done").unwrap();
+            set_draft(&other, &draft.id, "After").unwrap();
+            add_todo(&other, "New task").unwrap();
+        });
+        let account = Account { address: "me@example.org".into(), password: "right".into(), imap: format!("127.0.0.1:{port}"), ..Default::default() };
+        save_account(&h, &account).unwrap();
+        let found = check_in(&h, false);
+        assert!(found.errors.is_empty(), "{:?}", found.errors);
+        let t = load(&h);
+        assert_eq!(t.items[0].outcome, "Done");
+        assert_eq!(t.items[1].draft.as_ref().unwrap().body, "After");
+        assert_eq!(t.items[2].title, "New task");
+        assert_eq!(t.items[3].title, "Read: Saturday");
+        assert_eq!(t.last_uid, 7);
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn an_unreadable_today_list_is_never_overwritten() {
+        let h = std::env::temp_dir().join(localai::new_id("today-unreadable"));
+        fs::create_dir_all(localai::data_dir(&h)).unwrap();
+        fs::write(today_file(&h), "{").unwrap();
+        assert!(add_todo(&h, "New task").is_err());
+        assert_eq!(fs::read_to_string(today_file(&h)).unwrap(), "{");
+        let _ = fs::remove_dir_all(&h);
+    }
+
     /// A pretend mail server (IMAP and SMTP) on this computer.
     fn fake_server(imap: bool, log: Arc<std::sync::Mutex<Vec<String>>>) -> u16 {
+        fake_server_during(imap, log, || {})
+    }
+
+    fn fake_server_during(imap: bool, log: Arc<std::sync::Mutex<Vec<String>>>, during: impl FnOnce() + Send + 'static) -> u16 {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         std::thread::spawn(move || {
             let (s, _) = l.accept().unwrap();
+            during();
             let mut r = BufReader::new(s.try_clone().unwrap());
             let mut w = s;
             let raw = b"From: Ana <ana@example.com>\r\nSubject: Saturday\r\nMessage-ID: <m7@example.com>\r\n\r\nAre we still on?\r\n";
