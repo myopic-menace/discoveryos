@@ -1,6 +1,14 @@
 {
-  "version": "5.131",
+  "version": "5.132",
   "history": [
+    {
+      "version": "5.132",
+      "date": "2026-12-22",
+      "changes": [
+        "Local AI has skills: your own ways of doing a kind of job, such as how you want a letter explained or what goes in your weekly review. When a question fits a skill, Local AI follows its steps. Make, change and switch them off in Settings › Skills, or say “save this as a skill” in a chat (it asks for your OK first)",
+        "Three skills come with it: Plain letter (what an official letter means and what you need to do by when), Weekly review (your week from the Today list and calendar) and Compare and choose (a small table and one clear pick). Skill folders from Claude and other assistants (a folder with a SKILL.md) can be added as they are. Nothing in a skill is ever run; Local AI only reads it"
+      ]
+    },
     {
       "version": "5.131",
       "date": "2026-12-22",

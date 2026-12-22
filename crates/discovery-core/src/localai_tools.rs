@@ -38,7 +38,7 @@ pub struct Outcome {
 }
 
 /// The tool groups, as the Tools sheet lists them: (key, name, what it does).
-pub const GROUPS: [(&str, &str, &str); 15] = [
+pub const GROUPS: [(&str, &str, &str); 16] = [
     ("library", "Offline library", "Wikipedia, iFixit and your other Kiwix books"),
     ("files", "Your folders", "The folders shared in Ground Control \u{203a} AI helpers"),
     ("save", "Save as a file", "Hands you a document, spreadsheet or page"),
@@ -53,6 +53,7 @@ pub const GROUPS: [(&str, &str, &str); 15] = [
     ("later", "Overnight jobs", "Long jobs done while the computer is idle at night"),
     ("today", "Mail, calendar and Today", "Your Today list, calendar and mail, read-only; replies wait for your Send"),
     ("act", "Doing things", "Changes it makes for you, laid out as a plan first and done after your one OK"),
+    ("skills", "Skills", "Your own ways of doing certain jobs, from Settings \u{203a} Skills"),
     ("extra", "Tools you added", "From Settings \u{203a} Tools"),
 ];
 
@@ -79,7 +80,7 @@ fn obj(props: Value, required: &[&str]) -> Value {
 }
 
 /// Tool groups that are always offered: small, and wanted in almost any chat.
-pub const CORE: [&str; 4] = ["calc", "save", "memory", "act"];
+pub const CORE: [&str; 5] = ["calc", "save", "memory", "act", "skills"];
 
 /// Which other groups a message probably needs, from its words alone (no
 /// model call, so it costs nothing). Anything missed is one `more_tools`
@@ -168,6 +169,7 @@ fn group_words(g: &str) -> &'static str {
         "weather" => "the weather forecast",
         "later" => "do a long job overnight",
         "act" => "change things for the person, after their OK",
+        "skills" => "the person's own ways of doing certain jobs",
         "today" => "the person's Today list, calendar and email",
         _ => "more",
     }
@@ -202,8 +204,16 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
             can.push("send_email (to, subject, text)");
         }
         can.push("add_todo (text: a to-do for their Today list)");
+        can.push("save_skill (path: a short-name-with-hyphens, subject: when to use it, in a sentence, text: the steps, as a numbered Markdown list; for when the person asks you to remember how to do a kind of job)");
         let where_ = if ai.files && !ai.editable().is_empty() { format!(" Files can only be changed in: {}.", ai.editable().join(", ")) } else { String::new() };
         add("propose_plan", "act", &format!("Whenever the person asks you to change something for them, don't do it yourself: call this once with every step. They see the plan in plain words and press Do it once, which carries out all of it (or Not now). After calling it, stop and tell them in a sentence that the plan is waiting for their OK. Steps it can do: {}.{where_} Use full paths.", can.join("; ")), obj(json!({ "summary": s("What the plan does, in one short sentence"), "steps": { "type": "array", "items": obj(json!({ "action": { "type": "string", "enum": crate::localai_actions::ACTIONS }, "path": s("The file or folder"), "to": s("For move: the new path. For send_email: the address"), "subject": s("For send_email"), "text": s("A file's whole contents, an email's text, or the to-do") }), &["action"]) } }), &["summary", "steps"]));
+    }
+    {
+        let ks = crate::localai_skills::on(ctx.home, p);
+        if !ks.is_empty() {
+            let names: Vec<&str> = ks.iter().map(|k| k.name.as_str()).collect();
+            add("use_skill", "skills", "Load one of the person's skills (listed in your instructions) when a request matches it, then follow its steps. With file, read one of the files the skill lists.", obj(json!({ "name": { "type": "string", "enum": names }, "file": s("Optional: one of the skill's files") }), &["name"]));
+        }
     }
     add("save_file", "save", "Give the person a file (document, spreadsheet, page, list, code) whenever they ask for one, or to change a file made earlier (save it again, whole, under a new name like name-v2.html). The file exists only if you call this: never say you saved or made a file without calling it. For .docx/.odt/.pdf write simple HTML; .csv plain rows; else the file's own text. For an app, game, calculator, tracker or other small tool the person can use: one self-contained .html file with its CSS and JavaScript inside and nothing from the internet, a clear name like tip-calculator.html, and anything it should remember kept in localStorage; it runs from the chat and can be added to the app menu.", obj(json!({ "name": s("Name with extension"), "content": s("Whole content") }), &["name", "content"]));
     add("calculate", "calc", "Exact arithmetic; use instead of mental maths. + - * / ^ %, brackets, sqrt, sin, cos, ln, log, round, min, max, pi. Write numbers without thousands commas inside min(...) and max(...): a comma there separates the numbers.", obj(json!({ "expression": s("e.g. (12.5*4)/3") }), &["expression"]));
@@ -261,7 +271,7 @@ fn library_all_off(p: &localai::Prefs) -> bool {
 }
 
 /// Tool groups a person can switch off, in the order shown: (group, name, what it does).
-pub const SWITCHES: [(&str, &str, &str); 10] = [
+pub const SWITCHES: [(&str, &str, &str); 11] = [
     ("search", "Web search", "Looks things up and reads web pages"),
     ("library", "Offline library", "Wikipedia and your other Kiwix books"),
     ("files", "Your folders", "Reads, and where allowed edits, the folders you share"),
@@ -272,6 +282,7 @@ pub const SWITCHES: [(&str, &str, &str); 10] = [
     ("time", "Timers", "Timers and a stopwatch"),
     ("later", "Overnight jobs", "Long jobs done at night"),
     ("today", "Mail and calendar", "Your Today list, calendar and mail; replies wait for your Send"),
+    ("skills", "Skills", "Your own ways of doing certain jobs"),
 ];
 
 /// Is there a way to run code sealed off from everything?
@@ -366,6 +377,14 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "run_python" => match run_python_with(args.get("code").and_then(|v| v.as_str()).unwrap_or(""), ctx.prefs.code_seconds, ctx.prefs.code_net) {
             Ok(v) => Outcome { result: v, words: "Ran a little Python".into(), file: None },
             Err(e) => err(&e, "Couldn't run the code"),
+        },
+        "use_skill" => match crate::localai_skills::on(ctx.home, ctx.prefs).into_iter().find(|k| k.name == crate::localai_skills::tidy_name(&a("name"))) {
+            None => err(&format!("There is no skill called {} that's switched on.", a("name")), "Looked for a skill that isn't there"),
+            Some(k) if !a("file").is_empty() => match crate::localai_skills::read_file(&k, &a("file")) {
+                Ok(t) => Outcome { result: json!({ "skill": k.name, "file": a("file"), "text": t }), words: format!("Read {} from the skill {}", a("file"), crate::localai_skills::title(&k.name)), file: None },
+                Err(e) => err(&e, "Couldn't read the skill's file"),
+            },
+            Some(k) => Outcome { result: crate::localai_skills::instructions(&k), words: format!("Used the skill \u{201c}{}\u{201d}", crate::localai_skills::title(&k.name)), file: None },
         },
         "remember" if ctx.private => err("This is a private chat, so nothing is remembered.", "Didn't remember (private chat)"),
         "remember" => {
@@ -552,6 +571,7 @@ pub fn group_of(name: &str) -> Option<&'static str> {
         "look_up_offline" | "read_offline_page" => "library",
         "search_my_files" | "shared_folders" | "list_folder" | "search_files" | "read_file" => "files",
         "write_file" | "propose_plan" => "act",
+        "use_skill" => "skills",
         "save_file" => "save",
         "calculate" | "dates" => "calc",
         "remember" => "memory",

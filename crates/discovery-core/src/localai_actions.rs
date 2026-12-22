@@ -1,6 +1,6 @@
 //! Doing things for you, plan first (build 5.131): when Local AI is asked to
 //! change something (write or tidy files in the folders you let it change,
-//! send an email, add to your Today list), it doesn't do it straight away.
+//! send an email, add to your Today list, save a skill), it doesn't do it straight away.
 //! It lays the steps out in plain words, and one press of Do it carries out
 //! the whole plan. Not now leaves everything as it was.
 //!
@@ -37,7 +37,7 @@ pub struct Plan {
     pub made: i64,
 }
 
-pub const ACTIONS: [&str; 5] = ["write_file", "make_folder", "move", "send_email", "add_todo"];
+pub const ACTIONS: [&str; 6] = ["write_file", "make_folder", "move", "send_email", "add_todo", "save_skill"];
 
 fn short(p: &str) -> String {
     let p = p.trim_end_matches('/');
@@ -61,6 +61,7 @@ pub fn words(s: &Step) -> String {
         }
         "send_email" => format!("Send an email to {}: \u{201c}{}\u{201d}", crate::localai_today::name_of(&s.to), s.subject),
         "add_todo" => format!("Add to Today: {}", s.text),
+        "save_skill" => format!("Save the skill \u{201c}{}\u{201d}: {}", crate::localai_skills::title(&crate::localai_skills::tidy_name(&s.path)), s.subject),
         other => format!("{other} (not something Local AI can do)"),
     }
 }
@@ -92,6 +93,11 @@ pub fn from_args(args: &Value) -> Result<Plan, String> {
             "send_email" => {
                 need(&s.to, "an address in to")?;
                 need(&s.text, "the email's text")?;
+            }
+            "save_skill" => {
+                need(&s.path, "a short name in path")?;
+                need(&s.subject, "when to use it, in subject")?;
+                need(&s.text, "the steps, in text")?;
             }
             _ => need(&s.text, "the to-do")?,
         }
@@ -161,6 +167,7 @@ pub fn carry_out(home: &Path, chat: &str) -> Vec<(String, bool, String)> {
                 crate::localai_today::send(&acc, &crate::localai_today::Draft { to: s.to.clone(), subject, body: s.text.clone(), ..Default::default() })
             }
             "add_todo" => crate::localai_today::add_todo(home, &s.text).map(|_| ()).map_err(|e| e.to_string()),
+            "save_skill" => crate::localai_skills::save(home, &s.path, &s.subject, &s.text).map(|_| ()),
             _ => Err("not something Local AI can do".into()),
         };
         match r {
@@ -207,18 +214,20 @@ mod tests {
             { "action": "move", "path": d("old.txt"), "to": d("2026/old.txt") },
             { "action": "write_file", "path": d("2026/notes.md"), "content": "# Notes" },
             { "action": "move", "path": "/etc/hostname", "to": d("h") },
-            { "action": "add_todo", "text": "Look at the 2026 folder" }
+            { "action": "add_todo", "text": "Look at the 2026 folder" },
+            { "action": "save_skill", "path": "Tidy Year", "subject": "When asked to tidy a year's files.", "text": "1. Make a folder for the year." }
         ] })).unwrap();
         assert_eq!(words(&p.steps[0]), "Make the folder Documents/2026");
         assert_eq!(words(&p.steps[1]), "Move Documents/old.txt to 2026/old.txt");
         propose(&h, "c1", &p).unwrap();
-        assert_eq!(pending(&h, "c1").unwrap().steps.len(), 5);
+        assert_eq!(pending(&h, "c1").unwrap().steps.len(), 6);
         let r = carry_out(&h, "c1");
         assert!(pending(&h, "c1").is_none());
-        assert_eq!(r.iter().map(|x| x.1).collect::<Vec<_>>(), vec![true, true, true, false, true], "{r:?}");
+        assert_eq!(r.iter().map(|x| x.1).collect::<Vec<_>>(), vec![true, true, true, false, true, true], "{r:?}");
+        assert_eq!(crate::localai_skills::find(&h, "tidy-year").unwrap().body, "1. Make a folder for the year.");
         assert_eq!(fs::read_to_string(docs.join("2026/old.txt")).unwrap(), "hi");
         assert_eq!(fs::read_to_string(docs.join("2026/notes.md")).unwrap(), "# Notes");
-        assert!(report(&r).starts_with("Done 4 of 5 steps."));
+        assert!(report(&r).starts_with("Done 5 of 6 steps."));
         assert_eq!(crate::localai_today::load(&h).waiting(), 1);
         let _ = fs::remove_dir_all(&h);
     }

@@ -13,6 +13,7 @@ use discovery_core::localai_extras as extras;
 use discovery_core::localai_online as online;
 use discovery_core::localai_today as td;
 use discovery_core::localai_actions as act;
+use discovery_core::localai_skills as sk;
 use discovery_core::localai_voice::{self as voice, Heard};
 use iced::widget::{button, column, container, image, markdown, mouse_area, opaque, pick_list, row, scrollable, slider, stack, text, text_editor, text_input, toggler, Canvas, Column, Row, Space};
 use iced::{border, keyboard, window, Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Size, Subscription, Task, Theme};
@@ -38,6 +39,7 @@ pub enum Tab {
     General,
     Models,
     Tools,
+    Skills,
     Checkins,
     Voice,
     Pictures,
@@ -45,10 +47,11 @@ pub enum Tab {
     Data,
 }
 
-const TABS: [(Tab, &str, Icon); 8] = [
+const TABS: [(Tab, &str, Icon); 9] = [
     (Tab::General, "General", Icon::Settings),
     (Tab::Models, "Models", Icon::Box),
     (Tab::Tools, "Tools", Icon::Sliders),
+    (Tab::Skills, "Skills", Icon::Edit),
     (Tab::Checkins, "Check-ins", Icon::Clock),
     (Tab::Voice, "Voice", Icon::Mic),
     (Tab::Pictures, "Pictures", Icon::Image),
@@ -87,6 +90,7 @@ fn tool_icon(k: &str) -> Icon {
         "weather" => Icon::Sun,
         "memory" => Icon::Ai,
         "time" => Icon::Clock,
+        "skills" => Icon::Edit,
         _ => Icon::Updates,
     }
 }
@@ -442,6 +446,18 @@ pub enum Msg {
     CalAdd,
     CalRemove(usize),
     PrefCheckins(bool),
+    SkillOn(String, bool),
+    SkillNew,
+    SkillEdit(String),
+    SkillName(String),
+    SkillWhen(String),
+    SkillSteps(text_editor::Action),
+    SkillSave,
+    SkillCancel,
+    SkillRemove(String),
+    SkillAdd,
+    SkillPicked(Option<PathBuf>),
+    SkillFolder,
     PlaceText(String),
     PlaceFind,
     PlaceFound(Option<extras::Place>),
@@ -508,6 +524,16 @@ pub enum Msg {
 pub enum PullEvent {
     Progress(u64, u64),
     Done(Option<String>),
+}
+
+/// Settings › Skills: the skill being written or changed.
+struct SkillForm {
+    /// The name it had (a change), or None (a new one).
+    was: Option<String>,
+    name: String,
+    when: String,
+    steps: text_editor::Content,
+    error: Option<String>,
 }
 
 /// Settings › Check-ins: the mail account being connected.
@@ -592,6 +618,8 @@ pub struct App {
     notice: Option<String>,
     proj_name: String,
     proj_text: text_editor::Content,
+    skill_form: Option<SkillForm>,
+    skill_note: Option<String>,
     tool_url: String,
     tool_name: String,
     mcp: McpForm,
@@ -718,6 +746,8 @@ impl App {
             notice: None,
             proj_name: String::new(),
             proj_text: text_editor::Content::new(),
+            skill_form: None,
+            skill_note: None,
             tool_url: String::new(),
             tool_name: String::new(),
             mcp: McpForm::default(),
@@ -845,6 +875,7 @@ impl App {
                         "settings-tools" | "settings-later" => Tab::Tools,
                         "settings-models" => Tab::Models,
                         "settings-checkins" => Tab::Checkins,
+                        "settings-skills" => Tab::Skills,
                         "settings-data" => Tab::Data,
                         _ => Tab::General,
                     };
@@ -2544,6 +2575,70 @@ impl App {
                 let _ = if acc.set_up() { td::save_account(&self.home, &acc) } else { td::forget_mail(&self.home) };
                 self.account = td::account(&self.home);
             }
+            Msg::SkillOn(name, on) => {
+                let mut next = self.prefs.clone();
+                next.skills_off.retain(|x| x != &name);
+                if !on {
+                    next.skills_off.push(name);
+                }
+                self.commit_prefs(next);
+            }
+            Msg::SkillNew => {
+                self.skill_note = None;
+                self.skill_form = Some(SkillForm { was: None, name: String::new(), when: String::new(), steps: text_editor::Content::new(), error: None });
+            }
+            Msg::SkillEdit(name) => {
+                self.skill_note = None;
+                if let Some(k) = sk::find(&self.home, &name) {
+                    self.skill_form = Some(SkillForm { was: Some(k.name.clone()), name: sk::title(&k.name), when: k.description.clone(), steps: text_editor::Content::with_text(&k.body), error: None });
+                }
+            }
+            Msg::SkillName(v) => if let Some(f) = self.skill_form.as_mut() { f.name = v },
+            Msg::SkillWhen(v) => if let Some(f) = self.skill_form.as_mut() { f.when = v },
+            Msg::SkillSteps(a) => if let Some(f) = self.skill_form.as_mut() { f.steps.perform(a) },
+            Msg::SkillCancel => self.skill_form = None,
+            Msg::SkillSave => {
+                if let Some(f) = self.skill_form.as_mut() {
+                    let new_name = sk::tidy_name(&f.name);
+                    // A new skill must not quietly replace one that's there.
+                    let clash = f.was.as_deref() != Some(new_name.as_str()) && sk::own_dir(&self.home).join(&new_name).exists();
+                    if clash {
+                        f.error = Some(format!("You already have a skill called {}.", sk::title(&new_name)));
+                        return Task::none();
+                    }
+                    match sk::save(&self.home, &f.name, &f.when, &f.steps.text()) {
+                        Ok(k) => {
+                            // Renamed: the old folder goes (their copy only; a built-in one stays).
+                            if let Some(old) = f.was.clone().filter(|o| *o != k.name) {
+                                let _ = sk::remove(&self.home, &old);
+                            }
+                            self.skill_note = Some(format!("Saved \u{201c}{}\u{201d}. Chats use it from now on.", sk::title(&k.name)));
+                            self.skill_form = None;
+                        }
+                        Err(e) => f.error = Some(e),
+                    }
+                }
+            }
+            Msg::SkillRemove(name) => {
+                self.skill_note = Some(match sk::remove(&self.home, &name) {
+                    Ok(()) if sk::has_original(&name) => format!("Your changes to \u{201c}{}\u{201d} were removed; the one that came with DiscoveryOS is back.", sk::title(&name)),
+                    Ok(()) => format!("Removed \u{201c}{}\u{201d}.", sk::title(&name)),
+                    Err(e) => e,
+                });
+            }
+            Msg::SkillAdd => return Task::perform(pick_skill_folder(), Msg::SkillPicked),
+            Msg::SkillPicked(None) => {}
+            Msg::SkillPicked(Some(dir)) => {
+                self.skill_note = Some(match sk::add_folder(&self.home, &dir) {
+                    Ok(k) => format!("Added \u{201c}{}\u{201d}.", sk::title(&k.name)),
+                    Err(e) => e,
+                });
+            }
+            Msg::SkillFolder => {
+                let d = sk::own_dir(&self.home);
+                let _ = std::fs::create_dir_all(&d);
+                open(&d.display().to_string());
+            }
             Msg::PrefCheckins(on) => {
                 let mut next = self.prefs.clone();
                 next.checkins = on && self.account.set_up();
@@ -2592,6 +2687,8 @@ impl App {
                 self.tab = t;
                 self.tool_page = None;
                 self.notice = None;
+                self.skill_form = None;
+                self.skill_note = None;
                 if t == Tab::Tools {
                     self.folders = discovery_core::ai::Settings::for_user(&self.home);
                     return Task::perform(async { std::thread::spawn(discovery_core::library::books).join().unwrap_or_default() }, Msg::BooksLoaded);
@@ -4037,6 +4134,58 @@ impl App {
     }
 
     /// Settings › Check-ins: mail, calendars and the every-three-hours check.
+    /// Settings › Skills (5.132).
+    fn skills_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(14);
+        if let Some(f) = &self.skill_form {
+            let field = |label: &str, hint: &str, v: &str, m: fn(String) -> Msg| -> Element<'_, Msg> {
+                column![text(label.to_string()).size(14), text_input(hint, v).on_input(m).padding(10).size(15)].spacing(6).into()
+            };
+            let mut form = Column::new().spacing(14);
+            form = form.push(style::kicker(if f.was.is_some() { "Change the skill" } else { "A new skill" }, false));
+            form = form.push(field("Name", "For example: Plain letter", &f.name, Msg::SkillName));
+            form = form.push(field("When to use it", "For example: When I share a letter from the bank or the council", &f.when, Msg::SkillWhen));
+            form = form.push(column![
+                text("The steps").size(14),
+                container(text_editor(&f.steps).on_action(Msg::SkillSteps).placeholder("1. Say who it's from in one sentence.\n2. List what I need to do, with dates.\n3. Explain the hard words.").height(220).padding(10).size(15)).style(|_: &Theme| container::Style { border: Border { color: DIVIDER, width: 1.0, radius: 8.0.into() }, ..Default::default() }),
+            ].spacing(6));
+            if let Some(e) = &f.error {
+                form = form.push(text(e.clone()).size(13.5).color(AMBER));
+            }
+            form = form.push(row![Space::with_width(Length::Fill), button(text("Cancel").size(14)).padding([8, 14]).style(style::plain).on_press(Msg::SkillCancel), button(text("Save").size(14)).padding([8, 16]).style(style::primary).on_press(Msg::SkillSave)].spacing(8).align_y(Alignment::Center));
+            c = c.push(card(vec![form.padding([12, 0]).into()]));
+            return c.into();
+        }
+        c = c.push(sub("A skill is your own way of doing a kind of job, like how you want a letter explained or what goes in your weekly review. When a request fits one, Local AI follows its steps. You can also say \u{201c}save this as a skill\u{201d} in a chat."));
+        if let Some(n) = &self.skill_note {
+            c = c.push(text(n.clone()).size(13.5).color(soft()));
+        }
+        let skills = sk::all(&self.home);
+        let mut rows: Vec<Element<Msg>> = Vec::new();
+        if skills.is_empty() {
+            rows.push(srow("No skills yet", "Make one below, or add a skill folder you got from somewhere else.", None));
+        }
+        for k in &skills {
+            let on = !self.prefs.skills_off.contains(&k.name);
+            let name = k.name.clone();
+            let mut btns = Row::new().spacing(4).align_y(Alignment::Center);
+            btns = btns.push(icon_btn(Icon::Edit, Msg::SkillEdit(k.name.clone()), false));
+            if !k.builtin {
+                btns = btns.push(icon_btn(Icon::Trash, Msg::SkillRemove(k.name.clone()), false));
+            }
+            btns = btns.push(toggler(on).on_toggle(move |v| Msg::SkillOn(name.clone(), v)).style(style::switch));
+            let who = if k.builtin { "Came with DiscoveryOS. " } else { "" };
+            rows.push(srow(&sk::title(&k.name), &format!("{who}{}", k.description), Some(btns.into())));
+        }
+        c = c.push(card(rows));
+        c = c.push(row![small_btn("New skill", Msg::SkillNew), small_btn("Add a skill folder\u{2026}", Msg::SkillAdd), button(text("Open the skills folder").size(13).color(MUTED)).padding([6, 8]).style(bare).on_press(Msg::SkillFolder)].spacing(8).align_y(Alignment::Center).wrap());
+        if !self.prefs.tool_on("skills") {
+            c = c.push(text("Skills are switched off in Settings \u{203a} Tools, so chats don't use them.").size(13).color(AMBER));
+        }
+        c = c.push(sub("Skill folders from Claude and other assistants work too: a folder with a SKILL.md. Nothing in a skill is ever run; Local AI only reads it."));
+        c.into()
+    }
+
     fn checkins_part(&self) -> Element<'_, Msg> {
         let mut c = Column::new().spacing(16);
         let a = &self.account;
@@ -4246,6 +4395,7 @@ impl App {
             },
             Tab::Models => c = c.push(self.models_part()),
             Tab::Checkins => c = c.push(self.checkins_part()),
+            Tab::Skills => c = c.push(self.skills_part()),
             Tab::Data => {
                 let keep = |d: u32, l: &'static str| -> Element<'_, Msg> { button(text(l).font(style::pick_font(self.prefs.keep_days == d)).size(13.5)).padding([6, 10]).style(style::pick(self.prefs.keep_days == d)).on_press(Msg::PrefKeep(d)).into() };
                 c = c.push(card(vec![
@@ -4633,6 +4783,10 @@ impl App {
                     srow("Let code use the internet", "Off keeps every program sealed off from the web as well as from your files", Some(toggler(p.code_net).on_toggle(Msg::CodeNet).style(style::switch).into())),
                 ]));
                 c = c.push(sub(if discovery_core::localai_tools::sandbox_ready() { "Programs run in a sealed box: they can't see your files or change anything on the computer." } else { "Running code needs bubblewrap and Python, which aren't on this computer yet." }));
+            }
+            "skills" => {
+                let n = discovery_core::localai_skills::all(&self.home).len();
+                c = c.push(card(vec![srow(&format!("{n} skill{}", if n == 1 { "" } else { "s" }), "Make, change and switch off skills", Some(small_btn("Open Skills", Msg::SettingsTab(Tab::Skills)).into()))]));
             }
             "pictures" => {
                 let now = if addons::ready(&self.home, "pictures") { addons::picture_model(&self.home).name } else { "None yet".into() };
@@ -5134,6 +5288,10 @@ fn show_in_folder(p: &str) {
             open(&d.display().to_string());
         }
     }
+}
+
+async fn pick_skill_folder() -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new().set_title("A skill folder (with a SKILL.md)").set_directory(home()).pick_folder().await.map(|f| f.path().to_path_buf())
 }
 
 async fn pick_folder() -> Option<PathBuf> {
