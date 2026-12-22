@@ -19,6 +19,10 @@ jobs:
       - name: Tools the tests use
         run: sudo apt-get update -q && sudo apt-get install -y -q shellcheck btrfs-progs python3-cryptography squashfs-tools attr
       - uses: Swatinem/rust-cache@v2
+      # A browser won't start as root in another user's home, so before sudo.
+      - name: Pages in a real browser
+        env: { DISCOVERY_PAGE_BROWSER: firefox }
+        run: cargo test --locked -p discovery-core --lib -- localai_page localai_make localai_apk
       - name: Every test that does not need a real Arch system
         # Two tests make scratch Btrfs disks, so the suite runs as root.
         run: sudo -E env "PATH=$PATH" bash tests/run-all.sh

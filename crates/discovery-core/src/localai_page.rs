@@ -59,6 +59,12 @@ fn home() -> Option<PathBuf> {
 }
 
 fn browser() -> Option<App> {
+    // Browsers refuse to start as root in someone else's home.
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid only reads who this is.
+    if unsafe { libc::geteuid() } == 0 && home().and_then(|h| fs::metadata(h).ok()).is_some_and(|m| m.uid() != 0) {
+        return None;
+    }
     if let Some(p) = std::env::var_os("DISCOVERY_PAGE_BROWSER") {
         return Some(App::Program(p.to_string_lossy().into_owned())).filter(|_| !p.is_empty());
     }
