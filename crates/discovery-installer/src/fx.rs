@@ -269,11 +269,6 @@ pub fn backdrop<'a, M: 'a>() -> Element<'a, M> {
     Element::new(Backdrop { sky: &style::SKY })
 }
 
-/// The darker fade for the screen with the art (`art::on_art`).
-pub fn backdrop_art<'a, M: 'a>() -> Element<'a, M> {
-    Element::new(Backdrop { sky: &style::SKY_ART })
-}
-
 impl<M> Widget<M, iced::Theme, iced::Renderer> for Backdrop {
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fill)
@@ -444,7 +439,10 @@ fn edges(f: &mut Frame, size: Size, radius: f32) {
 /// Under a raised surface: its upper light, then the contact shadow.
 fn raised_light(r: &mut iced::Renderer, b: Rectangle, radius: f32) {
     if b.width > 4.0 && b.height > 4.0 {
-        shadow_only(r, b, radius, Shadow { color: style::ice(0.095), offset: Vector::new(-5.0, -6.0), blur_radius: 16.0 });
+        // Over a picture the upper light reads as a grey smudge.
+        if !style::on_scene() {
+            shadow_only(r, b, radius, Shadow { color: style::ice(0.095), offset: Vector::new(-5.0, -6.0), blur_radius: 16.0 });
+        }
         shadow_only(r, b, radius, Shadow { color: style::shade(0.38), offset: Vector::new(2.0, 4.0), blur_radius: 6.0 });
     }
 }
@@ -796,6 +794,8 @@ pub struct Rise<'a, M> {
     key: u64,
     spacing: f32,
     children: Vec<Element<'a, M>>,
+    /// The blocks from here on rest at the bottom of this height.
+    low: Option<(usize, f32)>,
 }
 
 const RISE: f32 = 0.9;
@@ -810,7 +810,7 @@ struct RiseState {
 
 impl<'a, M: 'a> Rise<'a, M> {
     pub fn new(key: u64) -> Self {
-        Rise { key, spacing: 0.0, children: Vec::new() }
+        Rise { key, spacing: 0.0, children: Vec::new(), low: None }
     }
     pub fn spacing(mut self, s: impl Into<iced::Pixels>) -> Self {
         self.spacing = s.into().0;
@@ -819,6 +819,12 @@ impl<'a, M: 'a> Rise<'a, M> {
     #[allow(clippy::should_implement_trait)]
     pub fn push(mut self, e: impl Into<Element<'a, M>>) -> Self {
         self.children.push(e.into());
+        self
+    }
+    /// Blocks pushed after this rest at the bottom of a page `height` tall
+    /// (a longer page just runs on).
+    pub fn rest_at_the_bottom(mut self, height: f32) -> Self {
+        self.low = Some((self.children.len(), height));
         self
     }
     pub fn push_maybe(self, e: Option<impl Into<Element<'a, M>>>) -> Self {
@@ -852,7 +858,15 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Rise<'_, M> {
         Size::new(Length::Fill, Length::Shrink)
     }
     fn layout(&self, tree: &mut Tree, r: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
-        layout::flex::resolve(layout::flex::Axis::Vertical, r, limits, Length::Fill, Length::Shrink, iced::Padding::ZERO, self.spacing, iced::Alignment::Start, &self.children, &mut tree.children)
+        let node = layout::flex::resolve(layout::flex::Axis::Vertical, r, limits, Length::Fill, Length::Shrink, iced::Padding::ZERO, self.spacing, iced::Alignment::Start, &self.children, &mut tree.children);
+        match self.low {
+            Some((from, height)) if node.size().height < height => {
+                let down = Vector::new(0.0, height - node.size().height);
+                let blocks = node.children().iter().enumerate().map(|(i, b)| if i >= from { b.clone().translate(down) } else { b.clone() }).collect();
+                layout::Node::with_children(Size::new(node.size().width, height), blocks)
+            }
+            _ => node,
+        }
     }
     fn operate(&self, tree: &mut Tree, layout: Layout<'_>, r: &iced::Renderer, op: &mut dyn Operation) {
         op.container(None, layout.bounds(), &mut |op| {

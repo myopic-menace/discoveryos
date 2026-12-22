@@ -1,0 +1,87 @@
+<!doctype html>
+<!-- Draws Sunrise, the art behind Ground Control's Home (docs/DESIGN.md): the
+     sun coming up over the edge of a planet. The installer's Star Path uses
+     the same view at night and with the edge lit. Open it in a browser and save the
+     picture, or run tools/make-sunrise.py, which also makes the blurred copy
+     the frosted glass is worked out from. -->
+<title>Sunrise</title>
+<canvas id="c"></canvas>
+<script id="f" type="x-shader/x-fragment">
+precision highp float;
+uniform vec2 R;
+uniform float L; // 0: sunrise, 1: night, 2: the edge lit all along, without the sun
+float h(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+1.),f.x),f.y);}
+float fb(vec2 p){float a=.5,s=0.;for(int i=0;i<5;i++){s+=a*n(p);p=p*2.03+17.1;a*=.5;}return s;}
+vec3 lin(vec3 c){return pow(c,vec3(2.2));}
+const vec3 MI=vec3(.36,.90,.84),PE=vec3(.47,.56,1.),LI=vec3(.76,.50,.98);
+vec3 pal(float t){return t<.5?mix(lin(MI),lin(PE),smoothstep(0.,1.,t*2.)):mix(lin(PE),lin(LI),smoothstep(0.,1.,t*2.-1.));}
+float stars(vec2 p,float cell,float dens,float rmax,float sd){vec2 g=floor(p/cell);float s=0.;for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){vec2 c=g+vec2(i,j);float k=h(c+sd);if(k<dens){vec2 q=(c+.15+.7*vec2(h(c+sd+3.1),h(c+sd+7.7)))*cell;float m=h(c+sd+11.);float r=mix(.35,rmax,m*m*m);float d=length(p-q);s+=(1.-smoothstep(r-.35,r+.45,d))*mix(.25,1.,m)+.10*m*m*exp(-d*d/(r*r*9.));}}return s;}
+vec3 bgsky(vec2 p,vec2 Z){vec3 c=mix(lin(vec3(.012,.026,.082)),lin(vec3(.030,.050,.115)),smoothstep(0.,Z.y*.6,p.y));float ax=dot(p-vec2(Z.x*.62,Z.y*.24),normalize(vec2(-.35,1.)));float mw=exp(-pow(ax/(Z.y*.19),2.))*(.15+fb(p*.008+2.));c+=mix(pal(.4),pal(.9),clamp(p.x/Z.x,0.,1.))*mw*.034;c+=lin(vec3(.92,.95,1.))*((stars(p,27.,.40,1.1,4.)+stars(p,84.,.30,1.65,21.))*.75+stars(p,11.,.45,.5,50.)*mw*.45);return c;}
+void main(){
+// The large approved picture, 1440 by 900, with 116 more above it and 184
+// more below it, so it covers a window of any shape.
+vec2 Z=vec2(1440.,900.);
+vec2 p=vec2(gl_FragCoord.x,R.y-gl_FragCoord.y)*1440./R.x-vec2(0.,116.);
+vec3 c=bgsky(p,Z);
+float r=1500.;
+vec2 C=vec2(900.,384.+r);
+vec2 sun=vec2(1130.,0.);
+sun.y=C.y-sqrt(r*r-pow(sun.x-C.x,2.));
+ vec2 q=p-C;
+float d=length(q)-r;
+float an=clamp((p.x-200.)/(Z.x-200.),0.,1.);
+float sx=(p.x-sun.x)/330.;
+float gl=L>.5?0.:exp(-sx*sx);
+float gw=exp(-abs(sx)*.85);
+float lt=L<.5?.16+1.05*gw:L<1.5?.07:1.17;
+float cb=L<.5?.05+.22*gw:L<1.5?.025:.26;
+ if(d>0.){c+=mix(pal(an),vec3(1.),.35*gl)*(.95*exp(-d/2.0)+.34*exp(-d/11.)+.10*exp(-d/46.))*lt;
+}else{float dd=-d;
+vec3 S=vec3(q.x/300.,dd/85.,0.);
+float w1=fb(vec2(S.x*1.6,S.y*1.2)+3.);
+float cl=smoothstep(.45,.76,fb(vec2(S.x*2.4+w1*1.6,sqrt(dd)*.62+w1*1.3)));
+vec3 s=mix(lin(vec3(.05,.085,.19)),lin(vec3(.018,.032,.08)),smoothstep(0.,160.,dd));
+s+=mix(pal(an),vec3(.8,.85,1.),.35)*cl*cb*exp(-dd/120.);
+s+=pal(an)*(.62*exp(-dd/3.)+.20*exp(-dd/24.))*lt;
+ float ct=stars(vec2(q.x,dd*(2.4-min(dd,260.)*.004)),7.,.34*smoothstep(.50,.66,fb(vec2(q.x*.013,dd*.026)+30.)),.8,33.);
+s+=lin(vec3(1.,.90,.84))*ct*(1.-cl)*.6*smoothstep(22.,80.,dd)*exp(-dd/330.)*(1.-.8*gl);
+c=s;
+} vec2 u=p-sun;
+float ud=length(u);
+float vis=smoothstep(-3.,6.,d);
+float up=L>.5?0.:1.;
+c+=up*vec3(1.,.98,1.)*(exp(-ud*ud/34.)*1.4+.40*exp(-ud/9.))*mix(.25,1.,vis);
+c+=up*pal(.75)*.20*exp(-ud/52.)*mix(.4,1.,vis);
+c+=up*vec3(.9,.92,1.)*.30*exp(-abs(d)/1.6)*exp(-abs(u.x)/92.);
+
+c=1.-exp(-c*1.12);c=pow(max(c,0.),vec3(1./2.2));c+=(h(gl_FragCoord.xy*.731+.13)-.5)/255.;
+gl_FragColor=vec4(c,1.);
+}
+</script>
+<script>
+// Add #night or #path to the address for the installer's two pictures.
+const scene = Math.max(0, ['#sunrise', '#night', '#path'].indexOf(location.hash));
+const c = document.getElementById('c');
+[c.width, c.height] = scene ? [1440, 1200] : [2048, 1706];
+const l = c.getContext('webgl', { preserveDrawingBuffer: true });
+const shader = (kind, text) => {
+  const s = l.createShader(kind);
+  l.shaderSource(s, text);
+  l.compileShader(s);
+  if (!l.getShaderParameter(s, l.COMPILE_STATUS)) throw l.getShaderInfoLog(s);
+  return s;
+};
+const p = l.createProgram();
+l.attachShader(p, shader(l.VERTEX_SHADER, 'attribute vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }'));
+l.attachShader(p, shader(l.FRAGMENT_SHADER, document.getElementById('f').textContent));
+l.linkProgram(p);
+l.useProgram(p);
+l.bindBuffer(l.ARRAY_BUFFER, l.createBuffer());
+l.bufferData(l.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), l.STATIC_DRAW);
+l.enableVertexAttribArray(0);
+l.vertexAttribPointer(0, 2, l.FLOAT, false, 0, 0);
+l.uniform2f(l.getUniformLocation(p, 'R'), c.width, c.height);
+l.uniform1f(l.getUniformLocation(p, 'L'), scene);
+l.drawArrays(l.TRIANGLES, 0, 3);
+</script>
