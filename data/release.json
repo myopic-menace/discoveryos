@@ -1,6 +1,14 @@
 {
-  "version": "5.132",
+  "version": "5.133",
   "history": [
+    {
+      "version": "5.133",
+      "date": "2026-12-22",
+      "changes": [
+        "Local AI works with your Obsidian notes: share your vault in Settings › Tools › Obsidian notes (it lists the vaults Obsidian knows about), then ask things like “what did I write about the garden?”. It finds notes by title, alias, #tag or the words inside, reads them with the notes they link to and the notes that link back, and its answers link those notes so they open in Obsidian",
+        "It can also add to a note, or to today's daily note (in your vault's own daily-notes folder, name format and template), as a step in a plan that waits for your Do it. The earlier version of a note is kept, and a vault you share as read-only is never written to"
+      ]
+    },
     {
       "version": "5.132",
       "date": "2026-12-22",
