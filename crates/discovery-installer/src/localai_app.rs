@@ -450,6 +450,9 @@ pub enum Msg {
     ModelFilter(&'static str),
     // Made files
     DownloadFile(String),
+    /// Small apps (5.126): add a made page to the app menu, or take one away.
+    AddApp(String),
+    RemoveApp(String),
     FileSaved(String, Option<String>),
     ShowFile(String),
     // Picture models
@@ -2598,6 +2601,16 @@ impl App {
             }
             Msg::ModelFilter(k) => self.model_filter = k,
             // ------------------------------------------------ made files
+            Msg::AddApp(f) => {
+                match extras::add_app(&self.home, Path::new(&f)) {
+                    Ok(name) => self.notice = Some(format!("{name} is in your app menu now. Settings \u{203a} General lists your apps.")),
+                    Err(e) => self.notice = Some(e),
+                }
+            }
+            Msg::RemoveApp(name) => {
+                extras::remove_app(&self.home, &name);
+                self.notice = Some(format!("{name} was taken out of the app menu."));
+            }
             Msg::DownloadFile(f) => {
                 let src = PathBuf::from(&f);
                 let dir = downloads_dir(&self.home);
@@ -3334,7 +3347,7 @@ impl App {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let kind = match ext.as_str() {
-            "html" | "htm" => "Web page",
+            "html" | "htm" => "App or web page",
             "md" => "Markdown",
             "csv" => "Spreadsheet (CSV)",
             "xlsx" | "ods" => "Spreadsheet",
@@ -3359,7 +3372,15 @@ impl App {
             let badge = container(text(ext.to_uppercase().chars().take(4).collect::<String>()).size(11.5).font(BOLD).color(soft())).width(46).height(46).center_x(46).center_y(46).style(tile(alpha(soft(), 0.12), 10.0));
             col = col.push(row![badge, column![text(name).font(BOLD).size(15), text(format!("{kind} \u{00b7} {size}")).size(13).color(MUTED)].spacing(2)].spacing(12).align_y(Alignment::Center));
         }
-        col = col.push(row![open_btn, dl, save_as].spacing(6).align_y(Alignment::Center).wrap());
+        let mut buttons = row![open_btn, dl, save_as].spacing(6).align_y(Alignment::Center);
+        if ext == "html" || ext == "htm" {
+            buttons = buttons.push(if extras::is_app(&self.home, path) {
+                Element::from(row![ic(Icon::Check, 14.0, GREEN), text("In your apps").size(13).color(GREEN)].spacing(6).align_y(Alignment::Center))
+            } else {
+                button(text("Add to apps").size(14).color(TEXT2)).padding([8, 12]).style(bare).on_press(Msg::AddApp(f.to_string())).into()
+            });
+        }
+        col = col.push(buttons.wrap());
         if let Some(to) = saved {
             let place = Path::new(to).parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             col = col.push(row![ic(Icon::Check, 14.0, GREEN), text(format!("In {place}")).size(13).color(GREEN), button(text("Show in folder").size(13).color(soft())).padding([2, 4]).style(bare).on_press(Msg::ShowFile(to.clone()))].spacing(6).align_y(Alignment::Center));
@@ -3590,6 +3611,15 @@ impl App {
                 .spacing(6)
                 .padding([12, 0])
                 .into()]));
+                let apps = extras::apps(&self.home);
+                if !apps.is_empty() {
+                    let mut rows: Vec<Element<Msg>> = Vec::new();
+                    for (name, file) in apps {
+                        rows.push(srow(&name, "In the app menu \u{00b7} opens in your web browser", Some(row![small_btn("Open", Msg::OpenFile(file.display().to_string())), icon_btn(Icon::Trash, Msg::RemoveApp(name.clone()), false)].spacing(6).align_y(Alignment::Center).into())));
+                    }
+                    c = c.push(text("Your apps").size(15).color(TEXT2));
+                    c = c.push(card(rows));
+                }
                 c = c.push(card(vec![srow("Morning brief", "The day, the weather and what finished overnight, the first time you open Local AI each day. Your town is set in Tools \u{203a} Weather.", Some(toggler(self.prefs.morning_brief).on_toggle(Msg::PrefBrief).style(style::switch).into()))]));
                 let size = |z: f32, l: &'static str| -> Element<'_, Msg> { button(text(l).font(style::pick_font((self.prefs.text_scale - z).abs() < 0.05)).size(13.5)).padding([6, 10]).style(style::pick((self.prefs.text_scale - z).abs() < 0.05)).on_press(Msg::TextSize(z)).into() };
                 c = c.push(card(vec![srow("Text size", "Ctrl + and Ctrl \u{2212} change it too", Some(row![size(0.9, "Smaller"), size(1.0, "Normal"), size(1.2, "Bigger"), size(1.4, "Biggest")].spacing(4).wrap().into()))]));
