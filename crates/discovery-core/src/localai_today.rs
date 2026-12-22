@@ -854,15 +854,32 @@ pub fn start_of_today() -> i64 {
 /// An iCal time: (days, seconds into the day, zone, all day).
 fn ical_time(value: &str, params: &str) -> Option<(i64, i64, Zone, bool)> {
     let v = value.trim();
-    let date = v.get(0..8)?;
+    // Check ASCII digits before slicing at byte offsets. Invalid dates
+    // would otherwise roll into another month during date conversion.
+    let date = v.get(..8)?;
+    if !date.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let (y, m, d) = (date[0..4].parse().ok()?, date[4..6].parse().ok()?, date[6..8].parse().ok()?);
+    if !(1..=12).contains(&m) || !(1..=days_in_month(y, m)).contains(&d) {
+        return None;
+    }
     let days = days_from_civil(y, m, d);
-    if v.len() < 15 {
+    if v.len() == 8 {
         return Some((days, 0, Zone::Local, true));
     }
-    let t = v.get(9..15)?;
-    let secs = t[0..2].parse::<i64>().ok()? * 3600 + t[2..4].parse::<i64>().ok()? * 60 + t[4..6].parse::<i64>().ok()?;
-    let zone = if v.ends_with('Z') {
+    let time = v.get(8..)?.strip_prefix(['T', 't'])?;
+    let utc = time.strip_suffix(['Z', 'z']);
+    let t = utc.unwrap_or(time);
+    if t.len() != 6 || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (h, min, sec) = (t[..2].parse::<i64>().ok()?, t[2..4].parse::<i64>().ok()?, t[4..].parse::<i64>().ok()?);
+    if h > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+    let secs = h * 3600 + min * 60 + sec;
+    let zone = if utc.is_some() {
         Zone::Utc
     } else if let Some(z) = params.split(';').find_map(|p| p.strip_prefix("TZID=")) {
         Zone::Named(z.trim_matches('"').to_string())
@@ -900,10 +917,14 @@ fn rule(s: &str, clock: &mut Clock) -> Rule {
             "BYMONTH" => r.bymonth = v.split(',').filter_map(|x| x.parse().ok()).collect(),
             "BYDAY" => {
                 for d in v.split(',') {
-                    let (n, w) = d.split_at(d.len().saturating_sub(2));
+                    let Some((n, w)) = d.split_at_checked(d.len().saturating_sub(2)) else { continue };
                     let wd = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"].iter().position(|x| *x == w);
                     if let Some(wd) = wd {
-                        r.byday.push((n.parse().unwrap_or(0), wd as u32));
+                        let ordinal = if n.is_empty() { 0 } else {
+                            let Ok(value @ (-53..=-1 | 1..=53)) = n.parse::<i32>() else { continue };
+                            value
+                        };
+                        r.byday.push((ordinal, wd as u32));
                     }
                 }
             }
@@ -1559,6 +1580,23 @@ mod tests {
         let m = parse_mail(html);
         assert!(m.bulk);
         assert_eq!(m.text, "It\u{2019}s here");
+    }
+
+    #[test]
+    fn a_bad_calendar_date_does_not_move_or_hide_other_events() {
+        let from = days_from_civil(2026, 3, 1) * 86400;
+        let feed = "BEGIN:VEVENT\nDTSTART:20260229T120000Z\nSUMMARY:Impossible\nEND:VEVENT\n\
+                    BEGIN:VEVENT\nDTSTART:20260301T103000Z\nSUMMARY:Lunch\nEND:VEVENT";
+        let events = events_in(feed, from, from + 86400);
+        assert_eq!(events.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["Lunch"]);
+        for invalid in ["20260015", "20261301", "20260300", "20260301T10", "20260301T246000Z", "20260301T125961Z", "2026年3月1日"] {
+            assert!(ical_time(invalid, "").is_none(), "{invalid}");
+        }
+        // Invalid weekday prefixes should not turn into "every Monday".
+        let repeat = "BEGIN:VEVENT\nDTSTART:20260301T100000Z\nRRULE:FREQ=MONTHLY;BYDAY=1SU,badMO,0TU,54WE\nEND:VEVENT";
+        assert_eq!(events_in(repeat, from, from + 31 * 86400).len(), 1);
+        assert!(ical_time("20280229", "").unwrap().3);
+        assert_eq!(ical_time("20260301t100000z", ""), ical_time("20260301T100000Z", ""));
     }
 
     #[test]
