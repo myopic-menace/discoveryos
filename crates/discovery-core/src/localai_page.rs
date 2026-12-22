@@ -40,6 +40,8 @@ pub struct Look {
 pub enum Size {
     /// A page to use: checked at a phone's size too, with every button pressed.
     Screen,
+    /// The same, made for a phone only.
+    Phone,
     /// A drawing of a set width, such as an infographic.
     Sheet(u32),
 }
@@ -369,8 +371,8 @@ pub fn look(html: &str, size: Size) -> Result<Look, String> {
             s.view(w, 600, 0.7)?;
             l.small = s.shot(true).unwrap_or_default();
         }
-        Size::Screen => {
-            s.view(1200, 800, 0.7)?;
+        Size::Screen | Size::Phone => {
+            if size == Size::Phone { s.view(412, 860, 1.0)? } else { s.view(1200, 800, 0.7)? }
             s.open()?;
             l.problems = s.list(READ)?;
             l.small = s.shot(false).unwrap_or_default();
@@ -388,6 +390,14 @@ pub fn look(html: &str, size: Size) -> Result<Look, String> {
     let errs: Vec<String> = s.errors.iter().take(5).map(|e| format!("Script error: {e}")).collect();
     l.problems.splice(0..0, errs);
     Ok(l)
+}
+
+/// A square of a page, for an icon (a PNG twice as many dots across).
+pub fn icon(html: &str, width: u32) -> Result<Vec<u8>, String> {
+    let mut s = Session::start(html)?;
+    s.view(width, width, 2.0)?;
+    s.open()?;
+    s.shot(false)
 }
 
 /// The page as a PDF. `whole`: one page as big as the page itself (an

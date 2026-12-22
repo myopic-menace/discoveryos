@@ -2047,7 +2047,7 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     if name == "more_tools" {
         widen(wanted, args);
     }
-    if matches!(name, "save_file" | "edit_file") {
+    if matches!(name, "save_file" | "edit_file" | "page_to_android_app") {
         emit(Event::Status("Making the file and looking it over\u{2026}".into()));
     }
     let o = if name == "open_web_page" && !ctx.trail.borrow().may_open(ctx.chat, args["url"].as_str().unwrap_or("").trim()) {
@@ -2254,7 +2254,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             }
             return Ok(());
         }
-        if calls.iter().any(|c| c["function"]["name"] == "save_file" || c["function"]["name"] == "edit_file") {
+        if calls.iter().any(|c| matches!(c["function"]["name"].as_str(), Some("save_file" | "edit_file" | "page_to_android_app"))) {
             made_file = true;
         }
         if asked_again(&mut asked, calls.iter().map(|c| (c["function"]["name"].as_str().unwrap_or(""), &c["function"]["arguments"]))) {

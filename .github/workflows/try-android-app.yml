@@ -1,0 +1,96 @@
+# Puts a page into the Android shell the way Local AI does, checks it with
+# Android's own tools, and opens it on emulated phones. Nothing is published.
+name: Try an Android app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+    paths:
+      - '.github/workflows/try-android-app.yml'
+      - 'crates/discovery-core/assets/android-shell.apk'
+      - 'crates/discovery-core/src/localai_apk.rs'
+
+permissions:
+  contents: read
+
+jobs:
+  make:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Make it twice, a minute apart
+        env: { DISCOVERY_PAGE_BROWSER: firefox }
+        run: |
+          set -euo pipefail
+          mkdir out && cp tools/android-shell/try.html out/shell-check.html
+          export DISCOVERY_APK_PAGE="$PWD/out/shell-check.html"
+          one() { cargo test --locked -p discovery-core --lib -- --ignored --exact localai_apk::tests::one_from_a_page; }
+          one && mv out/shell-check.apk out/first.apk
+          sleep 61
+          one && mv out/shell-check.apk out/second.apk
+      - name: Android's own checks
+        run: |
+          set -euo pipefail
+          t="$(ls -d "$ANDROID_HOME"/build-tools/* | grep -v rc | sort -V | tail -1)"
+          for a in out/first.apk out/second.apk; do
+            "$t/apksigner" verify --verbose --print-certs --min-sdk-version 26 "$a"
+            "$t/zipalign" -c -v 4 "$a" | tail -1
+            "$t/aapt2" dump badging "$a"
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: app, path: out/*.apk, retention-days: 3 }
+
+  phone:
+    needs: make
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 35]
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: app }
+      - name: Open it on an emulated phone
+        run: |
+          set -uo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+          bin="$ANDROID_HOME/cmdline-tools/latest/bin"; img="system-images;android-${{ matrix.api }};google_apis;x86_64"
+          yes | "$bin/sdkmanager" emulator platform-tools "$img" >/dev/null 2>&1
+          export ANDROID_AVD_HOME="$HOME/avd"; mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$bin/avdmanager" create avd -n p -k "$img" -d pixel_6 >/dev/null
+          "$ANDROID_HOME/emulator/emulator" -avd p -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >emu.txt 2>&1 &
+          adb="$ANDROID_HOME/platform-tools/adb"
+          timeout 400 "$adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          sleep 15
+          id=local.discovery.appshellcheck
+          "$adb" install first.apk
+          "$adb" shell pm grant $id android.permission.POST_NOTIFICATIONS || true
+          open() { "$adb" logcat -c; "$adb" shell monkey -p $id -c android.intent.category.LAUNCHER 1 >/dev/null; sleep "$1"; "$adb" logcat -d | grep -E 'CHECK |AndroidRuntime|FATAL' ; }
+          open 14 | tee one.txt
+          "$adb" exec-out screencap -p > open.png
+          "$adb" shell dumpsys notification --noredact | grep -E 'Tea is ready|Take the bag' | head -3 | tee ring.txt
+          "$adb" shell ls /sdcard/Download | tee saved.txt
+          "$adb" install -r second.apk
+          open 8 | tee two.txt
+          "$adb" shell input keyevent HOME; sleep 2; "$adb" shell input swipe 540 1900 540 500; sleep 3
+          "$adb" exec-out screencap -p > drawer.png
+          python3 -c 'import PIL' 2>/dev/null || pip install -q pillow
+          python3 - <<'P'
+          from PIL import Image
+          a=[Image.open(f).convert('RGB') for f in ('open.png','drawer.png')]
+          a=[i.resize((360,360*i.height//i.width)) for i in a]
+          s=Image.new('RGB',(730,a[0].height)); s.paste(a[0],(0,0)); s.paste(a[1],(370,0)); s.save('both.jpg',quality=70)
+          P
+          echo BEGIN-PICTURE; base64 -w 120 both.jpg; echo END-PICTURE
+          "$adb" emu kill || true
+          ok=0
+          grep -q 'opened=1' one.txt && grep -q 'phone=object' one.txt && grep -q 'internet=none' one.txt || { echo "didn't open right"; ok=1; }
+          grep -q 'Tea is ready' ring.txt || { echo "no reminder"; ok=1; }
+          grep -q 'shell-check' saved.txt || { echo "no saved file"; ok=1; }
+          grep -q 'opened=2' two.txt || { echo "the new version lost what was kept"; ok=1; }
+          exit $ok

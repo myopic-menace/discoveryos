@@ -9,6 +9,7 @@
 //! instead of writing the whole thing again.
 
 use crate::localai::{self, Chat};
+use crate::localai_apk as apk;
 use crate::localai_doc as doc;
 use crate::localai_page as page;
 use crate::localai_slides as slides;
@@ -40,6 +41,7 @@ pub enum Kind {
     Infographic,
     Slides,
     Document,
+    Android,
 }
 
 const PAGE: &str = "One self-contained .html file saved with save_file: all CSS and JavaScript inside, nothing from the internet (no CDN, web fonts or linked pictures; draw with inline SVG or CSS). Finish every feature: no placeholders, no buttons that do nothing. It must fit a 390-pixel phone and a wide screen, keep what the person enters in localStorage, work with the keyboard and be easy to read. Pick a look that suits the subject: two or three colors, one clear focus, generous space, system fonts. Avoid purple gradients, emoji as icons and rows of identical cards.";
@@ -50,7 +52,9 @@ const DOCUMENT: &str = "Save it with save_file as .docx (or .pdf), the content w
 pub fn asked_for(text: &str) -> Option<Kind> {
     let t = format!(" {} ", text.to_lowercase().replace(['.', ',', '?', '!', '\n', '"'], " "));
     let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
-    if has(&["infographic", "info graphic", " poster", " flyer", " flier", "one-pager", "one pager"]) {
+    if has(&["android", " apk", "app for my phone", "app on my phone", "phone app", "mobile app"]) {
+        Some(Kind::Android)
+    } else if has(&["infographic", "info graphic", " poster", " flyer", " flier", "one-pager", "one pager"]) {
         Some(Kind::Infographic)
     } else if has(&["slide", "powerpoint", "pptx", " deck", "presentation"]) && !has(&["html presentation", "presentation as html", ".html"]) {
         Some(Kind::Slides)
@@ -68,6 +72,7 @@ fn kind_of(file: &str) -> Option<Kind> {
         "html" | "htm" => Kind::Page,
         "png" => Kind::Infographic,
         "pptx" => Kind::Slides,
+        "apk" => Kind::Android,
         "docx" | "odt" | "pdf" => Kind::Document,
         _ => return None,
     })
@@ -84,12 +89,14 @@ pub fn guide(chat: &Chat) -> Option<String> {
         Kind::Infographic => INFOGRAPHIC,
         Kind::Slides => slides::HOW,
         Kind::Document => DOCUMENT,
+        Kind::Android => apk::HOW,
     };
     let what = match k {
         Kind::Page => "a web page or small app",
         Kind::Infographic => "an infographic",
         Kind::Slides => "a slide deck",
         Kind::Document => "a document",
+        Kind::Android => "an Android app",
     };
     Some(format!("\n\nIf this asks for {what}: {how} Don't show the file's content in your answer. To change a file you made, use edit_file with small find-and-replace changes instead of writing it all again."))
 }
@@ -175,6 +182,25 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
     let again = ctx.trail.borrow().made.iter().map(|m| m.0.clone()).find(|p| name_of(p) == name);
     let target = again.clone().unwrap_or_else(|| unique(&dir.join(&name)));
     write(ctx, &target, content, again)
+}
+
+/// Turn a page made in this chat, or dropped in, into an Android app.
+pub fn app_from(ctx: &Ctx, page_name: &str, app_name: &str) -> Result<Made, String> {
+    let from = find(ctx, page_name)?;
+    let html = written(&from).and_then(|p| fs::read_to_string(p).ok()).filter(|t| is_page(t)).ok_or("Only a web page can become an Android app.")?;
+    let name = if app_name.trim().is_empty() { from.with_extension("apk") } else { PathBuf::from(safe_name(app_name)).with_extension("apk") };
+    save(ctx, &name_of(&name), &html)
+}
+
+/// The same from the button under a page, outside any answer.
+pub fn app_of(home: &Path, page: &Path) -> Result<PathBuf, String> {
+    let html = fs::read_to_string(page).map_err(|_| "The page couldn't be read.".to_string())?;
+    let to = page.with_extension("apk");
+    util::write_atomic(&to, &apk::make(home, &to, &html)?, 0o644).map_err(|e| e.0)?;
+    let src = source_file(&to);
+    fs::create_dir_all(src.parent().expect("a folder")).map_err(|e| e.to_string())?;
+    util::write_atomic(&src, html.as_bytes(), 0o644).map_err(|e| e.0)?;
+    Ok(to)
 }
 
 /// Change a file with find-and-replace. A file from an earlier answer (or
@@ -414,6 +440,24 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
                 }
             }
         }
+        "apk" => {
+            if !is_page(content) {
+                return Err(format!("An Android app is made from a page. {}", apk::HOW));
+            }
+            let html = full_page(&stem, content);
+            put(target, &apk::make(ctx.home, target, &html)?)?;
+            if !apk::about(&html, target).internet {
+                m.problems = outside(&html);
+            }
+            if page::available() && !ctx.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok(l) = page::look(&format!("{}{html}", apk::PRETEND), page::Size::Phone) {
+                    m.problems.extend(l.problems);
+                    m.look = keep_look(ctx, &l.small);
+                }
+            }
+            m.note = Some("The person sees the app under your answer. Tell them in a sentence or two what it does, and that to put it on a phone they copy the file there and tap it (Android asks once to allow apps from that place).".into());
+            keep = true;
+        }
         "html" | "htm" => {
             let mut html = full_page(&stem, content);
             if ctx.trail.borrow().read_private() && !html.contains(SEALED) {
@@ -526,6 +570,7 @@ mod tests {
         assert_eq!(asked_for("I want a web page for my garden club."), Some(Kind::Page));
         assert_eq!(asked_for("Write a cover letter as a PDF"), Some(Kind::Document));
         assert_eq!(asked_for("Update my HTML presentation"), Some(Kind::Page));
+        assert_eq!(asked_for("Make an Android app that times my tea"), Some(Kind::Android));
         assert_eq!(asked_for("What's the capital of Peru?"), None);
     }
 
