@@ -1627,10 +1627,6 @@ pub fn previous(home: &Path) -> Option<Conf> {
     util::read_opt(&home.join(CONF).with_extension("conf.before")).map(|t| Conf::parse(&t))
 }
 
-pub fn conf_path(home: &Path) -> PathBuf {
-    home.join(CONF)
-}
-
 #[cfg(test)]
 mod tests {
     #[test]

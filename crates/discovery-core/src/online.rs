@@ -225,13 +225,6 @@ pub fn download_checked(l: &Latest, work: &Path) -> Result<std::path::PathBuf> {
 
 // ------------------------------------------------- downloaded upgrade files
 
-/// The trusted comment of the signature a release build puts inside its
-/// upgrade file (5.84): it signs the file's own SHA256SUMS, so the file can
-/// be checked with nothing else, offline.
-pub fn inside_comment(version: &str) -> String {
-    format!("DiscoveryOS {version} upgrade")
-}
-
 /// How a downloaded upgrade file was found to come from DiscoveryOS.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Signed {

@@ -765,12 +765,6 @@ impl<'a, M: 'a> Rise<'a, M> {
         self.low = Some((self.children.len(), height));
         self
     }
-    pub fn push_maybe(self, e: Option<impl Into<Element<'a, M>>>) -> Self {
-        match e {
-            Some(e) => self.push(e),
-            None => self,
-        }
-    }
 }
 
 impl<'a, M: 'a> From<Rise<'a, M>> for Element<'a, M> {

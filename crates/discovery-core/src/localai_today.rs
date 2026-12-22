@@ -1314,11 +1314,6 @@ pub fn set_checkins(on: bool) {
     let _ = Command::new("systemctl").args(["--user", verb, "--now", "discovery-ai-checkin.timer"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
-/// Check now, in the background (it carries on with Local AI closed).
-pub fn check_soon() {
-    let _ = Command::new("systemctl").args(["--user", "start", "--no-block", "discovery-ai-checkin.service"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-}
-
 /// What one check found.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Found {

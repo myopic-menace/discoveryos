@@ -468,17 +468,6 @@ pub fn finish(ok: bool) {
     drop_typed_keys();
 }
 
-/// Show a message on the terminal even when the program's output goes
-/// elsewhere (used for the error that stopped an update).
-pub fn to_terminal(msg: &str) {
-    if stdout_is_tty() && unsafe { libc::isatty(2) == 1 } {
-        return; // the normal error message reaches the terminal already
-    }
-    if let Ok(mut tty) = OpenOptions::new().write(true).open("/dev/tty") {
-        let _ = writeln!(tty, "\n{msg}");
-    }
-}
-
 /// Throw away keys typed while the screen was busy, so they are not run as
 /// a command afterwards (a "y" typed at a question that was already
 /// answered used to end up as "bash: y: command not found").

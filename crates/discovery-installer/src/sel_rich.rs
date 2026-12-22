@@ -44,7 +44,6 @@ thread_local! {
 }
 
 /// What is selected right now, as it would be copied (for tests).
-#[allow(dead_code)]
 pub fn selection() -> String {
     GROUP.with(|g| g.borrow().parts.values().cloned().collect::<Vec<_>>().join("\n"))
 }
@@ -333,7 +332,6 @@ impl<'a, L: Clone + PartialEq + 'static, M: 'a> From<SelRich<'a, L, M>> for Elem
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iced::advanced::text::Paragraph as _;
 
     fn para(t: &str, width: f32) -> Paragraph {
         let spans: Vec<Span<'_, (), Font>> = vec![Span::new(t)];

@@ -211,11 +211,6 @@ impl Guard {
         &self.allowed
     }
 
-    /// The shared folders whose files it may change.
-    pub fn editable_roots(&self) -> &[PathBuf] {
-        &self.editable
-    }
-
     fn inside(&self, real: &Path) -> bool {
         self.allowed.iter().any(|a| real.starts_with(a)) && !self.never.iter().any(|n| real.starts_with(n))
     }
