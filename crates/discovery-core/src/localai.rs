@@ -155,6 +155,9 @@ pub struct Chat {
     /// Tool groups switched off for this chat only (5.91, its Tools button).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools_off: Vec<String>,
+    /// A helper thread (5.127): the chat that handed it its part.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parent: String,
     /// A temporary chat is never written down.
     #[serde(skip)]
     pub temporary: bool,

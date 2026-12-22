@@ -246,6 +246,96 @@ pub struct Job {
     pub told: bool,
     #[serde(default)]
     pub error: String,
+    /// A helper thread's job (5.127): the chat that handed it out, and its name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parent: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// When it started (0 = waiting): a job that started and isn't done is being worked on.
+    #[serde(default)]
+    pub started: i64,
+    /// The wrap-up of a chat's helpers, written into that chat.
+    #[serde(default)]
+    pub wrap: bool,
+}
+
+struct JobsLock(#[allow(dead_code)] fs::File);
+
+fn jobs_lock(home: &Path) -> Option<JobsLock> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    fs::create_dir_all(localai::data_dir(home)).ok()?;
+    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(localai::data_dir(home).join("jobs.lock")).ok()?;
+    // SAFETY: flock on a descriptor this function owns.
+    let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    (r == 0).then_some(JobsLock(f))
+}
+
+/// How long one job may hold the graphics card before the next one gets a
+/// turn (it is stopped, and Continue in its chat carries on).
+pub const JOB_MINUTES: u64 = 45;
+
+/// Where a job stands, in plain words.
+pub fn job_state(j: &Job) -> &'static str {
+    if j.done && !j.error.is_empty() {
+        "Didn't finish"
+    } else if j.done {
+        "Done"
+    } else if j.started > 0 {
+        "Working"
+    } else {
+        "Waiting"
+    }
+}
+
+const HELPER_NOTE: &str = "(A helper thread's part of a bigger job: do it fully without asking anything, and end with a short summary of what you found or made.)";
+
+/// Hand part of a big job to a helper thread: a chat of its own, in the
+/// same project, that works on it when the queue reaches it.
+pub fn add_helper(home: &Path, parent: &Chat, title: &str, task: &str) -> util::Result<(Chat, Job)> {
+    let mut c = Chat::new(&parent.project, &parent.model, 2);
+    c.title = title.trim().chars().take(60).collect();
+    c.parent = parent.id.clone();
+    // The task shows in the helper's chat straight away; its answer follows when its turn comes.
+    c.msgs.push(Msg { user: true, text: format!("{}\n\n{HELPER_NOTE}", task.trim()), ..Default::default() });
+    localai::save_chat(home, &c)?;
+    let mut js = jobs(home);
+    let j = Job { id: localai::new_id("j"), chat: c.id.clone(), task: task.trim().into(), made: util::now_unix(), parent: parent.id.clone(), title: c.title.clone(), ..Default::default() };
+    js.push(j.clone());
+    save_jobs(home, &js)?;
+    if !cfg!(test) {
+        let _ = Command::new("systemctl").args(["--user", "enable", "--now", "discovery-ai-jobs.timer"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+    Ok((c, j))
+}
+
+/// The helper jobs a chat handed out, oldest first.
+pub fn helpers(home: &Path, parent: &str) -> Vec<Job> {
+    jobs(home).into_iter().filter(|j| j.parent == parent && !j.wrap).collect()
+}
+
+/// Start the queue now instead of tonight (in the background, as the
+/// night timer would, so it carries on with Local AI closed).
+pub fn start_jobs() {
+    let _ = Command::new("systemctl").args(["--user", "start", "--no-block", "discovery-ai-jobs.service"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// Once every helper of a chat is done: a last job that brings their
+/// results together in that chat.
+fn wrap_up_if_ready(home: &Path, parent: &str) {
+    let mut js = jobs(home);
+    let mine: Vec<&Job> = js.iter().filter(|j| j.parent == parent).collect();
+    if mine.is_empty() || mine.iter().any(|j| !j.done && !j.wrap) || mine.iter().any(|j| j.wrap) {
+        return;
+    }
+    let mut parts = String::new();
+    for j in mine.iter().filter(|j| !j.wrap) {
+        let answer = localai::load_chat(home, &j.chat).and_then(|c| c.msgs.iter().rev().find(|m| !m.user).map(|m| if m.text.trim().is_empty() { m.error.clone() } else { m.text.clone() })).unwrap_or_default();
+        parts.push_str(&format!("\n\n## {} ({})\n{}", j.title, job_state(j), crate::library::clip(&answer, 6000).0));
+    }
+    let task = format!("Your helper threads have finished. Bring their work together for the person: what was done, the main results and anything that needs them. Each helper's own chat has the full detail.{parts}");
+    js.push(Job { id: localai::new_id("j"), chat: parent.into(), task, made: util::now_unix(), parent: parent.into(), title: "Wrap-up".into(), wrap: true, ..Default::default() });
+    let _ = save_jobs(home, &js);
 }
 
 fn jobs_file(home: &Path) -> PathBuf {
@@ -287,6 +377,21 @@ pub fn run_jobs(home: &Path) -> usize {
     if !jobs(home).iter().any(|j| !j.done) {
         return 0;
     }
+    // One runner at a time (the night timer, Start now, the command line):
+    // the graphics card works on one job, never two.
+    let Some(_lock) = jobs_lock(home) else { return 0 };
+    // A job marked as started by a runner that was stopped (a shutdown) waits again.
+    {
+        let mut js = jobs(home);
+        let mut changed = false;
+        for j in js.iter_mut().filter(|j| !j.done && j.started > 0) {
+            j.started = 0;
+            changed = true;
+        }
+        if changed {
+            let _ = save_jobs(home, &js);
+        }
+    }
     let prefs = localai::load_prefs(home);
     let models = localai::models(home, &prefs);
     // The most capable model here that runs on this computer, never an online one.
@@ -295,18 +400,50 @@ pub fn run_jobs(home: &Path) -> usize {
     let mut n = 0;
     loop {
         let Some(job) = jobs(home).into_iter().find(|j| !j.done) else { break };
+        {
+            let mut js = jobs(home);
+            if let Some(j) = js.iter_mut().find(|j| j.id == job.id) {
+                j.started = util::now_unix();
+            }
+            let _ = save_jobs(home, &js);
+        }
         let mut chat = localai::load_chat(home, &job.chat).unwrap_or_else(|| {
             let mut c = Chat::new("", &model.id, 2);
             c.title = localai::title_for(&job.task);
             c
         });
-        chat.msgs.push(Msg { user: true, text: format!("{}\n\n(Asked to be done overnight.)", job.task), ..Default::default() });
-        chat.msgs.push(Msg { user: false, by: format!("{} \u{00b7} overnight", model.label()), ..Default::default() });
+        let note = if job.wrap {
+            "(Written when the helpers were done.)"
+        } else if !job.parent.is_empty() {
+            HELPER_NOTE
+        } else {
+            "(Asked to be done overnight.)"
+        };
+        // A helper's chat already holds its task.
+        if !chat.msgs.last().is_some_and(|m| m.user) {
+            chat.msgs.push(Msg { user: true, text: format!("{}\n\n{note}", job.task), ..Default::default() });
+        }
+        chat.msgs.push(Msg { user: false, by: format!("{} \u{00b7} {}", model.label(), if job.parent.is_empty() { "overnight" } else if job.wrap { "wrap-up" } else { "helper" }), ..Default::default() });
         let mut ask = chat.clone();
         ask.msgs.pop();
         ask.effort = 2;
         let req = localai::Request { home: home.to_path_buf(), chat: ask, model: model.clone(), carry_on: false };
         let stop = Arc::new(AtomicBool::new(false));
+        // One job holds the card for JOB_MINUTES at most, then the next gets its turn.
+        let done_flag = Arc::new(AtomicBool::new(false));
+        {
+            let (stop, done_flag) = (stop.clone(), done_flag.clone());
+            std::thread::spawn(move || {
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(JOB_MINUTES * 60);
+                while std::time::Instant::now() < end {
+                    if done_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+        }
         let mut err = None;
         {
             let last = chat.msgs.last_mut().expect("just pushed");
@@ -317,6 +454,11 @@ pub fn run_jobs(home: &Path) -> usize {
                 localai::Event::Done(e) => err = e,
                 _ => {}
             });
+            done_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            if stop.load(std::sync::atomic::Ordering::Relaxed) && err.is_none() {
+                last.stopped = true;
+                err = Some(format!("Stopped after {JOB_MINUTES} minutes so the other jobs got their turn. Press Continue to carry on."));
+            }
             if let Some(e) = &err {
                 last.error = e.clone();
             }
@@ -336,7 +478,11 @@ pub fn run_jobs(home: &Path) -> usize {
             notify("An overnight job couldn't be marked done", "Check that there is room on the drive.");
             break;
         }
-        notify(if err.is_none() { "Done overnight" } else { "An overnight job didn't finish" }, &chat.title);
+        if !job.parent.is_empty() && !job.wrap {
+            wrap_up_if_ready(home, &job.parent);
+        } else {
+            notify(if err.is_none() { if job.wrap { "Your helpers are done" } else { "Done overnight" } } else { "An overnight job didn't finish" }, &chat.title);
+        }
         n += 1;
     }
     n
@@ -535,6 +681,47 @@ mod tests {
         assert!(timers(&h).is_empty());
         assert_eq!(mmss(75), "1:15");
         assert_eq!(mmss(3725), "1:02:05");
+    }
+}
+
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+
+    #[test]
+    fn helpers_are_queued_in_their_own_chats_and_wrapped_up_once() {
+        let h = std::env::temp_dir().join(format!("discovery-helpers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(&h).unwrap();
+        let mut parent = Chat::new("p1", "m", 1);
+        parent.title = "Plan the trip".into();
+        localai::save_chat(&h, &parent).unwrap();
+        let (a, _) = add_helper(&h, &parent, "Compare flights", "Find flights").unwrap();
+        let (b, _) = add_helper(&h, &parent, "Find hotels", "Find hotels").unwrap();
+        let ca = localai::load_chat(&h, &a.id).unwrap();
+        assert_eq!((ca.parent.as_str(), ca.project.as_str(), ca.title.as_str()), (parent.id.as_str(), "p1", "Compare flights"));
+        assert_eq!(helpers(&h, &parent.id).iter().map(job_state).collect::<Vec<_>>(), vec!["Waiting", "Waiting"]);
+        // One done: no wrap-up yet. Both done: exactly one.
+        let mark = |id: &str, err: &str| {
+            let mut js = jobs(&h);
+            let j = js.iter_mut().find(|j| j.chat == id).unwrap();
+            j.done = true;
+            j.started = 1;
+            j.error = err.into();
+            save_jobs(&h, &js).unwrap();
+        };
+        mark(&a.id, "");
+        wrap_up_if_ready(&h, &parent.id);
+        assert!(!jobs(&h).iter().any(|j| j.wrap));
+        mark(&b.id, "out of time");
+        wrap_up_if_ready(&h, &parent.id);
+        wrap_up_if_ready(&h, &parent.id);
+        let wraps: Vec<Job> = jobs(&h).into_iter().filter(|j| j.wrap).collect();
+        assert_eq!(wraps.len(), 1);
+        assert_eq!(wraps[0].chat, parent.id);
+        assert!(wraps[0].task.contains("## Compare flights (Done)") && wraps[0].task.contains("## Find hotels (Didn't finish)"));
+        assert_eq!(helpers(&h, &parent.id).len(), 2);
+        let _ = fs::remove_dir_all(&h);
     }
 }
 

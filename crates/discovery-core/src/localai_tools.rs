@@ -111,7 +111,7 @@ pub fn route(text: &str) -> Vec<&'static str> {
     if has(&["weather", "forecast", " rain", " snow", "temperature", "umbrella", " coat", "sunny", " wind", "storm", "frost"]) {
         g.push("weather");
     }
-    if has(&["tonight", "overnight", "by morning", "by tomorrow", "while i sleep", "in the background", "when you have time", "later on"]) {
+    if has(&["tonight", "overnight", "by morning", "by tomorrow", "while i sleep", "in the background", "when you have time", "later on", "helper", "split this", "split it", "in parallel", "break this", "break it into", "delegate", "threads", "how are the", "check on"]) {
         g.push("later");
     }
     // Each group once ("web" is asked for by two of the lists above).
@@ -210,6 +210,8 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         add("get_weather", "weather", "Current weather and the next three days. Without a place, the person's own town from Settings.", obj(json!({ "place": s("Optional town or city") }), &[]));
     }
     if !ctx.private {
+        add("start_helper", "later", "Hand one part of a big job to a helper thread: a chat of its own that works on that part by itself, with this computer's most capable model. Helpers take turns on this computer, one at a time, so many parts get done without slowing it down. Split a big request into independent parts, start one helper for each, then tell the person what you handed out. When all are done, their results come back to this chat as a wrap-up. They run tonight, or straight away when the person says now.", obj(json!({ "title": s("A short name for the part, like Compare flights"), "task": s("Everything the helper needs to do its part without asking anything"), "when": s("tonight (the default) or now") }), &["title", "task"]));
+        add("check_helpers", "later", "See how this chat's helper threads are getting on, with what the finished ones found.", obj(json!({}), &[]));
         add("do_overnight", "later", "Put a long job on tonight's list: it runs while the computer is idle overnight with the most capable model on this computer, and the answer appears in this chat by morning. Use when asked for something by morning, overnight or later.", obj(json!({ "task": s("The whole job, written so it can be done without asking anything") }), &["task"]));
     }
     if let Some(pr) = ctx.project {
@@ -402,6 +404,35 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 None => err("The weather service didn't answer.", "Couldn't get the weather"),
             }
         }
+        "start_helper" | "check_helpers" if ctx.private => err("Private chats can't hand work to helpers.", "Not in a private chat"),
+        "start_helper" if !ctx.chat.parent.is_empty() => err("A helper can't start helpers of its own: do this part yourself.", "Helpers don't start helpers"),
+        "start_helper" => {
+            if crate::localai_extras::helpers(ctx.home, ctx.chat_id).len() >= 8 {
+                return err("This chat has 8 helpers already: wait for them, or do the rest here.", "Eight helpers at most");
+            }
+            let mut parent = ctx.chat.clone();
+            parent.id = ctx.chat_id.to_string();
+            match crate::localai_extras::add_helper(ctx.home, &parent, &a("title"), &a("task")) {
+                Ok((c, _)) => {
+                    let now = a("when").to_lowercase().contains("now");
+                    if now && !cfg!(test) {
+                        crate::localai_extras::start_jobs();
+                    }
+                    Outcome { result: json!({ "started": c.title, "when": if now { "now, in turn" } else { "tonight" }, "note": "Its work shows in its own chat; the results come back here when all helpers are done." }), words: format!("Handed \u{201c}{}\u{201d} to a helper", c.title), file: None }
+                }
+                Err(e) => err(&e.0, "Couldn't start a helper"),
+            }
+        }
+        "check_helpers" => {
+            let list: Vec<Value> = crate::localai_extras::helpers(ctx.home, ctx.chat_id)
+                .iter()
+                .map(|j| {
+                    let found = if j.done { localai::load_chat(ctx.home, &j.chat).and_then(|c| c.msgs.iter().rev().find(|m| !m.user).map(|m| crate::library::clip(&m.text, 1500).0)).unwrap_or_default() } else { String::new() };
+                    json!({ "title": j.title, "state": crate::localai_extras::job_state(j), "found": found })
+                })
+                .collect();
+            Outcome { result: json!({ "helpers": list }), words: "Checked on the helpers".into(), file: None }
+        }
         "do_overnight" if ctx.private => err("Private chats can't leave work for later.", "Not in a private chat"),
         "do_overnight" => match crate::localai_extras::add_job(ctx.home, ctx.chat_id, &a("task")) {
             Ok(_) => Outcome { result: json!({ "queued": true, "note": "It runs tonight while the computer is idle (plugged in); the answer will be in this chat, with a notice." }), words: "Put it on tonight's list".into(), file: None },
@@ -429,7 +460,7 @@ pub fn group_of(name: &str) -> Option<&'static str> {
         "make_picture" => "pictures",
         "set_timer" | "timers" | "stopwatch" => "time",
         "get_weather" => "weather",
-        "do_overnight" => "later",
+        "do_overnight" | "start_helper" | "check_helpers" => "later",
         _ => return None,
     })
 }
