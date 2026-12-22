@@ -20,8 +20,8 @@ fetch('https://example.com/').then(() => say('internet', 'reached')).catch(() =>
 if (window.Phone) {
   Phone.remind('tea', 'Tea is ready', 'Take the bag out', Date.now() + 8000, false);
   Phone.vibrate(50);
-  Phone.saveFile('shell-check.txt', 'saved ' + n);
   say('calls', 'done');
 }
 a.onclick = () => say('tap', 'first');
+b.onclick = () => Phone.saveFile('shell-check.txt', 'saved ' + n);
 </script></body></html>

@@ -74,7 +74,11 @@ jobs:
           open 14 | tee one.txt
           "$adb" exec-out screencap -p > open.png
           "$adb" shell dumpsys notification --noredact | grep -E 'Tea is ready|Take the bag' | head -3 | tee ring.txt
-          "$adb" shell ls /sdcard/Download | tee saved.txt
+          # The second button, bottom right: the phone asks where to save.
+          read -r w h < <("$adb" shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1 | tr x ' ')
+          "$adb" shell input tap $((w * 3 / 4)) $((h - 200)); sleep 5
+          "$adb" shell dumpsys activity activities | grep -iE 'resumed.*documentsui' | head -1 | tee saved.txt
+          "$adb" shell input keyevent BACK
           "$adb" install -r second.apk
           open 8 | tee two.txt
           "$adb" shell input keyevent HOME; sleep 2; "$adb" shell input swipe 540 1900 540 500; sleep 3
@@ -91,6 +95,6 @@ jobs:
           ok=0
           grep -q 'opened=1' one.txt && grep -q 'phone=object' one.txt && grep -q 'internet=none' one.txt || { echo "didn't open right"; ok=1; }
           grep -q 'Tea is ready' ring.txt || { echo "no reminder"; ok=1; }
-          grep -q 'shell-check' saved.txt || { echo "no saved file"; ok=1; }
+          grep -qi documentsui saved.txt || { echo "no saved file"; ok=1; }
           grep -q 'opened=2' two.txt || { echo "the new version lost what was kept"; ok=1; }
           exit $ok
