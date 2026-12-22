@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.Build;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -31,7 +32,12 @@ public class Reminders extends BroadcastReceiver {
                 at = next(at);
             }
             kept(c).edit().putString(id, new JSONObject().put("title", title).put("text", text).put("at", at).put("daily", daily).toString()).apply();
-            c.getSystemService(AlarmManager.class).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, ring(c, id));
+            AlarmManager alarms = c.getSystemService(AlarmManager.class);
+            if (Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()) {
+                alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, ring(c, id));
+            } else {
+                alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, ring(c, id));
+            }
         } catch (JSONException e) {
             // Nothing in it can fail to be written.
         }
