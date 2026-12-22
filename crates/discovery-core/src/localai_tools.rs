@@ -188,7 +188,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
             add("write_file", "files", "Create or replace a text file in a folder you may change (earlier contents are kept for undo).", obj(json!({ "path": s("Full path"), "content": s("Whole new contents") }), &["path", "content"]));
         }
     }
-    add("save_file", "save", "Give the person a file (document, spreadsheet, page, list, code) whenever they ask for one, or to change a file made earlier (save it again, whole, under a new name like name-v2.html). The file exists only if you call this: never say you saved or made a file without calling it. For .docx/.odt/.pdf write simple HTML; .csv plain rows; else the file's own text.", obj(json!({ "name": s("Name with extension"), "content": s("Whole content") }), &["name", "content"]));
+    add("save_file", "save", "Give the person a file (document, spreadsheet, page, list, code) whenever they ask for one, or to change a file made earlier (save it again, whole, under a new name like name-v2.html). The file exists only if you call this: never say you saved or made a file without calling it. For .docx/.odt/.pdf write simple HTML; .csv plain rows; else the file's own text. For an app, game, calculator, tracker or other small tool the person can use: one self-contained .html file with its CSS and JavaScript inside and nothing from the internet, a clear name like tip-calculator.html, and anything it should remember kept in localStorage; it runs from the chat and can be added to the app menu.", obj(json!({ "name": s("Name with extension"), "content": s("Whole content") }), &["name", "content"]));
     add("calculate", "calc", "Exact arithmetic; use instead of mental maths. + - * / ^ %, brackets, sqrt, sin, cos, ln, log, round, min, max, pi. Write numbers without thousands commas inside min(...) and max(...): a comma there separates the numbers.", obj(json!({ "expression": s("e.g. (12.5*4)/3") }), &["expression"]));
     add("dates", "calc", "Now, or date sums: add (date + change), between (days), weekday.", obj(json!({ "what": { "type": "string", "enum": ["now", "add", "between", "weekday"] }, "date": s("e.g. 2026-12-25 or today"), "change": s("e.g. +30 days"), "other_date": s("For between") }), &["what"]));
     add("remember", "memory", "Save a short lasting note about the person for future chats, when they ask you to remember or share a lasting fact.", obj(json!({ "note": s("One sentence") }), &["note"]));
@@ -1237,6 +1237,12 @@ pub fn extra_tools(home: &Path) -> Vec<Tool> {
     let mut out = Vec::new();
     for x in localai::load_prefs(home).extra_tools {
         match x.kind.as_str() {
+            // MCP tool servers (5.126): their kept list of tools.
+            "mcp" => {
+                for (name, desc, params) in crate::localai_mcp::tools(home, &slug(&x.name)) {
+                    out.push(Tool { name: format!("{}__{}", slug(&x.name), slug(&name)), description: desc, params, group: "extra" });
+                }
+            }
             "server" => {
                 if let Some(spec) = server_spec(&x.url, &x.token) {
                     for (name, desc, params, _) in openapi_ops(&spec) {
@@ -1320,6 +1326,13 @@ fn command_tool(p: &Path) -> Option<(String, Value, Vec<String>)> {
 fn extra_call(home: &Path, name: &str, args: &Value) -> Option<Outcome> {
     for x in localai::load_prefs(home).extra_tools {
         let pre = slug(&x.name);
+        if x.kind == "mcp" {
+            let Some(op) = name.strip_prefix(&format!("{pre}__")) else { continue };
+            let (real, _, _) = crate::localai_mcp::tools(home, &pre).into_iter().find(|t| slug(&t.0) == op)?;
+            let result = crate::localai_mcp::call(&x.url, &x.token, &real, args);
+            let words = if result.get("error").is_some() { format!("{} couldn't do that", x.name) } else { format!("Used {}", x.name) };
+            return Some(Outcome { result, words, file: None });
+        }
         if x.kind == "server" {
             let Some(op) = name.strip_prefix(&format!("{pre}__")) else { continue };
             let spec = server_spec(&x.url, &x.token)?;

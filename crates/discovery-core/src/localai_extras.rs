@@ -722,5 +722,101 @@ mod helper_tests {
         assert!(wraps[0].task.contains("## Compare flights (Done)") && wraps[0].task.contains("## Find hotels (Didn't finish)"));
         assert_eq!(helpers(&h, &parent.id).len(), 2);
         let _ = fs::remove_dir_all(&h);
+// ---------------------------------------------------------------- small apps (5.126)
+
+/// Small apps Local AI made (one .html file each) that the person added to
+/// the app menu: kept in a folder of their own, with a menu entry that
+/// opens them in the web browser. Removing one takes both away.
+fn apps_dir(home: &Path) -> std::path::PathBuf {
+    crate::localai::data_dir(home).join("apps")
+}
+
+fn app_entry(home: &Path, slug: &str) -> std::path::PathBuf {
+    home.join(".local/share/applications").join(format!("discovery-local-ai-app-{slug}.desktop"))
+}
+
+/// The app's name from its file name: "tip-calculator-v2.html" → "Tip Calculator".
+pub fn app_name(file: &Path) -> String {
+    let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches("-v").trim_end_matches("_v");
+    let words: Vec<String> = stem.split(['-', '_', ' ']).filter(|w| !w.is_empty()).map(|w| {
+        let mut c = w.chars();
+        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    }).collect();
+    if words.is_empty() { "Local AI app".into() } else { words.join(" ") }
+}
+
+fn app_slug(name: &str) -> String {
+    crate::localai_tools::slug(name).replace('_', "-")
+}
+
+/// Add a made page to the app menu. Returns its name.
+pub fn add_app(home: &Path, file: &Path) -> std::result::Result<String, String> {
+    let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if ext != "html" && ext != "htm" {
+        return Err("Only a web page can be an app.".into());
+    }
+    let name = app_name(file);
+    let slug = app_slug(&name);
+    let dir = apps_dir(home);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let kept = dir.join(format!("{slug}.html"));
+    std::fs::copy(file, &kept).map_err(|e| format!("It couldn't be copied: {e}"))?;
+    let entry = app_entry(home, &slug);
+    if let Some(p) = entry.parent() {
+        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+    }
+    let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
+    let text = format!(
+        "[Desktop Entry]\nType=Application\nName={}\nComment=A small app made with Local AI\nExec=xdg-open \"{}\"\nIcon=applications-other\nTerminal=false\nCategories=Utility;\nX-Discovery-LocalAI=true\n",
+        clean(&name),
+        clean(&kept.display().to_string()).replace('"', "")
+    );
+    crate::util::write_atomic(&entry, text.as_bytes(), 0o644).map_err(|e| e.to_string())?;
+    Ok(name)
+}
+
+/// Is this made page in the app menu already (same name)?
+pub fn is_app(home: &Path, file: &Path) -> bool {
+    app_entry(home, &app_slug(&app_name(file))).exists()
+}
+
+/// The small apps in the menu: (name, kept file).
+pub fn apps(home: &Path) -> Vec<(String, std::path::PathBuf)> {
+    let mut v: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(apps_dir(home))
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "html")).map(|p| (app_name(&p), p)).collect())
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+pub fn remove_app(home: &Path, name: &str) {
+    let slug = app_slug(name);
+    let _ = std::fs::remove_file(app_entry(home, &slug));
+    let _ = std::fs::remove_file(apps_dir(home).join(format!("{slug}.html")));
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::*;
+
+    #[test]
+    fn a_made_page_becomes_an_app_and_goes_again() {
+        let h = std::env::temp_dir().join(format!("discovery-apps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&h);
+        std::fs::create_dir_all(&h).unwrap();
+        let f = h.join("tip-calculator-v2.html");
+        std::fs::write(&f, "<!doctype html><title>Tips</title>").unwrap();
+        assert_eq!(app_name(&f), "Tip Calculator");
+        assert!(!is_app(&h, &f));
+        assert_eq!(add_app(&h, &f).unwrap(), "Tip Calculator");
+        assert!(is_app(&h, &f));
+        let entry = std::fs::read_to_string(app_entry(&h, "tip-calculator")).unwrap();
+        assert!(entry.contains("Name=Tip Calculator\n") && entry.contains("apps/tip-calculator.html\"\n"));
+        assert_eq!(apps(&h).len(), 1);
+        remove_app(&h, "Tip Calculator");
+        assert!(apps(&h).is_empty() && !is_app(&h, &f));
+        assert!(add_app(&h, &h.join("notes.txt")).is_err());
+        let _ = std::fs::remove_dir_all(&h);
     }
 }

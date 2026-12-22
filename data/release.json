@@ -11,6 +11,18 @@
       ]
     },
     {
+      "version": "5.126",
+      "date": "2026-12-22",
+      "changes": [
+        "Local AI can use MCP tool servers, the ready-made tools that Claude and ChatGPT apps share: thousands exist for things like web pages, calendars, notes, code and smart homes. Add one in Settings › Tools › Tool servers by its command (npx …, uvx …) or its https:// address, with a token if it asks for one",
+        "Four are ready to add with a click: Web pages (reads a whole page as text), Time zones, Git (the history of a code folder) and Sequential thinking (step-by-step reasoning for hard problems). If one needs uv or npm first, Get it adds it",
+        "A server is asked for its tools once, when you add it (Refresh asks again), and a program is started only when a model uses one of its tools, so nothing runs in the background. Online models can use them too",
+        "A much bigger, cleverer model to pick when you want it: Qwen3.5 122B, the big brain for computers with 96 GB of memory or more. It runs mostly from memory, so it writes a few words a second: pick it in the model menu for hard questions or overnight work. Auto never picks it by itself, and any download over 30 GB now says its size and rough time first and waits for Get it",
+        "Settings › Models says how each model would run here: quick, partly from memory, or as a big brain. Big models that run partly from memory (like Qwen4 35B on a 16 GB card) are no longer marked too big",
+        "Small apps in the chat: ask Local AI for a tip calculator, a chore chart, a game or a tracker and it builds a whole working app in one file that opens with Open. Add to apps puts it in your app menu like any other app, and Settings › General lists your apps so you can open or remove them. Apps remember their own data and never use the internet"
+      ]
+    },
+    {
       "version": "5.125",
       "date": "2026-12-22",
       "changes": [
