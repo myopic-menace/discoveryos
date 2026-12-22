@@ -8,6 +8,7 @@
 //! value (`pal()`, `a1()`, `soft()`...) so drawings keyed on it stay as they
 //! were written.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use iced::font::{Family, Weight};
 use iced::overlay::menu;
 use iced::widget::{button, checkbox, container, pick_list, progress_bar, scrollable, slider, text, text_input, toggler};
@@ -50,11 +51,6 @@ pub struct Sky {
 /// The dusk fade behind every window (`.sk-backdrop`): sky top, dusk blue at
 /// 55%, true black.
 pub static SKY: Sky = Sky { id: "dusk", stops: &[(0.0, NAVY), (0.55, rgb(0x14, 0x1F, 0x38)), (1.0, VOID)] };
-/// The darker fade under the art, on the one screen that has it
-/// (`.sk-backdrop-art`).
-pub static SKY_ART: Sky = Sky { id: "art", stops: &[(0.0, NAVY), (0.46, rgb(0x0D, 0x15, 0x29)), (0.62, rgb(0x0B, 0x12, 0x24)), (1.0, VOID)] };
-/// About the middle of `SKY_ART`, which the art and its glass blend against.
-pub const UNDER_MID: Color = rgb(0x0A, 0x11, 0x23);
 
 /// The palette in use: always Duskfall (the standard has no theme picker).
 pub fn pal() -> &'static Pal {
@@ -294,7 +290,24 @@ pub const PANEL: Color = Color { r: 5.0 / 255.0, g: 8.0 / 255.0, b: 16.0 / 255.0
 /// sheen, the upper light, the contact shadow and the inset edges come from
 /// `fx::lined`; the cast shadow is the style's.
 pub fn card_glass() -> Background {
-    PANEL.into()
+    if on_scene() { alpha(mix(GLASS, a2(), 0.07), 0.88).into() } else { PANEL.into() }
+}
+
+/// A raised surface lit a little: under the pointer (0.06) or picked (0.12).
+fn lifted(k: f32) -> Background {
+    if on_scene() { alpha(mix(GLASS, a2(), 0.07 + k), 0.92).into() } else { ice(k).into() }
+}
+
+static ON_SCENE: AtomicBool = AtomicBool::new(false);
+
+/// The window has a picture behind every page (the installer's Star Path):
+/// its surfaces are nearly solid, as iced cannot blur what is behind them.
+pub fn set_on_scene() {
+    ON_SCENE.store(true, Ordering::Relaxed);
+}
+
+pub fn on_scene() -> bool {
+    ON_SCENE.load(Ordering::Relaxed)
 }
 
 /// The side bar's Outline Glass (`--sk-frost-nav`): a wash of the three
@@ -467,7 +480,7 @@ pub fn link(_: &Theme, s: button::Status) -> button::Style {
 /// The two large choices on the welcome screen: raised surfaces.
 pub fn choice_main(_: &Theme, s: button::Status) -> button::Style {
     let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
-    flat(Some(if hot { ice(0.06).into() } else { card_glass() }), TEXT, Color::TRANSPARENT, R_M, SHADOW_CARD)
+    flat(Some(if hot { lifted(0.06) } else { card_glass() }), TEXT, Color::TRANSPARENT, R_M, SHADOW_CARD)
 }
 
 pub fn choice(t: &Theme, s: button::Status) -> button::Style {
@@ -481,7 +494,7 @@ pub fn row_card(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
         let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
         let disabled = matches!(s, button::Status::Disabled);
         flat(
-            Some(if selected { ice(0.12).into() } else if hot { ice(0.06).into() } else { card_glass() }),
+            Some(if selected { lifted(0.12) } else if hot { lifted(0.06) } else { card_glass() }),
             if disabled { alpha(TEXT, 0.5) } else { TEXT },
             if selected { a2() } else { Color::TRANSPARENT },
             R_M,
@@ -619,7 +632,7 @@ pub fn app_card(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
     move |_, s| {
         let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
         flat(
-            Some(if selected { ice(0.12).into() } else if hot { ice(0.06).into() } else { card_glass() }),
+            Some(if selected { lifted(0.12) } else if hot { lifted(0.06) } else { card_glass() }),
             TEXT,
             if selected { a2() } else { Color::TRANSPARENT },
             R_S,
@@ -661,7 +674,7 @@ pub fn ghost(_: &Theme, s: button::Status) -> button::Style {
 pub fn result_row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
         let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
-        flat(Some(if selected { ice(0.12).into() } else if hot { ice(0.06).into() } else { card_glass() }), TEXT, Color::TRANSPARENT, R_BTN, Shadow::default())
+        flat(Some(if selected { lifted(0.12) } else if hot { lifted(0.06) } else { card_glass() }), TEXT, Color::TRANSPARENT, R_BTN, Shadow::default())
     }
 }
 

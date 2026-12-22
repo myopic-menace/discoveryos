@@ -1,12 +1,12 @@
-//! The night-sky header: stars and the horizon line that carries the steps,
-//! with a four-pointed star marking the current one.
+//! The installer's header in a narrow window: the line that carries the
+//! steps, over the scene behind the whole installer (`star_path.rs`).
 
 use crate::style::{self, soft, MUTED, a2, ROSE, TEAL, TEXT, TEXT2, a3, VOID};
 use iced::Radians;
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
 use iced::widget::canvas::{self, gradient, Frame, Geometry, Path, Stroke, Style};
-use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
+use iced::{Color, Point, Rectangle, Renderer, Theme};
 
 pub const STOPS: [&str; 8] = ["Welcome", "Keyboard", "Region", "Drive", "Account", "Use cases", "Apps", "Install"];
 
@@ -15,40 +15,13 @@ pub struct Sky {
     pub stop: usize,
     /// All stops reached (the finished screen).
     pub complete: bool,
-    /// 0..1, how strongly the horizon glows.
-    pub glow: f32,
-}
-
-/// Small deterministic generator so the sky is the same on every redraw.
-struct Rng(u32);
-impl Rng {
-    fn next(&mut self) -> f32 {
-        self.0 = self.0.wrapping_add(0x6D2B_79F5);
-        let mut t = self.0;
-        t = (t ^ (t >> 15)).wrapping_mul(t | 1);
-        t ^= t.wrapping_add((t ^ (t >> 7)).wrapping_mul(t | 61));
-        ((t ^ (t >> 14)) as f32) / 4_294_967_296.0
-    }
-}
-
-fn four_point_star(c: Point, r: f32) -> Path {
-    // Four long points with pinched sides.
-    let k = r * 0.16;
-    Path::new(|b| {
-        b.move_to(Point::new(c.x, c.y - r));
-        b.quadratic_curve_to(Point::new(c.x + k, c.y - k), Point::new(c.x + r, c.y));
-        b.quadratic_curve_to(Point::new(c.x + k, c.y + k), Point::new(c.x, c.y + r));
-        b.quadratic_curve_to(Point::new(c.x - k, c.y + k), Point::new(c.x - r, c.y));
-        b.quadratic_curve_to(Point::new(c.x - k, c.y - k), Point::new(c.x, c.y - r));
-        b.close();
-    })
 }
 
 impl<Message> canvas::Program<Message> for Sky {
     type State = crate::fx::Kept;
 
     fn draw(&self, kept: &crate::fx::Kept, renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
-        let key = crate::fx::key_of((self.stop, self.complete, self.glow.to_bits(), style::pal().id));
+        let key = crate::fx::key_of((self.stop, self.complete, style::pal().id));
         vec![kept.draw(renderer, bounds.size(), key, |f| self.paint(f, bounds))]
     }
 }
@@ -56,27 +29,6 @@ impl<Message> canvas::Program<Message> for Sky {
 impl Sky {
     fn paint(&self, f: &mut Frame, bounds: Rectangle) {
         let (w, h) = (bounds.width, bounds.height);
-
-        // Sky gradient, darkest at the top.
-        let sky = gradient::Linear::new(Point::new(0.0, 0.0), Point::new(0.0, h))
-            .add_stop(0.0, Color::from_rgb8(0x0B, 0x12, 0x20))
-            .add_stop(0.55, VOID)
-            .add_stop(1.0, Color::from_rgb8(0x1A, 0x24, 0x40));
-        f.fill_rectangle(Point::ORIGIN, Size::new(w, h), sky);
-
-        // A few stars, kept clear of the logo and of the step line.
-        let floor = (h - 62.0).max(20.0);
-        let mut r = Rng(20_261_202);
-        for _ in 0..((w / 16.0) as usize) {
-            let x = r.next() * w;
-            let y = 6.0 + r.next().powf(1.4) * (floor - 6.0);
-            let rad = r.next() * 0.8 + 0.3;
-            let a = 0.25 + r.next() * 0.5;
-            if x < 250.0 && y < 52.0 {
-                continue;
-            }
-            f.fill(&Path::circle(Point::new(x, y), rad), style::alpha(TEXT, a));
-        }
 
         // The path of steps.
         let left = 22.0;
@@ -86,24 +38,6 @@ impl Sky {
         let n = STOPS.len() as f32;
         let at = |i: usize| left + span * (i as f32 + 0.5) / n;
         let here = at(self.stop);
-
-        // Glow above the horizon, growing as the install progresses.
-        if self.glow > 0.01 {
-            for (k, alpha) in [(1.0f32, 0.05f32), (0.66, 0.07), (0.38, 0.09)] {
-                let rx = span * 0.32 * k;
-                let ry = 34.0 * k;
-                let glow = Path::new(|b| {
-                    b.move_to(Point::new(w / 2.0 - rx, line_y));
-                    b.bezier_curve_to(
-                        Point::new(w / 2.0 - rx * 0.6, line_y - ry * 2.0),
-                        Point::new(w / 2.0 + rx * 0.6, line_y - ry * 2.0),
-                        Point::new(w / 2.0 + rx, line_y),
-                    );
-                    b.close();
-                });
-                f.fill(&glow, style::alpha(soft(), alpha * self.glow));
-            }
-        }
 
         f.stroke(
             &Path::line(Point::new(left, line_y), Point::new(right, line_y)),
@@ -150,12 +84,9 @@ impl Sky {
             });
         }
         if !self.complete {
-            // A four-pointed star rides the line, with a soft glow around it.
             let c = Point::new(here, line_y);
-            for (rad, a) in [(16.0, 0.07), (12.0, 0.11), (8.0, 0.16)] {
-                f.fill(&Path::circle(c, rad), style::alpha(soft(), a));
-            }
-            f.fill(&four_point_star(c, 12.5), TEXT);
+            f.fill(&Path::circle(c, 11.0), style::alpha(soft(), 0.22));
+            f.fill(&Path::circle(c, 6.5), TEXT);
         }
 
         draw_brand(f, 22.0, 14.0);

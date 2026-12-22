@@ -10,3 +10,10 @@ positions and the star positions into `discovery-koi.script`:
     python3 tools/make-unlock-previews.py   # Ground Control's picture of it
 
 The approved mock-ups (motion and colours) are kept with the owner's design files.
+
+`sunrise.html` draws Sunrise, the planet's edge behind Ground Control's Home,
+and the two pictures of the installer's Star Path.
+`tools/make-sunrise.py` opens it in a headless browser and saves them
+and the blurred copy into `assets/space/`:
+
+    python3 tools/make-sunrise.py chromium

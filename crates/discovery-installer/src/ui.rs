@@ -49,6 +49,9 @@ pub enum Step {
     Repair,
 }
 
+/// The room the list of steps takes down the left side.
+const STEPS_W: f32 = 214.0;
+
 const ORDER: [Step; 10] =
     [Step::Welcome, Step::Keyboard, Step::Region, Step::Drive, Step::Account, Step::Extras, Step::Apps, Step::Review, Step::Installing, Step::Done];
 
@@ -1417,16 +1420,18 @@ impl App {
         if self.apps_only {
             return self.apps_only_view();
         }
-        let glow = match self.step {
+        // How far along the star behind the installer is (star_path.rs).
+        let along = match self.step {
             Step::Done => 1.0,
             Step::Installing => 0.45 + self.progress / 100.0 * 0.55,
-            s => s.stop() as f32 / 7.0 * 0.45,
+            Step::Welcome => 0.0,
+            // On the pages of choices it passes between Back and Continue.
+            s => 0.18 + (s.stop() as f32 - 1.0) / 6.0 * 0.27,
         };
         // Skyglass (5.114): on a wide window the steps run down the left
-        // side; a narrow one keeps the night-sky header with the steps along
-        // its horizon.
+        // side; a narrow one keeps the header with the steps along a line.
         let side = !self.narrow;
-        let sky = canvas(Sky { stop: self.step.stop(), complete: self.step == Step::Done, glow })
+        let sky = canvas(Sky { stop: self.step.stop(), complete: self.step == Step::Done })
             .width(Length::Fill)
             .height(if self.narrow { 118.0 } else { 128.0 });
         // Internet and larger text are within reach from every screen.
@@ -1487,11 +1492,13 @@ impl App {
                     .padding(iced::Padding { top: 12.0, right: pad, bottom: 22.0, left: pad }),
             );
         }
+        let quiet = !matches!(self.step, Step::Welcome | Step::Installing | Step::Done);
+        let scene = crate::star_path::star_path(along, self.step == Step::Done, quiet, if side { STEPS_W } else { 0.0 });
         if side {
             // Duskfall: no outline between the steps and the page.
-            return iced::widget::stack![crate::fx::backdrop(), container(row![self.side_steps(), layout]).width(Length::Fill).height(Length::Fill).style(style::clear)].into();
+            return iced::widget::stack![crate::fx::backdrop(), scene, container(row![self.side_steps(), layout]).width(Length::Fill).height(Length::Fill).style(style::clear)].into();
         }
-        iced::widget::stack![crate::fx::backdrop(), container(layout).width(Length::Fill).height(Length::Fill).style(style::clear)].into()
+        iced::widget::stack![crate::fx::backdrop(), scene, container(layout).width(Length::Fill).height(Length::Fill).style(style::clear)].into()
     }
 
     /// The steps down the left side (Skyglass, 5.114): finished ones carry the
@@ -1538,7 +1545,7 @@ impl App {
                     }),
             );
         }
-        container(col).padding([18, 14]).width(214).height(Length::Fill).style(|_: &iced::Theme| container::Style { background: Some(style::alpha(style::VOID, 0.28).into()), ..Default::default() }).into()
+        container(col).padding([18, 14]).width(STEPS_W).height(Length::Fill).style(|_: &iced::Theme| container::Style { background: Some(style::alpha(style::VOID, 0.28).into()), ..Default::default() }).into()
     }
 
     fn pair<'a>(&self, a: Element<'a, Msg>, b: Element<'a, Msg>) -> Element<'a, Msg> {
