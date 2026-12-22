@@ -239,7 +239,7 @@ fn run(args: &[String]) -> Result<u8> {
         "ask" => ask_cmd(rest),
         "bug" => bug_cmd(rest),
         "report" | "hardware" => report_cmd(rest),
-        "dictate" => dictate(rest),
+        "dictate" => dictate(args, rest),
         "mic" | "microphone" => mic_cmd(rest),
         "keyring" => keyring_cmd(rest),
         "mouse" => mouse_cmd(args, rest),
@@ -6089,9 +6089,27 @@ fn mic_cmd(rest: &[String]) -> Result<u8> {
 
 /// `discovery dictate`: start or stop dictation (Super + H, or a mouse
 /// button). `start` and `stop` are a hold-to-talk button going down and
-/// coming up (5.112); `status` says what dictation is doing.
-fn dictate(rest: &[String]) -> Result<u8> {
+/// coming up (5.112); `status` says what dictation is doing; `setup` gets the
+/// newest Handy and its speech model (5.135).
+fn dictate(args: &[String], rest: &[String]) -> Result<u8> {
     use discovery_core::dictate::{self, Event};
+    if rest.first().map(String::as_str) == Some("setup") {
+        // "--quiet": the daily app updates, for a newer Handy only.
+        // Those touch nothing of the system's own, so it stays read-only.
+        if rest.iter().any(|a| a == "--quiet") {
+            if discovery_core::setup::dictation_again("", true)? {
+                println!("Dictation (Handy) was updated.");
+            }
+            return Ok(0);
+        }
+        return as_root(args, || {
+            let user = std::env::var("SUDO_USER").ok().filter(|u| u != "root").unwrap_or_default();
+            println!("Setting up dictation. With its speech model this can be a download of about 850 MB...");
+            discovery_core::setup::dictation_again(&user, false)?;
+            println!("Dictation is ready: press Super + H, speak, and press it again. Your words are typed where the cursor is.");
+            Ok(0)
+        });
+    }
     let ev = match rest.first().map(|s| s.as_str()) {
         None | Some("toggle") => Event::Tap,
         Some("start") => Event::Press,
@@ -6100,7 +6118,7 @@ fn dictate(rest: &[String]) -> Result<u8> {
             print!("{}", dictate::status());
             return Ok(0);
         }
-        Some(other) => bail!("'{other}' is not something dictation does. Use: discovery dictate [start|stop|status]"),
+        Some(other) => bail!("'{other}' is not something dictation does. Use: discovery dictate [start|stop|status|setup]"),
     };
     dictate::run(ev, stdin_is_tty())
 }

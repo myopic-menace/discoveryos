@@ -1399,6 +1399,47 @@ pub fn retry_wait(tries: u32) -> u64 {
     }
 }
 
+/// Left by Dictation's set-up on a new account: the first MX Master seen
+/// gets hold to talk on its middle button (5.135).
+const HOLD_TO_TALK: &str = ".config/discovery/hold-to-talk";
+
+/// Dictation was just set up for someone new to it: ask for hold to talk on
+/// the middle button of an MX Master, unless they have button settings.
+pub fn offer_hold_to_talk(home: &Path) -> Result<()> {
+    if home.join(CONF).exists() || !import(home).mice.is_empty() {
+        return Ok(());
+    }
+    let mark = home.join(HOLD_TO_TALK);
+    if let Some(d) = mark.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    util::write_atomic(&mark, b"", 0o644)
+}
+
+/// The settings to make for that, once an MX Master is connected. The
+/// mark goes with them: it is offered once.
+fn take_hold_to_talk(home: &Path, connected: &[Model]) -> Option<Conf> {
+    let mark = home.join(HOLD_TO_TALK);
+    if !mark.exists() {
+        return None;
+    }
+    if home.join(CONF).exists() || !import(home).mice.is_empty() {
+        let _ = std::fs::remove_file(&mark);
+        return None;
+    }
+    let mx: Vec<Model> = connected.iter().copied().filter(|m| *m != Model::Pebble).collect();
+    if mx.is_empty() {
+        return None;
+    }
+    let mut c = Conf::default();
+    for m in mx {
+        c.add(m);
+        c.set(m, "middle", Action::DictateHold);
+    }
+    let _ = std::fs::remove_file(&mark);
+    Some(c)
+}
+
 /// Runs alongside `discovery mouse watch`: every few seconds, makes sure
 /// Solaar is running when an MX mouse has custom buttons and a Logitech
 /// mouse or receiver is connected (the MX Master 4 keeps its buttons
@@ -1411,6 +1452,17 @@ pub fn keep_solaar_ready(home: PathBuf) {
     let mut last_apply: Option<std::time::Instant> = None;
     loop {
         std::thread::sleep(std::time::Duration::from_secs(5));
+        if home.join(HOLD_TO_TALK).exists() && solaar_installed() && session_env().is_some() {
+            let connected: Vec<Model> = find().mice.iter().map(|(m, _)| *m).collect();
+            if let Some(c) = take_hold_to_talk(&home, &connected) {
+                match c.save(&home) {
+                    Ok(()) => {
+                        let _ = std::process::Command::new("notify-send").args(["-a", "DiscoveryOS", "Hold to talk", "Hold the mouse's middle button, speak, and let go: your words are typed. Change it in Ground Control, Settings, Mouse buttons."]).status();
+                    }
+                    Err(e) => say(&e.0),
+                }
+            }
+        }
         let wanted = Conf::load(&home).map(|c| needs_solaar(&c)).unwrap_or(false);
         if !wanted || !solaar_installed() || !logitech_connected() || session_env().is_none() {
             missing_since = None;
@@ -1825,6 +1877,24 @@ mod tests {
     }
 
     // The owner's laptop (2026-12-07), as Solaar writes it.
+    #[test]
+    fn hold_to_talk_is_set_up_once_and_only_for_someone_new() {
+        let home = std::env::temp_dir().join(format!("hold-to-talk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        offer_hold_to_talk(&home).unwrap();
+        assert!(take_hold_to_talk(&home, &[]).is_none(), "waits for the mouse");
+        assert!(take_hold_to_talk(&home, &[Model::Pebble]).is_none(), "a Pebble has no such button");
+        let c = take_hold_to_talk(&home, &[Model::Mx4]).unwrap();
+        assert_eq!(c.get(Model::Mx4, "middle"), Action::DictateHold);
+        assert!(!c.mice.contains_key(&Model::Mx3));
+        assert!(take_hold_to_talk(&home, &[Model::Mx4]).is_none(), "once");
+        // Someone with settings of their own keeps them.
+        c.save(&home).unwrap();
+        offer_hold_to_talk(&home).unwrap();
+        assert!(!home.join(HOLD_TO_TALK).exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     const LAPTOP_RULES: &str = "%YAML 1.3\n---\n- Key: [Back Button, pressed]\n- KeyPress: [Control_L, Insert]\n...\n---\n- Key: [Forward Button, pressed]\n- KeyPress: [Shift_L, Insert]\n...\n---\n- Key: [Smart Shift, pressed]\n- KeyPress: [Control_L, Super_L, Down]\n...\n---\n- Key: [Mouse Gesture Button, pressed]\n- KeyPress:\n  - [Control_L, Super_L, Shift_L, Down]\n  - click\n...\n---\n- Key: [Middle Button, pressed]\n- Execute: [discovery, dictate]\n...\n---\n- Key: [Middle Button, released]\n- Execute: [discovery, dictate]\n...\n---\n- Rule: [Test: thumb_wheel_up, KeyPress: XF86_AudioRaiseVolume]\n...\n";
 
     #[test]

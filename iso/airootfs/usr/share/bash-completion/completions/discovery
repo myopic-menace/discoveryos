@@ -36,7 +36,7 @@ _discovery() {
             about) words="--all" ;;
             report) words="--open" ;;
             mic) words="test fix use" ;;
-            dictate) words="start stop status" ;;
+            dictate) words="start stop status setup" ;;
             keyring) words="reset" ;;
             apps) words="--retry" ;;
             permissions) words="list" ;;

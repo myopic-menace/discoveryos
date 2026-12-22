@@ -359,6 +359,9 @@ pub struct HandySettings {
     pub always_open: bool,
     /// Milliseconds Handy keeps recording after a stop.
     pub tail_ms: u64,
+    /// Handy was told which microphone to use, so the one other apps use
+    /// says nothing about it.
+    pub own_mic: bool,
 }
 
 pub fn parse_settings(json: &str) -> HandySettings {
@@ -367,6 +370,7 @@ pub fn parse_settings(json: &str) -> HandySettings {
     HandySettings {
         always_open: s["always_on_microphone"].as_bool() == Some(true) || s["lazy_stream_close"].as_bool() == Some(true),
         tail_ms: s["extra_recording_buffer_ms"].as_u64().unwrap_or(0).min(5000),
+        own_mic: s["selected_microphone"].as_str().is_some_and(|m| !m.is_empty() && !m.eq_ignore_ascii_case("default")),
     }
 }
 
@@ -559,6 +563,44 @@ fn step(f: &Files, set: &HandySettings, tty: bool, order: Option<Event>, waiting
     (s, what, ok)
 }
 
+/// How seldom the notice about an unheard microphone comes back.
+const UNHEARD_AGAIN_MS: u64 = 10 * 60_000;
+
+/// While Handy listens, listen along: words that never reach the microphone
+/// (it is muted, or apps use a webcam's that hears nothing) otherwise just
+/// vanish, with nothing on the screen to say why (5.135).
+fn listen_along(f: &Files, turn: u64, tty: bool) {
+    let Some(st) = crate::mic::state() else { return };
+    let said = f.state.with_extension("unheard");
+    let recently = util::read_opt(&said).and_then(|t| t.trim().parse::<u64>().ok()).is_some_and(|t| t <= now_ms() && now_ms() - t < UNHEARD_AGAIN_MS);
+    if recently {
+        return;
+    }
+    let say = |msg: &str| {
+        let _ = util::write_atomic(&said, now_ms().to_string().as_bytes(), 0o600);
+        note(&f.home, msg);
+        tell(tty, msg);
+    };
+    if let Some(p) = st.problem() {
+        say(&format!("{} Ground Control, Settings, Microphone can fix it.", p.say()));
+        return;
+    }
+    // A Bluetooth headset is only listened to when it is the one in use:
+    // opening its microphone turns its music into phone-call sound.
+    let mics: Vec<_> = st.mics.iter().filter(|m| m.name == st.default || !(m.name.starts_with("bluez") || m.muted || m.unplugged)).take(4).cloned().collect();
+    let began = now_ms();
+    let state = &f.state;
+    let going = move || State::parse(&util::read_opt(state).unwrap_or_default(), now_ms()).turn == turn;
+    let heard = crate::mic::listen_while(&mics, 60, &going);
+    // A quick tap says nothing about the microphone.
+    if now_ms() - began < 2500 {
+        return;
+    }
+    if let Some(msg) = crate::mic::unheard(&crate::mic::State { default: st.default, mics }, &heard) {
+        say(&msg);
+    }
+}
+
 /// `discovery dictate` (toggle), `dictate start` and `dictate stop`.
 pub fn run(ev: Event, tty: bool) -> Result<u8> {
     if !Path::new(HANDY).exists() {
@@ -569,13 +611,17 @@ pub fn run(ev: Event, tty: bool) -> Result<u8> {
     let dir = util::runtime_dir();
     let f = Files { lock: dir.join("discovery-dictate.lock"), state: dir.join("discovery-dictate.state"), home };
     let set = handy_settings(&f.home);
-    let (mut s, _, ok) = step(&f, &set, tty, Some(ev), None);
+    let (mut s, did, ok) = step(&f, &set, tty, Some(ev), None);
     let turn = s.turn;
+    let began = ok && s.on && matches!(did, Do::Toggle | Do::Launch);
     // A start is on its way: see it begin (a press), or end it once it has
     // (a release), until a newer order takes over.
     while s.turn == turn && s.asked.is_some() {
         std::thread::sleep(Duration::from_millis(150));
         s = step(&f, &set, tty, None, Some((turn, ev))).0;
+    }
+    if began && s.turn == turn && s.on && !set.own_mic {
+        listen_along(&f, turn, tty);
     }
     Ok(if ok { 0 } else { 1 })
 }
@@ -591,6 +637,9 @@ pub fn status() -> String {
     let version = util::read_opt(Path::new("/var/lib/discovery-handy/app/Handy.desktop")).and_then(|t| t.lines().find_map(|l| l.strip_prefix("X-AppImage-Version=").map(|v| v.trim().to_string())));
     out.push_str(&format!("Dictation (Handy{}): set up\n", version.map(|v| format!(" {v}")).unwrap_or_default()));
     let set = handy_settings(&home);
+    if let Some(m) = crate::handy::missing(&home) {
+        out.push_str(&format!("{m}\n"));
+    }
     match look(&set) {
         (Seen::Gone, _) => out.push_str("Handy isn't running. The next start of dictation starts it, which takes a few seconds.\n"),
         (Seen::Up(m), pid) => {

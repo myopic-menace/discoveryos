@@ -20,6 +20,7 @@ pub mod gpu;
 pub mod etcmerge;
 pub mod health;
 pub mod homesnap;
+pub mod handy;
 pub mod hwreport;
 pub mod icons;
 pub mod keyboard;
@@ -148,6 +149,7 @@ Extras:
   discovery ai models FOLDER     Keep downloaded models in another folder
   discovery dictate              Start or stop dictation (the Dictation extra; also Super + H)
   discovery dictate status       What dictation is doing and did last, for when it misbehaves
+  sudo discovery dictate setup   Set dictation up again: the newest Handy and its speech model
   discovery mic                  Which microphone apps hear, what's wrong with it, and a 5-second test
   discovery keyring              Whether signing in opens the keyring apps keep passwords in
   discovery keyring reset        Start a new keyring that opens with your password (the old one is kept aside)

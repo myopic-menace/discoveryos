@@ -397,7 +397,7 @@ pub(crate) fn download_watched(argv: &[&str], file: &Path, total: Option<u64>) -
 /// One file from the web. A connection that drops carries on from where it
 /// stopped instead of failing the whole app (5.50); a stalled one is dropped
 /// after two minutes and taken up again the same way.
-fn fetch_file(url: &str, dest: &Path) -> Result<()> {
+pub(crate) fn fetch_file(url: &str, dest: &Path) -> Result<()> {
     let mut said = String::new();
     let code = util::download_carrying_on(dest, 5, true, || {
         let o = util::run(&["curl", "-fsSL", "-C", "-", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "120", "-o", util::path_str(dest), url])?;
@@ -468,7 +468,7 @@ fn claude_path_line(rc: &Path) -> Result<()> {
 }
 
 /// Where the Dictation extra keeps Handy (outside the system versions, like Local AI).
-pub const HANDY_DIR: &str = "/var/lib/discovery-handy";
+pub const HANDY_DIR: &str = crate::handy::DIR;
 
 /// Handy shows its coloured tray pictures on Linux, while every other panel icon
 /// is white. It ships white ones too (tray_*.png beside them in its resources
@@ -538,57 +538,36 @@ mod handy_tray_tests {
 /// The Dictation extra: Handy (github.com/cjpais/Handy), local speech to text.
 /// Its AppImage is unpacked (no FUSE needed), `handy` and `discovery dictate`
 /// start it, it starts hidden at sign-in, and Super + H toggles listening.
-/// It pastes with ydotool (see discovery-ydotoold.service).
+/// It pastes with ydotool (see discovery-ydotoold.service). It comes with a
+/// speech model and its settings made, so nothing is left to do (5.135).
 fn handy(q: &Queue) -> Result<()> {
-    let app = Path::new(HANDY_DIR).join("app");
-    if !app.join("AppRun").exists() {
-        let work = Path::new(HANDY_DIR).join("download");
-        let _ = std::fs::remove_dir_all(&work);
-        std::fs::create_dir_all(&work)?;
-        // The newest release's AppImage for this kind of processor.
-        let o = util::run(&["curl", "-fsSL", "--connect-timeout", "30", "--max-time", "60", "-H", "Accept: application/vnd.github+json", "https://api.github.com/repos/cjpais/Handy/releases/latest"])?;
-        if o.code != 0 {
-            return Err("could not reach GitHub to download Handy; it is tried again later".into());
+    crate::handy::install_app(false)?;
+    dictation_ready(&q.user)
+}
+
+/// `sudo discovery dictate setup`, and the daily app updates (`quiet`: only
+/// a newer Handy, for a computer that has one).
+pub fn dictation_again(user: &str, quiet: bool) -> Result<bool> {
+    if quiet {
+        if !Path::new(crate::dictate::HANDY).exists() {
+            return Ok(false);
         }
-        let v: serde_json::Value = serde_json::from_str(&o.out).map_err(|_| util::Error("GitHub's answer about Handy could not be read".into()))?;
-        let url = v["assets"]
-            .as_array()
-            .and_then(|a| a.iter().filter_map(|x| x["browser_download_url"].as_str()).find(|u| u.ends_with(".AppImage") && (u.contains("amd64") || u.contains("x86_64"))))
-            .ok_or_else(|| util::Error("Handy's newest release has no AppImage for this computer".into()))?
-            .to_string();
-        let image = work.join("Handy.AppImage");
-        fetch_file(&url, &image).ctx("Handy could not be downloaded")?;
-        util::run_ok(&["chmod", "755", util::path_str(&image)])?;
-        // Unpack it, so it runs without FUSE. Unpacking means running the
-        // downloaded file once, so that is done as the account with no rights
-        // at all ("nobody"), never as the administrator.
-        util::run_ok(&["chmod", "755", HANDY_DIR])?;
-        util::run_ok(&["chown", "-R", "nobody:nobody", util::path_str(&work)])?;
-        let st = std::process::Command::new("runuser")
-            .args(["-u", "nobody", "--"])
-            .arg(&image)
-            .arg("--appimage-extract")
-            .current_dir(&work)
-            .env("HOME", &work)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()?;
-        // A real folder, not a link to somewhere else.
-        let unpacked = std::fs::symlink_metadata(work.join("squashfs-root")).map(|m| m.is_dir()).unwrap_or(false);
-        if !st.success() || !unpacked || !work.join("squashfs-root/AppRun").exists() {
-            return Err("Handy could not be unpacked".into());
-        }
-        // The unpacked app belongs to the system from here on.
-        util::run_ok(&["chown", "-R", "-h", "root:root", util::path_str(&work)])?;
-        util::run_ok(&["chmod", "-R", "go-w", util::path_str(&work)])?;
-        // On the drive before it takes its place: once app/AppRun is there it
-        // is never fetched again, so a power cut must not leave it half-written.
-        let _ = util::run(&["sync", "-f", util::path_str(&work)]);
-        let _ = std::fs::remove_dir_all(&app);
-        std::fs::rename(work.join("squashfs-root"), &app)?;
-        let _ = std::fs::remove_dir_all(&work);
-        util::run_ok(&["chmod", "-R", "a+rX", HANDY_DIR])?;
+        let new = crate::handy::install_app(true)?;
+        white_tray_icons(&Path::new(HANDY_DIR).join("app"), 0);
+        return Ok(new);
     }
+    if !util::have("ydotoold") {
+        crate::pkg::run_ok(&["pacman", "-S", "--needed", "--noconfirm", "ydotool"]).ctx("ydotool, which types the words, could not be installed")?;
+    }
+    crate::handy::install_app(true)?;
+    dictation_ready(user)?;
+    Ok(true)
+}
+
+/// Everything around the app: its launcher, start at sign-in, the paste
+/// keys, the shortcut, the speech model and the person's settings.
+fn dictation_ready(user: &str) -> Result<()> {
+    let app = Path::new(HANDY_DIR).join("app");
     white_tray_icons(&app, 0);
     let wrapper = "#!/bin/sh\n# DiscoveryOS: the Dictation extra (Handy).\nexec /var/lib/discovery-handy/app/AppRun \"$@\"\n";
     util::write_atomic(Path::new("/usr/local/bin/handy"), wrapper.as_bytes(), 0o755)?;
@@ -610,9 +589,23 @@ fn handy(q: &Queue) -> Result<()> {
     if util::run(&["pacman", "-Q", "wtype"]).map(|o| o.code == 0).unwrap_or(false) {
         let _ = crate::pkg::run(&["pacman", "-R", "--noconfirm", "wtype"]);
     }
-    if !q.user.is_empty() {
-        let home = home_of(&q.user)?;
-        as_person(&q.user, || dictation_shortcut(&home))?;
+    if !user.is_empty() {
+        let home = home_of(user)?;
+        as_person(user, || dictation_shortcut(&home))?;
+    }
+    // Last, being the big one: everything above already works for someone who
+    // picks a model by hand while this waits for a better connection.
+    let (m, lang) = crate::handy::this_computers_model();
+    let model = crate::handy::fetch_model(Path::new(HANDY_DIR), m)?;
+    if !user.is_empty() {
+        let home = home_of(user)?;
+        let version = crate::handy::installed(Path::new(HANDY_DIR)).unwrap_or_default();
+        as_person(user, || {
+            if crate::handy::prepare_person(&home, &model, m, &lang, &version)? {
+                crate::mouse::offer_hold_to_talk(&home)?;
+            }
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -1440,7 +1433,8 @@ pub fn estimate_mb(job: &Job) -> u64 {
             "ai-engine" => 300,
             "android-arm" => 300,
             "nvidia-extras" => 300,
-            "claude-code" | "handy" => 80,
+            "claude-code" => 80,
+            "handy" => 850, // with its speech model (5.135)
             "android-microg" => 60,
             "firmware-updates" => 30,
             x if x.starts_with("aur:") => 500,

@@ -269,6 +269,43 @@ pub fn listen_all(mics: &[Mic], secs: u32, on: &(dyn Fn(usize, f32) + Sync)) -> 
     })
 }
 
+/// Listen to these microphones for as long as `going` says so (at most
+/// `secs`), without showing anything: what each one heard.
+pub fn listen_while(mics: &[Mic], secs: u32, going: &(dyn Fn() -> bool + Sync)) -> Vec<(Heard, f32)> {
+    std::thread::scope(|sc| {
+        let jobs: Vec<_> = mics
+            .iter()
+            .map(|m| {
+                sc.spawn(move || {
+                    let Ok(mut child) = open(Some(&m.name)) else { return (Heard::Nothing, 0.0) };
+                    let heard = match child.stdout.take() {
+                        Some(out) => listen_going(out, secs, &mut |_| {}, going),
+                        None => (Heard::Nothing, 0.0),
+                    };
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    heard
+                })
+            })
+            .collect();
+        jobs.into_iter().map(|j| j.join().unwrap_or((Heard::Nothing, 0.0))).collect()
+    })
+}
+
+/// What to say after dictation listened and the microphone apps use heard
+/// next to nothing (5.135). None: it heard someone, or it can't be told.
+pub fn unheard(st: &State, results: &[(Heard, f32)]) -> Option<String> {
+    let now = st.mics.iter().position(|m| m.name == st.default)?;
+    if !matches!(results.get(now)?.0, Heard::Nothing | Heard::Silence | Heard::Faint) {
+        return None;
+    }
+    let mine = &st.mics[now].description;
+    Some(match better(st, results) {
+        Some(i) => format!("{mine} heard next to nothing, but {} hears you well. Switch to it in Ground Control, Settings, Microphone.", st.mics[i].description),
+        None => format!("{mine} heard next to nothing. Ground Control, Settings, Microphone tests every microphone and shows which one hears you."),
+    })
+}
+
 /// After testing every microphone: the place in `mics` of one that hears
 /// you clearly while the one apps use doesn't (the loudest, if several).
 pub fn better(st: &State, results: &[(Heard, f32)]) -> Option<usize> {
@@ -289,7 +326,11 @@ pub fn listen_from(out: impl Read, secs: u32, on: &mut dyn FnMut(f32)) -> Heard 
     listen_peak(out, secs, on).0
 }
 
-fn listen_peak(mut out: impl Read, secs: u32, on: &mut dyn FnMut(f32)) -> (Heard, f32) {
+fn listen_peak(out: impl Read, secs: u32, on: &mut dyn FnMut(f32)) -> (Heard, f32) {
+    listen_going(out, secs, on, &|| true)
+}
+
+fn listen_going(mut out: impl Read, secs: u32, on: &mut dyn FnMut(f32), going: &dyn Fn() -> bool) -> (Heard, f32) {
     // A twentieth of a second at 16 kHz.
     const N: usize = 800;
     // The first moment of a freshly opened microphone is often a click.
@@ -297,7 +338,7 @@ fn listen_peak(mut out: impl Read, secs: u32, on: &mut dyn FnMut(f32)) -> (Heard
     let mut buf = vec![0u8; N * 2];
     let (mut frames, mut peak, mut any) = (0usize, 0f32, false);
     for i in 0..(secs as usize * 20 + SKIP) {
-        if out.read_exact(&mut buf).is_err() {
+        if !going() || out.read_exact(&mut buf).is_err() {
             break;
         }
         let s: Vec<i16> = buf.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
@@ -316,6 +357,17 @@ fn listen_peak(mut out: impl Read, secs: u32, on: &mut dyn FnMut(f32)) -> (Heard
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_microphone_that_hears_nothing_is_named_with_one_that_does() {
+        let m = |n: &str, d: &str| Mic { name: n.into(), description: d.into(), muted: false, volume: 100, unplugged: false };
+        let st = State { default: "cam".into(), mics: vec![m("cam", "Webcam"), m("in", "Built-in microphone")] };
+        let t = unheard(&st, &[(Heard::Silence, 0.0), (Heard::Fine, 0.7)]).unwrap();
+        assert!(t.contains("Webcam heard next to nothing, but Built-in microphone hears you"), "{t}");
+        assert!(unheard(&st, &[(Heard::Faint, 0.1), (Heard::Faint, 0.1)]).unwrap().contains("tests every microphone"));
+        assert_eq!(unheard(&st, &[(Heard::Quiet, 0.3), (Heard::Fine, 0.7)]), None, "quiet is still heard");
+        assert_eq!(unheard(&State { default: "gone".into(), ..st }, &[]), None);
+    }
 
     const SOURCES: &str = r#"[
  {"index":56,"state":"SUSPENDED","name":"alsa_output.pci-0000_0c_00.4.analog-stereo.monitor","description":"Monitor of Built-in Audio Analog Stereo","mute":false,
