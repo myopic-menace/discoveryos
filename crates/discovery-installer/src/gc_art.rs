@@ -189,7 +189,6 @@ fn stage(f: &mut Frame, bounds: Size, fill: bool) -> f32 {
 // ------------------------------------------------------------------ icons
 
 /// The side-bar and tile icons, drawn on a 24 x 24 grid.
-#[allow(dead_code)] // a few are kept for Local AI's speech (part 2)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
     Home,
@@ -220,12 +219,11 @@ pub enum Icon {
     Folder,
     File,
     Edit,
-    Retry,
-    Menu,
     Close,
     Globe,
     Trash,
     Download,
+    #[allow(dead_code)] // kept for Local AI's speech (part 2)
     Speaker,
     Camera,
     ThumbUp,
@@ -274,8 +272,6 @@ impl Icon {
             Icon::Folder => &["M3.5 6.5A1.5 1.5 0 0 1 5 5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"],
             Icon::File => &["M13.5 3H7a1.5 1.5 0 0 0-1.5 1.5v15A1.5 1.5 0 0 0 7 21h10a1.5 1.5 0 0 0 1.5-1.5V8z", "M13.5 3v5h5"],
             Icon::Edit => &["M15 5l4 4L9 19H5v-4z", "M13 7l4 4"],
-            Icon::Retry => &["M19 12a7 7 0 1 1-2-4.9", "M19 4v4h-4"],
-            Icon::Menu => &["M4 7h16M4 12h16M4 17h16"],
             Icon::Close => &["M6 6l12 12M18 6L6 18"],
             Icon::Sidebar => &["M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z", "M9.5 4v16"],
             Icon::Check => &["M5 12.5l4.5 4.5L19 7.5"],

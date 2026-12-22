@@ -8,9 +8,6 @@ use std::path::{Path, PathBuf};
 pub const DISCOVERY: &str = "Discovery";
 pub const COSMIC: &str = "Cosmic";
 pub const NEBULA: &str = "Discovery-Nebula";
-/// Borealis shipped in 5.18 only; 5.19 took it out again (too big for the
-/// ISO). It comes back as a download once Discovery is on GitHub.
-pub const RETIRED: [&str; 1] = ["Discovery-Borealis"];
 /// Where to look for more icon sets: the KDE Store's Full Icon Themes, best rated first.
 pub const FIND_MORE_URL: &str = "https://store.kde.org/browse/cat/132/ord/rating";
 

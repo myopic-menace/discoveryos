@@ -959,16 +959,6 @@ fn camera_store(id: &str, allow: bool) {
     }
 }
 
-/// The portal's camera answer for an app that asked the modern way.
-pub fn camera_portal(id: &str) -> Option<bool> {
-    let o = util::run(&["flatpak", "permissions", "devices", "camera"]).ok()?;
-    o.out.lines().find_map(|l| {
-        let cols: Vec<&str> = l.split_whitespace().collect();
-        let at = cols.iter().position(|c| *c == id)?;
-        cols.get(at + 1).map(|v| *v == "yes")
-    })
-}
-
 // ---------------------------------------------------------------- the question before the app opens
 
 /// The question copy of an app's desktop file: every command goes through

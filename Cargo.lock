@@ -747,7 +747,6 @@ version = "0.1.0"
 dependencies = [
  "discovery-core",
  "libc",
- "serde",
  "serde_json",
 ]
 

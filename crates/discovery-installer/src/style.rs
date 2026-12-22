@@ -184,7 +184,6 @@ pub const TRACKED: &str = "Jost Tracked";
 pub const BODY: Font = Font::with_name(FAMILY);
 /// Labels and emphasis: 600.
 pub const BOLD: Font = Font { family: Family::Name(FAMILY), weight: Weight::Semibold, ..Font::DEFAULT };
-#[allow(dead_code)]
 pub const MEDIUM: Font = Font { family: Family::Name(FAMILY), weight: Weight::Medium, ..Font::DEFAULT };
 /// Card titles in sentence case ("You're up to date"): 400, as the standard's titles.
 pub const DISPLAY: Font = Font { family: Family::Name(FAMILY), weight: Weight::Normal, ..Font::DEFAULT };
@@ -204,8 +203,6 @@ pub const CARD_HEAD: Font = Font { family: Family::Name(TRACKED), weight: Weight
 pub const ACTION: Font = Font { family: Family::Name(TRACKED), weight: Weight::Semibold, ..Font::DEFAULT };
 /// The wordmark: "DISCOVERYOS" in tracked Jost, as the standard's example.
 pub const WORD: Font = Font { family: Family::Name(TRACKED), weight: Weight::Normal, ..Font::DEFAULT };
-#[allow(dead_code)]
-pub const WORD_LIGHT: Font = WORD;
 pub const WORDMARK: Color = TEXT;
 
 /// Duskfall corners: 22 for cards, large panels and sheet tops (`R_S`,
@@ -217,8 +214,6 @@ pub const R_M: f32 = 22.0;
 pub const R_BTN: f32 = 12.0;
 /// Buttons are pills (2.1).
 pub const R_PILL: f32 = 999.0;
-#[allow(dead_code)]
-pub const R_SHEET: f32 = 22.0;
 pub const R_CHECK: f32 = 7.0;
 
 pub fn alpha(c: Color, a: f32) -> Color {
@@ -282,13 +277,6 @@ pub const SHADOW_CARD: Shadow = Shadow { color: Color { r: 0.0, g: 0.0, b: 0.0, 
 pub const SHADOW_CONTACT: Shadow = Shadow { color: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.65 }, offset: Vector { x: 2.0, y: 4.0 }, blur_radius: 6.0 };
 /// Sheets, menus and dialogs: the same cast shadow.
 pub const SHADOW_FLOAT: Shadow = SHADOW_CARD;
-
-/// The window: the dusk fade, top to bottom (`.sk-backdrop`). `o` makes it
-/// see-through over the desktop. `fx::backdrop` draws the same, dithered.
-pub fn glass(o: f32) -> Background {
-    let fade = SKY.stops.iter().fold(gradient::Linear::new(Radians(std::f32::consts::PI)), |g, (at, c)| g.add_stop(*at, alpha(*c, o)));
-    Background::Gradient(Gradient::Linear(fade))
-}
 
 /// The raised surface's own fill: `#050810` at 38% over the backdrop. iced
 /// has no backdrop blur, but the backdrop is a smooth fade, which a blur
@@ -382,12 +370,6 @@ fn border(color: Color, width: f32, radius: f32) -> Border {
 }
 
 // ---------------------------------------------------------------- containers
-
-/// The window: the dusk fade.
-#[allow(dead_code)]
-pub fn window(_: &Theme) -> container::Style {
-    container::Style { background: Some(glass(1.0)), text_color: Some(TEXT), ..Default::default() }
-}
 
 /// Nothing of its own: for windows that draw `fx::backdrop` behind them.
 pub fn clear(_: &Theme) -> container::Style {
