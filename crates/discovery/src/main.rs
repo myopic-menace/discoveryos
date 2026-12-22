@@ -6557,6 +6557,11 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         // date (the night timer and Local AI run this), or say how it is.
         // A speed check you start yourself (5.125): DiscoveryOS's settings
         // against Ollama's own, on one model, with the same fixed question.
+        // Super + Escape: stop Local AI using the computer, at once.
+        "stop" => {
+            discovery_core::localai_computer::stop_now();
+            Ok(0)
+        }
         "speed" => {
             use discovery_core::localai as la;
             let model = match rest.get(1) {
