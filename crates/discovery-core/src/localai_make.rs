@@ -585,7 +585,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
     }
     m.problems.splice(0..0, said);
     m.problems.truncate(8);
-    ctx.trail.borrow_mut().broken = m.problems.iter().find(|p| p.starts_with(page::ERROR)).map(|p| format!("{} still has a mistake in its code, so part of it won't work ({}).", name_of(&m.path), p[page::ERROR.len()..].split(". Until").next().unwrap_or("").trim()));
+    ctx.trail.borrow_mut().broken = still_wrong(&name_of(&m.path), &m.problems);
     if tries > TRIES && !m.problems.is_empty() {
         m.note = Some(format!("Still not right after {TRIES} tries, so leave it and tell the person plainly: {}", m.problems.join(" ")));
         m.problems.clear();
@@ -596,10 +596,22 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
         m.look = None;
     }
     let mut trail = ctx.trail.borrow_mut();
+    trail.to_fix = m.problems.clone();
     let gone = m.instead_of.clone();
     trail.made.retain(|x| x.0 != m.path && Some(&x.0) != gone.as_ref());
     trail.made.push((m.path.clone(), tries));
     Ok(m)
+}
+
+/// What the person should know if the file stays like this. Matters of taste
+/// aren't said.
+fn still_wrong(name: &str, problems: &[String]) -> Option<String> {
+    let first = |p: &str, at: &str| p.split(at).next().unwrap_or("").trim().trim_end_matches('.').to_string();
+    if let Some(p) = problems.iter().find_map(|p| p.strip_prefix(page::ERROR)) {
+        return Some(format!("{name} still has a mistake in its code, so part of it won't work ({}).", first(p, ". Until")));
+    }
+    let p = problems.iter().find(|p| ["On a phone", "Reminders won't", "Pressing one"].iter().any(|w| p.starts_with(w)))?;
+    Some(format!("{name} isn't right yet: {}.", first(first(p, " (").as_str(), ": browser")))
 }
 
 fn outside(html: &str) -> Vec<String> {
@@ -680,6 +692,14 @@ mod tests {
         let r = f(&ctx);
         let _ = fs::remove_dir_all(&home);
         r
+    }
+
+    #[test]
+    fn what_stays_wrong_is_said_plainly() {
+        let say = |p: &str| still_wrong("a.html", &[p.to_string()]);
+        assert_eq!(say("On a phone the page is wider than the screen, so it scrolls sideways (div sticks out). Make it fit 390 pixels.").unwrap(), "a.html isn't right yet: On a phone the page is wider than the screen, so it scrolls sideways.");
+        assert!(say("Script error: missing ) at \u{201c}x\u{201d} in this line: x. Until this is put right, none of this script runs.").unwrap().ends_with("(missing ) at \u{201c}x\u{201d} in this line: x)."));
+        assert_eq!(say("It has no number and no chart: add one."), None);
     }
 
     #[test]

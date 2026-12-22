@@ -281,7 +281,9 @@ public class Main extends Activity {
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                     requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 3);
                 }
-                Reminders.set(Main.this, id, title, text, (long) at, daily);
+                // Too small to be a date: meant as "this long from now".
+                long when = at < 100_000_000_000L ? System.currentTimeMillis() + (long) at : (long) at;
+                Reminders.set(Main.this, id, title, text, when, daily);
             });
         }
 
