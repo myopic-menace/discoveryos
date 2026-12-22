@@ -94,8 +94,10 @@ jobs:
           echo BEGIN-PICTURE; base64 -w 120 both.jpg; echo END-PICTURE
           "$adb" emu kill || true
           ok=0
-          grep -q 'opened=1' one.txt && grep -q 'phone=object' one.txt && grep -q 'internet=none' one.txt || { echo "didn't open right"; ok=1; }
+          # Android may restart an app it has just installed, so it can have opened twice by now.
+          count() { grep -o 'opened=[0-9]*' "$1" | tail -1 | cut -d= -f2; }
+          [ "$(count one.txt)" -ge 1 ] && grep -q 'phone=object' one.txt && grep -q 'internet=none' one.txt || { echo "didn't open right"; ok=1; }
           grep -q 'Tea is ready' ring.txt || { echo "no reminder"; ok=1; }
           grep -qi documentsui saved.txt || { echo "no saved file"; ok=1; }
-          grep -q 'opened=2' two.txt || { echo "the new version lost what was kept"; ok=1; }
+          [ "$(count two.txt)" -gt "$(count one.txt)" ] || { echo "the new version lost what was kept"; ok=1; }
           exit $ok
