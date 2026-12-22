@@ -365,6 +365,12 @@ mod tests {
     #[test]
     fn the_skills_that_come_with_discoveryos_read_cleanly() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../iso/airootfs/usr/share/discovery/skills");
+        // The image build compiles from a copy of the source without the
+        // image's files; the checks on the whole repository read them.
+        if !dir.parent().is_some_and(|p| p.is_dir()) {
+            eprintln!("no image files in this source copy; skipped");
+            return;
+        }
         let ks = read_dir(&dir, true);
         assert!(ks.len() >= 3, "{}", dir.display());
         for k in ks {
