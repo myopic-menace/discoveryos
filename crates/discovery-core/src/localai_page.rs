@@ -14,7 +14,7 @@
 use crate::util;
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -452,6 +452,16 @@ pub fn unbase64(s: &str) -> Option<Vec<u8>> {
 
 // ---------------------------------------------------------------- the connection
 
+/// Read, again when a signal (another program ending) cuts in.
+fn read_some(s: &mut impl std::io::Read, to: &mut [u8]) -> std::io::Result<usize> {
+    loop {
+        match s.read(to) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            r => return r,
+        }
+    }
+}
+
 /// A WebSocket to this computer: just enough of one to talk to the browser.
 struct Ws {
     s: TcpStream,
@@ -474,7 +484,7 @@ impl Ws {
             if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
                 break i + 4;
             }
-            let n = s.read(&mut chunk)?;
+            let n = read_some(&mut s, &mut chunk)?;
             if n == 0 || buf.len() > 65_536 {
                 return Err(std::io::ErrorKind::UnexpectedEof.into());
             }
@@ -566,7 +576,7 @@ impl Ws {
                 return Err(std::io::ErrorKind::TimedOut.into());
             }
             self.s.set_read_timeout(Some(left))?;
-            let got = self.s.read(&mut chunk)?;
+            let got = read_some(&mut self.s, &mut chunk)?;
             if got == 0 {
                 return Err(std::io::ErrorKind::UnexpectedEof.into());
             }

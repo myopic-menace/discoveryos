@@ -419,6 +419,9 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
                 return Err("There's no text in that.".into());
             }
             put(target, &doc::docx(&stem, &blocks, page::letter_paper(), &picture_in(ctx)))?;
+            if one_page(ctx) && page::available() {
+                m.problems.extend(page::pdf(&doc::page(&stem, &blocks, &picture_in(ctx)), None).ok().and_then(|b| too_long(&b)));
+            }
             keep = true;
         }
         "xlsx" => {
@@ -451,6 +454,9 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             };
             match done {
                 Ok(b) => {
+                    if ext == "pdf" && !whole && one_page(ctx) {
+                        m.problems.extend(too_long(&b));
+                    }
                     let to = if picture && ext != "png" { target.with_extension("png") } else { target.to_path_buf() };
                     // A picture put right gets a new name, or the window would
                     // go on showing the one it already has in mind.
@@ -573,6 +579,18 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
 fn outside(html: &str) -> Vec<String> {
     let hosts = page::from_outside(html);
     if hosts.is_empty() { Vec::new() } else { vec![format!("It loads things from the internet ({}), so it won't work offline. Put everything inside the file instead.", hosts.join(", "))] }
+}
+
+/// Did the person ask for a single page?
+fn one_page(ctx: &Ctx) -> bool {
+    let t = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase().replace('-', " ")).unwrap_or_default();
+    ["one page ", "1 page ", "single page ", "one pager", "one page.", "fits on a page"].iter().any(|w| format!("{t} ").contains(w)) && !t.contains("web page")
+}
+
+fn too_long(pdf: &[u8]) -> Option<String> {
+    let t = String::from_utf8_lossy(pdf);
+    let n = t.split("/Type").filter(|x| x.trim_start().strip_prefix("/Page").is_some_and(|r| !r.starts_with('s'))).count();
+    (n > 1).then(|| format!("One page was asked for and this runs to {n}. Leave out or shorten the least useful parts."))
 }
 
 /// Does the page set itself a width, as an infographic does?
@@ -725,6 +743,15 @@ mod tests {
             eprintln!("skipped: no browser here");
             return;
         }
+        let mut one = Chat::default();
+        one.msgs.push(localai::Msg { user: true, text: "Write a one-page guide as a Word document".into(), ..Default::default() });
+        with("one-page", &one, |ctx| {
+            assert_eq!(save(ctx, "short.docx", "# Guide\n\nShort.").unwrap().problems, Vec::<String>::new());
+            let long = format!("# Guide\n\n{}", "- one more thing to do\n".repeat(90));
+            for f in ["long.docx", "long.pdf"] {
+                assert!(save(ctx, f, &long).unwrap().problems[0].contains("runs to"), "{f}");
+            }
+        });
         with("page", &Chat::default(), |ctx| {
             let m = save(ctx, "app.html", "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Tips</h1><button onclick='gone()'>Go</button></body></html>").unwrap();
             assert!(m.problems.iter().any(|p| p.contains("gone")) && m.look.is_some(), "{m:?}");
