@@ -91,6 +91,7 @@ fn tool_icon(k: &str) -> Icon {
         "memory" => Icon::Ai,
         "time" => Icon::Clock,
         "skills" => Icon::Edit,
+        "notes" => Icon::File,
         _ => Icon::Updates,
     }
 }
@@ -3390,6 +3391,9 @@ impl App {
         if self.prefs.offline && matches!(k, "search" | "weather") {
             return (false, Some("Paused while Offline only is on"));
         }
+        if k == "notes" && discovery_core::localai_obsidian::shared(&self.home).is_empty() {
+            return (false, Some("Share your Obsidian vault in Settings \u{203a} Tools \u{203a} Obsidian notes"));
+        }
         if k == "pictures" && !addons::ready(&self.home, "pictures") {
             return (false, Some("Get a picture model in Settings \u{203a} Pictures"));
         }
@@ -4783,6 +4787,41 @@ impl App {
                     srow("Let code use the internet", "Off keeps every program sealed off from the web as well as from your files", Some(toggler(p.code_net).on_toggle(Msg::CodeNet).style(style::switch).into())),
                 ]));
                 c = c.push(sub(if discovery_core::localai_tools::sandbox_ready() { "Programs run in a sealed box: they can't see your files or change anything on the computer." } else { "Running code needs bubblewrap and Python, which aren't on this computer yet." }));
+            }
+            "notes" => {
+                use discovery_core::localai_obsidian as ob;
+                let shared = ob::shared(&self.home);
+                let mut vaults = ob::known(&self.home);
+                for v in &shared {
+                    if !vaults.iter().any(|x| std::fs::canonicalize(&x.path).ok().as_ref() == Some(&v.path)) {
+                        vaults.push(v.clone());
+                    }
+                }
+                let mut rows: Vec<Element<Msg>> = Vec::new();
+                for v in &vaults {
+                    let real = std::fs::canonicalize(&v.path).unwrap_or(v.path.clone());
+                    let is_shared = shared.iter().any(|s| s.path == real);
+                    // Shared as its own folder, kept by name when it's in the home folder (as Ground Control does).
+                    let key = v.path.strip_prefix(&self.home).map(|r| r.to_string_lossy().into_owned()).unwrap_or_else(|_| v.path.display().to_string());
+                    let own = self.folders.folders.iter().any(|f| f == &key);
+                    let edit = own && self.folders.can_edit(&key);
+                    let what = if !is_shared { "Not shared: Local AI can't see it".to_string() } else if own { if edit { "Shared: it can read and, after your OK, add to notes".into() } else { "Shared: it can read notes".into() } } else { "Shared, as part of a folder you share".into() };
+                    let ctl: Element<Msg> = if is_shared && !own {
+                        Space::with_width(0).into()
+                    } else if own {
+                        row![seg(!edit, "Only read".into(), Msg::FolderEdit(key.clone(), false)), seg(edit, "Read and add".into(), Msg::FolderEdit(key.clone(), true)), button(text("Stop sharing").size(13).color(MUTED)).padding([6, 8]).style(bare).on_press(Msg::FolderShare(key.clone(), false))].spacing(4).align_y(Alignment::Center).into()
+                    } else {
+                        small_btn("Share it", Msg::FolderShare(key.clone(), true)).into()
+                    };
+                    let shown = v.path.strip_prefix(&self.home).map(|r| format!("~/{}", r.display())).unwrap_or_else(|_| v.path.display().to_string());
+                    rows.push(srow(&v.name, &format!("{what} \u{00b7} {shown}"), Some(ctl)));
+                }
+                if rows.is_empty() {
+                    rows.push(srow("No Obsidian vault found", "Open Obsidian once, or share the folder your vault is in under Tools \u{203a} Your folders.", Some(small_btn("Share a folder\u{2026}", Msg::FolderPick).into())));
+                }
+                c = c.push(style::kicker("Your vaults", false));
+                c = c.push(card(rows));
+                c = c.push(sub("Ask things like \u{201c}what did I write about the garden?\u{201d} or \u{201c}add this to today's daily note\u{201d}. Answers link the notes they used, and those links open in Obsidian. Adding to a note waits for your OK, and the earlier version is kept."));
             }
             "skills" => {
                 let n = discovery_core::localai_skills::all(&self.home).len();

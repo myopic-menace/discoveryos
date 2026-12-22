@@ -1,6 +1,7 @@
 //! Doing things for you, plan first (build 5.131): when Local AI is asked to
 //! change something (write or tidy files in the folders you let it change,
-//! send an email, add to your Today list, save a skill), it doesn't do it straight away.
+//! send an email, add to your Today list, save a skill, add to an
+//! Obsidian note), it doesn't do it straight away.
 //! It lays the steps out in plain words, and one press of Do it carries out
 //! the whole plan. Not now leaves everything as it was.
 //!
@@ -37,7 +38,7 @@ pub struct Plan {
     pub made: i64,
 }
 
-pub const ACTIONS: [&str; 6] = ["write_file", "make_folder", "move", "send_email", "add_todo", "save_skill"];
+pub const ACTIONS: [&str; 8] = ["write_file", "make_folder", "move", "send_email", "add_todo", "save_skill", "add_to_note", "add_to_daily_note"];
 
 fn short(p: &str) -> String {
     let p = p.trim_end_matches('/');
@@ -62,8 +63,15 @@ pub fn words(s: &Step) -> String {
         "send_email" => format!("Send an email to {}: \u{201c}{}\u{201d}", crate::localai_today::name_of(&s.to), s.subject),
         "add_todo" => format!("Add to Today: {}", s.text),
         "save_skill" => format!("Save the skill \u{201c}{}\u{201d}: {}", crate::localai_skills::title(&crate::localai_skills::tidy_name(&s.path)), s.subject),
+        "add_to_note" => format!("Add to the note \u{201c}{}\u{201d}: {}", crate::localai_obsidian::note_name(Path::new(&s.path)), first_words(&s.text)),
+        "add_to_daily_note" => format!("Add to today's daily note: {}", first_words(&s.text)),
         other => format!("{other} (not something Local AI can do)"),
     }
+}
+
+fn first_words(t: &str) -> String {
+    let one = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= 80 { one } else { one.chars().take(78).collect::<String>() + "\u{2026}" }
 }
 
 /// Read the model's plan from the tool's arguments, or say what's wrong.
@@ -94,6 +102,11 @@ pub fn from_args(args: &Value) -> Result<Plan, String> {
                 need(&s.to, "an address in to")?;
                 need(&s.text, "the email's text")?;
             }
+            "add_to_note" => {
+                need(&s.path, "the note's name in path")?;
+                need(&s.text, "what to add, in text")?;
+            }
+            "add_to_daily_note" => need(&s.text, "what to add, in text")?,
             "save_skill" => {
                 need(&s.path, "a short name in path")?;
                 need(&s.subject, "when to use it, in subject")?;
@@ -168,6 +181,17 @@ pub fn carry_out(home: &Path, chat: &str) -> Vec<(String, bool, String)> {
             }
             "add_todo" => crate::localai_today::add_todo(home, &s.text).map(|_| ()).map_err(|e| e.to_string()),
             "save_skill" => crate::localai_skills::save(home, &s.path, &s.subject, &s.text).map(|_| ()),
+            "add_to_note" => {
+                let vs = crate::localai_obsidian::shared(home);
+                crate::localai_obsidian::target(&vs, &s.path).and_then(|p| crate::localai_obsidian::add_to(home, &p, &s.text, None))
+            }
+            "add_to_daily_note" => match crate::localai_obsidian::shared(home).first() {
+                Some(v) => {
+                    let (p, tpl) = crate::localai_obsidian::daily_path(v, util::now_unix());
+                    crate::localai_obsidian::add_to(home, &p, &s.text, tpl.as_deref())
+                }
+                None => Err("no Obsidian vault is shared with Local AI".into()),
+            },
             _ => Err("not something Local AI can do".into()),
         };
         match r {
