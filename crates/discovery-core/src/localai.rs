@@ -2155,6 +2155,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     }
     let (mut made_file, mut file_failed) = (false, false);
     let mut nudged = false;
+    let mut fixing = false;
     let mut asked: Vec<String> = Vec::new();
     // A model that isn't in memory takes a while before its first word (Strata
     // says so too): a few words instead of a bare "…".
@@ -2250,6 +2251,21 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         }
         if halt.load(Ordering::Relaxed) {
             return Err(format!("{} started repeating itself, so it was stopped. Press Try again, or pick another model.", m.label()));
+        }
+        // A note meant for the model, copied from an earlier answer.
+        if let Some(i) = text.find("(Saved with save_file as ").filter(|_| calls.is_empty()) {
+            emit(Event::TakeBack(text[text[..i].trim_end().len()..].to_string()));
+            text.truncate(text[..i].trim_end().len());
+        }
+        // Said to be done with what the check found left as it was: once more.
+        let to_fix = if calls.is_empty() && !cut && !stop.load(Ordering::Relaxed) { std::mem::take(&mut ctx.trail.borrow_mut().to_fix) } else { Vec::new() };
+        if !to_fix.is_empty() && !fixing {
+            fixing = true;
+            emit(Event::TakeBack(text.clone()));
+            msgs.push(json!({ "role": "assistant", "content": text }));
+            msgs.push(json!({ "role": "user", "content": format!("(From the check, not the person.) The file still has this, nothing was changed: {} Put it right with edit_file now, then answer the person.", to_fix.join(" ")) }));
+            emit(Event::Status("Putting it right\u{2026}".into()));
+            continue;
         }
         // Small models also write the whole file into the answer (seen with
         // Qwen 3.5 9B): save it for them, without writing it all again.

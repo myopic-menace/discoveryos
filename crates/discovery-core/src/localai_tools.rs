@@ -90,6 +90,8 @@ pub struct Trail {
     pub made: Vec<(PathBuf, usize)>,
     /// A mistake left in the code of the file it made last.
     pub broken: Option<String>,
+    /// What the last check found that the model was asked to put right.
+    pub to_fix: Vec<String>,
 }
 
 impl Trail {
