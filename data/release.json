@@ -1,6 +1,15 @@
 {
-  "version": "5.125",
+  "version": "5.127",
   "history": [
+    {
+      "version": "5.127",
+      "date": "2026-12-22",
+      "changes": [
+        "Local AI can split a big job into helper threads, like a coordinator handing out work: ask for something big (“plan our Denver trip: flights, a hotel and three days of things to do, work on it tonight”) and it hands each part to a helper, a chat of its own that works on that part by itself",
+        "Helpers take turns on your graphics card, one at a time with the most capable model here, so the computer stays busy all night without bogging down. Each gets up to 45 minutes before the next one has its turn (Continue in its chat carries on), and a job cut short by a shutdown is simply picked up again",
+        "When every helper is done, the chat that handed them out gets a wrap-up of what they found, and you get a notice. The chat shows its helpers as they go (waiting, working, done) with Open for each, and Start now runs them straight away instead of tonight, carrying on even with Local AI closed"
+      ]
+    },
     {
       "version": "5.125",
       "date": "2026-12-22",

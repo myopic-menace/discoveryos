@@ -400,7 +400,6 @@ pub enum Msg {
     CancelTimer(String),
     CancelJob(String),
     RunJobsNow,
-    JobsRan(usize),
     ForgetTaste,
     /// A few words for the notice line.
     Note(String),
@@ -575,6 +574,8 @@ pub struct App {
     /// The model for one question only ("Ask another model").
     once: Option<String>,
     index_looking: bool,
+    /// This chat's helper threads (5.127), looked at again while any is unfinished.
+    helpers: Vec<extras::Job>,
 }
 
 impl App {
@@ -664,6 +665,7 @@ impl App {
             folders: discovery_core::ai::Settings::default(),
             index: None,
             index_looking: false,
+            helpers: Vec::new(),
             online: online::Online::default(),
             on: OnlineForm::default(),
             once: None,
@@ -1235,6 +1237,7 @@ impl App {
                     }
                     self.cancel_search();
                     self.chat = c;
+                    self.look_at_helpers();
                     self.in_project = None;
                     self.editing = None;
                     self.cut_short = false;
@@ -1451,6 +1454,8 @@ impl App {
                         self.chat.summary_upto = upto;
                     }
                     Event::Done(err) => {
+                        // It may have handed work to helpers.
+                        self.look_at_helpers();
                         let stopped = self.busy.as_ref().map(|s| s.load(Ordering::Relaxed)).unwrap_or(false);
                         self.busy = None;
                         (self.drawn_at, self.undrawn) = (None, false);
@@ -2085,6 +2090,15 @@ impl App {
                 if live && !say.is_empty() {
                     return self.say_now(&say.join(" "));
                 }
+                // Helpers at work: look again every few seconds; when the
+                // wrap-up has been written into this chat, read the chat again.
+                if self.helpers.iter().any(|j| !j.done) && self.now % 4 == 0 {
+                    let waiting_wrap = self.helpers_wrap_waiting();
+                    self.look_at_helpers();
+                    if waiting_wrap && !self.helpers_wrap_waiting() && self.busy.is_none() {
+                        return self.update(Msg::OpenChat(self.chat.id.clone()));
+                    }
+                }
                 // The files being read: how far along, every few seconds.
                 if self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running) && self.now % 3 == 0 && !self.index_looking {
                     return self.look_at_index();
@@ -2203,13 +2217,10 @@ impl App {
             }
             Msg::CancelJob(id) => extras::cancel_job(&self.home, &id),
             Msg::RunJobsNow => {
-                let h = self.home.clone();
-                self.notice = Some("Working on the jobs now. Each answer goes into its chat, with a notice.".into());
-                return Task::perform(async move { std::thread::spawn(move || extras::run_jobs(&h)).join().unwrap_or(0) }, Msg::JobsRan);
-            }
-            Msg::JobsRan(n) => {
-                self.notice = Some(format!("{n} job{} done.", if n == 1 { "" } else { "s" }));
-                self.refresh_lists();
+                // In the background, one at a time, so it carries on with Local AI closed (5.127).
+                extras::start_jobs();
+                self.notice = Some("Working on them now, one at a time. Each answer goes into its chat, with a notice; you can close Local AI.".into());
+                self.look_at_helpers();
             }
             Msg::ForgetTaste => extras::forget_taste(&self.home),
 
@@ -2659,7 +2670,7 @@ impl App {
             }),
         );
         // A second hand for timers, the stopwatch and voice mode.
-        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.waiting_for_models() || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running));
+        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.waiting_for_models() || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done);
         let tick = if busy_clock {
             Subscription::run_with_id(
                 "tick",
@@ -3103,6 +3114,9 @@ impl App {
             top += h + 18.0;
         }
         drop(heights);
+        if let Some(h) = self.helpers_card() {
+            c = c.push(h);
+        }
         scrollable(container(c).width(Length::Fill).center_x(Length::Fill)).id(scrollable::Id::new("chat")).height(Length::Fill).style(style::scroll)
             .on_scroll(|v| {
                 let y = v.absolute_offset().y;
@@ -3202,6 +3216,40 @@ impl App {
             c = c.push(acts.align_y(Alignment::Center));
         }
         c.into()
+    }
+
+    /// This chat's helpers and wrap-up, from the jobs list (a small file).
+    fn look_at_helpers(&mut self) {
+        let id = self.chat.id.clone();
+        self.helpers = if id.is_empty() { Vec::new() } else { extras::jobs(&self.home).into_iter().filter(|j| j.parent == id).collect() };
+    }
+
+    fn helpers_wrap_waiting(&self) -> bool {
+        self.helpers.iter().any(|j| !j.done) || (self.helpers.iter().any(|j| !j.wrap) && !self.helpers.iter().any(|j| j.wrap))
+    }
+
+    /// The helper threads this chat handed out: name, where each stands, Open.
+    fn helpers_card(&self) -> Option<Element<'_, Msg>> {
+        let mine: Vec<&extras::Job> = self.helpers.iter().filter(|j| !j.wrap).collect();
+        if mine.is_empty() {
+            return None;
+        }
+        let mut col = Column::new().spacing(6);
+        let left = mine.iter().filter(|j| !j.done).count();
+        let head = if left == 0 { "Helpers \u{00b7} all done".to_string() } else { format!("Helpers \u{00b7} {left} still to do, one at a time") };
+        let mut top = row![text(head).size(13).color(MUTED), Space::with_width(Length::Fill)].align_y(Alignment::Center);
+        if mine.iter().any(|j| !j.done && j.started == 0) && !mine.iter().any(|j| !j.done && j.started > 0) {
+            top = top.push(small_btn("Start now", Msg::RunJobsNow));
+        }
+        col = col.push(top);
+        for j in mine {
+            let state = extras::job_state(j);
+            let color = match state { "Done" => GREEN, "Working" => a2(), "Didn't finish" => AMBER, _ => MUTED };
+            let dot = container(Space::new(8, 8)).style(tile(color, 4.0));
+            let open = button(text("Open").size(13).color(soft())).padding([3, 8]).style(bare).on_press(Msg::OpenChat(j.chat.clone()));
+            col = col.push(row![dot, text(j.title.clone()).size(14).width(Length::Fill), text(state).size(12.5).color(color), open].spacing(10).align_y(Alignment::Center));
+        }
+        Some(container(col).padding([10, 14]).max_width(540).style(|_: &Theme| container::Style { background: Some(style::card_glass()), border: border::rounded(style::R_S), shadow: style::SHADOW_CARD, ..Default::default() }).into())
     }
 
     /// Look up the meaning search's state off the window's thread (it asks the engine).
@@ -3920,9 +3968,9 @@ impl App {
                 let js = extras::jobs(&self.home);
                 let mut rows: Vec<Element<Msg>> = Vec::new();
                 for j in js.iter().rev() {
-                    let state = if !j.done { "Waiting for tonight".to_string() } else if j.error.is_empty() { "Done \u{00b7} the answer is in its chat".to_string() } else { format!("Didn't finish: {}", j.error) };
+                    let state = if !j.done && j.started > 0 { "Working on it now".to_string() } else if !j.done { "Waiting for its turn".to_string() } else if j.error.is_empty() { "Done \u{00b7} the answer is in its chat".to_string() } else { format!("Didn't finish: {}", j.error) };
                     let act: Element<Msg> = if j.done { small_btn("Open", Msg::OpenChat(j.chat.clone())).into() } else { small_btn("Cancel", Msg::CancelJob(j.id.clone())).into() };
-                    rows.push(srow(&j.task, &state, Some(act)));
+                    rows.push(srow(if j.title.is_empty() { &j.task } else { &j.title }, &state, Some(act)));
                 }
                 if rows.is_empty() {
                     rows.push(srow("Nothing for tonight", "Ask for something \u{201c}by morning\u{201d} (\u{201c}summarize the PDFs in Documents/Taxes by morning\u{201d}) and it's done overnight while the computer is plugged in and idle, with the most capable model here.", None));
