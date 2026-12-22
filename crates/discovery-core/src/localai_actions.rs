@@ -1,0 +1,225 @@
+//! Doing things for you, plan first (build 5.131): when Local AI is asked to
+//! change something (write or tidy files in the folders you let it change,
+//! send an email, add to your Today list), it doesn't do it straight away.
+//! It lays the steps out in plain words, and one press of Do it carries out
+//! the whole plan. Not now leaves everything as it was.
+//!
+//! The plan waits in a small file per chat; each step goes through the same
+//! guards as everywhere else (only folders you let it change, earlier
+//! contents kept for undo, mail only to the addresses in the plan).
+
+use crate::localai;
+use crate::util;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Step {
+    /// write_file, make_folder, move, send_email, add_todo
+    pub action: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    /// A file's contents, an email's text or a to-do.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Plan {
+    pub summary: String,
+    pub steps: Vec<Step>,
+    pub made: i64,
+}
+
+pub const ACTIONS: [&str; 5] = ["write_file", "make_folder", "move", "send_email", "add_todo"];
+
+fn short(p: &str) -> String {
+    let p = p.trim_end_matches('/');
+    let mut parts: Vec<&str> = p.rsplit('/').take(2).collect();
+    parts.reverse();
+    parts.join("/")
+}
+
+/// One step in plain words, for the plan card.
+pub fn words(s: &Step) -> String {
+    match s.action.as_str() {
+        "write_file" => format!("{} {} ({} words)", if Path::new(&s.path).exists() { "Change" } else { "Make" }, short(&s.path), s.text.split_whitespace().count()),
+        "make_folder" => format!("Make the folder {}", short(&s.path)),
+        "move" => {
+            let same_folder = Path::new(&s.path).parent() == Path::new(&s.to).parent();
+            if same_folder {
+                format!("Rename {} to {}", short(&s.path), Path::new(&s.to).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            } else {
+                format!("Move {} to {}", short(&s.path), short(&s.to))
+            }
+        }
+        "send_email" => format!("Send an email to {}: \u{201c}{}\u{201d}", crate::localai_today::name_of(&s.to), s.subject),
+        "add_todo" => format!("Add to Today: {}", s.text),
+        other => format!("{other} (not something Local AI can do)"),
+    }
+}
+
+/// Read the model's plan from the tool's arguments, or say what's wrong.
+pub fn from_args(args: &Value) -> Result<Plan, String> {
+    let summary = args["summary"].as_str().unwrap_or("").trim().to_string();
+    let mut steps = Vec::new();
+    for v in args["steps"].as_array().cloned().unwrap_or_default() {
+        // Models say "content" or "body" as often as "text".
+        let s = Step {
+            action: v["action"].as_str().unwrap_or("").trim().into(),
+            path: v["path"].as_str().or(v["from"].as_str()).unwrap_or("").trim().into(),
+            to: v["to"].as_str().unwrap_or("").trim().into(),
+            subject: v["subject"].as_str().unwrap_or("").trim().into(),
+            text: v["text"].as_str().or(v["content"].as_str()).or(v["body"].as_str()).unwrap_or("").into(),
+        };
+        if !ACTIONS.contains(&s.action.as_str()) {
+            return Err(format!("\u{201c}{}\u{201d} isn't a step Local AI can do. It can: {}.", s.action, ACTIONS.join(", ")));
+        }
+        let need = |x: &str, what: &str| if x.trim().is_empty() { Err(format!("A {} step needs {what}.", s.action)) } else { Ok(()) };
+        match s.action.as_str() {
+            "write_file" => need(&s.path, "a path")?,
+            "make_folder" => need(&s.path, "a path")?,
+            "move" => {
+                need(&s.path, "the path it moves from")?;
+                need(&s.to, "the path it moves to (in to)")?;
+            }
+            "send_email" => {
+                need(&s.to, "an address in to")?;
+                need(&s.text, "the email's text")?;
+            }
+            _ => need(&s.text, "the to-do")?,
+        }
+        steps.push(s);
+    }
+    if steps.is_empty() {
+        return Err("The plan has no steps.".into());
+    }
+    if steps.len() > 50 {
+        return Err("That's more than 50 steps: split the job into smaller plans.".into());
+    }
+    Ok(Plan { summary, steps, made: util::now_unix() })
+}
+
+fn plan_file(home: &Path, chat: &str) -> PathBuf {
+    let safe: String = chat.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    localai::data_dir(home).join("plans").join(format!("{safe}.json"))
+}
+
+pub fn propose(home: &Path, chat: &str, p: &Plan) -> util::Result<()> {
+    let f = plan_file(home, chat);
+    fs::create_dir_all(f.parent().expect("plans folder"))?;
+    util::write_atomic(&f, serde_json::to_string_pretty(p).unwrap_or_default().as_bytes(), 0o600)
+}
+
+/// The plan waiting for the person's OK in this chat, if any.
+pub fn pending(home: &Path, chat: &str) -> Option<Plan> {
+    if chat.is_empty() {
+        return None;
+    }
+    fs::read(plan_file(home, chat)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// Not now: the plan goes, nothing is done.
+pub fn drop_plan(home: &Path, chat: &str) {
+    let _ = fs::remove_file(plan_file(home, chat));
+}
+
+/// Do it: every step in order. Each comes back as (words, done, why not).
+pub fn carry_out(home: &Path, chat: &str) -> Vec<(String, bool, String)> {
+    let Some(p) = pending(home, chat) else { return Vec::new() };
+    drop_plan(home, chat);
+    let ai = crate::ai::Settings::for_user(home);
+    let g = crate::ai::Guard::new(&ai, home);
+    let mut out = Vec::new();
+    for s in &p.steps {
+        let w = words(s);
+        let r: Result<(), String> = match s.action.as_str() {
+            "write_file" => {
+                let (code, v) = crate::ai::handle(&g, home, "/write", &json!({ "path": s.path, "content": s.text }));
+                if code == 200 { Ok(()) } else { Err(v["error"].as_str().unwrap_or("it couldn't be saved").to_string()) }
+            }
+            "make_folder" => g.writable(&s.path, home).and_then(|p| fs::create_dir_all(&p).map_err(|e| e.to_string())),
+            "move" => (|| {
+                let from = g.existing(&s.path, home)?;
+                // Moving takes something out of where it was: that place must be one it may change too.
+                g.writable(&s.path, home)?;
+                let to = g.writable(&s.to, home)?;
+                if to.exists() {
+                    return Err(format!("{} is already there, so nothing was moved over it.", short(&s.to)));
+                }
+                fs::rename(&from, &to).map_err(|e| if e.raw_os_error() == Some(libc::EXDEV) { "the two places are on different drives; Local AI only moves within one drive".to_string() } else { e.to_string() })
+            })(),
+            "send_email" => {
+                let acc = crate::localai_today::account(home);
+                let subject = if s.subject.trim().is_empty() { "(no subject)".to_string() } else { s.subject.clone() };
+                crate::localai_today::send(&acc, &crate::localai_today::Draft { to: s.to.clone(), subject, body: s.text.clone(), ..Default::default() })
+            }
+            "add_todo" => crate::localai_today::add_todo(home, &s.text).map(|_| ()).map_err(|e| e.to_string()),
+            _ => Err("not something Local AI can do".into()),
+        };
+        match r {
+            Ok(()) => out.push((w, true, String::new())),
+            Err(e) => out.push((w, false, e)),
+        }
+    }
+    out
+}
+
+/// The report of a plan that was carried out, as the chat shows it.
+pub fn report(results: &[(String, bool, String)]) -> String {
+    let done = results.iter().filter(|r| r.1).count();
+    let mut s = if done == results.len() { format!("Done: all {} step{}.\n", done, if done == 1 { "" } else { "s" }) } else { format!("Done {done} of {} steps.\n", results.len()) };
+    for (w, ok, why) in results {
+        s.push_str(&if *ok { format!("\n- \u{2713} {w}") } else { format!("\n- \u{2717} {w}: {why}") });
+    }
+    if results.iter().any(|r| r.1 && r.0.starts_with("Change")) {
+        s.push_str("\n\nFiles that were changed can be put back from their earlier copies (Ground Control \u{203a} AI helpers \u{203a} Undo changes).");
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plans_are_checked_described_and_carried_out() {
+        let h = std::env::temp_dir().join(format!("actions-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        let docs = h.join("Documents");
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(docs.join("old.txt"), "hi").unwrap();
+        // Documents shared, and changes allowed.
+        let s = crate::ai::Settings { folders: vec!["Documents".into()], editable: Some(vec!["Documents".into()]), ..Default::default() };
+        fs::create_dir_all(h.join(".config/discovery")).unwrap();
+        s.save(&h.join(".config/discovery/ai.json")).unwrap();
+        let d = |p: &str| docs.join(p).display().to_string();
+        assert!(from_args(&json!({ "steps": [{ "action": "delete", "path": "x" }] })).unwrap_err().contains("isn't a step"));
+        assert!(from_args(&json!({ "steps": [] })).is_err());
+        let p = from_args(&json!({ "summary": "Tidy", "steps": [
+            { "action": "make_folder", "path": d("2026") },
+            { "action": "move", "path": d("old.txt"), "to": d("2026/old.txt") },
+            { "action": "write_file", "path": d("2026/notes.md"), "content": "# Notes" },
+            { "action": "move", "path": "/etc/hostname", "to": d("h") },
+            { "action": "add_todo", "text": "Look at the 2026 folder" }
+        ] })).unwrap();
+        assert_eq!(words(&p.steps[0]), "Make the folder Documents/2026");
+        assert_eq!(words(&p.steps[1]), "Move Documents/old.txt to 2026/old.txt");
+        propose(&h, "c1", &p).unwrap();
+        assert_eq!(pending(&h, "c1").unwrap().steps.len(), 5);
+        let r = carry_out(&h, "c1");
+        assert!(pending(&h, "c1").is_none());
+        assert_eq!(r.iter().map(|x| x.1).collect::<Vec<_>>(), vec![true, true, true, false, true], "{r:?}");
+        assert_eq!(fs::read_to_string(docs.join("2026/old.txt")).unwrap(), "hi");
+        assert_eq!(fs::read_to_string(docs.join("2026/notes.md")).unwrap(), "# Notes");
+        assert!(report(&r).starts_with("Done 4 of 5 steps."));
+        assert_eq!(crate::localai_today::load(&h).waiting(), 1);
+        let _ = fs::remove_dir_all(&h);
+    }
+}

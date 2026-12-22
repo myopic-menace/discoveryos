@@ -38,7 +38,7 @@ pub struct Outcome {
 }
 
 /// The tool groups, as the Tools sheet lists them: (key, name, what it does).
-pub const GROUPS: [(&str, &str, &str); 14] = [
+pub const GROUPS: [(&str, &str, &str); 15] = [
     ("library", "Offline library", "Wikipedia, iFixit and your other Kiwix books"),
     ("files", "Your folders", "The folders shared in Ground Control \u{203a} AI helpers"),
     ("save", "Save as a file", "Hands you a document, spreadsheet or page"),
@@ -52,6 +52,7 @@ pub const GROUPS: [(&str, &str, &str); 14] = [
     ("weather", "Weather", "The forecast for your town or anywhere"),
     ("later", "Overnight jobs", "Long jobs done while the computer is idle at night"),
     ("today", "Mail, calendar and Today", "Your Today list, calendar and mail, read-only; replies wait for your Send"),
+    ("act", "Doing things", "Changes it makes for you, laid out as a plan first and done after your one OK"),
     ("extra", "Tools you added", "From Settings \u{203a} Tools"),
 ];
 
@@ -78,7 +79,7 @@ fn obj(props: Value, required: &[&str]) -> Value {
 }
 
 /// Tool groups that are always offered: small, and wanted in almost any chat.
-pub const CORE: [&str; 3] = ["calc", "save", "memory"];
+pub const CORE: [&str; 4] = ["calc", "save", "memory", "act"];
 
 /// Which other groups a message probably needs, from its words alone (no
 /// model call, so it costs nothing). Anything missed is one `more_tools`
@@ -166,6 +167,7 @@ fn group_words(g: &str) -> &'static str {
         "time" => "timers and a stopwatch",
         "weather" => "the weather forecast",
         "later" => "do a long job overnight",
+        "act" => "change things for the person, after their OK",
         "today" => "the person's Today list, calendar and email",
         _ => "more",
     }
@@ -189,9 +191,19 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         add("list_folder", "files", "List what is in a shared folder.", obj(json!({ "folder": s("Full path; empty for the shared folders") }), &[]));
         add("search_files", "files", "Find files by name, optionally by words inside.", obj(json!({ "query": s("Words"), "folder": s("Optional folder"), "inside_files": { "type": "boolean" } }), &["query"]));
         add("read_file", "files", "Read a text file or a PDF's text.", obj(json!({ "path": s("Full path") }), &["path"]));
-        if !ai.editable().is_empty() {
-            add("write_file", "files", "Create or replace a text file in a folder you may change (earlier contents are kept for undo).", obj(json!({ "path": s("Full path"), "content": s("Whole new contents") }), &["path", "content"]));
+    }
+    // Doing things (5.131): every change waits for the person's one OK.
+    {
+        let mut can: Vec<&str> = Vec::new();
+        if ai.files && !ai.editable().is_empty() {
+            can.extend(["write_file (path, text: the whole new contents; earlier contents are kept for undo)", "make_folder (path)", "move (path, to: also for renaming)"]);
         }
+        if crate::localai_today::account(ctx.home).has_mail() && !p.offline {
+            can.push("send_email (to, subject, text)");
+        }
+        can.push("add_todo (text: a to-do for their Today list)");
+        let where_ = if ai.files && !ai.editable().is_empty() { format!(" Files can only be changed in: {}.", ai.editable().join(", ")) } else { String::new() };
+        add("propose_plan", "act", &format!("Whenever the person asks you to change something for them, don't do it yourself: call this once with every step. They see the plan in plain words and press Do it once, which carries out all of it (or Not now). After calling it, stop and tell them in a sentence that the plan is waiting for their OK. Steps it can do: {}.{where_} Use full paths.", can.join("; ")), obj(json!({ "summary": s("What the plan does, in one short sentence"), "steps": { "type": "array", "items": obj(json!({ "action": { "type": "string", "enum": crate::localai_actions::ACTIONS }, "path": s("The file or folder"), "to": s("For move: the new path. For send_email: the address"), "subject": s("For send_email"), "text": s("A file's whole contents, an email's text, or the to-do") }), &["action"]) } }), &["summary", "steps"]));
     }
     add("save_file", "save", "Give the person a file (document, spreadsheet, page, list, code) whenever they ask for one, or to change a file made earlier (save it again, whole, under a new name like name-v2.html). The file exists only if you call this: never say you saved or made a file without calling it. For .docx/.odt/.pdf write simple HTML; .csv plain rows; else the file's own text. For an app, game, calculator, tracker or other small tool the person can use: one self-contained .html file with its CSS and JavaScript inside and nothing from the internet, a clear name like tip-calculator.html, and anything it should remember kept in localStorage; it runs from the chat and can be added to the app menu.", obj(json!({ "name": s("Name with extension"), "content": s("Whole content") }), &["name", "content"]));
     add("calculate", "calc", "Exact arithmetic; use instead of mental maths. + - * / ^ %, brackets, sqrt, sin, cos, ln, log, round, min, max, pi. Write numbers without thousands commas inside min(...) and max(...): a comma there separates the numbers.", obj(json!({ "expression": s("e.g. (12.5*4)/3") }), &["expression"]));
@@ -295,7 +307,13 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Outcome { words: "Read an offline library page".into(), result: v, file: None }
         }
         "search_my_files" => search_my_files(ctx, &a("question")),
-        "shared_folders" | "list_folder" | "search_files" | "read_file" | "write_file" => {
+        // Changes go in a plan for the person's OK (5.131), never straight to the drive.
+        "write_file" => err("Changing files now goes through propose_plan: lay out the steps there and the person presses Do it.", "Kept the change for a plan"),
+        "propose_plan" => match crate::localai_actions::from_args(args).and_then(|p| crate::localai_actions::propose(ctx.home, ctx.chat_id, &p).map(|_| p).map_err(|e| e.to_string())) {
+            Ok(p) => Outcome { result: json!({ "waiting_for_ok": true, "steps": p.steps.iter().map(crate::localai_actions::words).collect::<Vec<_>>(), "note": "The plan shows under your answer with Do it and Not now. Nothing has been done yet: say so in one sentence and stop." }), words: format!("Laid out a plan of {} step{} for your OK", p.steps.len(), if p.steps.len() == 1 { "" } else { "s" }), file: None },
+            Err(e) => err(&e, "The plan didn't add up"),
+        },
+        "shared_folders" | "list_folder" | "search_files" | "read_file" => {
             let ai = crate::ai::Settings::for_user(ctx.home);
             let g = crate::ai::Guard::new(&ai, ctx.home);
             // A PDF is read as its text.
@@ -532,7 +550,8 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
 pub fn group_of(name: &str) -> Option<&'static str> {
     Some(match name {
         "look_up_offline" | "read_offline_page" => "library",
-        "search_my_files" | "shared_folders" | "list_folder" | "search_files" | "read_file" | "write_file" => "files",
+        "search_my_files" | "shared_folders" | "list_folder" | "search_files" | "read_file" => "files",
+        "write_file" | "propose_plan" => "act",
         "save_file" => "save",
         "calculate" | "dates" => "calc",
         "remember" => "memory",
@@ -1603,7 +1622,7 @@ mod tests {
         let off = |groups: &[&str], offline: bool| Prefs { tools_off: groups.iter().map(|g| g.to_string()).collect(), offline, ..Default::default() };
         for (group, name, args) in [
             ("memory", "remember", json!({ "note": "likes tea" })),
-            ("files", "write_file", json!({ "path": "/tmp/x", "content": "y" })),
+            ("act", "propose_plan", json!({ "summary": "x", "steps": [{ "action": "add_todo", "text": "y" }] })),
             ("files", "read_file", json!({ "path": "/etc/hostname" })),
             ("code", "run_python", json!({ "code": "print(1)" })),
             ("time", "set_timer", json!({ "minutes": 1 })),

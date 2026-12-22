@@ -12,6 +12,7 @@ use discovery_core::localai_addons as addons;
 use discovery_core::localai_extras as extras;
 use discovery_core::localai_online as online;
 use discovery_core::localai_today as td;
+use discovery_core::localai_actions as act;
 use discovery_core::localai_voice::{self as voice, Heard};
 use iced::widget::{button, column, container, image, markdown, mouse_area, opaque, pick_list, row, scrollable, slider, stack, text, text_editor, text_input, toggler, Canvas, Column, Row, Space};
 use iced::{border, keyboard, window, Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Size, Subscription, Task, Theme};
@@ -378,6 +379,10 @@ pub enum Msg {
     Snap,
     /// The Research switch by the question box (5.130).
     Research,
+    /// A plan waiting for the person's one OK (5.131): Do it, its results, Not now.
+    PlanDo,
+    PlanDone(String, Vec<(String, bool, String)>),
+    PlanSkip,
     PasteImage,
     // Answers
     Rate(usize, Option<bool>),
@@ -609,6 +614,9 @@ pub struct App {
     /// The Today list as last read, the to-do being typed, a reply being
     /// changed, the reply going out and whether a check is going (5.128).
     today: td::Today,
+    /// The plan in this chat waiting for Do it (5.131), and whether it is being carried out.
+    plan: Option<act::Plan>,
+    plan_running: bool,
     today_new: String,
     today_edit: Option<(String, text_editor::Content)>,
     today_sending: Option<String>,
@@ -726,6 +734,8 @@ impl App {
             addon: None,
             brief: None,
             today: td::Today::default(),
+            plan: None,
+            plan_running: false,
             today_new: String::new(),
             today_edit: None,
             today_sending: None,
@@ -2207,6 +2217,37 @@ impl App {
                 let name = voice::VOICES[voice::voice_id(&self.voice_key())].1.split(' ').next().unwrap_or("").to_string();
                 return self.say_now(&format!("Hi, I'm {name}. This is how I'll sound when we talk."));
             }
+            Msg::PlanDo => {
+                if self.plan.is_some() && !self.plan_running && self.busy.is_none() {
+                    self.plan_running = true;
+                    let (h, id) = (self.home.clone(), self.chat.id.clone());
+                    return Task::perform(async move { std::thread::spawn(move || { let r = act::carry_out(&h, &id); (id, r) }).join().unwrap_or_default() }, |(id, r)| Msg::PlanDone(id, r));
+                }
+            }
+            Msg::PlanDone(id, results) => {
+                self.plan_running = false;
+                self.plan = None;
+                let words = if results.is_empty() { "The plan was already gone, so nothing was done.".to_string() } else { act::report(&results) };
+                // The results go into the chat the plan came from, even if another is open now.
+                let mine = self.chat.id == id;
+                let mut chat = if mine { self.chat.clone() } else { match ai::load_chat(&self.home, &id) { Some(c) => c, None => return Task::none() } };
+                chat.msgs.push(Turn { user: false, text: words, by: "Done after your OK".into(), ..Default::default() });
+                chat.updated = discovery_core::util::now_unix();
+                if mine {
+                    self.chat = chat;
+                    self.reparse();
+                    self.save();
+                    self.today = td::load(&self.home);
+                    return self.follow_end();
+                } else if !chat.temporary {
+                    let _ = ai::save_chat(&self.home, &chat);
+                }
+            }
+            Msg::PlanSkip => {
+                act::drop_plan(&self.home, &self.chat.id);
+                self.plan = None;
+                self.notice = Some("Nothing was done. Ask again any time.".into());
+            }
             Msg::Research => {
                 self.chat.research = !self.chat.research;
                 if !self.chat.msgs.is_empty() && !self.chat.temporary {
@@ -3477,6 +3518,9 @@ impl App {
         if let Some(h) = self.helpers_card() {
             c = c.push(h);
         }
+        if let Some(p) = self.plan_card() {
+            c = c.push(p);
+        }
         scrollable(container(c).width(Length::Fill).center_x(Length::Fill)).id(scrollable::Id::new("chat")).height(Length::Fill).style(style::scroll)
             .on_scroll(|v| {
                 let y = v.absolute_offset().y;
@@ -3582,6 +3626,9 @@ impl App {
     fn look_at_helpers(&mut self) {
         let id = self.chat.id.clone();
         self.helpers = if id.is_empty() { Vec::new() } else { extras::jobs(&self.home).into_iter().filter(|j| j.parent == id).collect() };
+        if !self.plan_running {
+            self.plan = act::pending(&self.home, &id);
+        }
     }
 
     fn helpers_wrap_waiting(&self) -> bool {
@@ -3589,6 +3636,26 @@ impl App {
     }
 
     /// The helper threads this chat handed out: name, where each stands, Open.
+    /// A plan waiting for one OK (5.131): its steps in plain words, Do it and Not now.
+    fn plan_card(&self) -> Option<Element<'_, Msg>> {
+        let p = self.plan.as_ref()?;
+        if self.busy.is_some() {
+            return None;
+        }
+        let mut col = Column::new().spacing(8);
+        col = col.push(text(if p.summary.is_empty() { "The plan".to_string() } else { p.summary.clone() }).font(BOLD).size(15));
+        col = col.push(text(format!("{} step{}, done only when you press Do it:", p.steps.len(), if p.steps.len() == 1 { "" } else { "s" })).size(13).color(MUTED));
+        for (i, s) in p.steps.iter().enumerate() {
+            col = col.push(row![text(format!("{}.", i + 1)).size(14).color(MUTED).width(22), text(act::words(s)).size(14).width(Length::Fill)].spacing(6));
+            if s.action == "send_email" {
+                col = col.push(container(text(s.text.clone()).size(13).color(TEXT2)).padding([6, 10]).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(alpha(VOID, 0.25).into()), border: border::rounded(8), ..Default::default() }));
+            }
+        }
+        let go = button(text(if self.plan_running { "Doing it\u{2026}" } else { "Do it" }).font(BOLD).size(14)).padding([8, 18]).style(style::primary).on_press_maybe((!self.plan_running).then_some(Msg::PlanDo));
+        col = col.push(row![Space::with_width(Length::Fill), tiny_btn("Not now", (!self.plan_running).then_some(Msg::PlanSkip)), go].spacing(8).align_y(Alignment::Center));
+        Some(container(col).padding([14, 18]).max_width(620).style(|_: &Theme| container::Style { background: Some(style::card_glass()), border: Border { color: style::ice_edge(0.35), width: 1.0, radius: style::R_S.into() }, shadow: style::SHADOW_CARD, ..Default::default() }).into())
+    }
+
     fn helpers_card(&self) -> Option<Element<'_, Msg>> {
         let mine: Vec<&extras::Job> = self.helpers.iter().filter(|j| !j.wrap).collect();
         if mine.is_empty() {

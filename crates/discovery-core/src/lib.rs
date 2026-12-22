@@ -46,6 +46,7 @@ pub mod localai_mcp;
 pub mod localai_online;
 pub mod localai_today;
 pub mod localai_research;
+pub mod localai_actions;
 pub mod lists;
 pub mod pkg;
 pub mod policy;

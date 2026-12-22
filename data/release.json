@@ -1,6 +1,14 @@
 {
-  "version": "5.130",
+  "version": "5.131",
   "history": [
+    {
+      "version": "5.131",
+      "date": "2026-12-22",
+      "changes": [
+        "Local AI now asks once before it changes anything: when you ask it to do something, such as tidy a folder, write or rename files, send an email or add to your Today list, it lays out a plan in plain words under its answer. One press of Do it carries out every step, and Not now leaves everything as it was",
+        "Each step goes through the same safeguards as before: files only in the folders you let it change, earlier contents kept so a change can be undone, nothing moved over a file that's already there, and email only to the address shown in the plan. Afterwards the chat lists what was done, with any step that couldn't be done and why"
+      ]
+    },
     {
       "version": "5.130",
       "date": "2026-12-22",
