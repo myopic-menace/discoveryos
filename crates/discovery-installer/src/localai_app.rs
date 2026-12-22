@@ -395,6 +395,7 @@ pub enum Msg {
     Computer(bool),
     ComputerDone(String, String),
     CheckEveryStep(bool),
+    ComputerListens(bool),
     PasteImage,
     // Answers
     Rate(usize, Option<bool>),
@@ -2245,6 +2246,11 @@ impl App {
                             self.carry_on_speaking();
                             return Task::none();
                         }
+                        // While it works on the screen, that job listens for itself
+                        // ("stop", "wait", or what to change), so voice mode stays out of it.
+                        if self.stepped_aside {
+                            return Task::none();
+                        }
                         // Real words over it: stop saying the answer, and stop writing it.
                         if let Some(v) = &mut self.voice {
                             v.before = None;
@@ -2353,6 +2359,13 @@ impl App {
                     let _ = ai::save_chat(&self.home, &chat);
                 }
                 return back;
+            }
+            Msg::ComputerListens(on) => {
+                let mut next = self.prefs.clone();
+                next.computer_deaf = !on;
+                if ai::save_prefs(&self.home, &next).is_ok() {
+                    self.prefs = next;
+                }
             }
             Msg::CheckEveryStep(on) => {
                 let mut next = self.prefs.clone();
@@ -3919,7 +3932,9 @@ impl App {
         }
         let mut col = Column::new().spacing(8);
         col = col.push(text(s.task.clone()).font(BOLD).size(15));
-        if s.to_start {
+        if s.paused {
+            col = col.push(text("Paused because you used the mouse. Go ahead carries on from where things are now.").size(13).color(MUTED));
+        } else if s.to_start {
             col = col.push(text("Local AI wants to use your computer for this. Something from a web page, mail or file was read in this chat, so it waits for you to start it.").size(13).color(MUTED));
         } else if let Some(st) = &s.waiting {
             if !s.done.is_empty() {
@@ -5010,7 +5025,10 @@ impl App {
                         rows.push(srow("Still needed", &lacking.join(" \u{00b7} "), None));
                     }
                 }
-                rows.push(srow("Stop it", "Press Super + Escape, or Stop on the notice at the top of the screen", None));
+                if k == "computer" {
+                    rows.push(srow("Listen while it works", if voice::ready(&self.home) { "Say \u{201c}stop\u{201d}, \u{201c}wait\u{201d}, or what to change, as it goes" } else { "Needs the voice add-on, in Settings \u{203a} Voice" }, Some(toggler(!p.computer_deaf).on_toggle(Msg::ComputerListens).style(style::switch).into())));
+                }
+                rows.push(srow("Stop it", if k == "computer" && pc::mouse_watch_ready() { "Press Super + Escape or Stop on the notice. Moving your mouse pauses it." } else { "Press Super + Escape, or Stop on the notice at the top of the screen" }, None));
                 c = c.push(card(rows));
                 c = c.push(sub(if k == "computer" {
                     "It looks at the screen and clicks and types for you, one step at a time, with a notice up the whole time. Pictures of your screen stay on this computer. It never types passwords or codes, and text it reads on a page or in mail can't give it orders."

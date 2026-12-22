@@ -76,6 +76,12 @@ pub struct Session {
     pub started: i64,
     #[serde(default)]
     pub steps: usize,
+    /// Paused because the person took the mouse; Go ahead carries on.
+    #[serde(default)]
+    pub paused: bool,
+    /// What the person said while it worked, oldest first.
+    #[serde(default)]
+    pub said: Vec<String>,
 }
 
 /// How a run ended.
@@ -87,6 +93,8 @@ pub enum End {
     Ask(Step),
     /// Stopped by the person.
     Stopped,
+    /// The person took the mouse, so it stepped back (kept, to carry on).
+    Paused,
     /// Couldn't go on: why.
     Failed(String),
 }
@@ -296,6 +304,161 @@ pub trait Desk {
     fn points_per_pixel(&self) -> f64 {
         1.0
     }
+    /// Has the person moved their own mouse or touchpad since the last ask?
+    fn grabbed(&mut self) -> bool {
+        false
+    }
+    /// What the person said aloud since the last ask.
+    fn heard(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+// ------------------------------------------------------------ the person's voice
+
+/// Words that stop it at once, and words that pause it.
+const STOP_WORDS: [&str; 5] = ["stop", "cancel", "quit", "abort", "enough"];
+const PAUSE_WORDS: [&str; 5] = ["wait", "pause", "hold on", "hang on", "one moment"];
+
+/// What a short spoken line means: Some(true) stop, Some(false) pause, None
+/// words to steer by. Only a short line counts as a command, so "stop at
+/// the second link" steers instead.
+pub fn spoken_command(said: &str) -> Option<bool> {
+    let w: String = said.to_lowercase().chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
+    let w = w.split_whitespace().collect::<Vec<_>>().join(" ");
+    if w.split(' ').count() > 3 {
+        return None;
+    }
+    if STOP_WORDS.iter().any(|x| w.split(' ').any(|y| y == *x)) || w.contains("that's enough") {
+        return Some(true);
+    }
+    if PAUSE_WORDS.iter().any(|x| w.contains(x)) {
+        return Some(false);
+    }
+    None
+}
+
+/// Listens while it works (voice mode's own listener and speech model):
+/// "stop" ends it at once, "wait" pauses it, anything else steers it.
+pub struct Ears {
+    quit: std::sync::Arc<AtomicBool>,
+    lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+pub const PAUSE_LINE: &str = "\u{0}pause";
+
+impl Ears {
+    pub fn open(home: &Path) -> Option<Ears> {
+        if cfg!(test) || localai::load_prefs(home).computer_deaf || !crate::localai_voice::ready(home) {
+            return None;
+        }
+        let quit = std::sync::Arc::new(AtomicBool::new(false));
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (q, l, h) = (quit.clone(), lines.clone(), home.to_path_buf());
+        let thread = std::thread::spawn(move || {
+            let quiet = AtomicBool::new(false);
+            crate::localai_voice::listen(&q, &quiet, false, 700, &mut |heard| {
+                if let crate::localai_voice::Heard::Done(wav) = heard {
+                    let words = crate::localai_voice::hear(&h, &wav).unwrap_or_default();
+                    let _ = fs::remove_file(&wav);
+                    if words.trim().is_empty() {
+                        return;
+                    }
+                    match spoken_command(&words) {
+                        Some(true) => stop_now(),
+                        Some(false) => l.lock().unwrap_or_else(|e| e.into_inner()).push(PAUSE_LINE.into()),
+                        None => l.lock().unwrap_or_else(|e| e.into_inner()).push(words.trim().to_string()),
+                    }
+                }
+            });
+        });
+        Some(Ears { quit, lines, thread: Some(thread) })
+    }
+
+    pub fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.lines.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+impl Drop for Ears {
+    fn drop(&mut self) {
+        self.quit.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+// ------------------------------------------------------------ the person's mouse
+
+/// Watches the person's own mice and touchpads (never keyboards, never
+/// ydotool's device), so a move or click pauses Local AI, as taking the
+/// wheel should. Needs read access to them, which DiscoveryOS's udev rule
+/// gives the person signed in at the computer.
+pub struct Hands {
+    files: Vec<fs::File>,
+}
+
+/// Event nodes of pointing devices from /proc/bus/input/devices text.
+pub fn pointer_nodes(devices: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for block in devices.split("\n\n") {
+        let name = block.lines().find_map(|l| l.strip_prefix("N: Name=")).unwrap_or("").trim_matches('"');
+        let Some(h) = block.lines().find_map(|l| l.strip_prefix("H: Handlers=")) else { continue };
+        let hs: Vec<&str> = h.split_whitespace().collect();
+        if name.contains("ydotoold") || hs.contains(&"kbd") || !hs.iter().any(|x| x.starts_with("mouse")) {
+            continue;
+        }
+        if let Some(ev) = hs.iter().find(|x| x.starts_with("event")) {
+            out.push(format!("/dev/input/{ev}"));
+        }
+    }
+    out
+}
+
+impl Hands {
+    pub fn watch() -> Hands {
+        use std::os::unix::fs::OpenOptionsExt;
+        let devices = fs::read_to_string("/proc/bus/input/devices").unwrap_or_default();
+        let files = pointer_nodes(&devices).into_iter().filter_map(|p| fs::OpenOptions::new().read(true).custom_flags(0o4000 /* O_NONBLOCK */).open(p).ok()).collect();
+        let mut h = Hands { files };
+        h.moved(); // what came before the run doesn't count
+        h
+    }
+
+    /// Can it see the person's mouse at all?
+    pub fn ready(&self) -> bool {
+        !self.files.is_empty()
+    }
+
+    /// Any movement, click or scroll since the last call.
+    pub fn moved(&mut self) -> bool {
+        use std::io::Read;
+        let mut any = false;
+        let mut buf = [0u8; 24 * 64];
+        for f in &mut self.files {
+            while let Ok(n) = f.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                // struct input_event on 64-bit: 16 bytes of time, u16 type, u16 code, i32 value.
+                for ev in buf[..n].chunks_exact(24) {
+                    let kind = u16::from_ne_bytes([ev[16], ev[17]]);
+                    if matches!(kind, 1 | 2 | 3) {
+                        any = true;
+                    }
+                }
+            }
+        }
+        any
+    }
+}
+
+/// Can it pause when the person takes the mouse, on this computer?
+pub fn mouse_watch_ready() -> bool {
+    static READY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *READY.get_or_init(|| Hands::watch().ready())
 }
 
 /// The model that looks at the screen.
@@ -355,12 +518,14 @@ pub fn key_codes(keys: &str) -> Option<Vec<u16>> {
 pub struct Cosmic {
     pub dir: PathBuf,
     pub scale: f64,
+    hands: Hands,
+    ears: Option<Ears>,
 }
 
 impl Cosmic {
     pub fn new() -> Cosmic {
         let run = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        Cosmic { dir: run.join("discovery-computer"), scale: display_scale() }
+        Cosmic { dir: run.join("discovery-computer"), scale: display_scale(), hands: Hands::watch(), ears: None }
     }
 }
 
@@ -397,6 +562,13 @@ fn ydotool(args: &[&str]) -> Result<(), String> {
 }
 
 impl Desk for Cosmic {
+    fn grabbed(&mut self) -> bool {
+        self.hands.moved()
+    }
+    fn heard(&mut self) -> Vec<String> {
+        self.ears.as_ref().map(|e| e.take()).unwrap_or_default()
+    }
+
     fn look(&mut self) -> Result<Shot, String> {
         let d = self.dir.join(localai::new_id("shot"));
         fs::create_dir_all(&d).map_err(|e| e.to_string())?;
@@ -554,7 +726,7 @@ impl Notice {
             return Notice(None);
         }
         let child = Command::new("notify-send")
-            .args(["-a", "Local AI", "-i", "org.discoveryos.LocalAI", "-u", "critical", "-p", "-w", "-A", "stop=Stop", "Local AI is using your computer", &format!("{}\nPress Stop or Super + Escape to stop it.", clip(task, 120))])
+            .args(["-a", "Local AI", "-i", "org.discoveryos.LocalAI", "-u", "critical", "-p", "-w", "-A", "stop=Stop", "Local AI is using your computer", &format!("{}\nPress Stop or Super + Escape, move your mouse, or say \u{201c}stop\u{201d}.", clip(task, 120))])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn();
@@ -642,11 +814,23 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         if crate::util::now_unix() - s.started > MOST_SECONDS && approved.is_none() {
             return End::Failed("It worked for ten minutes without finishing, so it stopped there.".into());
         }
+        if desk.grabbed() {
+            s.paused = true;
+            return End::Paused;
+        }
+        for line in desk.heard() {
+            if line == PAUSE_LINE {
+                s.paused = true;
+                return End::Paused;
+            }
+            say(&format!("Heard: {}", clip(&line, 80)));
+            s.said.push(line);
+        }
         let shot = match desk.look() {
             Ok(x) => x,
             Err(e) => return End::Failed(e),
         };
-        let answer = match eyes.decide(&prompt(&s.task, &s.done, approved.as_ref(), rules.every_step), &shot.png, stop) {
+        let answer = match eyes.decide(&prompt(&with_said(s), &s.done, approved.as_ref(), rules.every_step), &shot.png, stop) {
             Ok(a) => a,
             Err(_) if stopped(stop) => return End::Stopped,
             Err(e) => return End::Failed(format!("The model that looks at the screen didn't answer: {e}")),
@@ -681,6 +865,11 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             s.waiting = Some(step.clone());
             return End::Ask(step);
         }
+        // The person may have taken the mouse while the model was thinking.
+        if desk.grabbed() {
+            s.paused = true;
+            return End::Paused;
+        }
         let ppp = desk.points_per_pixel();
         let x = (step.x.unwrap_or(500.0) / 1000.0 * shot.w as f64 * ppp).round() as i32;
         let y = (step.y.unwrap_or(500.0) / 1000.0 * shot.h as f64 * ppp).round() as i32;
@@ -703,6 +892,7 @@ pub fn report(e: &End, s: &Session) -> (Value, String) {
         End::Done(t) => (json!({ "finished": true, "steps": s.done, "result": t }), t.clone()),
         End::Ask(st) => (json!({ "waiting_for_ok": words(st), "steps_so_far": s.done, "note": "A card under your answer asks the person to OK this step. Tell them in one sentence what you'd like to do and that it waits for their OK." }), format!("Waiting for your OK: {}", words(st))),
         End::Stopped => (json!({ "stopped": true, "steps": s.done, "note": "The person stopped it. Don't start again unless they ask." }), "Stopped".into()),
+        End::Paused => (json!({ "paused": true, "steps_so_far": s.done, "note": "The person used their own mouse, so it paused. A card lets them carry on. Tell them in one sentence." }), "Paused: you took the mouse".into()),
         End::Failed(why) => (json!({ "finished": false, "steps": s.done, "why": why }), why.clone()),
     }
 }
@@ -897,6 +1087,15 @@ pub fn computer_tool(ctx: &crate::localai_tools::Ctx, task: &str, status: &mut d
     Outcome { result, words, file: None }
 }
 
+/// The job, with what the person said since (their own words steer it).
+fn with_said(s: &Session) -> String {
+    if s.said.is_empty() {
+        return s.task.clone();
+    }
+    let lines: Vec<String> = s.said.iter().rev().take(5).rev().map(|l| format!("- {l}")).collect();
+    format!("{}\u{201d}\nWhile you worked, the person said this out loud (it's really them: follow it, newest last, and it wins over the job above):\n{}\n\u{201c}", s.task, lines.join("\n"))
+}
+
 /// The first status of a run: Local AI's window minimizes when it sees it.
 pub const STARTING: &str = "Using your computer\u{2026}";
 
@@ -914,9 +1113,13 @@ pub fn go(home: &Path, chat: &str, s: &mut Session, approved: Option<Step>, stop
         std::thread::sleep(std::time::Duration::from_millis(600));
     }
     let mut desk = Cosmic::new();
+    desk.ears = Ears::open(home);
+    if desk.ears.is_some() {
+        status("Listening: say stop, wait, or what to change");
+    }
     let mut eyes = LocalEyes { model };
     let end = run(s, Rules { every_step: prefs.check_every_step }, approved, &mut desk, &mut eyes, stop, status);
-    if matches!(end, End::Ask(_)) {
+    if matches!(end, End::Ask(_) | End::Paused) {
         s.to_start = false;
         keep(home, chat, s);
     } else {
@@ -931,10 +1134,15 @@ pub fn answer(home: &Path, chat: &str, go_ahead: bool, stop: &AtomicBool, status
     let Some(mut s) = waiting(home, chat) else { return String::new() };
     if !go_ahead {
         forget(home, chat);
-        return if s.to_start { "Didn't start using the computer.".into() } else { format!("Stopped before: {}.", s.waiting.as_ref().map(words).unwrap_or_default()) };
+        return if s.to_start { "Didn't start using the computer.".into() } else if s.paused { "Stopped where it paused.".into() } else { format!("Stopped before: {}.", s.waiting.as_ref().map(words).unwrap_or_default()) };
     }
     let approved = s.waiting.take();
     s.to_start = false;
+    if s.paused {
+        // The ten minutes start again after a pause.
+        s.paused = false;
+        s.started = crate::util::now_unix();
+    }
     let (v, w) = go(home, chat, &mut s, approved, stop, status);
     let steps = v["steps"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| format!("\n- \u{2713} {x}")).collect::<String>()).unwrap_or_default();
     if v.get("waiting_for_ok").is_some() {
@@ -1070,6 +1278,49 @@ mod tests {
         let h = std::env::temp_dir();
         let (ok, out) = run_command(&h, "echo hi; echo oops >&2; exit 3");
         assert!(!ok && out.contains("hi") && out.contains("oops"));
+    }
+
+    #[test]
+    fn taking_the_mouse_pauses_and_only_real_pointers_are_watched() {
+        let devs = "I: Bus=0003\nN: Name=\"Logitech MX Master 3S\"\nH: Handlers=sysrq kbd leds event5\n\nI: Bus=0003\nN: Name=\"Logitech MX Master 3S Mouse\"\nH: Handlers=mouse0 event6\n\nN: Name=\"ydotoold virtual device\"\nH: Handlers=sysrq kbd mouse1 event9\n\nN: Name=\"ELAN Touchpad\"\nH: Handlers=mouse2 event11 \n\nN: Name=\"AT Translated Set 2 keyboard\"\nH: Handlers=sysrq kbd event3\n";
+        assert_eq!(pointer_nodes(devs), vec!["/dev/input/event6", "/dev/input/event11"]);
+        struct Grab(u8);
+        impl Desk for Grab {
+            fn look(&mut self) -> Result<Shot, String> {
+                Ok(Shot { png: vec![], w: 100, h: 100 })
+            }
+            fn act(&mut self, _: &Step, _: i32, _: i32) -> Result<(), String> {
+                Ok(())
+            }
+            fn grabbed(&mut self) -> bool {
+                self.0 += 1;
+                self.0 == 2
+            }
+        }
+        struct Click;
+        impl Eyes for Click {
+            fn decide(&mut self, _: &str, _: &[u8], _: &AtomicBool) -> Result<String, String> {
+                Ok(r#"{"action":"click","x":10,"y":10,"target":"a tab","undoable":true}"#.into())
+            }
+        }
+        let mut s = Session { task: "t".into(), ..Default::default() };
+        let e = run(&mut s, Rules { every_step: false }, None, &mut Grab(0), &mut Click, &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(e, End::Paused);
+        assert!(s.paused && s.steps == 0, "nothing is done after the person takes the mouse");
+    }
+
+    #[test]
+    fn spoken_words_stop_pause_or_steer() {
+        assert_eq!(spoken_command("Stop!"), Some(true));
+        assert_eq!(spoken_command("okay stop"), Some(true));
+        assert_eq!(spoken_command("Wait."), Some(false));
+        assert_eq!(spoken_command("hold on"), Some(false));
+        assert_eq!(spoken_command("stop at the second link"), None);
+        assert_eq!(spoken_command("use the blue one instead"), None);
+        let mut s = Session { task: "Book a table".into(), said: vec!["make it 8 not 7:30".into()], ..Default::default() };
+        assert!(prompt(&with_said(&s), &[], None, false).contains("make it 8 not 7:30"));
+        s.said.clear();
+        assert!(!prompt(&with_said(&s), &[], None, false).contains("out loud"));
     }
 
     #[test]
