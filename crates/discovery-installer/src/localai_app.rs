@@ -1557,7 +1557,7 @@ impl App {
                 if self.checkpoint_dirty && !matches!(e, Event::Done(_)) && self.busy.is_some() && self.kept_at.map(|t| t.elapsed().as_secs() >= KEEP_EVERY).unwrap_or(true) {
                     self.keep_unfinished();
                 }
-                if matches!(&e, Event::Text(_) | Event::Thinking(_) | Event::File(_) | Event::Source(_) | Event::Tool(_) | Event::Summary(..)) {
+                if matches!(&e, Event::Text(_) | Event::Thinking(_) | Event::File(_) | Event::FileInstead(..) | Event::Source(_) | Event::Tool(_) | Event::Summary(..)) {
                     self.checkpoint_dirty = true;
                 }
                 match e {
@@ -1593,7 +1593,12 @@ impl App {
                     }
                     Event::File(f) => {
                         if let Some(m) = self.chat.msgs.last_mut() {
-                            m.files.push(f);
+                            m.add_file(f, None);
+                        }
+                    }
+                    Event::FileInstead(old, f) => {
+                        if let Some(m) = self.chat.msgs.last_mut() {
+                            m.add_file(f, Some(&old));
                         }
                     }
                     Event::Source(src) => {
@@ -3772,7 +3777,7 @@ impl App {
             }
         }
         // What it used, as one quiet line each; a made file shows as its card below instead.
-        for t in m.tools.iter().filter(|t| !(t.name == "save_file" && !m.files.is_empty())) {
+        for t in m.tools.iter().filter(|t| !(matches!(t.name.as_str(), "save_file" | "edit_file") && !m.files.is_empty())) {
             c = c.push(row![ic(Icon::Check, 13.0, TEAL), text(t.words.clone()).size(13).color(MUTED)].spacing(7).align_y(Alignment::Center));
         }
         if let Some(items) = self.md.get(i) {
@@ -3960,6 +3965,7 @@ impl App {
             "csv" => "Spreadsheet (CSV)",
             "xlsx" | "ods" => "Spreadsheet",
             "docx" | "odt" => "Document",
+            "pptx" | "odp" => "Slide deck",
             "pdf" => "PDF",
             "txt" => "Text",
             "svg" => "Drawing",

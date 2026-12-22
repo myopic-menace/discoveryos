@@ -1,0 +1,646 @@
+//! Making things (build 5.137): web pages, infographics, documents, slide
+//! decks and spreadsheets, all on this computer. The model writes one text
+//! (a page, or Markdown) and this turns it into the file asked for, looks it
+//! over the way a person would, and hands back what's wrong so the model can
+//! put it right before the person sees it.
+//!
+//! What the model wrote is kept beside a file that can't be read back (a
+//! deck, a picture, a PDF), so "make slide 3 shorter" changes a few words
+//! instead of writing the whole thing again.
+
+use crate::localai::{self, Chat};
+use crate::localai_doc as doc;
+use crate::localai_page as page;
+use crate::localai_slides as slides;
+use crate::localai_tools::{safe_name, unique, Ctx};
+use crate::util;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// A file that was made, and what to say about it to the model.
+#[derive(Debug, Clone, Default)]
+pub struct Made {
+    pub path: PathBuf,
+    /// The file it took the place of, when that had another name.
+    pub instead_of: Option<PathBuf>,
+    /// What the model must know to tell the person the truth.
+    pub note: Option<String>,
+    /// What's wrong with it, for the model to put right.
+    pub problems: Vec<String>,
+    /// A small picture of how it looks (a PNG), for a model that sees.
+    pub look: Option<PathBuf>,
+}
+
+/// After this many tries at one file, what's still wrong is told, not fixed.
+const TRIES: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    Page,
+    Infographic,
+    Slides,
+    Document,
+}
+
+const PAGE: &str = "One self-contained .html file saved with save_file: all CSS and JavaScript inside, nothing from the internet (no CDN, web fonts or linked pictures; draw with inline SVG or CSS). Finish every feature: no placeholders, no buttons that do nothing. It must fit a 390-pixel phone and a wide screen, keep what the person enters in localStorage, work with the keyboard and be easy to read. Pick a look that suits the subject: two or three colors, one clear focus, generous space, system fonts. Avoid purple gradients, emoji as icons and rows of identical cards.";
+const INFOGRAPHIC: &str = "Save it with save_file as .png (or .pdf to print), the content being one complete HTML page: body margin 0 and exactly 1080px wide, as tall as it needs. Nothing from the internet: draw icons and charts as inline SVG, to scale. Start with a headline that says the finding (64px or more), then 3 to 6 sections that each make one point with a number, a chart or a simple drawing and few words; nothing smaller than 22px. One strong color, one accent and neutrals; keep edges lined up and spacing even. Only use numbers from the person, a tool or a source, and name the source at the bottom.";
+const DOCUMENT: &str = "Save it with save_file as .docx (or .pdf), the content written in Markdown: one `# Title`, `## Sections`, lists, `| tables |`, `> quotes`, `![what it shows](picture.png)` for a picture made in this chat, and \\pagebreak on its own line for a new page. Write the whole text, ready to use: no [placeholders] unless a fact is really missing, and then name them in your answer.";
+
+/// What the person's message asks to have made, if anything.
+pub fn asked_for(text: &str) -> Option<Kind> {
+    let t = format!(" {} ", text.to_lowercase().replace(['.', ',', '?', '!', '\n', '"'], " "));
+    let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
+    if has(&["infographic", "info graphic", " poster", " flyer", " flier", "one-pager", "one pager"]) {
+        Some(Kind::Infographic)
+    } else if has(&["slide", "powerpoint", "pptx", " deck", "presentation"]) && !has(&["html presentation", "presentation as html", ".html"]) {
+        Some(Kind::Slides)
+    } else if has(&["html", "web page", "webpage", "website", "web site", "landing page", "web app", " an app", " app that", " app for", "small app", "little app", "calculator", " tracker", " a game", "dashboard"]) {
+        Some(Kind::Page)
+    } else if has(&["word document", "word doc", "docx", " a document", "a letter", "cover letter", "resume", " a report", "handbook", "a memo", "as a pdf", "a pdf", " flyer", "checklist i can print"]) {
+        Some(Kind::Document)
+    } else {
+        None
+    }
+}
+
+fn kind_of(file: &str) -> Option<Kind> {
+    Some(match ext_of(file).as_str() {
+        "html" | "htm" => Kind::Page,
+        "png" => Kind::Infographic,
+        "pptx" => Kind::Slides,
+        "docx" | "odt" | "pdf" => Kind::Document,
+        _ => return None,
+    })
+}
+
+/// How to make what the last message asks for (or to change what was made
+/// before), to go with the instructions. Nothing for any other chat.
+pub fn guide(chat: &Chat) -> Option<String> {
+    let last = chat.msgs.iter().rev().find(|m| m.user)?;
+    let before = || chat.msgs.iter().rev().flat_map(|m| m.files.iter().rev()).find_map(|f| kind_of(f).filter(|k| *k != Kind::Infographic || source_file(Path::new(f)).exists()));
+    let k = asked_for(&last.text).or_else(before)?;
+    let how = match k {
+        Kind::Page => PAGE,
+        Kind::Infographic => INFOGRAPHIC,
+        Kind::Slides => slides::HOW,
+        Kind::Document => DOCUMENT,
+    };
+    let what = match k {
+        Kind::Page => "a web page or small app",
+        Kind::Infographic => "an infographic",
+        Kind::Slides => "a slide deck",
+        Kind::Document => "a document",
+    };
+    Some(format!("\n\nIf this asks for {what}: {how} Don't show the file's content in your answer. To change a file you made, use edit_file with small find-and-replace changes instead of writing it all again."))
+}
+
+fn ext_of(name: &str) -> String {
+    name.rsplit_once('.').map(|x| x.1.to_lowercase()).unwrap_or_default()
+}
+
+fn name_of(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Where what the model wrote is kept, beside the file it became.
+fn source_file(made: &Path) -> PathBuf {
+    made.with_file_name(".written").join(format!("{}.txt", name_of(made)))
+}
+
+/// What a made file was written as: its own text, or what was kept beside it.
+pub fn written(made: &Path) -> Option<PathBuf> {
+    let s = source_file(made);
+    if s.is_file() {
+        return Some(s);
+    }
+    let binary = matches!(ext_of(&name_of(made)).as_str(), "pptx" | "docx" | "odt" | "pdf" | "xlsx" | "ods" | "png" | "jpg" | "jpeg" | "webp" | "apk" | "zip");
+    (!binary && made.is_file()).then(|| made.to_path_buf())
+}
+
+/// "page.html" → "page-v2.html" → "page-v3.html".
+fn next_version(name: &str) -> String {
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "txt"));
+    let cut = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+    match cut.strip_suffix("-v").and_then(|s| stem[cut.len()..].parse::<u32>().ok().map(|n| (s, n))) {
+        Some((s, n)) => format!("{s}-v{}.{ext}", n.saturating_add(1)),
+        None => format!("{stem}-v2.{ext}"),
+    }
+}
+
+/// Every file of this chat the model may read back or change, newest first:
+/// what it made (this answer's too), then what the person dropped in.
+fn files(ctx: &Ctx) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = ctx.trail.borrow().made.iter().rev().map(|m| m.0.clone()).collect();
+    v.extend(ctx.chat.msgs.iter().rev().flat_map(|m| m.files.iter().rev()).map(PathBuf::from));
+    v.extend(ctx.chat.msgs.iter().rev().flat_map(|m| m.attachments.iter().filter(|a| !a.image)).map(|a| PathBuf::from(&a.path)));
+    v.retain(|p| written(p).is_some());
+    v
+}
+
+/// Is there anything here to change?
+pub fn any_to_change(ctx: &Ctx) -> bool {
+    !files(ctx).is_empty()
+}
+
+/// A file by the name the model uses for it ("" = the newest).
+fn find(ctx: &Ctx, name: &str) -> Result<PathBuf, String> {
+    let all = files(ctx);
+    let want = name.rsplit('/').next().unwrap_or("").trim().to_lowercase();
+    let same = |p: &&PathBuf| name_of(p).to_lowercase() == want;
+    let hit = if want.is_empty() { all.first() } else { all.iter().find(same) };
+    hit.cloned().ok_or_else(|| {
+        let names: Vec<String> = all.iter().take(8).map(|p| name_of(p)).collect();
+        if names.is_empty() { "There's no file in this chat to change yet: make it with save_file.".into() } else { format!("There's no file called {name} in this chat. There is: {}.", names.join(", ")) }
+    })
+}
+
+/// A picture of this chat by its name, for a deck or a document.
+fn picture_in<'a>(ctx: &'a Ctx) -> impl Fn(&str) -> Option<PathBuf> + 'a {
+    move |name: &str| {
+        let want = name.rsplit('/').next().unwrap_or("").to_lowercase();
+        let made = ctx.trail.borrow().made.iter().map(|m| m.0.clone()).collect::<Vec<_>>();
+        let from_chat = ctx.chat.msgs.iter().flat_map(|m| m.files.iter().cloned().chain(m.attachments.iter().map(|a| a.path.clone()))).map(PathBuf::from);
+        let all: Vec<PathBuf> = made.into_iter().chain(from_chat).filter(|p| localai::is_image(p) && p.is_file()).collect();
+        // Models don't always know the picture's real name: one picture is that one.
+        all.iter().rev().find(|p| name_of(p).to_lowercase() == want).or(if all.len() == 1 { all.first() } else { None }).cloned()
+    }
+}
+
+/// Save a file the model wrote. The same name again in the same answer
+/// takes the earlier one's place (it's the model putting it right).
+pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
+    let name = safe_name(name);
+    let dir = localai::outputs_dir(ctx.home, ctx.chat_id);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let again = ctx.trail.borrow().made.iter().map(|m| m.0.clone()).find(|p| name_of(p) == name);
+    let target = again.clone().unwrap_or_else(|| unique(&dir.join(&name)));
+    write(ctx, &target, content, again)
+}
+
+/// Change a file with find-and-replace. A file from an earlier answer (or
+/// one the person dropped in) is left as it was: the change is a new version.
+pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made, String> {
+    let from = find(ctx, name)?;
+    let src = written(&from).ok_or("That file can't be changed this way.")?;
+    let mut text = fs::read_to_string(&src).map_err(|_| "That file isn't text, so it can't be changed this way.".to_string())?;
+    if changes.is_empty() {
+        return Err("Say what to change: a list of find and replace.".into());
+    }
+    for (n, (f, r)) in changes.iter().enumerate() {
+        text = replace_one(&text, f, r).map_err(|e| format!("Change {} of {}: {e} Nothing was changed.", n + 1, changes.len()))?;
+    }
+    let mine = ctx.trail.borrow().made.iter().any(|m| m.0 == from);
+    if mine {
+        return write(ctx, &from, &text, Some(from.clone()));
+    }
+    let dir = localai::outputs_dir(ctx.home, ctx.chat_id);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut to = dir.join(next_version(&name_of(&from)));
+    while to.exists() {
+        to = dir.join(next_version(&name_of(&to)));
+    }
+    write(ctx, &to, &text, None)
+}
+
+/// Swap one passage. It must be there exactly once; spaces at the ends of
+/// lines and how far lines are set in don't have to match.
+fn replace_one(text: &str, find: &str, put: &str) -> Result<String, String> {
+    if find.trim().is_empty() {
+        return Err("the text to find is empty.".into());
+    }
+    let short = |s: &str| {
+        let l = s.trim().lines().next().unwrap_or("");
+        l.chars().take(60).collect::<String>()
+    };
+    match text.matches(find).count() {
+        1 => return Ok(text.replacen(find, put, 1)),
+        0 => {}
+        n => return Err(format!("\u{201c}{}\u{201d} is there {n} times: give more of the lines around it so it's only found once.", short(find))),
+    }
+    let want: Vec<&str> = find.trim().lines().map(str::trim).collect();
+    let mut at = Vec::new();
+    let mut pos = 0;
+    for l in text.split_inclusive('\n') {
+        at.push((pos, l));
+        pos += l.len();
+    }
+    let hits: Vec<usize> = (0..at.len().saturating_sub(want.len() - 1)).filter(|i| want.iter().enumerate().all(|(k, w)| at[i + k].1.trim() == *w)).collect();
+    match hits[..] {
+        [i] => {
+            let (start, first) = at[i];
+            let (last_at, last) = at[i + want.len() - 1];
+            let pad: String = first.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+            let end = last_at + last.trim_end_matches(['\n', '\r']).len();
+            let put = put.trim_matches('\n');
+            let pad = if put.starts_with([' ', '\t']) { "" } else { pad.as_str() };
+            Ok(format!("{}{pad}{put}{}", &text[..start], &text[end..]))
+        }
+        [] => Err(format!("\u{201c}{}\u{201d} isn't in the file. Copy the lines exactly as they are, or look them up with look_in_file.", short(find))),
+        _ => Err(format!("\u{201c}{}\u{201d} is there more than once: give more of the lines around it.", short(find))),
+    }
+}
+
+/// Part of a file, with line numbers: around some words, or from a line on.
+pub fn look_in(ctx: &Ctx, name: &str, words: &str, from: usize) -> Result<serde_json::Value, String> {
+    let p = find(ctx, name)?;
+    let src = written(&p).ok_or("That file can't be read back.")?;
+    let text = fs::read_to_string(src).map_err(|_| "That file isn't text.".to_string())?;
+    let lines: Vec<&str> = text.lines().collect();
+    let mut show: Vec<usize> = Vec::new();
+    if words.trim().is_empty() {
+        let a = from.max(1) - 1;
+        show.extend(a..(a + 150).min(lines.len()));
+    } else {
+        let w = words.trim().to_lowercase();
+        for i in (0..lines.len()).filter(|i| lines[*i].to_lowercase().contains(&w)).take(12) {
+            show.extend(i.saturating_sub(4)..(i + 7).min(lines.len()));
+        }
+        show.sort();
+        show.dedup();
+    }
+    let mut out = String::new();
+    let mut last = None;
+    for i in show {
+        if last.is_some_and(|l| l + 1 != i) {
+            out.push_str("...\n");
+        }
+        // One endless line (a picture packed into the page) isn't worth reading.
+        let l: String = lines[i].chars().take(400).collect();
+        out.push_str(&format!("{}: {l}{}\n", i + 1, if l.len() < lines[i].len() { " (line goes on)" } else { "" }));
+        last = Some(i);
+        if out.len() > 14_000 {
+            out.push_str("(more: ask from a later line)\n");
+            break;
+        }
+    }
+    if out.is_empty() {
+        return Err(if words.trim().is_empty() { format!("The file has {} lines.", lines.len()) } else { format!("\u{201c}{}\u{201d} isn't in the file.", words.trim()) });
+    }
+    Ok(serde_json::json!({ "file": name_of(&p), "lines_in_all": lines.len(), "text": out, "note": "The numbers before each line aren't part of the file." }))
+}
+
+/// A page that may only use what's in it. Put in when the answer read
+/// private files or mail: a page made to carry them off then can't.
+const SEALED: &str = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; form-action 'none'\">";
+
+fn seal(html: &str) -> String {
+    let low = html.to_ascii_lowercase();
+    let at = low.find("<head>").map(|i| i + 6).or_else(|| low.find("<html").and_then(|i| low[i..].find('>').map(|e| i + e + 1)));
+    match at {
+        Some(i) => format!("{}{SEALED}{}", &html[..i], &html[i..]),
+        None => format!("{SEALED}{html}"),
+    }
+}
+
+fn is_page(t: &str) -> bool {
+    let low = t.to_ascii_lowercase();
+    ["<html", "<body", "<!doctype", "<style", "<svg", "<div"].iter().any(|x| low.contains(x))
+}
+
+/// Without the ```html fence models put round a whole file.
+fn unfenced(t: &str) -> &str {
+    let s = t.trim();
+    let Some(r) = s.strip_prefix("```").and_then(|r| r.strip_suffix("```")) else { return t };
+    match r.split_once('\n') {
+        Some((head, body)) if head.trim().len() <= 12 && !body.contains("\n```") => body,
+        _ => t,
+    }
+}
+
+fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Result<Made, String> {
+    let name = name_of(target);
+    let ext = ext_of(&name);
+    let stem = target.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let content = if ext == "md" { content } else { unfenced(content) };
+    if content.trim().is_empty() {
+        return Err("The content is empty: write the whole file.".into());
+    }
+    let tries = ctx.trail.borrow().made.iter().find(|m| Some(&m.0) == again.as_ref()).map_or(0, |m| m.1) + 1;
+    let mut m = Made { path: target.to_path_buf(), ..Default::default() };
+    let put = |p: &Path, b: &[u8]| util::write_atomic(p, b, 0o644).map_err(|e| e.0);
+    let mut keep = false;
+    match ext.as_str() {
+        "pptx" => {
+            let (b, problems) = slides::pptx(&stem, &slides::read(content), &picture_in(ctx))?;
+            put(target, &b)?;
+            m.problems = problems;
+            keep = true;
+        }
+        "docx" => {
+            let blocks = doc::read(content);
+            if blocks.is_empty() {
+                return Err("There's no text in that.".into());
+            }
+            put(target, &doc::docx(&stem, &blocks, page::letter_paper(), &picture_in(ctx)))?;
+            keep = true;
+        }
+        "xlsx" => {
+            put(target, &slides::xlsx(&slides::read_csv(content)))?;
+            keep = true;
+        }
+        "pdf" | "png" | "jpg" | "jpeg" => {
+            let own = is_page(content) && content.to_ascii_lowercase().contains("<style");
+            let picture = ext != "pdf";
+            if picture && !is_page(content) {
+                return Err(format!("A picture of words is made from a page. {INFOGRAPHIC}"));
+            }
+            // A drawing of a set width comes out as one page, whole.
+            let whole = own && (picture || fixed_width(content));
+            let html = if own || picture { full_page(&stem, content) } else { doc::page(&stem, &doc::read(content), &picture_in(ctx)) };
+            let done = if !page::available() {
+                Err("no browser".to_string())
+            } else if whole {
+                // Looked over first: the look is also the picture.
+                match page::look(&html, page::Size::Sheet(1080)) {
+                    Ok(l) => {
+                        m.problems = l.problems;
+                        m.look = keep_look(ctx, &l.small);
+                        if picture { Ok(l.picture) } else { page::pdf(&html, Some(1080)) }
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                page::pdf(&html, None)
+            };
+            match done {
+                Ok(b) => {
+                    let to = if picture && ext != "png" { target.with_extension("png") } else { target.to_path_buf() };
+                    // A picture put right gets a new name, or the window would
+                    // go on showing the one it already has in mind.
+                    let to = match (&again, picture) {
+                        (Some(old), true) => {
+                            let next = unique(&to.with_file_name(next_version(&name_of(&to))));
+                            let _ = fs::remove_file(source_file(old));
+                            let _ = fs::remove_file(old);
+                            next
+                        }
+                        _ => to,
+                    };
+                    put(&to, &b)?;
+                    m.path = to;
+                    keep = true;
+                }
+                Err(_) if !picture && crate::office::available() => {
+                    let b = by_office(&stem, "html", &html, "pdf").map_err(|_| "The PDF couldn't be made just now. Asking again usually works.".to_string())?;
+                    put(target, &b)?;
+                    keep = true;
+                }
+                Err(_) => {
+                    let to = unique(&target.with_extension("html"));
+                    put(&to, html.as_bytes())?;
+                    m.note = Some(format!("It couldn't be turned into a .{ext} just now, so it was saved as a page instead: {}. It can be printed or saved as a PDF from the browser.", name_of(&to)));
+                    m.path = to;
+                }
+            }
+            if m.problems.is_empty() && own {
+                m.problems = outside(content);
+            }
+        }
+        // Only an office app makes the open formats.
+        "odt" | "ods" => {
+            let (src_ext, src) = if ext == "ods" { ("csv", content.to_string()) } else { ("html", doc::page(&stem, &doc::read(content), &picture_in(ctx))) };
+            match by_office(&stem, src_ext, &src, &ext) {
+                Ok(b) => {
+                    put(target, &b)?;
+                    keep = true;
+                }
+                Err(_) => {
+                    let to = unique(&target.with_extension(if ext == "ods" { "xlsx" } else { "docx" }));
+                    let b = if ext == "ods" { slides::xlsx(&slides::read_csv(content)) } else { doc::docx(&stem, &doc::read(content), page::letter_paper(), &picture_in(ctx)) };
+                    put(&to, &b)?;
+                    m.note = Some(format!("A .{ext} file needs LibreOffice (in Ground Control \u{203a} Change your apps), so it was saved as {} instead.", name_of(&to)));
+                    m.path = to;
+                    keep = true;
+                }
+            }
+        }
+        "html" | "htm" => {
+            let mut html = full_page(&stem, content);
+            if ctx.trail.borrow().read_private() && !html.contains(SEALED) {
+                html = seal(&html);
+            }
+            put(target, html.as_bytes())?;
+            m.problems = outside(&html);
+            // Stopped, or no browser to look with: the page is there all the same.
+            if page::available() && !ctx.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok(l) = page::look(&html, page::Size::Screen) {
+                    m.problems.extend(l.problems);
+                    m.look = keep_look(ctx, &l.small);
+                }
+            }
+        }
+        _ => put(target, content.as_bytes())?,
+    }
+    let src = source_file(&m.path);
+    if keep {
+        fs::create_dir_all(src.parent().expect("a folder")).map_err(|e| e.to_string())?;
+        put(&src, content.as_bytes())?;
+    } else if src.exists() {
+        let _ = fs::remove_file(&src);
+    }
+    if let Some(old) = again.filter(|o| *o != m.path) {
+        let _ = fs::remove_file(source_file(&old));
+        let _ = fs::remove_file(&old);
+        m.instead_of = Some(old);
+    }
+    m.problems.truncate(8);
+    if tries > TRIES && !m.problems.is_empty() {
+        m.note = Some(format!("Still not right after {TRIES} tries, so leave it and tell the person plainly: {}", m.problems.join(" ")));
+        m.problems.clear();
+        m.look = None;
+    }
+    // One look at how it came out is enough.
+    if tries > 1 {
+        m.look = None;
+    }
+    let mut trail = ctx.trail.borrow_mut();
+    let gone = m.instead_of.clone();
+    trail.made.retain(|x| x.0 != m.path && Some(&x.0) != gone.as_ref());
+    trail.made.push((m.path.clone(), tries));
+    Ok(m)
+}
+
+fn outside(html: &str) -> Vec<String> {
+    let hosts = page::from_outside(html);
+    if hosts.is_empty() { Vec::new() } else { vec![format!("It loads things from the internet ({}), so it won't work offline. Put everything inside the file instead.", hosts.join(", "))] }
+}
+
+/// Does the page set itself a width, as an infographic does?
+fn fixed_width(html: &str) -> bool {
+    let t: String = html.to_ascii_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+    t.contains("width:1080px")
+}
+
+fn full_page(title: &str, content: &str) -> String {
+    let low = content.to_lowercase();
+    if low.contains("<html") || low.contains("<!doctype") {
+        return content.to_string();
+    }
+    let look = if low.contains("<style") { "" } else { "<style>body{font-family:sans-serif;max-width:46em;margin:2em auto;line-height:1.5;padding:0 1em}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px}</style>" };
+    format!("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{}</title>{look}</head><body>\n{content}\n</body></html>\n", doc::esc(title))
+}
+
+/// The small picture for a model that sees, kept until the next one.
+fn keep_look(ctx: &Ctx, png: &[u8]) -> Option<PathBuf> {
+    if png.is_empty() {
+        return None;
+    }
+    let p = localai::outputs_dir(ctx.home, ctx.chat_id).join(".written/look.png");
+    fs::create_dir_all(p.parent()?).ok()?;
+    fs::write(&p, png).ok()?;
+    Some(p)
+}
+
+/// By way of the office app, for the kinds only it can make.
+fn by_office(stem: &str, src_ext: &str, src: &str, ext: &str) -> Result<Vec<u8>, String> {
+    let to = crate::office::export_for(ext).ok_or("no such kind")?;
+    let tmp = util::runtime_dir().join(format!("discovery-localai-{}-{}", std::process::id(), localai::new_id("save")));
+    fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let f = tmp.join(format!("{stem}.{src_ext}"));
+    let r = fs::write(&f, src).map_err(|e| e.to_string()).and_then(|_| crate::office::convert(&f, to).map_err(|e| format!("{e:?}"))).and_then(|m| fs::read(&m.file).map_err(|e| e.to_string()));
+    let _ = fs::remove_dir_all(&tmp);
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    fn with<T>(tag: &str, chat: &Chat, f: impl FnOnce(&Ctx) -> T) -> T {
+        let home = std::env::temp_dir().join(format!("discovery-make-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let (stop, prefs) = (AtomicBool::new(false), localai::Prefs::default());
+        let cache = localai::ExtractionCache::default();
+        let ctx = Ctx { home: &home, chat_id: "c", chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+        let r = f(&ctx);
+        let _ = fs::remove_dir_all(&home);
+        r
+    }
+
+    #[test]
+    fn what_is_asked_for_is_understood() {
+        assert_eq!(asked_for("Make me an infographic about sleep"), Some(Kind::Infographic));
+        assert_eq!(asked_for("Can you build a slide deck for Monday?"), Some(Kind::Slides));
+        assert_eq!(asked_for("I want a web page for my garden club."), Some(Kind::Page));
+        assert_eq!(asked_for("Write a cover letter as a PDF"), Some(Kind::Document));
+        assert_eq!(asked_for("Update my HTML presentation"), Some(Kind::Page));
+        assert_eq!(asked_for("What's the capital of Peru?"), None);
+    }
+
+    #[test]
+    fn a_deck_is_made_changed_and_kept() {
+        with("deck", &Chat::default(), |ctx| {
+            let a = save(ctx, "talk.pptx", "# Hello\nA line\n---\n# Two\n- one\n- two").unwrap();
+            assert!(a.path.ends_with("talk.pptx") && a.problems.is_empty());
+            // In the same answer the same file is put right in its place.
+            let b = edit(ctx, "", &[("- two".into(), "- three".into())]).unwrap();
+            assert_eq!(b.path, a.path);
+            assert!(fs::read_to_string(written(&b.path).unwrap()).unwrap().contains("- three"));
+            assert_eq!(ctx.trail.borrow().made.len(), 1);
+            // In a later answer it's a new version, and the old one stays.
+            let made = ctx.trail.borrow_mut().made.pop().unwrap().0;
+            let mut chat = Chat::default();
+            chat.msgs.push(localai::Msg { files: vec![made.display().to_string()], ..Default::default() });
+            let later = Ctx { chat: &chat, trail: Default::default(), ..*ctx };
+            assert!(any_to_change(&later));
+            let c = edit(&later, "talk.pptx", &[("# Two".into(), "# Second".into())]).unwrap();
+            assert!(c.path.ends_with("talk-v2.pptx") && made.exists());
+            assert!(edit(&later, "nope.pptx", &[("a".into(), "b".into())]).unwrap_err().contains("talk"));
+            assert!(look_in(&later, "", "second", 0).unwrap()["text"].as_str().unwrap().contains("# Second"));
+        });
+    }
+
+    #[test]
+    fn find_and_replace_is_careful_and_forgiving() {
+        let t = "<div>\n    <b>One</b>\n    <i>x</i>\n</div>\n<b>Two</b>\n<i>x</i>\n";
+        assert_eq!(replace_one("a b c", "b", "d").unwrap(), "a d c");
+        assert!(replace_one(t, "<i>x</i>", "y").unwrap_err().contains("2 times"));
+        assert!(replace_one(t, "<b>Three</b>", "y").unwrap_err().contains("isn't in the file"));
+        // Set in differently, still found, and set in as it was.
+        assert_eq!(replace_one(t, "<b>One</b>\n<i>x</i>", "<b>1</b>").unwrap(), "<div>\n    <b>1</b>\n</div>\n<b>Two</b>\n<i>x</i>\n");
+        assert!(replace_one(t, " \n ", "y").is_err());
+        assert_eq!(next_version("a-v9.html"), "a-v10.html");
+        assert_eq!(next_version("tv.html"), "tv-v2.html");
+    }
+
+    #[test]
+    fn documents_and_tables_need_no_office_app() {
+        with("doc", &Chat::default(), |ctx| {
+            for (n, t) in [("letter.docx", "# Dear Ana\n\nHello **there**."), ("list.xlsx", "Item,Cost\nMilk,3.5\nAll,=SUM(B2:B2)")] {
+                let m = save(ctx, n, t).unwrap();
+                assert!(fs::read(&m.path).unwrap().starts_with(b"PK") && m.note.is_none());
+            }
+            assert_eq!(fs::read_to_string(save(ctx, "n.md", "```\nx\n```").unwrap().path).unwrap(), "```\nx\n```");
+            assert!(save(ctx, "a.png", "just words").unwrap_err().contains("1080px"));
+            assert!(save(ctx, "a.html", " ").is_err());
+        });
+    }
+
+    #[test]
+    fn a_page_made_from_private_things_cannot_send_them_away() {
+        with("seal", &Chat::default(), |ctx| {
+            let h = "<!doctype html><html><head><title>x</title></head><body>hi</body></html>";
+            assert!(!fs::read_to_string(save(ctx, "a.html", h).unwrap().path).unwrap().contains("Content-Security"));
+            ctx.trail.borrow_mut().note("read_file", &serde_json::json!({ "text": "secret" }));
+            let p = save(ctx, "b.html", h).unwrap().path;
+            assert!(fs::read_to_string(p).unwrap().contains("<head><meta http-equiv=\"Content-Security-Policy\""));
+        });
+    }
+
+    #[test]
+    fn a_page_is_checked_and_a_picture_comes_out() {
+        if !page::available() {
+            eprintln!("skipped: no browser here");
+            return;
+        }
+        with("page", &Chat::default(), |ctx| {
+            let m = save(ctx, "app.html", "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Tips</h1><button onclick='gone()'>Go</button></body></html>").unwrap();
+            assert!(m.problems.iter().any(|p| p.contains("gone")) && m.look.is_some(), "{m:?}");
+            let m = edit(ctx, "app.html", &[("gone()".into(), "1".into())]).unwrap();
+            assert!(m.problems.is_empty() && m.look.is_none(), "{m:?}");
+            let art = "<!doctype html><html><head><style>body{margin:0;width:1080px;background:#fff}</style></head><body><h1>Big news</h1></body></html>";
+            let a = save(ctx, "news.png", art).unwrap();
+            assert!(fs::read(&a.path).unwrap().starts_with(b"\x89PNG"));
+            let b = edit(ctx, "", &[("Big".into(), "Good".into())]).unwrap();
+            assert!(b.instead_of == Some(a.path.clone()) && !a.path.exists() && b.path.exists(), "{b:?}");
+            assert!(fs::read(save(ctx, "news.pdf", art).unwrap().path).unwrap().starts_with(b"%PDF"));
+            assert!(fs::read(save(ctx, "letter.pdf", "# Hello\n\nWords.").unwrap().path).unwrap().starts_with(b"%PDF"));
+        });
+    }
+
+    /// With a real model in Ollama: DISCOVERY_TRY_MODEL makes what
+    /// DISCOVERY_TRY_ASK asks for, and the files go to DISCOVERY_TRY_OUT.
+    /// Several asks, parted by |, go one after another in the same chat.
+    #[test]
+    #[ignore]
+    fn a_real_model_makes_it() {
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+        let (id, asks, out) = (var("DISCOVERY_TRY_MODEL"), var("DISCOVERY_TRY_ASK"), PathBuf::from(var("DISCOVERY_TRY_OUT")));
+        fs::create_dir_all(&out).unwrap();
+        let home = out.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let mut model = localai::models(&home, &Default::default()).into_iter().find(|m| m.id == id).expect("the model is in Ollama");
+        model.vision &= std::env::var_os("DISCOVERY_TRY_BLIND").is_none();
+        let mut chat = Chat::new("", &id, std::env::var("DISCOVERY_TRY_EFFORT").ok().and_then(|e| e.parse().ok()).unwrap_or(1));
+        for ask in asks.split('|') {
+            chat.msgs.push(localai::Msg { user: true, text: ask.trim().into(), ..Default::default() });
+            let req = localai::Request { home: home.clone(), chat: chat.clone(), model: model.clone(), carry_on: false };
+            let mut a = localai::Msg::default();
+            let t = std::time::Instant::now();
+            localai::run(&req, &std::sync::Arc::new(AtomicBool::new(false)), &mut |e| match e {
+                localai::Event::Text(t) => a.text.push_str(&t),
+                localai::Event::Thinking(t) => a.thinking.push_str(&t),
+                localai::Event::Tool(n) => eprintln!("[{:>4}s] {}: {}", t.elapsed().as_secs(), n.name, n.words),
+                localai::Event::File(f) => a.add_file(f, None),
+                localai::Event::FileInstead(o, f) => a.add_file(f, Some(&o)),
+                localai::Event::Done(Some(e)) => a.error = e,
+                _ => {}
+            });
+            eprintln!("[{:>4}s] {ask}\n  said: {}\n  files: {:?}\n  error: {}\n  thought: {} letters", t.elapsed().as_secs(), a.text, a.files, a.error, a.thinking.len());
+            chat.msgs.push(a);
+        }
+        assert!(chat.msgs.iter().any(|m| !m.files.is_empty()), "nothing was made");
+    }
+}

@@ -1,0 +1,96 @@
+# Local AI making real files with a real (small) model and the real Zen
+# browser, on GitHub's computers. Only runs when this file changes on a work
+# branch or when started by hand; nothing is published.
+name: Try Local AI
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+    paths: ['.github/workflows/try-local-ai.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile the tests
+        run: |
+          set -euo pipefail
+          cargo test --release --locked -p discovery-core --lib --no-run --message-format=json | jq -r 'select(.executable != null) | .executable' | tail -1 | xargs -I{} cp {} try
+      - uses: actions/upload-artifact@v4
+        with: { name: try, path: try, retention-days: 3 }
+
+  zen:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: try }
+      - name: Zen from Flathub, as on DiscoveryOS
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q flatpak
+          sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install -y --noninteractive flathub app.zen_browser.zen >/dev/null
+      - name: Look at pages, print, make pictures
+        run: |
+          chmod +x try
+          export XDG_RUNTIME_DIR="$(mktemp -d)"; chmod 700 "$XDG_RUNTIME_DIR"
+          dbus-run-session -- ./try --nocapture --test-threads=1 localai_page localai_make 2>&1 | tee log.txt
+          ! grep -q "skipped: no browser" log.txt
+
+  model:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: page, model: 'qwen3.5:9b', ask: 'Make me a web page where I can keep track of my houseplants and when I last watered each one.|Add a button that marks every plant as watered today.' }
+          - { name: infographic, model: 'qwen3.5:9b', ask: 'Make an infographic that explains how a home heat pump works and why it uses less energy than an electric heater.' }
+          - { name: slides, model: 'qwen3.5:9b', ask: 'Make a slide deck for our neighborhood meeting about starting a community garden. 7 slides, with a small budget table and a chart of the costs.|Make the title of slide 2 shorter.' }
+          - { name: document, model: 'qwen3.5:9b', ask: 'Write a one-page volunteer guide for a food pantry as a Word document.' }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: try }
+      - name: Ollama and the model
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          sudo mkdir -p /etc/systemd/system/ollama.service.d
+          printf '[Service]\nEnvironment=OLLAMA_CONTEXT_LENGTH=16384\n' | sudo tee /etc/systemd/system/ollama.service.d/discovery-context.conf
+          sudo systemctl daemon-reload && sudo systemctl restart ollama && sleep 3
+          ollama pull '${{ matrix.model }}' 2>/dev/null
+      - name: Ask for it
+        env:
+          DISCOVERY_TRY_MODEL: ${{ matrix.model }}
+          DISCOVERY_TRY_ASK: ${{ matrix.ask }}
+          DISCOVERY_TRY_OUT: out
+          DISCOVERY_TRY_EFFORT: '0'
+          DISCOVERY_PAGE_BROWSER: firefox
+        run: |
+          chmod +x try
+          timeout 80m ./try --ignored --nocapture a_real_model_makes_it 2>&1 | tee log.txt
+      - if: always()
+        run: mkdir -p out && cp log.txt out/ && rm -rf out/home/.cache
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: 'made-${{ matrix.name }}', path: out, include-hidden-files: true, retention-days: 3 }
+
+  android-tools:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: What Google and Adoptium offer
+        run: |
+          mkdir -p out && cd out
+          curl -fsSL https://dl.google.com/android/repository/repository2-3.xml -o repository.xml
+          curl -fsSL 'https://api.adoptium.net/v3/assets/latest/21/hotspot?architecture=x64&image_type=jdk&os=linux&vendor=eclipse' -o jdk.json
+          ls -la; ls "$ANDROID_HOME/build-tools" "$ANDROID_HOME/platforms"
+      - uses: actions/upload-artifact@v4
+        with: { name: android-tools, path: out, retention-days: 3 }
