@@ -12,14 +12,13 @@
 //! `discovery animations off`, or DISCOVERY_ANIMATIONS=off.
 
 use crate::style;
-use iced::advanced::graphics::geometry::Renderer as _;
 use iced::advanced::Renderer as _;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{mouse, overlay, renderer, Clipboard, Shell, Widget};
 use iced::event::{self, Event};
-use iced::widget::canvas::{self, Frame, Path, Stroke};
-use iced::{gradient::Linear, window, Border, Color, Element, Length, Point, Rectangle, Shadow, Size, Vector};
+use iced::widget::canvas::{self, Frame};
+use iced::{gradient::Linear, window, Border, Color, Element, Length, Rectangle, Shadow, Size, Vector};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -358,13 +357,14 @@ pub fn color_key(c: Color) -> [u32; 4] {
 
 // ---------------------------------------------------------------- the raised surface
 
-/// A raised surface (`sk-glass`, Soft Raised) round `content`, a container
-/// styled `style::card` (or any surface with corners of `radius`). iced
-/// draws one shadow per box and none for gradients, so this draws the rest
-/// of the standard's light and shade: the upper light (white 9.5%, up and to
-/// the left), the contact shadow, the 145 degree sheen (white 7% fading to
-/// nothing) and the inset edges, light along the top and left, shade along
-/// the bottom and right. The cast shadow is the style's own.
+/// The card (Duskfall 2.1: one card everywhere) round `content`, a container
+/// styled `style::card` or anything else with no fill of its own and corners
+/// of `radius`. This draws the whole surface under the content: the upper
+/// light (white 9%, up and to the left), the cast shadow and the contact
+/// shadow, the frost fill (`#090D1B` at 46%, which lets the dusk fade
+/// through), the 145 degree sheen and the faint outline (1 wide inside the
+/// edge, white at 13%). iced draws a box's shadow only outside the box, so
+/// no shadow shows through the glass.
 pub struct Lined<'a, M> {
     content: Element<'a, M>,
     radius: f32,
@@ -374,108 +374,47 @@ pub fn lined<'a, M: 'a>(content: impl Into<Element<'a, M>>, radius: f32) -> Elem
     Element::new(Lined { content: content.into(), radius })
 }
 
-/// The inset edges, kept between frames for each size.
-#[derive(Default)]
-pub struct Edges {
-    cache: canvas::Cache,
-    size: std::cell::Cell<Option<(u32, u32)>>,
-}
-
 /// A box with no fill of its own, only a shadow: how a second shadow is drawn.
 fn shadow_only(r: &mut iced::Renderer, b: Rectangle, radius: f32, shadow: Shadow) {
     r.fill_quad(renderer::Quad { bounds: b, border: Border { color: Color::TRANSPARENT, width: 0.0, radius: radius.into() }, shadow }, Color::TRANSPARENT);
 }
 
-/// The sheen at 145 degrees (`linear-gradient(145deg, white 7%, transparent)`).
-fn sheen(b: Rectangle) -> iced::Background {
+/// The sheen at 145 degrees with the faint outline round it
+/// (`linear-gradient(145deg, rgba(214,226,255,.14), rgba(160,170,230,.04))`).
+fn sheen() -> iced::Background {
     let g = Linear::new(iced::Radians(145f32.to_radians()))
-        .add_stop(0.0, style::ice(0.07))
-        .add_stop(1.0, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0 });
-    let _ = b;
+        .add_stop(0.0, style::alpha(style::SHEEN[0], style::ice(0.14).a))
+        .add_stop(1.0, style::alpha(style::SHEEN[1], style::ice(0.04).a));
     iced::Background::Gradient(g.into())
 }
 
-/// The inset edges: light along the left, round the top left corner and
-/// along the top, shade along the right and the bottom. At the other two
-/// corners each fades out over half the turn, as the standard's inset
-/// shadows do, so neither line stops short.
-fn edges(f: &mut Frame, size: Size, radius: f32) {
-    use canvas::path::Arc;
-    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
-    let (w, h) = (size.width, size.height);
-    let r = radius.min(w / 2.0).min(h / 2.0);
-    let i = 0.75;
-    let pen = |style, width| Stroke { style, width, ..Stroke::default() };
-    let arc = |center: Point, from: f32, to: f32| Path::new(|p| p.arc(Arc { center, radius: r - i, start_angle: from.into(), end_angle: to.into() }));
-    let at = |c: Point, a: f32| Point::new(c.x + (r - i) * a.cos(), c.y + (r - i) * a.sin());
-    let lit = Path::new(|p| {
-        p.move_to(Point::new(i, h - r));
-        p.line_to(Point::new(i, r));
-        p.arc_to(Point::new(i, i), Point::new(r, i), r - i);
-        p.line_to(Point::new(w - r, i));
-    });
-    let dark = Path::new(|p| {
-        p.move_to(Point::new(w - i, r));
-        p.line_to(Point::new(w - i, h - r));
-        p.arc_to(Point::new(w - i, h - i), Point::new(w - r, h - i), r - i);
-        p.line_to(Point::new(r, h - i));
-    });
-    let (light, shade) = (style::ice(0.125), style::shade(0.22));
-    f.stroke(&lit, pen(canvas::Style::Solid(light), 1.2));
-    f.stroke(&dark, pen(canvas::Style::Solid(shade), 2.0));
-    // Each fading end: its corner, where the line meets it, and where it is gone.
-    let (top_right, bottom_left) = (Point::new(w - r, r), Point::new(r, h - r));
-    for (c, full, gone, color, width) in [
-        (top_right, -FRAC_PI_2, -FRAC_PI_4, light, 1.2),
-        (bottom_left, PI, PI - FRAC_PI_4, light, 1.2),
-        (top_right, 0.0, -FRAC_PI_4, shade, 2.0),
-        (bottom_left, FRAC_PI_2, PI - FRAC_PI_4, shade, 2.0),
-    ] {
-        let fade = canvas::gradient::Linear::new(at(c, full), at(c, gone)).add_stop(0.0, color).add_stop(1.0, style::alpha(color, 0.0));
-        f.stroke(&arc(c, full.min(gone), full.max(gone)), pen(canvas::Style::Gradient(fade.into()), width));
-    }
-}
-
-/// Under a raised surface: its upper light, then the contact shadow.
-fn raised_light(r: &mut iced::Renderer, b: Rectangle, radius: f32) {
+/// The card's three shadows, all outside it (`-5px -6px 16px` white 9%,
+/// `8px 11px 19px -3px` black 80%, `2px 4px 6px` black 38%).
+pub fn card_shadows(r: &mut iced::Renderer, b: Rectangle, radius: f32) {
     if b.width > 4.0 && b.height > 4.0 {
-        // Over a picture the upper light reads as a grey smudge.
-        if !style::on_scene() {
-            shadow_only(r, b, radius, Shadow { color: style::ice(0.095), offset: Vector::new(-5.0, -6.0), blur_radius: 16.0 });
-        }
+        shadow_only(r, b, radius, Shadow { color: style::ice(if style::on_scene() { 0.05 } else { 0.09 }), offset: Vector::new(-5.0, -6.0), blur_radius: 16.0 });
+        shadow_only(r, b, radius, style::SHADOW_CARD);
         shadow_only(r, b, radius, Shadow { color: style::shade(0.38), offset: Vector::new(2.0, 4.0), blur_radius: 6.0 });
     }
 }
 
-/// A whole raised surface under content that has no fill of its own.
-pub fn raised_under(r: &mut iced::Renderer, b: Rectangle, radius: f32) {
-    raised_light(r, b, radius);
-    r.fill_quad(renderer::Quad { bounds: b, border: Border { color: Color::TRANSPARENT, width: 0.0, radius: radius.into() }, shadow: style::SHADOW_CARD }, style::card_glass());
+/// The faint outline alone, over a surface drawn some other way.
+pub fn card_outline(r: &mut iced::Renderer, b: Rectangle, radius: f32) {
+    r.fill_quad(renderer::Quad { bounds: b, border: Border { color: style::OUTLINE_FAINT, width: 1.0, radius: radius.into() }, shadow: Shadow::default() }, Color::TRANSPARENT);
 }
 
-/// Over a raised surface's content: the sheen, as light falling on it from
-/// the top left, and the inset edges.
-pub fn raised_over(r: &mut iced::Renderer, b: Rectangle, radius: f32, st: &Edges) {
-    if b.width <= 12.0 || b.height <= 12.0 {
-        return;
+/// The whole card under content that has no fill of its own.
+pub fn raised_under(r: &mut iced::Renderer, b: Rectangle, radius: f32) {
+    let radius = radius.min(b.width / 2.0).min(b.height / 2.0);
+    card_shadows(r, b, radius);
+    r.fill_quad(renderer::Quad { bounds: b, border: Border { color: Color::TRANSPARENT, width: 0.0, radius: radius.into() }, shadow: Shadow::default() }, style::card_glass());
+    if b.width > 12.0 && b.height > 12.0 {
+        let fill = if style::on_scene() { iced::Background::Color(Color::TRANSPARENT) } else { sheen() };
+        r.fill_quad(renderer::Quad { bounds: b, border: Border { color: style::OUTLINE_FAINT, width: 1.0, radius: radius.into() }, shadow: Shadow::default() }, fill);
     }
-    r.fill_quad(renderer::Quad { bounds: b, border: Border { color: Color::TRANSPARENT, width: 0.0, radius: radius.into() }, shadow: Shadow::default() }, sheen(b));
-    let key = (b.width.round() as u32, b.height.round() as u32);
-    if st.size.get() != Some(key) {
-        st.cache.clear();
-        st.size.set(Some(key));
-    }
-    let g = st.cache.draw(r, b.size(), |f| edges(f, b.size(), radius));
-    r.with_translation(Vector::new(b.x, b.y), |r| r.draw_geometry(g));
 }
 
 impl<M> Widget<M, iced::Theme, iced::Renderer> for Lined<'_, M> {
-    fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<Edges>()
-    }
-    fn state(&self) -> tree::State {
-        tree::State::new(Edges::default())
-    }
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.content)]
     }
@@ -504,9 +443,8 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Lined<'_, M> {
     }
     fn draw(&self, tree: &Tree, r: &mut iced::Renderer, theme: &iced::Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle) {
         let b = layout.bounds();
-        raised_light(r, b, self.radius);
+        raised_under(r, b, self.radius);
         self.content.as_widget().draw(&tree.children[0], r, theme, style, layout.children().next().unwrap(), cursor, vp);
-        raised_over(r, b, self.radius, tree.state.downcast_ref::<Edges>());
     }
     fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'_>, r: &iced::Renderer, t: Vector) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
         self.content.as_widget_mut().overlay(&mut tree.children[0], layout.children().next().unwrap(), r, t)
@@ -558,7 +496,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Glow<'_, M> {
         // Only while it can be pressed: a waiting button has no glow.
         if interaction == mouse::Interaction::Pointer || cursor.is_over(b) {
             let hot = cursor.is_over(b);
-            shadow_only(r, b, style::R_BTN, Shadow { color: style::alpha(style::a2(), if hot { 0.45 } else { 0.32 }), offset: Vector::new(0.0, 10.0), blur_radius: 26.0 });
+            shadow_only(r, b, style::R_PILL.min(b.height / 2.0), Shadow { color: style::alpha(style::a2(), if hot { 0.45 } else { 0.32 }), offset: Vector::new(0.0, 10.0), blur_radius: 26.0 });
         }
         self.content.as_widget().draw(&tree.children[0], r, theme, style, layout.children().next().unwrap(), cursor, vp);
     }

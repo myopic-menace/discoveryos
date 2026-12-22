@@ -228,7 +228,7 @@ impl App {
                 col = col.push(mark(0, format!("Also found: {d}")));
             }
         }
-        crate::fx::lined(container(col).padding([12, 20]).width(Length::Fill).style(style::card), style::R_S).into()
+        crate::fx::lined(container(col).padding(20).width(Length::Fill).style(style::card), style::R_S).into()
     }
 
     /// Under Local AI: what downloads, and where the rest is set up.
@@ -264,7 +264,7 @@ impl App {
             column![
                 h1("Installing DiscoveryOS"),
                 lede(power),
-                iced::widget::progress_bar(0.0..=100.0, self.progress).height(8).style(style::meter),
+                iced::widget::progress_bar(0.0..=100.0, self.progress).height(style::BAR).style(style::meter),
                 row![text(&self.stage).size(14.5).color(TEXT2), horizontal_space(), details, text(format!("{:.0}%", self.progress.floor())).size(14.5).color(TEXT2)].spacing(14),
             ]
             .spacing(16)
@@ -276,7 +276,7 @@ impl App {
         if self.details {
             col = col.push(self.log_box(220.0));
         } else {
-            col = col.push(crate::fx::lined(container(column![text(tip.0).font(DISPLAY).size(19), text(tip.1).size(15).color(TEXT2)].spacing(4)).padding([18, 20]).width(Length::Fill).style(style::card), style::R_S));
+            col = col.push(crate::fx::lined(container(column![text(tip.0).font(DISPLAY).size(19), text(tip.1).size(15).color(TEXT2)].spacing(4)).padding(20).width(Length::Fill).style(style::card), style::R_S));
         }
         col.into()
     }
@@ -385,7 +385,7 @@ impl App {
             builds = builds.push(container(line).padding([8, 12]).width(Length::Fill).style(style::inset));
         }
         col = col.push(
-            container(
+            crate::fx::lined(container(
                 column![
                     text("Start an earlier build").font(BOLD).size(15.5),
                     text("If the newest build won't start, pick an older one. Your files and settings stay as they are.").size(14).color(TEXT2),
@@ -393,9 +393,9 @@ impl App {
                 ]
                 .spacing(8),
             )
-            .padding([13, 16])
+            .padding(20)
             .width(Length::Fill)
-            .style(style::card),
+            .style(style::card), style::R_S),
         );
         col = col.push(card("Fix the startup menu", "Puts DiscoveryOS back in this computer's startup menu, for example after another system or a firmware update removed it.", act("Fix it", Msg::RepFix)));
         col = col.push(card("Rescue your files", "Opens your home folders in the file manager, read-only, so you can copy them to a USB drive.", act("Open my files", Msg::RepFiles)));
@@ -420,10 +420,10 @@ impl App {
 }
 
 fn card<'a>(title: &'static str, body: &'static str, action: Element<'a, Msg>) -> Element<'a, Msg> {
-    container(row![column![text(title).font(BOLD).size(15.5), text(body).size(14).color(TEXT2)].spacing(2).width(Length::Fill), action].spacing(16).align_y(Alignment::Center))
+    crate::fx::lined(container(row![column![text(title).font(BOLD).size(15.5), text(body).size(14).color(TEXT2)].spacing(2).width(Length::Fill), action].spacing(16).align_y(Alignment::Center))
         .padding([13, 16])
         .width(Length::Fill)
-        .style(style::card)
+        .style(style::card), style::R_S)
         .into()
 }
 
