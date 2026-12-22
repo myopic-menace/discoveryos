@@ -581,6 +581,9 @@ pub struct Prefs {
     pub code_seconds: u32,
     #[serde(default, skip_serializing_if = "is_false")]
     pub code_net: bool,
+    /// The helper that checks in (5.128): mail and calendars every three hours.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub checkins: bool,
 }
 
 fn is_zero(n: &u8) -> bool {
@@ -617,7 +620,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false }
     }
 }
 
@@ -1113,6 +1116,11 @@ fn base64(data: &[u8]) -> String {
         out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
     }
     out
+}
+
+/// Base64, for other parts of Local AI (mail headers).
+pub fn base64_pub(data: &[u8]) -> String {
+    base64(data)
 }
 
 fn media_type(p: &Path) -> &'static str {
@@ -1853,6 +1861,12 @@ fn make_room_cached(req: &Request, system: &str, cache: &ExtractionCache, stop: 
         emit(Event::Summary(summary.clone(), from));
     }
     (summary, from)
+}
+
+/// One answer from a model, without tools or a chat (the check-in's mail sorting).
+pub fn one_answer(home: &Path, model: &Model, ask: &str, stop: &AtomicBool) -> std::result::Result<String, String> {
+    let req = Request { home: home.to_path_buf(), chat: Chat::new("", &model.id, 1), model: model.clone(), carry_on: false };
+    quick_answer(&req, ask, stop)
 }
 
 /// One answer, not streamed and without tools (for the summary).

@@ -1,0 +1,12 @@
+[Unit]
+Description=DiscoveryOS: Local AI looks at mail and the calendar every three hours
+
+[Timer]
+# Switched on in Local AI › Settings › Check-ins, and only then.
+OnCalendar=*-*-* 00/3:00
+RandomizedDelaySec=5min
+# A check missed while the computer was off isn't made up for.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

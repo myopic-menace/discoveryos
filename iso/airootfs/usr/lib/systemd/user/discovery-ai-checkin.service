@@ -1,0 +1,10 @@
+[Unit]
+Description=DiscoveryOS: Local AI looks at mail and the calendar for the Today list
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery ai checkin --quiet
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min

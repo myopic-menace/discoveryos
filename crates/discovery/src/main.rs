@@ -6604,6 +6604,43 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 Err(e) => bail!("{}", e.trim_end_matches('.')),
             };
         }
+        // The helper that checks in (5.128): mail and calendars, then the
+        // Today list (the every-three-hours timer runs this).
+        "checkin" | "today" => {
+            use discovery_core::localai_today as td;
+            let quiet = rest.iter().any(|a| a == "--quiet");
+            if word == "checkin" {
+                if !td::account(&home).set_up() {
+                    if !quiet {
+                        println!("Nothing to check yet: connect your mail or a calendar in Local AI \u{203a} Settings \u{203a} Check-ins.");
+                    }
+                    return Ok(0);
+                }
+                let f = td::check_in(&home, !rest.iter().any(|a| a == "--no-model"));
+                if let Some((title, body)) = td::notice(&f) {
+                    discovery_core::localai_extras::notify(&title, &body);
+                }
+                if !quiet {
+                    println!("{} new email{}, {} on the calendar today and tomorrow, {} new thing{} for Today.", f.new_mail, if f.new_mail == 1 { "" } else { "s" }, f.events, f.new_items.len(), if f.new_items.len() == 1 { "" } else { "s" });
+                }
+                for e in &f.errors {
+                    eprintln!("{e}");
+                }
+                return Ok(0);
+            }
+            let t = td::load(&home);
+            let now = util::now_unix();
+            for i in t.open() {
+                println!("\u{2022} {}{}{}", i.title, if i.from.is_empty() { String::new() } else { format!(" ({})", i.from) }, if i.draft.is_some() { ": a reply is ready" } else { "" });
+            }
+            for e in &t.events {
+                println!("  {}: {}", td::when_words(e, now), e.title);
+            }
+            if t.checked > 0 {
+                println!("Last checked {}.", util::fmt_time(t.checked, "%-I:%M %p", true));
+            }
+            return Ok(0);
+        }
         "jobs" => {
             let n = discovery_core::localai_extras::run_jobs(&home);
             println!("{n} overnight job{} done.", if n == 1 { "" } else { "s" });
