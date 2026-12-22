@@ -2362,6 +2362,7 @@ impl App {
                 if !t.is_empty() {
                     if let Err(e) = td::add_todo(&self.home, &t) {
                         self.notice = Some(format!("Couldn't add that: {e}"));
+                        return Task::none();
                     }
                     self.today_new.clear();
                     self.today = td::load(&self.home);
@@ -2369,7 +2370,10 @@ impl App {
             }
             Msg::TodayDone(id, done) => {
                 let skipped = self.today.items.iter().any(|i| i.id == id && i.draft.is_some());
-                let _ = td::set_done(&self.home, &id, done, if skipped && done { "Skipped" } else { "" });
+                if let Err(e) = td::set_done(&self.home, &id, done, if skipped && done { "Skipped" } else { "" }) {
+                    self.notice = Some(format!("Couldn't update the Today list: {e}"));
+                    return Task::none();
+                }
                 self.today = td::load(&self.home);
             }
             Msg::TodaySend(id) => {
@@ -2398,8 +2402,12 @@ impl App {
                 }
             }
             Msg::TodayEditSave => {
-                if let Some((id, c)) = self.today_edit.take() {
-                    let _ = td::set_draft(&self.home, &id, c.text().trim_end());
+                if let Some((id, c)) = &self.today_edit {
+                    if let Err(e) = td::set_draft(&self.home, id, c.text().trim_end()) {
+                        self.notice = Some(format!("Couldn't save the draft: {e}"));
+                        return Task::none();
+                    }
+                    self.today_edit = None;
                     self.today = td::load(&self.home);
                 }
             }
@@ -5452,6 +5460,20 @@ mod tests {
         a.chat.msgs.push(Turn { user: true, text: "private".into(), ..Default::default() });
         a.save();
         assert_eq!(a.chats, ai::list_chats(&a.home));
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn failed_today_writes_keep_the_text_for_retry() {
+        let mut a = app("today-retry");
+        std::fs::create_dir_all(ai::data_dir(&a.home).join("today.json")).unwrap();
+        let _ = a.update(Msg::TodayNew("Keep me".into()));
+        let _ = a.update(Msg::TodayAdd);
+        assert_eq!(a.today_new, "Keep me");
+        a.today_edit = Some(("id".into(), text_editor::Content::with_text("New reply")));
+        let _ = a.update(Msg::TodayEditSave);
+        assert_eq!(a.today_edit.as_ref().unwrap().1.text().trim(), "New reply");
+        assert!(a.notice.as_deref().unwrap().contains("draft"));
         let _ = std::fs::remove_dir_all(&a.home);
     }
 

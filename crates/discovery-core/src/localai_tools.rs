@@ -465,7 +465,9 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                     match hit {
                         Some(i) if i.draft.is_some() => err("That one has a reply waiting: the person sends or skips it on the Today list.", "Left the reply for you"),
                         Some(i) => {
-                            let _ = td::set_done(ctx.home, &i.id, true, "");
+                            if let Err(e) = td::set_done(ctx.home, &i.id, true, "") {
+                                return err(&e.to_string(), "Couldn't update the Today list");
+                            }
                             Outcome { result: json!({ "done": i.title }), words: format!("Ticked off \u{201c}{}\u{201d}", i.title), file: None }
                         }
                         None => err("Nothing open on the Today list matches those words.", "Didn't find it on Today"),
