@@ -278,13 +278,19 @@ pub fn listen_while(mics: &[Mic], secs: u32, going: &(dyn Fn() -> bool + Sync)) 
             .map(|m| {
                 sc.spawn(move || {
                     let Ok(mut child) = open(Some(&m.name)) else { return (Heard::Nothing, 0.0) };
-                    let heard = match child.stdout.take() {
-                        Some(out) => listen_going(out, secs, &mut |_| {}, going),
-                        None => (Heard::Nothing, 0.0),
-                    };
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    heard
+                    let Some(out) = child.stdout.take() else { return (Heard::Nothing, 0.0) };
+                    // Ended from here, not by the reader: a microphone that
+                    // sends nothing would keep it waiting, and stay open.
+                    std::thread::scope(|sc| {
+                        let ear = sc.spawn(move || listen_going(out, secs, &mut |_| {}, going));
+                        let until = std::time::Instant::now() + std::time::Duration::from_secs(secs as u64 + 1);
+                        while !ear.is_finished() && going() && std::time::Instant::now() < until {
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                        }
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        ear.join().unwrap_or((Heard::Nothing, 0.0))
+                    })
                 })
             })
             .collect();

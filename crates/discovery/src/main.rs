@@ -6114,6 +6114,8 @@ fn dictate(args: &[String], rest: &[String]) -> Result<u8> {
         None | Some("toggle") => Event::Tap,
         Some("start") => Event::Press,
         Some("stop") => Event::Release,
+        // Left behind by each order, to see it through (5.135).
+        Some("guard") => return dictate::guard_run(rest.get(1).and_then(|t| t.parse().ok()).unwrap_or(0)),
         Some("status") => {
             print!("{}", dictate::status());
             return Ok(0);

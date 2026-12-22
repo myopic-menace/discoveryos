@@ -1048,7 +1048,7 @@ fn my_processes() -> Vec<(u32, String)> {
     out
 }
 
-fn solaar_pids() -> Vec<u32> {
+pub fn solaar_pids() -> Vec<u32> {
     my_processes().into_iter().filter(|(_, c)| c.split_whitespace().take(2).any(|w| w.ends_with("bin/solaar") || w == "solaar")).map(|(p, _)| p).collect()
 }
 

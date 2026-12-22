@@ -36,6 +36,18 @@ pub const PRESETS: [(&str, &str, &str, &str); 8] = [
     ("other", "Another service", "", "Its address ends in /v1 for most services"),
 ];
 
+/// How much of a chat to send a service's models, in tokens: a safe size for
+/// the smallest ones each offers (a model server at home may keep far less in
+/// mind than the big services).
+pub fn room(service: &str) -> usize {
+    match service.split('-').next().unwrap_or("") {
+        "gemini" => 180_000,
+        "openai" | "xai" | "mistral" | "openrouter" => 110_000,
+        "deepseek" | "groq" => 100_000,
+        _ => 24_000,
+    }
+}
+
 /// Services that report the words used at the end of a streamed answer
 /// when asked; the others refuse unknown fields, so they aren't asked.
 const USAGE_IN_STREAM: [&str; 5] = ["openai", "deepseek", "openrouter", "xai", "groq"];
@@ -106,7 +118,10 @@ pub fn key_looks_right(k: &str) -> bool {
 /// A service address: https (or http on this computer or the home network).
 pub fn url_looks_right(u: &str) -> bool {
     let u = u.trim();
-    let local = ["http://localhost", "http://127.", "http://192.168.", "http://10.", "http://172."].iter().any(|p| u.starts_with(p));
+    // The whole host is looked at, not how the address begins:
+    // http://10.example.com is on the internet, and the key would go there
+    // for anyone on the way to read.
+    let local = u.starts_with("http://") && !u.contains('@') && crate::localai_tools::home_address(u);
     (u.starts_with("https://") || local) && !u.contains(char::is_whitespace) && u.len() < 300
 }
 
@@ -415,7 +430,10 @@ mod tests {
         assert!(!key_looks_right("https://api.openai.com/v1/abc"));
         assert!(url_looks_right("https://api.deepseek.com/v1"));
         assert!(url_looks_right("http://192.168.1.20:1234/v1"));
-        assert!(!url_looks_right("http://example.com/v1"));
+        assert!(url_looks_right("http://localhost:11434/v1") && url_looks_right("http://studio.local:1234/v1"));
+        for bad in ["http://example.com/v1", "http://10.example.com/v1", "http://localhost.example.com/v1", "http://172.99.0.1/v1", "http://127.0.0.1@example.com/v1"] {
+            assert!(!url_looks_right(bad), "{bad}");
+        }
     }
 
     #[test]

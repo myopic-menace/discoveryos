@@ -18,6 +18,15 @@ use std::path::{Path, PathBuf};
 pub struct Vault {
     pub name: String,
     pub path: PathBuf,
+    /// Folders inside it that are never shared.
+    pub never: Vec<PathBuf>,
+}
+
+impl Vault {
+    /// May this note be read? Not in a "never" folder, nor in a hidden one.
+    fn open_to(&self, p: &Path) -> bool {
+        !self.never.iter().any(|n| p.starts_with(n)) && p.strip_prefix(&self.path).is_ok_and(|r| !r.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')))
+    }
 }
 
 /// Most notes looked through in one vault, and most results handed back.
@@ -36,7 +45,7 @@ pub fn known(home: &Path) -> Vec<Vault> {
             if let Some(p) = x["path"].as_str() {
                 let p = PathBuf::from(p);
                 if p.join(".obsidian").is_dir() && !out.iter().any(|o| o.path == p) {
-                    out.push(Vault { name: name_of(&p), path: p });
+                    out.push(Vault { name: name_of(&p), path: p, never: Vec::new() });
                 }
             }
         }
@@ -60,8 +69,8 @@ pub fn shared(home: &Path) -> Vec<Vault> {
     let mut out: Vec<Vault> = Vec::new();
     let mut add = |p: PathBuf| {
         let p = fs::canonicalize(&p).unwrap_or(p);
-        if p.join(".obsidian").is_dir() && g.roots().iter().any(|r| p.starts_with(r)) && !out.iter().any(|o| o.path == p) {
-            out.push(Vault { name: name_of(&p), path: p });
+        if p.join(".obsidian").is_dir() && g.existing(&p.to_string_lossy(), home).is_ok() && !out.iter().any(|o| o.path == p) {
+            out.push(Vault { name: name_of(&p), never: g.never().iter().filter(|n| n.starts_with(&p)).cloned().collect(), path: p });
         }
     };
     for r in g.roots() {
@@ -96,7 +105,9 @@ fn notes(v: &Vault) -> Vec<PathBuf> {
             }
             let Ok(t) = e.file_type() else { continue };
             if t.is_dir() {
-                stack.push(e.path());
+                if v.open_to(&e.path()) {
+                    stack.push(e.path());
+                }
             } else if t.is_file() && n.to_lowercase().ends_with(".md") {
                 out.push(e.path());
                 if out.len() >= MOST_NOTES {
@@ -282,7 +293,7 @@ pub fn locate(vaults: &[Vault], asked: &str) -> Option<(Vault, PathBuf)> {
         for cand in [PathBuf::from(a), v.path.join(a), v.path.join(format!("{a}.md"))] {
             if cand.is_file() {
                 let real = fs::canonicalize(&cand).unwrap_or(cand);
-                if real.starts_with(&v.path) {
+                if v.open_to(&real) {
                     return Some((v.clone(), real));
                 }
             }

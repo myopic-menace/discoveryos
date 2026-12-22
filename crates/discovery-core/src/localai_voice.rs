@@ -608,7 +608,8 @@ pub fn say_to_file(home: &Path, text: &str, voice: &str, speed: f32) -> std::res
         .arg(format!("--sid={}", voice_id(voice)))
         .arg(format!("--speed={:.2}", speed.clamp(0.6, 1.6)))
         .arg(format!("--output-filename={}", out.display()))
-        .arg(text)
+        // A space first: words that begin with "--" would be taken for an option.
+        .arg(format!(" {text}"))
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("The voice add-on couldn't start ({e}). Remove it in Settings \u{203a} Voice and get it again."))?;

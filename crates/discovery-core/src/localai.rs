@@ -1798,7 +1798,7 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
     let project = load_project(&req.home, &req.chat.project);
     let cache = ExtractionCache { images, ..Default::default() };
     let system = system_prompt_cached(&req.home, &req.chat, &req.model, &prefs, project.as_ref(), &cache, stop);
-    let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, chat: &req.chat, stop, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary, cache: &cache };
+    let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, chat: &req.chat, stop, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary, trail: Default::default(), cache: &cache };
     let last_user = req.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
     let mut wanted: Vec<&'static str> = tools::route(&last_user);
     let library_ready = req.model.tools && std::path::Path::new(crate::library::KIWIX_SERVE).exists() && !crate::library::books().is_empty();
@@ -1837,8 +1837,10 @@ pub fn tokens_of(s: &str) -> usize {
 }
 
 /// How many tokens the model can keep in mind at once.
-fn room_for(m: &Model) -> usize {
-    if m.online {
+pub fn room_for(m: &Model) -> usize {
+    if let Some((service, _)) = crate::localai_online::split(&m.id) {
+        crate::localai_online::room(service)
+    } else if m.online {
         180_000
     } else {
         crate::library::ollama_context() as usize
@@ -1904,18 +1906,57 @@ pub fn one_answer(home: &Path, model: &Model, ask: &str, stop: &AtomicBool) -> s
     quick_answer(&req, ask, stop)
 }
 
+/// Claude's address (a stand-in one in tests).
+fn claude_api() -> String {
+    if cfg!(debug_assertions) { std::env::var("DISCOVERY_TEST_CLAUDE_API").unwrap_or_else(|_| crate::claude::API.to_string()) } else { crate::claude::API.to_string() }
+}
+
+/// What an answer from Claude cost goes on this month's count.
+fn count_claude(req: &Request, used_in: u64, used_out: u64) {
+    if used_in + used_out > 0 {
+        let (pin, pout) = crate::claude::Settings::load(&req.home).price(&req.model.id);
+        crate::claude::add_usage(&req.home, (used_in as f64 * pin + used_out as f64 * pout) / 1e6);
+    }
+}
+
 /// One answer, not streamed and without tools (for the summary).
 fn quick_answer(req: &Request, ask: &str, stop: &AtomicBool) -> std::result::Result<String, String> {
     let mut out = String::new();
-    if req.model.online {
+    if req.model.id.starts_with(crate::localai_online::PREFIX) {
+        // ChatGPT, DeepSeek and the rest: their own address and key, never Claude's.
+        let (url, headers, name, usage, model) = crate::localai_online::endpoint(&req.home, &req.model.id)?;
+        let service = crate::localai_online::split(&req.model.id).map(|x| x.0.to_string()).unwrap_or_default();
+        let body = crate::localai_online::body(&model, &[json!({ "role": "user", "content": ask })], &json!([]), usage);
+        let (mut used_in, mut used_out, mut err) = (0u64, 0u64, None::<String>);
+        stream_lines(&url, &headers, &body, stop, &mut |l| {
+            let v = l.strip_prefix("data:").and_then(|d| serde_json::from_str::<Value>(d.trim()).ok()).unwrap_or(Value::Null);
+            out.push_str(v["choices"][0]["delta"]["content"].as_str().unwrap_or(""));
+            if let Some(e) = v["error"]["message"].as_str() {
+                err = Some(format!("{name} said: {e}"));
+            }
+            used_in = used_in.max(v["usage"]["prompt_tokens"].as_u64().unwrap_or(0));
+            used_out = used_out.max(v["usage"]["completion_tokens"].as_u64().unwrap_or(0));
+        })?;
+        if used_in + used_out == 0 && !out.is_empty() {
+            (used_in, used_out) = (tokens_of(ask) as u64, tokens_of(&out) as u64);
+        }
+        crate::localai_online::add_usage(&req.home, &service, used_in, used_out);
+        if let Some(e) = err {
+            return Err(e);
+        }
+    } else if req.model.online {
         let key = crate::claude::key(&req.home).ok_or("no key")?;
         let headers = vec![format!("x-api-key: {key}"), format!("anthropic-version: {}", crate::claude::API_VERSION), "content-type: application/json".to_string()];
         let body = json!({ "model": req.model.id, "max_tokens": 1500, "messages": [{ "role": "user", "content": ask }], "stream": true });
-        stream_lines(crate::claude::API, &headers, &body, stop, &mut |l| {
+        let (mut used_in, mut used_out) = (0u64, 0u64);
+        stream_lines(&claude_api(), &headers, &body, stop, &mut |l| {
             if let Some(v) = l.strip_prefix("data: ").and_then(|d| serde_json::from_str::<Value>(d).ok()) {
                 out.push_str(v["delta"]["text"].as_str().unwrap_or(""));
+                used_in += v["message"]["usage"]["input_tokens"].as_u64().unwrap_or(0);
+                used_out = used_out.max(v["usage"]["output_tokens"].as_u64().unwrap_or(0));
             }
         })?;
+        count_claude(req, used_in, used_out);
     } else {
         let mut body = json!({ "model": req.model.id, "messages": [{ "role": "user", "content": ask }], "stream": true, "options": run_options(&req.model.id) });
         if req.model.think {
@@ -1961,12 +2002,15 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     if name == "more_tools" {
         widen(wanted, args);
     }
-    let o = if name == "make_picture" {
+    let o = if name == "open_web_page" && !ctx.trail.borrow().may_open(ctx.chat, args["url"].as_str().unwrap_or("").trim()) {
+        tools::steered()
+    } else if name == "make_picture" {
         // Drawn here (it reports progress), so the switch is checked here too.
         tools::refusal(ctx, name).unwrap_or_else(|| picture_tool(ctx, args, emit))
     } else {
         tools::run(ctx, name, args)
     };
+    ctx.trail.borrow_mut().note(name, &o.result);
     if !o.words.is_empty() {
         emit(Event::Tool(ToolNote { name: name.to_string(), words: o.words.clone() }));
     }
@@ -2048,6 +2092,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     for _round in 0..MAX_ROUNDS {
         if stop.load(Ordering::Relaxed) { return Ok(()); }
         ctx.cache.validate(&req.home, stop)?;
+        fit_results(&mut msgs, room_for(m));
         let tl = if m.tools { tools::available(ctx, library_ready, wanted) } else { Vec::new() };
         let mut body = json!({ "model": m.id, "messages": msgs, "stream": true, "options": run_options(&m.id) });
         if !tl.is_empty() {
@@ -2174,7 +2219,33 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             emit(Event::Text("\n\n".into()));
         }
     }
-    Err("The model kept asking for tools without answering, so it was stopped. Try asking again in other words.".into())
+    Err(TOO_MANY_ROUNDS.into())
+}
+
+const TOO_MANY_ROUNDS: &str = "The model kept asking for tools without answering, so it was stopped. Try asking again in other words.";
+
+/// Keep what the tools found within the model's memory. Ollama drops the
+/// oldest messages when there is too much, and those hold the question
+/// itself; so long results are shortened instead, the earliest first.
+fn fit_results(msgs: &mut [Value], room: usize) {
+    let limit = room * 3;
+    let len = |m: &Value| m["content"].as_str().map_or(0, str::len);
+    let mut total: usize = msgs.iter().map(len).sum();
+    let tools: Vec<usize> = (0..msgs.len()).filter(|i| msgs[*i]["role"] == "tool").collect();
+    for (n, i) in tools.iter().enumerate() {
+        if total <= limit {
+            return;
+        }
+        let was = len(&msgs[*i]);
+        // The newest result keeps as much as fits; earlier ones a taste.
+        let keep = if n + 1 == tools.len() { limit.saturating_sub(total - was).max(2_000) } else { 600.max(was.saturating_sub(total - limit)) };
+        if was <= keep {
+            continue;
+        }
+        let short = format!("{} (cut short to fit the model's memory)", crate::library::clip(msgs[*i]["content"].as_str().unwrap_or(""), keep).0);
+        total = total - was + short.len();
+        msgs[*i]["content"] = json!(short);
+    }
 }
 
 const SAME_TOOL: &str = "It kept asking for the same thing over and over, so it was stopped. What it found is above; ask again in other words, or pick another model.";
@@ -2255,6 +2326,18 @@ fn small_made_file(path: &Path) -> Option<String> {
     (text.len() as u64 <= LIMIT).then_some(text)
 }
 
+#[test]
+fn tool_results_are_kept_within_the_models_memory() {
+    let mut m = vec![json!({ "role": "user", "content": "the question" }), json!({ "role": "tool", "content": "a".repeat(20_000) }), json!({ "role": "tool", "content": "b".repeat(20_000) })];
+    fit_results(&mut m, 4_096);
+    let len = |i: usize| m[i]["content"].as_str().unwrap().len();
+    assert_eq!(m[0]["content"], "the question");
+    assert!(len(1) + len(2) < 13_000 && len(2) > 8_000, "{} {}", len(1), len(2));
+    let mut small = vec![json!({ "role": "tool", "content": "short" })];
+    fit_results(&mut small, 4_096);
+    assert_eq!(small[0]["content"], "short");
+}
+
 fn ollama_words(e: &str, m: &Model) -> String {
     let low = e.to_lowercase();
     if low.contains("not found") {
@@ -2301,12 +2384,14 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     }
     let effort = ["low", "medium", "high"][req.chat.effort.min(2) as usize];
     let headers = vec![format!("x-api-key: {key}"), format!("anthropic-version: {}", crate::claude::API_VERSION), "content-type: application/json".to_string()];
-    let url = if cfg!(debug_assertions) { std::env::var("DISCOVERY_TEST_CLAUDE_API").unwrap_or_else(|_| crate::claude::API.to_string()) } else { crate::claude::API.to_string() };
+    let url = claude_api();
     let (mut used_in, mut used_out) = (0u64, 0u64);
     let mut asked: Vec<String> = Vec::new();
+    // Every way out of the rounds goes past the count: each round is paid for.
+    let mut result = Err(TOO_MANY_ROUNDS.into());
     for _round in 0..MAX_ROUNDS {
-        if stop.load(Ordering::Relaxed) { return Ok(()); }
-        ctx.cache.validate(&req.home, stop)?;
+        if stop.load(Ordering::Relaxed) { result = Ok(()); break; }
+        if let Err(e) = ctx.cache.validate(&req.home, stop) { result = Err(e.into()); break; }
         let tl = tools::available(ctx, library_ready, wanted);
         let body = json!({
             "model": req.model.id, "max_tokens": 16000, "system": system, "messages": msgs, "stream": true,
@@ -2317,7 +2402,7 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         let mut partial_json: Vec<String> = Vec::new();
         let (mut err, mut stop_reason) = (None::<String>, String::new());
         let mut status_body = String::new();
-        stream_lines(&url, &headers, &body, stop, &mut |line| {
+        let sent = stream_lines(&url, &headers, &body, stop, &mut |line| {
             let Some(data) = line.strip_prefix("data: ") else {
                 if !line.starts_with("event:") && !line.trim().is_empty() {
                     status_body.push_str(line);
@@ -2363,14 +2448,20 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 "error" => err = Some(v["error"]["message"].as_str().unwrap_or("something went wrong").to_string()),
                 _ => {}
             }
-        })?;
+        });
+        if let Err(e) = sent {
+            result = Err(e);
+            break;
+        }
         if blocks.is_empty() && err.is_none() && !status_body.is_empty() {
             // Not a stream at all: an error answer (a bad key, no credit).
             let code = serde_json::from_str::<Value>(&status_body).ok().map(|v| if v["error"]["type"] == "authentication_error" { 401 } else { 400 }).unwrap_or(400);
-            return Err(crate::claude::read_reply(code, &status_body).err().map(|e| e.0).unwrap_or_else(|| "Claude didn't answer.".into()));
+            result = Err(crate::claude::read_reply(code, &status_body).err().map(|e| e.0).unwrap_or_else(|| "Claude didn't answer.".into()));
+            break;
         }
         if let Some(e) = err {
-            return Err(format!("Claude said: {e}"));
+            result = Err(format!("Claude said: {e}"));
+            break;
         }
         for (i, b) in blocks.iter_mut().enumerate() {
             if b["type"] == "tool_use" {
@@ -2382,10 +2473,12 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             emit(Event::CutShort);
         }
         if stop_reason != "tool_use" || calls.is_empty() || stop.load(Ordering::Relaxed) {
+            result = if stop_reason == "refusal" { Err("Claude won't answer that one. Ask in other words, or pick another model.".into()) } else { Ok(()) };
             break;
         }
         if asked_again(&mut asked, calls.iter().map(|c| (c["name"].as_str().unwrap_or(""), &c["input"]))) {
-            return Err(SAME_TOOL.into());
+            result = Err(SAME_TOOL.into());
+            break;
         }
         msgs.push(json!({ "role": "assistant", "content": blocks }));
         let mut results = Vec::new();
@@ -2396,10 +2489,8 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         msgs.push(json!({ "role": "user", "content": results }));
         emit(Event::Text("\n\n".into()));
     }
-    let s = crate::claude::Settings::load(&req.home);
-    let (pin, pout) = s.price(&req.model.id);
-    crate::claude::add_usage(&req.home, (used_in as f64 * pin + used_out as f64 * pout) / 1e6);
-    Ok(())
+    count_claude(req, used_in, used_out);
+    result
 }
 
 /// Any other online service (5.124), in the "chat completions" language
@@ -2438,10 +2529,11 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     }
     let (mut used_in, mut used_out) = (0u64, 0u64);
     let mut asked: Vec<String> = Vec::new();
-    let mut result = Ok(());
+    let mut result = Err(TOO_MANY_ROUNDS.into());
     for _round in 0..MAX_ROUNDS {
-        if stop.load(Ordering::Relaxed) { break; }
-        ctx.cache.validate(&req.home, stop)?;
+        if stop.load(Ordering::Relaxed) { result = Ok(()); break; }
+        if let Err(e) = ctx.cache.validate(&req.home, stop) { result = Err(e.into()); break; }
+        fit_results(&mut msgs, room_for(&req.model));
         let tl = if req.model.tools { tools::available(ctx, library_ready, wanted) } else { Vec::new() };
         let body = crate::localai_online::body(&model, &msgs, &tool_defs_ollama(&tl), ask_usage);
         let mut text = String::new();
@@ -2449,7 +2541,7 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         let mut calls: Vec<(String, String, String)> = Vec::new();
         let (mut finish, mut err, mut other) = (String::new(), None::<String>, String::new());
         let (mut round_in, mut round_out) = (0u64, 0u64);
-        stream_lines(&url, &headers, &body, stop, &mut |line| {
+        let sent = stream_lines(&url, &headers, &body, stop, &mut |line| {
             let Some(data) = line.strip_prefix("data:").map(str::trim) else {
                 if !line.trim().is_empty() && !line.starts_with(':') && !line.starts_with("event:") {
                     other.push_str(line);
@@ -2495,10 +2587,14 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             if let Some(f) = c["finish_reason"].as_str() {
                 finish = f.to_string();
             }
-        })?;
+        });
         // Each round is paid for: the words add up.
         used_in += round_in;
         used_out += round_out;
+        if let Err(e) = sent {
+            result = Err(e);
+            break;
+        }
         if let Some(e) = err {
             result = Err(format!("{name} said: {e}"));
             break;
@@ -2514,6 +2610,7 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         }
         calls.retain(|c| !c.1.is_empty());
         if calls.is_empty() || stop.load(Ordering::Relaxed) {
+            result = Ok(());
             break;
         }
         let parsed: Vec<(String, String, Value)> = calls.iter().enumerate().map(|(i, (id, n, a))| (if id.is_empty() { format!("call_{i}") } else { id.clone() }, n.clone(), serde_json::from_str(a).unwrap_or(json!({})))).collect();
@@ -2579,7 +2676,7 @@ pub fn stream_lines_until(url: &str, headers: &[String], body: &Value, stop: &At
             return Err(e);
         }
     }
-    let mut cfg = format!("url = \"{url}\"\nrequest = \"POST\"\nsilent\nshow-error\nno-buffer\nconnect-timeout = 5\ndata-binary = \"@{}\"\n", file.display());
+    let mut cfg = format!("url = \"{url}\"\nrequest = \"POST\"\nsilent\nshow-error\nno-buffer\nconnect-timeout = {}\ndata-binary = \"@{}\"\n", if url.starts_with("http://127.0.0.1") { 5 } else { 20 }, file.display());
     if headers.is_empty() {
         cfg.push_str("header = \"content-type: application/json\"\n");
     }

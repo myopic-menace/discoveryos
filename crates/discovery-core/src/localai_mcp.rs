@@ -8,6 +8,7 @@
 use crate::util;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -43,7 +44,9 @@ fn cache_file(home: &Path, slug: &str) -> PathBuf {
 }
 
 pub fn is_web(target: &str) -> bool {
-    target.starts_with("https://") || target.starts_with("http://127.0.0.1") || target.starts_with("http://localhost")
+    // Plain http only on this computer or the home network, judged by the
+    // whole host: the token travels with every request.
+    target.starts_with("https://") || (target.starts_with("http://") && !target.contains('@') && crate::localai_tools::home_address(target))
 }
 
 /// A command line split into words, with "quoted parts" kept together.
@@ -249,13 +252,20 @@ fn post(url: &str, token: &str, session: &str, body: &Value) -> std::result::Res
     if !session.is_empty() {
         headers.push(format!("Mcp-Session-Id: {session}"));
     }
-    let dir = std::env::temp_dir().join(crate::localai::new_id("discovery-mcp-"));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = util::runtime_dir().join(crate::localai::new_id("discovery-mcp-"));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| e.to_string())?;
     let head = dir.join("head");
+    // The request goes through a file only this person can read: a command
+    // line has a length limit and shows in the list of programs.
+    let ask = dir.join("ask");
+    if let Err(e) = util::write_atomic(&ask, body.to_string().as_bytes(), 0o600) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e.to_string());
+    }
     let mut ch = Command::new("curl")
         .args(["-sS", "--max-time", &CALL_SECS.to_string(), "--proto", "=http,https", "-X", "POST", "-H", "@-", "-D"])
         .arg(&head)
-        .args(["--data-binary", &body.to_string(), "-w", "\n%{http_code}", url])
+        .args(["--data-binary", &format!("@{}", ask.display()), "-w", "\n%{http_code}", url])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -319,7 +329,7 @@ mod tests {
     fn command_lines_split_like_a_shell() {
         assert_eq!(words("npx -y @x/server \"/home/me/My Notes\" ''"), vec!["npx", "-y", "@x/server", "/home/me/My Notes", ""]);
         assert_eq!(words("  uvx   mcp-server-time "), vec!["uvx", "mcp-server-time"]);
-        assert!(is_web("https://example.com/mcp") && !is_web("http://example.com/mcp") && !is_web("uvx x"));
+        assert!(is_web("https://example.com/mcp") && is_web("http://127.0.0.1:8000/mcp") && !is_web("http://127.0.0.1.example.com/mcp") && !is_web("http://localhost.example.com/mcp") && !is_web("http://example.com/mcp") && !is_web("uvx x"));
     }
 
     #[test]
