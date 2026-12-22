@@ -11,7 +11,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/classes" "$(dirname "$out")"
 "$tools/aapt2" compile --dir "$here/res" -o "$work/res.zip"
 "$tools/aapt2" link -I "$jar" --manifest "$here/AndroidManifest.xml" --java "$work/gen" --no-version-vectors -0 png -o "$work/shell.apk" "$work/res.zip"
-find "$here/src" "$work/gen" -name '*.java' -print0 | xargs -0 javac -Xlint:all,-deprecation,-options,-this-escape,-serial -source 11 -target 11 -classpath "$jar" -d "$work/classes"
+find "$here/src" "$work/gen" -name '*.java' -print0 | xargs -0 javac -Xlint:all,-deprecation,-options,-serial -source 11 -target 11 -classpath "$jar" -d "$work/classes"
 find "$work/classes" -name '*.class' -print0 | xargs -0 "$tools/d8" --release --min-api 26 --lib "$jar" --output "$work"
 # Everything stored as it is: localai_apk.rs reads it without unpacking.
 mkdir "$work/all"
