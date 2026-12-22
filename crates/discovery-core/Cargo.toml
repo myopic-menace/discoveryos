@@ -9,3 +9,5 @@ serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true
 minisign-verify = "0.3"
+# Screenshots are made smaller before a model looks at them (Use the computer).
+image = { version = "0.24", default-features = false, features = ["png", "jpeg"] }
