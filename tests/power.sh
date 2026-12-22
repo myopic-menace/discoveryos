@@ -58,6 +58,45 @@ run
 check "and is tried again on the next event" 'prof power-saver'
 plug 1; run
 check "plugged in after that: Balanced" 'prof balanced'
+# The daemon can switch profiles even if its reply is lost. Recover across
+# a reboot, including when the charger comes back before another retry.
+cp "$T/ppc" "$T/working-ppc"
+cat > "$T/ppc" <<P
+#!/bin/sh
+case "\$1" in
+    get) cat "$T/profile" ;;
+    set) echo "\$2" > "$T/profile"; exit 1 ;;
+esac
+P
+echo performance > "$T/profile"; plug 0; run
+check "the switch took effect despite the lost reply" 'prof power-saver'
+cp "$T/working-ppc" "$T/ppc"; reboot; run; plug 1; run
+check "a restart during the switch keeps the original AC profile" 'prof performance'
+# A successful reply without a change must not consume the transition.
+cat > "$T/ppc" <<P
+#!/bin/sh
+case "\$1" in get) cat "$T/profile" ;; set) exit 0 ;; esac
+P
+reboot; plug 0; run
+check "an unconfirmed switch does not mark the boot complete" 'prof performance && [ ! -e "$T/run/booted" ]'
+cp "$T/working-ppc" "$T/ppc"; run
+check "the next event retries an unconfirmed switch" 'prof power-saver'
+plug 1; run
+check "and restores the saved profile" 'prof performance'
+# Fail only the final write, after the daemon has changed the profile.
+cat > "$T/ppc" <<P
+#!/bin/sh
+case "\$1" in
+    get) cat "$T/profile" ;;
+    set) echo "\$2" > "$T/profile"; mkdir "$T/var/lib/discovery/power-auto.tmp" ;;
+esac
+P
+reboot; plug 0; run
+check "no boot marker after a failed final write" '[ ! -e "$T/run/booted" ]'
+rmdir "$T/var/lib/discovery/power-auto.tmp"; cp "$T/working-ppc" "$T/ppc"
+plug 1; run
+check "reconnecting before a retry restores the saved profile" 'prof performance'
+echo balanced > "$T/profile"
 # A charger plugged in again while the switch to Power Saver is still being
 # made: its own event starts nothing (the service is busy), so the switch
 # looks once more before it ends.

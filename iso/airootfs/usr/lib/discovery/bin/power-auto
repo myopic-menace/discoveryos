@@ -31,6 +31,11 @@ if [ "$REPLY" = Valve ] && [ "$switch" != on ]; then
     exit 0
 fi
 
+# Serialize the read, switch and final write, including manual invocations.
+[ -d "${BOOTED%/*}" ] || mkdir -p "${BOOTED%/*}" || exit 0
+exec 9>"$BOOTED.lock" || exit 0
+flock -x 9 || exit 0
+
 # What every supply says of being online, in one word: compared at the end
 # to see whether a charger came or went while this ran.
 supplies() { local d all=""; for d in "$PS"/*; do line "$d/online"; all="$all$REPLY,"; done; REPLY="$all"; }
@@ -76,44 +81,51 @@ if [ "$now" = "$last" ]; then
 fi
 
 ppc() { if [ -n "${DISCOVERY_TEST_PPC:-}" ]; then "$DISCOVERY_TEST_PPC" "$@"; else powerprofilesctl "$@"; fi; }
-current="$(ppc get 2>/dev/null)"
-if [ -z "$current" ]; then
-    log "power-profiles-daemon is not answering; nothing changed"
-    exit 0
-fi
+current="$(ppc get 2>/dev/null)" || current=""
+case "$current" in
+    balanced|performance|power-saver) ;;
+    *) log "power-profiles-daemon is not answering; nothing changed"; exit 0 ;;
+esac
 
-
+record() {
+    { printf 'source=%s\nac_profile=%s\n' "$1" "$ac_profile" > "$STATE.tmp" && mv -T "$STATE.tmp" "$STATE"; } 2>/dev/null ||
+        { log "the power source could not be noted; trying again at the next change"; return 1; }
+}
+change() {
+    if ! ppc set "$1" || [ "$(ppc get 2>/dev/null)" != "$1" ]; then
+        log "$1 could not be confirmed; trying again at the next change"
+        return 1
+    fi
+}
+mkdir -p "${STATE%/*}" || exit 0
 if [ "$now" = battery ]; then
     if [ "$last" != battery ]; then
-        # What was in use on mains comes back when plugged in again, also
-        # when that was Power Saver picked by hand.
-        case "$current" in balanced|performance|power-saver) ac_profile="$current" ;; esac
-        if [ "$current" != power-saver ]; then
-            # Not recorded when it fails, so the next power event tries again.
-            ppc set power-saver || { log "Power Saver could not be set; trying again at the next change"; exit 0; }
+        # The daemon may make the change even if its reply or the final
+        # state write is lost. Never learn our own Power Saver as the AC
+        # preference on a retry. A different manual choice still wins.
+        if [ "$last" != pending ]; then
+            ac_profile="$current"
+            if [ "$current" != power-saver ]; then record pending || exit 0; fi
+        fi
+        if [ "$current" != power-saver ] && [ "$current" = "$ac_profile" ]; then
+            change power-saver || exit 0
             log "on battery: Power Saver (was $current)"
         fi
     fi
-else
-    # Only undo our own change: a profile picked by hand on battery stays.
-    if [ "$current" = power-saver ] && [ "$last" = battery ] && [ "$ac_profile" != power-saver ]; then
-        ppc set "$ac_profile" || { log "$ac_profile could not be set; trying again at the next change"; exit 0; }
+elif [ "$last" = battery ] || [ "$last" = pending ]; then
+    if [ "$current" = power-saver ] && [ "$ac_profile" != power-saver ]; then
+        change "$ac_profile" || exit 0
         log "plugged in: $ac_profile again"
     fi
 fi
 
-mkdir -p "$(dirname "$STATE")" "$(dirname "$BOOTED")" 2>/dev/null
+record "$now" || exit 0
 : > "$BOOTED"
-if ! { printf 'source=%s\nac_profile=%s\n' "$now" "$ac_profile" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"; } 2>/dev/null; then
-    # The note could not be kept (a full drive). Without it, plugging in
-    # again would put nothing back, and Power Saver would later pass for a
-    # choice made by hand: take the switch to Power Saver back instead.
-    if [ "$now" = battery ] && [ "$last" != battery ] && [ "$current" != power-saver ]; then ppc set "$current"; fi
-    log "the power source could not be noted; trying again at the next change"
-    exit 0
-fi
 # A charger plugged in or pulled out while this ran started nothing (the
 # service was still busy), so its change would wait for the next one: when
 # that happened, look once more.
 supplies
-if [ "$REPLY" != "$before" ] && [ -z "${DISCOVERY_POWER_AGAIN:-}" ]; then DISCOVERY_POWER_AGAIN=1 exec bash "$0"; fi
+if [ "$REPLY" != "$before" ] && [ -z "${DISCOVERY_POWER_AGAIN:-}" ]; then
+    exec 9>&-
+    DISCOVERY_POWER_AGAIN=1 exec bash "$0"
+fi
