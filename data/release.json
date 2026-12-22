@@ -1,6 +1,17 @@
 {
-  "version": "5.135",
+  "version": "5.136",
   "history": [
+    {
+      "version": "5.136",
+      "date": "2026-12-22",
+      "changes": [
+        "Local AI can use your computer when you ask: it looks at the screen and clicks and types in your apps one step at a time, with a notice up the whole time and its own window out of the way. Super + Escape or Stop on the notice ends it at once. It's off until you turn it on in Settings › Tools › Use the computer",
+        "It checks with you before anything that can't be undone, like booking, sending or deleting, or at every step if you choose. When it can't tell, it asks. It never types passwords or codes, never touches a terminal, and once a web page, email or file was read in a chat it waits for your OK to start",
+        "It picks the model that sees the screen to suit the computer: Qwen3 VL 30B, 8B, 4B or 2B, by graphics card and memory, so a laptop gets a lighter one. Nothing downloads until you press Get it",
+        "Local AI can run commands when you turn on Run commands: ones that only look (like free space) run straight away, anything that changes something waits for your OK on a card, and it never runs administrator commands or scripts straight from the internet",
+        "New: 'discovery ai stop'"
+      ]
+    },
     {
       "version": "5.135",
       "date": "2026-12-22",
