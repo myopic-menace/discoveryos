@@ -1,0 +1,5 @@
+# DiscoveryOS: lets the person signed in at the computer read their own mice
+# and touchpads (never keyboards, never ydotool's device), so Local AI can
+# pause the moment they take the mouse while it uses the computer.
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", ENV{ID_INPUT_KEYBOARD}!="1", ATTRS{name}!="ydotoold virtual device", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHPAD}=="1", ENV{ID_INPUT_KEYBOARD}!="1", TAG+="uaccess"
