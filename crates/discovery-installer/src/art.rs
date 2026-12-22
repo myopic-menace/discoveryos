@@ -1,4 +1,4 @@
-//! Sunrise and the glass over it (5.122): the sun coming up over the edge of
+//! Sunrise and the glass over it (5.123): the sun coming up over the edge of
 //! a planet, behind the opening screen (Ground Control's Home, the one screen
 //! that has art). It is Ev's pick over the standard's fan of petals.
 //!

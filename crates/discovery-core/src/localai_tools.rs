@@ -132,7 +132,9 @@ pub fn available(ctx: &Ctx, library_ready: bool, wanted: &[&str]) -> Vec<Tool> {
     let all = everything(ctx, library_ready);
     let on = |g: &str| CORE.contains(&g) || wanted.contains(&g) || g == "extra" || g == "project";
     let all: Vec<Tool> = all.into_iter().filter(|x| !(ctx.private && x.group == "memory") && ctx.prefs.tool_on(x.group)).collect();
-    let mut t: Vec<Tool> = all.iter().filter(|x| on(x.group)).cloned().collect();
+    // The meaning search is always at hand (5.122): questions about one's
+    // own papers rarely use the words the router listens for.
+    let mut t: Vec<Tool> = all.iter().filter(|x| on(x.group) || x.name == "search_my_files").cloned().collect();
     let mut rest: Vec<&'static str> = all.iter().map(|x| x.group).filter(|g| !on(g)).collect();
     rest.dedup();
     rest.sort();
@@ -177,6 +179,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     }
     let ai = crate::ai::Settings::for_user(ctx.home);
     if ai.files && !ai.folders.is_empty() {
+        add("search_my_files", "files", "Find what the person's own files say about something, by meaning (letters, leases, bills, notes, manuals, scans). Use it first for any question about their own papers or notes; it gives passages with the file and page. Name the file and page in your answer.", obj(json!({ "question": s("What to find, in a full sentence") }), &["question"]));
         add("shared_folders", "files", "List the person's shared folders and which you may change.", obj(json!({}), &[]));
         add("list_folder", "files", "List what is in a shared folder.", obj(json!({ "folder": s("Full path; empty for the shared folders") }), &[]));
         add("search_files", "files", "Find files by name, optionally by words inside.", obj(json!({ "query": s("Words"), "folder": s("Optional folder"), "inside_files": { "type": "boolean" } }), &["query"]));
@@ -272,6 +275,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             let (_, v) = crate::library::handle("/read_page", args);
             Outcome { words: "Read an offline library page".into(), result: v, file: None }
         }
+        "search_my_files" => search_my_files(ctx, &a("question")),
         "shared_folders" | "list_folder" | "search_files" | "read_file" | "write_file" => {
             let ai = crate::ai::Settings::for_user(ctx.home);
             let g = crate::ai::Guard::new(&ai, ctx.home);
@@ -415,7 +419,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
 pub fn group_of(name: &str) -> Option<&'static str> {
     Some(match name {
         "look_up_offline" | "read_offline_page" => "library",
-        "shared_folders" | "list_folder" | "search_files" | "read_file" | "write_file" => "files",
+        "search_my_files" | "shared_folders" | "list_folder" | "search_files" | "read_file" | "write_file" => "files",
         "save_file" => "save",
         "calculate" | "dates" => "calc",
         "remember" => "memory",
@@ -471,6 +475,49 @@ fn read_pdf(ctx: &Ctx, g: &crate::ai::Guard, asked: &str) -> Outcome {
             Err(e) => Outcome { result: json!({ "error": e.words() }), words: "Couldn't read the PDF".into(), file: None },
         },
         Err(e) => Outcome { result: json!({ "error": e }), words: "Couldn't read the file".into(), file: None },
+    }
+}
+
+/// The meaning search over the shared folders (5.122). Until the files
+/// have been read for it, it falls back to matching words in file names and
+/// inside files, and says so.
+fn search_my_files(ctx: &Ctx, question: &str) -> Outcome {
+    let question = question.trim();
+    if question.is_empty() {
+        return Outcome { result: json!({ "error": "Say what to look for." }), words: "Nothing to look for".into(), file: None };
+    }
+    match crate::localai_index::search(ctx.home, question, 6, ctx.stop) {
+        Ok(hits) if !hits.is_empty() => {
+            let passages: Vec<Value> = hits.iter().map(|h| {
+                let p = Path::new(&h.path);
+                json!({
+                    "file": p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    "folder": p.parent().map(|d| d.display().to_string()).unwrap_or_default(),
+                    "page": if h.page > 0 { json!(h.page) } else { Value::Null },
+                    "passage": crate::library::clip(&h.text, 1200).0,
+                })
+            }).collect();
+            // One card per file, at the first page found in it.
+            let mut sources: Vec<Value> = Vec::new();
+            for h in &hits {
+                if !sources.iter().any(|x| x["path"] == h.path.as_str()) {
+                    sources.push(json!({ "path": h.path, "page": h.page }));
+                }
+            }
+            let names: Vec<String> = hits.iter().filter_map(|h| Path::new(&h.path).file_name().map(|n| n.to_string_lossy().into_owned())).fold(Vec::new(), |mut v, n| { if !v.contains(&n) { v.push(n); } v });
+            Outcome {
+                result: json!({ "passages": passages, "note": "Best matches first; some may be unrelated, so use only what answers the question. Name the file (and page) you used. read_file gives a whole file.", "_sources": sources }),
+                words: format!("Looked through your files: {}", names.into_iter().take(3).collect::<Vec<_>>().join(", ")),
+                file: None,
+            }
+        }
+        Ok(_) => Outcome { result: json!({ "passages": [], "note": "Nothing in the shared folders matches. Say so; the file may be in a folder that isn't shared." }), words: "Looked through your files: nothing matched".into(), file: None },
+        Err(why) => {
+            let g = crate::ai::Guard::new(&crate::ai::Settings::for_user(ctx.home), ctx.home);
+            let (_, mut v) = crate::ai::handle(&g, ctx.home, "/search", &json!({ "query": question, "inside_files": true }));
+            v["note"] = json!(format!("{why} This is a plain word search instead (by file name and exact words), so try a few short key words too. Finding by meaning starts working once Local AI has read the shared folders (Settings \u{203a} Tools \u{203a} Your folders)."));
+            Outcome { result: v, words: format!("Searched your files for \u{201c}{question}\u{201d}"), file: None }
+        }
     }
 }
 

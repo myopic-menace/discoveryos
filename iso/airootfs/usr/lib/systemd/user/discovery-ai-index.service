@@ -1,0 +1,12 @@
+[Unit]
+Description=DiscoveryOS: bring Local AI's search over your files up to date
+ConditionPathExists=/usr/bin/ollama
+# Only on the charger: a laptop on battery waits for the next night.
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemd-inhibit --what=idle:sleep --who="Local AI" --why="Reading your shared folders for the search" /usr/bin/discovery ai index --quiet
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=5h

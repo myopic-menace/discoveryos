@@ -6481,6 +6481,17 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             Ok(0)
         });
     }
+    // Reading scans and photos of pages (5.122) needs tesseract, a system package.
+    if word == "scans" {
+        return as_root(args, || {
+            let code = discovery_core::pkg::run_tty(&["pacman", "-S", "--needed", "--noconfirm", "tesseract", "tesseract-data-eng"])?;
+            if code != 0 {
+                bail!("the reader for scans could not be installed (pacman returned {code})");
+            }
+            println!("Local AI can now read scans and photos of pages in your shared folders. They are read at its next update.");
+            Ok(0)
+        });
+    }
     if util::is_root() {
         bail!("run this as yourself, without sudo: it changes the settings of your own account");
     }
@@ -6490,6 +6501,71 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
     let units = ["discovery-ai-files.service", "discovery-ai-webui.service"];
     match word {
         // The night timer (discovery-ai-jobs.timer) does Local AI's overnight jobs.
+        // The meaning search over the shared folders (5.122): bring it up to
+        // date (the night timer and Local AI run this), or say how it is.
+        "index" => {
+            use discovery_core::localai_index as ix;
+            let flags: Vec<&str> = rest[1..].iter().map(|s| s.as_str()).collect();
+            if flags.contains(&"forget") {
+                ix::forget(&home);
+                println!("The search over your files was cleared. It is made again at the next update.");
+                return Ok(0);
+            }
+            if flags.first() == Some(&"find") {
+                let q = flags[1..].join(" ");
+                let hits = ix::search(&home, &q, 6, &std::sync::atomic::AtomicBool::new(false)).map_err(|e| discovery_core::util::Error(e.trim_end_matches('.').to_string()))?;
+                for h in hits {
+                    let page = if h.page > 0 { format!(", page {}", h.page) } else { String::new() };
+                    println!("{}{page}  ({:.2})\n  {}\n", h.path, h.score, discovery_core::library::clip(&h.text, 200).0);
+                }
+                return Ok(0);
+            }
+            if flags.contains(&"status") {
+                let st = ix::status(&home);
+                if st.running {
+                    let p = st.progress.unwrap_or_default();
+                    if p.state == "getting" {
+                        println!("Getting the search model: {}%.", p.done);
+                    } else {
+                        println!("Reading your shared folders: {} of {} files.", p.done, p.total);
+                    }
+                } else if st.updated == 0 {
+                    println!("Your files haven't been read for the search yet. Start it with: discovery ai index --get");
+                } else {
+                    println!("{} files in your shared folders, {} with words in them ({} passages). Last brought up to date {}.", st.files, st.with_text, st.passages, util::run(&["date", "-d", &format!("@{}", st.updated), "+%a %-d %b %H:%M"]).map(|o| o.out.trim().to_string()).unwrap_or_default());
+                }
+                if !st.model {
+                    println!("The search model ({}) isn't downloaded (about {} GB).", ix::MODEL, ix::MODEL_GB);
+                }
+                if !st.scans {
+                    println!("Scans and photos of pages are skipped; to read them: sudo discovery ai scans");
+                }
+                return Ok(0);
+            }
+            let quiet = flags.contains(&"--quiet");
+            let get = flags.contains(&"--get");
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let mut last: Option<usize> = None;
+            let r = ix::update(&home, get, &stop, &mut |p| {
+                if !quiet && (last.is_none() || p.done >= last.unwrap_or(0) + 50 || p.state != "reading") {
+                    last = Some(p.done);
+                    if p.state == "getting" {
+                        println!("Getting the search model\u{2026}");
+                    } else if p.state == "reading" {
+                        println!("Reading {} of {} files\u{2026}", p.done, p.total);
+                    }
+                }
+            });
+            return match r {
+                Ok(n) => {
+                    if !quiet {
+                        println!("Done: {n} file{} read anew.", if n == 1 { "" } else { "s" });
+                    }
+                    Ok(0)
+                }
+                Err(e) => bail!("{}", e.trim_end_matches('.')),
+            };
+        }
         "jobs" => {
             let n = discovery_core::localai_extras::run_jobs(&home);
             println!("{n} overnight job{} done.", if n == 1 { "" } else { "s" });

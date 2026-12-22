@@ -1,0 +1,11 @@
+[Unit]
+Description=DiscoveryOS: Local AI's search over your files, kept up to date at night
+
+[Timer]
+# Switched on by Local AI the first time it reads the shared folders.
+OnCalendar=*-*-* 03:30
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

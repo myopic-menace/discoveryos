@@ -41,6 +41,7 @@ pub mod localai_voice;
 pub mod localai_pictures;
 pub mod localai_extras;
 pub mod localai_import;
+pub mod localai_index;
 pub mod lists;
 pub mod pkg;
 pub mod policy;

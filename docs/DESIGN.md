@@ -41,7 +41,7 @@ one is missing, add it there, never as a local colour.
 ## The rules
 
 1. **Art on one screen.** Ground Control's Home, and only that, has Sunrise
-   behind it (`art::on_art`, 5.122): stars, and the sun coming up over the
+   behind it (`art::on_art`, 5.123): stars, and the sun coming up over the
    edge of a planet. It is DiscoveryOS's own, Ev's pick over the standard's
    fan of petals. It is still, covers a window of any shape, goes to black
    down the window and scrolls with the page. Only the date, the greeting, the
