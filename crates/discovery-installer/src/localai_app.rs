@@ -3940,7 +3940,7 @@ impl App {
                 col = col.push(row![Space::with_width(Length::Fill), small_btn("Done", Msg::TodayDone(i.id.clone(), true))]);
             }
         }
-        container(col).padding([12, 16]).width(Length::Fill).style(style::card).into()
+        crate::fx::lined(container(col).padding(20).width(Length::Fill).style(style::card), style::R_S)
     }
 
     /// Settings › Check-ins: mail, calendars and the every-three-hours check.
