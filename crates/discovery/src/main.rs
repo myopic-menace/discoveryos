@@ -6612,6 +6612,37 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         }
         // The helper that checks in (5.128): mail and calendars, then the
         // Today list (the every-three-hours timer runs this).
+        // Skills (5.132): list them, or add a skill folder.
+        "skills" | "skill" => {
+            use discovery_core::localai_skills as sk;
+            if rest.get(1).map(|s| s.as_str()) == Some("add") {
+                let Some(dir) = rest.get(2) else {
+                    eprintln!("Usage: discovery ai skills add FOLDER (a folder with a SKILL.md)");
+                    return Ok(2);
+                };
+                return match sk::add_folder(&home, std::path::Path::new(dir)) {
+                    Ok(k) => {
+                        println!("Added the skill {}.", k.name);
+                        Ok(0)
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        Ok(1)
+                    }
+                };
+            }
+            let prefs = discovery_core::localai::load_prefs(&home);
+            let all = sk::all(&home);
+            if all.is_empty() {
+                println!("No skills yet. Make one in Local AI \u{203a} Settings \u{203a} Skills.");
+            }
+            for k in all {
+                let off = if prefs.skills_off.contains(&k.name) { " (off)" } else { "" };
+                let from = if k.builtin { " [came with DiscoveryOS]" } else { "" };
+                println!("{}{off}{from}\n  {}", k.name, k.description);
+            }
+            Ok(0)
+        }
         "checkin" | "today" => {
             use discovery_core::localai_today as td;
             let quiet = rest.iter().any(|a| a == "--quiet");

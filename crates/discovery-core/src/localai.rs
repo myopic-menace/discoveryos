@@ -587,6 +587,9 @@ pub struct Prefs {
     /// The helper that checks in (5.128): mail and calendars every three hours.
     #[serde(default, skip_serializing_if = "is_false")]
     pub checkins: bool,
+    /// Skills switched off, by name (5.132); every skill is on unless listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills_off: Vec<String>,
 }
 
 fn is_zero(n: &u8) -> bool {
@@ -623,7 +626,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new() }
     }
 }
 
@@ -1621,6 +1624,9 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         for n in &notes {
             s.push_str(&format!("\n- {}", n.text));
         }
+    }
+    if prefs.tool_on("skills") {
+        s.push_str(&crate::localai_skills::prompt_lines(&crate::localai_skills::on(home, prefs)));
     }
     if let Some(p) = project {
         s.push_str(&format!("\n\nThis chat is in the project \u{201c}{}\u{201d}.", p.name));
