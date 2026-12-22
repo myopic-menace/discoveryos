@@ -120,8 +120,9 @@ struct Session {
     ws: Ws,
     n: u64,
     context: String,
-    /// Script errors the page has had, in the browser's words.
-    errors: Vec<String>,
+    /// Script errors the page has had, in the browser's words, and the line
+    /// of the page each came from (counted from 0).
+    errors: Vec<(String, Option<usize>)>,
     until: Instant,
 }
 
@@ -243,8 +244,8 @@ impl Session {
             };
             if v["method"] == "log.entryAdded" && v["params"]["type"] == "javascript" && v["params"]["level"] == "error" {
                 let p = &v["params"];
-                let line = p["stackTrace"]["callFrames"][0]["lineNumber"].as_u64().map(|l| format!(" (line {})", l + 1)).unwrap_or_default();
-                let e = format!("{}{line}", p["text"].as_str().unwrap_or("a script error"));
+                let line = p["stackTrace"]["callFrames"][0]["lineNumber"].as_u64().map(|l| l as usize);
+                let e = (p["text"].as_str().unwrap_or("a script error").to_string(), line);
                 if !self.errors.contains(&e) {
                     self.errors.push(e);
                 }
@@ -307,6 +308,24 @@ const READ: &str = r#"(() => {
     }
   }
   for (const i of document.images) if (i.complete && i.naturalWidth === 0 && out.length < 9) out.push('A picture does not show: ' + (i.getAttribute('src') || '').slice(0, 60) + '. Draw it with SVG or CSS in the page instead.');
+  return JSON.stringify(out);
+})()"#;
+
+/// How a problem with the page's code starts.
+pub const ERROR: &str = "Script error:";
+
+/// Scripts the browser can't read at all, and where. What it counts lines in
+/// has two of its own in front.
+const SYNTAX: &str = r#"(() => {
+  const out = [];
+  for (const s of document.scripts) {
+    if (s.src || (s.type && !/javascript/.test(s.type))) continue;
+    try { new Function(s.textContent); } catch (e) {
+      const l = s.textContent.split('\n')[e.lineNumber - 3];
+      const at = l === undefined ? '' : ' at “' + l.slice(Math.max(0, e.columnNumber - 25), e.columnNumber + 5).trim() + '” in this line: ' + l.trim().slice(0, 240);
+      out.push('Script error: ' + e.message + at + '. Until this is put right, none of this script runs.');
+    }
+  }
   return JSON.stringify(out);
 })()"#;
 
@@ -393,7 +412,15 @@ pub fn look(html: &str, size: Size) -> Result<Look, String> {
             }
         }
     }
-    let errs: Vec<String> = s.errors.iter().take(5).map(|e| format!("Script error: {e}")).collect();
+    // The browser doesn't say where a script can't be read, and no model finds
+    // one stray brace in a long page without being told.
+    let mut errs = s.list(SYNTAX).unwrap_or_default();
+    let found = !errs.is_empty();
+    errs.extend(s.errors.iter().filter(|e| !(found && e.0.starts_with("SyntaxError"))).map(|(e, line)| {
+        let code: String = line.and_then(|l| html.lines().nth(l)).unwrap_or("").trim().chars().take(140).collect();
+        if code.is_empty() { format!("{ERROR} {e}") } else { format!("{ERROR} {e}, in this line: {code}") }
+    }));
+    errs.truncate(5);
     l.problems.splice(0..0, errs);
     Ok(l)
 }
@@ -625,6 +652,10 @@ mod tests {
         assert!(all.contains("nope"), "{all}");
         assert!(all.contains("Ghost words") && all.contains("wider than the screen"), "{all}");
         assert!(l.picture.starts_with(b"\x89PNG"));
+        let l = look("<!doctype html><h1>Hi</h1><script>\nfunction a() { return 1; }\nfunction b(c) { return c.replace(/x/g, d => d}); }\n</script>", Size::Screen).unwrap();
+        assert!(l.problems[0].contains("function b(c)") && l.problems.len() == 1, "{:?}", l.problems);
+        let l = look("<!doctype html><h1>Hi</h1><script>\nlet a = 1;\n  gone.x = a;\n</script>", Size::Screen).unwrap();
+        assert!(l.problems[0].ends_with("in this line: gone.x = a;"), "{:?}", l.problems);
         let good = "<!doctype html><meta name=viewport content='width=device-width'><h1>Hi</h1><button onclick=\"document.querySelector('h1').textContent='Bye';alert(1)\">Go</button>";
         assert_eq!(look(good, Size::Screen).unwrap().problems, Vec::<String>::new());
         let stuck = "<!doctype html><h1>Hi</h1><button onclick='for(;;){}'>Go</button>";

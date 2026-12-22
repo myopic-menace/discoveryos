@@ -1873,6 +1873,10 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
         (false, true) => Err("It used all its room thinking and didn't get to the answer. Press Continue to let it finish, or ask again with less effort.".into()),
         (false, false) => Err("It finished without writing an answer. Press Try again, or ask in other words.".into()),
     });
+    // Said here and not left to the model, which may call it ready.
+    if let Some(b) = ctx.trail.borrow().broken.as_ref().filter(|_| result.is_ok() && !stop.load(Ordering::Relaxed)) {
+        emit(Event::Text(format!("\n\n*{b} Say \u{201c}fix it\u{201d}, or pick a bigger model.*")));
+    }
     drop(ctx);
     drop(cache);
     match result {
@@ -2145,7 +2149,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     if req.carry_on {
         msgs.push(json!({ "role": "user", "content": "Your last answer was cut off. Carry on exactly where it stopped, without repeating anything." }));
     }
-    let mut made_file = false;
+    let (mut made_file, mut file_failed) = (false, false);
     let mut nudged = false;
     let mut asked: Vec<String> = Vec::new();
     // A model that isn't in memory takes a while before its first word (Strata
@@ -2255,18 +2259,18 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 calls.push(json!({ "function": { "name": "save_file", "arguments": { "name": name, "content": content } } }));
             }
         }
-        if calls.is_empty() && !made_file && !cut && !stop.load(Ordering::Relaxed) && claims_saved(&text) && tl.iter().any(|t| t.name == "save_file") {
+        if calls.is_empty() && !made_file && !cut && !stop.load(Ordering::Relaxed) && (file_failed || claims_saved(&text)) && tl.iter().any(|t| t.name == "save_file") {
             // Small models sometimes say "I've saved it" without saving
             // anything (5.91, seen with Gemma 4 7.5B): ask once for the
             // real thing, and say so plainly if it still doesn't come.
             if !nudged {
                 nudged = true;
                 msgs.push(json!({ "role": "assistant", "content": text }));
-                msgs.push(json!({ "role": "user", "content": "You said a file was saved, but it wasn't: no save_file call was made, so the person has no file. Call save_file now with the file's name and its whole content. Write nothing else." }));
+                msgs.push(json!({ "role": "user", "content": if file_failed { "The change didn't go through, so the person's file is still as it was. Read the error above and call edit_file again with it put right, or save_file with the whole file. Write nothing else." } else { "You said a file was saved, but it wasn't: no save_file call was made, so the person has no file. Call save_file now with the file's name and its whole content. Write nothing else." } }));
                 emit(Event::Status("Saving the file it described\u{2026}".into()));
                 continue;
             }
-            emit(Event::Text("\n\n*No file was saved: the model said it saved one but didn't. Ask again, or pick a bigger model for files.*".into()));
+            emit(Event::Text(if file_failed { "\n\n*The file wasn't changed: the model's change didn't fit it. Ask again, or pick a bigger model for files.*" } else { "\n\n*No file was saved: the model said it saved one but didn't. Ask again, or pick a bigger model for files.*" }.into()));
             return Ok(());
         }
         if calls.is_empty() || stop.load(Ordering::Relaxed) {
@@ -2274,9 +2278,6 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 emit(Event::CutShort);
             }
             return Ok(());
-        }
-        if calls.iter().any(|c| matches!(c["function"]["name"].as_str(), Some("save_file" | "edit_file" | "page_to_android_app"))) {
-            made_file = true;
         }
         if asked_again(&mut asked, calls.iter().map(|c| (c["function"]["name"].as_str().unwrap_or(""), &c["function"]["arguments"]))) {
             return Err(SAME_TOOL.into());
@@ -2290,6 +2291,11 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 v => v.clone(),
             };
             let mut result = run_tool(ctx, &name, &args, wanted, emit);
+            if matches!(name.as_str(), "save_file" | "edit_file" | "page_to_android_app") {
+                let ok = result["error"].is_null();
+                made_file |= ok;
+                file_failed = !ok;
+            }
             if let Some(p) = take_look(&mut result) {
                 look = Some(p);
             }

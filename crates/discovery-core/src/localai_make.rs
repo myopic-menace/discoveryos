@@ -104,7 +104,7 @@ pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, S
                 (t.starts_with("# ") || t.starts_with("style:")).then_some(here)
             })?;
             let count = |f: &dyn Fn(&str) -> bool| text[from..].lines().filter(|l| f(l.trim())).count();
-            if count(&|l| l == "---") < 2 || count(&|l| l.starts_with("# ")) < 3 {
+            if count(&|l| l == "---") < 2 || count(&|l| l.starts_with("# ") || l.starts_with("## ") || l.starts_with("### ")) < 3 {
                 return None;
             }
             (from, text.len())
@@ -540,6 +540,10 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             if !apk::about(&html, target).internet {
                 m.problems = outside(&html);
             }
+            let wants = ctx.chat.msgs.iter().rev().find(|x| x.user).is_some_and(|x| x.text.to_lowercase().contains("remind"));
+            if !html.contains("Phone.remind") && (wants || html.contains("new Notification") || html.contains("requestPermission")) {
+                m.problems.push("Reminders won't ring: browser notifications (Notification) don't exist in the app. Use Phone.remind(id, title, text, timeInMs, daily) when a reminder is set or turned on, and Phone.cancelReminder(id) when it's turned off, each behind if (window.Phone).".into());
+            }
             if page::available() && !ctx.stop.load(std::sync::atomic::Ordering::Relaxed) {
                 if let Ok(l) = page::look(&format!("{}{html}", apk::PRETEND), page::Size::Phone) {
                     m.problems.extend(l.problems);
@@ -581,6 +585,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
     }
     m.problems.splice(0..0, said);
     m.problems.truncate(8);
+    ctx.trail.borrow_mut().broken = m.problems.iter().find(|p| p.starts_with(page::ERROR)).map(|p| format!("{} still has a mistake in its code, so part of it won't work ({}).", name_of(&m.path), p[page::ERROR.len()..].split(". Until").next().unwrap_or("").trim()));
     if tries > TRIES && !m.problems.is_empty() {
         m.note = Some(format!("Still not right after {TRIES} tries, so leave it and tell the person plainly: {}", m.problems.join(" ")));
         m.problems.clear();
@@ -688,6 +693,8 @@ mod tests {
         let w = written_out(&ask("Make a slide deck about a garden"), deck).unwrap();
         assert_eq!((w.0.as_str(), w.1.as_str(), w.3.as_str()), ("Here it is.", "our-garden-start.pptx", ""));
         assert!(w.2.starts_with("style: warm") && w.2.ends_with("- go"));
+        let small = "# Garden\n- Hello\n---\n### Why\nFood\n---\n### When\nSpring";
+        assert_eq!(written_out(&ask("Make a slide deck about a garden"), small).unwrap().1, "garden.pptx");
         let page = "Sure:\n```html\n<!DOCTYPE html><html><head><title>Plant Log</title></head><body>x</body></html>\n```\nIt keeps your plants.";
         let w = written_out(&ask("Make me a web page for my plants"), page).unwrap();
         assert_eq!((w.0.as_str(), w.1.as_str(), w.3.as_str()), ("Sure:", "plant-log.html", "It keeps your plants."));

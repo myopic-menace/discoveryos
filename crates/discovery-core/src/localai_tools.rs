@@ -88,6 +88,8 @@ pub struct Trail {
     outside: bool,
     /// Files made in this answer, and how many tries each has had (5.137).
     pub made: Vec<(PathBuf, usize)>,
+    /// A mistake left in the code of the file it made last.
+    pub broken: Option<String>,
 }
 
 impl Trail {

@@ -54,7 +54,6 @@ jobs:
       matrix:
         include:
           - { name: page, model: 'qwen3.5:9b', ask: 'Make me a web page where I can keep track of my houseplants and when I last watered each one.|Add a button that marks every plant as watered today.' }
-          - { name: infographic, model: 'qwen3.5:9b', ask: 'Make an infographic that explains how a home heat pump works and why it uses less energy than an electric heater.' }
           - { name: android, model: 'qwen3.5:9b', ask: 'Make an Android app that reminds me to drink water and counts my glasses each day.' }
           - { name: slides, model: 'qwen3.5:9b', ask: 'Make a slide deck for our neighborhood meeting about starting a community garden. 7 slides, with a small budget table and a chart of the costs.|Make the title of slide 2 shorter.' }
           - { name: infographic-water, model: 'qwen3.5:9b', ask: 'Make an infographic about saving water at home.' }

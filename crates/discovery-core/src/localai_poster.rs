@@ -211,6 +211,13 @@ pub fn html(text: &str, picture: &dyn Fn(&str) -> Option<PathBuf>) -> Result<(St
     if parts.len() < 2 {
         return Err(format!("An infographic needs a headline and sections. {HOW}"));
     }
+    // A second heading with nothing under it is the line under the headline.
+    let mut parts = parts;
+    let bare = |s: &Slide| *s == Slide { title: s.title.clone(), ..Default::default() };
+    if parts.len() > 3 && bare(&parts[0].slide) && bare(&parts[1].slide) {
+        let sub = parts.remove(1).slide.title;
+        parts[0].slide.paras.push(sub);
+    }
     let mut problems = Vec::new();
     let c = STYLES.iter().find(|k| k.0 == style).unwrap_or(&STYLES[0]).1;
     let head = &parts[0].slide;
@@ -225,7 +232,12 @@ pub fn html(text: &str, picture: &dyn Fn(&str) -> Option<PathBuf>) -> Result<(St
             let i = drawn(&p.icon, 44);
             b.push_str(&format!("<h2>{}{}</h2>", if i.is_empty() { String::new() } else { format!("<span class=\"mark\">{i}</span>") }, spans(&s.title)));
         }
-        b.push_str(&lines(&s.paras, "p"));
+        // Short lines one after another are a list, marked or not.
+        if s.paras.len() > 1 && s.paras.iter().all(|l| plain(l).chars().count() < 130) {
+            b.push_str(&format!("<ul>{}</ul>", lines(&s.paras, "li")));
+        } else {
+            b.push_str(&lines(&s.paras, "p"));
+        }
         if !s.numbers.is_empty() {
             seen_big = true;
             let longest = s.numbers.iter().map(|x| x.0.chars().count()).max().unwrap_or(1) as f64;

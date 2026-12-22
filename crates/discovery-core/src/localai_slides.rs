@@ -88,6 +88,10 @@ fn read_chart(head: &str, body: &[&str]) -> Option<Chart> {
             r.0 = n;
         }
     }
+    // One number each: the names under series are only the labels again.
+    if c.series.len() > 1 && c.rows.iter().all(|r| r.1.len() == 1) {
+        c.series.clear();
+    }
     if c.series.is_empty() {
         c.series.push(if c.title.is_empty() { "Value".into() } else { c.title.clone() });
     }
@@ -936,6 +940,13 @@ mod tests {
         assert_eq!((plain(&d.slides[1].table[1][0]), d.slides[1].notes.as_str()), ("Water".into(), "ask"));
         assert_eq!(d.slides[2].chart.as_ref().unwrap().rows, [("Setup".to_string(), vec![1075.0]), ("Yearly".to_string(), vec![2520.0])]);
         assert_eq!(pptx("x", &d, &|_| None).unwrap().1, Vec::<String>::new());
+    }
+
+    #[test]
+    fn labels_written_twice_make_one_row_of_bars() {
+        let d = read("# Costs\n```chart bar\nseries: Soil, Seeds\nSoil: 100\nSeeds: 30\n```");
+        let c = d.slides[0].chart.as_ref().unwrap();
+        assert_eq!((c.series.len(), c.rows[1].1.as_slice()), (1, &[30.0][..]));
     }
 
     /// Another by the same model: ### for titles, bold lines for headings.
