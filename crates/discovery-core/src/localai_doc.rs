@@ -597,7 +597,7 @@ fn unescape(s: &str) -> String {
 
 const SHEET: &str = "body{font-family:'Noto Sans','Liberation Sans',sans-serif;font-size:11pt;line-height:1.5;color:#1d2430;margin:0}h1{font-size:23pt;line-height:1.2;margin:0 0 14pt;color:#17324d}h2{font-size:15pt;margin:20pt 0 6pt;color:#17324d}h3{font-size:12pt;margin:14pt 0 4pt;color:#17324d}h1,h2,h3,h4{break-after:avoid}p{margin:0 0 8pt}ul,ol{margin:0 0 8pt;padding-left:20pt}li{margin:0 0 3pt}table{border-collapse:collapse;width:100%;margin:6pt 0 12pt;font-size:10pt}th{text-align:left;background:#eaf0f6;color:#17324d}td,th{border-bottom:1px solid #c9d3de;padding:5pt 7pt;vertical-align:top}tr{break-inside:avoid}blockquote{margin:8pt 0;padding:2pt 0 2pt 12pt;border-left:3px solid #7f9dbb;color:#42536a}pre{background:#f3f5f8;padding:8pt;font-size:9pt;white-space:pre-wrap}code{font-family:'Noto Sans Mono','Liberation Mono',monospace}hr{border:0;border-top:1px solid #c9d3de;margin:14pt 0}img{max-width:100%}a{color:#1f5f99}.c{text-align:center}.b{break-before:page}";
 
-fn spans(l: &[Run]) -> String {
+pub fn spans(l: &[Run]) -> String {
     let mut o = String::new();
     for r in l {
         let mut t = esc(&r.text).replace('\n', "<br>");

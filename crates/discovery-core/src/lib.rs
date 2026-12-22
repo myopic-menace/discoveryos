@@ -43,6 +43,7 @@ pub mod localai_doc;
 pub mod localai_make;
 pub mod localai_apk;
 pub mod localai_page;
+pub mod localai_poster;
 pub mod localai_slides;
 pub mod localai_pictures;
 pub mod localai_extras;

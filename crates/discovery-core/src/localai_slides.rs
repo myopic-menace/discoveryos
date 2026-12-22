@@ -43,7 +43,7 @@ pub struct Deck {
 /// How to write a deck, for the model.
 pub const HOW: &str = "Call save_file with a name ending in .pptx and the whole deck as its content, in Markdown: slides separated by a line with only ---. The first line may be `style: clean` (or dark, warm, forest). Each slide starts with `# Title` (say the point, not just the topic). First slide: the title and one line under it. After the title use ONE of these: up to 6 short `- bullets`; two or three `### Heading` parts with bullets under each (they become columns); up to 4 lines like `Number: 42% | fewer calls`; a Markdown table (up to 7 rows); `> a quote` then a line `\u{2014} who`; or a chart: ```chart column (or bar, line, pie), then `title: ...`, optional `unit: %`, optional `series: 2025, 2026`, then one line for each bar with its own name, like `Tools: 250` (or `Tools: 250, 310` with two series), then ```. One table or one chart on a slide, always with a `# Title` too. A chart or a picture may stand beside 2 to 4 bullets. A slide with only a title opens a new part. `![what it shows](name.png)` puts in a picture made in this chat. End a slide with `Notes: ...` for what to say. Vary the slides; keep words few.";
 
-const STYLES: [(&str, [&str; 11]); 4] = [
+pub const STYLES: [(&str, [&str; 11]); 4] = [
     // background, words, card, quiet words, six accents, title-slide background
     ("clean", ["FFFFFF", "1B2533", "F0F4F8", "566579", "1F6FB2", "E07A3F", "2E9E83", "8A63B8", "C9A227", "5B7083", "14324E"]),
     ("dark", ["12161F", "F2F5FA", "1E2532", "A9B4C4", "5CB3F0", "F2A65A", "5FD0B0", "B79CED", "E8C95A", "8FA3B8", "0B0E15"]),
@@ -171,6 +171,10 @@ pub fn read(text: &str) -> Deck {
                 }
                 done(&mut s, &mut d);
             }
+            // A heading after the chart or table opens the next slide.
+            if hashes > 2 && !s.title.is_empty() && (s.chart.is_some() || !s.table.is_empty()) {
+                done(&mut s, &mut d);
+            }
             notes = false;
             if s.title.is_empty() && (hashes <= 2 || s == Slide::default()) {
                 s.title = words;
@@ -230,12 +234,25 @@ pub fn read(text: &str) -> Deck {
             }
             continue;
         }
+        // A bold line of its own over a list is a heading too.
+        let bold = t.len() > 4 && t.starts_with("**") && t.ends_with("**") && !t[2..t.len() - 2].contains("**");
+        if bold && s.items.is_empty() && lines[i..].iter().find(|l| !l.trim().is_empty()).is_some_and(|l| item(l).is_some()) {
+            s.columns.push((inline(t), Vec::new()));
+            continue;
+        }
         match s.columns.last_mut() {
             Some(c) => c.1.push((0, Some(0), inline(t))),
             None => s.paras.push(inline(t)),
         }
     }
     done(&mut s, &mut d);
+    // The deck's title with one part under it: the title gets a slide alone.
+    if let Some(f) = d.slides.first_mut().filter(|f| !f.title.is_empty() && f.columns.len() == 1 && !f.columns[0].1.is_empty() && f.items.is_empty()) {
+        let (title, items) = f.columns.remove(0);
+        let mut rest = std::mem::replace(f, Slide { title: f.title.clone(), paras: f.paras.clone(), ..Default::default() });
+        (rest.title, rest.items, rest.paras) = (title, items, Vec::new());
+        d.slides.insert(1, rest);
+    }
     // Columns of one are just a list with a heading.
     for s in &mut d.slides {
         // A heading with only a table or chart under it names that.
@@ -914,11 +931,20 @@ mod tests {
     fn two_tables_and_a_chart_without_a_title_are_put_right() {
         let d = read("# Budget\n**Year 1**\n### Once\n| Item | Cost |\n| :--- | :--- |\n| Beds | $600 |\n### Yearly\n| Item | Cost |\n|---|---|\n| Water | $40 |\nNotes: ask\n---\n```chart column\ntitle: Cost by kind\nunit: $\nseries: Setup, Yearly\nLabel: 1075\nLabel: 2520\n```\nNotes: explain");
         let t: Vec<String> = d.slides.iter().map(|s| plain(&s.title)).collect();
-        assert_eq!(t, ["Budget", "Budget", "Cost by kind"]);
+        assert_eq!(t, ["Budget", "Yearly", "Cost by kind"]);
         assert_eq!(d.slides[0].paras.iter().map(|p| plain(p)).collect::<Vec<_>>(), ["Year 1", "Once"]);
-        assert_eq!((plain(&d.slides[1].paras[0]), plain(&d.slides[1].table[1][0]), d.slides[1].notes.as_str()), ("Yearly".into(), "Water".into(), "ask"));
+        assert_eq!((plain(&d.slides[1].table[1][0]), d.slides[1].notes.as_str()), ("Water".into(), "ask"));
         assert_eq!(d.slides[2].chart.as_ref().unwrap().rows, [("Setup".to_string(), vec![1075.0]), ("Yearly".to_string(), vec![2520.0])]);
         assert_eq!(pptx("x", &d, &|_| None).unwrap().1, Vec::<String>::new());
+    }
+
+    /// Another by the same model: ### for titles, bold lines for headings.
+    #[test]
+    fn titles_and_headings_are_found_however_they_are_written() {
+        let d = read("# Garden\n*A shared space*\n### The Vision\n- Grow\n- Connect\n---\n### What We'll Grow\n**Crops**\n- Beans\n**Zones**\n- A\n- B\n---\n### Costs\n```chart pie\nBeds: 10\nSoil: 5\n```\n### Phases\n**One:** clear\n---\n# End\n**Come along**\n- Now");
+        let t: Vec<String> = d.slides.iter().map(|s| plain(&s.title)).collect();
+        assert_eq!(t, ["Garden", "The Vision", "What We'll Grow", "Costs", "Phases", "End"]);
+        assert_eq!((d.slides[1].items.len(), d.slides[2].columns.len(), d.slides[5].items.len()), (2, 2, 1));
     }
 
     #[test]

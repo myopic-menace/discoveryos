@@ -57,7 +57,7 @@ jobs:
           - { name: infographic, model: 'qwen3.5:9b', ask: 'Make an infographic that explains how a home heat pump works and why it uses less energy than an electric heater.' }
           - { name: android, model: 'qwen3.5:9b', ask: 'Make an Android app that reminds me to drink water and counts my glasses each day.' }
           - { name: slides, model: 'qwen3.5:9b', ask: 'Make a slide deck for our neighborhood meeting about starting a community garden. 7 slides, with a small budget table and a chart of the costs.|Make the title of slide 2 shorter.' }
-          - { name: document, model: 'qwen3.5:9b', ask: 'Write a one-page volunteer guide for a food pantry as a Word document.' }
+          - { name: infographic-water, model: 'qwen3.5:9b', ask: 'Make an infographic about saving water at home.' }
     steps:
       - uses: actions/download-artifact@v4
         with: { name: try }

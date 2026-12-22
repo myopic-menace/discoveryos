@@ -12,6 +12,7 @@ use crate::localai::{self, Chat};
 use crate::localai_apk as apk;
 use crate::localai_doc as doc;
 use crate::localai_page as page;
+use crate::localai_poster as poster;
 use crate::localai_slides as slides;
 use crate::localai_tools::{safe_name, unique, Ctx};
 use crate::util;
@@ -45,7 +46,6 @@ pub enum Kind {
 }
 
 const PAGE: &str = "Call save_file with a name ending in .html and the whole page as its content, one self-contained file: all CSS and JavaScript inside, nothing from the internet (no CDN, web fonts or linked pictures; draw with inline SVG or CSS). Finish every feature: no placeholders, no buttons that do nothing. It must fit a 390-pixel phone and a wide screen, keep what the person enters in localStorage, work with the keyboard and be easy to read. Pick a look that suits the subject: two or three colors, one clear focus, generous space, system fonts. Avoid purple gradients, emoji as icons and rows of identical cards.";
-const INFOGRAPHIC: &str = "Call save_file with a name ending in .png (or .pdf to print), its content being one complete HTML page: body margin 0 and exactly 1080px wide, as tall as it needs. Nothing from the internet: draw icons and charts as inline SVG, to scale. Start with a headline that says the finding (64px or more), then 3 to 6 sections that each make one point with a number, a chart or a simple drawing and few words; nothing smaller than 22px. One strong color, one accent and neutrals; keep edges lined up and spacing even. Only use numbers from the person, a tool or a source, and name the source at the bottom.";
 const DOCUMENT: &str = "Call save_file with a name ending in .docx (or .pdf) and the whole text as its content, in Markdown: one `# Title`, `## Sections`, lists, `| tables |`, `> quotes`, `![what it shows](picture.png)` for a picture made in this chat, and \\pagebreak on its own line for a new page. Write the whole text, ready to use: no [placeholders] unless a fact is really missing, and then name them in your answer.";
 
 /// What the person's message asks to have made, if anything.
@@ -84,6 +84,13 @@ pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, S
     let k = asked_for(&chat.msgs.iter().rev().find(|m| m.user)?.text)?;
     let low = text.to_ascii_lowercase();
     let (from, to) = match k {
+        Kind::Infographic if !low.contains("<html") => {
+            let from = if text.starts_with("# ") { 0 } else { text.find("\n# ")? + 1 };
+            if !poster::is_one(&text[from..]) {
+                return None;
+            }
+            (from, text.len())
+        }
         Kind::Page | Kind::Infographic | Kind::Android => {
             let from = low.find("<!doctype html").or_else(|| low.find("<html"))?;
             (from, low.rfind("</html>").filter(|e| *e > from)? + 7)
@@ -127,7 +134,7 @@ pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, S
         Kind::Document => "docx",
         Kind::Android => "apk",
     };
-    let title = if matches!(k, Kind::Slides | Kind::Document) {
+    let title = if !is_page(body) {
         body.lines().find_map(|l| l.trim().strip_prefix("# ")).unwrap_or_default().to_string()
     } else {
         let l = body.to_ascii_lowercase();
@@ -146,7 +153,7 @@ pub fn guide(chat: &Chat) -> Option<String> {
     let k = asked_for(&last.text).or_else(before)?;
     let how = match k {
         Kind::Page => PAGE,
-        Kind::Infographic => INFOGRAPHIC,
+        Kind::Infographic => poster::HOW,
         Kind::Slides => slides::HOW,
         Kind::Document => DOCUMENT,
         Kind::Android => apk::HOW,
@@ -406,11 +413,16 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
     let put = |p: &Path, b: &[u8]| util::write_atomic(p, b, 0o644).map_err(|e| e.0);
     let mut keep = false;
     let mut sealed = None;
+    let mut said = Vec::new();
     match ext.as_str() {
         "pptx" => {
-            let (b, problems) = slides::pptx(&stem, &slides::read(content), &picture_in(ctx))?;
+            let deck = slides::read(content);
+            let (b, problems) = slides::pptx(&stem, &deck, &picture_in(ctx))?;
             put(target, &b)?;
             m.problems = problems;
+            if let Some(n) = slides_wanted(ctx).filter(|n| *n != deck.slides.len()) {
+                m.problems.push(format!("{n} slides were asked for and this has {}. Put them right with edit_file, with --- between slides.", deck.slides.len()));
+            }
             keep = true;
         }
         "docx" => {
@@ -431,12 +443,20 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
         "pdf" | "png" | "jpg" | "jpeg" => {
             let own = is_page(content) && content.to_ascii_lowercase().contains("<style");
             let picture = ext != "pdf";
-            if picture && !is_page(content) {
-                return Err(format!("A picture of words is made from a page. {INFOGRAPHIC}"));
-            }
+            // An infographic written as sections is drawn here.
+            let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).and_then(|m| asked_for(&m.text));
+            let drawn = if !own && (picture || (poster::is_one(content) && asked == Some(Kind::Infographic))) {
+                let (h, p) = poster::html(content, &picture_in(ctx))?;
+                said = p;
+                Some(h)
+            } else {
+                None
+            };
+            let own = own || drawn.is_some();
+            keep = drawn.is_some();
             // A drawing of a set width comes out as one page, whole.
-            let whole = own && (picture || fixed_width(content));
-            let html = if own || picture { full_page(&stem, content) } else { doc::page(&stem, &doc::read(content), &picture_in(ctx)) };
+            let whole = own && (picture || drawn.is_some() || fixed_width(content));
+            let html = if let Some(h) = drawn { h } else if own || picture { full_page(&stem, content) } else { doc::page(&stem, &doc::read(content), &picture_in(ctx)) };
             let done = if !page::available() {
                 Err("no browser".to_string())
             } else if whole {
@@ -559,6 +579,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
         let _ = fs::remove_file(&old);
         m.instead_of = Some(old);
     }
+    m.problems.splice(0..0, said);
     m.problems.truncate(8);
     if tries > TRIES && !m.problems.is_empty() {
         m.note = Some(format!("Still not right after {TRIES} tries, so leave it and tell the person plainly: {}", m.problems.join(" ")));
@@ -579,6 +600,15 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
 fn outside(html: &str) -> Vec<String> {
     let hosts = page::from_outside(html);
     if hosts.is_empty() { Vec::new() } else { vec![format!("It loads things from the internet ({}), so it won't work offline. Put everything inside the file instead.", hosts.join(", "))] }
+}
+
+/// How many slides the person asked for: "7 slides", "a 10-slide deck".
+fn slides_wanted(ctx: &Ctx) -> Option<usize> {
+    let t = ctx.chat.msgs.iter().rev().find(|m| m.user)?.text.to_lowercase().replace('-', " ");
+    let w: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|x| !x.is_empty()).collect();
+    // "Make slides 2 to 4 shorter" and "the last 3 slides" aren't that.
+    let make = asked_for(&t) == Some(Kind::Slides) && w.iter().all(|x| !["last", "first", "other", "these", "those"].contains(x));
+    w.windows(2).find(|x| matches!(x[1], "slide" | "slides")).and_then(|x| x[0].parse().ok()).filter(|n| make && (3..=40).contains(n))
 }
 
 /// Did the person ask for a single page?
@@ -721,7 +751,7 @@ mod tests {
                 assert!(fs::read(&m.path).unwrap().starts_with(b"PK") && m.note.is_none());
             }
             assert_eq!(fs::read_to_string(save(ctx, "n.md", "```\nx\n```").unwrap().path).unwrap(), "```\nx\n```");
-            assert!(save(ctx, "a.png", "just words").unwrap_err().contains("1080px"));
+            assert!(save(ctx, "a.png", "just words").unwrap_err().contains("## Short heading"));
             assert!(save(ctx, "a.html", " ").is_err());
         });
     }
@@ -751,6 +781,13 @@ mod tests {
             for f in ["long.docx", "long.pdf"] {
                 assert!(save(ctx, f, &long).unwrap().problems[0].contains("runs to"), "{f}");
             }
+        });
+        with("poster", &Chat::default(), |ctx| {
+            let m = save(ctx, "pump.png", poster::tests::PUMP).unwrap();
+            assert_eq!(m.problems, Vec::<String>::new());
+            assert!(doc::picture_size(&fs::read(&m.path).unwrap()).unwrap().1 > 2000);
+            let m = edit(ctx, "", &[("Number: 67% |".into(), "Number: 66% |".into())]).unwrap();
+            assert!(fs::read_to_string(written(&m.path).unwrap()).unwrap().contains("66%"));
         });
         with("page", &Chat::default(), |ctx| {
             let m = save(ctx, "app.html", "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Tips</h1><button onclick='gone()'>Go</button></body></html>").unwrap();
