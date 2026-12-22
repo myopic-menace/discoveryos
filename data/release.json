@@ -1,6 +1,15 @@
 {
-  "version": "5.122",
+  "version": "5.124",
   "history": [
+    {
+      "version": "5.124",
+      "date": "2026-12-22",
+      "changes": [
+        "Local AI can use any online model you have a key for, not only Claude: ChatGPT, DeepSeek, Google Gemini, OpenRouter (hundreds of models), Mistral, xAI Grok and Groq are ready to pick, and Another service takes any that speaks the ChatGPT way. Add one in Settings › Models › Online models: paste the key, press Connect, tick the models you want",
+        "Under each answer, Ask another model sends your last question to one of them when you want a bigger brain. Nothing goes online unless you pick one, and Offline only still keeps everything on this computer",
+        "Online models can use Local AI's tools too (your files, web search, the calculator and the rest), and Settings shows about how many words each service has used this month. Keys stay on this computer, readable only by you"
+      ]
+    },
     {
       "version": "5.122",
       "date": "2026-12-22",

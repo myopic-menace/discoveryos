@@ -10,6 +10,7 @@ use crate::style::{self, alpha, soft, BODY, BOLD, CARD, DIVIDER, EDGE, FAINT, GR
 use discovery_core::localai::{self as ai, Chat, ChatInfo, Event, Model, Msg as Turn, Prefs, Project};
 use discovery_core::localai_addons as addons;
 use discovery_core::localai_extras as extras;
+use discovery_core::localai_online as online;
 use discovery_core::localai_voice::{self as voice, Heard};
 use iced::widget::{button, column, container, image, markdown, mouse_area, opaque, pick_list, row, scrollable, slider, stack, text, text_editor, text_input, toggler, Canvas, Column, Row, Space};
 use iced::{border, keyboard, window, Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Size, Subscription, Task, Theme};
@@ -57,6 +58,8 @@ pub enum Popup {
     None,
     Model,
     ConfirmOnline,
+    /// "Ask another model": the online models to try the last question on.
+    AskOther,
     Effort,
     Tools,
 }
@@ -366,6 +369,21 @@ pub enum Msg {
     IndexStart,
     IndexForget,
     IndexScans,
+    /// Online services: pick a kind, type the key (and address), connect,
+    /// pick the models to offer, save; or change or remove one.
+    OnPreset(&'static str),
+    OnKey(String),
+    OnUrl(String),
+    OnName(String),
+    OnFind(String),
+    OnConnect,
+    OnChange(String),
+    OnOffered(String, Result<Vec<String>, String>),
+    OnToggle(String),
+    OnSave,
+    OnCancel,
+    OnRemove(String),
+    AskWith(String),
     // Add-ons
     AddonGet(&'static str),
     AddonEvent(AddonEvent),
@@ -437,6 +455,21 @@ pub enum Msg {
 pub enum PullEvent {
     Progress(u64, u64),
     Done(Option<String>),
+}
+
+/// Settings › Models › Online models: the service being added or changed.
+#[derive(Default)]
+struct OnlineForm {
+    /// The kind picked (a preset id), or "" with nothing open.
+    preset: &'static str,
+    key: String,
+    url: String,
+    name: String,
+    busy: bool,
+    error: Option<String>,
+    /// After connecting: the service, what it offers and what is ticked.
+    offer: Option<(String, Vec<String>, Vec<String>)>,
+    find: String,
 }
 
 pub struct App {
@@ -536,6 +569,11 @@ pub struct App {
     folders: discovery_core::ai::Settings,
     /// The meaning search over those folders (5.122), as last looked at.
     index: Option<discovery_core::localai_index::Status>,
+    /// Online services (5.124): what's connected and the one being added.
+    online: online::Online,
+    on: OnlineForm,
+    /// The model for one question only ("Ask another model").
+    once: Option<String>,
     index_looking: bool,
 }
 
@@ -626,7 +664,11 @@ impl App {
             folders: discovery_core::ai::Settings::default(),
             index: None,
             index_looking: false,
+            online: online::Online::default(),
+            on: OnlineForm::default(),
+            once: None,
         };
+        a.online = online::load(&a.home);
         a.folders = discovery_core::ai::Settings::for_user(&a.home);
         a.place_text = a.prefs.place.as_ref().map(|p| p.name.clone()).unwrap_or_default();
         a.chat.temporary = false;
@@ -675,6 +717,7 @@ impl App {
                 Ok("models") => t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Models))]),
                 Ok("tools") => t = Task::batch([t, Task::done(Msg::Popup(Popup::Tools))]),
                 Ok("model-menu") => t = Task::batch([t, Task::done(Msg::Popup(Popup::Model))]),
+                Ok("ask-other") => t = Task::batch([t, Task::done(Msg::Popup(Popup::AskOther))]),
                 Ok("chat-menu") => {
                     if let Some(c) = a.chats.first() {
                         t = Task::batch([t, Task::done(Msg::ChatMenu(Some(c.id.clone())))]);
@@ -888,7 +931,10 @@ impl App {
 
     /// Send the chat to the model; the answer streams into a new message.
     fn ask(&mut self, carry_on: bool) -> Task<Msg> {
-        let picked = if self.auto() {
+        let once = self.once.take();
+        let picked = if let Some(id) = &once {
+            self.models.iter().find(|m| &m.id == id).cloned()
+        } else if self.auto() {
             let q = self.chat.msgs.iter().rev().find(|m| m.user);
             let text = q.map(|m| m.text.clone()).unwrap_or_default();
             let pics = q.map(|m| m.attachments.iter().any(|a| a.image)).unwrap_or(false);
@@ -900,7 +946,7 @@ impl App {
             self.notice = Some("There's no model yet. Open Settings \u{203a} Models to download one.".into());
             return Task::none();
         };
-        if !self.auto() {
+        if !self.auto() && once.is_none() {
             self.chat.model = model.id.clone();
         }
         if self.chat.title.is_empty() {
@@ -909,7 +955,7 @@ impl App {
             }
         }
         if !carry_on {
-            let by = if self.auto() { format!("Auto \u{00b7} {}", model.label()) } else { model.label() };
+            let by = if self.auto() && once.is_none() { format!("Auto \u{00b7} {}", model.label()) } else { model.label() };
             self.chat.msgs.push(Turn { user: false, by, ..Default::default() });
         }
         self.cut_short = false;
@@ -2298,6 +2344,87 @@ impl App {
                     st.running = true;
                 }
             }
+            Msg::OnPreset(p) => {
+                self.on = OnlineForm { preset: p, ..Default::default() };
+                if let Some(x) = online::PRESETS.iter().find(|x| x.0 == p) {
+                    self.on.url = x.2.to_string();
+                    self.on.name = if p == "other" { String::new() } else { x.1.to_string() };
+                }
+            }
+            Msg::OnKey(k) => self.on.key = k,
+            Msg::OnUrl(u) => self.on.url = u,
+            Msg::OnName(n) => self.on.name = n,
+            Msg::OnFind(f) => self.on.find = f,
+            Msg::OnConnect => {
+                if self.on.busy || self.on.preset.is_empty() {
+                    return Task::none();
+                }
+                let name = if self.on.name.trim().is_empty() { "That service".to_string() } else { self.on.name.trim().to_string() };
+                let id = online::new_id(&self.home, self.on.preset);
+                let (h, url, key) = (self.home.clone(), self.on.url.clone(), self.on.key.clone());
+                self.on.busy = true;
+                self.on.error = None;
+                let id2 = id.clone();
+                return Task::perform(async move { std::thread::spawn(move || online::connect(&h, &id2, &name, &url, &key)).join().unwrap_or_else(|_| Err("Something went wrong.".into())) }, move |r| Msg::OnOffered(id.clone(), r));
+            }
+            Msg::OnChange(id) => {
+                self.on = OnlineForm { busy: true, ..Default::default() };
+                let h = self.home.clone();
+                let id2 = id.clone();
+                return Task::perform(async move { std::thread::spawn(move || online::offered(&h, &id2)).join().unwrap_or_else(|_| Err("Something went wrong.".into())) }, move |r| Msg::OnOffered(id.clone(), r));
+            }
+            Msg::OnOffered(id, r) => {
+                self.on.busy = false;
+                self.online = online::load(&self.home);
+                match r {
+                    Ok(list) => {
+                        let mut ticked: Vec<String> = self.online.services.iter().find(|s| s.id == id).map(|s| s.models.clone()).unwrap_or_default();
+                        if ticked.is_empty() {
+                            ticked = online::suggested(&id, &list);
+                        }
+                        self.on.key.clear();
+                        self.on.offer = Some((id, list, ticked));
+                    }
+                    Err(e) => self.on.error = Some(e),
+                }
+            }
+            Msg::OnToggle(m) => {
+                if let Some((_, _, t)) = &mut self.on.offer {
+                    if let Some(i) = t.iter().position(|x| *x == m) {
+                        t.remove(i);
+                    } else {
+                        t.push(m);
+                    }
+                }
+            }
+            Msg::OnSave => {
+                if let Some((id, _, t)) = self.on.offer.take() {
+                    if let Err(e) = online::set_models(&self.home, &id, t) {
+                        self.notice = Some(format!("Couldn't save that: {e}"));
+                    }
+                    self.on = OnlineForm::default();
+                    self.online = online::load(&self.home);
+                    return self.load_models();
+                }
+            }
+            Msg::OnCancel => self.on = OnlineForm::default(),
+            Msg::OnRemove(id) => {
+                let _ = online::remove(&self.home, &id);
+                self.online = online::load(&self.home);
+                if online::split(&self.chat.model).is_some_and(|x| x.0 == id) {
+                    self.chat.model.clear();
+                }
+                return self.load_models();
+            }
+            Msg::AskWith(id) => {
+                self.popup = Popup::None;
+                if self.busy.is_none() && !self.prefs.offline && self.models.iter().any(|m| m.id == id && m.online) && self.chat.msgs.last().is_some_and(|m| !m.user) {
+                    if !self.can_ask() { return Task::none(); }
+                    self.chat.msgs.pop();
+                    self.once = Some(id);
+                    return self.ask(false);
+                }
+            }
             Msg::IndexForget => {
                 discovery_core::localai_index::forget(&self.home);
                 return self.look_at_index();
@@ -2809,7 +2936,7 @@ impl App {
                 }
                 let online: Vec<&Model> = self.models.iter().filter(|m| m.online).collect();
                 if !online.is_empty() {
-                    c = c.push(head("Online \u{00b7} uses your Claude key"));
+                    c = c.push(head("Online \u{00b7} uses your own keys"));
                     for m in online {
                         c = c.push(row_btn(cur == m.id, line(m), m.about(), Msg::PickModel(Pick { id: m.id.clone(), label: m.label() })));
                     }
@@ -2836,14 +2963,23 @@ impl App {
                 }
                 c = c.push(divider());
                 let tile_ = container(ic(Icon::Shield, 15.0, AMBER)).width(30).height(30).center_x(30).center_y(30).style(tile(RAISED, 8.0));
-                c = c.push(container(row![tile_, column![text("Offline only").size(14.5), text("Nothing leaves this computer: web search, weather and Claude pause").size(12.5).color(MUTED)].spacing(1).width(Length::Fill), toggler(self.prefs.offline).on_toggle(Msg::PrefOffline).style(style::switch)].spacing(12).align_y(Alignment::Center)).padding([6, 10]));
+                c = c.push(container(row![tile_, column![text("Offline only").size(14.5), text("Nothing leaves this computer: web search, weather and online models pause").size(12.5).color(MUTED)].spacing(1).width(Length::Fill), toggler(self.prefs.offline).on_toggle(Msg::PrefOffline).style(style::switch)].spacing(12).align_y(Alignment::Center)).padding([6, 10]));
                 c = c.push(button(text("Choose library books, folders and more\u{2026}").size(14).color(soft())).width(Length::Fill).padding([9, 10]).style(side_style(false)).on_press(Msg::OpenSettingsAt(Tab::Tools)));
+                360.0
+            }
+            Popup::AskOther => {
+                c = c.push(column![text("ASK ANOTHER MODEL").size(11.5).color(MUTED), text("Asks your last question again. This chat goes over the internet to the one you pick.").size(12.5).color(MUTED)].spacing(2).padding(Padding { top: 10.0, bottom: 4.0, left: 10.0, right: 10.0 }));
+                for m in self.models.iter().filter(|m| m.online) {
+                    c = c.push(row_btn(false, text(m.label()).font(BOLD).size(14.5).into(), m.about(), Msg::AskWith(m.id.clone())));
+                }
+                c = c.push(divider());
+                c = c.push(button(text("Add ChatGPT, DeepSeek and others\u{2026}").size(14).color(soft())).width(Length::Fill).padding([9, 10]).style(side_style(false)).on_press(Msg::OpenSettingsAt(Tab::Models)));
                 360.0
             }
             Popup::ConfirmOnline => {
                 if let Some(p) = &self.online_choice {
                     c = c.push(heading("Switch to an online model?"))
-                        .push(text(format!("Sending a message to {} can share this conversation and attachments with Claude over the internet.", p.label)).size(14))
+                        .push(text(format!("Sending a message to {} can share this conversation and attachments over the internet.", p.label)).size(14))
                         .push(row![small_btn("Cancel", Msg::Popup(Popup::None)), small_btn("Use online model", Msg::ConfirmOnline(self.chat.id.clone(), p.id.clone()))].spacing(8)).spacing(12).padding(12);
                 }
                 380.0
@@ -2857,7 +2993,7 @@ impl App {
         }
         let side = if self.side_open { 272.0 } else { 0.0 };
         let left = match self.popup {
-            Popup::Model | Popup::ConfirmOnline => side + 12.0,
+            Popup::Model | Popup::ConfirmOnline | Popup::AskOther => side + 12.0,
             Popup::Effort => side + 12.0 + 74.0 + self.model_name_len() as f32 * 8.6,
             _ => 0.0,
         };
@@ -3049,6 +3185,9 @@ impl App {
             }
             if last {
                 acts = acts.push(tiny_btn("Try again", Some(Msg::Retry)));
+                if !self.prefs.offline && self.models.iter().any(|m| m.online) {
+                    acts = acts.push(tiny_btn("Ask another model", Some(Msg::Popup(Popup::AskOther))));
+                }
                 if self.cut_short || m.stopped {
                     acts = acts.push(tiny_btn("Continue", Some(Msg::Continue)));
                 }
@@ -3444,6 +3583,7 @@ impl App {
         }
         c = c.push(text("On this computer").size(15).color(TEXT2));
         c = c.push(card(here));
+        c = c.push(self.online_part());
         if let Some((id, done, total, _)) = &self.pulling {
             let pct = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
             c = c.push(card(vec![column![text(format!("Getting {id}\u{2026} {}", if *total > 0 { format!("{} of {}", gb(*done), gb(*total)) } else { String::new() })).size(14), row![iced::widget::progress_bar(0.0..=1.0, pct).height(6).style(style::meter), small_btn("Stop", Msg::PullStop)].spacing(8).align_y(Alignment::Center)].spacing(6).padding([12, 0]).into()]));
@@ -3487,6 +3627,82 @@ impl App {
             box_ = box_.push(text(if q.is_empty() { "Nothing in this group.".to_string() } else { format!("Nothing here by that name. Press Get to fetch \u{201c}{}\u{201d} from ollama.com.", self.pull_name.trim()) }).size(13.5).color(MUTED));
         }
         c = c.push(card(vec![box_.into()]));
+        c.into()
+    }
+
+    /// Settings › Models › Online models (5.124): any service with a key,
+    /// not only Claude, for the times a bigger brain helps.
+    fn online_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(10);
+        c = c.push(text("Online models").size(15).color(TEXT2));
+        c = c.push(sub("For the times you want a bigger brain: use your own key for ChatGPT, DeepSeek, Gemini and others. Their models show in the model menu, and under each answer as \u{201c}Ask another model\u{201d}. Nothing is sent unless you pick one."));
+        let mut rows: Vec<Element<Msg>> = Vec::new();
+        if discovery_core::claude::has_key(&self.home) {
+            rows.push(srow("Claude", "Its key is kept in Ground Control \u{203a} AI helpers, with its monthly limit", None));
+        }
+        for sv in &self.online.services {
+            let what = if sv.models.is_empty() { format!("No models picked yet \u{00b7} {}", online::usage_words(&self.home, &sv.id)) } else { format!("{} \u{00b7} {}", sv.models.join(", "), online::usage_words(&self.home, &sv.id)) };
+            rows.push(srow(&sv.name, &what, Some(row![small_btn("Models\u{2026}", Msg::OnChange(sv.id.clone())), icon_btn(Icon::Trash, Msg::OnRemove(sv.id.clone()), false)].spacing(6).align_y(Alignment::Center).into())));
+        }
+        if !rows.is_empty() {
+            c = c.push(card(rows));
+        }
+        let f = &self.on;
+        let mut add = Column::new().spacing(10).padding([12, 0]);
+        if let Some((id, list, ticked)) = &f.offer {
+            let name = self.online.services.iter().find(|s| &s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+            add = add.push(text(format!("Which {name} models should Local AI offer?")).size(15));
+            if list.len() > 12 {
+                add = add.push(text_input("Find a model", &f.find).id(text_input::Id::new("online-find")).on_input(Msg::OnFind).padding(9).size(14).style(style::input));
+            }
+            let q = f.find.trim().to_lowercase();
+            // Ticked ones first, then the rest by name; a long list is cut short.
+            let mut shown: Vec<&String> = list.iter().filter(|m| q.is_empty() || m.to_lowercase().contains(&q)).collect();
+            shown.sort_by_key(|m| !ticked.contains(m));
+            let more = shown.len().saturating_sub(40);
+            let mut chips = Row::new().spacing(6);
+            for m in shown.into_iter().take(40) {
+                let on = ticked.contains(m);
+                chips = chips.push(button(text(m.clone()).font(style::pick_font(on)).size(13)).padding([5, 11]).style(style::pick(on)).on_press(Msg::OnToggle(m.clone())));
+            }
+            add = add.push(chips.wrap());
+            if more > 0 {
+                add = add.push(text(format!("{more} more: type part of a name to find one.")).size(12.5).color(MUTED));
+            }
+            add = add.push(row![button(text("Save").font(BOLD).size(14)).padding([8, 16]).style(style::primary).on_press(Msg::OnSave), small_btn("Cancel", Msg::OnCancel)].spacing(8).align_y(Alignment::Center));
+        } else {
+            add = add.push(text("Add a service").size(15));
+            let mut chips = Row::new().spacing(6);
+            for (id, name, _, _) in online::PRESETS {
+                let on = f.preset == id;
+                chips = chips.push(button(text(name).font(style::pick_font(on)).size(13)).padding([5, 11]).style(style::pick(on)).on_press(Msg::OnPreset(id)));
+            }
+            add = add.push(chips.wrap());
+            if let Some((id, name, _, at)) = online::PRESETS.iter().find(|x| x.0 == f.preset) {
+                if *id == "other" {
+                    add = add.push(text("Any service that speaks the ChatGPT way works, like Together, Fireworks, Perplexity or one at work.").size(13).color(MUTED));
+                    add = add.push(row![
+                        text_input("Its name", &f.name).id(text_input::Id::new("online-name")).on_input(Msg::OnName).padding(9).size(14).width(150).style(style::input),
+                        text_input("https://\u{2026}/v1", &f.url).id(text_input::Id::new("online-url")).on_input(Msg::OnUrl).padding(9).size(14).style(style::input),
+                    ].spacing(6));
+                    add = add.push(text(*at).size(12.5).color(MUTED));
+                } else {
+                    add = add.push(text(format!("Get a key for {name} at {at}. Using it is paid to them, by what you use.")).size(13).color(MUTED));
+                }
+                let ready = !f.busy && !f.key.trim().is_empty() && (*id != "other" || (!f.url.trim().is_empty() && !f.name.trim().is_empty()));
+                add = add.push(row![
+                    text_input("Paste the key", &f.key).id(text_input::Id::new("online-key")).secure(true).on_input(Msg::OnKey).on_submit_maybe(ready.then_some(Msg::OnConnect)).padding(9).size(14).style(style::input),
+                    button(text(if f.busy { "Checking\u{2026}" } else { "Connect" }).font(BOLD).size(14)).padding([9, 16]).style(style::primary).on_press_maybe(ready.then_some(Msg::OnConnect)),
+                ].spacing(6).align_y(Alignment::Center));
+                add = add.push(text("The key stays on this computer, readable only by you.").size(12.5).color(MUTED));
+            } else if f.busy {
+                add = add.push(text("Asking which models it has\u{2026}").size(13).color(MUTED));
+            }
+        }
+        if let Some(e) = &f.error {
+            add = add.push(text(e.clone()).size(13.5).color(RED));
+        }
+        c = c.push(card(vec![add.into()]));
         c.into()
     }
 
