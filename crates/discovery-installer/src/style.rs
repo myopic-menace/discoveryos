@@ -1,4 +1,4 @@
-//! The Duskfall look (5.120, 2.0 since 5.121): colours, fonts and widget styles for every
+//! The Duskfall look (5.120, 2.0 since 5.121, 2.1 since 5.129): colours, fonts and widget styles for every
 //! DiscoveryOS window. New screens use only what is here, never colours of
 //! their own (see docs/DESIGN.md). Duskfall follows Moonglass (5.115),
 //! Skyglass (5.114), Northlight (5.101 to 5.113) and Frostline before it,
@@ -114,7 +114,12 @@ pub const ON_ART: Color = rgb(0xDD, 0xE4, 0xF6);
 pub const ON_FROST: Color = rgb(0xCB, 0xD3, 0xE8);
 /// The tint of frosted glass, under its sheen (see `art.rs`).
 pub const GLASS: Color = rgb(0x09, 0x0D, 0x1B);
-/// The outline over glass, from the top left (`--sk-outline`).
+/// The card's sheen, from its top left to its bottom right (2.1).
+pub const SHEEN: [Color; 2] = [rgb(0xD6, 0xE2, 0xFF), rgb(0xA0, 0xAA, 0xE6)];
+/// The card's solid fill where nothing can be blurred behind it (2.1's
+/// fallback): the installer's cards over Star Path.
+pub const CARD_SOLID: Color = rgb(0x0E, 0x14, 0x24);
+/// The side bar's outline, from the top left (`--sk-outline`).
 pub const OUTLINE: [Color; 3] = [Color::WHITE, rgb(0xE3, 0xEA, 0xFF), rgb(0xF3, 0xEB, 0xFF)];
 /// Glyphs on tiles.
 pub const ICE: Color = rgb(0xF4, 0xF6, 0xFA);
@@ -163,6 +168,8 @@ pub fn ice_edge(a: f32) -> Color {
 /// inset light and shade (`fx::lined`) give them their edge. Kept for the few
 /// controls that need a hairline: white at 10%.
 pub const EDGE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.020 };
+/// The card's faint outline (2.1): 1 wide inside the edge, white at 13%.
+pub const OUTLINE_FAINT: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0226 };
 /// Lines between rows (`--sk-line`, 10%), quiet hover fills.
 pub const FAINT: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.020 };
 /// Outlines of chips and the off switch (22 to 30%).
@@ -190,9 +197,9 @@ pub const LIGHT: Font = Font { family: Family::Name(FAMILY), weight: Weight::Lig
 pub const SYMBOL: Font = Font::with_name("Inter");
 pub const SYMBOL_BOLD: Font = Font { family: Family::Name("Inter"), weight: Weight::Semibold, ..Font::DEFAULT };
 /// Kickers ("THIS COMPUTER", `sk-kicker`): 600, uppercase, tracked.
-pub const KICKER: Font = Font { family: Family::Name(TRACKED), weight: Weight::Semibold, ..Font::DEFAULT };
+pub const KICKER: Font = Font { family: Family::Name(TRACKED), weight: Weight::Medium, ..Font::DEFAULT };
 /// Card headings (`sk-h2`): 400, uppercase, tracked.
-pub const CARD_HEAD: Font = Font { family: Family::Name(TRACKED), weight: Weight::Normal, ..Font::DEFAULT };
+pub const CARD_HEAD: Font = Font { family: Family::Name(TRACKED), weight: Weight::Medium, ..Font::DEFAULT };
 /// Button labels (`sk-btn`): 600, uppercase, tracked.
 pub const ACTION: Font = Font { family: Family::Name(TRACKED), weight: Weight::Semibold, ..Font::DEFAULT };
 /// The wordmark: "DISCOVERYOS" in tracked Jost, as the standard's example.
@@ -208,6 +215,8 @@ pub const WORDMARK: Color = TEXT;
 pub const R_S: f32 = 22.0;
 pub const R_M: f32 = 22.0;
 pub const R_BTN: f32 = 12.0;
+/// Buttons are pills (2.1).
+pub const R_PILL: f32 = 999.0;
 #[allow(dead_code)]
 pub const R_SHEET: f32 = 22.0;
 pub const R_CHECK: f32 = 7.0;
@@ -219,11 +228,13 @@ pub fn alpha(c: Color, a: f32) -> Color {
 /// The faint track a bar, ring or slider runs in (`--sk-track`, white 16%).
 pub const TRACK: Color = rgb(0x2A, 0x2E, 0x39);
 
-/// A kicker (`sk-kicker`): one short label in uppercase, 11.5 high, 600, with
-/// 0.16em between letters, muted; soft accent for the screen's own label.
-/// Never a sentence.
-pub fn kicker<'a, M: 'a>(label: &str, aqua: bool) -> iced::Element<'a, M> {
-    text(label.to_uppercase()).font(KICKER).size(11.5).color(if aqua { soft() } else { MUTED }).into()
+/// The size of a card's or section's title (2.1).
+pub const TITLE: f32 = 12.5;
+
+/// A card's or section's title (2.1): one short label in wide capitals, 12.5
+/// high, 500, with 0.16em between letters, in mint. Never a sentence.
+pub fn kicker<'a, M: 'a>(label: &str, _aqua: bool) -> iced::Element<'a, M> {
+    text(label.to_uppercase()).font(KICKER).size(TITLE).color(soft()).into()
 }
 
 /// A button's label (`sk-btn`): 600, uppercase, tracked. `size` 15 for the
@@ -284,18 +295,18 @@ pub fn glass(o: f32) -> Background {
 /// leaves as it is, so the fill is see-through and the fade shows through it
 /// as the standard's blur would. 0.42 here is 38% in sRGB: the GPU blends in
 /// linear light.
-pub const PANEL: Color = Color { r: 5.0 / 255.0, g: 8.0 / 255.0, b: 16.0 / 255.0, a: 0.42 };
+pub const PANEL: Color = Color { r: 9.0 / 255.0, g: 13.0 / 255.0, b: 27.0 / 255.0, a: 0.52 };
 
 /// A raised surface (`sk-glass`, Soft Raised): the see-through fill. The
 /// sheen, the upper light, the contact shadow and the inset edges come from
 /// `fx::lined`; the cast shadow is the style's.
 pub fn card_glass() -> Background {
-    if on_scene() { alpha(mix(GLASS, a2(), 0.07), 0.88).into() } else { PANEL.into() }
+    if on_scene() { CARD_SOLID.into() } else { PANEL.into() }
 }
 
 /// A raised surface lit a little: under the pointer (0.06) or picked (0.12).
 fn lifted(k: f32) -> Background {
-    if on_scene() { alpha(mix(GLASS, a2(), 0.07 + k), 0.92).into() } else { ice(k).into() }
+    if on_scene() { mix(CARD_SOLID, a2(), k).into() } else { alpha(mix(GLASS, Color::WHITE, k * 1.6), 0.62).into() }
 }
 
 static ON_SCENE: AtomicBool = AtomicBool::new(false);
@@ -386,7 +397,7 @@ pub fn clear(_: &Theme) -> container::Style {
 /// A group of rows or a tile: the raised surface, 22 corners, no outline.
 /// Wrap it in `fx::lined` for the sheen, light and edges.
 pub fn card(_: &Theme) -> container::Style {
-    container::Style { background: Some(card_glass()), border: border(Color::TRANSPARENT, 0.0, R_S), shadow: SHADOW_CARD, ..Default::default() }
+    container::Style { border: border(Color::TRANSPARENT, 0.0, R_S), ..Default::default() }
 }
 
 /// The hero card that sums up a screen (`sk-hero`): the same surface.
@@ -401,7 +412,7 @@ pub fn inset(_: &Theme) -> container::Style {
 
 /// A note: the raised surface with its words; a dot or a word says what it is.
 pub fn note(_: &Theme) -> container::Style {
-    container::Style { background: Some(card_glass()), border: border(Color::TRANSPARENT, 0.0, R_S), text_color: Some(TEXT2), shadow: SHADOW_CARD }
+    container::Style { background: Some(card_glass()), border: border(OUTLINE_FAINT, 1.0, R_S), text_color: Some(TEXT2), shadow: SHADOW_CARD }
 }
 
 /// A warning: the raised surface, the words in the "close" blue.
@@ -418,7 +429,7 @@ pub fn chip_safe(_: &Theme) -> container::Style {
 }
 
 pub fn chip_hint(_: &Theme) -> container::Style {
-    container::Style { background: Some(ice(0.09).into()), border: border(ice(0.22), 1.0, R_BTN), text_color: Some(soft()), ..Default::default() }
+    container::Style { background: Some(ice(0.09).into()), border: border(OUTLINE_FAINT, 1.0, R_BTN), text_color: Some(soft()), ..Default::default() }
 }
 
 pub fn line(_: &Theme) -> container::Style {
@@ -444,20 +455,20 @@ fn glow(a: f32) -> Shadow {
 /// words: uppercase, tracked, 600.
 pub fn primary(_: &Theme, s: button::Status) -> button::Style {
     match s {
-        button::Status::Disabled => flat(Some(TRACK.into()), alpha(TEXT, 0.5), Color::TRANSPARENT, R_BTN, Shadow::default()),
+        button::Status::Disabled => flat(Some(TRACK.into()), alpha(TEXT, 0.5), Color::TRANSPARENT, R_PILL, Shadow::default()),
         // The glow is drawn by `fx::glow_under` where the button sits; iced
         // gives gradient fills no shadow of their own.
-        button::Status::Hovered | button::Status::Pressed => flat(Some(aurora_fill()), ink(), Color::TRANSPARENT, R_BTN, glow(0.45)),
-        button::Status::Active => flat(Some(aurora_fill()), ink(), Color::TRANSPARENT, R_BTN, glow(0.32)),
+        button::Status::Hovered | button::Status::Pressed => flat(Some(aurora_fill()), ink(), Color::TRANSPARENT, R_PILL, glow(0.45)),
+        button::Status::Active => flat(Some(aurora_fill()), ink(), Color::TRANSPARENT, R_PILL, glow(0.32)),
     }
 }
 
 /// Danger: rose words and a rose edge on the surface, not a solid red.
 pub fn danger(_: &Theme, s: button::Status) -> button::Style {
     match s {
-        button::Status::Hovered | button::Status::Pressed => flat(Some(alpha(ROSE, 0.12).into()), TEXT, alpha(ROSE, 0.75), R_BTN, Shadow::default()),
-        button::Status::Disabled => flat(Some(alpha(ROSE, 0.03).into()), alpha(ROSE, 0.5), alpha(ROSE, 0.25), R_BTN, Shadow::default()),
-        button::Status::Active => flat(Some(alpha(ROSE, 0.06).into()), ROSE, alpha(ROSE, 0.55), R_BTN, Shadow::default()),
+        button::Status::Hovered | button::Status::Pressed => flat(Some(alpha(ROSE, 0.12).into()), TEXT, alpha(ROSE, 0.75), R_PILL, Shadow::default()),
+        button::Status::Disabled => flat(Some(alpha(ROSE, 0.03).into()), alpha(ROSE, 0.5), alpha(ROSE, 0.25), R_PILL, Shadow::default()),
+        button::Status::Active => flat(Some(alpha(ROSE, 0.06).into()), ROSE, alpha(ROSE, 0.55), R_PILL, Shadow::default()),
     }
 }
 
@@ -465,9 +476,9 @@ pub fn danger(_: &Theme, s: button::Status) -> button::Style {
 /// 40%, 12 corners.
 pub fn plain(_: &Theme, s: button::Status) -> button::Style {
     match s {
-        button::Status::Hovered | button::Status::Pressed => flat(Some(ice(0.14).into()), TEXT, ice(0.55), R_BTN, Shadow::default()),
-        button::Status::Disabled => flat(None, alpha(TEXT, 0.45), ice(0.18), R_BTN, Shadow::default()),
-        button::Status::Active => flat(Some(ice(0.08).into()), TEXT, ice(0.40), R_BTN, Shadow::default()),
+        button::Status::Hovered | button::Status::Pressed => flat(Some(ice(0.14).into()), TEXT, ice(0.55), R_PILL, Shadow::default()),
+        button::Status::Disabled => flat(None, alpha(TEXT, 0.45), ice(0.18), R_PILL, Shadow::default()),
+        button::Status::Active => flat(Some(ice(0.08).into()), TEXT, ice(0.40), R_PILL, Shadow::default()),
     }
 }
 
@@ -480,7 +491,7 @@ pub fn link(_: &Theme, s: button::Status) -> button::Style {
 /// The two large choices on the welcome screen: raised surfaces.
 pub fn choice_main(_: &Theme, s: button::Status) -> button::Style {
     let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
-    flat(Some(if hot { lifted(0.06) } else { card_glass() }), TEXT, Color::TRANSPARENT, R_M, SHADOW_CARD)
+    flat(Some(if hot { lifted(0.06) } else { card_glass() }), TEXT, OUTLINE_FAINT, R_M, SHADOW_CARD)
 }
 
 pub fn choice(t: &Theme, s: button::Status) -> button::Style {
@@ -496,7 +507,7 @@ pub fn row_card(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
         flat(
             Some(if selected { lifted(0.12) } else if hot { lifted(0.06) } else { card_glass() }),
             if disabled { alpha(TEXT, 0.5) } else { TEXT },
-            if selected { a2() } else { Color::TRANSPARENT },
+            if selected { a2() } else { OUTLINE_FAINT },
             R_M,
             SHADOW_CARD,
         )
@@ -531,7 +542,7 @@ pub fn pick(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
                 Shadow::default(),
             );
         }
-        flat(Some(ice(if hot { 0.14 } else { 0.09 }).into()), TEXT, ice(if hot { 0.40 } else { 0.22 }), R_BTN, Shadow::default())
+        flat(Some(ice(if hot { 0.14 } else { 0.09 }).into()), TEXT, if hot { ice(0.28) } else { OUTLINE_FAINT }, R_BTN, Shadow::default())
     }
 }
 
@@ -595,10 +606,13 @@ pub fn tick(_: &Theme, s: checkbox::Status) -> checkbox::Style {
     }
 }
 
-/// Progress (`sk-bar`): the accent gradient on a faint track. Give it a
-/// height of 7.
+/// How tall a progress bar is (2.1).
+pub const BAR: f32 = 6.0;
+
+/// Progress (`sk-bar`): the accent gradient on a faint track, fully round.
+/// Give it a height of `BAR`.
 pub fn meter(_: &Theme) -> progress_bar::Style {
-    progress_bar::Style { background: TRACK.into(), bar: progress_fill(), border: border(Color::TRANSPARENT, 0.0, 9.0) }
+    progress_bar::Style { background: ice(0.16).into(), bar: progress_fill(), border: border(Color::TRANSPARENT, 0.0, 999.0) }
 }
 
 /// Sliders (`sk-range`): the gradient only before the white thumb (26 wide,
@@ -634,7 +648,7 @@ pub fn app_card(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
         flat(
             Some(if selected { lifted(0.12) } else if hot { lifted(0.06) } else { card_glass() }),
             TEXT,
-            if selected { a2() } else { Color::TRANSPARENT },
+            if selected { a2() } else { OUTLINE_FAINT },
             R_S,
             SHADOW_CONTACT,
         )
@@ -661,7 +675,7 @@ pub fn tick_mark(on: bool) -> impl Fn(&Theme) -> container::Style {
 }
 
 pub fn chip(_: &Theme) -> container::Style {
-    container::Style { background: Some(ice(0.09).into()), border: border(ice(0.22), 1.0, R_BTN), ..Default::default() }
+    container::Style { background: Some(ice(0.09).into()), border: border(OUTLINE_FAINT, 1.0, R_BTN), ..Default::default() }
 }
 
 /// A quiet round button (`sk-icon-btn`, remove a pick).
@@ -701,7 +715,7 @@ pub fn word_tag(color: Color) -> impl Fn(&Theme) -> container::Style {
 pub fn header_button(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| {
         let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
-        flat(Some(ice(if on { 0.12 } else if hot { 0.12 } else { 0.07 }).into()), TEXT, ice(if on { 0.40 } else { 0.28 }), R_BTN, Shadow::default())
+        flat(Some(ice(if on { 0.12 } else if hot { 0.12 } else { 0.07 }).into()), TEXT, ice(if on { 0.40 } else { 0.28 }), R_PILL, Shadow::default())
     }
 }
 

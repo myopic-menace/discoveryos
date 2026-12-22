@@ -100,7 +100,7 @@ fn view(a: &Ask) -> Element<'_, Msg> {
     for (k, v) in &a.rows {
         let k = *k;
         rows = rows.push(
-            container(
+            crate::fx::lined(container(
                 column![
                     column![text(title(k, &a.wants)).font(BOLD).size(15.5).color(TEXT), text(about(k)).size(13.5).color(TEXT2)].spacing(3),
                     row![choice("Allow", *v == Some(true), Msg::Pick(k, true)), choice(no_word(k), *v == Some(false), Msg::Pick(k, false))].spacing(8),
@@ -109,7 +109,7 @@ fn view(a: &Ask) -> Element<'_, Msg> {
             )
             .padding(14)
             .width(Length::Fill)
-            .style(style::card),
+            .style(style::card), style::R_S),
         );
     }
     let left = a.rows.iter().filter(|r| r.1.is_none()).count();

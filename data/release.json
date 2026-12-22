@@ -1,6 +1,15 @@
 {
-  "version": "5.128",
+  "version": "5.129",
   "history": [
+    {
+      "version": "5.129",
+      "date": "2026-12-22",
+      "changes": [
+        "The look you picked for all your apps (Duskfall 2.1) is now in Ground Control, the installer and Local AI: one kind of card everywhere, frosted and a little see-through, with a faint outline and a soft raised shadow",
+        "Card and section titles are in wide capitals in mint, buttons are pills, progress bars are a little slimmer and fully round, and cards have the same room inside on every page",
+        "Sunrise on Home, Star Path in the installer and the side menu are as they were"
+      ]
+    },
     {
       "version": "5.128",
       "date": "2026-12-22",

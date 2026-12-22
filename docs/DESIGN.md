@@ -1,9 +1,9 @@
 # Design: the Duskfall look
 
-Every DiscoveryOS window, page and message uses **Duskfall 2.0** (5.121),
-and so does anything new. Duskfall is one look shared with its sister apps
-(Lumen, Folio, Prism): art behind the opening screen with frosted glass
-over it, softly raised surfaces on a still dusk fade everywhere else, one
+Every DiscoveryOS window, page and message uses **Duskfall 2.1** (5.129,
+Ev's picks from the One look lab on top of 2.0), and so does anything new. Duskfall is one look shared with its sister apps
+(Lumen, Folio, Prism): art behind the opening screen, one frosted card
+used everywhere, mint titles in wide capitals, pill buttons, one
 sweep of colour for the one thing a screen is about, and calm motion that
 only answers what the person does. It follows Moonglass (5.115). This page
 is the short version for contributors; the colours and widget styles
@@ -29,13 +29,12 @@ one is missing, add it there, never as a local colour.
 | --- | --- | --- |
 | Backdrop | `#04091A` → `#141F38` at 55% → `#000103`, top to bottom | Behind everything, still |
 | Sunrise | a planet's edge lit `#5CE6D6` → `#788FFF` → `#C280FA`, left to right, with the sun coming up on the right | Ground Control's Home only |
-| Frosted glass | art blurred by 20, `#090D1B` at 46%, a 145° sheen, the outline | Cards on Home |
+| The card | `#090D1B` at 46% with a 145° sheen (`#D6E2FF` 14% → `#A0AAE6` 4%), a 1 px outline of white at 13% inside the edge, three shadows outside it (upper light, cast, contact), 22 corners, 20 inside | Every card, on every page. Over Sunrise the art behind it is blurred by 20; over Star Path it is solid `#0E1424` |
 | Outline glass | a wash of the three accents over `#090D1B`, the outline | Ground Control's side bar |
-| Raised surface | `#050810` at 38% over the fade (no blur in iced) | Cards |
 | Text / muted | `#F4F6FA` / `#AEB6CC`; muted is `#CBD3E8` on glass, `#DDE4F6` on the art | |
 | Ink | `#060A14` | Text on the gradient |
 | Gradient | `#BAF8F0` → `#B4C0FF` at 55% → `#E4C0F4` | The main button, the hero mark, a picked chip |
-| Soft | `#D6F6F2` | Icons, links |
+| Soft (mint) | `#D6F6F2` | Card and section titles, icons, links |
 | Good / close / problem | `#9FFFE6` / `#C3D4FF` / `#FFB0C8` | Status only. There is no amber: a warning uses "close" |
 
 ## The rules
@@ -46,7 +45,8 @@ one is missing, add it there, never as a local colour.
    fan of petals. It is still, covers a window of any shape, goes to black
    down the window and scrolls with the page. Only the date, the greeting, the
    ring with its words and the last line sit straight on it. Cards
-   (`art::surface`) are frosted glass there and raised on every other page.
+   (`art::surface`) have the art blurred behind them there; they are the same
+   card as on every other page.
    The tiles rest at the bottom of the window (`fx::Rise::rest_at_the_bottom`)
    so the planet stays in view. iced has no blur, so the glass is worked out
    once per card from a small blurred copy (`assets/space/sunrise-blur.png`).
@@ -56,14 +56,19 @@ one is missing, add it there, never as a local colour.
    edge as the install goes on and lights the edge behind it. When it is done
    the sun comes up, on the picture Home opens with. On pages of choices the
    planet sinks to the bottom and dims. The star moves only on the way to its
-   next place, and not at all with reduced motion. Cards there are nearly
-   solid (`style::on_scene`), as nothing behind them is blurred. No other
+   next place, and not at all with reduced motion. Cards there are solid
+   (`style::on_scene`, 2.1's fallback), as nothing behind them is blurred. No other
    window or page has art.
 2. **Still backdrop, raised surfaces.** The backdrop (`fx::backdrop`) is the
    three-stop fade, dithered so it never bands, and nothing else: no stars,
-   moons, glows or outlines outside Home and the installer. A raised surface (`style::card_glass` plus
-   `fx::lined`) has the standard's layers: an upper light, a cast shadow, a
-   contact shadow, a 145° sheen and light/dark inner edges. Every alpha goes
+   moons or glows outside Home and the installer. There is one card
+   (`fx::lined` round a container styled `style::card`, which has no fill of
+   its own): the frost fill, the sheen, the faint outline and the three
+   shadows, all drawn by `fx::lined` under the content. A box's shadow is
+   drawn only outside the box, so none shows through the glass. Rows of a
+   list sit in one card with 1 px lines of white at 10% between them, never
+   one card per row. Chips and small tiles inside a card have the faint
+   outline and no shadow. The side bar keeps its own glass (Ev's pick). Every alpha goes
    through `style::ice` (white) or `style::shade` (black) because the GPU
    blends in linear light.
 3. **The gradient marks the one thing.** The main button is filled with it,
@@ -76,13 +81,19 @@ one is missing, add it there, never as a local colour.
 6. **Type.** Jost only: 300 for big numbers, 400 for titles and body, 500
    and 600 for labels. Headings, kickers, card titles and buttons are
    uppercase and tracked 0.16em, using "Jost Tracked", a copy of Jost with
-   the spacing built in (iced has no letter spacing). Sentences stay
+   the spacing built in (iced has no letter spacing). A card's or section's
+   title (`style::kicker`) is 500, 12.5, in mint; a page title is white, 22.
+   Numbers are 300 and white, never in the gradient. Colour is for bars,
+   titles and the main button. Sentences stay
    sentence case. A tiny Inter subset draws ● ○ ✓ ✗.
 7. **Few words.**
-8. **Shapes.** 22 for cards and sheets, 12 for buttons, fields, chips, tiles
-   and side bar rows, 7 for checkboxes, circles for icon buttons and icon
+8. **Shapes.** 22 for cards and sheets, pills for buttons (`style::R_PILL`),
+   12 for fields, chips, tiles and side bar rows, 7 for checkboxes, circles for icon buttons and icon
    badges (`style::badge`). Cards are 20 apart with 20 inside. Icons are bold
-   lines: 2.1 on a 24 grid, round ends, no fill. Buttons are 44 to 48 px tall.
+   lines: 2.1 on a 24 grid, round ends, no fill. Buttons are 44 to 48 px tall
+   (the standard's 54 is for phones). Progress bars are 6 tall and fully
+   round, the gradient on a track of white at 16% (`style::meter`,
+   `style::BAR`).
 9. **Motion.** One curve, `cubic-bezier(.45,.05,.25,1)`. A page's blocks
    rise 24 px into place over 0.9 s, 0.065 s apart, at most 0.325 s late
    (`fx::Rise`). The side bar's marker keeps one length and slides in

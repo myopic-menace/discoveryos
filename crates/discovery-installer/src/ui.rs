@@ -1744,7 +1744,7 @@ impl App {
         card = card.push(
             text_input("Try it here: type a few letters and symbols to check they match", &self.kb_test).on_input(Msg::KbTest).padding(11).size(15).style(style::input),
         );
-        col = col.push(crate::fx::lined(container(card).padding([14, 20]).width(Length::Fill).style(style::card), style::R_S));
+        col = col.push(crate::fx::lined(container(card).padding(20).width(Length::Fill).style(style::card), style::R_S));
         col.push(small("Used everywhere, including the unlock screen at startup. You can change it later in Settings.", MUTED)).into()
     }
 
@@ -1862,7 +1862,7 @@ impl App {
                 ));
             } else {
                 col = col.push(
-                    container(
+                    crate::fx::lined(container(
                         column![
                             text("Unlock the drive with a short PIN").font(BOLD).size(15).color(MUTED),
                             text("Available when Secure Boot is switched on above.").size(14).color(MUTED)
@@ -1871,7 +1871,7 @@ impl App {
                     )
                     .padding([13, 16])
                     .width(Length::Fill)
-                    .style(style::card),
+                    .style(style::card), style::R_S),
                 );
             }
         }
@@ -2051,7 +2051,7 @@ impl App {
             tiles,
             head,
             list,
-            crate::fx::lined(container(tray).padding([14, 20]).width(Length::Fill).style(style::card), style::R_S)
+            crate::fx::lined(container(tray).padding(20).width(Length::Fill).style(style::card), style::R_S)
         ]
         .spacing(14)
         .into()
@@ -2360,7 +2360,7 @@ fn size_text(mb: u32) -> String {
 
 /// The page title (Duskfall `sk-h1`): tracked capitals, 23.
 fn h1<'a>(s: &'a str) -> Element<'a, Msg> {
-    style::aurora_title(s, 23.0)
+    style::aurora_title(s, 22.0)
 }
 
 fn lede<'a>(s: impl text::IntoFragment<'a>) -> Element<'a, Msg> {
@@ -2395,7 +2395,7 @@ fn fold<'a>(title: &'a str, summary: String, open: bool, msg: Msg) -> Element<'a
 }
 
 fn switch_card<'a>(title: &'a str, body: &'a str, on: bool, msg: fn(bool) -> Msg) -> Element<'a, Msg> {
-    container(
+    crate::fx::lined(container(
         row![
             column![text(title).font(BOLD).size(15), text(body).size(14).color(TEXT2)].spacing(2).width(Length::Fill),
             toggler(on).on_toggle(msg).size(24).style(style::switch)
@@ -2405,7 +2405,7 @@ fn switch_card<'a>(title: &'a str, body: &'a str, on: bool, msg: fn(bool) -> Msg
     )
     .padding([13, 16])
     .width(Length::Fill)
-    .style(style::card)
+    .style(style::card), style::R_S)
     .into()
 }
 
