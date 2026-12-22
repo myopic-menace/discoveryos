@@ -170,11 +170,11 @@ fn inside(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
 
 /// Frosted Glass (`--sk-frost`) for a card of `w` by `h` whose top left
 /// corner is at `at` on the page: the art behind it blurred by 20 and a little
-/// more colourful, `#090D1B` over that at `tint`, and a sheen at 145 degrees.
+/// more colourful (1.3), `#090D1B` over that at `tint`, and a sheen at 145 degrees.
 fn glass(blur: &Pixels, w: usize, h: usize, at: Point, scene: &Scene, radius: f32, tint: f32) -> Vec<u8> {
     let (corner, scale) = scene.place();
     let base = [style::GLASS.r, style::GLASS.g, style::GLASS.b];
-    let (sheen_a, sheen_b) = ([0.839, 0.886, 1.0], [0.627, 0.667, 0.902]);
+    let (sheen_a, sheen_b) = ([style::SHEEN[0].r, style::SHEEN[0].g, style::SHEEN[0].b], [style::SHEEN[1].r, style::SHEEN[1].g, style::SHEEN[1].b]);
     let (dir_x, dir_y) = (145f32.to_radians().sin(), -145f32.to_radians().cos());
     let (wf, hf) = (w as f32, h as f32);
     let long = wf * dir_x.abs() + hf * dir_y.abs();
@@ -182,12 +182,12 @@ fn glass(blur: &Pixels, w: usize, h: usize, at: Point, scene: &Scene, radius: f3
         let (x, y) = (at.x + px, at.y + py);
         let light = scene.light(x, y);
         let behind = blurred(blur, (x - corner.x) / scale, (y - corner.y) / scale).map(|c| to_srgb(to_linear(c) * light));
-        // saturate(1.35)
+        // saturate(1.3)
         let grey = 0.213 * behind[0] + 0.715 * behind[1] + 0.072 * behind[2];
         let k = (((px - wf / 2.0) * dir_x + (py - hf / 2.0) * dir_y) / long + 0.5).clamp(0.0, 1.0);
         let sheen = 0.14 + (0.04 - 0.14) * k;
         [0, 1, 2].map(|c| {
-            let v = (grey + (behind[c] - grey) * 1.35).clamp(0.0, 1.0);
+            let v = (grey + (behind[c] - grey) * 1.3).clamp(0.0, 1.0);
             let v = v * (1.0 - tint) + base[c] * tint;
             v * (1.0 - sheen) + (sheen_a[c] + (sheen_b[c] - sheen_a[c]) * k) * sheen
         })
@@ -365,8 +365,6 @@ type GlassKey = (u32, u32, i32, i32, Scene);
 #[derive(Default)]
 struct SurfaceState {
     glass: RefCell<Option<(GlassKey, Handle)>>,
-    line: canvas::Cache,
-    raised: fx::Edges,
 }
 
 /// A box moved to whole places, so its thin outline is never cut at an edge.
@@ -395,7 +393,6 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Surface<'_, M> {
             _ => {
                 fx::raised_under(r, b, self.radius);
                 self.content.as_widget().draw(&tree.children[0], r, theme, style, inner, cursor, vp);
-                fx::raised_over(r, b, self.radius, &st.raised);
                 return;
             }
         };
@@ -403,22 +400,25 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Surface<'_, M> {
             return;
         }
         let b = snapped(b);
+        let radius = self.radius.min(b.width / 2.0).min(b.height / 2.0);
+        // The glass is a picture with nothing see-through in it, and a box's
+        // shadow is drawn only outside the box: none shows through.
+        fx::card_shadows(r, b, radius);
         let at = Point::new(b.x - art.at.x, b.y - art.at.y);
         let key = (b.width.round() as u32, b.height.round() as u32, at.x.round() as i32, at.y.round() as i32, art.scene);
         let mut kept = st.glass.borrow_mut();
         if kept.as_ref().map(|k| k.0) != Some(key) {
-            let px = glass(blur, key.0 as usize, key.1 as usize, at, &art.scene, self.radius, self.tint);
+            let px = glass(blur, key.0 as usize, key.1 as usize, at, &art.scene, radius, self.tint);
             *kept = Some((key, Handle::from_rgba(key.0, key.1, px)));
-            st.line.clear();
         }
         if let Some((_, h)) = kept.as_ref() {
             r.draw_image(picture(h.clone()), b);
         }
         r.with_layer(*vp, |r| {
             self.content.as_widget().draw(&tree.children[0], r, theme, style, inner, cursor, vp);
-            let g = st.line.draw(r, b.size(), |f| outline(f, b.size(), self.radius));
-            r.with_translation(Vector::new(b.x, b.y), |r| r.draw_geometry(g));
         });
+        // The faint outline, over the glass (pictures are drawn over boxes).
+        r.with_layer(*vp, |r| fx::card_outline(r, b, radius));
     }
 }
 

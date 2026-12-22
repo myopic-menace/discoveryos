@@ -26,7 +26,7 @@ use discovery_core::mouse::{self, Action as MouseAction, Model as MouseModel};
 use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, text_input, toggler, Column, Row, Space};
 // Text anyone can select and copy (5.41); button labels keep iced's own.
 use crate::sel_text::{text, SelText};
-use iced::{gradient, window, Alignment, Background, Border, Color, Element, Gradient, Length, Radians, Shadow, Size, Subscription, Task, Theme};
+use iced::{window, Alignment, Background, Border, Color, Element, Length, Shadow, Size, Subscription, Task, Theme};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -1357,11 +1357,11 @@ fn btn_on_art<'a>(label: impl Into<String>, msg: Option<Msg>) -> Element<'a, Msg
     let on = msg.is_some();
     let b = button(style::label(&label.into(), 13.5)).padding([12, 20]).height(44).on_press_maybe(msg).style(move |t: &Theme, s| {
         let mut x = home_tile_style(t, s);
-        x.border.radius = style::R_BTN.into();
+        x.border.radius = style::R_PILL.into();
         x.text_color = if on { TEXT } else { style::ON_FROST };
         x
     });
-    crate::fx::pop(crate::art::deep(b, style::R_BTN))
+    crate::fx::pop(crate::art::deep(b, style::R_PILL))
 }
 
 /// A card on Home, frosted over the art.
@@ -1462,7 +1462,7 @@ fn list_row<'a>(title: impl Into<String>, about: impl Into<String>, right: Optio
 /// One row in its own card, centred top to bottom: the AI helper tiles,
 /// which `even_row` stretches to the same height.
 fn tile_card<'a>(r: Element<'a, Msg>) -> Element<'a, Msg> {
-    crate::fx::lined(container(r).padding([14, 20]).width(Length::Fill).align_y(Alignment::Center).style(card_style), style::R_S).into()
+    crate::fx::lined(container(r).padding(20).width(Length::Fill).align_y(Alignment::Center).style(card_style), style::R_S).into()
 }
 
 /// Lay items out in `cols` equal columns.
@@ -2878,7 +2878,7 @@ impl Welcome {
     }
 
     fn tile<'a>(&self, page: Page, i: Icon, title: &'a str, about: String, color: Color) -> Element<'a, Msg> {
-        let words = column![icon(i, 22.0, TEXT), text(title.to_uppercase()).font(style::CARD_HEAD).size(13), text(about).size(14).color(color)].spacing(9);
+        let words = column![icon(i, 22.0, TEXT), text(title.to_uppercase()).font(style::CARD_HEAD).size(style::TITLE).color(style::soft()), text(about).size(14).color(color)].spacing(9);
         // At least this tall; `even_row` stretches a row's tiles to its tallest.
         let b = button(row![Space::new(0, 106), words]).padding(16).width(Length::Fill).style(home_tile_style).on_press(Msg::Go(page));
         crate::art::surface(b, style::R_S)
@@ -3231,7 +3231,7 @@ impl Welcome {
         let mut page = crate::fx::Rise::new(self.page as u64)
             .spacing(20)
             .push(self.heading("Updates", "The system and your apps keep themselves up to date. You can also check by hand."))
-            .push(crate::fx::lined(container(hero).padding(if n { [20, 20] } else { [24, 28] }).width(Length::Fill).style(hero_style), style::R_S));
+            .push(crate::fx::lined(container(hero).padding(20).width(Length::Fill).style(hero_style), style::R_S));
         // A newer DiscoveryOS build downloaded (Check for updates looks for one too).
         let from_file = self.upgrade.as_ref().filter(|(_, v)| self.online.as_ref().map(|o| !discovery_core::release::newer(&o.version, v)).unwrap_or(true));
         // Not when the version waiting for a restart already carries that
@@ -3514,11 +3514,7 @@ impl Welcome {
             } else {
                 m.peak.get(i).copied().unwrap_or(0.0)
             };
-            let meter = iced::widget::progress_bar(0.0..=1.0, shown).height(8).style(move |_: &Theme| iced::widget::progress_bar::Style {
-                background: RAISED.into(),
-                bar: Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, TEAL).add_stop(1.0, style::a3()))),
-                border: bordered(Color::TRANSPARENT, 0.0, 99.0),
-            });
+            let meter = iced::widget::progress_bar(0.0..=1.0, shown).height(style::BAR).style(style::meter);
             let setting = if x.unplugged { "nothing plugged into it".to_string() } else if x.muted { "muted".into() } else { format!("turned to {}%", x.volume) };
             let about = format!("{}{setting}", if in_use { "In use by every app · " } else { "" });
             let right: Option<Element<'_, Msg>> = if in_use { None } else { Some(btn_q("Use this one", (!m.testing).then(|| Msg::MicUse(x.name.clone()))).into()) };
@@ -3821,7 +3817,7 @@ impl Welcome {
                 about = about.push(btn_q("Use on the desktop", Some(Msg::Palette("duskfall"))));
             }
             let body = column![swatch, about].spacing(14);
-            page = page.push(section("Look", crate::fx::lined(container(body).padding([18, 20]).width(Length::Fill).style(card_style), style::R_S)));
+            page = page.push(section("Look", crate::fx::lined(container(body).padding(20).width(Length::Fill).style(card_style), style::R_S)));
         }
         if !s.designs.is_empty() {
             let mut picks = Vec::new();
@@ -4115,11 +4111,7 @@ impl Welcome {
         page = page.push(section(
             "Space used by boxes",
             column![
-                iced::widget::progress_bar(0.0..=1.0, frac).height(8).style(move |_: &Theme| iced::widget::progress_bar::Style {
-                    background: RAISED.into(),
-                    bar: Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, TEAL).add_stop(1.0, style::a3()))),
-                    border: bordered(Color::TRANSPARENT, 0.0, 99.0),
-                }),
+                iced::widget::progress_bar(0.0..=1.0, frac).height(style::BAR).style(style::meter),
                 text(if big {
                     format!("{}: that is a lot. Removing a box you no longer use frees it; its settings folder is kept.", util::human_size(self.boxes.bytes))
                 } else {
@@ -4149,11 +4141,7 @@ impl Welcome {
         let mut col = Column::new().spacing(8);
         if !waiting.is_empty() {
             col = col.push(
-                iced::widget::progress_bar(0.0..=1.0, done as f32 / total as f32).height(8).style(move |_: &Theme| iced::widget::progress_bar::Style {
-                    background: RAISED.into(),
-                    bar: Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, TEAL).add_stop(1.0, style::a3()))),
-                    border: bordered(Color::TRANSPARENT, 0.0, 99.0),
-                }),
+                iced::widget::progress_bar(0.0..=1.0, done as f32 / total as f32).height(style::BAR).style(style::meter),
             );
             let now: Vec<&&SetupJob> = waiting.iter().filter(|j| j.now).collect();
             let line = match now.as_slice() {
@@ -4648,7 +4636,7 @@ impl Welcome {
         } else {
             "Only these folders are copied. Other drives are never copied, even when you see one in your home folder."
         }));
-        crate::fx::lined(container(col).padding([16, 20]).width(Length::Fill).style(card_style), style::R_S).into()
+        crate::fx::lined(container(col).padding(20).width(Length::Fill).style(card_style), style::R_S).into()
     }
 
     fn help_page(&self) -> Element<'_, Msg> {
@@ -4696,7 +4684,7 @@ impl Welcome {
                     done = done.push(answer_text(summary));
                 }
                 done = done.push(small(by.clone())).push(btn_q("Show the file", Some(Msg::BugOpen)));
-                col = col.push(crate::fx::lined(container(done).padding([12, 14]).width(Length::Fill).style(card_style), style::R_S));
+                col = col.push(crate::fx::lined(container(done).padding(20).width(Length::Fill).style(card_style), style::R_S));
             }
             Some(Err(e)) => col = col.push(text(e.clone()).size(14).color(AMBER)),
             None => {}

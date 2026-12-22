@@ -3940,7 +3940,7 @@ impl App {
                 col = col.push(row![Space::with_width(Length::Fill), small_btn("Done", Msg::TodayDone(i.id.clone(), true))]);
             }
         }
-        container(col).padding([12, 16]).width(Length::Fill).style(style::card).into()
+        crate::fx::lined(container(col).padding(20).width(Length::Fill).style(style::card), style::R_S)
     }
 
     /// Settings › Check-ins: mail, calendars and the every-three-hours check.
@@ -4038,7 +4038,7 @@ impl App {
             column![container(pills.wrap()).padding([0, 16]), content].spacing(8).into()
         } else {
             let mut nav = Column::new().spacing(2).width(240).padding([8, 12]);
-            nav = nav.push(container(style::aurora_title("Settings", 21.0)).padding(Padding { top: 0.0, bottom: 12.0, left: 10.0, right: 0.0 }));
+            nav = nav.push(container(style::aurora_title("Settings", 22.0)).padding(Padding { top: 0.0, bottom: 12.0, left: 10.0, right: 0.0 }));
             for (t, name, i) in TABS {
                 nav = nav.push(side_btn(i, name, self.tab == t, Msg::SettingsTab(t)));
             }
@@ -4078,7 +4078,7 @@ impl App {
                     for (name, file) in apps {
                         rows.push(srow(&name, "In the app menu \u{00b7} opens in your web browser", Some(row![small_btn("Open", Msg::OpenFile(file.display().to_string())), icon_btn(Icon::Trash, Msg::RemoveApp(name.clone()), false)].spacing(6).align_y(Alignment::Center).into())));
                     }
-                    c = c.push(text("Your apps").size(15).color(TEXT2));
+                    c = c.push(style::kicker("Your apps", false));
                     c = c.push(card(rows));
                 }
                 c = c.push(card(vec![srow("Morning brief", "The day, the weather and what finished overnight, the first time you open Local AI each day. Your town is set in Tools \u{203a} Weather.", Some(toggler(self.prefs.morning_brief).on_toggle(Msg::PrefBrief).style(style::switch).into()))]));
@@ -4134,9 +4134,9 @@ impl App {
                 for (i, n) in notes.iter().enumerate() {
                     rows.push(srow(&n.text, "", Some(icon_btn(Icon::Trash, Msg::Forget(i), false))));
                 }
-                c = c.push(text("Things it remembers").size(15).color(TEXT2));
+                c = c.push(style::kicker("Things it remembers", false));
                 c = c.push(card(rows));
-                c = c.push(text("What it has learned from your thumbs").size(15).color(TEXT2));
+                c = c.push(style::kicker("What it has learned from your thumbs", false));
                 let r = extras::ratings(&self.home);
                 c = c.push(card(vec![srow(&extras::taste_words(&r), "Thumbs up or down under an answer quietly shape how long its answers are and how they're laid out.", (!r.is_empty()).then(|| small_btn("Start over", Msg::ForgetTaste).into()))]));
             }
@@ -4175,7 +4175,7 @@ impl App {
         if here.is_empty() {
             here.push(srow("None yet", "Get one below. It stays on this computer.", None));
         }
-        c = c.push(text("On this computer").size(15).color(TEXT2));
+        c = c.push(style::kicker("On this computer", false));
         c = c.push(card(here));
         c = c.push(self.online_part());
         if let Some((id, done, total, _)) = &self.pulling {
@@ -4192,7 +4192,7 @@ impl App {
                 row![button(text("Get it").font(BOLD).size(14)).padding([8, 16]).style(style::primary).on_press(Msg::PullAnswer(true)), small_btn("Not now", Msg::PullAnswer(false))].spacing(8).align_y(Alignment::Center),
             ].spacing(8).padding([12, 0]).into()]));
         }
-        c = c.push(text("Get more").size(15).color(TEXT2));
+        c = c.push(style::kicker("Get more", false));
         let q = self.pull_name.trim().to_lowercase();
         let mut box_ = Column::new().spacing(10).padding([12, 0]);
         box_ = box_.push(row![
@@ -4247,7 +4247,7 @@ impl App {
     /// not only Claude, for the times a bigger brain helps.
     fn online_part(&self) -> Element<'_, Msg> {
         let mut c = Column::new().spacing(10);
-        c = c.push(text("Online models").size(15).color(TEXT2));
+        c = c.push(style::kicker("Online models", false));
         c = c.push(sub("For the times you want a bigger brain: use your own key for ChatGPT, DeepSeek, Gemini and others. Their models show in the model menu, and under each answer as \u{201c}Ask another model\u{201d}. Nothing is sent unless you pick one."));
         let mut rows: Vec<Element<Msg>> = Vec::new();
         if discovery_core::claude::has_key(&self.home) {
@@ -4425,9 +4425,9 @@ impl App {
         .spacing(8)
         .padding([12, 0])
         .into());
-        c = c.push(text("Tool servers (MCP)").size(15).color(TEXT2));
+        c = c.push(style::kicker("Tool servers (MCP)", false));
         c = c.push(self.mcp_card());
-        c = c.push(text("Tools you added").size(15).color(TEXT2));
+        c = c.push(style::kicker("Tools you added", false));
         c = c.push(card(t));
         c.into()
     }
@@ -4495,7 +4495,7 @@ impl App {
                 if rows.is_empty() {
                     rows.push(srow("No books found yet", "Kiwix books (.zim files) in your Kiwix folder, Downloads or another drive show up here by themselves.", None));
                 }
-                c = c.push(text("Books it may look in").size(15).color(TEXT2));
+                c = c.push(style::kicker("Books it may look in", false));
                 c = c.push(card(rows));
                 c = c.push(sub("Newer editions come in by themselves, and what you pick here carries over to them."));
             }
@@ -4654,7 +4654,7 @@ impl App {
             for (id, downloads) in &self.pic_found {
                 f.push(srow(id, &format!("{downloads} downloads"), Some(button(text("Add").size(13.5)).padding([6, 14]).style(style::plain).on_press_maybe((!self.pic_looking && self.addon.is_none()).then(|| Msg::PicAdd(id.clone()))).into())));
             }
-            c = c.push(text("On Hugging Face").size(15).color(TEXT2));
+            c = c.push(style::kicker("On Hugging Face", false));
             c = c.push(card(f));
         }
         if let Some(n) = &self.notice {
@@ -4869,7 +4869,7 @@ fn tile(c: Color, r: f32) -> impl Fn(&Theme) -> container::Style {
 }
 
 fn heading<'a>(t: &str) -> Element<'a, Msg> {
-    style::aurora_title(t, 21.0)
+    style::aurora_title(t, 22.0)
 }
 
 fn sub<'a>(t: &str) -> Element<'a, Msg> {
@@ -4952,7 +4952,7 @@ fn tiny_btn<'a>(t: &str, m: Option<Msg>) -> Element<'a, Msg> {
         .style(|_: &Theme, s| button::Style {
             background: Some(if matches!(s, button::Status::Hovered) { FAINT.into() } else { Color::TRANSPARENT.into() }),
             text_color: if matches!(s, button::Status::Disabled) { alpha(MUTED, 0.5) } else { MUTED },
-            border: border::rounded(style::R_BTN),
+            border: border::rounded(style::R_PILL),
             shadow: Shadow::default(),
         })
         .on_press_maybe(m)
@@ -4989,7 +4989,7 @@ fn pop_btn(open: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, s| button::Style {
         background: Some(if open { RAISED.into() } else if matches!(s, button::Status::Hovered | button::Status::Pressed) { FAINT.into() } else { Color::TRANSPARENT.into() }),
         text_color: TEXT,
-        border: border::rounded(style::R_BTN),
+        border: border::rounded(style::R_PILL),
         shadow: Shadow::default(),
     }
 }
