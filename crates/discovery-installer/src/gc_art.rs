@@ -377,6 +377,11 @@ impl<M> canvas::Program<M> for HealthRing {
         // the round line ends reach 3.5 into the gap.
         let gap = (13.0 + 12.0 + 7.0) / r;
         let turn = -PI / 2.0 + phase(t, 14.0) * TAU;
+        // It sits straight on the art: a soft dark edge keeps it clear of the
+        // petals behind.
+        for (w, a) in [(23.0, 0.07), (18.0, 0.08), (13.0, 0.10)] {
+            f.stroke(&Path::circle(c, r), Stroke { style: Style::Solid(crate::style::shade(a)), width: w, ..Stroke::default() });
+        }
         let ring = Path::new(|b| b.arc(canvas::path::Arc { center: c, radius: r, start_angle: (turn + gap / 2.0).into(), end_angle: (turn + TAU - gap / 2.0).into() }));
         f.stroke(&ring, Stroke { style: Style::Gradient(aurora(Point::new(14.0, 126.0), Point::new(126.0, 14.0), 1.0).into()), width: 7.0, line_cap: LineCap::Round, ..Stroke::default() });
         let moon = Point::new(c.x + r * turn.cos(), c.y + r * turn.sin());

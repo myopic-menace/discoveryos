@@ -23,10 +23,6 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
 #[derive(Debug, Clone, Copy)]
 pub struct Pal {
     pub id: &'static str,
-    /// The backdrop, top to bottom: sky top, dusk blue at 55%, true black.
-    pub sky_top: Color,
-    pub sky_mid: Color,
-    pub sky: Color,
     pub ink: Color,
     pub a1: Color,
     pub a2: Color,
@@ -37,15 +33,28 @@ pub struct Pal {
 /// Duskfall 2.0: the one palette (the same colours as 1.1).
 pub const DUSKFALL: Pal = Pal {
     id: "duskfall",
-    sky_top: rgb(0x04, 0x09, 0x1A),
-    sky_mid: rgb(0x14, 0x1F, 0x38),
-    sky: rgb(0x00, 0x01, 0x03),
     ink: rgb(0x06, 0x0A, 0x14),
     a1: rgb(0xBA, 0xF8, 0xF0),
     a2: rgb(0xB4, 0xC0, 0xFF),
     a3: rgb(0xE4, 0xC0, 0xF4),
     soft: rgb(0xD6, 0xF6, 0xF2),
 };
+
+/// A backdrop: its colours from top to bottom, each at its share of the height.
+#[derive(Debug, PartialEq)]
+pub struct Sky {
+    pub id: &'static str,
+    pub stops: &'static [(f32, Color)],
+}
+
+/// The dusk fade behind every window (`.sk-backdrop`): sky top, dusk blue at
+/// 55%, true black.
+pub static SKY: Sky = Sky { id: "dusk", stops: &[(0.0, NAVY), (0.55, rgb(0x14, 0x1F, 0x38)), (1.0, VOID)] };
+/// The darker fade under the art, on the one screen that has it
+/// (`.sk-backdrop-art`).
+pub static SKY_ART: Sky = Sky { id: "art", stops: &[(0.0, NAVY), (0.46, rgb(0x0D, 0x15, 0x29)), (0.62, rgb(0x0B, 0x12, 0x24)), (1.0, VOID)] };
+/// About the middle of `SKY_ART`, which the art and its glass blend against.
+pub const UNDER_MID: Color = rgb(0x0A, 0x11, 0x23);
 
 /// The palette in use: always Duskfall (the standard has no theme picker).
 pub fn pal() -> &'static Pal {
@@ -103,6 +112,14 @@ pub const TEXT: Color = rgb(0xF4, 0xF6, 0xFA);
 /// Secondary text, `#AEB6CC`.
 pub const TEXT2: Color = rgb(0xAE, 0xB6, 0xCC);
 pub const MUTED: Color = rgb(0xAE, 0xB6, 0xCC);
+/// Secondary text straight on the art (`--sk-text-art`).
+pub const ON_ART: Color = rgb(0xDD, 0xE4, 0xF6);
+/// Secondary text on frosted glass and the glass side bar (`--sk-muted-frost`).
+pub const ON_FROST: Color = rgb(0xCB, 0xD3, 0xE8);
+/// The tint of frosted glass, under its sheen (see `art.rs`).
+pub const GLASS: Color = rgb(0x09, 0x0D, 0x1B);
+/// The outline over glass, from the top left (`--sk-outline`).
+pub const OUTLINE: [Color; 3] = [Color::WHITE, rgb(0xE3, 0xEA, 0xFF), rgb(0xF3, 0xEB, 0xFF)];
 /// Glyphs on tiles.
 pub const ICE: Color = rgb(0xF4, 0xF6, 0xFA);
 /// Status: good, mint.
@@ -262,10 +279,8 @@ pub const SHADOW_FLOAT: Shadow = SHADOW_CARD;
 /// The window: the dusk fade, top to bottom (`.sk-backdrop`). `o` makes it
 /// see-through over the desktop. `fx::backdrop` draws the same, dithered.
 pub fn glass(o: f32) -> Background {
-    let p = pal();
-    Background::Gradient(Gradient::Linear(
-        gradient::Linear::new(Radians(std::f32::consts::PI)).add_stop(0.0, alpha(p.sky_top, o)).add_stop(0.55, alpha(p.sky_mid, o)).add_stop(1.0, alpha(p.sky, o)),
-    ))
+    let fade = SKY.stops.iter().fold(gradient::Linear::new(Radians(std::f32::consts::PI)), |g, (at, c)| g.add_stop(*at, alpha(*c, o)));
+    Background::Gradient(Gradient::Linear(fade))
 }
 
 /// The raised surface's own fill: `#050810` at 38% over the backdrop. iced
@@ -280,6 +295,18 @@ pub const PANEL: Color = Color { r: 5.0 / 255.0, g: 8.0 / 255.0, b: 16.0 / 255.0
 /// `fx::lined`; the cast shadow is the style's.
 pub fn card_glass() -> Background {
     PANEL.into()
+}
+
+/// The side bar's Outline Glass (`--sk-frost-nav`): a wash of the three
+/// accents over `GLASS`, nearly solid as iced cannot blur what passes behind.
+/// Put it in `art::outlined` for its outline.
+pub fn nav_glass(_: &Theme) -> container::Style {
+    let wash = |c: Color, k: f32| alpha(mix(GLASS, c, k), 0.95);
+    let fill = gradient::Linear::new(Radians(std::f32::consts::PI))
+        .add_stop(0.0, wash(rgb(0x8F, 0xE0, 0xDE), 0.16))
+        .add_stop(0.5, wash(rgb(0x93, 0xA0, 0xF2), 0.13))
+        .add_stop(1.0, wash(rgb(0xCB, 0xA2, 0xEA), 0.16));
+    container::Style { background: Some(Background::Gradient(Gradient::Linear(fill))), border: border(Color::TRANSPARENT, 0.0, R_S), text_color: Some(TEXT), ..Default::default() }
 }
 
 /// The sheet surface (`--sk-glass-sheet`): nearly opaque, for menus, pop-ups
@@ -299,6 +326,11 @@ pub fn aurora_plain() -> Background {
     Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, a1()).add_stop(0.55, a2()).add_stop(1.0, a3())))
 }
 
+/// The same from top to bottom, for the side bar's marker.
+pub fn aurora_down() -> Background {
+    Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::PI)).add_stop(0.0, a1()).add_stop(0.55, a2()).add_stop(1.0, a3())))
+}
+
 /// The accent gradient on a slant (135 degrees, `--sk-aurora-diag`), for
 /// small squares such as a ticked box.
 pub fn aurora_diag() -> Background {
@@ -315,11 +347,6 @@ pub fn progress_fill() -> Background {
 /// any card; the content says it matters. Put the card inside with 0 padding.
 pub fn aurora_edge(radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style { background: None, border: border(Color::TRANSPARENT, 0.0, radius), ..Default::default() }
-}
-
-/// The card inside `aurora_edge`.
-pub fn edge_inner(radius: f32) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style { background: Some(card_glass()), border: border(Color::TRANSPARENT, 0.0, radius), text_color: Some(TEXT), shadow: SHADOW_CARD }
 }
 
 pub fn theme() -> Theme {
