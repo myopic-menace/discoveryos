@@ -439,7 +439,10 @@ fn edges(f: &mut Frame, size: Size, radius: f32) {
 /// Under a raised surface: its upper light, then the contact shadow.
 fn raised_light(r: &mut iced::Renderer, b: Rectangle, radius: f32) {
     if b.width > 4.0 && b.height > 4.0 {
-        shadow_only(r, b, radius, Shadow { color: style::ice(0.095), offset: Vector::new(-5.0, -6.0), blur_radius: 16.0 });
+        // Over a picture the upper light reads as a grey smudge.
+        if !style::on_scene() {
+            shadow_only(r, b, radius, Shadow { color: style::ice(0.095), offset: Vector::new(-5.0, -6.0), blur_radius: 16.0 });
+        }
         shadow_only(r, b, radius, Shadow { color: style::shade(0.38), offset: Vector::new(2.0, 4.0), blur_radius: 6.0 });
     }
 }

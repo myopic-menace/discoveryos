@@ -40,7 +40,7 @@ one is missing, add it there, never as a local colour.
 
 ## The rules
 
-1. **Art on one screen.** Ground Control's Home, and only that, has Sunrise
+1. **Art in two places.** Ground Control's Home has Sunrise
    behind it (`art::on_art`, 5.123): stars, and the sun coming up over the
    edge of a planet. It is DiscoveryOS's own, Ev's pick over the standard's
    fan of petals. It is still, covers a window of any shape, goes to black
@@ -51,9 +51,17 @@ one is missing, add it there, never as a local colour.
    so the planet stays in view. iced has no blur, so the glass is worked out
    once per card from a small blurred copy (`assets/space/sunrise-blur.png`).
    `tools/make-sunrise.py` draws both pictures.
+   The installer has Star Path behind every step (`star_path.rs`, 5.123, Ev's
+   pick): the same planet at night, with a bright star that travels along its
+   edge as the install goes on and lights the edge behind it. When it is done
+   the sun comes up, on the picture Home opens with. On pages of choices the
+   planet sinks to the bottom and dims. The star moves only on the way to its
+   next place, and not at all with reduced motion. Cards there are nearly
+   solid (`style::on_scene`), as nothing behind them is blurred. No other
+   window or page has art.
 2. **Still backdrop, raised surfaces.** The backdrop (`fx::backdrop`) is the
    three-stop fade, dithered so it never bands, and nothing else: no stars,
-   moons, glows or outlines outside Home. A raised surface (`style::card_glass` plus
+   moons, glows or outlines outside Home and the installer. A raised surface (`style::card_glass` plus
    `fx::lined`) has the standard's layers: an upper light, a cast shadow, a
    contact shadow, a 145° sheen and light/dark inner edges. Every alpha goes
    through `style::ice` (white) or `style::shade` (black) because the GPU

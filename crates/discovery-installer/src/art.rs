@@ -23,11 +23,11 @@ use std::cell::{Cell, RefCell};
 use std::sync::LazyLock;
 
 /// The art's size, in its own units.
-const W: f32 = 1440.0;
-const H: f32 = 1200.0;
+pub(crate) const W: f32 = 1440.0;
+pub(crate) const H: f32 = 1200.0;
 /// The top of the planet's edge, and where the sun is along it.
 const EDGE: f32 = 500.0;
-const SUN: f32 = 1130.0;
+pub(crate) const SUN: f32 = 1130.0;
 /// The blurred copy has one point for each 8 by 8 of the art.
 const STEP: f32 = 8.0;
 
@@ -54,9 +54,9 @@ fn byte(v: f32, d: f32) -> u8 {
 // ---------------------------------------------------------------- the pictures
 
 /// Width, height and pixels.
-struct Pixels(usize, usize, Vec<u8>);
+pub(crate) struct Pixels(pub usize, pub usize, pub Vec<u8>);
 
-fn read(data: &[u8]) -> Option<Pixels> {
+pub(crate) fn read(data: &[u8]) -> Option<Pixels> {
     let mut r = png::Decoder::new(data).read_info().ok()?;
     let mut buf = vec![0; r.output_buffer_size()];
     let info = r.next_frame(&mut buf).ok()?;
@@ -65,7 +65,7 @@ fn read(data: &[u8]) -> Option<Pixels> {
 }
 
 /// The art.
-static SUNRISE: LazyLock<Option<Handle>> = LazyLock::new(|| {
+pub(crate) static SUNRISE: LazyLock<Option<Handle>> = LazyLock::new(|| {
     let Pixels(w, h, rgb) = read(include_bytes!("../../../assets/space/sunrise.png"))?;
     let rgba = rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect::<Vec<u8>>();
     Some(Handle::from_rgba(w as u32, h as u32, rgba))
@@ -108,22 +108,41 @@ struct Scene {
     words: Point,
 }
 
-fn smooth(a: f32, b: f32, x: f32) -> f32 {
+pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let k = ((x - a) / (b - a)).clamp(0.0, 1.0);
     k * k * (3.0 - 2.0 * k)
 }
 
+/// Where the art's top left corner goes, and its scale, for it to cover the
+/// whole window whatever its shape, with the top of the planet's edge at
+/// `edge` and the sun well to the right.
+pub(crate) fn cover(window: Size, edge: f32) -> (Point, f32) {
+    let Size { width: w, height: h } = window;
+    let scale = (w / 1400.0).max(edge / EDGE).max((h - edge) / (H - EDGE));
+    let x = (w * 0.8 - SUN * scale).clamp((w - W * scale).min(0.0), 0.0);
+    (Point::new(x, edge - EDGE * scale), scale)
+}
+
+/// A small picture of black to lay over the art, letting through as much
+/// light as `light` says at each place in the window.
+pub(crate) fn veil(window: Size, light: impl Fn(f32, f32) -> f32) -> Handle {
+    let (w, h) = ((window.width / 4.0).ceil().max(1.0), (window.height / 4.0).ceil().max(1.0));
+    let mut out = Vec::with_capacity((w * h * 4.0) as usize);
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let l = light((x as f32 + 0.5) / w * window.width, (y as f32 + 0.5) / h * window.height);
+            out.extend([0, 0, 0, byte(1.0 - l, dither(x, y))]);
+        }
+    }
+    Handle::from_rgba(w as u32, h as u32, out)
+}
+
 impl Scene {
-    /// Where the art's top left corner goes on the page, and its scale. It
-    /// covers the whole window whatever its shape, with the planet's edge
-    /// just under the ring and the sun well to the right.
+    /// Where the art's top left corner goes on the page, and its scale: the
+    /// planet's edge is just under the ring.
     fn place(&self) -> (Point, f32) {
-        let Size { width: w, height: h } = self.window;
         // A narrow window has the row of pages above the ring.
-        let edge = (322.0 + (h - 720.0) * 0.345).max(self.words.y + 268.0);
-        let scale = (w / 1400.0).max(edge / EDGE).max((h - edge) / (H - EDGE));
-        let x = (w * 0.8 - SUN * scale).clamp((w - W * scale).min(0.0), 0.0);
-        (Point::new(x, edge - EDGE * scale), scale)
+        cover(self.window, (322.0 + (self.window.height - 720.0) * 0.345).max(self.words.y + 268.0))
     }
 
     /// How much of the art's light comes through at a place on the page (in
@@ -137,19 +156,6 @@ impl Scene {
         };
         let words = shade(142.0, 32.0, 330.0, 90.0, 0.5) * shade(212.0, 178.0, 330.0, 170.0, 0.42);
         words.powf(2.2) * (1.0 - 0.93 * smooth(h * 0.60, h * 1.02, y))
-    }
-
-    /// The same as a small picture of black, to lay over the art.
-    fn veil(&self) -> Handle {
-        let (w, h) = ((self.window.width / 4.0).ceil().max(1.0), (self.window.height / 4.0).ceil().max(1.0));
-        let mut out = Vec::with_capacity((w * h * 4.0) as usize);
-        for y in 0..h as usize {
-            for x in 0..w as usize {
-                let l = self.light((x as f32 + 0.5) / w * self.window.width, (y as f32 + 0.5) / h * self.window.height);
-                out.extend([0, 0, 0, byte(1.0 - l, dither(x, y))]);
-            }
-        }
-        Handle::from_rgba(w as u32, h as u32, out)
     }
 }
 
@@ -286,7 +292,7 @@ macro_rules! pass_on {
     };
 }
 
-fn picture(handle: Handle) -> pic::Image<Handle> {
+pub(crate) fn picture(handle: Handle) -> pic::Image<Handle> {
     pic::Image { handle, filter_method: pic::FilterMethod::Linear, rotation: iced::Radians(0.0), opacity: 1.0, snap: true }
 }
 
@@ -312,15 +318,15 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for OnArt<'_, M> {
         r.fill_quad(renderer::Quad { bounds: b, ..renderer::Quad::default() }, style::VOID);
         let seen = Rectangle { height: scene.window.height, ..b };
         if let (Some(art), Some(clip)) = (SUNRISE.as_ref(), seen.intersection(vp)) {
-            let mut veil = tree.state.downcast_ref::<Veil>().0.borrow_mut();
-            if veil.as_ref().map(|v| v.0) != Some(scene) {
-                *veil = Some((scene, scene.veil()));
+            let mut shade = tree.state.downcast_ref::<Veil>().0.borrow_mut();
+            if shade.as_ref().map(|v| v.0) != Some(scene) {
+                *shade = Some((scene, veil(scene.window, |x, y| scene.light(x, y))));
             }
             let (corner, scale) = scene.place();
             r.with_layer(clip, |r| {
                 r.draw_image(picture(art.clone()), Rectangle { x: b.x + corner.x, y: b.y + corner.y, width: W * scale, height: H * scale });
-                if let Some((_, veil)) = veil.as_ref() {
-                    r.draw_image(picture(veil.clone()), seen);
+                if let Some((_, shade)) = shade.as_ref() {
+                    r.draw_image(picture(shade.clone()), seen);
                 }
             });
         }

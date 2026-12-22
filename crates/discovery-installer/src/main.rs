@@ -10,6 +10,7 @@ mod probe;
 mod repair;
 mod icons;
 mod sky;
+mod star_path;
 mod style;
 mod textimg;
 mod ui;
@@ -170,6 +171,10 @@ fn small_screen(drm: &std::path::Path) -> bool {
 }
 
 fn gui(apps_only: bool) -> iced::Result {
+    if !apps_only {
+        star_path::prepare();
+        style::set_on_scene();
+    }
     iced::application(if apps_only { "Change your apps" } else { "Install DiscoveryOS" }, ui::App::update, ui::App::view)
         .subscription(ui::App::subscription)
         .theme(|_| style::theme())
