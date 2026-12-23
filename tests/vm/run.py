@@ -92,6 +92,13 @@ class Run:
         self.m.shot("installer-desktop")
         self.m.off()
 
+    def off_for_usb(self):
+        """Off, with the firmware ready to start from the USB stick next. (This
+        firmware puts a drive that comes back at the very end, after network
+        starts and its command line; without entries it makes them in order.)"""
+        self.m.ok("efibootmgr | grep -v DiscoveryOS | sed -nE 's/^Boot([0-9A-F]{4}).*/\\1/p' | xargs -r -n1 efibootmgr -q -B -b")
+        self.m.off()
+
     def boot(self, password=PW, network=True, settle=True):
         """Start the installed system and wait for the sign-in screen."""
         self.network = network
@@ -342,7 +349,7 @@ def s_power_cuts(r):
             r.stage()
             r.m.ok(f"echo {n} > /etc/discovery-test-late")
             r.m.tell("systemctl poweroff")
-            wait = rng.uniform(0.3, 12)
+            wait = rng.uniform(0.1, 2.5)
         until = time.time() + wait
         while time.time() < until and r.m.proc.poll() is None:
             time.sleep(0.05)
@@ -372,7 +379,7 @@ def s_repair(r):
     new = r.stage()
     r.restart()
     r.m.ok("discovery cleanup --after-boot", wait=200)
-    r.m.off()
+    r.off_for_usb()
     # Repair: choose the older version.
     r.live()
     inst = r.installer
@@ -440,7 +447,7 @@ def s_install_again(r):
     r.install()
     r.boot()
     r.healthy("after installs that were cut short")
-    r.m.off()
+    r.off_for_usb()
     r.install(hostname="second")
     r.boot()
     r.check(r.m.ok("cat /etc/hostname").strip() == "second", "installing over an old installation works")
@@ -456,7 +463,7 @@ def s_full_drive(r):
     r.fetch_upgrade()
     r.m.ok("discovery >/dev/null; sync")
     # Room for the update to begin (it asks for 5 GB), gone once its copy is there.
-    r.m.tell("while [ \"$(ls /run/discovery/top/@sys | wc -l)\" = 1 ]; do sleep 0.1; done; fallocate -l 100G /home/test/filler 2>/dev/null; for s in 4096 1024 256 64 16 4 1; do i=0; while fallocate -l ${s}M /home/test/filler.$s.$i 2>/dev/null; do i=$((i+1)); done; done; dd if=/dev/zero bs=64k of=/home/test/filler.last 2>/dev/null; sync")
+    r.m.ok("(while [ \"$(ls /run/discovery/top/@sys | wc -l)\" = 1 ]; do sleep 0.1; done; fallocate -l 100G /home/test/filler 2>/dev/null; for s in 4096 1024 256 64 16 4 1; do i=0; while fallocate -l ${s}M /home/test/filler.$s.$i 2>/dev/null; do i=$((i+1)); done; done; dd if=/dev/zero bs=64k of=/home/test/filler.last 2>/dev/null; sync) > /dev/null 2>&1 &")
     code, out = r.m.run("/var/tmp/up/discovery update --add /var/tmp/up/overlay.tar --files-only", wait=600)
     print(out[-1500:])
     r.say(f"the update with a drive filling up returned {code}; waiting: {r.state()['staged']}")
@@ -516,7 +523,7 @@ def s_secure_boot(r):
     r.check(r.m.run("bootctl status --no-pager 2>/dev/null | grep -i 'secure boot'")[1].count("enabled") == 1, "Secure Boot is on")
     r.healthy("with Secure Boot")
     # Three questions: the password, the PIN, the PIN again.
-    r.m.tell("discovery pin-unlock on > /run/pin.out 2>&1; echo $? > /run/pin.code")
+    r.m.ok("(discovery pin-unlock on > /run/pin.out 2>&1; echo $? > /run/pin.code) > /dev/null 2>&1 &")
     for answer in (PW, pin, pin):
         r.m.ok("for n in $(seq 100); do f=$(ls /run/systemd/ask-password/ask.* 2>/dev/null | head -n1); [ -n \"$f\" ] && break; sleep 0.3; done; s=$(sed -n 's/^Socket=//p' \"$f\");"
                f" printf %s '{answer}' | /usr/lib/systemd/systemd-reply-password 1 \"$s\"; for n in $(seq 50); do [ -e \"$f\" ] || break; sleep 0.1; done")

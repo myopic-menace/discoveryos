@@ -1,6 +1,19 @@
 {
-  "version": "5.142",
+  "version": "5.143",
   "history": [
+    {
+      "version": "5.143",
+      "date": "2026-12-23",
+      "changes": [
+        "Installing is reliable again: now and then the installer mixed up the two new parts of the drive, and stopped with “no space left”",
+        "New installs put DiscoveryOS in the computer's own startup menu again. Without it, a computer that also has Windows kept starting Windows",
+        "Installing next to Windows can make room for DiscoveryOS again: the tool that makes Windows smaller had gone missing from the USB stick",
+        "When an update leaves you with a dark screen, the computer now restarts by itself until the version you had before is back. You no longer have to hold the power button",
+        "Repair mode on the USB stick fixes more: a startup partition that was emptied or wiped, a startup file that was cut short, and the earlier versions to go back to",
+        "Power Saver on battery is set at every start again, where it could be skipped",
+        "The health check no longer says a drive is worn out when the drive just doesn't report it"
+      ]
+    },
     {
       "version": "5.142",
       "date": "2026-12-23",
