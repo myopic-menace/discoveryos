@@ -38,7 +38,7 @@ class Run:
         self.name = name
         self.dir = os.path.join(a.work, name)
         shutil.rmtree(self.dir, ignore_errors=True)
-        self.m = Machine(self.dir, disk_gb=a.disk_gb, secure=name == "secure-boot")
+        self.m = Machine(self.dir, disk_gb=80 if name == "windows" else a.disk_gb, secure=name == "secure-boot")
         self.t0 = time.time()
         self.wrong = []
 
@@ -78,15 +78,17 @@ class Run:
         conf = json.dumps({**CONFIG, **changes})
         return f"cat <<'END' | {self.installer} --backend > /run/install.out 2>&1\n{conf}\nEND"
 
-    def install(self, network=True, **changes):
-        self.live(network)
+    def install(self, network=True, live=True, **changes):
+        if live:
+            self.live(network)
         t = time.time()
         code, _ = self.m.run(self.install_cmd(**changes), wait=900)
         out = self.m.run("tail -n 3 /run/install.out; tail -n 40 /var/log/discovery-install.log")[1]
         self.check(code == 0 and '"done"' in out, f"installed in {int(time.time() - t)} s" + ("" if code == 0 else "\n" + out))
         print(self.m.run("efibootmgr; grep -i -A3 'bootctl' /var/log/discovery-install.log")[1])
         if self.a.installer:
-            self.expect("DiscoveryOS" in self.m.run("efibootmgr")[1], "the computer's own startup menu lists DiscoveryOS")
+            menu = [i for i in self.m.run("efibootmgr")[1].splitlines() if "* DiscoveryOS" in i]
+            self.expect(len(menu) == 1 and "00000000-0000" not in menu[0], "the computer's own startup menu lists DiscoveryOS")
         self.m.shot("installer-desktop")
         self.m.off()
 
@@ -534,7 +536,47 @@ def s_secure_boot(r):
     r.healthy("after going back with Secure Boot")
 
 
+WINDOWS = r"""set -e
+sgdisk -a 2048 -n 1:1M:+100M -t 1:ef00 -c 1:"EFI system partition" -n 2:0:+16M -t 2:0c01 \
+       -n 3:0:+70G -t 3:0700 -c 3:"Basic data partition" -n 4:0:+900M -t 4:2700 /dev/nvme0n1
+udevadm settle; sleep 1
+mkfs.fat -F 32 /dev/nvme0n1p1; mkntfs -Q -q -L Windows /dev/nvme0n1p3
+mkdir -p /run/w; mount /dev/nvme0n1p1 /run/w; mkdir -p /run/w/EFI/Microsoft/Boot
+cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi /run/w/EFI/Microsoft/Boot/bootmgfw.efi; umount /run/w
+ntfs-3g /dev/nvme0n1p3 /run/w; head -c 300000000 /dev/urandom > /run/w/pagefile.sys; echo "holiday photos" > /run/w/photos.txt; umount /run/w
+efibootmgr -q -c -d /dev/nvme0n1 -p 1 -L "Windows Boot Manager" -l '\EFI\Microsoft\Boot\bootmgfw.efi'
+"""
+
+
+def s_windows(r):
+    """Next to Windows (a stand-in): DiscoveryOS starts, and Windows is still there, smaller and whole."""
+    r.live()
+    print(r.m.ok(WINDOWS, wait=300))
+    d = json.loads(r.m.ok(f"{r.installer} --probe-disk /dev/nvme0n1"))
+    mib, gib = 1 << 20, 1 << 30
+    p = next(x for x in d["parts"] if x["number"] == 3)
+    end = (p["start"] + p["size"]) // mib * mib
+    room = 32 * gib
+    r.install(live=False, plan={
+        "mode": "alongside",
+        "shrink": {"part": {k: p[k] for k in ("number", "start", "size")}, "new_size": end - room - p["start"]},
+        "create": [{"start": end - room, "size": gib, "role": "esp"}, {"start": end - room + gib, "size": room - gib, "role": "root"}]})
+    r.boot()
+    r.make_files()
+    out = r.m.run("efibootmgr")[1]
+    r.expect("Windows Boot Manager" in out and "DiscoveryOS" in out, "the computer's own menu lists both\n" + out)
+    r.healthy("next to Windows")
+    out = r.m.run("mkdir -p /run/w && ntfs-3g -o ro /dev/nvme0n1p3 /run/w && cat /run/w/photos.txt && stat -c %s /run/w/pagefile.sys; umount /run/w; mount -o ro /dev/nvme0n1p1 /run/w && ls /run/w/EFI/Microsoft/Boot; umount /run/w")[1]
+    r.expect("holiday photos" in out and "300000000" in out and "bootmgfw.efi" in out, "the Windows files are still there " + out)
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, "an update starts next to Windows")
+    r.files_ok("next to Windows")
+
+
 SCENARIOS = {
+    "windows": s_windows,
     "recovery": s_recovery, "secure-boot": s_secure_boot,
     "full-drive": s_full_drive,
     "install": s_install, "install-offline": s_install_offline, "upgrade": s_upgrade, "full-update": s_full_update,

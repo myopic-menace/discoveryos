@@ -34,7 +34,7 @@ jobs:
         env: { ONLY: '${{ inputs.scenarios }}' }
         run: |
           set -euo pipefail
-          all="install install-offline upgrade full-update full-drive bad-desktop bad-greeter bad-systemd bad-fstab power-cuts recovery secure-boot repair install-again"
+          all="install install-offline upgrade full-update full-drive bad-desktop bad-greeter bad-systemd bad-fstab power-cuts recovery secure-boot windows repair install-again"
           # A push can name the ones it is about in tests/vm/only.
           only="${ONLY:-$(cat tests/vm/only 2>/dev/null || true)}"
           list="$(printf '%s' "${only:-$all}" | jq -Rsc '[splits("\\s+")] | map(select(. != ""))')"
@@ -67,6 +67,8 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
           sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils ovmf swtpm imagemagick >/dev/null
+          # Ubuntu only lets swtpm (the security chip) write in a few places.
+          sudo apparmor_parser -R /etc/apparmor.d/usr.bin.swtpm 2>/dev/null || true
           sudo mkdir -p /mnt/vm && sudo chown "$USER" /mnt/vm; df -h /mnt /
           gh release download --pattern '*.iso' --pattern SHA256SUMS -D /mnt/vm
           (cd /mnt/vm && sha256sum --ignore-missing -c SHA256SUMS && mv ./*.iso discovery.iso)

@@ -12,7 +12,7 @@
 use discovery_core::deploy::{self, State};
 use discovery_core::layout::{Layout, ENTRY_PREFIX, UKI_IN_ROOT};
 use discovery_core::util::{self, Context, Result};
-use discovery_core::{bail, layout};
+use discovery_core::{bail, bootentry, layout};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
@@ -314,14 +314,14 @@ fn fix_boot() -> Result<String> {
         done.push("The startup partition was empty and was made again.");
     }
     // The boot loader itself, and its entry in the computer's firmware.
-    let mut with_entry: Vec<&str> = vec![&chroot, &tgt];
-    with_entry.extend(crate::backend::LOADER_WITH_ENTRY);
-    let put_back = util::run_ok(&with_entry).is_ok();
-    if put_back && (layout::no_efi_vars() || crate::backend::firmware_knows_us()) {
-        done.push("The boot loader and its entry in the computer's startup menu were put back.");
-    } else {
-        util::run_ok(&[&chroot, &tgt, "bootctl", "--esp-path=/efi", "--no-variables", "install"]).ctx("the boot loader could not be put back")?;
-        done.push("The boot loader was put back, but this computer's firmware did not accept a new menu entry. Pick the drive in the firmware's startup menu once.");
+    util::run_ok(&[&chroot, &tgt, "bootctl", "--esp-path=/efi", "--no-variables", "install"]).ctx("the boot loader could not be put back")?;
+    let entry = if layout::no_efi_vars() { Ok(()) } else { util::run_ok(&["findmnt", "-nvo", "SOURCE", util::path_str(&l.esp)]).and_then(|dev| bootentry::add(dev.trim())) };
+    match entry {
+        Ok(()) => done.push("The boot loader and its entry in the computer's startup menu were put back."),
+        Err(e) => {
+            util::log(&format!("repair: no firmware entry: {e}"));
+            done.push("The boot loader was put back, but this computer's firmware did not accept a new menu entry. Pick the drive in the firmware's startup menu once.");
+        }
     }
     if !l.esp.join("loader/loader.conf").is_file() {
         util::write_atomic(&l.esp.join("loader/loader.conf"), b"timeout 0\nconsole-mode keep\neditor no\n", 0o600)?;

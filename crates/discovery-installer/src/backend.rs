@@ -7,7 +7,7 @@ use discovery_core::catalog::Catalog;
 use discovery_core::deploy::{self, Meta, State};
 use discovery_core::layout::{self, Layout, ENTRY_PREFIX, UKI_IN_ROOT};
 use discovery_core::util::{self, Context, Day, Result};
-use discovery_core::{bail, bootcfg, keyboard, setup, secure};
+use discovery_core::{bail, bootcfg, bootentry, keyboard, setup, secure};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -1229,12 +1229,13 @@ fn startup(ctx: &Ctx) -> Result<()> {
     let dest = ctx.t(&format!("efi/EFI/Linux/{ENTRY_PREFIX}{}.efi", ctx.id));
     util::copy_flush_rename(&uki, &dest)?;
 
-    if let Err(e) = ctx.chroot(&LOADER_WITH_ENTRY, None) {
-        util::log(&format!("boot loader install with firmware entry failed ({e}); retrying without"));
-        ctx.chroot(&["bootctl", "--esp-path=/efi", "--no-variables", "install"], None).ctx("could not install the boot loader")?;
-    }
-    if !layout::no_efi_vars() && !firmware_knows_us() {
-        util::log("the firmware did not keep the \"DiscoveryOS\" entry; it starts from the drive's own entry");
+    ctx.chroot(&["bootctl", "--esp-path=/efi", "--no-variables", "install"], None).ctx("could not install the boot loader")?;
+    if ctx.cfg.test.is_none() && !layout::no_efi_vars() {
+        // Without the entry the firmware still finds the drive's standard
+        // startup file, as long as no other system is installed.
+        if let Err(e) = bootentry::add(&ctx.esp_dev) {
+            util::log(&format!("the firmware did not take the \"DiscoveryOS\" entry: {e}"));
+        }
     }
     // On a startup partition shared with other systems the menu is shown for
     // a few seconds, so that they can be picked.
@@ -1254,18 +1255,6 @@ fn startup(ctx: &Ctx) -> Result<()> {
     // A design picked on an earlier installation would override this one's.
     let _ = fs::remove_file(ctx.t("efi").join(discovery_core::unlock::PICK_FILE));
     Ok(())
-}
-
-/// Installs the boot loader and its entry in the computer's firmware, run
-/// inside the new system. The entry has to be asked for: inside arch-chroot
-/// systemd (since 258) believes it is in a container and leaves the firmware
-/// alone without an error, so nothing said "DiscoveryOS" in the startup menu
-/// and a computer with Windows went on starting Windows (5.142).
-pub const LOADER_WITH_ENTRY: [&str; 5] = ["bootctl", "--esp-path=/efi", "--variables=yes", "--efi-boot-option-description=DiscoveryOS", "install"];
-
-/// Whether the computer's firmware lists DiscoveryOS.
-pub fn firmware_knows_us() -> bool {
-    util::run(&["efibootmgr"]).map(|o| discovery_core::health::has_boot_entry(&o.out)).unwrap_or(false)
 }
 
 /// The other system's boot menu settings, kept as they are except that the
