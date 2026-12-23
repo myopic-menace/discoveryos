@@ -397,6 +397,12 @@ def s_repair(r):
     r.boot()
     r.check(r.version() == old, "the version picked in Repair mode starts")
     r.healthy("after picking a version in Repair mode")
+    # Its entry in the firmware's list goes, and one of the same name for a partition that is gone stays.
+    r.m.ok("efibootmgr | sed -nE 's/^Boot([0-9A-F]{4}).. DiscoveryOS.*/\\1/p' | xargs -r -n1 efibootmgr -q -B -b;"
+           " efibootmgr -q -c -d /dev/nvme0n1 -p 2 -L DiscoveryOS -l '\\EFI\\systemd\\systemd-bootx64.efi'")
+    r.check("missing from the computer's startup menu" in r.m.run("/run/discovery-new doctor", wait=180)[1], "a startup menu entry that starts nothing is noticed")
+    print(r.m.ok("/run/discovery-new fix boot-entry", wait=100), r.m.run("efibootmgr")[1])
+    r.healthy("after 'fix boot-entry'")
     # Now the startup partition loses its boot loader and the firmware its entries.
     r.m.ok("mount -o remount,rw /efi 2>/dev/null || mount /efi; rm -rf /efi/EFI/systemd /efi/EFI/BOOT /efi/loader; sync")
     r.m.off()

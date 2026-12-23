@@ -4,6 +4,7 @@ use discovery_core::catalog::{Catalog, Queue};
 use discovery_core::deploy::{self, DateChoice, Staged, State, UpdateOpts};
 use discovery_core::layout::{self, Layout, KEEP_OTHERS};
 use discovery_core::util::{self, Day, Lock, Result};
+use discovery_core::bootentry;
 use discovery_core::health::{self, has_boot_entry, Check, Level, Report};
 use discovery_core::{hint, window, HELP};
 use discovery_core::{android, apparmor, backup, claude, bail, bootcfg, drivehealth, flair, homesnap, policy, progress, readonly, recovery, secure, settings, setup, space, undo, unlock};
@@ -3870,7 +3871,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     out.push(Check::either(loader, "The boot loader is installed", "The boot loader is missing", "Use Repair mode on the USB stick to put it back."));
     if Path::new("/sys/firmware/efi/efivars").is_dir() && util::have("efibootmgr") {
         if let Ok(o) = util::run(&["efibootmgr"]) {
-            if o.code == 0 && !has_boot_entry(&o.out) {
+            if o.code == 0 && !in_firmware_menu(l, &o.out) {
                 out.push(Check::problem("\"DiscoveryOS\" is missing from the computer's startup menu", "The computer may start something else, or need the drive picked by hand.").with_fix("boot-entry"));
             }
         }
@@ -4893,6 +4894,11 @@ fn fix_drive_names(undo: bool) -> Result<u8> {
     Ok(0)
 }
 
+/// Whether the computer's own startup menu starts this installation.
+fn in_firmware_menu(l: &Layout, efibootmgr_out: &str) -> bool {
+    bootentry::device_of(&l.esp).ok().and_then(|dev| bootentry::present(&dev)).unwrap_or_else(|| has_boot_entry(efibootmgr_out))
+}
+
 fn fix_boot_entry(l: &Layout) -> Result<u8> {
     if !Path::new("/sys/firmware/efi/efivars").is_dir() {
         bail!("this computer was not started in UEFI mode, so its startup menu cannot be changed from here");
@@ -4902,7 +4908,7 @@ fn fix_boot_entry(l: &Layout) -> Result<u8> {
         Ok(false) => {}
         Err(e) => println!("The recovery entry could not be written: {e}"),
     }
-    if util::run(&["efibootmgr"]).map(|o| has_boot_entry(&o.out)).unwrap_or(false) {
+    if util::run(&["efibootmgr"]).map(|o| in_firmware_menu(l, &o.out)).unwrap_or(false) {
         println!("\"DiscoveryOS\" is already in the computer's startup menu. Nothing else to do.");
         return Ok(0);
     }
@@ -4911,9 +4917,12 @@ fn fix_boot_entry(l: &Layout) -> Result<u8> {
         // bootctl installs the signed copies of the boot loader when they are there.
         secure::sign_loader_copies(Path::new("/"));
     }
-    let code = util::run_tty(&["bootctl", &esp, "--efi-boot-option-description=DiscoveryOS", "install"], &[])?;
+    let code = util::run_tty(&["bootctl", &esp, "--no-variables", "install"], &[])?;
     if code != 0 {
-        bail!("the startup menu entry could not be added (bootctl returned {code}). Pick the drive in the firmware's startup menu once, or use Repair mode on the USB stick");
+        bail!("the boot loader could not be put back (bootctl returned {code}). Use Repair mode on the USB stick");
+    }
+    if let Err(e) = bootentry::device_of(&l.esp).and_then(|dev| bootentry::add(&dev)) {
+        bail!("the startup menu entry could not be added: {e}. Pick the drive in the firmware's startup menu once, or use Repair mode on the USB stick");
     }
     println!("\n\"DiscoveryOS\" is back in the computer's startup menu.");
     Ok(0)

@@ -44,6 +44,37 @@ pub fn forget(partition_ids: &[String]) {
     }
 }
 
+/// Whether the firmware's list starts the boot loader on `esp_dev`. An entry
+/// left by an earlier installation, on a partition that is gone, does not
+/// count, whatever it is called. None when it can't be told.
+pub fn present(esp_dev: &str) -> Option<bool> {
+    let id = util::run_ok(&["lsblk", "-ndpo", "PARTUUID", esp_dev]).ok()?.trim().to_lowercase();
+    let list = util::run_ok(&["efibootmgr", "-v"]).ok()?;
+    (!id.is_empty()).then(|| starts_ours(&list, &id))
+}
+
+fn starts_ours(list: &str, id: &str) -> bool {
+    list.lines().any(|l| {
+        let low = l.to_lowercase();
+        l.starts_with("Boot") && low.contains(id) && (low.contains("\\efi\\systemd\\systemd-boot") || low.contains("discovery"))
+    })
+}
+
+/// The device of a mounted startup partition. It is mounted when first used,
+/// so findmnt can list the automount before it.
+pub fn device_of(esp: &std::path::Path) -> Result<String> {
+    let _ = std::fs::read_dir(esp);
+    let out = util::run_ok(&["findmnt", "-nvo", "SOURCE", util::path_str(esp)])?;
+    match device_line(&out) {
+        Some(dev) => Ok(dev),
+        None => bail!("the startup partition is not mounted at {}", esp.display()),
+    }
+}
+
+fn device_line(findmnt: &str) -> Option<String> {
+    findmnt.lines().map(str::trim).rfind(|l| l.starts_with("/dev/")).map(str::to_string)
+}
+
 /// Numbers of the entries that are this installation's own or name no partition.
 fn ours(list: &str, id: &str) -> Vec<String> {
     list.lines()
@@ -83,5 +114,19 @@ mod tests {
     fn an_entry_without_a_partition_does_not_count() {
         assert!(listed(LIST, "bbbbbbbb-0000-4000-8000-000000000002"));
         assert!(!listed(LIST, "dddddddd-0000-4000-8000-000000000004"));
+    }
+
+    #[test]
+    fn a_name_on_another_partition_does_not_count() {
+        assert!(starts_ours(LIST, "bbbbbbbb-0000-4000-8000-000000000002"));
+        assert!(starts_ours("Boot0001* Linux Boot Manager\tHD(1,GPT,AB12)/\\EFI\\systemd\\systemd-bootx64.efi", "ab12"), "whatever it is called");
+        assert!(!starts_ours(LIST, "dddddddd-0000-4000-8000-000000000004"));
+        assert!(!starts_ours(LIST, "aaaaaaaa-0000-4000-8000-000000000001"), "Windows on the same partition is not ours");
+    }
+
+    #[test]
+    fn the_device_is_found_behind_an_automount() {
+        assert_eq!(device_line("systemd-1\n/dev/nvme0n1p1\n").as_deref(), Some("/dev/nvme0n1p1"));
+        assert_eq!(device_line("systemd-1\n"), None);
     }
 }
