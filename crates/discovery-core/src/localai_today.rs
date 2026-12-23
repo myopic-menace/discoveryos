@@ -328,6 +328,8 @@ pub struct Mail {
     pub uid: u64,
     pub from: String,
     #[serde(default)]
+    pub to: String,
+    #[serde(default)]
     pub reply_to: String,
     pub subject: String,
     pub date: String,
@@ -442,7 +444,6 @@ pub fn test_mail(acc: &Account) -> Result<(), String> {
 pub fn search_mail(acc: &Account, words: &str, days: u32) -> Result<Vec<Mail>, String> {
     let mut m = Imap::open(acc)?;
     m.login(acc)?;
-    m.cmd("EXAMINE INBOX")?;
     let since = imap_date(util::now_unix() - i64::from(days.clamp(1, 365)) * 86400);
     let words: String = words.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').collect();
     // Each word on its own: all of them in the message, in any order.
@@ -453,15 +454,58 @@ pub fn search_mail(acc: &Account, words: &str, days: u32) -> Result<Vec<Mail>, S
         q.push_str(" TEXT ");
         q.push_str(&if w.is_ascii() { quoted(w) } else { format!("{{{}}}\r\n{w}", w.len()) });
     }
-    let found = m.cmd(&q)?;
-    let mut uids: Vec<u64> = found.iter().filter(|r| r.text.starts_with("* SEARCH")).flat_map(|r| r.text.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect::<Vec<u64>>()).collect();
-    uids.sort_unstable();
-    uids.dedup();
-    let newest: Vec<u64> = uids.into_iter().rev().take(6).collect();
-    let mut mails = fetch(&mut m, &newest)?;
+    let mut mails: Vec<Mail> = Vec::new();
+    // The inbox first; then, while there is room, mail that was put away and
+    // mail that was sent.
+    let mut boxes = vec!["INBOX".to_string()];
+    let mut at = 0;
+    while at < boxes.len() && mails.len() < MOST_FOUND {
+        let first = at == 0;
+        let look = m.cmd(&format!("EXAMINE {}", boxes[at])).and_then(|_| m.cmd(&q)).and_then(|found| {
+            let mut uids: Vec<u64> = found.iter().filter(|r| r.text.starts_with("* SEARCH")).flat_map(|r| r.text.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect::<Vec<u64>>()).collect();
+            uids.sort_unstable();
+            uids.dedup();
+            fetch(&mut m, &uids.into_iter().rev().take(MOST_FOUND - mails.len()).collect::<Vec<u64>>())
+        });
+        match look {
+            Ok(more) => {
+                let new: Vec<Mail> = more.into_iter().rev().filter(|x| x.message_id.is_empty() || !mails.iter().any(|y| y.message_id == x.message_id)).collect();
+                mails.extend(new);
+            }
+            Err(e) if first => return Err(e),
+            // A folder that can't be searched doesn't take away what was found.
+            Err(_) => break,
+        }
+        if first && !words.trim().is_empty() && mails.len() < MOST_FOUND {
+            boxes.extend(other_boxes(&m.cmd("LIST \"\" \"*\"").unwrap_or_default()));
+        }
+        at += 1;
+    }
     m.logout();
-    mails.reverse();
     Ok(mails)
+}
+
+/// Most emails a search gives back.
+const MOST_FOUND: usize = 6;
+
+/// Where mail goes that isn't in the inbox any more, from the server's list
+/// of folders: the archive (all mail, with Gmail) and what was sent. Never
+/// "All Mail" elsewhere, which can hold spam and deleted mail too.
+fn other_boxes(list: &[Reply]) -> Vec<String> {
+    let mut found: [Option<String>; 2] = [None, None];
+    for r in list {
+        let Some((flags, rest)) = r.text.strip_prefix("* LIST (").and_then(|t| t.split_once(") ")) else { continue };
+        // The mark between folder names ("/", or NIL), then the name as the server wants it back.
+        let Some((_, name)) = rest.split_once(' ') else { continue };
+        let flags = flags.to_lowercase();
+        if name.is_empty() || name.ends_with('}') || flags.contains("\\noselect") {
+            continue;
+        }
+        let plain = name.trim_matches('"').to_lowercase();
+        let kind = if flags.contains("\\archive") || plain == "archive" || flags.contains("\\all") && plain.starts_with("[g") { 0 } else if flags.contains("\\sent") || plain == "sent" { 1 } else { continue };
+        found[kind].get_or_insert(name.to_string());
+    }
+    found.into_iter().flatten().collect()
 }
 
 // ---------------------------------------------------------------- reading a message (MIME)
@@ -672,6 +716,7 @@ pub fn parse_mail(raw: &[u8]) -> Mail {
     Mail {
         uid: 0,
         from: h("from"),
+        to: h("to"),
         reply_to: h("reply-to"),
         subject: h("subject"),
         date: h("date"),
@@ -1775,6 +1820,45 @@ mod tests {
         assert_eq!(String::from_utf8(base64_decode(body.as_bytes())).unwrap(), "See you at the caf\u{e9}");
         assert_eq!(who("Mum <someone.else@example.com>"), "Mum (someone.else@example.com)");
         assert_eq!(who("ana@example.com"), "ana@example.com");
+    }
+
+    #[test]
+    fn put_away_and_sent_mail_is_found_too() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut w = s;
+            let (mut folder, mut opened) = (String::new(), Vec::new());
+            w.write_all(b"* OK hello\r\n").unwrap();
+            loop {
+                let mut c = String::new();
+                r.read_line(&mut c).unwrap();
+                let (tag, c) = c.trim_end().split_once(' ').unwrap();
+                let mut out = String::new();
+                if let Some(f) = c.strip_prefix("EXAMINE ") {
+                    folder = f.to_string();
+                    opened.push(folder.clone());
+                } else if c.starts_with("LIST") {
+                    out = "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n* LIST (\\HasNoChildren \\All) \"/\" \"All Mail\"\r\n* LIST (\\HasNoChildren \\Archive) \"/\" \"Archive\"\r\n* LIST (\\Sent) \"/\" \"Sent Items\"\r\n".into();
+                } else if c.starts_with("UID SEARCH") {
+                    out = "* SEARCH 4\r\n".into();
+                } else if c.starts_with("UID FETCH") {
+                    // The archive holds the same message as the inbox.
+                    let raw = format!("From: a@example.com\r\nTo: b@example.com\r\nSubject: {}\r\nMessage-ID: <{}>\r\n\r\nHi\r\n", folder.trim_matches('"'), if folder.contains("Sent") { "two" } else { "one" });
+                    out = format!("* 1 FETCH (UID 4 FLAGS () BODY[]<0> {{{}}}\r\n{raw})\r\n", raw.len());
+                }
+                w.write_all(format!("{out}{tag} OK\r\n").as_bytes()).unwrap();
+                if c.starts_with("LOGOUT") {
+                    return opened;
+                }
+            }
+        });
+        let acc = Account { address: "me@example.com".into(), password: "p".into(), imap: format!("127.0.0.1:{port}"), ..Default::default() };
+        let got = search_mail(&acc, "hi", 30).unwrap();
+        assert_eq!(server.join().unwrap(), ["INBOX", "\"Archive\"", "\"Sent Items\""]);
+        assert_eq!(got.iter().map(|m| (m.subject.as_str(), m.to.as_str())).collect::<Vec<_>>(), [("INBOX", "b@example.com"), ("Sent Items", "b@example.com")]);
     }
 
     #[test]

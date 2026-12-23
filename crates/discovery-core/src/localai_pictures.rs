@@ -120,6 +120,80 @@ fn picture_size(p: &Path) -> Option<(u32, u32)> {
     crate::localai_doc::picture_size(&head)
 }
 
+/// Most pixels a model is given to look at. A phone's photo has 12 million
+/// or more: that takes a model many times longer to take in, can fill its
+/// memory by itself, and is more than Claude accepts, for nothing it could
+/// tell apart.
+const LOOK_PIXELS: f64 = 1_600_000.0;
+
+/// A picture as a model gets it: no bigger than it can use, and the right
+/// way up (phones save a photo as the sensor saw it, with a note on how it
+/// was held that models don't read). One that is fine stays as it is, and so
+/// does one that can't be read here.
+pub(crate) fn to_look_at(b: Vec<u8>) -> Vec<u8> {
+    let kind = if b.starts_with(b"\x89PNG") { image::ImageFormat::Png } else if b.starts_with(&[0xff, 0xd8]) { image::ImageFormat::Jpeg } else { return b };
+    let Some((w, h)) = crate::localai_doc::picture_size(&b) else { return b };
+    let turn = if kind == image::ImageFormat::Jpeg { held(&b) } else { 1 };
+    let pixels = w as f64 * h as f64;
+    // Past this it would take more memory to open than it is worth.
+    if turn == 1 && pixels <= LOOK_PIXELS && b.len() < 3 << 20 || pixels > 120_000_000.0 {
+        return b;
+    }
+    let Ok(mut img) = image::load_from_memory_with_format(&b, kind) else { return b };
+    if pixels > LOOK_PIXELS {
+        let by = (LOOK_PIXELS / pixels).sqrt();
+        img = img.resize((w as f64 * by).ceil() as u32, (h as f64 * by).ceil() as u32, image::imageops::FilterType::Triangle);
+    }
+    let img = match turn {
+        2 => img.fliph(),
+        3 => img.rotate180(),
+        4 => img.flipv(),
+        5 => img.rotate90().fliph(),
+        6 => img.rotate90(),
+        7 => img.rotate270().fliph(),
+        8 => img.rotate270(),
+        _ => img,
+    };
+    // See-through parts are white, as on a page.
+    let mut rgba = img.to_rgba8();
+    for p in rgba.pixels_mut().filter(|p| p.0[3] < 255) {
+        let a = p.0[3] as u32;
+        for c in &mut p.0[..3] {
+            *c = ((*c as u32 * a + 255 * (255 - a)) / 255) as u8;
+        }
+        p.0[3] = 255;
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    match image::DynamicImage::ImageRgba8(rgba).to_rgb8().write_to(&mut out, image::ImageOutputFormat::Jpeg(90)) {
+        Ok(()) => out.into_inner(),
+        Err(_) => b,
+    }
+}
+
+/// How a photo was held, 1 (upright) to 8, from its Exif note.
+fn held(b: &[u8]) -> u16 {
+    fn find(b: &[u8]) -> Option<u16> {
+        let mut i = 2;
+        while b.get(i) == Some(&0xff) {
+            let (kind, len) = (*b.get(i + 1)?, u16::from_be_bytes([*b.get(i + 2)?, *b.get(i + 3)?]) as usize);
+            if kind == 0xda {
+                return None;
+            }
+            if kind == 0xe1 && b.get(i + 4..i + 10) == Some(b"Exif\0\0".as_slice()) {
+                let t = b.get(i + 10..i + 2 + len)?;
+                let little = t.starts_with(b"II");
+                let two = |at: usize| Some(if little { u16::from_le_bytes([*t.get(at)?, *t.get(at + 1)?]) } else { u16::from_be_bytes([*t.get(at)?, *t.get(at + 1)?]) });
+                let four = |at: usize| Some(if little { two(at)? as usize | (two(at + 2)? as usize) << 16 } else { (two(at)? as usize) << 16 | two(at + 2)? as usize });
+                let list = four(4)?;
+                return (0..two(list)? as usize).map(|n| list + 2 + n * 12).find(|e| two(*e) == Some(0x0112)).and_then(|e| two(e + 8));
+            }
+            i += 2 + len;
+        }
+        None
+    }
+    find(b).filter(|t| (1..=8).contains(t)).unwrap_or(1)
+}
+
 /// How far along, from stable-diffusion.cpp's progress bar ("| 2/4 - 1.2s/it").
 /// Its bars for loading weights count bytes (MB/s), not steps, and are left out.
 pub fn step_of(line: &str) -> Option<(u32, u32)> {
@@ -224,6 +298,45 @@ pub fn make(home: &Path, chat: &localai::Chat, prompt: &str, change_last: bool, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photos_are_made_smaller_and_turned_upright_for_a_model() {
+        let jpeg = |w: u32, h: u32| {
+            // Red at the top left, blue elsewhere.
+            let img = image::RgbImage::from_fn(w, h, |x, y| if x < w / 4 && y < h / 4 { image::Rgb([230, 20, 20]) } else { image::Rgb([20, 20, 230]) });
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgb8(img).write_to(&mut out, image::ImageOutputFormat::Jpeg(90)).unwrap();
+            out.into_inner()
+        };
+        // Fine as it is, or not a picture at all: untouched.
+        let small = jpeg(800, 600);
+        assert!(to_look_at(small.clone()) == small && to_look_at(b"foo".to_vec()) == b"foo" && to_look_at(vec![0xff, 0xd8, 0xff]) == [0xff, 0xd8, 0xff]);
+        let back = image::load_from_memory(&to_look_at(jpeg(4000, 3000))).unwrap();
+        assert!(back.width() as f64 * back.height() as f64 <= LOOK_PIXELS * 1.01 && back.width() > 1400, "{} x {}", back.width(), back.height());
+        // Held on its side (6: turn it a quarter to the right), both byte orders.
+        for little in [true, false] {
+            let n = |v: u16| if little { v.to_le_bytes() } else { v.to_be_bytes() };
+            let n4 = |v: u32| if little { v.to_le_bytes() } else { v.to_be_bytes() };
+            let mut note = b"Exif\0\0".to_vec();
+            note.extend(if little { b"II" } else { b"MM" });
+            note.extend(n(42));
+            note.extend(n4(8));
+            note.extend(n(1));
+            note.extend(n(0x0112));
+            note.extend(n(3));
+            note.extend(n4(1));
+            note.extend(n(6));
+            note.extend([0; 6]);
+            let mut b = vec![0xff, 0xd8, 0xff, 0xe1];
+            b.extend((note.len() as u16 + 2).to_be_bytes());
+            b.extend(note);
+            b.extend(&small[2..]);
+            assert_eq!(held(&b), 6);
+            let up = image::load_from_memory(&to_look_at(b)).unwrap().to_rgb8();
+            assert_eq!((up.width(), up.height()), (600, 800));
+            assert!(up.get_pixel(590, 10).0[0] > 150 && up.get_pixel(10, 10).0[0] < 90, "the red corner is now at the top right");
+        }
+    }
 
     #[test]
     fn progress_is_read_from_the_bar() {

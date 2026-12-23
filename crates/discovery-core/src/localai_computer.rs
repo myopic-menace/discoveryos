@@ -701,7 +701,14 @@ pub fn smaller(png: &[u8]) -> Vec<u8> {
 
 impl Eyes for LocalEyes {
     fn decide(&mut self, prompt: &str, png: &[u8], stop: &AtomicBool) -> Result<String, String> {
-        let body = json!({ "model": self.model, "messages": [{ "role": "user", "content": prompt, "images": [localai::base64_pub(&smaller(png))] }], "stream": true, "think": false, "format": "json", "options": { "temperature": 0.1, "num_ctx": 16384 } });
+        // The rules and the job stay the same from step to step, so they go
+        // first: the model then keeps what it read of them.
+        let i = prompt.find("Steps so far").unwrap_or(0);
+        let mut messages = vec![json!({ "role": "user", "content": &prompt[i..], "images": [localai::base64_pub(&smaller(png))] })];
+        if i > 0 {
+            messages.insert(0, json!({ "role": "system", "content": &prompt[..i] }));
+        }
+        let body = json!({ "model": self.model, "messages": messages, "stream": true, "think": false, "format": "json", "options": { "temperature": 0.1, "num_ctx": 16384 } });
         let mut out = String::new();
         localai::stream_lines(&format!("{}/api/chat", localai::OLLAMA), &[], &body, stop, &mut |l| {
             if let Ok(v) = serde_json::from_str::<Value>(l) {
@@ -848,6 +855,22 @@ fn same_step(ok: &Step, now: &Step) -> bool {
     ok.action == now.action && ok.text == now.text && ok.keys == now.keys && place
 }
 
+/// Said with a step after which the screen looked the same, so the model
+/// tries something else instead of the same click again.
+const NO_CHANGE: &str = " (the screen didn't change after this: try another way)";
+
+/// The screen in small and grey, for telling whether it changed. The top
+/// strip is left out, because the clock there changes by itself.
+fn glance(png: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
+    let g = img.thumbnail_exact(480, 270).to_luma8();
+    Some(g.as_raw()[480 * 12..].to_vec())
+}
+
+fn same_screen(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.abs_diff(*y) <= 6)
+}
+
 /// Settings for a run.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Rules {
@@ -861,6 +884,9 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         s.started = crate::util::now_unix();
     }
     let mut approved = approved;
+    // The screen before the last step, and that step.
+    let mut before: Option<(Vec<u8>, Step)> = None;
+    let mut idle = 0;
     loop {
         if stopped(stop) {
             let _ = fs::remove_file(stop_file());
@@ -888,6 +914,20 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             Ok(x) => x,
             Err(e) => return End::Failed(e),
         };
+        let seen = glance(&shot.png);
+        if let (Some((old, last)), Some(new)) = (&before, &seen) {
+            if last.action != "wait" && same_screen(old, new) {
+                idle += 1;
+                if idle >= 4 {
+                    return End::Failed("It tried several things, but nothing changed on the screen, so it stopped there.".into());
+                }
+                if let Some(d) = s.done.last_mut() {
+                    d.push_str(NO_CHANGE);
+                }
+            } else {
+                idle = 0;
+            }
+        }
         let answer = match eyes.decide(&prompt(&with_said(s), &s.done, approved.as_ref(), rules.every_step), &shot.png, stop) {
             Ok(a) => a,
             Err(_) if stopped(stop) => return End::Stopped,
@@ -937,6 +977,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             return End::Failed(e);
         }
         s.done.push(w);
+        before = seen.map(|g| (g, step));
         s.steps += 1;
         s.waiting = None;
         // Give the app a moment to answer before looking again.
@@ -1200,7 +1241,7 @@ pub fn answer(home: &Path, chat: &str, go_ahead: bool, stop: &AtomicBool, status
     s.paused = false;
     s.started = crate::util::now_unix();
     let (v, w) = go(home, chat, &mut s, approved, stop, status);
-    let steps = v["steps"].as_array().or(v["steps_so_far"].as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| format!("\n- \u{2713} {x}")).collect::<String>()).unwrap_or_default();
+    let steps = v["steps"].as_array().or(v["steps_so_far"].as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| format!("\n- \u{2713} {}", x.trim_end_matches(NO_CHANGE))).collect::<String>()).unwrap_or_default();
     if v.get("waiting_for_ok").is_some() {
         format!("{}{steps}", w)
     } else if v.get("stopped").is_some() {
@@ -1314,6 +1355,33 @@ mod tests {
         eyes.0 = vec!["{\"action\":\"click\",\"x\":1,\"y\":1,\"target\":\"File\",\"undoable\":true}"];
         assert_eq!(run(&mut Session { task: "x".into(), ..Default::default() }, Rules::default(), None, &mut desk, &mut eyes, &stop, &mut |_| {}), End::Stopped);
         assert_eq!(desk.did.len(), n);
+    }
+
+    #[test]
+    fn a_step_that_changes_nothing_is_noticed() {
+        // A screen whose picture never changes, but for the clock.
+        struct Still(u8);
+        impl Desk for Still {
+            fn look(&mut self) -> Result<Shot, String> {
+                self.0 += 40;
+                let img = image::RgbImage::from_fn(960, 540, |_, y| if y < 20 { image::Rgb([self.0; 3]) } else { image::Rgb([90, 90, 90]) });
+                let mut png = std::io::Cursor::new(Vec::new());
+                image::DynamicImage::ImageRgb8(img).write_to(&mut png, image::ImageOutputFormat::Png).unwrap();
+                Ok(Shot { png: png.into_inner(), w: 960, h: 540 })
+            }
+            fn act(&mut self, _: &Step, _: i32, _: i32) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let click = "{\"action\":\"click\",\"x\":1,\"y\":1,\"target\":\"the File menu\",\"undoable\":true}";
+        let mut eyes = Script(vec![click; 9], vec![]);
+        let mut s = Session { task: "x".into(), ..Default::default() };
+        let e = run(&mut s, Rules::default(), None, &mut Still(0), &mut eyes, &AtomicBool::new(false), &mut |_| {});
+        assert!(matches!(&e, End::Failed(w) if w.contains("nothing changed")), "{e:?}");
+        assert_eq!(s.steps, 4);
+        assert!(eyes.1[1].contains("didn't change after this") && !eyes.1[0].contains("didn't change after this"));
+        // Something small that did change counts.
+        assert!(!same_screen(&[90; 50], &{ let mut b = [90; 50]; b[7] = 60; b }));
     }
 
     #[test]
