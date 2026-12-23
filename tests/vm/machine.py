@@ -89,7 +89,7 @@ class Machine:
              "-cpu", "host" if self.kvm else "max", "-smp", "4", "-m", str(self.memory),
              "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
              "-drive", f"if=pflash,format=raw,file={self.vars}",
-             "-drive", f"if=none,id=d0,file={self.disk},cache=writeback,discard=unmap", "-device", "nvme,drive=d0,serial=vmtest,bootindex=2",
+             "-drive", f"if=none,id=d0,file={self.disk},cache=writeback,discard=unmap", "-device", "pcie-root-port,id=slot,chassis=1,slot=1",
              "-vga", "virtio", "-display", "none", "-device", "virtio-rng-pci",
              "-chardev", f"socket,id=s1,path={self.dir}/serial,server=on,wait=off",
              "-serial", f"file:{self.dir}/console.log", "-serial", "chardev:s1",
@@ -98,8 +98,14 @@ class Machine:
         for f in sorted(os.listdir(self.dir)):
             if f.endswith(".smbios"):
                 a += ["-smbios", f"type=11,path={self.dir}/{f}"]
+        # No start order from outside (bootindex): the firmware would then drop
+        # entries of its own, "DiscoveryOS" among them. To start from the USB
+        # stick, the drive is plugged in once the stick's system runs.
+        self.disk_in = not iso
         if iso:
-            a += ["-drive", f"if=none,id=cd,media=cdrom,readonly=on,file={iso}", "-device", "ide-cd,drive=cd,bootindex=1"]
+            a += ["-drive", f"if=none,id=cd,media=cdrom,readonly=on,file={iso}", "-device", "ide-cd,drive=cd"]
+        else:
+            a += ["-device", "nvme,id=nv,drive=d0,serial=vmtest,bus=slot"]
         self.err = open(os.path.join(self.dir, "qemu.log"), "ab")
         self.proc = subprocess.Popen(a + list(extra), stderr=self.err, stdout=self.err)
         self.serial = self._connect("serial")
@@ -109,6 +115,12 @@ class Machine:
         self.qmp_file.readline()
         self.qmp("qmp_capabilities")
         self.boot_id = None
+
+    def plug_in_disk(self):
+        if not self.disk_in:
+            self.qmp("device_add", driver="nvme", id="nv", drive="d0", serial="vmtest", bus="slot")
+            self.disk_in = True
+            self.ok("for n in $(seq 60); do [ -b /dev/nvme0n1 ] && break; sleep 0.5; done; udevadm settle; [ -b /dev/nvme0n1 ]")
 
     def _connect(self, name):
         for _ in range(100):

@@ -40,6 +40,7 @@ class Run:
         shutil.rmtree(self.dir, ignore_errors=True)
         self.m = Machine(self.dir, disk_gb=a.disk_gb)
         self.t0 = time.time()
+        self.wrong = []
 
     def say(self, text):
         print(f"[{int(time.time() - self.t0):5d}s] {text}", flush=True)
@@ -50,11 +51,18 @@ class Run:
             raise Trouble(what)
         self.say("ok: " + what)
 
+    def expect(self, good, what):
+        """Like check, but the rest still runs; the scenario fails at its end."""
+        self.say(("ok: " if good else "WRONG: ") + what)
+        if not good:
+            self.wrong.append(what)
+
     # -------------------------------------------------------------- steps
 
     def live(self, network=True):
         self.m.start(iso=self.a.iso, network=network)
         self.m.up(wait=180)
+        self.m.plug_in_disk()
         self.say("the USB stick's system answers")
         if self.a.installer:
             self.m.ok(f"{CURL} -o /run/discovery-installer {WEB}/discovery-installer && chmod 755 /run/discovery-installer")
@@ -72,11 +80,13 @@ class Run:
         code, _ = self.m.run(self.install_cmd(**changes), wait=900)
         out = self.m.run("tail -n 3 /run/install.out; tail -n 40 /var/log/discovery-install.log")[1]
         self.check(code == 0 and '"done"' in out, f"installed in {int(time.time() - t)} s" + ("" if code == 0 else "\n" + out))
+        print(self.m.run("efibootmgr; grep -i -A3 'bootctl' /var/log/discovery-install.log")[1])
         self.m.shot("installer-desktop")
         self.m.off()
 
     def boot(self, password=PW, network=True, settle=True):
         """Start the installed system and wait for the sign-in screen."""
+        self.network = network
         self.m.start(network=network)
         self.booted(password, settle)
 
@@ -103,8 +113,9 @@ class Run:
 
     def files_ok(self, note):
         """What the person had is still there."""
-        out = self.m.run("cat /home/test/Documents/letter.txt; cat /etc/NetworkManager/system-connections/Home.nmconnection; stat -c '%U %a' /home/test/Documents/letter.txt; hostname; findmnt -no OPTIONS /home")[1]
-        self.check("Dear Ann" in out and "psk=secret" in out and "test " in out and "vmtest" in out, f"files, Wi-Fi and name are still there {note}\n" * 1 if "Dear Ann" in out else f"files are gone {note}: {out}")
+        out = self.m.run("cat /home/test/Documents/letter.txt; cat /etc/NetworkManager/system-connections/Home.nmconnection; stat -c '%U %a' /home/test/Documents/letter.txt; cat /etc/hostname")[1]
+        good = "Dear Ann" in out and "psk=secret" in out and "test 644" in out and "vmtest" in out
+        self.check(good, f"files, Wi-Fi and name are still there {note}" + ("" if good else "\n" + out))
 
     def make_files(self):
         self.m.ok("install -d -o test -g test /home/test/Documents && echo 'Dear Ann' > /home/test/Documents/letter.txt && chown test:test /home/test/Documents/letter.txt"
@@ -115,11 +126,16 @@ class Run:
         """Nothing failed to start and the health check has nothing to fix."""
         failed = self.m.run("systemctl --failed --plain --no-legend --no-pager")[1].strip()
         # A virtual computer has no real clock battery, fingerprint reader and so on: those are not units that fail.
-        self.check(not failed, f"nothing failed to start {note} {failed}")
-        doc = self.m.run("discovery doctor", wait=180)[1]
-        print(doc)
-        bad = [l for l in doc.splitlines() if re.match(r"\s*(\x1b\[\d+m)?FIX", l)]
-        self.check(not bad, f"the health check finds nothing to fix {note} {bad}")
+        self.expect(not failed, f"nothing failed to start {note} {failed}")
+        if self.network:
+            self.m.ok(f"[ -x /run/discovery-new ] || {{ {CURL} {WEB}/discovery -o /run/discovery-new && chmod 755 /run/discovery-new; }}", wait=120)
+        doc = self.m.run("$([ -x /run/discovery-new ] && echo /run/discovery-new || echo discovery) doctor", wait=180)[1]
+        bad = [i for i in doc.splitlines() if re.match(r"\s*(\x1b\[\d+m)?FIX", i)]
+        # Builds up to 5.140 took "not reported" for "no spare room left".
+        bad = [i for i in bad if self.network or "(0% left)" not in i]
+        self.expect(not bad, f"the health check finds nothing to fix {note} {bad}")
+        if bad:
+            print(doc, self.m.run("efibootmgr")[1])
 
     def fetch_upgrade(self):
         self.m.ok(f"mkdir -p /var/tmp/up && {CURL} {WEB}/overlay.tar -o /var/tmp/up/overlay.tar && {CURL} {WEB}/discovery -o /var/tmp/up/discovery && chmod 755 /var/tmp/up/discovery", wait=120)
@@ -185,6 +201,8 @@ def s_upgrade(r):
     r.check(r.m.run("cat /etc/discovery-test-late")[1].strip() == "waits", "a setting changed while it waited came along")
     r.check(r.m.run("cmp <(grep ^test: /etc/shadow) <(grep ^test: /run/discovery/top/@sys/%s/etc/shadow || true)" % new)[0] in (0, 1), "accounts readable")
     r.healthy("after the upgrade")
+    loops = r.m.run("journalctl -b --no-pager | grep -i 'ordering cycle'")[1].strip()
+    r.expect(not loops, f"no services wait for each other in a circle {loops}")
     r.check(any(new in e and "+" not in e for e in r.entries()), "the new version counts as good")
     r.m.ok("discovery back")
     r.restart()
@@ -379,6 +397,17 @@ def s_repair(r):
     r.boot()
     r.healthy("after an emptied startup partition was repaired")
     r.files_ok("after an emptied startup partition was repaired")
+    # And with no file system left on it at all.
+    r.m.ok("umount /efi; wipefs -af /dev/nvme0n1p1; dd if=/dev/zero of=/dev/nvme0n1p1 bs=1M count=8; sync")
+    r.m.off()
+    shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.fd", r.m.vars)
+    r.live()
+    print(r.m.ok(f"echo '{PW}' | {inst} --repair open {dev}", wait=60))
+    print(r.m.ok(f"{inst} --repair fix-boot", wait=300))
+    r.m.ok(f"{inst} --repair close")
+    r.m.off()
+    r.boot()
+    r.healthy("after a wiped startup partition was made again")
 
 
 def s_install_again(r):
@@ -396,7 +425,7 @@ def s_install_again(r):
     r.m.off()
     r.install(hostname="second")
     r.boot()
-    r.check(r.m.ok("hostname").strip() == "second", "installing over an old installation works")
+    r.check(r.m.ok("cat /etc/hostname").strip() == "second", "installing over an old installation works")
     r.healthy("after installing again")
 
 
@@ -408,8 +437,8 @@ def s_full_drive(r):
     old = r.version()
     r.fetch_upgrade()
     r.m.ok("discovery >/dev/null; sync")
-    # Room for the update to begin (it asks for 5 GB), gone while it works.
-    r.m.tell("sleep 4; fallocate -l 100G /home/test/filler 2>/dev/null; for s in 4096 1024 256 64 16 4 1; do i=0; while fallocate -l ${s}M /home/test/filler.$s.$i 2>/dev/null; do i=$((i+1)); done; done; dd if=/dev/zero bs=64k of=/home/test/filler.last 2>/dev/null; sync")
+    # Room for the update to begin (it asks for 5 GB), gone once its copy is there.
+    r.m.tell("while [ \"$(ls /run/discovery/top/@sys | wc -l)\" = 1 ]; do sleep 0.1; done; fallocate -l 100G /home/test/filler 2>/dev/null; for s in 4096 1024 256 64 16 4 1; do i=0; while fallocate -l ${s}M /home/test/filler.$s.$i 2>/dev/null; do i=$((i+1)); done; done; dd if=/dev/zero bs=64k of=/home/test/filler.last 2>/dev/null; sync")
     code, out = r.m.run("/var/tmp/up/discovery update --add /var/tmp/up/overlay.tar --files-only", wait=600)
     print(out[-1500:])
     r.say(f"the update with a drive filling up returned {code}; waiting: {r.state()['staged']}")
@@ -475,11 +504,13 @@ def main():
         r = Run(a, name)
         try:
             SCENARIOS[name](r)
+            if r.wrong:
+                raise Trouble("; ".join(r.wrong))
             r.say(f"{name}: all good")
         except Exception:
             bad += 1
             traceback.print_exc(file=sys.stdout)
-            print(f"[{int(time.time() - r.t0):5d}s] {name}: FAILED", flush=True)
+            print(f"[{int(time.time() - r.t0):5d}s] {name}: FAILED {r.wrong}", flush=True)
             try:
                 if r.m.proc:
                     r.m.shot("failed")

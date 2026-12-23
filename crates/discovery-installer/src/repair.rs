@@ -194,11 +194,13 @@ fn open(dev: &str) -> Result<Opened> {
         }
         // The startup partition named in that system's own settings.
         if let Some(esp) = esp_device(&target) {
-            let opts = if std::env::var_os("DISCOVERY_REPAIR_DEV").is_some() { "noatime" } else { "umask=0077" };
-            if util::run_ok(&["mount", "-o", opts, &esp, util::path_str(&l.esp)]).is_ok() {
-                let _ = fs::create_dir_all(target.join("efi"));
-                let _ = util::run(&["mount", "--bind", util::path_str(&l.esp), util::path_str(&target.join("efi"))]);
+            // After a power cut its file system may need the small repair
+            // that is otherwise done at startup, which this drive no longer
+            // reaches. Without it the partition can open read-only.
+            if !in_rehearsal() {
+                let _ = util::run(&["fsck.fat", "-a", &esp]);
             }
+            let _ = mount_esp(&l, &target, &esp);
         }
         Ok(Opened { builds: builds(&l), home: b.join("home").display().to_string(), target: target.display().to_string() })
     })();
@@ -206,6 +208,53 @@ fn open(dev: &str) -> Result<Opened> {
         close();
     }
     result
+}
+
+fn in_rehearsal() -> bool {
+    std::env::var_os("DISCOVERY_REPAIR_DEV").is_some()
+}
+
+/// Open the startup partition, also inside the system the terminal shows.
+fn mount_esp(l: &Layout, target: &Path, esp: &str) -> Result<()> {
+    let opts = if in_rehearsal() { "noatime" } else { "umask=0077" };
+    util::run_ok(&["mount", "-o", opts, esp, util::path_str(&l.esp)])?;
+    let _ = fs::create_dir_all(target.join("efi"));
+    let _ = util::run(&["mount", "--bind", util::path_str(&l.esp), util::path_str(&target.join("efi"))]);
+    Ok(())
+}
+
+/// DiscoveryOS's own startup partition on this drive, by its partition name,
+/// out of `lsblk -nrpo NAME,TYPE,PARTLABEL DISK`. Only when there is exactly one.
+fn own_esp_from(listing: &str) -> Option<String> {
+    let mut found = listing.lines().filter_map(|l| {
+        let mut f = l.split(' ');
+        let (name, typ, label) = (f.next()?, f.next()?, f.next()?);
+        (typ == "part" && label.replace("\\x20", " ") == layout::ESP_PARTLABEL).then(|| name.to_string())
+    });
+    let one = found.next()?;
+    found.next().is_none().then_some(one)
+}
+
+/// The startup partition is there but holds no file system any more (another
+/// system's installer emptied it, or it was damaged beyond reading): make it
+/// anew under the identity the installed system looks for. Only DiscoveryOS's
+/// own partition, on this drive, and only when nothing at all is on it.
+fn new_esp(l: &Layout, target: &Path) -> Result<()> {
+    let gone = "The startup partition of this installation was not found, so the startup menu cannot be rebuilt from here.";
+    let tab = fs::read_to_string(target.join("etc/fstab")).unwrap_or_default();
+    let id = esp_uuid_from(&tab).map(|u| u.replace('-', "")).filter(|u| u.len() == 8 && u.bytes().all(|b| b.is_ascii_hexdigit())).ok_or(gone)?;
+    let source = util::run_ok(&["findmnt", "-nvo", "SOURCE", util::path_str(&l.top)])?;
+    let above = util::run_ok(&["lsblk", "-nsrpo", "NAME,TYPE", source.trim()])?;
+    let disk = above.lines().filter_map(|x| x.split_once(' ')).find(|(_, t)| *t == "disk").map(|(n, _)| n.to_string()).ok_or(gone)?;
+    let dev = own_esp_from(&util::run_ok(&["lsblk", "-nrpo", "NAME,TYPE,PARTLABEL", &disk])?).ok_or(gone)?;
+    // 2 is blkid's answer for "nothing found here"; anything else is left alone.
+    let looked = util::run(&["blkid", "-p", "-s", "TYPE", "-o", "value", &dev])?;
+    if looked.code != 2 || !looked.out.trim().is_empty() {
+        bail!("{gone}");
+    }
+    util::log(&format!("repair: {dev} holds no file system; making the startup partition anew"));
+    util::run_ok(&["mkfs.fat", "-F", "32", "-i", &id, "-n", layout::ESP_LABEL, &dev]).ctx("the startup partition could not be made again")?;
+    mount_esp(l, target, &dev).ctx("the new startup partition could not be opened")
 }
 
 /// The startup partition's device, from the installed system's fstab.
@@ -256,13 +305,14 @@ fn start(id: &str) -> Result<Opened> {
 fn fix_boot() -> Result<String> {
     let l = layout_here();
     need_open(&l)?;
-    if !mounted(&l.esp) {
-        bail!("The startup partition of this installation was not found, so the startup menu cannot be rebuilt from here.");
-    }
     let target = base().join("target");
     let chroot = layout::chroot_program();
     let tgt = util::path_str(&target).to_string();
     let mut done: Vec<&str> = Vec::new();
+    if !mounted(&l.esp) {
+        new_esp(&l, &target)?;
+        done.push("The startup partition was empty and was made again.");
+    }
     // The boot loader itself, and its entry in the computer's firmware.
     let with_entry = util::run_ok(&[&chroot, &tgt, "bootctl", "--esp-path=/efi", "--efi-boot-option-description=DiscoveryOS", "install"]);
     if with_entry.is_err() {
@@ -292,8 +342,12 @@ fn fix_boot() -> Result<String> {
     // The startup image of the build that should start.
     let st = State::load(&l);
     if let Some(cur) = current_id(&l, &st) {
-        if !deploy::entries(&l).iter().any(|e| e.id == cur && !e.staged) {
-            let uki = target.join(UKI_IN_ROOT);
+        let uki = target.join(UKI_IN_ROOT);
+        let there = deploy::entries(&l).into_iter().find(|e| e.id == cur && !e.staged).map(|e| e.file);
+        // One that is there but is not what was built (cut short by a power
+        // cut, damaged on the drive) does not start either.
+        let whole = there.as_ref().is_some_and(|f| !uki.is_file() || util::same_bytes(&uki, f));
+        if !whole {
             if !uki.is_file() {
                 util::run_ok(&[&chroot, &tgt, "mkinitcpio", "-P"]).ctx("the startup image could not be rebuilt")?;
             }
@@ -301,12 +355,13 @@ fn fix_boot() -> Result<String> {
                 bail!("The startup image could not be rebuilt.");
             }
             fs::create_dir_all(l.entries_dir())?;
-            let dest = l.entries_dir().join(format!("{ENTRY_PREFIX}{cur}.efi"));
+            let was_there = there.is_some();
+            let dest = there.unwrap_or_else(|| l.entries_dir().join(format!("{ENTRY_PREFIX}{cur}.efi")));
             util::copy_flush_rename(&uki, &dest)?;
-            done.push("The startup image of the current build was missing and was rebuilt.");
+            done.push(if was_there { "The startup image of the current build was put back fresh." } else { "The startup image of the current build was missing and was rebuilt." });
             // With the owner's own Secure Boot keys, an unsigned image would not start.
             if target.join("var/lib/sbctl/keys/db/db.key").is_file() {
-                let inside = format!("/efi/EFI/Linux/{ENTRY_PREFIX}{cur}.efi");
+                let inside = format!("/efi/EFI/Linux/{}", dest.file_name().and_then(|n| n.to_str()).unwrap_or_default());
                 if util::run_ok(&[&chroot, &tgt, "sbctl", "sign", &inside]).is_ok() {
                     done.push("It was signed with this computer's Secure Boot keys.");
                 } else {
@@ -314,8 +369,46 @@ fn fix_boot() -> Result<String> {
                 }
             }
         }
+        // Earlier versions to go back to: each keeps its own startup image
+        // inside. Without one here the next clean-up would remove them.
+        let keys = target.join("var/lib/sbctl/keys/db/db.key").is_file();
+        let mut back = 0;
+        for id in earlier_without_image(&l, &st, &cur) {
+            let uki = l.version_root(&id).join(UKI_IN_ROOT);
+            let size = fs::metadata(&uki).map(|m| m.len()).unwrap_or(0);
+            // Room for the next update's image stays free.
+            if size < (8 << 20) && !in_rehearsal() || util::free_bytes(&l.esp).unwrap_or(0) < size * 5 / 2 {
+                continue;
+            }
+            let name = format!("{ENTRY_PREFIX}{id}.efi");
+            if util::copy_flush_rename(&uki, &l.entries_dir().join(&name)).is_err() {
+                continue;
+            }
+            if keys {
+                let _ = util::run_ok(&[&chroot, &tgt, "sbctl", "sign", &format!("/efi/EFI/Linux/{name}")]);
+            }
+            back += 1;
+        }
+        if back > 0 {
+            done.push("The earlier versions to go back to are in the startup menu again.");
+        }
     }
     Ok(done.join(" "))
+}
+
+/// Versions older than the current one that have started properly before (or
+/// are kept for good) but have no startup image, newest first. One that never
+/// started is left out: it may be an update that was cut short.
+fn earlier_without_image(l: &Layout, st: &State, cur: &str) -> Vec<String> {
+    let have: Vec<String> = deploy::entries(l).into_iter().map(|e| e.id).collect();
+    let mut v: Vec<String> = deploy::list_ids(l)
+        .into_iter()
+        .filter(|id| id.as_str() < cur && !have.contains(id) && !st.failed.contains(id) && st.staged.as_deref() != Some(id))
+        .filter(|id| st.proven.contains_key(id) || st.pin_of(id).is_some())
+        .filter(|id| l.version_root(id).join(UKI_IN_ROOT).is_file())
+        .collect();
+    v.reverse();
+    v
 }
 
 /// Unmount and lock again. Safe to call at any time.
@@ -415,6 +508,16 @@ mod tests {
           {"path":"/dev/nvme0n1p2","size":998000000000,"fstype":"crypto_LUKS","label":"discovery-locked","model":null,"type":"part","pkname":"nvme0n1"}]}"#;
         let f = found_from(json);
         assert_eq!(f, vec![Found { dev: "/dev/nvme0n1p2".into(), locked: true, drive: "1 TB, Samsung SSD 990 PRO 1TB".into() }]);
+    }
+
+    #[test]
+    fn only_our_own_startup_partition_is_made_again() {
+        let ours = "/dev/nvme0n1 disk \n/dev/nvme0n1p1 part Discovery\\x20boot\n/dev/nvme0n1p2 part DiscoveryOS\n/dev/mapper/discovery-repair crypt \n";
+        assert_eq!(own_esp_from(ours).as_deref(), Some("/dev/nvme0n1p1"));
+        let windows = "/dev/sda disk \n/dev/sda1 part EFI\\x20system\\x20partition\n/dev/sda2 part DiscoveryOS\n";
+        assert_eq!(own_esp_from(windows), None);
+        let two = "/dev/sda1 part Discovery\\x20boot\n/dev/sda5 part Discovery\\x20boot\n";
+        assert_eq!(own_esp_from(two), None);
     }
 
     #[test]
