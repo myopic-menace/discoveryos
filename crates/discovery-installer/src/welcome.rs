@@ -1542,7 +1542,12 @@ fn ai_shared_words(a: &discovery_core::ai::Settings) -> String {
 
 /// A row of a list: a bold line and a quieter one, and something on the right.
 fn list_row<'a>(title: impl Into<String>, about: impl Into<String>, right: Option<Element<'a, Msg>>) -> Element<'a, Msg> {
-    let mut r = Row::new().spacing(14).align_y(Alignment::Center).push(column![text(title.into()).font(BOLD).size(14.5), small(about)].spacing(3).width(Length::Fill));
+    let about: String = about.into();
+    let mut words = column![text(title.into()).font(BOLD).size(14.5)].spacing(3).width(Length::Fill);
+    if !about.is_empty() {
+        words = words.push(small(about));
+    }
+    let mut r = Row::new().spacing(14).align_y(Alignment::Center).push(words);
     if let Some(e) = right {
         r = r.push(e);
     }
@@ -2282,6 +2287,10 @@ impl Welcome {
             }
             Msg::UpdRestart => {
                 // A restart can be refused (something asked the computer to wait): say so.
+                // From a finished command's panel: what comes of it shows on Updates.
+                if self.job.take().is_some() {
+                    self.page = Page::Updates;
+                }
                 self.note = Some((Page::Updates, "Restarting\u{2026}".into(), true));
                 return Task::perform(async { util::run(&["systemctl", "reboot"]).map(|o| o.code == 0).unwrap_or(false) }, Msg::UpdRestarted);
             }

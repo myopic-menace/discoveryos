@@ -220,7 +220,6 @@ check "by asking for the rest, not for all of it again" '[ "$(grep -c "from the 
 echo "8. Inside Ground Control: everything after the password happens where only the administrator can reach"
 # A pretend administrator, where this computer allows one (a user namespace).
 if unshare -Ur true 2>/dev/null; then
-    kill "$srv2" 2>/dev/null || true
     mkdir -p "$T/state" "$T/run" "$T/log"
     admin() { # as Ground Control does: input stays open for as long as it runs
         : > "$T/ran.log"

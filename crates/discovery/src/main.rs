@@ -7324,3 +7324,20 @@ mod sleep_tests {
         assert!(sleep_words("seconds=3600\nused_uwh=0\n").unwrap().contains("0.0 Wh used"));
     }
 }
+
+#[cfg(test)]
+mod finger_tests {
+    use super::finger_words;
+
+    #[test]
+    fn the_reader_speaks_plainly() {
+        let mut n = 0;
+        let mut say = |l: &str| finger_words(l, &mut n);
+        assert_eq!(say("Using device /net/reactivated/Fprint/Device/0"), None);
+        assert!(say("Enrolling right-index-finger finger.").unwrap().contains("right index finger"));
+        assert!(say("Enroll result: enroll-stage-passed").unwrap().contains("touch 1."));
+        assert!(say("Enroll result: enroll-retry-scan").unwrap().contains("Try again"));
+        assert!(say("Enroll result: enroll-stage-passed").unwrap().contains("touch 2."));
+        assert_eq!(say("Enroll result: enroll-completed").unwrap(), "Your finger is recorded.");
+    }
+}

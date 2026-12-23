@@ -1,6 +1,20 @@
 {
-  "version": "5.140",
+  "version": "5.141",
   "history": [
+    {
+      "version": "5.141",
+      "date": "2026-12-23",
+      "changes": [
+        "No more terminal windows in Ground Control: going back a version, undoing, freeing space, backups, bringing a file back, fingerprint, PIN unlock and upgrades all run in the window itself, with their questions as buttons and lists",
+        "Upgrades to a new DiscoveryOS ask for your password once at the start, then show one progress ring from download to “Restart now”",
+        "An upgrade is now downloaded, checked and unpacked where no other program can reach it, and an older or unsigned file in Downloads is passed over",
+        "Secure Boot has its own row in Ground Control › Settings that says how far it is and takes you through the rest",
+        "Double-clicking a program made for Windows, a Mac or another Linux says what it is and gets the same app for this computer when there is one",
+        "The password prompt says in plain words what it is for, and notices and the health check point to a button instead of a command to type",
+        "Websites see a temporary internet address that changes daily on newer (IPv6) networks, and rarely used network drivers no longer load by themselves",
+        "Smaller fixes: Back up your files says when something could not be saved, and Get it for a System76 keyboard works again"
+      ]
+    },
     {
       "version": "5.140",
       "date": "2026-12-23",
