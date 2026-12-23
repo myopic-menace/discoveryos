@@ -34,7 +34,7 @@ jobs:
         env: { ONLY: '${{ inputs.scenarios }}' }
         run: |
           set -euo pipefail
-          all="install install-offline upgrade full-update full-drive bad-desktop bad-greeter bad-systemd bad-fstab power-cuts recovery secure-boot windows repair install-again"
+          all="install install-offline upgrade full-update full-drive bad-desktop bad-greeter bad-systemd bad-fstab power-cuts recovery secure-boot windows repair install-again released-5.92 released-5.121"
           # A push can name the ones it is about in tests/vm/only.
           only="${ONLY:-$(cat tests/vm/only 2>/dev/null || true)}"
           list="$(printf '%s' "${only:-$all}" | jq -Rsc '[splits("\\s+")] | map(select(. != ""))')"
@@ -70,13 +70,18 @@ jobs:
           # Ubuntu only lets swtpm (the security chip) write in a few places.
           sudo apparmor_parser -R /etc/apparmor.d/usr.bin.swtpm 2>/dev/null || true
           sudo mkdir -p /mnt/vm && sudo chown "$USER" /mnt/vm; df -h /mnt /
-          gh release download --pattern '*.iso' --pattern SHA256SUMS -D /mnt/vm
+          # released-5.111 starts from that release instead.
+          name='${{ matrix.scenario }}'; tag=; [ "${name#released-}" = "$name" ] || tag="v${name#released-}"
+          # The connection breaks off now and then.
+          for n in 1 2 3; do gh release download $tag --clobber --pattern '*.iso' --pattern SHA256SUMS -D /mnt/vm && break; [ $n -lt 3 ]; sleep 20; done
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > /mnt/vm/latest.json
           (cd /mnt/vm && sha256sum --ignore-missing -c SHA256SUMS && mv ./*.iso discovery.iso)
       - name: ${{ matrix.scenario }}
         run: |
           set -euo pipefail
+          name='${{ matrix.scenario }}'
           python3 tests/vm/run.py --iso /mnt/vm/discovery.iso --upgrade build/discovery-upgrade-build*.tar.gz \
-              --installer build/discovery-installer --work /mnt/vm/work '${{ matrix.scenario }}'
+              --installer build/discovery-installer --latest /mnt/vm/latest.json --work /mnt/vm/work "${name%%-5.*}"
       - name: Pictures
         if: always()
         run: |

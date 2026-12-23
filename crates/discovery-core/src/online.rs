@@ -37,6 +37,11 @@ impl Latest {
     pub fn size_mb(&self) -> u64 {
         (self.upgrade_size + 999_999) / 1_000_000
     }
+
+    /// "about 56 MB" between `before` and `after`, or nothing when GitHub did not say.
+    pub fn size_note(&self, before: &str, after: &str) -> String {
+        if self.upgrade_size == 0 { String::new() } else { format!("{before}about {} MB{after}", self.size_mb()) }
+    }
 }
 
 fn api_url() -> String {
@@ -68,6 +73,50 @@ pub fn parse_latest(json: &str) -> Result<Latest> {
     })
 }
 
+/// GitHub's page of the newest release, which sends on to that release's own.
+fn page_url() -> Option<String> {
+    match (std::env::var("DISCOVERY_RELEASES_PAGE"), std::env::var("DISCOVERY_RELEASES_URL")) {
+        (Ok(page), _) => Some(page),
+        // Rehearsals that name their own answers don't ask the real GitHub.
+        (_, Ok(_)) => None,
+        _ => Some(format!("https://github.com/{REPO}/releases/latest")),
+    }
+}
+
+/// The release behind the address of its page (".../releases/tag/v5.146").
+fn from_page(page: &str) -> Option<Latest> {
+    let (base, tag) = page.trim().split_once("/tag/")?;
+    let version = tag.strip_prefix('v')?.to_string();
+    if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let file = |name: &str| format!("{base}/download/{tag}/{name}");
+    let upgrade_name = format!("discovery-upgrade-build{version}.tar.gz");
+    Some(Latest {
+        page: page.trim().to_string(),
+        upgrade_url: file(&upgrade_name),
+        upgrade_size: 0,
+        sums_url: file("SHA256SUMS"),
+        sig_url: file("SHA256SUMS.minisig"),
+        upgrade_name,
+        version,
+    })
+}
+
+/// The newest release by way of GitHub's website. Its service for programs
+/// answers only 60 questions an hour from one address, and everyone behind
+/// the same VPN or shared connection counts as one (5.146).
+fn latest_from_page() -> Option<Latest> {
+    let ask = |args: &[&str]| {
+        let all = [&["curl", "-sS", "-o", "/dev/null", "--max-time", "20", "--retry", "2"], args].concat();
+        util::run(&all).ok().filter(|o| o.code == 0).map(|o| o.out)
+    };
+    let mut l = from_page(&ask(&["-w", "%{redirect_url}", &page_url()?])?)?;
+    let size = ask(&["-IfL", "-w", "%header{content-length}", &l.upgrade_url]);
+    l.upgrade_size = size.and_then(|o| o.trim().parse().ok()).unwrap_or(0);
+    Some(l)
+}
+
 /// Ask GitHub for the newest published release.
 pub fn latest() -> Result<Latest> {
     let o = util::run(&["curl", "-fsSL", "--max-time", "20", "--retry", "2", "-H", "Accept: application/vnd.github+json", &api_url()])
@@ -75,6 +124,13 @@ pub fn latest() -> Result<Latest> {
     if o.code != 0 {
         if o.err.contains("404") {
             crate::bail!("GitHub has no DiscoveryOS release yet");
+        }
+        if let Some(l) = latest_from_page() {
+            return Ok(l);
+        }
+        // 22: GitHub answered, but not with the release.
+        if o.code == 22 {
+            crate::bail!("GitHub is not answering questions about new builds right now. Try again in an hour");
         }
         crate::bail!("GitHub could not be reached (no internet connection?)");
     }
@@ -210,7 +266,7 @@ pub fn download_checked(l: &Latest, work: &Path) -> Result<std::path::PathBuf> {
         fetch_watched(&l.upgrade_url, &file, l.upgrade_size)?;
         crate::progress::step("Checking the signature and checksum");
     } else {
-        println!("Downloading DiscoveryOS {} from GitHub (about {} MB)\u{2026}", l.version, l.size_mb());
+        println!("Downloading DiscoveryOS {} from GitHub{}\u{2026}", l.version, l.size_note(" (", ")"));
         fetch(&l.upgrade_url, &file, true)?;
     }
     let got = util::run_ok(&["sha256sum", util::path_str(&file)])?;
@@ -354,6 +410,19 @@ mod tests {
     const PUB: &str = "untrusted comment: test key\nRWQBAgMEBQYHCAOhB7/zzhC+HXDdGOdLwJln5NYwm6UNXx3chmQSVTG4\n";
     const SUMS: &str = "abc123  discovery-upgrade-build5.37.tar.gz\n";
     const SIG: &str = "untrusted comment: signature\nRUQBAgMEBQYHCHCeLiuBbACdwu1wK3xVYIxruK4IFh4jiT2Af22owKTpSsgyMvJZE0iBppeG9UXiO1gqlKu88DSrDQ2OUqXWmQo=\ntrusted comment: DiscoveryOS 5.37\nwE03ieFpC1XnwHXLQT/Gw6ws2ZDFMbsiGMyjmnd5NHS+eobbrJvO8JoFiMcpPo69OpJT4gmZY/MLYe61ujncAw==\n";
+
+    #[test]
+    fn the_release_page_is_enough() {
+        let l = from_page("https://github.com/myopic-menace/discoveryos/releases/tag/v5.146\n").unwrap();
+        assert_eq!(l.version, "5.146");
+        assert_eq!(l.upgrade_url, "https://github.com/myopic-menace/discoveryos/releases/download/v5.146/discovery-upgrade-build5.146.tar.gz");
+        assert_eq!(l.sig_url, "https://github.com/myopic-menace/discoveryos/releases/download/v5.146/SHA256SUMS.minisig");
+        assert_eq!(l.size_note(" (", ")"), "", "no \"about 0 MB\"");
+        // No release yet: GitHub sends on to the list.
+        assert!(from_page("https://github.com/myopic-menace/discoveryos/releases").is_none());
+        assert!(from_page("https://github.com/x/releases/tag/v5.1;rm").is_none());
+        assert!(from_page("").is_none());
+    }
 
     #[test]
     fn good_signature_passes() {
