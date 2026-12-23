@@ -38,7 +38,7 @@ class Run:
         self.name = name
         self.dir = os.path.join(a.work, name)
         shutil.rmtree(self.dir, ignore_errors=True)
-        self.m = Machine(self.dir, disk_gb=a.disk_gb)
+        self.m = Machine(self.dir, disk_gb=a.disk_gb, secure=name == "secure-boot")
         self.t0 = time.time()
         self.wrong = []
 
@@ -60,7 +60,7 @@ class Run:
     # -------------------------------------------------------------- steps
 
     def live(self, network=True):
-        self.m.start(iso=self.a.iso, network=network)
+        self.m.start(iso=self.a.iso, network=network or bool(self.a.installer))
         self.m.up(wait=180)
         self.m.plug_in_disk()
         self.say("the USB stick's system answers")
@@ -69,6 +69,10 @@ class Run:
             self.installer = "/run/discovery-installer"
         else:
             self.installer = "/usr/bin/discovery-installer"
+        if not network and self.a.installer:
+            # It was only there to bring this build's installer.
+            self.m.qmp("set_link", name="net0", up=False)
+            time.sleep(3)
 
     def install_cmd(self, **changes):
         conf = json.dumps({**CONFIG, **changes})
@@ -81,6 +85,8 @@ class Run:
         out = self.m.run("tail -n 3 /run/install.out; tail -n 40 /var/log/discovery-install.log")[1]
         self.check(code == 0 and '"done"' in out, f"installed in {int(time.time() - t)} s" + ("" if code == 0 else "\n" + out))
         print(self.m.run("efibootmgr; grep -i -A3 'bootctl' /var/log/discovery-install.log")[1])
+        if self.a.installer:
+            self.expect("DiscoveryOS" in self.m.run("efibootmgr")[1], "the computer's own startup menu lists DiscoveryOS")
         self.m.shot("installer-desktop")
         self.m.off()
 
@@ -173,9 +179,6 @@ def s_install(r):
 
 def s_install_offline(r):
     """No internet at all, no drive lock, a swap file."""
-    if r.a.installer:
-        r.say("the installer of this build cannot be brought in without a network; the ISO's own is used")
-        r.a.installer = None
     r.install(network=False, encrypt=False, swap="file")
     r.boot(password=None, network=False)
     r.m.shot("sign-in")
@@ -469,7 +472,70 @@ def s_full_drive(r):
     r.check(r.version() == s, "updates work again after making room")
 
 
+def s_recovery(r):
+    """"DiscoveryOS: Recovery" in the startup menu: its menu comes up and goes back a version."""
+    r.install()
+    r.boot()
+    r.make_files()
+    old = r.version()
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, "the new version runs")
+    r.m.tell("discovery recovery --restart --yes")
+    r.m.up(password=PW)
+    time.sleep(12)
+    r.m.shot("recovery-menu")
+    r.check(r.m.run("systemctl is-active discovery-recovery.service")[1].strip() == "active", "the recovery menu is up")
+    r.check(r.m.run("systemctl is-active display-manager")[0] != 0, "in place of the sign-in screen")
+    r.m.type("5\n")
+    time.sleep(20)
+    r.m.shot("recovery-check")
+    r.m.type("2\n")
+    time.sleep(10)
+    r.m.shot("recovery-back")
+    r.m.type("8\n")
+    r.m.up(password=PW)
+    r.settled()
+    r.check(r.version() == old, "picking 2 there went back to the version before")
+    r.files_ok("after going back from recovery")
+    r.healthy("after recovery")
+
+
+def s_secure_boot(r):
+    """Secure Boot with the computer's own keys, and a PIN: updates keep starting."""
+    pin = "246810"
+    r.install()
+    r.boot()
+    r.make_files()
+    old = r.version()
+    print(r.m.ok("discovery secureboot", wait=300))
+    r.restart()
+    r.check(r.m.run("bootctl status --no-pager 2>/dev/null | grep -i 'secure boot'")[1].count("enabled") == 1, "Secure Boot is on")
+    r.healthy("with Secure Boot")
+    # Three questions: the password, the PIN, the PIN again.
+    r.m.tell("discovery pin-unlock on > /run/pin.out 2>&1; echo $? > /run/pin.code")
+    for answer in (PW, pin, pin):
+        r.m.ok("for n in $(seq 100); do f=$(ls /run/systemd/ask-password/ask.* 2>/dev/null | head -n1); [ -n \"$f\" ] && break; sleep 0.3; done; s=$(sed -n 's/^Socket=//p' \"$f\");"
+               f" printf %s '{answer}' | /usr/lib/systemd/systemd-reply-password 1 \"$s\"; for n in $(seq 50); do [ -e \"$f\" ] || break; sleep 0.1; done")
+    out = r.m.run("for n in $(seq 180); do [ -e /run/pin.code ] && break; sleep 1; done; cat /run/pin.out | tail -5; cat /run/pin.code", wait=200)[1]
+    r.check(out.strip().endswith("0"), f"the PIN is set: {out}")
+    r.restart(password=pin)
+    r.say("the PIN unlocks the drive")
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart(password=pin)
+    r.check(r.version() == new, "an update starts with Secure Boot on, with the PIN")
+    r.healthy("after an update with Secure Boot")
+    r.m.ok("discovery back")
+    r.restart(password=pin)
+    r.check(r.version() == old, "going back works with Secure Boot on")
+    r.files_ok("with Secure Boot")
+    r.healthy("after going back with Secure Boot")
+
+
 SCENARIOS = {
+    "recovery": s_recovery, "secure-boot": s_secure_boot,
     "full-drive": s_full_drive,
     "install": s_install, "install-offline": s_install_offline, "upgrade": s_upgrade, "full-update": s_full_update,
     "power-cuts": s_power_cuts, "repair": s_repair, "install-again": s_install_again,

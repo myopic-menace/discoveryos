@@ -49,11 +49,14 @@ class Trouble(Exception):
 
 
 class Machine:
-    def __init__(self, folder, disk_gb=40, memory=4096, name="vm"):
+    def __init__(self, folder, disk_gb=40, memory=4096, name="vm", secure=False):
         self.dir = folder
         os.makedirs(folder, exist_ok=True)
         self.name = name
         self.memory = memory
+        # Firmware that can enforce Secure Boot (without keys: "setup mode"), and a security chip.
+        self.secure = secure
+        self.tpm = None
         self.disk = os.path.join(folder, "disk.qcow2")
         self.vars = os.path.join(folder, "vars.fd")
         self.proc = None
@@ -85,16 +88,27 @@ class Machine:
             path = os.path.join(self.dir, s)
             if os.path.exists(path):
                 os.unlink(path)
-        a = ["qemu-system-x86_64", "-name", self.name, "-machine", "q35", "-accel", "kvm" if self.kvm else "tcg,thread=multi",
+        a = ["qemu-system-x86_64", "-name", self.name, "-machine", "q35,smm=on" if self.secure else "q35", "-accel", "kvm" if self.kvm else "tcg,thread=multi",
              "-cpu", "host" if self.kvm else "max", "-smp", "4", "-m", str(self.memory),
-             "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
+             "-drive", f"if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M{'.secboot' if self.secure else ''}.fd",
              "-drive", f"if=pflash,format=raw,file={self.vars}",
              "-drive", f"if=none,id=d0,file={self.disk},cache=writeback,discard=unmap", "-device", "pcie-root-port,id=port1,chassis=1,slot=1",
              "-vga", "virtio", "-display", "none", "-device", "virtio-rng-pci",
              "-chardev", f"socket,id=s1,path={self.dir}/serial,server=on,wait=off",
              "-serial", f"file:{self.dir}/console.log", "-serial", "chardev:s1",
              "-qmp", f"unix:{self.dir}/qmp,server=on,wait=off",
-             "-nic", "user,model=virtio-net-pci" if network else "none"]
+             "-nic", "user,id=net0,model=virtio-net-pci" if network else "none"]
+        if self.secure:
+            state = os.path.join(self.dir, "tpm")
+            os.makedirs(state, exist_ok=True)
+            self._stop_tpm()
+            self.tpm = subprocess.Popen(["swtpm", "socket", "--tpm2", "--tpmstate", f"dir={state}", "--ctrl", f"type=unixio,path={self.dir}/tpm.sock"])
+            for _ in range(100):
+                if os.path.exists(f"{self.dir}/tpm.sock"):
+                    break
+                time.sleep(0.05)
+            a += ["-global", "driver=cfi.pflash01,property=secure,value=on", "-chardev", f"socket,id=tpm,path={self.dir}/tpm.sock",
+                  "-tpmdev", "emulator,id=tpm0,chardev=tpm", "-device", "tpm-crb,tpmdev=tpm0"]
         for f in sorted(os.listdir(self.dir)):
             if f.endswith(".smbios"):
                 a += ["-smbios", f"type=11,path={self.dir}/{f}"]
@@ -146,6 +160,14 @@ class Machine:
                 raise Trouble(f"{cmd}: {r['error']}")
             if "return" in r:
                 return r["return"]
+
+    def _stop_tpm(self):
+        if self.tpm:
+            self.tpm.terminate()
+            self.tpm.wait()
+            self.tpm = None
+        if os.path.exists(f"{self.dir}/tpm.sock"):
+            os.unlink(f"{self.dir}/tpm.sock")
 
     def pull_plug(self):
         """Power cut."""
