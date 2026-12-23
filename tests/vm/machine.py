@@ -1,0 +1,274 @@
+"""A virtual computer for testing DiscoveryOS: the real ISO, the real boot
+loader, the real drive lock. Only the Python standard library and QEMU.
+
+Commands run inside through a small helper that the virtual computer's
+firmware hands to systemd (system credentials, `man systemd.system-credentials`).
+Nothing on the ISO or on the installed system is changed for the tests.
+"""
+import base64
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# Answers one command per line on the second serial port.
+AGENT = r"""[Unit]
+Description=Test helper
+DefaultDependencies=no
+ConditionPathExists=!/etc/initrd-release
+After=systemd-remount-fs.service systemd-tmpfiles-setup-dev.service
+Conflicts=shutdown.target
+IgnoreOnIsolate=yes
+[Service]
+Type=exec
+Environment=HOME=/root TERM=dumb PATH=/usr/local/bin:/usr/bin
+ExecStart=/usr/bin/bash -c 'stty -F /dev/ttyS1 115200 raw -echo; exec 3<>/dev/ttyS1; echo "@HELLO $$(cat /proc/sys/kernel/random/boot_id)" >&3; while read -r tag id cmd <&3; do [ "$$tag" = @RUN ] || continue; out=$$(setsid bash -c "$$(echo "$$cmd" | base64 -d)" 2>&1 </dev/null | tail -c 200000 | base64 -w0; exit $${PIPESTATUS[0]}); echo "@OUT $$id $$? $$out" >&3; done'
+Restart=always
+"""
+# Says when the drive's password is being asked for (inside the startup image).
+ASKING = r"""[Unit]
+Description=Test helper: the password is being asked for
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'while :; do for f in /run/systemd/ask-password/ask.*; do [ -e "$$f" ] && [ "$$f" != "$$was" ] && was=$$f && echo "@ASK $$f" > /dev/ttyS1; done; sleep 0.3; done'
+"""
+DROPIN = "[Unit]\nWants=%s\n"
+
+KEYS = {" ": "spc", "-": "minus", "\n": "ret", ".": "dot", "\x1b": "esc"}
+
+
+class Trouble(Exception):
+    pass
+
+
+class Machine:
+    def __init__(self, folder, disk_gb=40, memory=4096, name="vm"):
+        self.dir = folder
+        os.makedirs(folder, exist_ok=True)
+        self.name = name
+        self.memory = memory
+        self.disk = os.path.join(folder, "disk.qcow2")
+        self.vars = os.path.join(folder, "vars.fd")
+        self.proc = None
+        self.buf = b""
+        self.n = 0
+        self.shots = 0
+        self.kvm = os.access("/dev/kvm", os.W_OK)
+        self.slow = 1 if self.kvm else 8
+        if not os.path.exists(self.disk):
+            subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", self.disk, f"{disk_gb}G"], check=True)
+        if not os.path.exists(self.vars):
+            shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.fd", self.vars)
+        for unit, text in {
+            "systemd.extra-unit.vmtest.service": AGENT,
+            "systemd.extra-unit.vmtest-ask.service": ASKING,
+            "systemd.unit-dropin.basic.target~vmtest": DROPIN % "vmtest.service",
+            "systemd.unit-dropin.sysinit.target~vmtest": DROPIN % "vmtest-ask.service",
+        }.items():
+            with open(os.path.join(folder, unit + ".smbios"), "w") as f:
+                f.write(f"io.systemd.credential.binary:{unit}={base64.b64encode(text.encode()).decode()}")
+
+    # ------------------------------------------------------------ power
+
+    def start(self, iso=None, network=True, extra=()):
+        if self.proc:
+            raise Trouble("already running")
+        self.buf = b""
+        for s in ("qmp", "serial"):
+            path = os.path.join(self.dir, s)
+            if os.path.exists(path):
+                os.unlink(path)
+        a = ["qemu-system-x86_64", "-name", self.name, "-machine", "q35", "-accel", "kvm" if self.kvm else "tcg,thread=multi",
+             "-cpu", "host" if self.kvm else "max", "-smp", "4", "-m", str(self.memory),
+             "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
+             "-drive", f"if=pflash,format=raw,file={self.vars}",
+             "-drive", f"if=none,id=d0,file={self.disk},cache=writeback,discard=unmap", "-device", "nvme,drive=d0,serial=vmtest,bootindex=2",
+             "-vga", "virtio", "-display", "none", "-device", "virtio-rng-pci",
+             "-chardev", f"socket,id=s1,path={self.dir}/serial,server=on,wait=off",
+             "-serial", f"file:{self.dir}/console.log", "-serial", "chardev:s1",
+             "-qmp", f"unix:{self.dir}/qmp,server=on,wait=off",
+             "-nic", "user,model=virtio-net-pci" if network else "none"]
+        for f in sorted(os.listdir(self.dir)):
+            if f.endswith(".smbios"):
+                a += ["-smbios", f"type=11,path={self.dir}/{f}"]
+        if iso:
+            a += ["-drive", f"if=none,id=cd,media=cdrom,readonly=on,file={iso}", "-device", "ide-cd,drive=cd,bootindex=1"]
+        self.err = open(os.path.join(self.dir, "qemu.log"), "ab")
+        self.proc = subprocess.Popen(a + list(extra), stderr=self.err, stdout=self.err)
+        self.serial = self._connect("serial")
+        self.serial.setblocking(False)
+        self.qmp_sock = self._connect("qmp")
+        self.qmp_file = self.qmp_sock.makefile("rw")
+        self.qmp_file.readline()
+        self.qmp("qmp_capabilities")
+        self.boot_id = None
+
+    def _connect(self, name):
+        for _ in range(100):
+            try:
+                s = socket.socket(socket.AF_UNIX)
+                s.connect(os.path.join(self.dir, name))
+                return s
+            except OSError:
+                if self.proc.poll() is not None:
+                    raise Trouble("QEMU did not start: " + open(os.path.join(self.dir, "qemu.log")).read()[-2000:])
+                time.sleep(0.1)
+        raise Trouble("QEMU does not answer")
+
+    def qmp(self, cmd, **args):
+        self.qmp_file.write(json.dumps({"execute": cmd, "arguments": args}) + "\n")
+        self.qmp_file.flush()
+        while True:
+            line = self.qmp_file.readline()
+            if not line:
+                raise Trouble("the virtual computer is gone")
+            r = json.loads(line)
+            if "error" in r:
+                raise Trouble(f"{cmd}: {r['error']}")
+            if "return" in r:
+                return r["return"]
+
+    def pull_plug(self):
+        """Power cut."""
+        if self.proc:
+            self.proc.kill()
+            self.proc.wait()
+            self.proc = None
+
+    def off(self, wait=240):
+        """Shut down the way the power menu does, and wait until it is off."""
+        self.tell("systemctl poweroff")
+        self.wait_off(wait)
+
+    def wait_off(self, wait=240):
+        try:
+            self.proc.wait(wait * self.slow)
+        except subprocess.TimeoutExpired:
+            self.shot("does-not-switch-off")
+            raise Trouble("the computer did not switch off")
+        self.proc = None
+
+    def reset(self):
+        """The reset button."""
+        self.qmp("system_reset")
+        self.boot_id = None
+
+    # ------------------------------------------------------------ screen and keys
+
+    def shot(self, name):
+        self.shots += 1
+        path = os.path.join(self.dir, f"{self.shots:02d}-{name}.png")
+        try:
+            self.qmp("screendump", filename=path, format="png")
+        except (Trouble, OSError, ValueError):
+            return None
+        return path
+
+    def key(self, *codes):
+        self.qmp("send-key", keys=[{"type": "qcode", "data": c} for c in codes])
+        time.sleep(0.12)
+
+    def type(self, text):
+        for c in text:
+            if c.isupper():
+                self.key("shift", c.lower())
+            else:
+                self.key(KEYS.get(c, c))
+
+    # ------------------------------------------------------------ talking to the system inside
+
+    def _line(self, until):
+        while b"\n" not in self.buf:
+            if self.proc.poll() is not None:
+                raise Trouble("the virtual computer switched off")
+            if time.time() > until:
+                return None
+            try:
+                d = self.serial.recv(65536)
+                if d:
+                    self.buf += d
+                    continue
+            except BlockingIOError:
+                pass
+            time.sleep(0.05)
+        line, self.buf = self.buf.split(b"\n", 1)
+        return line.decode(errors="replace").strip("\r")
+
+    def wait_for(self, *tags, wait=120):
+        until = time.time() + wait * self.slow
+        while True:
+            line = self._line(until)
+            if line is None:
+                return None
+            if line.startswith("@HELLO"):
+                self.boot_id = line.split()[1]
+            for t in tags:
+                if line.startswith(t):
+                    return line
+
+    def up(self, password=None, wait=240):
+        """Wait until the system answers, typing the drive's password when asked."""
+        until = time.time() + wait * self.slow
+        while time.time() < until:
+            got = self.wait_for("@ASK", "@HELLO", wait=(until - time.time()) / self.slow)
+            if got is None:
+                break
+            if got.startswith("@HELLO"):
+                return self.boot_id
+            if password is None:
+                raise Trouble("a password was asked for")
+            time.sleep(1.5 * min(self.slow, 3))
+            self.shot("unlock")
+            self.type(password + "\n")
+        self.shot("does-not-start")
+        raise Trouble("the system did not start")
+
+    def tell(self, cmd):
+        """Run a command without waiting for its answer."""
+        self.n += 1
+        self.serial.setblocking(True)
+        self.serial.sendall(f"@RUN {self.n} {base64.b64encode(cmd.encode()).decode()}\n".encode())
+        self.serial.setblocking(False)
+        return self.n
+
+    def run(self, cmd, wait=120):
+        """(exit code, output)"""
+        n = self.tell(cmd)
+        until = time.time() + wait * self.slow
+        while True:
+            line = self._line(until)
+            if line is None:
+                self.shot("no-answer")
+                raise Trouble(f"no answer to: {cmd}")
+            m = re.match(rf"@OUT {n} (\d+) ?(.*)", line)
+            if m:
+                return int(m[1]), base64.b64decode(m[2]).decode(errors="replace")
+            if line.startswith("@HELLO"):
+                self.boot_id = line.split()[1]
+                raise Trouble(f"the helper started over during: {cmd}")
+
+    def ok(self, cmd, wait=120):
+        code, out = self.run(cmd, wait)
+        if code != 0:
+            raise Trouble(f"'{cmd}' returned {code}:\n{out[-3000:]}")
+        return out
+
+    # ------------------------------------------------------------ the drive while it is off
+
+    def save(self, name):
+        """Keep the drive and the firmware settings as they are now."""
+        assert self.proc is None
+        subprocess.run(["qemu-img", "snapshot", "-c", name, self.disk], check=True)
+        shutil.copy(self.vars, f"{self.vars}.{name}")
+
+    def go_to(self, name):
+        assert self.proc is None
+        subprocess.run(["qemu-img", "snapshot", "-a", name, self.disk], check=True)
+        shutil.copy(f"{self.vars}.{name}", self.vars)

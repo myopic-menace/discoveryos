@@ -1,0 +1,90 @@
+# Installs DiscoveryOS from the newest released ISO in virtual computers,
+# brings in this branch's build, and tries bad updates, power cuts and
+# repairs (tests/vm). Nothing is published.
+name: Virtual computers
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenarios:
+        description: Only these scenarios (names with spaces between), or empty for all
+        default: ''
+  push:
+    branches: ['claude/**']
+    paths: ['tests/vm/**', '.github/workflows/vm.yml']
+  schedule:
+    - cron: "41 8 * * 0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      list: ${{ steps.pick.outputs.list }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: pick
+        env: { ONLY: '${{ inputs.scenarios }}' }
+        run: |
+          set -euo pipefail
+          all="install install-offline upgrade full-update bad-desktop bad-greeter bad-systemd bad-fstab power-cuts repair install-again"
+          # A push can name the ones it is about in tests/vm/only.
+          only="${ONLY:-$(cat tests/vm/only 2>/dev/null || true)}"
+          list="$(printf '%s' "${only:-$all}" | jq -Rsc '[splits("\\s+")] | map(select(. != ""))')"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile this branch and make its upgrade file
+        run: |
+          cargo build --release --locked
+          bash tools/make-upgrade.sh
+          cp target/release/discovery-installer out/
+      - uses: actions/upload-artifact@v4
+        with: { name: build, path: out/*, compression-level: 0, retention-days: 3 }
+
+  vm:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJson(needs.build.outputs.list) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: build, path: build }
+      - name: A virtual computer's parts, and the newest released ISO
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils ovmf >/dev/null
+          sudo mkdir -p /mnt/vm && sudo chown "$USER" /mnt/vm; df -h /mnt /
+          gh release download --pattern '*.iso' --pattern SHA256SUMS -D /mnt/vm
+          (cd /mnt/vm && sha256sum --ignore-missing -c SHA256SUMS && mv ./*.iso discovery.iso)
+      - name: ${{ matrix.scenario }}
+        run: |
+          set -euo pipefail
+          python3 tests/vm/run.py --iso /mnt/vm/discovery.iso --upgrade build/discovery-upgrade-build*.tar.gz \
+              --installer build/discovery-installer --work /mnt/vm/work '${{ matrix.scenario }}'
+      - name: Pictures
+        if: always()
+        run: |
+          mkdir -p shots; cp /mnt/vm/work/*/*.png /mnt/vm/work/*/console.log shots/ 2>/dev/null || true
+          # Small copies in the log too, for where artifacts can't be downloaded.
+          for f in shots/*.png; do
+            [ -f "$f" ] || continue
+            convert "$f" -resize 640x -quality 60 /tmp/s.jpg || continue
+            echo "BEGIN-JPG $(basename "$f")"; base64 -w 0 /tmp/s.jpg; echo; echo END-JPG
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'pictures-${{ matrix.scenario }}', path: shots, retention-days: 7 }
