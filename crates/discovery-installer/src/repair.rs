@@ -247,9 +247,10 @@ fn new_esp(l: &Layout, target: &Path) -> Result<()> {
     let above = util::run_ok(&["lsblk", "-nsrpo", "NAME,TYPE", source.trim()])?;
     let disk = above.lines().filter_map(|x| x.split_once(' ')).find(|(_, t)| *t == "disk").map(|(n, _)| n.to_string()).ok_or(gone)?;
     let dev = own_esp_from(&util::run_ok(&["lsblk", "-nrpo", "NAME,TYPE,PARTLABEL", &disk])?).ok_or(gone)?;
-    // 2 is blkid's answer for "nothing found here"; anything else is left alone.
-    let looked = util::run(&["blkid", "-p", "-s", "TYPE", "-o", "value", &dev])?;
-    if looked.code != 2 || !looked.out.trim().is_empty() {
+    // blkid ends with 2 for "nothing found", or with 0 when it only knows the
+    // partition itself. Anything named, or an answer it isn't sure of (8), is left alone.
+    let looked = util::run(&["blkid", "-p", "-s", "TYPE", "-s", "PTTYPE", "-o", "value", &dev])?;
+    if !matches!(looked.code, 0 | 2) || !looked.out.trim().is_empty() {
         bail!("{gone}");
     }
     util::log(&format!("repair: {dev} holds no file system; making the startup partition anew"));

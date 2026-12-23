@@ -5,7 +5,7 @@
 //! later): it left the firmware alone without an error, and told to do it
 //! anyway it wrote an entry that names no partition. So nothing said
 //! "DiscoveryOS" in the menu, and a computer with Windows went on starting
-//! Windows. Here the entry is made from outside, with efibootmgr (5.143).
+//! Windows. Here the entry is made from outside, with efibootmgr (5.144).
 
 use crate::bail;
 use crate::util::{self, Result};
@@ -31,6 +31,17 @@ pub fn add(esp_dev: &str) -> Result<()> {
         bail!("it was accepted but is not in the list");
     }
     Ok(())
+}
+
+/// Remove the "DiscoveryOS" entries of partitions that are being erased, so
+/// that installing again does not leave a second one that starts nothing.
+pub fn forget(partition_ids: &[String]) {
+    for id in partition_ids {
+        let Ok(list) = util::run_ok(&["efibootmgr", "-v"]) else { return };
+        for old in ours(&list, &id.to_lowercase()) {
+            let _ = util::run(&["efibootmgr", "-q", "-b", &old, "-B"]);
+        }
+    }
 }
 
 /// Numbers of the entries that are this installation's own or name no partition.

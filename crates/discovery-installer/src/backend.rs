@@ -316,7 +316,7 @@ fn lsblk_children(disk: &str) -> Vec<String> {
 /// The partitions in `lsblk -nrpo NAME,TYPE DISK`, by their number. lsblk
 /// itself lists them in whatever order the kernel hands them out: now and
 /// then the second came first, the system went onto the small startup
-/// section, and the install ended with "no space left" (5.143).
+/// section, and the install ended with "no space left" (5.144).
 fn parts_in_order(listing: &str) -> Vec<String> {
     let mut parts: Vec<String> = listing
         .lines()
@@ -452,7 +452,11 @@ fn prepare_disk(ctx: &mut Ctx) -> Result<()> {
             }
         }
         release_disk(&disk)?;
+        let old_parts: Vec<String> = util::run(&["lsblk", "-nro", "PARTUUID", &disk]).map(|o| o.out.split_whitespace().map(String::from).collect()).unwrap_or_default();
         util::run_ok(&["wipefs", "-af", &disk]).ctx("could not clear the drive")?;
+        if !layout::no_efi_vars() {
+            bootentry::forget(&old_parts);
+        }
         util::run_ok(&["sgdisk", "--zap-all", &disk]).ctx("could not clear the drive")?;
         let esp_size = if size >= 60_000_000_000 { "+2G" } else { "+1G" };
         let root_type = if ctx.cfg.encrypt { "2:8309" } else { "2:8300" };

@@ -409,7 +409,10 @@ def s_repair(r):
     r.boot()
     r.healthy("after the startup menu was put back")
     r.files_ok("after the startup menu was put back")
-    # And with the startup files themselves gone.
+    # And with the startup files themselves gone, with an earlier version to go back to.
+    newer = r.stage()
+    r.restart()
+    r.check(r.version() == newer, "an update starts after the repair")
     r.m.ok("mount -o remount,rw /efi 2>/dev/null || mount /efi; rm -rf /efi/*; sync")
     r.m.off()
     shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.fd", r.m.vars)
@@ -420,7 +423,8 @@ def s_repair(r):
     r.m.off()
     r.boot()
     r.healthy("after an emptied startup partition was repaired")
-    r.expect(len(r.entries()) == 2, f"both versions are in the startup menu again: {r.entries()}")
+    r.check(r.version() == newer, "the version in use is the one that starts")
+    r.expect(f"discovery-{old}.efi" in r.entries(), f"the earlier version is in the startup menu again: {r.entries()}")
     r.files_ok("after an emptied startup partition was repaired")
     # And with no file system left on it at all.
     r.m.ok("umount /efi; wipefs -af /dev/nvme0n1p1; dd if=/dev/zero of=/dev/nvme0n1p1 bs=1M count=8; sync")
@@ -545,7 +549,7 @@ def s_secure_boot(r):
 
 WINDOWS = r"""set -e
 # ISOs up to 5.142 lack Arch's split-off package with the NTFS tools.
-command -v ntfsresize >/dev/null || pacman -Sy --noconfirm ntfsprogs
+command -v ntfsresize >/dev/null || { pacman-key --init; pacman-key --populate; pacman -Sy --noconfirm ntfsprogs; } >/dev/null 2>&1
 sgdisk -a 2048 -n 1:1M:+100M -t 1:ef00 -c 1:"EFI system partition" -n 2:0:+16M -t 2:0c01 \
        -n 3:0:+70G -t 3:0700 -c 3:"Basic data partition" -n 4:0:+900M -t 4:2700 /dev/nvme0n1
 udevadm settle; sleep 1

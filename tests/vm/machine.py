@@ -254,17 +254,24 @@ class Machine:
     def up(self, password=None, wait=240):
         """Wait until the system answers, typing the drive's password when asked."""
         until = time.time() + wait * self.slow
+        typed = False
         while time.time() < until:
-            got = self.wait_for("@ASK", "@HELLO", wait=(until - time.time()) / self.slow)
-            if got is None:
+            left = (until - time.time()) / self.slow
+            got = self.wait_for("@ASK", "@HELLO", wait=min(left, 30) if typed else left)
+            if got is None and not typed:
                 break
-            if got.startswith("@HELLO"):
+            if got and got.startswith("@HELLO"):
                 return self.boot_id
             if password is None:
                 raise Trouble("a password was asked for")
-            time.sleep(1.5 * min(self.slow, 3))
+            if got is None:
+                # The question was there before its screen, and the keys went nowhere.
+                for _ in range(len(password)):
+                    self.key("backspace")
+            time.sleep(2.5 * min(self.slow, 3))
             self.shot("unlock")
             self.type(password + "\n")
+            typed = got is not None
         self.shot("does-not-start")
         raise Trouble(f"the system did not start (last heard: {self.buf[-300:]!r})")
 

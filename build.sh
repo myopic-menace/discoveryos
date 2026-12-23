@@ -277,7 +277,7 @@ inside() {
     done
     [ -n "$iso" ] || fail "mkarchiso finished but no new ISO appeared in the out folder."
     # Arch moves programs between packages: the installer lost ntfsresize that
-    # way, and could no longer make room next to Windows (5.143).
+    # way, and could no longer make room next to Windows (5.144).
     local tool gone="" made="$work/archiso/x86_64/airootfs/usr/bin"
     if [ -d "$made" ]; then
         for tool in arch-chroot blkid bootctl btrfs cryptsetup efibootmgr findmnt fsck.fat losetup lsblk mkfs.btrfs mkfs.fat mkinitcpio \
