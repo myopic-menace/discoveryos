@@ -292,7 +292,7 @@ def s_released(r):
     r.make_files()
     old, was = r.version(), r.build()
     r.say(f"installed: {was}")
-    r.m.ok("echo 'test ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/zz-vm && chmod 440 /etc/sudoers.d/zz-vm")
+    r.m.ok("echo 'Defaults:test !authenticate' > /etc/sudoers.d/zz-vm && chmod 440 /etc/sudoers.d/zz-vm")
     code, out = r.m.run("runuser -l test -c 'discovery upgrade --yes' 2>&1", wait=900)
     print(out[-3500:])
     r.check(code == 0, "'discovery upgrade' says it worked")
