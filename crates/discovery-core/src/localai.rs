@@ -2027,6 +2027,36 @@ pub fn make_room(req: &Request, system: &str, stop: &AtomicBool, emit: &mut dyn 
     make_room_cached(req, system, 0, &ExtractionCache::default(), stop, emit)
 }
 
+/// The messages to sum up, written out in parts of at most about `most`
+/// bytes, each with how many messages it covers. A very long message keeps
+/// its beginning and end, and a very long chat keeps less of each, so that
+/// it never takes more than a handful of parts.
+fn to_sum_up(msgs: &[Msg], most: usize) -> Vec<(String, usize)> {
+    let each = (most * 5 / msgs.len().max(1)).clamp(300, 6_000).min(most.max(300));
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for m in msgs {
+        let t = if m.text.len() > each {
+            let (head, _) = crate::library::clip(&m.text, each * 3 / 4);
+            let mut tail = m.text.len() - each / 4;
+            while !m.text.is_char_boundary(tail) {
+                tail += 1;
+            }
+            format!("{head}\n[\u{2026}]\n{}", &m.text[tail..])
+        } else {
+            m.text.clone()
+        };
+        let line = format!("{}: {t}\n\n", if m.user { "Person" } else { "Assistant" });
+        match out.last_mut() {
+            Some((o, n)) if o.len() + line.len() <= most => {
+                o.push_str(&line);
+                *n += 1;
+            }
+            _ => out.push((line, 1)),
+        }
+    }
+    out
+}
+
 /// `tools`: about how many tokens the tools on offer take, which count too.
 fn make_room_cached(req: &Request, system: &str, tools: usize, cache: &ExtractionCache, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, usize) {
     let c = &req.chat;
@@ -2052,21 +2082,19 @@ fn make_room_cached(req: &Request, system: &str, tools: usize, cache: &Extractio
     if keep <= from {
         return (summary, from);
     }
-    let mut old = String::new();
-    if !summary.is_empty() {
-        old.push_str(&format!("Earlier summary: {summary}\n\n"));
-    }
-    for m in &c.msgs[from..keep] {
-        let (t, _) = crate::library::clip(&m.text, 6000);
-        old.push_str(&format!("{}: {}\n\n", if m.user { "Person" } else { "Assistant" }, t));
-    }
-    let (old, _) = crate::library::clip(&old, budget * 3);
-    let ask = format!("Sum up this conversation so far in under 250 words, keeping every fact, decision, name, number and open question that later answers may need. Write it as plain notes.\n\n{old}");
-    if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
-    if let Ok(s) = quick_answer(req, &ask, stop) {
+    // Everything goes into the summary, a part at a time when it is more than
+    // the model can read at once (the end of it used to be left out).
+    for (old, upto) in to_sum_up(&c.msgs[from..keep], budget * 3) {
+        let before = if summary.is_empty() { String::new() } else { format!("Notes so far, to be carried over whole: {summary}\n\n") };
+        let ask = format!("Write notes on this conversation, for carrying on with it later. Under 250 words, a plain list without headings. Keep every fact, decision, name, date, number and code exactly as it was said, and what is still to be done. Leave out small talk, and add nothing of your own.\n\n{before}{old}");
         if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
+        let Ok(s) = quick_answer(req, &ask, stop) else { break };
+        if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
+        if s.trim().is_empty() {
+            break;
+        }
         summary = s;
-        from = keep;
+        from += upto;
         emit(Event::Summary(summary.clone(), from));
     }
     (summary, from)
@@ -3975,6 +4003,20 @@ mod tests {
         assert!(msgs.iter().any(|m| m["tool_calls"][0]["extra_content"]["google"]["thought_signature"] == "note-1"));
         assert_eq!(crate::localai_online::usage(&h).used["test"], (1900, 25));
         let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_long_chat_is_summed_up_whole() {
+        let msgs: Vec<Msg> = (0..9).map(|n| Msg { user: n % 2 == 0, text: format!("Fact {n}. {} End {n}.", "words and more words ".repeat(60)), ..Default::default() }).collect();
+        let parts = to_sum_up(&msgs, 3_000);
+        assert!(parts.len() > 1 && parts.iter().all(|p| p.0.len() <= 3_000), "{}", parts.len());
+        assert_eq!(parts.iter().map(|p| p.1).sum::<usize>(), 9);
+        let all: String = parts.iter().map(|p| p.0.as_str()).collect();
+        assert!((0..9).all(|n| all.contains(&format!("Fact {n}.")) && all.contains(&format!("End {n}."))));
+        // A chat from a model with far more room: a handful of parts, not dozens.
+        let many: Vec<Msg> = (0..200).map(|n| Msg { text: format!("Fact {n}. {}", "\u{e9}tude ".repeat(900)), ..Default::default() }).collect();
+        assert!(to_sum_up(&many, 29_000).len() <= 7);
+        assert_eq!(to_sum_up(&msgs, 200_000).len(), 1);
     }
 
     /// A stand-in Claude: the tools and instructions stay the same between

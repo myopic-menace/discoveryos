@@ -1,6 +1,24 @@
 {
-  "version": "5.141",
+  "version": "5.142",
   "history": [
+    {
+      "version": "5.142",
+      "date": "2026-12-23",
+      "changes": [
+        "Local AI starts answering much sooner in a chat you carry on: the model no longer reads the whole chat again for each question, and it gets ready while you type",
+        "Long chats keep everything: when Local AI sums up the start of a chat to make room, the end of that part is no longer left out",
+        "Auto stays with the model that knows your chat instead of loading another one for a quick follow-up",
+        "Research reads its pages side by side, and finds another page when one won't open",
+        "Questions about your files find a file when you remember only part of its name, and show only the sources that fit. Files that couldn't be read once are tried again",
+        "Mail questions also look in your archive and your sent mail",
+        "Phone photos are turned upright and made a sensible size, so the model reads them right and sooner",
+        "When Local AI uses your computer, it notices when a click did nothing, tries something else, and stops with a plain note instead of clicking on",
+        "Stop also stops web searches, web pages and tools you added, right away",
+        "Claude, Gemini and DeepSeek models no longer break off when they need another tool halfway through an answer, and long chats with Claude cost less",
+        "Helpers handed out later in a chat are summed up too, and overnight jobs no longer overwrite each other's list",
+        "Obsidian templates fill in dates, times and titles in your own format"
+      ]
+    },
     {
       "version": "5.141",
       "date": "2026-12-23",
