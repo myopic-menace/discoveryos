@@ -2214,6 +2214,11 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     if ctx.stop.load(Ordering::Relaxed) {
         return json!({ "error": "The person stopped this answer." });
     }
+    let plan = crate::localai_actions::as_plan(name, args).filter(|_| !tools::everything(ctx, false).iter().any(|t| t.name == name));
+    let (name, args) = match &plan {
+        Some(p) => ("propose_plan", p),
+        None => (name, args),
+    };
     if name == "more_tools" {
         widen(wanted, args);
     }
@@ -2387,6 +2392,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         msgs.push(json!({ "role": "user", "content": "Your last answer was cut off. Carry on exactly where it stopped, without repeating anything." }));
     }
     let (mut made_file, mut file_failed) = (false, false);
+    let (mut wrote, mut silent) = (false, false);
     let mut nudged = false;
     let mut fixing = false;
     let mut asked: Vec<String> = Vec::new();
@@ -2521,6 +2527,14 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             }
             emit(Event::Text(if file_failed { "\n\n*The file wasn't changed: the model's change didn't fit it. Ask again, or pick a bigger model for files.*" } else { "\n\n*No file was saved: the model said it saved one but didn't. Ask again, or pick a bigger model for files.*" }.into()));
             return Ok(());
+        }
+        wrote |= !text.trim().is_empty();
+        // Small models sometimes stop without a word, or with a tool call too
+        // garbled to read: asked once more, that nearly always comes right.
+        if calls.is_empty() && !wrote && !made_file && !cut && !silent && !req.carry_on && !stop.load(Ordering::Relaxed) {
+            silent = true;
+            msgs.push(json!({ "role": "user", "content": "(From the app, not the person.) Nothing came through. Answer the person now, in plain words, with what you know so far." }));
+            continue;
         }
         if calls.is_empty() || stop.load(Ordering::Relaxed) {
             if cut {

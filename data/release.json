@@ -17,6 +17,7 @@
         "Claude, Gemini and DeepSeek models no longer break off when they need another tool halfway through an answer, and long chats with Claude cost less",
         "Helpers handed out later in a chat are summed up too, and overnight jobs no longer overwrite each other's list",
         "When a folder is read only, Local AI says how to let it make changes there, instead of doing something else",
+        "Smaller models manage more: adding to a note or your Today list no longer fails when they ask for it the wrong way, and an answer that comes back empty is asked for again by itself",
         "Obsidian templates fill in dates, times and titles in your own format"
       ]
     },

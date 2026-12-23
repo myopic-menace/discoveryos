@@ -82,6 +82,32 @@ fn first_words(t: &str) -> String {
     if one.chars().count() <= 80 { one } else { one.chars().take(78).collect::<String>() + "\u{2026}" }
 }
 
+/// A step called as if it were a tool of its own, as small models do
+/// ("add_to_daily_note" with a text): the same thing as a plan of one step,
+/// so it still waits for the OK (5.143).
+pub fn as_plan(name: &str, args: &Value) -> Option<Value> {
+    if !ACTIONS.contains(&name) || name == "run_command" {
+        return None;
+    }
+    let mut step = if args.is_object() { args.clone() } else { json!({}) };
+    step["action"] = json!(name);
+    if step["text"].is_null() && step["content"].is_null() && step["body"].is_null() {
+        if let Some(t) = ["line", "todo", "task", "note"].iter().find_map(|k| step[*k].as_str().filter(|_| *k != "note" || name != "add_to_note")) {
+            step["text"] = json!(t);
+        }
+    }
+    if step["path"].is_null() {
+        if let Some(t) = ["note", "name", "folder", "file"].iter().find_map(|k| step[*k].as_str()) {
+            step["path"] = json!(t);
+        }
+    }
+    let mut plan = json!({ "steps": [step] });
+    if let Ok(p) = from_args(&plan) {
+        plan["summary"] = json!(words(&p.steps[0]));
+    }
+    Some(plan)
+}
+
 /// Read the model's plan from the tool's arguments, or say what's wrong.
 pub fn from_args(args: &Value) -> Result<Plan, String> {
     let summary = args["summary"].as_str().unwrap_or("").trim().to_string();
@@ -265,6 +291,19 @@ pub fn report(results: &[(String, bool, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_called_as_a_tool_becomes_a_plan() {
+        let one = |name: &str, args: Value| from_args(&as_plan(name, &args).unwrap());
+        let p = one("add_to_daily_note", json!({ "text": "called the plumber" })).unwrap();
+        assert_eq!((p.steps.len(), p.steps[0].action.as_str(), p.steps[0].text.as_str()), (1, "add_to_daily_note", "called the plumber"));
+        assert_eq!(p.summary, "Add to today's daily note: called the plumber");
+        let p = one("add_to_note", json!({ "note": "Ferry", "text": "Bring snacks" })).unwrap();
+        assert_eq!((p.steps[0].path.as_str(), p.steps[0].text.as_str()), ("Ferry", "Bring snacks"));
+        assert!(one("add_todo", json!({ "task": "Buy tape" })).is_ok());
+        assert!(one("move", json!({ "path": "/a" })).is_err());
+        assert!(as_plan("run_command", &json!({ "text": "ls" })).is_none() && as_plan("save_file", &json!({})).is_none());
+    }
 
     #[test]
     fn plans_are_checked_described_and_carried_out() {

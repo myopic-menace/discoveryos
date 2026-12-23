@@ -375,7 +375,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     }
     if !vaults.is_empty() {
         let names: Vec<String> = vaults.iter().map(|v| v.name.clone()).collect();
-        add("find_notes", "notes", &format!("Find notes in the person's Obsidian vault ({}) by title, alias, #tag or words inside. Gives each note's name, folder, tags, a line from it and an obsidian:// link; link notes you mention as [Note name](that link) so they open in Obsidian.", names.join(", ")), obj(json!({ "query": s("Words, a title or a #tag") }), &["query"]));
+        add("find_notes", "notes", &format!("Find notes in the person's Obsidian vault ({}) by title, alias, #tag or words inside. Gives each note's name, folder, tags, a line from it and an obsidian:// link; link notes you mention as [Note name](that link) so they open in Obsidian. {}", names.join(", "), if ai.files && !ai.editable().is_empty() { "To add to a note or to today's daily note, don't look for it first: use propose_plan with add_to_note or add_to_daily_note." } else { "This only reads: when the person asks to add to a note, say you may only read their notes until they pick \u{201c}Read and edit\u{201d} for the folder in Settings \u{203a} Tools \u{203a} Your folders." }), obj(json!({ "query": s("Words, a title or a #tag") }), &["query"]));
         add("read_note", "notes", "Read one Obsidian note in full, with the notes it links to and the notes that link to it. Follow those links with read_note when they help.", obj(json!({ "note": s("The note's name, as find_notes gave it or as written in [[ ]]") }), &["note"]));
     }
     if p.tool_on("computer") {
