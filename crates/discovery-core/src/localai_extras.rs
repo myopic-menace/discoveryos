@@ -434,6 +434,7 @@ pub fn run_jobs(home: &Path) -> usize {
         } else {
             "(Asked to be done overnight.)"
         };
+        let there_before = localai::load_chat(home, &job.chat).is_some();
         // A helper's chat already holds its task.
         if !chat.msgs.last().is_some_and(|m| m.user) {
             chat.msgs.push(Msg { user: true, text: format!("{}\n\n{note}", job.task), ..Default::default() });
@@ -442,6 +443,9 @@ pub fn run_jobs(home: &Path) -> usize {
         let mut ask = chat.clone();
         ask.msgs.pop();
         ask.effort = 2;
+        // Nobody is there to watch it use the computer. And "overnight" in the
+        // task must not make it put the same job on the list again.
+        ask.tools_off.extend(["computer", "later"].map(String::from));
         let req = localai::Request { home: home.to_path_buf(), chat: ask, model: model.clone(), carry_on: false };
         let stop = Arc::new(AtomicBool::new(false));
         // One job holds the card for JOB_MINUTES at most, then the next gets its turn.
@@ -480,8 +484,17 @@ pub fn run_jobs(home: &Path) -> usize {
                 last.error = e.clone();
             }
         }
-        chat.updated = util::now_unix();
-        if localai::save_chat(home, &chat).is_err() {
+        // The person may have gone on writing in this chat meanwhile (or
+        // deleted it): the answer joins what is there now.
+        let (chat, gone) = match localai::load_chat(home, &job.chat) {
+            Some(mut now) => {
+                localai::take_in_jobs(&mut now, &chat);
+                (now, false)
+            }
+            None => (chat, there_before),
+        };
+        let chat = Chat { updated: util::now_unix(), ..chat };
+        if !gone && localai::save_chat(home, &chat).is_err() {
             notify("An overnight job couldn't be saved", "Check that there is room on the drive. The job will be tried again later.");
             break;
         }

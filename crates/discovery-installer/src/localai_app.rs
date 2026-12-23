@@ -679,6 +679,8 @@ pub struct App {
     /// When the chat was last written down while its answer was still coming.
     kept_at: Option<std::time::Instant>,
     checkpoint_dirty: bool,
+    /// When this chat's file was last written by this window.
+    chat_stamp: Option<std::time::SystemTime>,
     /// When the answer coming in was last read for drawing, and whether
     /// words have come since (shown at most every `REDRAW_EVERY`).
     drawn_at: Option<std::time::Instant>,
@@ -801,6 +803,7 @@ impl App {
             queued: None,
             kept_at: None,
             checkpoint_dirty: false,
+            chat_stamp: None,
             drawn_at: None,
             undrawn: false,
             follow_reply: true,
@@ -1002,7 +1005,11 @@ impl App {
         if self.chat.temporary {
             let _ = std::fs::remove_dir_all(ai::attachments_dir(&self.home, &self.chat.id));
             let _ = std::fs::remove_dir_all(ai::outputs_dir(&self.home, &self.chat.id));
+            if !self.plan_running {
+                ai::forget_waiting(&self.home, &self.chat.id);
+            }
         }
+        self.chat_stamp = None;
     }
 
     /// The shared folders, written where Ground Control › AI helpers keeps them.
@@ -1292,6 +1299,7 @@ impl App {
         if self.chat.temporary {
             return;
         }
+        self.take_in_jobs();
         self.chat.updated = discovery_core::util::now_unix();
         // Only the on-disk tail is stopped. Restore it before handling either result.
         let tail = self.chat.msgs.last_mut().filter(|m| !m.user).map(|m| {
@@ -1299,6 +1307,7 @@ impl App {
             (whitespace, std::mem::replace(&mut m.stopped, true))
         });
         let result = ai::save_chat(&self.home, &self.chat);
+        self.chat_stamp = ai::chat_stamp(&self.home, &self.chat.id);
         if let (Some((suffix, stopped)), Some(m)) = (tail, self.chat.msgs.last_mut()) {
             m.text.push_str(&suffix);
             m.stopped = stopped;
@@ -1311,9 +1320,36 @@ impl App {
         }
     }
 
+    /// An overnight job or the helpers' wrap-up may have written its answer
+    /// into this chat while it was open here: take it in, so that saving
+    /// from this window doesn't wipe it out.
+    fn take_in_jobs(&mut self) {
+        if self.chat.temporary || self.chat.msgs.is_empty() || self.chat_stamp.is_some() && ai::chat_stamp(&self.home, &self.chat.id) == self.chat_stamp {
+            return;
+        }
+        if let Some(saved) = ai::load_chat(&self.home, &self.chat.id) {
+            if ai::take_in_jobs(&mut self.chat, &saved) {
+                self.reparse();
+            }
+        }
+        self.chat_stamp = ai::chat_stamp(&self.home, &self.chat.id);
+    }
+
+    /// Something that was done after an OK reports back into its chat. When
+    /// an answer is being written there, the report goes before its question:
+    /// the words still coming belong to the last message.
+    fn add_report(chat: &mut Chat, writing: bool, text: String, by: &str) {
+        let at = if writing { chat.msgs.iter().rposition(|m| m.user).unwrap_or(chat.msgs.len()) } else { chat.msgs.len() };
+        chat.msgs.insert(at, Turn { user: false, text, by: by.into(), ..Default::default() });
+        chat.updated = discovery_core::util::now_unix();
+    }
+
     fn save(&mut self) {
+        self.take_in_jobs();
         self.chat.updated = discovery_core::util::now_unix();
-        if let Err(e) = ai::save_chat(&self.home, &self.chat) {
+        let saved = ai::save_chat(&self.home, &self.chat);
+        self.chat_stamp = ai::chat_stamp(&self.home, &self.chat.id);
+        if let Err(e) = saved {
             self.notice = Some(format!("This chat couldn't be saved ({e}). Keep this window open, make room on the drive, or export the chat."));
             return;
         }
@@ -1400,6 +1436,7 @@ impl App {
                     }
                     self.cancel_search();
                     self.chat = c;
+                    self.chat_stamp = ai::chat_stamp(&self.home, &self.chat.id);
                     self.look_at_helpers();
                     self.in_project = None;
                     self.editing = None;
@@ -2309,13 +2346,13 @@ impl App {
             }
             Msg::PlanDone(id, results) => {
                 self.plan_running = false;
-                self.plan = None;
+                // Another chat may be open by now, with a plan of its own.
+                self.plan = act::pending(&self.home, &self.chat.id);
                 let words = if results.is_empty() { "The plan was already gone, so nothing was done.".to_string() } else { act::report(&results) };
                 // The results go into the chat the plan came from, even if another is open now.
                 let mine = self.chat.id == id;
                 let mut chat = if mine { self.chat.clone() } else { match ai::load_chat(&self.home, &id) { Some(c) => c, None => return Task::none() } };
-                chat.msgs.push(Turn { user: false, text: words, by: "Done after your OK".into(), ..Default::default() });
-                chat.updated = discovery_core::util::now_unix();
+                Self::add_report(&mut chat, mine && self.busy.is_some(), words, "Done after your OK");
                 if mine {
                     self.chat = chat;
                     self.reparse();
@@ -2345,10 +2382,9 @@ impl App {
                 let back = self.step_aside(false);
                 self.computer = pc::waiting(&self.home, &self.chat.id);
                 let mine = self.chat.id == id;
-                let mut chat = if mine { self.chat.clone() } else { match ai::load_chat(&self.home, &id) { Some(c) => c, None => return Task::none() } };
+                let mut chat = if mine { self.chat.clone() } else { match ai::load_chat(&self.home, &id) { Some(c) => c, None => return back } };
                 if !words.is_empty() {
-                    chat.msgs.push(Turn { user: false, text: words, by: "On your computer".into(), ..Default::default() });
-                    chat.updated = discovery_core::util::now_unix();
+                    Self::add_report(&mut chat, mine && self.busy.is_some(), words, "On your computer");
                 }
                 if mine {
                     self.chat = chat;
@@ -2417,7 +2453,12 @@ impl App {
                     }
                 }
             }
-            Msg::Focus(f) => self.focused = f,
+            Msg::Focus(f) => {
+                self.focused = f;
+                if f && self.busy.is_none() {
+                    self.take_in_jobs();
+                }
+            }
             Msg::TimersChanged => {
                 self.timers = extras::timers(&self.home);
                 self.now = discovery_core::util::now_unix();
@@ -3940,7 +3981,7 @@ impl App {
             if !s.done.is_empty() {
                 col = col.push(text(format!("Done so far: {}", s.done.join(" \u{00b7} "))).size(13).color(MUTED));
             }
-            col = col.push(text("Next, and it can't be undone:").size(13).color(MUTED));
+            col = col.push(text(if self.prefs.check_every_step { "Next:" } else { "Next, and it may not be possible to undo:" }).size(13).color(MUTED));
             col = col.push(container(text(pc::words(st)).size(14)).padding([6, 10]).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(alpha(VOID, 0.25).into()), border: border::rounded(8), ..Default::default() }));
         }
         let busy = self.computer_running;
@@ -6100,6 +6141,28 @@ mod tests {
         let _ = a.update(Msg::CalRemove(0));
         assert!(a.prefs.checkins && td::account(&a.home).has_mail());
         assert!(td::account(&a.home).calendars.is_empty());
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn a_report_never_lands_in_the_answer_being_written() {
+        let mut a = app("report");
+        a.chat.msgs = vec![Turn { user: true, text: "tidy".into(), ..Default::default() }, Turn { text: "plan".into(), ..Default::default() }, Turn { user: true, text: "and?".into(), ..Default::default() }, Turn::default()];
+        a.busy = Some(Arc::new(AtomicBool::new(false)));
+        let id = a.chat.id.clone();
+        let _ = a.update(Msg::PlanDone(id, vec![("Moved".into(), true, String::new())]));
+        let _ = a.update(Msg::Engine(Event::Text("Hello".into())));
+        assert_eq!(a.chat.msgs.len(), 5);
+        assert!(a.chat.msgs[2].text.contains("Moved") && a.chat.msgs[3].text == "and?" && a.chat.msgs[4].text == "Hello");
+        // A job writes into the saved chat while it is open here.
+        a.busy = None;
+        a.save();
+        let mut other = ai::load_chat(&a.home, &a.chat.id).unwrap();
+        other.msgs.push(Turn { text: "By morning".into(), by: "Q \u{00b7} overnight".into(), ..Default::default() });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        ai::save_chat(&a.home, &other).unwrap();
+        a.save();
+        assert_eq!(ai::load_chat(&a.home, &a.chat.id).unwrap().msgs.last().unwrap().text, "By morning");
         let _ = std::fs::remove_dir_all(&a.home);
     }
 

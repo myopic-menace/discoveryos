@@ -57,7 +57,11 @@ pub fn words(s: &Step) -> String {
         "make_folder" => format!("Make the folder {}", short(&s.path)),
         "move" => {
             let same_folder = Path::new(&s.path).parent() == Path::new(&s.to).parent();
-            if same_folder {
+            // "bill.pdf" to "Bills": into the folder, whether it's there yet or not.
+            let into = Path::new(&s.to).is_dir() || s.to.ends_with('/') || Path::new(&s.path).extension().is_some() && Path::new(&s.to).extension().is_none();
+            if into {
+                format!("Move {} into {}", short(&s.path), short(&s.to))
+            } else if same_folder {
                 format!("Rename {} to {}", short(&s.path), Path::new(&s.to).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
             } else {
                 format!("Move {} to {}", short(&s.path), short(&s.to))
@@ -154,6 +158,19 @@ pub fn drop_plan(home: &Path, chat: &str) {
     let _ = fs::remove_file(plan_file(home, chat));
 }
 
+/// Make the folders a path needs that aren't there yet, each one only where
+/// it may change things.
+fn folders_to(g: &crate::ai::Guard, home: &Path, path: &str) -> Result<(), String> {
+    let full = home.join(path.strip_prefix("~/").unwrap_or(path));
+    let mut missing: Vec<&Path> = full.ancestors().skip(1).take_while(|p| !p.exists()).collect();
+    missing.reverse();
+    for m in missing {
+        let p = g.writable(&m.to_string_lossy(), home)?;
+        fs::create_dir(&p).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Do it: every step in order. Each comes back as (words, done, why not).
 pub fn carry_out(home: &Path, chat: &str) -> Vec<(String, bool, String)> {
     let Some(p) = pending(home, chat) else { return Vec::new() };
@@ -167,15 +184,21 @@ pub fn carry_out(home: &Path, chat: &str) -> Vec<(String, bool, String)> {
         let w = words(s);
         let r: Result<(), String> = match s.action.as_str() {
             "write_file" => {
+                let _ = folders_to(&g, home, &s.path);
                 let (code, v) = crate::ai::handle(&g, home, "/write", &json!({ "path": s.path, "content": s.text }));
                 if code == 200 { Ok(()) } else { Err(v["error"].as_str().unwrap_or("it couldn't be saved").to_string()) }
             }
-            "make_folder" => g.writable(&s.path, home).and_then(|p| fs::create_dir_all(&p).map_err(|e| e.to_string())),
+            "make_folder" => folders_to(&g, home, &s.path).and_then(|_| g.writable(&s.path, home)).and_then(|p| fs::create_dir_all(&p).map_err(|e| e.to_string())),
             "move" => (|| {
                 let from = g.existing(&s.path, home)?;
                 // Moving takes something out of where it was: that place must be one it may change too.
                 g.writable(&s.path, home)?;
-                let to = g.writable(&s.to, home)?;
+                folders_to(&g, home, &s.to)?;
+                let mut to = g.writable(&s.to, home)?;
+                // "Move it to Bills" means into that folder.
+                if to.is_dir() && to != from {
+                    to = g.writable(&to.join(from.file_name().ok_or("that can't be moved")?).to_string_lossy(), home)?;
+                }
                 if to.exists() {
                     return Err(format!("{} is already there, so nothing was moved over it.", short(&s.to)));
                 }
@@ -188,13 +211,15 @@ pub fn carry_out(home: &Path, chat: &str) -> Vec<(String, bool, String)> {
             }
             "add_todo" => crate::localai_today::add_todo(home, &s.text).map(|_| ()).map_err(|e| e.to_string()),
             "save_skill" => crate::localai_skills::save(home, &s.path, &s.subject, &s.text).map(|_| ()),
+            // "Copy it, then delete the first one": never the second without the first.
+            "run_command" if out.iter().any(|r: &(String, bool, String)| !r.1) => Err("not run, because a step before it didn't work".into()),
             "run_command" => {
                 if !localai::load_prefs(home).terminal {
                     Err("Run commands is switched off (Settings \u{203a} Tools)".to_string())
-                } else if let Some(why) = crate::localai_computer::command_refused(&s.text) {
+                } else if let Some(why) = crate::localai_shell::refused(&s.text) {
                     Err(why)
                 } else {
-                    let (ok, out) = crate::localai_computer::run_command(home, &s.text);
+                    let (ok, out) = crate::localai_computer::run_command(home, &s.text, crate::localai_computer::APPROVED_SECONDS, &std::sync::atomic::AtomicBool::new(false));
                     outputs.push(out.clone());
                     if ok { Ok(()) } else { Err(if out.trim().is_empty() { "the command failed".into() } else { format!("it failed:\n```\n{}\n```", out.trim()) }) }
                 }
@@ -257,14 +282,14 @@ mod tests {
         assert!(from_args(&json!({ "steps": [] })).is_err());
         let p = from_args(&json!({ "summary": "Tidy", "steps": [
             { "action": "make_folder", "path": d("2026") },
-            { "action": "move", "path": d("old.txt"), "to": d("2026/old.txt") },
-            { "action": "write_file", "path": d("2026/notes.md"), "content": "# Notes" },
+            { "action": "move", "path": d("old.txt"), "to": d("2026") },
+            { "action": "write_file", "path": d("2026/a/b/notes.md"), "content": "# Notes" },
             { "action": "move", "path": "/etc/hostname", "to": d("h") },
             { "action": "add_todo", "text": "Look at the 2026 folder" },
             { "action": "save_skill", "path": "Tidy Year", "subject": "When asked to tidy a year's files.", "text": "1. Make a folder for the year." }
         ] })).unwrap();
         assert_eq!(words(&p.steps[0]), "Make the folder Documents/2026");
-        assert_eq!(words(&p.steps[1]), "Move Documents/old.txt to 2026/old.txt");
+        assert_eq!(words(&p.steps[1]), "Move Documents/old.txt into Documents/2026");
         propose(&h, "c1", &p).unwrap();
         assert_eq!(pending(&h, "c1").unwrap().steps.len(), 6);
         let r = carry_out(&h, "c1");
@@ -272,9 +297,13 @@ mod tests {
         assert_eq!(r.iter().map(|x| x.1).collect::<Vec<_>>(), vec![true, true, true, false, true, true], "{r:?}");
         assert_eq!(crate::localai_skills::find(&h, "tidy-year").unwrap().body, "1. Make a folder for the year.");
         assert_eq!(fs::read_to_string(docs.join("2026/old.txt")).unwrap(), "hi");
-        assert_eq!(fs::read_to_string(docs.join("2026/notes.md")).unwrap(), "# Notes");
+        assert_eq!(fs::read_to_string(docs.join("2026/a/b/notes.md")).unwrap(), "# Notes");
         assert!(report(&r).starts_with("Done 5 of 6 steps."));
         assert_eq!(crate::localai_today::load(&h).waiting(), 1);
+        // A command never runs after a step that didn't work.
+        let p = from_args(&json!({ "steps": [{ "action": "move", "path": d("gone.txt"), "to": d("2026") }, { "action": "run_command", "text": "touch ran" }] })).unwrap();
+        propose(&h, "c2", &p).unwrap();
+        assert!(carry_out(&h, "c2")[1].2.contains("step before") && !h.join("ran").exists());
         let _ = fs::remove_dir_all(&h);
     }
 }

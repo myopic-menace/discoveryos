@@ -149,7 +149,7 @@ pub fn gather(home: &Path, prefs: &Prefs, chat_model: &Model, question: &str, st
                 break;
             }
             emit(Event::Status(format!("Reading {}", host(&url))));
-            match tools::web_page(&url) {
+            match tools::web_page(&url, stop) {
                 Ok(v) => {
                     let text = v["text"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
                     if text.len() < 200 {

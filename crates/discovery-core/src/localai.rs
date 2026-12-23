@@ -247,6 +247,37 @@ pub fn load_chat(home: &Path, id: &str) -> Option<Chat> {
     load_json(&chats_dir(home).join(format!("{}.json", safe_id(id))))
 }
 
+/// When a saved chat was last written, to notice that something else wrote it.
+pub fn chat_stamp(home: &Path, id: &str) -> Option<std::time::SystemTime> {
+    fs::metadata(chats_dir(home).join(format!("{}.json", safe_id(id)))).and_then(|m| m.modified()).ok()
+}
+
+/// How a job's answer is signed: "Qwen4 35B · overnight".
+pub const JOB_SIGNS: [&str; 3] = [" \u{00b7} overnight", " \u{00b7} wrap-up", " \u{00b7} helper"];
+
+/// Answers a job (overnight, helpers) wrote into the saved chat while a
+/// window had it open: they join the window's copy, each with the question
+/// it answers, before whatever is being asked right now. True when any came.
+pub fn take_in_jobs(ours: &mut Chat, saved: &Chat) -> bool {
+    let signed = |m: &Msg| !m.user && JOB_SIGNS.iter().any(|s| m.by.ends_with(s));
+    let mut new = Vec::new();
+    for (i, m) in saved.msgs.iter().enumerate().filter(|(_, m)| signed(m)) {
+        if ours.msgs.iter().any(|o| signed(o) && o.by == m.by && (o.text == m.text || !m.text.is_empty() && o.text.starts_with(m.text.as_str()))) {
+            continue;
+        }
+        let asked = i.checked_sub(1).and_then(|q| saved.msgs.get(q)).filter(|q| q.user && !ours.msgs.contains(q));
+        new.extend(asked.cloned());
+        new.push(m.clone());
+    }
+    if new.is_empty() {
+        return false;
+    }
+    // What was asked since the two copies parted stays last.
+    let same = ours.msgs.iter().zip(&saved.msgs).take_while(|(a, b)| a.user == b.user && a.text.starts_with(b.text.as_str())).count();
+    ours.msgs.splice(same..same, new);
+    true
+}
+
 /// Rename a saved chat, or move it into a project ("" takes it out of one).
 pub fn change_chat(home: &Path, id: &str, title: Option<&str>, project: Option<&str>, pinned: Option<bool>) -> Option<Chat> {
     let mut c = load_chat(home, id)?;
@@ -270,6 +301,13 @@ pub fn delete_chat(home: &Path, id: &str) {
     let _ = fs::remove_file(chats_dir(home).join(format!("{}.json", safe_id(id))));
     let _ = fs::remove_dir_all(attachments_dir(home, id));
     let _ = fs::remove_dir_all(outputs_dir(home, id));
+    forget_waiting(home, id);
+}
+
+/// What still waited for an OK in a chat that is gone: a plan, a job on the computer.
+pub fn forget_waiting(home: &Path, id: &str) {
+    crate::localai_actions::drop_plan(home, id);
+    crate::localai_computer::forget(home, id);
 }
 
 /// Sidebar metadata, pinned first and newest first within each group.
@@ -2061,6 +2099,10 @@ fn widen(wanted: &mut Vec<&'static str>, args: &Value) {
 }
 
 fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>, emit: &mut dyn FnMut(Event)) -> Value {
+    // Stop was pressed while an earlier tool of this turn was at work.
+    if ctx.stop.load(Ordering::Relaxed) {
+        return json!({ "error": "The person stopped this answer." });
+    }
     if name == "more_tools" {
         widen(wanted, args);
     }
@@ -2607,6 +2649,8 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             result = Err(SAME_TOOL.into());
             break;
         }
+        // Claude turns away a conversation with an empty piece of text in it.
+        blocks.retain(|b| b["type"] != "text" || b["text"].as_str().is_some_and(|t| !t.trim().is_empty()));
         msgs.push(json!({ "role": "assistant", "content": blocks }));
         let mut results = Vec::new();
         for c in &calls {
