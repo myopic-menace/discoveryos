@@ -216,8 +216,13 @@ fn in_rehearsal() -> bool {
 
 /// Open the startup partition, also inside the system the terminal shows.
 fn mount_esp(l: &Layout, target: &Path, esp: &str) -> Result<()> {
-    let opts = if in_rehearsal() { "noatime" } else { "umask=0077" };
-    util::run_ok(&["mount", "-o", opts, esp, util::path_str(&l.esp)])?;
+    // The kind is named: right after it is made, mount may not see it yet and
+    // tries whatever comes first.
+    let how: &[&str] = if in_rehearsal() { &["-o", "noatime"] } else { &["-t", "vfat", "-o", "umask=0077"] };
+    let mut mount = vec!["mount"];
+    mount.extend(how);
+    mount.extend([esp, util::path_str(&l.esp)]);
+    util::run_ok(&mount)?;
     let _ = fs::create_dir_all(target.join("efi"));
     let _ = util::run(&["mount", "--bind", util::path_str(&l.esp), util::path_str(&target.join("efi"))]);
     Ok(())
@@ -255,6 +260,7 @@ fn new_esp(l: &Layout, target: &Path) -> Result<()> {
     }
     util::log(&format!("repair: {dev} holds no file system; making the startup partition anew"));
     util::run_ok(&["mkfs.fat", "-F", "32", "-i", &id, "-n", layout::ESP_LABEL, &dev]).ctx("the startup partition could not be made again")?;
+    let _ = util::run(&["udevadm", "settle", "--timeout=10"]);
     mount_esp(l, target, &dev).ctx("the new startup partition could not be opened")
 }
 
