@@ -74,6 +74,36 @@ pub struct FileEntry {
     /// Why it has none, in plain words ("" when it has some).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub skipped: String,
+    /// For a file with no passages: when it was tried, and what there was to
+    /// read it with then (see `reader`), so it is tried again when that helps.
+    #[serde(default, skip_serializing_if = "is_none64")]
+    pub tried: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub with: String,
+}
+
+fn is_none64(n: &i64) -> bool {
+    *n == 0
+}
+
+const FULL: &str = "The search is full: share fewer folders to include it.";
+const NOT_TAKEN: &str = "The search model couldn't take it in.";
+
+/// What there is on this computer to read documents with.
+fn reader() -> String {
+    [(crate::office::available(), "office"), (localai::ocr_ready(), "scans"), (util::have("pdftotext"), "pdf")].iter().filter(|x| x.0).map(|x| x.1).collect::<Vec<_>>().join(" ")
+}
+
+/// Is a file that couldn't be read worth another try though it hasn't
+/// changed? Yes when there is something new to read it with (an office app
+/// or the scan reader was added), when the search was only full, and once a
+/// week when the reason may have passed by itself.
+fn try_again(f: &FileEntry, reader: &str, now: i64) -> bool {
+    if f.skipped.is_empty() {
+        return false;
+    }
+    let passing = [NOT_TAKEN, ExtractError::Timeout.words(), ExtractError::Changed.words(), ExtractError::Unreadable.words(), ExtractError::CacheFull.words()];
+    f.skipped == FULL || reader.split(' ').any(|r| !r.is_empty() && !f.with.split(' ').any(|w| w == r)) || passing.contains(&f.skipped.as_str()) && now - f.tried > 7 * 86400
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -454,6 +484,7 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
     prog.total = files.len();
     report(&prog, say);
     let mut new = Store { meta: Meta { format: FORMAT, model: MODEL.into(), dims: DIMS, updated: 0, files: Vec::new(), chunks: Vec::new() }, vectors: Vec::new() };
+    let (reader, now) = (reader(), util::now_unix());
     let mut read = 0usize;
     let mut since_save = 0usize;
     // Files in a row the model gave up on while its engine was still there.
@@ -469,7 +500,7 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
         let Ok(m) = fs::metadata(p) else { continue };
         let key = p.to_string_lossy().into_owned();
         let first = new.meta.chunks.len() as u32;
-        if let Some(f) = by_path.get(key.as_str()).filter(|f| f.len == m.len() && f.mtime == mtime_of(&m)) {
+        if let Some(f) = by_path.get(key.as_str()).filter(|f| f.len == m.len() && f.mtime == mtime_of(&m) && !try_again(f, &reader, now)) {
             // Unchanged: keep what was read before.
             let (a, b) = (f.first as usize, (f.first + f.count) as usize);
             new.meta.chunks.extend_from_slice(&old.meta.chunks[a..b]);
@@ -478,7 +509,7 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
             continue;
         }
         if new.meta.chunks.len() >= MAX_CHUNKS {
-            new.meta.files.push(FileEntry { path: key, len: m.len(), mtime: mtime_of(&m), first, count: 0, skipped: "The search is full: share fewer folders to include it.".into() });
+            new.meta.files.push(FileEntry { path: key, len: m.len(), mtime: mtime_of(&m), first, count: 0, skipped: FULL.into(), ..Default::default() });
             continue;
         }
         read += 1;
@@ -519,7 +550,7 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
             if refused < 4 && localai::ollama_up() && model_ready() {
                 chunks.clear();
                 vectors.clear();
-                skipped = "The search model couldn't take it in.".into();
+                skipped = NOT_TAKEN.into();
             } else {
             // The engine went away: keep what is done, and try again later.
             prog.state = "failed".into();
@@ -536,7 +567,9 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
         let count = chunks.len() as u32;
         new.meta.chunks.extend(chunks);
         new.vectors.extend(vectors);
-        new.meta.files.push(FileEntry { path: key, len: m.len(), mtime: mtime_of(&m), first, count, skipped: if count == 0 && skipped.is_empty() { "No words found in it.".into() } else { skipped } });
+        let skipped = if count == 0 && skipped.is_empty() { "No words found in it.".into() } else { skipped };
+        let (tried, with) = if skipped.is_empty() { (0, String::new()) } else { (now, reader.clone()) };
+        new.meta.files.push(FileEntry { path: key, len: m.len(), mtime: mtime_of(&m), first, count, skipped, tried, with });
         if i % 10 == 0 {
             report(&prog, say);
         }
@@ -728,7 +761,15 @@ pub fn search(home: &Path, question: &str, k: usize, stop: &AtomicBool) -> std::
     let settings = crate::ai::Settings::for_user(home);
     let g = crate::ai::Guard::new(&settings, home);
     let allowed = |p: &str| g.existing(p, home).is_ok();
-    Ok(rank(&store, question, &q, k, 2, &allowed))
+    Ok(close_to_best(rank(&store, question, &q, k, 2, &allowed)))
+}
+
+/// Leave out what is only there to fill the list: with few files shared,
+/// every file came back for every question and showed as a source.
+fn close_to_best(mut hits: Vec<Hit>) -> Vec<Hit> {
+    let best = hits.first().map_or(0.0, |h| h.score);
+    hits.retain(|h| h.score >= best * 0.6);
+    hits
 }
 
 /// The index, kept in memory between questions while it hasn't changed.
@@ -754,6 +795,34 @@ fn cached(home: &Path) -> Option<std::sync::Arc<Store>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_that_could_not_be_read_get_another_try() {
+        let f = |why: &str, tried: i64, with: &str| FileEntry { skipped: why.into(), tried, with: with.into(), ..Default::default() };
+        let day = 86400;
+        assert!(!try_again(&f("", 0, ""), "office scans", 100 * day), "one that was read");
+        // LibreOffice or the scan reader was added since.
+        let doc = f(ExtractError::MissingConverter.words(), 99 * day, "pdf");
+        assert!(!try_again(&doc, "pdf", 100 * day) && try_again(&doc, "office pdf", 100 * day));
+        assert!(!try_again(&f("No words found in it.", 0, "office pdf"), "pdf", 100 * day));
+        assert!(try_again(&f(FULL, 99 * day, "pdf"), "pdf", 100 * day));
+        // Too slow once: not every night, but not never either.
+        let slow = f(ExtractError::Timeout.words(), 99 * day, "pdf");
+        assert!(!try_again(&slow, "pdf", 100 * day) && try_again(&slow, "pdf", 107 * day));
+        assert!(!try_again(&f(ExtractError::Encrypted.words(), 1, "pdf"), "pdf", 100 * day));
+        // Lists kept by earlier builds still open.
+        let old: FileEntry = serde_json::from_str(r#"{"path":"/a","len":1,"mtime":1,"first":0,"count":0,"skipped":"x"}"#).unwrap();
+        assert!(try_again(&old, "pdf", 0));
+    }
+
+    #[test]
+    fn far_off_files_are_left_out() {
+        let h = |score: f32| Hit { path: String::new(), page: 0, text: String::new(), score };
+        // Scores as they came for "when does the dishwasher warranty run out".
+        assert_eq!(close_to_best(vec![h(0.59), h(0.31), h(0.28)]).len(), 1);
+        assert_eq!(close_to_best(vec![h(0.5), h(0.45), h(0.31)]).len(), 3);
+        assert!(close_to_best(Vec::new()).is_empty());
+    }
 
     fn unit(v: &[f32]) -> Vec<f32> {
         let mut x = v.to_vec();
@@ -805,9 +874,9 @@ mod tests {
 
     fn store() -> Store {
         let files = vec![
-            FileEntry { path: "/h/Documents/lease.pdf".into(), len: 1, mtime: 1, first: 0, count: 2, skipped: String::new() },
-            FileEntry { path: "/h/Documents/empty.png".into(), len: 1, mtime: 1, first: 2, count: 0, skipped: "No words".into() },
-            FileEntry { path: "/h/Documents/recipe.txt".into(), len: 1, mtime: 1, first: 2, count: 2, skipped: String::new() },
+            FileEntry { path: "/h/Documents/lease.pdf".into(), len: 1, mtime: 1, first: 0, count: 2, skipped: String::new(), ..Default::default() },
+            FileEntry { path: "/h/Documents/empty.png".into(), len: 1, mtime: 1, first: 2, count: 0, skipped: "No words".into(), ..Default::default() },
+            FileEntry { path: "/h/Documents/recipe.txt".into(), len: 1, mtime: 1, first: 2, count: 2, skipped: String::new(), ..Default::default() },
         ];
         let chunks = vec![
             Chunk { page: 3, text: "Rent is due on the first.".into() },

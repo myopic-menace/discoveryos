@@ -357,7 +357,7 @@ pub fn moment_to_strftime(f: &str) -> String {
             i = j + 1;
             continue;
         }
-        let tokens: [(&str, &str); 16] = [("YYYY", "%Y"), ("YY", "%y"), ("MMMM", "%B"), ("MMM", "%b"), ("MM", "%m"), ("M", "%-m"), ("DDDD", "%j"), ("DD", "%d"), ("Do", "%-d\u{1}"), ("D", "%-d"), ("dddd", "%A"), ("ddd", "%a"), ("ww", "%V"), ("gggg", "%G"), ("WW", "%V"), ("GGGG", "%G")];
+        let tokens: [(&str, &str); 24] = [("YYYY", "%Y"), ("YY", "%y"), ("MMMM", "%B"), ("MMM", "%b"), ("MM", "%m"), ("M", "%-m"), ("DDDD", "%j"), ("DD", "%d"), ("Do", "%-d\u{1}"), ("D", "%-d"), ("dddd", "%A"), ("ddd", "%a"), ("ww", "%V"), ("gggg", "%G"), ("WW", "%V"), ("GGGG", "%G"), ("HH", "%H"), ("H", "%-H"), ("hh", "%I"), ("h", "%-I"), ("mm", "%M"), ("ss", "%S"), ("A", "%p"), ("a", "%P")];
         if let Some((t, s)) = tokens.iter().find(|(t, _)| starts(i, t)) {
             out.push_str(s);
             i += t.chars().count();
@@ -371,6 +371,18 @@ pub fn moment_to_strftime(f: &str) -> String {
         i += 1;
     }
     out
+}
+
+/// A moment written in Obsidian's format ("dddd, MMMM Do").
+fn in_format(unix: i64, format: &str) -> String {
+    let day: u32 = crate::util::fmt_time(unix, "%-d", true).parse().unwrap_or(1);
+    let th = match (day % 10, day % 100) {
+        (1, x) if x != 11 => "st",
+        (2, x) if x != 12 => "nd",
+        (3, x) if x != 13 => "rd",
+        _ => "th",
+    };
+    crate::util::fmt_time(unix, &moment_to_strftime(format), true).replace('\u{1}', th)
 }
 
 /// Today's daily note in a vault: (its path, the template to start it from, if any).
@@ -393,17 +405,7 @@ pub fn daily_path(v: &Vault, unix: i64) -> (PathBuf, Option<PathBuf>) {
     if format.trim().is_empty() {
         format = "YYYY-MM-DD".into();
     }
-    let mut name = crate::util::fmt_time(unix, &moment_to_strftime(&format), true);
-    if name.contains('\u{1}') {
-        let day: u32 = crate::util::fmt_time(unix, "%-d", true).parse().unwrap_or(1);
-        let th = match (day % 10, day % 100) {
-            (1, x) if x != 11 => "st",
-            (2, x) if x != 12 => "nd",
-            (3, x) if x != 13 => "rd",
-            _ => "th",
-        };
-        name = name.replace('\u{1}', th);
-    }
+    let name = in_format(unix, &format);
     let folder = folder.trim_matches('/');
     let dir = if folder.is_empty() { v.path.clone() } else { v.path.join(folder) };
     let tpl = (!template.trim().is_empty()).then(|| {
@@ -436,7 +438,7 @@ pub fn add_to(home: &Path, path: &Path, add: &str, start: Option<&Path>) -> Resu
             fs::create_dir_all(&d).map_err(|e| e.to_string())?;
         }
     }
-    let old = if path.is_file() { fs::read_to_string(path).map_err(|e| e.to_string())? } else { start.and_then(|t| fs::read_to_string(t).ok()).map(|t| fill_template(&t)).unwrap_or_default() };
+    let old = if path.is_file() { fs::read_to_string(path).map_err(|e| e.to_string())? } else { start.and_then(|t| fs::read_to_string(t).ok()).map(|t| fill_template(&t, &note_name(path), crate::util::now_unix())).unwrap_or_default() };
     let (code, v) = ai::handle(&g, home, "/write", &json!({ "path": path.display().to_string(), "content": appended(&old, add) }));
     if code == 200 {
         Ok(())
@@ -445,10 +447,29 @@ pub fn add_to(home: &Path, path: &Path, add: &str, start: Option<&Path>) -> Resu
     }
 }
 
-/// {{date}}, {{time}} and {{title}} in a daily-note template.
-fn fill_template(t: &str) -> String {
-    let now = crate::util::now_unix();
-    t.replace("{{date}}", &crate::util::fmt_time(now, "%Y-%m-%d", true)).replace("{{time}}", &crate::util::fmt_time(now, "%H:%M", true)).replace("{{title}}", &crate::util::fmt_time(now, "%Y-%m-%d", true))
+/// {{date}}, {{time}} and {{title}} in a daily-note template, also with a
+/// format of their own: {{date:dddd, MMMM Do}}.
+fn fill_template(t: &str, title: &str, now: i64) -> String {
+    let mut out = String::new();
+    let mut rest = t;
+    while let Some(i) = rest.find("{{") {
+        out.push_str(&rest[..i]);
+        let Some(n) = rest[i..].find("}}") else {
+            rest = &rest[i..];
+            break;
+        };
+        let whole = &rest[i..i + n + 2];
+        let inner = whole[2..whole.len() - 2].trim();
+        let (what, format) = inner.split_once(':').unwrap_or((inner, ""));
+        out.push_str(&match what.trim().to_lowercase().as_str() {
+            "title" => title.to_string(),
+            "date" => in_format(now, if format.is_empty() { "YYYY-MM-DD" } else { format }),
+            "time" => in_format(now, if format.is_empty() { "HH:mm" } else { format }),
+            _ => whole.to_string(),
+        });
+        rest = &rest[i + n + 2..];
+    }
+    out + rest
 }
 
 /// A note for a plan step: an existing one by name, or a new one at the
@@ -469,6 +490,16 @@ pub fn target(vaults: &[Vault], asked: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_template_is_filled_in_as_obsidian_does() {
+        let now = 1_798_050_000;
+        let day = |f: &str| crate::util::fmt_time(now, f, true);
+        let t = fill_template("# {{title}}\n{{date:dddd, MMMM Do [at] HH:mm}}\n{{date}} {{ time }} {{weather}} {{", "Wed 23", now);
+        let nth = in_format(now, "Do");
+        assert_eq!(t, format!("# Wed 23\n{}, {} {nth} at {}\n{} {} {{{{weather}}}} {{{{", day("%A"), day("%B"), day("%H:%M"), day("%Y-%m-%d"), day("%H:%M")));
+        assert!(["22nd", "23rd", "24th"].contains(&nth.as_str()), "{nth}");
+    }
 
     #[test]
     fn notes_are_found_read_linked_and_added_to() {

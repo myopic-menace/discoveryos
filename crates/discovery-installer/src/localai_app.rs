@@ -713,6 +713,8 @@ pub struct App {
     /// Online services (5.124): what's connected and the one being added.
     online: online::Online,
     on: OnlineForm,
+    /// What was last read ahead for a question being typed, when, and its stop.
+    ready: Option<(String, std::time::Instant, Arc<AtomicBool>)>,
     /// The model for one question only ("Ask another model").
     once: Option<String>,
     index_looking: bool,
@@ -829,6 +831,7 @@ impl App {
             online: online::Online::default(),
             on: OnlineForm::default(),
             once: None,
+            ready: None,
         };
         a.online = online::load(&a.home);
         a.folders = discovery_core::ai::Settings::for_user(&a.home);
@@ -1103,16 +1106,15 @@ impl App {
 
     /// Send the chat to the model; the answer streams into a new message.
     fn ask(&mut self, carry_on: bool) -> Task<Msg> {
+        // The question itself comes first now: reading ahead for it stops.
+        if let Some(r) = self.ready.take() {
+            r.2.store(true, Ordering::Relaxed);
+        }
         let once = self.once.take();
         let picked = if let Some(id) = &once {
             self.models.iter().find(|m| &m.id == id).cloned()
-        } else if self.auto() {
-            let q = self.chat.msgs.iter().rev().find(|m| m.user);
-            let text = q.map(|m| m.text.clone()).unwrap_or_default();
-            let pics = q.map(|m| m.attachments.iter().any(|a| a.image)).unwrap_or(false);
-            ai::auto_pick(&self.models, &text, self.chat.effort, pics, self.run_room)
         } else {
-            self.model().cloned()
+            self.model_for(&self.chat)
         };
         let Some(model) = picked else {
             self.notice = Some("There's no model yet. Open Settings \u{203a} Models to download one.".into());
@@ -1166,10 +1168,7 @@ impl App {
         if !carry_on {
             chat.msgs.pop();
         }
-        // Keep web restrictions in the request even if prefs.json becomes unreadable.
-        if (self.prefs.offline || !self.prefs.tool_on("search")) && !chat.tools_off.iter().any(|x| x == "search") {
-            chat.tools_off.push("search".into());
-        }
+        self.keep_offline(&mut chat);
         let req = ai::Request { home: self.home.clone(), chat, model, carry_on };
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         let images = self.images.clone();
@@ -1179,6 +1178,55 @@ impl App {
             });
         });
         Task::batch([Task::run(rx, Msg::Engine), speech])
+    }
+
+    /// The model that answers this chat's last question: the one picked, or
+    /// Auto's choice for it.
+    fn model_for(&self, chat: &Chat) -> Option<Model> {
+        if !self.auto() {
+            return self.model().cloned();
+        }
+        ai::auto_for(&self.models, chat, self.run_room, self.room)
+    }
+
+    /// Keep web restrictions in the request even if prefs.json becomes unreadable.
+    fn keep_offline(&self, chat: &mut Chat) {
+        if (self.prefs.offline || !self.prefs.tool_on("search")) && !chat.tools_off.iter().any(|x| x == "search") {
+            chat.tools_off.push("search".into());
+        }
+    }
+
+    /// While a question is being typed (or voice mode starts), the model that
+    /// will answer it is loaded and reads everything but the question, so the
+    /// answer starts at once (5.143). Again only when the words so far call
+    /// for another model or other tools, or after a few quiet minutes.
+    fn get_ready(&mut self, typed: &str, spoken: bool) {
+        if self.busy.is_some() || self.computer_running || self.chat.research {
+            return;
+        }
+        // Auto can't tell a quick question from a hard one by its first words,
+        // and loading the wrong model first would only slow things down.
+        if self.auto() && !spoken && typed.split_whitespace().count() < 5 && !ai::looks_hard(typed, self.chat.effort) {
+            return;
+        }
+        let mut chat = self.chat.clone();
+        chat.spoken = spoken;
+        chat.msgs.push(Turn { attachments: self.pending.clone(), ..Turn::ask(typed) });
+        self.keep_offline(&mut chat);
+        let Some(model) = self.model_for(&chat).filter(|m| !m.online) else { return };
+        let key = ai::warm_key(&chat, &model);
+        if let Some((k, at, stop)) = &self.ready {
+            if *k == key && at.elapsed().as_secs() < 240 {
+                return;
+            }
+            stop.store(true, Ordering::Relaxed);
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.ready = Some((key, std::time::Instant::now(), stop.clone()));
+        if !cfg!(test) {
+            let home = self.home.clone();
+            std::thread::spawn(move || ai::warm(&home, &chat, &model, &stop));
+        }
     }
 
     /// What started wasn't someone talking over it: go back to what it was doing.
@@ -1219,6 +1267,9 @@ impl App {
     /// voice mode gives the microphone and speakers back, and a private
     /// chat's files go.
     fn wind_down(&mut self) {
+        if let Some(r) = self.ready.take() {
+            r.2.store(true, Ordering::Relaxed);
+        }
         let working = self.busy.is_some() || self.pulling.is_some() || self.addon.is_some();
         if let Some(stop) = self.busy.take() {
             stop.store(true, Ordering::Relaxed);
@@ -1506,7 +1557,14 @@ impl App {
             }
             Msg::Draft(a) => {
                 let typed_space = matches!(a, text_editor::Action::Edit(text_editor::Edit::Insert(' ')));
+                let pasted = matches!(a, text_editor::Action::Edit(text_editor::Edit::Paste(_)));
                 self.draft.perform(a);
+                if typed_space || pasted {
+                    let typed = ai::from_box(self.draft.text().trim());
+                    if !typed.is_empty() {
+                        self.get_ready(&typed, false);
+                    }
+                }
                 if typed_space {
                     // "- " or "* " at the start of a line becomes a bullet.
                     let (line, col) = self.draft.cursor_position();
@@ -1582,7 +1640,7 @@ impl App {
                     extras::brief_seen(&self.home, &mut self.prefs);
                 }
                 let attachments = std::mem::take(&mut self.pending);
-                self.chat.msgs.push(Turn { user: true, text: q, attachments, ..Default::default() });
+                self.chat.msgs.push(Turn { attachments, ..Turn::ask(q) });
                 self.in_project = None;
                 let t = self.ask(false);
                 return Task::batch([t, scrollable::snap_to(scrollable::Id::new("chat"), scrollable::RelativeOffset::END)]);
@@ -1734,6 +1792,9 @@ impl App {
                 if self.busy.is_none() && self.chat.msgs.last().map(|m| !m.user).unwrap_or(false) {
                     if !self.can_ask() { return Task::none(); }
                     self.chat.msgs.pop();
+                    if let Some(q) = self.chat.msgs.last_mut() {
+                        q.at = discovery_core::util::now_unix();
+                    }
                     return self.ask(false);
                 }
             }
@@ -1764,6 +1825,7 @@ impl App {
                     if self.busy.is_none() && i < self.chat.msgs.len() && !t.trim().is_empty() {
                         self.chat.msgs.truncate(i + 1);
                         self.chat.msgs[i].text = t.trim().to_string();
+                        self.chat.msgs[i].at = discovery_core::util::now_unix();
                         if self.chat.summary_upto > i {
                             self.chat.summary.clear();
                             self.chat.summary_upto = 0;
@@ -2209,6 +2271,7 @@ impl App {
                     return self.update(Msg::Mic);
                 }
                 self.end_voice();
+                self.get_ready("", true);
                 return self.listen(true);
             }
             Msg::Heard(h) => match h {
@@ -2304,7 +2367,7 @@ impl App {
                             self.end_voice();
                             return Task::none();
                         }
-                        self.chat.msgs.push(Turn { user: true, text: t, ..Default::default() });
+                        self.chat.msgs.push(Turn::ask(t));
                         self.in_project = None;
                         let a = self.ask(false);
                         return Task::batch([a, scrollable::snap_to(scrollable::Id::new("chat"), scrollable::RelativeOffset::END)]);
@@ -6360,6 +6423,37 @@ mod tests {
         // A late reminder after the answer is done changes nothing.
         let _ = a.update(Msg::ShowNewText);
         assert_eq!(a.chat.msgs[1].text, "One two three four");
+    }
+
+    #[test]
+    fn the_model_gets_ready_while_the_question_is_typed() {
+        let mut a = app("ready");
+        let m = |id: &str, gb: u64| Model { id: id.into(), name: id.into(), bytes: gb << 30, tools: true, ..Default::default() };
+        a.models = vec![m("big", 12), m("small", 3)];
+        a.chat.model = "small".into();
+        a.get_ready("How do I ", false);
+        let (key, _, stop) = a.ready.clone().expect("reading ahead");
+        // More words that change nothing: the same reading goes on.
+        a.get_ready("How do I fold a ", false);
+        assert!(a.ready.as_ref().unwrap().0 == key && !stop.load(Ordering::Relaxed));
+        // Words that call for other tools start it again, and end the first.
+        a.get_ready("How do I fold a hat, and what's the weather ", false);
+        assert!(a.ready.as_ref().unwrap().0 != key && stop.load(Ordering::Relaxed));
+        // Never while an answer is on its way, nor for research.
+        a.ready = None;
+        a.chat.research = true;
+        a.get_ready("How do I ", false);
+        a.chat.research = false;
+        a.busy = Some(Arc::new(AtomicBool::new(false)));
+        a.get_ready("How do I ", false);
+        assert!(a.ready.is_none());
+        // Auto waits until the words tell a quick question from a hard one.
+        a.busy = None;
+        a.chat.model = "auto".into();
+        a.get_ready("Can you ", false);
+        assert!(a.ready.is_none());
+        a.get_ready("Can you explain ", false);
+        assert!(a.ready.as_ref().unwrap().0.contains("|big|"));
     }
 
     #[test]
