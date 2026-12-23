@@ -62,7 +62,7 @@ pub fn smart_check(s: &Smart) -> Option<Check> {
     if !s.knows_anything() {
         return None;
     }
-    let backup = "Copy what matters to another drive now ('discovery backup'), then plan to replace this one.";
+    let backup = "Copy what matters to another drive now (Ground Control \u{203a} Back up your files), then plan to replace this one.";
     if s.passed == Some(false) {
         return Some(Check::problem("The drive reports that it is failing", backup));
     }
@@ -86,7 +86,7 @@ pub fn smart_check(s: &Smart) -> Option<Check> {
         return Some(Check::problem(format!("The drive has set aside {} worn-out spots", s.reallocated.unwrap_or(0)), backup));
     }
     if let Some(u) = s.used_percent.filter(|u| *u >= 90) {
-        return Some(Check::note(format!("The drive has used {u}% of the writing it was built for"), "It can keep working for a long time yet, but keep a backup on another drive ('discovery backup')."));
+        return Some(Check::note(format!("The drive has used {u}% of the writing it was built for"), "It can keep working for a long time yet, but keep a backup on another drive (Ground Control \u{203a} Back up your files)."));
     }
     if s.reallocated.unwrap_or(0) > 0 {
         return Some(Check::note(format!("The drive has set aside {} worn-out spots", s.reallocated.unwrap_or(0)), "A few are normal on an older drive. If the number grows, keep a backup and plan to replace it."));

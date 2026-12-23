@@ -163,6 +163,23 @@ state_with update; rm -rf "$T/top/@sys/20261204.120000"; : > "$T/add.log"
 DISCOVERY_TEST_LISTS=1 DISCOVERY_TEST_ARCHIVE_DOWN=1 bash "$dir/upgrade.sh" --yes > "$T/lists.log" 2>&1 || { cat "$T/lists.log"; false; }
 check "with the package lists on GitHub the archive is not waited for" '! grep -q -- "--files-only" "$T/add.log" && ! grep -q "not answering" "$T/lists.log"'
 
+echo "9. From Ground Control: as the administrator, with lines it can read"
+if unshare -Ur true 2>/dev/null; then
+    state_with update; rm -rf "$T/top/@sys/20261204.120000"; : > "$T/add.log"; mkdir -p "$T/log"
+    mv "$T/bin/sudo" "$T/sudo-away"; printf '#!/bin/bash\necho "sudo $*" >> "$TESTDIR/sudo-used.log"; exit 1\n' > "$T/bin/sudo"; chmod +x "$T/bin/sudo"
+    before="$(find "$HOME" | sort)"
+    DISCOVERY_LOGDIR="$T/log" unshare -Ur bash "$dir/upgrade.sh" --admin > "$T/admin.log" 2>&1 || { cat "$T/admin.log"; false; }
+    check "the new version is prepared, with progress lines" '[ -x "$T/top/@sys/20261204.120000/usr/bin/discovery" ] && grep -q -- "--progress-lines" "$T/add.log" && grep -q "^@step Finishing" "$T/admin.log"'
+    check "sudo is not asked for anything" '[ ! -e "$T/sudo-used.log" ]'
+    check "its log is the administrator's, and nothing is written in the home folder" 'grep -q "Build $B" "$T/log/upgrade.log" && [ "$before" = "$(find "$HOME" | sort)" ]'
+    check "nothing it unpacked stays behind" '[ -z "$(find "$dir" -name "discovery-upgrade-run.*")" ]'
+    if bash "$dir/upgrade.sh" --admin > "$T/notadmin.log" 2>&1; then r=0; else r=1; fi
+    check "without being the administrator it does nothing" '[ "$r" = 1 ] && grep -q "for the administrator" "$T/notadmin.log"'
+    mv "$T/sudo-away" "$T/bin/sudo"
+else
+    echo "  skipped: this computer does not allow user namespaces"
+fi
+
 # A program that could not replace it leaves the old one waiting: that is not "prepared".
 state_with update
 sed -i 's/^        new=20261204.120000$/        exit 0/' "$T/bin/discovery"

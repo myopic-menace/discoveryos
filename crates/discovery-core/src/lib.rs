@@ -76,6 +76,7 @@ pub mod undo;
 pub mod unlock;
 pub mod util;
 pub mod waydroid;
+pub mod window;
 pub mod zen;
 
 /// What `discovery help` prints. The helpers read it too, so their answers

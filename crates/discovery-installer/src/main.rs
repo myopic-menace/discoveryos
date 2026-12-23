@@ -18,6 +18,7 @@ mod welcome;
 mod svgpath;
 mod gc_art;
 mod even_row;
+mod foreign;
 mod fx;
 mod sel_rich;
 mod sel_text;
@@ -127,6 +128,13 @@ fn main() -> ExitCode {
         Some("--apk-confirm") => match args.get(1) {
             Some(f) if apk::run(f) => ExitCode::SUCCESS,
             _ => ExitCode::FAILURE,
+        },
+        Some("--not-from-here") => match foreign::run(args.get(1).map(String::as_str).unwrap_or("")) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
         },
         Some("--apps") => match gui(true) {
             Ok(()) => ExitCode::SUCCESS,

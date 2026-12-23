@@ -5,7 +5,7 @@ use discovery_core::deploy::{self, DateChoice, Staged, State, UpdateOpts};
 use discovery_core::layout::{self, Layout, KEEP_OTHERS};
 use discovery_core::util::{self, Day, Lock, Result};
 use discovery_core::health::{self, has_boot_entry, Check, Level, Report};
-use discovery_core::HELP;
+use discovery_core::{hint, window, HELP};
 use discovery_core::{android, apparmor, backup, claude, bail, bootcfg, drivehealth, flair, homesnap, policy, progress, readonly, recovery, secure, settings, setup, space, undo, unlock};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,7 +14,12 @@ use std::time::Duration;
 
 fn main() -> ExitCode {
     quiet_when_output_is_cut_short();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Run inside Ground Control: questions go to it, not to a terminal.
+    if args.first().map(String::as_str) == Some(window::FLAG) {
+        args.remove(0);
+        window::enter();
+    }
     match run(&args) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
@@ -814,8 +819,7 @@ fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                     println!("{} already opens at startup ({at}).", d.name);
                     return Ok(0);
                 }
-                let user = std::env::var("SUDO_USER").ok().filter(|u| !u.is_empty() && u != "root");
-                let Some(user) = user else { bail!("run this as yourself (it asks for your password), not as root") };
+                let Some(user) = calling_user() else { bail!("run this as yourself (it asks for your password), not as root") };
                 let entry = util::run_ok(&["getent", "passwd", &user])?;
                 let f: Vec<&str> = entry.trim().split(':').collect();
                 let (uid, gid, home) = match (f.get(2).and_then(|x| x.parse::<u32>().ok()), f.get(3).and_then(|x| x.parse::<u32>().ok()), f.get(5)) {
@@ -873,7 +877,7 @@ fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 let _ = util::run(&["umount", &at]);
                 let _ = util::run(&["systemctl", "daemon-reload"]);
                 // The link in the home folder, only when it is ours.
-                if let Some(user) = std::env::var("SUDO_USER").ok().filter(|u| !u.is_empty() && u != "root") {
+                if let Some(user) = calling_user() {
                     if let Some(home) = util::run_ok(&["getent", "passwd", &user]).ok().and_then(|e| e.trim().split(':').nth(5).map(str::to_string)) {
                         let link = Path::new(&home).join(&d.name);
                         if std::fs::read_link(&link).map(|t| t == Path::new(&at)).unwrap_or(false) {
@@ -907,6 +911,9 @@ fn as_root(args: &[String], f: impl FnOnce() -> Result<u8>) -> Result<u8> {
         // long as this runs, then lock them again.
         let _rw = readonly::Unlocked::take();
         return f();
+    }
+    if window::on() {
+        return window::become_admin(args);
     }
     let exe = std::env::current_exe()?;
     let mut argv: Vec<&str> = vec!["sudo", util::path_str(&exe)];
@@ -1298,7 +1305,7 @@ fn undo_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
     let first = rest.first().map(|s| s.as_str());
     if first == Some("--list") || (first.is_none() && points.is_empty()) {
         if points.is_empty() {
-            println!("Nothing to undo. A copy is kept each time you install or remove something with pacman.");
+            println!("Nothing to undo. A copy is kept each time a system program is installed or removed.");
             return Ok(0);
         }
         println!("Changes that can be undone, newest first:\n");
@@ -1312,12 +1319,16 @@ fn undo_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
         Some(n) => n.parse::<usize>().map_err(|_| format!("'{n}' is not a number. Try: discovery undo --list"))?,
         None => 1,
     };
-    println!("DiscoveryOS undo\n");
+    hint!("DiscoveryOS undo\n");
     let mut say = |m: &str| println!("\x1b[1m{m}\x1b[0m");
     let (p, _) = undo::stage(l, nth, &mut say)?;
     println!("\nReady. At the next restart the system is as it was before: {}", p.what);
-    println!("Until you restart nothing has changed, and 'discovery update --cancel' calls it off.");
-    println!("The system as it is now stays available with 'discovery back'.");
+    if window::on() {
+        println!("Until you restart nothing has changed. \u{201c}Don't use it\u{201d} on the Updates page calls it off, and \u{201c}Go back a version\u{201d} returns to the system as it is now.");
+    } else {
+        println!("Until you restart nothing has changed, and 'discovery update --cancel' calls it off.");
+        println!("The system as it is now stays available with 'discovery back'.");
+    }
     Ok(0)
 }
 
@@ -1360,7 +1371,7 @@ fn space_check(l: &Layout) -> Result<u8> {
                     true,
                     "drive-harddisk",
                     "The drive was full",
-                    "Discovery let go of its 1 GB reserve so the computer keeps working. Free up space now: Ground Control \u{203a} Fix a problem, or type: discovery space free",
+                    "Discovery let go of its 1 GB reserve so the computer keeps working. Free up space now: Ground Control \u{203a} Fix a problem \u{203a} Free up space.",
                 );
                 free = space::free_and_total(&l.state).map(|x| x.0).unwrap_or(free);
             }
@@ -1384,14 +1395,14 @@ fn space_check(l: &Layout) -> Result<u8> {
                 true,
                 "drive-harddisk",
                 "The drive is almost full",
-                &format!("{left} left. Free up space now: Ground Control \u{203a} Fix a problem \u{203a} Free up space, or type: discovery space free"),
+                &format!("{left} left. Free up space now: Ground Control \u{203a} Fix a problem \u{203a} Free up space."),
             ),
             _ => tell_everyone(
                 "discovery-space-note",
                 false,
                 "drive-harddisk",
                 "The drive is getting full",
-                &format!("{left} left. Ground Control \u{203a} Fix a problem \u{203a} Free up space clears what is safe to clear (or type: discovery space free)."),
+                &format!("{left} left. Ground Control \u{203a} Fix a problem \u{203a} Free up space clears what is safe to clear."),
             ),
         }
     }
@@ -1435,7 +1446,7 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
         }
         return Ok(0);
     }
-    if !yes && !yes_no("\nClear these now?")? {
+    if !yes && !yes_no("\nClear these now?", "Clear them", "Leave them")? {
         println!("Nothing changed.");
         return Ok(0);
     }
@@ -1554,14 +1565,19 @@ fn backup_choose(l: &Layout, want: Option<&str>) -> Result<u8> {
     let pick = match want {
         Some(w) => found.iter().position(|d| d.uuid == w || d.label == w || d.path == w).or_else(|| found.iter().position(|d| d.partlabel == w)).or_else(|| w.parse::<usize>().ok().filter(|n| *n >= 1 && *n <= found.len()).map(|n| n - 1)).ok_or_else(|| format!("no drive called '{w}' was found. Try: discovery backup choose"))?,
         None => {
-            println!("Drives a backup can go to:\n");
-            for (n, d) in found.iter().enumerate() {
-                println!("  {}. {}{}", n + 1, d.title(), if d.locked && !d.closed { ", has its own lock" } else { "" });
-            }
-            let a = read_line("\nType a number and press Enter (q to leave): ");
-            match a.trim().parse::<usize>() {
-                Ok(n) if n >= 1 && n <= found.len() => n - 1,
-                _ => {
+            let names: Vec<String> = found.iter().map(|d| format!("{}{}", d.title(), if d.locked && !d.closed { ", has its own lock" } else { "" })).collect();
+            let picked = if window::on() {
+                window::pick("Which drive should your files be copied to?", &names)
+            } else {
+                println!("Drives a backup can go to:\n");
+                for (n, name) in names.iter().enumerate() {
+                    println!("  {}. {name}", n + 1);
+                }
+                read_line("\nType a number and press Enter (q to leave): ").trim().parse::<usize>().ok().filter(|n| *n >= 1 && *n <= found.len()).map(|n| n - 1)
+            };
+            match picked {
+                Some(n) => n,
+                None => {
                     println!("Nothing changed.");
                     return Ok(0);
                 }
@@ -1572,7 +1588,7 @@ fn backup_choose(l: &Layout, want: Option<&str>) -> Result<u8> {
     // A locked drive: its password, once, to see what is inside.
     let mut password: Option<String> = None;
     if d.closed {
-        println!("\n{} is locked. Type its password once to open it.", d.name());
+        hint!("\n{} is locked. Type its password once to open it.", d.name());
         for left in (0..3).rev() {
             let p = read_password(&format!("Password for {}: ", d.name()));
             match backup::unlock(&d.luks_uuid, &backup::Secret::Password(&p)) {
@@ -1609,7 +1625,7 @@ fn backup_choose(l: &Layout, want: Option<&str>) -> Result<u8> {
     c.luks_uuid = d.luks_uuid.clone();
     backup::save(l, &c)?;
     println!("\nBackups go to {} from now on: about once a day while it is plugged in, into the folder \"{}\". Nothing else on the drive is touched.", c.name(), backup::FOLDER);
-    if !c.luks_uuid.is_empty() && !backup::has_key(l, &c.luks_uuid) && stdin_is_tty() {
+    if !c.luks_uuid.is_empty() && !backup::has_key(l, &c.luks_uuid) && can_ask() {
         offer_remember(l, &c, password.as_deref());
     }
     if !d.locked {
@@ -1618,17 +1634,28 @@ fn backup_choose(l: &Layout, want: Option<&str>) -> Result<u8> {
     if !backup::posix(&d.fstype) {
         println!("It is formatted for sharing with other systems ({}): the files are copied, but not who may open them{}.", d.fstype, if d.fstype == "vfat" { ", and files over 4 GB do not fit" } else { "" });
     }
-    println!("\nThe first backup copies everything and can take a while. Start it now with: discovery backup now");
+    if window::on() {
+        println!("\nThe first backup copies everything and can take a while.");
+        if yes_no("Make the first backup now?", "Back up now", "Later")? {
+            return backup_now(l, true);
+        }
+    } else {
+        println!("\nThe first backup copies everything and can take a while. Start it now with: discovery backup now");
+    }
     Ok(0)
 }
 
 /// Offer to remember a locked drive's password on this computer, so backups
 /// unlock it by themselves. `known`: the password, when it was just typed.
 fn offer_remember(l: &Layout, c: &backup::Config, known: Option<&str>) {
-    println!("\nRemember the password on this computer? Then {} unlocks, backs up and locks", c.name());
-    println!("again by itself whenever it is plugged in. (The key stays on this computer only.)");
-    let a = read_line("Remember it? [Y/n] ");
-    if a.to_lowercase().starts_with('n') {
+    let yes = if window::on() {
+        window::confirm(&format!("Remember the password on this computer? Then {} unlocks, backs up and locks again by itself whenever it is plugged in. (The key stays on this computer only.)", c.name()), "Remember it", "Ask me each time")
+    } else {
+        println!("\nRemember the password on this computer? Then {} unlocks, backs up and locks", c.name());
+        println!("again by itself whenever it is plugged in. (The key stays on this computer only.)");
+        !read_line("Remember it? [Y/n] ").to_lowercase().starts_with('n')
+    };
+    if !yes {
         println!("Fine: Back up now will ask for it each time.");
         return;
     }
@@ -1648,7 +1675,7 @@ fn offer_remember(l: &Layout, c: &backup::Config, known: Option<&str>) {
 
 fn backup_now(l: &Layout, interactive: bool) -> Result<u8> {
     let Some(mut c) = backup::load(l) else {
-        bail!("no backup drive is chosen yet. Try: discovery backup choose");
+        bail!("no backup drive is chosen yet. Choose one in Ground Control \u{203a} Back up your files, or with: discovery backup choose");
     };
     let system = discovery_core::careful::system_drives(&l.esp);
     let mut password: Option<String> = None;
@@ -1681,7 +1708,7 @@ fn backup_now(l: &Layout, interactive: bool) -> Result<u8> {
                 if o.unplug_ok {
                     println!("{}The drive can be unplugged.", if password.is_some() || backup::has_key(l, &c.luks_uuid) { "It is locked again. " } else { "" });
                 }
-                if !c.luks_uuid.is_empty() && !backup::has_key(l, &c.luks_uuid) && stdin_is_tty() {
+                if !c.luks_uuid.is_empty() && !backup::has_key(l, &c.luks_uuid) && can_ask() {
                     offer_remember(l, &c, password.as_deref());
                 }
             } else {
@@ -1705,7 +1732,7 @@ fn backup_now(l: &Layout, interactive: bool) -> Result<u8> {
             // Say it once per start, not every hour.
             let marker = l.run.join("backup-failure-noted");
             if !marker.exists() {
-                tell_everyone("discovery-backup-note", false, "drive-removable-media", "The backup did not work", &format!("{e}. It is tried again by itself; 'discovery backup' shows more."));
+                tell_everyone("discovery-backup-note", false, "drive-removable-media", "The backup did not work", &format!("{e}. It is tried again by itself. Ground Control \u{203a} Back up your files shows more."));
                 let _ = std::fs::write(&marker, b"");
             }
             Ok(1)
@@ -1976,7 +2003,7 @@ fn careful_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
 /// earlier start. Works when sudo itself is what broke (asks through the
 /// desktop's own administrator prompt instead).
 fn settings_undo(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
-    if !util::is_root() {
+    if !util::is_root() && !window::on() {
         let said = util::run(&["sudo", "-n", "true"]).map(|o| format!("{}{}", o.out, o.err)).unwrap_or_default();
         if settings::sudo_is_broken(&said) && util::have("pkexec") {
             println!("sudo's own settings are broken, so the desktop's administrator prompt is used instead.\n");
@@ -2050,7 +2077,7 @@ fn settings_undo_root(l: &Layout, rest: &[String]) -> Result<u8> {
             Some(n) => n,
             None => {
                 println!("The settings are the same as at the last good start. Nothing to put back.");
-                if copies.iter().any(|c| !c.why.is_empty()) {
+                if !window::on() && copies.iter().any(|c| !c.why.is_empty()) {
                     println!("To take back an earlier undo instead: discovery undo settings --list");
                 }
                 return Ok(0);
@@ -2066,13 +2093,25 @@ fn settings_undo_root(l: &Layout, rest: &[String]) -> Result<u8> {
         println!("Nothing differs from {}.", copy.label());
         return Ok(0);
     }
-    println!("Settings now, compared with {}:\n", copy.label());
-    for (n, c) in found.iter().enumerate() {
-        println!("  {:>3}. {}  /etc/{}", n + 1, c.word(), c.rel);
+    if !window::on() {
+        println!("Settings now, compared with {}:\n", copy.label());
+        for (n, c) in found.iter().enumerate() {
+            println!("  {:>3}. {}  /etc/{}", n + 1, c.word(), c.rel);
+        }
+        println!("\n'changed' and 'removed' go back to how they were; 'new' was added since and is taken away.");
     }
-    println!("\n'changed' and 'removed' go back to how they were; 'new' was added since and is taken away.");
     let chosen: Vec<String> = if yes {
         found.iter().map(|c| c.rel.clone()).collect()
+    } else if window::on() {
+        let names: Vec<String> = found.iter().map(|c| format!("/etc/{} ({})", c.rel, c.word())).collect();
+        let text = format!("These settings differ from {}. Ticked ones go back: \u{201c}changed\u{201d} and \u{201c}removed\u{201d} to how they were, and \u{201c}new\u{201d} ones are taken away.", copy.label());
+        match window::pick_many(&text, &names, "Put these back").filter(|v| !v.is_empty()) {
+            Some(v) => v.into_iter().map(|n| found[n].rel.clone()).collect(),
+            None => {
+                println!("Nothing changed.");
+                return Ok(0);
+            }
+        }
     } else {
         // Only a real Enter means "all of these": Ctrl-D, or no keyboard at
         // all (a script without --yes), leaves everything as it is.
@@ -2107,7 +2146,7 @@ fn settings_undo_root(l: &Layout, rest: &[String]) -> Result<u8> {
         println!("  \x1b[31mnot done\x1b[0m  /etc/{}: {e}", c.rel);
     }
     util::log(&format!("undo settings: put back {} of {} (version {ver}, copy from {})", done.len(), done.len() + failed.len(), copy.time));
-    println!("\n{} put back. The settings as they were just now are kept too ('discovery undo settings --list').", done.len());
+    println!("\n{} put back. The settings as they were just now are kept too{}.", done.len(), if window::on() { "" } else { " ('discovery undo settings --list')" });
     if ver == booted {
         println!("Some settings are only read when the computer starts, so restart to be sure they are in use.");
     } else {
@@ -2200,7 +2239,7 @@ fn added(l: &Layout, rest: &[String]) -> Result<u8> {
             if !app_ids.is_empty() {
                 setup::edit_queue(l, |q| {
                     if q.user.is_empty() {
-                        q.user = std::env::var("SUDO_USER").unwrap_or_default();
+                        q.user = calling_user().unwrap_or_default();
                     }
                     let mut add = c.queue(&q.user, &app_ids, &[]);
                     add.jobs.retain(|j| !j.id.starts_with("always/"));
@@ -2265,11 +2304,16 @@ fn added(l: &Layout, rest: &[String]) -> Result<u8> {
 fn reset(l: &Layout) -> Result<u8> {
     let _lock = Lock::take(&l.lock_file())?;
     let packages = added_packages(l)?.ok_or("this computer has no record of what it started with, so it cannot be reset this way")?;
-    println!("DiscoveryOS reset\n");
+    hint!("DiscoveryOS reset\n");
     println!("This prepares a new system version without the {} packages added since installation,", packages.len());
     println!("including their settings. Your home folder and app-store apps are not touched, and the");
-    println!("system as it is now stays available with 'discovery back'.\n");
-    if std::env::var_os("DISCOVERY_YES").is_none() {
+    println!("system as it is now stays {}.\n", if window::on() { "on this computer to go back to" } else { "available with 'discovery back'" });
+    if window::on() {
+        if !window::confirm("Prepare the system as it was installed?", "Reset", "Leave it as it is") {
+            println!("Nothing was changed.");
+            return Ok(0);
+        }
+    } else if std::env::var_os("DISCOVERY_YES").is_none() {
         print!("Type reset and press Enter to go ahead: ");
         use std::io::Write;
         std::io::stdout().flush()?;
@@ -2323,14 +2367,14 @@ fn set_scheduler(on: bool) -> Result<()> {
 
 /// The health check's line about Power Saver on battery. Off is how a game
 /// handheld comes (5.32), so there it is nothing to look at. Ground Control
-/// has no switch for it, so the note names only the command.
+/// has no switch for it, so the note brings the button.
 fn power_saver_check(on: bool, handheld: bool) -> Check {
     if on {
         Check::good("Power Saver switches on by itself on battery")
     } else if handheld {
         Check::good("Power Saver on battery is off, as it comes on a game handheld")
     } else {
-        Check::note("Power Saver on battery is off", "Turn it back on with: discovery power-saver on")
+        Check::note("Power Saver on battery is off", "Turning it back on makes the battery last longer.").with_fix("power-saver")
     }
 }
 
@@ -2570,6 +2614,30 @@ fn power_report() -> Result<u8> {
     Ok(0)
 }
 
+/// What fprintd-enroll says, for people: "Enroll result: enroll-stage-passed"
+/// is a touch that worked. None: nothing worth showing.
+fn finger_words(line: &str, touches: &mut u32) -> Option<String> {
+    let l = line.trim();
+    if l.starts_with("Enrolling ") {
+        return Some("Put your right index finger on the reader now.".into());
+    }
+    Some(match l.strip_prefix("Enroll result: ")? {
+        "enroll-stage-passed" => {
+            *touches += 1;
+            format!("Good, that was touch {touches}. Lift your finger and touch the reader again.")
+        }
+        "enroll-completed" => "Your finger is recorded.".into(),
+        "enroll-retry-scan" => "That touch was not clear. Try again.".into(),
+        "enroll-swipe-too-short" => "That was too short. Swipe a little slower.".into(),
+        "enroll-finger-not-centered" => "Put your finger in the middle of the reader.".into(),
+        "enroll-remove-and-retry" => "Lift your finger, then touch the reader again.".into(),
+        "enroll-duplicate" => "This finger is already recorded.".into(),
+        "enroll-data-full" => "The reader has no room for another finger.".into(),
+        "enroll-disconnected" => "The reader was disconnected.".into(),
+        _ => "The finger could not be recorded.".into(),
+    })
+}
+
 fn fingerprint(args: &[String], rest: &[String]) -> Result<u8> {
     let root = Path::new("/");
     let is_on = || policy::FINGER_SERVICES.iter().any(|s| util::read_opt(&root.join("etc/pam.d").join(s)).map(|t| policy::fingerprint_is_on(&t)).unwrap_or(false));
@@ -2591,7 +2659,17 @@ fn fingerprint(args: &[String], rest: &[String]) -> Result<u8> {
         let have = util::run(&["fprintd-list", &std::env::var("USER").unwrap_or_default()]).map(|o| o.out.contains("#")).unwrap_or(false);
         if !have {
             println!("First, record a fingerprint. Touch the reader each time it asks.\n");
-            if util::run_tty(&["fprintd-enroll"], &[])? != 0 {
+            let code = if window::on() {
+                let mut touches = 0;
+                util::run_lines(&["fprintd-enroll"], &[], |l| {
+                    if let Some(t) = finger_words(l, &mut touches) {
+                        println!("{t}");
+                    }
+                })?
+            } else {
+                util::run_tty(&["fprintd-enroll"], &[])?
+            };
+            if code != 0 {
                 bail!("no fingerprint was recorded (is there a reader in this computer?). Nothing was changed.");
             }
         }
@@ -2601,7 +2679,7 @@ fn fingerprint(args: &[String], rest: &[String]) -> Result<u8> {
         if on {
             println!("Fingerprint sign-in is on for: {}.", changed.join(", "));
             println!("Each prompt waits up to ten seconds for a finger, then asks for the password as before.");
-            println!("The drive unlock at startup still needs the password. Turn this off with: discovery fingerprint off");
+            println!("The drive unlock at startup still needs the password.{}", if window::on() { "" } else { " Turn this off with: discovery fingerprint off" });
         } else {
             println!("Fingerprint sign-in is off.");
         }
@@ -2684,7 +2762,7 @@ fn sign_in_once(args: &[String], rest: &[String]) -> Result<u8> {
 }
 
 fn secureboot(l: &Layout) -> Result<u8> {
-    println!("DiscoveryOS Secure Boot\n");
+    hint!("DiscoveryOS Secure Boot\n");
     if !Path::new("/sys/firmware/efi/efivars").is_dir() {
         bail!("this computer did not start in UEFI mode, so Secure Boot is not available");
     }
@@ -2703,9 +2781,21 @@ fn secureboot(l: &Layout) -> Result<u8> {
         } else {
             println!("Secure Boot itself is switched off in the firmware. Restart, open the firmware settings,");
             println!("and turn Secure Boot on. Nothing else needs doing.");
+            if window::on() {
+                let _ = std::fs::remove_file(l.state.join("wish-secureboot"));
+                return firmware_settings();
+            }
         }
         let _ = std::fs::remove_file(l.state.join("wish-secureboot"));
         return Ok(0);
+    }
+    if secure::setup_mode() != Some(true) && window::on() {
+        println!("Secure Boot makes the computer start only a system that carries its own signature. The firmware (what runs before DiscoveryOS starts) has to accept this computer's keys first, and that is done in its settings:");
+        println!("1. The computer restarts into the firmware settings.");
+        println!("2. On the Secure Boot page, choose \u{201c}Erase all Secure Boot keys\u{201d}, \u{201c}Reset to setup mode\u{201d} or whatever comes closest. Save and leave.");
+        println!("3. Back in DiscoveryOS, open Ground Control \u{203a} Settings and press Set up beside Secure Boot once more. It does the rest.");
+        println!("If Windows is on this computer too and its drive is encrypted (BitLocker), find its recovery key first: Windows asks for it once after this.");
+        return firmware_settings();
     }
     if secure::setup_mode() != Some(true) {
         println!("The firmware has to be put in \"setup mode\" first, so that it accepts this computer's own keys:\n");
@@ -2721,17 +2811,33 @@ fn secureboot(l: &Layout) -> Result<u8> {
     let n = secure::enroll(l, &mut say)?;
     let _ = std::fs::remove_file(l.state.join("wish-secureboot"));
     flair::shine(&format!("\nDone: {n} startup files are signed, and every update will sign its own from now on."));
-    println!("Restart the computer. Most firmware turns Secure Boot on by itself after this; if 'discovery doctor'");
+    println!("Restart the computer. Most firmware turns Secure Boot on by itself after this; if {}", if window::on() { "Ground Control \u{203a} Settings" } else { "'discovery doctor'" });
     println!("still says it is off, turn it on in the firmware settings.");
     println!("\nGood to know:");
     println!("  - A firmware (BIOS) update can erase the keys. If the computer then refuses to start DiscoveryOS,");
-    println!("    turn Secure Boot off in the firmware, start, and run 'discovery secureboot' again.");
+    println!("    turn Secure Boot off in the firmware, start, and {}.", if window::on() { "press Set up again" } else { "run 'discovery secureboot' again" });
     println!("  - The DiscoveryOS USB stick is not signed with these keys: turn Secure Boot off to start from it.");
     println!("  - A firmware password stops someone simply switching Secure Boot off.");
     Ok(0)
 }
 
+/// Ground Control's offer to restart straight into the firmware settings.
+fn firmware_settings() -> Result<u8> {
+    if !window::confirm("Restart into the firmware settings now? Save your work first.", "Restart now", "Not now") {
+        println!("Nothing was changed.");
+        return Ok(0);
+    }
+    if util::run(&["systemctl", "reboot", "--firmware-setup"])?.code != 0 {
+        bail!("this computer cannot open its firmware settings by itself. Restart it and press F2, Del or F12 again and again while it starts");
+    }
+    println!("Restarting\u{2026}");
+    Ok(0)
+}
+
 fn ask_secret(prompt: &str) -> Result<String> {
+    if window::on() {
+        return Ok(window::secret(prompt).unwrap_or_else(|| cancelled()));
+    }
     let o = util::run(&["systemd-ask-password", "--timeout=0", prompt])?;
     if o.code != 0 {
         bail!("nothing was typed");
@@ -2762,7 +2868,7 @@ fn pin_unlock(l: &Layout, rest: &[String]) -> Result<u8> {
             bail!("this computer has no security chip (TPM 2.0), so PIN unlock is not available");
         }
         if secure::secure_boot_on() != Some(true) {
-            bail!("PIN unlock relies on Secure Boot, which is off. Run 'discovery secureboot' first, restart, then run this again.");
+            bail!("PIN unlock relies on Secure Boot, which is off. Turn it on first in Ground Control \u{203a} Settings (or with 'discovery secureboot'), restart, then do this again.");
         }
         println!("The PIN is a second, shorter way to unlock the drive at startup. The security chip limits");
         println!("wrong guesses. Your password keeps working, and is asked for if the chip ever refuses.\n");
@@ -3052,8 +3158,19 @@ fn restore(l: &Layout, rest: &[String]) -> Result<u8> {
     let pick = match rest.get(1).and_then(|s| s.parse::<usize>().ok()) {
         Some(n) => n,
         None => {
-            for (n, (t, _)) in versions.iter().enumerate() {
-                println!("  {:>2}. {}", n + 1, util::fmt_time(*t, "%a %-d %b, %H:%M", true));
+            let when: Vec<String> = versions.iter().map(|(t, _)| util::fmt_time(*t, "%a %-d %b, %H:%M", true)).collect();
+            if window::on() {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+                match window::pick(&format!("Which copy of \u{201c}{name}\u{201d}? Newest first. It is put beside the one you have, never over it."), &when) {
+                    Some(n) => return restore(l, &[arg.clone(), (n + 1).to_string()]),
+                    None => {
+                        println!("Nothing changed.");
+                        return Ok(0);
+                    }
+                }
+            }
+            for (n, t) in when.iter().enumerate() {
+                println!("  {:>2}. {t}", n + 1);
             }
             print!("\nWhich copy? Type its number and press Enter: ");
             use std::io::Write;
@@ -3257,7 +3374,7 @@ fn apps(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             }
             setup::edit_queue(l, |q| {
                 if q.user.is_empty() {
-                    q.user = std::env::var("SUDO_USER").unwrap_or_default();
+                    q.user = calling_user().unwrap_or_default();
                 }
                 let mut add = c.queue(&q.user, &app_ids, &part_ids);
                 add.jobs.retain(|j| !j.id.starts_with("always/"));
@@ -3532,7 +3649,7 @@ fn notify(l: &Layout) -> Result<u8> {
     }
     // Things chosen in the installer that can only be finished on the installed system.
     if l.state.join("wish-secureboot").exists() {
-        note_once("wish-secureboot", "Finish turning on Secure Boot", "Open a terminal and type: discovery secureboot");
+        note_once("wish-secureboot", "Finish turning on Secure Boot", "Open Ground Control \u{203a} Settings and press Set up beside Secure Boot.");
     }
     if l.state.join("wish-pin").exists() {
         note_once("wish-pin", "Finish setting up PIN unlock", "Once Secure Boot is on, switch on PIN unlock in Ground Control \u{203a} Settings.");
@@ -3637,7 +3754,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     let pin = deploy::read_pin(&l.version_root(&booted));
     out.push(match pin {
         Some(d) => Check::good(format!("Packages are from {}", day_words(d))),
-        None => Check::problem("The package date of this system is missing", "Updates cannot tell which packages to use. 'discovery update' writes it again."),
+        None => Check::problem("The package date of this system is missing", "Updates cannot tell which packages to use. Ground Control \u{203a} Updates \u{203a} Check for updates writes it again."),
     });
     if let Some(s) = &st.staged {
         out.push(Check::note(format!("An update ({}) is ready", deploy::id_when(s)), "Restart the computer to start using it."));
@@ -3666,7 +3783,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
             timer,
             format!("Updates are working: they prepare themselves each week{}", if hotspot { ", also over a phone hotspot" } else { ", except over a phone hotspot" }),
             "Weekly background updates are not scheduled",
-            "Updating by hand with 'discovery update' still works. Restarting usually puts the schedule back.",
+            "Checking by hand in Ground Control \u{203a} Updates still works. Restarting usually puts the schedule back.",
         )
     });
 
@@ -3688,7 +3805,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
         } else if readonly::unlocked_until_restart() {
             Check::note("System files are unlocked by hand until the next restart", "Restarting locks them again.")
         } else {
-            Check::note("System files are writable right now", "A change may still be running. Restarting locks them again; 'discovery read-only' says more.")
+            Check::note("System files are writable right now", "A change may still be running. Restarting locks them again.")
         });
     }
 
@@ -3713,7 +3830,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     if apparmor::wanted() && Path::new("/usr/bin/apparmor_parser").exists() {
         out.push(match apparmor::status() {
             Some(s) => Check::good(format!("AppArmor guards {} network service(s) and watches {} other programs", s.enforce, s.complain)),
-            None => Check::note("AppArmor is installed but not on yet", "It turns on with the next update, in a new version the computer can go back from. 'sudo discovery update' does it now."),
+            None => Check::note("AppArmor is installed but not on yet", "It turns on with the next update, in a new version the computer can go back from."),
         });
     }
 
@@ -3728,7 +3845,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     if esp_ok {
         let free = util::free_bytes(&l.esp).unwrap_or(0);
         if free <= (300 << 20) {
-            out.push(Check::problem(format!("The startup partition is nearly full ({} free)", util::human_size(free)), "'sudo discovery cleanup' removes versions that are no longer needed."));
+            out.push(Check::problem(format!("The startup partition is nearly full ({} free)", util::human_size(free)), "Versions that are no longer needed can go.").with_fix("old-versions"));
         }
     }
     let ents = deploy::entries(l);
@@ -3738,12 +3855,12 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     }
     for id in &ids {
         if !ents.iter().any(|e| &e.id == id) {
-            out.push(Check::note(format!("Version {} has no startup image", deploy::id_when(id)), "'sudo discovery cleanup' removes it."));
+            out.push(Check::note(format!("Version {} has no startup image", deploy::id_when(id)), "It cannot be started and only takes up room.").with_fix("old-versions"));
         }
     }
     for e in &ents {
         if !ids.contains(&e.id) {
-            out.push(Check::note(format!("A startup image has no system version ({})", e.file.display()), "'sudo discovery cleanup' removes it."));
+            out.push(Check::note(format!("A startup image has no system version ({})", e.file.display()), "It cannot be started and only takes up room.").with_fix("old-versions"));
         }
         if e.failed() {
             out.push(Check::note(format!("The version from {} did not start, so it was set aside", deploy::id_when(&e.id)), "The computer went back to the version before it by itself. Nothing needs doing."));
@@ -3778,15 +3895,15 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     match (secure::keys_exist(), secure::secure_boot_on()) {
         (false, _) => out.push(Check::note(
             "Secure Boot is not set up",
-            "It stops a changed system from starting on this computer. Optional: 'discovery secureboot', then turn it on in the firmware settings.",
+            "It stops a changed system from starting on this computer. Optional: Ground Control \u{203a} Settings \u{203a} Secure Boot takes you through it.",
         )),
         (true, on) => {
             let bad = secure::unsigned(l);
             if !bad.is_empty() {
-                out.push(Check::problem(format!("Secure Boot: {} startup files are not signed", bad.len()), "Run 'discovery secureboot' to sign them."));
+                out.push(Check::problem(format!("Secure Boot: {} startup files are not signed", bad.len()), "With Secure Boot on, the computer may refuse to start them.").with_fix("sign-startup"));
             }
             if secure::setup_mode() == Some(true) {
-                out.push(Check::problem("The firmware lost this computer's Secure Boot keys", "Probably in a firmware update. Run 'discovery secureboot'."));
+                out.push(Check::problem("The firmware lost this computer's Secure Boot keys", "Probably in a firmware update. Ground Control \u{203a} Settings \u{203a} Secure Boot gives them back."));
             } else {
                 out.push(Check::either(on == Some(true), "Secure Boot is on", "Secure Boot is set up but off in the firmware", "Turn it on in the firmware settings."));
             }
@@ -3830,7 +3947,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     if errs > 0 {
         out.push(Check::problem(
             format!("The drive has made {errs} errors while reading or writing"),
-            "A loose cable or adapter can cause this, and so can a failing drive. Copy what matters to another drive ('discovery backup'). After fixing the cause, 'sudo btrfs device stats -z /' sets the count back to zero.",
+            "A loose cable or adapter can cause this, and so can a failing drive. Copy what matters to another drive (Ground Control \u{203a} Back up your files). After fixing the cause, 'sudo btrfs device stats -z /' sets the count back to zero.",
         ));
     }
     out.extend(drivehealth::last_scrub(l).as_ref().and_then(drivehealth::scrub_check));
@@ -3850,7 +3967,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     if let Some(c) = backup::load(l) {
         let now = util::now_unix();
         out.push(if c.last_ok == 0 {
-            Check::note(format!("No backup on {} yet", c.name()), "Plug it in and the first copy starts by itself, or type: discovery backup now")
+            Check::note(format!("No backup on {} yet", c.name()), "Plug it in and the first copy starts by itself.")
         } else if now - c.last_ok > 14 * 86_400 {
             Check::note(format!("The last backup to {} was {}", c.name(), backup::ago(c.last_ok, now)), "Plug the drive in and a backup runs by itself.")
         } else {
@@ -4085,6 +4202,19 @@ fn fix_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             ("steam-twice", undo) => fix_steam_twice(undo)?,
             ("app-store", _) => fix_app_store(l)?,
             ("apps", _) => fix_apps(l)?,
+            ("old-versions", _) => cleanup(l, &[])?,
+            ("sign-startup", _) => {
+                deploy::ensure_top(l)?;
+                deploy::ensure_esp(l)?;
+                let n = secure::sign_everything(l)?;
+                println!("{n} startup files are signed.");
+                0
+            }
+            ("power-saver", undo) => {
+                set_power_saver(!undo)?;
+                println!("Power Saver on battery is {}.", if undo { "off" } else { "on" });
+                0
+            }
             ("drive-open", _) => fix_drive_open()?,
             ("android-store", _) => fix_android_store()?,
             ("sleep", undo) => fix_sleep(undo)?,
@@ -4134,7 +4264,7 @@ fn fix_sleep(undo: bool) -> Result<u8> {
     if !util::have("fwupdmgr") {
         println!("Firmware updates: the firmware updater (fwupd) is not installed, so this step was skipped.");
     } else if policy::on_battery() {
-        println!("Firmware updates: plug in the charger, then run this again (or press Fix again) to look for one.");
+        println!("Firmware updates: plug in the charger, then do this again to look for one.");
     } else {
         println!("Looking for a firmware (BIOS) update\u{2026}");
         // An updater started before 5.30 may still see the startup partition
@@ -4158,7 +4288,8 @@ fn fix_sleep(undo: bool) -> Result<u8> {
         println!("\nThis firmware ({bios}) is known to hang in sleep on Linux; 03.04 or later fixes it for most owners.");
         println!("If no update came, get it from Framework's support site (BIOS and drivers) or ask their support.");
     }
-    println!("\nRestart for the change to take effect. To undo the idle power part: sudo discovery fix sleep --undo");
+    println!("\nRestart for the change to take effect.");
+    hint!("To undo the idle power part: sudo discovery fix sleep --undo");
     Ok(0)
 }
 
@@ -4820,7 +4951,7 @@ fn recovery_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             if !recovery::entry_ok(l) {
                 bail!("the recovery entry is not in the startup menu yet. Try: sudo discovery fix boot-entry");
             }
-            if !rest.iter().any(|a| a == "--yes") && !yes_no("Restart now into the recovery menu? Save your work first.")? {
+            if !rest.iter().any(|a| a == "--yes") && !yes_no("Restart now into the recovery menu? Save your work first.", "Restart now", "Not now")? {
                 println!("Nothing changed.");
                 return Ok(0);
             }
@@ -4846,8 +4977,12 @@ fn recovery_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
     }
 }
 
-fn yes_no(question: &str) -> Result<bool> {
+/// `yes` and `no` are what the buttons say in Ground Control.
+fn yes_no(question: &str, yes: &str, no: &str) -> Result<bool> {
     use std::io::Write;
+    if window::on() {
+        return Ok(window::confirm(question, yes, no));
+    }
     print!("{question} [y/N] ");
     std::io::stdout().flush()?;
     let mut a = String::new();
@@ -5222,6 +5357,9 @@ fn rollback_report(l: &Layout, file: &Path) -> Result<()> {
 ///   --unsigned install a file that carries no DiscoveryOS signature (one you
 ///              built yourself); asks you to type "install" first
 fn upgrade_cmd(rest: &[String]) -> Result<u8> {
+    if window::on() {
+        return upgrade_in_window(rest);
+    }
     if util::is_root() {
         bail!("run this as yourself, without sudo. It asks for your password when it needs it.");
     }
@@ -5258,9 +5396,9 @@ fn upgrade_cmd(rest: &[String]) -> Result<u8> {
                 // the signed build from GitHub is installed instead.
                 if !unsigned {
                     let file = local.clone().unwrap_or_default();
-                    return match upgrade_from_file(&file, &pass, true, Trust::Check) {
-                        Err(e) if e.to_string().starts_with(NOT_SIGNED) => {
-                            println!("Passed over {}: it is not signed by DiscoveryOS, so nothing in it was run.\nInstalling DiscoveryOS {} from GitHub instead.\n", file.display(), l.version);
+                    return match upgrade_from_file(&file, &pass, true, Trust::CheckNewer) {
+                        Err(e) if e.to_string().starts_with(NOT_SIGNED) || e.to_string().starts_with(NOT_NEWER) => {
+                            println!("Passed over {}: it is not a newer build signed by DiscoveryOS, so nothing in it was run.\nInstalling DiscoveryOS {} from GitHub instead.\n", file.display(), l.version);
                             upgrade_online(&l, &pass)
                         }
                         r => r,
@@ -5286,6 +5424,94 @@ fn upgrade_cmd(rest: &[String]) -> Result<u8> {
     upgrade_from_file(&file, &pass, true, if unsigned { Trust::AskIfUnsigned } else { Trust::Check })
 }
 
+/// Ground Control's "Upgrade now" (5.142): `discovery --window upgrade [FILE]`.
+/// The password is asked for once, at the start, and everything after that
+/// happens as the administrator in a folder only the administrator can open:
+/// the download, the signature check, the unpacking and the upgrade itself.
+/// No other program running in the account can swap a file between the check
+/// and the moment it is used.
+fn upgrade_in_window(rest: &[String]) -> Result<u8> {
+    if !util::is_root() {
+        let mut args = vec!["upgrade".to_string()];
+        args.extend_from_slice(rest);
+        return window::become_admin(&args);
+    }
+    let l = Layout::from_env();
+    let _ = util::log_to(&l.logdir.join("discovery.log"));
+    let _one = Lock::take(&l.run.join("upgrade.lock"))?;
+    // What an upgrade cut short by a power cut left behind.
+    if let Ok(rd) = std::fs::read_dir(&l.state) {
+        for e in rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("upgrade.") && e.file_type().is_ok_and(|t| t.is_dir())) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+    let current = discovery_core::release::Release::load().version;
+    let admin = vec!["--admin".to_string()];
+    progress::start_lines();
+    println!("@part 0 40");
+    if let Some(file) = rest.iter().find(|a| !a.starts_with("--")).map(PathBuf::from) {
+        match take_in(&file).and_then(|(dir, copy)| {
+            let r = upgrade_from_file(&copy, &admin, false, Trust::CheckNewer);
+            let _ = std::fs::remove_dir_all(&dir);
+            r
+        }) {
+            Ok(0) => {
+                // Gone from Downloads like after an upgrade in a terminal,
+                // with the rights of whoever it belongs to.
+                if let Some((uid, gid)) = file.parent().and_then(util::folder_owner) {
+                    if let Ok(_as) = util::AsUser::enter(uid, gid) {
+                        let _ = std::fs::remove_file(&file);
+                    }
+                }
+                return Ok(0);
+            }
+            // Any web page can put a file with that name in Downloads.
+            Err(e) if e.to_string().starts_with(NOT_SIGNED) || e.to_string().starts_with(NOT_NEWER) => {
+                util::log(&format!("upgrade: passed over {}: {e}", file.display()));
+                println!("The downloaded file was passed over: it is not a newer build signed by DiscoveryOS, so nothing in it was run.");
+            }
+            r => return r,
+        }
+    }
+    let newest = discovery_core::online::latest()?;
+    if !discovery_core::release::newer(&newest.version, &current) {
+        println!("This computer has the newest DiscoveryOS ({current}).");
+        return Ok(0);
+    }
+    upgrade_online(&newest, &admin)
+}
+
+/// A downloaded upgrade file, and the signed list beside it, copied to where
+/// only the administrator can reach them.
+fn take_in(file: &Path) -> Result<(PathBuf, PathBuf)> {
+    if !std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file()) {
+        bail!("{} was not found", file.display());
+    }
+    let dir = scratch("upgrade")?;
+    let copy = dir.join(file.file_name().ok_or("odd file name")?);
+    if let Err(e) = std::fs::copy(file, &copy) {
+        let _ = std::fs::remove_dir_all(&dir);
+        bail!("the upgrade file could not be read ({e})");
+    }
+    for n in ["SHA256SUMS", "SHA256SUMS.minisig"] {
+        let f = file.with_file_name(n);
+        if std::fs::symlink_metadata(&f).is_ok_and(|m| m.is_file()) {
+            let _ = std::fs::copy(&f, dir.join(n));
+        }
+    }
+    Ok((dir, copy))
+}
+
+/// A new folder only this account can open, for a download or what is in it.
+/// The administrator's is not in /tmp, where every account has a hand.
+fn scratch(what: &str) -> Result<PathBuf> {
+    let at = if util::is_root() { Layout::from_env().state.join("upgrade.XXXXXX") } else { PathBuf::from(format!("/tmp/discovery-{what}.XXXXXX")) };
+    Ok(PathBuf::from(util::run_ok(&["mktemp", "-d", util::path_str(&at)])?.trim()))
+}
+
+/// The start of the refusal for a signed file that is not a newer build.
+const NOT_NEWER: &str = "this upgrade file is not newer";
+
 /// The start of the refusal for an upgrade file without a DiscoveryOS signature.
 const NOT_SIGNED: &str = "this upgrade file is not signed by DiscoveryOS";
 
@@ -5296,18 +5522,24 @@ enum Trust {
     Checked,
     /// Must carry a DiscoveryOS signature, or it is refused.
     Check,
+    /// The same, and what was signed must be a newer build: the file's name
+    /// is anyone's to choose, and an old signed build brings its old flaws.
+    CheckNewer,
     /// --unsigned: without a signature, the person types "install" to go ahead.
     AskIfUnsigned,
 }
 
 /// Download, check and install the newest signed release from GitHub.
 fn upgrade_online(l: &discovery_core::online::Latest, pass: &[String]) -> Result<u8> {
-    let work = PathBuf::from(util::run_ok(&["mktemp", "-d", "/tmp/discovery-download.XXXXXX"])?.trim());
+    let work = scratch("download")?;
     // On a terminal the download has a screen of its own: the build on its
     // way here from GitHub. Elsewhere it is said in plain lines.
     progress::set_journey("GitHub", "this computer");
     let screen = flair::is_tty(1) && progress::start(&format!("Fetching build {}", l.version));
     let fetched = discovery_core::online::download_checked(l, &work);
+    if window::on() {
+        progress::finish(fetched.is_ok());
+    }
     if screen {
         progress::finish(fetched.is_ok());
         if fetched.is_ok() {
@@ -5329,10 +5561,10 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool, trust: Tr
     if remove_after {
         println!("Upgrade file: {}\n", file.display());
     }
-    let work = PathBuf::from(util::run_ok(&["mktemp", "-d", "/tmp/discovery-upgrade.XXXXXX"])?.trim());
+    let work = scratch("upgrade")?;
     let mut lists_beside: Vec<PathBuf> = Vec::new();
     let (result, stop) = sitting_out_a_stop(|| -> Result<u8> {
-        util::run_ok(&["tar", "-xf", util::path_str(file), "-C", util::path_str(&work)]).map_err(|_| "the file could not be unpacked. It may be incomplete: download it again")?;
+        util::run_ok(&["tar", "--no-same-owner", "--no-same-permissions", "-xf", util::path_str(file), "-C", util::path_str(&work)]).map_err(|_| "the file could not be unpacked. It may be incomplete: download it again")?;
         let script = std::fs::read_dir(&work)?
             .flatten()
             .map(|e| e.path().join("upgrade.sh"))
@@ -5352,6 +5584,10 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool, trust: Tr
             std::fs::create_dir_all(&unpacked)?;
             match discovery_core::online::check_upgrade_file(file, &dir, &unpacked) {
                 Ok(s) => {
+                    let current = discovery_core::release::Release::load().version;
+                    if trust == Trust::CheckNewer && !discovery_core::release::newer(s.version(), &current) {
+                        bail!("{NOT_NEWER} than this computer's DiscoveryOS (it is {}, this is {current}), so it was not installed", s.version());
+                    }
                     println!("Signed by DiscoveryOS (build {}).\n", s.version());
                     if let discovery_core::online::Signed::Beside(_, lists) = s {
                         lists_beside = lists;
@@ -5372,9 +5608,13 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool, trust: Tr
                 ),
             }
         }
+        if window::on() {
+            progress::finish(true);
+            println!("@part 40 96"); // the script finishes after the last of its steps
+        }
         let mut argv = vec!["bash", util::path_str(&script)];
         argv.extend(pass.iter().map(|s| s.as_str()));
-        Ok(child_code(util::run_tty(&argv, &[])?))
+        Ok(child_code(util::run_live(&argv, &[])?))
     });
     let _ = std::fs::remove_dir_all(&work);
     // Stopped with Ctrl-C (or its window was closed) before the upgrade was
@@ -5623,6 +5863,18 @@ fn stdin_is_tty() -> bool {
     unsafe { libc::isatty(0) == 1 }
 }
 
+/// A question closed without an answer, in Ground Control: it stops there.
+/// Only used before anything has been changed.
+fn cancelled() -> ! {
+    println!("Nothing was changed.");
+    std::process::exit(window::CANCELLED)
+}
+
+/// Someone is there to answer: at a terminal, or in Ground Control.
+fn can_ask() -> bool {
+    window::on() || stdin_is_tty()
+}
+
 /// Read a line without showing it on screen (for the key).
 fn read_secret(prompt: &str) -> String {
     read_hidden(prompt).trim().to_string()
@@ -5630,6 +5882,9 @@ fn read_secret(prompt: &str) -> String {
 
 /// A drive password: hidden, and kept exactly as typed apart from the Enter.
 fn read_password(prompt: &str) -> String {
+    if window::on() {
+        return window::secret(prompt).unwrap_or_else(|| cancelled());
+    }
     read_hidden(prompt).trim_end_matches(['\n', '\r']).to_string()
 }
 
@@ -6149,7 +6404,7 @@ fn dictate(args: &[String], rest: &[String]) -> Result<u8> {
             return Ok(0);
         }
         return as_root(args, || {
-            let user = std::env::var("SUDO_USER").ok().filter(|u| u != "root").unwrap_or_default();
+            let user = calling_user().unwrap_or_default();
             println!("Setting up dictation. With its speech model this can be a download of about 850 MB...");
             discovery_core::setup::dictation_again(&user, false)?;
             println!("Dictation is ready: press Super + H, speak, and press it again. Your words are typed where the cursor is.");
@@ -7115,5 +7370,22 @@ mod sleep_tests {
             assert!(l.contains(words) && !l.contains("Wh used"));
         }
         assert!(sleep_words("seconds=3600\nused_uwh=0\n").unwrap().contains("0.0 Wh used"));
+    }
+}
+
+#[cfg(test)]
+mod finger_tests {
+    use super::finger_words;
+
+    #[test]
+    fn the_reader_speaks_plainly() {
+        let mut n = 0;
+        let mut say = |l: &str| finger_words(l, &mut n);
+        assert_eq!(say("Using device /net/reactivated/Fprint/Device/0"), None);
+        assert!(say("Enrolling right-index-finger finger.").unwrap().contains("right index finger"));
+        assert!(say("Enroll result: enroll-stage-passed").unwrap().contains("touch 1."));
+        assert!(say("Enroll result: enroll-retry-scan").unwrap().contains("Try again"));
+        assert!(say("Enroll result: enroll-stage-passed").unwrap().contains("touch 2."));
+        assert_eq!(say("Enroll result: enroll-completed").unwrap(), "Your finger is recorded.");
     }
 }

@@ -200,6 +200,21 @@ pub const FIXES: &[(&str, &str, &str)] = &[
         "Nothing to undo: it only adds the entry.",
     ),
     (
+        "old-versions",
+        "Remove system versions that can no longer be started or are no longer needed. The one in use and the ones to go back to stay.",
+        "Nothing to undo: only versions past use go.",
+    ),
+    (
+        "sign-startup",
+        "Sign the startup files with this computer's own Secure Boot keys, so it keeps starting with Secure Boot on.",
+        "Nothing to undo: a signature changes nothing else.",
+    ),
+    (
+        "power-saver",
+        "Turn Power Saver back on whenever the computer runs on its battery.",
+        "sudo discovery fix power-saver --undo",
+    ),
+    (
         "desktop-session",
         "Sign in to the desktop through Discovery's own sign-in rules, so the system knows it is a desktop (the Lock Screen button and automatic locking then work). Takes effect at the next restart.",
         "sudo discovery sign-in-once off (then on again) puts the sign-in settings back as they were.",
