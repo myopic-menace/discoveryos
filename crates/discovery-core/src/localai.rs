@@ -2520,6 +2520,12 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             // real thing, and say so plainly if it still doesn't come.
             if !nudged {
                 nudged = true;
+                // What it writes next starts a new paragraph, as after any
+                // other step: it ran straight on from these words ("I've
+                // saved it.Saved as notes.md").
+                if !text.is_empty() {
+                    emit(Event::Text("\n\n".into()));
+                }
                 msgs.push(json!({ "role": "assistant", "content": text }));
                 msgs.push(json!({ "role": "user", "content": if file_failed { "The change didn't go through, so the person's file is still as it was. Read the error above and call edit_file again with it put right, or save_file with the whole file. Write nothing else." } else { "You said a file was saved, but it wasn't: no save_file call was made, so the person has no file. Call save_file now with the file's name and its whole content. Write nothing else." } }));
                 emit(Event::Status("Saving the file it described\u{2026}".into()));
