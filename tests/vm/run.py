@@ -285,6 +285,9 @@ def s_released(r):
                 raise
             r.say("the old installer stopped, once more")
             r.m.pull_plug()
+    # Those installers left no entry in the firmware's menu. A real computer
+    # offers the drive itself then; this firmware only does with an empty list.
+    shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.fd", r.m.vars)
     r.boot()
     r.make_files()
     old, was = r.version(), r.build()
