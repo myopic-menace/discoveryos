@@ -23,6 +23,8 @@ from machine import Machine, Trouble  # noqa: E402
 
 PW = "tree-hill9"
 WEB = "http://10.0.2.2:8099"
+# The helper answers before the network is up.
+CURL = "curl -fsS --retry 60 --retry-delay 1 --retry-all-errors"
 CONFIG = {
     "disk": "/dev/nvme0n1", "full_name": "Test Person", "username": "test", "hostname": "vmtest", "password": PW,
     "encrypt": True, "autologin": False, "timezone": "America/Denver", "locale": "en_US.UTF-8",
@@ -55,7 +57,7 @@ class Run:
         self.m.up(wait=180)
         self.say("the USB stick's system answers")
         if self.a.installer:
-            self.m.ok(f"curl -fsS -o /run/discovery-installer {WEB}/discovery-installer && chmod 755 /run/discovery-installer")
+            self.m.ok(f"{CURL} -o /run/discovery-installer {WEB}/discovery-installer && chmod 755 /run/discovery-installer")
             self.installer = "/run/discovery-installer"
         else:
             self.installer = "/usr/bin/discovery-installer"
@@ -120,7 +122,7 @@ class Run:
         self.check(not bad, f"the health check finds nothing to fix {note} {bad}")
 
     def fetch_upgrade(self):
-        self.m.ok(f"mkdir -p /var/tmp/up && curl -fsS {WEB}/overlay.tar -o /var/tmp/up/overlay.tar && curl -fsS {WEB}/discovery -o /var/tmp/up/discovery && chmod 755 /var/tmp/up/discovery", wait=120)
+        self.m.ok(f"mkdir -p /var/tmp/up && {CURL} {WEB}/overlay.tar -o /var/tmp/up/overlay.tar && {CURL} {WEB}/discovery -o /var/tmp/up/discovery && chmod 755 /var/tmp/up/discovery", wait=120)
 
     def stage(self, files_only=True, wait=600):
         cmd = "/var/tmp/up/discovery update --add /var/tmp/up/overlay.tar" + (" --files-only" if files_only else "")
@@ -398,7 +400,35 @@ def s_install_again(r):
     r.healthy("after installing again")
 
 
+def s_full_drive(r):
+    """The drive fills up while an update is prepared, and the computer starts with no room at all."""
+    r.install()
+    r.boot()
+    r.make_files()
+    old = r.version()
+    r.fetch_upgrade()
+    r.m.ok("discovery >/dev/null; sync")
+    # Room for the update to begin (it asks for 5 GB), gone while it works.
+    r.m.tell("sleep 4; fallocate -l 100G /home/test/filler 2>/dev/null; for s in 4096 1024 256 64 16 4 1; do i=0; while fallocate -l ${s}M /home/test/filler.$s.$i 2>/dev/null; do i=$((i+1)); done; done; dd if=/dev/zero bs=64k of=/home/test/filler.last 2>/dev/null; sync")
+    code, out = r.m.run("/var/tmp/up/discovery update --add /var/tmp/up/overlay.tar --files-only", wait=600)
+    print(out[-1500:])
+    r.say(f"the update with a drive filling up returned {code}; waiting: {r.state()['staged']}")
+    print(r.m.run("df -h / /efi; btrfs filesystem usage / | head -20; ls -la /home/test")[1])
+    r.restart()
+    r.m.shot("full-drive")
+    r.files_ok("on a full drive")
+    r.say(f"runs {r.version()} (was {old}); display-manager: " + r.m.run("systemctl is-active display-manager")[1])
+    print(r.m.run("systemctl --failed --no-legend; discovery doctor", wait=180)[1])
+    r.m.ok("rm -f /home/test/filler*; sync", wait=200)
+    r.restart()
+    r.healthy("after making room again")
+    s = r.stage()
+    r.restart()
+    r.check(r.version() == s, "updates work again after making room")
+
+
 SCENARIOS = {
+    "full-drive": s_full_drive,
     "install": s_install, "install-offline": s_install_offline, "upgrade": s_upgrade, "full-update": s_full_update,
     "power-cuts": s_power_cuts, "repair": s_repair, "install-again": s_install_again,
     **{f"bad-{k}": bad_update(k) for k in BREAKS},
