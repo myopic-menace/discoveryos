@@ -120,7 +120,7 @@ type Open<'a> = dyn Fn(&str) -> std::result::Result<Value, String> + Sync + 'a;
 
 /// Run the plan's searches one after another (the search service turns away
 /// anyone who asks several things at once) while the pages they find are
-/// read side by side (5.141: one slow site no longer holds up the rest).
+/// read side by side (5.142: one slow site no longer holds up the rest).
 /// The pages come back in the plan's order. A page that couldn't be read is
 /// made up for with one that was passed over.
 fn search_and_read(plan: &[(String, String)], safe: bool, stop: &AtomicBool, emit: &mut dyn FnMut(Event), search: &Search, open: &Open) -> Vec<Page> {

@@ -99,7 +99,7 @@ pub struct ToolNote {
 pub struct Msg {
     pub user: bool,
     pub text: String,
-    /// When a question was asked (0 in chats from before 5.141).
+    /// When a question was asked (0 in chats from before 5.142).
     #[serde(default, skip_serializing_if = "is_zero64")]
     pub at: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1552,7 +1552,7 @@ pub fn auto_pick(models: &[Model], text: &str, effort: u8, pictures: bool, room:
     pick.map(|m| (*m).clone())
 }
 
-/// Auto within a chat (5.141): a quick question goes to the bigger model that
+/// Auto within a chat (5.142): a quick question goes to the bigger model that
 /// gave the last answer, as long as that one fits the graphics card (`card`,
 /// in bytes). Changing models would mean loading the other one and having it
 /// read the whole chat, which takes far longer than the answer.
@@ -1714,7 +1714,7 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
     // The day, not the time: a model keeps what it has read and carries on
     // from there, but only up to the first letter that changed. With the
     // minute in here every question made it read the whole chat again
-    // (5.141). The time goes with the questions it matters to (`user_text`).
+    // (5.142). The time goes with the questions it matters to (`user_text`).
     let now = util::fmt_time(util::now_unix(), if model.tools { "%A %-d %B %Y" } else { "%A %-d %B %Y, %H:%M" }, true);
     let mut s = format!(
         "You are Local AI, a helpful assistant in DiscoveryOS{}. Today is {now}.\n\
@@ -1802,7 +1802,7 @@ fn about_time(text: &str) -> bool {
 /// The tool groups this chat has on offer: what any of its questions called
 /// for, and what it used. They stay for the rest of the chat, so "and in
 /// Boulder?" after a question about the weather still has the weather, and
-/// the model needn't read the chat again because its tools changed (5.141).
+/// the model needn't read the chat again because its tools changed (5.142).
 fn wanted_tools(chat: &Chat) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
     for m in &chat.msgs {
@@ -2280,7 +2280,7 @@ fn think_setting(m: &Model, effort: u8) -> Option<Value> {
     })
 }
 
-/// Get ready for the question being typed (5.141), so its answer starts at
+/// Get ready for the question being typed (5.142), so its answer starts at
 /// once: the model is loaded, then reads the instructions, the tools and the
 /// chat so far, everything but the question itself. `chat` ends with the
 /// question as far as it is typed. Nothing is answered or kept. `stop` ends
@@ -2684,7 +2684,7 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     let Some(key) = crate::claude::key(&req.home) else { return Err("There's no Claude key. Add one in Ground Control \u{203a} AI helpers.".into()) };
     let mut msgs: Vec<Value> = Vec::new();
     // Every tool from the start: Claude turns an answer away when the tools
-    // change halfway through it, and what it read before costs little (5.141).
+    // change halfway through it, and what it read before costs little (5.142).
     for (k, _, _) in tools::GROUPS {
         if !wanted.contains(&k) {
             wanted.push(k);
@@ -2885,7 +2885,7 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         let mut calls: Vec<(String, String, String)> = Vec::new();
         // What some services want handed back with the tools' results, or they
         // turn the next round away: Gemini its own notes on each call,
-        // DeepSeek and Kimi the thinking (5.141).
+        // DeepSeek and Kimi the thinking (5.142).
         let (mut notes, mut thinking) = (Vec::<Value>::new(), String::new());
         let (mut finish, mut err, mut other) = (String::new(), None::<String>, String::new());
         let (mut round_in, mut round_out) = (0u64, 0u64);
