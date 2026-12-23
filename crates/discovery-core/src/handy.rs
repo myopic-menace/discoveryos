@@ -255,6 +255,9 @@ pub fn install_app(newest: bool) -> Result<bool> {
         return Err(e.into());
     }
     let _ = std::fs::remove_dir_all(&work);
+    // For everyone signed in whose Handy is still the one before:
+    // discovery-dictation.path has it started over.
+    let _ = util::write_atomic(&dir.join("updated"), format!("{}\n", r.version).as_bytes(), 0o644);
     Ok(true)
 }
 
@@ -321,6 +324,8 @@ fn first_settings(m: &Model, language: &str, version: &str) -> Value {
         "typing_tool": "ydotool",
         "audio_feedback": true,
         "audio_feedback_volume": 0.4,
+        // So the next thing said doesn't run into this one.
+        "append_trailing_space": true,
     })
 }
 
@@ -366,6 +371,51 @@ pub fn prepare_person(home: &Path, model: &Path, m: &Model, language: &str, vers
     let text = serde_json::to_string_pretty(&v).map_err(|e| util::Error(e.to_string()))?;
     util::write_atomic(&store, text.as_bytes(), 0o600)?;
     Ok(true)
+}
+
+/// Left once `tune` has seen to the paste time.
+const PASTE_MARK: &str = ".local/state/discovery/handy-paste-delay";
+
+/// Whether `tune` still has the paste time to change.
+pub fn pastes_too_fast(home: &Path) -> bool {
+    !home.join(PASTE_MARK).exists()
+        && util::read_opt(&home.join(DATA).join(STORE)).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["settings"]["paste_delay_after_ms"].as_u64()).is_some_and(|ms| ms < 200)
+}
+
+/// Before Handy starts (it reads its settings then, and writes them back
+/// while it runs): the one setting that has to change in settings made with
+/// an older Handy. It put the clipboard back 60 ms after pressing the paste
+/// keys, and an app that took longer than that got the old clipboard, or
+/// nothing, in place of the words. Newer ones wait half a second, but leave
+/// existing settings as they are. Done once, so a time someone picks later
+/// stays. `processor`: also keep it off a graphics card that fails.
+pub fn tune(home: &Path, processor: bool) -> Result<bool> {
+    let store = home.join(DATA).join(STORE);
+    let Some(mut v) = util::read_opt(&store).and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return Ok(false) };
+    let mark = home.join(PASTE_MARK);
+    let Some(s) = v["settings"].as_object_mut() else { return Ok(false) };
+    let mut changed = false;
+    if !mark.exists() {
+        if s.get("paste_delay_after_ms").and_then(Value::as_u64).is_some_and(|ms| ms < 200) {
+            s.insert("paste_delay_after_ms".into(), json!(500));
+            changed = true;
+        }
+        if let Some(d) = mark.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+    }
+    if processor && s.get("transcribe_accelerator").and_then(Value::as_str) != Some("cpu") {
+        s.insert("transcribe_accelerator".into(), json!("cpu"));
+        changed = true;
+    }
+    if changed {
+        let text = serde_json::to_string_pretty(&v).map_err(|e| util::Error(e.to_string()))?;
+        util::write_atomic(&store, text.as_bytes(), 0o600)?;
+    }
+    if !mark.exists() {
+        util::write_atomic(&mark, b"", 0o644)?;
+    }
+    Ok(changed)
 }
 
 /// The model this computer should have.
@@ -462,6 +512,30 @@ mod tests {
         assert!(prepare_person(&home, &model, &ENGLISH, "en", "0.10.3").unwrap());
         let t = std::fs::read_to_string(&store).unwrap();
         assert!(t.contains("Lumen") && t.contains("parakeet"), "{t}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn older_settings_give_apps_time_to_take_the_words() {
+        let home = tmp("tune");
+        let store = home.join(DATA).join(STORE);
+        assert!(!tune(&home, false).unwrap(), "nothing to change yet");
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        let read = || serde_json::from_str::<Value>(&std::fs::read_to_string(&store).unwrap()).unwrap();
+        std::fs::write(&store, r#"{"settings":{"paste_delay_after_ms":60,"custom_words":["Lumen"]},"other":1}"#).unwrap();
+        assert!(pastes_too_fast(&home));
+        assert!(tune(&home, false).unwrap());
+        assert!(!pastes_too_fast(&home));
+        assert_eq!((read()["settings"]["paste_delay_after_ms"].clone(), read()["other"].clone()), (json!(500), json!(1)));
+        assert!(read().to_string().contains("Lumen"));
+        // Picked by the person afterwards: theirs.
+        std::fs::write(&store, r#"{"settings":{"paste_delay_after_ms":80}}"#).unwrap();
+        assert!(!tune(&home, false).unwrap());
+        assert!(tune(&home, true).unwrap());
+        assert_eq!(read()["settings"], json!({"paste_delay_after_ms": 80, "transcribe_accelerator": "cpu"}));
+        // Damaged settings are left alone.
+        std::fs::write(&store, "{").unwrap();
+        assert!(!tune(&home, true).unwrap());
         let _ = std::fs::remove_dir_all(&home);
     }
 

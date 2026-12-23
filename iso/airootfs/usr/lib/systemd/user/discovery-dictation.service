@@ -1,0 +1,13 @@
+[Unit]
+Description=DiscoveryOS: keep Dictation (Handy) current
+ConditionPathExists=/usr/local/bin/handy
+
+[Service]
+# Waits for the end of a dictation that is going on. Not "oneshot", so that
+# signing in never waits for it.
+ExecStart=/usr/bin/discovery dictate refresh
+# The Handy it starts lives on.
+KillMode=process
+
+[Install]
+WantedBy=default.target
