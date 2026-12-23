@@ -23,6 +23,8 @@ mod fx;
 mod sel_rich;
 mod sel_text;
 mod localai_app;
+#[cfg(test)]
+mod soft_render;
 
 use iced::window;
 use iced::Size;
