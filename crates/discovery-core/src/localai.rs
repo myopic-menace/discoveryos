@@ -2718,6 +2718,7 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             wanted.push(k);
         }
     }
+    wanted.push("changing");
     let mut defs = tool_defs_claude(&tools::available(ctx, library_ready, wanted));
     // Kept by Claude for a few minutes, so the next question starts sooner.
     let keep = json!({ "type": "ephemeral" });
@@ -4094,6 +4095,7 @@ mod tests {
         assert_eq!(seen[0]["cache_control"]["type"], "ephemeral");
         assert_eq!(seen[0]["system"][0]["cache_control"]["type"], "ephemeral");
         assert!(!seen[0]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "more_tools"));
+        assert!(seen[0]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "edit_file"));
         let (a, b) = (seen[0]["messages"].as_array().unwrap(), seen[1]["messages"].as_array().unwrap());
         assert_eq!(a[..], b[..a.len()]);
         assert_eq!(b[a.len()]["content"][0], json!({ "type": "thinking", "thinking": "Six sevens.", "signature": "sig-1" }));
