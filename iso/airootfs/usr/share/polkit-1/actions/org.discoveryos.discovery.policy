@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- What the password prompt says when Ground Control changes something
+     (instead of "Authentication is needed to run '/usr/bin/discovery …' as
+     the super user"). The password is asked for every time: keeping the
+     answer for a while would let any program use it meanwhile. -->
+<policyconfig>
+  <vendor>DiscoveryOS</vendor>
+  <icon_name>org.discoveryos.Welcome</icon_name>
+  <action id="org.discoveryos.discovery">
+    <description>Change this computer</description>
+    <message>DiscoveryOS needs your password to change this computer</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/discovery</annotate>
+  </action>
+</policyconfig>

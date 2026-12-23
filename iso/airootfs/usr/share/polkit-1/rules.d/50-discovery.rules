@@ -13,7 +13,7 @@ polkit.addRule(function(action, subject) {
 // Ground Control's "Keep using this version" after an update did not start
 // only notes the answer, so it does not ask for a password either.
 polkit.addRule(function(action, subject) {
-    if (action.id == "org.freedesktop.policykit.exec" &&
+    if ((action.id == "org.discoveryos.discovery" || action.id == "org.freedesktop.policykit.exec") &&
         action.lookup("program") == "/usr/bin/discovery" &&
         action.lookup("command_line") == "/usr/bin/discovery failed-update --ok" &&
         subject.local && subject.active && subject.isInGroup("wheel")) {

@@ -254,7 +254,54 @@ pub fn run_ok_while_moving(argv: &[&str], watch: &Path, quiet: std::time::Durati
 }
 
 /// Run a command attached to the terminal. Returns its exit code.
+/// Inside Ground Control there is no terminal: what it says goes to the log.
 pub fn run_tty(argv: &[&str], env: &[(&str, &str)]) -> Result<i32> {
+    if crate::window::on() {
+        let mut said: Vec<String> = Vec::new();
+        let code = run_lines(argv, env, |l| {
+            if !l.trim().is_empty() {
+                said.push(l.trim().to_string());
+            }
+        })?;
+        let from = if code == 0 { said.len().saturating_sub(3) } else { said.len().saturating_sub(40) };
+        log(&format!("{} returned {code}: {}", argv[0], said[from..].join(" | ")));
+        return Ok(code);
+    }
+    run_live(argv, env)
+}
+
+/// Run a command and hand over what it says (output and errors) line by line
+/// as it says it. A line redrawn in place comes as one line each time.
+pub fn run_lines(argv: &[&str], env: &[(&str, &str)], mut each: impl FnMut(&str)) -> Result<i32> {
+    use std::io::Read;
+    log(&format!("run (lines): {}", describe(argv)));
+    let (mut from, to) = std::io::pipe().ctx("could not make a pipe")?;
+    let mut child = {
+        let mut c = Command::new(argv[0]);
+        c.args(&argv[1..]).envs(env.iter().copied()).stdin(std::process::Stdio::null());
+        c.stdout(to.try_clone().ctx("could not make a pipe")?).stderr(to);
+        c.spawn().ctx(format!("could not start '{}'", argv[0]))?
+        // The writing ends held here close with `c`, so reading ends when the command does.
+    };
+    let (mut line, mut buf) = (Vec::new(), [0u8; 4096]);
+    while let Ok(n @ 1..) = from.read(&mut buf) {
+        for &b in &buf[..n] {
+            if b == b'\n' || b == b'\r' {
+                each(&String::from_utf8_lossy(&line));
+                line.clear();
+            } else {
+                line.push(b);
+            }
+        }
+    }
+    if !line.is_empty() {
+        each(&String::from_utf8_lossy(&line));
+    }
+    Ok(child.wait().ctx(format!("could not wait for '{}'", argv[0]))?.code().unwrap_or(-1))
+}
+
+/// Run a command that speaks to whoever started this program directly.
+pub fn run_live(argv: &[&str], env: &[(&str, &str)]) -> Result<i32> {
     log(&format!("run (terminal): {}", describe(argv)));
     let mut c = Command::new(argv[0]);
     c.args(&argv[1..]);

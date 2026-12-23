@@ -831,7 +831,7 @@ pub fn checks(f: &Facts) -> Vec<Check> {
         }
     }
     if health::sleep_firmware_old(&f.vendor, &f.product, &f.bios_version) {
-        out.push(Check::note("This firmware version is known to hang in sleep", "A firmware update from the maker fixes it ('discovery firmware update' once installed)."));
+        out.push(Check::note("This firmware version is known to hang in sleep", "A firmware update from the maker fixes it (Ground Control \u{203a} Updates \u{203a} Firmware, once installed)."));
     }
     out.push(match f.secure_boot {
         Some(true) => Check::good("Secure Boot is on"),

@@ -572,6 +572,30 @@ fn flushed(path: &Path) -> bool {
     util::run(&["sync", "-f", util::path_str(path)]).map(|o| o.code == 0).unwrap_or(true)
 }
 
+/// rsync's own progress ("1,234,567  12%  95.30MB/s  0:00:12") as lines for
+/// Ground Control. Its percentage is left out: it is of the files found so
+/// far, and stands at 99 long before a large first copy is done.
+fn tell_progress(from: impl std::io::Read, mut say: impl FnMut(String)) {
+    use std::io::BufRead as _;
+    for part in std::io::BufReader::new(from).split(b'\r').map_while(std::result::Result::ok) {
+        let part = String::from_utf8_lossy(&part).into_owned();
+        for l in part.lines() {
+            if let Some(t) = progress_words(l) {
+                say(format!("@progress \t{t}"));
+            }
+        }
+    }
+}
+
+fn progress_words(line: &str) -> Option<String> {
+    let mut w = line.split_whitespace();
+    let bytes: u64 = w.next()?.replace([',', '.'], "").parse().ok()?;
+    w.next()?.strip_suffix('%')?.parse::<u32>().ok()?;
+    let speed = w.next()?.strip_suffix("B/s")?;
+    let at = speed.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(speed.len());
+    Some(format!("{} copied so far, {} {}B a second", crate::util::human_size(bytes), &speed[..at], &speed[at..]))
+}
+
 fn rsync(args: &[String], interactive: bool) -> Result<(i32, String)> {
     let argv: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     if interactive {
@@ -579,7 +603,23 @@ fn rsync(args: &[String], interactive: bool) -> Result<(i32, String)> {
         // is read here as well, so a full or read-only drive is known for
         // what it is, then shown.
         util::log(&format!("run (terminal): {}", argv.join(" ")));
-        let o = std::process::Command::new(argv[0]).args(&argv[1..]).stdout(std::process::Stdio::inherit()).stderr(std::process::Stdio::piped()).output().ctx("could not start 'rsync'")?;
+        let window = crate::window::on();
+        let mut c = std::process::Command::new(argv[0]);
+        c.args(&argv[1..]).stdout(if window { std::process::Stdio::piped() } else { std::process::Stdio::inherit() }).stderr(std::process::Stdio::piped());
+        let o = if window {
+            c.stdin(std::process::Stdio::null());
+            let mut child = c.spawn().ctx("could not start 'rsync'")?;
+            let out = child.stdout.take();
+            let reader = std::thread::spawn(move || out.map(|o| tell_progress(o, |l| {
+                use std::io::Write as _;
+                let _ = writeln!(std::io::stdout(), "{l}");
+            })));
+            let o = child.wait_with_output().ctx("could not wait for 'rsync'")?;
+            let _ = reader.join();
+            o
+        } else {
+            c.output().ctx("could not start 'rsync'")?
+        };
         let (code, said) = (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stderr).into_owned());
         if code != 0 {
             util::log(&format!("  exit {code}: {}", said.trim()));
@@ -1520,6 +1560,15 @@ mod tests {
             assert!(c.contains(&want.to_string()), "{want} in {c:?}");
         }
         assert!(c.contains(&"--exclude=/*/.cache/".to_string()), "the built-in ones stay patterns");
+    }
+
+    #[test]
+    fn rsync_progress_is_told_in_plain_words() {
+        let mut said = Vec::new();
+        tell_progress(&b"\r      1,500,000  12%   95.30MB/s    0:00:12  \r  3,000,000,000  40%  800.00kB/s    0:10:12 (xfr#5, to-chk=169/396)\nskipping x\n"[..], |l| said.push(l));
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[0].starts_with("@progress \t") && said[0].ends_with(" copied so far, 95.30 MB a second"), "{said:?}");
+        assert!(said[1].ends_with("800.00 kB a second"), "{said:?}");
     }
 
     #[test]
