@@ -188,6 +188,15 @@ VX=20991231.235959
 btrfs subvolume snapshot "$T/top/@sys/$V6" "$T/top/@sys/$VX" > /dev/null; cp "$E/discovery-$V6.efi" "$E/discovery-$VX.efi.staged"
 "$BIN" cleanup > /dev/null
 check "what a preparation that was cut short left behind is cleaned up" '[ "$(versions)" = "$V1 $V2 $V3 $V6 " ] && ! ls $E | grep -q "$VX"'
+# A clean-up that was stopped after removing a version and before writing
+# that down: the record still lists a version that is gone, and Ground
+# Control, which reads its list from the record, would offer it for ever.
+python3 -c "import json;p='$T/state/state.json';s=json.load(open(p));s['versions'].append({'id':'20200101.000000','created':1,'pin':'2020/01/01','parent':None,'origin':'update'});s['proven']['20200101.000000']=1;s['rejected'].append('20200101.000000');json.dump(s,open(p,'w'))"
+mkdir -p "$T/state/etc-base/20200101.000000"; echo "kept for a version that is gone" > "$T/state/etc-base/20200101.000000/shadow"
+"$BIN" cleanup > /dev/null
+check "a version that is gone from the drive is no longer in the record" '! grep -q 20200101.000000 "$T/state/state.json"'
+check "nor are the settings that were kept for it" '[ ! -e "$T/state/etc-base/20200101.000000" ]'
+check "and every version that is there still is" '[ "$(versions)" = "$V1 $V2 $V3 $V6 " ] && grep -q "\"$V2\"" "$T/state/state.json" && grep -q "\"$V3\"" "$T/state/state.json" && grep -q "\"$V6\"" "$T/state/state.json"'
 
 echo "9. Startup image rebuilt in place"
 head -c 9700000 /dev/urandom > "$T/rebuilt.efi"

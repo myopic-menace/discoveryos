@@ -509,6 +509,37 @@ pub fn clear_stray_startup_files(l: &Layout, now: i64) -> Vec<PathBuf> {
     gone
 }
 
+/// Let go of what the record says about versions that are no longer on the
+/// drive. A clean-up removes a version first and writes that down after; one
+/// that was stopped in between (a power cut, a forced shutdown) left the
+/// version listed for good, and Ground Control, which reads its list from
+/// the record, went on offering it as one to go back to. Only when the drive
+/// is clearly readable: the running version is on it. Updates that did not
+/// start (`failed`) and versions kept for good (`pins`) are left as they are.
+fn forget_gone(l: &Layout, st: &mut State, booted: &str) {
+    if !l.version_root(booted).is_dir() {
+        return;
+    }
+    let on_drive = list_ids(l);
+    let gone = |id: &str| !on_drive.iter().any(|x| x == id);
+    for m in st.versions.iter().filter(|m| gone(&m.id)) {
+        util::log(&format!("clean-up: {} is no longer on the drive; its entry in the record was removed", m.id));
+    }
+    st.versions.retain(|m| !gone(&m.id));
+    st.proven.retain(|id, _| !gone(id));
+    st.rejected.retain(|id| !gone(id));
+    // The same for the copy of the settings a version was prepared from
+    // (passwords among them): it is only there to carry changes over to
+    // that version, and stayed for good when its version went first.
+    let Some(bases) = l.etc_base("x").parent().map(Path::to_path_buf) else { return };
+    for e in fs::read_dir(&bases).into_iter().flatten().flatten() {
+        let Ok(name) = e.file_name().into_string() else { continue };
+        if valid_id(&name) && gone(&name) && fs::remove_dir_all(e.path()).is_ok() {
+            util::log(&format!("clean-up: removed the settings kept for {name}, which is no longer on the drive"));
+        }
+    }
+}
+
 pub fn prune(l: &Layout, keep_others: usize) -> Result<Vec<String>> {
     let booted = booted_id()?;
     // Without the system drive opened here every version would look gone,
@@ -577,6 +608,7 @@ pub fn prune(l: &Layout, keep_others: usize) -> Result<Vec<String>> {
             }
         }
     }
+    forget_gone(l, &mut st, &booted);
     st.save(l)?;
     match stuck {
         Some(e) => Err(e),
