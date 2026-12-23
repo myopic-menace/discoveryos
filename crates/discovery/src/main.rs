@@ -3039,7 +3039,7 @@ fn health(l: &Layout) -> Result<u8> {
     }
     // The screen is dark now and nobody can sign in, so restart without
     // being asked: the next try, or the version before when the tries are
-    // used up (5.142). Not with someone signed in, and not when there is no
+    // used up (5.143). Not with someone signed in, and not when there is no
     // other version to end up on.
     let signed_in = std::fs::read_dir("/run/systemd/sessions")
         .map(|d| d.flatten().any(|f| util::read_opt(&f.path()).is_some_and(|t| person_session(&t))))

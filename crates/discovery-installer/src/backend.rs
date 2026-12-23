@@ -316,7 +316,7 @@ fn lsblk_children(disk: &str) -> Vec<String> {
 /// The partitions in `lsblk -nrpo NAME,TYPE DISK`, by their number. lsblk
 /// itself lists them in whatever order the kernel hands them out: now and
 /// then the second came first, the system went onto the small startup
-/// section, and the install ended with "no space left" (5.142).
+/// section, and the install ended with "no space left" (5.143).
 fn parts_in_order(listing: &str) -> Vec<String> {
     let mut parts: Vec<String> = listing
         .lines()

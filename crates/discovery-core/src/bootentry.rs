@@ -5,7 +5,7 @@
 //! later): it left the firmware alone without an error, and told to do it
 //! anyway it wrote an entry that names no partition. So nothing said
 //! "DiscoveryOS" in the menu, and a computer with Windows went on starting
-//! Windows. Here the entry is made from outside, with efibootmgr (5.142).
+//! Windows. Here the entry is made from outside, with efibootmgr (5.143).
 
 use crate::bail;
 use crate::util::{self, Result};
