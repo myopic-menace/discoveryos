@@ -18,6 +18,13 @@ use std::time::{Duration, Instant};
 
 pub const FILES_PORT: u16 = 8087;
 pub const WEBUI_PORT: u16 = 8080;
+/// Is Local AI on this computer? It is Ollama with DiscoveryOS's own chat app
+/// (5.83); Open WebUI is only on computers set up before that, so it alone
+/// must never be what is looked for.
+pub fn installed(root: &Path) -> bool {
+    ["usr/bin/ollama", "var/lib/discovery-ai/bin/open-webui"].iter().any(|p| root.join(p).exists())
+}
+
 /// Where the installer's choices are kept for every account on the computer.
 pub const SYSTEM_SETTINGS: &str = "/var/lib/discovery/ai.json";
 /// Longest file content handed to a model in one go.

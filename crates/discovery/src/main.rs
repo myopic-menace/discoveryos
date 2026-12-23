@@ -6492,7 +6492,7 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
     use discovery_core::ai::{self, Settings};
     // Local AI is Ollama plus DiscoveryOS's own chat app (5.83); Open WebUI only where it was set up before.
     let webui = Path::new("/var/lib/discovery-ai/bin/open-webui").exists();
-    let installed = Path::new("/usr/bin/ollama").exists() || webui;
+    let installed = ai::installed(Path::new("/"));
     let word = rest.first().map(|s| s.as_str()).unwrap_or("status");
     // Where models are kept belongs to the whole computer, so it needs administrator rights.
     if word == "models" {
