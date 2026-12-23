@@ -6430,8 +6430,9 @@ and at Appearance</td>
 <td><strong>Settings</strong></td>
 <td>Switches for type the password once, fingerprint, PIN unlock,
 protecting system files and AppArmor, and whether Ground Control opens
-at sign-in. Each asks for your password. Fingerprint and PIN open a
-terminal window because they ask questions</td>
+at sign-in. Each asks for your password. From 5.142 fingerprint
+and PIN ask their questions right there, and Secure Boot has its own row
+with the next step (before, a terminal window opened)</td>
 </tr>
 <tr class="even">
 <td><strong>Dev boxes</strong></td>
@@ -6652,8 +6653,9 @@ come with each build. To bring a newer build onto a computer that's
 already running, without reinstalling:</p>
 <p><strong>From 5.37 the easy way:</strong> open Ground Control ›
 <strong>Updates</strong>. When a newer build is out it says "DiscoveryOS
-5.38 is ready to install"; press <strong>Upgrade now</strong> and follow
-the terminal window, then restart. <code>discovery upgrade</code> in a
+5.38 is ready to install"; press <strong>Upgrade now</strong>, give
+your password once and watch the ring, then restart (before 5.142 a
+terminal window opened). <code>discovery upgrade</code> in a
 terminal does the same. It asks GitHub for the newest published build,
 downloads it, and installs it only if its list of checksums carries a
 valid signature from the DiscoveryOS key (new builds are signed as they
@@ -6693,7 +6695,16 @@ to, and deletes the download when it's done.
 <p>From 5.14 you can skip the terminal: Ground Control's <strong>Updates
 › Check for updates</strong> spots a newer upgrade file in Downloads
 (from 5.37 also a newer build on GitHub) and offers <strong>Upgrade
-now</strong>, which runs the same command in a terminal window.</p>
+now</strong>. From 5.142 the file is copied to where only the
+administrator can reach it, checked there, and passed over when it is not
+signed or not newer.</p>
+<p><strong>No terminal needed (5.142):</strong> everything under Ground
+Control › <strong>Fix a problem</strong> and <strong>Back up your
+files</strong> runs in the Ground Control window, with buttons and lists
+for its questions. Opening a program made for Windows, a Mac or another
+Linux (<code>.exe</code>, <code>.dmg</code>, <code>.deb</code>,
+<code>.rpm</code>, AppImage) says what it is and offers the same app for
+this computer when there is one.</p>
 <p>From 5.66 the upgrade ends by asking "Restart now to start build …?
 [Y/n]": press Enter to restart, or <strong>n</strong> to carry on and
 restart later (<code>discovery upgrade --restart</code> restarts without
@@ -7756,6 +7767,10 @@ command later.</li>
 </ul>
 <h3 id="104-turning-it-on-later-any-time">10.4 Turning it on later (any
 time)</h3>
+<p>From 5.142: Ground Control › <strong>Settings</strong> › <strong>Secure
+Boot</strong> says how far it is and takes you through the steps below. If
+Windows is on this computer with BitLocker, have its recovery key ready
+first: Windows asks for it once afterwards.</p>
 <ol type="1">
 <li>Restart into the firmware settings:
 <div class="sourceCode" id="cb18"><pre
