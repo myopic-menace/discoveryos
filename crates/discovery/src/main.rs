@@ -424,7 +424,7 @@ fn run(args: &[String]) -> Result<u8> {
         }
         // Run by the system, not by people.
         "finalize" => internal(&l, || finalize(&l)),
-        "health" => health(),
+        "health" => health(&l),
         "publish-startup-image" => internal(&l, || publish(&l)),
         "guard" => guard(&l, rest),
         "home-snapshot" => internal(&l, || {
@@ -2926,7 +2926,42 @@ fn unit_prop(unit: &str, prop: &str) -> String {
 /// Decide whether this start counts as good. A failure leaves the boot
 /// loader's attempt counter running, so a broken update is abandoned after
 /// three tries and the previous version starts instead.
-fn health() -> Result<u8> {
+fn health(l: &Layout) -> Result<u8> {
+    let code = started_well()?;
+    if code == 0 {
+        return Ok(0);
+    }
+    // The screen is dark now and nobody can sign in, so restart without
+    // being asked: the next try, or the version before when the tries are
+    // used up (5.141). Not with someone signed in, and not when there is no
+    // other version to end up on.
+    let signed_in = std::fs::read_dir("/run/systemd/sessions")
+        .map(|d| d.flatten().any(|f| util::read_opt(&f.path()).is_some_and(|t| person_session(&t))))
+        .unwrap_or(false);
+    let booted = deploy::booted_id().unwrap_or_default();
+    if signed_in || !restart_helps(&deploy::entries(l), &booted) {
+        return Ok(code);
+    }
+    util::log("health: this version did not start properly; restarting by itself");
+    let _ = std::fs::write("/dev/tty0", "\r\n\r\n  The sign-in screen of this new version did not start.\r\n  Restarting. If it keeps happening, the version you had before comes back by itself.\r\n");
+    std::thread::sleep(Duration::from_secs(8));
+    util::run_ok(&["systemctl", "--no-block", "reboot"])?;
+    Ok(code)
+}
+
+/// Whether a session file of systemd-logind is a person's (not the sign-in
+/// screen's own, and not a background one).
+fn person_session(text: &str) -> bool {
+    text.lines().any(|l| l == "CLASS=user" || l == "CLASS=user-early")
+}
+
+/// Whether restarting leads away from a version that does not start: its
+/// tries are still being counted, and a version that counts as good is there.
+fn restart_helps(entries: &[deploy::Entry], booted: &str) -> bool {
+    entries.iter().any(|e| e.id == booted && e.tries_left.is_some()) && entries.iter().any(|e| e.id != booted && !e.staged && e.tries_left.is_none())
+}
+
+fn started_well() -> Result<u8> {
     let target = util::run(&["systemctl", "get-default"]).map(|o| o.out.trim().to_string()).unwrap_or_default();
     let dm = "display-manager.service";
     // Only a target that was actually read and is not the desktop counts as
@@ -2940,7 +2975,7 @@ fn health() -> Result<u8> {
     }
     let mut waited = 0;
     while unit_prop(dm, "ActiveState") != "active" {
-        if waited >= 120 {
+        if waited >= 120 || unit_prop(dm, "ActiveState") == "failed" {
             eprintln!("discovery health: the sign-in screen did not start");
             return Ok(1);
         }
@@ -6931,6 +6966,18 @@ mod exit_code_tests {
         assert_eq!(child_code(255), 255);
         assert_eq!(child_code(-1), 1, "ended by a signal");
         assert_eq!(child_code(256), 1);
+    }
+
+    #[test]
+    fn a_version_that_does_not_start_restarts_only_towards_a_good_one() {
+        let e = |id: &str, tries_left, staged| deploy::Entry { id: id.into(), file: PathBuf::new(), tries_left, staged };
+        assert!(restart_helps(&[e("1", None, false), e("2", Some(2), false)], "2"));
+        assert!(!restart_helps(&[e("2", Some(2), false)], "2"), "nothing to go back to");
+        assert!(!restart_helps(&[e("1", Some(0), false), e("2", Some(2), false)], "2"), "the other one failed too");
+        assert!(!restart_helps(&[e("1", None, false), e("2", None, false)], "2"), "it has started well before");
+        assert!(!restart_helps(&[e("3", None, true), e("2", Some(1), false)], "2"), "an update that waits is not a way back");
+        assert!(person_session("UID=1000\nCLASS=user\nSEAT=seat0\n"));
+        assert!(!person_session("UID=967\nCLASS=greeter\n") && !person_session("CLASS=manager\n"));
     }
 
     #[test]

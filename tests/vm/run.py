@@ -266,7 +266,19 @@ def bad_update(what):
         r.m.ok("discovery >/dev/null; " + cmd.format(root=root) + "; sync")
         r.m.off()
         tries = 0
-        while True:
+        if what in ("desktop", "greeter"):
+            # The screen stays dark: it has to restart by itself until the old version is back.
+            r.m.start()
+            while tries < 6:
+                tries += 1
+                r.m.up(password=PW, wait=300)
+                v = r.version()
+                r.say(f"start {tries} runs {v}")
+                if v == old:
+                    break
+                time.sleep(20)
+                r.m.shot(f"bad-{tries}")
+        while what not in ("desktop", "greeter"):
             tries += 1
             r.check(tries <= 5, f"start {tries} after the bad update ({why})")
             r.m.start()
