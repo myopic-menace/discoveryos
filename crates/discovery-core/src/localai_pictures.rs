@@ -99,11 +99,25 @@ pub fn command(home: &Path, prompt: &str, change: Option<&Path>, shape: Shape, o
     }
     if let Some(r) = change {
         c.arg("-r").arg(r);
+        // A phone's photo has 12 megapixels or more, far past what the
+        // models draw: the changed picture keeps its shape at their size.
+        let room = if f.full_size { 4_100_000.0 } else { 1_500_000.0 };
+        if let Some((pw, ph)) = picture_size(r).filter(|(pw, ph)| *pw as f64 * *ph as f64 > room) {
+            let by = (room / (pw as f64 * ph as f64)).sqrt();
+            let to = |x: u32| (((x as f64 * by) as u32) / 32 * 32).max(64).to_string();
+            c.args(["-W", &to(pw), "-H", &to(ph)]);
+        }
     } else {
         c.args(["-W", &w.to_string(), "-H", &h.to_string()]);
     }
     c.arg("-o").arg(out);
     c
+}
+
+fn picture_size(p: &Path) -> Option<(u32, u32)> {
+    let mut head = Vec::new();
+    std::fs::File::open(p).ok()?.take(2 << 20).read_to_end(&mut head).ok()?;
+    crate::localai_doc::picture_size(&head)
 }
 
 /// How far along, from stable-diffusion.cpp's progress bar ("| 2/4 - 1.2s/it").
@@ -238,6 +252,15 @@ mod tests {
         let a: Vec<String> = command(home, "darker sky", Some(Path::new("/p.png")), Shape::Square, Path::new("/o.png")).get_args().map(|s| s.to_string_lossy().into_owned()).collect();
         assert!(a.windows(2).any(|w| w == ["-r", "/p.png"]) && !a.contains(&"-W".to_string()));
         assert!(!a.contains(&"--vae-tiling".to_string()));
+        // A big photo comes back in its own shape, at the model's size.
+        let photo = std::env::temp_dir().join(format!("discovery-photo-{}.png", std::process::id()));
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend([4000u32.to_be_bytes(), 3000u32.to_be_bytes()].concat());
+        png.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+        std::fs::write(&photo, &png).unwrap();
+        let a: Vec<String> = command(home, "darker sky", Some(&photo), Shape::Square, Path::new("/o.png")).get_args().map(|s| s.to_string_lossy().into_owned()).collect();
+        assert!(a.windows(2).any(|w| w == ["-W", "1408"]) && a.windows(2).any(|w| w == ["-H", "1056"]), "{a:?}");
+        let _ = std::fs::remove_file(photo);
         assert_eq!(Shape::Square.size_full(), (2048, 2048));
         for s in [Shape::Square, Shape::Wide, Shape::Tall, Shape::Desktop] {
             let (w, h) = s.size_full();

@@ -247,6 +247,8 @@ fn start(id: &str) -> Result<Opened> {
     let mut st = State::read(&l)?;
     st.chosen = Some(id.to_string());
     st.staged = None;
+    // Picked on purpose, so it is wanted again (as in deploy::go_back).
+    st.rejected.retain(|x| x != id);
     st.save(&l)?;
     Ok(Opened { builds: builds(&l), home: base().join("home").display().to_string(), target: base().join("target").display().to_string() })
 }

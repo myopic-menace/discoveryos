@@ -936,7 +936,10 @@ fn ical_time(value: &str, params: &str) -> Option<(i64, i64, Zone, bool)> {
     let zone = if utc.is_some() {
         Zone::Utc
     } else if let Some(z) = params.split(';').find_map(|p| p.strip_prefix("TZID=")) {
-        Zone::Named(z.trim_matches('"').to_string())
+        match zone_name(z).as_str() {
+            "UTC" | "Etc/UTC" | "GMT" => Zone::Utc,
+            z => Zone::Named(z.to_string()),
+        }
     } else {
         Zone::Local
     };
@@ -944,7 +947,79 @@ fn ical_time(value: &str, params: &str) -> Option<(i64, i64, Zone, bool)> {
 }
 
 fn unescape(s: &str) -> String {
-    s.replace("\\n", "\n").replace("\\N", "\n").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\")
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        match (c, if c == '\\' { it.next() } else { None }) {
+            ('\\', Some('n' | 'N')) => out.push('\n'),
+            ('\\', Some(x)) => out.push(x),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The name (with its parameters) and the value of a calendar line. A
+/// parameter in quotes may hold a colon: Outlook writes
+/// TZID="(UTC-05:00) Eastern Time (US & Canada)".
+fn split_property(l: &str) -> Option<(&str, &str)> {
+    let mut quoted = false;
+    let at = l.char_indices().find(|(_, c)| {
+        quoted ^= *c == '"';
+        *c == ':' && !quoted
+    })?;
+    Some((&l[..at.0], &l[at.0 + 1..]))
+}
+
+/// The name this computer knows a time zone by. Outlook and Exchange use
+/// Windows' names, and some programs put their own path in front.
+fn zone_name(n: &str) -> String {
+    let n = n.trim_matches('"').trim();
+    let known = [
+        ("Eastern Standard Time", "Eastern Time", "America/New_York"),
+        ("Central Standard Time", "Central Time", "America/Chicago"),
+        ("Mountain Standard Time", "Mountain Time", "America/Denver"),
+        ("Pacific Standard Time", "Pacific Time", "America/Los_Angeles"),
+        ("US Mountain Standard Time", "Arizona", "America/Phoenix"),
+        ("Alaskan Standard Time", "Alaska", "America/Anchorage"),
+        ("Hawaiian Standard Time", "Hawaii", "Pacific/Honolulu"),
+        ("Atlantic Standard Time", "Atlantic Time", "America/Halifax"),
+        ("GMT Standard Time", "Dublin, Edinburgh, Lisbon, London", "Europe/London"),
+        ("Greenwich Standard Time", "Monrovia, Reykjavik", "Atlantic/Reykjavik"),
+        ("W. Europe Standard Time", "Amsterdam, Berlin", "Europe/Berlin"),
+        ("Central Europe Standard Time", "Belgrade, Bratislava", "Europe/Budapest"),
+        ("Romance Standard Time", "Brussels, Copenhagen", "Europe/Paris"),
+        ("Central European Standard Time", "Sarajevo, Skopje", "Europe/Warsaw"),
+        ("GTB Standard Time", "Athens, Bucharest", "Europe/Bucharest"),
+        ("FLE Standard Time", "Helsinki, Kyiv", "Europe/Kiev"),
+        ("Israel Standard Time", "Jerusalem", "Asia/Jerusalem"),
+        ("Russian Standard Time", "Moscow", "Europe/Moscow"),
+        ("Arabian Standard Time", "Abu Dhabi", "Asia/Dubai"),
+        ("India Standard Time", "Chennai, Kolkata", "Asia/Kolkata"),
+        ("SE Asia Standard Time", "Bangkok, Hanoi", "Asia/Bangkok"),
+        ("China Standard Time", "Beijing", "Asia/Shanghai"),
+        ("Singapore Standard Time", "Kuala Lumpur, Singapore", "Asia/Singapore"),
+        ("Tokyo Standard Time", "Osaka, Sapporo, Tokyo", "Asia/Tokyo"),
+        ("Korea Standard Time", "Seoul", "Asia/Seoul"),
+        ("AUS Eastern Standard Time", "Canberra, Melbourne", "Australia/Sydney"),
+        ("New Zealand Standard Time", "Auckland, Wellington", "Pacific/Auckland"),
+        ("E. South America Standard Time", "Brasilia", "America/Sao_Paulo"),
+        ("Central Standard Time (Mexico)", "Guadalajara, Mexico City", "America/Mexico_City"),
+    ];
+    // "(UTC-05:00) Eastern Time (US & Canada)": the words after the offset.
+    let words = n.strip_prefix('(').and_then(|r| r.split_once(") ")).map(|x| x.1);
+    if let Some(k) = known.iter().find(|k| k.0.eq_ignore_ascii_case(n) || words.is_some_and(|w| w.starts_with(k.1))) {
+        return k.2.into();
+    }
+    // "/freeassociation.sourceforge.net/America/New_York"
+    let parts: Vec<&str> = n.split('/').collect();
+    for i in 1..parts.len() {
+        let tail = parts[i..].join("/");
+        if !valid_zone(n) && tail.contains('/') && valid_zone(&tail) {
+            return tail;
+        }
+    }
+    n.to_string()
 }
 
 #[derive(Debug, Default)]
@@ -956,6 +1031,11 @@ struct Rule {
     byday: Vec<(i32, u32)>,
     bymonthday: Vec<i32>,
     bymonth: Vec<u32>,
+    /// Which of a month's matching days: 2 with BYDAY=TU is the second
+    /// Tuesday (Outlook's way), -1 with Monday to Friday the last working day.
+    bysetpos: Vec<i32>,
+    /// The day weeks start on, which matters for "every other week".
+    week_start: u32,
 }
 
 fn rule(s: &str, clock: &mut Clock) -> Rule {
@@ -966,9 +1046,12 @@ fn rule(s: &str, clock: &mut Clock) -> Rule {
             "FREQ" => r.freq = v.to_string(),
             "INTERVAL" => r.interval = v.parse().unwrap_or(1).max(1),
             "COUNT" => r.count = v.parse().ok(),
-            "UNTIL" => r.until = ical_time(v, "").map(|(d, s, z, _)| clock.unix(d, s, &z)),
+            // A bare date means to the end of that day.
+            "UNTIL" => r.until = ical_time(v, "").map(|(d, s, z, day)| clock.unix(d, if day { 86399 } else { s }, &z)),
             "BYMONTHDAY" => r.bymonthday = v.split(',').filter_map(|x| x.parse().ok()).collect(),
             "BYMONTH" => r.bymonth = v.split(',').filter_map(|x| x.parse().ok()).collect(),
+            "BYSETPOS" => r.bysetpos = v.split(',').filter_map(|x| x.parse().ok()).filter(|x| *x != 0).collect(),
+            "WKST" => r.week_start = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"].iter().position(|x| *x == v).unwrap_or(0) as u32,
             "BYDAY" => {
                 for d in v.split(',') {
                     let Some((n, w)) = d.split_at_checked(d.len().saturating_sub(2)) else { continue };
@@ -989,6 +1072,21 @@ fn rule(s: &str, clock: &mut Clock) -> Rule {
 }
 
 fn rule_hits(r: &Rule, start: i64, day: i64) -> bool {
+    if !day_hits(r, start, day) {
+        return false;
+    }
+    if r.bysetpos.is_empty() || !matches!(r.freq.as_str(), "MONTHLY" | "YEARLY") {
+        return true;
+    }
+    // Its place among the month's days that fit, counted from either end.
+    let (y, m, d) = civil_from_days(day);
+    let first = day - d as i64 + 1;
+    let fit: Vec<i64> = (first..first + days_in_month(y, m) as i64).filter(|x| day_hits(r, start, *x)).collect();
+    let at = fit.iter().position(|x| *x == day).unwrap_or(0) as i32;
+    r.bysetpos.iter().any(|&p| if p > 0 { at + 1 == p } else { at - fit.len() as i32 == p })
+}
+
+fn day_hits(r: &Rule, start: i64, day: i64) -> bool {
     let (sy, sm, sd) = civil_from_days(start);
     let (y, m, d) = civil_from_days(day);
     let wd = weekday(day);
@@ -1008,7 +1106,8 @@ fn rule_hits(r: &Rule, start: i64, day: i64) -> bool {
     match r.freq.as_str() {
         "DAILY" => (day - start) % r.interval == 0 && (r.byday.is_empty() || r.byday.iter().any(|x| x.1 == wd)),
         "WEEKLY" => {
-            let weeks = ((day - weekday(day) as i64) - (start - weekday(start) as i64)) / 7;
+            let week = |x: i64| x - (weekday(x) + 7 - r.week_start) as i64 % 7;
+            let weeks = (week(day) - week(start)) / 7;
             weeks % r.interval == 0 && if r.byday.is_empty() { wd == weekday(start) } else { r.byday.iter().any(|x| x.1 == wd) }
         }
         "MONTHLY" => {
@@ -1072,7 +1171,7 @@ pub fn events_in(ics: &str, from: i64, to: i64) -> Vec<CalEvent> {
         } else if l.starts_with("END:") {
             depth -= 1;
         } else if depth == 0 {
-            if let Some((k, v)) = l.split_once(':') {
+            if let Some((k, v)) = split_property(&l) {
                 let (name, params) = k.split_once(';').unwrap_or((k, ""));
                 c.push((name.to_ascii_uppercase(), params.to_string(), v.to_string()));
             }
@@ -1095,6 +1194,12 @@ pub fn events_in(ics: &str, from: i64, to: i64) -> Vec<CalEvent> {
         }
         let Some(st) = get(e, "DTSTART") else { continue };
         let Some((sday, ssec, zone, all_day)) = ical_time(&st.2, &st.1) else { continue };
+        // A calendar can hold years of events, and working out a moment in
+        // another time zone is slow: pass over the ones far from the window.
+        let ends = get(e, "DTEND").and_then(|x| ical_time(&x.2, &x.1)).map_or(sday + 400, |x| x.0);
+        if get(e, "RRULE").is_none() && ((ends + 2) * 86400 < from || (sday - 2) * 86400 > to) {
+            continue;
+        }
         let length = match get(e, "DTEND").and_then(|x| ical_time(&x.2, &x.1)) {
             // Dates count calendar days. Timed endpoints can be in
             // different zones or on opposite sides of a clock change.
@@ -1170,7 +1275,7 @@ fn duration(s: &str) -> i64 {
             num.push(c);
             continue;
         }
-        let n: i64 = num.parse().unwrap_or(0);
+        let n: i64 = num.parse().unwrap_or(0).min(100_000_000);
         num.clear();
         total += n * match c {
             'W' => 7 * 86400,
@@ -1186,6 +1291,23 @@ fn duration(s: &str) -> i64 {
     } else {
         total
     }
+}
+
+/// A calendar's words with its long lines joined again. Some calendars break
+/// a line in the middle of an accented letter, so this comes before UTF-8.
+fn calendar_text(raw: &[u8]) -> String {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        let eol = if raw[i..].starts_with(b"\r\n") { 2 } else { (raw[i] == b'\n') as usize };
+        if eol > 0 && matches!(raw.get(i + eol), Some(b' ' | b'\t')) {
+            i += eol + 1;
+            continue;
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn fetch_calendar(url: &str) -> Result<String, String> {
@@ -1204,7 +1326,7 @@ fn fetch_calendar(url: &str) -> Result<String, String> {
     if !o.status.success() {
         return Err(if matches!(o.status.code(), Some(6) | Some(7) | Some(28)) { "Couldn't reach the calendar. Is the computer online?".into() } else { "Couldn't read the calendar from that address.".into() });
     }
-    let t = String::from_utf8_lossy(&o.stdout).into_owned();
+    let t = calendar_text(&o.stdout);
     if !t.contains("BEGIN:VCALENDAR") {
         return Err("That address didn't give a calendar. Use the private iCal address (it ends in .ics).".into());
     }
@@ -1399,7 +1521,11 @@ pub fn add_draft(home: &Path, title: &str, d: Draft) -> util::Result<Item> {
 pub fn send_item(home: &Path, id: &str) -> Result<(), String> {
     let acc = account(home);
     let t = load(home);
-    let d = t.items.iter().find(|i| i.id == id).and_then(|i| i.draft.clone()).ok_or("That draft is gone.")?;
+    let i = t.items.iter().find(|i| i.id == id).ok_or("That draft is gone.")?;
+    if i.done > 0 && i.outcome == "Sent" {
+        return Err("That one was already sent.".into());
+    }
+    let d = i.draft.clone().ok_or("That draft is gone.")?;
     send(&acc, &d)?;
     set_done(home, id, true, "Sent").map_err(|e| e.to_string())
 }
@@ -1730,6 +1856,30 @@ BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261222T200000Z\r\nSTATUS:CANCELLED\r\nSUMMARY
         assert_eq!(d.end - d.start, 3600);
         assert_eq!(ev.iter().find(|e| e.title == "Book club").unwrap().end - ev.iter().find(|e| e.title == "Book club").unwrap().start, 1800);
         assert_eq!(duration("P1DT2H"), 93600);
+    }
+
+    #[test]
+    fn calendars_from_outlook_and_others_are_read() {
+        let from = days_from_civil(2026, 12, 1) * 86400;
+        let on = |rule: &str, first: &str| -> Vec<u32> {
+            let ics = format!("BEGIN:VEVENT\nDTSTART:{first}T150000Z\nRRULE:{rule}\nSUMMARY:x\nEND:VEVENT");
+            events_in(&ics, from, from + 31 * 86400).iter().map(|e| civil_from_days(e.start.div_euclid(86400)).2).collect()
+        };
+        assert_eq!(on("FREQ=MONTHLY;BYDAY=TU;BYSETPOS=2", "20260908"), [8]);
+        assert_eq!(on("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", "20260930"), [31]);
+        assert_eq!(on("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1,-1", "20260901"), [1, 31]);
+        // Every other week, Monday and Sunday, for weeks that start on a Sunday or a Monday.
+        assert_eq!(on("FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=SU,MO", "20261207"), [7, 20, 21]);
+        assert_eq!(on("FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,MO", "20261207"), [7, 13, 21, 27]);
+        assert_eq!(on("FREQ=DAILY;UNTIL=20261203", "20261201"), [1, 2, 3]);
+        for z in ["\"(UTC-05:00) Eastern Time (US & Canada)\"", "Eastern Standard Time", "/freeassociation.sourceforge.net/America/New_York", "America/New_York"] {
+            let ics = format!("BEGIN:VEVENT\nDTSTART;TZID={z}:20261222T100000\nDTEND;TZID={z}:20261222T110000\nSUMMARY:x\nEND:VEVENT");
+            let ev = events_in(&ics, from, from + 31 * 86400);
+            assert_eq!(ev.len(), 1, "{z}");
+            assert_eq!(ev[0].start, days_from_civil(2026, 12, 22) * 86400 + 15 * 3600, "{z}");
+        }
+        assert_eq!(calendar_text(b"SUMMARY:Caf\xc3\r\n \xa9 two\r\nX:1"), "SUMMARY:Caf\u{e9} two\r\nX:1");
+        assert_eq!(unescape("C:\\\\new\\, 4\\nHi"), "C:\\new, 4\nHi");
     }
 
     #[test]

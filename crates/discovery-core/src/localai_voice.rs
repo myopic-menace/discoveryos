@@ -540,8 +540,10 @@ pub fn speakable(md: &str) -> String {
         while let Some(i) = rest.find('[') {
             s.push_str(&rest[..i]);
             let after = &rest[i + 1..];
-            match (after.find("]("), after.find(')')) {
-                (Some(j), Some(k)) if k > j => {
+            // The link's own end, not a bracket inside its words.
+            let words = after.find("](");
+            match (words, words.and_then(|j| after[j..].find(')').map(|k| j + k))) {
+                (Some(j), Some(k)) => {
                     s.push_str(&after[..j]);
                     rest = &after[k + 1..];
                 }

@@ -534,7 +534,7 @@ pub fn esc(s: &str) -> String {
             '>' => o.push_str("&gt;"),
             '"' => o.push_str("&quot;"),
             // Not allowed in XML at all.
-            c if (c as u32) < 0x20 && !matches!(c, '\n' | '\t') => {}
+            c if ((c as u32) < 0x20 && !matches!(c, '\n' | '\t')) || matches!(c, '\u{fffe}' | '\u{ffff}') => {}
             c => o.push(c),
         }
     }

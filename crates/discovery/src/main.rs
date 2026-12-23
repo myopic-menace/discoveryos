@@ -1441,8 +1441,11 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
     }
     println!();
     // Old system versions first (the same tidy-up as 'discovery cleanup').
-    match Lock::take(&l.lock_file()) {
-        Ok(_held) => match deploy::ensure_top(l).and_then(|_| deploy::prune(l, KEEP_OTHERS)) {
+    // The lock is held to the end: an update being prepared meanwhile would
+    // have the packages it just downloaded cleared from under it.
+    let lock = Lock::take(&l.lock_file());
+    match &lock {
+        Ok(_) => match deploy::ensure_top(l).and_then(|_| deploy::prune(l, KEEP_OTHERS)) {
             Ok(removed) => println!("  System versions removed: {}", removed.len()),
             Err(e) => println!("  System versions: skipped ({e})"),
         },
@@ -1451,6 +1454,10 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
     let mut problems = 0;
     for i in items.iter().filter(|i| i.key != "versions") {
         if i.key == "trash" && !with_trash {
+            continue;
+        }
+        if i.key == "packages" && lock.is_err() {
+            println!("  {}: skipped (an update is using them)", i.title);
             continue;
         }
         let title = i.title.trim_end_matches(" (only with --trash)");
@@ -6485,7 +6492,7 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
     use discovery_core::ai::{self, Settings};
     // Local AI is Ollama plus DiscoveryOS's own chat app (5.83); Open WebUI only where it was set up before.
     let webui = Path::new("/var/lib/discovery-ai/bin/open-webui").exists();
-    let installed = Path::new("/usr/bin/ollama").exists() || webui;
+    let installed = ai::installed(Path::new("/"));
     let word = rest.first().map(|s| s.as_str()).unwrap_or("status");
     // Where models are kept belongs to the whole computer, so it needs administrator rights.
     if word == "models" {

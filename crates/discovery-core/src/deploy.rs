@@ -511,6 +511,9 @@ pub fn clear_stray_startup_files(l: &Layout, now: i64) -> Vec<PathBuf> {
 
 pub fn prune(l: &Layout, keep_others: usize) -> Result<Vec<String>> {
     let booted = booted_id()?;
+    // Without the system drive opened here every version would look gone,
+    // and its startup entry with it.
+    ensure_top(l)?;
     ensure_esp(l)?;
     clear_stray_startup_files(l, util::now_unix());
     let mut st = State::read(l)?;

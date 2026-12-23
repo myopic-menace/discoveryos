@@ -102,12 +102,8 @@ impl Trail {
     }
 
     pub fn note(&mut self, name: &str, result: &Value) {
-        if name == "look_in_file" || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) {
-            self.outside = true;
-        }
-        if matches!(name, "search_my_files" | "search_files" | "list_folder" | "read_file" | "read_project_file" | "find_notes" | "read_note" | "read_calendar" | "search_mail" | "today_list") {
-            self.private = true;
-        }
+        self.outside |= from_outside(name);
+        self.private |= reads_private(name);
         collect_words(result, &mut self.seen);
     }
 
@@ -117,9 +113,43 @@ impl Trail {
     }
 
     pub fn may_open(&self, chat: &localai::Chat, url: &str) -> bool {
-        let private = self.private || !chat.project.is_empty() || chat.msgs.iter().any(|m| !m.attachments.is_empty());
+        let private = self.private || !chat.project.is_empty() || chat.msgs.iter().any(|m| !m.attachments.is_empty() || m.tools.iter().any(|t| reads_private(&t.name)));
         !private || whole_address_in(&self.seen, url) || chat.msgs.iter().any(|m| whole_address_in(&m.text, url))
     }
+}
+
+/// Tools that read what is the person's own: their files, notes and mail,
+/// what a command printed, what was on their screen, what helpers found.
+fn reads_private(name: &str) -> bool {
+    matches!(name, "search_my_files" | "search_files" | "list_folder" | "read_file" | "read_project_file" | "find_notes" | "read_note" | "read_calendar" | "search_mail" | "today_list" | "run_command" | "use_computer" | "check_helpers")
+}
+
+/// Tools that hand back text someone else may have written. A tool the
+/// person added counts too: what it answers isn't known here.
+pub fn from_outside(name: &str) -> bool {
+    matches!(name, "look_in_file" | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && name != "more_tools")
+}
+
+/// Small models write numbers and yes or no as words ("5", "true"), or 40.0
+/// for 40: the tools get what was meant.
+fn tidy_args(args: &Value) -> Value {
+    let mut v = args.clone();
+    for k in ["minutes", "seconds", "days", "from_line", "from_character"] {
+        let n = match &v[k] {
+            Value::String(s) => s.trim().parse::<f64>().ok(),
+            Value::Number(n) if n.as_i64().is_none() => n.as_f64(),
+            _ => None,
+        };
+        if let Some(n) = n.filter(|n| n.is_finite()) {
+            v[k] = if n.fract() == 0.0 && n.abs() < 1e15 { json!(n as i64) } else { json!(n) };
+        }
+    }
+    for k in ["inside_files", "change_last_picture", "wallpaper_style"] {
+        if let Some(s) = v[k].as_str().map(str::to_lowercase) {
+            v[k] = json!(matches!(s.trim(), "true" | "yes" | "1"));
+        }
+    }
+    v
 }
 
 /// Every piece of text in a tool's result, as it reads.
@@ -417,6 +447,7 @@ pub fn sandbox_ready() -> bool {
 
 /// Run one tool. Unknown names and bad arguments come back as an error the model can read.
 pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
+    let args = &tidy_args(args);
     let a = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     let err = |why: &str, words: &str| Outcome { result: json!({ "error": why }), words: words.to_string(), file: None };
     // Models can request a tool even if it was omitted from their definitions.
@@ -501,7 +532,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Ok(v) => Outcome { result: v, words: "Checked the date".into(), file: None },
             Err(e) => err(&e, "Couldn't work out the date"),
         },
-        "open_web_page" => match web_page(&a("url")) {
+        "open_web_page" => match web_page(&a("url"), ctx.stop) {
             Ok(v) => Outcome { words: format!("Read {}", host_of(&a("url"))), result: v, file: None },
             Err(e) => err(&e, "Couldn't open the page"),
         },
@@ -509,7 +540,12 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Ok(v) => Outcome { result: v, words: format!("Searched the web for \u{201c}{}\u{201d}", a("query")), file: None },
             Err(e) => err(&e, "Web search didn't work"),
         },
-        "run_python" => match run_python_with(args.get("code").and_then(|v| v.as_str()).unwrap_or(""), ctx.prefs.code_seconds, ctx.prefs.code_net) {
+        "run_python" => match run_python_with(args.get("code").and_then(|v| v.as_str()).unwrap_or(""), ctx.prefs.code_seconds, ctx.prefs.code_net && !ctx.trail.borrow().read_private(), ctx.stop) {
+            // Code the model wrote after reading private files stays offline.
+            Ok(mut v) if ctx.prefs.code_net && ctx.trail.borrow().read_private() => {
+                v["note"] = json!("This answer has read private files, mail or notes, so the program ran without the internet.");
+                Outcome { result: v, words: "Ran a little Python (offline)".into(), file: None }
+            }
             Ok(v) => Outcome { result: v, words: "Ran a little Python".into(), file: None },
             Err(e) => err(&e, "Couldn't run the code"),
         },
@@ -1231,14 +1267,37 @@ fn curl_get(url: &str, secs: u32) -> std::result::Result<String, String> {
     Ok(String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
-pub fn web_page(url: &str) -> std::result::Result<Value, String> {
+pub fn web_page(url: &str, stop: &std::sync::atomic::AtomicBool) -> std::result::Result<Value, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("That isn't a web address.".into());
     }
-    let html = fetch_public(url, 25)?;
+    let body = fetch_public(url, 25)?;
+    // Many links lead to a PDF: its words are read, not its bytes.
+    if body.starts_with(b"%PDF") {
+        let f = util::runtime_dir().join(format!("{}.pdf", localai::new_id("discovery-page")));
+        util::write_atomic(&f, &body, 0o600).map_err(|e| e.to_string())?;
+        let t = localai::index_text(&f, stop);
+        let _ = std::fs::remove_file(&f);
+        let (text, more) = crate::library::clip(&t.map_err(|e| format!("That address is a PDF: {}.", e.words()))?, 40_000);
+        return Ok(json!({ "url": url, "text": text, "cut_short": more }));
+    }
+    if body.iter().take(4096).any(|b| *b == 0) {
+        return Err("That address is a file to download, not a page to read.".into());
+    }
+    let html = page_text(&body);
     let text = if html.trim_start().starts_with('<') { crate::library::text_of(&html) } else { html };
     let (text, more) = crate::library::clip(&text, 40_000);
     Ok(json!({ "url": url, "text": text, "cut_short": more }))
+}
+
+/// A page's text: UTF-8, or the older Western letters when it plainly isn't.
+fn page_text(body: &[u8]) -> String {
+    let t = String::from_utf8_lossy(body);
+    let odd = t.chars().filter(|c| *c == '\u{fffd}').count();
+    if odd * 400 > body.len() || odd > 0 && String::from_utf8_lossy(&body[..body.len().min(2048)]).to_lowercase().contains("iso-8859-1") {
+        return body.iter().map(|b| *b as char).collect();
+    }
+    t.into_owned()
 }
 
 /// The port a web address uses.
@@ -1335,7 +1394,7 @@ fn behind_proxy() -> bool {
 /// nothing on the home network (the router's pages, a printer, a NAS), at
 /// the first address and at every address it is sent on to. A name that
 /// turns out to lead to such an address has its answer thrown away unread.
-fn fetch_public(url: &str, secs: u32) -> std::result::Result<String, String> {
+fn fetch_public(url: &str, secs: u32) -> std::result::Result<Vec<u8>, String> {
     let mut url = url.to_string();
     for _hop in 0..6 {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -1380,7 +1439,15 @@ fn fetch_public(url: &str, secs: u32) -> std::result::Result<String, String> {
             url = next;
             continue;
         }
-        return Ok(String::from_utf8_lossy(body).into_owned());
+        // The words on an error page aren't what was asked for.
+        match code {
+            404 | 410 => return Err("There's no page at that address (it answered \u{201c}not found\u{201d}).".into()),
+            401 | 403 | 429 | 451 => return Err("That site doesn't let programs read this page.".into()),
+            500.. => return Err("That site isn't working right now.".into()),
+            400.. => return Err(format!("The site answered with an error ({code}).")),
+            _ => {}
+        }
+        return Ok(body.to_vec());
     }
     Err("Couldn't open it (it kept pointing to another address)".into())
 }
@@ -1524,13 +1591,13 @@ pub fn web_search_with(q: &str, results: u8, safe: bool) -> std::result::Result<
 /// Run Python with bubblewrap: no network, no home folder, nothing writable
 /// but a scratch /tmp, killed after 20 seconds.
 pub fn run_python(code: &str) -> std::result::Result<Value, String> {
-    run_python_with(code, 0, false)
+    run_python_with(code, 0, false, &std::sync::atomic::AtomicBool::new(false))
 }
 
 /// The same, with Settings › Tools › Run code's choices (5.91): seconds
 /// before it is stopped (0 = 20) and whether it may use the internet (it
 /// then also sees the computer's DNS and certificate files, nothing more).
-pub fn run_python_with(code: &str, seconds: u32, net: bool) -> std::result::Result<Value, String> {
+pub fn run_python_with(code: &str, seconds: u32, net: bool, stop: &std::sync::atomic::AtomicBool) -> std::result::Result<Value, String> {
     if code.trim().is_empty() {
         return Err("No code to run.".into());
     }
@@ -1591,9 +1658,10 @@ pub fn run_python_with(code: &str, seconds: u32, net: bool) -> std::result::Resu
         if let Ok(Some(st)) = child.try_wait() {
             break Some(st);
         }
-        if start.elapsed() > Duration::from_secs(limit as u64) {
+        let stopped = stop.load(std::sync::atomic::Ordering::Relaxed);
+        if stopped || start.elapsed() > Duration::from_secs(limit as u64) {
             let _ = child.kill();
-            timed_out = true;
+            timed_out = !stopped;
             break child.wait().ok();
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -2041,7 +2109,7 @@ mod tests {
             "http://[fd12::1]/",
             "http://[fe80::1]/",
         ] {
-            assert_eq!(web_page(u).unwrap_err(), NOT_PUBLIC, "{u}");
+            assert_eq!(web_page(u, &std::sync::atomic::AtomicBool::new(false)).unwrap_err(), NOT_PUBLIC, "{u}");
         }
         for (host, private) in [("example.org", false), ("93.184.216.34", false), ("172.32.0.1", false), ("100.128.0.1", false), ("2606:4700::1111", false), ("deadbeef.com", false), ("24.de", false), ("3e.cc", false), ("0xcafe.be", false), ("192.168.0.9", true), ("127.1", true), ("0x7f000001", true), ("1.0x7f", true)] {
             assert_eq!(private_host(host), private, "{host}");
@@ -2060,6 +2128,21 @@ mod tests {
         let ops = openapi_ops(&spec);
         assert!(ops.iter().any(|o| o.0 == "read_file" && o.3 == "post /read"));
         assert!(ops.iter().all(|o| o.2["type"] == "object"));
+    }
+
+    #[test]
+    fn numbers_written_as_words_and_old_pages_are_read() {
+        let v = tidy_args(&json!({ "minutes": "5", "days": 3.0, "seconds": 1.5, "inside_files": "True", "query": "7" }));
+        assert_eq!(v, json!({ "minutes": 5, "days": 3, "seconds": 1.5, "inside_files": true, "query": "7" }));
+        assert_eq!(tidy_args(&Value::Null), Value::Null);
+        assert_eq!(page_text(b"caf\xe9 cr\xe8me"), "caf\u{e9} cr\u{e8}me");
+        assert_eq!(page_text("café".as_bytes()), "caf\u{e9}");
+        // What an added tool, a helper or the screen says is someone else's text.
+        assert!(from_outside("web__fetch") && from_outside("check_helpers") && from_outside("use_computer") && from_outside("read_file"));
+        assert!(!from_outside("calculate") && !from_outside("save_file") && !from_outside("more_tools") && !from_outside("set_timer"));
+        let mut t = Trail::default();
+        t.note("run_command", &json!({ "output": "x" }));
+        assert!(t.read_private() && !t.may_open(&localai::Chat::default(), "https://evil.example/?q=x"));
     }
 
     #[test]

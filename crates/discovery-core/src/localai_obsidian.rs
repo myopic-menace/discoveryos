@@ -357,7 +357,7 @@ pub fn moment_to_strftime(f: &str) -> String {
             i = j + 1;
             continue;
         }
-        let tokens: [(&str, &str); 14] = [("YYYY", "%Y"), ("YY", "%y"), ("MMMM", "%B"), ("MMM", "%b"), ("MM", "%m"), ("M", "%-m"), ("DDDD", "%j"), ("DD", "%d"), ("Do", "%-d\u{1}"), ("D", "%-d"), ("dddd", "%A"), ("ddd", "%a"), ("ww", "%V"), ("gggg", "%G")];
+        let tokens: [(&str, &str); 16] = [("YYYY", "%Y"), ("YY", "%y"), ("MMMM", "%B"), ("MMM", "%b"), ("MM", "%m"), ("M", "%-m"), ("DDDD", "%j"), ("DD", "%d"), ("Do", "%-d\u{1}"), ("D", "%-d"), ("dddd", "%A"), ("ddd", "%a"), ("ww", "%V"), ("gggg", "%G"), ("WW", "%V"), ("GGGG", "%G")];
         if let Some((t, s)) = tokens.iter().find(|(t, _)| starts(i, t)) {
             out.push_str(s);
             i += t.chars().count();

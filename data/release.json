@@ -1,6 +1,21 @@
 {
-  "version": "5.139",
+  "version": "5.140",
   "history": [
+    {
+      "version": "5.140",
+      "date": "2026-12-23",
+      "changes": [
+        "Local AI is more careful on your computer: Stop always stops it, an OK covers only the step it was given for, and closing, deleting and sending wait for your OK. Commands with quotes and unusual spelling are read properly before they run",
+        "After Local AI has read something private, the rule that keeps it off the internet now also covers helpers you added and scripts it writes",
+        "Ground Control shows Local AI as set up on newer installs, with its folder and model settings back, and Local AI can search your offline copies there again",
+        "Calendars from Outlook show at the right time, and “last Friday of the month” style repeats are right",
+        "An app you said no to stays held back when its update asks for more folders or devices",
+        "Backups to a nearly full USB drive make room by letting the oldest earlier copies go, instead of failing",
+        "A version you picked yourself in repair mode is kept, and settings you change while an update waits for a restart are no longer lost",
+        "Big offline copies pause when you move to a phone hotspot, and carry on later",
+        "Smaller fixes: an answer stays in the chat you asked it in, the microphone test no longer hangs on a headset that went away, mouse rules for a second mouse are kept, web pages and PDFs read better, and one damaged file no longer stops file search"
+      ]
+    },
     {
       "version": "5.139",
       "date": "2026-12-22",

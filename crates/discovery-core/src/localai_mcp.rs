@@ -210,7 +210,7 @@ fn program_session(command: &str, asks: &[(&str, Value)]) -> std::result::Result
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match rx.recv_timeout(left) {
-                Ok(v) if v["id"].as_u64() == Some(id) => {
+                Ok(v) if v["id"].as_u64() == Some(id) && v.get("method").is_none() => {
                     return match v.get("error") {
                         Some(e) if !e.is_null() => Err(e["message"].as_str().unwrap_or("It refused.").to_string()),
                         _ => Ok(v["result"].clone()),
@@ -288,7 +288,7 @@ fn post(url: &str, token: &str, session: &str, body: &Value) -> std::result::Res
 
 /// The answer with this id, from a JSON body or an event stream.
 pub fn answer_in(body: &str, id: u64) -> Option<Value> {
-    let pick = |v: Value| -> Option<Value> { (v["id"].as_u64() == Some(id)).then_some(v) };
+    let pick = |v: Value| -> Option<Value> { (v["id"].as_u64() == Some(id) && v.get("method").is_none()).then_some(v) };
     if let Ok(v) = serde_json::from_str::<Value>(body.trim()) {
         return match v {
             Value::Array(a) => a.into_iter().find_map(pick),

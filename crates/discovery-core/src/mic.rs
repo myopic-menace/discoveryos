@@ -248,14 +248,35 @@ pub fn listen(secs: u32, on: &mut dyn FnMut(f32)) -> Heard {
 /// `listen`, to one microphone (`device`: its name; None: the one apps
 /// use). Gives what it found and the loudest moment, 0 to 1.
 pub fn listen_to(device: Option<&str>, secs: u32, on: &mut dyn FnMut(f32)) -> (Heard, f32) {
-    let Ok(mut child) = open(device) else { return (Heard::Nothing, 0.0) };
-    let h = match child.stdout.take() {
-        Some(out) => listen_peak(out, secs, on),
-        None => (Heard::Nothing, 0.0),
+    match open(device) {
+        Ok(child) => listen_child(child, secs, on),
+        Err(_) => (Heard::Nothing, 0.0),
+    }
+}
+
+fn listen_child(mut child: Child, secs: u32, on: &mut dyn FnMut(f32)) -> (Heard, f32) {
+    let Some(out) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return (Heard::Nothing, 0.0);
     };
-    let _ = child.kill();
-    let _ = child.wait();
-    h
+    // Ended from beside, not by the reader: a microphone that sends nothing
+    // at all (a headset that has gone away) would keep it waiting for ever,
+    // and the test in Ground Control with it.
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|sc| {
+        sc.spawn(|| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(secs as u64 + 3);
+            while !done.load(std::sync::atomic::Ordering::Relaxed) && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+        let h = listen_peak(out, secs, on);
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        h
+    })
 }
 
 /// Listen to every microphone at once (5.109), so one test says which of
@@ -373,6 +394,16 @@ mod tests {
         assert!(unheard(&st, &[(Heard::Faint, 0.1), (Heard::Faint, 0.1)]).unwrap().contains("tests every microphone"));
         assert_eq!(unheard(&st, &[(Heard::Quiet, 0.3), (Heard::Fine, 0.7)]), None, "quiet is still heard");
         assert_eq!(unheard(&State { default: "gone".into(), ..st }, &[]), None);
+    }
+
+    #[test]
+    fn a_microphone_that_sends_nothing_does_not_hold_the_test_up() {
+        // `sleep` keeps its output open and never writes, like a headset
+        // that has gone out of reach.
+        let child = Command::new("sleep").arg("60").stdout(Stdio::piped()).spawn().unwrap();
+        let began = std::time::Instant::now();
+        assert_eq!(listen_child(child, 0, &mut |_| {}), (Heard::Nothing, 0.0));
+        assert!(began.elapsed() < std::time::Duration::from_secs(20));
     }
 
     const SOURCES: &str = r#"[

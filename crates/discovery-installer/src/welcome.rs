@@ -118,8 +118,6 @@ const PAGE_W: f32 = 1100.0;
 /// Home is wider, so its row of tiles runs under the planet.
 const HOME_W: f32 = 1480.0;
 
-/// Present once the Local AI use case has been set up.
-const AI_INSTALLED: &str = "/var/lib/discovery-ai/bin/open-webui";
 /// Folders offered with one click; any other can be typed.
 const AI_FOLDERS: [&str; 5] = ["Documents", "Pictures", "Music", "Desktop", "Downloads"];
 /// Pictures of the mice, numbered like the buttons (Settings › Mouse buttons).
@@ -373,7 +371,9 @@ pub enum Msg {
     MouseCombo(String),
     MouseComboDone,
     MouseSave,
-    MouseSaved(Result<String, String>, bool),
+    /// The MX mice are done; what the Pebble did before, when it changes too.
+    MouseSaved(Result<String, String>, Option<MouseAction>),
+    PebbleSaved(Result<String, String>, MouseAction),
     MouseUndo,
     MouseReconnect,
     MouseReconnected(Result<String, String>),
@@ -527,6 +527,8 @@ fn make_bug(sentence: String, use_ai: bool) -> Result<(String, String, String), 
 #[derive(Debug, Clone, Default)]
 struct ClaudeUi {
     has_key: bool,
+    /// Someone can answer: Claude, or Local AI (claude::available).
+    available: bool,
     key_input: String,
     /// The key field is showing (opened by Add key on the Claude tile).
     key_open: bool,
@@ -566,6 +568,7 @@ impl ClaudeUi {
         let chat_id = chats.first().and_then(|c| claude::load_chat(&h, &c.id)).filter(|c| c.turns == turns).map(|c| c.id);
         ClaudeUi {
             has_key: claude::has_key(&h),
+            available: claude::available(&h),
             who: Some(s.who()),
             limit_input: if s.limit() > 0.0 { format!("{}", s.limit()) } else { String::new() },
             spent: claude::month_words(&u, s.limit()),
@@ -594,6 +597,12 @@ impl ClaudeUi {
             explain: self.explain,
             limit_input: self.limit_input,
             ask_input: self.ask_input,
+            // A question still on its way, a key being typed, an open menu.
+            asking: self.asking,
+            key_input: self.key_input,
+            key_open: self.key_open,
+            menu: self.menu,
+            copied: self.copied,
             pick,
             ..n
         }
@@ -608,7 +617,8 @@ impl ClaudeUi {
     }
     /// Show "Explain this" buttons and the ask box: a key, or Local AI chosen.
     fn ready(&self) -> bool {
-        self.has_key || self.who == Some(claude::Who::Local)
+        // Without a key Local AI answers, when it has a model.
+        self.has_key || self.available
     }
 }
 
@@ -632,7 +642,7 @@ fn model_picks(s: &claude::Settings, has_key: bool) -> Vec<ModelPick> {
     if has_key {
         v.extend(s.claude_models().into_iter().map(|(k, n)| ModelPick { key: k, label: n }));
     }
-    if Path::new(AI_INSTALLED).exists() {
+    if discovery_core::ai::installed(Path::new("/")) {
         v.extend(claude::local_models().into_iter().map(|m| ModelPick { label: format!("{m} (this computer)"), key: format!("local:{m}") }));
     }
     v
@@ -1538,7 +1548,7 @@ impl Welcome {
             build_open: None,
             rollback: deploy::rollback(&l),
             boxes: Boxes::default(),
-            ai: Path::new(AI_INSTALLED).exists().then(|| home().map(|h| discovery_core::ai::Settings::for_user(&h)).unwrap_or_default()),
+            ai: discovery_core::ai::installed(Path::new("/")).then(|| home().map(|h| discovery_core::ai::Settings::for_user(&h)).unwrap_or_default()),
             jobs: read_jobs(),
             claude: ClaudeUi::read(),
             bug: BugUi::read(),
@@ -1675,6 +1685,15 @@ impl Welcome {
             if self.note.as_ref().map(|n| n.0 == Page::Updates).unwrap_or(false) {
                 self.note = None;
             }
+        }
+    }
+
+    /// The Pebble's change did not go in (the password prompt was closed,
+    /// say): the settings must not claim it did, and Save offers it again.
+    fn pebble_not_done(&mut self, before: MouseAction) {
+        self.mouse.saved.set(MouseModel::Pebble, "middle", before);
+        if let Some(h) = home() {
+            let _ = util::write_atomic(&h.join(mouse::CONF), self.mouse.saved.render().as_bytes(), 0o644);
         }
     }
 
@@ -2018,16 +2037,18 @@ impl Welcome {
                 }
                 let mx = |x: &mouse::Conf| (x.mice.get(&MouseModel::Mx3).cloned(), x.mice.get(&MouseModel::Mx4).cloned());
                 let mx_changed = mx(&c) != mx(&self.mouse.saved);
-                let pebble_changed = c.get(MouseModel::Pebble, "middle") != self.mouse.saved.get(MouseModel::Pebble, "middle");
+                // What the Pebble did until now, when that is what changes.
+                let before = self.mouse.saved.get(MouseModel::Pebble, "middle");
+                let pebble = (c.get(MouseModel::Pebble, "middle") != before).then_some(before);
                 self.mouse.saved = c.clone();
                 self.mouse.typing = None;
                 if mx_changed {
                     self.mouse.busy = true;
                     self.note = Some((Page::Settings, "Saving the mouse buttons\u{2026}".into(), true));
-                    return Task::perform(async move { mouse_apply(c) }, move |r| Msg::MouseSaved(r, pebble_changed));
+                    return Task::perform(async move { mouse_apply(c) }, move |r| Msg::MouseSaved(r, pebble.clone()));
                 }
-                if pebble_changed {
-                    return self.update(Msg::MouseSaved(Ok(String::new()), true));
+                if pebble.is_some() {
+                    return self.update(Msg::MouseSaved(Ok(String::new()), pebble));
                 }
             }
             Msg::MouseSaved(r, pebble) => {
@@ -2037,11 +2058,23 @@ impl Welcome {
                     Ok(t) => (Page::Settings, if t.is_empty() { "Saved.".into() } else { t }, true),
                     Err(t) => (Page::Settings, t, false),
                 });
-                if pebble && ok {
+                if let Some(before) = pebble {
+                    if !ok || self.busy.is_some() {
+                        self.pebble_not_done(before);
+                        return Task::none();
+                    }
                     let mut args = vec!["mouse".to_string(), "keyd".to_string()];
                     args.extend(self.mouse.conf.get(MouseModel::Pebble, "middle").to_conf().split_whitespace().map(String::from));
-                    return self.run_admin(Page::Settings, "Changing the Pebble's wheel click\u{2026}", args);
+                    self.busy = Some((Page::Settings, "Changing the Pebble's wheel click\u{2026}".into()));
+                    self.note = None;
+                    return Task::perform(async move { as_admin(args) }, move |r| Msg::PebbleSaved(r, before.clone()));
                 }
+            }
+            Msg::PebbleSaved(r, before) => {
+                if r.is_err() {
+                    self.pebble_not_done(before);
+                }
+                return self.update(Msg::Done(Page::Settings, r));
             }
             Msg::Fold(0) => self.more_fixes = !self.more_fixes,
             Msg::Fold(2) => self.old_versions = !self.old_versions,
@@ -2421,7 +2454,7 @@ impl Welcome {
             }
             Msg::JobsTick => {
                 self.jobs = read_jobs();
-                if self.ai.is_none() && Path::new(AI_INSTALLED).exists() {
+                if self.ai.is_none() && discovery_core::ai::installed(Path::new("/")) {
                     self.ai = Some(home().map(|h| discovery_core::ai::Settings::for_user(&h)).unwrap_or_default());
                 }
             }
@@ -2529,6 +2562,10 @@ impl Welcome {
                 }
             }
             Msg::ChatOpen(id) => {
+                // The answer on its way belongs to the chat that is open.
+                if self.claude.asking {
+                    return Task::none();
+                }
                 if let Some(c) = home().and_then(|h| claude::load_chat(&h, &id)) {
                     self.claude.by = c.by.last().cloned().unwrap_or_default();
                     self.claude.turns = c.turns;
@@ -4290,7 +4327,7 @@ impl Welcome {
                         .width(Length::Fill)
                         .padding([8, 10])
                         .style(style::result_row(on))
-                        .on_press(Msg::ChatOpen(ch.id.clone())),
+                        .on_press_maybe((!c.asking).then(|| Msg::ChatOpen(ch.id.clone()))),
                 );
             }
             let list_box = scrollable(l).height(if n { 380 } else { 440 }).style(style::scroll);

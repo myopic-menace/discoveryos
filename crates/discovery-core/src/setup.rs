@@ -342,15 +342,24 @@ fn zim(what: &str, q: &Queue) -> Result<()> {
     // All of it is here already (stopped just before it was given its name).
     let whole = total.is_some_and(|t| t > 0 && part_size() == t);
     if !whole {
-        let mut said = String::new();
+        let (mut said, mut hotspot) = (String::new(), false);
         // curl writes as the person too, so a link can't lead it anywhere of root's.
-        let argv = util::as_user_argv(uid, gid, &["curl", "-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "300", "-C", "-", "-o", util::path_str(&part), &url]);
+        let argv = util::as_user_argv(uid, gid, &["curl", "-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "300", "--max-time", "1800", "-C", "-", "-o", util::path_str(&part), &url]);
         let argv: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
         let code = util::download_carrying_on(&part, 20, false, || {
+            // Each go is at most half an hour, so a phone hotspot that takes
+            // over from Wi-Fi part-way is noticed, as in library.rs.
+            if crate::policy::on_metered_connection() && !crate::policy::hotspot_updates(Path::new("/")) {
+                hotspot = true;
+                return Ok(22); // stop here, and keep what there is
+            }
             let (code, err) = download_watched(&argv, &part, total)?;
             said = err;
             Ok(code)
         })?;
+        if hotspot {
+            return Err(format!("{file} waits for ordinary Wi-Fi; {CARRIES_ON}").into());
+        }
         if code != 0 {
             return Err(format!("{file} could not be downloaded: 'curl' failed (exit {code}): {said}").into());
         }
