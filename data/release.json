@@ -1,8 +1,8 @@
 {
-  "version": "5.142",
+  "version": "5.143",
   "history": [
     {
-      "version": "5.142",
+      "version": "5.143",
       "date": "2026-12-23",
       "changes": [
         "Local AI starts answering much sooner in a chat you carry on: the model no longer reads the whole chat again for each question, and it gets ready while you type",

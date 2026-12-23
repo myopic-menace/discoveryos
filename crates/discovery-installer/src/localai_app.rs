@@ -1198,7 +1198,7 @@ impl App {
 
     /// While a question is being typed (or voice mode starts), the model that
     /// will answer it is loaded and reads everything but the question, so the
-    /// answer starts at once (5.142). Again only when the words so far call
+    /// answer starts at once (5.143). Again only when the words so far call
     /// for another model or other tools, or after a few quiet minutes.
     fn get_ready(&mut self, typed: &str, spoken: bool) {
         if self.busy.is_some() || self.computer_running || self.chat.research {
