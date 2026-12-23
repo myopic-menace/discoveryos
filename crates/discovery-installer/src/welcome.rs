@@ -3382,7 +3382,7 @@ impl Welcome {
             }
             (None, Some(o)) => Some((
                 o.version.clone(),
-                format!("From GitHub, about {} MB. It downloads the build, makes sure it is signed by DiscoveryOS, shows its progress, and tells you when to restart. Your files, apps and settings stay.", o.size_mb()),
+                format!("From GitHub{}. It downloads the build, makes sure it is signed by DiscoveryOS, shows its progress, and tells you when to restart. Your files, apps and settings stay.", o.size_note(", ", "")),
             )),
             _ => None,
         };

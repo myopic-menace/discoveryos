@@ -1,6 +1,13 @@
 {
-  "version": "5.145",
+  "version": "5.146",
   "history": [
+    {
+      "version": "5.146",
+      "date": "2026-12-23",
+      "changes": [
+        "Upgrades are found on a VPN or a shared connection too. GitHub only answers so many questions an hour from one address, and DiscoveryOS then said there was no internet connection. Now it looks on GitHub's website instead"
+      ]
+    },
     {
       "version": "5.145",
       "date": "2026-12-23",

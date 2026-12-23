@@ -293,15 +293,22 @@ def s_released(r):
     old, was = r.version(), r.build()
     r.say(f"installed: {was}")
     r.m.ok("echo 'Defaults:test !authenticate' > /etc/sudoers.d/zz-vm && chmod 440 /etc/sudoers.d/zz-vm")
-    code, out = r.m.run("runuser -l test -c 'discovery upgrade --yes' 2>&1", wait=900)
+    # GitHub limits questions per address, and its test computers share theirs: ask for them (builds up to 5.145 give up).
+    ask = f"DISCOVERY_RELEASES_URL={WEB}/latest " if r.a.latest else ""
+    code, out = r.m.run(f"runuser -l test -c '{ask}discovery upgrade --yes' 2>&1", wait=900)
     print(out[-3500:])
     r.check(code == 0, "'discovery upgrade' says it worked")
     r.restart()
     r.check(r.version() != old and r.build() != was, f"the new version runs: {r.build()}")
-    out = r.m.run("runuser -l test -c 'discovery upgrade --check'")[1]
+    out = r.m.run(f"runuser -l test -c '{ask}discovery upgrade --check'")[1]
     r.expect("has the newest" in out, "it is the newest: " + out.strip())
     r.files_ok("after the upgrade")
     fixes(r, "after the upgrade")
+    r.fetch_upgrade()
+    r.m.ok("install -m755 /var/tmp/up/discovery /run/discovery-new; echo '127.0.0.1 api.github.com' >> /etc/hosts")
+    out = r.m.run("runuser -l test -c '/run/discovery-new upgrade --check' 2>&1")[1]
+    r.m.ok("sed -i '/api.github.com/d' /etc/hosts")
+    r.expect("has the newest" in out, "the newest version is found through GitHub's website too: " + out.strip())
     r.m.shot("upgraded")
     upgraded = r.version()
     code, out = r.m.run("discovery update --latest --anyway", wait=1500)
@@ -683,6 +690,7 @@ def main():
     p.add_argument("--iso", required=True)
     p.add_argument("--upgrade", required=True, help="discovery-upgrade-buildN.tar.gz")
     p.add_argument("--installer", help="use this discovery-installer in place of the ISO's")
+    p.add_argument("--latest", help="GitHub's answer about the newest release, asked beforehand")
     p.add_argument("--work", default="/tmp/discovery-vm")
     p.add_argument("--disk-gb", type=int, default=40)
     p.add_argument("--cuts", type=int, default=8)
@@ -699,6 +707,8 @@ def main():
     subprocess.run(["tar", "-xf", f"{web}/overlay.tar", "-C", web, "--strip-components=2", "usr/bin/discovery"], check=True)
     if a.installer:
         shutil.copy(a.installer, f"{web}/discovery-installer")
+    if a.latest:
+        shutil.copy(a.latest, f"{web}/latest")
     serve(web)
     bad = 0
     print(f"seed {a.seed}")

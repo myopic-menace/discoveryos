@@ -111,6 +111,42 @@ run --online --yes
 check "it stops" '[ "$r" = 1 ] && grep -q "does not match the signed list" "$T/out.log" && [ ! -s "$T/ran.log" ]'
 cp "$T/good.tar.gz" "$T/www/$name"
 
+echo "5b. GitHub's service for programs has had enough questions: its website is asked instead"
+cat > "$T/limited.py" <<'PY'
+import http.server, os, sys
+www, v = sys.argv[1:3]
+class H(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/api":
+            self.send_error(403, "rate limit exceeded")
+        elif self.path == "/releases/latest":
+            self.send_response(302)
+            self.send_header("Location", f"/releases/tag/v{v}")
+            self.end_headers()
+        elif self.path == "/releases/none":
+            self.send_response(302)
+            self.send_header("Location", "/releases")
+            self.end_headers()
+        else:
+            super().do_GET()
+    def translate_path(self, path):
+        return os.path.join(www, path.removeprefix(f"/releases/download/v{v}/"))
+    def log_message(self, *a):
+        pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+print(s.server_port, flush=True)
+s.serve_forever()
+PY
+python3 "$T/limited.py" "$T/www" "$V" > "$T/limited.port" & limited=$!
+for _ in $(seq 50); do [ -s "$T/limited.port" ] && break; sleep 0.1; done
+lport="$(cat "$T/limited.port")"
+DISCOVERY_RELEASES_URL="http://127.0.0.1:$lport/api" DISCOVERY_RELEASES_PAGE="http://127.0.0.1:$lport/releases/latest" run --online --yes
+check "the same signed build is installed" '[ "$r" = 0 ] && grep -q "Signature and checksum are good" "$T/out.log" && grep -q "UPGRADE RAN --yes" "$T/ran.log"'
+check "and its size is known" 'grep -Eq "GitHub \(about [0-9]+ MB\)" "$T/out.log"'
+DISCOVERY_RELEASES_URL="http://127.0.0.1:$lport/api" DISCOVERY_RELEASES_PAGE="http://127.0.0.1:$lport/releases/none" run --online --yes
+check "without either, it doesn't blame the internet connection" '[ "$r" = 1 ] && grep -q "not answering" "$T/out.log" && [ ! -s "$T/ran.log" ]'
+kill "$limited"
+
 echo "6. GitHub cannot be reached: the file in Downloads is used, checked by the signed list next to it"
 cp "$T/www/$name" "$T/www/SHA256SUMS" "$T/home/Downloads/"
 cp "$T/sig-good" "$T/home/Downloads/SHA256SUMS.minisig"
