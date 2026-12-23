@@ -198,6 +198,16 @@ fn obj(props: Value, required: &[&str]) -> Value {
 /// Tool groups that are always offered: small, and wanted in almost any chat.
 pub const CORE: [&str; 5] = ["calc", "save", "memory", "act", "skills"];
 
+/// "Make me a Word document with a packing list": a new file, with nothing in
+/// it that points at files the person has. Offered their folders as well, a
+/// small model asks which papers to look in instead of writing (5.143).
+fn new_file(t: &str) -> bool {
+    let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
+    has(&[" make ", " write ", " create ", " draft "])
+        && has(&["document", "letter", "report", "resume", " cv", "spreadsheet", "pdf", "invoice"])
+        && !has(&[" my ", " our ", "folder", " file", "notes", "downloads", "desktop", "photos", "pictures", "receipt", "from the", "based on", "find ", "rename", "edit "])
+}
+
 /// Which other groups a message probably needs, from its words alone (no
 /// model call, so it costs nothing). Anything missed is one `more_tools`
 /// call away, so this only has to be right most of the time.
@@ -212,7 +222,7 @@ pub fn route(text: &str) -> Vec<&'static str> {
         g.push("search");
         g.push("web");
     }
-    if has(&[" file", " files", "folder", "document", "documents", " my ", "pdf", "spreadsheet", "notes", "downloads", "desktop", "pictures", "photos", "music", "receipt", "letter", "invoice", "report", "resume", " cv", "find ", "rename", "edit "]) {
+    if has(&[" file", " files", "folder", "document", "documents", " my ", "pdf", "spreadsheet", "notes", "downloads", "desktop", "pictures", "photos", "music", "receipt", "letter", "invoice", "report", "resume", " cv", "find ", "rename", "edit "]) && !new_file(&t) {
         g.push("files");
     }
     if has(&[" who ", " what ", " when ", " where ", " why ", " how ", "explain", "history", "define", "meaning", "fix ", "repair", "broken", "symptom", "medicine", "dose", "recipe", "book", "wikipedia", "ifixit", "tell me about", "learn"]) {
@@ -341,8 +351,15 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
             can.push("run_command (text: one terminal command, as the person, no sudo)");
         }
         can.push("save_skill (path: a short-name-with-hyphens, subject: when to use it, in a sentence, text: the steps, as a numbered Markdown list; for when the person asks you to remember how to do a kind of job)");
-        let where_ = if ai.files && !ai.editable().is_empty() { format!(" Files can only be changed in: {}.", ai.editable().join(", ")) } else { String::new() };
-        add("propose_plan", "act", &format!("Whenever the person asks you to change something for them, don't do it yourself: call this once with every step. They see the plan in plain words and press Do it once, which carries out all of it (or Not now). After calling it, stop and tell them in a sentence that the plan is waiting for their OK. Steps it can do: {}.{where_} Use full paths.", can.join("; ")), obj(json!({ "summary": s("What the plan does, in one short sentence"), "steps": { "type": "array", "items": obj(json!({ "action": { "type": "string", "enum": crate::localai_actions::ACTIONS }, "path": s("The file or folder"), "to": s("For move: the new path. For send_email: the address"), "subject": s("For send_email"), "text": s("A file's whole contents, an email's text, or the to-do") }), &["action"]) } }), &["summary", "steps"]));
+        let where_ = if ai.files && !ai.editable().is_empty() { format!(" Files can only be changed in: {}.", ai.editable().join(", ")) } else if ai.files && !ai.folders.is_empty() {
+            // Said, so that it doesn't do something else instead (5.143).
+            " It can't change or add to the person's files or notes yet: when they ask for that, tell them to pick \u{201c}Read and edit\u{201d} for the folder in Settings \u{203a} Tools \u{203a} Your folders first.".to_string()
+        } else {
+            String::new()
+        };
+        // Only the steps it can do now: "add_to_note (path: ...)" is add_to_note.
+        let steps: Vec<&str> = can.iter().flat_map(|c| c.split("; ")).filter_map(|c| c.split(' ').next()).filter(|c| crate::localai_actions::ACTIONS.contains(c)).collect();
+        add("propose_plan", "act", &format!("Whenever the person asks you to change something for them, don't do it yourself: call this once with every step. They see the plan in plain words and press Do it once, which carries out all of it (or Not now). After calling it, stop and tell them in a sentence that the plan is waiting for their OK. Steps it can do: {}.{where_} Use full paths.", can.join("; ")), obj(json!({ "summary": s("What the plan does, in one short sentence"), "steps": { "type": "array", "items": obj(json!({ "action": { "type": "string", "enum": steps }, "path": s("The file or folder"), "to": s("For move: the new path. For send_email: the address"), "subject": s("For send_email"), "text": s("A file's whole contents, an email's text, or the to-do") }), &["action"]) } }), &["summary", "steps"]));
     }
     {
         let ks = crate::localai_skills::on(ctx.home, p);
@@ -2056,6 +2073,10 @@ mod tests {
         assert!(route("What's the weather today?").contains(&"search"));
         assert!(route("Summarize https://example.com/x").contains(&"web"));
         assert!(route("Find my tax receipt from March").contains(&"files"));
+        assert!(!route("Make me a Word document with a short packing checklist").contains(&"files"));
+        for own in ["Make a report from the documents in my Taxes folder", "Write a letter based on the lease document", "Read the letter from the bank"] {
+            assert!(route(own).contains(&"files"), "{own}");
+        }
         assert!(route("How does a heat pump work?").contains(&"library"));
         assert!(route("What's the median of these numbers").contains(&"code"));
         assert!(route("hello there").is_empty());
@@ -2136,6 +2157,24 @@ mod tests {
         let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
         assert_eq!(run(&ctx, "calculate", &json!({ "expression": "6*7" })).result["result"], "42");
         assert_eq!(run(&ctx, "remember", &json!({ "note": "likes tea" })).words, "Remembered: likes tea");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_plan_offers_only_what_it_can_do() {
+        let home = std::env::temp_dir().join(format!("discovery-tools-plan-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".config/discovery")).unwrap();
+        let (chat, stop, prefs) = (localai::Chat::default(), std::sync::atomic::AtomicBool::new(false), Prefs::default());
+        let plan = |edit: bool| {
+            std::fs::write(home.join(".config/discovery/ai.json"), json!({ "files": true, "folders": ["Documents"], "edit": edit }).to_string()).unwrap();
+            let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
+            let t = everything(&ctx, false).into_iter().find(|t| t.name == "propose_plan").unwrap();
+            (t.description, t.params["properties"]["steps"]["items"]["properties"]["action"]["enum"].clone())
+        };
+        let (words, steps) = plan(false);
+        assert!(words.contains("Read and edit") && steps == json!(["add_todo", "save_skill"]), "{words} {steps}");
+        let (words, steps) = plan(true);
+        assert!(!words.contains("Read and edit") && steps == json!(["write_file", "make_folder", "move", "add_todo", "save_skill"]), "{words} {steps}");
         let _ = std::fs::remove_dir_all(&home);
     }
 

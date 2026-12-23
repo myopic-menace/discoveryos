@@ -16,6 +16,7 @@
         "Stop also stops web searches, web pages and tools you added, right away",
         "Claude, Gemini and DeepSeek models no longer break off when they need another tool halfway through an answer, and long chats with Claude cost less",
         "Helpers handed out later in a chat are summed up too, and overnight jobs no longer overwrite each other's list",
+        "When a folder is read only, Local AI says how to let it make changes there, instead of doing something else",
         "Obsidian templates fill in dates, times and titles in your own format"
       ]
     },
