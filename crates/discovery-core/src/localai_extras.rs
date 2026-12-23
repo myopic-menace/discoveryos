@@ -163,11 +163,7 @@ pub fn brief(home: &Path, prefs: &localai::Prefs) -> Brief {
 pub fn brief_seen(home: &Path, prefs: &mut localai::Prefs) {
     prefs.brief_day = today();
     let _ = localai::save_prefs(home, prefs);
-    let mut js = jobs(home);
-    for j in js.iter_mut().filter(|j| j.done) {
-        j.told = true;
-    }
-    let _ = save_jobs(home, &js);
+    let _ = change_jobs(home, |js| js.iter_mut().filter(|j| j.done).for_each(|j| j.told = true));
 }
 
 // ---------------------------------------------------------------- taste
@@ -312,12 +308,10 @@ pub fn add_helper(home: &Path, parent: &Chat, title: &str, task: &str) -> util::
     c.title = title.trim().chars().take(60).collect();
     c.parent = parent.id.clone();
     // The task shows in the helper's chat straight away; its answer follows when its turn comes.
-    c.msgs.push(Msg { user: true, text: format!("{}\n\n{HELPER_NOTE}", task.trim()), ..Default::default() });
+    c.msgs.push(Msg::ask(format!("{}\n\n{HELPER_NOTE}", task.trim())));
     localai::save_chat(home, &c)?;
-    let mut js = jobs(home);
     let j = Job { id: localai::new_id("j"), chat: c.id.clone(), task: task.trim().into(), made: util::now_unix(), parent: parent.id.clone(), title: c.title.clone(), ..Default::default() };
-    js.push(j.clone());
-    save_jobs(home, &js)?;
+    change_jobs(home, |js| js.push(j.clone()))?;
     if !cfg!(test) {
         let _ = Command::new("systemctl").args(["--user", "enable", "--now", "discovery-ai-jobs.timer"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
@@ -338,19 +332,22 @@ pub fn start_jobs() {
 /// Once every helper of a chat is done: a last job that brings their
 /// results together in that chat.
 fn wrap_up_if_ready(home: &Path, parent: &str) {
-    let mut js = jobs(home);
-    let mine: Vec<&Job> = js.iter().filter(|j| j.parent == parent).collect();
-    if mine.is_empty() || mine.iter().any(|j| !j.done && !j.wrap) || mine.iter().any(|j| j.wrap) {
+    let js = jobs(home);
+    // Only those handed out since the last wrap-up: a chat can ask for
+    // helpers again another day.
+    let from = js.iter().rposition(|j| j.parent == parent && j.wrap).map_or(0, |i| i + 1);
+    let mine: Vec<&Job> = js[from..].iter().filter(|j| j.parent == parent).collect();
+    if mine.is_empty() || mine.iter().any(|j| !j.done) {
         return;
     }
     let mut parts = String::new();
-    for j in mine.iter().filter(|j| !j.wrap) {
+    for j in &mine {
         let answer = localai::load_chat(home, &j.chat).and_then(|c| c.msgs.iter().rev().find(|m| !m.user).map(|m| if m.text.trim().is_empty() { m.error.clone() } else { m.text.clone() })).unwrap_or_default();
         parts.push_str(&format!("\n\n## {} ({})\n{}", j.title, job_state(j), crate::library::clip(&answer, 6000).0));
     }
     let task = format!("Your helper threads have finished. Bring their work together for the person: what was done, the main results and anything that needs them. Each helper's own chat has the full detail.{parts}");
-    js.push(Job { id: localai::new_id("j"), chat: parent.into(), task, made: util::now_unix(), parent: parent.into(), title: "Wrap-up".into(), wrap: true, ..Default::default() });
-    let _ = save_jobs(home, &js);
+    let wrap = Job { id: localai::new_id("j"), chat: parent.into(), task, made: util::now_unix(), parent: parent.into(), title: "Wrap-up".into(), wrap: true, ..Default::default() };
+    let _ = change_jobs(home, |js| js.push(wrap));
 }
 
 fn jobs_file(home: &Path) -> PathBuf {
@@ -361,7 +358,26 @@ pub fn jobs(home: &Path) -> Vec<Job> {
     fs::read(jobs_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-pub fn save_jobs(home: &Path, js: &[Job]) -> util::Result<()> {
+/// Change the list of jobs. The window and the night's runner are separate
+/// programs that both do this, so each waits for the other's change instead
+/// of writing over it (a job added while another finished could be lost).
+pub fn change_jobs<T>(home: &Path, change: impl FnOnce(&mut Vec<Job>) -> T) -> util::Result<T> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    fs::create_dir_all(localai::data_dir(home))?;
+    let turn = fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(localai::data_dir(home).join("jobs-list.lock"))?;
+    // SAFETY: flock on a descriptor this function owns; closing it lets go.
+    unsafe { libc::flock(turn.as_raw_fd(), libc::LOCK_EX) };
+    let mut js = jobs(home);
+    let before = js.clone();
+    let out = change(&mut js);
+    if js != before {
+        save_jobs(home, &js)?;
+    }
+    Ok(out)
+}
+
+fn save_jobs(home: &Path, js: &[Job]) -> util::Result<()> {
     fs::create_dir_all(localai::data_dir(home))?;
     // Finished jobs are kept a week, for the brief.
     let week = util::now_unix() - 7 * 86400;
@@ -371,10 +387,8 @@ pub fn save_jobs(home: &Path, js: &[Job]) -> util::Result<()> {
 
 /// Put a job on tonight's list, and make sure the night timer is on.
 pub fn add_job(home: &Path, chat: &str, task: &str) -> util::Result<Job> {
-    let mut js = jobs(home);
     let j = Job { id: localai::new_id("j"), chat: chat.into(), task: task.trim().into(), made: util::now_unix(), ..Default::default() };
-    js.push(j.clone());
-    save_jobs(home, &js)?;
+    change_jobs(home, |js| js.push(j.clone()))?;
     if !cfg!(test) {
         let _ = Command::new("systemctl").args(["--user", "enable", "--now", "discovery-ai-jobs.timer"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
@@ -382,8 +396,7 @@ pub fn add_job(home: &Path, chat: &str, task: &str) -> util::Result<Job> {
 }
 
 pub fn cancel_job(home: &Path, id: &str) {
-    let js: Vec<Job> = jobs(home).into_iter().filter(|j| j.id != id).collect();
-    let _ = save_jobs(home, &js);
+    let _ = change_jobs(home, |js| js.retain(|j| j.id != id));
 }
 
 /// Do the jobs that are waiting, one after another (the night timer runs
@@ -396,32 +409,15 @@ pub fn run_jobs(home: &Path) -> usize {
     // the graphics card works on one job, never two.
     let Some(_lock) = jobs_lock(home) else { return 0 };
     // A job marked as started by a runner that was stopped (a shutdown) waits again.
-    {
-        let mut js = jobs(home);
-        let mut changed = false;
-        for j in js.iter_mut().filter(|j| !j.done && j.started > 0) {
-            j.started = 0;
-            changed = true;
-        }
-        if changed {
-            let _ = save_jobs(home, &js);
-        }
-    }
+    let _ = change_jobs(home, |js| js.iter_mut().filter(|j| !j.done).for_each(|j| j.started = 0));
     let prefs = localai::load_prefs(home);
     let models = localai::models(home, &prefs);
     // The most capable model here that runs on this computer, never an online one.
-    let room = localai::run_room();
-    let Some(model) = models.iter().filter(|m| !m.online).find(|m| room == 0 || m.bytes <= room).or_else(|| models.iter().find(|m| !m.online)).cloned() else { return 0 };
+    let Some(model) = localai::auto_pick(&models, "", 2, false, localai::run_room()) else { return 0 };
     let mut n = 0;
     loop {
         let Some(job) = jobs(home).into_iter().find(|j| !j.done) else { break };
-        {
-            let mut js = jobs(home);
-            if let Some(j) = js.iter_mut().find(|j| j.id == job.id) {
-                j.started = util::now_unix();
-            }
-            let _ = save_jobs(home, &js);
-        }
+        let _ = change_jobs(home, |js| js.iter_mut().filter(|j| j.id == job.id).for_each(|j| j.started = util::now_unix()));
         let mut chat = localai::load_chat(home, &job.chat).unwrap_or_else(|| {
             let mut c = Chat::new("", &model.id, 2);
             c.title = localai::title_for(&job.task);
@@ -437,7 +433,7 @@ pub fn run_jobs(home: &Path) -> usize {
         let there_before = localai::load_chat(home, &job.chat).is_some();
         // A helper's chat already holds its task.
         if !chat.msgs.last().is_some_and(|m| m.user) {
-            chat.msgs.push(Msg { user: true, text: format!("{}\n\n{note}", job.task), ..Default::default() });
+            chat.msgs.push(Msg::ask(format!("{}\n\n{note}", job.task)));
         }
         chat.msgs.push(Msg { user: false, by: format!("{} \u{00b7} {}", model.label(), if job.parent.is_empty() { "overnight" } else if job.wrap { "wrap-up" } else { "helper" }), ..Default::default() });
         let mut ask = chat.clone();
@@ -498,13 +494,14 @@ pub fn run_jobs(home: &Path) -> usize {
             notify("An overnight job couldn't be saved", "Check that there is room on the drive. The job will be tried again later.");
             break;
         }
-        let mut js = jobs(home);
-        if let Some(j) = js.iter_mut().find(|j| j.id == job.id) {
-            j.done = true;
-            j.chat = chat.id.clone();
-            j.error = err.clone().unwrap_or_default();
-        }
-        if save_jobs(home, &js).is_err() {
+        let marked = change_jobs(home, |js| {
+            if let Some(j) = js.iter_mut().find(|j| j.id == job.id) {
+                j.done = true;
+                j.chat = chat.id.clone();
+                j.error = err.clone().unwrap_or_default();
+            }
+        });
+        if marked.is_err() {
             notify("An overnight job couldn't be marked done", "Check that there is room on the drive.");
             break;
         }
@@ -768,6 +765,31 @@ mod helper_tests {
         assert_eq!(wraps[0].chat, parent.id);
         assert!(wraps[0].task.contains("## Compare flights (Done)") && wraps[0].task.contains("## Find hotels (Didn't finish)"));
         assert_eq!(helpers(&h, &parent.id).len(), 2);
+        // Another day, more helpers in the same chat: they get their own.
+        mark(&parent.id, "");
+        let (c, _) = add_helper(&h, &parent, "Pack a list", "List what to pack").unwrap();
+        wrap_up_if_ready(&h, &parent.id);
+        assert_eq!(jobs(&h).iter().filter(|j| j.wrap).count(), 1);
+        mark(&c.id, "");
+        wrap_up_if_ready(&h, &parent.id);
+        let wraps: Vec<Job> = jobs(&h).into_iter().filter(|j| j.wrap).collect();
+        assert_eq!(wraps.len(), 2);
+        assert!(wraps[1].task.contains("## Pack a list") && !wraps[1].task.contains("Compare flights"));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn jobs_added_at_the_same_moment_are_all_kept() {
+        let h = std::env::temp_dir().join(format!("discovery-jobs-race-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(&h).unwrap();
+        std::thread::scope(|s| {
+            for t in 0..6 {
+                let h = &h;
+                s.spawn(move || (0..10).for_each(|n| drop(add_job(h, "c", &format!("job {t} {n}")).unwrap())));
+            }
+        });
+        assert_eq!(jobs(&h).len(), 60);
         let _ = fs::remove_dir_all(&h);
     }
 }

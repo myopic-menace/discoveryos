@@ -536,7 +536,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Ok(v) => Outcome { words: format!("Read {}", host_of(&a("url"))), result: v, file: None },
             Err(e) => err(&e, "Couldn't open the page"),
         },
-        "web_search" => match web_search_with(&a("query"), ctx.prefs.search_results, ctx.prefs.safe_search) {
+        "web_search" => match web_search(&a("query"), ctx.prefs.search_results, ctx.prefs.safe_search, ctx.stop) {
             Ok(v) => Outcome { result: v, words: format!("Searched the web for \u{201c}{}\u{201d}", a("query")), file: None },
             Err(e) => err(&e, "Web search didn't work"),
         },
@@ -747,7 +747,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Err(e) => err(&e.0, "Couldn't keep the job for tonight"),
         },
         "more_tools" => Outcome { result: json!({ "ok": "Those tools are ready now; use them." }), words: String::new(), file: None },
-        other => match extra_call(ctx.home, other, args) {
+        other => match extra_call(ctx.home, other, args, ctx.stop) {
             Some(o) => o,
             None => err(&format!("There is no tool called {other}."), "Tried a tool that isn't there"),
         },
@@ -1253,13 +1253,59 @@ pub fn dates(what: &str, date: &str, change: &str, other: &str) -> std::result::
 
 const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) DiscoveryOS-LocalAI";
 
-fn curl_get(url: &str, secs: u32) -> std::result::Result<String, String> {
-    let o = Command::new("curl")
+/// A program's output once it ends, or an error soon after Stop is pressed
+/// (Interrupted) or its time is up (TimedOut); it is ended then.
+pub(crate) fn output_or_stop(mut child: std::process::Child, stop: &std::sync::atomic::AtomicBool, most: Duration) -> std::io::Result<std::process::Output> {
+    use std::io::{Error, ErrorKind, Read};
+    fn read(from: Option<impl Read + Send + 'static>) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut all = Vec::new();
+            if let Some(mut f) = from {
+                let _ = f.read_to_end(&mut all);
+            }
+            let _ = tx.send(all);
+        });
+        rx
+    }
+    let (out, err) = (read(child.stdout.take()), read(child.stderr.take()));
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        let why = if stop.load(std::sync::atomic::Ordering::Relaxed) { Some(ErrorKind::Interrupted) } else { (start.elapsed() > most).then_some(ErrorKind::TimedOut) };
+        if let Some(k) = why {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::from(k));
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    };
+    // Something it started may still hold its output open: don't wait on that.
+    let rest = Duration::from_secs(5);
+    Ok(std::process::Output { status, stdout: out.recv_timeout(rest).unwrap_or_default(), stderr: err.recv_timeout(rest).unwrap_or_default() })
+}
+
+/// What to say when `output_or_stop` gave nothing.
+fn not_done(e: std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::Interrupted => "Stopped.".into(),
+        std::io::ErrorKind::TimedOut => "It took too long, so it was stopped.".into(),
+        _ => e.to_string(),
+    }
+}
+
+fn curl_get(url: &str, secs: u32, stop: &std::sync::atomic::AtomicBool) -> std::result::Result<String, String> {
+    let child = Command::new("curl")
         .args(["-sSL", "--compressed", "--max-time", &secs.to_string(), "--max-filesize", "8000000", "--proto", "=http,https", "-A", UA])
         .arg(url)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| e.to_string())?;
+    let o = output_or_stop(child, stop, Duration::from_secs(secs as u64 + 5)).map_err(not_done)?;
     if !o.status.success() {
         let e = String::from_utf8_lossy(&o.stderr);
         return Err(if o.status.code() == Some(6) || o.status.code() == Some(7) { "Couldn't reach it. Is the computer online?".to_string() } else { format!("Couldn't open it ({})", e.trim().trim_start_matches("curl: ")) });
@@ -1271,7 +1317,7 @@ pub fn web_page(url: &str, stop: &std::sync::atomic::AtomicBool) -> std::result:
     if !(url.starts_with("http://") || url.starts_with("https://")) || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("That isn't a web address.".into());
     }
-    let body = fetch_public(url, 25)?;
+    let body = fetch_public(url, 25, stop)?;
     // Many links lead to a PDF: its words are read, not its bytes.
     if body.starts_with(b"%PDF") {
         let f = util::runtime_dir().join(format!("{}.pdf", localai::new_id("discovery-page")));
@@ -1394,7 +1440,7 @@ fn behind_proxy() -> bool {
 /// nothing on the home network (the router's pages, a printer, a NAS), at
 /// the first address and at every address it is sent on to. A name that
 /// turns out to lead to such an address has its answer thrown away unread.
-fn fetch_public(url: &str, secs: u32) -> std::result::Result<Vec<u8>, String> {
+fn fetch_public(url: &str, secs: u32, stop: &std::sync::atomic::AtomicBool) -> std::result::Result<Vec<u8>, String> {
     let mut url = url.to_string();
     for _hop in 0..6 {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -1420,13 +1466,16 @@ fn fetch_public(url: &str, secs: u32) -> std::result::Result<Vec<u8>, String> {
             let list = found.iter().map(|ip| if ip.is_ipv6() { format!("[{ip}]") } else { ip.to_string() }).collect::<Vec<_>>().join(",");
             held = vec!["--resolve".to_string(), format!("{host}:{port}:{list}")];
         }
-        let o = Command::new("curl")
+        let child = Command::new("curl")
             .args(&held)
             .args(["-sS", "--compressed", "--max-time", &secs.to_string(), "--max-filesize", "8000000", "--proto", "=http,https", "-A", UA, "--write-out", "\n\x1eDISCOVERY %{remote_ip} %{http_code} %{redirect_url}"])
             .arg(&url)
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|e| e.to_string())?;
+        let o = output_or_stop(child, stop, Duration::from_secs(secs as u64 + 5)).map_err(not_done)?;
         if !o.status.success() {
             let e = String::from_utf8_lossy(&o.stderr);
             return Err(if o.status.code() == Some(6) || o.status.code() == Some(7) { "Couldn't reach it. Is the computer online?".to_string() } else { format!("Couldn't open it ({})", e.trim().trim_start_matches("curl: ")) });
@@ -1540,8 +1589,8 @@ pub fn parse_lite(html: &str) -> Vec<Value> {
 }
 
 /// Wikipedia's own search, for when the web search turns us away.
-fn wikipedia(q: &str) -> Vec<Value> {
-    let Ok(t) = curl_get(&format!("https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=5&srsearch={}", pct(q)), 15) else { return Vec::new() };
+fn wikipedia(q: &str, stop: &std::sync::atomic::AtomicBool) -> Vec<Value> {
+    let Ok(t) = curl_get(&format!("https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=5&srsearch={}", pct(q)), 15, stop) else { return Vec::new() };
     let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
     v["query"]["search"].as_array().map(|a| a.iter().filter_map(|r| {
         let title = r["title"].as_str()?;
@@ -1550,26 +1599,27 @@ fn wikipedia(q: &str) -> Vec<Value> {
     }).collect()).unwrap_or_default()
 }
 
-pub fn web_search(q: &str) -> std::result::Result<Value, String> {
-    web_search_with(q, 0, false)
-}
-
 /// Settings › Tools › Web search (5.91): how many results (0 = all 8) and strict safe search.
-pub fn web_search_with(q: &str, results: u8, safe: bool) -> std::result::Result<Value, String> {
+pub fn web_search(q: &str, results: u8, safe: bool, stop: &std::sync::atomic::AtomicBool) -> std::result::Result<Value, String> {
     if q.is_empty() {
         return Err("Say what to search for.".into());
     }
     let safe = if safe { "&kp=1" } else { "" };
-    let html = curl_get(&format!("https://html.duckduckgo.com/html/?q={}{safe}", pct(q)), 20)?;
+    let html = curl_get(&format!("https://html.duckduckgo.com/html/?q={}{safe}", pct(q)), 20, stop)?;
     let mut results_list = parse_ddg(&html);
     if results_list.is_empty() && search_refused(&html) {
         // Several searches in a row can make DuckDuckGo ask for proof of a
         // person. Its other plain page often still answers, after a pause.
-        std::thread::sleep(Duration::from_secs(3));
-        results_list = curl_get(&format!("https://lite.duckduckgo.com/lite/?q={}{safe}", pct(q)), 20).map(|h| parse_lite(&h)).unwrap_or_default();
+        for _ in 0..30 {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("Stopped.".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        results_list = curl_get(&format!("https://lite.duckduckgo.com/lite/?q={}{safe}", pct(q)), 20, stop).map(|h| parse_lite(&h)).unwrap_or_default();
         if results_list.is_empty() {
             // Wikipedia has an open door for programs: something true to go on.
-            let wiki = wikipedia(q);
+            let wiki = wikipedia(q, stop);
             if wiki.is_empty() {
                 return Err("The search service isn't answering right now: it asks people to wait after many searches in a row. Tell the person to try again in a few minutes.".into());
             }
@@ -1775,8 +1825,6 @@ pub fn openapi_ops(spec: &Value) -> Vec<(String, String, Value, String)> {
     out
 }
 
-/// A tool described in a .json file: {"description", "parameters", "command": [...]}.
-/// The model's arguments go to the program as JSON on standard input.
 /// Put a call's arguments where the server wants them: {name} parts of the
 /// path and ?name=value go in the address, the rest stay in the body.
 fn address_args(ops: &Value, method: &str, path: &str, args: &Value) -> (String, Value) {
@@ -1798,6 +1846,8 @@ fn address_args(ops: &Value, method: &str, path: &str, args: &Value) -> (String,
     (path, rest)
 }
 
+/// A tool described in a .json file: {"description", "parameters", "command": [...]}.
+/// The model's arguments go to the program as JSON on standard input.
 fn command_tool(p: &Path) -> Option<(String, Value, Vec<String>)> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
     let cmd: Vec<String> = v["command"].as_array()?.iter().filter_map(|c| c.as_str().map(str::to_string)).collect();
@@ -1808,13 +1858,13 @@ fn command_tool(p: &Path) -> Option<(String, Value, Vec<String>)> {
     Some((v["description"].as_str().unwrap_or("").to_string(), params, cmd))
 }
 
-fn extra_call(home: &Path, name: &str, args: &Value) -> Option<Outcome> {
+fn extra_call(home: &Path, name: &str, args: &Value, stop: &std::sync::atomic::AtomicBool) -> Option<Outcome> {
     for x in localai::load_prefs(home).extra_tools {
         let pre = slug(&x.name);
         if x.kind == "mcp" {
             let Some(op) = name.strip_prefix(&format!("{pre}__")) else { continue };
             let (real, _, _) = crate::localai_mcp::tools(home, &pre).into_iter().find(|t| slug(&t.0) == op)?;
-            let result = crate::localai_mcp::call(&x.url, &x.token, &real, args);
+            let result = crate::localai_mcp::call(&x.url, &x.token, &real, args, stop);
             let words = if result.get("error").is_some() { format!("{} couldn't do that", x.name) } else { format!("Used {}", x.name) };
             return Some(Outcome { result, words, file: None });
         }
@@ -1837,9 +1887,13 @@ fn extra_call(home: &Path, name: &str, args: &Value) -> Option<Outcome> {
             if let Some(mut i) = ch.stdin.take() {
                 let _ = i.write_all(cfg.as_bytes());
             }
-            let o = ch.wait_with_output().ok()?;
-            let text = String::from_utf8_lossy(&o.stdout).into_owned();
-            let result = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "result": crate::library::clip(&text, 20_000).0 }));
+            let result = match output_or_stop(ch, stop, Duration::from_secs(65)) {
+                Ok(o) => {
+                    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+                    serde_json::from_str(&text).unwrap_or_else(|_| json!({ "result": crate::library::clip(&text, 20_000).0 }))
+                }
+                Err(e) => json!({ "error": not_done(e) }),
+            };
             return Some(Outcome { result, words: format!("Used {}", x.name), file: None });
         } else if pre == name {
             let (_, _, cmd) = command_tool(Path::new(&x.url))?;
@@ -1848,22 +1902,13 @@ fn extra_call(home: &Path, name: &str, args: &Value) -> Option<Outcome> {
             if let Some(mut i) = ch.stdin.take() {
                 let _ = i.write_all(args.to_string().as_bytes());
             }
-            // Its output is read while it runs (a full pipe would stop it),
-            // and it is stopped after a minute.
-            let pid = ch.id() as i32;
-            let (done, finished) = std::sync::mpsc::channel::<()>();
-            let watch = std::thread::spawn(move || {
-                if finished.recv_timeout(Duration::from_secs(60)).is_err_and(|e| e == std::sync::mpsc::RecvTimeoutError::Timeout) {
-                    // SAFETY: our own child, not waited for until its output ends.
-                    unsafe { libc::kill(pid, libc::SIGKILL) };
+            let result = match output_or_stop(ch, stop, Duration::from_secs(60)) {
+                Ok(o) => {
+                    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+                    serde_json::from_str(&text).unwrap_or_else(|_| json!({ "result": crate::library::clip(&text, 20_000).0, "errors": crate::library::clip(&String::from_utf8_lossy(&o.stderr), 2000).0 }))
                 }
-            });
-            let o = ch.wait_with_output();
-            drop(done);
-            let _ = watch.join();
-            let o = o.ok()?;
-            let text = String::from_utf8_lossy(&o.stdout).into_owned();
-            let result = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "result": crate::library::clip(&text, 20_000).0, "errors": crate::library::clip(&String::from_utf8_lossy(&o.stderr), 2000).0 }));
+                Err(e) => json!({ "error": not_done(e) }),
+            };
             return Some(Outcome { result, words: format!("Used {}", x.name), file: None });
         }
     }
@@ -1876,6 +1921,26 @@ mod tests {
 
     /// Once private files were read, the model can't put them in an address
     /// of its own making; addresses that were written out somewhere still open.
+    #[test]
+    fn stop_ends_a_program_at_once() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let run = |script: &str| Command::new("sh").args(["-c", script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let stop = AtomicBool::new(false);
+        // Far more than a pipe holds, on both sides.
+        let o = output_or_stop(run("head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2"), &stop, Duration::from_secs(20)).unwrap();
+        assert_eq!((o.stdout.len(), o.stderr.len()), (300_000, 300_000));
+        assert_eq!(output_or_stop(run("exec sleep 30"), &stop, Duration::from_millis(100)).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        let start = std::time::Instant::now();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                stop.store(true, Ordering::Relaxed);
+            });
+            assert_eq!(output_or_stop(run("exec sleep 30"), &stop, Duration::from_secs(60)).unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+        });
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
     #[test]
     fn private_words_cannot_leave_in_an_address() {
         let mut chat = localai::Chat::new("", "m", 1);

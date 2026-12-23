@@ -11,6 +11,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -101,7 +102,7 @@ fn list_of(v: &Value) -> Vec<(String, String, Value)> {
 
 /// Ask a server for its tools and keep the list. Returns how many.
 pub fn refresh(home: &Path, slug: &str, target: &str, token: &str) -> std::result::Result<usize, String> {
-    let list = session(target, token, &[("tools/list", json!({}))])?.pop().unwrap_or(Value::Null);
+    let list = session(target, token, &[("tools/list", json!({}))], &AtomicBool::new(false))?.pop().unwrap_or(Value::Null);
     let n = list_of(&list).len();
     if n == 0 {
         return Err("It answered, but offers no tools.".into());
@@ -117,8 +118,8 @@ pub fn forget(home: &Path, slug: &str) {
 }
 
 /// Use one tool: its result as the model should see it.
-pub fn call(target: &str, token: &str, tool: &str, args: &Value) -> Value {
-    match session(target, token, &[("tools/call", json!({ "name": tool, "arguments": args }))]) {
+pub fn call(target: &str, token: &str, tool: &str, args: &Value, stop: &AtomicBool) -> Value {
+    match session(target, token, &[("tools/call", json!({ "name": tool, "arguments": args }))], stop) {
         Ok(mut r) => result_of(&r.pop().unwrap_or(Value::Null)),
         Err(e) => json!({ "error": e }),
     }
@@ -150,19 +151,37 @@ pub fn result_of(r: &Value) -> Value {
 }
 
 /// Start, say hello, ask each thing in turn, finish: the answers' results.
-fn session(target: &str, token: &str, asks: &[(&str, Value)]) -> std::result::Result<Vec<Value>, String> {
+/// A list that comes in parts (nextCursor) is put together.
+fn session(target: &str, token: &str, asks: &[(&str, Value)], stop: &AtomicBool) -> std::result::Result<Vec<Value>, String> {
     if is_web(target) {
-        web_session(target, token, asks)
+        web_session(target, token, asks, stop)
     } else {
-        program_session(target, asks)
+        program_session(target, asks, stop)
     }
+}
+
+/// Ask, and when the answer is only the first part of a list of tools, ask
+/// for the rest of it too (some servers give ten or twenty at a time).
+fn whole(method: &str, params: &Value, ask: &mut dyn FnMut(&Value) -> std::result::Result<Value, String>) -> std::result::Result<Value, String> {
+    let mut all = ask(params)?;
+    if method == "tools/list" {
+        for _ in 0..20 {
+            let Some(next) = all["nextCursor"].as_str().filter(|c| !c.is_empty()).map(str::to_string) else { break };
+            let mut more = ask(&json!({ "cursor": next }))?;
+            all["nextCursor"] = more["nextCursor"].take();
+            if let (Some(a), Some(b)) = (all["tools"].as_array_mut(), more["tools"].as_array_mut()) {
+                a.append(b);
+            }
+        }
+    }
+    Ok(all)
 }
 
 fn hello() -> Value {
     json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": { "name": "discovery-local-ai", "version": env!("CARGO_PKG_VERSION") } } })
 }
 
-fn program_session(command: &str, asks: &[(&str, Value)]) -> std::result::Result<Vec<Value>, String> {
+fn program_session(command: &str, asks: &[(&str, Value)], stop: &AtomicBool) -> std::result::Result<Vec<Value>, String> {
     let w = words(command);
     let Some(prog) = w.first() else { return Err("There's no command.".into()) };
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
@@ -208,8 +227,12 @@ fn program_session(command: &str, asks: &[(&str, Value)]) -> std::result::Result
     let mut send = |v: Value| writeln!(input, "{v}").and_then(|_| input.flush()).map_err(|_| "It stopped while starting.".to_string());
     let wait = |id: u64| -> std::result::Result<Value, String> {
         loop {
+            if stop.load(Ordering::Relaxed) {
+                return Err("Stopped.".into());
+            }
             let left = deadline.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(left) {
+            match rx.recv_timeout(left.min(Duration::from_millis(100))) {
+                Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => continue,
                 Ok(v) if v["id"].as_u64() == Some(id) && v.get("method").is_none() => {
                     return match v.get("error") {
                         Some(e) if !e.is_null() => Err(e["message"].as_str().unwrap_or("It refused.").to_string()),
@@ -231,10 +254,13 @@ fn program_session(command: &str, asks: &[(&str, Value)]) -> std::result::Result
         wait(0)?;
         send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))?;
         let mut out = Vec::new();
-        for (i, (method, params)) in asks.iter().enumerate() {
-            let id = i as u64 + 1;
-            send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
-            out.push(wait(id)?);
+        let mut id = 0u64;
+        for (method, params) in asks {
+            out.push(whole(method, params, &mut |params| {
+                id += 1;
+                send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
+                wait(id)
+            })?);
         }
         Ok(out)
     })();
@@ -244,7 +270,7 @@ fn program_session(command: &str, asks: &[(&str, Value)]) -> std::result::Result
 }
 
 /// One POST to a web server: (status, session header, body).
-fn post(url: &str, token: &str, session: &str, body: &Value) -> std::result::Result<(u32, String, String), String> {
+fn post(url: &str, token: &str, session: &str, body: &Value, stop: &AtomicBool) -> std::result::Result<(u32, String, String), String> {
     let mut headers = vec!["Content-Type: application/json".to_string(), "Accept: application/json, text/event-stream".to_string(), format!("MCP-Protocol-Version: {PROTOCOL}")];
     if !token.is_empty() {
         headers.push(format!("Authorization: Bearer {}", token.trim()));
@@ -274,9 +300,10 @@ fn post(url: &str, token: &str, session: &str, body: &Value) -> std::result::Res
     if let Some(mut i) = ch.stdin.take() {
         let _ = i.write_all(headers.join("\n").as_bytes());
     }
-    let o = ch.wait_with_output().map_err(|e| e.to_string())?;
+    let o = crate::localai_tools::output_or_stop(ch, stop, Duration::from_secs(CALL_SECS + 5)).map_err(|_| if stop.load(Ordering::Relaxed) { "Stopped.".to_string() } else { format!("It didn't answer within {CALL_SECS} seconds.") });
     let heads = std::fs::read_to_string(&head).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&dir);
+    let o = o?;
     if !o.status.success() {
         return Err("It couldn't be reached. Check the address and the internet connection.".into());
     }
@@ -298,8 +325,8 @@ pub fn answer_in(body: &str, id: u64) -> Option<Value> {
     body.lines().filter_map(|l| l.strip_prefix("data:")).filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok()).find_map(pick)
 }
 
-fn web_session(url: &str, token: &str, asks: &[(&str, Value)]) -> std::result::Result<Vec<Value>, String> {
-    let (code, sid, body) = post(url, token, "", &hello())?;
+fn web_session(url: &str, token: &str, asks: &[(&str, Value)], stop: &AtomicBool) -> std::result::Result<Vec<Value>, String> {
+    let (code, sid, body) = post(url, token, "", &hello(), stop)?;
     match code {
         200 => {}
         401 | 403 => return Err("It refused the key. Check the token.".into()),
@@ -307,16 +334,19 @@ fn web_session(url: &str, token: &str, asks: &[(&str, Value)]) -> std::result::R
         c => return Err(format!("It answered with an error ({c}).")),
     }
     answer_in(&body, 0).ok_or("It didn't answer the hello.")?;
-    let _ = post(url, token, &sid, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    let _ = post(url, token, &sid, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), stop);
     let mut out = Vec::new();
-    for (i, (method, params)) in asks.iter().enumerate() {
-        let id = i as u64 + 1;
-        let (code, _, body) = post(url, token, &sid, &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
-        let v = answer_in(&body, id).ok_or_else(|| format!("It didn't answer ({code})."))?;
-        if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
-            return Err(e["message"].as_str().unwrap_or("It refused.").to_string());
-        }
-        out.push(v["result"].clone());
+    let mut id = 0u64;
+    for (method, params) in asks {
+        out.push(whole(method, params, &mut |params| {
+            id += 1;
+            let (code, _, body) = post(url, token, &sid, &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }), stop)?;
+            let v = answer_in(&body, id).ok_or_else(|| format!("It didn't answer ({code})."))?;
+            match v.get("error").filter(|e| !e.is_null()) {
+                Some(e) => Err(e["message"].as_str().unwrap_or("It refused.").to_string()),
+                None => Ok(v["result"].clone()),
+            }
+        })?);
     }
     Ok(out)
 }
@@ -359,18 +389,19 @@ for line in sys.stdin:
     m = json.loads(line)
     if "id" not in m: continue
     if m["method"] == "initialize": r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "t"}}
-    elif m["method"] == "tools/list": r = {"tools": [{"name": "shout", "description": "Says it loudly", "inputSchema": {"type": "object", "properties": {"words": {"type": "string"}}}}]}
+    elif m["method"] == "tools/list" and "cursor" in m.get("params", {}): r = {"tools": [{"name": "whisper"}]}
+    elif m["method"] == "tools/list": r = {"nextCursor": "2", "tools": [{"name": "shout", "description": "Says it loudly", "inputSchema": {"type": "object", "properties": {"words": {"type": "string"}}}}]}
     elif m["method"] == "tools/call": r = {"content": [{"type": "text", "text": m["params"]["arguments"]["words"].upper()}]}
     print(json.dumps({"log": "noise"}), flush=True)
     print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
 "#).unwrap();
         let cmd = format!("python3 -I {}", script.display());
         let home = dir.join("home");
-        assert_eq!(refresh(&home, "shouter", &cmd, ""), Ok(1));
+        assert_eq!(refresh(&home, "shouter", &cmd, ""), Ok(2), "both parts of the list");
         let t = tools(&home, "shouter");
         assert_eq!(t[0].0, "shout");
-        assert_eq!(call(&cmd, "", "shout", &json!({ "words": "hello" }))["result"], "HELLO");
-        assert!(call("/nonexistent/server", "", "x", &json!({}))["error"].as_str().unwrap().contains("couldn't be started"));
+        assert_eq!(call(&cmd, "", "shout", &json!({ "words": "hello" }), &AtomicBool::new(false))["result"], "HELLO");
+        assert!(call("/nonexistent/server", "", "x", &json!({}), &AtomicBool::new(false))["error"].as_str().unwrap().contains("couldn't be started"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -23,6 +23,8 @@ pub const MOST_SEARCHES: usize = 6;
 pub const MOST_PAGES: usize = 12;
 /// How much of each page the report sees.
 const PAGE_CHARS: usize = 5000;
+/// Between two searches.
+const SEARCH_GAP: std::time::Duration = std::time::Duration::from_millis(1200);
 
 /// One page that was read.
 #[derive(Debug, Clone, PartialEq)]
@@ -113,6 +115,95 @@ pub fn brief(question: &str, plan: &[(String, String)], pages: &[Page]) -> Strin
     s
 }
 
+type Search<'a> = dyn Fn(&str, bool) -> std::result::Result<Value, String> + 'a;
+type Open<'a> = dyn Fn(&str) -> std::result::Result<Value, String> + Sync + 'a;
+
+/// Run the plan's searches one after another (the search service turns away
+/// anyone who asks several things at once) while the pages they find are
+/// read side by side (5.141: one slow site no longer holds up the rest).
+/// The pages come back in the plan's order. A page that couldn't be read is
+/// made up for with one that was passed over.
+fn search_and_read(plan: &[(String, String)], safe: bool, stop: &AtomicBool, emit: &mut dyn FnMut(Event), search: &Search, open: &Open) -> Vec<Page> {
+    let note = |w: String| Event::Tool(ToolNote { name: "research".into(), words: w });
+    let mut read: Vec<(usize, Page)> = Vec::new();
+    // Every page asked for, read or not: none is asked for twice.
+    let mut asked: Vec<Page> = Vec::new();
+    let mut found: Vec<Value> = Vec::new();
+    std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, String, String, std::result::Result<Value, String>)>();
+        let begin = |asked: &mut Vec<Page>, picks: Vec<(String, String)>| {
+            for (url, title) in picks {
+                let (tx, n) = (tx.clone(), asked.len());
+                asked.push(Page { title: title.clone(), url: url.clone(), text: String::new() });
+                s.spawn(move || {
+                    let r = open(&url);
+                    let _ = tx.send((n, url, title, r));
+                });
+            }
+        };
+        let mut came = 0usize;
+        let take = |(n, url, title, r): (usize, String, String, std::result::Result<Value, String>), read: &mut Vec<(usize, Page)>, emit: &mut dyn FnMut(Event)| match r {
+            Ok(v) => {
+                let text = v["text"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+                if text.len() >= 200 {
+                    emit(note(format!("Read {}: {}", host(&url), if title.is_empty() { "a page" } else { &title })));
+                    read.push((n, Page { title, url, text: crate::library::clip(&text, PAGE_CHARS).0 }));
+                }
+            }
+            Err(_) if stop.load(Ordering::Relaxed) => {}
+            Err(_) => emit(note(format!("Couldn't open {}", host(&url)))),
+        };
+        for (i, (q, _)) in plan.iter().enumerate() {
+            // A moment between searches, spent taking in pages.
+            let next = std::time::Instant::now() + SEARCH_GAP;
+            while i > 0 && !stop.load(Ordering::Relaxed) && std::time::Instant::now() < next {
+                if let Ok(p) = rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                    came += 1;
+                    take(p, &mut read, emit);
+                }
+            }
+            if stop.load(Ordering::Relaxed) || asked.len() >= MOST_PAGES {
+                break;
+            }
+            emit(Event::Status(format!("Searching: {q}")));
+            match search(q, safe) {
+                Ok(v) => {
+                    let results = v["results"].as_array().cloned().unwrap_or_default();
+                    emit(note(format!("Searched \u{201c}{q}\u{201d} ({} result{})", results.len(), if results.len() == 1 { "" } else { "s" })));
+                    let picks = pick_results(&results, &asked, MOST_PAGES - asked.len());
+                    begin(&mut asked, picks);
+                    found.extend(results);
+                }
+                Err(_) if stop.load(Ordering::Relaxed) => {}
+                Err(e) => emit(note(format!("Search for \u{201c}{q}\u{201d} didn't work: {e}"))),
+            }
+        }
+        let mut again = true;
+        while came < asked.len() && !stop.load(Ordering::Relaxed) {
+            emit(Event::Status(format!("Reading {} page{}\u{2026}", asked.len() - came, if asked.len() - came == 1 { "" } else { "s" })));
+            while came < asked.len() && !stop.load(Ordering::Relaxed) {
+                if let Ok(p) = rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                    came += 1;
+                    take(p, &mut read, emit);
+                }
+            }
+            if std::mem::take(&mut again) {
+                let mut short = asked.len() - read.len();
+                while short > 0 {
+                    let picks = pick_results(&found, &asked, short);
+                    if picks.is_empty() {
+                        break;
+                    }
+                    short -= picks.len();
+                    begin(&mut asked, picks);
+                }
+            }
+        }
+    });
+    read.sort_by_key(|p| p.0);
+    read.into_iter().map(|p| p.1).collect()
+}
+
 /// Plan, search and read, telling the chat each step. Returns the words to
 /// answer from, or None when there is nothing to research with (offline, or
 /// web search switched off), with the reason already said.
@@ -130,38 +221,7 @@ pub fn gather(home: &Path, prefs: &Prefs, chat_model: &Model, question: &str, st
     for (i, (_, aim)) in plan.iter().enumerate() {
         emit(note(format!("Plan {}: {}", i + 1, if aim.is_empty() { &plan[i].0 } else { aim })));
     }
-    let mut pages: Vec<Page> = Vec::new();
-    for (q, _) in &plan {
-        if stop.load(Ordering::Relaxed) || pages.len() >= MOST_PAGES {
-            break;
-        }
-        emit(Event::Status(format!("Searching: {q}")));
-        let results = match tools::web_search_with(q, 8, prefs.safe_search) {
-            Ok(v) => v["results"].as_array().cloned().unwrap_or_default(),
-            Err(e) => {
-                emit(note(format!("Search for \u{201c}{q}\u{201d} didn't work: {e}")));
-                continue;
-            }
-        };
-        emit(note(format!("Searched \u{201c}{q}\u{201d} ({} result{})", results.len(), if results.len() == 1 { "" } else { "s" })));
-        for (url, title) in pick_results(&results, &pages, MOST_PAGES - pages.len()) {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            emit(Event::Status(format!("Reading {}", host(&url))));
-            match tools::web_page(&url, stop) {
-                Ok(v) => {
-                    let text = v["text"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
-                    if text.len() < 200 {
-                        continue;
-                    }
-                    emit(note(format!("Read {}: {}", host(&url), if title.is_empty() { "a page" } else { &title })));
-                    pages.push(Page { title, url, text: crate::library::clip(&text, PAGE_CHARS).0 });
-                }
-                Err(_) => emit(note(format!("Couldn't open {}", host(&url)))),
-            }
-        }
-    }
+    let mut pages = search_and_read(&plan, prefs.safe_search, stop, emit, &|q, safe| tools::web_search(q, 8, safe, stop), &|url| tools::web_page(url, stop));
     if pages.is_empty() {
         emit(note("No pages could be read, so this answer is from the model alone".into()));
         return None;
@@ -187,6 +247,25 @@ mod tests {
         assert_eq!(p, vec![("heat pump cost Denver 2026".to_string(), "prices".to_string()), ("heat pump cold climate reviews".to_string(), "how they cope with cold".to_string())]);
         assert!(read_plan("nothing").is_empty());
         assert!(plan_prompt("Is a heat pump worth it?").contains("Is a heat pump worth it?"));
+    }
+
+    #[test]
+    fn pages_are_read_side_by_side_and_made_up_for() {
+        let plan: Vec<(String, String)> = ["one", "two"].iter().map(|q| (q.to_string(), String::new())).collect();
+        let stop = AtomicBool::new(false);
+        let search = |q: &str, _: bool| Ok(json!({ "results": (0..4).map(|n| json!({ "url": format!("https://{q}{n}.example/"), "title": format!("{q} {n}") })).collect::<Vec<_>>() }));
+        let open = |url: &str| {
+            std::thread::sleep(std::time::Duration::from_millis(if url.contains("one0") { 1500 } else { 300 }));
+            if url.contains("one1") { Err("broken".into()) } else { Ok(json!({ "text": format!("{url} {}", "words ".repeat(100)) })) }
+        };
+        let (mut notes, start) = (Vec::new(), std::time::Instant::now());
+        let pages = search_and_read(&plan, false, &stop, &mut |e| if let Event::Tool(t) = e { notes.push(t.words) }, &search, &open);
+        assert_eq!(pages.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["one 0", "two 0", "two 1", "one 2"], "{notes:?}");
+        assert!(start.elapsed() < std::time::Duration::from_millis(2600), "{:?}", start.elapsed());
+        assert!(notes.contains(&"Couldn't open one1.example".to_string()));
+        // Stopped: nothing more is searched for.
+        stop.store(true, Ordering::Relaxed);
+        assert!(search_and_read(&plan, false, &stop, &mut |_| {}, &search, &open).is_empty());
     }
 
     #[test]
