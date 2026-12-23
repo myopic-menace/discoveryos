@@ -4,7 +4,7 @@ After=power-profiles-daemon.service scx_loader.service
 Wants=power-profiles-daemon.service
 # power-profiles-daemon starts after multi-user.target, and a target waits
 # for what it wants: without this the three wait for each other, and systemd
-# drops one of them at every start (5.141).
+# drops one of them at every start (5.142).
 DefaultDependencies=no
 Conflicts=shutdown.target
 Before=shutdown.target
