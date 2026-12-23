@@ -16,6 +16,19 @@
       ]
     },
     {
+      "version": "5.141",
+      "date": "2026-12-23",
+      "changes": [
+        "Dictation no longer goes silent after an update of Handy, the app behind it: it kept listening and typed nothing until you signed out. It now starts over by itself",
+        "Words that were heard but never typed are not lost: they are worked out again from the recording and copied, and a note tells you to paste them",
+        "The microphone can no longer come on by itself after you let go of the scroll button while your last words were still being written out",
+        "Apps that are a little slow get the words you spoke. On computers with an older dictation set-up they could get the old clipboard, or nothing",
+        "When dictation can't listen or hears nothing, it says why: no speech model, a microphone that won't open, only silence, or no words",
+        "If the microphone is unplugged while you speak, what it heard until then is typed",
+        "Dictating no longer switches on every webcam's microphone, only the one you use. The others are only tried when that one hears nothing"
+      ]
+    },
+    {
       "version": "5.140",
       "date": "2026-12-23",
       "changes": [
