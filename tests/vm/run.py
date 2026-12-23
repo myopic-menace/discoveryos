@@ -256,6 +256,65 @@ def s_full_update(r):
     r.healthy("after undo")
 
 
+def fixes(r, note):
+    """What the installed health check wants fixed. Computers installed before
+    5.144 can lack their entry in the firmware's menu: its own fix adds it."""
+    def ask():
+        out = r.m.run("discovery doctor", wait=180)[1]
+        return [i.strip() for i in out.splitlines() if re.match(r"\s*(\x1b\[\d+m)?FIX", i)]
+    bad = ask()
+    if any("startup menu" in i for i in bad):
+        r.say(f"the health check says: {bad}")
+        print(r.m.ok("discovery fix boot-entry", wait=100))
+        bad = ask()
+    r.expect(not bad, f"the health check finds nothing to fix {note} {bad}")
+    failed = r.m.run("systemctl --failed --plain --no-legend --no-pager")[1].strip()
+    r.expect(not failed, f"nothing failed to start {note} {failed}")
+
+
+def s_released(r):
+    """An older released version, upgraded by its own 'discovery upgrade' to the newest release, then the weekly update."""
+    r.a.installer = None  # everything as it was released
+    for n in range(3):
+        try:
+            r.install()
+            break
+        except Trouble as e:
+            # Installers before 5.144 now and then took the wrong new partition.
+            if n == 2 or "installed in" not in str(e):
+                raise
+            r.say("the old installer stopped, once more")
+            r.m.pull_plug()
+    r.boot()
+    r.make_files()
+    old, was = r.version(), r.build()
+    r.say(f"installed: {was}")
+    r.m.ok("echo 'test ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/zz-vm && chmod 440 /etc/sudoers.d/zz-vm")
+    code, out = r.m.run("runuser -l test -c 'discovery upgrade --yes' 2>&1", wait=900)
+    print(out[-3500:])
+    r.check(code == 0, "'discovery upgrade' says it worked")
+    r.restart()
+    r.check(r.version() != old and r.build() != was, f"the new version runs: {r.build()}")
+    out = r.m.run("runuser -l test -c 'discovery upgrade --check'")[1]
+    r.expect("has the newest" in out, "it is the newest: " + out.strip())
+    r.files_ok("after the upgrade")
+    fixes(r, "after the upgrade")
+    r.m.shot("upgraded")
+    upgraded = r.version()
+    code, out = r.m.run("discovery update --latest --anyway", wait=1500)
+    print(out[-2500:])
+    r.check(code == 0, "newer packages were prepared")
+    if r.state()["staged"]:
+        r.restart()
+        r.check(r.version() != upgraded, "the updated system runs: " + r.m.run("uname -r")[1])
+        r.files_ok("after the update")
+        fixes(r, "after the update")
+    r.m.ok("discovery back")
+    r.restart()
+    r.check(r.version() != "", "going back starts: " + r.build())
+    r.files_ok("after going back")
+
+
 BREAKS = {
     # what is broken in the waiting version, and how each try ends
     "desktop": ("the sign-in screen's program is broken", "printf '#!/bin/sh\\nexit 1\\n' > {root}/usr/bin/cosmic-comp"),
@@ -601,6 +660,7 @@ SCENARIOS = {
     "install": s_install, "install-offline": s_install_offline, "upgrade": s_upgrade, "full-update": s_full_update,
     "power-cuts": s_power_cuts, "repair": s_repair, "install-again": s_install_again,
     **{f"bad-{k}": bad_update(k) for k in BREAKS},
+    "released": s_released,
 }
 
 
