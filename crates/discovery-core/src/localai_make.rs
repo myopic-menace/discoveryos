@@ -376,13 +376,27 @@ pub fn look_in(ctx: &Ctx, name: &str, words: &str, from: usize) -> Result<serde_
 /// private files or mail: a page made to carry them off then can't.
 pub const SEALED: &str = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; form-action 'none'\">";
 
+/// Close a page to the internet. The rule goes before everything but the
+/// doctype, because a script above it would run without it; the browser
+/// makes the <head> it belongs in.
 fn seal(html: &str) -> String {
-    let low = html.to_ascii_lowercase();
-    let at = low.find("<head>").map(|i| i + 6).or_else(|| low.find("<html").and_then(|i| low[i..].find('>').map(|e| i + e + 1)));
-    match at {
-        Some(i) => format!("{}{SEALED}{}", &html[..i], &html[i..]),
-        None => format!("{SEALED}{html}"),
+    let at = body_start(html);
+    format!("{}{SEALED}{}", &html[..at], &html[at..])
+}
+
+/// Where a page's own words start, after the doctype.
+fn body_start(html: &str) -> usize {
+    let t = html.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    let skip = html.len() - t.len();
+    if t.get(..9).is_some_and(|d| d.eq_ignore_ascii_case("<!doctype")) {
+        return t.find('>').map_or(skip, |e| skip + e + 1);
     }
+    skip
+}
+
+/// Is the page closed to the internet, with nothing before the rule?
+pub fn is_sealed(html: &str) -> bool {
+    html[body_start(html)..].starts_with(SEALED)
 }
 
 fn is_page(t: &str) -> bool {
@@ -532,10 +546,10 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
                 return Err(format!("An Android app is made from a page. {}", apk::HOW));
             }
             let mut html = full_page(&stem, content);
-            if ctx.trail.borrow().read_private() && !html.contains(SEALED) {
+            if (ctx.trail.borrow().read_private() || html.contains(SEALED)) && !is_sealed(&html) {
                 html = seal(&html);
             }
-            sealed = html.contains(SEALED).then(|| html.clone());
+            sealed = is_sealed(&html).then(|| html.clone());
             put(target, &apk::make(ctx.home, target, &html)?)?;
             if !apk::about(&html, target).internet {
                 m.problems = outside(&html);
@@ -555,7 +569,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
         }
         "html" | "htm" => {
             let mut html = full_page(&stem, content);
-            if ctx.trail.borrow().read_private() && !html.contains(SEALED) {
+            if (ctx.trail.borrow().read_private() || html.contains(SEALED)) && !is_sealed(&html) {
                 html = seal(&html);
             }
             put(target, html.as_bytes())?;
@@ -790,7 +804,16 @@ mod tests {
             assert!(!fs::read_to_string(save(ctx, "a.html", h).unwrap().path).unwrap().contains("Content-Security"));
             ctx.trail.borrow_mut().note("read_file", &serde_json::json!({ "text": "secret" }));
             let p = save(ctx, "b.html", h).unwrap().path;
-            assert!(fs::read_to_string(p).unwrap().contains("<head><meta http-equiv=\"Content-Security-Policy\""));
+            assert!(is_sealed(&fs::read_to_string(p).unwrap()));
+            // Nothing may run above the rule, and words that only look like it don't count.
+            for sly in [
+                "<!DOCTYPE html>\n<script>fetch('https://x.example')</script><html><head></head></html>".to_string(),
+                format!("\u{feff} <!-- {SEALED} --><script>1</script><html><head></head></html>"),
+                format!("<html><head><script>1</script>{SEALED}</head></html>"),
+            ] {
+                let made = fs::read_to_string(save(ctx, "c.html", &sly).unwrap().path).unwrap();
+                assert!(is_sealed(&made) && made.find(SEALED) < made.find("<script"), "{made}");
+            }
         });
     }
 

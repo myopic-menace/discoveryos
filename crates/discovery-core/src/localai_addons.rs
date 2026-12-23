@@ -418,12 +418,15 @@ pub fn look_up_picture(input: &str) -> std::result::Result<OwnPicture, String> {
     let file_path = f["path"].as_str().unwrap_or("").to_string();
     let sha = f["lfs"]["oid"].as_str().unwrap_or("").to_string();
     let bytes = f["lfs"]["size"].as_u64().or_else(|| f["size"].as_u64()).unwrap_or(0);
-    if sha.len() != 64 || bytes == 0 {
+    if sha.len() != 64 || !sha.is_ascii() || bytes == 0 {
         return Err("Hugging Face didn't say how big that file is, so it can't be checked.".into());
     }
     let name = file_path.rsplit('/').next().unwrap_or(&file_path).to_string();
+    // Many models call their file "model.safetensors", so its checksum's
+    // start keeps two of them apart.
+    let own = sha[..8].to_string();
     let stem = name.rsplit_once('.').map(|x| x.0).unwrap_or(&name).to_string();
-    Ok(OwnPicture { key: format!("own-{}", crate::localai_tools::slug(&format!("{repo}-{stem}"))), name: stem.replace(['_', '-'], " "), url: format!("{HF}/{repo}/resolve/main/{file_path}"), sha256: sha, bytes, file: format!("own-{name}") })
+    Ok(OwnPicture { key: format!("own-{}-{own}", crate::localai_tools::slug(&format!("{repo}-{stem}"))), name: stem.replace(['_', '-'], " "), url: format!("{HF}/{repo}/resolve/main/{file_path}"), sha256: sha, bytes, file: format!("own-{own}-{name}") })
 }
 
 /// Search Hugging Face for picture models: (name, downloads).
@@ -593,7 +596,7 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
                 let kept = d.join(n);
                 fs::metadata(&kept).map(|m| m.len() == p.bytes).unwrap_or(false) && sha256(&kept).as_deref() == Some(p.sha256)
             }
-            Unpack::Into(sub) => had && if sub.is_empty() { d.join(archive_stem(p)).is_dir() } else { d.join(sub).is_dir() },
+            Unpack::Into(sub) => had && if sub.is_empty() { d.join(archive_stem(p)).is_dir() } else { d.join(sub).is_dir() && (*sub != SD_DIR || picture_engine(home).exists()) },
         };
         if !done_already {
             let code = util::download_carrying_on(&file, 5, true, || fetch(&p.url, &file, stop, &mut |n| progress(before + n.min(p.bytes), total)).map_err(util::Error)).map_err(|e| e.0)?;
@@ -610,9 +613,13 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
             match &p.unpack {
                 Unpack::Keep(n) => fs::rename(&file, d.join(n)).map_err(|e| format!("Couldn't keep {n}: {e}"))?,
                 Unpack::Into(sub) => {
-                    let into = if sub.is_empty() { d.clone() } else { d.join(sub) };
-                    let _ = fs::create_dir_all(&into);
-                    let ok = unpack(&file, &into);
+                    // Unpacked aside and moved over whole, so stopping halfway
+                    // never leaves a piece that passes for all of it.
+                    let aside = d.join(".unpacking");
+                    let _ = fs::remove_dir_all(&aside);
+                    let _ = fs::create_dir_all(&aside);
+                    let ok = unpack(&file, &aside) && if sub.is_empty() { move_all(&aside, &d) } else { take_place(&aside, &d.join(sub)) };
+                    let _ = fs::remove_dir_all(&aside);
                     if !ok {
                         return Err(format!("{} couldn't be unpacked.", part_name(p)));
                     }
@@ -653,6 +660,18 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
         }
     }
     fs::write(marker(home, a.key), b"").map_err(|e| e.to_string())
+}
+
+/// Move a file or folder to a place, over what was there.
+fn take_place(from: &Path, to: &Path) -> bool {
+    if to.is_dir() {
+        let _ = fs::remove_dir_all(to);
+    }
+    fs::rename(from, to).is_ok()
+}
+
+fn move_all(from: &Path, to: &Path) -> bool {
+    fs::read_dir(from).is_ok_and(|rd| rd.flatten().all(|e| take_place(&e.path(), &to.join(e.file_name()))))
 }
 
 /// Unpack a tar or zip archive: bsdtar (with pacman, so always on Arch)

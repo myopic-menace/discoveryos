@@ -886,6 +886,10 @@ fn rule_docs(device: Option<&str>, solaar: &str, a: &Action) -> Vec<String> {
 /// offer) is someone's own: it was never brought into the settings, so
 /// leaving it out of rules.yaml lost it at the first save.
 fn ours(k: &Known) -> bool {
+    // Nor is a rule that names a mouse Discovery has no settings for.
+    if k.device.as_deref().is_some_and(|d| Model::from_device_name(d).is_none()) {
+        return false;
+    }
     GESTURE_NAMES.contains(&k.trigger.as_str()) || MX3_BUTTONS.iter().chain(&MX4_BUTTONS).any(|b| b.solaar == k.trigger)
 }
 
@@ -1934,7 +1938,9 @@ mod tests {
         // a keyboard's key, and a button Discovery doesn't offer.
         let own = "- Key: [Dictation, pressed]\n- Execute: [discovery, dictate]\n";
         let other = "- Key: [Haptic, pressed]\n- KeyPress: [Control_L, z]\n";
-        let old = format!("{LAPTOP_RULES}---\n{own}...\n---\n{other}...\n");
+        // And a button of another mouse altogether.
+        let away = "- Device: MX Anywhere 3\n- Key: [Back Button, pressed]\n- KeyPress: [Control_L, w]\n";
+        let old = format!("{LAPTOP_RULES}---\n{own}...\n---\n{other}...\n---\n{away}...\n");
         let mut c = Conf::default();
         import_rules(&mut c, &old);
         let out = merged_rules(&old, &c);
@@ -1948,7 +1954,8 @@ mod tests {
         c.set(Model::Mx3, "back", Action::Default);
         c.set(Model::Mx4, "back", Action::Default);
         let out = merged_rules(&again, &c);
-        assert!(!out.contains("Back Button") && out.contains("[Dictation, pressed]") && out.contains("[Haptic, pressed]"), "{out}");
+        assert!(out.contains(away));
+        assert!(!out.replace(away, "").contains("Back Button") && out.contains("[Dictation, pressed]") && out.contains("[Haptic, pressed]"), "{out}");
     }
 
     #[test]

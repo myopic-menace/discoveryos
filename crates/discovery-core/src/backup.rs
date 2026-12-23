@@ -782,11 +782,25 @@ pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], scope: &
     let latest = root.join("latest");
     fs::create_dir_all(&latest)?;
     let changed = root.join("changed").join(&name);
-    let (code, said) = rsync(&rsync_args(false, &src, util::path_str(&latest), None, Some(util::path_str(&changed)), skip, scope, interactive), interactive)?;
-    // As above: with its progress shown rsync's words are not read here, so
-    // a drive with no room left is told by the room itself (5.78).
-    let full_unsaid = said.is_empty() && matches!(code, 11 | 12 | 23) && crate::space::free_and_total(&root).is_some_and(|(free, _)| free < (16 << 20));
-    let said = if full_unsaid { "No space left on device".to_string() } else { said };
+    let args = rsync_args(false, &src, util::path_str(&latest), None, Some(util::path_str(&changed)), skip, scope, interactive);
+    let once = || -> Result<(i32, String)> {
+        let (code, said) = rsync(&args, interactive)?;
+        // As above: with its progress shown rsync's words are not read here, so
+        // a drive with no room left is told by the room itself (5.78).
+        let full_unsaid = said.is_empty() && matches!(code, 11 | 12 | 23) && crate::space::free_and_total(&root).is_some_and(|(free, _)| free < (16 << 20));
+        Ok((code, if full_unsaid { "No space left on device".to_string() } else { said }))
+    };
+    let (mut code, mut said) = once()?;
+    // A full drive: the oldest set of replaced files goes, as the oldest
+    // dated backup does above, and the copy is tried once more. Until 5.140
+    // such a drive stayed full, with no backups, until the two months were up.
+    if rsync_result(code, &said).is_err_and(|why| why == FULL) {
+        if let Some(oldest) = dated(&root.join("changed")).into_iter().next().filter(|n| *n < name) {
+            let _ = fs::remove_dir_all(root.join("changed").join(&oldest));
+            util::log(&format!("backup: the drive is full, so the replaced files from {oldest} were let go"));
+            (code, said) = once()?;
+        }
+    }
     match rsync_result(code, &said) {
         // As above: the folder copied from went away, so this is not all of it.
         Ok(_) if unreadable(source) => crate::bail!("{SOURCE_GONE}"),

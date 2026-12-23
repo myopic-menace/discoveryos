@@ -3256,8 +3256,9 @@ impl App {
                     Ok(o) => {
                         self.pic_found.clear();
                         self.pic_query.clear();
-                        let key = o.key.clone();
-                        if !self.prefs.own_pictures.iter().any(|x| x.key == o.key) {
+                        let had = self.prefs.own_pictures.iter().find(|x| x.key == o.key || x.sha256 == o.sha256).map(|x| x.key.clone());
+                        let key = had.clone().unwrap_or_else(|| o.key.clone());
+                        if had.is_none() {
                             let mut next = self.prefs.clone();
                             next.own_pictures.push(o);
                             if !self.commit_prefs(next) { return Task::none(); }

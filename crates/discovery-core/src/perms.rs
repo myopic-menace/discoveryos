@@ -1083,6 +1083,12 @@ pub fn refresh(root: &Path, home: &Path) -> Result<Refresh> {
         if !open_questions(&w, a).is_empty() {
             asking.insert(id.clone());
         }
+        // An update may ask for more folders or devices than there were when
+        // the answers were given: a "no" covers those too.
+        let new = entries_for(&w, a);
+        if new != a.applied && apply_override(home, id, &a.applied, &new).is_ok() {
+            a.applied = new;
+        }
     }
     let gone: Vec<String> = store.apps.keys().filter(|id| !apps.contains_key(*id)).cloned().collect();
     for id in &gone {
@@ -1449,6 +1455,25 @@ mod tests {
         fs::write(last_good_path(&home), "{").unwrap();
         assert!(refresh(&root, &home).is_err());
         assert_eq!(fs::read_to_string(&mic).unwrap(), mic_before);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_no_covers_what_an_update_asks_for_later() {
+        let d = tmp("grown");
+        let (root, home) = (d.join("root"), d.join("home"));
+        refresh(&root, &home).unwrap();
+        let id = "org.grown.App";
+        app(&root, id, "filesystems=xdg-download;\nsockets=pulseaudio;\n");
+        answer(&root, &home, id, &[(Kind::Files, false), (Kind::Mic, false)]).unwrap();
+        // The next version wants the whole home folder, and every device.
+        app(&root, id, "filesystems=home;\nsockets=pulseaudio;\ndevices=all;\n");
+        refresh(&root, &home).unwrap();
+        let over = fs::read_to_string(override_path(&home, id)).unwrap();
+        assert!(over.contains("!home") && over.contains("!all"), "{over}");
+        // Allowed again: nothing of ours is left behind.
+        answer(&root, &home, id, &[(Kind::Files, true), (Kind::Mic, true), (Kind::Camera, true)]).unwrap();
+        assert!(!override_path(&home, id).exists());
         let _ = fs::remove_dir_all(&d);
     }
 

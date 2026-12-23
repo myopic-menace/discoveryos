@@ -456,6 +456,8 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
     let mut new = Store { meta: Meta { format: FORMAT, model: MODEL.into(), dims: DIMS, updated: 0, files: Vec::new(), chunks: Vec::new() }, vectors: Vec::new() };
     let mut read = 0usize;
     let mut since_save = 0usize;
+    // Files in a row the model gave up on while its engine was still there.
+    let mut refused = 0usize;
     // The first file not dealt with yet (all of them unless stopped).
     let mut next = files.len();
     for (i, p) in files.iter().enumerate() {
@@ -481,7 +483,7 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
         }
         read += 1;
         since_save += 1;
-        let (chunks, skipped) = if m.len() > MAX_FILE_BYTES {
+        let (mut chunks, mut skipped) = if m.len() > MAX_FILE_BYTES {
             (Vec::new(), "Too big to read for the search.".to_string())
         } else {
             match localai::index_text(p, stop) {
@@ -511,6 +513,14 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
                 next = i;
                 break;
             }
+            // One file it can't take must not keep every later file out of
+            // the search, night after night. Several in a row is the engine.
+            refused += 1;
+            if refused < 4 && localai::ollama_up() && model_ready() {
+                chunks.clear();
+                vectors.clear();
+                skipped = "The search model couldn't take it in.".into();
+            } else {
             // The engine went away: keep what is done, and try again later.
             prog.state = "failed".into();
             prog.words = e.clone();
@@ -519,6 +529,9 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
             let _ = new.save(home);
             report(&prog, say);
             return Err(e);
+            }
+        } else if !chunks.is_empty() {
+            refused = 0;
         }
         let count = chunks.len() as u32;
         new.meta.chunks.extend(chunks);

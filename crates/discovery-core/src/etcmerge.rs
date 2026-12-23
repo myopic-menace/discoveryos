@@ -132,7 +132,10 @@ fn same(a: &Option<Node>, b: &Option<Node>) -> bool {
 /// describes one system version (its number, its package date) and must not
 /// travel, but these must: a switch flipped after an update was prepared
 /// would otherwise flip back at the next start.
-const PERSON_SET: &[&str] = &["discovery/hotspot-updates", "discovery/power-saver", "discovery/read-write", "discovery/apparmor-off", "discovery/apparmor-enforce"];
+const PERSON_SET: &[&str] = &[
+    "discovery/hotspot-updates", "discovery/power-saver", "discovery/read-write", "discovery/apparmor-off", "discovery/apparmor-enforce",
+    "discovery/fast-mirror", "discovery/package-lists", "discovery/animations", "discovery/android-shares", "discovery/android-autostop-off",
+];
 
 fn skipped(rel: &str) -> bool {
     if PERSON_SET.contains(&rel) {
