@@ -1,4 +1,4 @@
-//! A discovery command run inside Ground Control (5.141; it used to open a
+//! A discovery command run inside Ground Control (5.142; it used to open a
 //! terminal window). What it says, what it asks and how it ended all show in
 //! the page it was started from. The other end is discovery_core::window.
 

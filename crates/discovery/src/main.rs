@@ -5389,7 +5389,7 @@ fn upgrade_cmd(rest: &[String]) -> Result<u8> {
     upgrade_from_file(&file, &pass, true, if unsigned { Trust::AskIfUnsigned } else { Trust::Check })
 }
 
-/// Ground Control's "Upgrade now" (5.141): `discovery --window upgrade [FILE]`.
+/// Ground Control's "Upgrade now" (5.142): `discovery --window upgrade [FILE]`.
 /// The password is asked for once, at the start, and everything after that
 /// happens as the administrator in a folder only the administrator can open:
 /// the download, the signature check, the unpacking and the upgrade itself.

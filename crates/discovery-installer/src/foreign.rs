@@ -1,4 +1,4 @@
-//! A program made for another system, opened with a double-click (5.141):
+//! A program made for another system, opened with a double-click (5.142):
 //! a Windows installer, a Mac disk image, a package for another Linux, or an
 //! AppImage. Someone new to Linux downloads these from a website out of
 //! habit; before, nothing happened, or an archive opened. This window says

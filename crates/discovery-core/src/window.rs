@@ -1,5 +1,5 @@
 //! A `discovery` command run inside Ground Control instead of a terminal
-//! (5.141). `discovery --window COMMAND` works as COMMAND always does, but:
+//! (5.142). `discovery --window COMMAND` works as COMMAND always does, but:
 //!
 //!   - what it asks goes out as one line, `@ask {…}`, that Ground Control
 //!     shows with buttons, a list or a password field; the answer comes back
