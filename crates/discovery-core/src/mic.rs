@@ -293,6 +293,10 @@ pub fn listen_all(mics: &[Mic], secs: u32, on: &(dyn Fn(usize, f32) + Sync)) -> 
 /// Listen to these microphones for as long as `going` says so (at most
 /// `secs`), without showing anything: what each one heard.
 pub fn listen_while(mics: &[Mic], secs: u32, going: &(dyn Fn() -> bool + Sync)) -> Vec<(Heard, f32)> {
+    listen_each(mics, secs, going, &|_| {})
+}
+
+fn listen_each(mics: &[Mic], secs: u32, going: &(dyn Fn() -> bool + Sync), on: &(dyn Fn(f32) + Sync)) -> Vec<(Heard, f32)> {
     std::thread::scope(|sc| {
         let jobs: Vec<_> = mics
             .iter()
@@ -303,7 +307,7 @@ pub fn listen_while(mics: &[Mic], secs: u32, going: &(dyn Fn() -> bool + Sync)) 
                     // Ended from here, not by the reader: a microphone that
                     // sends nothing would keep it waiting, and stay open.
                     std::thread::scope(|sc| {
-                        let ear = sc.spawn(move || listen_going(out, secs, &mut |_| {}, going));
+                        let ear = sc.spawn(move || listen_going(out, secs, &mut |l| on(l), going));
                         let until = std::time::Instant::now() + std::time::Duration::from_secs(secs as u64 + 1);
                         while !ear.is_finished() && going() && std::time::Instant::now() < until {
                             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -317,6 +321,20 @@ pub fn listen_while(mics: &[Mic], secs: u32, going: &(dyn Fn() -> bool + Sync)) 
             .collect();
         jobs.into_iter().map(|j| j.join().unwrap_or((Heard::Nothing, 0.0))).collect()
     })
+}
+
+/// Listen to one microphone until it has clearly heard something, `going`
+/// says no, or `secs` have passed.
+pub fn listen_until_heard(mic: &Mic, secs: u32, going: &(dyn Fn() -> bool + Sync)) -> (Heard, f32) {
+    let enough = std::sync::atomic::AtomicBool::new(false);
+    let more = || going() && !enough.load(std::sync::atomic::Ordering::Relaxed);
+    listen_each(std::slice::from_ref(mic), secs, &more, &|l| {
+        if l >= 0.2 {
+            enough.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    })
+    .pop()
+    .unwrap_or((Heard::Nothing, 0.0))
 }
 
 /// What to say after dictation listened and the microphone apps use heard
