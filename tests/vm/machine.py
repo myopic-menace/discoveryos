@@ -199,7 +199,11 @@ class Machine:
                 pass
             time.sleep(0.05)
         line, self.buf = self.buf.split(b"\n", 1)
-        return line.decode(errors="replace").strip("\r")
+        with open(os.path.join(self.dir, "serial.log"), "ab") as f:
+            f.write(line[:300] + b"\n")
+        line = line.decode(errors="replace").strip("\r")
+        # The firmware and the kernel may have written to the port just before.
+        return line[line.find("@"):] if "@" in line else line
 
     def wait_for(self, *tags, wait=120):
         until = time.time() + wait * self.slow
@@ -228,7 +232,7 @@ class Machine:
             self.shot("unlock")
             self.type(password + "\n")
         self.shot("does-not-start")
-        raise Trouble("the system did not start")
+        raise Trouble(f"the system did not start (last heard: {self.buf[-300:]!r})")
 
     def tell(self, cmd):
         """Run a command without waiting for its answer."""
