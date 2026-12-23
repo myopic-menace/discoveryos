@@ -2106,9 +2106,9 @@ pub fn one_answer(home: &Path, model: &Model, ask: &str, stop: &AtomicBool) -> s
     quick_answer(&req, ask, stop)
 }
 
-/// Claude's address (a stand-in one in tests).
+/// Claude's address (a stand-in one in tests, which the release build runs without debug_assertions).
 fn claude_api() -> String {
-    if cfg!(debug_assertions) { std::env::var("DISCOVERY_TEST_CLAUDE_API").unwrap_or_else(|_| crate::claude::API.to_string()) } else { crate::claude::API.to_string() }
+    if cfg!(any(test, debug_assertions)) { std::env::var("DISCOVERY_TEST_CLAUDE_API").unwrap_or_else(|_| crate::claude::API.to_string()) } else { crate::claude::API.to_string() }
 }
 
 /// What Claude read, as if none of it was read before: what it writes down to
