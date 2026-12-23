@@ -1079,7 +1079,7 @@ fn stop_solaar() {
 /// The desktop's settings (display, session bus) that Solaar needs, taken
 /// from a program of the signed-in desktop. Started by udev or after sleep,
 /// Discovery itself runs outside the desktop and lacks them.
-fn session_env() -> Option<Vec<(String, String)>> {
+pub(crate) fn session_env() -> Option<Vec<(String, String)>> {
     const WANT: [&str; 6] = ["WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP"];
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         return Some(WANT.iter().filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v))).collect());

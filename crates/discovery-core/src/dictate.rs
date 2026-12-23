@@ -23,7 +23,15 @@
 //! (Solaar was started over, or nobody holds a button for five minutes) and
 //! checks that a stop really closed the microphone: if not it asks again,
 //! then cancels, then starts Handy over.
+//!
+//! The guard also stays until the words are on the screen (5.141). Handy's
+//! log says how each dictation ended (handylog.rs); when the words were
+//! lost on the way, they are worked out again from the recording Handy keeps
+//! and put on the clipboard, and Handy is started over if it is the cause.
+//! Above all after an update of Handy: one that was running keeps listening
+//! and refuses to write anything out until it is started again.
 
+use crate::handylog::{self, End, Mark, Outcome, Reader, Refusal};
 use crate::util::{self, Lock, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -89,13 +97,16 @@ pub enum Do {
     Nothing,
     /// Send Handy its toggle.
     Toggle,
+    /// Take back a start that Handy holds until it has written out the words
+    /// before (the button came up first). It is the toggle once more.
+    Forget,
     /// Start Handy, already listening.
     Launch,
     /// A start that was asked for never began: say so.
     GaveUp,
     /// It was listening and its microphone went away (unplugged, or the sound
-    /// server was started over). Handy still counts it as a recording, so the
-    /// next press would end that instead of starting: cancel it, and say so.
+    /// server was started over). Handy still counts it as a recording and has
+    /// kept what it heard until then: end it, so that much is typed, and say so.
     Lost,
 }
 
@@ -138,6 +149,18 @@ pub struct State {
     /// When the button behind the newest order moved (the clock ticks at
     /// which its process began).
     pub born: u64,
+    /// When the newest recording was asked for.
+    pub began: Option<u64>,
+    /// A start was given up on that Handy may still be holding: should its
+    /// microphone open after all, nobody is waiting for it.
+    pub owed: Option<u64>,
+    /// Where Handy's log ended just before the newest start and stop.
+    pub start_mark: Mark,
+    pub stop_mark: Mark,
+    /// What the log says right now, looked up for each step and not kept: is
+    /// Handy still writing out the words before, and did it turn the start down?
+    pub busy: Option<bool>,
+    pub refused: Option<Refusal>,
 }
 
 /// What the microphone should be doing after the last order.
@@ -157,12 +180,29 @@ impl State {
         let asked = self.asked?;
         let own = asked + if self.cold { STARTING_MS } else { OPENING_MS };
         // Asked while Handy may still have been writing out the words before.
-        let busy = self.stopped.filter(|s| *s <= asked).map(|s| s + BUSY_MS).unwrap_or(0);
+        let busy = self.stopped.filter(|s| *s <= asked && self.busy != Some(false)).map(|s| s + BUSY_MS).unwrap_or(0);
         Some(own.max(busy))
     }
 
     fn pending(&self, now: u64) -> bool {
-        self.pending_until().is_some_and(|t| now < t)
+        self.asked.is_some() && self.refused.is_none() && (self.busy == Some(true) || self.pending_until().is_some_and(|t| now < t))
+    }
+
+    /// While Handy is seen writing, a start hasn't had its chance yet: its
+    /// time begins when that is done.
+    fn hold_the_clock(&mut self, now: u64) {
+        if self.busy == Some(true) && self.asked.is_some() {
+            self.asked = Some(now);
+        }
+    }
+
+    /// Give up on the start that was asked for.
+    fn give_up(&mut self, seen: Seen, now: u64) -> Do {
+        self.asked = None;
+        self.on = false;
+        // Turned down is over and done with; otherwise Handy may hold it yet.
+        self.owed = (self.refused.is_none() && seen != Seen::Gone).then_some(now);
+        Do::GaveUp
     }
 
     pub fn parse(text: &str, now: u64) -> State {
@@ -186,11 +226,15 @@ impl State {
                 "since" => s.since = n.unwrap_or(0),
                 "born" => s.born = n.unwrap_or(0),
                 "solaar" => s.solaar = n.unwrap_or(0) as u32,
+                "began" => s.began = n,
+                "owed" => s.owed = n,
+                "start_mark" => s.start_mark = Mark::parse(v).unwrap_or_default(),
+                "stop_mark" => s.stop_mark = Mark::parse(v).unwrap_or_default(),
                 _ => {}
             }
         }
         // Times from before the computer was last started mean nothing now.
-        if [s.asked, s.stopped, s.warned, Some(s.since)].iter().flatten().any(|t| *t > now) {
+        if [s.asked, s.stopped, s.warned, s.began, s.owed, Some(s.since)].iter().flatten().any(|t| *t > now) {
             return State { turn: s.turn, ..State::default() };
         }
         s
@@ -203,7 +247,8 @@ impl State {
             Want::Tapped => "tapped",
         };
         let mut out = format!("turn={}\ncold={}\non={}\nwant={want}\nsince={}\nsolaar={}\nborn={}\n", self.turn, self.cold as u8, self.on as u8, self.since, self.solaar, self.born);
-        for (k, v) in [("asked", self.asked), ("stopped", self.stopped), ("warned", self.warned)] {
+        out.push_str(&format!("start_mark={}\nstop_mark={}\n", self.start_mark.render(), self.stop_mark.render()));
+        for (k, v) in [("asked", self.asked), ("stopped", self.stopped), ("warned", self.warned), ("began", self.began), ("owed", self.owed)] {
             if let Some(v) = v {
                 out.push_str(&format!("{k}={v}\n"));
             }
@@ -225,6 +270,7 @@ pub fn settled(seen: Seen, s: &State, now: u64, tail_ms: u64) -> Seen {
 
 /// Ask Handy to start listening, unless a start is already on its way.
 fn ask(s: &mut State, seen: Seen, now: u64) -> Do {
+    s.owed = None;
     match seen {
         Seen::Gone if s.cold && s.pending(now) => Do::Nothing,
         Seen::Gone => {
@@ -282,12 +328,23 @@ fn settle(s: &mut State, seen: Seen, now: u64) -> Do {
             // Handy went away after it was asked: nothing will begin.
             let lost = seen == Seen::Gone && !s.cold;
             if s.pending(now) && !lost {
+                // Known to be held: a second toggle takes it back at once.
+                // Waiting for it instead left the microphone on when the
+                // writing took longer than the wait (5.141).
+                if s.busy == Some(true) && seen == Seen::Up(Mic::Off) {
+                    s.asked = None;
+                    s.on = false;
+                    s.owed = Some(now);
+                    return Do::Forget;
+                }
                 return Do::Nothing;
             }
+            if s.asked.is_some() {
+                return s.give_up(seen, now);
+            }
             let was_on = std::mem::replace(&mut s.on, false);
-            if s.asked.take().is_some() {
-                Do::GaveUp
-            } else if was_on && s.want != Want::Off && seen == Seen::Up(Mic::Off) {
+            if was_on && s.want != Want::Off && seen == Seen::Up(Mic::Off) {
+                s.stopped = Some(now);
                 Do::Lost
             } else {
                 Do::Nothing
@@ -314,9 +371,11 @@ pub fn decide(s: &mut State, ev: Event, seen: Seen, now: u64) -> Do {
         Event::Tap => match seen {
             Seen::Gone => ask(s, seen, now),
             Seen::Up(Mic::On) => settle(s, seen, now),
+            Seen::Up(Mic::Off) if s.busy == Some(true) && s.pending(now) => settle(s, seen, now),
             // Always a toggle, also on top of a start that hasn't begun yet:
             // that is what a second tap means.
             Seen::Up(Mic::Off) => {
+                s.owed = None;
                 s.asked = Some(now);
                 s.cold = false;
                 s.on = true;
@@ -349,6 +408,8 @@ const TAPPED_MS: u64 = 30 * 60_000;
 /// How long a stop may take to close the microphone before it is asked again,
 /// and between one attempt and the next.
 const LETTING_GO_MS: u64 = 4_000;
+/// How long a start that was given up on is still watched for.
+const OWED_MS: u64 = 3 * 60_000;
 
 /// What the guard does next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -395,13 +456,21 @@ pub fn guard(s: &State, w: &mut Watch, seen: Seen, now: u64, tail_ms: u64, solaa
     let was_on = w.seen_on;
     w.seen_on |= on;
     let age = now.saturating_sub(s.since);
+    let owed = s.owed.is_some_and(|t| now.saturating_sub(t) < OWED_MS) && seen != Seen::Gone;
     if s.want == Want::Off {
         if blind {
             // Nothing to go by; don't wait for ever.
             return if age > 60_000 { Act::Done } else { Act::Wait };
         }
         if !on {
-            return if s.asked.is_some() && s.pending(now) { Act::Wait } else { Act::Done };
+            return if owed || s.pending(now) { Act::Wait } else { Act::Done };
+        }
+        // A start nobody waits for any more began after all: nothing in it is
+        // meant to be typed.
+        if owed && !w.cancelled {
+            w.cancelled = true;
+            w.tried = now;
+            return Act::Cancel;
         }
         // Counted from the last thing done about it.
         let from = s.since.max(s.stopped.unwrap_or(0)).max(w.tried);
@@ -432,7 +501,7 @@ pub fn guard(s: &State, w: &mut Watch, seen: Seen, now: u64, tail_ms: u64, solaa
         w.gone += 1;
         return if w.gone > 1 { Act::Lost } else { Act::Wait };
     }
-    if s.pending(now) || age < LETTING_GO_MS {
+    if owed || s.pending(now) || age < LETTING_GO_MS {
         Act::Wait
     } else {
         Act::Done
@@ -454,17 +523,9 @@ pub fn tick(s: &mut State, turn: u64, ev: Event, seen: Seen, now: u64) -> Do {
             s.asked = None;
             Do::Nothing
         }
-        Seen::Gone if !s.cold => {
-            s.asked = None;
-            s.on = false;
-            Do::GaveUp
-        }
+        Seen::Gone if !s.cold => s.give_up(seen, now),
         _ if s.pending(now) => Do::Nothing,
-        _ => {
-            s.asked = None;
-            s.on = false;
-            Do::GaveUp
-        }
+        _ => s.give_up(seen, now),
     }
 }
 
@@ -536,9 +597,13 @@ pub fn parse_settings(json: &str) -> HandySettings {
     }
 }
 
+/// Where Handy keeps its settings, its log and its recordings.
+fn data_dir(home: &Path) -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(".local/share")).join("com.pais.handy")
+}
+
 fn handy_settings(home: &Path) -> HandySettings {
-    let data = std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
-    util::read_opt(&data.join("com.pais.handy/settings_store.json")).map(|t| parse_settings(&t)).unwrap_or_default()
+    util::read_opt(&data_dir(home).join("settings_store.json")).map(|t| parse_settings(&t)).unwrap_or_default()
 }
 
 fn mic(pid: u32, set: &HandySettings) -> Mic {
@@ -629,7 +694,15 @@ fn order_handy(what: &str, pid: Option<u32>) -> (bool, String) {
 
 /// Start Handy hidden and already listening; it carries on by itself.
 fn launch(listening: bool) -> (bool, String) {
-    let st = Command::new("setsid").arg("-f").arg(HANDY).args(["--start-hidden", "--no-tray"]).args(listening.then_some(TOGGLE)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    if let Err(e) = crate::handy::tune(&home(), false) {
+        note(&home(), &format!("Handy's settings could not be brought up to date: {e}"));
+    }
+    let mut c = Command::new("setsid");
+    // Run by the update's own unit, outside the desktop.
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
+        c.envs(crate::mouse::session_env().unwrap_or_default());
+    }
+    let st = c.arg("-f").arg(HANDY).args(["--start-hidden", "--no-tray"]).args(listening.then_some(TOGGLE)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     match st {
         Ok(s) if s.success() => (true, "starting Handy".into()),
         Ok(s) => (false, format!("Handy could not be started ({s})")),
@@ -685,12 +758,42 @@ fn tell(tty: bool, msg: &str) {
 const NOT_SET_UP: &str = "Dictation isn't set up. Add it in Ground Control: Change your apps, Use cases, AI assistants, Dictation.";
 const NO_START: &str = "Dictation didn't start listening. Open Handy from your apps to see why: it may have no speech model, or it couldn't open the microphone (Ground Control, Settings, Microphone has a test).";
 
-const LOST: &str = "The microphone went away while you were speaking. Say that last part again.";
+const NO_MODEL: &str = "Dictation has no speech model to turn your words into text, so it didn't listen. Open Handy from your apps and pick one.";
+const NO_MIC: &str = "Dictation couldn't open the microphone. Ground Control, Settings, Microphone shows which ones work.";
+const STILL_WRITING: &str = "Dictation was still writing out what you said before, so it didn't hear that. Say it again.";
+
+const LOST: &str = "The microphone went away while you were speaking. What it heard until then is typed; say the rest again.";
 
 struct Files {
     home: PathBuf,
     lock: PathBuf,
     state: PathBuf,
+    /// Handy's own log.
+    log: PathBuf,
+}
+
+impl Files {
+    fn new() -> Files {
+        let (home, dir) = (home(), util::runtime_dir());
+        Files { lock: dir.join("discovery-dictate.lock"), state: dir.join("discovery-dictate.state"), log: data_dir(&home).join("logs/handy.log"), home }
+    }
+
+    fn state(&self) -> State {
+        State::parse(&util::read_opt(&self.state).unwrap_or_default(), now_ms())
+    }
+}
+
+/// What Handy's log says about the start that is waited for.
+fn look_in_log(f: &Files, s: &mut State, now: u64) {
+    if s.asked.is_none() {
+        return;
+    }
+    s.refused = handylog::refused(&f.log, s.start_mark);
+    // Only what was stopped before it can be in its way.
+    if s.stopped.is_some_and(|t| s.began.is_none_or(|b| t <= b)) {
+        s.busy = handylog::busy(&f.log, s.stop_mark);
+    }
+    s.hold_the_clock(now);
 }
 
 /// One look and one step, with the lock held: orders arrive in pairs a
@@ -711,6 +814,8 @@ fn step(f: &Files, set: &HandySettings, tty: bool, order: Option<Event>, waiting
     }
     let (raw, pid) = look(set);
     let seen = settled(raw, &s, now, set.tail_ms);
+    look_in_log(f, &mut s, now);
+    let mark = Mark::now(&f.log);
     let what = match (order, waiting) {
         (Some(ev), _) => decide(&mut s, ev, seen, now),
         (None, Some((turn, ev))) => tick(&mut s, turn, ev, seen, now),
@@ -722,16 +827,23 @@ fn step(f: &Files, set: &HandySettings, tty: bool, order: Option<Event>, waiting
         let parent = std::os::unix::process::parent_id();
         s.solaar = all.iter().find(|p| **p == parent).copied().unwrap_or(0);
     }
+    match what {
+        Do::Toggle | Do::Launch if s.on => (s.began, s.start_mark) = (Some(now), mark),
+        Do::Toggle | Do::Lost => s.stop_mark = mark,
+        _ => {}
+    }
     let (ok, how) = match what {
-        Do::Toggle => toggle(pid),
+        Do::Toggle | Do::Forget | Do::Lost => toggle(pid),
         Do::Launch => launch(true),
-        Do::Lost => (true, order_handy(CANCEL, pid).1),
         Do::Nothing | Do::GaveUp => (true, String::new()),
     };
     if !ok {
         // Handy never got it: as if it hadn't been asked.
         s = State { turn: s.turn, warned: s.warned, want: s.want, since: s.since, born: s.born, ..before.clone() };
     }
+    // Not kept from one look to the next.
+    let refused = s.refused.take();
+    s.busy = None;
     let mut warn = false;
     if what == Do::GaveUp && s.warned.is_none_or(|t| now.saturating_sub(t) > 60_000) {
         s.warned = Some(now);
@@ -745,19 +857,39 @@ fn step(f: &Files, set: &HandySettings, tty: bool, order: Option<Event>, waiting
     match what {
         Do::Toggle => note(&f.home, &format!("{name}{later}: {}, toggled ({how})", seen.words())),
         Do::Launch => note(&f.home, &format!("{name}: {} ({how})", seen.words())),
-        Do::GaveUp => note(&f.home, &format!("{name}{later}: {}, the start that was asked for never began", seen.words())),
-        Do::Lost => note(&f.home, &format!("{name}: the microphone went away while listening, cancelled ({how})")),
+        Do::GaveUp => note(&f.home, &format!("{name}{later}: {}, the start that was asked for never began{}", seen.words(), match refused {
+            Some(Refusal::NoModel) => " (Handy has no speech model)",
+            Some(Refusal::NoMicrophone) => " (Handy could not open the microphone)",
+            None => "",
+        })),
+        Do::Forget => note(&f.home, &format!("{name}{later}: Handy is still writing out the words before, start taken back ({how})")),
+        Do::Lost => note(&f.home, &format!("{name}: the microphone went away while listening, ended ({how})")),
         Do::Nothing if order.is_some() => note(&f.home, &format!("{name}: {}, nothing to do{}", seen.words(), if s.asked.is_some() { " yet" } else { "" })),
         Do::Nothing => {}
     }
     drop(_lock);
     if warn {
-        tell(tty, NO_START);
+        tell(tty, match refused {
+            Some(Refusal::NoModel) => NO_MODEL,
+            Some(Refusal::NoMicrophone) => NO_MIC,
+            None => NO_START,
+        });
+    }
+    // Not for a touch of the button.
+    if what == Do::Forget && s.began.is_some_and(|t| now.saturating_sub(t) > 700) {
+        tell(tty, STILL_WRITING);
     }
     if what == Do::Lost {
+        lost(f);
         tell(tty, LOST);
     }
     (s, what, ok)
+}
+
+/// The person has been told that the microphone went away: no second notice
+/// when little or nothing comes of that recording.
+fn lost(f: &Files) {
+    let _ = util::write_atomic(&f.state.with_extension("lost"), now_ms().to_string().as_bytes(), 0o600);
 }
 
 /// How seldom the notice about an unheard microphone comes back.
@@ -782,16 +914,28 @@ fn listen_along(f: &Files, turn: u64, tty: bool) {
         say(&format!("{} Ground Control, Settings, Microphone can fix it.", p.say()));
         return;
     }
-    // A Bluetooth headset is only listened to when it is the one in use:
-    // opening its microphone turns its music into phone-call sound.
-    let mics: Vec<_> = st.mics.iter().filter(|m| m.name == st.default || !(m.name.starts_with("bluez") || m.muted || m.unplugged)).take(4).cloned().collect();
+    let Some(mine) = st.current().cloned() else { return };
     let began = now_ms();
     let state = &f.state;
     let going = move || State::parse(&util::read_opt(state).unwrap_or_default(), now_ms()).turn == turn;
-    let heard = crate::mic::listen_while(&mics, 20, &going);
+    // The one microphone first, and only for as long as it takes to hear
+    // someone: opening them all lit up every webcam at each dictation (5.141).
+    let first = crate::mic::listen_until_heard(&mine, 3, &going);
+    if !matches!(first.0, crate::mic::Heard::Nothing | crate::mic::Heard::Silence | crate::mic::Heard::Faint) {
+        return;
+    }
+    // It hears nothing: does another one? A Bluetooth headset is only
+    // listened to when it is the one in use: opening its microphone turns its
+    // music into phone-call sound.
+    let mut mics = vec![mine];
+    mics.extend(st.mics.iter().filter(|m| m.name != st.default && !(m.name.starts_with("bluez") || m.muted || m.unplugged)).take(3).cloned());
+    let mut heard = if going() { crate::mic::listen_while(&mics, 17, &going) } else { Vec::new() };
     // A quick tap says nothing about the microphone.
     if now_ms() - began < 2500 {
         return;
+    }
+    if heard.is_empty() {
+        heard.push(first);
     }
     if let Some(msg) = crate::mic::unheard(&crate::mic::State { default: st.default, mics }, &heard) {
         say(&msg);
@@ -804,9 +948,7 @@ pub fn run(ev: Event, tty: bool) -> Result<u8> {
         tell(tty, NOT_SET_UP);
         return Ok(1);
     }
-    let home = home();
-    let dir = util::runtime_dir();
-    let f = Files { lock: dir.join("discovery-dictate.lock"), state: dir.join("discovery-dictate.state"), home };
+    let f = Files::new();
     let set = handy_settings(&f.home);
     let (mut s, did, ok) = step(&f, &set, tty, Some(ev), None);
     let turn = s.turn;
@@ -854,27 +996,36 @@ const CRASHED: &str = "Handy stopped while it was listening. It was started agai
 
 /// `discovery dictate guard TURN`: see one order through (5.135).
 pub fn guard_run(turn: u64) -> Result<u8> {
-    let home = home();
-    let dir = util::runtime_dir();
-    let f = Files { lock: dir.join("discovery-dictate.lock"), state: dir.join("discovery-dictate.state"), home };
+    let f = Files::new();
     let set = handy_settings(&f.home);
     let mut w = Watch::default();
     let mut readied = false;
+    // The stop this guard sees through to the words.
+    let mut take: Option<Take> = None;
     loop {
         let lock = Lock::take_wait(&f.lock, 6).ok();
         let now = now_ms();
-        let mut s = State::parse(&util::read_opt(&f.state).unwrap_or_default(), now);
-        // A newer order has its own guard.
+        let mut s = f.state();
+        // A newer order has its own guard; the words before it are still ours.
         if s.turn != turn {
-            return Ok(0);
+            drop(lock);
+            return see_typed(&f, take);
         }
+        look_in_log(&f, &mut s, now);
         let (seen, pid) = look(&set);
         let solaar_there = s.solaar == 0 || Path::new(&format!("/proc/{}", s.solaar)).exists();
         let act = guard(&s, &mut w, seen, now, set.tail_ms, solaar_there);
         let mut said = None;
+        if take.is_none() && s.want == Want::Off {
+            take = s.stopped.filter(|t| *t >= s.since).map(|t| Take::new(&s, t));
+        }
+        let mark = Mark::now(&f.log);
         match act {
             Act::Wait => {}
-            Act::Done => return Ok(0),
+            Act::Done => {
+                drop(lock);
+                return see_typed(&f, take);
+            }
             Act::Missed | Act::TooLong | Act::Again => {
                 let (ok, how) = toggle(pid);
                 // No use cancelling with a Handy that answers nothing.
@@ -893,11 +1044,16 @@ pub fn guard_run(turn: u64) -> Result<u8> {
                 s.asked = None;
                 s.since = now;
                 s.stopped = ok.then(now_ms);
+                s.stop_mark = mark;
                 let _ = util::write_atomic(&f.state, s.render().as_bytes(), 0o600);
             }
             Act::Cancel => {
                 let (_, how) = order_handy(CANCEL, pid);
                 note(&f.home, &format!("guard: still listening after the stop, cancelled ({how})"));
+                // Thrown away on purpose: no words to wait for.
+                take = None;
+                (s.stopped, s.owed) = (None, None);
+                let _ = util::write_atomic(&f.state, s.render().as_bytes(), 0o600);
             }
             Act::Restart => {
                 note(&f.home, "guard: Handy won't let go of the microphone, starting it over");
@@ -908,10 +1064,12 @@ pub fn guard_run(turn: u64) -> Result<u8> {
                 said = Some(RESTARTED);
             }
             Act::Lost => {
-                let (_, how) = order_handy(CANCEL, pid);
-                note(&f.home, &format!("guard: the microphone went away while listening, cancelled ({how})"));
+                let (ok, how) = toggle(pid);
+                note(&f.home, &format!("guard: the microphone went away while listening, ended ({how})"));
                 (s.want, s.on, s.asked, s.since) = (Want::Off, false, None, now);
+                (s.stopped, s.stop_mark) = (ok.then_some(now), mark);
                 let _ = util::write_atomic(&f.state, s.render().as_bytes(), 0o600);
+                lost(&f);
                 said = Some(LOST);
             }
             Act::Crashed => {
@@ -924,7 +1082,7 @@ pub fn guard_run(turn: u64) -> Result<u8> {
         if let Some(m) = said {
             tell(false, m);
         }
-        if matches!(act, Act::Restart | Act::Crashed | Act::Lost) {
+        if matches!(act, Act::Restart | Act::Crashed) {
             return Ok(0);
         }
         // The words are typed by ydotoold: up by the time they are ready.
@@ -936,8 +1094,258 @@ pub fn guard_run(turn: u64) -> Result<u8> {
                 tell(false, m);
             }
         }
-        std::thread::sleep(Duration::from_millis(if s.want == Want::Off { 400 } else { 1000 }));
+        std::thread::sleep(Duration::from_millis(match s.want {
+            Want::Off if s.owed.is_some() => 1500,
+            Want::Off => 400,
+            _ => 1000,
+        }));
     }
+}
+
+/// A recording that was stopped, and is on its way to becoming words.
+#[derive(Debug, Clone)]
+struct Take {
+    stopped: u64,
+    /// How long it ran, in milliseconds.
+    long: u64,
+    mark: Mark,
+    /// Its file is no older than this (seconds since 1970).
+    since: i64,
+}
+
+impl Take {
+    fn new(s: &State, stopped: u64) -> Take {
+        let long = s.began.map(|b| stopped.saturating_sub(b)).unwrap_or(0);
+        Take { stopped, long, mark: s.stop_mark, since: util::now_unix() - (now_ms().saturating_sub(stopped) / 1000) as i64 - 1 }
+    }
+
+    /// Longer than this and Handy isn't going to finish it: a big model on a
+    /// slow computer takes about as long as the speaking did.
+    fn patience_ms(&self) -> u64 {
+        60_000 + 4 * self.long
+    }
+}
+
+const COPIED: &str = "Your words couldn't be typed, so they were copied instead. Put them where you want them with Ctrl + V.";
+const NO_WORDS: &str = "Dictation couldn't turn that into words. It was started over; say that last part again.";
+const HEARD_NONE: &str = "Dictation heard no words in that. If you did speak, Ground Control, Settings, Microphone tests what each microphone hears.";
+const HEARD_SILENCE: &str = "The microphone sent only silence, so nothing was typed. Ground Control, Settings, Microphone shows which one hears you.";
+
+/// Wait for the words of a stopped recording to be typed, and put it right
+/// when they aren't.
+fn see_typed(f: &Files, take: Option<Take>) -> Result<u8> {
+    if let Some(t) = &take {
+        let mut log = Reader::new(&f.log, t.mark);
+        let mut o = Outcome { only_ydotool: std::env::var_os("WAYLAND_DISPLAY").is_some(), hook: data_dir(&f.home).join("hooks/transcription").exists(), ..Outcome::default() };
+        let (mut heard_of, mut looks) = (false, 0u32);
+        let end = loop {
+            let said = log.read();
+            heard_of |= !said.is_empty();
+            let now = now_ms();
+            if let Some(e) = said.into_iter().find_map(|s| o.hear(s, now)).or_else(|| o.quiet(now)) {
+                break Some(e);
+            }
+            let waited = now.saturating_sub(t.stopped);
+            // A log that says nothing at all: it can't be told.
+            if !heard_of && waited > 30_000 {
+                break Some(End::Typed);
+            }
+            looks += 1;
+            if waited > t.patience_ms() || (looks % 5 == 0 && handy_pid().is_none()) {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        finish(f, t, end);
+    }
+    freshen(f);
+    Ok(0)
+}
+
+/// How a dictation ended (None: Handy stuck in it, or gone), and what is done
+/// about it.
+fn finish(f: &Files, t: &Take, end: Option<End>) {
+    let secs = t.long as f64 / 1000.0;
+    // The listening along may just have said what is wrong with the microphone.
+    let told = f.state.with_extension("unheard");
+    let recently = |ms: u64| [&told, &f.state.with_extension("lost")].into_iter().filter_map(|p| util::read_opt(p)?.trim().parse::<u64>().ok()).any(|at| at <= now_ms() && now_ms() - at < ms);
+    match &end {
+        Some(End::Typed) => note(&f.home, &format!("typed {:.1} s of speech, {:.1} s after the stop", secs, (now_ms().saturating_sub(t.stopped)) as f64 / 1000.0)),
+        Some(End::Cancelled) => note(&f.home, "cancelled in Handy"),
+        Some(e @ (End::Silent | End::Empty)) => {
+            // Listening along may be about to say something more exact.
+            std::thread::sleep(Duration::from_millis(1000));
+            note(&f.home, &format!("{} in {secs:.1} s", if *e == End::Silent { "only silence" } else { "no words" }));
+            if t.long >= 3000 && !recently(60_000 + t.long) {
+                let _ = util::write_atomic(&told, now_ms().to_string().as_bytes(), 0o600);
+                tell(false, if *e == End::Silent { HEARD_SILENCE } else { HEARD_NONE });
+            }
+        }
+        Some(End::NotTyped) => {
+            note(&f.home, "the words could not be typed");
+            // Its helper may only have fallen over.
+            let _ = util::run(&["timeout", "5", "systemctl", "--user", "restart", "discovery-ydotoold.service"]);
+            tell(false, if rescue(f, t).is_some() { COPIED } else { NO_WORDS });
+        }
+        Some(End::Failed(_)) | None => {
+            let why = match &end {
+                Some(End::Failed(w)) => w.clone(),
+                _ if handy_pid().is_some() => "Handy got stuck".into(),
+                _ => "Handy went away".into(),
+            };
+            note(&f.home, &format!("not turned into words: {why}"));
+            // First so that the next press works, then the words of this one.
+            start_over(f, end.is_none(), false);
+            let saved = rescue(f, t);
+            if saved == Some(On::Processor) {
+                note(&f.home, "it worked without the graphics card, so Handy leaves that alone from now on");
+                start_over(f, false, true);
+            }
+            tell(false, if saved.is_some() { COPIED } else { NO_WORDS });
+        }
+    }
+}
+
+/// What a recording was turned into words with the second time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum On {
+    AsSet,
+    /// Not the graphics card, which had failed at it.
+    Processor,
+}
+
+/// Turn the recording Handy kept into words after all, and put them on the
+/// clipboard. Not typed: by now something else may be in front.
+fn rescue(f: &Files, t: &Take) -> Option<On> {
+    let wav = newest_recording(&data_dir(&f.home).join("recordings"), t.since)?;
+    let wait = (t.patience_ms() / 1000).to_string();
+    let again = |device: &[&str]| -> Option<String> {
+        let o = util::run(&[&["timeout", &wait, HANDY, "--transcribe-file", util::path_str(&wav), "--json"][..], device].concat()).ok()?;
+        words_in(&o.out).filter(|_| o.code == 0)
+    };
+    let found = again(&[]).map(|w| (w, On::AsSet)).or_else(|| {
+        let list = util::run(&["timeout", "20", HANDY, "--list-devices"]).ok()?.out;
+        let cpu = processor_in(&list)?;
+        again(&["--device-index", &cpu]).map(|w| (w, On::Processor))
+    });
+    let Some((words, on)) = found else {
+        note(&f.home, "the recording could not be turned into words either");
+        return None;
+    };
+    let copied = copy(&words);
+    note(&f.home, if copied { "worked out again from the recording and copied" } else { "worked out again from the recording, but it could not be copied" });
+    copied.then_some(on)
+}
+
+/// Handy keeps each recording as handy-TIME.wav.
+fn newest_recording(dir: &Path, since: i64) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".wav"))
+        .filter_map(|e| Some((e.metadata().ok()?.mtime(), e.path())))
+        // The first one after the stop: a later one belongs to a later press.
+        .filter(|(t, _)| *t >= since)
+        .min()
+        .map(|(_, p)| p)
+}
+
+/// The words in the answer of `handy --transcribe-file FILE --json`.
+fn words_in(out: &str) -> Option<String> {
+    out.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()?["text"].as_str().map(|t| t.trim().to_string())).filter(|t| !t.is_empty())
+}
+
+/// The processor's number in `handy --list-devices`, when there is also a
+/// graphics card that may be to blame.
+fn processor_in(list: &str) -> Option<String> {
+    let rows: Vec<&str> = list.lines().map(str::trim).filter(|l| l.starts_with("index=")).collect();
+    let cpu = rows.iter().find(|l| l.split_whitespace().any(|w| w == "kind=cpu"))?;
+    (rows.len() > 1).then(|| cpu.split_whitespace().next().unwrap_or("").trim_start_matches("index=").to_string())
+}
+
+fn copy(words: &str) -> bool {
+    let Ok(mut c) = Command::new("wl-copy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    let sent = c.stdin.take().is_some_and(|mut i| std::io::Write::write_all(&mut i, words.as_bytes()).is_ok());
+    c.wait().is_ok_and(|s| s.success()) && sent
+}
+
+/// Nothing is being said or written out, so Handy can be started over.
+fn idle(f: &Files, seen: Seen) -> bool {
+    let mut s = f.state();
+    look_in_log(f, &mut s, now_ms());
+    let writing = s.stopped.is_some_and(|t| now_ms().saturating_sub(t) < 60_000) && handylog::busy(&f.log, s.stop_mark) == Some(true);
+    s.want == Want::Off && s.asked.is_none() && !writing && seen != Seen::Up(Mic::On)
+}
+
+/// Start Handy over. Unless it is stuck, not while it is listening again.
+fn start_over(f: &Files, stuck: bool, processor: bool) {
+    let _lock = Lock::take_wait(&f.lock, 6).ok();
+    let (seen, pid) = look(&handy_settings(&f.home));
+    if !stuck && !idle(f, seen) {
+        return;
+    }
+    if let Some(p) = pid {
+        end(p);
+    }
+    if processor {
+        if let Err(e) = crate::handy::tune(&f.home, true) {
+            note(&f.home, &format!("Handy's settings could not be changed: {e}"));
+        }
+    }
+    let (_, how) = launch(false);
+    note(&f.home, &format!("Handy started over ({how})"));
+}
+
+/// Is this Handy an older one than the one now in place? Its files were
+/// taken away under it, and it writes nothing out until it is started again.
+fn outdated(pid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: String| std::fs::metadata(p).map(|m| (m.dev(), m.ino())).ok();
+    matches!((id(format!("/proc/{pid}/exe")), id(format!("{}/app/usr/bin/handy", crate::handy::DIR))), (Some(a), Some(b)) if a != b)
+}
+
+/// Start a Handy over that is outdated, or still runs with the old paste
+/// time, if nobody is using it. True when there is nothing (more) to do.
+fn freshen(f: &Files) -> bool {
+    let Some(pid) = handy_pid() else { return true };
+    let old = outdated(pid);
+    if !old && !crate::handy::pastes_too_fast(&f.home) {
+        return true;
+    }
+    let set = handy_settings(&f.home);
+    let _lock = Lock::take_wait(&f.lock, 6).ok();
+    if !idle(f, look(&set).0) {
+        return false;
+    }
+    end(pid);
+    let (ok, how) = launch(false);
+    note(&f.home, &format!("{}, so Handy was started over ({how})", if old { "it was updated" } else { "its settings are brought up to date" }));
+    ok
+}
+
+/// `discovery dictate refresh`: run at sign-in, and when an update put a
+/// newer Handy in place (discovery-dictation.service and .path).
+pub fn refresh() -> Result<u8> {
+    if !Path::new(HANDY).exists() {
+        return Ok(0);
+    }
+    let f = Files::new();
+    // At sign-in Handy may still be on its way up.
+    for _ in 0..60 {
+        if handy_pid().is_some() || !crate::handy::pastes_too_fast(&f.home) {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    // In the middle of a dictation it waits for its end.
+    for _ in 0..360 {
+        if freshen(&f) {
+            return Ok(0);
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    Ok(1)
 }
 
 /// Why the words would be heard and never typed: Handy pastes them with
@@ -982,7 +1390,8 @@ fn end(pid: u32) {
 /// `discovery dictate status`: what dictation is doing, and what it did
 /// last, for finding out why it doesn't behave.
 pub fn status() -> String {
-    let home = home();
+    let f = Files::new();
+    let home = f.home.clone();
     if !Path::new(HANDY).exists() {
         return format!("{NOT_SET_UP}\n");
     }
@@ -997,6 +1406,9 @@ pub fn status() -> String {
         (Seen::Gone, _) => out.push_str("Handy isn't running. The next start of dictation starts it, which takes a few seconds.\n"),
         (Seen::Up(m), pid) => {
             out.push_str(&format!("Handy is running (process {}).\n", pid.unwrap_or(0)));
+            if pid.is_some_and(outdated) {
+                out.push_str("It was updated since it started and types nothing until it is started over: discovery dictate refresh\n");
+            }
             out.push_str(match m {
                 Mic::On => "It is listening now.\n",
                 Mic::Off => "It isn't listening now.\n",
@@ -1018,6 +1430,14 @@ pub fn status() -> String {
         out.push_str("\nLately:\n");
         for l in &lines[lines.len().saturating_sub(12)..] {
             out.push_str(&format!("  {l}\n"));
+        }
+    }
+    let log = util::read_opt(&f.log).unwrap_or_default();
+    let bad: Vec<&str> = log.lines().filter(|l| l.contains("[handy_app_lib") && (l.contains("[ERROR]") || l.contains("[WARN]"))).collect();
+    if !bad.is_empty() {
+        out.push_str("\nWhat Handy itself complained about:\n");
+        for l in &bad[bad.len().saturating_sub(6)..] {
+            out.push_str(&format!("  {}\n", l.chars().take(300).collect::<String>()));
         }
     }
     out
@@ -1055,7 +1475,14 @@ mod tests {
         /// What ended up recorded: (from, to).
         takes: Vec<(u64, u64)>,
         since: u64,
+        /// Writing out takes this much longer than usual.
+        slow_ms: u64,
+        /// Its log can be read.
+        logs: bool,
     }
+
+    /// Handy writes for this long after a stop.
+    const WRITES_MS: u64 = 1500;
 
     impl Handy {
         fn up() -> Handy {
@@ -1083,7 +1510,7 @@ mod tests {
             } else if self.recording {
                 self.recording = false;
                 self.takes.push((self.since, now));
-                self.busy_until = Some(now + 1500);
+                self.busy_until = Some(now + WRITES_MS + self.slow_ms);
             } else {
                 self.begin(now);
             }
@@ -1136,13 +1563,15 @@ mod tests {
         let mut now = 0;
         while now <= until {
             let act = |h: &mut Handy, d: Do, now: u64| match d {
-                Do::Toggle => h.toggle(now),
+                Do::Toggle | Do::Forget | Do::Lost => h.toggle(now),
                 Do::Launch => h.launching_until = Some(now + 2500),
                 _ => {}
             };
             while next.peek().is_some_and(|(t, _)| *t <= now) {
                 let (_, ev) = *next.next().unwrap();
                 let seen = settled(h.seen(now), &s, now, 0);
+                s.busy = h.logs.then_some(h.busy_until.is_some());
+                s.hold_the_clock(now);
                 let d = decide(&mut s, ev, seen, now);
                 act(h, d, now);
                 did.push(d);
@@ -1158,6 +1587,8 @@ mod tests {
                     continue;
                 }
                 let seen = settled(h.seen(now), &s, now, 0);
+                s.busy = h.logs.then_some(h.busy_until.is_some());
+                s.hold_the_clock(now);
                 let d = tick(&mut s, turn, ev, seen, now);
                 act(h, d, now);
                 if d != Do::Nothing {
@@ -1288,6 +1719,65 @@ mod tests {
     }
 
     #[test]
+    fn words_that_take_long_to_write_out_never_leave_the_microphone_on() {
+        // Forty seconds of writing: longer than any start is waited for.
+        let slow = |logs| Handy { slow_ms: 40_000, logs, ..Handy::up() };
+        let orders = [(1000, Press), (3000, Release), (4000, Press), (6000, Release)];
+        let mut h = slow(true);
+        let (s, did) = play(&mut h, &orders, 60_000);
+        assert_eq!(did, vec![Do::Toggle, Do::Toggle, Do::Toggle, Do::Forget]);
+        assert!(!h.recording && !h.held && h.takes.len() == 1 && s.asked.is_none());
+        // Still held when it has finished: it listens then.
+        let mut h = slow(true);
+        let (s, did) = play(&mut h, &[(1000, Press), (3000, Release), (4000, Press), (50_000, Release)], 100_000);
+        assert_eq!(did, vec![Do::Toggle; 4]);
+        assert_eq!((h.takes.len(), h.takes[1]), (2, (44_500, 50_000)));
+        assert!(!s.on);
+        // Without a log to go by, the start is given up on, comes after all,
+        // and is what the guard is still there for.
+        let mut h = slow(false);
+        let (mut s, did) = play(&mut h, &orders, 60_000);
+        assert_eq!(did.last(), Some(&Do::GaveUp));
+        assert!(h.recording && s.owed.is_some());
+        let acts = watch(&mut s, 30_000, 60_000, |t, a| if t < 44_500 || a.contains(&Act::Cancel) { UP_OFF } else { UP_ON }, |_| true);
+        assert_eq!(acts.iter().map(|a| a.1).collect::<Vec<_>>(), [Act::Cancel, Act::Done]);
+        // Super + H twice while it writes: the second takes back the first.
+        let mut h = slow(true);
+        let (s, did) = play(&mut h, &[(1000, Tap), (3000, Tap), (4000, Tap), (6000, Tap)], 60_000);
+        assert_eq!(did.last(), Some(&Do::Forget));
+        assert!(!h.recording && s.want == Want::Off);
+    }
+
+    #[test]
+    fn a_start_that_handy_turns_down_is_told_at_once() {
+        let mut s = pressed(1000);
+        s.refused = Some(Refusal::NoModel);
+        assert_eq!(tick(&mut s, 1, Press, UP_OFF, 1150), Do::GaveUp);
+        assert!(s.owed.is_none() && !s.on);
+        s.refused = None;
+        assert_eq!(decide(&mut s, Release, UP_OFF, 3000), Do::Nothing);
+    }
+
+    #[test]
+    fn the_right_recording_is_worked_out_again() {
+        let d = std::env::temp_dir().join(format!("dictate-wav-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for (n, t) in [("handy-100.wav", 100), ("handy-200.wav", 200), ("handy-300.wav", 300), ("notes.txt", 200)] {
+            let f = std::fs::File::create(d.join(n)).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(t)).unwrap();
+        }
+        assert_eq!(newest_recording(&d, 199), Some(d.join("handy-200.wav")));
+        assert_eq!(newest_recording(&d, 301), None);
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(words_in("some chatter\n{\"text\":\" Hello there. \",\"rtf\":3.2}\n").as_deref(), Some("Hello there."));
+        assert_eq!(words_in("{\"text\":\"\"}"), None);
+        let list = "transcribe-cpp compute devices:\n  index=0 kind=gpu name=Radeon vram=16GB\n  index=1 kind=cpu name=Ryzen kind vram=96GB\n";
+        assert_eq!(processor_in(list).as_deref(), Some("1"));
+        assert_eq!(processor_in("  index=0 kind=cpu name=Ryzen vram=9MB\n"), None, "nothing else to blame");
+    }
+
+    #[test]
     fn a_press_right_after_a_release_is_not_fooled_by_the_closing_stream() {
         // The stream of the recording just ended is still seen at 3100.
         let mut s = State::default();
@@ -1366,7 +1856,7 @@ mod tests {
 
     #[test]
     fn the_state_survives_being_written_and_forgets_another_start_of_the_computer() {
-        let s = State { turn: 7, asked: Some(5000), cold: true, stopped: Some(4000), on: true, warned: None, want: Want::Held, since: 3000, solaar: 9, born: 77 };
+        let s = State { turn: 7, asked: Some(5000), cold: true, stopped: Some(4000), on: true, warned: None, want: Want::Held, since: 3000, solaar: 9, born: 77, began: Some(3500), owed: Some(3600), start_mark: Mark { file: 5, at: 60 }, stop_mark: Mark { file: 4, at: 70 }, ..State::default() };
         assert_eq!(State::parse(&s.render(), 6000), s);
         assert_eq!(State::parse(&s.render(), 100), State { turn: 7, ..State::default() }, "times ahead of now are from before");
         assert_eq!(State::parse("", 100), State::default());
@@ -1437,7 +1927,7 @@ mod tests {
                 Act::Missed | Act::TooLong | Act::Again => {
                     (s.want, s.on, s.asked, s.since, s.stopped) = (Want::Off, false, None, now, Some(now));
                 }
-                Act::Cancel => {}
+                Act::Cancel => s.owed = None,
                 _ => break,
             }
         }

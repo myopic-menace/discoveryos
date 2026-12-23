@@ -1,0 +1,11 @@
+[Unit]
+Description=DiscoveryOS: start Dictation over when it was updated
+# The daily app updates write this file once a newer Handy is in place. One
+# that runs from the files before listens and types nothing (5.141).
+
+[Path]
+PathChanged=/var/lib/discovery-handy/updated
+Unit=discovery-dictation.service
+
+[Install]
+WantedBy=default.target

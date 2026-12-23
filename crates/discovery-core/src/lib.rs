@@ -21,6 +21,7 @@ pub mod etcmerge;
 pub mod health;
 pub mod homesnap;
 pub mod handy;
+pub mod handylog;
 pub mod hwreport;
 pub mod icons;
 pub mod keyboard;
