@@ -14,6 +14,8 @@ pv
 systemd-ukify
 btrfs-progs
 dosfstools
+# ntfsresize (installing next to Windows) and ntfsfix; Arch took them out of ntfs-3g
+ntfsprogs
 e2fsprogs
 cryptsetup
 gptfdisk

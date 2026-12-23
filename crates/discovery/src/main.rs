@@ -4812,6 +4812,10 @@ fn fix_drive_open() -> Result<u8> {
             println!("Checking the drive \"{name}\"");
             match kind.as_str() {
                 "ntfs3" | "ntfs" => {
+                    // Arch moved it out of ntfs-3g into a package of its own.
+                    if !util::have("ntfsfix") {
+                        let _ = discovery_core::pkg::run(&["pacman", "-S", "--needed", "--noconfirm", "ntfsprogs"]);
+                    }
                     let _ = util::run(&["ntfsfix", "-d", &dev]);
                 }
                 "ext4" => {

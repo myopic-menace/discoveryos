@@ -537,6 +537,8 @@ def s_secure_boot(r):
 
 
 WINDOWS = r"""set -e
+# ISOs up to 5.142 lack Arch's split-off package with the NTFS tools.
+command -v ntfsresize >/dev/null || pacman -Sy --noconfirm ntfsprogs
 sgdisk -a 2048 -n 1:1M:+100M -t 1:ef00 -c 1:"EFI system partition" -n 2:0:+16M -t 2:0c01 \
        -n 3:0:+70G -t 3:0700 -c 3:"Basic data partition" -n 4:0:+900M -t 4:2700 /dev/nvme0n1
 udevadm settle; sleep 1
