@@ -713,7 +713,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             let days = args.get("days").and_then(|v| v.as_u64()).unwrap_or(30) as u32;
             match crate::localai_today::search_mail(&acc, &a("words"), days) {
                 Ok(m) => {
-                    let list: Vec<Value> = m.iter().map(|x| json!({ "from": x.from, "subject": x.subject, "date": x.date, "text": crate::library::clip(&x.text, 1500).0 })).collect();
+                    let list: Vec<Value> = m.iter().map(|x| json!({ "from": x.from, "to": x.to, "subject": x.subject, "date": x.date, "text": crate::library::clip(&x.text, 1500).0 })).collect();
                     Outcome { result: json!({ "mail": list }), words: if a("words").is_empty() { "Looked at your newest mail".into() } else { format!("Searched your mail for \u{201c}{}\u{201d}", a("words")) }, file: None }
                 }
                 Err(e) => err(&e, "Couldn't read your mail"),

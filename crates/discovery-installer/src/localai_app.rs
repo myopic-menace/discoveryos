@@ -6426,6 +6426,37 @@ mod tests {
     }
 
     #[test]
+    fn the_model_gets_ready_while_the_question_is_typed() {
+        let mut a = app("ready");
+        let m = |id: &str, gb: u64| Model { id: id.into(), name: id.into(), bytes: gb << 30, tools: true, ..Default::default() };
+        a.models = vec![m("big", 12), m("small", 3)];
+        a.chat.model = "small".into();
+        a.get_ready("How do I ", false);
+        let (key, _, stop) = a.ready.clone().expect("reading ahead");
+        // More words that change nothing: the same reading goes on.
+        a.get_ready("How do I fold a ", false);
+        assert!(a.ready.as_ref().unwrap().0 == key && !stop.load(Ordering::Relaxed));
+        // Words that call for other tools start it again, and end the first.
+        a.get_ready("How do I fold a hat, and what's the weather ", false);
+        assert!(a.ready.as_ref().unwrap().0 != key && stop.load(Ordering::Relaxed));
+        // Never while an answer is on its way, nor for research.
+        a.ready = None;
+        a.chat.research = true;
+        a.get_ready("How do I ", false);
+        a.chat.research = false;
+        a.busy = Some(Arc::new(AtomicBool::new(false)));
+        a.get_ready("How do I ", false);
+        assert!(a.ready.is_none());
+        // Auto waits until the words tell a quick question from a hard one.
+        a.busy = None;
+        a.chat.model = "auto".into();
+        a.get_ready("Can you ", false);
+        assert!(a.ready.is_none());
+        a.get_ready("Can you explain ", false);
+        assert!(a.ready.as_ref().unwrap().0.contains("|big|"));
+    }
+
+    #[test]
     fn streamed_answer_lands_in_the_chat_and_is_saved() {
         let mut a = app("stream");
         a.chat.msgs.push(Turn { user: true, text: "Hi there".into(), ..Default::default() });

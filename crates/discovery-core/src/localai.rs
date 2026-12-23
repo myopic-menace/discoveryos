@@ -1817,15 +1817,19 @@ fn wanted_tools(chat: &Chat) -> Vec<&'static str> {
 }
 
 /// The text a user turn carries, with dropped text files added in.
-fn user_text(m: &Msg, home: &Path, chat_id: &str, cache: &ExtractionCache, stop: &AtomicBool) -> String {
+fn user_text(m: &Msg, home: &Path, chat_id: &str, room: usize, cache: &ExtractionCache, stop: &AtomicBool) -> String {
     let mut t = m.text.clone();
     if m.at > 0 && about_time(&m.text) {
         t.push_str(&format!("\n\n(Asked at {}.)", util::fmt_time(m.at, "%H:%M on %A %-d %B %Y", true)));
     }
+    // As much of the files as the model can keep in mind with room left for
+    // the instructions and the answer (about four letters to a token).
+    let files = m.attachments.iter().filter(|a| !a.image).count();
+    let most = (room * 2 / files.max(1)).clamp(2_000, 60_000);
     for a in m.attachments.iter().filter(|a| !a.image) {
         match cache.managed(home, &attachments_dir(home, chat_id), Path::new(&a.path), stop) {
             Ok(x) => {
-                let (x, cut) = crate::library::clip(&x, 60_000);
+                let (x, cut) = crate::library::clip(&x, most);
                 t.push_str(&format!("\n\n--- {} ---\n{}{}", a.name, x, if cut { "\n(cut short)" } else { "" }));
             }
             Err(ExtractError::MissingConverter) if is_office(Path::new(&a.path)) => t.push_str(&format!("\n\n(Attached {}, an office document. It can't be read because there is no office app on this computer. Tell the person that adding LibreOffice in Ground Control \u{203a} Change your apps lets you read such files.)", a.name)),
@@ -1834,6 +1838,9 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, cache: &ExtractionCache, stop:
     }
     t
 }
+
+/// About what a picture takes of a model's memory (see `to_look_at`).
+const PICTURE_TOKENS: usize = 1500;
 
 // Owned by one open conversation. The window drops its reference on navigation.
 #[derive(Default)]
@@ -1860,8 +1867,7 @@ impl ImageCache {
         let mut bytes = Vec::new();
         doc_copy(file, &mut bytes, DOC_INPUT_LIMIT, stop)?;
         if FileStamp::at(path)? != stamp { return Err(ExtractError::Changed); }
-        let data = base64(&bytes);
-        drop(bytes);
+        let data = base64(&crate::localai_pictures::to_look_at(bytes));
         if data.len() <= LIMIT {
             let mut entries = self.0.lock().unwrap();
             let mut used: usize = entries.iter().map(|e| e.2.len()).sum();
@@ -1879,7 +1885,11 @@ fn images_of(m: &Msg, cache: &ImageCache, stop: &AtomicBool, historical: bool) -
     for a in m.attachments.iter().filter(|a| a.image) {
         let path = Path::new(&a.path);
         match cache.encoded(path, stop) {
-            Ok(data) => images.push((data, media_type(path))),
+            Ok(data) => {
+                // By what it is, not its name: it may have been made smaller.
+                let kind = if data.starts_with("/9j/") { "image/jpeg" } else if data.starts_with("iVBOR") { "image/png" } else { media_type(path) };
+                images.push((data, kind))
+            }
             Err(_) if historical && !stop.load(Ordering::Relaxed) => continue,
             Err(e) => return Err(format!("Couldn't include {} ({}).", a.name, e.words())),
         }
@@ -2023,8 +2033,8 @@ fn make_room_cached(req: &Request, system: &str, tools: usize, cache: &Extractio
     let mut from = c.summary_upto.min(c.msgs.len());
     let mut summary = if from > 0 { c.summary.clone() } else { String::new() };
     let budget = room_for(&req.model) * 6 / 10;
-    let text = |m: &Msg| user_text(m, &req.home, &c.id, cache, stop);
-    let size = |from: usize, summary: &str| tokens_of(system) + tools + tokens_of(summary) + c.msgs[from..].iter().map(|m| tokens_of(&text(m)) + 300 * m.attachments.iter().filter(|a| a.image).count()).sum::<usize>();
+    let text = |m: &Msg| user_text(m, &req.home, &c.id, room_for(&req.model), cache, stop);
+    let size = |from: usize, summary: &str| tokens_of(system) + tools + tokens_of(summary) + c.msgs[from..].iter().map(|m| tokens_of(&text(m)) + PICTURE_TOKENS * m.attachments.iter().filter(|a| a.image).count()).sum::<usize>();
     if size(from, &summary) <= budget || c.msgs.len() < 4 {
         return (summary, from);
     }
@@ -2073,6 +2083,13 @@ fn claude_api() -> String {
     if cfg!(debug_assertions) { std::env::var("DISCOVERY_TEST_CLAUDE_API").unwrap_or_else(|_| crate::claude::API.to_string()) } else { crate::claude::API.to_string() }
 }
 
+/// What Claude read, as if none of it was read before: what it writes down to
+/// find again costs a quarter more, and what it finds again at most a tenth.
+fn claude_read(usage: &Value) -> u64 {
+    let n = |k: &str| usage[k].as_u64().unwrap_or(0);
+    n("input_tokens") + n("cache_creation_input_tokens") * 5 / 4 + n("cache_read_input_tokens").div_ceil(10)
+}
+
 /// What an answer from Claude cost goes on this month's count.
 fn count_claude(req: &Request, used_in: u64, used_out: u64) {
     if used_in + used_out > 0 {
@@ -2114,7 +2131,7 @@ fn quick_answer(req: &Request, ask: &str, stop: &AtomicBool) -> std::result::Res
         stream_lines(&claude_api(), &headers, &body, stop, &mut |l| {
             if let Some(v) = l.strip_prefix("data: ").and_then(|d| serde_json::from_str::<Value>(d).ok()) {
                 out.push_str(v["delta"]["text"].as_str().unwrap_or(""));
-                used_in += v["message"]["usage"]["input_tokens"].as_u64().unwrap_or(0);
+                used_in += claude_read(&v["message"]["usage"]);
                 used_out = used_out.max(v["usage"]["output_tokens"].as_u64().unwrap_or(0));
             }
         })?;
@@ -2233,7 +2250,7 @@ fn ollama_history(req: &Request, ctx: &Ctx, from: usize, upto: usize, stop: &Ato
     let newest_made = req.chat.msgs.iter().rposition(|x| !x.user && x.files.iter().any(|f| can_change(Path::new(f))));
     for (i, x) in req.chat.msgs.iter().enumerate().take(upto).skip(from) {
         if x.user {
-            let mut text = user_text(x, &req.home, &req.chat.id, ctx.cache, stop);
+            let mut text = user_text(x, &req.home, &req.chat.id, room_for(&req.model), ctx.cache, stop);
             if !m.vision {
                 for a in x.attachments.iter().filter(|a| a.image) {
                     text.push_str(&format!("\n\n(A picture, {}, was attached here; this model can't see pictures.)", a.name));
@@ -2666,6 +2683,20 @@ fn ollama_words(e: &str, m: &Model) -> String {
 fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wanted: &mut Vec<&'static str>, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) -> std::result::Result<(), String> {
     let Some(key) = crate::claude::key(&req.home) else { return Err("There's no Claude key. Add one in Ground Control \u{203a} AI helpers.".into()) };
     let mut msgs: Vec<Value> = Vec::new();
+    // Every tool from the start: Claude turns an answer away when the tools
+    // change halfway through it, and what it read before costs little (5.141).
+    for (k, _, _) in tools::GROUPS {
+        if !wanted.contains(&k) {
+            wanted.push(k);
+        }
+    }
+    let mut defs = tool_defs_claude(&tools::available(ctx, library_ready, wanted));
+    // Kept by Claude for a few minutes, so the next question starts sooner.
+    let keep = json!({ "type": "ephemeral" });
+    if let Some(last) = defs.as_array_mut().and_then(|t| t.last_mut()) {
+        last["cache_control"] = keep.clone();
+    }
+    let rules = json!([{ "type": "text", "text": system, "cache_control": keep }]);
     let (summary, from) = make_room_cached(req, system, tools_size(ctx, library_ready, wanted), ctx.cache, stop, emit);
     if stop.load(Ordering::Relaxed) { return Ok(()); }
     ctx.cache.validate(&req.home, stop)?;
@@ -2682,7 +2713,7 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 image["source"]["data"] = Value::String(data);
                 content.push(image);
             }
-            content.push(json!({ "type": "text", "text": user_text(x, &req.home, &req.chat.id, ctx.cache, stop).if_blank("(see attachment)") }));
+            content.push(json!({ "type": "text", "text": user_text(x, &req.home, &req.chat.id, room_for(&req.model), ctx.cache, stop).if_blank("(see attachment)") }));
             let mut user = json!({ "role": "user" });
             user["content"] = Value::Array(content);
             msgs.push(user);
@@ -2703,10 +2734,9 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     for _round in 0..MAX_ROUNDS {
         if stop.load(Ordering::Relaxed) { result = Ok(()); break; }
         if let Err(e) = ctx.cache.validate(&req.home, stop) { result = Err(e.into()); break; }
-        let tl = tools::available(ctx, library_ready, wanted);
         let body = json!({
-            "model": req.model.id, "max_tokens": 16000, "system": system, "messages": msgs, "stream": true,
-            "thinking": { "type": "adaptive" }, "output_config": { "effort": effort }, "tools": tool_defs_claude(&tl)
+            "model": req.model.id, "max_tokens": 16000, "system": rules, "messages": msgs, "stream": true, "cache_control": keep,
+            "thinking": { "type": "adaptive", "display": "summarized" }, "output_config": { "effort": effort }, "tools": defs
         });
         // The answer's blocks, rebuilt from the stream (thinking must go back as it came).
         let mut blocks: Vec<Value> = Vec::new();
@@ -2722,7 +2752,7 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             };
             let v: Value = serde_json::from_str(data).unwrap_or(Value::Null);
             match v["type"].as_str().unwrap_or("") {
-                "message_start" => used_in += v["message"]["usage"]["input_tokens"].as_u64().unwrap_or(0),
+                "message_start" => used_in += claude_read(&v["message"]["usage"]),
                 "content_block_start" => {
                     blocks.push(v["content_block"].clone());
                     partial_json.push(String::new());
@@ -2823,7 +2853,7 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     let newest_made = req.chat.msgs.iter().rposition(|x| !x.user && x.files.iter().any(|f| can_change(Path::new(f))));
     for (i, x) in req.chat.msgs.iter().enumerate().skip(from) {
         if x.user {
-            let words = user_text(x, &req.home, &req.chat.id, ctx.cache, stop).if_blank("(see attachment)");
+            let words = user_text(x, &req.home, &req.chat.id, room_for(&req.model), ctx.cache, stop).if_blank("(see attachment)");
             let pics = images_of(x, &ctx.cache.images, stop, i + 1 < req.chat.msgs.len())?;
             if pics.is_empty() {
                 msgs.push(json!({ "role": "user", "content": words }));
@@ -2853,6 +2883,10 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         let mut text = String::new();
         // Tool calls come in pieces, by their place in the list.
         let mut calls: Vec<(String, String, String)> = Vec::new();
+        // What some services want handed back with the tools' results, or they
+        // turn the next round away: Gemini its own notes on each call,
+        // DeepSeek and Kimi the thinking (5.141).
+        let (mut notes, mut thinking) = (Vec::<Value>::new(), String::new());
         let (mut finish, mut err, mut other) = (String::new(), None::<String>, String::new());
         let (mut round_in, mut round_out) = (0u64, 0u64);
         let sent = stream_lines(&url, &headers, &body, stop, &mut |line| {
@@ -2878,6 +2912,7 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             if let Some(t) = d["reasoning_content"].as_str().or_else(|| d["reasoning"].as_str()).filter(|t| !t.is_empty()) {
                 emit(Event::Thinking(t.to_string()));
             }
+            thinking.push_str(d["reasoning_content"].as_str().unwrap_or(""));
             if let Some(t) = d["content"].as_str().filter(|t| !t.is_empty()) {
                 text.push_str(t);
                 emit(Event::Text(t.to_string()));
@@ -2886,6 +2921,10 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 let i = tc["index"].as_u64().unwrap_or(calls.len() as u64) as usize;
                 while calls.len() <= i {
                     calls.push(Default::default());
+                    notes.push(Value::Null);
+                }
+                if tc["extra_content"].is_object() {
+                    notes[i] = tc["extra_content"].clone();
                 }
                 let slot = &mut calls[i];
                 if let Some(id) = tc["id"].as_str() {
@@ -2922,6 +2961,8 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         if finish == "length" {
             emit(Event::CutShort);
         }
+        let mut named = calls.iter().map(|c| !c.1.is_empty());
+        notes.retain(|_| named.next().unwrap_or(false));
         calls.retain(|c| !c.1.is_empty());
         if calls.is_empty() || stop.load(Ordering::Relaxed) {
             result = Ok(());
@@ -2932,8 +2973,18 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             result = Err(SAME_TOOL.into());
             break;
         }
-        let tool_calls: Vec<Value> = parsed.iter().map(|(id, n, a)| json!({ "id": id, "type": "function", "function": { "name": n, "arguments": a.to_string() } })).collect();
-        msgs.push(json!({ "role": "assistant", "content": if text.is_empty() { Value::Null } else { json!(text) }, "tool_calls": tool_calls }));
+        let tool_calls: Vec<Value> = parsed.iter().zip(&notes).map(|((id, n, a), note)| {
+            let mut c = json!({ "id": id, "type": "function", "function": { "name": n, "arguments": a.to_string() } });
+            if !note.is_null() {
+                c["extra_content"] = note.clone();
+            }
+            c
+        }).collect();
+        let mut said = json!({ "role": "assistant", "content": if text.is_empty() { Value::Null } else { json!(text) }, "tool_calls": tool_calls });
+        if !thinking.is_empty() && ["deepseek", "kimi", "moonshot"].iter().any(|w| format!("{url} {model}").to_lowercase().contains(w)) {
+            said["reasoning_content"] = json!(thinking);
+        }
+        msgs.push(said);
         for (id, n, a) in &parsed {
             let mut r = run_tool(ctx, n, a, wanted, emit);
             take_look(&mut r);
@@ -3336,7 +3387,7 @@ mod tests {
         assert!(!s.contains(&util::fmt_time(util::now_unix(), "%H:%M", true)), "a clock in the instructions makes the model read everything again each minute");
         // The time goes with a question it matters to, as it was when asked.
         let (cache, stop) = (ExtractionCache::default(), AtomicBool::new(false));
-        let say = |m: &Msg| user_text(m, &h, "c", &cache, &stop);
+        let say = |m: &Msg| user_text(m, &h, "c", 16_384, &cache, &stop);
         let t = Msg { at: 1_766_500_000, ..Msg::ask("How long until 5 pm?") };
         assert!(say(&t).contains("(Asked at ") && say(&t) == say(&t));
         assert_eq!(say(&Msg::ask("What is the capital of Peru?")), "What is the capital of Peru?");
@@ -3572,13 +3623,13 @@ mod tests {
         c.msgs.push(Msg { user: true, attachments: vec![Attachment { name: "private.txt".into(), path: p.display().to_string(), image: false }], ..Default::default() });
         let cache = ExtractionCache::default();
         let stop = AtomicBool::new(false);
-        assert!(user_text(&c.msgs[0], &h, &c.id, &cache, &stop).contains("a private document"));
+        assert!(user_text(&c.msgs[0], &h, &c.id, 16_384, &cache, &stop).contains("a private document"));
         save_chat(&h, &c).unwrap();
         assert!(load_chat(&h, &c.id).is_none());
         drop(cache);
         fs::remove_file(&p).unwrap();
         let fresh = ExtractionCache::default();
-        assert!(!user_text(&c.msgs[0], &h, &c.id, &fresh, &stop).contains("a private document"));
+        assert!(!user_text(&c.msgs[0], &h, &c.id, 16_384, &fresh, &stop).contains("a private document"));
         let _ = fs::remove_dir_all(&h);
     }
 
@@ -3607,7 +3658,7 @@ mod tests {
         let (_, from) = make_room_cached(&req, "", 0, &cache, &stop, &mut |_| panic!("unexpected summary"));
         assert_eq!(from, 0);
         for msg in &req.chat.msgs {
-            assert!(user_text(msg, &h, &req.chat.id, &cache, &stop).contains("PDF fixture"));
+            assert!(user_text(msg, &h, &req.chat.id, 180_000, &cache, &stop).contains("PDF fixture"));
         }
         assert_eq!(&*cache.managed(&h, &dir, &path, &stop).unwrap(), "PDF fixture");
         assert_eq!(cache.state.borrow().extractions, 1);
@@ -3869,7 +3920,7 @@ mod tests {
                 seen.push((head, String::from_utf8(b).unwrap()));
                 let out = if n == 0 {
                     concat!(
-                        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"calculate\",\"arguments\":\"\"}}]}}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"extra_content\":{\"google\":{\"thought_signature\":\"note-1\"}},\"function\":{\"name\":\"calculate\",\"arguments\":\"\"}}]}}]}\n\n",
                         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"expression\\\":\"}}]}}]}\n\n",
                         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"6*7\\\"}\"}}]}}]}\n\n",
                         "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
@@ -3921,7 +3972,92 @@ mod tests {
         assert_eq!(second["model"], "big-1");
         assert!(msgs.iter().any(|m| m["role"] == "tool" && m["tool_call_id"] == "call_a" && m["content"].as_str().unwrap().contains("42")));
         assert!(msgs.iter().any(|m| m["tool_calls"][0]["function"]["name"] == "calculate"));
+        assert!(msgs.iter().any(|m| m["tool_calls"][0]["extra_content"]["google"]["thought_signature"] == "note-1"));
         assert_eq!(crate::localai_online::usage(&h).used["test"], (1900, 25));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    /// A stand-in Claude: the tools and instructions stay the same between
+    /// rounds, thinking goes back as it came, and what was read before is
+    /// asked for and counted at its own price.
+    #[test]
+    fn claude_keeps_what_it_read_between_rounds() {
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            let mut seen: Vec<Value> = Vec::new();
+            for n in 0..2 {
+                let (mut s, _) = l.accept().unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut len = 0;
+                loop {
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut b = vec![0; len];
+                std::io::Read::read_exact(&mut r, &mut b).unwrap();
+                seen.push(serde_json::from_slice(&b).unwrap());
+                let events = if n == 0 {
+                    vec![
+                        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 100, "cache_creation_input_tokens": 4000, "cache_read_input_tokens": 0 } } }),
+                        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "thinking", "thinking": "", "signature": "" } }),
+                        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": "Six sevens." } }),
+                        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "signature_delta", "signature": "sig-1" } }),
+                        json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "t1", "name": "calculate", "input": {} } }),
+                        json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": "{\"expression\":\"6*7\"}" } }),
+                        json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 20 } }),
+                    ]
+                } else {
+                    vec![
+                        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 0, "cache_creation_input_tokens": 200, "cache_read_input_tokens": 4100 } } }),
+                        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+                        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "It's 42." } }),
+                        json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 5 } }),
+                    ]
+                };
+                let out: String = events.iter().map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap())).collect();
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
+            }
+            seen
+        });
+        let h = std::env::temp_dir().join(format!("discovery-claude-run-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(h.join(".config/discovery")).unwrap();
+        fs::write(h.join(".config/discovery/claude.key"), "sk-ant-test-1234567890abcdef").unwrap();
+        std::env::set_var("DISCOVERY_TEST_CLAUDE_API", format!("http://127.0.0.1:{port}/v1/messages"));
+        let model = Model { id: "claude-sonnet-5-5".into(), name: "Claude".into(), online: true, tools: true, ..Default::default() };
+        let chat = Chat { id: "t".into(), msgs: vec![Msg { user: true, text: "What is six times seven?".into(), ..Default::default() }], ..Default::default() };
+        let req = Request { home: h.clone(), chat, model, carry_on: false };
+        let (mut words, mut thought, mut done) = (String::new(), String::new(), None);
+        run_with_images(&req, &Arc::new(AtomicBool::new(false)), Arc::new(ImageCache::default()), &mut |e| match e {
+            Event::Text(t) => words.push_str(&t),
+            Event::Thinking(t) => thought.push_str(&t),
+            Event::Done(d) => done = Some(d),
+            _ => {}
+        });
+        std::env::remove_var("DISCOVERY_TEST_CLAUDE_API");
+        assert_eq!(done, Some(None), "{words}");
+        assert!(words.ends_with("It's 42.") && thought == "Six sevens.", "{words} {thought}");
+        let seen = srv.join().unwrap();
+        for k in ["system", "tools", "thinking", "output_config"] {
+            assert_eq!(seen[0][k], seen[1][k], "{k}");
+        }
+        assert_eq!(seen[0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(seen[0]["system"][0]["cache_control"]["type"], "ephemeral");
+        assert!(!seen[0]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "more_tools"));
+        let (a, b) = (seen[0]["messages"].as_array().unwrap(), seen[1]["messages"].as_array().unwrap());
+        assert_eq!(a[..], b[..a.len()]);
+        assert_eq!(b[a.len()]["content"][0], json!({ "type": "thinking", "thinking": "Six sevens.", "signature": "sig-1" }));
+        // 100 + 5000, then 250 + 410; Sonnet asks $2 and $10 a million.
+        let spent = crate::claude::Usage::load(&h).spent;
+        assert!((spent - (5760.0 * 2.0 + 25.0 * 10.0) / 1e6).abs() < 1e-9, "{spent}");
         let _ = fs::remove_dir_all(&h);
     }
 

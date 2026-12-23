@@ -394,6 +394,9 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                 },
             };
             let mut hits: Vec<Value> = Vec::new();
+            // Files with only some of the words in their name: better than
+            // nothing when no file has them all ("Q3 sales region" for Q3.csv).
+            let mut near: Vec<(usize, Value)> = Vec::new();
             let mut budget = 60_000usize;
             let mut reading = ReadBudget::new(SEARCH_READ_BYTES, SEARCH_TIME);
             let mut stopped_early = false;
@@ -411,10 +414,13 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                                 if let Ok(bytes) = fs::read(p) {
                                     if looks_like_text(&bytes) {
                                         let t = String::from_utf8_lossy(&bytes);
-                                        if let Some(l) = t.lines().find(|l| {
+                                        // A line with all of the words, else a file that has them all.
+                                        let found = t.lines().find(|l| {
                                             let low = l.to_lowercase();
                                             words.iter().all(|w| low.contains(w))
-                                        }) {
+                                        });
+                                        let low = if found.is_none() { t.to_lowercase() } else { String::new() };
+                                        if let Some(l) = found.or_else(|| words.iter().all(|w| low.contains(w)).then(|| t.lines().find(|l| l.to_lowercase().contains(&words[0])).unwrap_or(""))) {
                                             hit = true;
                                             line = l.trim().chars().take(200).collect();
                                         }
@@ -429,6 +435,11 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                             e["line"] = json!(line);
                         }
                         hits.push(e);
+                    } else if hits.is_empty() {
+                        let some = words.iter().filter(|w| w.chars().count() > 1 && name.contains(w.as_str())).count();
+                        if some > 0 && near.len() < 500 {
+                            near.push((some, entry(p).unwrap_or(json!({}))));
+                        }
                     }
                     hits.len() < 50
                 });
@@ -436,6 +447,11 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                     stopped_early = true;
                     break;
                 }
+            }
+            if hits.is_empty() && !near.is_empty() {
+                near.sort_by(|a, b| b.0.cmp(&a.0));
+                let near: Vec<Value> = near.into_iter().take(10).map(|n| n.1).collect();
+                return (200, json!({ "matches": near, "note": "No file has all of those words. These have some of them in their name.", "stopped_early": stopped_early }));
             }
             (200, json!({ "matches": hits, "stopped_early": stopped_early }))
         }
@@ -962,6 +978,20 @@ mod tests {
         assert!(b.spent() && !b.take(1), "and nothing more after that");
         let late = ReadBudget::new(100, std::time::Duration::ZERO);
         assert!(late.spent());
+    }
+
+    #[test]
+    fn a_search_with_a_word_too_many_still_finds_the_file() {
+        let home = scratch("search-near");
+        fs::write(home.join("Documents/Q3.csv"), "region,month,sales\nNorth,July,12400\n").unwrap();
+        let g = Guard::new(&settings(false), &home);
+        let find = |q: &str, inside: bool| handle(&g, &home, "/search", &json!({ "query": q, "inside_files": inside })).1;
+        let v = find("Q3 sales region", false);
+        assert!(v["matches"][0]["path"].as_str().unwrap().ends_with("Q3.csv") && v["note"].is_string(), "{v}");
+        // Its words on different lines are still its words.
+        let v = find("july sales", true);
+        assert!(v["matches"][0]["path"].as_str().unwrap().ends_with("Q3.csv") && v["note"].is_null(), "{v}");
+        let _ = fs::remove_dir_all(home);
     }
 
     #[test]

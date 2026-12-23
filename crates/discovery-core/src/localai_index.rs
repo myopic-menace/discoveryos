@@ -761,7 +761,15 @@ pub fn search(home: &Path, question: &str, k: usize, stop: &AtomicBool) -> std::
     let settings = crate::ai::Settings::for_user(home);
     let g = crate::ai::Guard::new(&settings, home);
     let allowed = |p: &str| g.existing(p, home).is_ok();
-    Ok(rank(&store, question, &q, k, 2, &allowed))
+    Ok(close_to_best(rank(&store, question, &q, k, 2, &allowed)))
+}
+
+/// Leave out what is only there to fill the list: with few files shared,
+/// every file came back for every question and showed as a source.
+fn close_to_best(mut hits: Vec<Hit>) -> Vec<Hit> {
+    let best = hits.first().map_or(0.0, |h| h.score);
+    hits.retain(|h| h.score >= best * 0.6);
+    hits
 }
 
 /// The index, kept in memory between questions while it hasn't changed.
@@ -805,6 +813,15 @@ mod tests {
         // Lists kept by earlier builds still open.
         let old: FileEntry = serde_json::from_str(r#"{"path":"/a","len":1,"mtime":1,"first":0,"count":0,"skipped":"x"}"#).unwrap();
         assert!(try_again(&old, "pdf", 0));
+    }
+
+    #[test]
+    fn far_off_files_are_left_out() {
+        let h = |score: f32| Hit { path: String::new(), page: 0, text: String::new(), score };
+        // Scores as they came for "when does the dishwasher warranty run out".
+        assert_eq!(close_to_best(vec![h(0.59), h(0.31), h(0.28)]).len(), 1);
+        assert_eq!(close_to_best(vec![h(0.5), h(0.45), h(0.31)]).len(), 3);
+        assert!(close_to_best(Vec::new()).is_empty());
     }
 
     fn unit(v: &[f32]) -> Vec<f32> {
