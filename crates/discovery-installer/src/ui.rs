@@ -49,6 +49,11 @@ pub enum Step {
     Repair,
 }
 
+/// The scroll area every step's page is shown in.
+fn page_scroll() -> scrollable::Id {
+    scrollable::Id::new("page")
+}
+
 /// The room the list of steps takes down the left side.
 const STEPS_W: f32 = 214.0;
 
@@ -835,7 +840,20 @@ impl App {
 
     // ------------------------------------------------------------ update
 
+    /// A new step starts at its top. The page's scroll area is the same one
+    /// for every step, so without this a step opened as far down as the one
+    /// before it had been scrolled, with its title and first choices out of
+    /// sight.
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
+        let was = self.step;
+        let task = self.update_step(msg);
+        if self.step == was {
+            return task;
+        }
+        Task::batch([task, scrollable::snap_to(page_scroll(), scrollable::RelativeOffset::START)])
+    }
+
+    fn update_step(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::Start => self.step = Step::Keyboard,
             Msg::Leave => return iced::exit(),
@@ -1412,7 +1430,7 @@ impl App {
         let tab = |label: &'static str, step: Step| button(text(label).font(BOLD).size(14.5)).padding([8, 18]).style(style::pick(self.step == step)).on_press(Msg::Goto(step));
         let tabs = row![tab("Apps", Step::Apps), tab("Use cases", Step::Extras)].spacing(8);
         let body = if self.step == Step::Extras { self.extras_step() } else { self.apps_step() };
-        let page = scrollable(container(column![tabs, body].spacing(18)).padding([24.0, pad]).width(Length::Fill)).height(Length::Fill).width(Length::Fill).style(style::scroll);
+        let page = scrollable(container(column![tabs, body].spacing(18)).padding([24.0, pad]).width(Length::Fill)).id(page_scroll()).height(Length::Fill).width(Length::Fill).style(style::scroll);
         iced::widget::stack![crate::fx::backdrop(), container(column![page, container(foot).padding(iced::Padding { top: 12.0, right: pad, bottom: 22.0, left: pad })]).width(Length::Fill).height(Length::Fill).style(style::clear)].into()
     }
 
@@ -1469,7 +1487,7 @@ impl App {
             page = page.push(self.wifi_panel());
         }
         page = page.push(body);
-        let scroll = scrollable(container(page).padding([24.0, pad]).width(Length::Fill)).height(Length::Fill).width(Length::Fill).style(style::scroll);
+        let scroll = scrollable(container(page).padding([24.0, pad]).width(Length::Fill)).id(page_scroll()).height(Length::Fill).width(Length::Fill).style(style::scroll);
 
         let mut layout = Column::new().push(sky).push(scroll);
         if !matches!(self.step, Step::Welcome | Step::Installing | Step::Done | Step::Failed | Step::Repair) {

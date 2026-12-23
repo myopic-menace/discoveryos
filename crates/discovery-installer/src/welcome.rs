@@ -1800,7 +1800,19 @@ impl Welcome {
         }
     }
 
+    /// Another page starts at its top. Every page is shown in the same
+    /// scroll area, so without this a page opened as far down as the one
+    /// before it had been scrolled, with its title out of sight.
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        let was = self.page;
+        let task = self.update_page(msg);
+        if self.page == was {
+            return task;
+        }
+        Task::batch([task, scrollable::snap_to(scrollable::Id::new(PAGE_SCROLL), scrollable::RelativeOffset::START)])
+    }
+
+    fn update_page(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::TourNext => {
                 self.tour = self.tour.map(|i| i + 1).filter(|i| *i < TOUR.len());
