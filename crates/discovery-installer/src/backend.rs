@@ -5,9 +5,9 @@
 use crate::disk::{self, DiskPlan, MIB};
 use discovery_core::catalog::Catalog;
 use discovery_core::deploy::{self, Meta, State};
-use discovery_core::layout::{Layout, ENTRY_PREFIX, UKI_IN_ROOT};
+use discovery_core::layout::{self, Layout, ENTRY_PREFIX, UKI_IN_ROOT};
 use discovery_core::util::{self, Context, Day, Result};
-use discovery_core::{bail, bootcfg, keyboard, setup, secure};
+use discovery_core::{bail, bootcfg, bootentry, keyboard, setup, secure};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -310,18 +310,25 @@ fn steps(ctx: &mut Ctx) -> Result<()> {
 // ------------------------------------------------------------------ disk
 
 fn lsblk_children(disk: &str) -> Vec<String> {
-    util::run(&["lsblk", "-nrpo", "NAME,TYPE", disk])
-        .map(|o| {
-            o.out
-                .lines()
-                .filter_map(|l| {
-                    let mut f = l.split_whitespace();
-                    let (name, typ) = (f.next()?, f.next()?);
-                    (typ == "part").then(|| name.to_string())
-                })
-                .collect()
+    util::run(&["lsblk", "-nrpo", "NAME,TYPE", disk]).map(|o| parts_in_order(&o.out)).unwrap_or_default()
+}
+
+/// The partitions in `lsblk -nrpo NAME,TYPE DISK`, by their number. lsblk
+/// itself lists them in whatever order the kernel hands them out: now and
+/// then the second came first, the system went onto the small startup
+/// section, and the install ended with "no space left" (5.144).
+fn parts_in_order(listing: &str) -> Vec<String> {
+    let mut parts: Vec<String> = listing
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let (name, typ) = (f.next()?, f.next()?);
+            (typ == "part").then(|| name.to_string())
         })
-        .unwrap_or_default()
+        .collect();
+    // Names of one drive differ only in the number at their end.
+    parts.sort_by_key(|p| (p.len(), p.clone()));
+    parts
 }
 
 /// `lsblk --raw` writes a space, and anything else odd, in a name as \x20: a
@@ -445,7 +452,11 @@ fn prepare_disk(ctx: &mut Ctx) -> Result<()> {
             }
         }
         release_disk(&disk)?;
+        let old_parts: Vec<String> = util::run(&["lsblk", "-nro", "PARTUUID", &disk]).map(|o| o.out.split_whitespace().map(String::from).collect()).unwrap_or_default();
         util::run_ok(&["wipefs", "-af", &disk]).ctx("could not clear the drive")?;
+        if !layout::no_efi_vars() {
+            bootentry::forget(&old_parts);
+        }
         util::run_ok(&["sgdisk", "--zap-all", &disk]).ctx("could not clear the drive")?;
         let esp_size = if size >= 60_000_000_000 { "+2G" } else { "+1G" };
         let root_type = if ctx.cfg.encrypt { "2:8309" } else { "2:8300" };
@@ -1222,10 +1233,13 @@ fn startup(ctx: &Ctx) -> Result<()> {
     let dest = ctx.t(&format!("efi/EFI/Linux/{ENTRY_PREFIX}{}.efi", ctx.id));
     util::copy_flush_rename(&uki, &dest)?;
 
-    let install = ["bootctl", "--esp-path=/efi", "--efi-boot-option-description=DiscoveryOS", "install"];
-    if let Err(e) = ctx.chroot(&install, None) {
-        util::log(&format!("boot loader install with firmware entry failed ({e}); retrying without"));
-        ctx.chroot(&["bootctl", "--esp-path=/efi", "--no-variables", "install"], None).ctx("could not install the boot loader")?;
+    ctx.chroot(&["bootctl", "--esp-path=/efi", "--no-variables", "install"], None).ctx("could not install the boot loader")?;
+    if ctx.cfg.test.is_none() && !layout::no_efi_vars() {
+        // Without the entry the firmware still finds the drive's standard
+        // startup file, as long as no other system is installed.
+        if let Err(e) = bootentry::add(&ctx.esp_dev) {
+            util::log(&format!("the firmware did not take the \"DiscoveryOS\" entry: {e}"));
+        }
     }
     // On a startup partition shared with other systems the menu is shown for
     // a few seconds, so that they can be picked.
@@ -1446,6 +1460,13 @@ fn teardown(ctx: &Ctx) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn partitions_come_by_number_whatever_lsblk_says() {
+        let mixed = "/dev/nvme0n1 disk\n/dev/nvme0n1p2 part\n/dev/nvme0n1p10 part\n/dev/nvme0n1p1 part\n/dev/mapper/x crypt\n";
+        assert_eq!(parts_in_order(mixed), ["/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p10"]);
+        assert_eq!(parts_in_order("/dev/sda disk\n/dev/sda2 part\n/dev/sda1 part\n"), ["/dev/sda1", "/dev/sda2"]);
+    }
+
     #[test]
     fn mounts_with_spaces_can_be_let_go() {
         assert_eq!(super::unescape("/run/media/live/My\\x20Files"), "/run/media/live/My Files");

@@ -56,6 +56,13 @@ If anything fails, these files say why:
 
 ## Tests
 
+`tests/vm/run.py` installs DiscoveryOS from the real ISO in a virtual computer (QEMU with UEFI firmware) and puts it through what can happen to a real one: installs with and without the internet, over a broken install, updates, updates that don't start, power cuts at random moments, a full drive, the recovery menu, Repair mode, and Secure Boot with a PIN. GitHub runs all of it each Sunday and on `claude/` branches that touch `tests/vm` ("Virtual computers"). By hand it needs `qemu-system-x86`, `ovmf` and `swtpm`, a downloaded ISO and an upgrade file:
+
+    bash tools/make-upgrade.sh
+    python3 tests/vm/run.py --iso discovery-os.iso --upgrade out/discovery-upgrade-build*.tar.gz --installer target/release/discovery-installer upgrade
+
+Leave the last word out to run every situation. Without `/dev/kvm` it works too, but takes hours. Pictures of the screen and the log are left in `/tmp/discovery-vm`.
+
 `tests/disk.sh` divides up drive images the way the installer does on a real drive, including shrinking a real NTFS filesystem (needs `sfdisk`, `sgdisk` and `ntfs-3g`; skipped without them).
 
     sudo bash tests/run-all.sh

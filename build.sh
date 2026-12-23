@@ -276,6 +276,16 @@ inside() {
         if [ -z "$iso" ] || [ "$f" -nt "$iso" ]; then iso="$f"; fi
     done
     [ -n "$iso" ] || fail "mkarchiso finished but no new ISO appeared in the out folder."
+    # Arch moves programs between packages: the installer lost ntfsresize that
+    # way, and could no longer make room next to Windows (5.144).
+    local tool gone="" made="$work/archiso/x86_64/airootfs/usr/bin"
+    if [ -d "$made" ]; then
+        for tool in arch-chroot blkid bootctl btrfs cryptsetup efibootmgr findmnt fsck.fat losetup lsblk mkfs.btrfs mkfs.fat mkinitcpio \
+            ntfsfix ntfsresize partprobe partx rsync sbctl sfdisk sgdisk systemd-cryptenroll udevadm unsquashfs wipefs; do
+            [ -e "$made/$tool" ] || gone+=" $tool"
+        done
+        [ -z "$gone" ] || { rm -f "$iso"; fail "the ISO is missing programs the installer needs:$gone. Find the packages they are in now (iso/packages.x86_64)."; }
+    fi
     # The computer outside the container reads which file this run made.
     basename "$iso" > "$out/.last-iso"
     # GitHub takes release files up to 2 GiB, and the ISO goes up as one file

@@ -7,6 +7,7 @@ pub mod apparmor;
 pub mod claude;
 pub mod backup;
 pub mod bootcfg;
+pub mod bootentry;
 pub mod bug;
 pub mod careful;
 pub mod catalog;

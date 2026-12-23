@@ -70,7 +70,9 @@ pub fn smart_check(s: &Smart) -> Option<Check> {
         return Some(Check::problem("The drive is raising a warning about itself", backup));
     }
     if let (Some(a), Some(t)) = (s.spare, s.spare_threshold) {
-        if a <= t {
+        // Zero of a needed zero: the drive does not report it (some cheap
+        // drives, virtual computers). One that ran out also warns above.
+        if a <= t && t > 0 {
             return Some(Check::problem(format!("The drive has almost no spare room left for worn-out parts ({a}% left)"), backup));
         }
     }
@@ -299,6 +301,8 @@ mod tests {
         assert_eq!(smart_check(&failing).unwrap().level, Level::Problem);
         let no_spare = Smart { passed: Some(true), spare: Some(5), spare_threshold: Some(10), ..Default::default() };
         assert_eq!(smart_check(&no_spare).unwrap().level, Level::Problem);
+        let not_told = Smart { passed: Some(true), used_percent: Some(0), spare: Some(0), spare_threshold: Some(0), ..Default::default() };
+        assert_ne!(smart_check(&not_told).unwrap().level, Level::Problem);
         let worn = Smart { passed: Some(true), used_percent: Some(96), spare: Some(100), spare_threshold: Some(10), ..Default::default() };
         assert_eq!(smart_check(&worn).unwrap().level, Level::Note);
         let sata = parse_smart(r#"{"smart_status":{"passed":true},"ata_smart_attributes":{"table":[{"id":5,"raw":{"value":8}},{"id":197,"raw":{"value":0}}]}}"#);

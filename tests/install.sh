@@ -174,6 +174,9 @@ check "the whole system is mounted for a terminal" '[ -f "$T/repair/target/etc/h
 rm -f "$T/repair/esp/EFI/systemd/systemd-bootx64.efi" "$T/repair/esp/EFI/Linux/discovery-$NOW.efi"
 FIXED=$(rp fix-boot)
 check "fixing the startup menu puts the loader and the startup image back" 'echo "$FIXED" | grep -q "\"ok\"" && [ -f "$T/repair/esp/EFI/systemd/systemd-bootx64.efi" ] && [ -f "$T/repair/esp/EFI/Linux/discovery-$NOW.efi" ]'
+truncate -s 1000000 "$T/repair/esp/EFI/Linux/discovery-$NOW.efi"
+rp fix-boot >/dev/null
+check "a startup image that was cut short is put back whole" 'cmp -s "$T/repair/target/boot/discovery.efi" "$T/repair/esp/EFI/Linux/discovery-$NOW.efi"'
 check "picking a build records the choice" 'rp start "$NOW" | grep -q "\"current\":true" && grep -q "\"chosen\": *\"$NOW\"" "$T/repair/top/@var/lib/discovery/state.json"'
 check "a build that is not there is refused" '{ rp start 20200101.000000 || true; } | grep -q "\"error\""'
 rp close >/dev/null

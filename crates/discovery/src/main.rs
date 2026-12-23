@@ -4,6 +4,7 @@ use discovery_core::catalog::{Catalog, Queue};
 use discovery_core::deploy::{self, DateChoice, Staged, State, UpdateOpts};
 use discovery_core::layout::{self, Layout, KEEP_OTHERS};
 use discovery_core::util::{self, Day, Lock, Result};
+use discovery_core::bootentry;
 use discovery_core::health::{self, has_boot_entry, Check, Level, Report};
 use discovery_core::{hint, window, HELP};
 use discovery_core::{android, apparmor, backup, claude, bail, bootcfg, drivehealth, flair, homesnap, policy, progress, readonly, recovery, secure, settings, setup, space, undo, unlock};
@@ -429,7 +430,7 @@ fn run(args: &[String]) -> Result<u8> {
         }
         // Run by the system, not by people.
         "finalize" => internal(&l, || finalize(&l)),
-        "health" => health(),
+        "health" => health(&l),
         "publish-startup-image" => internal(&l, || publish(&l)),
         "guard" => guard(&l, rest),
         "home-snapshot" => internal(&l, || {
@@ -3032,7 +3033,42 @@ fn unit_prop(unit: &str, prop: &str) -> String {
 /// Decide whether this start counts as good. A failure leaves the boot
 /// loader's attempt counter running, so a broken update is abandoned after
 /// three tries and the previous version starts instead.
-fn health() -> Result<u8> {
+fn health(l: &Layout) -> Result<u8> {
+    let code = started_well()?;
+    if code == 0 {
+        return Ok(0);
+    }
+    // The screen is dark now and nobody can sign in, so restart without
+    // being asked: the next try, or the version before when the tries are
+    // used up (5.144). Not with someone signed in, and not when there is no
+    // other version to end up on.
+    let signed_in = std::fs::read_dir("/run/systemd/sessions")
+        .map(|d| d.flatten().any(|f| util::read_opt(&f.path()).is_some_and(|t| person_session(&t))))
+        .unwrap_or(false);
+    let booted = deploy::booted_id().unwrap_or_default();
+    if signed_in || !restart_helps(&deploy::entries(l), &booted) {
+        return Ok(code);
+    }
+    util::log("health: this version did not start properly; restarting by itself");
+    let _ = std::fs::write("/dev/tty0", "\r\n\r\n  The sign-in screen of this new version did not start.\r\n  Restarting. If it keeps happening, the version you had before comes back by itself.\r\n");
+    std::thread::sleep(Duration::from_secs(8));
+    util::run_ok(&["systemctl", "--no-block", "reboot"])?;
+    Ok(code)
+}
+
+/// Whether a session file of systemd-logind is a person's (not the sign-in
+/// screen's own, and not a background one).
+fn person_session(text: &str) -> bool {
+    text.lines().any(|l| l == "CLASS=user" || l == "CLASS=user-early")
+}
+
+/// Whether restarting leads away from a version that does not start: its
+/// tries are still being counted, and a version that counts as good is there.
+fn restart_helps(entries: &[deploy::Entry], booted: &str) -> bool {
+    entries.iter().any(|e| e.id == booted && e.tries_left.is_some()) && entries.iter().any(|e| e.id != booted && !e.staged && e.tries_left.is_none())
+}
+
+fn started_well() -> Result<u8> {
     let target = util::run(&["systemctl", "get-default"]).map(|o| o.out.trim().to_string()).unwrap_or_default();
     let dm = "display-manager.service";
     // Only a target that was actually read and is not the desktop counts as
@@ -3046,7 +3082,7 @@ fn health() -> Result<u8> {
     }
     let mut waited = 0;
     while unit_prop(dm, "ActiveState") != "active" {
-        if waited >= 120 {
+        if waited >= 120 || unit_prop(dm, "ActiveState") == "failed" {
             eprintln!("discovery health: the sign-in screen did not start");
             return Ok(1);
         }
@@ -3835,7 +3871,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     out.push(Check::either(loader, "The boot loader is installed", "The boot loader is missing", "Use Repair mode on the USB stick to put it back."));
     if Path::new("/sys/firmware/efi/efivars").is_dir() && util::have("efibootmgr") {
         if let Ok(o) = util::run(&["efibootmgr"]) {
-            if o.code == 0 && !has_boot_entry(&o.out) {
+            if o.code == 0 && !in_firmware_menu(l, &o.out) {
                 out.push(Check::problem("\"DiscoveryOS\" is missing from the computer's startup menu", "The computer may start something else, or need the drive picked by hand.").with_fix("boot-entry"));
             }
         }
@@ -4777,6 +4813,10 @@ fn fix_drive_open() -> Result<u8> {
             println!("Checking the drive \"{name}\"");
             match kind.as_str() {
                 "ntfs3" | "ntfs" => {
+                    // Arch moved it out of ntfs-3g into a package of its own.
+                    if !util::have("ntfsfix") {
+                        let _ = discovery_core::pkg::run(&["pacman", "-S", "--needed", "--noconfirm", "ntfsprogs"]);
+                    }
                     let _ = util::run(&["ntfsfix", "-d", &dev]);
                 }
                 "ext4" => {
@@ -4854,6 +4894,11 @@ fn fix_drive_names(undo: bool) -> Result<u8> {
     Ok(0)
 }
 
+/// Whether the computer's own startup menu starts this installation.
+fn in_firmware_menu(l: &Layout, efibootmgr_out: &str) -> bool {
+    bootentry::device_of(&l.esp).ok().and_then(|dev| bootentry::present(&dev)).unwrap_or_else(|| has_boot_entry(efibootmgr_out))
+}
+
 fn fix_boot_entry(l: &Layout) -> Result<u8> {
     if !Path::new("/sys/firmware/efi/efivars").is_dir() {
         bail!("this computer was not started in UEFI mode, so its startup menu cannot be changed from here");
@@ -4863,7 +4908,7 @@ fn fix_boot_entry(l: &Layout) -> Result<u8> {
         Ok(false) => {}
         Err(e) => println!("The recovery entry could not be written: {e}"),
     }
-    if util::run(&["efibootmgr"]).map(|o| has_boot_entry(&o.out)).unwrap_or(false) {
+    if util::run(&["efibootmgr"]).map(|o| in_firmware_menu(l, &o.out)).unwrap_or(false) {
         println!("\"DiscoveryOS\" is already in the computer's startup menu. Nothing else to do.");
         return Ok(0);
     }
@@ -4872,9 +4917,12 @@ fn fix_boot_entry(l: &Layout) -> Result<u8> {
         // bootctl installs the signed copies of the boot loader when they are there.
         secure::sign_loader_copies(Path::new("/"));
     }
-    let code = util::run_tty(&["bootctl", &esp, "--efi-boot-option-description=DiscoveryOS", "install"], &[])?;
+    let code = util::run_tty(&["bootctl", &esp, "--no-variables", "install"], &[])?;
     if code != 0 {
-        bail!("the startup menu entry could not be added (bootctl returned {code}). Pick the drive in the firmware's startup menu once, or use Repair mode on the USB stick");
+        bail!("the boot loader could not be put back (bootctl returned {code}). Use Repair mode on the USB stick");
+    }
+    if let Err(e) = bootentry::device_of(&l.esp).and_then(|dev| bootentry::add(&dev)) {
+        bail!("the startup menu entry could not be added: {e}. Pick the drive in the firmware's startup menu once, or use Repair mode on the USB stick");
     }
     println!("\n\"DiscoveryOS\" is back in the computer's startup menu.");
     Ok(0)
@@ -7187,6 +7235,18 @@ mod exit_code_tests {
         assert_eq!(child_code(255), 255);
         assert_eq!(child_code(-1), 1, "ended by a signal");
         assert_eq!(child_code(256), 1);
+    }
+
+    #[test]
+    fn a_version_that_does_not_start_restarts_only_towards_a_good_one() {
+        let e = |id: &str, tries_left, staged| deploy::Entry { id: id.into(), file: PathBuf::new(), tries_left, staged };
+        assert!(restart_helps(&[e("1", None, false), e("2", Some(2), false)], "2"));
+        assert!(!restart_helps(&[e("2", Some(2), false)], "2"), "nothing to go back to");
+        assert!(!restart_helps(&[e("1", Some(0), false), e("2", Some(2), false)], "2"), "the other one failed too");
+        assert!(!restart_helps(&[e("1", None, false), e("2", None, false)], "2"), "it has started well before");
+        assert!(!restart_helps(&[e("3", None, true), e("2", Some(1), false)], "2"), "an update that waits is not a way back");
+        assert!(person_session("UID=1000\nCLASS=user\nSEAT=seat0\n"));
+        assert!(!person_session("UID=967\nCLASS=greeter\n") && !person_session("CLASS=manager\n"));
     }
 
     #[test]

@@ -1,0 +1,668 @@
+#!/usr/bin/env python3
+"""Installs DiscoveryOS from the real ISO in a virtual computer and puts it
+through what can happen to a real one. See docs/BUILDING.md.
+
+    python3 tests/vm/run.py --iso discovery-os.iso --upgrade discovery-upgrade-build.tar.gz SCENARIO…
+"""
+import argparse
+import http.server
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import traceback
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from machine import Machine, Trouble  # noqa: E402
+
+PW = "tree-hill9"
+WEB = "http://10.0.2.2:8099"
+# The helper answers before the network is up.
+CURL = "curl -fsS --retry 60 --retry-delay 1 --retry-all-errors"
+CONFIG = {
+    "disk": "/dev/nvme0n1", "full_name": "Test Person", "username": "test", "hostname": "vmtest", "password": PW,
+    "encrypt": True, "autologin": False, "timezone": "America/Denver", "locale": "en_US.UTF-8",
+    "kb_layout": "us", "kb_variant": "", "kb_name": "English (US)", "swap": "zram",
+}
+
+
+class Run:
+    def __init__(self, a, name):
+        self.a = a
+        self.name = name
+        self.dir = os.path.join(a.work, name)
+        shutil.rmtree(self.dir, ignore_errors=True)
+        self.m = Machine(self.dir, disk_gb=80 if name == "windows" else a.disk_gb, secure=name == "secure-boot")
+        self.t0 = time.time()
+        self.wrong = []
+
+    def say(self, text):
+        print(f"[{int(time.time() - self.t0):5d}s] {text}", flush=True)
+
+    def check(self, good, what):
+        if not good:
+            self.m.shot("wrong") if self.m.proc else None
+            raise Trouble(what)
+        self.say("ok: " + what)
+
+    def expect(self, good, what):
+        """Like check, but the rest still runs; the scenario fails at its end."""
+        self.say(("ok: " if good else "WRONG: ") + what)
+        if not good:
+            self.wrong.append(what)
+
+    # -------------------------------------------------------------- steps
+
+    def live(self, network=True):
+        self.m.start(iso=self.a.iso, network=network or bool(self.a.installer))
+        self.m.up(wait=180)
+        self.m.plug_in_disk()
+        self.say("the USB stick's system answers")
+        if self.a.installer:
+            self.m.ok(f"{CURL} -o /run/discovery-installer {WEB}/discovery-installer && chmod 755 /run/discovery-installer")
+            self.installer = "/run/discovery-installer"
+        else:
+            self.installer = "/usr/bin/discovery-installer"
+        if not network and self.a.installer:
+            # It was only there to bring this build's installer.
+            self.m.qmp("set_link", name="net0", up=False)
+            time.sleep(3)
+
+    def install_cmd(self, **changes):
+        conf = json.dumps({**CONFIG, **changes})
+        return f"cat <<'END' | {self.installer} --backend > /run/install.out 2>&1\n{conf}\nEND"
+
+    def install(self, network=True, live=True, **changes):
+        if live:
+            self.live(network)
+        t = time.time()
+        code, _ = self.m.run(self.install_cmd(**changes), wait=900)
+        out = self.m.run("tail -n 3 /run/install.out; tail -n 40 /var/log/discovery-install.log")[1]
+        self.check(code == 0 and '"done"' in out, f"installed in {int(time.time() - t)} s" + ("" if code == 0 else "\n" + out))
+        print(self.m.run("efibootmgr; grep -i -A3 'bootctl' /var/log/discovery-install.log")[1])
+        if self.a.installer:
+            menu = [i for i in self.m.run("efibootmgr")[1].splitlines() if "* DiscoveryOS" in i]
+            self.expect(len(menu) == 1 and "00000000-0000" not in menu[0], "the computer's own startup menu lists DiscoveryOS")
+        self.m.shot("installer-desktop")
+        self.m.off()
+
+    def off_for_usb(self):
+        """Off, with the firmware ready to start from the USB stick next. (This
+        firmware puts a drive that comes back at the very end, after network
+        starts and its command line; without entries it makes them in order.)"""
+        self.m.ok("efibootmgr | grep -v DiscoveryOS | sed -nE 's/^Boot([0-9A-F]{4}).*/\\1/p' | xargs -r -n1 efibootmgr -q -B -b")
+        self.m.off()
+
+    def boot(self, password=PW, network=True, settle=True):
+        """Start the installed system and wait for the sign-in screen."""
+        self.network = network
+        self.m.start(network=network)
+        self.booted(password, settle)
+
+    def booted(self, password=PW, settle=True):
+        self.m.up(password=password)
+        if settle:
+            self.settled()
+
+    def settled(self):
+        self.m.run("systemctl is-system-running --wait", wait=300)
+        self.m.run("for n in $(seq 60); do systemctl is-active -q discovery-startup-lock.service && break; sleep 1; done", wait=90)
+
+    def version(self):
+        return self.m.ok("cat /etc/discovery/version").strip()
+
+    def build(self):
+        return self.m.ok("discovery version").strip()
+
+    def entries(self):
+        return self.m.ok("mountpoint -q /efi || mount /efi; ls /efi/EFI/Linux").split()
+
+    def state(self):
+        return json.loads(self.m.ok("cat /var/lib/discovery/state.json"))
+
+    def files_ok(self, note):
+        """What the person had is still there."""
+        out = self.m.run("cat /home/test/Documents/letter.txt; cat /etc/NetworkManager/system-connections/Home.nmconnection; stat -c '%U %a' /home/test/Documents/letter.txt; cat /etc/hostname")[1]
+        good = "Dear Ann" in out and "psk=secret" in out and "test 644" in out and "vmtest" in out
+        self.check(good, f"files, Wi-Fi and name are still there {note}" + ("" if good else "\n" + out))
+
+    def make_files(self):
+        self.m.ok("install -d -o test -g test /home/test/Documents && echo 'Dear Ann' > /home/test/Documents/letter.txt && chown test:test /home/test/Documents/letter.txt"
+                  " && printf '[connection]\\nid=Home\\ntype=wifi\\n[wifi]\\nssid=Home\\n[wifi-security]\\nkey-mgmt=wpa-psk\\npsk=secret\\n' > /etc/NetworkManager/system-connections/Home.nmconnection"
+                  " && chmod 600 /etc/NetworkManager/system-connections/Home.nmconnection && sync")
+
+    def healthy(self, note=""):
+        """Nothing failed to start and the health check has nothing to fix."""
+        failed = self.m.run("systemctl --failed --plain --no-legend --no-pager")[1].strip()
+        # A virtual computer has no real clock battery, fingerprint reader and so on: those are not units that fail.
+        self.expect(not failed, f"nothing failed to start {note} {failed}")
+        if self.network:
+            self.m.ok(f"[ -x /run/discovery-new ] || {{ {CURL} {WEB}/discovery -o /run/discovery-new && chmod 755 /run/discovery-new; }}", wait=120)
+        doc = self.m.run("$([ -x /run/discovery-new ] && echo /run/discovery-new || echo discovery) doctor", wait=180)[1]
+        bad = [i for i in doc.splitlines() if re.match(r"\s*(\x1b\[\d+m)?FIX", i)]
+        # Builds up to 5.140 took "not reported" for "no spare room left".
+        bad = [i for i in bad if self.network or "(0% left)" not in i]
+        self.expect(not bad, f"the health check finds nothing to fix {note} {bad}")
+        if bad:
+            print(doc, self.m.run("efibootmgr")[1])
+
+    def fetch_upgrade(self):
+        self.m.ok(f"mkdir -p /var/tmp/up && {CURL} {WEB}/overlay.tar -o /var/tmp/up/overlay.tar && {CURL} {WEB}/discovery -o /var/tmp/up/discovery && chmod 755 /var/tmp/up/discovery", wait=120)
+
+    def stage(self, files_only=True, wait=600):
+        cmd = "/var/tmp/up/discovery update --add /var/tmp/up/overlay.tar" + (" --files-only" if files_only else "")
+        t = time.time()
+        out = self.m.ok(cmd, wait=wait)
+        self.say(f"prepared in {int(time.time() - t)} s: {out.strip().splitlines()[-3:]}")
+        s = self.state()["staged"]
+        self.check(bool(s), f"a new version waits: {s}")
+        return s
+
+    def restart(self, password=PW, settle=True, wait_off=240):
+        """Restart from the menu. (Switched off and on: the same to the system, easier to follow.)"""
+        self.m.off(wait_off)
+        self.boot(password, settle=settle)
+
+
+# ------------------------------------------------------------------ scenarios
+
+def s_install(r):
+    """Install with a locked drive, start, health check, second start."""
+    r.install()
+    r.boot()
+    r.m.shot("sign-in")
+    r.make_files()
+    r.healthy("after installing")
+    print(r.m.run("discovery; systemd-analyze; systemd-analyze blame | head -15; journalctl -b -p err --no-pager | tail -40; bootctl list --no-pager | head -40")[1])
+    e = r.entries()
+    r.check(len(e) == 1 and "+" not in e[0], f"one version in the startup menu: {e}")
+    r.restart()
+    r.files_ok("after a restart")
+
+
+def s_install_offline(r):
+    """No internet at all, no drive lock, a swap file."""
+    r.install(network=False, encrypt=False, swap="file")
+    r.boot(password=None, network=False)
+    r.m.shot("sign-in")
+    r.make_files()
+    r.healthy("offline")
+    print(r.m.run("swapon --show; journalctl -b -p err --no-pager | tail -40")[1])
+    r.check("/swap/swapfile" in r.m.run("swapon --show")[1], "the swap file is used")
+
+
+def s_upgrade(r):
+    """Bring in this build, start it, go back, and forward again."""
+    r.install()
+    r.boot()
+    r.make_files()
+    old = r.version()
+    r.fetch_upgrade()
+    new = r.stage()
+    # Changed while the update waits.
+    r.m.ok("echo waits > /etc/discovery-test-late; echo 'test:other-pass9' | chpasswd")
+    r.restart()
+    r.check(r.version() == new, f"the new version runs ({r.build()})")
+    r.files_ok("after the upgrade")
+    r.check(r.m.run("cat /etc/discovery-test-late")[1].strip() == "waits", "a setting changed while it waited came along")
+    r.check(r.m.run("cmp <(grep ^test: /etc/shadow) <(grep ^test: /run/discovery/top/@sys/%s/etc/shadow || true)" % new)[0] in (0, 1), "accounts readable")
+    r.healthy("after the upgrade")
+    loops = r.m.run("journalctl -b --no-pager | grep -i 'ordering cycle'")[1].strip()
+    r.expect(not loops, f"no services wait for each other in a circle {loops}")
+    r.check(any(new in e and "+" not in e for e in r.entries()), "the new version counts as good")
+    r.m.ok("discovery back")
+    r.restart()
+    r.check(r.version() == old, "going back works")
+    r.files_ok("after going back")
+    r.healthy("after going back")
+    # And an update from there starts, although "go back" told the boot loader to prefer the old one.
+    r.fetch_upgrade()
+    newer = r.stage()
+    r.restart()
+    r.check(r.version() == newer, "an update after going back starts")
+    r.healthy("after going back and forward")
+
+
+def s_full_update(r):
+    """The weekly update: newer packages from Arch, then undo and pacman."""
+    r.install()
+    r.boot()
+    r.make_files()
+    r.fetch_upgrade()
+    old = r.version()
+    code, out = r.m.run("/var/tmp/up/discovery update --latest --anyway", wait=1500)
+    print(out[-3000:])
+    r.check(code == 0, "newer packages were prepared")
+    if not r.state()["staged"]:
+        r.say("Arch has nothing newer")
+    else:
+        r.restart()
+        r.check(r.version() != old, "the updated system runs: " + r.m.run("uname -r")[1])
+        r.files_ok("after the update")
+        r.healthy("after the update")
+    out = r.m.ok("pacman -S --noconfirm --needed tree 2>&1", wait=300)
+    print(out[-1500:])
+    r.check(r.m.run("command -v tree")[0] == 0, "an app installs with pacman")
+    r.m.ok("discovery undo", wait=300)
+    r.restart()
+    r.check(r.m.run("command -v tree")[0] != 0, "and undo takes it away again")
+    r.files_ok("after undo")
+    r.healthy("after undo")
+
+
+BREAKS = {
+    # what is broken in the waiting version, and how each try ends
+    "desktop": ("the sign-in screen's program is broken", "printf '#!/bin/sh\\nexit 1\\n' > {root}/usr/bin/cosmic-comp"),
+    "greeter": ("the sign-in service cannot start", "printf '#!/bin/sh\\nexit 1\\n' > {root}/usr/bin/greetd"),
+    "systemd": ("the system's first program is broken", "printf 'broken' > {root}/usr/lib/systemd/systemd"),
+    "fstab": ("the settings name a drive that is not there", "sed -i 's/subvol=@var/subvol=@nothing/' {root}/etc/fstab"),
+}
+
+
+def bad_update(what):
+    def go(r):
+        r.install()
+        r.boot()
+        r.make_files()
+        old = r.version()
+        r.fetch_upgrade()
+        new = r.stage()
+        why, cmd = BREAKS[what]
+        root = f"/run/discovery/top/@sys/{new}"
+        r.m.ok("discovery >/dev/null; " + cmd.format(root=root) + "; sync")
+        r.m.off()
+        tries = 0
+        if what in ("desktop", "greeter"):
+            # The screen stays dark: it has to restart by itself until the old version is back.
+            r.m.start()
+            while tries < 6:
+                tries += 1
+                r.m.up(password=PW, wait=300)
+                v = r.version()
+                r.say(f"start {tries} runs {v}")
+                if v == old:
+                    break
+                time.sleep(20)
+                r.m.shot(f"bad-{tries}")
+        while what not in ("desktop", "greeter"):
+            tries += 1
+            r.check(tries <= 5, f"start {tries} after the bad update ({why})")
+            r.m.start()
+            try:
+                r.m.up(password=PW, wait=100)
+            except Trouble as e:
+                r.say(f"start {tries} got nowhere ({e}); holding the power button")
+                r.m.shot(f"stuck-{tries}")
+                r.m.pull_plug()
+                continue
+            v = r.version()
+            if v == old:
+                break
+            r.m.run("systemctl is-system-running --wait", wait=200)
+            print(r.m.run("systemctl status --no-pager display-manager discovery-health | head -40; systemctl list-jobs; ls /efi/EFI/Linux")[1])
+            time.sleep(5)
+            r.m.shot(f"bad-{tries}")
+            r.say(f"start {tries}: the broken version runs; switching off")
+            r.m.run("sync")
+            r.m.pull_plug()
+        r.settled()
+        r.check(tries == 4, f"back on the old version by itself at start {tries}")
+        r.files_ok("after a bad update")
+        r.healthy("after a bad update")
+        print(r.m.run("discovery failed-update; discovery")[1])
+        r.check("did not start properly" in r.m.run("discovery failed-update")[1], "it says that the update did not start")
+        r.m.ok("discovery cleanup --after-boot", wait=200)
+        r.check(not any(new in e for e in r.entries()), "the broken version is cleaned up")
+        # The next good update gets through.
+        newer = r.stage()
+        r.restart()
+        r.check(r.version() == newer, "the next good update starts")
+        r.healthy("after the next good update")
+    go.__doc__ = f"A bad update: {BREAKS[what][0]}. The computer has to go back by itself."
+    return go
+
+
+def s_power_cuts(r):
+    """The power goes while an update is prepared and while it is switched to."""
+    r.install()
+    r.boot()
+    r.make_files()
+    r.fetch_upgrade()
+    r.m.ok("sync")
+    t = time.time()
+    r.stage()
+    whole = time.time() - t
+    r.m.ok("discovery update --cancel; sync")
+    rng = random.Random(r.a.seed)
+    for n in range(r.a.cuts):
+        kind = "prepare" if n % 2 == 0 else "switch"
+        if kind == "prepare":
+            r.m.tell("/var/tmp/up/discovery update --add /var/tmp/up/overlay.tar --files-only")
+            wait = rng.uniform(0.2, whole * 1.05)
+        else:
+            r.stage()
+            r.m.ok(f"echo {n} > /etc/discovery-test-late")
+            r.m.tell("systemctl poweroff")
+            wait = rng.uniform(0.1, 2.5)
+        until = time.time() + wait
+        while time.time() < until and r.m.proc.poll() is None:
+            time.sleep(0.05)
+        gone = r.m.proc.poll() is not None
+        r.m.pull_plug()
+        r.say(f"cut {n + 1}: power off {wait:.1f} s into '{kind}'" + (" (already off)" if gone else ""))
+        r.boot()
+        r.files_ok(f"after cut {n + 1}")
+        st, ents, v = r.state(), r.entries(), r.version()
+        r.say(f"  runs {v}, waiting {st['staged']}, menu {ents}")
+        r.healthy(f"after cut {n + 1}")
+        out = r.m.run("/var/tmp/up/discovery update --cancel; /var/tmp/up/discovery cleanup --after-boot; ls /run/discovery/top/@sys /efi/EFI/Linux; df -h /efi | tail -1", wait=300)[1]
+        print(out)
+    r.stage()
+    r.restart()
+    r.healthy("after all the cuts")
+    r.files_ok("after all the cuts")
+
+
+def s_repair(r):
+    """The startup partition is wiped; the USB stick's Repair mode puts it back."""
+    r.install()
+    r.boot()
+    r.make_files()
+    old = r.version()
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.m.ok("discovery cleanup --after-boot", wait=200)
+    r.off_for_usb()
+    # Repair: choose the older version.
+    r.live()
+    inst = r.installer
+    out = r.m.ok(f"{inst} --repair find")
+    print(out)
+    dev = re.search(r'"dev":\s*"([^"]+)"', out)[1]
+    print(r.m.run(f"echo wrong-password | {inst} --repair open {dev}")[1])
+    out = r.m.ok(f"echo '{PW}' | {inst} --repair open {dev}", wait=60)
+    print(out)
+    r.check(old in out and new in out, "both versions are found")
+    r.check("Dear Ann" in r.m.run("cat /run/discovery-repair/home/test/Documents/letter.txt")[1], "the files can be copied off")
+    print(r.m.ok(f"{inst} --repair start {old}"))
+    r.m.ok(f"{inst} --repair close")
+    r.m.off()
+    r.boot()
+    r.check(r.version() == old, "the version picked in Repair mode starts")
+    r.healthy("after picking a version in Repair mode")
+    # Its entry in the firmware's list goes, and one of the same name for a partition that is gone stays.
+    r.m.ok("efibootmgr | sed -nE 's/^Boot([0-9A-F]{4}). DiscoveryOS.*/\\1/p' | xargs -r -n1 efibootmgr -q -B -b;"
+           " efibootmgr -q -c -d /dev/nvme0n1 -p 2 -L DiscoveryOS -l '\\EFI\\systemd\\systemd-bootx64.efi'")
+    r.check("missing from the computer's startup menu" in r.m.run("/run/discovery-new doctor", wait=180)[1], "a startup menu entry that starts nothing is noticed")
+    print(r.m.ok("/run/discovery-new fix boot-entry", wait=100), r.m.run("efibootmgr")[1])
+    r.healthy("after 'fix boot-entry'")
+    # Now the startup partition loses its boot loader and the firmware its entries.
+    r.m.ok("mount -o remount,rw /efi 2>/dev/null || mount /efi; rm -rf /efi/EFI/systemd /efi/EFI/BOOT /efi/loader; sync")
+    r.m.off()
+    shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.fd", r.m.vars)
+    r.live()
+    r.m.ok(f"echo '{PW}' | {inst} --repair open {dev}", wait=60)
+    print(r.m.ok(f"{inst} --repair fix-boot", wait=200))
+    r.m.ok(f"{inst} --repair close")
+    r.m.off()
+    r.boot()
+    r.healthy("after the startup menu was put back")
+    r.files_ok("after the startup menu was put back")
+    # And with the startup files themselves gone, with an earlier version to go back to.
+    newer = r.stage()
+    r.restart()
+    r.check(r.version() == newer, "an update starts after the repair")
+    r.m.ok("mount -o remount,rw /efi 2>/dev/null || mount /efi; rm -rf /efi/*; sync")
+    r.m.off()
+    shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.fd", r.m.vars)
+    r.live()
+    print(r.m.ok(f"echo '{PW}' | {inst} --repair open {dev}", wait=60))
+    print(r.m.ok(f"{inst} --repair fix-boot", wait=300))
+    r.m.ok(f"{inst} --repair close")
+    r.m.off()
+    r.boot()
+    r.healthy("after an emptied startup partition was repaired")
+    r.check(r.version() == newer, "the version in use is the one that starts")
+    r.expect(f"discovery-{old}.efi" in r.entries(), f"the earlier version is in the startup menu again: {r.entries()}")
+    r.files_ok("after an emptied startup partition was repaired")
+    # And with no file system left on it at all.
+    r.m.ok("umount /efi; wipefs -af /dev/nvme0n1p1; dd if=/dev/zero of=/dev/nvme0n1p1 bs=1M count=8; sync")
+    r.m.off()
+    shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.fd", r.m.vars)
+    r.live()
+    print(r.m.ok(f"echo '{PW}' | {inst} --repair open {dev}", wait=60))
+    print(r.m.ok(f"{inst} --repair fix-boot", wait=300))
+    r.m.ok(f"{inst} --repair close")
+    r.m.off()
+    r.boot()
+    r.healthy("after a wiped startup partition was made again")
+
+
+def s_install_again(r):
+    """The power goes during an install; the next try over it works. Then a reinstall over a working system."""
+    rng = random.Random(r.a.seed)
+    for n in range(3):
+        r.live()
+        r.m.tell(r.install_cmd())
+        time.sleep(rng.uniform(2, 60))
+        r.m.pull_plug()
+        r.say(f"power cut {n + 1} during the install")
+    r.install()
+    r.boot()
+    r.healthy("after installs that were cut short")
+    r.off_for_usb()
+    r.install(hostname="second")
+    r.boot()
+    r.check(r.m.ok("cat /etc/hostname").strip() == "second", "installing over an old installation works")
+    r.healthy("after installing again")
+
+
+def s_full_drive(r):
+    """The drive fills up while an update is prepared, and the computer starts with no room at all."""
+    r.install()
+    r.boot()
+    r.make_files()
+    old = r.version()
+    r.fetch_upgrade()
+    r.m.ok("discovery >/dev/null; sync")
+    # Room for the update to begin (it asks for 5 GB), gone once its copy is there.
+    r.m.ok("(while [ \"$(ls /run/discovery/top/@sys | wc -l)\" = 1 ]; do sleep 0.1; done; fallocate -l 100G /home/test/filler 2>/dev/null; for s in 4096 1024 256 64 16 4 1; do i=0; while fallocate -l ${s}M /home/test/filler.$s.$i 2>/dev/null; do i=$((i+1)); done; done; dd if=/dev/zero bs=64k of=/home/test/filler.last 2>/dev/null; sync) > /dev/null 2>&1 &")
+    code, out = r.m.run("/var/tmp/up/discovery update --add /var/tmp/up/overlay.tar --files-only", wait=600)
+    print(out[-1500:])
+    r.say(f"the update with a drive filling up returned {code}; waiting: {r.state()['staged']}")
+    print(r.m.run("df -h / /efi; btrfs filesystem usage / | head -20; ls -la /home/test")[1])
+    r.restart()
+    r.m.shot("full-drive")
+    r.files_ok("on a full drive")
+    r.say(f"runs {r.version()} (was {old}); display-manager: " + r.m.run("systemctl is-active display-manager")[1])
+    print(r.m.run("systemctl --failed --no-legend; discovery doctor", wait=180)[1])
+    r.m.ok("rm -f /home/test/filler*; sync", wait=200)
+    r.restart()
+    r.healthy("after making room again")
+    s = r.stage()
+    r.restart()
+    r.check(r.version() == s, "updates work again after making room")
+
+
+def s_recovery(r):
+    """"DiscoveryOS: Recovery" in the startup menu: its menu comes up and goes back a version."""
+    r.install()
+    r.boot()
+    r.make_files()
+    old = r.version()
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, "the new version runs")
+    r.m.tell("discovery recovery --restart --yes")
+    r.m.up(password=PW)
+    time.sleep(12)
+    r.m.shot("recovery-menu")
+    r.check(r.m.run("systemctl is-active discovery-recovery.service")[1].strip() == "active", "the recovery menu is up")
+    r.check(r.m.run("systemctl is-active display-manager")[0] != 0, "in place of the sign-in screen")
+    r.m.type("5\n")
+    time.sleep(20)
+    r.m.shot("recovery-check")
+    r.m.type("2\n")
+    time.sleep(10)
+    r.m.shot("recovery-back")
+    r.m.type("8\n")
+    r.m.up(password=PW)
+    r.settled()
+    r.check(r.version() == old, "picking 2 there went back to the version before")
+    r.files_ok("after going back from recovery")
+    r.healthy("after recovery")
+
+
+def s_secure_boot(r):
+    """Secure Boot with the computer's own keys, and a PIN: updates keep starting."""
+    pin = "246810"
+    r.install()
+    r.boot()
+    r.make_files()
+    old = r.version()
+    print(r.m.ok("discovery secureboot", wait=300))
+    r.restart()
+    r.check(r.m.run("bootctl status --no-pager 2>/dev/null | grep -i 'secure boot'")[1].count("enabled") == 1, "Secure Boot is on")
+    r.healthy("with Secure Boot")
+    # Three questions: the password, the PIN, the PIN again.
+    r.m.ok("(discovery pin-unlock on > /run/pin.out 2>&1; echo $? > /run/pin.code) > /dev/null 2>&1 &")
+    for answer in (PW, pin, pin):
+        r.m.ok("for n in $(seq 100); do f=$(ls /run/systemd/ask-password/ask.* 2>/dev/null | head -n1); [ -n \"$f\" ] && break; sleep 0.3; done; s=$(sed -n 's/^Socket=//p' \"$f\");"
+               f" printf %s '{answer}' | /usr/lib/systemd/systemd-reply-password 1 \"$s\"; for n in $(seq 50); do [ -e \"$f\" ] || break; sleep 0.1; done")
+    out = r.m.run("for n in $(seq 180); do [ -e /run/pin.code ] && break; sleep 1; done; cat /run/pin.out | tail -5; cat /run/pin.code", wait=200)[1]
+    r.check(out.strip().endswith("0"), f"the PIN is set: {out}")
+    r.restart(password=pin)
+    r.say("the PIN unlocks the drive")
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart(password=pin)
+    r.check(r.version() == new, "an update starts with Secure Boot on, with the PIN")
+    r.healthy("after an update with Secure Boot")
+    r.m.ok("discovery back")
+    r.restart(password=pin)
+    r.check(r.version() == old, "going back works with Secure Boot on")
+    r.files_ok("with Secure Boot")
+    r.healthy("after going back with Secure Boot")
+
+
+WINDOWS = r"""set -e
+# ISOs up to 5.142 lack Arch's split-off package with the NTFS tools.
+command -v ntfsresize >/dev/null || { pacman-key --init; pacman-key --populate; pacman -Sy --noconfirm ntfsprogs; } >/dev/null 2>&1
+sgdisk -a 2048 -n 1:1M:+100M -t 1:ef00 -c 1:"EFI system partition" -n 2:0:+16M -t 2:0c01 \
+       -n 3:0:+70G -t 3:0700 -c 3:"Basic data partition" -n 4:0:+900M -t 4:2700 /dev/nvme0n1
+udevadm settle; sleep 1
+mkfs.fat -F 32 /dev/nvme0n1p1; mkntfs -Q -q -L Windows /dev/nvme0n1p3
+mkdir -p /run/w; mount /dev/nvme0n1p1 /run/w; mkdir -p /run/w/EFI/Microsoft/Boot
+cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi /run/w/EFI/Microsoft/Boot/bootmgfw.efi; umount /run/w
+ntfs-3g /dev/nvme0n1p3 /run/w; head -c 300000000 /dev/urandom > /run/w/pagefile.sys; echo "holiday photos" > /run/w/photos.txt; umount /run/w
+efibootmgr -q -c -d /dev/nvme0n1 -p 1 -L "Windows Boot Manager" -l '\EFI\Microsoft\Boot\bootmgfw.efi'
+"""
+
+
+def s_windows(r):
+    """Next to Windows (a stand-in): DiscoveryOS starts, and Windows is still there, smaller and whole."""
+    r.live()
+    print(r.m.ok(WINDOWS, wait=300))
+    d = json.loads(r.m.ok(f"{r.installer} --probe-disk /dev/nvme0n1"))
+    mib, gib = 1 << 20, 1 << 30
+    p = next(x for x in d["parts"] if x["number"] == 3)
+    end = (p["start"] + p["size"]) // mib * mib
+    room = 32 * gib
+    r.install(live=False, plan={
+        "mode": "alongside",
+        "shrink": {"part": {k: p[k] for k in ("number", "start", "size")}, "new_size": end - room - p["start"]},
+        "create": [{"start": end - room, "size": gib, "role": "esp"}, {"start": end - room + gib, "size": room - gib, "role": "root"}]})
+    r.boot()
+    r.make_files()
+    out = r.m.run("efibootmgr")[1]
+    r.expect("Windows Boot Manager" in out and "DiscoveryOS" in out, "the computer's own menu lists both\n" + out)
+    r.healthy("next to Windows")
+    out = r.m.run("mkdir -p /run/w && ntfs-3g -o ro /dev/nvme0n1p3 /run/w && cat /run/w/photos.txt && stat -c %s /run/w/pagefile.sys; umount /run/w; mount -o ro /dev/nvme0n1p1 /run/w && ls /run/w/EFI/Microsoft/Boot; umount /run/w")[1]
+    r.expect("holiday photos" in out and "300000000" in out and "bootmgfw.efi" in out, "the Windows files are still there " + out)
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, "an update starts next to Windows")
+    r.files_ok("next to Windows")
+
+
+SCENARIOS = {
+    "windows": s_windows,
+    "recovery": s_recovery, "secure-boot": s_secure_boot,
+    "full-drive": s_full_drive,
+    "install": s_install, "install-offline": s_install_offline, "upgrade": s_upgrade, "full-update": s_full_update,
+    "power-cuts": s_power_cuts, "repair": s_repair, "install-again": s_install_again,
+    **{f"bad-{k}": bad_update(k) for k in BREAKS},
+}
+
+
+def serve(folder):
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **k):
+            super().__init__(*a, directory=folder, **k)
+
+        def log_message(self, *a):
+            pass
+    s = http.server.ThreadingHTTPServer(("127.0.0.1", 8099), Quiet)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--iso", required=True)
+    p.add_argument("--upgrade", required=True, help="discovery-upgrade-buildN.tar.gz")
+    p.add_argument("--installer", help="use this discovery-installer in place of the ISO's")
+    p.add_argument("--work", default="/tmp/discovery-vm")
+    p.add_argument("--disk-gb", type=int, default=40)
+    p.add_argument("--cuts", type=int, default=8)
+    p.add_argument("--seed", type=int, default=int(time.time()))
+    p.add_argument("scenario", nargs="*", help=", ".join(SCENARIOS))
+    a = p.parse_args()
+    web = os.path.join(a.work, "web")
+    shutil.rmtree(web, ignore_errors=True)
+    os.makedirs(web)
+    with tarfile.open(a.upgrade) as t:
+        member = next(m for m in t.getmembers() if m.name.endswith("/overlay.tar"))
+        with t.extractfile(member) as src, open(f"{web}/overlay.tar", "wb") as dst:
+            shutil.copyfileobj(src, dst)
+    subprocess.run(["tar", "-xf", f"{web}/overlay.tar", "-C", web, "--strip-components=2", "usr/bin/discovery"], check=True)
+    if a.installer:
+        shutil.copy(a.installer, f"{web}/discovery-installer")
+    serve(web)
+    bad = 0
+    print(f"seed {a.seed}")
+    for name in a.scenario or SCENARIOS:
+        print(f"\n== {name}: {(SCENARIOS[name].__doc__ or '').strip()}", flush=True)
+        r = Run(a, name)
+        try:
+            SCENARIOS[name](r)
+            if r.wrong:
+                raise Trouble("; ".join(r.wrong))
+            r.say(f"{name}: all good")
+        except Exception:
+            bad += 1
+            traceback.print_exc(file=sys.stdout)
+            print(f"[{int(time.time() - r.t0):5d}s] {name}: FAILED {r.wrong}", flush=True)
+            try:
+                if r.m.proc:
+                    r.m.shot("failed")
+                    print(r.m.run("journalctl -b -p warning --no-pager | tail -60; tail -30 /var/log/discovery/discovery.log", wait=30)[1])
+            except Exception as e:
+                print(f"(no more to read: {e})")
+        finally:
+            r.m.pull_plug()
+            if os.path.exists(r.m.disk):
+                os.unlink(r.m.disk)
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
