@@ -13,19 +13,23 @@
 #     --dry-run   show what would happen, change nothing
 #     --yes       do not ask before starting (and do not offer the restart)
 #     --restart   restart by itself when the new build is ready
+#     --admin     already run as the administrator, from a folder only the
+#                 administrator can open (Ground Control's "Upgrade now")
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DRY=0
 ASK=1
 RESTART=0
+ADMIN=0
 for a in "$@"; do
     case "$a" in
         --dry-run) DRY=1 ;;
         --yes) ASK=0 ;;
         --restart) RESTART=1 ;;
+        --admin) ADMIN=1; ASK=0 ;;
         --keep) ;;  # for 'discovery upgrade': keep the downloaded file
-        -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $a (try --help)"; exit 2 ;;
     esac
 done
@@ -38,6 +42,14 @@ CMDLINE="${DISCOVERY_CMDLINE:-/proc/cmdline}"
 RELEASE="${DISCOVERY_RELEASE:-/usr/share/discovery/release.json}"
 # Discovery's own files stay out of sight in the home folder (build 5.7).
 KEEP="${XDG_STATE_HOME:-$HOME/.local/state}/discovery"
+if [ "$ADMIN" = 1 ]; then
+    [ "$(id -u)" = 0 ] || { echo "--admin is for the administrator"; exit 2; }
+    KEEP="${DISCOVERY_LOGDIR:-/var/log/discovery}"
+    # What is unpacked below stays beside the upgrade, not in /tmp.
+    TMPDIR="$HERE"
+    # Every step is the administrator's already: sudo would only ask again.
+    sudo() { while [ "${1:-}" = -n ] || [ "${1:-}" = -v ]; do shift; done; [ $# = 0 ] || "$@"; }
+fi
 LOG="$KEEP/upgrade.log"
 
 # Tidy what earlier builds and upgrades left in the home folder: Discovery's
@@ -46,6 +58,7 @@ LOG="$KEEP/upgrade.log"
 # honours (Ctrl+H still shows them).
 tidy_home() {
     mkdir -p "$KEEP" || return 0
+    [ "$ADMIN" = 0 ] || return 0
     local old new
     for pair in "discovery-upgrade.log:upgrade-old.log" "discovery-state.txt:state.txt" "discovery-upgrade-backup:upgrade-backup"; do
         old="$HOME/${pair%%:*}"; new="$KEEP/${pair#*:}"
@@ -102,7 +115,7 @@ fi
 
 # ------------------------------------------------------------------ checks
 bold "Checking this computer"
-[ "$(id -u)" != 0 ] || stop "run this as yourself, without sudo. It asks for your password when it needs it."
+[ "$ADMIN" = 1 ] || [ "$(id -u)" != 0 ] || stop "run this as yourself, without sudo. It asks for your password when it needs it."
 grep -qs '^ID=discovery' "$OS_RELEASE" || stop "this is not DiscoveryOS."
 command -v discovery >/dev/null || stop "the 'discovery' tool was not found."
 grep -q -- '--add FILE' <(discovery help 2>/dev/null) || stop "this DiscoveryOS is too old for this upgrade ('discovery update --add' is missing). Reinstall from the new ISO instead."
@@ -133,7 +146,7 @@ fi
 # to answer, gave up: the upgrade ended with "did not leave a new version
 # waiting" although one was, without its new services switched on. So the
 # sign-in is kept fresh for as long as this runs (5.57).
-if [ "$DRY" = 0 ]; then
+if [ "$DRY" = 0 ] && [ "$ADMIN" = 0 ]; then
     ( trap 'kill "$!" 2>/dev/null; exit 0' TERM
       while kill -0 "$$" 2>/dev/null; do sleep "${DISCOVERY_TEST_SUDO_EVERY:-50}" & wait "$!"; sudo -n -v 2>/dev/null || true; done ) >/dev/null 2>&1 &
     KEEP_SUDO=$!
@@ -159,7 +172,7 @@ build_waiting() {
 # afresh on its Updates page, where it reads the record and shows "An update
 # is ready" with only Restart now, Later and Don't use it.
 refresh_ground_control() {
-    [ "$DRY" = 0 ] || return 0
+    [ "$DRY" = 0 ] && [ "$ADMIN" = 0 ] || return 0
     [ -z "${DISCOVERY_TEST_NO_GC:-}" ] || return 0
     if [ -n "$have" ] && at_least "$have" 5.56; then return 0; fi
     local pids
@@ -309,7 +322,7 @@ fi
 bold "1/2  Preparing build $BUILD (a few minutes)"
 # Builds since 5.6 draw a progress screen on the terminal themselves; their
 # detailed output then goes only to the log, so the screen stays tidy.
-if [ "$DRY" = 0 ] && [ "$NEW_DISCOVERY" != discovery ] && ( : >/dev/tty ) 2>/dev/null && [ -z "${DISCOVERY_PLAIN:-}" ] && grep -q "progress screen" <("$NEW_DISCOVERY" help 2>/dev/null); then
+if [ "$DRY" = 0 ] && [ "$ADMIN" = 0 ] && [ "$NEW_DISCOVERY" != discovery ] && ( : >/dev/tty ) 2>/dev/null && [ -z "${DISCOVERY_PLAIN:-}" ] && grep -q "progress screen" <("$NEW_DISCOVERY" help 2>/dev/null); then
     FANCY=1
 else
     FANCY=0
@@ -318,6 +331,9 @@ prepare() { # [--files-only]
     if [ "$FANCY" = 1 ]; then
         # shellcheck disable=SC2024  # the log is yours, so it is written as you
         sudo "$NEW_DISCOVERY" update --add "$HERE/overlay.tar" "$@" >>"$LOG"
+    elif [ "$ADMIN" = 1 ]; then
+        # Ground Control reads these lines and draws the progress itself.
+        "$NEW_DISCOVERY" update --add "$HERE/overlay.tar" --progress-lines "$@"
     else
         asroot "$NEW_DISCOVERY" update --add "$HERE/overlay.tar" "$@"
     fi
@@ -330,8 +346,9 @@ if ! prepare $FILES_ONLY; then
     # weekly update (5.71). Anything else that went wrong fails again here.
     if [ "$DRY" = 0 ] && [ -z "$FILES_ONLY" ] && can_skip_archive; then
         note "Arch's package updates could not be brought in just now. Build $BUILD is added without them; they follow with the next weekly update."
-        prepare --files-only || stop "the new build could not be prepared. The messages above and $LOG say why; nothing was changed."
+        prepare --files-only || { [ "$ADMIN" = 0 ] || exit 1; stop "the new build could not be prepared. The messages above and $LOG say why; nothing was changed."; }
     else
+        [ "$ADMIN" = 0 ] || exit 1 # why was said just now, and Ground Control shows it
         stop "the new build could not be prepared. The messages above and $LOG say why; nothing was changed."
     fi
 fi
@@ -346,6 +363,7 @@ fi
 ok "new version $new prepared"
 
 bold "2/2  Finishing"
+[ "$ADMIN" = 0 ] || printf '@step Finishing\n'
 root="$TOP/@sys/$new"
 if [ "$DRY" = 0 ] && ! sudo test -d "$root"; then
     sudo discovery >/dev/null 2>&1 || true   # mounts the drive's top level

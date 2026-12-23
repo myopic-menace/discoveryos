@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Get This App for DiscoveryOS
+Comment=For a program made for Windows, Mac or another Linux: find the same app here
+Exec=discovery-installer --not-from-here %f
+Icon=org.discoveryos.Installer
+Terminal=false
+NoDisplay=true
+MimeType=application/vnd.microsoft.portable-executable;application/x-ms-dos-executable;application/x-msdownload;application/x-msdos-program;application/x-dosexec;application/x-msi;application/x-apple-diskimage;application/vnd.debian.binary-package;application/x-deb;application/x-rpm;application/x-redhat-package-manager;application/vnd.appimage;application/x-iso9660-appimage;
