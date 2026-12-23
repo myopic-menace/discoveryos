@@ -25,7 +25,7 @@ name="discovery-upgrade-build$V.tar.gz"
 mkdir -p "$T/www" "$T/home/Downloads" "$T/bin"
 # The stand-in upgrade only records that it ran (the real one is rehearsed in tests/upgrade.sh).
 mkdir -p "$T/u/discovery-upgrade-build$V"
-printf '#!/bin/bash\necho "UPGRADE RAN $*" >> "%s/ran.log"\n' "$T" > "$T/u/discovery-upgrade-build$V/upgrade.sh"
+printf '#!/bin/bash\necho "UPGRADE RAN $* in $(dirname "$0")" >> "%s/ran.log"\n' "$T" > "$T/u/discovery-upgrade-build$V/upgrade.sh"
 (cd "$T/u/discovery-upgrade-build$V" && sha256sum upgrade.sh > SHA256SUMS)
 tar -czf "$T/www/$name" -C "$T/u" "discovery-upgrade-build$V"
 (cd "$T/www" && sha256sum "$name" > SHA256SUMS)
@@ -56,6 +56,7 @@ open(f"{t}/sig-other-build", "w").write(sign(good, sums, "DiscoveryOS 1.0"))
 inner = f"{t}/inner/discovery-upgrade-build{v}/SHA256SUMS"
 data = open(inner, "rb").read()
 open(f"{t}/inner-good", "w").write(sign(good, data, f"DiscoveryOS {v} upgrade"))
+open(f"{t}/inner-old", "w").write(sign(good, data, "DiscoveryOS 1.0 upgrade"))
 open(f"{t}/inner-other-key", "w").write(sign(other, data, f"DiscoveryOS {v} upgrade"))
 open(f"{t}/inner-release-comment", "w").write(sign(good, data, f"DiscoveryOS {v}"))
 PY
@@ -215,6 +216,37 @@ rm -f "$T/home/Downloads/"*
 run --online --yes
 check "the upgrade still goes in" 'grep -q "Signature and checksum are good" "$T/out.log" && grep -q "UPGRADE RAN --yes" "$T/ran.log"'
 check "by asking for the rest, not for all of it again" '[ "$(grep -c "from the start" "$T/asked.log")" = 1 ] && grep -q "^bytes=[1-9]" "$T/asked.log"'
+
+echo "8. Inside Ground Control: everything after the password happens where only the administrator can reach"
+# A pretend administrator, where this computer allows one (a user namespace).
+if unshare -Ur true 2>/dev/null; then
+    kill "$srv2" 2>/dev/null || true
+    mkdir -p "$T/state" "$T/run" "$T/log"
+    admin() { # as Ground Control does: input stays open for as long as it runs
+        : > "$T/ran.log"
+        if (echo "$BASHPID" > "$T/sleep.pid"; exec sleep 60) | (DISCOVERY_STATE="$T/state" DISCOVERY_RUN="$T/run" DISCOVERY_LOGDIR="$T/log" unshare -Ur "$BIN" --window upgrade "$@" 2>&1 | cat > "$T/out.log"; echo "${PIPESTATUS[0]}" > "$T/code"; kill "$(cat "$T/sleep.pid")"); then :; fi 2>/dev/null
+        r="$(cat "$T/code")"
+    }
+    api 1; cp "$T/sig-good" "$T/www/SHA256SUMS.minisig"
+    admin
+    check "GitHub's build is fetched, checked and run as the administrator" '[ "$r" = 0 ] && grep -q "UPGRADE RAN --admin" "$T/ran.log" && grep -q "^@part 0 40" "$T/out.log" && grep -q "^@part 40 96" "$T/out.log"'
+    check "from the administrator's folder, not from /tmp" 'grep -q " in $T/state/upgrade\." "$T/ran.log"'
+    check "which is gone afterwards" '[ -z "$(find "$T/state" -name "upgrade.*")" ]'
+    inner inner-good "$T/home/Downloads/$name"
+    DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" admin "$T/home/Downloads/$name"
+    check "a signed file from Downloads is copied there first, and leaves Downloads after" '[ "$r" = 0 ] && grep -q "UPGRADE RAN --admin" "$T/ran.log" && [ -z "$(ls "$T/home/Downloads")" ]'
+    tar -czf "$T/home/Downloads/$name" -C "$T/fake" "discovery-upgrade-build$V"
+    admin "$T/home/Downloads/$name"
+    check "an unsigned one is passed over for GitHub's build" '[ "$r" = 0 ] && grep -q "passed over" "$T/out.log" && grep -q "UPGRADE RAN --admin" "$T/ran.log" && ! grep -q "FAKE RAN" "$T/ran.log"'
+    inner inner-old "$T/home/Downloads/$name"
+    DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" admin "$T/home/Downloads/$name"
+    check "a signed build that is not newer is not run, whatever the file is called" '[ "$r" = 1 ] && [ ! -s "$T/ran.log" ] && grep -q "passed over" "$T/out.log"'
+    api 0; rm -f "$T/home/Downloads/"*
+    admin
+    check "an unsigned build on GitHub is refused" '[ "$r" = 1 ] && [ ! -s "$T/ran.log" ] && [ -z "$(find "$T/state" -name "upgrade.*")" ]'
+else
+    echo "  skipped: this computer does not allow user namespaces"
+fi
 
 echo
 if [ "$fail" = 0 ]; then echo "All $pass checks passed."; else echo "$fail of $((pass + fail)) checks failed."; exit 1; fi

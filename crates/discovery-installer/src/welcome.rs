@@ -32,12 +32,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+mod job;
+use job::{Job, JobMsg, PAGE_SCROLL};
+
 pub const APP_ID: &str = "org.discoveryos.Welcome";
 /// Whether this computer has a battery of its own (read once: it does not change).
 const REMOTE_HELP: &str = "com.rustdesk.RustDesk";
 const DISCOVERY: &str = "/usr/bin/discovery";
 const GUIDE: &str = "/usr/share/doc/discovery/guide.html";
-const RUN_IN_WINDOW: &str = "/usr/lib/discovery/bin/run-in-window";
 const OPEN_ASSISTANT: &str = "/usr/lib/discovery/bin/open-assistant";
 const WEEKLY_TIMER: &str = "discovery-auto-update.timer";
 
@@ -162,21 +164,21 @@ fn read_boxes() -> Boxes {
     b
 }
 
-/// Fix a problem: (icon, button, what it does, discovery command). Each
-/// opens a terminal window that shows what happened.
-const TOOL_LIST: &[(Icon, &str, &str, &[&str])] = &[
-    (Icon::Back, "Go back a version", "Start the version before this one at the next restart.", &["back"]),
-    (Icon::Tools, "Undo last package change", "Return to before the last system program was installed or removed.", &["undo"]),
-    (Icon::Shield, "Repair the startup menu", "Put DiscoveryOS back in the computer's startup menu.", &["fix", "boot-entry"]),
-    (Icon::Home, "Reset to how it was installed", "Prepare a version without the packages added since installing. Your files and store apps stay; Go back undoes it.", &["reset"]),
-    (Icon::Updates, "Restart into recovery", "Restart once into the recovery menu: go back, undo, check or repair before the desktop starts.", &["recovery", "--restart"]),
-    (Icon::Tools, "Repair the app store", "When store apps won't install: check the store's downloaded files, fetch damaged ones again, and retry apps that failed.", &["fix", "app-store"]),
-    (Icon::Settings, "Put settings back", "After a change to a system setting went wrong: compare the settings with the last good start and put back all of the differences, or only the ones you pick.", &["undo", "settings"]),
-    (Icon::Tools, "Free up space", "Clear what is safe to clear: old system versions, downloaded packages, old logs and crash reports. Your files and apps are never touched.", &["space", "free"]),
-    (Icon::Back, "Choose a backup drive", "", &["backup", "choose"]),
-    (Icon::Back, "Back up now", "", &["backup", "now"]),
-    (Icon::Back, "Stop backing up", "", &["backup", "off"]),
-    (Icon::Settings, "Wake from sleep", "When the laptop hangs in sleep and has to be switched off: turn off Discovery's idle power for internal chips and fetch a firmware (BIOS) update. Plug in the charger first.", &["fix", "sleep"]),
+/// Fix a problem: (button, name, what it does, discovery command). Each runs
+/// in a panel on its page that shows what happened (welcome/job.rs).
+const TOOL_LIST: &[(&str, &str, &str, &[&str])] = &[
+    ("Go back", "Go back a version", "Start the version before this one at the next restart.", &["back"]),
+    ("Undo", "Undo last package change", "Return to before the last system program was installed or removed.", &["undo"]),
+    ("Repair", "Repair the startup menu", "Put DiscoveryOS back in the computer's startup menu.", &["fix", "boot-entry"]),
+    ("Reset", "Reset to how it was installed", "Prepare a version without the packages added since installing. Your files and store apps stay; Go back undoes it.", &["reset"]),
+    ("Restart", "Restart into recovery", "Restart once into the recovery menu: go back, undo, check or repair before the desktop starts.", &["recovery", "--restart"]),
+    ("Repair", "Repair the app store", "When store apps won't install: check the store's downloaded files, fetch damaged ones again, and retry apps that failed.", &["fix", "app-store"]),
+    ("Compare", "Put settings back", "After a change to a system setting went wrong: compare the settings with the last good start and put back all of the differences, or only the ones you pick.", &["undo", "settings"]),
+    ("Look", "Free up space", "Clear what is safe to clear: old system versions, downloaded packages, old logs and crash reports. Your files and apps are never touched.", &["space", "free"]),
+    ("Choose a drive", "Choose a backup drive", "", &["backup", "choose"]),
+    ("Back up now", "Back up now", "", &["backup", "now"]),
+    ("Stop", "Stop backing up", "", &["backup", "off"]),
+    ("Fix", "Wake from sleep", "When the laptop hangs in sleep and has to be switched off: turn off Discovery's idle power for internal chips and fetch a firmware (BIOS) update. Plug in the charger first.", &["fix", "sleep"]),
 ];
 const TOOL_BACK: usize = 0;
 const TOOL_UNDO: usize = 1;
@@ -363,6 +365,9 @@ pub enum Msg {
     /// Open COSMIC Settings at a page ("wallpaper", "appearance").
     CosmicSettings(&'static str),
     UpgradeNow,
+    SecureBoot,
+    /// From the command running in a panel (its run, and what it said).
+    Job(u32, JobMsg),
     Firmware,
     /// Mouse buttons (Settings): pick a mouse; choose for a button (and a
     /// gesture direction); type a key combo; save; undo the last save.
@@ -755,13 +760,58 @@ struct Settings {
     hotspot: bool,
     weekly: bool,
     fingerprint: Option<bool>,
-    /// None: needs Secure Boot first.
+    /// None: needs a locked drive and Secure Boot first.
     pin: Option<bool>,
+    locked: bool,
+    secure_boot: SecureBoot,
     scheduler: Option<bool>,
     read_only: bool,
     apparmor: bool,
     unlock: String,
     designs: Vec<&'static str>,
+}
+
+/// How far Secure Boot is, for its row in Settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum SecureBoot {
+    /// Not a computer that has it (or its tool is not installed).
+    #[default]
+    No,
+    NotSetUp,
+    /// The firmware waits for this computer's keys.
+    Waiting,
+    /// Everything is signed; the switch in the firmware is off.
+    Off,
+    On,
+}
+
+impl SecureBoot {
+    fn read() -> SecureBoot {
+        if !Path::new("/sys/firmware/efi/efivars").is_dir() || !util::have("sbctl") {
+            return SecureBoot::No;
+        }
+        SecureBoot::of(secure::keys_exist(), secure::setup_mode() == Some(true), secure::secure_boot_on() == Some(true))
+    }
+
+    fn of(keys: bool, setup_mode: bool, on: bool) -> SecureBoot {
+        match (keys, setup_mode, on) {
+            (_, true, _) => SecureBoot::Waiting,
+            (false, ..) => SecureBoot::NotSetUp,
+            (true, _, false) => SecureBoot::Off,
+            (true, _, true) => SecureBoot::On,
+        }
+    }
+
+    /// (what it says, the button).
+    fn words(self) -> Option<(&'static str, Option<&'static str>)> {
+        Some(match self {
+            SecureBoot::No => return None,
+            SecureBoot::NotSetUp => ("Stops a changed system from starting on this computer. Optional; it takes one visit to the firmware settings, explained step by step.", Some("Set up")),
+            SecureBoot::Waiting => ("The firmware is ready for this computer's keys. One more press finishes it.", Some("Set up")),
+            SecureBoot::Off => ("Everything is signed, but Secure Boot is switched off in the firmware settings.", Some("Turn on")),
+            SecureBoot::On => ("On. Only a system signed on this computer starts, and every update signs its own files.", None),
+        })
+    }
 }
 
 /// Read from systemd's own folders: opening Ground Control starts no
@@ -786,6 +836,8 @@ impl Settings {
             fingerprint: util::have("fprintd-enroll")
                 .then(|| policy::FINGER_SERVICES.iter().any(|s| util::read_opt(&root.join("etc/pam.d").join(s)).map(|t| policy::fingerprint_is_on(&t)).unwrap_or(false))),
             pin: (locked && secure::keys_exist()).then(|| cmdline.contains("tpm2-device=auto")),
+            locked,
+            secure_boot: SecureBoot::read(),
             scheduler: Path::new("/usr/lib/systemd/system/scx_loader.service").exists().then(|| unit_enabled("scx_loader.service")),
             read_only: discovery_core::readonly::wanted(),
             apparmor: discovery_core::apparmor::wanted(),
@@ -903,6 +955,9 @@ struct UpdRun {
     failed: Option<String>,
     /// "Update anyway": past a note in Arch's news (discovery update --anyway).
     anyway: bool,
+    /// The span of the bar the lines now arriving stand for ("@part 40 100":
+    /// the second half of an upgrade); None: all of it.
+    part: Option<(f32, f32)>,
 }
 
 impl UpdRun {
@@ -918,9 +973,12 @@ impl UpdRun {
         } else if let Some(rest) = line.strip_prefix("@progress ") {
             let (pct, detail) = rest.split_once('\t').unwrap_or((rest, ""));
             if let Ok(p) = pct.trim().parse::<f32>() {
-                self.pct = self.pct.max(p);
+                let (from, to) = self.part.unwrap_or((0.0, 100.0));
+                self.pct = self.pct.max(from + (to - from) * p / 100.0);
             }
             self.detail = detail.trim().to_string();
+        } else if let Some((from, to)) = line.strip_prefix("@part ").and_then(|r| r.split_once(' ')) {
+            self.part = from.trim().parse().ok().zip(to.trim().parse().ok());
         } else if let Some(rest) = line.strip_prefix("@done ") {
             let label = rest.split('\t').next().unwrap_or("").trim();
             if let Some(s) = self.steps.iter_mut().find(|s| s.0 == label) {
@@ -1019,6 +1077,9 @@ pub struct Welcome {
     release: Release,
     updates: Updates,
     upd: UpdRun,
+    /// The command running in a panel, or just finished (welcome/job.rs).
+    job: Option<Job>,
+    job_run: u32,
     settings: Settings,
     report: Option<Report>,
     checking: bool,
@@ -1097,13 +1158,6 @@ fn autostart_file() -> Option<PathBuf> {
 
 fn spawn(program: &str, args: &[&str]) {
     let _ = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-}
-
-/// Run a discovery command in a terminal window that stays open to be read.
-fn in_terminal(args: &[&str]) {
-    let mut argv = vec!["-e", RUN_IN_WINDOW, DISCOVERY];
-    argv.extend_from_slice(args);
-    spawn("cosmic-term", &argv);
 }
 
 /// A System76 keyboard (the Launch family) is plugged in: same check as the
@@ -1237,9 +1291,7 @@ fn flatpak_has(id: &str) -> bool {
 /// in COSMIC's own prompt. The Ok text is the command's last words.
 fn as_admin(args: Vec<String>) -> Result<String, String> {
     if !util::have("pkexec") {
-        let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        in_terminal(&a);
-        return Ok("Opened in a terminal window: follow it there.".into());
+        return Err("The password could not be asked for: this computer has no password prompt (polkit is missing).".into());
     }
     let mut argv = vec!["pkexec", DISCOVERY];
     argv.extend(args.iter().map(|s| s.as_str()));
@@ -1258,7 +1310,7 @@ fn as_admin(args: Vec<String>) -> Result<String, String> {
 /// Why a discovery command stopped, as a sentence to show: its errors start
 /// small and often end without a full stop ("the package manager returned 1").
 fn why_words(why: &str) -> String {
-    let why = why.trim().trim_start_matches("discovery:").trim_start_matches("error:").trim();
+    let why = why.trim().trim_start_matches("discovery:").trim_start_matches("error:").trim_start_matches("Stopped:").trim();
     if why.is_empty() {
         "That did not work.".into()
     } else {
@@ -1429,6 +1481,34 @@ fn section<'a>(title: &'a str, body: impl Into<Element<'a, Msg>>) -> Element<'a,
     column![style::kicker(title, false), body.into()].spacing(10).into()
 }
 
+/// The steps of an update or upgrade: a dot each, the current one blinking.
+fn steps_list<'a>(upd: &UpdRun, started: Instant) -> Element<'a, Msg> {
+    let mut steps = Column::new().spacing(6);
+    for (label, done) in &upd.steps {
+        let now = !*done;
+        let dot: Element<'_, Msg> = if *done {
+            container(Space::new(8, 8)).style(style::tile(TEAL, 4.0)).into()
+        } else {
+            // The step being worked on blinks, twice a second.
+                container(Space::new(8, 8))
+                .style(move |_: &Theme| {
+                    let half = started.elapsed().as_secs_f32() * 2.0;
+                    if crate::fx::focused() {
+                        crate::fx::frame_in((1.0 - half.fract()) / 2.0);
+                    }
+                    let on = half as u32 % 2 == 0;
+                    container::Style { border: bordered(if on { soft() } else { style::DIVIDER }, 1.5, 4.0), ..Default::default() }
+                })
+                .into()
+        };
+        steps = steps.push(row![dot, text(label.clone()).size(14).color(if now { TEXT } else { TEXT2 })].spacing(10).align_y(Alignment::Center));
+    }
+    if !upd.detail.is_empty() {
+        steps = steps.push(small(upd.detail.clone()));
+    }
+    steps.into()
+}
+
 /// Rows in one rounded card, with a line between each.
 fn list<'a>(rows: Vec<Element<'a, Msg>>) -> Element<'a, Msg> {
     crate::fx::lined(container(lines(rows)).width(Length::Fill).style(card_style), style::R_S)
@@ -1535,6 +1615,8 @@ impl Welcome {
             release: Release::load(),
             updates: Updates::read(),
             upd: UpdRun::default(),
+            job: None,
+            job_run: 0,
             settings: Settings::read(),
             report: Report::load(&l),
             checking: false,
@@ -1656,7 +1738,7 @@ impl Welcome {
     }
 
     fn run_admin(&mut self, page: Page, doing: &str, args: Vec<String>) -> Task<Msg> {
-        if self.busy.is_some() {
+        if !self.free() {
             return Task::none();
         }
         self.busy = Some((page, doing.to_string()));
@@ -1736,6 +1818,10 @@ impl Welcome {
             }
             Msg::Go(p) => {
                 self.page = p;
+                // A finished command's panel makes way for its page.
+                if self.job.as_ref().is_some_and(|j| !j.running()) {
+                    self.job = None;
+                }
                 if p == Page::Android {
                     return Task::perform(async { AndroidUi::read() }, Msg::AndroidRead);
                 }
@@ -1745,7 +1831,7 @@ impl Welcome {
                 // A window left open for days: when it is looked at again it
                 // shows what is true now (an update the weekly run prepared,
                 // a newer health check), not what was true when it opened.
-                if on && !self.upd.running && self.busy.is_none() && self.read_at.elapsed() > Duration::from_secs(30) {
+                if on && !self.upd.running && self.free() && self.read_at.elapsed() > Duration::from_secs(30) {
                     self.reread();
                 }
                 // Back from the browser: a set just downloaded can be offered.
@@ -1760,7 +1846,12 @@ impl Welcome {
                     self.close_after = true;
                     self.page = Page::Updates;
                     self.note = Some((Page::Updates, "The update is still being prepared. Ground Control closes by itself when it is done.".into(), true));
+                } else if let Some(j) = self.job.as_ref().filter(|j| j.running() && j.ask.is_none()) {
+                    self.close_after = true;
+                    self.page = j.page;
+                    self.note = Some((j.page, "This is still running. Ground Control closes by itself when it is done.".into(), true));
                 } else {
+                    // A command waiting for an answer ends with its window, nothing done.
                     return iced::exit();
                 }
             }
@@ -1783,9 +1874,9 @@ impl Welcome {
             Msg::Set(which, on) => {
                 let word = if on { "on" } else { "off" }.to_string();
                 match which {
-                    // These ask questions (a finger on the reader, a PIN), so they run in a terminal.
-                    Switch::Fingerprint => in_terminal(&["fingerprint", &word]),
-                    Switch::Pin => in_terminal(&["pin-unlock", &word]),
+                    // These ask questions: a finger on the reader, a PIN.
+                    Switch::Fingerprint => return self.start_job(Page::Settings, "Fingerprint sign-in", &["fingerprint", &word]),
+                    Switch::Pin => return self.start_job(Page::Settings, "PIN unlock", &["pin-unlock", &word]),
                     Switch::SignInOnce => return self.run_admin(Page::Settings, "Changing sign-in\u{2026}", vec!["sign-in-once".into(), word]),
                     Switch::Hotspot => return self.run_admin(Page::Updates, "Changing updates\u{2026}", vec!["hotspot-updates".into(), word]),
                     Switch::Weekly => return self.run_admin(Page::Updates, "Changing updates\u{2026}", vec!["weekly-updates".into(), word]),
@@ -1793,7 +1884,6 @@ impl Welcome {
                     Switch::ReadOnly => return self.run_admin(Page::Settings, "Changing system file protection\u{2026}", vec!["read-only".into(), word]),
                     Switch::AppArmor => return self.run_admin(Page::Settings, "Changing app protection\u{2026}", vec!["apparmor".into(), word]),
                 }
-                self.note = Some((Page::Settings, "Opened in a terminal window: follow it there, then reopen this app to see the change.".into(), true));
             }
             Msg::UnlockPreview(name) => {
                 self.note = Some((Page::Personal, "Playing the preview full screen. It closes by itself when it ends.".into(), true));
@@ -1845,8 +1935,8 @@ impl Welcome {
                 }
             }
             Msg::Tool(i) => {
-                if let Some((_, _, _, args)) = TOOL_LIST.get(i) {
-                    in_terminal(args);
+                if let Some((_, name, _, args)) = TOOL_LIST.get(i) {
+                    return self.start_job(self.page, name, args);
                 }
             }
             Msg::UpdCheck => {
@@ -1873,25 +1963,20 @@ impl Welcome {
                 return self.run_admin(Page::Updates, "Looking for firmware updates\u{2026}", vec!["firmware".into(), "update".into()]);
             }
             Msg::UpgradeNow => {
-                let opened = match (&self.upgrade, &self.online) {
-                    // A downloaded file of the same build or newer needs no download.
-                    // `discovery upgrade` takes the newest file in Downloads
-                    // itself, and passes over one that is not signed by
-                    // DiscoveryOS for GitHub's build.
-                    (Some((_, v)), o) if o.as_ref().map(|o| !discovery_core::release::newer(&o.version, v)).unwrap_or(true) => {
-                        in_terminal(&["upgrade"]);
-                        true
-                    }
-                    (_, Some(_)) => {
-                        in_terminal(&["upgrade", "--online"]);
-                        true
-                    }
-                    _ => false,
+                // A downloaded file of the same build or newer needs no
+                // download. One that is not signed by DiscoveryOS is passed
+                // over for GitHub's build (upgrade_in_window).
+                let file = match (&self.upgrade, &self.online) {
+                    (Some((f, v)), o) if o.as_ref().map(|o| !discovery_core::release::newer(&o.version, v)).unwrap_or(true) => Some(util::path_str(f).to_string()),
+                    (_, Some(_)) => None,
+                    _ => return Task::none(),
                 };
-                if opened {
-                    self.note = Some((Page::Updates, "The upgrade opened in a terminal window. Follow it there; it asks for your password and says when to restart.".into(), true));
-                }
+                let mut args = vec!["upgrade"];
+                args.extend(file.as_deref());
+                return self.start_job(Page::Updates, "Upgrade", &args);
             }
+            Msg::SecureBoot => return self.start_job(Page::Settings, "Secure Boot", &["secureboot"]),
+            Msg::Job(run, m) => return self.job_update(run, m),
             Msg::Fold(5) => {
                 // Opening looks for mice again (one may have been turned on since).
                 if !self.mouse.open && self.mouse.conf == self.mouse.saved && !self.mouse.busy {
@@ -2448,9 +2533,9 @@ impl Welcome {
                 }
             }
             Msg::RestorePicked(Some(path)) => {
-                // The terminal lists the earlier copies and asks which one;
-                // the copy is put beside the file, never over it.
-                in_terminal(&["restore", util::path_str(&path)]);
+                // It lists the earlier copies and asks which one; the copy
+                // is put beside the file, never over it.
+                return self.start_job(Page::Backup, "Bring a file back", &["restore", util::path_str(&path)]);
             }
             Msg::JobsTick => {
                 self.jobs = read_jobs();
@@ -2791,7 +2876,7 @@ impl Welcome {
     }
 
     fn free(&self) -> bool {
-        self.busy.is_none()
+        self.busy.is_none() && !self.job_running()
     }
 
     /// Columns for tiles at least `min` wide in the pane.
@@ -2816,7 +2901,9 @@ impl Welcome {
         if let Some(i) = self.tour {
             return self.tour_view(i);
         }
+        let job = self.job.as_ref().filter(|j| j.page == self.page);
         let pane: Element<'_, Msg> = match self.page {
+            _ if job.is_some() => job.map(|j| self.job_page(j)).unwrap_or_else(|| self.home_page()),
             Page::Home => self.home_page(),
             Page::Updates => self.updates_page(),
             Page::Settings => self.settings_page(),
@@ -2834,11 +2921,11 @@ impl Welcome {
         // Home's art passes behind the glass as it scrolls.
         let n = self.narrow();
         let pad = self.page_pad();
-        let home = self.page == Page::Home;
+        let home = self.page == Page::Home && job.is_none();
         let left = if n { 0.0 } else { SIDE_W };
         let pane = container(container(pane).padding(pad).width(Length::Fill).max_width(if home { HOME_W } else { PAGE_W })).padding(iced::Padding { left, ..iced::Padding::ZERO }).width(Length::Fill);
         let pane: Element<'_, Msg> = if home { crate::art::on_art(pane, self.size, iced::Point::new(left + pad.left, pad.top)) } else { pane.into() };
-        let pane = scrollable(pane).height(Length::Fill).width(Length::Fill).style(style::scroll);
+        let pane = scrollable(pane).id(scrollable::Id::new(PAGE_SCROLL)).height(Length::Fill).width(Length::Fill).style(style::scroll);
         let bar = container(iced::widget::opaque(self.side_bar())).padding(if n { TOP_FLOAT } else { FLOAT });
         iced::widget::stack![crate::fx::backdrop(), container(pane).width(Length::Fill).height(Length::Fill).style(style::clear), bar].into()
     }
@@ -3175,31 +3262,7 @@ impl Welcome {
         };
         let mut side = Column::new().spacing(10).push(style::kicker("System updates", true)).push(text(head).font(DISPLAY).size(if n { 20.0 } else { 24.0 }).color(TEXT)).push(text(about).size(14.5).color(TEXT2));
         if st == UpdState::Preparing {
-            let mut steps = Column::new().spacing(6);
-            for (label, done) in &self.upd.steps {
-                let now = !*done;
-                let dot: Element<'_, Msg> = if *done {
-                    container(Space::new(8, 8)).style(style::tile(TEAL, 4.0)).into()
-                } else {
-                    // The step being worked on blinks, twice a second.
-                    let started = self.started;
-                    container(Space::new(8, 8))
-                        .style(move |_: &Theme| {
-                            let half = started.elapsed().as_secs_f32() * 2.0;
-                            if crate::fx::focused() {
-                                crate::fx::frame_in((1.0 - half.fract()) / 2.0);
-                            }
-                            let on = half as u32 % 2 == 0;
-                            container::Style { border: bordered(if on { soft() } else { style::DIVIDER }, 1.5, 4.0), ..Default::default() }
-                        })
-                        .into()
-                };
-                steps = steps.push(row![dot, text(label.clone()).size(14).color(if now { TEXT } else { TEXT2 })].spacing(10).align_y(Alignment::Center));
-            }
-            if !self.upd.detail.is_empty() {
-                steps = steps.push(small(self.upd.detail.clone()));
-            }
-            side = side.push(steps);
+            side = side.push(steps_list(&self.upd, self.started));
         }
         let buttons: Element<'_, Msg> = match st {
             UpdState::UpToDate if held.is_some() => {
@@ -3358,14 +3421,15 @@ impl Welcome {
             ),
         ];
         if let Some(on) = s.fingerprint {
-            cards.push(card(Icon::Help, "Fingerprint sign-in", "Accept a finger at sign-in and password prompts. Turning it on records a finger in a terminal window.".into(), Some(on), Switch::Fingerprint));
+            cards.push(card(Icon::Help, "Fingerprint sign-in", "Accept a finger at sign-in and password prompts. Turning it on records a finger first.".into(), Some(on), Switch::Fingerprint));
         }
         cards.push(card(
             Icon::Settings,
             "PIN unlock",
             match s.pin {
-                Some(_) => "Unlock the drive with a short PIN held by the security chip. Set up in a terminal window.".into(),
-                None => "Needs Secure Boot first ('discovery secureboot').".into(),
+                Some(_) => "Unlock the drive with a short PIN held by the security chip.".into(),
+                None if !s.locked => "Only possible when the drive is locked with a password.".into(),
+                None => "Unlock the drive with a short PIN held by the security chip. Needs Secure Boot first, further down this page.".into(),
             },
             s.pin,
             Switch::Pin,
@@ -3384,6 +3448,9 @@ impl Welcome {
             .push(grid(cards, self.cols(260.0), 20.0));
         if let Some(l) = self.status_line(Page::Settings) {
             page = page.push(l);
+        }
+        if let Some((about, action)) = s.secure_boot.words() {
+            page = page.push(list(vec![list_row("Secure Boot", about, action.map(|a| btn_q(a, free.then_some(Msg::SecureBoot)).into()))]));
         }
         if !self.mouse.found.mice.is_empty() || !self.mouse.conf.mice.is_empty() {
             page = page.push(self.fold("Mouse buttons", "What the extra buttons of your mouse do".into(), self.mouse.open, 5, self.mouse_section()));
@@ -3411,7 +3478,6 @@ impl Welcome {
                 Some(toggler(self.at_sign_in).size(24).style(style::switch).on_toggle(Msg::AtSignIn).into()),
             )]),
         ));
-        page = page.push(small("The same settings work from the terminal ('discovery help')."));
         page.into()
     }
 
@@ -3572,7 +3638,7 @@ impl Welcome {
         if let Some((t, ok)) = &m.note {
             col = col.push(text(t.clone()).size(13.5).color(if *ok { GREEN } else { RED }));
         }
-        col.push(small("The same check in the terminal: discovery mic")).into()
+        col.into()
     }
 
     /// Change an app's permissions, say how it went, and read the list again.
@@ -4050,8 +4116,8 @@ impl Welcome {
             page = page.push(l);
         }
         let tool_row = |i: usize| -> Element<'_, Msg> {
-            let (_, label, about, _) = TOOL_LIST[i];
-            list_row(label, about, Some(btn_q("Open", Some(Msg::Tool(i))).into()))
+            let (verb, label, about, _) = TOOL_LIST[i];
+            list_row(label, about, Some(btn_q(verb, free.then_some(Msg::Tool(i))).into()))
         };
         page = page.push(section("If something is wrong", list(vec![tool_row(TOOL_BACK), tool_row(TOOL_UNDO), tool_row(TOOL_SETTINGS), tool_row(TOOL_SPACE), tool_row(TOOL_RECOVERY)])));
 
@@ -4550,8 +4616,11 @@ impl Welcome {
 
     fn backup_page(&self) -> Element<'_, Msg> {
         let on: Element<'_, Msg> = text(if self.file_history { "On" } else { "Off" }).size(13.5).color(if self.file_history { GREEN } else { AMBER }).into();
-        column![
-            self.heading("Back up your files", "What is kept for you, and what to add."),
+        let mut page = column![self.heading("Back up your files", "What is kept for you, and what to add.")].spacing(24);
+        if let Some(l) = self.status_line(Page::Backup) {
+            page = page.push(l);
+        }
+        page.push(
             list(vec![
                 list_row(
                     if self.file_history { "Hourly file history is on" } else { "File history is off" },
@@ -4567,24 +4636,24 @@ impl Welcome {
                     "Pick it, then choose which earlier copy you want. The copy is put beside the file, never over it. For a file that is gone, pick the folder it was in.",
                     Some(row![btn_q("Choose a file", Some(Msg::RestorePick(false))), btn_q("A folder", Some(Msg::RestorePick(true)))].spacing(8).into())
                 ),
-            ]),
-            section("A copy on another drive", list(self.backup_rows())),
-            section("What goes on the drive", self.backup_folders()),
-        ]
-        .spacing(24)
+            ])
+        )
+        .push(section("A copy on another drive", list(self.backup_rows())))
+        .push(section("What goes on the drive", self.backup_folders()))
         .into()
     }
 
     /// The copy on a USB or second drive (`discovery backup`). Each button
-    /// opens a terminal window that shows what happens.
+    /// opens a panel that shows what happens.
     fn backup_rows(&self) -> Vec<Element<'_, Msg>> {
         use discovery_core::backup;
+        let free = self.free();
         let now = util::now_unix();
         match backup::load(&Layout::from_env()) {
             None => vec![list_row(
                 "Back up to a USB or second drive",
                 "File history lives on this drive, so it is lost together with it. Plug in another drive and pick it once: from then on the folders you choose below are copied there about once a day whenever it is plugged in. A drive with a password works too: it unlocks, backs up and locks again by itself.",
-                Some(btn_q("Choose a drive", Some(Msg::Tool(TOOL_BACKUP_CHOOSE))).into()),
+                Some(btn_q("Choose a drive", free.then_some(Msg::Tool(TOOL_BACKUP_CHOOSE))).into()),
             )],
             Some(c) => {
                 let l = Layout::from_env();
@@ -4617,12 +4686,12 @@ impl Welcome {
                     list_row(
                         "Back up now",
                         format!("Copies your files to the drive now. To get a file back, open the drive in Files and look in \u{201c}{}\u{201d}.", backup::FOLDER),
-                        Some(btn_q("Back up now", plugged.then_some(Msg::Tool(TOOL_BACKUP_NOW))).into()),
+                        Some(btn_q("Back up now", (plugged && free).then_some(Msg::Tool(TOOL_BACKUP_NOW))).into()),
                     ),
                     list_row(
                         "Another drive, or none",
                         "Pick a different drive, or stop backing up. Copies already on a drive stay there.",
-                        Some(row![btn_q("Change", Some(Msg::Tool(TOOL_BACKUP_CHOOSE))), btn_q("Stop", Some(Msg::Tool(TOOL_BACKUP_OFF)))].spacing(8).into()),
+                        Some(row![btn_q("Change", free.then_some(Msg::Tool(TOOL_BACKUP_CHOOSE))), btn_q("Stop", free.then_some(Msg::Tool(TOOL_BACKUP_OFF)))].spacing(8).into()),
                     ),
                 ]
             }
@@ -4737,7 +4806,6 @@ impl Welcome {
             }
             col = col.push(text("Your reports").font(BOLD).size(14)).push(list(rows));
         }
-        col = col.push(small("In a terminal: discovery bug \"what went wrong\" (add --last for the command you just ran, --screenshot for a picture)."));
         section("Report a bug", col)
     }
 
@@ -4890,7 +4958,7 @@ pub fn run(first: bool, page: Option<String>) -> iced::Result {
 mod tests {
     use super::*;
 
-    fn blank() -> Welcome {
+    pub(super) fn blank() -> Welcome {
         let now = Instant::now();
         Welcome {
             answers: Vec::new(),
@@ -4899,6 +4967,8 @@ mod tests {
             release: Release::default(),
             updates: Updates::default(),
             upd: UpdRun::default(),
+            job: None,
+            job_run: 0,
             settings: Settings::default(),
             report: None,
             checking: false,
@@ -4965,6 +5035,17 @@ mod tests {
         for i in 0..TOUR.len() {
             assert!(!gc_art::tour_layers(i).is_empty());
         }
+    }
+
+    #[test]
+    fn secure_boot_offers_the_next_step() {
+        assert_eq!(SecureBoot::of(false, false, false).words().and_then(|w| w.1), Some("Set up"));
+        // Keys lost in a firmware update: they are given back the same way.
+        assert_eq!(SecureBoot::of(true, true, false), SecureBoot::Waiting);
+        assert_eq!(SecureBoot::of(true, false, false).words().and_then(|w| w.1), Some("Turn on"));
+        assert_eq!(SecureBoot::of(true, false, true).words().and_then(|w| w.1), None);
+        // Secure Boot on with only the maker's keys is not this computer's.
+        assert_eq!(SecureBoot::of(false, false, true), SecureBoot::NotSetUp);
     }
 
     #[test]
