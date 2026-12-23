@@ -408,6 +408,7 @@ def s_repair(r):
     r.m.off()
     r.boot()
     r.healthy("after an emptied startup partition was repaired")
+    r.expect(len(r.entries()) == 2, f"both versions are in the startup menu again: {r.entries()}")
     r.files_ok("after an emptied startup partition was repaired")
     # And with no file system left on it at all.
     r.m.ok("umount /efi; wipefs -af /dev/nvme0n1p1; dd if=/dev/zero of=/dev/nvme0n1p1 bs=1M count=8; sync")
