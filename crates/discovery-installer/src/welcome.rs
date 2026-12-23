@@ -1751,6 +1751,17 @@ impl Welcome {
         Task::perform(async move { as_admin(args) }, move |r| Msg::Done(page, r))
     }
 
+    /// The same, for a button far down a page that shows its progress and
+    /// result in the card at the top (Updates: firmware, going back to an
+    /// older version). The page is brought there: left where it was, the
+    /// button looked as if it did nothing once the password was typed.
+    fn run_admin_at_top(&mut self, page: Page, doing: &str, args: Vec<String>) -> Task<Msg> {
+        if !self.free() {
+            return Task::none();
+        }
+        Task::batch([self.run_admin(page, doing, args), scrollable::snap_to(scrollable::Id::new(PAGE_SCROLL), scrollable::RelativeOffset::START)])
+    }
+
     fn reread(&mut self) {
         self.read_at = Instant::now();
         let l = Layout::from_env();
@@ -1800,7 +1811,19 @@ impl Welcome {
         }
     }
 
+    /// Another page starts at its top. Every page is shown in the same
+    /// scroll area, so without this a page opened as far down as the one
+    /// before it had been scrolled, with its title out of sight.
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        let was = self.page;
+        let task = self.update_page(msg);
+        if self.page == was {
+            return task;
+        }
+        Task::batch([task, scrollable::snap_to(scrollable::Id::new(PAGE_SCROLL), scrollable::RelativeOffset::START)])
+    }
+
+    fn update_page(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::TourNext => {
                 self.tour = self.tour.map(|i| i + 1).filter(|i| *i < TOUR.len());
@@ -1965,7 +1988,7 @@ impl Welcome {
             Msg::OnlineChecked(l) => self.online = l,
             Msg::NextWeekly(day) => self.updates.next_weekly = day,
             Msg::Firmware => {
-                return self.run_admin(Page::Updates, "Looking for firmware updates\u{2026}", vec!["firmware".into(), "update".into()]);
+                return self.run_admin_at_top(Page::Updates, "Looking for firmware updates\u{2026}", vec!["firmware".into(), "update".into()]);
             }
             Msg::UpgradeNow => {
                 // A downloaded file of the same build or newer needs no
@@ -2307,7 +2330,13 @@ impl Welcome {
                 return self.run_admin(Page::Updates, "Removing the waiting update\u{2026}", vec!["update".into(), "--cancel".into()]);
             }
             Msg::GoBackTo(id) => {
-                return self.run_admin(Page::Updates, "Choosing that version\u{2026}", vec!["back".into(), id]);
+                // In a panel of its own, as Go back a version on Fix a problem
+                // is: everything it says shows (that it happens at the next
+                // restart), with Restart now beside it. Before, only its last
+                // line showed ("Your files in your home folder are not
+                // affected."), in the card at the top of a page that was
+                // scrolled to its end.
+                return self.start_job(Page::Updates, "Go back to this version", &["back", &id]);
             }
             Msg::Apps => {
                 if let Ok(exe) = std::env::current_exe() {

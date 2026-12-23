@@ -17,5 +17,7 @@ Third-party parts keep their own licences:
   vendor/iced_graphics/   MIT (see vendor/iced_graphics/LICENSE); its fonts/
                           folder holds Fira Sans (OFL 1.1) and Iced-Icons
                           from the iced project
+  vendor/iced_tiny_skia/  MIT (see vendor/iced_tiny_skia/LICENSE), from the
+                          iced project
 App icons for other projects' apps are redrawings of those projects' logos;
 the logos and names remain their owners' trademarks.

@@ -541,7 +541,10 @@ pub fn handy_on_bus(list: &str) -> Option<u32> {
         let name = w.next()?;
         let ours = name.starts_with("com.pais.handy.SingleInstance") || (name.starts_with("org.com_pais_handy") && name.contains(".SingleInstance"));
         // A name nobody holds right now (it could be started) has "-" here.
-        w.next().filter(|_| ours)?.parse::<u32>().ok()
+        // Only a number that names one process: to the kernel 0 means this
+        // whole group and -1 everything the account runs, and this number is
+        // sent signals (see `end`).
+        w.next().filter(|_| ours)?.parse::<u32>().ok().filter(|p| (2..=i32::MAX as u32).contains(p))
     })
 }
 
@@ -1871,6 +1874,11 @@ mod tests {
         assert_eq!(handy_on_bus("org.freedesktop.Notifications 1234 cosmic-notifi alex :1.20 - - -\n"), None);
         assert_eq!(handy_on_bus("com.pais.handy.SingleInstance - - - (activatable) - - -"), None);
         assert_eq!(handy_on_bus(""), None);
+        // Never a number that would send a signal to more than one process.
+        for odd in ["0", "1", "4294967295", "2147483648", "-1", "5678x"] {
+            assert_eq!(handy_on_bus(&format!("com.pais.handy.SingleInstance {odd} handy alex :1.44 - - -")), None, "{odd}");
+        }
+        assert_eq!(handy_on_bus("com.pais.handy.SingleInstance 2147483647 handy alex :1.44 - - -"), Some(2147483647));
     }
 
     // As `pactl -f json list source-outputs` gives them (PipeWire 1.0, Handy

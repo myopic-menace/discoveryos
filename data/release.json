@@ -1,6 +1,18 @@
 {
-  "version": "5.144",
+  "version": "5.145",
   "history": [
+    {
+      "version": "5.145",
+      "date": "2026-12-23",
+      "changes": [
+        "On a computer whose graphics driver does not work, and in virtual machines, the installer, Ground Control and Local AI show their icons again. Most icons and the health ring were missing there, icons slid out of place at a larger text size, and cards grew darker the longer a window was open",
+        "A page opens at its top. The installer's next step, the next page in Ground Control and every part of Local AI's settings used to open as far down as the page before had been scrolled, with the title and first choices out of sight",
+        "Ground Control › Updates › Older versions: Go back to this now says that the computer goes back at the next restart and offers Restart now. Before, it seemed to do nothing",
+        "Check and install for firmware shows its progress and result where you can see them, instead of at the top of a page you had scrolled down",
+        "A version that is no longer on the drive is no longer offered as one to go back to. An update or clean-up that was cut short at the wrong moment, by a power cut for example, could leave one listed for good, together with a copy of its settings",
+        "Smaller fixes: when Local AI saves a file it had only said it saved, its next words start a new paragraph instead of running on, and dictation is more careful about which program it stops when it starts its helper over"
+      ]
+    },
     {
       "version": "5.144",
       "date": "2026-12-23",

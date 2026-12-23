@@ -1421,7 +1421,21 @@ impl App {
         self.chats.insert(at, row);
     }
 
+    /// A settings page, or a sheet, starts at its top. A scroll area takes
+    /// over how far the one before it in the same place had been scrolled:
+    /// after a chat (which stays at its end) every part of Settings opened
+    /// at its bottom, and stayed there from one part to the next.
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
+        let was = (self.sheet.clone(), self.tab, self.tool_page);
+        let task = self.update_app(msg);
+        if self.sheet == Sheet::None || (&self.sheet, self.tab, self.tool_page) == (&was.0, was.1, was.2) {
+            return task;
+        }
+        let top = |id: &'static str| scrollable::snap_to(scrollable::Id::new(id), scrollable::RelativeOffset::START);
+        Task::batch([task, top("settings"), top("sheet")])
+    }
+
+    fn update_app(&mut self, msg: Msg) -> Task<Msg> {
         // The running answer has a snapshot of the old permissions. Stop it
         // before saving so it cannot start another lookup with that snapshot.
         if matches!(&msg, Msg::ChatTool("search", false) | Msg::PrefTool("search", false) | Msg::PrefOffline(true)) {
@@ -4311,7 +4325,7 @@ impl App {
             (Sheet::Project(_), Some(message)) => column![text(message.clone()).color(RED), inner].spacing(10).into(),
             _ => inner,
         };
-        container(scrollable(container(inner).padding(20)).style(style::scroll))
+        container(scrollable(container(inner).padding(20)).id(scrollable::Id::new("sheet")).style(style::scroll))
             .max_width(560)
             .max_height(680)
             .style(|_: &Theme| container::Style { background: Some(style::frost()), border: Border { color: Color::TRANSPARENT, width: 0.0, radius: style::R_S.into() }, shadow: style::SHADOW_FLOAT, ..Default::default() })
@@ -4613,7 +4627,7 @@ impl App {
         let back = button(row![text("\u{2039}").size(22).color(TEXT2), text("Back to chats").size(14.5)].spacing(8).align_y(Alignment::Center)).padding([6, 12]).style(side_style(false)).on_press(Msg::Sheet(Sheet::None));
         let top = row![back, Space::with_width(Length::Fill)].padding([10, 14]).align_y(Alignment::Center);
         let content = container(self.settings_part()).max_width(700).padding(Padding { top: 8.0, bottom: 40.0, left: 20.0, right: 20.0 });
-        let content = scrollable(container(content).width(Length::Fill).center_x(Length::Fill)).height(Length::Fill).style(style::scroll);
+        let content = scrollable(container(content).width(Length::Fill).center_x(Length::Fill)).id(scrollable::Id::new("settings")).height(Length::Fill).style(style::scroll);
         let body: Element<Msg> = if self.narrow() {
             let mut pills = Row::new().spacing(6);
             for (t, name, i) in TABS {
