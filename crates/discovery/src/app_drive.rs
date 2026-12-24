@@ -284,6 +284,12 @@ fn by_number(text: &str, labels: &[String], ticks: &[bool], s: &window::Room) ->
 /// Say how a change to a drive ended, and close it.
 fn ended(l: &Layout, m: Mounted, r: Result<Outcome>, off: usize) -> Result<u8> {
     progress::finish(r.is_ok());
+    // Nothing to look at, even while the system still thinks it is there.
+    if let Err(e) = &r {
+        if e.0.starts_with(appdrive::UNPLUGGED) {
+            return Err(util::Error(e.0.clone()));
+        }
+    }
     let seen = m.look(l);
     let name = m.name.clone();
     let o = match r {

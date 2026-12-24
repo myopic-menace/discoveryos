@@ -361,9 +361,28 @@ fn prepare(mount: &Path) -> Result<Repo> {
     }
     let Some(r) = Repo::on(mount) else { crate::bail!("the drive already has something in the way of the apps (its .ostree folder)") };
     // By itself ostree stops with 3% of the drive still free (15 GB of a
-    // large one); the room is counted before each app here.
-    let _ = util::run(&["ostree", &r.at(), "config", "set", "core.min-free-space-size", "32MB"]);
+    // large one); the room is counted before each app here. Written once
+    // only, and whole: a drive pulled out while this file is being written
+    // would lose it, and every app on it could no longer be read.
+    let config = util::read_opt(&r.dir.join("config")).unwrap_or_default();
+    if let Some(c) = repo_config(&config) {
+        util::write_atomic(&r.dir.join("config"), c.as_bytes(), 0o644)?;
+    }
     Ok(r)
+}
+
+/// What the settings of the repository on a drive should be, when they are
+/// not that already (new, or lost when the drive was pulled out).
+fn repo_config(now: &str) -> Option<String> {
+    const FREE: &str = "min-free-space-size=32MB";
+    if !(now.contains("[core]") && now.contains("repo_version=1") && now.contains("mode=archive")) {
+        return Some(format!("[core]\nrepo_version=1\nmode=archive-z2\n{FREE}\n"));
+    }
+    if now.lines().any(|l| l.trim() == FREE) {
+        return None;
+    }
+    let rest: Vec<&str> = now.lines().filter(|l| !l.trim().starts_with("min-free-space")).collect();
+    Some(rest.join("\n").replacen("[core]", &format!("[core]\n{FREE}"), 1) + "\n")
 }
 
 // ---------------------------------------------------------------- drives
@@ -538,7 +557,10 @@ impl Mounted {
     pub fn look(&self, l: &Layout) -> Seen {
         let (free, total) = util::avail_and_total(&self.dir).unwrap_or_default();
         let s = Seen { uuid: self.uuid.clone(), name: self.name.clone(), mark: backup::plug_mark(&self.uuid), apps: list(&self.dir), free, total };
-        note(l, s.clone());
+        // Of one that was pulled out only leftovers in memory can be read.
+        if !self.gone() {
+            note(l, s.clone());
+        }
         s
     }
 
@@ -956,6 +978,13 @@ fn with_collection(config: &str) -> String {
     out
 }
 
+/// The drive itself refuses to be written to (a switch on it).
+fn write_locked(uuid: &str) -> bool {
+    let Ok(dev) = fs::canonicalize(Path::new("/dev/disk/by-uuid").join(uuid)) else { return false };
+    let Some(name) = dev.file_name() else { return false };
+    util::read_opt(&Path::new("/sys/class/block").join(name).join("ro")).is_some_and(|t| t.trim() == "1")
+}
+
 /// Run something that writes to (or reads from) a drive, saying how far it
 /// is while it goes: `far` looks at how much is there now.
 fn watched(argv: &[&str], env: &[(&str, &str)], far: &mut dyn FnMut()) -> Result<()> {
@@ -1039,7 +1068,12 @@ fn copy_words(e: util::Error, m: &Mounted, doing: &str) -> util::Error {
         return util::Error(format!("{} is full, so {doing} did not fit", m.name));
     }
     if e.0.contains("Read-only file system") {
-        return util::Error(format!("{} can only be read, not written to (some drives have a small switch for that)", m.name));
+        return util::Error(if write_locked(&m.uuid) {
+            format!("{} is locked against writing. Some drives and cards have a small switch for that", m.name)
+        } else {
+            // The kernel stops writing to one that was pulled out mid-way.
+            format!("{} was unplugged once while it was being written to, and has to be checked first. Open Disks, choose it, and pick Repair Filesystem in its menu, then try again. If this comes back, repair it once more", m.name)
+        });
     }
     util::Error(format!("{doing} could not be copied: {}", e.0))
 }
@@ -1073,6 +1107,10 @@ pub fn put(l: &Layout, m: &Mounted, apps: &[Local], say: Say) -> Result<Outcome>
     }
     let repo = prepare(&m.dir).map_err(|e| copy_words(e, m, "the apps"))?;
     let _ = repo.tidy();
+    // From here on, pulling it out costs only what is being copied.
+    if !backup::flushed(&m.dir) {
+        crate::bail!("{UNPLUGGED}");
+    }
     put_on(l, m, &repo, apps, say)
 }
 
@@ -1618,6 +1656,19 @@ mod tests {
         assert_eq!(m["runtime/org.x.Platform/23"].1, 1_100_000_000);
         assert_eq!(size_words("12 bytes"), 12);
         assert_eq!(size_words("1,5 kB"), 1500);
+    }
+
+    #[test]
+    fn a_drives_settings_are_written_once_and_mended() {
+        let new = "[core]\nrepo_version=1\nmode=archive-z2\nindexed-deltas=true\n";
+        let c = repo_config(new).unwrap();
+        assert!(c.contains("min-free-space-size=32MB") && c.contains("indexed-deltas=true") && c.contains("mode=archive-z2"));
+        assert_eq!(repo_config(&c), None, "not written again");
+        // Lost when the drive was pulled out: empty, or full of zeros.
+        for lost in ["", "\0\0\0\0"] {
+            assert_eq!(repo_config(&repo_config(lost).unwrap()), None);
+        }
+        assert!(!repo_config("[core]\nrepo_version=1\nmode=archive\nmin-free-space-percent=3\n").unwrap().contains("percent"));
     }
 
     #[test]
