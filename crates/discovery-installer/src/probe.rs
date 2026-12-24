@@ -607,10 +607,7 @@ pub fn guess_zone() -> Option<String> {
     zone_from_reply(&o.out)
 }
 
-/// Whether people in this language setting usually read a 12-hour clock.
-pub fn twelve_hour(locale: &str) -> bool {
-    ["en_US", "en_CA", "en_AU", "es_MX"].iter().any(|l| locale.starts_with(l))
-}
+pub use discovery_core::util::twelve_hour;
 
 /// Read what is on a drive through the root helper.
 pub fn disk(path: &str) -> Option<crate::disk::Disk> {

@@ -377,11 +377,56 @@ fn month_first(format: &str) -> String {
     f
 }
 
+/// The words that say which language and country the person uses.
+fn time_locale() -> &'static str {
+    static L: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    L.get_or_init(|| ["LC_ALL", "LC_TIME", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty()).unwrap_or_default())
+}
+
+/// Whether people in this language setting usually read a 12-hour clock.
+pub fn twelve_hour(locale: &str) -> bool {
+    ["en_US", "en_CA", "en_AU", "es_MX"].iter().any(|l| locale.starts_with(l))
+}
+
+/// The clock the person has in their top bar: 12-hour or not. Until they
+/// choose one it goes by their country; None when that isn't known either.
+fn clock_12(home: Option<&Path>, locale: &str) -> Option<bool> {
+    let chosen = home.and_then(|h| fs::read_to_string(h.join(".config/cosmic/com.system76.CosmicAppletTime/v1/military_time")).ok());
+    match chosen.as_deref().map(str::trim) {
+        Some("true") => Some(false),
+        Some("false") => Some(true),
+        _ if locale.contains('_') => Some(twelve_hour(locale)),
+        _ => None,
+    }
+}
+
+/// Every time of day shown the way the clock in the top bar shows it. Times
+/// for logs, files and mail (with seconds, or after 2026-12-24) stay as they are.
+fn clock_as_chosen(format: &str, twelve: Option<bool>) -> String {
+    match twelve {
+        Some(true) if !format.contains("%Y-%m-%d") && !format.contains("%S") => format.replace("%H:%M", "%-I:%M %p"),
+        Some(false) => format.replace("%-I:%M %p", "%H:%M"),
+        _ => format.to_string(),
+    }
+}
+
 /// strftime wrapper. `local` picks the computer's time zone, otherwise UTC.
 pub fn fmt_time(unix: i64, format: &str, local: bool) -> String {
-    static US: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let us = *US.get_or_init(|| ["LC_ALL", "LC_TIME", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty()).is_some_and(|v| v.contains("_US")));
-    let format = &if us { month_first(format) } else { format.to_string() };
+    // Looked at again now and then: it can be changed in Settings meanwhile.
+    static CLOCK: std::sync::Mutex<Option<(std::time::Instant, Option<bool>)>> = std::sync::Mutex::new(None);
+    let twelve = {
+        let mut c = CLOCK.lock().unwrap_or_else(|e| e.into_inner());
+        match *c {
+            Some((at, v)) if at.elapsed().as_secs() < 5 => v,
+            _ => {
+                let v = clock_12(std::env::var_os("HOME").map(PathBuf::from).as_deref(), time_locale());
+                *c = Some((std::time::Instant::now(), v));
+                v
+            }
+        }
+    };
+    let format = clock_as_chosen(format, twelve);
+    let format = &if time_locale().contains("_US") { month_first(&format) } else { format };
     let Ok(cfmt) = CString::new(format.as_str()) else { return String::new() };
     let t: libc::time_t = unix as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -1347,5 +1392,29 @@ pub(crate) mod tests {
         assert_eq!(month_first("%a %-d %b, %H:%M"), "%a, %b %-d, %H:%M");
         assert_eq!(month_first("%-d %b %Y, %H:%M"), "%b %-d, %Y, %H:%M");
         assert_eq!(month_first("%Y-%m-%d"), "%Y-%m-%d");
+    }
+
+    #[test]
+    fn times_are_shown_like_the_clock_in_the_top_bar() {
+        for (format, twelve, other) in [
+            ("%a %-d %b, %H:%M", "%a %-d %b, %-I:%M %p", "%a %-d %b, %H:%M"),
+            ("Today %-I:%M %p", "Today %-I:%M %p", "Today %H:%M"),
+            // Logs, file names and mail headers never change.
+            ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M"),
+            ("%a, %d %b %Y %H:%M:%S %z", "%a, %d %b %Y %H:%M:%S %z", "%a, %d %b %Y %H:%M:%S %z"),
+        ] {
+            assert_eq!(clock_as_chosen(format, Some(true)), twelve);
+            assert_eq!(clock_as_chosen(format, Some(false)), other);
+            assert_eq!(clock_as_chosen(format, None), format);
+        }
+        let home = std::env::temp_dir().join(format!("discovery-clock-{}", std::process::id()));
+        let dir = home.join(".config/cosmic/com.system76.CosmicAppletTime/v1");
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!((clock_12(Some(&home), "en_US.UTF-8"), clock_12(Some(&home), "de_DE.UTF-8"), clock_12(Some(&home), "C")), (Some(true), Some(false), None));
+        fs::write(dir.join("military_time"), "true\n").unwrap();
+        assert_eq!(clock_12(Some(&home), "en_US.UTF-8"), Some(false));
+        fs::write(dir.join("military_time"), "false").unwrap();
+        assert_eq!(clock_12(Some(&home), "de_DE.UTF-8"), Some(true));
+        let _ = fs::remove_dir_all(&home);
     }
 }

@@ -5277,7 +5277,7 @@ impl App {
                 rows.push(srow(&words, "It carries on in the background, also with Local AI closed.", None));
             }
             Some(st) => {
-                let when = if st.updated > 0 { discovery_core::util::run(&["date", "-d", &format!("@{}", st.updated), "+%a %-d %b, %H:%M"]).map(|o| o.out.trim().to_string()).unwrap_or_default() } else { String::new() };
+                let when = if st.updated > 0 { discovery_core::util::fmt_time(st.updated, "%a %-d %b, %H:%M", true) } else { String::new() };
                 if !st.model {
                     rows.push(srow("Not set up yet", &format!("Ask about what your files say, not just their names. Needs a small search model (about {} GB), then your folders are read once.", ix::MODEL_GB), Some(small_btn("Get it", Msg::IndexStart).into())));
                 } else if st.updated == 0 {

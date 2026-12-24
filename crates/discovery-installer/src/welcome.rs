@@ -914,12 +914,12 @@ struct Updates {
     held_reminder: Option<String>,
 }
 
-/// "2026/12/03" or "2026-12-03" as "3 December".
+/// "2026/12/03" or "2026-12-03" as "3 December" ("December 3" in the
+/// United States, like every other date).
 fn day_words(d: &str) -> String {
-    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    let p: Vec<&str> = d.trim().split(['/', '-']).collect();
-    match (p.get(1).and_then(|m| m.parse::<usize>().ok()), p.get(2).and_then(|d| d.parse::<u32>().ok())) {
-        (Some(m), Some(day)) if (1..=12).contains(&m) => format!("{day} {}", MONTHS[m - 1]),
+    let p: Vec<u32> = d.trim().split(['/', '-']).filter_map(|x| x.parse().ok()).collect();
+    match p[..] {
+        [y, m @ 1..=12, day @ 1..=31] => util::fmt_time(util::Day { y: y as i32, m, d: day }.to_days() * 86_400 + 43_200, "%-d %B", false),
         _ => d.to_string(),
     }
 }
@@ -5430,23 +5430,23 @@ mod looks {
         w.tour = None;
         w.page = page;
         w.release = Release::load();
-        let version = |id: &str, when: &str, running, waiting, failed| Version { id: id.into(), when: when.into(), packages: "23 December".into(), running, waiting, failed };
+        let version = |id: &str, when: &str, running, waiting, failed| Version { id: id.into(), when: when.into(), packages: "December 23".into(), running, waiting, failed };
         w.updates = Updates {
-            packages: "23 December".into(),
-            waiting: Some("Wednesday 23 December, 14:05".into()),
+            packages: "December 23".into(),
+            waiting: Some("Wednesday, December 23, 2:05 PM".into()),
             waiting_build: Some("5.150".into()),
             versions: vec![
-                version("20261223.140500", "Wednesday 23 December, 14:05", false, true, false),
-                version("20261220.081200", "Sunday 20 December, 08:12", true, false, false),
-                version("20261213.081200", "Sunday 13 December, 08:12", false, false, false),
-                version("20261206.081200", "Sunday 6 December, 08:12", false, false, true),
+                version("20261223.140500", "Wednesday, December 23, 2:05 PM", false, true, false),
+                version("20261220.081200", "Sunday, December 20, 8:12 AM", true, false, false),
+                version("20261213.081200", "Sunday, December 13, 8:12 AM", false, false, false),
+                version("20261206.081200", "Sunday, December 6, 8:12 AM", false, false, true),
             ],
             next_weekly: "Wednesday".into(),
             held: Some(("The Linux firmware package is split into smaller packages, manual intervention may be required".into(), "https://archlinux.org/news/".into())),
             held_reminder: Some("Updates have been waiting for this for 15 days.".into()),
         };
         w.settings = Settings { sign_in_once: Some(true), hotspot: true, weekly: true, fingerprint: Some(false), pin: Some(false), locked: true, secure_boot: SecureBoot::NotSetUp, scheduler: Some(true), read_only: true, apparmor: true, unlock: "orbit".into(), designs: vec!["orbit"] };
-        let mut checks = vec![Check::good("Running the system version from Sunday 20 December"), Check::good("Packages are from 23 December")];
+        let mut checks = vec![Check::good("Running the system version from Sunday, December 20"), Check::good("Packages are from December 23")];
         checks.extend(health::FIXES.iter().map(|(f, what, _)| Check::note(format!("Something to look at: {f}"), what.to_string()).with_fix(f)));
         checks.push(Check::problem("The drive \u{201c}Backups of the whole house\u{201d} is almost full", "2.1 GB of 931 GB is free. Updates need about 6 GB, so the next one can't be prepared until something is removed."));
         w.report = Some(Report { when: util::now_unix() - 7200, checks });

@@ -2416,10 +2416,10 @@ fn added(l: &Layout, rest: &[String]) -> Result<u8> {
                     Ok(())
                 })?;
                 start_setup();
-                println!("{} apps were added to the download list ('discovery apps' shows progress).", app_ids.len());
+                println!("{} added to the download list ('discovery apps' shows progress).", if app_ids.len() == 1 { "1 app was".to_string() } else { format!("{} apps were", app_ids.len()) });
             }
             if !packages.is_empty() {
-                println!("Installing {} packages", packages.len());
+                println!("Installing {} package{}", packages.len(), if packages.len() == 1 { "" } else { "s" });
                 let mut argv = vec!["pacman", "-S", "--needed"];
                 argv.extend(packages.iter().map(|s| s.as_str()));
                 let code = discovery_core::pkg::run_tty(&argv)?;
@@ -7156,7 +7156,7 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 } else if st.updated == 0 {
                     println!("Your files haven't been read for the search yet. Start it with: discovery ai index --get");
                 } else {
-                    println!("{} files in your shared folders, {} with words in them ({} passages). Last brought up to date {}.", st.files, st.with_text, st.passages, util::run(&["date", "-d", &format!("@{}", st.updated), "+%a %-d %b %H:%M"]).map(|o| o.out.trim().to_string()).unwrap_or_default());
+                    println!("{} files in your shared folders, {} with words in them ({} passages). Last brought up to date {}.", st.files, st.with_text, st.passages, util::fmt_time(st.updated, "%a %-d %b, %H:%M", true));
                 }
                 if !st.model {
                     println!("The search model ({}) isn't downloaded (about {} GB).", ix::MODEL, ix::MODEL_GB);
