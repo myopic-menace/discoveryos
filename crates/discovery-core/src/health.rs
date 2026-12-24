@@ -196,8 +196,8 @@ pub const FIXES: &[(&str, &str, &str)] = &[
     ),
     (
         "boot-entry",
-        "Put the \"DiscoveryOS\" entry back in the computer's startup menu.",
-        "Nothing to undo: it only adds the entry.",
+        "Put \"DiscoveryOS\" and its Recovery back in the computer's startup menu.",
+        "Nothing to undo: it only adds what is missing.",
     ),
     (
         "old-versions",

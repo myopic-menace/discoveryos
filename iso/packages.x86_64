@@ -70,6 +70,10 @@ bash-completion
 pacman-contrib
 
 # optional: left out with a warning if a name is not found
+# Lets sound go ahead of everything else, so it doesn't crackle on a busy computer (5.149)
+rtkit
+# Tells older (X11) apps such as Steam the screen's scale and pointer (5.149)
+xorg-xrdb
 # Cursors the Dart cursors fall back to for the few they don't draw
 adwaita-cursors
 exfatprogs

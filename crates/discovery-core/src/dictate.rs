@@ -1355,8 +1355,13 @@ pub fn refresh() -> Result<u8> {
 /// ydotool, whose helper needs the kernel's uinput device.
 fn cannot_type() -> Option<&'static str> {
     // Only where a session manager answers at all (3: known, not running).
-    let running = util::run(&["timeout", "3", "systemctl", "--user", "is-active", "discovery-ydotoold.service"]).ok()?;
-    if running.code != 3 {
+    let running = || util::run(&["timeout", "3", "systemctl", "--user", "is-active", "discovery-ydotoold.service"]).map(|o| o.code).ok();
+    if running()? != 3 {
+        return None;
+    }
+    // Set up while you were signed in: it can start now (5.149).
+    let _ = util::run(&["timeout", "3", "systemctl", "--user", "start", "discovery-ydotoold.service"]);
+    if running()? != 3 {
         return None;
     }
     let c = std::ffi::CString::new("/dev/uinput").ok()?;

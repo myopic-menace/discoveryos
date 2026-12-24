@@ -505,6 +505,78 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Glow<'_, M> {
     }
 }
 
+/// Gives a text box the keyboard without a click (iced 0.13's many-line box
+/// has no way to ask for it). `want` is a number that goes up each time the box
+/// should get it; None while something else is in front, which also takes it
+/// back, so words typed there don't land in a box nobody sees.
+pub struct Keyboard<'a, M> {
+    content: Element<'a, M>,
+    want: Option<u64>,
+}
+
+pub fn keyboard<'a, M: 'a>(content: impl Into<Element<'a, M>>, want: Option<u64>) -> Element<'a, M> {
+    Element::new(Keyboard { content: content.into(), want })
+}
+
+#[derive(Default)]
+struct KeyboardState(Option<u64>);
+
+impl<M> Widget<M, iced::Theme, iced::Renderer> for Keyboard<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<KeyboardState>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(KeyboardState::default())
+    }
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+    fn layout(&self, tree: &mut Tree, r: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        let node = self.content.as_widget().layout(&mut tree.children[0], r, limits);
+        let size = node.size();
+        layout::Node::with_children(size, vec![node])
+    }
+    fn operate(&self, tree: &mut Tree, layout: Layout<'_>, r: &iced::Renderer, op: &mut dyn Operation) {
+        self.content.as_widget().operate(&mut tree.children[0], layout.children().next().unwrap(), r, op);
+    }
+    fn on_event(&mut self, tree: &mut Tree, event: Event, layout: Layout<'_>, cursor: mouse::Cursor, r: &iced::Renderer, cb: &mut dyn Clipboard, shell: &mut Shell<'_, M>, vp: &Rectangle) -> event::Status {
+        let inner = layout.children().next().unwrap();
+        let had = std::mem::replace(&mut tree.state.downcast_mut::<KeyboardState>().0, self.want);
+        if had != self.want {
+            // A press on the box (or beside it) that only the box hears of: the
+            // place in the text stays, so what it would tell the app is dropped.
+            let at = match self.want {
+                Some(_) => mouse::Cursor::Available(inner.bounds().center()),
+                None => mouse::Cursor::Unavailable,
+            };
+            let mut unheard = Vec::new();
+            for press in [mouse::Event::ButtonPressed(mouse::Button::Left), mouse::Event::ButtonReleased(mouse::Button::Left)] {
+                self.content.as_widget_mut().on_event(&mut tree.children[0], Event::Mouse(press), inner, at, r, cb, &mut Shell::new(&mut unheard), vp);
+            }
+            shell.request_redraw(window::RedrawRequest::NextFrame);
+        }
+        self.content.as_widget_mut().on_event(&mut tree.children[0], event, inner, cursor, r, cb, shell, vp)
+    }
+    fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle, r: &iced::Renderer) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(&tree.children[0], layout.children().next().unwrap(), cursor, vp, r)
+    }
+    fn draw(&self, tree: &Tree, r: &mut iced::Renderer, theme: &iced::Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle) {
+        self.content.as_widget().draw(&tree.children[0], r, theme, style, layout.children().next().unwrap(), cursor, vp);
+    }
+    fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'_>, r: &iced::Renderer, t: Vector) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(&mut tree.children[0], layout.children().next().unwrap(), r, t)
+    }
+}
+
 /// Pop: a pressed control swells to 1.045 over 160 ms, then eases back over
 /// 160 ms (`button:active{transform:scale(1.045)}`). It never holds up the
 /// press itself. Nothing swells when the computer asks for less motion.

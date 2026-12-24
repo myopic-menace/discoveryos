@@ -4859,7 +4859,7 @@ impl Welcome {
         let mut rows: Vec<Element<'_, Msg>> = Vec::new();
         let mut now = Column::new().spacing(8).push(text(format!("Build {} (this one)", self.release.version)).font(BOLD).size(14.5));
         for c in self.release.changes() {
-            now = now.push(row![text("\u{2022}").size(14).color(soft()), small(c.clone())].spacing(8));
+            now = now.push(row![style::bullet(13.5 * 1.3, soft()), small(c.clone())]);
         }
         rows.push(now.into());
         for (i, b) in self.release.earlier().enumerate() {
@@ -4874,7 +4874,7 @@ impl Welcome {
             );
             if open {
                 for c in &b.changes {
-                    col = col.push(row![text("\u{2022}").size(14).color(soft()), small(c.clone())].spacing(8));
+                    col = col.push(row![style::bullet(13.5 * 1.3, soft()), small(c.clone())]);
                 }
             }
             rows.push(col.into());

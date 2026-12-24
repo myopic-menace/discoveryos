@@ -1315,6 +1315,16 @@ pub fn friendly(id: &str, param_size: &str) -> (String, String) {
             size.clear();
         }
     }
+    // A small model counted in millions ("751.63M") goes by the size in its name ("0.6B").
+    if let Some(n) = size.strip_suffix('M').and_then(|n| n.parse::<f64>().ok()) {
+        let named = tag.split('-').next().unwrap_or("").to_uppercase();
+        let is_size = named.strip_suffix(['B', 'M']).is_some_and(|n| n.parse::<f64>().is_ok());
+        size = match is_size {
+            true => named,
+            false if n >= 500.0 => format!("{}B", n / 1000.0),
+            false => format!("{n:.0}M"),
+        };
+    }
     // "35.0B" reads better as "35B".
     if let Some(n) = size.strip_suffix('B').and_then(|n| n.parse::<f64>().ok()) {
         size = format!("{}B", tools::fmt_num((n * 10.0).round() / 10.0));
@@ -2140,6 +2150,8 @@ fn make_room_cached(req: &Request, system: &str, tools: usize, cache: &Extractio
         let before = if summary.is_empty() { String::new() } else { format!("Notes so far, to be carried over whole: {summary}\n\n") };
         let ask = format!("Write notes on this conversation, for carrying on with it later. Under 250 words, a plain list without headings. Keep every fact, decision, name, date, number and code exactly as it was said, and what is still to be done. Leave out small talk, and add nothing of your own.\n\n{before}{old}");
         if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
+        // This can take minutes on a long chat: say what the wait is for.
+        emit(Event::Status("Making notes on the start of this long chat, so it can carry on\u{2026}".into()));
         let Ok(s) = quick_answer(req, &ask, stop) else { break };
         if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
         if s.trim().is_empty() {
@@ -2149,6 +2161,7 @@ fn make_room_cached(req: &Request, system: &str, tools: usize, cache: &Extractio
         from += upto;
         emit(Event::Summary(summary.clone(), from));
     }
+    emit(Event::Status(String::new()));
     (summary, from)
 }
 
@@ -3338,8 +3351,73 @@ pub fn hard_breaks(text: &str) -> String {
     out
 }
 
+/// How far in a line of a list starts, or None when it isn't one ("- ", "* ", "1. ").
+fn list_indent(line: &str) -> Option<usize> {
+    let t = line.trim_start();
+    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+    let after = match t.as_bytes().first()? {
+        b'-' | b'*' | b'+' => &t[1..],
+        _ if (1..=9).contains(&digits) && matches!(t.as_bytes().get(digits), Some(b'.' | b')')) => &t[digits + 1..],
+        _ => return None,
+    };
+    let lead = &line[..line.len() - t.len()];
+    after.starts_with([' ', '\t']).then(|| lead.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum())
+}
+
+/// A blank line before a list or a code block that sits inside a list item.
+/// Without one, iced's Markdown runs the item's own words into what follows:
+/// "Second step" and its first point became one line, and "Run this:" became
+/// a part of the code (5.149).
+pub fn room_in_lists(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 64);
+    // The mark that opened the code block being read.
+    let mut fence: Option<&str> = None;
+    // How far in the list line above starts.
+    let mut item: Option<usize> = None;
+    let mut blank = true;
+    for (i, l) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let t = l.trim_start();
+        let mark = ["```", "~~~"].into_iter().find(|m| t.starts_with(m));
+        if let Some(open) = fence {
+            if mark == Some(open) {
+                fence = None;
+            }
+        } else if mark.is_some() {
+            fence = mark;
+            if item.is_some() && !blank {
+                out.push('\n');
+            }
+        } else if let Some(at) = list_indent(l) {
+            if !blank && item.is_some_and(|above| at > above) {
+                out.push('\n');
+            }
+            item = Some(at);
+        } else if blank && !t.is_empty() && t.len() == l.len() {
+            // Words at the edge after an empty line: the list is over.
+            item = None;
+        }
+        out.push_str(l);
+        blank = t.is_empty();
+    }
+    out
+}
+
 #[cfg(test)]
 mod table_tests {
+    #[test]
+    fn lists_inside_lists_get_room() {
+        let f = super::room_in_lists;
+        assert_eq!(f("1. One\n2. Two\n   - a\n   - b\n3. Three"), "1. One\n2. Two\n\n   - a\n   - b\n3. Three");
+        assert_eq!(f("- One\n\t* a\n\t\t+ deep\n- Two"), "- One\n\n\t* a\n\n\t\t+ deep\n- Two");
+        assert_eq!(f("1. Run this:\n   ```sh\n   ls\n     - x\n   ```\n2. Done"), "1. Run this:\n\n   ```sh\n   ls\n     - x\n   ```\n2. Done");
+        for same in ["Hello\n- a\n- b\n\nBye\n  - c", "- a\n\n  - b", "```\n- a\n  - b\n```", "~~~\n- a\n  - ```\n  - b\n~~~", "2024. was\n-5 degrees", "", "\u{2022} a\n  \u{e9}"] {
+            assert_eq!(f(same), same);
+        }
+    }
+
     #[test]
     fn tables_line_up_in_a_box() {
         let t = super::tables_as_text("Costs:\n\n| | Low | High |\n|---|---:|---|\n| **Installed** | $14,000 | $22,000 |\n| Rebate | $2,250 | |\n\nAfter.");
@@ -3430,6 +3508,9 @@ mod tests {
     #[test]
     fn model_names_read_well() {
         assert_eq!(friendly("qwen4:35b-a3b-q4_K_M", "35.0B"), ("Qwen4".into(), "35B".into()));
+        assert_eq!(friendly("qwen3:0.6b", "751.63M"), ("Qwen3".into(), "0.6B".into()));
+        assert_eq!(friendly("qwen3:latest", "751.63M"), ("Qwen3".into(), "0.8B".into()));
+        assert_eq!(friendly("gemma3:latest", "268.10M"), ("Gemma3".into(), "268M".into()));
         assert_eq!(friendly("gemma3:12b", ""), ("Gemma3".into(), "12B".into()));
         assert_eq!(friendly("llama3.2:latest", ""), ("Llama3.2".into(), "".into()));
         assert_eq!(friendly("hf.co/someone/My-Model:Q4", "7.6B"), ("My Model".into(), "7.6B".into()));

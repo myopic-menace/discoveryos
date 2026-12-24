@@ -705,3 +705,10 @@ pub fn header_button(on: bool) -> impl Fn(&Theme, button::Status) -> button::Sty
 pub fn log_box(_: &Theme) -> container::Style {
     container::Style { background: Some(alpha(VOID, 0.45).into()), border: border(Color::TRANSPARENT, 0.0, R_BTN), text_color: Some(TEXT2), ..Default::default() }
 }
+
+/// The dot of a list, drawn: the font's own is so small and high that it
+/// looks like dust. `line` is the height of a line of the text beside it.
+pub fn bullet<'a, M: 'a>(line: f32, color: Color) -> iced::Element<'a, M> {
+    let dot = container(iced::widget::Space::new(5, 5)).style(move |_: &Theme| container::Style { background: Some(color.into()), border: iced::border::rounded(2.5), ..Default::default() });
+    container(dot).width(18).height(line).padding(iced::Padding { left: 3.0, ..iced::Padding::ZERO }).align_y(iced::alignment::Vertical::Center).into()
+}

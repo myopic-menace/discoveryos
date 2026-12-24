@@ -296,6 +296,8 @@ pub enum Msg {
     Draft(text_editor::Action),
     EnterKey,
     ShiftInsert,
+    /// Esc in a one-line box, which keeps the key to itself.
+    FieldEscape,
     PasteField(Option<iced::advanced::widget::Id>, Option<String>),
     Send,
     Stop,
@@ -602,6 +604,8 @@ pub struct App {
     /// The project whose page shows while its new chat is empty.
     in_project: Option<String>,
     draft: text_editor::Content,
+    /// Goes up each time the question box should get the keyboard.
+    want_box: u64,
     drafts: std::collections::HashMap<String, text_editor::Content>,
     pending: Vec<ai::Attachment>,
     attachment_epoch: u64,
@@ -749,6 +753,7 @@ impl App {
             run_room: 0,
             in_project: None,
             draft: text_editor::Content::new(),
+            want_box: 1,
             drafts: std::collections::HashMap::new(),
             pending: Vec::new(),
             attachment_epoch: 0,
@@ -1280,6 +1285,10 @@ impl App {
     /// any of them (keep the computer awake for long work; end a Local AI
     /// without a window once its work is done).
     fn step(&mut self, msg: Msg) -> Task<Msg> {
+        // What is typed next is a question.
+        if matches!(msg, Msg::NewChat | Msg::TempChat | Msg::OpenChat(_) | Msg::OpenProject(_) | Msg::Raise | Msg::Send | Msg::CopiedFiles(..)) {
+            self.want_box += 1;
+        }
         let task = self.update(msg);
         self.mind_awake();
         if !self.away {
@@ -1574,7 +1583,6 @@ impl App {
                     if self.narrow() {
                         self.side_open = false;
                     }
-                    return text_editor_focus();
                 }
             }
             Msg::TempChat => {
@@ -2380,6 +2388,12 @@ impl App {
                 return Task::batch([front, self.update(Msg::Attached(self.attachment_epoch, files))]);
             }
             Msg::Note(n) => self.notice = (!n.is_empty()).then_some(n),
+            // One Esc is enough to leave the search or a new name.
+            Msg::FieldEscape => {
+                if self.sheet == Sheet::Search || self.renaming.is_some() {
+                    return self.update(Msg::Sheet(Sheet::None));
+                }
+            }
             Msg::Escape => {
                 if self.sheet == Sheet::None && self.popup == Popup::None && self.voice.is_none() {
                     if self.editing.is_some() {
@@ -2487,7 +2501,7 @@ impl App {
                             let joined = if now.trim().is_empty() { t } else { format!("{} {t}", now.trim_end()) };
                             self.draft = text_editor::Content::with_text(&joined);
                             self.draft.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
-                            return text_editor_focus();
+                            self.want_box += 1;
                         }
                     }
                     Ok(t) => {
@@ -3536,12 +3550,13 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Msg> {
-        let win = iced::event::listen_with(|e, _, _| match e {
+        let win = iced::event::listen_with(|e, status, _| match e {
             iced::Event::Window(window::Event::Resized(s)) => Some(Msg::Resized(s)),
             iced::Event::Window(window::Event::FileDropped(p)) => Some(Msg::Dropped(p)),
             iced::Event::Window(window::Event::Focused) => Some(Msg::Focus(true)),
             iced::Event::Window(window::Event::Unfocused) => Some(Msg::Focus(false)),
             iced::Event::Window(window::Event::CloseRequested) => Some(Msg::CloseRequested),
+            iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Escape), .. }) if status == iced::event::Status::Captured => Some(Msg::FieldEscape),
             // Dictation pastes with Shift + Insert, which iced's one-line boxes take but ignore.
             iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Insert), modifiers, .. }) if modifiers.shift() && !modifiers.command() => Some(Msg::ShiftInsert),
             _ => None,
@@ -3670,10 +3685,12 @@ impl App {
         if self.chats.is_empty() {
             list = list.push(text("Your chats will be here.").size(13.5).color(MUTED));
         }
-        let projects = scrollable(c).height(Length::Fill).style(style::scroll);
-        let c = column![header, container(projects).padding([0, 12]).height(Length::FillPortion(2)), container(label("Chats")).padding([0, 12])];
+        // The projects take the room they need, up to about two fifths of the
+        // bar: with none or a few, the rest belongs to the chats.
+        let projects = scrollable(c).style(style::scroll);
+        let c = column![header, container(projects).padding([0, 12]).max_height(((self.window_height - 290.0) * 0.4).max(90.0)), container(label("Chats")).padding([0, 12])];
         let lower = column![scrollable(list).height(Length::Fill).style(style::scroll), side_btn(Icon::Settings, "Settings", false, Msg::Sheet(Sheet::Settings))].spacing(4);
-        container(c.push(container(lower).padding([0, 12]).height(Length::FillPortion(3))).height(Length::Fill))
+        container(c.push(container(lower).padding([0, 12]).height(Length::Fill)).height(Length::Fill))
             .width(272)
             .height(Length::Fill)
             .style(|_: &Theme| container::Style { background: Some(style::SIDEBAR.into()), border: Border { color: EDGE, width: 1.0, radius: 0.0.into() }, ..Default::default() })
@@ -4423,7 +4440,7 @@ impl App {
             .height(Length::Shrink)
             .key_binding(composer_keys)
             .style(|_: &Theme, _| text_editor::Style { background: Background::Color(Color::TRANSPARENT), border: Border::default(), icon: TEXT2, placeholder: style::FAINT_TEXT, value: TEXT, selection: alpha(soft(), 0.35) });
-        c = c.push(container(editor).max_height(200));
+        c = c.push(container(crate::fx::keyboard(editor, (self.sheet == Sheet::None).then_some(self.want_box))).max_height(200));
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
         r = r.push(icon_btn(Icon::Attach, Msg::Attach, false));
         r = r.push(icon_btn(Icon::Camera, Msg::Snap, false));
@@ -5562,9 +5579,9 @@ impl iced::advanced::Widget<Msg, Theme, iced::Renderer> for RowMeasure<'_> {
 /// A turn's Markdown. Your own questions keep their line breaks, as typed.
 fn md_parse(m: &Turn) -> Vec<markdown::Item> {
     if m.user {
-        markdown::parse(&ai::hard_breaks(&m.text)).collect()
+        markdown::parse(&ai::hard_breaks(&ai::room_in_lists(&m.text))).collect()
     } else {
-        markdown::parse(&ai::tables_as_text(&m.text)).collect()
+        markdown::parse(&ai::room_in_lists(&ai::tables_as_text(&m.text))).collect()
     }
 }
 
@@ -5651,15 +5668,20 @@ fn md_item<'a>(it: &'a markdown::Item, msg: usize, key: usize, copied: Option<us
         markdown::Item::List { start, items } => {
             let mut col = Column::new().spacing(6);
             for (n, sub) in items.iter().enumerate() {
-                let mark = match start {
-                    Some(s) => format!("{}.", s + n as u64),
-                    None => "\u{2022}".to_string(),
+                // As tall as a line of the text beside it, or it sits above it.
+                let mark: Element<Msg> = match start {
+                    Some(s) => {
+                        // "10." needs more room than "1.": one width for the whole list.
+                        let digits = (s + items.len() as u64).saturating_sub(1).to_string().len();
+                        text(format!("{}.", s + n as u64)).size(15.5).line_height(1.45).color(TEXT2).wrapping(iced::widget::text::Wrapping::None).width(9.0 + 9.0 * digits as f32).into()
+                    }
+                    None => style::bullet(15.5 * 1.45, TEXT2),
                 };
                 let mut inner = Column::new().spacing(6);
                 for (j, x) in sub.iter().enumerate() {
                     inner = inner.push(md_item(x, msg, key.wrapping_mul(31).wrapping_add(n * 7 + j + 1), copied));
                 }
-                col = col.push(row![text(mark).size(15.5).color(TEXT2).width(18), inner].spacing(6));
+                col = col.push(row![mark, inner].spacing(6));
             }
             col.into()
         }
@@ -5878,6 +5900,10 @@ fn composer_keys(kp: text_editor::KeyPress) -> Option<text_editor::Binding<Msg>>
     let paste = || Some(text_editor::Binding::Sequence(vec![text_editor::Binding::Paste, text_editor::Binding::Custom(Msg::PasteImage)]));
     match kp.key.as_ref() {
         keyboard::Key::Named(Named::Enter) if !m.shift() => Some(text_editor::Binding::Custom(Msg::EnterKey)),
+        // The box has the keyboard from the start: Esc and the window's own keys
+        // (Ctrl + K, Ctrl + + and the like) go on to the window.
+        keyboard::Key::Named(Named::Escape) => Some(text_editor::Binding::Custom(Msg::Escape)),
+        keyboard::Key::Character(c) if m.command() && !m.alt() && !["a", "c", "v", "x"].iter().any(|k| c.eq_ignore_ascii_case(k)) => None,
         keyboard::Key::Named(Named::Insert) if m.shift() && !m.command() => paste(),
         keyboard::Key::Named(Named::Insert) if m.command() && !m.shift() => Some(text_editor::Binding::Copy),
         keyboard::Key::Named(Named::Delete) if m.shift() && !m.command() => Some(text_editor::Binding::Cut),
@@ -5908,10 +5934,6 @@ impl iced::advanced::widget::Operation<Option<iced::advanced::widget::Id>> for F
     fn finish(&self) -> iced::advanced::widget::operation::Outcome<Option<iced::advanced::widget::Id>> {
         iced::advanced::widget::operation::Outcome::Some(self.0.clone())
     }
-}
-
-fn text_editor_focus() -> Task<Msg> {
-    Task::none()
 }
 
 async fn pick_files() -> Vec<PathBuf> {

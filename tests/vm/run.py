@@ -744,8 +744,10 @@ def s_desktop(r):
     for n in range(4):
         time.sleep(20)
         r.m.shot(f"local-ai-{n}")
+    # Typed with nothing clicked first: the question box has the keyboard.
+    r.expect("two plus two" in r.m.run("cat /home/test/.local/share/discovery/local-ai*/chats/*.json")[1], "a question typed right after opening Local AI is asked")
     print(r.m.run("ls -la /home/test/.local/share/discovery/local-ai* /home/test/.config/discovery; cat /tmp/local-ai.log; cat /home/test/.local/share/discovery/local-ai*/chats/*.json | head -c 3000")[1])
-    print(desk(r, "discovery ai status; discovery dictate status; discovery mic; discovery keyring; discovery apps; discovery power; discovery backup; discovery android; discovery permissions; discovery space; discovery library; discovery news 2>&1", wait=200)[1])
+    print(desk(r, "discovery ai status; discovery dictate status; discovery mic; discovery keyring; discovery apps; discovery power; discovery backup; discovery android; discovery permissions; discovery space; discovery library 2>&1", wait=200)[1])
     print(desk(r, "systemctl --user list-timers --no-pager; systemctl --user list-units 'discovery*' --all --no-pager; journalctl --user -b -p warning --no-pager | tail -60")[1])
     print(r.m.run("journalctl -b -p warning --no-pager | tail -60; systemd-cgtop -b -n 2 -d 5 -m | tail -25; ps -eo pcpu,rss,comm --sort=-pcpu | head -20", wait=60)[1])
     user_healthy(r, "after signing in")
@@ -793,7 +795,7 @@ def s_weeks(r):
     r.expect("finished" in r.m.run("grep backup: /var/log/discovery/discovery.log")[1], "a backup drive chosen after the first look is backed up to")
     seen = {}
     for week in range(1, 5):
-        r.m.ok(f"runuser -u test -- bash -c 'echo week {week} >> /home/test/Documents/diary.txt'; pacman -S --noconfirm --needed {['tree', 'lolcat', 'cowsay', 'sl'][week - 1]}", wait=300)
+        r.m.ok(f"runuser -u test -- bash -c 'echo week {week} >> /home/test/Documents/diary.txt'; pacman -Sy --noconfirm --needed {['tree', 'lolcat', 'cowsay', 'sl'][week - 1]}", wait=300)
         r.m.off()
         start(week * 7.3)
         signed_in(r)
