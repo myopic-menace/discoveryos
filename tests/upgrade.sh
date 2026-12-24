@@ -21,6 +21,8 @@ printf 'ID=discovery\nNAME="DiscoveryOS"\n' > "$T/os-release"
 echo "initrd=x root=/dev/mapper/discovery rootflags=subvol=@sys/20261201.100000 rw" > "$T/cmdline"
 echo '{"version": "3", "built": "2026.12.03", "changes": ["a"]}' > "$T/release.json"
 echo '{"versions": []}' > "$T/state/state.json"
+# What build 3.2 switched on; two of them were switched off since.
+printf 'discovery-doctor.timer\ndiscovery-auto-update.timer\nscx_loader.service\n' > "$T/enable-units.txt"
 
 cat > "$T/bin/sudo" <<'EOF'
 #!/bin/bash
@@ -32,6 +34,11 @@ EOF
 cat > "$T/bin/systemctl" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$TESTDIR/systemctl.log"
+case "$*" in
+    *"is-enabled discovery-auto-update.timer") echo disabled; exit 1 ;;
+    *"is-enabled scx_loader.service") echo masked; exit 1 ;;
+    *is-enabled*) echo enabled ;;
+esac
 EOF
 cat > "$T/bin/discovery" <<'EOF'
 #!/bin/bash
@@ -89,6 +96,7 @@ check "it carries the new build with the build day" 'grep -q "\"version\": \"$B\
 check "the guide is on it" '[ -s "$N/usr/share/doc/discovery/guide.html" ]'
 check "new packages were offered to it" 'grep -q "fastfetch" "$T/run.log"'
 check "new services were switched on in it" 'grep -q -- "--root=$N enable discovery-doctor.timer" "$T/systemctl.log"'
+check "a service the person switched off stays off" '! grep -q "enable discovery-auto-update.timer\|enable scx_loader.service" "$T/systemctl.log" && grep -q "enable discovery-library-update.timer" "$T/systemctl.log"'
 check "the running version was not touched" '[ ! -e "$T/top/@sys/20261201.100000/usr/bin/discovery" ]'
 check "the download was removed afterwards" '[ -z "$(ls "$T/home/Downloads")" ]'
 check "the unpacked copy was cleaned up" '[ -z "$(ls -d /tmp/discovery-upgrade.* 2>/dev/null | xargs -r -n1 sh -c "[ -O \"\$0\" ] && echo \$0")" ]'

@@ -525,6 +525,16 @@ pub struct Network {
     pub in_use: bool,
 }
 
+/// nmcli puts a backslash before every colon and backslash in a name.
+fn unescaped(s: &str) -> String {
+    let mut out = String::new();
+    let mut c = s.chars();
+    while let Some(x) = c.next() {
+        out.push(if x == '\\' { c.next().unwrap_or(x) } else { x });
+    }
+    out
+}
+
 /// Parse `nmcli -t -f IN-USE,SIGNAL,SECURITY,SSID device wifi list`. The
 /// network name comes last because it may itself contain colons.
 pub fn networks_from(out: &str) -> Vec<Network> {
@@ -532,8 +542,8 @@ pub fn networks_from(out: &str) -> Vec<Network> {
     for line in out.lines() {
         let mut f = line.splitn(4, ':');
         let (Some(used), Some(signal), Some(security), Some(ssid)) = (f.next(), f.next(), f.next(), f.next()) else { continue };
-        let ssid = ssid.replace("\\:", ":").trim().to_string();
-        if ssid.is_empty() {
+        let ssid = unescaped(ssid);
+        if ssid.trim().is_empty() {
             continue;
         }
         let n = Network { ssid, signal: signal.parse().unwrap_or(0), locked: !security.trim().is_empty() && security.trim() != "--", in_use: used.trim() == "*" };
@@ -758,6 +768,8 @@ mod tests {
         assert_eq!(n[1].ssid, "Home Net");
         assert_eq!(n[1].signal, 82);
         assert!(!n[2].locked);
+        // A backslash or a space at the end is part of the name, or it can't be joined.
+        assert_eq!(networks_from(" :50:WPA2:Lab\\\\5\\: x \n")[0].ssid, "Lab\\5: x ");
         assert_eq!(zone_from_reply("{\"time_zone\":\"America/Chicago\"}"), Some("America/Chicago".into()));
         assert_eq!(zone_from_reply("{\"time_zone\":\"../../etc\"}"), None);
         assert_eq!(zone_from_reply("<html>"), None);

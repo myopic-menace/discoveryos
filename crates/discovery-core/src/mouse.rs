@@ -628,7 +628,13 @@ fn docs(text: &str) -> Vec<(Doc, String)> {
             }
             continue;
         }
-        let Some((items, raw)) = cur.as_mut() else { continue };
+        // The first rules may come without a "---" (written by hand, or saved
+        // by another program): they are rules all the same. Only the header
+        // and what stands between two documents is left out (5.147).
+        if cur.is_none() && (t.trim().is_empty() || t.starts_with('%') || t.trim_start().starts_with('#')) {
+            continue;
+        }
+        let (items, raw) = cur.get_or_insert_with(Default::default);
         raw.push_str(line);
         raw.push('\n');
         if let Some(item) = t.strip_prefix("- ") {
@@ -1930,6 +1936,15 @@ mod tests {
         let mut again = Conf::default();
         import_rules(&mut again, &out);
         assert_eq!(again, c);
+    }
+
+    #[test]
+    fn rules_without_a_first_line_of_dashes_are_kept() {
+        let own = "- Key: [Dictation, pressed]\n- Execute: [notify-send, hello]\n";
+        for head in ["", "%YAML 1.3\n", "# mine\n\n"] {
+            let out = merged_rules(&format!("{head}{own}"), &Conf::default());
+            assert_eq!(out, format!("%YAML 1.3\n---\n{own}...\n"), "{head:?}");
+        }
     }
 
     #[test]

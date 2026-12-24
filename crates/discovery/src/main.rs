@@ -827,6 +827,7 @@ fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                     (Some(u), Some(g), Some(h)) => (u, g, h.to_string()),
                     _ => bail!("your account could not be read"),
                 };
+                let d = drives::with_free_name(d, &tab);
                 let at = drives::mount_point(&d);
                 let dir = Path::new(&at);
                 std::fs::create_dir_all(dir)?;
@@ -880,7 +881,7 @@ fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 // The link in the home folder, only when it is ours.
                 if let Some(user) = calling_user() {
                     if let Some(home) = util::run_ok(&["getent", "passwd", &user]).ok().and_then(|e| e.trim().split(':').nth(5).map(str::to_string)) {
-                        let link = Path::new(&home).join(&d.name);
+                        let link = Path::new(&home).join(Path::new(&at).file_name().unwrap_or_default());
                         if std::fs::read_link(&link).map(|t| t == Path::new(&at)).unwrap_or(false) {
                             let _ = std::fs::remove_file(&link);
                         }
@@ -6752,12 +6753,16 @@ fn launcher_ask() -> Result<u8> {
                     send(row(2, "Asking\u{2026}", &typed, "content-loading"));
                     send(json!("Finished"));
                     let q = claude::Question { kind: claude::Kind::Ask, turns: vec![claude::Turn { user: true, text: format!("{typed}\n\n(Asked from the app launcher, which shows only four short lines: keep the answer to four short lines or fewer, with any command on its own line.)") }], local: false, pick: None };
+                    let mut failed = false;
                     let (lines, cmds) = match claude::answer(&home, &q, HELP) {
                         Ok(a) => {
                             let lines: Vec<String> = a.text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
                             (lines, claude::commands_in(&a.text))
                         }
-                        Err(e) => (vec![sentence(&e.0)], Vec::new()),
+                        Err(e) => {
+                            failed = true;
+                            (vec![sentence(&e.0)], Vec::new())
+                        }
                     };
                     send(json!("Clear"));
                     for (i, l) in lines.iter().take(4).enumerate() {
@@ -6765,7 +6770,9 @@ fn launcher_ask() -> Result<u8> {
                     }
                     send(row(1, "Open full answer", "In Ground Control, where you can ask a follow-up", "go-next"));
                     send(json!("Finished"));
-                    answered = Some((typed.clone(), lines, cmds));
+                    // What went wrong (offline, say) is not the answer: the same
+                    // question can be asked again (5.147).
+                    answered = (!failed).then(|| (typed.clone(), lines, cmds));
                 }
                 1 => {
                     let _ = std::process::Command::new("discovery-installer").args(["--welcome", "--page", "ai"]).spawn();
@@ -6812,6 +6819,10 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             bail!("choose a folder just for the models (for example {norm}/AI-models), not {dir} itself");
         }
         return as_root(args, || {
+            // Looked at as the administrator: the models' own folder may be closed to you.
+            if let Some(why) = ai::models_folder_refused(Path::new(norm)) {
+                bail!("{why}");
+            }
             std::fs::create_dir_all(dir)?;
             util::run_ok(&["chown", "ollama:ollama", dir])?;
             let conf = claude::models_conf(dir);

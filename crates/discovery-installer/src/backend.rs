@@ -1175,6 +1175,7 @@ fn open_drives(ctx: &Ctx) {
         if discovery_core::drives::opened_at(&tab, d).is_some() {
             continue;
         }
+        let d = &discovery_core::drives::with_free_name(d.clone(), &tab);
         let at = discovery_core::drives::mount_point(d);
         if fs::create_dir_all(ctx.t(at.trim_start_matches('/'))).is_err() {
             util::log(&format!("other drives: could not make {at}"));

@@ -87,7 +87,13 @@ create() {
     if [ "$name" = arch ]; then
         # paru builds AUR apps and keeps them up to date inside the box.
         say "Adding the AUR helper (paru) to the Arch box…"
-        distrobox enter arch -- sh -c 'command -v paru >/dev/null || { rm -rf /tmp/paru-bin && git clone -q https://aur.archlinux.org/paru-bin.git /tmp/paru-bin && cd /tmp/paru-bin && makepkg -si --noconfirm >/dev/null; }' || return 1
+        distrobox enter arch -- sh -c 'command -v paru >/dev/null || { rm -rf /tmp/paru-bin && git clone -q https://aur.archlinux.org/paru-bin.git /tmp/paru-bin && cd /tmp/paru-bin && makepkg -si --noconfirm >/dev/null; }' || {
+            # Without its helper the box is of no use, and it would never be
+            # tried again: it goes, so the next time makes it afresh (5.147).
+            distrobox rm --force arch >/dev/null 2>&1
+            rm -f "$STATE/arch.used"
+            return 1
+        }
     fi
     local f
     for f in $SHARED; do
@@ -116,6 +122,15 @@ export_new_apps() {
         printf '%s\n' "$app" >> "$next"
     done <<< "$now"
     mv "$next" "$STATE/$name.apps"
+}
+
+# A terminal inside a box. Apps installed in it are in your apps once it closes (5.147).
+open_terminal() {
+    local status
+    distrobox enter "$1"
+    status=$?
+    export_new_apps "$1"
+    return "$status"
 }
 
 update_one() {
@@ -259,7 +274,7 @@ aur_main() {
     local sub="${1:-}"
     shift || true
     case "$sub" in
-        "") aur_ready; exec distrobox enter arch ;;
+        "") aur_ready; open_terminal arch ;;
         install|add|-S) aur_install "$@" ;;
         remove|rm|-R|-Rs|-Rns) aur_remove "$@" ;;
         update|upgrade|-Syu|-Sua|-Syyu) aur_ready; update_one arch && export_new_apps arch ;;
@@ -338,7 +353,8 @@ touch "$STATE/$name.used"
 drop_entry "$name"
 
 if [ $# -eq 0 ]; then
-    exec distrobox enter "$name"
+    open_terminal "$name"
+    exit $?
 fi
 distrobox enter "$name" -- "$@"
 status=$?
