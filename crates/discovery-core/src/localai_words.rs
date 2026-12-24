@@ -145,7 +145,7 @@ pub fn get_ready(m: &Model) {
 /// Work on the words, giving each bit of the answer as it comes. Returns the
 /// whole of it, tidied.
 pub fn work(m: &Model, job: &Job, words: &str, stop: &AtomicBool, each: &mut dyn FnMut(&str)) -> Result<String, String> {
-    let mut body = json!({ "model": m.id, "messages": [{ "role": "user", "content": prompt(job, words) }], "stream": true, "options": localai::run_options(&m.id) });
+    let mut body = json!({ "model": m.id, "messages": [{ "role": "user", "content": prompt(job, words) }], "stream": true, "options": options(m, job) });
     if m.think {
         body["think"] = json!(false);
     }
@@ -166,6 +166,17 @@ pub fn work(m: &Model, job: &Job, words: &str, stop: &AtomicBool, each: &mut dyn
     }
     let t = tidy(&out, words);
     if t.trim().is_empty() { Err("The model gave nothing back. Try again.".into()) } else { Ok(t) }
+}
+
+/// Mistakes are put right the same way every time. Several models come set
+/// up to avoid words they have just read, which is the opposite of what is
+/// wanted here: with that on, one left "their is" in and misspelled another
+/// word rather than write it as it was.
+fn options(m: &Model, job: &Job) -> Value {
+    let mut o = localai::run_options(&m.id);
+    localai::careful(&mut o);
+    o["temperature"] = json!(if *job == Job::Fix { 0.0 } else { 0.5 });
+    o
 }
 
 /// What is highlighted now, in whichever app ("" when nothing is).
@@ -191,7 +202,9 @@ pub fn highlighted() -> String {
 
 /// Put words on the clipboard. They stay after Local AI's window has gone.
 pub fn copy(words: &str) -> bool {
-    let Ok(mut c) = Command::new("wl-copy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    // Said to be text: left to guess, wl-copy can take an ordinary sentence
+    // for something else, and apps then have nothing they can paste.
+    let Ok(mut c) = Command::new("wl-copy").args(["--type", "text/plain"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
     let sent = c.stdin.take().is_some_and(|mut i| i.write_all(words.as_bytes()).is_ok());
     c.wait().is_ok_and(|s| s.success()) && sent
 }

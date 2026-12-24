@@ -187,6 +187,10 @@ pub struct Chat {
     /// Research mode (5.130): plan, search and read before answering with a report.
     #[serde(default, skip_serializing_if = "is_false")]
     pub research: bool,
+    /// This answer keeps to what it was given (notes on a recording), so a
+    /// model on this computer is asked to be careful rather than inventive.
+    #[serde(skip)]
+    pub exact: bool,
     /// A temporary chat is never written down.
     #[serde(skip)]
     pub temporary: bool,
@@ -792,7 +796,7 @@ const DOC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExtractError {
     Unreadable, Unsupported, Empty, MissingConverter, Encrypted, Failed,
-    TooLarge, Timeout, Cancelled, CacheFull, Changed, Denied,
+    TooLarge, Timeout, Cancelled, CacheFull, Changed, Denied, Unheard,
 }
 
 impl ExtractError {
@@ -809,6 +813,7 @@ impl ExtractError {
             Self::Cancelled => "Reading the document was stopped.",
             Self::CacheFull => "This answer reached its document reading limit. Try fewer documents.",
             Self::Changed => "The document changed while it was being read. Try again.",
+            Self::Unheard => "What is said in this sound or video file isn't written down yet. Adding the file to the chat with the paperclip writes it down.",
             Self::Denied => "This document is no longer available to the assistant.",
         }
     }
@@ -958,6 +963,10 @@ fn extract_document_with(p: &Path, stamp: &FileStamp, stop: &AtomicBool,
 {
     doc_check_stop(stop)?;
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if crate::localai_sound::is_sound(p) {
+        // Its words, once they are written down (localai_sound::prepare).
+        return crate::localai_sound::words_of(p).map(Arc::from).ok_or(ExtractError::Unheard);
+    }
     let pdf = ext == "pdf";
     let office = OFFICE_EXT.contains(&ext.as_str());
     if !pdf && !office {
@@ -1369,6 +1378,15 @@ pub fn run_options(model: &str) -> Value {
         }
     }
     o
+}
+
+/// For answers that must keep to the words they are given. Several models come
+/// set up to avoid words they have just read, which is the opposite.
+pub(crate) fn careful(options: &mut Value) {
+    options["temperature"] = json!(0.2);
+    options["presence_penalty"] = json!(0.0);
+    options["frequency_penalty"] = json!(0.0);
+    options["repeat_penalty"] = json!(1.0);
 }
 
 /// Room to read a model into memory whole: its size twice over plus 8 GB.
@@ -1981,11 +1999,24 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
         emit(Event::Done(Some("This model can't see pictures. Pick one marked \u{201c}Sees pictures\u{201d}, then press Try again.".into())));
         return;
     }
-    let mut prefs = load_prefs(&req.home);
+    let prefs = load_prefs(&req.home);
     if req.model.online && (prefs.offline || !prefs_readable(&req.home)) {
         emit(Event::Done(Some("Online answers are paused. Check Offline only in Settings and choose a local model.".into())));
         return;
     }
+    // A recording in the chat is written down before anything is answered.
+    match crate::localai_sound::prepare(req, stop, emit) {
+        crate::localai_sound::Ready::AsItIs => {}
+        crate::localai_sound::Ready::Ends(why) => return emit(Event::Done(why)),
+        crate::localai_sound::Ready::Instead(chat) => {
+            let again = Request { home: req.home.clone(), chat: *chat, model: req.model.clone(), carry_on: false };
+            return answer(&again, stop, prefs, images, emit);
+        }
+    }
+    answer(req, stop, prefs, images, emit)
+}
+
+fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<ImageCache>, emit: &mut dyn FnMut(Event)) {
     // Tools switched off for just this chat count too.
     for g in &req.chat.tools_off {
         if prefs.tool_on(g) {
@@ -2015,7 +2046,7 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
                 }
             }
             let again = Request { home: req.home.clone(), chat, model: req.model.clone(), carry_on: false };
-            return run_with_images(&again, stop, images, emit);
+            return answer(&again, stop, prefs, images, emit);
         }
     }
     let project = load_project(&req.home, &req.chat.project);
@@ -2461,7 +2492,11 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         ctx.cache.validate(&req.home, stop)?;
         fit_results(&mut msgs, room_for(m));
         let tl = if m.tools { tools::available(ctx, library_ready, wanted) } else { Vec::new() };
-        let mut body = json!({ "model": m.id, "messages": msgs, "stream": true, "options": run_options(&m.id) });
+        let mut options = run_options(&m.id);
+        if req.chat.exact {
+            careful(&mut options);
+        }
+        let mut body = json!({ "model": m.id, "messages": msgs, "stream": true, "options": options });
         if !tl.is_empty() {
             body["tools"] = tool_defs_ollama(&tl);
         }

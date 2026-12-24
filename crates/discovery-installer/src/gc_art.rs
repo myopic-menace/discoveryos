@@ -239,6 +239,8 @@ pub enum Icon {
     ChevronRight,
     Sliders,
     External,
+    // Recording a meeting (5.150).
+    Record,
 }
 
 impl Icon {
@@ -279,6 +281,7 @@ impl Icon {
             Icon::ChevronRight => &["M10 7l5 5-5 5"],
             Icon::Sliders => &["M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1", "M17 6a2 2 0 1 1-4 0a2 2 0 1 1 4 0", "M11 12a2 2 0 1 1-4 0a2 2 0 1 1 4 0", "M19 18a2 2 0 1 1-4 0a2 2 0 1 1 4 0"],
             Icon::External => &["M14 4h6v6M20 4l-9 9", "M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"],
+            Icon::Record => &["M20.5 12a8.5 8.5 0 1 1-17 0a8.5 8.5 0 1 1 17 0", "M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0", "M13 12a1 1 0 1 1-2 0a1 1 0 1 1 2 0"],
             Icon::Globe => &["M20.5 12a8.5 8.5 0 1 1-17 0a8.5 8.5 0 1 1 17 0", "M3.5 12h17", "M12 3.5c2.5 2.5 3.5 5.5 3.5 8.5s-1 6-3.5 8.5c-2.5-2.5-3.5-5.5-3.5-8.5s1-6 3.5-8.5z"],
             Icon::Trash => &["M5 7h14", "M9.5 7V5h5v2", "M7 7l1 13h8l1-13"],
             Icon::Download => &["M12 4v11", "M7.5 10.5L12 15l4.5-4.5", "M5 19.5h14"],

@@ -81,7 +81,7 @@ fn log_line(home: &Path, line: &str) {
 
 /// Keep what a failed run of the engine said (the last lines), and give
 /// back its last line for the notice.
-fn note_failure(home: &Path, what: &str, status: &std::process::ExitStatus, stderr: &[u8]) -> String {
+pub(crate) fn note_failure(home: &Path, what: &str, status: &std::process::ExitStatus, stderr: &[u8]) -> String {
     let err = String::from_utf8_lossy(stderr);
     let tail: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
     let tail = &tail[tail.len().saturating_sub(30)..];
@@ -98,7 +98,7 @@ fn note_failure(home: &Path, what: &str, status: &std::process::ExitStatus, stde
     tail.last().map(|l| l.trim().chars().take(160).collect()).unwrap_or_else(|| status.to_string())
 }
 
-fn threads() -> String {
+pub(crate) fn threads() -> String {
     std::thread::available_parallelism().map(|n| n.get().clamp(2, 8)).unwrap_or(4).to_string()
 }
 
