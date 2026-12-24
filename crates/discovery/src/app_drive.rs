@@ -50,6 +50,14 @@ pub fn command(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             plugged_in(l);
             Ok(0)
         }
+        // The installer asks, in the live session.
+        Some("--look") => {
+            if !util::is_root() {
+                bail!("this is run by the installer and needs administrator rights");
+            }
+            println!("{}", serde_json::to_string(&appdrive::find(l, &system(l)))?);
+            Ok(0)
+        }
         // The work goes on until the drive is closed again, whatever stops it.
         Some("choose" | "make") => held(args, || choose(l, &on)),
         Some("add") => held(args, || add(l, &on, &names)),
