@@ -396,6 +396,18 @@ pub struct OnDrive {
     pub branch: String,
 }
 
+/// How long ago a version was published, in words.
+pub fn age(when: i64) -> String {
+    match (util::now_unix() - when).max(0) / 86_400 {
+        _ if when <= 0 => String::new(),
+        0..=1 => "new".into(),
+        d @ 2..=13 => format!("{d} days old"),
+        d @ 14..=59 => format!("{} weeks old", d / 7),
+        d @ 60..=729 => format!("{} months old", d / 30),
+        d => format!("{} years old", d / 365),
+    }
+}
+
 fn seen_file(l: &Layout) -> PathBuf {
     l.run.join("app-drives.json")
 }
@@ -1597,6 +1609,15 @@ mod tests {
         assert_eq!(m["runtime/org.x.Platform/23"].1, 1_100_000_000);
         assert_eq!(size_words("12 bytes"), 12);
         assert_eq!(size_words("1,5 kB"), 1500);
+    }
+
+    #[test]
+    fn ages_read_well() {
+        let now = util::now_unix();
+        for (days, words) in [(0, "new"), (3, "3 days old"), (20, "2 weeks old"), (90, "3 months old"), (800, "2 years old")] {
+            assert_eq!(age(now - days * 86_400), words);
+        }
+        assert_eq!(age(0), "");
     }
 
     #[test]

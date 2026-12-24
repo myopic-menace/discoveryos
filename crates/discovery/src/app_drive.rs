@@ -8,17 +8,28 @@ use discovery_core::catalog::Catalog;
 
 const NONE: &str = "No USB drive that can hold apps was found. Plug one in and try again. (It needs a format computers can read, such as exFAT or ext4.)";
 
+/// Which drive: a folder, a named one, or whichever is plugged in.
+struct On {
+    at: Option<PathBuf>,
+    drive: Option<String>,
+}
+
 pub fn command(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
     let mut rest: Vec<String> = rest.to_vec();
-    // A folder in place of a plugged-in drive: a network share, or a test.
-    let at = match rest.iter().position(|a| a == "--at") {
-        Some(i) if i + 1 < rest.len() => {
-            let f = rest.remove(i + 1);
-            rest.remove(i);
-            Some(PathBuf::from(f))
+    let mut option = |name: &str| -> Result<Option<String>> {
+        let Some(i) = rest.iter().position(|a| a == name) else { return Ok(None) };
+        if i + 1 >= rest.len() {
+            bail!("say which after {name}");
         }
-        Some(_) => bail!("name the folder, for example: discovery app-drive --at FOLDER list"),
-        None => None,
+        let v = rest.remove(i + 1);
+        rest.remove(i);
+        Ok(Some(v))
+    };
+    let on = On {
+        // A folder in place of a plugged-in drive: a network share, or a test.
+        at: option("--at")?.map(PathBuf::from),
+        // One of several drives, by name or ID.
+        drive: option("--drive")?,
     };
     let names: Vec<String> = rest.iter().skip(1).filter(|a| !a.starts_with("--")).cloned().collect();
     let what = rest.first().map(|s| s.as_str());
@@ -27,7 +38,7 @@ pub fn command(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
     }
     match what {
         None | Some("list") => {
-            show(l, at.as_deref());
+            show(l, &on);
             Ok(0)
         }
         // A drive was plugged in (94-discovery-app-drive.rules).
@@ -40,12 +51,12 @@ pub fn command(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             Ok(0)
         }
         // The work goes on until the drive is closed again, whatever stops it.
-        Some("choose" | "make") => held(args, || choose(l, at.as_deref(), names.first().map(String::as_str))),
-        Some("add") => held(args, || add(l, at.as_deref(), &names)),
-        Some("remove") => held(args, || remove(l, at.as_deref(), &names)),
-        Some("refresh") => held(args, || refresh(l, at.as_deref())),
-        Some("size") => held(args, || size(l, at.as_deref(), &names)),
-        Some("install") => held(args, || install(l, at.as_deref(), &names)),
+        Some("choose" | "make") => held(args, || choose(l, &on)),
+        Some("add") => held(args, || add(l, &on, &names)),
+        Some("remove") => held(args, || remove(l, &on, &names)),
+        Some("refresh") => held(args, || refresh(l, &on)),
+        Some("size") => held(args, || size(l, &on, &names)),
+        Some("install") => held(args, || install(l, &on, &names)),
         Some(other) => bail!("'{other}' is not an app drive option. Try: discovery app-drive"),
     }
 }
@@ -59,19 +70,8 @@ fn system(l: &Layout) -> discovery_core::careful::Drives {
     discovery_core::careful::system_drives(&l.esp)
 }
 
-fn age(when: i64) -> String {
-    match (util::now_unix() - when).max(0) / 86_400 {
-        _ if when <= 0 => String::new(),
-        0..=1 => "new".into(),
-        d @ 2..=13 => format!("{d} days old"),
-        d @ 14..=59 => format!("{} weeks old", d / 7),
-        d @ 60..=729 => format!("{} months old", d / 30),
-        d => format!("{} years old", d / 365),
-    }
-}
-
-fn show(l: &Layout, at: Option<&Path>) {
-    let seen = match at {
+fn show(l: &Layout, on: &On) {
+    let seen = match &on.at {
         Some(d) => Mounted::folder(d).map(|m| m.look(l)).into_iter().filter(|s| !s.apps.is_empty()).collect(),
         None => appdrive::plugged(l),
     };
@@ -85,7 +85,7 @@ fn show(l: &Layout, at: Option<&Path>) {
     for d in &seen {
         println!("{}: {}, {} free", d.name, count(d.apps.len()), util::human_size(d.free));
         for a in &d.apps {
-            println!("  {:<32} {}", a.name, age(a.when));
+            println!("  {:<32} {}", a.name, appdrive::age(a.when));
         }
         println!();
     }
@@ -99,8 +99,8 @@ fn count(n: usize) -> String {
 }
 
 /// The drive to work on: the only one, the one named, or the one picked.
-fn pick(l: &Layout, at: Option<&Path>, want: Option<&str>, with_apps: bool) -> Result<Option<Mounted>> {
-    if let Some(d) = at {
+fn pick(l: &Layout, on: &On, with_apps: bool) -> Result<Option<Mounted>> {
+    if let Some(d) = &on.at {
         return Mounted::folder(d).map(Some);
     }
     let system = system(l);
@@ -115,8 +115,8 @@ fn pick(l: &Layout, at: Option<&Path>, want: Option<&str>, with_apps: bool) -> R
     if found.is_empty() {
         bail!("{}", NONE.trim_end_matches('.'));
     }
-    let n = match want {
-        Some(w) => found.iter().position(|d| d.uuid == w || d.label == w || d.path == w).ok_or_else(|| format!("no drive called '{w}' was found"))?,
+    let n = match &on.drive {
+        Some(w) => found.iter().position(|d| d.uuid == *w || d.label == *w || d.path == *w).ok_or_else(|| format!("no drive called '{w}' was found"))?,
         None if found.len() == 1 => 0,
         None => {
             let names: Vec<String> = found.iter().map(|d| d.title()).collect();
@@ -171,8 +171,8 @@ fn screen(title: &str) {
 }
 
 /// Which apps are on the drive: tick to add, untick to take off.
-fn choose(l: &Layout, at: Option<&Path>, want: Option<&str>) -> Result<u8> {
-    let Some(m) = pick(l, at, want, false)? else {
+fn choose(l: &Layout, to: &On) -> Result<u8> {
+    let Some(m) = pick(l, to, false)? else {
         println!("Nothing changed.");
         return Ok(0);
     };
@@ -191,6 +191,10 @@ fn choose(l: &Layout, at: Option<&Path>, want: Option<&str>) -> Result<u8> {
     here.iter().for_each(|a| more(a.clone(), ""));
     let c = Catalog::load();
     let mut offered: Vec<Local> = c.apps().filter(|a| a.pacman.is_empty() && a.aur.is_empty() && !a.flatpak.is_empty() && !cannot.contains(&a.name)).map(|a| Local { id: a.flatpak.clone(), name: a.name.clone() }).collect();
+    // Offline there is nothing to download them with.
+    if !setup::online() && !layout::scratch_mode() {
+        offered.clear();
+    }
     offered.sort_by_key(|a| a.name.to_lowercase());
     offered.into_iter().for_each(|a| more(a, "downloads first"));
     if all.is_empty() {
@@ -215,7 +219,7 @@ fn choose(l: &Layout, at: Option<&Path>, want: Option<&str>) -> Result<u8> {
         text.push_str(&format!("\nThese always need the internet, so they can't go on a drive: {}.", cannot.join(", ")));
     }
     let picked = if window::on() {
-        window::pick_some(&text, &labels, "Put them on the drive", &ticks, Some(s))
+        window::pick_some(&text, &labels, if on.is_empty() { "Put them on the drive" } else { "Save" }, &ticks, Some(s))
     } else {
         by_number(&text, &labels, &ticks, &s)
     };
@@ -299,23 +303,23 @@ fn ended(l: &Layout, m: Mounted, r: Result<Outcome>, off: usize) -> Result<u8> {
     Ok(if o.done.is_empty() && !o.left.is_empty() { 1 } else { 0 })
 }
 
-fn add(l: &Layout, at: Option<&Path>, names: &[String]) -> Result<u8> {
+fn add(l: &Layout, on: &On, names: &[String]) -> Result<u8> {
     if names.is_empty() {
         bail!("name the apps, for example: discovery app-drive add GIMP");
     }
     let apps = wanted(names)?;
-    let Some(m) = pick(l, at, None, false)? else { return Ok(0) };
+    let Some(m) = pick(l, on, false)? else { return Ok(0) };
     screen("Copying the apps");
     let r = appdrive::put(l, &m, &apps, &mut |f, w| progress::within(f, w));
     ended(l, m, r, 0)
 }
 
-fn remove(l: &Layout, at: Option<&Path>, names: &[String]) -> Result<u8> {
-    let Some(m) = pick(l, at, None, true)? else { return Ok(0) };
-    let on = appdrive::list(&m.dir);
+fn remove(l: &Layout, on: &On, names: &[String]) -> Result<u8> {
+    let Some(m) = pick(l, on, true)? else { return Ok(0) };
+    let there = appdrive::list(&m.dir);
     let mut ids = Vec::new();
     for n in names {
-        match on.iter().find(|a| a.id == *n || a.name.eq_ignore_ascii_case(n)) {
+        match there.iter().find(|a| a.id == *n || a.name.eq_ignore_ascii_case(n)) {
             Some(a) => ids.push(a.id.clone()),
             None => bail!("'{n}' is not on {}. Nothing was changed", m.name),
         }
@@ -327,8 +331,8 @@ fn remove(l: &Layout, at: Option<&Path>, names: &[String]) -> Result<u8> {
     ended(l, m, Ok(Outcome::default()), n)
 }
 
-fn refresh(l: &Layout, at: Option<&Path>) -> Result<u8> {
-    let Some(m) = pick(l, at, None, true)? else { return Ok(0) };
+fn refresh(l: &Layout, on: &On) -> Result<u8> {
+    let Some(m) = pick(l, on, true)? else { return Ok(0) };
     if !setup::online() && !layout::scratch_mode() {
         bail!("the computer is offline, so there is nothing newer to fetch. Try again when it is online");
     }
@@ -337,9 +341,9 @@ fn refresh(l: &Layout, at: Option<&Path>) -> Result<u8> {
     ended(l, m, r, 0)
 }
 
-fn size(l: &Layout, at: Option<&Path>, names: &[String]) -> Result<u8> {
+fn size(l: &Layout, on: &On, names: &[String]) -> Result<u8> {
     let apps = if names.is_empty() { appdrive::installed().0 } else { wanted(names)? };
-    let Some(m) = pick(l, at, None, false)? else { return Ok(0) };
+    let Some(m) = pick(l, on, false)? else { return Ok(0) };
     let ids: Vec<String> = apps.iter().map(|a| a.id.clone()).collect();
     let s = appdrive::sizes(&ids, &m);
     for (a, b) in apps.iter().zip(&s.own) {
@@ -354,10 +358,14 @@ fn size(l: &Layout, at: Option<&Path>, names: &[String]) -> Result<u8> {
 }
 
 /// Install apps from the drive on this computer.
-fn install(l: &Layout, at: Option<&Path>, names: &[String]) -> Result<u8> {
-    let src = match at {
-        Some(d) => Source::of(l, Mounted::folder(d)?)?,
-        None => Source::open(l, &system(l)).ok_or("no drive with apps on it is plugged in")?,
+fn install(l: &Layout, on: &On, names: &[String]) -> Result<u8> {
+    let src = match (&on.at, &on.drive) {
+        (Some(d), _) => Source::of(l, Mounted::folder(d)?)?,
+        (_, Some(_)) => match pick(l, on, true)? {
+            Some(m) => Source::of(l, m)?,
+            None => return Ok(0),
+        },
+        _ => Source::open(l, &system(l)).ok_or("no drive with apps on it is plugged in")?,
     };
     let (new, newer) = src.offers();
     let all: Vec<&OnDrive> = newer.iter().chain(&new).collect();
@@ -389,8 +397,8 @@ fn install(l: &Layout, at: Option<&Path>, names: &[String]) -> Result<u8> {
             }
         }
     } else {
-        let on: Vec<OnDrive> = src.from.iter().flat_map(|m| appdrive::list(&m.dir)).collect();
-        names.iter().map(|n| on.iter().find(|a| a.id == *n || a.name.eq_ignore_ascii_case(n)).cloned().ok_or_else(|| util::Error(format!("'{n}' is not on the drive. Nothing was installed")))).collect::<Result<_>>()?
+        let there: Vec<OnDrive> = src.from.iter().flat_map(|m| appdrive::list(&m.dir)).collect();
+        names.iter().map(|n| there.iter().find(|a| a.id == *n || a.name.eq_ignore_ascii_case(n)).cloned().ok_or_else(|| util::Error(format!("'{n}' is not on the drive. Nothing was installed")))).collect::<Result<_>>()?
     };
     // Picked by hand: their first opening asks nothing about permissions.
     if !layout::scratch_mode() {
@@ -467,18 +475,4 @@ fn plugged_in(l: &Layout) {
     said.retain(|m| seen.iter().any(|d| d.mark == *m));
     let _ = std::fs::create_dir_all(&l.run);
     let _ = std::fs::write(&marker, said.join("\n"));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ages_read_well() {
-        let now = util::now_unix();
-        for (days, words) in [(0, "new"), (3, "3 days old"), (20, "2 weeks old"), (90, "3 months old"), (800, "2 years old")] {
-            assert_eq!(age(now - days * 86_400), words);
-        }
-        assert_eq!(age(0), "");
-    }
 }
