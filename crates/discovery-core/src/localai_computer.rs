@@ -580,6 +580,11 @@ fn plain_marks(t: &str) -> String {
     o
 }
 
+/// Ctrl + V in the app in front.
+pub(crate) fn press_paste() -> Result<(), String> {
+    ydotool(&["key", "29:1", "47:1", "47:0", "29:0"])
+}
+
 /// Type words as they are. ydotool only has the keys of a US keyboard, so
 /// words with other letters (é, ñ, 日本, emoji) go in by way of the clipboard,
 /// and what was on it comes back afterwards.
@@ -599,7 +604,7 @@ fn type_text(text: &str) -> Result<(), String> {
     let before = Command::new("wl-paste").args(["--no-newline", "--type", "text"]).stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
     copy(t.as_bytes())?;
     std::thread::sleep(std::time::Duration::from_millis(150));
-    let r = ydotool(&["key", "29:1", "47:1", "47:0", "29:0"]);
+    let r = press_paste();
     std::thread::sleep(std::time::Duration::from_millis(400));
     if let Some(b) = before {
         let _ = copy(&b);

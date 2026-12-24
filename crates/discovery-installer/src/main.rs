@@ -23,6 +23,7 @@ mod fx;
 mod sel_rich;
 mod sel_text;
 mod localai_app;
+mod words;
 #[cfg(test)]
 mod soft_render;
 
@@ -100,6 +101,14 @@ fn main() -> ExitCode {
             println!("{label}");
             code
         }
+        // The words highlighted in another app (Super + Shift + E).
+        Some("--local-ai") if args.get(1).is_some_and(|a| a == "--words") => match words::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("Local AI could not open: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Some("--local-ai") => match localai_app::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

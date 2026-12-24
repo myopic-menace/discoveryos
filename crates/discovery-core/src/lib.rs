@@ -41,6 +41,7 @@ pub mod localai;
 pub mod localai_tools;
 pub mod localai_addons;
 pub mod localai_voice;
+pub mod localai_words;
 pub mod localai_doc;
 pub mod localai_make;
 pub mod localai_apk;

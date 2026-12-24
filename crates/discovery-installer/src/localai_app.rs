@@ -15,6 +15,7 @@ use discovery_core::localai_today as td;
 use discovery_core::localai_actions as act;
 use discovery_core::localai_skills as sk;
 use discovery_core::localai_computer as pc;
+use discovery_core::localai_words as words;
 use discovery_core::localai_voice::{self as voice, Heard};
 use iced::widget::{button, column, container, image, markdown, mouse_area, opaque, pick_list, row, scrollable, slider, stack, text, text_editor, text_input, toggler, Canvas, Column, Row, Space};
 use iced::{border, keyboard, window, Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Size, Subscription, Task, Theme};
@@ -428,6 +429,8 @@ pub enum Msg {
     AddonRemove(&'static str),
     // Brief, place, timers, jobs, taste
     PrefBrief(bool),
+    /// The window for words highlighted in any app, opened from Settings.
+    TryWords,
     // The helper that checks in (5.128).
     TodayCheck,
     TodayChecked(td::Found),
@@ -854,6 +857,18 @@ impl App {
                 if let Err(e) = ai::save_prefs(&a.home, &a.prefs) {
                     a.prefs.shortcut_added = false;
                     a.notice = Some(format!("Shortcut settings couldn't be saved ({e})."));
+                }
+            }
+        }
+        // Super + Shift + E helps with words highlighted in any app: added
+        // once too, unless the person already uses those keys.
+        if !a.prefs.words_shortcut_added && !cfg!(test) && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
+            let mods = ["Super", "Shift"];
+            let taken = discovery_core::setup::shortcut_taken(&a.home, &mods, "e");
+            if taken || discovery_core::setup::add_shortcut(&a.home, &mods, "e", words::COMMAND).is_ok() {
+                a.prefs.words_shortcut_added = true;
+                if ai::save_prefs(&a.home, &a.prefs).is_ok() && !taken {
+                    a.notice = Some(format!("New: highlight words in any app and press {} to fix, shorten or explain them.", words::SHORTCUT));
                 }
             }
         }
@@ -3036,6 +3051,14 @@ impl App {
                     return self.update(Msg::TodayCheck);
                 }
             }
+            Msg::TryWords => {
+                let me = std::env::current_exe().unwrap_or_else(|_| "local-ai".into());
+                match std::process::Command::new(me).args(["--local-ai", "--words"]).spawn() {
+                    // Waited for, so it doesn't linger after it closes.
+                    Ok(mut c) => drop(std::thread::spawn(move || c.wait())),
+                    Err(_) => self.notice = Some("The window couldn't be opened.".into()),
+                }
+            }
             Msg::PrefBrief(on) => {
                 let mut next = self.prefs.clone();
                 next.morning_brief = on;
@@ -4825,11 +4848,12 @@ impl App {
                     c = c.push(card(rows));
                 }
                 c = c.push(card(vec![srow("Morning brief", "The day, the weather and what finished overnight, the first time you open Local AI each day. Your town is set in Tools \u{203a} Weather.", Some(toggler(self.prefs.morning_brief).on_toggle(Msg::PrefBrief).style(style::switch).into()))]));
+                c = c.push(card(vec![srow("Help with words in any app", &format!("Highlight words anywhere, then press {}. It fixes, shortens, explains or translates them, and puts the new words in their place.", words::SHORTCUT), Some(small_btn("Try it", Msg::TryWords).into()))]));
                 let size = |z: f32, l: &'static str| -> Element<'_, Msg> { button(text(l).font(style::pick_font((self.prefs.text_scale - z).abs() < 0.05)).size(13.5)).padding([6, 10]).style(style::pick((self.prefs.text_scale - z).abs() < 0.05)).on_press(Msg::TextSize(z)).into() };
                 c = c.push(card(vec![srow("Text size", "Ctrl + and Ctrl \u{2212} change it too", Some(row![size(0.9, "Smaller"), size(1.0, "Normal"), size(1.2, "Bigger"), size(1.4, "Biggest")].spacing(4).wrap().into()))]));
                 c = c.push(card(vec![column![
                     text("Keyboard shortcuts").size(15),
-                    text("Super + Shift + A opens Local AI from anywhere \u{00b7} Enter sends, Shift + Enter starts a new line \u{00b7} Ctrl + N new chat \u{00b7} Ctrl + Shift + N private chat \u{00b7} Ctrl + K search \u{00b7} Ctrl + V pastes a picture too \u{00b7} Ctrl + B side bar \u{00b7} Ctrl + , settings \u{00b7} Esc goes back").size(13).color(MUTED),
+                    text("Super + Shift + A opens Local AI from anywhere \u{00b7} Super + Shift + E helps with highlighted words \u{00b7} Enter sends, Shift + Enter starts a new line \u{00b7} Ctrl + N new chat \u{00b7} Ctrl + Shift + N private chat \u{00b7} Ctrl + K search \u{00b7} Ctrl + V pastes a picture too \u{00b7} Ctrl + B side bar \u{00b7} Ctrl + , settings \u{00b7} Esc goes back").size(13).color(MUTED),
                 ]
                 .spacing(4)
                 .padding([12, 0])

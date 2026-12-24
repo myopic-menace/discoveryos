@@ -608,6 +608,9 @@ pub struct Prefs {
     /// The Super + Shift + A shortcut was added once (removing it in COSMIC Settings sticks).
     #[serde(default)]
     pub shortcut_added: bool,
+    /// The same for Super + Shift + E, for words highlighted in any app.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub words_shortcut_added: bool,
     /// How big text is in the window (1.0 = normal).
     #[serde(default = "normal_speed")]
     pub text_scale: f32,
@@ -724,7 +727,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), computer: false, terminal: false, check_every_step: false, computer_model: String::new(), computer_deaf: false }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), computer: false, terminal: false, check_every_step: false, computer_model: String::new(), computer_deaf: false }
     }
 }
 
@@ -1340,7 +1343,7 @@ fn ollama_show(id: &str) -> Value {
 
 /// Is this model in memory already? (Ollama's /api/ps; unknown counts as yes,
 /// so a slow or missing answer never shows a wrong "Loading" line.)
-fn ollama_loaded(id: &str) -> bool {
+pub(crate) fn ollama_loaded(id: &str) -> bool {
     match ollama_get("/api/ps") {
         Some(v) => v["models"].as_array().map(|a| a.iter().any(|m| m["name"] == id || m["model"] == id)).unwrap_or(true),
         None => true,
