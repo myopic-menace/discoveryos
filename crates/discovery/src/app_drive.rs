@@ -103,7 +103,11 @@ fn show(l: &Layout, on: &On) {
 }
 
 fn count(n: usize) -> String {
-    if n == 1 { "1 app".into() } else { format!("{n} apps") }
+    match n {
+        0 => "no apps".into(),
+        1 => "1 app".into(),
+        _ => format!("{n} apps"),
+    }
 }
 
 /// The drive to work on: the only one, the one named, or the one picked.

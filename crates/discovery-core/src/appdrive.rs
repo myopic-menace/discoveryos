@@ -506,6 +506,8 @@ pub struct Mounted {
     pub fstype: String,
     pub name: String,
     ours: bool,
+    /// Its lock was opened in Files, which closes it again.
+    unlocked: bool,
 }
 
 impl Mounted {
@@ -514,7 +516,7 @@ impl Mounted {
             crate::bail!("{e}");
         }
         let own = Path::new(MOUNT_AT).join(d.uuid.replace(['/', '.'], ""));
-        let mut m = Mounted { dir: own.clone(), uuid: d.uuid.clone(), fstype: d.fstype.clone(), name: d.name(), ours: false };
+        let mut m = Mounted { dir: own.clone(), uuid: d.uuid.clone(), fstype: d.fstype.clone(), name: d.name(), ours: false, unlocked: d.locked };
         if let Some(at) = &d.mountpoint {
             if at.starts_with("/run/discovery/backup") {
                 crate::bail!("a backup is being made on {} right now. Try again when it is done", d.name());
@@ -546,7 +548,7 @@ impl Mounted {
     pub fn folder(dir: &Path) -> Result<Mounted> {
         let dir = fs::canonicalize(dir).ctx(format!("'{}' could not be opened", dir.display()))?;
         let fstype = util::run(&["stat", "-f", "-c", "%T", util::path_str(&dir)]).map(|o| o.out.trim().to_string()).unwrap_or_default();
-        Ok(Mounted { uuid: String::new(), fstype: if fstype == "msdos" { "vfat".into() } else { fstype }, name: dir.display().to_string(), dir, ours: false })
+        Ok(Mounted { uuid: String::new(), fstype: if fstype == "msdos" { "vfat".into() } else { fstype }, name: dir.display().to_string(), dir, ours: false, unlocked: false })
     }
 
     fn gone(&self) -> bool {
@@ -569,7 +571,7 @@ impl Mounted {
         if !backup::flushed(&self.dir) {
             crate::bail!("{UNPLUGGED}");
         }
-        Ok(self.close())
+        Ok(self.close() && !self.unlocked)
     }
 
     fn close(&mut self) -> bool {
