@@ -35,7 +35,7 @@ jobs:
           set -euo pipefail
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
-          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils ovmf swtpm imagemagick tesseract-ocr tesseract-ocr-eng ntfs-3g dosfstools exfatprogs >/dev/null
+          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils ovmf swtpm imagemagick tesseract-ocr tesseract-ocr-eng espeak-ng ntfs-3g dosfstools exfatprogs >/dev/null
           sudo apparmor_parser -R /etc/apparmor.d/usr.bin.swtpm 2>/dev/null || true
           sudo mkdir -p /mnt/vm && sudo chown "$USER" /mnt/vm; df -h /mnt /
           for n in 1 2 3; do gh release download --clobber --pattern '*.iso' --pattern '*.tar.gz' --pattern SHA256SUMS -D /mnt/vm && break; [ $n -lt 3 ]; sleep 20; done

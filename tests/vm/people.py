@@ -455,7 +455,62 @@ def p_screens(r):
     r.healthy("with other screens")
 
 
-PEOPLE = {"passwords": p_passwords, "repair-screen": p_repair_screen, "net-drops": p_net_drops, "sleep": p_sleep, "sound": p_sound, "screens": p_screens,
+def p_dictate(r):
+    """Holding the button and talking, in the real desktop: into an editor, quickly again and again, after a pause, with the microphone changing."""
+    import http.server, threading, functools
+    s = Screen(r)
+    say = {"one": "Pick up milk and eggs on the way home.", "two": "The meeting moved to Thursday at three.", "three": "Thanks, that works for me."}
+    d = os.path.join(r.dir, "say"); os.makedirs(d)
+    for n, words in say.items(): subprocess.run(["espeak-ng", "-s", "150", "-w", f"{d}/{n}.wav", words], check=True)
+    srv = http.server.ThreadingHTTPServer(("0.0.0.0", 8097), functools.partial(http.server.SimpleHTTPRequestHandler, directory=d)); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    r.m.memory = 8192
+    r.install(autologin=True, apps=["zen"], parts=["ai/dictation"]); r.boot(); R.signed_in(r); free_sudo(r); R.apps_ready(r)
+    for _ in range(60):
+        out = R.desk(r, "discovery dictate status")[1]
+        if "ownload" not in out: break
+        time.sleep(10)
+    print(out); sh(r, "cd /tmp; for n in one two three; do curl -fsS -O http://10.0.2.2:8097/$n.wav; done; ls -la *.wav; chmod a+r *.wav")
+    me(r, "pactl load-module module-null-sink media.class=Audio/Source/Virtual sink_name=mic channel_map=mono; pactl load-module module-null-sink sink_name=spk; pactl set-default-source mic; pactl set-default-sink spk; pactl info | grep Default")
+    for _ in range(3): r.m.key("alt", "f4"); time.sleep(1)
+    me(r, "(setsid cosmic-edit >/tmp/edit.log 2>&1 &)"); time.sleep(8); s.show("editor")
+    hold = lambda n, gap=2: me(r, f"discovery dictate start & sleep 0.6; pw-play --target mic /tmp/{n}.wav; sleep 0.3; discovery dictate stop; wait; sleep {gap}")
+    for n in ("one", "two", "three"): hold(n, 5); s.show(f"said-{n}")
+    r.m.key("ret")
+    for n in ("three", "two", "one", "three"): hold(n, 0)
+    time.sleep(6); s.show("said-quickly")
+    me(r, "discovery dictate start; sleep 0.1; discovery dictate stop; sleep 3; pactl list short source-outputs; discovery dictate status"); s.show("tapped-only")
+    me(r, "discovery dictate start & sleep 4; discovery dictate stop; wait; sleep 3; pactl list short source-outputs"); s.show("said-nothing")
+    r.m.key("meta_l", "h"); time.sleep(1.5); s.show("super-h-listening"); me(r, "pw-play --target mic /tmp/two.wav"); r.m.key("meta_l", "h"); time.sleep(5); s.show("super-h-done"); me(r, "pactl list short source-outputs")
+    me(r, "pactl unload-module module-null-sink; sleep 1; discovery dictate start; sleep 1; discovery dictate stop; sleep 3; discovery dictate status"); s.show("no-microphone")
+    me(r, "tail -40 ~/.local/state/discovery/dictate.log; free -m"); r.healthy("after dictating")
+
+
+def p_busy(r):
+    """A busy day: many windows, big files, an update preparing itself, little memory left, and everything still answers."""
+    s = Screen(r)
+    r.m.memory = 6144; r.m.screen = (1920, 1080)
+    r.install(autologin=True, apps=["zen", "vlc", "libreoffice"], parts=["ai/local"]); r.boot(); R.signed_in(r); free_sudo(r); R.apps_ready(r, 1800)
+    for _ in range(3): r.m.key("alt", "f4"); time.sleep(1)
+    me(r, "for i in $(seq 1 3000); do echo \"$i,item $i,$((i*7%100))\"; done > Documents/big.csv; mkdir -p Downloads/a; for i in $(seq 1 400); do head -c 100000 /dev/urandom > Downloads/a/f$i.bin; done")
+    me(r, "ollama pull qwen3:0.6b 2>&1 | tail -c 100", 600)
+    me(r, "for c in local-ai ground-control cosmic-files cosmic-edit cosmic-term cosmic-settings; do (setsid $c >/dev/null 2>&1 &); sleep 2; done"); time.sleep(15); s.show("six-windows")
+    me(r, "flatpak list --app --columns=application; (setsid flatpak run app.zen_browser.zen https://archlinux.org >/dev/null 2>&1 &); sleep 10; (setsid flatpak run org.libreoffice.LibreOffice --calc Documents/big.csv >/dev/null 2>&1 &); sleep 20"); s.show("eight-windows")
+    sh(r, "free -m; cat /proc/pressure/memory /proc/pressure/io; ps -eo rss,pcpu,comm --sort=-rss | head -20")
+    sh(r, "(setsid discovery update --latest --anyway >/run/up.txt 2>&1; echo CODE $? >>/run/up.txt) &")
+    for n in range(4):
+        r.m.key("meta_l", "2" if n % 2 == 0 else "1"); time.sleep(3); s.show(f"busy-workspace-{n}")
+        r.m.key("meta_l"); time.sleep(2); r.m.type("files"); time.sleep(2); s.show(f"busy-launcher-{n}"); r.m.key("esc"); time.sleep(2)
+        sh(r, "free -m | tail -2; cat /proc/loadavg; head -1 /proc/pressure/memory")
+    for _ in range(90):
+        if "CODE" in r.m.run("cat /run/up.txt")[1]: break
+        time.sleep(10)
+    sh(r, "tail -c 1500 /run/up.txt; journalctl -b --no-pager | grep -iE 'oom|killed process|out of memory' | tail"); s.show("after-update")
+    r.m.key("meta_l", "esc"); time.sleep(4); s.show("locked"); r.m.type(R.PW + "\n"); time.sleep(5); s.show("unlocked")
+    r.healthy("after a busy day")
+    r.restart(password=R.PW); R.signed_in(r); s.show("next-morning"); r.healthy("the next morning")
+
+
+PEOPLE = {"dictate": p_dictate, "busy": p_busy, "passwords": p_passwords, "repair-screen": p_repair_screen, "net-drops": p_net_drops, "sleep": p_sleep, "sound": p_sound, "screens": p_screens,
           "newcomer": p_newcomer, "small": p_small, "two-people": p_two_people, "away": p_away, "new-drive": p_new_drive,
           "german": keyboard("de", "", "German", "Zebra-yü9", ["shift+y", "e", "b", "r", "a", "slash", "z", "bracket_left", "9"], "de_DE.UTF-8"),
           "french": keyboard("fr", "", "French", "maison!24é", ["semicolon", "q", "i", "s", "o", "n", "slash", "shift+2", "shift+4", "2"], "fr_FR.UTF-8")}
