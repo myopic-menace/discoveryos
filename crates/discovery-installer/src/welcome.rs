@@ -1817,6 +1817,10 @@ impl Welcome {
     fn update(&mut self, msg: Msg) -> Task<Msg> {
         let was = self.page;
         let task = self.update_page(msg);
+        // Closed while something was going (see CloseRequested): that is over now.
+        if self.close_after && !self.upd.running && self.free() {
+            return iced::exit();
+        }
         if self.page == was {
             return task;
         }
@@ -1878,6 +1882,13 @@ impl Welcome {
                     self.close_after = true;
                     self.page = j.page;
                     self.note = Some((j.page, "This is still running. Ground Control closes by itself when it is done.".into(), true));
+                } else if let Some(page) = self.busy.as_ref().map(|b| b.0).filter(|_| !self.close_after) {
+                    // A change being made (firmware, dictation, a fix) loses its
+                    // footing when the window goes (5.148). Closed a second
+                    // time, it goes anyway.
+                    self.close_after = true;
+                    self.page = page;
+                    self.note = Some((page, "This is still running. Ground Control closes by itself when it is done.".into(), true));
                 } else {
                     // A command waiting for an answer ends with its window, nothing done.
                     return iced::exit();
@@ -2303,9 +2314,6 @@ impl Welcome {
                         let why = why.strip_suffix("Nothing was changed.").unwrap_or(why).trim();
                         self.upd.failed = Some(if why.is_empty() { "It stopped without saying why. What it printed is in ~/.local/state/discovery/ground-control-update.log.".into() } else { sentence_case(why) });
                     }
-                }
-                if self.close_after {
-                    return iced::exit();
                 }
             }
             Msg::UpdRestart => {
@@ -5073,6 +5081,24 @@ mod tests {
         for i in 0..TOUR.len() {
             assert!(!gc_art::tour_layers(i).is_empty());
         }
+    }
+
+    #[test]
+    fn closing_waits_for_what_is_going() {
+        let mut w = blank();
+        w.busy = Some((Page::Updates, "Installing firmware".into()));
+        let _ = w.update(Msg::CloseRequested);
+        assert!(w.close_after && w.page == Page::Updates && w.busy.is_some());
+        assert!(w.note.as_ref().is_some_and(|n| n.1.contains("still running")));
+        // Something else happening meanwhile doesn't end it early.
+        let _ = w.update(Msg::Focus(false));
+        assert!(w.busy.is_some());
+        let _ = w.update(Msg::Done(Page::Updates, Ok(String::new())));
+        assert!(w.busy.is_none());
+        // Nothing going: it just closes.
+        let mut w = blank();
+        let _ = w.update(Msg::CloseRequested);
+        assert!(!w.close_after);
     }
 
     #[test]

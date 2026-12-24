@@ -600,20 +600,40 @@ fn read_full(f: &mut File, buf: &mut [u8]) -> io::Result<usize> {
     Ok(filled)
 }
 
+/// What `download_carrying_on` is told when the server is only having a bad
+/// moment (it answered 408, 429 or 5xx): the part is kept and it is asked
+/// again, instead of taking it for a "no".
+const SERVER_BUSY: i32 = 1022;
+
+/// curl's exit code for `download_carrying_on`, with a server that is only
+/// busy told apart from one that says no (both are 22). `said`: curl's words
+/// ("... The requested URL returned error: 503").
+pub fn curl_code(code: i32, said: &str) -> i32 {
+    let status = said.rsplit_once("returned error: ").and_then(|(_, r)| r.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok());
+    if code == 22 && status.is_some_and(|s| matches!(s, 408 | 429) || (500..600).contains(&s)) {
+        return SERVER_BUSY;
+    }
+    code
+}
+
 /// Keep a download going until the file is whole (5.50). `once` runs one
 /// `curl -C -` (which carries on from what `dest` already holds) and gives
-/// its exit code; this runs it again, after `pause_secs`, for as long as each
-/// run brings more of the file, and stops after two runs in a row that
-/// brought nothing (offline: say so soon). curl's own --retry is not used
-/// for this: it throws away what the run had fetched and starts that over.
+/// its exit code (through `curl_code`); this runs it again, after
+/// `pause_secs`, for as long as each run brings more of the file. Offline
+/// from the start, it stops after two runs that brought nothing (say so
+/// soon). A download that was under way waits about two and a half minutes
+/// for the connection to come back: Wi-Fi needs a moment after the computer
+/// slept or changed networks (5.148; two tries were over before it did).
+/// curl's own --retry is not used for this: it throws away what the run had
+/// fetched and starts that over.
 /// 22 (the server said no) and 33/36 (it cannot carry on from the middle):
 /// with `restart_ok`, the part is dropped and fetched once from the start;
 /// otherwise the part is kept and the code given back.
 /// Returns 0 when the file is whole, else curl's last exit code.
 pub fn download_carrying_on(dest: &Path, pause_secs: u64, restart_ok: bool, mut once: impl FnMut() -> Result<i32>) -> Result<i32> {
     let size = || fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
-    let (mut idle, mut from_start, mut last) = (0, false, 0);
-    for _ in 0..50 {
+    let (mut idle, mut from_start, mut under_way, mut last) = (0, false, false, 0);
+    for _ in 0..200 {
         let before = size();
         last = once()?;
         if last == 0 {
@@ -628,12 +648,52 @@ pub fn download_carrying_on(dest: &Path, pause_secs: u64, restart_ok: bool, mut 
             continue;
         }
         idle = if size() > before { 0 } else { idle + 1 };
-        if idle >= 2 {
-            return Ok(last);
+        under_way |= idle == 0;
+        // Short pauses, so that Stop is noticed soon.
+        let pause = if idle > 0 && pause_secs > 0 { pause_secs.max(5) } else { pause_secs };
+        if idle >= if under_way { (150 / pause.max(5)).max(2) } else { 2 } {
+            break;
         }
-        std::thread::sleep(std::time::Duration::from_secs(pause_secs));
+        std::thread::sleep(std::time::Duration::from_secs(pause));
     }
-    Ok(last)
+    Ok(if last == SERVER_BUSY { 22 } else { last })
+}
+
+/// Keeps the computer from falling asleep by itself while something long is
+/// going on, for as long as this is held (5.148). The lock belongs to a small
+/// helper that ends with this program, however it ends, so it can never be
+/// left behind. Without systemd-inhibit it does nothing.
+pub struct KeepAwake(Option<std::process::Child>);
+
+impl KeepAwake {
+    pub fn new(who: &str, why: &str) -> KeepAwake {
+        if cfg!(test) {
+            return KeepAwake(None);
+        }
+        Self::with("systemd-inhibit", who, why)
+    }
+
+    fn with(program: &str, who: &str, why: &str) -> KeepAwake {
+        use std::process::{Command, Stdio};
+        // `cat` waits for its input to close, which happens when this program ends.
+        let child = Command::new(program)
+            .args(["--what=idle:sleep", &format!("--who={who}"), &format!("--why={why}"), "cat"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        KeepAwake(child.ok())
+    }
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.0.take() {
+            // Its input closes, `cat` ends and the lock goes with it.
+            drop(c.stdin.take());
+            std::thread::spawn(move || c.wait());
+        }
+    }
 }
 
 /// The computer's memory in bytes (0: it can't be read).
@@ -1098,7 +1158,57 @@ pub(crate) mod tests {
         })
         .unwrap();
         assert_eq!((code, runs, fs::metadata(&f).unwrap().len()), (0, 2, 5));
+        // Under way, then the connection is gone for a while (just woken from
+        // sleep): it waits, and carries on when it is back…
         let _ = fs::remove_file(&f);
+        let mut runs = 0;
+        let code = download_carrying_on(&f, 0, false, || {
+            runs += 1;
+            if runs == 1 || runs == 15 { add(10); }
+            Ok(if runs < 15 { 6 } else { 0 })
+        })
+        .unwrap();
+        assert_eq!((code, runs, fs::metadata(&f).unwrap().len()), (0, 15, 20));
+        // …but not for ever.
+        let mut runs = 0;
+        let code = download_carrying_on(&f, 0, false, || {
+            runs += 1;
+            if runs == 1 { add(10); }
+            Ok(6)
+        })
+        .unwrap();
+        assert_eq!((code, runs), (6, 31));
+        // A server having a bad moment: asked again, with what is there kept.
+        let mut runs = 0;
+        let code = download_carrying_on(&f, 0, true, || {
+            runs += 1;
+            add(10);
+            Ok(if runs == 1 { curl_code(22, "curl: (22) The requested URL returned error: 503") } else { 0 })
+        })
+        .unwrap();
+        assert_eq!((code, runs, fs::metadata(&f).unwrap().len()), (0, 2, 50));
+        // Busy both times: curl's own code comes back.
+        assert_eq!(download_carrying_on(&f, 0, true, || Ok(curl_code(22, "returned error: 429"))).unwrap(), 22);
+        assert!(f.exists());
+        assert_eq!((curl_code(22, "returned error: 404"), curl_code(22, ""), curl_code(6, "returned error: 503")), (22, 22, 6));
+        let _ = fs::remove_file(&f);
+    }
+
+    #[test]
+    fn keeping_awake_ends_with_its_holder() {
+        // A stand-in that marks its start and its end, like systemd-inhibit would.
+        let d = std::env::temp_dir().join(format!("discovery-awake-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let p = d.join("inhibit");
+        fs::write(&p, format!("#!/bin/sh\n: > '{0}/on'\nfor last; do :; done\n\"$last\"\n: > '{0}/off'\n", d.display())).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        let soon = |f: &str| (0..100).any(|_| d.join(f).exists() || { std::thread::sleep(std::time::Duration::from_millis(50)); false });
+        let k = KeepAwake::with(path_str(&p), "Test", "a test");
+        assert!(soon("on") && !d.join("off").exists());
+        drop(k);
+        assert!(soon("off"));
+        drop(KeepAwake::with("/nonexistent/inhibit", "Test", "a test"));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

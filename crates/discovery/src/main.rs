@@ -767,7 +767,7 @@ fn library_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 for p in &r.problems {
                     println!("Not yet: {p}");
                 }
-                if r.newer.is_empty() && r.replaced.is_empty() {
+                if r.newer.is_empty() && r.replaced.is_empty() && r.problems.is_empty() {
                     println!("Everything is the newest edition (or this computer is on a phone hotspot; see 'discovery hotspot-updates').");
                 }
             }
@@ -1145,6 +1145,8 @@ fn update(l: &Layout, rest: &[String]) -> Result<u8> {
     if !fancy || (!lines && unsafe { libc::isatty(1) } != 1) {
         println!("DiscoveryOS update\n");
     }
+    // A computer that falls asleep half-way cuts the download off (5.148).
+    let _awake = (!background).then(|| util::KeepAwake::new("DiscoveryOS", "Preparing an update"));
     let mut say = |m: &str| progress::step(m);
     let retried = l.run.join("background-update-retried");
     let result = match deploy::stage_update(l, &o, &mut say) {
@@ -5545,6 +5547,7 @@ enum Trust {
 
 /// Download, check and install the newest signed release from GitHub.
 fn upgrade_online(l: &discovery_core::online::Latest, pass: &[String]) -> Result<u8> {
+    let _awake = util::KeepAwake::new("DiscoveryOS", "Downloading an upgrade");
     let work = scratch("download")?;
     // On a terminal the download has a screen of its own: the build on its
     // way here from GitHub. Elsewhere it is said in plain lines.
@@ -5577,6 +5580,7 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool, trust: Tr
     }
     let work = scratch("upgrade")?;
     let mut lists_beside: Vec<PathBuf> = Vec::new();
+    let _awake = util::KeepAwake::new("DiscoveryOS", "Installing an upgrade");
     let (result, stop) = sitting_out_a_stop(|| -> Result<u8> {
         util::run_ok(&["tar", "--no-same-owner", "--no-same-permissions", "-xf", util::path_str(file), "-C", util::path_str(&work)]).map_err(|_| "the file could not be unpacked. It may be incomplete: download it again")?;
         let script = std::fs::read_dir(&work)?
@@ -6947,6 +6951,10 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             let get = flags.contains(&"--get");
             let stop = std::sync::atomic::AtomicBool::new(false);
             let mut last: Option<usize> = None;
+            if quiet {
+                // Started by the timer or by Local AI: the engine may still be starting.
+                discovery_core::localai::wait_for_ollama(120);
+            }
             let r = ix::update(&home, get, &stop, &mut |p| {
                 if !quiet && (last.is_none() || p.done >= last.unwrap_or(0) + 50 || p.state != "reading") {
                     last = Some(p.done);
@@ -7010,9 +7018,22 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                     }
                     return Ok(0);
                 }
-                let f = td::check_in(&home, !rest.iter().any(|a| a == "--no-model"));
-                if let Some((title, body)) = td::notice(&f) {
-                    discovery_core::localai_extras::notify(&title, &body);
+                let look = || {
+                    let f = td::check_in(&home, !rest.iter().any(|a| a == "--no-model"));
+                    if let Some((title, body)) = td::notice(&f) {
+                        discovery_core::localai_extras::notify(&title, &body);
+                    }
+                    f
+                };
+                let mut f = look();
+                // The timer often fires the moment the computer wakes, before
+                // it is online: look again soon, not in three hours (5.148).
+                for secs in if quiet { &[30, 120][..] } else { &[] } {
+                    if !f.only_unreached() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(*secs));
+                    f = look();
                 }
                 if !quiet {
                     println!("{} new email{}, {} on the calendar today and tomorrow, {} new thing{} for Today.", f.new_mail, if f.new_mail == 1 { "" } else { "s" }, f.events, f.new_items.len(), if f.new_items.len() == 1 { "" } else { "s" });

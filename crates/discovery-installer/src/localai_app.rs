@@ -662,6 +662,13 @@ pub struct App {
     computer_running: bool,
     /// Local AI's window was moved out of the way while it uses the computer.
     stepped_aside: bool,
+    /// The window was closed while an answer or a download was going: it is
+    /// finished without one, then Local AI ends (5.148).
+    away: bool,
+    /// Held while there is long work, so the computer doesn't fall asleep on it.
+    awake: Option<discovery_core::util::KeepAwake>,
+    /// What `awake` was decided for: (an answer, a download).
+    awake_for: (bool, bool),
     today_new: String,
     today_edit: Option<(String, text_editor::Content)>,
     today_sending: Option<String>,
@@ -792,6 +799,9 @@ impl App {
             computer: None,
             computer_running: false,
             stepped_aside: false,
+            away: false,
+            awake: None,
+            awake_for: (false, false),
             today_new: String::new(),
             today_edit: None,
             today_sending: None,
@@ -860,7 +870,7 @@ impl App {
             std::thread::spawn(move || discovery_core::localai_index::maybe_start(&h));
         }
         // DISCOVERY_DEMO_* open a chat or a sheet straight away, to look at it.
-        let mut t = Task::batch([a.load_models(), window::get_oldest().and_then(window::get_size).map(Msg::Resized)]);
+        let mut t = a.load_models();
         // A voice got with an older build whose engine changed: fetch the new engine (small) by itself.
         if addons::needs_update(&a.home, "voice") && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
             t = Task::batch([t, Task::done(Msg::AddonGet("voice"))]);
@@ -1260,6 +1270,85 @@ impl App {
             });
         });
         Task::run(rx, Msg::Heard)
+    }
+
+    fn window_view(&self, _: window::Id) -> Element<'_, Msg> {
+        self.view()
+    }
+
+    /// Every message goes through here: `update`, then what must hold after
+    /// any of them (keep the computer awake for long work; end a Local AI
+    /// without a window once its work is done).
+    fn step(&mut self, msg: Msg) -> Task<Msg> {
+        let task = self.update(msg);
+        self.mind_awake();
+        if !self.away {
+            return task;
+        }
+        // Nobody sees a line in a closed window.
+        if let Some(words) = self.notice.take() {
+            self.tell("Local AI", &words);
+        }
+        if self.at_work() {
+            return task;
+        }
+        self.wind_down();
+        iced::exit()
+    }
+
+    fn tell(&self, title: &str, body: &str) {
+        if !cfg!(test) {
+            extras::notify(title, body);
+        }
+    }
+
+    fn mind_awake(&mut self) {
+        let now = (self.busy.is_some(), self.pulling.is_some() || self.addon.is_some());
+        if now == self.awake_for {
+            return;
+        }
+        self.awake_for = now;
+        // A download carries on by itself after sleep, so it isn't worth a battery.
+        let want = now.0 || (now.1 && !discovery_core::policy::on_battery());
+        if !want {
+            self.awake = None;
+        } else if self.awake.is_none() {
+            self.awake = Some(discovery_core::util::KeepAwake::new("Local AI", "Working on an answer or a download"));
+        }
+    }
+
+    /// Is there work that is worth finishing without the window? Not a
+    /// private chat's answer (it is kept nowhere), nor work on the screen
+    /// itself (closing the window is how that is stopped).
+    fn at_work(&self) -> bool {
+        (self.busy.is_some() && !self.stepped_aside && !self.chat.temporary) || self.pulling.is_some() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some()
+    }
+
+    /// Close the window and carry on without it.
+    fn go_away(&mut self) -> Task<Msg> {
+        self.end_voice();
+        self.queued = None;
+        self.notice = None;
+        if !cfg!(test) {
+            voice::unload_echo_cancel();
+        }
+        let answering = self.busy.is_some() && !self.chat.temporary && !self.stepped_aside;
+        if answering {
+            self.keep_unfinished();
+        } else if let Some(stop) = &self.busy {
+            // It says so itself with Done, a moment from now.
+            stop.store(true, Ordering::Relaxed);
+        } else if self.chat.temporary {
+            self.start_chat("");
+        }
+        self.away = true;
+        self.focused = false;
+        self.stepped_aside = false;
+        self.tell(
+            "Local AI is still working",
+            if answering { "The window is closed, but your answer is still being written. You get a notice when it's ready." } else { "The window is closed, but it finishes what it was doing. You get a notice when it's done." },
+        );
+        window::get_oldest().and_then(window::close)
     }
 
     /// The window is closing. An answer still being written is kept as far
@@ -1674,6 +1763,9 @@ impl App {
                 }
             }
             Msg::CloseRequested => {
+                if self.at_work() {
+                    return self.go_away();
+                }
                 self.wind_down();
                 return iced::exit();
             }
@@ -1744,6 +1836,10 @@ impl App {
                     Event::Status(w) => {
                         // Out of the way while it works on the screen, back when it's done.
                         let aside = w == pc::STARTING && !self.stepped_aside;
+                        if aside && self.away {
+                            // The person closed the window: nothing works on their screen now.
+                            return self.update(Msg::Stop);
+                        }
                         self.status = w;
                         if aside {
                             return self.step_aside(true);
@@ -1782,8 +1878,13 @@ impl App {
                         // A notice when it took a while and the window is behind something else.
                         let slow = self.asked_at.map(|t| t.elapsed().as_secs() >= 12).unwrap_or(false);
                         let picture = self.chat.msgs.get(last).map(|m| m.files.iter().any(|f| ai::is_image(Path::new(f)))).unwrap_or(false);
-                        if !self.focused && (slow || picture) && !stopped {
-                            extras::notify(if picture { "Your picture is ready" } else { "Your answer is ready" }, &self.chat.title);
+                        let failed = self.chat.msgs.get(last).is_some_and(|m| !m.error.is_empty());
+                        if self.away && self.chat.temporary {
+                            self.start_chat("");
+                        } else if self.away && (failed || stopped) {
+                            self.tell("Your answer didn't finish", &self.chat.title);
+                        } else if self.away || (!self.focused && (slow || picture) && !stopped) {
+                            self.tell(if picture { "Your picture is ready" } else { "Your answer is ready" }, &self.chat.title);
                         }
                         let back = self.step_aside(false);
                         // Something said while it was stopping goes next.
@@ -2221,8 +2322,11 @@ impl App {
             }
             Msg::Pulled(PullEvent::Done(err)) => {
                 let stopped = self.pulling.as_ref().map(|p| p.3.load(Ordering::Relaxed)).unwrap_or(false);
-                self.pulling = None;
+                let id = self.pulling.take().map(|p| p.0).unwrap_or_default();
                 self.pull_name.clear();
+                if self.away && err.is_none() && !stopped {
+                    self.tell("Your model is ready", &id);
+                }
                 match (err, stopped) {
                     (Some(e), false) => self.notice = Some(e),
                     // Ollama keeps what came: Get again picks it up.
@@ -2255,12 +2359,25 @@ impl App {
                 return self.load_models();
             }
             Msg::Raise => {
-                let _ = std::fs::remove_file(raise_file());
+                let files = take_raised();
+                let was_away = std::mem::take(&mut self.away);
                 // A private chat is kept nowhere: it stays until it is closed on purpose (5.147).
-                if self.busy.is_none() && !self.chat.msgs.is_empty() && !self.chat.temporary {
+                // Neither does one go whose window was only closed for a while.
+                if self.busy.is_none() && !self.chat.msgs.is_empty() && !self.chat.temporary && (!was_away || !files.is_empty()) {
                     self.start_chat("");
                 }
-                return window::get_oldest().and_then(window::gain_focus);
+                let front = if was_away {
+                    self.focused = true;
+                    open_window()
+                } else {
+                    window::get_oldest().and_then(window::gain_focus)
+                };
+                if files.is_empty() {
+                    return front;
+                }
+                // Opened with Local AI: they go with the next question, like dropped files.
+                self.sheet = Sheet::None;
+                return Task::batch([front, self.update(Msg::Attached(self.attachment_epoch, files))]);
             }
             Msg::Note(n) => self.notice = (!n.is_empty()).then_some(n),
             Msg::Escape => {
@@ -2347,6 +2464,8 @@ impl App {
                     self.notice = Some(e);
                 }
             },
+            // The window was closed while the last words were written out.
+            Msg::HeardText(_) if self.away => {}
             Msg::HeardText(r) => {
                 let live = self.voice.as_ref().map(|v| v.live).unwrap_or(false);
                 match r {
@@ -2646,6 +2765,11 @@ impl App {
                 }
                 match err {
                     Some(e) if !stopped => self.notice = Some(e),
+                    None if self.away && !stopped => {
+                        if self.notice.is_none() {
+                            self.tell("Your download is ready", if key == "voice" { "Local AI can listen and speak now." } else { "Ask for a picture in any chat." });
+                        }
+                    }
                     None if key == "voice" => return self.update(Msg::HearVoice),
                     _ => {}
                 }
@@ -5902,7 +6026,41 @@ fn raise_file() -> PathBuf {
     runtime_dir().join("discovery-local-ai.raise")
 }
 
-pub fn run() -> iced::Result {
+/// Leave word for the window that is already open: come forward, with these
+/// files. Written aside and moved into place, so it is never read half-written.
+fn call_up(files: &[PathBuf]) {
+    let aside = runtime_dir().join(format!("discovery-local-ai.raise.{}", std::process::id()));
+    if std::fs::write(&aside, serde_json::to_vec(files).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(&aside, raise_file());
+    }
+}
+
+/// The files a second start left (none: it only calls the window up).
+fn take_raised() -> Vec<PathBuf> {
+    let files = std::fs::read(raise_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let _ = std::fs::remove_file(raise_file());
+    files
+}
+
+/// Files handed over by the file manager's "Open with", with their whole path.
+fn given(args: &[String]) -> Vec<PathBuf> {
+    args.iter().filter_map(|a| std::fs::canonicalize(a).ok()).filter(|p| p.is_file()).collect()
+}
+
+fn open_window() -> Task<Msg> {
+    let (_, open) = window::open(window::Settings {
+        // Closing goes through Msg::CloseRequested, which keeps an unfinished answer and tidies up.
+        exit_on_close_request: false,
+        size: std::env::var("DISCOVERY_DEMO_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some(Size::new(w.parse().ok()?, h.parse().ok()?)))).unwrap_or(Size::new(1100.0, 760.0)),
+        min_size: Some(Size::new(360.0, 480.0)),
+        platform_specific: window::settings::PlatformSpecific { application_id: APP_ID.to_string(), ..Default::default() },
+        ..Default::default()
+    });
+    open.then(window::get_size).map(Msg::Resized)
+}
+
+pub fn run(args: &[String]) -> iced::Result {
+    let files = given(args);
     // One window: starting it again (the dock, the shortcut) brings it forward with a new chat.
     let lock = runtime_dir().join("discovery-local-ai.lock");
     match discovery_core::util::Lock::take(&lock) {
@@ -5911,13 +6069,14 @@ pub fn run() -> iced::Result {
             std::mem::forget(l);
         }
         Err(_) => {
-            let _ = std::fs::write(raise_file(), b"");
+            call_up(&files);
             return Ok(());
         }
     }
-    iced::application("Local AI", App::update, App::view)
+    // A daemon: it can finish an answer or a download with its window closed.
+    iced::daemon("Local AI", App::step, App::window_view)
         .subscription(App::subscription)
-        .theme(|_| style::theme())
+        .theme(|_, _| style::theme())
         .font(crate::textimg::FONTS[0])
         .font(crate::textimg::FONTS[1])
         .font(crate::textimg::FONTS[2])
@@ -5929,17 +6088,15 @@ pub fn run() -> iced::Result {
         .font(crate::textimg::FONTS[8])
         .default_font(BODY)
         .antialiasing(true)
-        .scale_factor(App::scale)
-        // Closing goes through Msg::CloseRequested, which keeps an unfinished answer and tidies up.
-        .exit_on_close_request(false)
-        .window(window::Settings {
-            exit_on_close_request: false,
-            size: std::env::var("DISCOVERY_DEMO_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some(Size::new(w.parse().ok()?, h.parse().ok()?)))).unwrap_or(Size::new(1100.0, 760.0)),
-            min_size: Some(Size::new(360.0, 480.0)),
-            platform_specific: window::settings::PlatformSpecific { application_id: APP_ID.to_string(), ..Default::default() },
-            ..Default::default()
+        .scale_factor(|a, _| a.scale())
+        .run_with(move || {
+            let (a, t) = App::new();
+            let mut t = Task::batch([open_window(), t]);
+            if !files.is_empty() {
+                t = Task::batch([t, Task::done(Msg::Attached(a.attachment_epoch, files))]);
+            }
+            (a, t)
         })
-        .run_with(App::new)
 }
 
 #[cfg(test)]
@@ -6056,6 +6213,65 @@ mod tests {
         let _ = a.update(Msg::Retry);
         assert!(a.busy.is_none() && a.chat.msgs.len() == 3);
         let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn closing_the_window_finishes_the_work_first() {
+        let mut a = app("away");
+        a.prefs = Prefs::default();
+        a.chat.msgs.push(Turn { user: true, text: "What is a comet?".into(), ..Default::default() });
+        a.chat.msgs.push(Turn { user: false, ..Default::default() });
+        let stop = Arc::new(AtomicBool::new(false));
+        a.busy = Some(stop.clone());
+        let _ = a.step(Msg::Engine(Event::Text("A ball ".into())));
+        let _ = a.step(Msg::CloseRequested);
+        // The window goes, the answer carries on.
+        assert!(a.away && a.busy.is_some() && !stop.load(Ordering::Relaxed));
+        let _ = a.step(Msg::Engine(Event::Text("of ice.".into())));
+        // Called up again: the same chat, still being answered.
+        let _ = a.step(Msg::Raise);
+        assert!(!a.away && a.chat.msgs.len() == 2 && a.busy.is_some());
+        let _ = a.step(Msg::CloseRequested);
+        let _ = a.step(Msg::Engine(Event::Done(None)));
+        assert!(a.busy.is_none() && !a.at_work());
+        let kept = ai::load_chat(&a.home, &a.chat.id).unwrap();
+        assert!(kept.msgs[1].text == "A ball of ice." && !kept.msgs[1].stopped);
+        let _ = std::fs::remove_dir_all(&a.home);
+
+        // A download goes on; a private chat's answer doesn't, and nothing of it stays.
+        let mut b = app("away-private");
+        b.prefs = Prefs::default();
+        b.chat.temporary = true;
+        b.chat.msgs.push(Turn { user: true, text: "Secret".into(), ..Default::default() });
+        b.chat.msgs.push(Turn { user: false, ..Default::default() });
+        let (answer, pull) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        b.busy = Some(answer.clone());
+        assert!(!b.at_work());
+        b.pulling = Some(("m:7b".into(), 1, 2, pull.clone()));
+        let _ = b.step(Msg::CloseRequested);
+        assert!(b.away && answer.load(Ordering::Relaxed) && !pull.load(Ordering::Relaxed));
+        let _ = b.step(Msg::Engine(Event::Done(None)));
+        assert!(b.chat.msgs.is_empty() && b.busy.is_none() && b.at_work());
+        // Work on the screen is not started for a closed window.
+        b.busy = Some(Arc::new(AtomicBool::new(false)));
+        let _ = b.step(Msg::Engine(Event::Status(pc::STARTING.into())));
+        assert!(b.busy.as_ref().unwrap().load(Ordering::Relaxed) && !b.stepped_aside);
+        let _ = b.step(Msg::Engine(Event::Done(None)));
+        // It fails: said in a notice, and there is nothing left to do.
+        let _ = b.step(Msg::Pulled(PullEvent::Done(Some("The drive is full.".into()))));
+        assert!(b.notice.is_none() && !b.at_work());
+        let _ = std::fs::remove_dir_all(&b.home);
+    }
+
+    #[test]
+    fn files_opened_with_local_ai_are_the_ones_that_are_there() {
+        let d = std::env::temp_dir().join(format!("discovery-openwith-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("a letter.pdf");
+        std::fs::write(&f, "x").unwrap();
+        let args = [f.display().to_string(), d.display().to_string(), d.join("gone.txt").display().to_string()];
+        assert_eq!(given(&args), [std::fs::canonicalize(&f).unwrap()]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

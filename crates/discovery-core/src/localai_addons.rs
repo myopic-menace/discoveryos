@@ -694,7 +694,7 @@ pub(crate) fn fetch(url: &str, to: &Path, stop: &AtomicBool, progress: &mut dyn 
         .arg(to)
         .arg(url)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("curl couldn't start: {e}"))?;
     loop {
@@ -705,7 +705,14 @@ pub(crate) fn fetch(url: &str, to: &Path, stop: &AtomicBool, progress: &mut dyn 
         }
         progress(fs::metadata(to).map(|m| m.len()).unwrap_or(0));
         match child.try_wait() {
-            Ok(Some(s)) => return Ok(s.code().unwrap_or(1)),
+            Ok(Some(s)) => {
+                let mut said = String::new();
+                if let Some(mut e) = child.stderr.take() {
+                    use std::io::Read;
+                    let _ = e.read_to_string(&mut said);
+                }
+                return Ok(util::curl_code(s.code().unwrap_or(1), &said));
+            }
             Ok(None) => std::thread::sleep(Duration::from_millis(300)),
             Err(e) => return Err(e.to_string()),
         }

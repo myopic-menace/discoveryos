@@ -297,7 +297,7 @@ pub fn prefetch(gapps: bool) -> Result<()> {
                     total,
                 )?;
                 said = err;
-                Ok(code)
+                Ok(util::curl_code(code, &said))
             })?;
             if code != 0 {
                 return Err(format!("Android's {kind} image could not be downloaded: 'curl' failed (exit {code}): {said}").into());

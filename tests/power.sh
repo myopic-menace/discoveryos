@@ -153,6 +153,12 @@ rm -f "$T/flatpak.log"; fup
 check "they run at most once a day (plugging in again does nothing)" '[ ! -e "$T/flatpak.log" ]'
 touch -d "25 hours ago" "$T/stamp"; fup
 check "a day later they run again" 'grep -q "^update --system" "$T/flatpak.log"'
+# One app whose update fails: the rest still gets its turn, and the day is not marked done.
+cp "$B/flatpak" "$T/flatpak.ok"
+printf '#!/bin/sh\necho "$*" >> "%s/flatpak.log"\ncase "$1" in update) exit 1 ;; info) echo org.freedesktop.Platform/x86_64/25.08; [ "$2" = --system ] && [ "$3" = --show-runtime ] ;; esac\n' "$T" > "$B/flatpak"
+touch -d "25 hours ago" "$T/stamp"; rm -f "$T/flatpak.log" "$T/code"; fup || echo "$?" > "$T/code"
+check "one app's failed update doesn't stop Zen's codecs, and it is tried again later" 'grep -q "^install .*codecs-extra" "$T/flatpak.log" && [ "$(cat "$T/code" 2>/dev/null)" = 1 ] && [ -n "$(find "$T/stamp" -mmin +1200)" ]'
+cp "$T/flatpak.ok" "$B/flatpak"
 printf '#!/bin/sh\necho none\n' > "$B/nmcli"; chmod 755 "$B/nmcli"
 touch -d "25 hours ago" "$T/stamp"; rm -f "$T/flatpak.log" "$T/code"; fup || echo "$?" > "$T/code"
 check "offline: nothing is tried, the day is not marked done, and it asks to be run again later" '[ ! -e "$T/flatpak.log" ] && [ -n "$(find "$T/stamp" -mmin +1200)" ] && [ "$(cat "$T/code" 2>/dev/null)" = 75 ]'

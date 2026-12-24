@@ -326,7 +326,16 @@ pub fn helpers(home: &Path, parent: &str) -> Vec<Job> {
 /// Start the queue now instead of tonight (in the background, as the
 /// night timer would, so it carries on with Local AI closed).
 pub fn start_jobs() {
-    let _ = Command::new("systemctl").args(["--user", "start", "--no-block", "discovery-ai-jobs.service"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let quiet = |c: &mut Command| c.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    // The night's service only runs on the charger, and says nothing when it
+    // doesn't. Asked for by the person, it runs on battery too (5.148).
+    if crate::policy::on_battery() {
+        let run = ["--user", "--collect", "--quiet", "--nice=15", "-p", "IOSchedulingClass=idle", "--", "systemd-inhibit", "--what=idle:sleep", "--who=Local AI", "--why=Doing the jobs you started", "discovery", "ai", "jobs"];
+        if quiet(Command::new("systemd-run").args(run)) {
+            return;
+        }
+    }
+    quiet(Command::new("systemctl").args(["--user", "start", "--no-block", "discovery-ai-jobs.service"]));
 }
 
 /// Once every helper of a chat is done: a last job that brings their
@@ -410,11 +419,19 @@ pub fn run_jobs(home: &Path) -> usize {
     let Some(_lock) = jobs_lock(home) else { return 0 };
     // A job marked as started by a runner that was stopped (a shutdown) waits again.
     let _ = change_jobs(home, |js| js.iter_mut().filter(|j| !j.done).for_each(|j| j.started = 0));
+    // The timer often fires the moment the computer wakes or somebody signs
+    // in, before the engine answers: without this the jobs waited another
+    // night, without a word (5.148).
+    if !localai::wait_for_ollama(120) {
+        return 0;
+    }
     let prefs = localai::load_prefs(home);
     let models = localai::models(home, &prefs);
     // The most capable model here that runs on this computer, never an online one.
     let Some(model) = localai::auto_pick(&models, "", 2, false, localai::run_room()) else { return 0 };
     let mut n = 0;
+    // The job that is having its second go.
+    let mut again = String::new();
     loop {
         let Some(job) = jobs(home).into_iter().find(|j| !j.done) else { break };
         let _ = change_jobs(home, |js| js.iter_mut().filter(|j| j.id == job.id).for_each(|j| j.started = util::now_unix()));
@@ -478,6 +495,20 @@ pub fn run_jobs(home: &Path) -> usize {
             }
             if let Some(e) = &err {
                 last.error = e.clone();
+            }
+        }
+        // The engine went away under it (restarted, updated): this job gets
+        // another go when it is back, and the rest are not marked as failed
+        // one after another.
+        if err.is_some() && !localai::ollama_up() {
+            if localai::wait_for_ollama(120) {
+                if again != job.id {
+                    again = job.id.clone();
+                    continue;
+                }
+            } else {
+                let _ = change_jobs(home, |js| js.iter_mut().filter(|j| j.id == job.id).for_each(|j| j.started = 0));
+                break;
             }
         }
         // The person may have gone on writing in this chat meanwhile (or

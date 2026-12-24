@@ -349,7 +349,7 @@ pub fn repoint_kiwix_app(homes: &[PathBuf], old: &Path, new: &Path) {
 fn listing(cache: &mut BTreeMap<String, Option<String>>, site: &str, dir: &str) -> Option<String> {
     cache
         .entry(dir.to_string())
-        .or_insert_with(|| util::run_ok(&["curl", "-fsSL", "--max-time", "60", &format!("{site}/{dir}/")]).ok())
+        .or_insert_with(|| util::run_ok(&["curl", "-fsSL", "--retry", "2", "--max-time", "60", &format!("{site}/{dir}/")]).ok())
         .clone()
 }
 
@@ -432,6 +432,7 @@ pub fn update(state_path: &Path, quiet_for_hotspot: bool) -> Result<Report> {
 
     if !crate::setup::online() {
         util::log("library: offline, looked again tomorrow");
+        r.problems.push("this computer is offline".into());
         return Ok(r);
     }
     let zims = newest_only(&find_all());
@@ -483,7 +484,14 @@ pub fn update_files(st: &mut State, state_path: &Path, zims: &[Zim], homes: &[Pa
         }
         st.save(state_path);
     }
-    st.last_check = util::now_unix();
+    // A list that couldn't be read is not "nothing newer" (5.148).
+    for (dir, _) in cache.iter().filter(|(_, l)| l.is_none()) {
+        util::log(&format!("library: Kiwix's list of {dir} couldn't be read"));
+        r.problems.push(format!("Kiwix's list of {dir} couldn't be read; it is looked at again tomorrow"));
+    }
+    if cache.is_empty() || cache.values().any(|l| l.is_some()) {
+        st.last_check = util::now_unix();
+    }
     st.save(state_path);
 }
 
@@ -554,7 +562,7 @@ fn bring_in(z: &Zim, site: &str, dir: &str, file: &str, folder: &Path, st: &mut 
                 );
                 let o = util::run(&argv.iter().map(|s| s.as_str()).collect::<Vec<_>>())?;
                 said = o.err.trim().lines().last().unwrap_or("").to_string();
-                Ok(o.code)
+                Ok(util::curl_code(o.code, &said))
             })?;
             let complete = total.is_some_and(|t| part_size() == t);
             if code != 0 && !complete {
@@ -1749,6 +1757,18 @@ mod tests {
         assert!(new.is_file() && !old.exists(), "swapped");
         assert_eq!(fs::metadata(&new).unwrap().uid(), uid, "the new file is the person's");
         assert!(fs::read_to_string(rootish.join("data/library.xml")).unwrap().contains("2024-01"), "root's folder behind the link was changed");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_not_nothing_newer() {
+        let d = scratch("nolist");
+        let z = Zim { path: d.join("wikipedia_en_all_maxi_2024-01.zim"), prefix: "wikipedia_en_all_maxi".into(), date: "2024-01".into() };
+        let (mut st, mut r) = (State::default(), Report::default());
+        // Nothing answers there.
+        update_files(&mut st, &d.join("library.json"), &[z], &[], "http://127.0.0.1:1", &mut r);
+        assert!(r.newer.is_empty() && !r.problems.is_empty(), "{r:?}");
+        assert_eq!(st.last_check, 0, "it didn't get to look");
         let _ = fs::remove_dir_all(&d);
     }
 
