@@ -3771,7 +3771,8 @@ impl App {
     }
 
     fn top_bar(&self) -> Element<'_, Msg> {
-        let mut r = Row::new().spacing(6).align_y(Alignment::Center).padding([8, 12]);
+        let slim = self.width < 480.0;
+        let mut r = Row::new().spacing(if slim { 2 } else { 6 }).align_y(Alignment::Center).padding([8, if slim { 6 } else { 12 }]);
         if !self.side_open || self.narrow() {
             r = r.push(icon_btn(Icon::Sidebar, Msg::ToggleSide, false));
         }
@@ -3789,6 +3790,9 @@ impl App {
                 }
             };
             let tag = container(ic(mark, 13.0, color)).width(24).height(24).center_x(24).center_y(24).style(tile(alpha(color, 0.14), 7.0));
+            // The rest of the bar keeps its room: a long name ends in "…".
+            let rest = if self.narrow() { 325.0 } else if self.side_open { 730.0 } else { 460.0 } + if self.chat.temporary { 45.0 } else { 0.0 };
+            let name = short(name, (((self.width - rest) / 8.2) as usize).max(5));
             r = r.push(button(row![tag, text(name).font(BOLD).size(15).wrapping(text::Wrapping::None), ic(Icon::ChevronDown, 14.0, MUTED)].spacing(8).align_y(Alignment::Center)).padding([7, 10]).style(pop_btn(self.popup == Popup::Model)).on_press(Msg::Popup(Popup::Model)));
             if self.auto() || self.model().map(|m| m.think).unwrap_or(false) {
                 r = r.push(button(row![text(EFFORTS[self.chat.effort.min(2) as usize]).size(14.5).color(TEXT2), ic(Icon::ChevronDown, 14.0, MUTED)].spacing(6).align_y(Alignment::Center)).padding([9, 10]).style(pop_btn(self.popup == Popup::Effort)).on_press(Msg::Popup(Popup::Effort)));
@@ -5734,11 +5738,20 @@ fn srow<'a>(title: &str, what: &str, right: Option<Element<'a, Msg>>) -> Element
     if !what.is_empty() {
         left = left.push(text(what.to_string()).size(13).color(MUTED));
     }
-    let mut r = Row::new().spacing(14).align_y(Alignment::Center).push(left);
-    if let Some(x) = right {
-        r = r.push(x);
-    }
+    let r: Element<Msg> = match right {
+        Some(x) => crate::even_row::beside(left, x, 14.0, 170.0).into(),
+        None => left.into(),
+    };
     container(r).padding([12, 0]).into()
+}
+
+/// A name in at most `room` letters.
+fn short(name: String, room: usize) -> String {
+    if name.chars().count() <= room {
+        return name;
+    }
+    let cut: String = name.chars().take(room.saturating_sub(1)).collect();
+    format!("{}\u{2026}", cut.trim_end())
 }
 
 fn side_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
@@ -6125,7 +6138,7 @@ pub fn run(args: &[String]) -> iced::Result {
 mod tests {
     use super::*;
 
-    fn app(name: &str) -> App {
+    pub(super) fn app(name: &str) -> App {
         let (mut a, _) = App::new();
         a.home = std::env::temp_dir().join(format!("discovery-localai-ui-{name}-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&a.home);
@@ -6907,5 +6920,98 @@ mod tests {
             s.store(true, Ordering::Relaxed);
         }
         let _ = std::fs::remove_dir_all(&a.home);
+    }
+}
+
+/// Every part of Local AI, on a computer in use (see looks.rs).
+#[cfg(test)]
+mod looks {
+    use super::*;
+    use crate::looks;
+
+    const ANSWER: &str = "## What to do\n\nIt depends on the *weather*, and on **how much time** you have. See [the guide](https://example.org) and `discovery doctor`.\n\n1. Turn it off\n2. Take the back off, slowly:\n   - four screws\n     - one is under the sticker\n   - a cable\n3. Run this:\n   ```bash\n   sudo journalctl -b -1 -p warning --no-pager | grep -v 'some very long pattern to look for' | tail -n 200\n   ```\n10. Done\n\n| Item | Price | Where |\n|---|---:|---|\n| Battery | $41.00 | https://example.org/a/very/long/address/that/does/not/break/anywhere/at-all |\n| Screws | $2 | Shop |\n\nhttps://example.org/a/very/long/address/that/does/not/break/anywhere/at-all/and/goes/on/and/on";
+
+    fn used(name: &str) -> App {
+        let mut a = super::tests::app(name);
+        a.loaded = true;
+        a.models = vec![
+            Model { id: "qwen4:35b-a3b".into(), name: "Qwen4".into(), size: "35B".into(), think: true, tools: true, bytes: 22 << 30, ..Default::default() },
+            Model { id: "hf.co/someone/A-Model-With-A-Very-Long-Name-Instruct:Q4".into(), name: "A Model With A Very Long Name Instruct".into(), size: "7.6B".into(), bytes: 4 << 30, ..Default::default() },
+        ];
+        a.chat.model = "qwen4:35b-a3b".into();
+        for (n, title) in ["Fix the sound after waking", "A very long title that says everything there is to say about the holiday in the mountains", "Recipe"].iter().cycle().take(40).enumerate() {
+            a.chats.push(ChatInfo { id: format!("c{n}"), title: title.to_string(), pinned: n < 2, project: String::new(), updated: 0 });
+        }
+        for (n, p) in ["Garden", "The house renovation, second floor and the roof", "Work"].iter().enumerate() {
+            a.projects.push(Project { id: format!("p{n}"), name: p.to_string(), color: n as u8, ..Default::default() });
+        }
+        a
+    }
+
+    fn talked(name: &str) -> App {
+        let mut a = used(name);
+        a.chat.id = "c0".into();
+        for _ in 0..2 {
+            a.chat.msgs.push(Turn { user: true, text: "My laptop won't wake up.\nWhat now?".into(), ..Default::default() });
+            a.chat.msgs.push(Turn { text: ANSWER.into(), thinking: "The person wants steps.".into(), by: "A Model With A Very Long Name Instruct 7.6B".into(), files: vec!["Budget for the holiday in the mountains, second version.xlsx".into()], ..Default::default() });
+        }
+        a.reparse();
+        a
+    }
+
+    fn look(name: &str, a: &mut App, out: &mut Vec<String>) {
+        for (x, y) in looks::sizes(6000.0) {
+            a.width = x;
+            a.window_height = y;
+            a.side_open = !a.narrow();
+            a.row_heights.get_mut().clear();
+            out.extend(looks::faults(&format!("Local AI {name}"), Size::new(x, y), a.view()));
+        }
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn chats_look_right() {
+        let mut out = Vec::new();
+        look("empty", &mut used("look-empty"), &mut out);
+        look("chat", &mut talked("look-chat"), &mut out);
+        let mut a = talked("look-busy");
+        a.think_open.insert(1);
+        a.busy = Some(Arc::new(AtomicBool::new(false)));
+        a.status = "Making notes on the start of this long chat, so it can carry on\u{2026}".into();
+        a.notice = Some("The download of A Model With A Very Long Name Instruct stopped: the server did not answer. It carries on where it was next time.".into());
+        a.chat_menu = Some(("c1".into(), MenuPart::Main));
+        look("busy", &mut a, &mut out);
+        for p in [Popup::Model, Popup::AskOther, Popup::Effort, Popup::Tools] {
+            let mut a = talked("look-popup");
+            a.popup = p;
+            look(&format!("{p:?} menu"), &mut a, &mut out);
+        }
+        looks::none(out);
+    }
+
+    #[test]
+    fn sheets_look_right() {
+        let mut out = Vec::new();
+        for s in [Sheet::Search, Sheet::Today, Sheet::Project("p1".into())] {
+            let mut a = talked("look-sheet");
+            let _ = a.update(Msg::Sheet(s.clone()));
+            a.found = a.chats.iter().take(12).map(|c| (c.clone(), "words around what was found in the chat, on a line or two".into())).collect();
+            look(&format!("{s:?}"), &mut a, &mut out);
+        }
+        looks::none(out);
+    }
+
+    #[test]
+    fn settings_look_right() {
+        let mut out = Vec::new();
+        for (t, name, _) in TABS {
+            let mut a = talked("look-settings");
+            a.sheet = Sheet::Settings;
+            a.tab = t;
+            a.notice = Some("Saved.".into());
+            look(&format!("settings, {name}"), &mut a, &mut out);
+        }
+        looks::none(out);
     }
 }

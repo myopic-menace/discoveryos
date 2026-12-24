@@ -83,3 +83,10 @@ pub fn run(file: &str) -> bool {
         .run_with(move || (Ask { name, first }, Task::none()));
     r.is_ok() && YES.load(Ordering::SeqCst)
 }
+
+#[cfg(test)]
+#[test]
+fn looks_right() {
+    let a = Ask { name: "A Weather App With a Long Name 12.4".into(), first: true };
+    crate::looks::none([(480.0, 396.0), (360.0, 300.0), (480.0, 2000.0)].iter().flat_map(|(w, h)| crate::looks::faults("Android app", Size::new(*w, *h), view(&a))).collect());
+}

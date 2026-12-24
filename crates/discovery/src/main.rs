@@ -1007,7 +1007,32 @@ fn status(l: &Layout) -> Result<u8> {
 
 // ------------------------------------------------------------------ update
 
+/// The weekly update is owed until it has run its course. systemd counts the
+/// week as done the moment it starts the job, so a computer switched off while
+/// the job waited for mains power, or was half-way, lost that week (5.149).
+/// The stamp systemd keeps is set back meanwhile: the next start catches up.
+fn weekly_owed(stamp: &Path, owed: bool) {
+    let when = std::time::SystemTime::now() - Duration::from_secs(if owed { 8 * 86_400 } else { 0 });
+    if let Ok(f) = std::fs::File::options().write(true).open(stamp) {
+        let _ = f.set_modified(when);
+    }
+}
+
 fn update(l: &Layout, rest: &[String]) -> Result<u8> {
+    // Only when systemd started it: by hand it says nothing about the week.
+    if !rest.iter().any(|a| a == "--background") || std::env::var_os("INVOCATION_ID").is_none() {
+        return update_now(l, rest);
+    }
+    let stamp = Path::new("/var/lib/systemd/timers/stamp-discovery-auto-update.timer");
+    weekly_owed(stamp, true);
+    let r = update_now(l, rest);
+    if !matches!(r, Ok(75)) {
+        weekly_owed(stamp, false);
+    }
+    r
+}
+
+fn update_now(l: &Layout, rest: &[String]) -> Result<u8> {
     let mut o = UpdateOpts { date: DateChoice::Delayed, interactive: false, force: false, overlay: None, files_only: false, anyway: false };
     let mut cancel = false;
     let mut background = false;
@@ -7433,4 +7458,19 @@ mod finger_tests {
         assert!(say("Enroll result: enroll-stage-passed").unwrap().contains("touch 2."));
         assert_eq!(say("Enroll result: enroll-completed").unwrap(), "Your finger is recorded.");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_week_cut_short_is_still_owed() {
+    let stamp = std::env::temp_dir().join(format!("discovery-week-{}", std::process::id()));
+    let days = || stamp.metadata().unwrap().modified().unwrap().elapsed().unwrap_or_default().as_secs() / 86_400;
+    weekly_owed(&stamp, true);
+    assert!(!stamp.exists(), "nothing is made where systemd keeps no stamp");
+    std::fs::write(&stamp, "").unwrap();
+    weekly_owed(&stamp, true);
+    assert_eq!(days(), 8, "a week and more ago: due at the next start");
+    weekly_owed(&stamp, false);
+    assert_eq!(days(), 0);
+    let _ = std::fs::remove_file(&stamp);
 }

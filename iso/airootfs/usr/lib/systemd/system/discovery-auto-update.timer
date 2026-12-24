@@ -3,7 +3,10 @@ Description=DiscoveryOS: weekly background update
 
 [Timer]
 OnCalendar=weekly
-RandomizedDelaySec=12h
+# Counted from the start when the day was missed, and drawn anew each start:
+# with 12 hours, a computer on for a few hours a day could go weeks without
+# its update (5.149).
+RandomizedDelaySec=20min
 Persistent=true
 
 [Install]

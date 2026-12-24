@@ -525,6 +525,10 @@ impl App {
             return;
         }
         let Ok(want) = std::env::var("DISCOVERY_DEMO_STEP") else { return };
+        self.jump_to(&want);
+    }
+
+    fn jump_to(&mut self, want: &str) {
         self.name = "Sam Rivera".into();
         self.user = "sam".into();
         self.host = "sam-computer".into();
@@ -534,7 +538,7 @@ impl App {
         self.drive_read();
         self.mode = Some(Mode::Erase);
         self.layout = self.layouts.iter().find(|k| k.layout == "us" && k.variant == "colemak").cloned().or(self.layout.take());
-        self.step = match want.as_str() {
+        self.step = match want {
             "region" => Step::Region,
             "keyboard" => Step::Keyboard,
             "keyboard-french" => {
@@ -1653,7 +1657,7 @@ impl App {
         let chip = |label: &'static str, on: bool, msg: Msg| button(text(label).font(style::pick_font(on)).size(15)).padding([9, 15]).style(style::pick(on)).on_press(msg);
         let clock = field(
             "Clock",
-            row![chip("12-hour (3:15 PM)", self.clock12, Msg::Clock(true)), chip("24-hour (15:15)", !self.clock12, Msg::Clock(false))].spacing(8).into(),
+            row![chip("12-hour (3:15 PM)", self.clock12, Msg::Clock(true)), chip("24-hour (15:15)", !self.clock12, Msg::Clock(false))].spacing(8).wrap().into(),
             "Follows the language unless you change it.".into(),
             MUTED,
         );
@@ -1760,7 +1764,7 @@ impl App {
             card = card.push(text(format!("Using {}", k.name)).font(BOLD).size(14.5));
         }
         card = card.push(
-            text_input("Try it here: type a few letters and symbols to check they match", &self.kb_test).on_input(Msg::KbTest).padding(11).size(15).style(style::input),
+            text_input("Try it here: type a few letters and symbols", &self.kb_test).on_input(Msg::KbTest).padding(11).size(15).style(style::input),
         );
         col = col.push(crate::fx::lined(container(card).padding(20).width(Length::Fill).style(style::card), style::R_S));
         col.push(small("Used everywhere, including the unlock screen at startup. You can change it later in Settings.", MUTED)).into()
@@ -2630,5 +2634,31 @@ mod tests {
         for fine in ["robin", "sam2", "mary-ann", "j_smith", "sam-with-quite-a-long-name-123"] {
             assert_eq!(says(fine), "", "{fine}");
         }
+    }
+}
+
+/// Every screen of the installer (see looks.rs).
+#[cfg(test)]
+mod looks {
+    use super::*;
+    use crate::looks;
+
+    fn look(name: &str, a: &mut App, out: &mut Vec<String>) {
+        for (x, y) in looks::sizes(2600.0) {
+            let _ = a.update(Msg::Resized(Size::new(x, y)));
+            out.extend(looks::faults(&format!("Installer {name}"), Size::new(x, y), a.view()));
+        }
+    }
+
+    #[test]
+    fn steps_look_right() {
+        let mut out = Vec::new();
+        for want in ["welcome-checks", "wifi", "keyboard", "keyboard-french", "keyboard-more", "region", "drive", "drive-windows", "drive-replace", "drive-manual", "account", "extras", "apps-picked", "review-windows", "installing", "done", "failed", "repair"] {
+            let mut a = App::new();
+            a.demo = true;
+            a.jump_to(want);
+            look(want, &mut a, &mut out);
+        }
+        looks::none(out);
     }
 }

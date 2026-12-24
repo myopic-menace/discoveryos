@@ -727,6 +727,11 @@ def s_desktop(r):
     """Signed in at the real desktop: the picked apps arrive, Ground Control's pages and Local AI open, and a real model answers."""
     r.install(autologin=True, parts=["ai/local", "ai/voice", "ai/dictation"], wishes=[], ai={"folders": ["Documents"], "edit": False})
     r.boot()
+    # The stick carries the released build: this one's windows come with its upgrade.
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, f"this build runs ({r.build()})")
     signed_in(r)
     r.make_files()
     r.m.shot("desktop")
@@ -775,6 +780,12 @@ def s_weeks(r):
         r.m.start(extra=[*extra, "-rtc", f"base={base}"])
         r.booted()
     start(0)
+    r.fetch_upgrade()
+    r.stage()
+    r.m.off()
+    start(0.01)
+    # A missed week is made up for soon after a start; here without the few minutes of chance.
+    r.m.ok("mkdir -p /etc/systemd/system/discovery-auto-update.timer.d && printf '[Timer]\\nRandomizedDelaySec=0\\n' > /etc/systemd/system/discovery-auto-update.timer.d/t.conf && systemctl daemon-reload")
     # The clock is this test's to move.
     r.m.ok("systemctl disable --now systemd-timesyncd.service")
     signed_in(r)
@@ -808,6 +819,7 @@ def s_weeks(r):
                 break
             time.sleep(5)
         print(r.m.run("date; systemctl list-timers --all --no-pager; journalctl -b -u 'discovery*' --no-pager | tail -40; tail -15 /var/log/discovery/discovery.log")[1])
+        r.expect(r.m.run("journalctl -b -u discovery-auto-update.service --no-pager | grep -c Starting")[1].strip() != "0", f"the weekly update has its turn soon after the start in week {week}")
         st = r.state()
         r.say(f"week {week}: runs {r.version()}, waiting {st['staged']}, menu {r.entries()}")
         r.healthy(f"in week {week}")

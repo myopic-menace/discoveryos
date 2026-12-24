@@ -1547,11 +1547,10 @@ fn list_row<'a>(title: impl Into<String>, about: impl Into<String>, right: Optio
     if !about.is_empty() {
         words = words.push(small(about));
     }
-    let mut r = Row::new().spacing(14).align_y(Alignment::Center).push(words);
-    if let Some(e) = right {
-        r = r.push(e);
+    match right {
+        Some(e) => crate::even_row::beside(words, e, 14.0, 170.0).into(),
+        None => words.into(),
     }
-    r.into()
 }
 
 /// One row in its own card, centred top to bottom: the AI helper tiles,
@@ -3114,10 +3113,13 @@ impl Welcome {
                 .size(14.5)
                 .color(style::ON_FROST),
                 text("What next?").font(BOLD).size(15).color(TEXT),
-                row![btn("Keep using this version", free.then_some(Msg::RollbackKeep)), small("Recommended. Next week's update brings newer packages, which usually fix it.").color(style::ON_FROST).width(Length::Fill)]
-                    .spacing(14)
-                    .align_y(Alignment::Center),
-                row![btn_q("Try the update again", free.then_some(Msg::RollbackRetry)), btn_q("Save a report", Some(Msg::RollbackReport))].spacing(10),
+                {
+                    let keep = btn("Keep using this version", free.then_some(Msg::RollbackKeep));
+                    let why = small("Recommended. Next week's update brings newer packages, which usually fix it.").color(style::ON_FROST).width(Length::Fill);
+                    let both: Element<'_, Msg> = if self.narrow() { column![keep, why].spacing(8).into() } else { row![keep, why].spacing(14).align_y(Alignment::Center).into() };
+                    both
+                },
+                row![btn_q("Try the update again", free.then_some(Msg::RollbackRetry)), btn_q("Save a report", Some(Msg::RollbackReport))].spacing(10).wrap(),
             ]
             .spacing(10);
             if let Some(l) = self.status_line(Page::Home) {
@@ -4898,7 +4900,8 @@ impl Welcome {
         // leave (it covers its box, so a wider window shows a wider sky).
         let w = self.size.width;
         let big = w >= 1200.0 && self.size.height >= 800.0;
-        let words_h = if big { 330.0 } else { 280.0 };
+        // Slim windows need more: the words wrap, and the buttons stack.
+        let words_h = if big { 330.0 } else if w < 500.0 { 380.0 } else if n { 340.0 } else { 280.0 };
         let h = (self.size.height - words_h).max(160.0).min(if n { w * 2.0 / 3.0 } else { w * 0.6 });
         let since = self.tour_since;
         let mut art = iced::widget::Stack::new().width(Length::Fill).height(h);
@@ -5307,4 +5310,126 @@ mod tests {
         assert_eq!(w.claude.explain, None);
     }
 
+}
+
+/// Every page of Ground Control, on a computer in use (see looks.rs).
+#[cfg(test)]
+mod looks {
+    use super::*;
+    use crate::looks;
+    use health::Check;
+
+    /// Everything there is to show at once, with names as long as they get.
+    fn used(page: Page) -> Welcome {
+        let mut w = super::tests::blank();
+        w.tour = None;
+        w.page = page;
+        w.release = Release::load();
+        let version = |id: &str, when: &str, running, waiting, failed| Version { id: id.into(), when: when.into(), packages: "23 December".into(), running, waiting, failed };
+        w.updates = Updates {
+            packages: "23 December".into(),
+            waiting: Some("Wednesday 23 December, 14:05".into()),
+            waiting_build: Some("5.150".into()),
+            versions: vec![
+                version("20261223.140500", "Wednesday 23 December, 14:05", false, true, false),
+                version("20261220.081200", "Sunday 20 December, 08:12", true, false, false),
+                version("20261213.081200", "Sunday 13 December, 08:12", false, false, false),
+                version("20261206.081200", "Sunday 6 December, 08:12", false, false, true),
+            ],
+            next_weekly: "Wednesday".into(),
+            held: Some(("The Linux firmware package is split into smaller packages, manual intervention may be required".into(), "https://archlinux.org/news/".into())),
+            held_reminder: Some("Updates have been waiting for this for 15 days.".into()),
+        };
+        w.settings = Settings { sign_in_once: Some(true), hotspot: true, weekly: true, fingerprint: Some(false), pin: Some(false), locked: true, secure_boot: SecureBoot::NotSetUp, scheduler: Some(true), read_only: true, apparmor: true, unlock: "orbit".into(), designs: vec!["orbit"] };
+        let mut checks = vec![Check::good("Running the system version from Sunday 20 December"), Check::good("Packages are from 23 December")];
+        checks.extend(health::FIXES.iter().map(|(f, what, _)| Check::note(format!("Something to look at: {f}"), what.to_string()).with_fix(f)));
+        checks.push(Check::problem("The drive \u{201c}Backups of the whole house\u{201d} is almost full", "2.1 GB of 931 GB is free. Updates need about 6 GB, so the next one can't be prepared until something is removed."));
+        w.report = Some(Report { when: util::now_unix() - 7200, checks });
+        w.file_history = true;
+        w.rollback = Some(deploy::Rollback { failed: "20261213.081200".into(), running: "20261206.081200".into(), answered: false });
+        w.boxes = Boxes { list: ["ubuntu", "arch", "fedora"].iter().map(|n| (n.to_string(), 40, true)).collect(), bytes: 34_000_000_000 };
+        w.ai = Some(discovery_core::ai::Settings { folders: vec!["Documents".into(), "Pictures".into(), "/mnt/4tDrive/Software/Projects and other things".into()], ..Default::default() });
+        let job = |name: &str, done, now, error: Option<&str>| SetupJob { id: name.to_lowercase(), name: name.into(), done, failed: error.is_some(), error: error.map(Into::into), now, deferred: false, detail: if now { "1.4 of 5.2 GB, about 12 minutes left".into() } else { String::new() } };
+        w.jobs = vec![job("Collabora Office", true, false, None), job("Local AI's model", false, true, None), job("Steam", false, false, Some("The download stopped because the server did not answer. It is tried again by itself."))];
+        w.claude = ClaudeUi {
+            has_key: true,
+            available: true,
+            who: Some(claude::Who::Battery),
+            limit_input: "10".into(),
+            spent: "About $4.12 of $10 this month".into(),
+            asked: 41,
+            turns: vec![claude::Turn { user: true, text: "How do I see which program uses the most memory?".into() }, claude::Turn { user: false, text: "Open the System Monitor, or in a terminal:\n\n    ps -eo pid,rss,comm --sort=-rss | head\n\nThe first line uses the most.".into() }],
+            bys: vec![String::new(), "Claude Sonnet".into()],
+            by: "Claude Sonnet".into(),
+            chat_id: Some("a".into()),
+            chats: (0..12).map(|n| claude::ChatInfo { id: n.to_string(), title: "How do I see which program uses the most memory?".into(), when: util::now_unix() - n * 90_000 }).collect(),
+            models: vec![ModelPick { key: String::new(), label: "Automatic".into() }],
+            ..ClaudeUi::default()
+        };
+        w.sync_answers();
+        w.bug = BugUi { ai: true, list: vec![(12, "The sound is gone after waking up from sleep with headphones in".into(), "20 December".into(), Some("5.148".into())), (11, "Wi-Fi drops".into(), "2 December".into(), None)], made: Some(Ok(("/home/sam/Documents/DiscoveryOS bug 13.md".into(), "Sound stops after waking.\n\nSteps: sleep, wake, play a song.".into(), "Written up by Local AI".into()))), ..BugUi::default() };
+        w.upgrade = Some((PathBuf::from("/home/sam/Downloads/discovery-upgrade-build5.151.tar.gz"), "5.151".into()));
+        w.mouse.found.mice = vec![(MouseModel::Mx3, "MX Master 3S".into()), (MouseModel::Mx4, "MX Master 4".into())];
+        w.mouse.sel = Some(MouseModel::Mx3);
+        w.mic.state = Some(discovery_core::mic::State {
+            default: "webcam".into(),
+            mics: [("webcam", "NexiGo N60 FHD Webcam Analog Stereo", 100), ("built-in", "Family 17h/19h HD Audio Controller Analog Stereo", 38)].map(|(n, d, volume)| discovery_core::mic::Mic { name: n.into(), description: d.into(), muted: n == "webcam", volume, unplugged: false }).to_vec(),
+        });
+        w.mic.tested = vec!["webcam".into(), "built-in".into()];
+        w.mic.level = vec![0.0, 0.6];
+        w.mic.peak = vec![0.01, 0.8];
+        w.mic.heard = vec![(discovery_core::mic::Heard::Silence, 0.0), (discovery_core::mic::Heard::Fine, 0.5)];
+        w.android = AndroidUi { running: true, arm: Some("libndk".into()), clipboard: true, autostop: true, own_windows: true, apps: vec![("a".into(), "A Weather App With a Long Name".into(), true), ("b".into(), "Maps".into(), false)] };
+        w
+    }
+
+    const PAGES: [Page; 12] = [Page::Home, Page::Updates, Page::Settings, Page::Tools, Page::Personal, Page::Boxes, Page::Ai, Page::Apps, Page::Android, Page::Backup, Page::Help, Page::Guide];
+
+    fn look(name: &str, w: &mut Welcome, out: &mut Vec<String>) {
+        for (x, y) in looks::sizes(5000.0) {
+            w.size = Size::new(x, y);
+            out.extend(looks::faults(&format!("Ground Control {name}"), w.size, w.view()));
+        }
+    }
+
+    #[test]
+    fn pages_look_right() {
+        let mut out = Vec::new();
+        for page in PAGES {
+            look(&format!("{page:?}"), &mut used(page), &mut out);
+        }
+        looks::none(out);
+    }
+
+    #[test]
+    fn opened_parts_look_right() {
+        let mut out = Vec::new();
+        for page in PAGES {
+            let mut w = used(page);
+            (w.more_fixes, w.all_checks, w.old_versions, w.claude_settings, w.local_settings) = (true, true, true, true, true);
+            (w.android_open, w.perm_open, w.mic.open, w.mouse.open, w.android_reset_ask) = (true, true, true, true, true);
+            (w.claude.show_chats, w.claude.menu, w.claude.key_open, w.build_open) = (true, true, true, Some(0));
+            w.note = Some((page, "The desktop's colours could not be changed. The settings file is not yours to write.".into(), false));
+            look(&format!("{page:?}, opened"), &mut w, &mut out);
+        }
+        looks::none(out);
+    }
+
+    #[test]
+    fn a_new_computer_looks_right() {
+        let mut out = Vec::new();
+        for page in PAGES {
+            let mut w = super::tests::blank();
+            w.tour = None;
+            w.page = page;
+            w.release = Release::load();
+            look(&format!("{page:?}, new"), &mut w, &mut out);
+        }
+        for i in 0..TOUR.len() {
+            let mut w = super::tests::blank();
+            w.tour = Some(i);
+            look(&format!("tour {i}"), &mut w, &mut out);
+        }
+        looks::none(out);
+    }
 }

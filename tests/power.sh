@@ -273,4 +273,8 @@ echo 5000 > "$R"; hook pre; echo 10 > "$R"; hook post
 check "a counter that went backwards is left out" '! grep -q deep_us "$T/last-sleep"'
 echo 5000 > "$R"; hook pre; echo 9000 > "$R"; hook post
 check "the modern kind of sleep still is" 'grep -qx "deep_us=4000" "$T/last-sleep"'
+# A missed day is counted from the start, with the chance drawn anew each
+# time: more than an hour, and a computer on for short whiles never gets to it.
+long="$(grep -rlE '^RandomizedDelaySec=([0-9]{2,}|[2-9])h' iso/airootfs/usr/lib/systemd || true)"
+check "no timer waits hours after a start for what was missed $long" '[ -z "$long" ]'
 echo "$pass checks passed"

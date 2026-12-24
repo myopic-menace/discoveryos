@@ -12,12 +12,21 @@ use iced::{Element, Length, Point, Rectangle, Size, Vector};
 
 pub struct EvenRow<'a, Message, Theme, Renderer> {
     spacing: f32,
+    /// Two children side by side only while the first keeps this much room.
+    words: Option<f32>,
     children: Vec<Element<'a, Message, Theme, Renderer>>,
 }
 
 /// Lay `children` out in equal-width columns, all as tall as the tallest.
 pub fn even_row<'a, Message, Theme, Renderer>(children: Vec<Element<'a, Message, Theme, Renderer>>, spacing: f32) -> EvenRow<'a, Message, Theme, Renderer> {
-    EvenRow { spacing, children }
+    EvenRow { spacing, words: None, children }
+}
+
+/// Words with their button or switch at the right (5.149). In a slim window,
+/// where that would leave the words less than `room`, it goes under them; a
+/// plain row squeezed them into a column a few letters wide.
+pub fn beside<'a, Message, Theme, Renderer>(words: impl Into<Element<'a, Message, Theme, Renderer>>, control: impl Into<Element<'a, Message, Theme, Renderer>>, spacing: f32, room: f32) -> EvenRow<'a, Message, Theme, Renderer> {
+    EvenRow { spacing, words: Some(room), children: vec![words.into(), control.into()] }
 }
 
 impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, Renderer> for EvenRow<'_, Message, Theme, Renderer> {
@@ -39,6 +48,20 @@ impl<Message, Theme, Renderer: iced::advanced::Renderer> Widget<Message, Theme, 
             return layout::Node::new(Size::ZERO);
         }
         let total = limits.max().width;
+        if let Some(room) = self.words {
+            let mut lay = |i: usize, w: f32| self.children[i].as_widget().layout(&mut tree.children[i], renderer, &layout::Limits::new(Size::ZERO, Size::new(w, f32::INFINITY)));
+            let control = lay(1, total);
+            let (c, left) = (control.size(), total - control.size().width - self.spacing);
+            if left < room {
+                let words = lay(0, total);
+                let y = words.size().height + self.spacing.min(10.0);
+                return layout::Node::with_children(Size::new(total, y + c.height), vec![words, control.move_to(Point::new(0.0, y))]);
+            }
+            let words = lay(0, left);
+            let tall = c.height.max(words.size().height);
+            let (a, b) = ((tall - words.size().height) / 2.0, (tall - c.height) / 2.0);
+            return layout::Node::with_children(Size::new(total, tall), vec![words.move_to(Point::new(0.0, a)), control.move_to(Point::new(total - c.width, b))]);
+        }
         let w = ((total - self.spacing * (n - 1) as f32) / n as f32).max(0.0);
         // First pass: each card at its natural height.
         let tall = self
