@@ -60,6 +60,7 @@ jobs:
         run: |
           cargo build --release --locked
           cargo test --release --locked --workspace --quiet
+          cargo test --release --locked -p discovery-installer --quiet -- --ignored pressing_everything --test-threads=1
       - name: Make the upgrade file
         run: bash tools/make-upgrade.sh
       - uses: actions/upload-artifact@v4

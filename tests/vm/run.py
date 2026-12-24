@@ -806,6 +806,14 @@ def s_weeks(r):
     r.expect("finished" in r.m.run("grep backup: /var/log/discovery/discovery.log")[1], "a backup drive chosen after the first look is backed up to")
     seen = {}
     for week in range(1, 5):
+        # Last week's update is taken up with a restart before anything new is
+        # installed: pacman says no while a new version waits, and says why.
+        if r.state()["staged"]:
+            code, out = r.m.run("pacman -S --noconfirm --needed sl", wait=300)
+            r.check(code != 0 and "Restart first" in out, "installing while a new version waits says to restart first")
+            r.m.off()
+            start((week - 1) * 7.3 + 0.1)
+            signed_in(r)
         r.m.ok(f"runuser -u test -- bash -c 'echo week {week} >> /home/test/Documents/diary.txt'; pacman -Sy --noconfirm --needed {['tree', 'lolcat', 'cowsay', 'sl'][week - 1]}", wait=300)
         r.m.off()
         start(week * 7.3)

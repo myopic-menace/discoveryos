@@ -238,6 +238,112 @@ pub fn none(faults: Vec<String>) {
     assert!(faults.is_empty(), "{} things look wrong:\n{}", faults.len(), faults.join("\n"));
 }
 
+thread_local!(static NO_SKY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Looking for something to press draws a window many times over; the sky
+/// behind the installer takes longer than all the rest and has no buttons.
+pub fn no_sky() -> bool {
+    NO_SKY.get()
+}
+
+/// Presses something at random, the way a cat on the desk would: a spot that
+/// answers to the mouse, now and then with words typed into it or the wheel
+/// turned. Gives back what the window was told.
+pub fn press<M: 'static>(size: Size, view: Element<'_, M>, dice: &mut Dice) -> Vec<M> {
+    use iced::keyboard::{key::Named, Event as Key, Key as K, Location, Modifiers};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+    fonts();
+    thread_local!(static R: std::cell::RefCell<iced::Renderer> = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(crate::style::BODY, Pixels(16.0))).into());
+    R.with_borrow_mut(|r| {
+        NO_SKY.set(true);
+        let mut ui = UserInterface::build(view, size, Cache::default(), r);
+        let (mut msgs, mut clip) = (Vec::new(), iced::advanced::clipboard::Null);
+        let mut at = Point::ORIGIN;
+        let (mut down, mut typing) = (0.0, false);
+        for n in 0..60 {
+            // A page is scrolled as well, or its lower half never gets a turn.
+            if n % 20 == 10 {
+                down -= dice.roll(1500) as f32;
+                let turn = iced::Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Pixels { x: 0.0, y: down } });
+                let _ = ui.update(&[turn], mouse::Cursor::Available(at), r, &mut clip, &mut msgs);
+            }
+            at = Point::new(dice.roll(size.width as usize) as f32, dice.roll(size.height as usize) as f32);
+            // What is under the mouse is only known once it has been drawn.
+            let i = ui.draw(r, &crate::style::theme(), &renderer::Style { text_color: crate::style::TEXT }, mouse::Cursor::Available(at));
+            typing = i == mouse::Interaction::Text;
+            if matches!(i, mouse::Interaction::Pointer | mouse::Interaction::Text | mouse::Interaction::Grab) {
+                break;
+            }
+        }
+        let here = mouse::Cursor::Available(at);
+        let button = if dice.roll(12) == 0 { mouse::Button::Right } else { mouse::Button::Left };
+        for e in [mouse::Event::CursorMoved { position: at }, mouse::Event::ButtonPressed(button), mouse::Event::ButtonReleased(button)] {
+            let _ = ui.update(&[iced::Event::Mouse(e)], here, r, &mut clip, &mut msgs);
+        }
+        if typing {
+            let words = ["hello", "0", "99999999999999999999", "\u{1f469}\u{200d}\u{1f680} \u{5b87}\u{5b99}", "../..", " ", "'; \" $(x)", "sam@example.org"];
+            let mut keys: Vec<(K, Option<String>)> = words[dice.roll(words.len())].chars().map(|c| (K::Character(c.to_string().into()), Some(c.to_string()))).collect();
+            if dice.roll(3) == 0 {
+                keys.push((K::Named(Named::Backspace), None));
+            }
+            if dice.roll(3) == 0 {
+                keys.push((K::Named(Named::Enter), Some("\r".into())));
+            }
+            // One key at a time would need the window told in between; the
+            // first is enough for that, the rest is told what they add.
+            for (key, text) in keys {
+                let e = Key::KeyPressed { key: key.clone(), modified_key: key, physical_key: iced::keyboard::key::Physical::Unidentified(iced::keyboard::key::NativeCode::Unidentified), location: Location::Standard, modifiers: Modifiers::empty(), text: text.map(Into::into) };
+                let _ = ui.update(&[iced::Event::Keyboard(e)], here, r, &mut clip, &mut msgs);
+            }
+        }
+        NO_SKY.set(false);
+        msgs
+    })
+}
+
+/// Random numbers that come out the same every time, so a fault found once
+/// can be found again.
+pub struct Dice(pub u64);
+impl Dice {
+    pub fn roll(&mut self, sides: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize % sides.max(1)
+    }
+}
+
+/// How often to go round: PRESSING=20 for a long run.
+pub fn rounds(usual: u64) -> u64 {
+    std::env::var("PRESSING").ok().and_then(|n| n.parse().ok()).unwrap_or(usual)
+}
+
+/// Said when something crashes: what was pressed to get there.
+pub fn doing(what: &str) {
+    static ONCE: Once = Once::new();
+    static NOW: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    *NOW.lock().unwrap_or_else(|e| e.into_inner()) = what.to_string();
+    ONCE.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |i| {
+            before(i);
+            eprintln!("while in {}", NOW.lock().unwrap_or_else(|e| e.into_inner()));
+        }));
+    });
+}
+
+/// A home of its own and no programs to start: whatever gets pressed, nothing
+/// happens to the computer the test runs on. Only for the tests that
+/// tests/run-all.sh runs one at a time (`--ignored pressing`).
+pub fn somewhere_safe(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("discovery-pressing-{name}-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("XDG_") || k == "DBUS_SESSION_BUS_ADDRESS" || k == "WAYLAND_DISPLAY" || k == "DISPLAY") {
+        std::env::remove_var(k);
+    }
+    std::env::set_var("HOME", &dir);
+    std::env::set_var("PATH", dir.join("no-programs"));
+    dir
+}
+
 #[test]
 fn what_looks_wrong_is_noticed() {
     use iced::widget::{column, container, row, stack, text, Space};

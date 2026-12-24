@@ -914,7 +914,7 @@ fn listen_along(f: &Files, turn: u64, tty: bool) {
         tell(tty, msg);
     };
     if let Some(p) = st.problem() {
-        say(&format!("{} Ground Control, Settings, Microphone can fix it.", p.say()));
+        say(&format!("{} Ground Control, Settings, Microphone can fix it.", p.what()));
         return;
     }
     let Some(mine) = st.current().cloned() else { return };

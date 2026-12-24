@@ -2671,4 +2671,37 @@ mod looks {
         }
         looks::none(out);
     }
+
+    #[test]
+    #[ignore = "run by itself: tests/run-all.sh"]
+    fn pressing_everything_in_the_installer() {
+        let dir = looks::somewhere_safe("installer");
+        let mut out = Vec::new();
+        for seed in 0..looks::rounds(2) {
+            for (n, want) in ["welcome-checks", "wifi", "keyboard-more", "region", "drive-windows", "drive-manual", "account", "extras", "apps-picked", "review-windows", "failed", "repair"].iter().enumerate() {
+                let mut dice = looks::Dice(seed * 1000 + n as u64);
+                let mut a = App::new();
+                a.demo = true;
+                a.jump_to(want);
+                let size = [Size::new(1366.0, 700.0), Size::new(910.0, 480.0), Size::new(400.0, 620.0)][dice.roll(3)];
+                let _ = a.update(Msg::Resized(size));
+                let mut last = std::collections::VecDeque::new();
+                for turn in 0..40 {
+                    for m in looks::press(size, a.view(), &mut dice) {
+                        last.push_back(format!("{m:?}").chars().take(80).collect::<String>());
+                        if last.len() > 6 {
+                            last.pop_front();
+                        }
+                        looks::doing(&format!("Installer, {want}, seed {seed}: {last:?}"));
+                        let _ = a.update(m);
+                    }
+                    if turn % 10 == 9 {
+                        out.extend(looks::faults(&format!("Installer {want} after {last:?}"), size, a.view()));
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        looks::none(out);
+    }
 }

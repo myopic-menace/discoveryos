@@ -13,10 +13,12 @@ serde_json = "1"
 libc = "0.2"
 
 # iced 0.13 with two fixes from 0.14: one crash (vendor/iced_graphics/src/damage.rs)
-# and drawings missing with the software renderer (vendor/iced_tiny_skia/src/lib.rs).
+# and drawings missing with the software renderer (vendor/iced_tiny_skia/src/lib.rs);
+# and one more crash fixed here (vendor/iced_widget/src/text_input.rs).
 [patch.crates-io]
 iced_graphics = { path = "vendor/iced_graphics" }
 iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
+iced_widget = { path = "vendor/iced_widget" }
 
 [profile.release]
 opt-level = 2

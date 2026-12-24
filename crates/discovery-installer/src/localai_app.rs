@@ -122,6 +122,8 @@ pub struct Voice {
     /// What it was doing when someone started talking (to go back to it
     /// when that was only a cough or its own voice).
     before: Option<Phase>,
+    /// Why it can't hear anyone right now (the microphone is muted, say).
+    trouble: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -926,7 +928,7 @@ impl App {
                     t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Settings)), Task::done(Msg::SettingsTab(which))]);
                 }
                 Ok("voice") => {
-                    a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(true)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Listening, before: None });
+                    a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(true)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Listening, before: None, trouble: None });
                     a.level = 0.45;
                 }
                 _ => {}
@@ -1267,7 +1269,7 @@ impl App {
     fn listen(&mut self, live: bool) -> Task<Msg> {
         let stop = Arc::new(AtomicBool::new(false));
         let speaking = Arc::new(AtomicBool::new(false));
-        self.voice = Some(Voice { live, stop: stop.clone(), speaking: speaking.clone(), phase: Phase::Listening, before: None });
+        self.voice = Some(Voice { live, stop: stop.clone(), speaking: speaking.clone(), phase: Phase::Listening, before: None, trouble: None });
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         std::thread::spawn(move || {
             voice::listen(&stop, &speaking, !live, if live { 700 } else { 1500 }, &mut |h| {
@@ -2455,6 +2457,11 @@ impl App {
                     }
                 }
                 Heard::Nothing => self.carry_on_speaking(),
+                Heard::Trouble(t) => {
+                    if let Some(v) = &mut self.voice {
+                        v.trouble = t;
+                    }
+                }
                 Heard::Done(wav) => {
                     if let Some(v) = &mut self.voice {
                         v.phase = Phase::Hearing;
@@ -3790,9 +3797,7 @@ impl App {
                 }
             };
             let tag = container(ic(mark, 13.0, color)).width(24).height(24).center_x(24).center_y(24).style(tile(alpha(color, 0.14), 7.0));
-            // The rest of the bar keeps its room: a long name ends in "…".
-            let rest = if self.narrow() { 325.0 } else if self.side_open { 730.0 } else { 460.0 } + if self.chat.temporary { 45.0 } else { 0.0 };
-            let name = short(name, (((self.width - rest) / 8.2) as usize).max(5));
+            let name = short(name, self.name_room());
             r = r.push(button(row![tag, text(name).font(BOLD).size(15).wrapping(text::Wrapping::None), ic(Icon::ChevronDown, 14.0, MUTED)].spacing(8).align_y(Alignment::Center)).padding([7, 10]).style(pop_btn(self.popup == Popup::Model)).on_press(Msg::Popup(Popup::Model)));
             if self.auto() || self.model().map(|m| m.think).unwrap_or(false) {
                 r = r.push(button(row![text(EFFORTS[self.chat.effort.min(2) as usize]).size(14.5).color(TEXT2), ic(Icon::ChevronDown, 14.0, MUTED)].spacing(6).align_y(Alignment::Center)).padding([9, 10]).style(pop_btn(self.popup == Popup::Effort)).on_press(Msg::Popup(Popup::Effort)));
@@ -3950,7 +3955,7 @@ impl App {
         let side = if self.side_open { 272.0 } else { 0.0 };
         let left = match self.popup {
             Popup::Model | Popup::ConfirmOnline | Popup::AskOther => side + 12.0,
-            Popup::Effort => side + 12.0 + 74.0 + self.model_name_len() as f32 * 8.6,
+            Popup::Effort => (side + 12.0 + 74.0 + self.model_name_len().min(self.name_room()) as f32 * 8.6).min(self.width - width - 12.0).max(0.0),
             _ => 0.0,
         };
         let panel = opaque(panel.width(width));
@@ -3959,6 +3964,15 @@ impl App {
         } else {
             container(panel).width(Length::Fill).padding(Padding { top: 56.0, left, bottom: 12.0, right: 0.0 }).into()
         }
+    }
+
+    /// Letters the model's name can have in the top bar. The rest of the bar
+    /// keeps its room: a longer name ends in "…".
+    fn name_room(&self) -> usize {
+        let thinks = self.auto() || self.model().is_some_and(|m| m.think);
+        let effort = if thinks { 7.5 * EFFORTS[self.chat.effort.min(2) as usize].len() as f32 } else { 0.0 };
+        let rest = if self.narrow() { 272.0 } else if self.side_open { 677.0 } else { 407.0 } + effort + if self.chat.temporary { 45.0 } else { 0.0 };
+        (((self.width - rest) / 8.2) as usize).max(5)
     }
 
     fn model_name_len(&self) -> usize {
@@ -4367,7 +4381,12 @@ impl App {
             .center_x(84)
             .center_y(84);
         let end = button(text("End").font(BOLD).size(14)).padding([9, 18]).style(style::plain).on_press(Msg::VoiceMode);
-        let body = row![orb, column![text(words).size(16).font(BOLD), text("Voice mode: just talk. It answers when you stop.").size(13).color(MUTED)].spacing(3).width(Length::Fill), end].spacing(16).align_y(Alignment::Center);
+        let trouble = self.voice.as_ref().and_then(|v| v.trouble.clone()).filter(|_| phase == Phase::Listening);
+        let (words, tip, tip_color) = match trouble {
+            Some(t) => ("Can't hear you", t, AMBER),
+            None => (words, "Voice mode: just talk. It answers when you stop.".to_string(), MUTED),
+        };
+        let body = row![orb, column![text(words).size(16).font(BOLD), text(tip).size(13).color(tip_color)].spacing(3).width(Length::Fill), end].spacing(16).align_y(Alignment::Center);
         container(container(body).padding([10, 16]).max_width(820).style(|_: &Theme| container::Style { background: Some(style::card_glass()), border: border::rounded(style::R_S), shadow: style::SHADOW_CARD, ..Default::default() }))
             .width(Length::Fill)
             .center_x(Length::Fill)
@@ -6844,19 +6863,19 @@ mod tests {
     fn spoken_words_go_into_the_box_and_thumbs_are_kept() {
         let mut a = app("voice");
         // The microphone button: what was heard lands in the box, to check.
-        a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing, before: None });
+        a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing, before: None, trouble: None });
         let _ = a.update(Msg::HeardText(Ok("What's the weather tomorrow?".into())));
         assert!(a.voice.is_none());
         assert_eq!(a.draft.text().trim(), "What's the weather tomorrow?");
         // Heard but no words: it says so instead of going quiet.
-        a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing, before: None });
+        a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing, before: None, trouble: None });
         let _ = a.update(Msg::HeardText(Ok(String::new())));
         assert!(a.voice.is_none());
         assert!(a.notice.as_deref().unwrap_or("").contains("couldn't make out"));
         assert_eq!(a.draft.text().trim(), "What's the weather tomorrow?");
         a.notice = None;
         // Voice mode draws its own panel.
-        a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Speaking, before: None });
+        a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Speaking, before: None, trouble: None });
         let _ = a.view();
         let _ = a.update(Msg::VoiceMode);
         assert!(a.voice.is_none(), "End leaves voice mode");
@@ -6985,6 +7004,10 @@ mod looks {
         a.notice = Some("The download of A Model With A Very Long Name Instruct stopped: the server did not answer. It carries on where it was next time.".into());
         a.chat_menu = Some(("c1".into(), MenuPart::Main));
         look("busy", &mut a, &mut out);
+        let mut a = talked("look-voice");
+        a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Listening, before: None, trouble: None });
+        let _ = a.update(Msg::Heard(Heard::Trouble(Some(discovery_core::mic::Problem::Unplugged.what()))));
+        look("voice mode, unplugged", &mut a, &mut out);
         for p in [Popup::Model, Popup::AskOther, Popup::Effort, Popup::Tools] {
             let mut a = talked("look-popup");
             a.popup = p;
@@ -7015,6 +7038,54 @@ mod looks {
             a.notice = Some("Saved.".into());
             look(&format!("settings, {name}"), &mut a, &mut out);
         }
+        looks::none(out);
+    }
+
+    /// Thousands of random presses in every part: nothing may crash, words must
+    /// keep fitting, and Esc always leads back to the chat (`looks::press`).
+    #[test]
+    #[ignore = "run by itself: tests/run-all.sh"]
+    fn pressing_everything_in_local_ai() {
+        let dir = looks::somewhere_safe("localai");
+        let mut out = Vec::new();
+        let starts: Vec<Option<Msg>> = [None, Some(Msg::Sheet(Sheet::Search)), Some(Msg::Sheet(Sheet::Today)), Some(Msg::Sheet(Sheet::Project("p1".into())))]
+            .into_iter()
+            .chain(TABS.iter().map(|t| Some(Msg::OpenSettingsAt(t.0))))
+            .collect();
+        for seed in 0..looks::rounds(2) {
+            for (n, start) in starts.iter().enumerate() {
+                let mut dice = looks::Dice(seed * 1000 + n as u64);
+                let mut a = talked("pressing");
+                let size = [Size::new(1366.0, 700.0), Size::new(910.0, 480.0), Size::new(400.0, 620.0)][dice.roll(3)];
+                let _ = a.update(Msg::Resized(size));
+                a.window_height = size.height;
+                if let Some(m) = start {
+                    let _ = a.update(m.clone());
+                }
+                let mut last = std::collections::VecDeque::new();
+                for turn in 0..40 {
+                    for m in looks::press(size, a.view(), &mut dice) {
+                        last.push_back(format!("{m:?}").chars().take(80).collect::<String>());
+                        if last.len() > 6 {
+                            last.pop_front();
+                        }
+                        looks::doing(&format!("Local AI, start {n}, seed {seed}: {last:?}"));
+                        let _ = a.update(m);
+                    }
+                    if turn % 10 == 9 {
+                        out.extend(looks::faults(&format!("Local AI after {last:?}"), size, a.view()));
+                    }
+                }
+                for _ in 0..6 {
+                    let _ = a.update(Msg::Escape);
+                }
+                if a.sheet != Sheet::None || a.popup != Popup::None || a.editing.is_some() || a.chat_menu.is_some() {
+                    out.push(format!("Esc does not lead back to the chat from {:?} {:?} after {last:?}", a.sheet, a.popup));
+                }
+                let _ = std::fs::remove_dir_all(&a.home);
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
         looks::none(out);
     }
 }

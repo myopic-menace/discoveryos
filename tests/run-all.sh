@@ -8,6 +8,13 @@ echo "== unit tests"
 cargo test --workspace --locked --quiet > /tmp/discovery-unit.log 2>&1 || { grep -E "FAILED|panicked|error" /tmp/discovery-unit.log; exit 1; }
 grep -E "^test result" /tmp/discovery-unit.log
 cargo build --quiet
+echo "== pressing everything: thousands of random presses in Local AI, Ground Control and the installer"
+# With an empty home and no programs to start, so nothing pressed does anything
+# to this computer. PRESSING=20 goes on for longer.
+for w in in_local_ai in_ground_control in_the_installer; do
+    cargo test --quiet --locked -p discovery-installer -- --ignored "pressing_everything_$w" > "/tmp/discovery-pressing-$w.log" 2>&1 || { grep -vE '^$' "/tmp/discovery-pressing-$w.log" | head -40; exit 1; }
+done
+echo "  ok"
 echo "== the programs compile from what the ISO build copies"
 # build.sh compiles from a copy holding only Cargo.toml, Cargo.lock, crates,
 # vendor, data, assets and keys: nothing else may be compiled in.

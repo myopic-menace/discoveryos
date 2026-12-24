@@ -5433,4 +5433,35 @@ mod looks {
         }
         looks::none(out);
     }
+
+    #[test]
+    #[ignore = "run by itself: tests/run-all.sh"]
+    fn pressing_everything_in_ground_control() {
+        let dir = looks::somewhere_safe("welcome");
+        let mut out = Vec::new();
+        for seed in 0..looks::rounds(2) {
+            for (n, page) in PAGES.iter().enumerate() {
+                let mut dice = looks::Dice(seed * 1000 + n as u64);
+                let mut w = used(*page);
+                let size = [Size::new(1366.0, 700.0), Size::new(910.0, 480.0), Size::new(400.0, 620.0)][dice.roll(3)];
+                let _ = w.update(Msg::Resized(size));
+                let mut last = std::collections::VecDeque::new();
+                for turn in 0..40 {
+                    for m in looks::press(size, w.view(), &mut dice) {
+                        last.push_back(format!("{m:?}").chars().take(80).collect::<String>());
+                        if last.len() > 6 {
+                            last.pop_front();
+                        }
+                        looks::doing(&format!("Ground Control, page {n}, seed {seed}: {last:?}"));
+                        let _ = w.update(m);
+                    }
+                    if turn % 10 == 9 {
+                        out.extend(looks::faults(&format!("Ground Control after {last:?}"), size, w.view()));
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        looks::none(out);
+    }
 }

@@ -1,7 +1,7 @@
 # vendor
 
-Two crates of iced 0.13 are kept here with small fixes that iced 0.14 also
-has. Both copies can go when the installer moves to iced 0.14.
+Three crates of iced 0.13 are kept here with small fixes. iced 0.14 has the
+first two; check the third before its copy goes.
 
 `iced_graphics` is a copy of iced_graphics 0.13.0 from crates.io with one
 change in `src/damage.rs`: the comparison used to sort redraw regions now uses
@@ -22,5 +22,10 @@ the source):
   to be painted again, unclipped, whenever any part of its box changed, so
   cards grew darker with every change inside them.
 
-Nothing here changes what computers with working graphics drivers draw: they
+`iced_widget` is a copy of iced_widget 0.13.4 from crates.io with one change in
+`src/text_input.rs` (5.149): clicking into the time zone box after typing a
+letter such as "ã" in it could stop the installer, because the place clicked
+was counted in the words shown and used in the words typed.
+
+Nothing else here changes what computers with working graphics drivers draw: they
 use the GPU renderer (iced_wgpu), which is not vendored.
