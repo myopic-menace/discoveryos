@@ -56,7 +56,7 @@ If anything fails, these files say why:
 
 ## Tests
 
-`tests/vm/run.py` installs DiscoveryOS from the real ISO in a virtual computer (QEMU with UEFI firmware) and puts it through what can happen to a real one: installs with and without the internet, over a broken install, an everyday first evening (`desktop`), a month of weeks with their updates, backups and new apps (`weeks`), updates, updates that don't start, power cuts at random moments, a full drive, the recovery menu, Repair mode, Secure Boot with a PIN, and older releases upgraded by their own `discovery upgrade` (`released-5.92`). GitHub runs all of it each Sunday and on `claude/` branches that touch `tests/vm` ("Virtual computers"). By hand it needs `qemu-system-x86`, `ovmf` and `swtpm`, a downloaded ISO and an upgrade file:
+`tests/vm/run.py` installs DiscoveryOS from the real ISO in a virtual computer (QEMU with UEFI firmware) and puts it through what can happen to a real one: installs with and without the internet, over a broken install, an everyday first evening (`desktop`), a month of weeks with their updates, backups and new apps (`weeks`), updates, updates that don't start, power cuts at random moments, a full drive, the recovery menu, Repair mode, wrong passwords at the unlock screen, Secure Boot with a PIN, and older releases upgraded by their own `discovery upgrade` (`released-5.92`). GitHub runs all of it each Sunday and on `claude/` branches that touch `tests/vm` ("Virtual computers"). By hand it needs `qemu-system-x86`, `ovmf` and `swtpm`, a downloaded ISO and an upgrade file:
 
     bash tools/make-upgrade.sh
     python3 tests/vm/run.py --iso discovery-os.iso --upgrade out/discovery-upgrade-build*.tar.gz --installer target/release/discovery-installer upgrade
@@ -70,7 +70,7 @@ Leave the last word out to run every situation. Without `/dev/kvm` it works too,
 | Test | What it exercises |
 | --- | --- |
 | `cargo test` | Settings carry-over, version names, boot entries, dates, keyboards, catalog, drive list |
-| The looks check, in `cargo test` (`crates/discovery-installer/src/looks.rs`) | Every screen of Local AI, Ground Control, the installer and the small dialogs, laid out at five window sizes: words cut off, on top of each other, squeezed, at the very edge, too small or too faint. A new screen is added to its window's own `looks` tests. `LOOKS_DIR=folder` saves a picture of each |
+| The looks check, in `cargo test` (`crates/discovery-installer/src/looks.rs`) | Every screen of Local AI, Ground Control, the installer and the small dialogs, laid out at five window sizes: words cut off, on top of each other, squeezed, at the very edge, too small or too faint. A new screen is added to its window's own `looks` tests. `LOOKS_DIR=folder` saves a picture of each. `looks::Changes` draws a window once as the software renderer does, only what changed, and once whole, and compares the two. `everything_can_be_reached_without_a_mouse` goes round every control with Tab |
 | Pressing everything (`cargo test -p discovery-installer -- --ignored pressing_everything`, one at a time) | Thousands of random presses and typed words in the same windows: nothing crashes, the words still fit, and Esc leads back to the chat. `PRESSING=20` goes on for longer |
 | `tests/versions.sh` | Updates, failed updates, going back, clean-up and file history on a real scratch Btrfs filesystem (the package manager is a stand-in) |
 | `tests/install.sh` | The installer's disk work on scratch devices (pacman, mkinitcpio and bootctl are stand-ins) |

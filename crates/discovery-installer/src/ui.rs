@@ -2684,12 +2684,24 @@ mod looks {
             a.jump_to(want);
             look(want, &mut a, &mut out);
         }
-        // Continue pressed too early: what is missing, said beside it.
+        looks::none(out);
+    }
+
+    /// Continue pressed too early: what is missing, said beside it.
+    #[test]
+    fn continue_says_why_it_waits() {
+        let mut out = Vec::new();
         for want in ["drive", "drive-windows", "account"] {
             let mut a = App::new();
             a.demo = true;
             a.jump_to(want);
+            if want == "drive" {
+                a.drive = None;
+            }
+            a.mode = None;
+            a.pw.clear();
             let _ = a.update(Msg::Next);
+            assert!(a.step == if want == "account" { Step::Account } else { Step::Drive });
             look(&format!("{want}-too-early"), &mut a, &mut out);
         }
         looks::none(out);

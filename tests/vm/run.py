@@ -608,7 +608,7 @@ def s_wrong_password(r):
     r.say("the right password works after four wrong ones")
     r.healthy("after wrong passwords")
     # The way it was: three tries (here one), then systemd gives up.
-    r.m.ok("sed -i 's/tries=0/tries=1/' /etc/kernel/cmdline && grep -q tries=1 /etc/kernel/cmdline && mkinitcpio -P", wait=300)
+    r.m.ok("sed -i 's/tries=0/tries=1/' /etc/kernel/cmdline && grep -q tries=1 /etc/kernel/cmdline && mount -o remount,bind,rw /boot && mkinitcpio -P", wait=300)
     r.m.off()
     r.m.start(network=True)
     r.check(r.m.wait_for("@ASK", wait=240), "the password is asked for")
@@ -866,6 +866,13 @@ def s_weeks(r):
         r.check(f"week {week}" in r.m.run("cat /home/test/Documents/diary.txt")[1], "the diary is whole")
         r.m.shot(f"week-{week}")
     r.files_ok("after a month")
+    # Everything lost from the home folder comes back from the backup drive,
+    # what is there stays, and it belongs to the person again.
+    r.m.ok("discovery backup now", wait=300)
+    r.m.ok("cp -a /home/test/Documents /root/before; rm -rf /home/test/Documents; runuser -u test -- bash -c 'mkdir -p /home/test/Documents && echo mine > /home/test/Documents/diary.txt'", wait=60)
+    print(r.m.run("SUDO_USER=test discovery backup restore Backups", wait=300)[1])
+    r.expect(r.m.run("grep -qx mine /home/test/Documents/diary.txt && diff -r -x diary.txt /root/before /home/test/Documents && [ -z \"$(find /home/test/Documents ! -user test)\" ]")[0] == 0, "a lost folder comes back from the backup drive without replacing what is there")
+    r.m.ok("cp -a /root/before/diary.txt /home/test/Documents/")
     print(r.m.run("discovery; discovery status; discovery space; discovery backup; discovery doctor; discovery history Documents/diary.txt; journalctl -b -p warning --no-pager | tail -50", wait=200)[1])
 
 

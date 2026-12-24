@@ -1,6 +1,24 @@
 {
-  "version": "5.148",
+  "version": "5.149",
   "history": [
+    {
+      "version": "5.149",
+      "date": "2026-12-24",
+      "changes": [
+        "Bring everything back from a backup drive: after a drive died, on a new computer or after installing again. Ground Control › Back up your files finds the copies, you pick one by its date, and files that are already there stay as they are",
+        "The installer, Ground Control and Local AI can be used without a mouse: Tab reaches every button, switch and list, with a ring around it, and Enter or Space presses it",
+        "A wrong password at the unlock screen is asked for again, as often as it takes. After a few tries it used to give up",
+        "\"Remind me to call the dentist tomorrow at 9\" in Local AI now sets a reminder for that time. If the computer is off then, it shows at the next sign-in",
+        "Local AI knows it runs on DiscoveryOS: it tells you how much space is left, gives steps for this system instead of Windows, adds to your Today list right away, and says where to get a picture model instead of making a poster",
+        "Local AI says a file was changed only when it was, makes spreadsheets with real numbers and sums, and uses your country's money and measures",
+        "Weekly updates that were missed while the computer was off are made up for soon after the next start, and a backup drive chosen later is backed up to without a restart",
+        "Earlier copies of your own files can be brought back without an administrator password",
+        "The installer says beside Continue why it is waiting, and a second press no longer skips a page",
+        "Clearer screens everywhere: words that were cut off, crowded or hard to read in small windows and at larger text sizes, and half letters on computers without a working graphics driver",
+        "The guide starts with what you need. What's new has moved to its end",
+        "Fixed: typing certain letters in the time zone box could close the installer, the fingerprint switch showed on computers without a reader, and voice mode now says why it can't hear you"
+      ]
+    },
     {
       "version": "5.148",
       "date": "2026-12-24",
