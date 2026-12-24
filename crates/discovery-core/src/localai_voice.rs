@@ -600,7 +600,7 @@ pub fn sentences(text: &str) -> (Vec<String>, String) {
 pub fn say_to_file(home: &Path, text: &str, voice: &str, speed: f32) -> std::result::Result<PathBuf, String> {
     let f = addons::voice_files(home);
     let k = &f.kokoro;
-    let out = work_dir().join(format!("say-{}.wav", crate::util::now_unix_ms()));
+    let out = work_dir().join(format!("{}.wav", crate::localai::new_id("say-")));
     let o = Command::new(&f.tts)
         .arg(format!("--kokoro-model={}", k.join("model.int8.onnx").display()))
         .arg(format!("--kokoro-voices={}", k.join("voices.bin").display()))

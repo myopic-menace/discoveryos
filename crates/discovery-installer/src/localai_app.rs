@@ -377,6 +377,8 @@ pub enum Msg {
     TimersChanged,
     // Voice
     Mic,
+    /// The ready-made ask under a file.
+    SendThis(&'static str),
     Record,
     RecordTick,
     RecordTrouble(Option<String>),
@@ -2471,6 +2473,10 @@ impl App {
                 self.sheet = Sheet::Settings;
                 return self.update(Msg::SettingsTab(t));
             }
+            Msg::SendThis(ask) => {
+                self.draft = text_editor::Content::with_text(ask);
+                return self.update(Msg::Send);
+            }
             Msg::Record => {
                 if self.recording.is_some() || self.recording_kept || self.recorded.is_some() {
                     return Task::none();
@@ -4274,6 +4280,11 @@ impl App {
         }
         let mut b = Column::new().spacing(8);
         for a in &m.attachments {
+            if sound::is_sound(Path::new(&a.path)) {
+                // To listen back to it.
+                b = b.push(button(row![ic(Icon::Speaker, 16.0, soft()), text(a.name.clone()).size(13.5).color(TEXT2)].spacing(8).align_y(Alignment::Center)).padding(0).style(bare).on_press(Msg::OpenFile(a.path.clone())));
+                continue;
+            }
             b = b.push(row![ic(if a.image { Icon::Palette } else { Icon::File }, 16.0, soft()), text(a.name.clone()).size(13.5).color(TEXT2)].spacing(8).align_y(Alignment::Center));
         }
         if !m.text.is_empty() {
@@ -4508,6 +4519,7 @@ impl App {
             "svg" => "Drawing",
             "json" => "Data",
             "png" | "jpg" | "jpeg" | "webp" => "Picture",
+            "mp3" | "ogg" | "m4a" | "wav" | "flac" => "Sound",
             "py" | "rs" | "js" | "sh" | "css" => "Code",
             _ => "File",
         };
@@ -4664,6 +4676,12 @@ impl App {
                 r = r.push(button(row![ic(if a.image { Icon::Palette } else { Icon::File }, 14.0, soft()), text(a.name.clone()).size(13), ic(Icon::Close, 12.0, MUTED)].spacing(6).align_y(Alignment::Center)).padding([5, 10]).style(chip_style).on_press(Msg::Unattach(i)));
             }
             c = c.push(r.wrap());
+            // What can be done with it, until something is typed.
+            if self.draft.text().trim().is_empty() && self.busy.is_none() && !copying && self.pending.iter().any(|a| !a.image) {
+                let heard = self.pending.iter().any(|a| sound::is_sound(Path::new(&a.path)));
+                let (words, ask) = if heard { ("Write notes", sound::SUM_UP) } else { ("Sum it up", "Sum this up") };
+                c = c.push(button(text(words).size(13)).padding([5, 10]).style(chip_style).on_press(Msg::SendThis(ask)));
+            }
         }
         let editor = text_editor(&self.draft)
             .placeholder(if self.pending.iter().any(|a| sound::is_sound(Path::new(&a.path))) {
@@ -4683,11 +4701,16 @@ impl App {
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
         r = r.push(icon_btn(Icon::Attach, Msg::Attach, false));
         r = r.push(icon_btn(Icon::Camera, Msg::Snap, false));
-        r = r.push(icon_btn(Icon::Record, Msg::Record, self.recording.is_some()));
         if !self.prefs.offline && self.prefs.tool_on("search") {
             let on = self.chat.research;
             r = r.push(button(row![ic(Icon::Globe, 15.0, if on { VOID } else { TEXT2 }), text("Research").font(style::pick_font(on)).size(13.5)].spacing(6).align_y(Alignment::Center)).padding([6, 11]).style(style::pick(on)).on_press(Msg::Research));
         }
+        let on = self.recording.is_some();
+        r = r.push(if self.width < 640.0 {
+            icon_btn(Icon::Record, Msg::Record, on)
+        } else {
+            button(row![ic(Icon::Record, 15.0, if on { VOID } else { TEXT2 }), text("Record").font(style::pick_font(on)).size(13.5)].spacing(6).align_y(Alignment::Center)).padding([6, 11]).style(style::pick(on)).on_press(Msg::Record).into()
+        });
         r = r.push(Space::with_width(Length::Fill));
         let listening = self.voice.as_ref().map(|v| !v.live).unwrap_or(false);
         if listening {
@@ -7279,6 +7302,10 @@ mod looks {
         a.chat.msgs[3].text = "## In short\n\nThe hall is free.\n\n## To do\n\n- **Sam**: call the bank\n- **You**: pick up the boxes before five".into();
         a.reparse();
         look("notes on a recording", &mut a, &mut out);
+        a.pending = ["Lease agreement for the flat above the bakery.pdf", "Photo.jpg"].map(|n| ai::Attachment { name: n.into(), path: format!("/x/{n}"), image: n.ends_with("jpg") }).into();
+        a.chat.msgs[3].text = ANSWER.replace("Done", &"and so on ".repeat(60));
+        a.reparse();
+        look("a file to be sent, a long answer", &mut a, &mut out);
         for p in [Popup::Model, Popup::AskOther, Popup::Effort, Popup::Tools] {
             let mut a = talked("look-popup");
             a.popup = p;
