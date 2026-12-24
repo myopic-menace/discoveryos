@@ -8,6 +8,7 @@ Target = pacman-mirrorlist
 Target = bash
 Target = greetd
 Target = cosmic-greeter
+Target = cosmic-comp
 Target = util-linux
 Target = shadow
 

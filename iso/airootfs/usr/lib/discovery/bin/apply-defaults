@@ -220,4 +220,23 @@ for svc in cosmic-greeter greetd login; do
     keyring_line "$svc" session "session    optional     pam_gnome_keyring.so auto_start"
 done
 keyring_line passwd password "password   optional     pam_gnome_keyring.so"
+
+# Questions an office app asks before its window is there (which signs part
+# the columns of a .csv) were tiled like a window, into a strip with the
+# buttons out of reach (5.149). COSMIC has a list of windows that never tile:
+# two lines are added to it, again after each COSMIC update.
+rules="$R/usr/share/cosmic/com.system76.CosmicSettings.WindowRules/v1/tiling_exception_defaults"
+if [ -f "$rules" ] && ! grep -q 'discovery-floats' "$rules" && [ "$(grep . "$rules" | tail -n1 | tr -d '[:space:]')" = "]" ]; then
+    awk '
+        { lines[NR] = $0; if ($0 ~ /[^[:space:]]/) last = NR }
+        END {
+            for (i = 1; i < last; i++) print lines[i]
+            print "\t// discovery-floats"
+            print "\t(appid: \"(?i)office\", titles: [\"^.+ - \\\\[.+\\\\]$\", \"Document Recovery\"]),"
+            print "\t(appid: \".*\", titles: [\"^Text Import - \\\\[\"]),"
+            print lines[last]
+        }
+    ' "$rules" > "$rules.discovery-new" && [ -s "$rules.discovery-new" ] && cat "$rules.discovery-new" > "$rules"
+    rm -f "$rules.discovery-new"
+fi
 exit 0

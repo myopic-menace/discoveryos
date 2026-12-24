@@ -21,7 +21,7 @@
         "Clearer screens everywhere: words that were cut off, crowded or hard to read in small windows and at larger text sizes, and half letters on computers without a working graphics driver",
         "Dates and times read the same everywhere, by the 12-hour or 24-hour clock you chose for the top bar",
         "The guide starts with what you need. What's new has moved to its end",
-        "Fixed: typing certain letters in the time zone box could close the installer, the fingerprint switch showed on computers without a reader, and voice mode now says why it can't hear you"
+        "Fixed: LibreOffice's question before it opens a .csv was squeezed into a strip when many windows were open, typing certain letters in the time zone box could close the installer, the fingerprint switch showed on computers without a reader, and voice mode now says why it can't hear you"
       ]
     },
     {
