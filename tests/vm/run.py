@@ -10,6 +10,7 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -38,7 +39,7 @@ class Run:
         self.name = name
         self.dir = os.path.join(a.work, name)
         shutil.rmtree(self.dir, ignore_errors=True)
-        self.m = Machine(self.dir, disk_gb=80 if name == "windows" else a.disk_gb, secure=name == "secure-boot")
+        self.m = Machine(self.dir, disk_gb=80 if name == "windows" else a.disk_gb, memory=8192 if name == "desktop" else 4096, secure=name == "secure-boot")
         self.t0 = time.time()
         self.wrong = []
 
@@ -670,7 +671,157 @@ def s_windows(r):
     r.files_ok("next to Windows")
 
 
+# ---------------------------------------------------------- a person at the desktop
+
+def desk(r, cmd, wait=120):
+    """A command as the person signed in, inside their desktop."""
+    line = "export XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus; eval \"$(systemctl --user show-environment | grep -E '^(WAYLAND_DISPLAY|DISPLAY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|XDG_DATA_DIRS)=' | sed 's/^/export /')\"; " + cmd
+    return r.m.run("runuser -u test -- env HOME=/home/test USER=test bash -c " + shlex.quote("cd; " + line), wait)
+
+
+def signed_in(r):
+    """Wait for the desktop of the account that signs in by itself."""
+    for _ in range(60):
+        if desk(r, "systemctl --user is-active -q graphical-session.target || pgrep -u test cosmic-panel >/dev/null")[0] == 0:
+            break
+        time.sleep(3)
+    r.check(desk(r, "pgrep -u test cosmic-panel >/dev/null")[0] == 0, "the desktop is up")
+    time.sleep(15)
+
+
+def user_healthy(r, note):
+    out = desk(r, "systemctl --user --failed --plain --no-legend --no-pager")[1].strip()
+    # COSMIC's own parts are Arch's business; ours have to work.
+    r.expect("discovery" not in out, f"none of DiscoveryOS's own user services failed {note} [{out}]")
+
+
+def apps_ready(r, wait=1500):
+    until = time.time() + wait
+    s = {}
+    while time.time() < until:
+        got = r.m.run("cat /run/discovery/setup-status.json 2>/dev/null || ls /run/discovery")[1]
+        try:
+            s = json.loads(got)
+        except ValueError:
+            s = {"state": got}
+        if s.get("state") in ("done", "attention"):
+            break
+        time.sleep(10)
+    r.say(f"app set-up: {json.dumps(s)[:600]}")
+    r.expect(s.get("state") == "done", "the picked apps are all set up")
+
+
+def window(r, cmd, name, rest=9):
+    """Open a window, take its picture, and close it again. It has to be alive until then."""
+    desk(r, f"(setsid {cmd} > /tmp/{name}.log 2>&1 &)")
+    time.sleep(rest)
+    r.m.shot(name)
+    prog = cmd.split()[0][:15]  # as the system shortens names
+    alive = desk(r, f"pgrep -u test -x {shlex.quote(prog)} >/dev/null")[0] == 0
+    log = r.m.run(f"tail -c 1500 /tmp/{name}.log")[1].strip()
+    r.expect(alive and "panicked" not in log, f"{cmd} opens" + (f" [{log}]" if log else ""))
+    desk(r, f"pkill -u test -x {shlex.quote(prog)}; sleep 1")
+
+
+def s_desktop(r):
+    """Signed in at the real desktop: the picked apps arrive, Ground Control's pages and Local AI open, and a real model answers."""
+    r.install(autologin=True, parts=["ai/local", "ai/voice", "ai/dictation"], wishes=[], ai={"folders": ["Documents"], "edit": False})
+    r.boot()
+    signed_in(r)
+    r.make_files()
+    r.m.shot("desktop")
+    apps_ready(r)
+    r.m.shot("desktop-apps-ready")
+    for page in ("home", "updates", "settings", "tools", "personal", "boxes", "ai", "apps", "android", "backup", "help"):
+        window(r, f"discovery-installer --welcome --page {page}", f"gc-{page}")
+    r.m.ok("systemctl is-active ollama.service")
+    out = desk(r, "ollama pull qwen3:0.6b 2>&1 | tail -c 300", wait=600)[1]
+    r.say("model: " + out.strip()[-80:])
+    desk(r, "(setsid local-ai > /tmp/local-ai.log 2>&1 &)")
+    time.sleep(15)
+    r.m.shot("local-ai")
+    r.m.type("what is two plus two\n")
+    for n in range(4):
+        time.sleep(20)
+        r.m.shot(f"local-ai-{n}")
+    print(r.m.run("ls -la /home/test/.local/share/discovery/local-ai* /home/test/.config/discovery; cat /tmp/local-ai.log; cat /home/test/.local/share/discovery/local-ai*/chats/*.json | head -c 3000")[1])
+    print(desk(r, "discovery ai status; discovery dictate status; discovery mic; discovery keyring; discovery apps; discovery power; discovery backup; discovery android; discovery permissions; discovery space; discovery library; discovery news 2>&1", wait=200)[1])
+    print(desk(r, "systemctl --user list-timers --no-pager; systemctl --user list-units 'discovery*' --all --no-pager; journalctl --user -b -p warning --no-pager | tail -60")[1])
+    print(r.m.run("journalctl -b -p warning --no-pager | tail -60; systemd-cgtop -b -n 2 -d 5 -m | tail -25; ps -eo pcpu,rss,comm --sort=-pcpu | head -20", wait=60)[1])
+    user_healthy(r, "after signing in")
+    r.healthy("at the desktop")
+    r.restart()
+    signed_in(r)
+    user_healthy(r, "at the second start")
+    r.healthy("at the second start")
+    r.m.shot("desktop-again")
+
+
+def s_weeks(r):
+    """An ordinary month: four weeks of days go by, with the weekly updates, apps added and removed, and a backup drive chosen late."""
+    import datetime
+    usb = os.path.join(r.dir, "usb.img")
+    subprocess.run(["truncate", "-s", "8G", usb], check=True)
+    subprocess.run(["mkfs.ext4", "-q", "-L", "Backups", usb], check=True)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    extra = ["-device", "qemu-xhci", "-drive", f"if=none,id=usb,format=raw,file={usb}", "-device", "usb-storage,drive=usb,removable=on"]
+    r.install(autologin=True)
+
+    def start(days):
+        r.network = True
+        base = (now + datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+        r.m.start(extra=[*extra, "-rtc", f"base={base}"])
+        r.booted()
+    start(0)
+    # The clock is this test's to move.
+    r.m.ok("systemctl disable --now systemd-timesyncd.service")
+    signed_in(r)
+    r.make_files()
+    apps_ready(r)
+    # The hourly look for a due backup, made to look each half minute. It has
+    # looked before a drive was chosen, and has to look again afterwards.
+    r.m.ok("mkdir -p /run/systemd/system/discovery-backup.timer.d && printf '[Timer]\\nOnBootSec=\\nOnUnitInactiveSec=\\nOnActiveSec=5s\\nOnUnitInactiveSec=30s\\nAccuracySec=1s\\n' > /run/systemd/system/discovery-backup.timer.d/t.conf && systemctl daemon-reload && systemctl restart discovery-backup.timer")
+    time.sleep(20)
+    print(r.m.run("systemctl status discovery-backup.timer discovery-backup.service --no-pager; systemctl list-timers --all --no-pager")[1])
+    print(r.m.run("discovery backup choose Backups; discovery backup")[1])
+    for _ in range(12):
+        time.sleep(10)
+        out = r.m.run("discovery backup")[1]
+        if "never" not in out.lower() and "last" in out.lower():
+            break
+    print(out, r.m.run("systemctl status discovery-backup.timer discovery-backup.service --no-pager; tail -5 /var/log/discovery/discovery.log")[1])
+    r.expect("finished" in r.m.run("grep backup: /var/log/discovery/discovery.log")[1], "a backup drive chosen after the first look is backed up to")
+    seen = {}
+    for week in range(1, 5):
+        r.m.ok(f"runuser -u test -- bash -c 'echo week {week} >> /home/test/Documents/diary.txt'; pacman -S --noconfirm --needed {['tree', 'lolcat', 'cowsay', 'sl'][week - 1]}", wait=300)
+        r.m.off()
+        start(week * 7.3)
+        signed_in(r)
+        t = time.time()
+        while time.time() - t < 1200:
+            if r.m.run("systemctl is-active discovery-auto-update.service")[1].strip() == "activating":
+                time.sleep(10)
+                continue
+            if time.time() - t > 60:
+                break
+            time.sleep(5)
+        print(r.m.run("date; systemctl list-timers --all --no-pager; journalctl -b -u 'discovery*' --no-pager | tail -40; tail -15 /var/log/discovery/discovery.log")[1])
+        st = r.state()
+        r.say(f"week {week}: runs {r.version()}, waiting {st['staged']}, menu {r.entries()}")
+        r.healthy(f"in week {week}")
+        user_healthy(r, f"in week {week}")
+        r.m.ok("systemctl start discovery-cleanup.service discovery-home-snapshot.service discovery-doctor.service", wait=300)
+        seen[week] = r.m.run("discovery >/dev/null; ls /run/discovery/top/@sys /run/discovery/top/@home-history | tr '\\n' ' '; df -h / /efi | tail -2; du -sh /var/log /var/cache /var/lib/discovery | tr '\\n' ' '; ls /efi/EFI/Linux")[1]
+        print(seen[week])
+        r.expect(r.m.run("command -v tree")[0] == 0, "the app added in week 1 is still there")
+        r.check(f"week {week}" in r.m.run("cat /home/test/Documents/diary.txt")[1], "the diary is whole")
+        r.m.shot(f"week-{week}")
+    r.files_ok("after a month")
+    print(r.m.run("discovery; discovery status; discovery space; discovery backup; discovery doctor; discovery history Documents/diary.txt; journalctl -b -p warning --no-pager | tail -50", wait=200)[1])
+
+
 SCENARIOS = {
+    "desktop": s_desktop, "weeks": s_weeks,
     "windows": s_windows,
     "recovery": s_recovery, "secure-boot": s_secure_boot,
     "full-drive": s_full_drive,

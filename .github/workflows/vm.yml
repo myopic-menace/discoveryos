@@ -34,7 +34,7 @@ jobs:
         env: { ONLY: '${{ inputs.scenarios }}' }
         run: |
           set -euo pipefail
-          all="install install-offline upgrade full-update full-drive bad-desktop bad-greeter bad-systemd bad-fstab power-cuts recovery secure-boot windows repair install-again released-5.92 released-5.121"
+          all="desktop weeks install install-offline upgrade full-update full-drive bad-desktop bad-greeter bad-systemd bad-fstab power-cuts recovery secure-boot windows repair install-again released-5.92 released-5.121"
           # A push can name the ones it is about in tests/vm/only.
           only="${ONLY:-$(cat tests/vm/only 2>/dev/null || true)}"
           list="$(printf '%s' "${only:-$all}" | jq -Rsc '[splits("\\s+")] | map(select(. != ""))')"
