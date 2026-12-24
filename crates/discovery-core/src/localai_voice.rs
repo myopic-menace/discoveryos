@@ -877,4 +877,25 @@ mod tests {
         std::env::remove_var("DISCOVERY_TEST_MIC");
         assert!(matches!(got.as_slice(), [Heard::Started, Heard::Done(_)]), "{got:?}");
     }
+
+    /// The real add-on from the internet (0.8 GB), saying something and
+    /// hearing it back: cargo test -p discovery-core the_real_voice -- --ignored
+    #[test]
+    #[ignore = "downloads 0.8 GB"]
+    fn the_real_voice_hears_what_it_says() {
+        let home = std::env::temp_dir().join("discovery-real-voice");
+        let mut last = 0;
+        addons::install(&home, &addons::voice(), &AtomicBool::new(false), &mut |n, of| {
+            if n * 10 / of != last {
+                last = n * 10 / of;
+                eprintln!("{} of {of}", n);
+            }
+        })
+        .unwrap();
+        assert!(addons::ready(&home, "voice"));
+        let wav = say_to_file(&home, "The dentist is open tomorrow at nine.", "", 1.0).unwrap();
+        let t = hear(&home, &wav).unwrap().to_lowercase();
+        assert!(t.contains("dentist") && t.contains("tomorrow"), "{t}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

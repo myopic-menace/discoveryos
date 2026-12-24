@@ -6,7 +6,7 @@ name: Catalog check
 on:
   push:
     branches: [main]
-    paths: [data/catalog.json, tests/catalog-online.sh, .github/workflows/catalog.yml, iso/packages.x86_64]
+    paths: [data/catalog.json, tests/catalog-online.sh, tests/pinned-online.py, crates/discovery-core/src/localai_addons.rs, crates/discovery-core/src/handy.rs, .github/workflows/catalog.yml, iso/packages.x86_64]
   schedule:
     - cron: "17 9 * * 1"
   workflow_dispatch:
