@@ -86,6 +86,10 @@ impl MicUi {
 }
 
 /// The side bar: None draws a dividing line.
+/// The pages along the top of a narrow window, and the open one in it.
+const TOP_BAR: &str = "top-bar";
+const TOP_HERE: &str = "top-bar-here";
+
 const NAV: &[Option<(Page, &str, Icon)>] = &[
     Some((Page::Home, "Home", Icon::Home)),
     Some((Page::Updates, "Updates", Icon::Updates)),
@@ -251,6 +255,10 @@ pub enum Msg {
     Go(Page),
     Focus(bool),
     Resized(Size),
+    /// The pages along the top were moved, or have just been laid out: is
+    /// there more to the left, and to the right?
+    TopBar(bool, bool),
+    TopBarMore(f32),
     /// Tab, or Shift + Tab for back.
     Tab(bool),
     CloseRequested,
@@ -1104,6 +1112,8 @@ pub struct Welcome {
     answers: Vec<Vec<(bool, iced::widget::text_editor::Content)>>,
     tour: Option<usize>,
     page: Page,
+    /// Pages past the left and right end of the bar along the top (5.149).
+    top_more: (bool, bool),
     release: Release,
     updates: Updates,
     upd: UpdRun,
@@ -1648,6 +1658,7 @@ impl Welcome {
             answers: Vec::new(),
             tour: first.then_some(0),
             page: Page::Home,
+            top_more: (false, false),
             release: Release::load(),
             updates: Updates::read(),
             upd: UpdRun::default(),
@@ -1862,7 +1873,7 @@ impl Welcome {
         if self.page == was {
             return task;
         }
-        Task::batch([task, scrollable::snap_to(scrollable::Id::new(PAGE_SCROLL), scrollable::RelativeOffset::START)])
+        Task::batch([task, scrollable::snap_to(scrollable::Id::new(PAGE_SCROLL), scrollable::RelativeOffset::START), crate::fx::show(TOP_HERE)])
     }
 
     fn update_page(&mut self, msg: Msg) -> Task<Msg> {
@@ -1909,7 +1920,17 @@ impl Welcome {
                     self.icon_downloads = home().map(|h| discovery_core::icons::icon_downloads(&h)).unwrap_or_default();
                 }
             }
-            Msg::Resized(s) => self.size = s,
+            Msg::Resized(s) => {
+                self.size = s;
+                return crate::fx::show(TOP_HERE);
+            }
+            Msg::TopBar(left, right) => {
+                let first = std::mem::replace(&mut self.top_more, (left, right)) == (false, false);
+                if first {
+                    return crate::fx::show(TOP_HERE);
+                }
+            }
+            Msg::TopBarMore(by) => return scrollable::scroll_by(scrollable::Id::new(TOP_BAR), scrollable::AbsoluteOffset { x: by * self.size.width * 0.6, y: 0.0 }),
             Msg::Tab(back) => return crate::fx::tab(back),
             Msg::CloseRequested => {
                 // Closing would stop the update halfway; it is safe, but wasted work.
@@ -2966,6 +2987,12 @@ impl Welcome {
     }
 
     /// Columns for tiles at least `min` wide in the pane.
+    /// One height for cards side by side; one under the other, each its own
+    /// (half of every card stood empty in a narrow window).
+    fn card_h(&self) -> Length {
+        if self.cols(260.0) > 1 { CARD_H.into() } else { Length::Shrink }
+    }
+
     fn cols(&self, min: f32) -> usize {
         if self.narrow() {
             return if min < 240.0 { 2 } else { 1 };
@@ -3032,9 +3059,10 @@ impl Welcome {
             }
             let b = button(r).padding(if narrow { [8, 12] } else { [11, 14] }).style(nav_style(on)).on_press(Msg::Go(p));
             if narrow {
-                b
+                let b = container(b);
+                Element::from(if on { b.id(container::Id::new(TOP_HERE)) } else { b })
             } else {
-                b.width(Length::Fill)
+                b.width(Length::Fill).into()
             }
         };
         if narrow {
@@ -3046,7 +3074,17 @@ impl Welcome {
                 }
                 r = r.push(nav_button(*p, label, *i));
             }
-            let pages = scrollable(crate::fx::slider(r.padding(8), current, true)).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0)));
+            let pages = scrollable(crate::fx::slider(r.padding(8), current, true)).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0)))
+                .id(scrollable::Id::new(TOP_BAR))
+                .on_scroll(|v| {
+                    let (x, most) = (v.absolute_offset().x, v.content_bounds().width - v.bounds().width);
+                    Msg::TopBar(x > 1.0, x < most - 1.0)
+                });
+            // An arrow at an end with more pages past it: without one the
+            // bar ended after Settings and the other pages looked gone.
+            let end = |there: bool, by: f32, arrow: &'static str| there.then(|| button(container(text(arrow).size(24).font(style::MEDIUM)).center_x(Length::Fill).center_y(Length::Fill)).padding(0).width(40).height(TOP_H - 2.0).style(style::bar_end(by < 0.0)).on_press(Msg::TopBarMore(by)));
+            let ends = Row::new().push_maybe(end(self.top_more.0, -1.0, "\u{2039}")).push(iced::widget::horizontal_space()).push_maybe(end(self.top_more.1, 1.0, "\u{203a}"));
+            let pages = iced::widget::stack![container(pages).center_y(TOP_H), ends];
             return crate::art::outlined(container(pages).width(Length::Fill).height(TOP_H).center_y(TOP_H).style(style::nav_glass), style::R_S);
         }
         let who = row![
@@ -3495,7 +3533,7 @@ impl Welcome {
             if let Some(on) = state {
                 hd = hd.push(toggler(on).size(24).style(style::switch_showing(on)).on_toggle_maybe(free.then_some(move |v| Msg::Set(which, v))));
             }
-            crate::fx::lined(container(column![hd, small(about)].spacing(10)).padding(20).width(Length::Fill).height(CARD_H).style(card_style), style::R_S).into()
+            crate::fx::lined(container(column![hd, small(about)].spacing(10)).padding(20).width(Length::Fill).height(self.card_h()).style(card_style), style::R_S).into()
         };
         let mut cards = vec![
             card(
@@ -3590,7 +3628,7 @@ impl Welcome {
         let card = |title: &'static str, about: String, on: bool, set: Vec<String>, unset: Vec<String>| -> Element<'_, Msg> {
             let t = toggler(on).size(24).style(style::switch_showing(on)).on_toggle_maybe(free.then_some(move |v: bool| Msg::AndroidRun(if v { set.clone() } else { unset.clone() })));
             let hd = Row::new().spacing(12).align_y(Alignment::Center).push(icon_tile(Icon::Phone, 34.0)).push(text(title).font(BOLD).size(15).width(Length::Fill)).push(t);
-            crate::fx::lined(container(column![hd, small(about)].spacing(10)).padding(20).width(Length::Fill).height(CARD_H).style(card_style), style::R_S).into()
+            crate::fx::lined(container(column![hd, small(about)].spacing(10)).padding(20).width(Length::Fill).height(self.card_h()).style(card_style), style::R_S).into()
         };
         let v = |x: &[&str]| -> Vec<String> { x.iter().map(|s| s.to_string()).collect() };
         let cards = vec![
@@ -5072,6 +5110,7 @@ mod tests {
             answers: Vec::new(),
             tour: Some(0),
             page: Page::Home,
+            top_more: (false, false),
             release: Release::default(),
             updates: Updates::default(),
             upd: UpdRun::default(),
@@ -5454,6 +5493,7 @@ mod looks {
     fn look(name: &str, w: &mut Welcome, out: &mut Vec<String>) {
         for (x, y) in looks::sizes(5000.0) {
             w.size = Size::new(x, y);
+            w.top_more = (false, w.narrow());
             out.extend(looks::faults(&format!("Ground Control {name}"), w.size, w.view()));
         }
     }

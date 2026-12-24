@@ -216,10 +216,14 @@ static SKY_JOB: std::sync::Mutex<SkyJob> = std::sync::Mutex::new(SkyJob { want: 
 /// maximised) the last one is shown stretched while a helper thread draws
 /// the new one, so resizing does not stutter.
 fn still_handle(w: u32, h: u32, sky: &'static style::Sky) -> (iced::widget::image::Handle, bool) {
+    still_from(&SKY_JOB, w, h, sky)
+}
+
+fn still_from(jobs: &'static std::sync::Mutex<SkyJob>, w: u32, h: u32, sky: &'static style::Sky) -> (iced::widget::image::Handle, bool) {
     let key = (w, h, sky.id);
     STILL_SKY.with(|s| {
         let mut s = s.borrow_mut();
-        let mut job = SKY_JOB.lock().unwrap_or_else(|e| e.into_inner());
+        let mut job = jobs.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(done) = job.done.take() {
             s.retain(|(k, _)| k.2 != done.0 .2);
             s.push(done);
@@ -232,7 +236,7 @@ fn still_handle(w: u32, h: u32, sky: &'static style::Sky) -> (iced::widget::imag
                 job.want = Some((key, sky));
                 if !job.busy {
                     job.busy = true;
-                    std::thread::spawn(sky_worker);
+                    std::thread::spawn(move || sky_worker(jobs));
                 }
             }
             return (hd.clone(), false);
@@ -245,10 +249,10 @@ fn still_handle(w: u32, h: u32, sky: &'static style::Sky) -> (iced::widget::imag
 }
 
 /// Draws the backdrops asked for, newest only, until none is waiting.
-fn sky_worker() {
+fn sky_worker(jobs: &'static std::sync::Mutex<SkyJob>) {
     loop {
         let next = {
-            let mut job = SKY_JOB.lock().unwrap_or_else(|e| e.into_inner());
+            let mut job = jobs.lock().unwrap_or_else(|e| e.into_inner());
             match job.want.take() {
                 Some(n) => n,
                 None => {
@@ -259,7 +263,7 @@ fn sky_worker() {
         };
         let ((w, h, id), sky) = next;
         let hd = iced::widget::image::Handle::from_rgba(w, h, still_sky(w, h, sky));
-        let mut job = SKY_JOB.lock().unwrap_or_else(|e| e.into_inner());
+        let mut job = jobs.lock().unwrap_or_else(|e| e.into_inner());
         job.done = Some(((w, h, id), hd));
     }
 }
@@ -1000,6 +1004,32 @@ pub fn tab_operation(back: bool) -> Box<dyn Operation> {
     Box::new(Tab { back, first: 0, count: 0, at: None })
 }
 
+/// Bring the part named `id` into view in whatever scrolls around it.
+pub fn show<M: Send + 'static>(id: &'static str) -> iced::Task<M> {
+    iced::advanced::widget::operate(Show(TabTo { to: usize::MAX, count: 0, place: Rectangle::default(), pages: 0, next: None, inside: Vec::new(), found: None }, iced::advanced::widget::Id::new(id))).discard()
+}
+
+struct Show(TabTo, iced::advanced::widget::Id);
+impl Operation for Show {
+    fn container(&mut self, id: Option<&iced::advanced::widget::Id>, bounds: Rectangle, children: &mut dyn FnMut(&mut dyn Operation)) {
+        let page = self.0.next.take();
+        self.0.inside.extend(page);
+        if id == Some(&self.1) {
+            self.0.found = self.0.inside.last().map(|p| (bounds, *p));
+        }
+        children(self);
+        if page.is_some() {
+            self.0.inside.pop();
+        }
+    }
+    fn scrollable(&mut self, state: &mut dyn operation::Scrollable, id: Option<&iced::advanced::widget::Id>, bounds: Rectangle, content: Rectangle, translation: iced::Vector) {
+        self.0.scrollable(state, id, bounds, content, translation);
+    }
+    fn finish(&self) -> operation::Outcome<()> {
+        self.0.finish()
+    }
+}
+
 /// Which one has the keyboard now, and how many there are.
 struct Tab {
     back: bool,
@@ -1073,17 +1103,27 @@ impl Operation for TabTo {
     }
     fn finish(&self) -> operation::Outcome<()> {
         let Some((at, (page, bounds, content, down))) = self.found else { return operation::Outcome::None };
-        let (top, bottom) = (at.y - down.y, at.y + at.height - down.y);
-        // With a little of what is around it.
-        let room = 24.0f32.min((bounds.height - at.height).max(0.0) / 2.0);
-        let y = if top < bounds.y + room {
-            at.y - content.y - room
-        } else if bottom > bounds.y + bounds.height - room {
-            at.y + at.height - content.y - bounds.height + room
-        } else {
-            return operation::Outcome::None;
+        // With a little of what is around it: more of it to the side, where
+        // a bar's own arrows lie over its ends.
+        let way = |at: f32, long: f32, from: f32, seen: f32, start: f32, all: f32, now: f32, around: f32| {
+            let room = around.min((seen - long).max(0.0) / 2.0);
+            let to = if at - now < from + room {
+                at - start - room
+            } else if at + long - now > from + seen - room {
+                at + long - start - seen + room
+            } else {
+                now
+            };
+            to.clamp(0.0, (all - seen).max(0.0))
         };
-        operation::Outcome::Chain(Box::new(ScrollTo { page, count: 0, to: operation::scrollable::AbsoluteOffset { x: down.x, y: y.clamp(0.0, (content.height - bounds.height).max(0.0)) } }))
+        let to = operation::scrollable::AbsoluteOffset {
+            x: way(at.x, at.width, bounds.x, bounds.width, content.x, content.width, down.x, 48.0),
+            y: way(at.y, at.height, bounds.y, bounds.height, content.y, content.height, down.y, 24.0),
+        };
+        if (to.x - down.x).abs() < 0.5 && (to.y - down.y).abs() < 0.5 {
+            return operation::Outcome::None;
+        }
+        operation::Outcome::Chain(Box::new(ScrollTo { page, count: 0, to }))
     }
 }
 
@@ -1151,6 +1191,9 @@ mod tests {
 
     #[test]
     fn a_new_window_size_is_drawn_away_from_the_window() {
+        // Its own list of what to draw: other tests draw windows meanwhile.
+        static JOBS: std::sync::Mutex<SkyJob> = std::sync::Mutex::new(SkyJob { want: None, done: None, busy: false });
+        let still_handle = |w, h, sky| still_from(&JOBS, w, h, sky);
         let (first, exact) = still_handle(64, 48, &style::SKY);
         assert!(exact);
         let (shown, exact) = still_handle(80, 60, &style::SKY);

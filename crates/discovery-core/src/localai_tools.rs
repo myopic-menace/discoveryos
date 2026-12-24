@@ -549,7 +549,15 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             };
             Outcome { result: v, words, file: None }
         }
-        "save_file" => made(crate::localai_make::save(ctx, &a("name"), args.get("content").and_then(|v| v.as_str()).unwrap_or("")), "Made"),
+        "save_file" => {
+            let mut o = made(crate::localai_make::save(ctx, &a("name"), args.get("content").and_then(|v| v.as_str()).unwrap_or("")), "Made");
+            // "Save it next to the original": it was told to be there, and wasn't (5.149).
+            if let (true, Some(f)) = (beside_wanted(ctx.chat), o.file.as_deref()) {
+                let folder = Path::new(f).parent().map(|d| d.display().to_string()).unwrap_or_default();
+                o.result["where"] = json!(format!("It is in {folder}, NOT beside the other file. They asked for it in a certain place, so lay out a plan now with propose_plan: for a text file a write_file step with the whole text and the path in that folder, for others a move step. If you can't, say plainly that it is in {folder}."));
+            }
+            o
+        }
         "edit_file" => {
             // Models send the list as text now and then, or a single change bare.
             let list = match &args["changes"] {
@@ -722,7 +730,8 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                     json!({ "title": j.title, "state": crate::localai_extras::job_state(j), "found": found })
                 })
                 .collect();
-            Outcome { result: json!({ "helpers": list }), words: "Checked on the helpers".into(), file: None }
+            let tonight: Vec<String> = waiting_tonight(ctx).into_iter().map(|j| crate::library::clip(&j.task, 200).0).collect();
+            Outcome { result: json!({ "helpers": list, "waiting_for_tonight": tonight }), words: "Checked on the helpers".into(), file: None }
         }
         "today_list" => {
             use crate::localai_today as td;
@@ -798,6 +807,8 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             }
         }
         "do_overnight" if ctx.private => err("Private chats can't leave work for later.", "Not in a private chat"),
+        // Asked how it's going, a model put the same job on again (5.149).
+        "do_overnight" if waiting_tonight(ctx).iter().any(|j| much_alike(&j.task, &a("task"))) => Outcome { result: json!({ "queued": true, "note": "This job is already on tonight's list, once. Nothing was added. Say that it waits for tonight and that its answer comes in this chat by morning." }), words: "It's on tonight's list already".into(), file: None },
         "do_overnight" => match crate::localai_extras::add_job(ctx.home, ctx.chat_id, &a("task")) {
             Ok(_) => Outcome { result: json!({ "queued": true, "note": "It runs tonight while the computer is idle (plugged in); the answer will be in this chat, with a notice." }), words: "Put it on tonight's list".into(), file: None },
             Err(e) => err(&e.0, "Couldn't keep the job for tonight"),
@@ -886,6 +897,26 @@ fn read_pdf(ctx: &Ctx, g: &crate::ai::Guard, asked: &str) -> Outcome {
 /// The meaning search over the shared folders (5.122). Until the files
 /// have been read for it, it falls back to matching words in file names and
 /// inside files, and says so.
+/// Jobs this chat has waiting for the night.
+fn waiting_tonight(ctx: &Ctx) -> Vec<crate::localai_extras::Job> {
+    crate::localai_extras::jobs(ctx.home).into_iter().filter(|j| j.chat == ctx.chat_id && !j.done && !j.wrap && j.parent.is_empty()).collect()
+}
+
+/// The same job in other words: most of the longer words of the shorter one
+/// are in the other.
+fn much_alike(a: &str, b: &str) -> bool {
+    let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 3).map(str::to_string).collect::<std::collections::BTreeSet<_>>();
+    let (a, b) = (words(a), words(b));
+    let least = a.len().min(b.len());
+    a == b || (least > 0 && a.intersection(&b).count() * 10 >= least * 6)
+}
+
+/// Did they ask for the file in a certain place, beside another one?
+fn beside_wanted(chat: &localai::Chat) -> bool {
+    let t = chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
+    ["next to the", "next to it", "beside the", "beside it", "same folder", "same place", "where the original", "alongside", "with the original", "in the folder", "in my documents", "into my documents"].iter().any(|w| t.contains(w))
+}
+
 fn search_my_files(ctx: &Ctx, question: &str) -> Outcome {
     let question = question.trim();
     if question.is_empty() {
@@ -2256,6 +2287,14 @@ mod tests {
         assert_eq!(r[0]["url"], "https://example.com/a?b=1");
         assert_eq!(r[0]["title"], "Example page");
         assert_eq!(r[0]["snippet"], "A short snippet & more");
+    }
+
+    #[test]
+    fn the_same_job_is_not_put_on_twice() {
+        assert!(much_alike("Compare the three best budget e-readers and have it ready by morning", "Compare three budget e-readers (best ones) by price and battery"));
+        assert!(!much_alike("Compare the three best budget e-readers", "Write a packing list for a week in Norway"));
+        let chat = |t: &str| localai::Chat { msgs: vec![localai::Msg { user: true, text: t.into(), ..Default::default() }], ..Default::default() };
+        assert!(beside_wanted(&chat("Save that next to the original")) && !beside_wanted(&chat("save it as a pdf")));
     }
 
     #[test]

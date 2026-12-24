@@ -368,6 +368,32 @@ fn walk(dir: &Path, g: &Guard, budget: &mut usize, each: &mut dyn FnMut(&Path) -
     true
 }
 
+/// The words of a question worth looking for in files: "What did I write
+/// about tomatoes?" is about tomatoes. In English, Spanish, French and
+/// German; every word counts when none would be left.
+fn words_that_count(question: &str) -> Vec<String> {
+    const SMALL: &str = " a an the of to in on at for from with about into by and or not no is are was were be been do does did have has had i me my mine we our you your he she it its they them their this that these those there here what which who whom whose when where why how much many can could would should will find show tell give look search file files note notes write wrote written say says said any some all please \
+        el la los las un una de del en y o que qu\u{e9} mi mis es son por para con sobre d\u{f3}nde cu\u{e1}ndo c\u{f3}mo hay \
+        le les une des du dans et ou est sont mon ma mes que quoi o\u{f9} quand comment pour avec sur \
+        der die das ein eine einen und oder ist sind mein meine was wo wann wie f\u{fc}r mit von zu im am \u{fc}ber ich habe hat ";
+    let all: Vec<String> = question.to_lowercase().split_whitespace().map(|w| w.trim_matches(|c: char| c.is_ascii_punctuation() || "\u{201c}\u{201d}\u{2019}\u{bf}\u{a1}\u{2026}".contains(c)).to_string()).filter(|w| !w.is_empty()).collect();
+    let mut kept: Vec<String> = all.iter().filter(|w| !SMALL.contains(&format!(" {w} "))).cloned().collect();
+    if kept.is_empty() {
+        kept = all;
+    }
+    // "tomatoes" finds "tomato", and "bills" finds "bill".
+    for w in &mut kept {
+        let n = w.chars().count();
+        if w.is_ascii() && n > 5 && w.ends_with("oes") {
+            w.truncate(w.len() - 2);
+        } else if w.is_ascii() && n > 4 && w.ends_with('s') && !w.ends_with("ss") && !w.ends_with("us") && !w.ends_with("is") {
+            w.truncate(w.len() - 1);
+        }
+    }
+    kept.dedup();
+    kept
+}
+
 /// Carry out one request. Returns (HTTP status, JSON answer).
 pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) {
     let text = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -401,7 +427,7 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
             (200, json!({ "folder": dir.display().to_string(), "entries": entries, "more": total.saturating_sub(500) }))
         }
         "/search" => {
-            let words: Vec<String> = text("query").to_lowercase().split_whitespace().map(|w| w.to_string()).collect();
+            let words = words_that_count(&text("query"));
             if words.is_empty() {
                 return fail(400, "Give some words to look for.".into());
             }
@@ -414,8 +440,10 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                 },
             };
             let mut hits: Vec<Value> = Vec::new();
-            // Files with only some of the words in their name: better than
-            // nothing when no file has them all ("Q3 sales region" for Q3.csv).
+            // Files with only some of the words, in their name or inside: better
+            // than nothing when no file has them all ("Q3 sales region" for
+            // Q3.csv, "what did I write about tomatoes in spring" for a note
+            // that says tomatoes).
             let mut near: Vec<(usize, Value)> = Vec::new();
             let mut budget = 60_000usize;
             let mut reading = ReadBudget::new(SEARCH_READ_BYTES, SEARCH_TIME);
@@ -426,39 +454,38 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                         return false;
                     }
                     let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-                    let mut hit = words.iter().all(|w| name.contains(w));
+                    let has = |t: &str| words.iter().filter(|w| t.contains(w.as_str())).count();
+                    let mut hit = has(&name) == words.len();
                     let mut line = String::new();
+                    let mut some = words.iter().filter(|w| w.chars().count() > 1 && name.contains(w.as_str())).count();
                     if !hit && inside {
                         if let Ok(m) = fs::metadata(p) {
                             if m.len() <= 1_000_000 && reading.take(m.len()) {
                                 if let Ok(bytes) = fs::read(p) {
                                     if looks_like_text(&bytes) {
                                         let t = String::from_utf8_lossy(&bytes);
-                                        // A line with all of the words, else a file that has them all.
-                                        let found = t.lines().find(|l| {
-                                            let low = l.to_lowercase();
-                                            words.iter().all(|w| low.contains(w))
-                                        });
-                                        let low = if found.is_none() { t.to_lowercase() } else { String::new() };
-                                        if let Some(l) = found.or_else(|| words.iter().all(|w| low.contains(w)).then(|| t.lines().find(|l| l.to_lowercase().contains(&words[0])).unwrap_or(""))) {
-                                            hit = true;
-                                            line = l.trim().chars().take(200).collect();
+                                        let inside = has(&t.to_lowercase());
+                                        if inside > 0 {
+                                            hit = inside == words.len();
+                                            some = some.max(inside);
+                                            // The line with the most of them.
+                                            let best = t.lines().map(|l| (has(&l.to_lowercase()), l)).fold((0, ""), |a, b| if b.0 > a.0 { b } else { a });
+                                            line = best.1.trim().chars().take(200).collect();
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                    if hit {
+                    if hit || (some > 0 && hits.is_empty() && near.len() < 500) {
                         let mut e = entry(p).unwrap_or(json!({}));
                         if !line.is_empty() {
                             e["line"] = json!(line);
                         }
-                        hits.push(e);
-                    } else if hits.is_empty() {
-                        let some = words.iter().filter(|w| w.chars().count() > 1 && name.contains(w.as_str())).count();
-                        if some > 0 && near.len() < 500 {
-                            near.push((some, entry(p).unwrap_or(json!({}))));
+                        if hit {
+                            hits.push(e);
+                        } else {
+                            near.push((some, e));
                         }
                     }
                     hits.len() < 50
@@ -471,7 +498,7 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
             if hits.is_empty() && !near.is_empty() {
                 near.sort_by(|a, b| b.0.cmp(&a.0));
                 let near: Vec<Value> = near.into_iter().take(10).map(|n| n.1).collect();
-                return (200, json!({ "matches": near, "note": "No file has all of those words. These have some of them in their name.", "stopped_early": stopped_early }));
+                return (200, json!({ "matches": near, "note": "No file has all of those words. These have some of them, the best first.", "stopped_early": stopped_early }));
             }
             (200, json!({ "matches": hits, "stopped_early": stopped_early }))
         }
@@ -1331,5 +1358,26 @@ mod tests {
         assert!(env.contains(r#"DEFAULT_MODEL_METADATA='{"capabilities":{"builtin_tools":false}}'"#), "{env}");
         assert_eq!(vram_words(8_000), "This computer's graphics memory is enough for mid-size models.");
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_whole_question_finds_the_note_about_it() {
+        assert_eq!(words_that_count("What did I write about tomatoes?"), ["tomato"]);
+        assert_eq!(words_that_count("what is this"), ["what", "is", "this"]);
+        assert_eq!(words_that_count("electric bills 2025"), ["electric", "bill", "2025"]);
+        let h = std::env::temp_dir().join(format!("discovery-question-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(h.join("Notes")).unwrap();
+        fs::write(h.join("Notes/Garden.md"), "# Garden\nTomatoes got blight in July\n").unwrap();
+        fs::write(h.join("Notes/Car.md"), "Oil change in July\n").unwrap();
+        let s = Settings { files: true, folders: vec![h.join("Notes").display().to_string()], ..Default::default() };
+        let g = Guard::new(&s, &h);
+        let ask = |q: &str| handle(&g, &h, "/search", &json!({ "query": q, "inside_files": true })).1;
+        let v = ask("What did I write about tomatoes?");
+        assert_eq!((v["matches"].as_array().unwrap().len(), v["matches"][0]["line"].as_str()), (1, Some("Tomatoes got blight in July")), "{v}");
+        // Not every word is there: the best file comes first, and it says so.
+        let v = ask("which tomatoes did badly in July");
+        assert!(v["note"].is_string() && v["matches"][0]["path"].as_str().unwrap().ends_with("Garden.md"), "{v}");
+        let _ = fs::remove_dir_all(&h);
     }
 }
