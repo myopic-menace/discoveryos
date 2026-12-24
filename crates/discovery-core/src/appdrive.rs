@@ -37,7 +37,7 @@ const REMOTE: &str = "flathub";
 const REPO: &str = ".ostree/repo";
 /// The apps' names, beside the repository (which only knows their IDs).
 const NAMES: &str = ".ostree/discovery-names.json";
-const MOUNT_AT: &str = "/run/discovery/app-drive";
+pub(crate) const MOUNT_AT: &str = "/run/discovery/app-drive";
 /// Left free on the drive, and the least ostree is told to leave.
 const SPARE: u64 = 64 << 20;
 /// The largest file FAT32 can hold.
@@ -508,6 +508,20 @@ pub struct Mounted {
     ours: bool,
     /// Its lock was opened in Files, which closes it again.
     unlocked: bool,
+    /// Files has it open too, and closes it again.
+    elsewhere: bool,
+}
+
+/// How a drive is mounted here. No link on it is ever followed: its folders
+/// belong to the person, so any of their programs could put a link in a
+/// folder's place while the system writes to and deletes in it.
+const HELD: &str = "nosuid,nodev,noexec,nosymfollow";
+
+/// A second way into a drive (or folder) that is open already, held as above.
+fn hold_open(at: &Path, own: &Path, why: For) -> Result<()> {
+    fs::create_dir_all(own)?;
+    let ro = if why == For::Look { "ro," } else { "" };
+    util::run_ok(&["mount", "-o", &format!("bind,{ro}{HELD}"), util::path_str(at), util::path_str(own)]).map(|_| ())
 }
 
 impl Mounted {
@@ -516,14 +530,18 @@ impl Mounted {
             crate::bail!("{e}");
         }
         let own = Path::new(MOUNT_AT).join(d.uuid.replace(['/', '.'], ""));
-        let mut m = Mounted { dir: own.clone(), uuid: d.uuid.clone(), fstype: d.fstype.clone(), name: d.name(), ours: false, unlocked: d.locked };
+        let mut m = Mounted { dir: own.clone(), uuid: d.uuid.clone(), fstype: d.fstype.clone(), name: d.name(), ours: false, unlocked: d.locked, elsewhere: false };
         if let Some(at) = &d.mountpoint {
             if at.starts_with("/run/discovery/backup") {
                 crate::bail!("a backup is being made on {} right now. Try again when it is done", d.name());
             }
-            // Left open here by one that was stopped halfway: closed after this.
-            m.ours = Path::new(at) == own;
-            m.dir = PathBuf::from(at);
+            // Unless it was left open here by one that was stopped halfway:
+            // that is used as it is, and closed after this.
+            if Path::new(at) != own {
+                hold_open(Path::new(at), &own, why).ctx(format!("{} could not be opened", d.name()))?;
+                m.elsewhere = true;
+            }
+            m.ours = true;
             return Ok(m);
         }
         fs::create_dir_all(&own)?;
@@ -534,7 +552,7 @@ impl Mounted {
             _ => "",
         };
         let dev = format!("UUID={}", d.uuid);
-        let mount = |how: &str| util::run_ok(&["mount", "-o", &format!("{how},nosuid,nodev,noexec"), &dev, util::path_str(&own)]);
+        let mount = |how: &str| util::run_ok(&["mount", "-o", &format!("{how},{HELD}"), &dev, util::path_str(&own)]);
         match why {
             For::Look => mount(&format!("ro{still}")),
             For::Work => mount("rw"),
@@ -547,8 +565,14 @@ impl Mounted {
     /// A folder, as if it were a drive ('discovery app-drive --at FOLDER').
     pub fn folder(dir: &Path) -> Result<Mounted> {
         let dir = fs::canonicalize(dir).ctx(format!("'{}' could not be opened", dir.display()))?;
+        // Held like a drive, outside of tests.
+        let own = Path::new(MOUNT_AT).join(format!("folder-{}", std::process::id()));
+        let held = util::is_root() && !crate::layout::scratch_mode();
+        if held {
+            hold_open(&dir, &own, For::Work).ctx(format!("'{}' could not be opened", dir.display()))?;
+        }
         let fstype = util::run(&["stat", "-f", "-c", "%T", util::path_str(&dir)]).map(|o| o.out.trim().to_string()).unwrap_or_default();
-        Ok(Mounted { uuid: String::new(), fstype: if fstype == "msdos" { "vfat".into() } else { fstype }, name: dir.display().to_string(), dir, ours: false, unlocked: false })
+        Ok(Mounted { uuid: String::new(), fstype: if fstype == "msdos" { "vfat".into() } else { fstype }, name: dir.display().to_string(), dir: if held { own } else { dir }, ours: held, unlocked: false, elsewhere: held })
     }
 
     fn gone(&self) -> bool {
@@ -571,7 +595,7 @@ impl Mounted {
         if !backup::flushed(&self.dir) {
             crate::bail!("{UNPLUGGED}");
         }
-        Ok(self.close() && !self.unlocked)
+        Ok(self.close() && !self.unlocked && !self.elsewhere)
     }
 
     fn close(&mut self) -> bool {
@@ -1554,6 +1578,30 @@ mod tests {
 
     fn r(t: &str) -> Ref {
         Ref::parse(t).unwrap()
+    }
+
+    #[test]
+    fn a_link_put_on_an_open_drive_leads_nowhere() {
+        if !util::is_root() {
+            return;
+        }
+        let t = std::env::temp_dir().join(format!("discovery-held-{}", std::process::id()));
+        let (drive, own, theirs) = (t.join("drive"), t.join("own"), t.join("theirs"));
+        fs::create_dir_all(drive.join(".ostree/repo/tmp")).unwrap();
+        fs::create_dir_all(&theirs).unwrap();
+        fs::write(theirs.join("keep"), "x").unwrap();
+        // Where nothing may be mounted (some build machines) there is nothing to try.
+        if hold_open(&drive, &own, For::Work).is_ok() {
+            fs::write(own.join(".ostree/repo/config"), "x").unwrap();
+            // Swapped after the drive was opened and looked over.
+            fs::remove_dir(drive.join(".ostree/repo/tmp")).unwrap();
+            std::os::unix::fs::symlink(&theirs, drive.join(".ostree/repo/tmp")).unwrap();
+            let (in_drive, held) = (drive.join(".ostree/repo/tmp/keep").exists(), fs::read_dir(own.join(".ostree/repo/tmp")).is_err());
+            let blocked = fs::remove_file(own.join(".ostree/repo/tmp/keep")).is_err();
+            assert!(util::run(&["umount", util::path_str(&own)]).unwrap().code == 0);
+            assert!(in_drive && held && blocked && theirs.join("keep").exists());
+        }
+        let _ = fs::remove_dir_all(&t);
     }
 
     #[test]

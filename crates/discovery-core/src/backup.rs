@@ -1235,8 +1235,9 @@ fn run_open(l: &Layout, cfg: &Config, d: &Drive, now: i64, interactive: bool) ->
     let (mount, ours) = match &d.mountpoint {
         // Where only a backup mounts it: left there by one that was stopped
         // halfway, and unmounted again after this one.
-        Some(m) => (PathBuf::from(m), our_mount(d)),
-        None => {
+        // Not where the app drive holds it: that is let go of when it is done.
+        Some(m) if !m.starts_with(crate::appdrive::MOUNT_AT) => (PathBuf::from(m), our_mount(d)),
+        _ => {
             fs::create_dir_all(MOUNT_AT)?;
             let dev = format!("UUID={}", d.uuid);
             let mut argv = vec!["mount", "-o", "rw,nosuid,nodev"];
