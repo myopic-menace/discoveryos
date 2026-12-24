@@ -183,15 +183,3 @@ pub fn run(id: &str) -> u8 {
     }
     CODE.load(Ordering::SeqCst)
 }
-
-#[cfg(test)]
-#[test]
-fn looks_right() {
-    let wants = Wants { net: true, all_devices: true, mic: true, files: vec!["home".into()], pipewire: false };
-    let mut a = Ask { id: "org.example.App".into(), name: "A Weather App With a Long Name".into(), rows: wants.kinds().into_iter().map(|k| (k, Some(k == Kind::Net))).collect(), wants, error: None };
-    let look = |a: &Ask| [(480.0, 700.0), (340.0, 320.0), (340.0, 2000.0)].iter().flat_map(|(w, h)| crate::looks::faults("App permissions", Size::new(*w, *h), view(a))).collect::<Vec<_>>();
-    let mut out = look(&a);
-    a.error = Some("The permissions could not be saved: the drive is full.".into());
-    out.extend(look(&a));
-    crate::looks::none(out);
-}

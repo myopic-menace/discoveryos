@@ -177,21 +177,13 @@ fn dashed_circle(f: &mut Frame, c: Point, r: f32, dash: f32, gap: f32, turn: f32
 }
 
 /// Fit the 800 x 360 stage into the canvas: the night scene fills it
-/// ("slice", see `over`); the outline drawings fit whole inside it ("meet"), a little
+/// ("slice"); the outline drawings fit whole inside it ("meet"), a little
 /// inset, so a big window never cuts them.
 fn stage(f: &mut Frame, bounds: Size, fill: bool) -> f32 {
     let s = if fill { (bounds.width / 800.0).max(bounds.height / 360.0) } else { (bounds.width / 800.0).min(bounds.height / 360.0) * 0.94 };
-    f.translate(Vector::new((bounds.width - 800.0 * s) / 2.0, if fill { 0.0 } else { (bounds.height - 360.0 * s) / 2.0 }));
+    f.translate(Vector::new((bounds.width - 800.0 * s) / 2.0, (bounds.height - 360.0 * s) / 2.0));
     f.scale(s);
     s
-}
-
-/// What a wide, low window can't show of the night scene's height. The sky
-/// keeps its top and the hills their bottom, so the planet and the telescope
-/// are both whole; what goes is empty sky between them (5.149).
-fn over(bounds: Size) -> f32 {
-    let s = (bounds.width / 800.0).max(bounds.height / 360.0);
-    (360.0 - bounds.height / s).max(0.0)
 }
 
 // ------------------------------------------------------------------ icons
@@ -536,7 +528,7 @@ impl<M> canvas::Program<M> for TourArt {
         f.with_save(|f| {
             stage(f, bounds.size(), self.screen == 0);
             match self.screen {
-                0 => night(f, t, self.layer, over(bounds.size())),
+                0 => night(f, t, self.layer),
                 1 => panel(f, t),
                 2 => tiling(f, t),
                 3 => store(f, t),
@@ -555,20 +547,16 @@ fn screen_outline(f: &mut Frame) {
 
 /// Screen 1: the night scene, like the aurora wallpaper. A rocket rises from
 /// behind the hills on a soft trail, watched by a telescope.
-fn night(f: &mut Frame, t: f32, layer: u8, over: f32) {
+fn night(f: &mut Frame, t: f32, layer: u8) {
     use iced::widget::canvas::Image;
     match layer {
         1 => return f.draw_image(Rectangle::new(Point::ORIGIN, Size::new(800.0, 360.0)), Image::new(NIGHT_BACK.clone())),
-        3 => return f.draw_image(Rectangle::new(Point::new(0.0, -over), Size::new(800.0, 360.0)), Image::new(NIGHT_FRONT.clone())),
-        4 => {
-            f.translate(Vector::new(0.0, -over));
-            return telescope(f, t);
-        }
+        3 => return f.draw_image(Rectangle::new(Point::ORIGIN, Size::new(800.0, 360.0)), Image::new(NIGHT_FRONT.clone())),
+        4 => return telescope(f, t),
         _ => {}
     }
     static STARS: LazyLock<Vec<(f32, f32, f32, f32, f32)>> = LazyLock::new(|| stars(110, 7));
     draw_stars(f, t, &STARS, &[(656.0, 100.0, 38.0), (150.0, 78.0, 17.0)]);
-    f.translate(Vector::new(0.0, -over));
 
     let p = phase(t, 9.0);
     // A shooting star now and then.

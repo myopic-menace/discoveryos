@@ -34,7 +34,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const FOLDER: &str = "Discovery backup";
-pub(crate) const MOUNT_AT: &str = "/run/discovery/backup-drive";
+const MOUNT_AT: &str = "/run/discovery/backup-drive";
 /// The name a drive lock is opened under for a backup. The desktop is told
 /// to leave it alone (93-discovery-backup.rules), so it never shows up in
 /// Files or holds the drive open.
@@ -587,7 +587,7 @@ fn tell_progress(from: impl std::io::Read, mut say: impl FnMut(String)) {
     }
 }
 
-pub(crate) fn progress_words(line: &str) -> Option<String> {
+fn progress_words(line: &str) -> Option<String> {
     let mut w = line.split_whitespace();
     let bytes: u64 = w.next()?.replace([',', '.'], "").parse().ok()?;
     w.next()?.strip_suffix('%')?.parse::<u32>().ok()?;
@@ -1164,12 +1164,12 @@ pub fn copying_from(l: &Layout) -> Option<PathBuf> {
 }
 
 /// Unlocked by a backup itself (nothing else uses this name).
-pub(crate) fn our_lock(d: &Drive) -> bool {
+fn our_lock(d: &Drive) -> bool {
     d.path == format!("/dev/mapper/{MAPPER}")
 }
 
 /// Mounted by a backup itself (nothing else mounts there).
-pub(crate) fn our_mount(d: &Drive) -> bool {
+fn our_mount(d: &Drive) -> bool {
     d.mountpoint.as_deref() == Some(MOUNT_AT)
 }
 
@@ -1307,9 +1307,7 @@ fn plug_mark_in(by_uuid: &Path, sys_block: &Path, uuid: &str) -> String {
 
 /// "today", "yesterday", "5 days ago".
 pub fn ago(then: i64, now: i64) -> String {
-    // By the calendar: last night is yesterday, not "today" (5.149).
-    let day = crate::localai_today::local_days;
-    match (day(now) - day(then)).max(0) {
+    match (now - then).max(0) / 86_400 {
         0 if now - then < 3600 => "just now".to_string(),
         0 => "today".to_string(),
         1 => "yesterday".to_string(),
@@ -1682,9 +1680,6 @@ mod tests {
         assert!(!due(&an_hour_ahead, now) && due(&an_hour_ahead, now + 3600 + EVERY));
         let failed_ahead = Config { uuid: "x".into(), last_ok: now - 2 * 86_400, last_try: now + 400 * 86_400, ..Default::default() };
         assert!(due(&failed_ahead, now));
-        // Noon here, whatever the clock where this runs.
-        let now = crate::localai_today::start_of_today() + 12 * 3600;
-        assert_eq!(ago(now - 13 * 3600, now), "yesterday");
         assert_eq!(ago(now - 100, now), "just now");
         assert_eq!(ago(now - 5 * 3600, now), "today");
         assert_eq!(ago(now - 30 * 3600, now), "yesterday");

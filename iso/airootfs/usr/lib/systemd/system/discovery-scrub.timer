@@ -4,7 +4,7 @@ Description=DiscoveryOS: see daily whether the monthly drive check is due
 [Timer]
 OnCalendar=daily
 Persistent=true
-RandomizedDelaySec=40min
+RandomizedDelaySec=2h
 
 [Install]
 WantedBy=timers.target

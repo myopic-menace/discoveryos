@@ -559,47 +559,15 @@ pub struct Timer {
     pub started: i64,
     #[serde(default)]
     pub banked: i64,
-    /// Set for a time of day ("tomorrow at 9") and not for a number of
-    /// minutes: one that comes while the computer is off is told later.
-    #[serde(default)]
-    pub reminder: bool,
-}
-
-/// A reminder that came while the computer was off is told for this long.
-const TOLD_LATE: i64 = 7 * 86_400;
-
-/// How long a timer has left, or when a reminder comes.
-pub fn when_words(t: &Timer, now: i64) -> String {
-    if !t.reminder {
-        return mmss(t.ends - now);
-    }
-    let day = |at: i64| util::fmt_time(at, "%Y-%m-%d", true);
-    let time = util::fmt_time(t.ends, "%-I:%M %p", true);
-    if day(t.ends) == day(now) {
-        format!("today at {time}")
-    } else if day(t.ends) == day(now + 86_400) {
-        format!("tomorrow at {time}")
-    } else {
-        format!("{} at {time}", util::fmt_time(t.ends, "%A %-d %B", true))
-    }
 }
 
 fn timers_file(home: &Path) -> PathBuf {
     localai::data_dir(home).join("timers.json")
 }
 
-fn kept_timers(home: &Path) -> Vec<Timer> {
-    fs::read(timers_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-}
-
-/// Left by a reminder when it rings, so it isn't told again at the next sign-in.
-fn rang_file(home: &Path, id: &str) -> PathBuf {
-    localai::data_dir(home).join("rang").join(id)
-}
-
 pub fn timers(home: &Path) -> Vec<Timer> {
     let now = util::now_unix();
-    let mut all = kept_timers(home);
+    let mut all: Vec<Timer> = fs::read(timers_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     all.retain(|t| t.id == "stopwatch" || t.ends > now.saturating_sub(60));
     all
 }
@@ -621,9 +589,7 @@ fn clock_is_idle_after_timers_expire_or_stopwatch_pauses() {
 
 fn save_timers(home: &Path, t: &[Timer]) -> util::Result<()> {
     let now = util::now_unix();
-    let mut keep: Vec<Timer> = t.iter().filter(|x| x.id == "stopwatch" || x.ends > now - 60).cloned().collect();
-    // Reminders that came while the computer was off wait to be told.
-    keep.extend(kept_timers(home).into_iter().filter(|x| x.reminder && x.ends <= now - 60 && x.ends > now - TOLD_LATE && !rang_file(home, &x.id).exists() && !t.iter().any(|y| y.id == x.id)));
+    let keep: Vec<&Timer> = t.iter().filter(|x| x.id == "stopwatch" || x.ends > now - 60).collect();
     fs::create_dir_all(localai::data_dir(home))?;
     util::write_atomic(&timers_file(home), serde_json::to_string(&keep)?.as_bytes(), 0o600)
 }
@@ -641,20 +607,11 @@ pub fn mmss(secs: i64) -> String {
 /// Have the desktop ring this timer at its time by the clock, to the second
 /// (5.135: it could ring up to a minute late before, and a timer running
 /// while the computer slept lost that time).
-fn ring_at(home: &Path, t: &Timer) -> util::Result<bool> {
+fn ring_at(t: &Timer) -> util::Result<bool> {
     // notify-send, then a sound if the desktop has one.
-    let script = "notify-send -a 'Local AI' -u critical -i org.discoveryos.LocalAI -- \"$2\" \"$1\" && [ -n \"$3\" ] && mkdir -p \"${3%/*}\" && : > \"$3\"; for s in /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga /usr/share/sounds/freedesktop/stereo/complete.oga; do [ -f \"$s\" ] && exec pw-play \"$s\"; done";
-    let rang = if t.reminder { rang_file(home, &t.id).display().to_string() } else { String::new() };
-    let late = t.ends <= util::now_unix();
-    let title = match (t.reminder, late) {
-        (false, _) => "Time is up".to_string(),
-        (true, false) => "Reminder".to_string(),
-        (true, true) => format!("Reminder from {}, while the computer was off", util::fmt_time(t.ends, "%A at %-I:%M %p", true)),
-    };
-    // A moment after signing in, so the desktop is there to show it.
-    let at = if late { util::now_unix() + 15 } else { t.ends };
+    let script = "notify-send -a 'Local AI' -u critical -i org.discoveryos.LocalAI -- 'Time is up' \"$1\"; for s in /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga /usr/share/sounds/freedesktop/stereo/complete.oga; do [ -f \"$s\" ] && exec pw-play \"$s\"; done";
     let status = Command::new("systemd-run")
-        .args(["--user", "--quiet", "--collect", &format!("--unit=discovery-ai-{}", t.id), &format!("--on-calendar=@{at}"), "--timer-property=AccuracySec=200ms", "--description=Local AI timer", "/bin/sh", "-c", script, "timer", &t.label, &title, &rang])
+        .args(["--user", "--quiet", "--collect", &format!("--unit=discovery-ai-{}", t.id), &format!("--on-calendar=@{}", t.ends), "--timer-property=AccuracySec=200ms", "--description=Local AI timer", "/bin/sh", "-c", script, "timer", &t.label])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()?;
@@ -665,37 +622,21 @@ fn ring_at(home: &Path, t: &Timer) -> util::Result<bool> {
 /// out) are only a note in a file afterwards: set them again (5.135).
 pub fn wake_timers(home: &Path) {
     let now = util::now_unix();
-    for t in kept_timers(home).iter().filter(|t| t.id != "stopwatch" && (t.ends > now + 1 || missed(home, t, now))) {
+    for t in timers(home).iter().filter(|t| t.id != "stopwatch" && t.ends > now + 1) {
         let set = util::run(&["timeout", "5", "systemctl", "--user", "is-active", &format!("discovery-ai-{}.timer", t.id)]).map(|o| o.code == 0).unwrap_or(true);
         if !set {
-            let _ = ring_at(home, t);
+            let _ = ring_at(t);
         }
     }
 }
 
-/// A reminder nobody has seen yet, though its time has come.
-fn missed(home: &Path, t: &Timer, now: i64) -> bool {
-    t.reminder && t.ends <= now && t.ends > now - TOLD_LATE && !rang_file(home, &t.id).exists()
-}
-
 pub fn set_timer(home: &Path, secs: i64, label: &str) -> util::Result<Timer> {
-    set(home, util::now_unix() + secs, label, false)
-}
-
-/// "Remind me tomorrow at 9": rings at that time by the clock, or at the
-/// next sign-in if the computer was off then.
-pub fn set_reminder(home: &Path, at: i64, label: &str) -> util::Result<Timer> {
-    set(home, at, label, true)
-}
-
-fn set(home: &Path, ends: i64, label: &str, reminder: bool) -> util::Result<Timer> {
     let id = localai::new_id("t");
-    let secs = ends - util::now_unix();
-    let label = if label.trim().is_empty() { if reminder { "Reminder".to_string() } else { format!("{} timer", mmss(secs)) } } else { label.trim().to_string() };
-    let t = Timer { id: id.clone(), label: label.clone(), ends, reminder, ..Default::default() };
+    let label = if label.trim().is_empty() { format!("{} timer", mmss(secs)) } else { label.trim().to_string() };
+    let t = Timer { id: id.clone(), label: label.clone(), ends: util::now_unix() + secs, ..Default::default() };
     let mut all = timers(home);
     all.push(t.clone());
-    if !cfg!(test) && !ring_at(home, &t)? {
+    if !cfg!(test) && !ring_at(&t)? {
         crate::bail!("The timer couldn't be started. Try again after signing in to the desktop.");
     }
     if let Err(e) = save_timers(home, &all) {
@@ -801,26 +742,6 @@ mod tests {
         assert!(brief(&h, &p).done.is_empty());
         cancel_job(&h, &j.id);
         assert!(jobs(&h).is_empty());
-    }
-
-    #[test]
-    fn a_reminder_missed_while_off_is_told_once() {
-        let h = home("reminders");
-        let now = util::now_unix();
-        let t = set_reminder(&h, now + 3600, "Call the dentist").unwrap();
-        assert!(timers(&h)[0].reminder && !missed(&h, &t, now) && missed(&h, &t, now + 7200));
-        assert!(when_words(&t, now).contains(" at ") && when_words(&t, now).ends_with('M'));
-        // Off at its time: it is kept, though no longer shown as running.
-        let old = Timer { id: "told".into(), ends: now - 7200, reminder: true, ..Default::default() };
-        fs::write(timers_file(&h), serde_json::to_string(&[&old, &t]).unwrap()).unwrap();
-        set_timer(&h, 60, "Tea").unwrap();
-        assert_eq!((timers(&h).len(), kept_timers(&h).len()), (2, 3));
-        // Told: gone at the next change.
-        fs::create_dir_all(rang_file(&h, "x").parent().unwrap()).unwrap();
-        fs::write(rang_file(&h, "told"), "").unwrap();
-        cancel_timer(&h, &t.id);
-        assert_eq!(kept_timers(&h).len(), 1);
-        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]

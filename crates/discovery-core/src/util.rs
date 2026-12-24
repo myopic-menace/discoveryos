@@ -364,70 +364,9 @@ pub fn now_unix_ms() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
 }
 
-/// "Thursday 24 December" the way it is said in the United States:
-/// "Thursday, December 24".
-fn month_first(format: &str) -> String {
-    let mut f = format.to_string();
-    for m in ["%B", "%b"] {
-        f = f.replace(&format!("%-d {m} %Y"), &format!("{m} %-d, %Y")).replace(&format!("%-d {m}"), &format!("{m} %-d"));
-        for d in ["%A", "%a"] {
-            f = f.replace(&format!("{d} {m}"), &format!("{d}, {m}"));
-        }
-    }
-    f
-}
-
-/// The words that say which language and country the person uses.
-fn time_locale() -> &'static str {
-    static L: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    L.get_or_init(|| ["LC_ALL", "LC_TIME", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty()).unwrap_or_default())
-}
-
-/// Whether people in this language setting usually read a 12-hour clock.
-pub fn twelve_hour(locale: &str) -> bool {
-    ["en_US", "en_CA", "en_AU", "es_MX"].iter().any(|l| locale.starts_with(l))
-}
-
-/// The clock the person has in their top bar: 12-hour or not. Until they
-/// choose one it goes by their country; None when that isn't known either.
-fn clock_12(home: Option<&Path>, locale: &str) -> Option<bool> {
-    let chosen = home.and_then(|h| fs::read_to_string(h.join(".config/cosmic/com.system76.CosmicAppletTime/v1/military_time")).ok());
-    match chosen.as_deref().map(str::trim) {
-        Some("true") => Some(false),
-        Some("false") => Some(true),
-        _ if locale.contains('_') => Some(twelve_hour(locale)),
-        _ => None,
-    }
-}
-
-/// Every time of day shown the way the clock in the top bar shows it. Times
-/// for logs, files and mail (with seconds, or after 2026-12-24) stay as they are.
-fn clock_as_chosen(format: &str, twelve: Option<bool>) -> String {
-    match twelve {
-        Some(true) if !format.contains("%Y-%m-%d") && !format.contains("%S") => format.replace("%H:%M", "%-I:%M %p"),
-        Some(false) => format.replace("%-I:%M %p", "%H:%M"),
-        _ => format.to_string(),
-    }
-}
-
 /// strftime wrapper. `local` picks the computer's time zone, otherwise UTC.
 pub fn fmt_time(unix: i64, format: &str, local: bool) -> String {
-    // Looked at again now and then: it can be changed in Settings meanwhile.
-    static CLOCK: std::sync::Mutex<Option<(std::time::Instant, Option<bool>)>> = std::sync::Mutex::new(None);
-    let twelve = {
-        let mut c = CLOCK.lock().unwrap_or_else(|e| e.into_inner());
-        match *c {
-            Some((at, v)) if at.elapsed().as_secs() < 5 => v,
-            _ => {
-                let v = clock_12(std::env::var_os("HOME").map(PathBuf::from).as_deref(), time_locale());
-                *c = Some((std::time::Instant::now(), v));
-                v
-            }
-        }
-    };
-    let format = clock_as_chosen(format, twelve);
-    let format = &if time_locale().contains("_US") { month_first(&format) } else { format };
-    let Ok(cfmt) = CString::new(format.as_str()) else { return String::new() };
+    let Ok(cfmt) = CString::new(format) else { return String::new() };
     let t: libc::time_t = unix as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let mut buf = [0u8; 128];
@@ -812,23 +751,6 @@ pub fn runtime_dir() -> PathBuf {
     d
 }
 
-/// May this person use sudo (is in the wheel group)?
-pub fn is_admin() -> bool {
-    if is_root() {
-        return true;
-    }
-    let Some(wheel) = fs::read_to_string("/etc/group").ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("wheel:")?.split(':').nth(1)?.parse::<u32>().ok())) else { return true };
-    let mut g = [0 as libc::gid_t; 256];
-    // SAFETY: the list has room for the 256 it is said to have.
-    let n = unsafe { libc::getgroups(256, g.as_mut_ptr()) };
-    n < 0 || g[..n as usize].contains(&wheel) || unsafe { libc::getgid() } == wheel
-}
-
-/// "1 package change", "3 package changes".
-pub fn count(n: u64, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
 /// Whose files a folder holds, for root working in it (5.84): its owner, or
 /// None when root must not work there at all (a folder of root's that others
 /// may write to, such as a shared scratch folder).
@@ -906,11 +828,8 @@ pub fn human_size(bytes: u64) -> String {
     if b >= 1000.0 * GB {
         let tb = b / (1000.0 * GB);
         if (tb - tb.round()).abs() < 0.05 { format!("{:.0} TB", tb) } else { format!("{:.1} TB", tb) }
-    } else if b >= 9.95 * GB {
+    } else if b >= GB {
         format!("{:.0} GB", b / GB)
-    } else if b >= 0.9995 * GB {
-        // 1.4 GB, not "1 GB": free room and downloads are compared by eye (5.149).
-        format!("{:.1} GB", b / GB).replace(".0 GB", " GB")
     } else {
         format!("{:.0} MB", b / 1_000_000.0)
     }
@@ -1378,43 +1297,7 @@ pub(crate) mod tests {
         assert_eq!(human_size(1_000_204_886_016), "1 TB");
         assert_eq!(human_size(4_000_787_030_016), "4 TB");
         assert_eq!(human_size(500_107_862_016), "500 GB");
-        assert_eq!(human_size(1_449_000_000), "1.4 GB");
-        assert_eq!(human_size(8_010_000_000), "8 GB");
-        assert_eq!(human_size(999_800_000), "1 GB");
         assert_eq!(human_size(31_914_983_424), "32 GB");
         assert_eq!(human_size(2_000_398_934_016), "2 TB");
-    }
-
-    #[test]
-    fn dates_are_said_the_american_way_in_america() {
-        assert_eq!(month_first("%A %-d %B"), "%A, %B %-d");
-        assert_eq!(month_first("%A, %-d %B"), "%A, %B %-d");
-        assert_eq!(month_first("%a %-d %b, %H:%M"), "%a, %b %-d, %H:%M");
-        assert_eq!(month_first("%-d %b %Y, %H:%M"), "%b %-d, %Y, %H:%M");
-        assert_eq!(month_first("%Y-%m-%d"), "%Y-%m-%d");
-    }
-
-    #[test]
-    fn times_are_shown_like_the_clock_in_the_top_bar() {
-        for (format, twelve, other) in [
-            ("%a %-d %b, %H:%M", "%a %-d %b, %-I:%M %p", "%a %-d %b, %H:%M"),
-            ("Today %-I:%M %p", "Today %-I:%M %p", "Today %H:%M"),
-            // Logs, file names and mail headers never change.
-            ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M"),
-            ("%a, %d %b %Y %H:%M:%S %z", "%a, %d %b %Y %H:%M:%S %z", "%a, %d %b %Y %H:%M:%S %z"),
-        ] {
-            assert_eq!(clock_as_chosen(format, Some(true)), twelve);
-            assert_eq!(clock_as_chosen(format, Some(false)), other);
-            assert_eq!(clock_as_chosen(format, None), format);
-        }
-        let home = std::env::temp_dir().join(format!("discovery-clock-{}", std::process::id()));
-        let dir = home.join(".config/cosmic/com.system76.CosmicAppletTime/v1");
-        fs::create_dir_all(&dir).unwrap();
-        assert_eq!((clock_12(Some(&home), "en_US.UTF-8"), clock_12(Some(&home), "de_DE.UTF-8"), clock_12(Some(&home), "C")), (Some(true), Some(false), None));
-        fs::write(dir.join("military_time"), "true\n").unwrap();
-        assert_eq!(clock_12(Some(&home), "en_US.UTF-8"), Some(false));
-        fs::write(dir.join("military_time"), "false").unwrap();
-        assert_eq!(clock_12(Some(&home), "de_DE.UTF-8"), Some(true));
-        let _ = fs::remove_dir_all(&home);
     }
 }

@@ -8,13 +8,6 @@ echo "== unit tests"
 cargo test --workspace --locked --quiet > /tmp/discovery-unit.log 2>&1 || { grep -E "FAILED|panicked|error" /tmp/discovery-unit.log; exit 1; }
 grep -E "^test result" /tmp/discovery-unit.log
 cargo build --quiet
-echo "== pressing everything: thousands of random presses in Local AI, Ground Control and the installer"
-# With an empty home and no programs to start, so nothing pressed does anything
-# to this computer. PRESSING=20 goes on for longer.
-for w in in_local_ai in_ground_control in_the_installer; do
-    cargo test --quiet --locked -p discovery-installer -- --ignored "pressing_everything_$w" > "/tmp/discovery-pressing-$w.log" 2>&1 || { grep -vE '^$' "/tmp/discovery-pressing-$w.log" | head -40; exit 1; }
-done
-echo "  ok"
 echo "== the programs compile from what the ISO build copies"
 # build.sh compiles from a copy holding only Cargo.toml, Cargo.lock, crates,
 # vendor, data, assets and keys: nothing else may be compiled in.
@@ -71,8 +64,6 @@ if ! grep -q '\[\[ -f /usr/lib/discovery/initrd/unlock-pick \]\]' iso/airootfs/u
 fi
 command -v visudo >/dev/null || echo "  visudo not installed, sudo's own reading of its files skipped"
 echo "  ok"
-echo "== the owner's guide"
-python3 -I tools/tidy-guide.py --check data/guide.html | sed 's/^/  /'
 echo "== service lists agree"
 for u in $(grep '^enable ' iso/airootfs/usr/lib/systemd/system-preset/50-discovery.preset | awk '{print $2}'); do
     grep -qx "$u" iso/airootfs/usr/share/discovery/enable-units.txt || { echo "  $u is in the live preset but not the installed list"; exit 1; }

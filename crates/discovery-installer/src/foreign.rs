@@ -293,18 +293,3 @@ mod tests {
         assert_eq!(id("printer_driver_x64.exe"), "");
     }
 }
-
-#[cfg(test)]
-#[test]
-fn looks_right() {
-    let mut out = Vec::new();
-    for kind in [Kind::Windows, Kind::Mac, Kind::OtherLinux, Kind::AppImage] {
-        for (bottles, said) in [(true, None), (false, Some(("It could not be opened (Permission denied).".to_string(), false)))] {
-            let w = Win { file: PathBuf::from("/tmp/x"), name: "Some_Program-Setup-x86_64-v12.4.1-final.exe".into(), kind, app: None, same: false, have: false, bottles, busy: false, said };
-            for (x, y) in [(540.0, 380.0), (360.0, 300.0), (360.0, 2000.0)] {
-                out.extend(crate::looks::faults(&format!("Not from here {kind:?}"), Size::new(x, y), view(&w)));
-            }
-        }
-    }
-    crate::looks::none(out);
-}

@@ -14,7 +14,7 @@
 use crate::style;
 use iced::advanced::Renderer as _;
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::{operation, tree, Operation, Tree};
+use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{mouse, overlay, renderer, Clipboard, Shell, Widget};
 use iced::event::{self, Event};
 use iced::widget::canvas::{self, Frame};
@@ -30,16 +30,7 @@ fn epoch() -> Instant {
     *E.get_or_init(Instant::now)
 }
 
-/// No graphics driver (a virtual machine, a card Linux doesn't know): each
-/// picture is worked out by the processor, and a page sliding in took over a
-/// second to appear.
-fn no_graphics() -> bool {
-    std::env::var("ICED_BACKEND").is_ok_and(|v| v == "tiny-skia")
-        || !std::fs::read_dir("/dev/dri").is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("renderD")))
-}
-
-/// True when the computer asks for less motion, or is too slow at drawing for
-/// it: everything appears in place.
+/// True when the computer asks for less motion: everything appears in place.
 pub fn still() -> bool {
     static S: OnceLock<bool> = OnceLock::new();
     *S.get_or_init(|| {
@@ -47,9 +38,6 @@ pub fn still() -> bool {
             return discovery_core::flair::setting_is_off(Some(&v));
         }
         if discovery_core::flair::setting_is_off(std::fs::read_to_string(discovery_core::flair::SETTING_FILE).ok().as_deref()) {
-            return true;
-        }
-        if no_graphics() {
             return true;
         }
         // GNOME's "animations" setting (Settings › Accessibility), which
@@ -216,14 +204,10 @@ static SKY_JOB: std::sync::Mutex<SkyJob> = std::sync::Mutex::new(SkyJob { want: 
 /// maximised) the last one is shown stretched while a helper thread draws
 /// the new one, so resizing does not stutter.
 fn still_handle(w: u32, h: u32, sky: &'static style::Sky) -> (iced::widget::image::Handle, bool) {
-    still_from(&SKY_JOB, w, h, sky)
-}
-
-fn still_from(jobs: &'static std::sync::Mutex<SkyJob>, w: u32, h: u32, sky: &'static style::Sky) -> (iced::widget::image::Handle, bool) {
     let key = (w, h, sky.id);
     STILL_SKY.with(|s| {
         let mut s = s.borrow_mut();
-        let mut job = jobs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut job = SKY_JOB.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(done) = job.done.take() {
             s.retain(|(k, _)| k.2 != done.0 .2);
             s.push(done);
@@ -236,7 +220,7 @@ fn still_from(jobs: &'static std::sync::Mutex<SkyJob>, w: u32, h: u32, sky: &'st
                 job.want = Some((key, sky));
                 if !job.busy {
                     job.busy = true;
-                    std::thread::spawn(move || sky_worker(jobs));
+                    std::thread::spawn(sky_worker);
                 }
             }
             return (hd.clone(), false);
@@ -249,10 +233,10 @@ fn still_from(jobs: &'static std::sync::Mutex<SkyJob>, w: u32, h: u32, sky: &'st
 }
 
 /// Draws the backdrops asked for, newest only, until none is waiting.
-fn sky_worker(jobs: &'static std::sync::Mutex<SkyJob>) {
+fn sky_worker() {
     loop {
         let next = {
-            let mut job = jobs.lock().unwrap_or_else(|e| e.into_inner());
+            let mut job = SKY_JOB.lock().unwrap_or_else(|e| e.into_inner());
             match job.want.take() {
                 Some(n) => n,
                 None => {
@@ -263,7 +247,7 @@ fn sky_worker(jobs: &'static std::sync::Mutex<SkyJob>) {
         };
         let ((w, h, id), sky) = next;
         let hd = iced::widget::image::Handle::from_rgba(w, h, still_sky(w, h, sky));
-        let mut job = jobs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut job = SKY_JOB.lock().unwrap_or_else(|e| e.into_inner());
         job.done = Some(((w, h, id), hd));
     }
 }
@@ -514,110 +498,6 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Glow<'_, M> {
             let hot = cursor.is_over(b);
             shadow_only(r, b, style::R_PILL.min(b.height / 2.0), Shadow { color: style::alpha(style::a2(), if hot { 0.45 } else { 0.32 }), offset: Vector::new(0.0, 10.0), blur_radius: 26.0 });
         }
-        self.content.as_widget().draw(&tree.children[0], r, theme, style, layout.children().next().unwrap(), cursor, vp);
-    }
-    fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'_>, r: &iced::Renderer, t: Vector) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
-        self.content.as_widget_mut().overlay(&mut tree.children[0], layout.children().next().unwrap(), r, t)
-    }
-}
-
-/// Gives a text box the keyboard without a click (iced 0.13's many-line box
-/// has no way to ask for it). `want` is a number that goes up each time the box
-/// should get it; None while something else is in front, which also takes it
-/// back, so words typed there don't land in a box nobody sees.
-pub struct Within<'a, M> {
-    content: Element<'a, M>,
-}
-
-/// Keeps a picture inside its own place: a drawing's pictures are otherwise
-/// painted past its edges when they are larger than it. For drawings only,
-/// nothing in it can be pressed.
-pub fn within<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
-    Element::new(Within { content: content.into() })
-}
-
-impl<M> Widget<M, iced::Theme, iced::Renderer> for Within<'_, M> {
-    fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
-    }
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.content)]
-    }
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
-    }
-    fn layout(&self, tree: &mut Tree, r: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
-        self.content.as_widget().layout(&mut tree.children[0], r, limits)
-    }
-    fn draw(&self, tree: &Tree, r: &mut iced::Renderer, theme: &iced::Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle) {
-        use iced::advanced::Renderer as _;
-        if let Some(b) = layout.bounds().intersection(vp) {
-            r.with_layer(b, |r| self.content.as_widget().draw(&tree.children[0], r, theme, style, layout, cursor, &b));
-        }
-    }
-}
-
-pub struct Keyboard<'a, M> {
-    content: Element<'a, M>,
-    want: Option<u64>,
-}
-
-pub fn keyboard<'a, M: 'a>(content: impl Into<Element<'a, M>>, want: Option<u64>) -> Element<'a, M> {
-    Element::new(Keyboard { content: content.into(), want })
-}
-
-#[derive(Default)]
-struct KeyboardState(Option<u64>);
-
-impl<M> Widget<M, iced::Theme, iced::Renderer> for Keyboard<'_, M> {
-    fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<KeyboardState>()
-    }
-    fn state(&self) -> tree::State {
-        tree::State::new(KeyboardState::default())
-    }
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.content)]
-    }
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
-    }
-    fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
-    }
-    fn size_hint(&self) -> Size<Length> {
-        self.content.as_widget().size_hint()
-    }
-    fn layout(&self, tree: &mut Tree, r: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
-        let node = self.content.as_widget().layout(&mut tree.children[0], r, limits);
-        let size = node.size();
-        layout::Node::with_children(size, vec![node])
-    }
-    fn operate(&self, tree: &mut Tree, layout: Layout<'_>, r: &iced::Renderer, op: &mut dyn Operation) {
-        self.content.as_widget().operate(&mut tree.children[0], layout.children().next().unwrap(), r, op);
-    }
-    fn on_event(&mut self, tree: &mut Tree, event: Event, layout: Layout<'_>, cursor: mouse::Cursor, r: &iced::Renderer, cb: &mut dyn Clipboard, shell: &mut Shell<'_, M>, vp: &Rectangle) -> event::Status {
-        let inner = layout.children().next().unwrap();
-        let had = std::mem::replace(&mut tree.state.downcast_mut::<KeyboardState>().0, self.want);
-        if had != self.want {
-            // A press on the box (or beside it) that only the box hears of: the
-            // place in the text stays, so what it would tell the app is dropped.
-            let at = match self.want {
-                Some(_) => mouse::Cursor::Available(inner.bounds().center()),
-                None => mouse::Cursor::Unavailable,
-            };
-            let mut unheard = Vec::new();
-            for press in [mouse::Event::ButtonPressed(mouse::Button::Left), mouse::Event::ButtonReleased(mouse::Button::Left)] {
-                self.content.as_widget_mut().on_event(&mut tree.children[0], Event::Mouse(press), inner, at, r, cb, &mut Shell::new(&mut unheard), vp);
-            }
-            shell.request_redraw(window::RedrawRequest::NextFrame);
-        }
-        self.content.as_widget_mut().on_event(&mut tree.children[0], event, inner, cursor, r, cb, shell, vp)
-    }
-    fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle, r: &iced::Renderer) -> mouse::Interaction {
-        self.content.as_widget().mouse_interaction(&tree.children[0], layout.children().next().unwrap(), cursor, vp, r)
-    }
-    fn draw(&self, tree: &Tree, r: &mut iced::Renderer, theme: &iced::Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle) {
         self.content.as_widget().draw(&tree.children[0], r, theme, style, layout.children().next().unwrap(), cursor, vp);
     }
     fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'_>, r: &iced::Renderer, t: Vector) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
@@ -979,171 +859,6 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Rise<'_, M> {
     }
 }
 
-/// What a sheet or menu over the window is called: Tab stays inside it.
-pub const ON_TOP: &str = "on-top";
-
-/// Marks a sheet or menu as `ON_TOP`.
-pub fn on_top<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> iced::widget::Container<'a, M> {
-    iced::widget::container(content).id(iced::widget::container::Id::new(ON_TOP))
-}
-
-/// The Tab key, for a window's subscription: Some(back) if it was Tab.
-pub fn is_tab(key: &iced::keyboard::Key, mods: iced::keyboard::Modifiers) -> Option<bool> {
-    let tab = matches!(key, iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab));
-    (tab && !mods.command() && !mods.alt()).then(|| mods.shift())
-}
-
-/// Tab: the keyboard goes to the next button, switch or box (or the one
-/// before), and the page scrolls to it.
-pub fn tab<M: Send + 'static>(back: bool) -> iced::Task<M> {
-    iced::advanced::widget::operate(Tab { back, first: 0, count: 0, at: None }).discard()
-}
-
-#[cfg(test)]
-pub fn tab_operation(back: bool) -> Box<dyn Operation> {
-    Box::new(Tab { back, first: 0, count: 0, at: None })
-}
-
-/// Bring the part named `id` into view in whatever scrolls around it.
-pub fn show<M: Send + 'static>(id: &'static str) -> iced::Task<M> {
-    iced::advanced::widget::operate(Show(TabTo { to: usize::MAX, count: 0, place: Rectangle::default(), pages: 0, next: None, inside: Vec::new(), found: None }, iced::advanced::widget::Id::new(id))).discard()
-}
-
-struct Show(TabTo, iced::advanced::widget::Id);
-impl Operation for Show {
-    fn container(&mut self, id: Option<&iced::advanced::widget::Id>, bounds: Rectangle, children: &mut dyn FnMut(&mut dyn Operation)) {
-        let page = self.0.next.take();
-        self.0.inside.extend(page);
-        if id == Some(&self.1) {
-            self.0.found = self.0.inside.last().map(|p| (bounds, *p));
-        }
-        children(self);
-        if page.is_some() {
-            self.0.inside.pop();
-        }
-    }
-    fn scrollable(&mut self, state: &mut dyn operation::Scrollable, id: Option<&iced::advanced::widget::Id>, bounds: Rectangle, content: Rectangle, translation: iced::Vector) {
-        self.0.scrollable(state, id, bounds, content, translation);
-    }
-    fn finish(&self) -> operation::Outcome<()> {
-        self.0.finish()
-    }
-}
-
-/// Which one has the keyboard now, and how many there are.
-struct Tab {
-    back: bool,
-    first: usize,
-    count: usize,
-    at: Option<usize>,
-}
-impl Operation for Tab {
-    fn container(&mut self, id: Option<&iced::advanced::widget::Id>, _: Rectangle, children: &mut dyn FnMut(&mut dyn Operation)) {
-        if id == Some(&iced::advanced::widget::Id::new(ON_TOP)) {
-            self.first = self.count;
-        }
-        children(self);
-    }
-    fn focusable(&mut self, state: &mut dyn operation::Focusable, _: Option<&iced::advanced::widget::Id>) {
-        if state.is_focused() {
-            self.at = Some(self.count);
-        }
-        self.count += 1;
-    }
-    fn finish(&self) -> operation::Outcome<()> {
-        if self.count == self.first {
-            return operation::Outcome::None;
-        }
-        let last = self.count - 1;
-        let to = match self.at.filter(|a| *a >= self.first) {
-            Some(a) if self.back => if a == self.first { last } else { a - 1 },
-            Some(a) => if a == last { self.first } else { a + 1 },
-            None if self.back => last,
-            None => self.first,
-        };
-        operation::Outcome::Chain(Box::new(TabTo { to, count: 0, place: Rectangle::default(), pages: 0, next: None, inside: Vec::new(), found: None }))
-    }
-}
-
-/// A page that scrolls: which one it is, where, its content, and how far down it is.
-type Page = (usize, Rectangle, Rectangle, iced::Vector);
-
-struct TabTo {
-    to: usize,
-    count: usize,
-    place: Rectangle,
-    pages: usize,
-    next: Option<Page>,
-    inside: Vec<Page>,
-    found: Option<(Rectangle, Page)>,
-}
-impl Operation for TabTo {
-    fn container(&mut self, _: Option<&iced::advanced::widget::Id>, bounds: Rectangle, children: &mut dyn FnMut(&mut dyn Operation)) {
-        let page = self.next.take();
-        let here = std::mem::replace(&mut self.place, bounds);
-        self.inside.extend(page);
-        children(self);
-        if page.is_some() {
-            self.inside.pop();
-        }
-        self.place = here;
-    }
-    fn scrollable(&mut self, _: &mut dyn operation::Scrollable, _: Option<&iced::advanced::widget::Id>, bounds: Rectangle, content: Rectangle, translation: iced::Vector) {
-        self.next = Some((self.pages, bounds, content, translation));
-        self.pages += 1;
-    }
-    fn focusable(&mut self, state: &mut dyn operation::Focusable, _: Option<&iced::advanced::widget::Id>) {
-        if self.count == self.to {
-            state.focus();
-            self.found = self.inside.last().map(|p| (self.place, *p));
-        } else {
-            state.unfocus();
-        }
-        self.count += 1;
-    }
-    fn finish(&self) -> operation::Outcome<()> {
-        let Some((at, (page, bounds, content, down))) = self.found else { return operation::Outcome::None };
-        // With a little of what is around it: more of it to the side, where
-        // a bar's own arrows lie over its ends.
-        let way = |at: f32, long: f32, from: f32, seen: f32, start: f32, all: f32, now: f32, around: f32| {
-            let room = around.min((seen - long).max(0.0) / 2.0);
-            let to = if at - now < from + room {
-                at - start - room
-            } else if at + long - now > from + seen - room {
-                at + long - start - seen + room
-            } else {
-                now
-            };
-            to.clamp(0.0, (all - seen).max(0.0))
-        };
-        let to = operation::scrollable::AbsoluteOffset {
-            x: way(at.x, at.width, bounds.x, bounds.width, content.x, content.width, down.x, 48.0),
-            y: way(at.y, at.height, bounds.y, bounds.height, content.y, content.height, down.y, 24.0),
-        };
-        if (to.x - down.x).abs() < 0.5 && (to.y - down.y).abs() < 0.5 {
-            return operation::Outcome::None;
-        }
-        operation::Outcome::Chain(Box::new(ScrollTo { page, count: 0, to }))
-    }
-}
-
-struct ScrollTo {
-    page: usize,
-    count: usize,
-    to: operation::scrollable::AbsoluteOffset,
-}
-impl Operation for ScrollTo {
-    fn container(&mut self, _: Option<&iced::advanced::widget::Id>, _: Rectangle, children: &mut dyn FnMut(&mut dyn Operation)) {
-        children(self);
-    }
-    fn scrollable(&mut self, state: &mut dyn operation::Scrollable, _: Option<&iced::advanced::widget::Id>, _: Rectangle, _: Rectangle, _: iced::Vector) {
-        if self.count == self.page {
-            state.scroll_to(self.to);
-        }
-        self.count += 1;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1191,9 +906,6 @@ mod tests {
 
     #[test]
     fn a_new_window_size_is_drawn_away_from_the_window() {
-        // Its own list of what to draw: other tests draw windows meanwhile.
-        static JOBS: std::sync::Mutex<SkyJob> = std::sync::Mutex::new(SkyJob { want: None, done: None, busy: false });
-        let still_handle = |w, h, sky| still_from(&JOBS, w, h, sky);
         let (first, exact) = still_handle(64, 48, &style::SKY);
         assert!(exact);
         let (shown, exact) = still_handle(80, 60, &style::SKY);

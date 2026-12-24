@@ -72,13 +72,8 @@ pub fn history_check(snaps: usize, newest: i64, now: i64, scheduled: bool, short
         )
     } else if snaps > 0 {
         Check::good(format!("Earlier copies of your files are kept ({snaps} so far, the newest from {})", util::fmt_time(newest, "%a %-d %b, %H:%M", true)))
-    } else if scheduled && short_of_room {
-        Check::problem("No earlier copies of your files are kept", "File history doesn't take copies while the drive is nearly full. Free some room and it starts by itself.")
-    } else if scheduled && last_try_failed {
-        Check::problem("No earlier copies of your files are kept", "The hourly copy did not work the last time it was tried. Restarting usually fixes this.")
     } else {
-        // A new computer: nothing to look at.
-        Check::good("Earlier copies of your files are kept from the first hour on")
+        Check::note("No earlier copies of your files yet", "One is taken every hour while the computer is on.")
     }
 }
 
@@ -201,8 +196,8 @@ pub const FIXES: &[(&str, &str, &str)] = &[
     ),
     (
         "boot-entry",
-        "Put \"DiscoveryOS\" and its Recovery back in the computer's startup menu.",
-        "Nothing to undo: it only adds what is missing.",
+        "Put the \"DiscoveryOS\" entry back in the computer's startup menu.",
+        "Nothing to undo: it only adds the entry.",
     ),
     (
         "old-versions",
@@ -474,11 +469,9 @@ mod tests {
         let failed = history_check(40, now - 3 * day, now, true, false, true);
         assert_eq!(failed.level, Level::Problem);
         assert!(failed.detail.contains("did not work"));
-        // A recent copy is fine whatever else; so is none yet, on a new computer.
+        // A recent copy is fine whatever else; none yet is a note.
         assert_eq!(history_check(40, now - 3600, now, true, true, true).level, Level::Good);
-        assert_eq!(history_check(0, 0, now, true, false, false).level, Level::Good);
-        assert_eq!(history_check(0, 0, now, true, true, false).level, Level::Problem);
-        assert_eq!(history_check(0, 0, now, true, false, true).level, Level::Problem);
+        assert_eq!(history_check(0, 0, now, true, false, false).level, Level::Note);
         // Not scheduled: the line about the schedule says so, not this one.
         assert_eq!(history_check(40, now - 3 * day, now, false, true, true).level, Level::Good);
     }

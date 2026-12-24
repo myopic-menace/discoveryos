@@ -30,7 +30,6 @@ use iced::{window, Alignment, Background, Border, Color, Element, Length, Shadow
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 mod job;
@@ -86,10 +85,6 @@ impl MicUi {
 }
 
 /// The side bar: None draws a dividing line.
-/// The pages along the top of a narrow window, and the open one in it.
-const TOP_BAR: &str = "top-bar";
-const TOP_HERE: &str = "top-bar-here";
-
 const NAV: &[Option<(Page, &str, Icon)>] = &[
     Some((Page::Home, "Home", Icon::Home)),
     Some((Page::Updates, "Updates", Icon::Updates)),
@@ -184,7 +179,6 @@ const TOOL_LIST: &[(&str, &str, &str, &[&str])] = &[
     ("Back up now", "Back up now", "", &["backup", "now"]),
     ("Stop", "Stop backing up", "", &["backup", "off"]),
     ("Fix", "Wake from sleep", "When the laptop hangs in sleep and has to be switched off: turn off Discovery's idle power for internal chips and fetch a firmware (BIOS) update. Plug in the charger first.", &["fix", "sleep"]),
-    ("Bring back", "Bring everything back", "", &["backup", "restore"]),
 ];
 const TOOL_BACK: usize = 0;
 const TOOL_UNDO: usize = 1;
@@ -198,7 +192,6 @@ const TOOL_BACKUP_CHOOSE: usize = 8;
 const TOOL_BACKUP_NOW: usize = 9;
 const TOOL_BACKUP_OFF: usize = 10;
 const TOOL_SLEEP: usize = 11;
-const TOOL_BRING_BACK: usize = 12;
 
 /// The first-run tour: (heading, text). Each has its own drawing in gc_art.
 const TOUR: &[(&str, &str)] = &[
@@ -255,12 +248,6 @@ pub enum Msg {
     Go(Page),
     Focus(bool),
     Resized(Size),
-    /// The pages along the top were moved, or have just been laid out: is
-    /// there more to the left, and to the right?
-    TopBar(bool, bool),
-    TopBarMore(f32),
-    /// Tab, or Shift + Tab for back.
-    Tab(bool),
     CloseRequested,
     CheckAgain,
     /// The check when the window opens: it never asks for a password.
@@ -693,8 +680,7 @@ fn answer_blocks(t: &str) -> Vec<(bool, String)> {
 
 /// "Today", "Yesterday" or "3 days ago", for the chat list.
 fn ago_words(when: i64) -> String {
-    let day = discovery_core::localai_today::local_days;
-    match (day(util::now_unix()) - day(when)).max(0) {
+    match (util::now_unix() - when).max(0) / 86_400 {
         0 => "Today".into(),
         1 => "Yesterday".into(),
         d => format!("{d} days ago"),
@@ -834,30 +820,6 @@ fn unit_enabled(unit: &str) -> bool {
     util::unit_enabled(unit)
 }
 
-/// Set once fprintd has said that this computer has no fingerprint reader.
-static NO_FINGER_READER: AtomicBool = AtomicBool::new(false);
-
-/// Asked off to the side: the first question starts fprintd, which takes a
-/// moment, and Home shouldn't wait for it.
-fn ask_for_finger_reader() {
-    std::thread::spawn(|| {
-        let user = std::env::var("USER").unwrap_or_default();
-        if let Ok(o) = util::run(&["timeout", "10", "fprintd-list", &user]) {
-            NO_FINGER_READER.store(no_finger_reader(&format!("{}{}", o.out, o.err)), Ordering::Relaxed);
-        }
-    });
-}
-
-fn no_finger_reader(said: &str) -> bool {
-    said.to_lowercase().contains("no devices available")
-}
-
-/// Looked for only while no backup drive is chosen: a new computer, or a new
-/// install after the old drive died.
-fn old_copies() -> Option<String> {
-    discovery_core::backup::load(&Layout::from_env()).is_none().then(discovery_core::bring_back::in_sight).flatten()
-}
-
 impl Settings {
     fn read() -> Settings {
         let root = Path::new("/");
@@ -914,12 +876,12 @@ struct Updates {
     held_reminder: Option<String>,
 }
 
-/// "2026/12/03" or "2026-12-03" as "3 December" ("December 3" in the
-/// United States, like every other date).
+/// "2026/12/03" or "2026-12-03" as "3 December".
 fn day_words(d: &str) -> String {
-    let p: Vec<u32> = d.trim().split(['/', '-']).filter_map(|x| x.parse().ok()).collect();
-    match p[..] {
-        [y, m @ 1..=12, day @ 1..=31] => util::fmt_time(util::Day { y: y as i32, m, d: day }.to_days() * 86_400 + 43_200, "%-d %B", false),
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let p: Vec<&str> = d.trim().split(['/', '-']).collect();
+    match (p.get(1).and_then(|m| m.parse::<usize>().ok()), p.get(2).and_then(|d| d.parse::<u32>().ok())) {
+        (Some(m), Some(day)) if (1..=12).contains(&m) => format!("{day} {}", MONTHS[m - 1]),
         _ => d.to_string(),
     }
 }
@@ -1112,8 +1074,6 @@ pub struct Welcome {
     answers: Vec<Vec<(bool, iced::widget::text_editor::Content)>>,
     tour: Option<usize>,
     page: Page,
-    /// Pages past the left and right end of the bar along the top (5.149).
-    top_more: (bool, bool),
     release: Release,
     updates: Updates,
     upd: UpdRun,
@@ -1181,8 +1141,6 @@ pub struct Welcome {
     local_settings: bool,
     /// This account's choice of folders for the backup drive (5.67).
     backup_pick: discovery_core::backup::Choice,
-    /// An open drive that holds copies from before, while none is chosen (5.149).
-    old_copies: Option<String>,
 }
 
 fn home() -> Option<PathBuf> {
@@ -1589,10 +1547,11 @@ fn list_row<'a>(title: impl Into<String>, about: impl Into<String>, right: Optio
     if !about.is_empty() {
         words = words.push(small(about));
     }
-    match right {
-        Some(e) => crate::even_row::beside(words, e, 14.0, 170.0).into(),
-        None => words.into(),
+    let mut r = Row::new().spacing(14).align_y(Alignment::Center).push(words);
+    if let Some(e) = right {
+        r = r.push(e);
     }
+    r.into()
 }
 
 /// One row in its own card, centred top to bottom: the AI helper tiles,
@@ -1658,18 +1617,12 @@ impl Welcome {
             answers: Vec::new(),
             tour: first.then_some(0),
             page: Page::Home,
-            top_more: (false, false),
             release: Release::load(),
             updates: Updates::read(),
             upd: UpdRun::default(),
             job: None,
             job_run: 0,
-            settings: {
-                if util::have("fprintd-list") {
-                    ask_for_finger_reader();
-                }
-                Settings::read()
-            },
+            settings: Settings::read(),
             report: Report::load(&l),
             checking: false,
             busy: None,
@@ -1710,7 +1663,6 @@ impl Welcome {
             android: AndroidUi::default(),
             android_reset_ask: false,
             local_settings: false,
-            old_copies: old_copies(),
             backup_pick: home().map(|h| discovery_core::backup::Choice::for_home(&h)).unwrap_or_default(),
         }
         .with_upgrade()
@@ -1815,7 +1767,6 @@ impl Welcome {
         let l = Layout::from_env();
         self.rollback = deploy::rollback(&l);
         self.settings = Settings::read();
-        self.old_copies = old_copies();
         let next_weekly = std::mem::take(&mut self.updates.next_weekly);
         self.updates = Updates::read();
         self.updates.next_weekly = next_weekly;
@@ -1873,7 +1824,7 @@ impl Welcome {
         if self.page == was {
             return task;
         }
-        Task::batch([task, scrollable::snap_to(scrollable::Id::new(PAGE_SCROLL), scrollable::RelativeOffset::START), crate::fx::show(TOP_HERE)])
+        Task::batch([task, scrollable::snap_to(scrollable::Id::new(PAGE_SCROLL), scrollable::RelativeOffset::START)])
     }
 
     fn update_page(&mut self, msg: Msg) -> Task<Msg> {
@@ -1920,18 +1871,7 @@ impl Welcome {
                     self.icon_downloads = home().map(|h| discovery_core::icons::icon_downloads(&h)).unwrap_or_default();
                 }
             }
-            Msg::Resized(s) => {
-                self.size = s;
-                return crate::fx::show(TOP_HERE);
-            }
-            Msg::TopBar(left, right) => {
-                let first = std::mem::replace(&mut self.top_more, (left, right)) == (false, false);
-                if first {
-                    return crate::fx::show(TOP_HERE);
-                }
-            }
-            Msg::TopBarMore(by) => return scrollable::scroll_by(scrollable::Id::new(TOP_BAR), scrollable::AbsoluteOffset { x: by * self.size.width * 0.6, y: 0.0 }),
-            Msg::Tab(back) => return crate::fx::tab(back),
+            Msg::Resized(s) => self.size = s,
             Msg::CloseRequested => {
                 // Closing would stop the update halfway; it is safe, but wasted work.
                 if self.upd.running {
@@ -2449,7 +2389,7 @@ impl Welcome {
                 }
                 self.bug.busy = true;
                 self.bug.made = None;
-                let use_ai = self.bug.ai && !self.bug.no_ai;
+                let use_ai = !self.bug.no_ai;
                 return Task::perform(async move { make_bug(sentence, use_ai) }, Msg::BugMade);
             }
             Msg::BugMade(r) => {
@@ -2917,7 +2857,6 @@ impl Welcome {
                 _ => None,
             }),
         ];
-        subs.push(iced::keyboard::on_key_press(|key, mods| crate::fx::is_tab(&key, mods).map(Msg::Tab)));
         if self.tour.is_some() {
             subs.push(iced::keyboard::on_key_press(|key, _| match key {
                 iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight) => Some(Msg::TourNext),
@@ -2987,12 +2926,6 @@ impl Welcome {
     }
 
     /// Columns for tiles at least `min` wide in the pane.
-    /// One height for cards side by side; one under the other, each its own
-    /// (half of every card stood empty in a narrow window).
-    fn card_h(&self) -> Length {
-        if self.cols(260.0) > 1 { CARD_H.into() } else { Length::Shrink }
-    }
-
     fn cols(&self, min: f32) -> usize {
         if self.narrow() {
             return if min < 240.0 { 2 } else { 1 };
@@ -3059,10 +2992,9 @@ impl Welcome {
             }
             let b = button(r).padding(if narrow { [8, 12] } else { [11, 14] }).style(nav_style(on)).on_press(Msg::Go(p));
             if narrow {
-                let b = container(b);
-                Element::from(if on { b.id(container::Id::new(TOP_HERE)) } else { b })
+                b
             } else {
-                b.width(Length::Fill).into()
+                b.width(Length::Fill)
             }
         };
         if narrow {
@@ -3074,17 +3006,7 @@ impl Welcome {
                 }
                 r = r.push(nav_button(*p, label, *i));
             }
-            let pages = scrollable(crate::fx::slider(r.padding(8), current, true)).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0)))
-                .id(scrollable::Id::new(TOP_BAR))
-                .on_scroll(|v| {
-                    let (x, most) = (v.absolute_offset().x, v.content_bounds().width - v.bounds().width);
-                    Msg::TopBar(x > 1.0, x < most - 1.0)
-                });
-            // An arrow at an end with more pages past it: without one the
-            // bar ended after Settings and the other pages looked gone.
-            let end = |there: bool, by: f32, arrow: &'static str| there.then(|| button(container(text(arrow).size(24).font(style::MEDIUM)).center_x(Length::Fill).center_y(Length::Fill)).padding(0).width(40).height(TOP_H - 2.0).style(style::bar_end(by < 0.0)).on_press(Msg::TopBarMore(by)));
-            let ends = Row::new().push_maybe(end(self.top_more.0, -1.0, "\u{2039}")).push(iced::widget::horizontal_space()).push_maybe(end(self.top_more.1, 1.0, "\u{203a}"));
-            let pages = iced::widget::stack![container(pages).center_y(TOP_H), ends];
+            let pages = scrollable(crate::fx::slider(r.padding(8), current, true)).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0)));
             return crate::art::outlined(container(pages).width(Length::Fill).height(TOP_H).center_y(TOP_H).style(style::nav_glass), style::R_S);
         }
         let who = row![
@@ -3192,13 +3114,10 @@ impl Welcome {
                 .size(14.5)
                 .color(style::ON_FROST),
                 text("What next?").font(BOLD).size(15).color(TEXT),
-                {
-                    let keep = btn("Keep using this version", free.then_some(Msg::RollbackKeep));
-                    let why = small("Recommended. Next week's update brings newer packages, which usually fix it.").color(style::ON_FROST).width(Length::Fill);
-                    let both: Element<'_, Msg> = if self.narrow() { column![keep, why].spacing(8).into() } else { row![keep, why].spacing(14).align_y(Alignment::Center).into() };
-                    both
-                },
-                row![btn_q("Try the update again", free.then_some(Msg::RollbackRetry)), btn_q("Save a report", Some(Msg::RollbackReport))].spacing(10).wrap(),
+                row![btn("Keep using this version", free.then_some(Msg::RollbackKeep)), small("Recommended. Next week's update brings newer packages, which usually fix it.").color(style::ON_FROST).width(Length::Fill)]
+                    .spacing(14)
+                    .align_y(Alignment::Center),
+                row![btn_q("Try the update again", free.then_some(Msg::RollbackRetry)), btn_q("Save a report", Some(Msg::RollbackReport))].spacing(10),
             ]
             .spacing(10);
             if let Some(l) = self.status_line(Page::Home) {
@@ -3533,7 +3452,7 @@ impl Welcome {
             if let Some(on) = state {
                 hd = hd.push(toggler(on).size(24).style(style::switch_showing(on)).on_toggle_maybe(free.then_some(move |v| Msg::Set(which, v))));
             }
-            crate::fx::lined(container(column![hd, small(about)].spacing(10)).padding(20).width(Length::Fill).height(self.card_h()).style(card_style), style::R_S).into()
+            crate::fx::lined(container(column![hd, small(about)].spacing(10)).padding(20).width(Length::Fill).height(CARD_H).style(card_style), style::R_S).into()
         };
         let mut cards = vec![
             card(
@@ -3547,7 +3466,7 @@ impl Welcome {
                 Switch::SignInOnce,
             ),
         ];
-        if let Some(on) = s.fingerprint.filter(|on| *on || !NO_FINGER_READER.load(Ordering::Relaxed)) {
+        if let Some(on) = s.fingerprint {
             cards.push(card(Icon::Help, "Fingerprint sign-in", "Accept a finger at sign-in and password prompts. Turning it on records a finger first.".into(), Some(on), Switch::Fingerprint));
         }
         cards.push(card(
@@ -3628,7 +3547,7 @@ impl Welcome {
         let card = |title: &'static str, about: String, on: bool, set: Vec<String>, unset: Vec<String>| -> Element<'_, Msg> {
             let t = toggler(on).size(24).style(style::switch_showing(on)).on_toggle_maybe(free.then_some(move |v: bool| Msg::AndroidRun(if v { set.clone() } else { unset.clone() })));
             let hd = Row::new().spacing(12).align_y(Alignment::Center).push(icon_tile(Icon::Phone, 34.0)).push(text(title).font(BOLD).size(15).width(Length::Fill)).push(t);
-            crate::fx::lined(container(column![hd, small(about)].spacing(10)).padding(20).width(Length::Fill).height(self.card_h()).style(card_style), style::R_S).into()
+            crate::fx::lined(container(column![hd, small(about)].spacing(10)).padding(20).width(Length::Fill).height(CARD_H).style(card_style), style::R_S).into()
         };
         let v = |x: &[&str]| -> Vec<String> { x.iter().map(|s| s.to_string()).collect() };
         let cards = vec![
@@ -4551,7 +4470,7 @@ impl Welcome {
     fn ai_page(&self) -> Element<'_, Msg> {
         let c = &self.claude;
         let n = self.narrow();
-        let mut page = crate::fx::Rise::new(self.page as u64).spacing(20).push(self.heading("AI helpers", "Claude beside Local AI. Nothing on this computer is changed without your OK."));
+        let mut page = crate::fx::Rise::new(self.page as u64).spacing(20).push(self.heading("AI helpers", "Claude beside Local AI. You choose who answers; neither ever runs anything for you."));
 
         // The two helpers, side by side and always the same height (5.39).
         let local_job = self.jobs.iter().find(|j| j.id == "ai/local");
@@ -4616,15 +4535,14 @@ impl Welcome {
             page = page.push(l);
         }
         // Settings are folded away: the page is for asking, most days (5.15).
-        // Without a key there is only Local AI, and nothing to choose (5.149).
-        if c.has_key {
+        if c.has_key || self.ai.is_some() {
             let chip = |w: claude::Who| button(text(w.words()).font(style::pick_font(c.who == Some(w))).size(14)).padding([7, 13]).style(style::pick(c.who == Some(w))).on_press(Msg::Who(w));
             let mut set = Column::new().spacing(16);
             let who = column![
                 text("Who answers").font(BOLD).size(14.5).color(TEXT),
                 row![chip(claude::Who::Claude), chip(claude::Who::Local)].spacing(8).wrap(),
                 chip(claude::Who::Battery),
-                small("Local AI answers whenever Claude can't, such as when this month's limit is reached.")
+                small("Local AI answers whenever Claude can't: no key, or this month's limit is reached.")
             ]
             .spacing(8);
             set = set.push(who);
@@ -4777,25 +4695,12 @@ impl Welcome {
         use discovery_core::backup;
         let free = self.free();
         let now = util::now_unix();
-        let bring_back = |about: String, main: bool| {
-            let go = free.then_some(Msg::Tool(TOOL_BRING_BACK));
-            let b = if main { btn("Bring it back", go) } else { btn_q("Bring it back", go) };
-            list_row("Bring everything back", about, Some(b.into()))
-        };
-        const HOW: &str = "Files that are already here stay as they are, and the drive is only read.";
         match backup::load(&Layout::from_env()) {
-            None if self.old_copies.is_some() => {
-                let name = self.old_copies.clone().unwrap_or_default();
-                vec![
-                    bring_back(format!("\u{201c}{name}\u{201d} holds copies of your files from before. {HOW}"), true),
-                    list_row("Back up to a USB or second drive", "Pick a drive once, this one or another: from then on the folders you choose below are copied there about once a day whenever it is plugged in.", Some(btn_q("Choose a drive", free.then_some(Msg::Tool(TOOL_BACKUP_CHOOSE))).into())),
-                ]
-            }
             None => vec![list_row(
                 "Back up to a USB or second drive",
                 "File history lives on this drive, so it is lost together with it. Plug in another drive and pick it once: from then on the folders you choose below are copied there about once a day whenever it is plugged in. A drive with a password works too: it unlocks, backs up and locks again by itself.",
                 Some(btn_q("Choose a drive", free.then_some(Msg::Tool(TOOL_BACKUP_CHOOSE))).into()),
-            ), bring_back(format!("From a drive that DiscoveryOS backed up to before, on this computer or an old one. {HOW}"), false)],
+            )],
             Some(c) => {
                 let l = Layout::from_env();
                 let plugged = backup::plugged_in(&c);
@@ -4826,10 +4731,9 @@ impl Welcome {
                     list_row(title, about, Some(state)),
                     list_row(
                         "Back up now",
-                        format!("Copies your files to the drive now. To get one file back, open the drive in Files and look in \u{201c}{}\u{201d}.", backup::FOLDER),
+                        format!("Copies your files to the drive now. To get a file back, open the drive in Files and look in \u{201c}{}\u{201d}.", backup::FOLDER),
                         Some(btn_q("Back up now", (plugged && free).then_some(Msg::Tool(TOOL_BACKUP_NOW))).into()),
                     ),
-                    bring_back(format!("Every file on the drive that is no longer here, or all of them after a new install. {HOW}"), false),
                     list_row(
                         "Another drive, or none",
                         "Pick a different drive, or stop backing up. Copies already on a drive stay there.",
@@ -4892,7 +4796,7 @@ impl Welcome {
         if !self.help_note.is_empty() {
             about = self.help_note.clone();
         }
-        let page = column![
+        let mut page = column![
             self.heading("Get help from someone", "Let a person you trust see and steer this computer while you watch, with RustDesk."),
             list(vec![list_row(
                 "Remote help",
@@ -4901,19 +4805,17 @@ impl Welcome {
             )])
         ]
         .spacing(24);
-        page.push(self.bug_section()).into()
+        if self.bug.ai {
+            page = page.push(self.bug_section());
+        }
+        page.into()
     }
 
     /// Report a bug: one sentence in, a cleaned and written-up report in Downloads.
     fn bug_section(&self) -> Element<'_, Msg> {
         let b = &self.bug;
         let mut col = Column::new().spacing(10);
-        // Without an AI the cleaned logs are still worth having (5.149).
-        let ai = b.ai && !b.no_ai;
-        col = col.push(small(format!(
-            "Say what went wrong in one sentence. DiscoveryOS gathers the logs that match and removes your name, computer name, Wi-Fi names, addresses and serial numbers here on this computer{}. It is saved in Downloads, in the folder discovery-reports, ready to send to whoever helps you.",
-            if ai { ", then the AI writes a short report" } else { "" }
-        )));
+        col = col.push(small("Say what went wrong in one sentence. Discovery gathers the logs that match, removes your name, computer name, Wi-Fi names, addresses and serial numbers here on this computer, then the AI writes a short report. It is saved in Downloads, in the folder discovery-reports, ready to drop into the Discovery project."));
         let can = !b.busy && !b.input.trim().is_empty();
         col = col.push(
             iced::widget::text_input("The Wi-Fi drops after the laptop wakes up\u{2026}", &b.input).on_input(Msg::BugInput).on_submit(Msg::BugSend).padding(10).size(14.5).style(style::input),
@@ -4921,8 +4823,8 @@ impl Welcome {
         col = col.push(
             row![
                 btn(if b.busy { "Writing the report\u{2026}" } else { "Make the report" }, can.then_some(Msg::BugSend)),
+                iced::widget::checkbox("Have the AI write it up", !b.no_ai).on_toggle(Msg::BugAi).size(16).spacing(8).text_size(13.5).style(style::tick),
             ]
-            .push_maybe(b.ai.then(|| iced::widget::checkbox("Have the AI write it up", !b.no_ai).on_toggle(Msg::BugAi).size(16).spacing(8).text_size(13.5).style(style::tick)))
             .spacing(14)
             .align_y(Alignment::Center)
             .wrap(),
@@ -4957,7 +4859,7 @@ impl Welcome {
         let mut rows: Vec<Element<'_, Msg>> = Vec::new();
         let mut now = Column::new().spacing(8).push(text(format!("Build {} (this one)", self.release.version)).font(BOLD).size(14.5));
         for c in self.release.changes() {
-            now = now.push(row![style::bullet(13.5 * 1.3, soft()), small(c.clone())]);
+            now = now.push(row![text("\u{2022}").size(14).color(soft()), small(c.clone())].spacing(8));
         }
         rows.push(now.into());
         for (i, b) in self.release.earlier().enumerate() {
@@ -4972,7 +4874,7 @@ impl Welcome {
             );
             if open {
                 for c in &b.changes {
-                    col = col.push(row![style::bullet(13.5 * 1.3, soft()), small(c.clone())]);
+                    col = col.push(row![text("\u{2022}").size(14).color(soft()), small(c.clone())].spacing(8));
                 }
             }
             rows.push(col.into());
@@ -4996,8 +4898,7 @@ impl Welcome {
         // leave (it covers its box, so a wider window shows a wider sky).
         let w = self.size.width;
         let big = w >= 1200.0 && self.size.height >= 800.0;
-        // Slim windows need more: the words wrap, and the buttons stack.
-        let words_h = if big { 330.0 } else if w < 500.0 { 380.0 } else if n { 340.0 } else { 280.0 };
+        let words_h = if big { 330.0 } else { 280.0 };
         let h = (self.size.height - words_h).max(160.0).min(if n { w * 2.0 / 3.0 } else { w * 0.6 });
         let since = self.tour_since;
         let mut art = iced::widget::Stack::new().width(Length::Fill).height(h);
@@ -5028,7 +4929,7 @@ impl Welcome {
         .spacing(if big { 10 } else { 6 })
         .max_width(if big { 900 } else { 640 });
         let inner = column![
-            column![crate::fx::within(container(art).width(Length::Fill).height(h)), container(Space::new(Length::Fill, 1)).style(edge_line)],
+            column![container(art).width(Length::Fill).height(h).clip(true), container(Space::new(Length::Fill, 1)).style(edge_line)],
             container(words).padding(iced::Padding { top: 24.0, right: pad, bottom: 10.0, left: pad }).width(Length::Fill).height(Length::Fill),
             container(nav).padding(iced::Padding { top: 14.0, right: pad, bottom: 22.0, left: pad }),
         ]
@@ -5062,7 +4963,6 @@ pub fn run(first: bool, page: Option<String>) -> iced::Result {
         .font(crate::textimg::FONTS[6])
         .font(crate::textimg::FONTS[7])
         .font(crate::textimg::FONTS[8])
-        .font(crate::textimg::FONTS[9])
         .default_font(style::BODY)
         .antialiasing(true)
         .exit_on_close_request(false)
@@ -5110,7 +5010,6 @@ mod tests {
             answers: Vec::new(),
             tour: Some(0),
             page: Page::Home,
-            top_more: (false, false),
             release: Release::default(),
             updates: Updates::default(),
             upd: UpdRun::default(),
@@ -5157,15 +5056,8 @@ mod tests {
             android_reset_ask: false,
             local_settings: false,
             backup_pick: Default::default(),
-            old_copies: None,
             close_after: false,
         }
-    }
-
-    #[test]
-    fn no_fingerprint_switch_without_a_reader() {
-        assert!(no_finger_reader("No devices available\n"));
-        assert!(!no_finger_reader("found 1 devices\nDevice at /net/reactivated/Fprint/Device/0\nUser sam has no fingers enrolled for Goodix."));
     }
 
     #[test]
@@ -5415,164 +5307,4 @@ mod tests {
         assert_eq!(w.claude.explain, None);
     }
 
-}
-
-/// Every page of Ground Control, on a computer in use (see looks.rs).
-#[cfg(test)]
-mod looks {
-    use super::*;
-    use crate::looks;
-    use health::Check;
-
-    /// Everything there is to show at once, with names as long as they get.
-    fn used(page: Page) -> Welcome {
-        let mut w = super::tests::blank();
-        w.tour = None;
-        w.page = page;
-        w.release = Release::load();
-        let version = |id: &str, when: &str, running, waiting, failed| Version { id: id.into(), when: when.into(), packages: "December 23".into(), running, waiting, failed };
-        w.updates = Updates {
-            packages: "December 23".into(),
-            waiting: Some("Wednesday, December 23, 2:05 PM".into()),
-            waiting_build: Some("5.150".into()),
-            versions: vec![
-                version("20261223.140500", "Wednesday, December 23, 2:05 PM", false, true, false),
-                version("20261220.081200", "Sunday, December 20, 8:12 AM", true, false, false),
-                version("20261213.081200", "Sunday, December 13, 8:12 AM", false, false, false),
-                version("20261206.081200", "Sunday, December 6, 8:12 AM", false, false, true),
-            ],
-            next_weekly: "Wednesday".into(),
-            held: Some(("The Linux firmware package is split into smaller packages, manual intervention may be required".into(), "https://archlinux.org/news/".into())),
-            held_reminder: Some("Updates have been waiting for this for 15 days.".into()),
-        };
-        w.settings = Settings { sign_in_once: Some(true), hotspot: true, weekly: true, fingerprint: Some(false), pin: Some(false), locked: true, secure_boot: SecureBoot::NotSetUp, scheduler: Some(true), read_only: true, apparmor: true, unlock: "orbit".into(), designs: vec!["orbit"] };
-        let mut checks = vec![Check::good("Running the system version from Sunday, December 20"), Check::good("Packages are from December 23")];
-        checks.extend(health::FIXES.iter().map(|(f, what, _)| Check::note(format!("Something to look at: {f}"), what.to_string()).with_fix(f)));
-        checks.push(Check::problem("The drive \u{201c}Backups of the whole house\u{201d} is almost full", "2.1 GB of 931 GB is free. Updates need about 6 GB, so the next one can't be prepared until something is removed."));
-        w.report = Some(Report { when: util::now_unix() - 7200, checks });
-        w.file_history = true;
-        w.rollback = Some(deploy::Rollback { failed: "20261213.081200".into(), running: "20261206.081200".into(), answered: false });
-        w.boxes = Boxes { list: ["ubuntu", "arch", "fedora"].iter().map(|n| (n.to_string(), 40, true)).collect(), bytes: 34_000_000_000 };
-        w.ai = Some(discovery_core::ai::Settings { folders: vec!["Documents".into(), "Pictures".into(), "/mnt/4tDrive/Software/Projects and other things".into()], ..Default::default() });
-        let job = |name: &str, done, now, error: Option<&str>| SetupJob { id: name.to_lowercase(), name: name.into(), done, failed: error.is_some(), error: error.map(Into::into), now, deferred: false, detail: if now { "1.4 of 5.2 GB, about 12 minutes left".into() } else { String::new() } };
-        w.jobs = vec![job("Collabora Office", true, false, None), job("Local AI's model", false, true, None), job("Steam", false, false, Some("The download stopped because the server did not answer. It is tried again by itself."))];
-        w.claude = ClaudeUi {
-            has_key: true,
-            available: true,
-            who: Some(claude::Who::Battery),
-            limit_input: "10".into(),
-            spent: "About $4.12 of $10 this month".into(),
-            asked: 41,
-            turns: vec![claude::Turn { user: true, text: "How do I see which program uses the most memory?".into() }, claude::Turn { user: false, text: "Open the System Monitor, or in a terminal:\n\n    ps -eo pid,rss,comm --sort=-rss | head\n\nThe first line uses the most.".into() }],
-            bys: vec![String::new(), "Claude Sonnet".into()],
-            by: "Claude Sonnet".into(),
-            chat_id: Some("a".into()),
-            chats: (0..12).map(|n| claude::ChatInfo { id: n.to_string(), title: "How do I see which program uses the most memory?".into(), when: util::now_unix() - n * 90_000 }).collect(),
-            models: vec![ModelPick { key: String::new(), label: "Automatic".into() }],
-            ..ClaudeUi::default()
-        };
-        w.sync_answers();
-        w.bug = BugUi { ai: true, list: vec![(12, "The sound is gone after waking up from sleep with headphones in".into(), "20 December".into(), Some("5.148".into())), (11, "Wi-Fi drops".into(), "2 December".into(), None)], made: Some(Ok(("/home/sam/Documents/DiscoveryOS bug 13.md".into(), "Sound stops after waking.\n\nSteps: sleep, wake, play a song.".into(), "Written up by Local AI".into()))), ..BugUi::default() };
-        w.upgrade = Some((PathBuf::from("/home/sam/Downloads/discovery-upgrade-build5.151.tar.gz"), "5.151".into()));
-        w.mouse.found.mice = vec![(MouseModel::Mx3, "MX Master 3S".into()), (MouseModel::Mx4, "MX Master 4".into())];
-        w.mouse.sel = Some(MouseModel::Mx3);
-        w.mic.state = Some(discovery_core::mic::State {
-            default: "webcam".into(),
-            mics: [("webcam", "NexiGo N60 FHD Webcam Analog Stereo", 100), ("built-in", "Family 17h/19h HD Audio Controller Analog Stereo", 38)].map(|(n, d, volume)| discovery_core::mic::Mic { name: n.into(), description: d.into(), muted: n == "webcam", volume, unplugged: false }).to_vec(),
-        });
-        w.mic.tested = vec!["webcam".into(), "built-in".into()];
-        w.mic.level = vec![0.0, 0.6];
-        w.mic.peak = vec![0.01, 0.8];
-        w.mic.heard = vec![(discovery_core::mic::Heard::Silence, 0.0), (discovery_core::mic::Heard::Fine, 0.5)];
-        w.android = AndroidUi { running: true, arm: Some("libndk".into()), clipboard: true, autostop: true, own_windows: true, apps: vec![("a".into(), "A Weather App With a Long Name".into(), true), ("b".into(), "Maps".into(), false)] };
-        w
-    }
-
-    const PAGES: [Page; 12] = [Page::Home, Page::Updates, Page::Settings, Page::Tools, Page::Personal, Page::Boxes, Page::Ai, Page::Apps, Page::Android, Page::Backup, Page::Help, Page::Guide];
-
-    fn look(name: &str, w: &mut Welcome, out: &mut Vec<String>) {
-        for (x, y) in looks::sizes(5000.0) {
-            w.size = Size::new(x, y);
-            w.top_more = (false, w.narrow());
-            out.extend(looks::faults(&format!("Ground Control {name}"), w.size, w.view()));
-        }
-    }
-
-    #[test]
-    fn pages_look_right() {
-        let mut out = Vec::new();
-        for page in PAGES {
-            look(&format!("{page:?}"), &mut used(page), &mut out);
-        }
-        looks::none(out);
-    }
-
-    #[test]
-    fn opened_parts_look_right() {
-        let mut out = Vec::new();
-        for page in PAGES {
-            let mut w = used(page);
-            (w.more_fixes, w.all_checks, w.old_versions, w.claude_settings, w.local_settings) = (true, true, true, true, true);
-            (w.android_open, w.perm_open, w.mic.open, w.mouse.open, w.android_reset_ask) = (true, true, true, true, true);
-            w.old_copies = Some("The old backup drive".into());
-            (w.claude.show_chats, w.claude.menu, w.claude.key_open, w.build_open) = (true, true, true, Some(0));
-            w.note = Some((page, "The desktop's colours could not be changed. The settings file is not yours to write.".into(), false));
-            look(&format!("{page:?}, opened"), &mut w, &mut out);
-        }
-        looks::none(out);
-    }
-
-    #[test]
-    fn a_new_computer_looks_right() {
-        let mut out = Vec::new();
-        for page in PAGES {
-            let mut w = super::tests::blank();
-            w.tour = None;
-            w.page = page;
-            w.release = Release::load();
-            look(&format!("{page:?}, new"), &mut w, &mut out);
-        }
-        for i in 0..TOUR.len() {
-            let mut w = super::tests::blank();
-            w.tour = Some(i);
-            look(&format!("tour {i}"), &mut w, &mut out);
-        }
-        looks::none(out);
-    }
-
-    #[test]
-    #[ignore = "run by itself: tests/run-all.sh"]
-    fn pressing_everything_in_ground_control() {
-        let dir = looks::somewhere_safe("welcome");
-        let mut out = Vec::new();
-        for seed in 0..looks::rounds(2) {
-            for (n, page) in PAGES.iter().enumerate() {
-                let mut dice = looks::Dice(seed * 1000 + n as u64);
-                let mut w = used(*page);
-                let size = [Size::new(1366.0, 700.0), Size::new(910.0, 480.0), Size::new(400.0, 620.0)][dice.roll(3)];
-                let _ = w.update(Msg::Resized(size));
-                let mut last = std::collections::VecDeque::new();
-                let mut drawn = looks::Changes::new("Ground Control pressed", size);
-                for turn in 0..40 {
-                    for m in looks::press(size, w.view(), &mut dice) {
-                        last.push_back(format!("{m:?}").chars().take(80).collect::<String>());
-                        if last.len() > 6 {
-                            last.pop_front();
-                        }
-                        looks::doing(&format!("Ground Control, page {n}, seed {seed}: {last:?}"));
-                        let _ = w.update(m);
-                    }
-                    if size.width < 500.0 && turn % 2 == 0 {
-                        drawn.show(w.view());
-                        out.extend(drawn.faults.drain(..).map(|f| format!("{f} after {last:?}")));
-                    }
-                    if turn % 10 == 9 {
-                        out.extend(looks::faults(&format!("Ground Control after {last:?}"), size, w.view()));
-                    }
-                }
-            }
-        }
-        let _ = std::fs::remove_dir_all(dir);
-        looks::none(out);
-    }
 }

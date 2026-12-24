@@ -104,9 +104,6 @@ for j in system/lineage/waydroid_x86_64/VANILLA system/lineage/waydroid_x86_64/G
 done
 get -o /dev/null "https://dl.flathub.org/repo/flathub.flatpakrepo" 2>/dev/null || miss "Flathub's address"
 
-echo "== the big files Local AI and Dictation fetch"
-python3 -I tests/pinned-online.py || bad=$((bad + 1))
-
 if [ "$bad" -gt 0 ]; then
     echo "$bad missing. A fresh install that picks one of these cannot finish setting it up."
     [ "${CATALOG_REPORT_ONLY:-0}" = 1 ] && exit 0

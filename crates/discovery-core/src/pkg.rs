@@ -116,21 +116,6 @@ pub fn take_turn() -> Turn {
     Turn { _lock: util::Lock::take_wait(Path::new(TURN), WAIT_SECS).ok() }
 }
 
-/// True for an install that would find nothing: a computer fresh from the
-/// installer has no package lists until something fetches them, and pacman
-/// then says "target not found" for every name (5.149).
-fn lists_missing(argv: &[&str], db: &Path) -> bool {
-    let install = argv.first() == Some(&"pacman") && argv.get(1).is_some_and(|a| a.starts_with("-S") && !a.contains('y'));
-    install && !std::fs::read_dir(db.join("sync")).is_ok_and(|rd| rd.flatten().any(|e| e.path().extension().is_some_and(|x| x == "db")))
-}
-
-fn fetch_lists(argv: &[&str]) {
-    if lists_missing(argv, Path::new(PACMAN_DB)) {
-        util::log("there are no package lists yet; fetching them first");
-        let _ = util::run(&["pacman", "-Sy", "--noconfirm"]);
-    }
-}
-
 /// Run pacman (captured output), taking turns, waiting for the lock and
 /// trying again while the database is locked. Same result as util::run.
 pub fn run(argv: &[&str]) -> Result<Output> {
@@ -138,7 +123,6 @@ pub fn run(argv: &[&str]) -> Result<Output> {
     let mut tries = 0;
     loop {
         wait_free(&mut |m| util::log(m))?;
-        fetch_lists(argv);
         let o = util::run(argv)?;
         tries += 1;
         if o.code == 0 || tries >= 6 || !is_lock_error(&format!("{}\n{}", o.err, o.out)) {
@@ -165,7 +149,6 @@ pub fn run_ok(argv: &[&str]) -> Result<String> {
 pub fn run_tty(argv: &[&str]) -> Result<i32> {
     let _turn = take_turn();
     wait_free(&mut |m| println!("{m}\u{2026}"))?;
-    fetch_lists(argv);
     util::run_tty(argv, &[])
 }
 
@@ -183,20 +166,6 @@ mod tests {
         assert!(installed_in(&d, "python-pyclip") && installed_in(&d, "python") && installed_in(&d, "wl-clipboard"));
         assert!(!installed_in(&d, "python-py") && !installed_in(&d, "pyclip") && !installed_in(&d, "wl"));
         assert!(!installed_in(&d.join("missing"), "python"));
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn a_fresh_computer_fetches_the_lists_first() {
-        let d = std::env::temp_dir().join(format!("discovery-pkglists-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        let install = ["pacman", "-S", "--noconfirm", "tree"];
-        assert!(lists_missing(&install, &d));
-        std::fs::create_dir_all(d.join("sync")).unwrap();
-        assert!(lists_missing(&install, &d));
-        assert!(!lists_missing(&["pacman", "-Sy", "tree"], &d) && !lists_missing(&["pacman", "-R", "tree"], &d));
-        std::fs::write(d.join("sync/core.db"), "").unwrap();
-        assert!(!lists_missing(&install, &d));
         let _ = std::fs::remove_dir_all(&d);
     }
 

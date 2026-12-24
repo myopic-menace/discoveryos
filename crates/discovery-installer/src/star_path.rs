@@ -149,10 +149,6 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for StarPath {
         if b.width < 2.0 || b.height < 2.0 {
             return;
         }
-        #[cfg(test)]
-        if crate::looks::no_sky() {
-            return;
-        }
         let mut st = tree.state.downcast_ref::<RefCell<State>>().borrow_mut();
 
         // Where it is now, on its way to where it should be.

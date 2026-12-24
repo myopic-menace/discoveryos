@@ -769,7 +769,6 @@ dependencies = [
  "discovery-core",
  "iced",
  "iced_graphics",
- "iced_runtime",
  "iced_tiny_skia",
  "libc",
  "png",
@@ -1574,6 +1573,8 @@ dependencies = [
 [[package]]
 name = "iced_widget"
 version = "0.13.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81429e1b950b0e4bca65be4c4278fea6678ea782030a411778f26fa9f8983e1d"
 dependencies = [
  "iced_renderer",
  "iced_runtime",

@@ -375,57 +375,36 @@ impl Engine {
                 paragraph,
                 position,
                 color,
-                clip_bounds: own_bounds,
+                clip_bounds: _, // TODO
                 transformation: local_transformation,
             } => {
                 let transformation = transformation * *local_transformation;
 
-                // Discovery OS: where the words are, not where they are
-                // anchored. The top half of centred words was skipped when
-                // only the part above their middle was drawn again.
                 let physical_bounds =
-                    Text::paragraph_bounds(paragraph, *position)
+                    Rectangle::new(*position, paragraph.min_bounds)
                         * transformation;
 
-                // Discovery OS: words end where their own place does (a long
-                // name in a text box ran on past the box).
-                let Some(shown) =
-                    (*own_bounds * transformation).intersection(&clip_bounds)
-                else {
-                    return;
-                };
-
-                if !shown.intersects(&physical_bounds) {
+                if !clip_bounds.intersects(&physical_bounds) {
                     return;
                 }
 
-                let within = physical_bounds.is_within(&shown);
-                let narrower = !within && shown != clip_bounds;
-
-                if narrower {
-                    adjust_clip_mask(clip_mask, shown);
-                }
-
-                let mask = (!within).then_some(&*clip_mask);
+                let clip_mask = (!physical_bounds.is_within(&clip_bounds))
+                    .then_some(clip_mask as &_);
 
                 self.text_pipeline.draw_paragraph(
                     paragraph,
                     *position,
                     *color,
                     pixels,
-                    mask,
+                    clip_mask,
                     transformation,
                 );
-
-                if narrower {
-                    adjust_clip_mask(clip_mask, clip_bounds);
-                }
             }
             Text::Editor {
                 editor,
                 position,
                 color,
-                clip_bounds: own_bounds,
+                clip_bounds: _, // TODO
                 transformation: local_transformation,
             } => {
                 let transformation = transformation * *local_transformation;
@@ -433,39 +412,21 @@ impl Engine {
                 let physical_bounds =
                     Rectangle::new(*position, editor.bounds) * transformation;
 
-                // Discovery OS: words end where their own place does (a long
-                // name in a text box ran on past the box).
-                let Some(shown) =
-                    (*own_bounds * transformation).intersection(&clip_bounds)
-                else {
-                    return;
-                };
-
-                if !shown.intersects(&physical_bounds) {
+                if !clip_bounds.intersects(&physical_bounds) {
                     return;
                 }
 
-                let within = physical_bounds.is_within(&shown);
-                let narrower = !within && shown != clip_bounds;
-
-                if narrower {
-                    adjust_clip_mask(clip_mask, shown);
-                }
-
-                let mask = (!within).then_some(&*clip_mask);
+                let clip_mask = (!physical_bounds.is_within(&clip_bounds))
+                    .then_some(clip_mask as &_);
 
                 self.text_pipeline.draw_editor(
                     editor,
                     *position,
                     *color,
                     pixels,
-                    mask,
+                    clip_mask,
                     transformation,
                 );
-
-                if narrower {
-                    adjust_clip_mask(clip_mask, clip_bounds);
-                }
             }
             Text::Cached {
                 content,

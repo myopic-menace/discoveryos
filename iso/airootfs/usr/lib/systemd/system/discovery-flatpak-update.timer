@@ -3,8 +3,7 @@ Description=DiscoveryOS: daily app updates
 
 [Timer]
 OnCalendar=daily
-# Short, so a computer that is only on for an hour gets there (5.149).
-RandomizedDelaySec=15min
+RandomizedDelaySec=2h
 Persistent=true
 
 [Install]

@@ -355,22 +355,6 @@ pub fn tidy_old(home: &Path, keep_days: u32) {
     }
 }
 
-/// The words of this text around the first one asked for, whole words only.
-fn words_around(text: &str, words: &[String]) -> Option<String> {
-    let all: Vec<&str> = text.split_whitespace().collect();
-    let hit = all.iter().position(|w| { let w = w.to_lowercase(); words.iter().any(|x| w.contains(x.as_str())) })?;
-    let (mut from, mut to) = (hit, hit + 1);
-    let size = |a: usize, b: usize| all[a..b].iter().map(|w| w.chars().count() + 1).sum::<usize>();
-    while from > 0 && size(from - 1, hit) <= 40 {
-        from -= 1;
-    }
-    while to < all.len() && size(from, to + 1) <= 110 {
-        to += 1;
-    }
-    let s: String = all[from..to].join(" ").chars().take(200).collect();
-    Some(format!("{}{s}{}", if from > 0 { "\u{2026}" } else { "" }, if to < all.len() { "\u{2026}" } else { "" }))
-}
-
 /// Chats whose title or words hold every word asked for, with a bit of
 /// text around the first match.
 pub fn search(home: &Path, query: &str) -> Vec<(ChatInfo, String)> {
@@ -387,7 +371,16 @@ pub fn search_list(home: &Path, query: &str, chats: Vec<ChatInfo>, limit: usize,
         let all = format!("{}\n{}", c.title, c.msgs.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n"));
         let low = all.to_lowercase();
         if words.is_empty() || words.iter().all(|w| low.contains(w.as_str())) {
-            let snip = c.msgs.iter().find_map(|m| words_around(&m.text, &words)).unwrap_or_default();
+            let snip = words
+                .first()
+                .and_then(|w| low.find(w.as_str()))
+                .map(|i| {
+                    // `low` and `all` can differ in length for a few letters; stay on safe ground.
+                    let start = all.char_indices().map(|(b, _)| b).filter(|&b| b <= i.saturating_sub(40)).last().unwrap_or(0);
+                    let s: String = all[start.min(all.len())..].chars().take(110).collect();
+                    s.split_whitespace().collect::<Vec<_>>().join(" ")
+                })
+                .unwrap_or_default();
             out.push((info, snip));
         }
     }
@@ -605,12 +598,8 @@ pub struct Prefs {
     #[serde(default)]
     pub read_aloud: bool,
     /// Chats outside projects are deleted after this many days (0 = never).
-    #[serde(default)]
+    #[serde(default = "year")]
     pub keep_days: u32,
-    /// Whether the person set that. Up to 5.148 a year was the start, chosen
-    /// by nobody and said nowhere.
-    #[serde(default)]
-    pub keep_chosen: bool,
     /// Nothing in the app touches the internet (Claude models hide too).
     #[serde(default)]
     pub offline: bool,
@@ -729,9 +718,13 @@ impl Prefs {
 fn normal_speed() -> f32 {
     1.0
 }
+fn year() -> u32 {
+    365
+}
+
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 0, keep_chosen: false, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), computer: false, terminal: false, check_every_step: false, computer_model: String::new(), computer_deaf: false }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), computer: false, terminal: false, check_every_step: false, computer_model: String::new(), computer_deaf: false }
     }
 }
 
@@ -746,11 +739,7 @@ fn prefs_readable(home: &Path) -> bool {
 }
 
 pub fn load_prefs(home: &Path) -> Prefs {
-    let mut p: Prefs = load_json(&data_dir(home).join("prefs.json")).unwrap_or_default();
-    if p.keep_days == 365 && !p.keep_chosen {
-        p.keep_days = 0;
-    }
-    p
+    load_json(&data_dir(home).join("prefs.json")).unwrap_or_default()
 }
 
 pub fn save_prefs(home: &Path, p: &Prefs) -> Result<()> {
@@ -1326,16 +1315,6 @@ pub fn friendly(id: &str, param_size: &str) -> (String, String) {
             size.clear();
         }
     }
-    // A small model counted in millions ("751.63M") goes by the size in its name ("0.6B").
-    if let Some(n) = size.strip_suffix('M').and_then(|n| n.parse::<f64>().ok()) {
-        let named = tag.split('-').next().unwrap_or("").to_uppercase();
-        let is_size = named.strip_suffix(['B', 'M']).is_some_and(|n| n.parse::<f64>().is_ok());
-        size = match is_size {
-            true => named,
-            false if n >= 500.0 => format!("{}B", n / 1000.0),
-            false => format!("{n:.0}M"),
-        };
-    }
     // "35.0B" reads better as "35B".
     if let Some(n) = size.strip_suffix('B').and_then(|n| n.parse::<f64>().ok()) {
         size = format!("{}B", tools::fmt_num((n * 10.0).round() / 10.0));
@@ -1783,39 +1762,6 @@ pub fn system_prompt(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, pro
     system_prompt_cached(home, chat, model, prefs, project, &ExtractionCache::default(), &AtomicBool::new(false))
 }
 
-/// "Draw me a cat", not "draw up a letter" or "make a poster".
-fn wants_a_drawing(chat: &Chat) -> bool {
-    let Some(m) = chat.msgs.iter().rev().find(|m| m.user) else { return false };
-    let t = format!(" {} ", m.text.to_lowercase());
-    [" draw me ", " draw a ", " draw an ", " draw the ", "paint me", "a picture of", "an image of", "a drawing of", "a painting of", "a photo of"].iter().any(|w| t.contains(w)) && crate::localai_make::asked_for(&m.text).is_none()
-}
-
-/// Which country's money and measures to use, from the computer's own
-/// settings ("en_US.UTF-8"): budgets came out in pounds.
-fn where_words(locale: &str) -> Option<String> {
-    let country = locale.split(['.', '@']).next()?.split_once('_')?.1;
-    let (name, money, measures) = match country {
-        "US" => ("the United States", "US dollars ($)", "miles, pounds, cups and Fahrenheit"),
-        "CA" => ("Canada", "Canadian dollars ($)", "metric measures"),
-        "GB" => ("the United Kingdom", "pounds (\u{a3})", "miles, kilograms and Celsius"),
-        "IE" => ("Ireland", "euros (\u{20ac})", "metric measures"),
-        "AU" => ("Australia", "Australian dollars ($)", "metric measures"),
-        "NZ" => ("New Zealand", "New Zealand dollars ($)", "metric measures"),
-        "DE" | "AT" | "FR" | "ES" | "IT" | "NL" | "BE" | "PT" | "FI" | "GR" | "SK" | "SI" | "EE" | "LV" | "LT" | "LU" | "MT" | "CY" | "HR" => ("the euro area", "euros (\u{20ac})", "metric measures"),
-        "CH" => ("Switzerland", "Swiss francs (CHF)", "metric measures"),
-        "SE" => ("Sweden", "Swedish kronor (kr)", "metric measures"),
-        "NO" => ("Norway", "Norwegian kroner (kr)", "metric measures"),
-        "DK" => ("Denmark", "Danish kroner (kr)", "metric measures"),
-        "PL" => ("Poland", "z\u{142}oty (z\u{142})", "metric measures"),
-        "BR" => ("Brazil", "reais (R$)", "metric measures"),
-        "MX" => ("Mexico", "Mexican pesos ($)", "metric measures"),
-        "JP" => ("Japan", "yen (\u{a5})", "metric measures"),
-        "IN" => ("India", "rupees (\u{20b9})", "metric measures"),
-        _ => return None,
-    };
-    Some(format!("The computer is set up for {name}: unless the person says otherwise, use {money} and {measures}."))
-}
-
 fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, project: Option<&Project>, cache: &ExtractionCache, stop: &AtomicBool) -> String {
     // The day, not the time: a model keeps what it has read and carries on
     // from there, but only up to the first letter that changed. With the
@@ -1843,18 +1789,6 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         if let Some(h) = crate::localai_extras::taste_hint(&crate::localai_extras::ratings(home)) {
             s.push_str(&format!("\n{h}"));
         }
-    }
-    // Without this, "install VLC" got the steps for a Windows .exe.
-    s.push_str("\nDiscoveryOS is a Linux system (based on Arch, with the COSMIC desktop). Apps come from the COSMIC Store or Ground Control \u{203a} Change your apps, not from .exe, .dmg or .deb files off websites; updates, fixes, backups and settings are in Ground Control. Give steps for this system, not for Windows or a Mac, unless they say it's for another computer.");
-    if model.tools && wants_a_drawing(chat) && !crate::localai_pictures::ready(home) {
-        s.push_str(if crate::localai_addons::pictures_fit() {
-            "\nYou can't draw pictures yet: there is no picture model on this computer. If they want a picture drawn, say so in a sentence and that they can get one in Settings \u{203a} Pictures. Don't make a file or a poster instead."
-        } else {
-            "\nYou can't draw pictures: this computer has no graphics chip fast enough for it. If they want a picture drawn, say so in a sentence. Don't make a file or a poster instead."
-        });
-    }
-    if let Some(w) = where_words(&["LC_ALL", "LC_MONETARY", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_default()) {
-        s.push_str(&format!("\n{w}"));
     }
     if !prefs.about.trim().is_empty() {
         s.push_str(&format!("\n\nAbout the person and how they like answers:\n{}", prefs.about.trim()));
@@ -1885,7 +1819,7 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         let files = project_files(home, &p.id);
         if !files.is_empty() {
             // Small files go in whole; the rest are named, for read_project_file.
-            let mut budget = for_files(room_for(model)).min(6_000);
+            let mut budget = 24_000usize;
             s.push_str("\n\nProject files:");
             for f in files {
                 let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1896,8 +1830,8 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
                     s.push_str(&format!("\n- {name} (available to read with read_project_file; not read yet)"));
                 } else {
                     match cache.managed(home, &project_files_dir(home, &p.id), &f, stop) {
-                        Ok(t) if tokens_of(&t) <= budget => {
-                            budget -= tokens_of(&t);
+                        Ok(t) if t.len() <= budget => {
+                            budget -= t.len();
                             s.push_str(&format!("\n\n--- {name} ---\n{}", t.trim()));
                         }
                         Ok(_) => s.push_str(&format!("\n- {name} (long: read it with read_project_file)")),
@@ -1934,15 +1868,6 @@ fn wanted_tools(chat: &Chat) -> Vec<&'static str> {
     out
 }
 
-/// The tokens that go to files dropped in, of all a model keeps in mind.
-fn for_files(room: usize) -> usize {
-    (room * 6 / 10).saturating_sub(2_500).clamp(600, 15_000)
-}
-
-fn is_table(p: &Path) -> bool {
-    p.extension().is_some_and(|e| ["csv", "tsv", "xlsx", "xls", "ods"].contains(&e.to_string_lossy().to_lowercase().as_str()))
-}
-
 /// The text a user turn carries, with dropped text files added in.
 fn user_text(m: &Msg, home: &Path, chat_id: &str, room: usize, cache: &ExtractionCache, stop: &AtomicBool) -> String {
     let mut t = m.text.clone();
@@ -1950,14 +1875,14 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, room: usize, cache: &Extractio
         t.push_str(&format!("\n\n(Asked at {}.)", util::fmt_time(m.at, "%H:%M on %A %-d %B %Y", true)));
     }
     // As much of the files as the model can keep in mind with room left for
-    // the instructions, the tools and the answer.
+    // the instructions and the answer (about four letters to a token).
     let files = m.attachments.iter().filter(|a| !a.image).count();
-    let most = for_files(room) / files.max(1);
+    let most = (room * 2 / files.max(1)).clamp(2_000, 60_000);
     for a in m.attachments.iter().filter(|a| !a.image) {
         match cache.managed(home, &attachments_dir(home, chat_id), Path::new(&a.path), stop) {
             Ok(x) => {
-                let (x, cut) = crate::library::clip(&x, letters_in(&x, most));
-                t.push_str(&format!("\n\n--- {} ---\n{}{}", a.name, x, if !cut { "" } else if is_table(Path::new(&a.path)) { "\n(cut short here: add_up_table reads all of its rows)" } else { "\n(cut short)" }));
+                let (x, cut) = crate::library::clip(&x, most);
+                t.push_str(&format!("\n\n--- {} ---\n{}{}", a.name, x, if cut { "\n(cut short)" } else { "" }));
             }
             Err(ExtractError::MissingConverter) if is_office(Path::new(&a.path)) => t.push_str(&format!("\n\n(Attached {}, an office document. It can't be read because there is no office app on this computer. Tell the person that adding LibreOffice in Ground Control \u{203a} Change your apps lets you read such files.)", a.name)),
             Err(e) => t.push_str(&format!("\n\n(Attached {}: {})", a.name, e.words())),
@@ -2090,17 +2015,6 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
             return run_with_images(&again, stop, images, emit);
         }
     }
-    // "I got the milk", with milk on their Today list (5.149).
-    if req.model.tools && !req.carry_on && !req.chat.temporary && prefs.tool_on("today") {
-        let asked = req.chat.msgs.iter().rposition(|m| m.user);
-        if let Some((i, note)) = asked.and_then(|i| Some((i, crate::localai_today::done_note(&req.home, &req.chat.msgs[i].text)?))) {
-            let mut chat = req.chat.clone();
-            chat.msgs[i].text.push_str(&note);
-            // Longer than says_done looks at, so it is added once.
-            let again = Request { home: req.home.clone(), chat, model: req.model.clone(), carry_on: false };
-            return run_with_images(&again, stop, images, emit);
-        }
-    }
     let project = load_project(&req.home, &req.chat.project);
     let cache = ExtractionCache { images, ..Default::default() };
     let system = system_prompt_cached(&req.home, &req.chat, &req.model, &prefs, project.as_ref(), &cache, stop);
@@ -2108,18 +2022,12 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
     let mut wanted = wanted_tools(&req.chat);
     let library_ready = req.model.tools && library_ready();
     // What came out, so an answer with nothing in it never ends as a blank.
-    let (mut said, mut cut, mut again) = (false, false, false);
+    let (mut said, mut cut) = (false, false);
     let mut watch = |e: Event| {
         match &e {
             Event::Text(t) if !t.trim().is_empty() => said = true,
             Event::File(_) | Event::FileInstead(..) | Event::TakeBack(_) => said = true,
-            Event::CutShort => {
-                cut = true;
-                // Asked again below, so there is nothing to continue.
-                if !said && !req.carry_on && req.chat.effort > 0 && req.model.think {
-                    return;
-                }
-            }
+            Event::CutShort => cut = true,
             _ => {}
         }
         emit(e)
@@ -2127,11 +2035,6 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
     let result = if stop.load(Ordering::Relaxed) { Ok(()) } else if req.model.id.starts_with(crate::localai_online::PREFIX) { run_openai(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) } else if req.model.online { run_claude(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) } else { run_ollama(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) };
     let result = result.and_then(|()| match (said || req.carry_on || stop.load(Ordering::Relaxed), cut) {
         (true, _) => Ok(()),
-        // Out of room before the first word: once more, straight to the answer.
-        (false, true) if req.chat.effort > 0 && req.model.think => {
-            again = true;
-            Ok(())
-        }
         (false, true) => Err("It used all its room thinking and didn't get to the answer. Press Continue to let it finish, or ask again with less effort.".into()),
         (false, false) => Err("It finished without writing an answer. Press Try again, or ask in other words.".into()),
     });
@@ -2141,12 +2044,6 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
     }
     drop(ctx);
     drop(cache);
-    if again {
-        emit(Event::Status("That took all its room for thinking, so it answers straight away now\u{2026}".into()));
-        let mut chat = req.chat.clone();
-        chat.effort = 0;
-        return run(&Request { home: req.home.clone(), chat, model: req.model.clone(), carry_on: false }, stop, emit);
-    }
     match result {
         Ok(()) => emit(Event::Done(None)),
         Err(e) if stop.load(Ordering::Relaxed) => {
@@ -2157,29 +2054,9 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
     }
 }
 
-/// About how many tokens some text takes: four letters to one, but each
-/// digit and most signs are one of their own, so a page of numbers takes
-/// twice what a page of words does. Counted as words, a spreadsheet dropped
-/// in filled the whole memory, and the question was refused (5.149).
+/// About how many tokens some text takes (four letters a token is close enough).
 pub fn tokens_of(s: &str) -> usize {
-    s.chars().map(weight).sum::<usize>() / 8 + 1
-}
-
-/// In eighths of a token.
-fn weight(c: char) -> usize {
-    match c {
-        '0'..='9' => 8,
-        'a'..='z' | 'A'..='Z' | ' ' => 2,
-        _ if c.is_ascii() => 5,
-        // Accents a little more than letters, Chinese and the like a token or so each.
-        _ => 2 + 3 * (c.len_utf8() - 1).min(2),
-    }
-}
-
-/// As many letters of `text` as `most` tokens hold.
-fn letters_in(text: &str, most: usize) -> usize {
-    let mut left = most * 8;
-    text.chars().take_while(|c| { let w = weight(*c); let fits = w <= left; left = left.saturating_sub(w); fits }).count()
+    s.len() / 4 + 1
 }
 
 /// How many tokens the model can keep in mind at once.
@@ -2263,8 +2140,6 @@ fn make_room_cached(req: &Request, system: &str, tools: usize, cache: &Extractio
         let before = if summary.is_empty() { String::new() } else { format!("Notes so far, to be carried over whole: {summary}\n\n") };
         let ask = format!("Write notes on this conversation, for carrying on with it later. Under 250 words, a plain list without headings. Keep every fact, decision, name, date, number and code exactly as it was said, and what is still to be done. Leave out small talk, and add nothing of your own.\n\n{before}{old}");
         if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
-        // This can take minutes on a long chat: say what the wait is for.
-        emit(Event::Status("Making notes on the start of this long chat, so it can carry on\u{2026}".into()));
         let Ok(s) = quick_answer(req, &ask, stop) else { break };
         if stop.load(Ordering::Relaxed) || cache.validate(&req.home, stop).is_err() { return (summary, from); }
         if s.trim().is_empty() {
@@ -2274,7 +2149,6 @@ fn make_room_cached(req: &Request, system: &str, tools: usize, cache: &Extractio
         from += upto;
         emit(Event::Summary(summary.clone(), from));
     }
-    emit(Event::Status(String::new()));
     (summary, from)
 }
 
@@ -2773,9 +2647,8 @@ const TOO_MANY_ROUNDS: &str = "The model kept asking for tools without answering
 /// oldest messages when there is too much, and those hold the question
 /// itself; so long results are shortened instead, the earliest first.
 fn fit_results(msgs: &mut [Value], room: usize) {
-    // In tokens: numbers take more of them than words do (5.149).
-    let limit = room * 3 / 4;
-    let len = |m: &Value| m["content"].as_str().map_or(0, tokens_of);
+    let limit = room * 3;
+    let len = |m: &Value| m["content"].as_str().map_or(0, str::len);
     let mut total: usize = msgs.iter().map(len).sum();
     let tools: Vec<usize> = (0..msgs.len()).filter(|i| msgs[*i]["role"] == "tool").collect();
     for (n, i) in tools.iter().enumerate() {
@@ -2784,13 +2657,12 @@ fn fit_results(msgs: &mut [Value], room: usize) {
         }
         let was = len(&msgs[*i]);
         // The newest result keeps as much as fits; earlier ones a taste.
-        let keep = if n + 1 == tools.len() { limit.saturating_sub(total - was).max(500) } else { 150.max(was.saturating_sub(total - limit)) };
+        let keep = if n + 1 == tools.len() { limit.saturating_sub(total - was).max(2_000) } else { 600.max(was.saturating_sub(total - limit)) };
         if was <= keep {
             continue;
         }
-        let text = msgs[*i]["content"].as_str().unwrap_or("");
-        let short = format!("{} (cut short to fit the model's memory)", crate::library::clip(text, letters_in(text, keep)).0);
-        total = total - was + tokens_of(&short);
+        let short = format!("{} (cut short to fit the model's memory)", crate::library::clip(msgs[*i]["content"].as_str().unwrap_or(""), keep).0);
+        total = total - was + short.len();
         msgs[*i]["content"] = json!(short);
     }
 }
@@ -2838,10 +2710,9 @@ pub fn repeating(text: &str) -> bool {
 /// page.html", "I've re-generated and saved", "you can find the file")
 pub fn claims_saved(text: &str) -> bool {
     let t = text.to_lowercase().replace('\u{2019}', "'");
-    const SAID: [&str; 27] = [
+    const SAID: [&str; 16] = [
         "i've saved", "i have saved", "i saved", "and saved", "saved it as", "saved the file", "saved as ", "saved the updated",
         "i've created the file", "i've created a file", "i have created the file", "i've made the file", "i've updated the file", "i have updated the file", "you can find the file", "i've written the file",
-        "file is saved", "is now saved", "been saved", "is saved at", "is saved as", "is saved in your", "saved to your", "file is updated", "is now updated", "file has been updated", "has been updated and",
     ];
     SAID.iter().any(|s| t.contains(s)) && !t.contains("couldn't save") && !t.contains("can't save") && !t.contains("cannot save")
 }
@@ -2901,8 +2772,6 @@ fn ollama_words(e: &str, m: &Model) -> String {
         format!("{} isn't on this computer any more. Pick another model.", m.label())
     } else if ["memory", "oom", "unable to allocate", "runner process", "exit status", "terminated", "device lost"].iter().any(|w| low.contains(w)) {
         format!("{} needs more memory than is free right now. Close a game or big app, or pick a smaller model.", m.label())
-    } else if low.contains("context length") || low.contains("exceed_context") {
-        format!("This is more than {} can keep in mind at once. Ask in a new chat, or drop in fewer or shorter files.", m.label())
     } else if low.contains("does not support tools") {
         format!("{} can't use tools. Pick another model for this.", m.label())
     } else {
@@ -3469,73 +3338,8 @@ pub fn hard_breaks(text: &str) -> String {
     out
 }
 
-/// How far in a line of a list starts, or None when it isn't one ("- ", "* ", "1. ").
-fn list_indent(line: &str) -> Option<usize> {
-    let t = line.trim_start();
-    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
-    let after = match t.as_bytes().first()? {
-        b'-' | b'*' | b'+' => &t[1..],
-        _ if (1..=9).contains(&digits) && matches!(t.as_bytes().get(digits), Some(b'.' | b')')) => &t[digits + 1..],
-        _ => return None,
-    };
-    let lead = &line[..line.len() - t.len()];
-    after.starts_with([' ', '\t']).then(|| lead.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum())
-}
-
-/// A blank line before a list or a code block that sits inside a list item.
-/// Without one, iced's Markdown runs the item's own words into what follows:
-/// "Second step" and its first point became one line, and "Run this:" became
-/// a part of the code (5.149).
-pub fn room_in_lists(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 64);
-    // The mark that opened the code block being read.
-    let mut fence: Option<&str> = None;
-    // How far in the list line above starts.
-    let mut item: Option<usize> = None;
-    let mut blank = true;
-    for (i, l) in text.split('\n').enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        let t = l.trim_start();
-        let mark = ["```", "~~~"].into_iter().find(|m| t.starts_with(m));
-        if let Some(open) = fence {
-            if mark == Some(open) {
-                fence = None;
-            }
-        } else if mark.is_some() {
-            fence = mark;
-            if item.is_some() && !blank {
-                out.push('\n');
-            }
-        } else if let Some(at) = list_indent(l) {
-            if !blank && item.is_some_and(|above| at > above) {
-                out.push('\n');
-            }
-            item = Some(at);
-        } else if blank && !t.is_empty() && t.len() == l.len() {
-            // Words at the edge after an empty line: the list is over.
-            item = None;
-        }
-        out.push_str(l);
-        blank = t.is_empty();
-    }
-    out
-}
-
 #[cfg(test)]
 mod table_tests {
-    #[test]
-    fn lists_inside_lists_get_room() {
-        let f = super::room_in_lists;
-        assert_eq!(f("1. One\n2. Two\n   - a\n   - b\n3. Three"), "1. One\n2. Two\n\n   - a\n   - b\n3. Three");
-        assert_eq!(f("- One\n\t* a\n\t\t+ deep\n- Two"), "- One\n\n\t* a\n\n\t\t+ deep\n- Two");
-        assert_eq!(f("1. Run this:\n   ```sh\n   ls\n     - x\n   ```\n2. Done"), "1. Run this:\n\n   ```sh\n   ls\n     - x\n   ```\n2. Done");
-        for same in ["Hello\n- a\n- b\n\nBye\n  - c", "- a\n\n  - b", "```\n- a\n  - b\n```", "~~~\n- a\n  - ```\n  - b\n~~~", "2024. was\n-5 degrees", "", "\u{2022} a\n  \u{e9}"] {
-            assert_eq!(f(same), same);
-        }
-    }
-
     #[test]
     fn tables_line_up_in_a_box() {
         let t = super::tables_as_text("Costs:\n\n| | Low | High |\n|---|---:|---|\n| **Installed** | $14,000 | $22,000 |\n| Rebate | $2,250 | |\n\nAfter.");
@@ -3626,9 +3430,6 @@ mod tests {
     #[test]
     fn model_names_read_well() {
         assert_eq!(friendly("qwen4:35b-a3b-q4_K_M", "35.0B"), ("Qwen4".into(), "35B".into()));
-        assert_eq!(friendly("qwen3:0.6b", "751.63M"), ("Qwen3".into(), "0.6B".into()));
-        assert_eq!(friendly("qwen3:latest", "751.63M"), ("Qwen3".into(), "0.8B".into()));
-        assert_eq!(friendly("gemma3:latest", "268.10M"), ("Gemma3".into(), "268M".into()));
         assert_eq!(friendly("gemma3:12b", ""), ("Gemma3".into(), "12B".into()));
         assert_eq!(friendly("llama3.2:latest", ""), ("Llama3.2".into(), "".into()));
         assert_eq!(friendly("hf.co/someone/My-Model:Q4", "7.6B"), ("My Model".into(), "7.6B".into()));
@@ -3967,33 +3768,13 @@ mod tests {
     }
 
     #[test]
-    fn a_long_table_leaves_room_for_the_answer() {
-        // Digits are a token each: as many letters of numbers take far more.
-        assert!(tokens_of("2026-11-03,$1450.00") >= 14 && tokens_of("the quick brown fox") <= 6);
-        let h = tmp_home("long-table");
-        let c = Chat::new("", "m", 1);
-        let dir = attachments_dir(&h, &c.id);
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("spending.csv");
-        fs::write(&path, "2026-11-03,Groceries,Card,$145.05\n".repeat(2_000)).unwrap();
-        let msg = Msg { user: true, attachments: vec![Attachment { name: "spending.csv".into(), path: path.display().to_string(), image: false }], ..Default::default() };
-        for room in [8_192, 16_384, 32_768] {
-            let t = user_text(&msg, &h, &c.id, room, &ExtractionCache::default(), &AtomicBool::new(false));
-            assert!(tokens_of(&t) <= room * 6 / 10 && t.contains("add_up_table reads all"), "{room}: {}", tokens_of(&t));
-        }
-        let _ = fs::remove_dir_all(&h);
-    }
-
-    #[test]
     fn project_budget_skips_remaining_conversions() {
         let h = tmp_home("doc-project-budget");
         let p = new_project(&h, "Files").unwrap();
         let dir = project_files_dir(&h, &p.id);
         fs::create_dir_all(&dir).unwrap();
-        // The first one takes all the room there is for files.
-        let full = for_files(room_for(&Model::default())) * 4 - 4;
         for i in 0..100 {
-            fs::write(dir.join(format!("{i:03}.txt")), if i == 0 { "x".repeat(full) } else { "later".into() }).unwrap();
+            fs::write(dir.join(format!("{i:03}.txt")), if i == 0 { "x".repeat(24_000) } else { "later".into() }).unwrap();
         }
         let cache = ExtractionCache::default();
         let c = Chat::new(&p.id, "m", 1);
@@ -4534,10 +4315,6 @@ mod tests {
         assert!(claims_saved("You can find the file, page.html, ready to open."));
         assert!(!claims_saved("Here is the code. Want me to save it as a file?"));
         assert!(!claims_saved("I couldn't save the file, sorry."));
-        assert!(where_words("en_US.UTF-8").unwrap().contains("US dollars"));
-        assert_eq!(where_words("C.UTF-8"), None);
-        assert!(claims_saved("Dear Sam,\nI move out on 1 May.\n\nThe file is saved at **move-out-notice.docx**."));
-        assert!(!claims_saved("Press Ctrl+S once you're done, then close it."));
     }
 
     /// Needs the stand-in Ollama on 127.0.0.1:11434 that claims a save once.

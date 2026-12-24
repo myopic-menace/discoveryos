@@ -938,7 +938,7 @@ fn local_unix(naive: i64) -> i64 {
 }
 
 /// The local date (days since 1970) of a moment.
-pub fn local_days(unix: i64) -> i64 {
+fn local_days(unix: i64) -> i64 {
     let y: i64 = util::fmt_time(unix, "%Y", true).parse().unwrap_or(1970);
     let m: u32 = util::fmt_time(unix, "%m", true).parse().unwrap_or(1);
     let d: u32 = util::fmt_time(unix, "%d", true).parse().unwrap_or(1);
@@ -1537,41 +1537,6 @@ pub fn add_todo(home: &Path, text: &str) -> util::Result<Item> {
     Ok(i)
 }
 
-/// The one open to-do these words are about: every word that matters in its
-/// title is among them ("Buy milk" for "got the milk"). None when two fit.
-pub fn about_todo<'a>(t: &'a Today, words: &str) -> Option<&'a Item> {
-    const VERBS: [&str; 24] = ["buy", "get", "got", "call", "pay", "pick", "picked", "up", "send", "finish", "do", "make", "take", "bring", "clean", "check", "book", "order", "return", "email", "mail", "write", "go", "fix"];
-    let bare = |s: &str| crate::ai::words_that_count(s).into_iter().map(|w| w.trim_end_matches('s').to_string()).collect::<Vec<_>>();
-    let said = bare(words);
-    let mut hits = t.open().filter(|i| i.draft.is_none()).filter(|i| {
-        let title = bare(&i.title);
-        let things: Vec<&String> = title.iter().filter(|w| !VERBS.contains(&w.as_str())).collect();
-        !things.is_empty() && things.iter().all(|w| said.contains(w))
-    });
-    hits.next().filter(|_| hits.next().is_none())
-}
-
-/// "I got the milk", "paid the rent", "the dentist is done": something is
-/// done, going by the words alone.
-fn says_done(text: &str) -> bool {
-    let t = format!(" {} ", text.to_lowercase().replace('\u{2019}', "'").replace(['.', ',', '!'], " "));
-    if text.contains('?') || text.chars().count() > 160 || ["n't ", " not ", " never ", " need ", " remind ", " if ", " when ", " add ", " tomorrow "].iter().any(|w| t.contains(w)) {
-        return false;
-    }
-    [" got ", " bought ", " picked up ", " did ", " done ", " finished ", " paid ", " called ", " sent ", " mailed ", " returned ", " ordered ", " booked ", " took ", " fixed ", " cleaned ", " made ", " went to ", " crossed off ", " tick "].iter().any(|w| t.contains(w))
-}
-
-/// Goes with a message that says one of their to-dos is done (5.149): small
-/// models answered "Done with that task!" and ticked nothing.
-pub fn done_note(home: &Path, text: &str) -> Option<String> {
-    if !says_done(text) {
-        return None;
-    }
-    let t = load(home);
-    let i = about_todo(&t, text)?;
-    Some(format!("\n\n(From the app, not the person: \u{201c}{}\u{201d} is open on their Today list. If they mean it is done, call today_list with action done and text \u{201c}{0}\u{201d}, then say so. If they don't, leave the list alone and just answer them.)", i.title))
-}
-
 /// Mark done (or not done again).
 pub fn set_done(home: &Path, id: &str, done: bool, outcome: &str) -> util::Result<()> {
     edit_list(home, |t| {
@@ -1599,9 +1564,6 @@ pub fn add_draft(home: &Path, title: &str, d: Draft) -> util::Result<Item> {
 
 /// Send an item's draft and mark it done.
 pub fn send_item(home: &Path, id: &str) -> Result<(), String> {
-    if localai::load_prefs(home).offline {
-        return Err(STAYS_OFFLINE.into());
-    }
     let acc = account(home);
     let t = load(home);
     let i = t.items.iter().find(|i| i.id == id).ok_or("That draft is gone.")?;
@@ -1612,9 +1574,6 @@ pub fn send_item(home: &Path, id: &str) -> Result<(), String> {
     send(&acc, &d)?;
     set_done(home, id, true, "Sent").map_err(|e| e.to_string())
 }
-
-/// Offline only means mail stays here too, until the person lets it go.
-pub const STAYS_OFFLINE: &str = "Offline only is on, so nothing was sent. Switch it off in Settings \u{203a} Privacy and data, then send it.";
 
 // ---------------------------------------------------------------- the check-in
 
@@ -2255,23 +2214,5 @@ BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261222T200000Z\r\nSTATUS:CANCELLED\r\nSUMMARY
         let said = log2.lock().unwrap().join("\n");
         assert!(said.contains("RCPT TO:<ana@example.com>") && said.contains("In-Reply-To: <m7@example.com>") && said.contains("Yes, see you at 10."), "{said}");
         assert!(send(&acc, &Draft { to: "not an address".into(), ..Default::default() }).is_err());
-    }
-
-    #[test]
-    fn i_got_the_milk_is_about_the_milk() {
-        let item = |id: &str, title: &str| Item { id: id.into(), kind: "todo".into(), title: title.into(), ..Default::default() };
-        let t = Today { items: vec![item("1", "Milk"), item("2", "Pay the rent"), item("3", "Call the dentist"), item("4", "Call the vet about Juniper"), item("5", "Buy eggs"), item("6", "Boil eggs")], ..Default::default() };
-        for (words, id) in [("i got the milk", Some("1")), ("Paid the rent!", Some("2")), ("called the dentist", Some("3")), ("the vet called", None), ("got the eggs", None), ("got gas", None)] {
-            assert_eq!(about_todo(&t, words).map(|i| i.id.as_str()), id, "{words}");
-        }
-        // With its note on, a message never gets a second one.
-        let home = std::env::temp_dir().join(format!("discovery-gotmilk-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
-        add_todo(&home, "Milk").unwrap();
-        let note = done_note(&home, "i got the milk").unwrap();
-        assert!(note.contains("\u{201c}Milk\u{201d}") && done_note(&home, &format!("i got the milk{note}")).is_none() && done_note(&home, "i got the bread").is_none());
-        let _ = std::fs::remove_dir_all(&home);
-        assert!(["i got the milk", "Rent is done.", "I\u{2019}ve finished the taxes"].iter().all(|t| says_done(t)));
-        assert!(["did you get the milk?", "I didn't get the milk", "add milk to my list", "remind me when I got the milk", "milk"].iter().all(|t| !says_done(t)));
     }
 }

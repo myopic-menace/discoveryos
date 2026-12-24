@@ -174,9 +174,6 @@ pub enum Heard {
     Done(PathBuf),
     /// What started was too short to be words (a cough, a knock, its own voice).
     Nothing,
-    /// While it listens: why no one can be heard (muted, unplugged), or that
-    /// it is all right again.
-    Trouble(Option<String>),
     /// The microphone couldn't be opened, in plain words.
     Failed(String),
 }
@@ -462,27 +459,10 @@ pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_afte
     let mut n = 0u32;
     let mut filled = 0usize;
     let started = Instant::now();
-    let (mut came, mut looked, mut trouble) = (started, started, None);
     while !stop.load(Ordering::Relaxed) {
-        // Voice mode can stay on for an hour: a microphone muted or unplugged
-        // meanwhile is said, not listened to in silence (5.149).
-        if !one_turn && !turns.talking() && looked.elapsed() > Duration::from_secs(6) {
-            let now = crate::mic::state().and_then(|st| st.problem()).filter(|p| *p != crate::mic::Problem::DefaultIsLocalAi).map(|p| p.what());
-            if now != trouble {
-                trouble = now.clone();
-                on(Heard::Trouble(now));
-            }
-            looked = Instant::now();
-        }
-        // The sound server went away without closing the line. (This clock
-        // stands still while the computer sleeps.)
-        if came.elapsed() > Duration::from_secs(12) && !one_turn {
-            on(Heard::Failed("The microphone stopped sending sound. Try it again.".into()));
-            break;
-        }
         if one_turn && !turns.talking() && started.elapsed() > Duration::from_secs(15) && !stop.load(Ordering::Relaxed) {
             // Say what is wrong when the sound settings show it (5.108).
-            let why = crate::mic::state().and_then(|st| st.problem()).map(|p| p.what());
+            let why = crate::mic::state().and_then(|st| st.problem()).map(|p| p.say());
             on(Heard::Failed(match why {
                 Some(w) => format!("I didn't hear anything. {w} Ground Control › Settings › Microphone can test it and put it right."),
                 None => "I didn't hear anything. Ground Control › Settings › Microphone tests the microphone and shows how loud it hears you.".into(),
@@ -492,7 +472,6 @@ pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_afte
         match out.read(&mut buf[filled..]) {
             Ok(n) if n > 0 => {
                 filled += n;
-                came = Instant::now();
                 if filled < buf.len() {
                     continue;
                 }
@@ -876,26 +855,5 @@ mod tests {
         });
         std::env::remove_var("DISCOVERY_TEST_MIC");
         assert!(matches!(got.as_slice(), [Heard::Started, Heard::Done(_)]), "{got:?}");
-    }
-
-    /// The real add-on from the internet (0.8 GB), saying something and
-    /// hearing it back: cargo test -p discovery-core the_real_voice -- --ignored
-    #[test]
-    #[ignore = "downloads 0.8 GB"]
-    fn the_real_voice_hears_what_it_says() {
-        let home = std::env::temp_dir().join("discovery-real-voice");
-        let mut last = 0;
-        addons::install(&home, &addons::voice(), &AtomicBool::new(false), &mut |n, of| {
-            if n * 10 / of != last {
-                last = n * 10 / of;
-                eprintln!("{} of {of}", n);
-            }
-        })
-        .unwrap();
-        assert!(addons::ready(&home, "voice"));
-        let wav = say_to_file(&home, "The dentist is open tomorrow at nine.", "", 1.0).unwrap();
-        let t = hear(&home, &wav).unwrap().to_lowercase();
-        assert!(t.contains("dentist") && t.contains("tomorrow"), "{t}");
-        let _ = std::fs::remove_dir_all(&home);
     }
 }

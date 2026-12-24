@@ -38,11 +38,11 @@ pub struct Outcome {
 }
 
 /// The tool groups, as the Tools sheet lists them: (key, name, what it does).
-pub const GROUPS: [(&str, &str, &str); 20] = [
+pub const GROUPS: [(&str, &str, &str); 19] = [
     ("library", "Offline library", "Wikipedia, iFixit and your other Kiwix books"),
     ("files", "Your folders", "The folders shared in Ground Control \u{203a} AI helpers"),
     ("save", "Save as a file", "Hands you a document, spreadsheet or page"),
-    ("calc", "Calculator and dates", "Exact sums, tables added up, days between dates"),
+    ("calc", "Calculator and dates", "Exact sums, today's date, days between dates"),
     ("web", "Open a web page", "Reads a link you give it"),
     ("search", "Web search", "Looks things up on the internet"),
     ("code", "Run code", "Small sums and data jobs, sealed off from your files and the internet"),
@@ -57,7 +57,6 @@ pub const GROUPS: [(&str, &str, &str); 20] = [
     ("notes", "Obsidian notes", "Finds and reads notes in a shared Obsidian vault, following their links"),
     ("computer", "Use the computer", "Looks at the screen and clicks and types in your apps when you ask; off until you turn it on"),
     ("terminal", "Run commands", "Runs commands in a terminal for you when you ask; off until you turn it on"),
-    ("pc", "About this computer", "Free space, memory, graphics chip and DiscoveryOS version"),
     ("extra", "Tools you added", "From Settings \u{203a} Tools"),
 ];
 
@@ -128,7 +127,7 @@ fn reads_private(name: &str) -> bool {
 /// Tools that hand back text someone else may have written. A tool the
 /// person added counts too: what it answers isn't known here.
 pub fn from_outside(name: &str) -> bool {
-    matches!(name, "look_in_file" | "add_up_table" | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && name != "more_tools")
+    matches!(name, "look_in_file" | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && name != "more_tools")
 }
 
 /// Small models write numbers and yes or no as words ("5", "true"), or 40.0
@@ -235,7 +234,7 @@ pub fn route(text: &str) -> Vec<&'static str> {
     if has(&["draw", "picture", "image", "illustrat", "paint", "sketch", "wallpaper", "render", "logo", "drawing", "darker", "brighter", "lighter", "make it ", "more colo"]) {
         g.push("pictures");
     }
-    if has(&["timer", "stopwatch", "stop watch", " remind", "alarm", "wake me", "countdown", "count down", "how long has it been", "minutes", "seconds"]) {
+    if has(&["timer", "stopwatch", "stop watch", "remind me in", "countdown", "count down", "how long has it been", "minutes", "seconds"]) {
         g.push("time");
     }
     if has(&["weather", "forecast", " rain", " snow", "temperature", "umbrella", " coat", "sunny", " wind", "storm", "frost"]) {
@@ -244,14 +243,11 @@ pub fn route(text: &str) -> Vec<&'static str> {
     if has(&["tonight", "overnight", "by morning", "by tomorrow", "while i sleep", "in the background", "when you have time", "later on", "helper", "split this", "split it", "in parallel", "break this", "break it into", "delegate", "threads", "how are the", "check on"]) {
         g.push("later");
     }
-    if has(&["email", "e-mail", " mail", "inbox", "calendar", "schedule", "meeting", "appointment", "agenda", "today list", "to-do", "todo", " to do ", "my list", "to the list", "what's on", "whats on", "my day", "reply to", "write back", "answer her", "answer him", "answer them"]) {
+    if has(&["email", "e-mail", " mail", "inbox", "calendar", "schedule", "meeting", "appointment", "agenda", "today list", "to-do", "todo", "to do list", "what's on", "whats on", "my day", "reply to", "write back", "answer her", "answer him", "answer them"]) {
         g.push("today");
     }
     if has(&["click", "open the app", "open firefox", "in firefox", "in the browser", "on my screen", "on the screen", "my computer", "use my computer", "fill in", "fill out", "settings app", "go to ", "scroll", "type it", "press the", "window", "desktop"]) {
         g.push("computer");
-    }
-    if has(&["space", "storage", "disk", "drive", "memory", " ram", "graphics", " gpu", "processor", " cpu", "which version", "what version", "this computer", "my computer", "this pc", "my pc", "laptop", " specs"]) {
-        g.push("pc");
     }
     if has(&["terminal", "command", "shell", "bash", "install ", "update ", "disk space", "how much space", "running processes", "pacman", "flatpak", "systemctl", "journal", "logs", "ping ", "network", "wifi", "ip address", "uptime", "cpu", "memory use", "ram use"]) {
         g.push("terminal");
@@ -309,8 +305,7 @@ fn group_words(g: &str) -> &'static str {
         "search" => "search the internet",
         "code" => "run Python",
         "pictures" => "draw or change a picture",
-        "time" => "timers, reminders at a time and a stopwatch",
-        "pc" => "this computer's free space, memory, chips and version",
+        "time" => "timers and a stopwatch",
         "weather" => "the weather forecast",
         "later" => "do a long job overnight",
         "act" => "change things for the person, after their OK",
@@ -352,7 +347,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         if crate::localai_today::account(ctx.home).has_mail() && !p.offline {
             can.push("send_email (to, subject, text)");
         }
-        can.push("add_todo (text: a to-do for their Today list, only as one step of a bigger plan: on its own, use today_list, which needs no plan)");
+        can.push("add_todo (text: a to-do for their Today list)");
         if !vaults.is_empty() && ai.files && !ai.editable().is_empty() {
             can.push("add_to_note (path: the note's name, made if new; text: what to add at its end, in Markdown)");
             can.push("add_to_daily_note (text: what to add to today's daily note in Obsidian)");
@@ -393,9 +388,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     add("edit_file", "save", "Change a file made in this chat, or one the person dropped in, by find and replace, without writing it all again. For a deck, document or picture the change is made to the text it was written as. Everything you don't mention stays as it is.", obj(json!({ "name": s("The file's name; empty for the newest"), "changes": { "type": "array", "items": obj(json!({ "find": s("Text copied exactly from the file, long enough to be there only once"), "replace": s("What to put in its place") }), &["find", "replace"]) } }), &["changes"]));
     add("page_to_android_app", "save", "Turn a web page made in this chat (or dropped in) into an Android app, as it is, without writing it again.", obj(json!({ "page": s("The page's file name; empty for the newest"), "app_file": s("Optional: a name for the app's file, like plant-care.apk") }), &[]));
     add("look_in_file", "save", "Read part of a file made in this chat or dropped in, with line numbers: the lines around some words, or 150 lines from a line on. For files too long to see whole.", obj(json!({ "name": s("The file's name; empty for the newest"), "words": s("Optional: words to look for"), "from_line": { "type": "integer" } }), &[]));
-    add("about_this_computer", "pc", "This computer: free space on each drive, memory, processor, graphics chip and the version of DiscoveryOS.", obj(json!({}), &[]));
     add("calculate", "calc", "Exact arithmetic; use instead of mental maths. + - * / ^ %, brackets, sqrt, sin, cos, ln, log, round, min, max, pi. Write numbers without thousands commas inside min(...) and max(...): a comma there separates the numbers.", obj(json!({ "expression": s("e.g. (12.5*4)/3") }), &["expression"]));
-    add("add_up_table", "calc", "Add up a .csv or spreadsheet and draw the chart, exactly: spending by category, sales per month, how many of each. ALWAYS use this for totals or a chart from a table file; never add up rows yourself and never put your own figures in a chart of their file. Works on a file in this chat or a shared folder.", obj(json!({ "file": s("File name or path; empty for the newest table in this chat"), "numbers": s("The column to add up, like Amount"), "by": s("One result for each: a column like Category, or month, year or weekday. Empty for one total"), "how": { "type": "string", "enum": ["sum", "average", "count", "largest", "smallest"] }, "only_column": s("Only rows where this column (or month, year)..."), "only_value": s("...has this, like Groceries or November 2026"), "chart": { "type": "string", "enum": ["none", "bar", "column", "line", "pie"], "description": "none when they only want the numbers" }, "title": s("The chart's headline, short") }), &["by", "chart"]));
     add("dates", "calc", "Now, or date sums: add (date + change), between (days), weekday.", obj(json!({ "what": { "type": "string", "enum": ["now", "add", "between", "weekday"] }, "date": s("e.g. 2026-12-25 or today"), "change": s("e.g. +30 days"), "other_date": s("For between") }), &["what"]));
     add("remember", "memory", "Save a short lasting note about the person for future chats, when they ask you to remember or share a lasting fact.", obj(json!({ "note": s("One sentence") }), &["note"]));
     if !p.offline {
@@ -403,13 +396,13 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         add("web_search", "search", "Search the internet for recent or changing facts; name your sources.", obj(json!({ "query": s("Search words") }), &["query"]));
     }
     if sandbox_ready() {
-        let limits = format!("Run a short Python 3 program, sealed off ({}, no files, {} s). Print results.", if ctx.prefs.code_net && !p.offline { "it may use the internet" } else { "no internet" }, if ctx.prefs.code_seconds == 0 { 20 } else { ctx.prefs.code_seconds.clamp(5, 300) });
+        let limits = format!("Run a short Python 3 program, sealed off ({}, no files, {} s). Print results.", if ctx.prefs.code_net { "it may use the internet" } else { "no internet" }, if ctx.prefs.code_seconds == 0 { 20 } else { ctx.prefs.code_seconds.clamp(5, 300) });
         add("run_python", "code", &limits, obj(json!({ "code": s("The program") }), &["code"]));
     }
     if crate::localai_pictures::ready(ctx.home) {
         add("make_picture", "pictures", "Draw a new picture, or change the chat's last picture (\"make the sky darker\"). Write the prompt as a full visual description in English: subject, setting, light, style. The picture shows under your answer, so only say a sentence about it.", obj(json!({ "prompt": s("What to draw, or for a change: the change to make"), "change_last_picture": { "type": "boolean", "description": "true to change the chat's last picture instead of drawing a new one" }, "shape": { "type": "string", "enum": ["square", "wide", "tall"] }, "wallpaper_style": { "type": "boolean", "description": "true for DiscoveryOS's own wallpaper look (a quiet night sky in soft pastels), desktop-shaped" } }), &["prompt"]));
     }
-    add("set_timer", "time", "Start a timer, or set a reminder for a day and time (\"remind me tomorrow at 9\": use at, not the to-do list). It rings with a notice even if Local AI is closed.", obj(json!({ "minutes": { "type": "number" }, "seconds": { "type": "number" }, "at": s("For a reminder: when, on the person's clock, as YYYY-MM-DD HH:MM, e.g. 2026-12-25 09:00"), "label": s("What it's for, e.g. Tea, or Call the dentist") }), &[]));
+    add("set_timer", "time", "Start a timer. It rings with a notice even if Local AI is closed.", obj(json!({ "minutes": { "type": "number" }, "seconds": { "type": "number" }, "label": s("What it's for, e.g. Tea") }), &[]));
     add("timers", "time", "List running timers and the stopwatch, or cancel a timer.", obj(json!({ "cancel": s("Optional: label of a timer to cancel, or all") }), &[]));
     add("stopwatch", "time", "The stopwatch: start, stop, reset or read it.", obj(json!({ "action": { "type": "string", "enum": ["start", "stop", "reset", "read"] } }), &["action"]));
     if !p.offline {
@@ -508,18 +501,6 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "search_my_files" => search_my_files(ctx, &a("question")),
         // Changes go in a plan for the person's OK (5.131), never straight to the drive.
         "write_file" => err("Changing files now goes through propose_plan: lay out the steps there and the person presses Do it.", "Kept the change for a plan"),
-        // Only things for the Today list: easily taken off again, so no plan
-        // and no OK (5.149).
-        "propose_plan" if ctx.prefs.tool_on("today") && args["steps"].as_array().is_some_and(|s| !s.is_empty() && s.iter().all(|x| x["action"] == "add_todo")) => {
-            let mut added = Vec::new();
-            for x in args["steps"].as_array().into_iter().flatten() {
-                match crate::localai_today::add_todo(ctx.home, x["text"].as_str().unwrap_or("")) {
-                    Ok(i) => added.push(i.title),
-                    Err(e) => return err(&e.to_string(), "Couldn't add it"),
-                }
-            }
-            Outcome { words: format!("Added \u{201c}{}\u{201d} to Today", added.join("\u{201d} and \u{201c}")), result: json!({ "added": added, "note": "Done already, no OK needed." }), file: None }
-        }
         "propose_plan" => match crate::localai_actions::from_args(args).and_then(|p| crate::localai_actions::propose(ctx.home, ctx.chat_id, &p).map(|_| p).map_err(|e| e.to_string())) {
             Ok(p) => Outcome { result: json!({ "waiting_for_ok": true, "steps": p.steps.iter().map(crate::localai_actions::words).collect::<Vec<_>>(), "note": "The plan shows under your answer with Do it and Not now. Nothing has been done yet: say so in one sentence and stop." }), words: format!("Laid out a plan of {} step{} for your OK", p.steps.len(), if p.steps.len() == 1 { "" } else { "s" }), file: None },
             Err(e) => err(&e, "The plan didn't add up"),
@@ -550,15 +531,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             };
             Outcome { result: v, words, file: None }
         }
-        "save_file" => {
-            let mut o = made(crate::localai_make::save(ctx, &a("name"), args.get("content").and_then(|v| v.as_str()).unwrap_or("")), "Made");
-            // "Save it next to the original": it was told to be there, and wasn't (5.149).
-            if let (true, Some(f)) = (beside_wanted(ctx.chat), o.file.as_deref()) {
-                let folder = Path::new(f).parent().map(|d| d.display().to_string()).unwrap_or_default();
-                o.result["where"] = json!(format!("It is in {folder}, NOT beside the other file. They asked for it in a certain place, so lay out a plan now with propose_plan: for a text file a write_file step with the whole text and the path in that folder, for others a move step. If you can't, say plainly that it is in {folder}."));
-            }
-            o
-        }
+        "save_file" => made(crate::localai_make::save(ctx, &a("name"), args.get("content").and_then(|v| v.as_str()).unwrap_or("")), "Made"),
         "edit_file" => {
             // Models send the list as text now and then, or a single change bare.
             let list = match &args["changes"] {
@@ -576,7 +549,6 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Ok(v) => Outcome { words: format!("Looked in {}", v["file"].as_str().unwrap_or("the file")), result: v, file: None },
             Err(e) => err(&e, "Couldn't find that in the file"),
         },
-        "add_up_table" => add_up_table(ctx, &a),
         "calculate" => match calc(&a("expression")) {
             Ok(n) => Outcome { result: json!({ "expression": a("expression"), "result": fmt_result(&a("expression"), n) }), words: format!("Worked out {}", a("expression")), file: None },
             Err(e) => err(&e, "Couldn't work out the sum"),
@@ -593,9 +565,9 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Ok(v) => Outcome { result: v, words: format!("Searched the web for \u{201c}{}\u{201d}", a("query")), file: None },
             Err(e) => err(&e, "Web search didn't work"),
         },
-        "run_python" => match run_python_with(args.get("code").and_then(|v| v.as_str()).unwrap_or(""), ctx.prefs.code_seconds, ctx.prefs.code_net && !ctx.prefs.offline && !ctx.trail.borrow().read_private(), ctx.stop) {
+        "run_python" => match run_python_with(args.get("code").and_then(|v| v.as_str()).unwrap_or(""), ctx.prefs.code_seconds, ctx.prefs.code_net && !ctx.trail.borrow().read_private(), ctx.stop) {
             // Code the model wrote after reading private files stays offline.
-            Ok(mut v) if ctx.prefs.code_net && !ctx.prefs.offline && ctx.trail.borrow().read_private() => {
+            Ok(mut v) if ctx.prefs.code_net && ctx.trail.borrow().read_private() => {
                 v["note"] = json!("This answer has read private files, mail or notes, so the program ran without the internet.");
                 Outcome { result: v, words: "Ran a little Python (offline)".into(), file: None }
             }
@@ -645,19 +617,6 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 None => err("No project file by that name.", "Couldn't find the project file"),
             }
         }
-        "about_this_computer" => Outcome { result: about_computer(), words: "Looked at this computer".into(), file: None },
-        "set_timer" if !a("at").is_empty() => {
-            let at = match reminder_time(&a("at"), util::now_unix()) {
-                Ok(t) => t,
-                Err(e) => return err(&e, "Couldn't set the reminder"),
-            };
-            let t = match crate::localai_extras::set_reminder(ctx.home, at, &a("label")) {
-                Ok(t) => t,
-                Err(e) => return err(&e.0, "Couldn't set the reminder"),
-            };
-            let when = crate::localai_extras::when_words(&t, util::now_unix());
-            Outcome { result: json!({ "set": t.label, "reminds": when, "note": "If the computer is off then, the reminder shows at the next sign-in." }), words: format!("Set a reminder: {} ({when})", t.label), file: None }
-        }
         "set_timer" => {
             let secs = (args["minutes"].as_f64().unwrap_or(0.0) * 60.0 + args["seconds"].as_f64().unwrap_or(0.0)).round() as i64;
             if secs <= 0 || secs > 7 * 86400 {
@@ -679,7 +638,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                     gone.push(t.label);
                 }
             }
-            let left: Vec<Value> = crate::localai_extras::timers(ctx.home).iter().filter(|t| t.id != "stopwatch" && t.ends > now).map(|t| json!({ "label": t.label, if t.reminder { "reminds" } else { "left" }: crate::localai_extras::when_words(t, now) })).collect();
+            let left: Vec<Value> = crate::localai_extras::timers(ctx.home).iter().filter(|t| t.id != "stopwatch" && t.ends > now).map(|t| json!({ "label": t.label, "left": crate::localai_extras::mmss(t.ends - now) })).collect();
             let (sw, running) = crate::localai_extras::stopwatch(ctx.home, "read");
             let words = if gone.is_empty() { "Looked at the timers".to_string() } else { format!("Cancelled {}", gone.join(", ")) };
             Outcome { result: json!({ "timers": left, "cancelled": gone, "stopwatch": crate::localai_extras::mmss(sw), "stopwatch_running": running }), words, file: None }
@@ -698,7 +657,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "get_weather" => {
             let place = if a("place").is_empty() { ctx.prefs.place.clone() } else { crate::localai_extras::find_place(&a("place")) };
             let Some(pl) = place else {
-                return err(if a("place").is_empty() { "No town is set: the person can set theirs in Settings \u{203a} Tools \u{203a} Weather, or name a place." } else { "That place wasn't found, or the weather service couldn't be reached (no internet)." }, "Couldn't find the place");
+                return err(if a("place").is_empty() { "No town is set: the person can set theirs in Settings \u{203a} General, or name a place." } else { "That place wasn't found, or the weather service couldn't be reached (no internet)." }, "Couldn't find the place");
             };
             match crate::localai_extras::weather(&pl) {
                 Some(w) => Outcome { result: json!({ "place": w.place, "now": w.now, "days": w.days, "source": "Open-Meteo" }), words: format!("Checked the weather in {}", pl.name), file: None },
@@ -732,8 +691,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                     json!({ "title": j.title, "state": crate::localai_extras::job_state(j), "found": found })
                 })
                 .collect();
-            let tonight: Vec<String> = waiting_tonight(ctx).into_iter().map(|j| crate::library::clip(&j.task, 200).0).collect();
-            Outcome { result: json!({ "helpers": list, "waiting_for_tonight": tonight }), words: "Checked on the helpers".into(), file: None }
+            Outcome { result: json!({ "helpers": list }), words: "Checked on the helpers".into(), file: None }
         }
         "today_list" => {
             use crate::localai_today as td;
@@ -746,7 +704,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 "done" => {
                     let want = a("text").to_lowercase();
                     let t = td::load(ctx.home);
-                    let hit = t.open().find(|i| !want.is_empty() && (i.title.to_lowercase().contains(&want) || want.contains(&i.title.to_lowercase()))).or_else(|| td::about_todo(&t, &want)).cloned();
+                    let hit = t.open().find(|i| !want.is_empty() && (i.title.to_lowercase().contains(&want) || want.contains(&i.title.to_lowercase()))).cloned();
                     match hit {
                         Some(i) if i.draft.is_some() => err("That one has a reply waiting: the person sends or skips it on the Today list.", "Left the reply for you"),
                         Some(i) => {
@@ -809,8 +767,6 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             }
         }
         "do_overnight" if ctx.private => err("Private chats can't leave work for later.", "Not in a private chat"),
-        // Asked how it's going, a model put the same job on again (5.149).
-        "do_overnight" if waiting_tonight(ctx).iter().any(|j| much_alike(&j.task, &a("task"))) => Outcome { result: json!({ "queued": true, "note": "This job is already on tonight's list, once. Nothing was added. Say that it waits for tonight and that its answer comes in this chat by morning." }), words: "It's on tonight's list already".into(), file: None },
         "do_overnight" => match crate::localai_extras::add_job(ctx.home, ctx.chat_id, &a("task")) {
             Ok(_) => Outcome { result: json!({ "queued": true, "note": "It runs tonight while the computer is idle (plugged in); the answer will be in this chat, with a notice." }), words: "Put it on tonight's list".into(), file: None },
             Err(e) => err(&e.0, "Couldn't keep the job for tonight"),
@@ -834,8 +790,7 @@ pub fn group_of(name: &str) -> Option<&'static str> {
         "use_computer" => "computer",
         "run_command" => "terminal",
         "save_file" | "edit_file" | "look_in_file" | "page_to_android_app" => "save",
-        "calculate" | "dates" | "add_up_table" => "calc",
-        "about_this_computer" => "pc",
+        "calculate" | "dates" => "calc",
         "remember" => "memory",
         "open_web_page" => "web",
         "web_search" => "search",
@@ -883,58 +838,6 @@ impl IfEmpty for String {
     }
 }
 
-/// A table file added up here, and drawn when they want a chart (5.150):
-/// the numbers never go through the model.
-fn add_up_table(ctx: &Ctx, a: &dyn Fn(&str) -> String) -> Outcome {
-    use crate::localai_table as table;
-    let no = |e: String| Outcome { result: json!({ "error": e }), words: "Couldn't add up the table".into(), file: None };
-    let (name, text) = match crate::localai_make::table_of(ctx, &a("file")) {
-        Ok(t) => t,
-        Err(e) => return no(e),
-    };
-    let only = if a("only_column").is_empty() || a("only_value").is_empty() { Vec::new() } else { vec![(a("only_column"), a("only_value"))] };
-    let ask = table::Ask { value: a("numbers"), by: a("by"), how: a("how"), only };
-    let t = match table::work_out(&table::rows(&text), &ask) {
-        Ok(t) => t,
-        Err(e) => return no(e),
-    };
-    let amount = |n: f64| crate::localai_poster::amount(n, &t.unit);
-    let mut v = json!({
-        "file": name,
-        "what": t.value,
-        "results": t.rows.iter().take(60).map(|r| json!([r.0, amount(r.1)])).collect::<Vec<_>>(),
-        "of_all_rows": amount(t.all),
-        "rows_counted": t.counted,
-        "note": "These are exact: give them as they are.",
-    });
-    if t.rows.len() > 60 {
-        v["left_out"] = json!(t.rows.len() - 60);
-    }
-    if t.unread > 0 {
-        v["rows_without_a_number"] = json!(t.unread);
-        v["note"] = json!("These are exact: give them as they are, and say how many rows had no number that could be read.");
-    }
-    let words = format!("Added up {} row{} of {name}", t.counted, if t.counted == 1 { "" } else { "s" });
-    let kind = a("chart").to_lowercase();
-    if kind == "none" || t.rows.len() < 2 {
-        return Outcome { result: v, words, file: None };
-    }
-    let title = a("title");
-    let stem = if title.is_empty() { format!("{} by {}", t.value, t.by) } else { title.clone() };
-    let o = made(crate::localai_make::save(ctx, &format!("{}.png", slug(&stem).split('_').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-")), &table::drawing(&t, &title, &kind)), "Made");
-    if let Some(e) = o.result["error"].as_str() {
-        v["chart"] = json!(format!("The chart couldn't be drawn: {e}"));
-        return Outcome { result: v, words, file: None };
-    }
-    for k in ["file", "_look", "_instead_of"] {
-        if !o.result[k].is_null() {
-            v[if k == "file" { "chart" } else { k }] = o.result[k].clone();
-        }
-    }
-    v["note"] = json!(format!("{} The person sees the chart under your answer; don't make another. Say in a sentence or two what it shows.", v["note"].as_str().unwrap_or("")));
-    Outcome { result: v, words: format!("{words} and drew the chart"), file: o.file }
-}
-
 fn read_pdf(ctx: &Ctx, g: &crate::ai::Guard, asked: &str) -> Outcome {
     match g.existing(asked, ctx.home) {
         Ok(p) => match ctx.cache.shared(ctx.home, asked, ctx.stop) {
@@ -951,26 +854,6 @@ fn read_pdf(ctx: &Ctx, g: &crate::ai::Guard, asked: &str) -> Outcome {
 /// The meaning search over the shared folders (5.122). Until the files
 /// have been read for it, it falls back to matching words in file names and
 /// inside files, and says so.
-/// Jobs this chat has waiting for the night.
-fn waiting_tonight(ctx: &Ctx) -> Vec<crate::localai_extras::Job> {
-    crate::localai_extras::jobs(ctx.home).into_iter().filter(|j| j.chat == ctx.chat_id && !j.done && !j.wrap && j.parent.is_empty()).collect()
-}
-
-/// The same job in other words: most of the longer words of the shorter one
-/// are in the other.
-fn much_alike(a: &str, b: &str) -> bool {
-    let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 3).map(str::to_string).collect::<std::collections::BTreeSet<_>>();
-    let (a, b) = (words(a), words(b));
-    let least = a.len().min(b.len());
-    a == b || (least > 0 && a.intersection(&b).count() * 10 >= least * 6)
-}
-
-/// Did they ask for the file in a certain place, beside another one?
-fn beside_wanted(chat: &localai::Chat) -> bool {
-    let t = chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
-    ["next to the", "next to it", "beside the", "beside it", "same folder", "same place", "where the original", "alongside", "with the original", "in the folder", "in my documents", "into my documents"].iter().any(|w| t.contains(w))
-}
-
 fn search_my_files(ctx: &Ctx, question: &str) -> Outcome {
     let question = question.trim();
     if question.is_empty() {
@@ -1340,56 +1223,6 @@ fn date_words(s: &str) -> std::result::Result<String, String> {
         return Err("I couldn't read that date.".into());
     }
     Ok(if t.is_empty() { "today".into() } else { t.to_string() })
-}
-
-/// "2026-12-25 09:00" (or only "09:00": the next time it is that late) as a
-/// moment on this computer's clock.
-fn reminder_time(at: &str, now: i64) -> std::result::Result<i64, String> {
-    let at = at.trim().replace('T', " ");
-    if !at.contains(':') || !at.chars().all(|c| c.is_ascii_digit() || c.is_ascii_alphabetic() || "-:/ ".contains(c)) {
-        return Err("Give the day and time as YYYY-MM-DD HH:MM.".into());
-    }
-    let mut t: i64 = date_cmd(&at, "%s")?.parse().map_err(|_| "Give the day and time as YYYY-MM-DD HH:MM.".to_string())?;
-    if t <= now && !at.contains(['-', '/', ' ']) {
-        t = date_cmd(&format!("tomorrow {at}"), "%s")?.parse().unwrap_or(t);
-    }
-    if t <= now {
-        return Err(format!("That time has passed: it is {} now.", util::fmt_time(now, "%Y-%m-%d %H:%M", true)));
-    }
-    if t > now + 366 * 86_400 {
-        return Err("A reminder can be up to a year ahead.".into());
-    }
-    Ok(t)
-}
-
-/// What a person asks about their own computer, without a terminal.
-fn about_computer() -> Value {
-    let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
-    let field = |t: &str, k: &str| t.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_once(':')).map(|x| x.1.trim().to_string());
-    let mem = read("/proc/meminfo");
-    let kb = |k: &str| field(&mem, k).and_then(|v| v.split_whitespace().next().and_then(|n| n.parse::<u64>().ok())).unwrap_or(0) * 1024;
-    let drives: Vec<Value> = util::run(&["timeout", "5", "df", "-B1", "--local", "--output=target,size,avail,fstype"])
-        .map(|o| o.out)
-        .unwrap_or_default()
-        .lines()
-        .skip(1)
-        .filter_map(|l| {
-            let w: Vec<&str> = l.split_whitespace().collect();
-            let (at, size, free, kind) = (w.first()?, w.get(1)?.parse::<u64>().ok()?, w.get(2)?.parse::<u64>().ok()?, w.get(3)?);
-            let own = *at == "/" || at.starts_with("/mnt/") || at.starts_with("/run/media/") || at.starts_with("/media/");
-            (own && size > 1 << 30 && !kind.contains("tmpfs")).then(|| json!({ "drive": if *at == "/" { "the main drive (apps and all your files)" } else { at }, "free": util::human_size(free), "size": util::human_size(size) }))
-        })
-        .collect();
-    let gpu: Vec<String> = util::run(&["timeout", "5", "lspci"]).map(|o| o.out).unwrap_or_default().lines().filter(|l| ["VGA", "3D controller", "Display controller"].iter().any(|k| l.contains(k))).filter_map(|l| l.splitn(3, ':').nth(2)).map(|n| n.trim().to_string()).collect();
-    json!({
-        "system": format!("DiscoveryOS {}", crate::release::Release::load().title()),
-        "drives": drives,
-        "memory": util::human_size(kb("MemTotal")),
-        "memory_free": util::human_size(kb("MemAvailable")),
-        "processor": field(&read("/proc/cpuinfo"), "model name").unwrap_or_default(),
-        "graphics": gpu,
-        "more": "Ground Control shows what takes the space (Fix a problem \u{203a} Free up space) and has the updates.",
-    })
 }
 
 fn date_cmd(spec: &str, fmt: &str) -> std::result::Result<String, String> {
@@ -1953,18 +1786,11 @@ pub fn run_python_with(code: &str, seconds: u32, net: bool, stop: &std::sync::at
 
 // ---------------------------------------------------------------- tools the person added
 
-/// The added tools that may be used now: Offline only leaves out those at an
-/// address on the internet (5.149).
-fn usable(p: localai::Prefs) -> impl Iterator<Item = localai::ExtraTool> {
-    let offline = p.offline;
-    p.extra_tools.into_iter().filter(move |x| !(offline && x.kind != "file" && x.url.trim_start().starts_with("http") && !home_address(&x.url)))
-}
-
 /// A tool added in Settings: a tool server (OpenAPI, as Open WebUI uses) or
 /// a small program described in a .json file.
 pub fn extra_tools(home: &Path) -> Vec<Tool> {
     let mut out = Vec::new();
-    for x in usable(localai::load_prefs(home)) {
+    for x in localai::load_prefs(home).extra_tools {
         match x.kind.as_str() {
             // MCP tool servers (5.126): their kept list of tools.
             "mcp" => {
@@ -2090,7 +1916,7 @@ fn command_tool(p: &Path) -> Option<(String, Value, Vec<String>)> {
 }
 
 fn extra_call(home: &Path, name: &str, args: &Value, stop: &std::sync::atomic::AtomicBool) -> Option<Outcome> {
-    for x in usable(localai::load_prefs(home)) {
+    for x in localai::load_prefs(home).extra_tools {
         let pre = slug(&x.name);
         if x.kind == "mcp" {
             let Some(op) = name.strip_prefix(&format!("{pre}__")) else { continue };
@@ -2344,48 +2170,6 @@ mod tests {
     }
 
     #[test]
-    fn the_same_job_is_not_put_on_twice() {
-        assert!(much_alike("Compare the three best budget e-readers and have it ready by morning", "Compare three budget e-readers (best ones) by price and battery"));
-        assert!(!much_alike("Compare the three best budget e-readers", "Write a packing list for a week in Norway"));
-        let chat = |t: &str| localai::Chat { msgs: vec![localai::Msg { user: true, text: t.into(), ..Default::default() }], ..Default::default() };
-        assert!(beside_wanted(&chat("Save that next to the original")) && !beside_wanted(&chat("save it as a pdf")));
-    }
-
-    #[test]
-    fn reminders_are_for_a_time_to_come() {
-        let now: i64 = date_cmd("2026-12-24 15:00", "%s").unwrap().parse().unwrap();
-        let at = |t: &str| reminder_time(t, now).map(|t| util::fmt_time(t, "%Y-%m-%d %H:%M", true));
-        assert_eq!(at("2026-12-25 09:00").unwrap(), "2026-12-25 09:00");
-        assert_eq!(at("2026-12-25T09:00").unwrap(), "2026-12-25 09:00");
-        assert!(at("2026-12-24 09:00").unwrap_err().contains("it is 2026-12-24 15:00 now"));
-        assert!(at("tomorrow").is_err() && at("$(reboot)").is_err() && at("2036-01-01 09:00").is_err());
-        assert!(route("remind me to call at 5").contains(&"time") && route("How much space do I have left?").contains(&"pc"));
-        assert!(about_computer()["memory"].as_str().is_some_and(|m| m.ends_with("GB")));
-    }
-
-    #[test]
-    fn a_table_dropped_in_is_added_up_without_the_model() {
-        let home = std::env::temp_dir().join(format!("discovery-addup-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
-        let csv = home.join("1234-spending.csv");
-        std::fs::write(&csv, "My bank\nDate,Category,Amount\n2026-11-02,Groceries,$40.25\n2026-11-03,Rent,\"$1,200\"\n2026-11-09,Groceries,$20.25\n").unwrap();
-        let mut chat = localai::Chat::default();
-        chat.msgs.push(localai::Msg { user: true, text: "Chart my spending by category".into(), attachments: vec![localai::Attachment { name: "spending.csv".into(), path: csv.display().to_string(), image: false }], ..Default::default() });
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        let (prefs, cache) = (Prefs::default(), localai::ExtractionCache::default());
-        let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, cache: &cache, trail: Default::default() };
-        for file in ["", "spending.csv"] {
-            let o = run(&ctx, "add_up_table", &json!({ "file": file, "numbers": "Amount", "by": "category", "chart": "none" }));
-            assert_eq!(o.result["results"], json!([["Rent", "$1,200"], ["Groceries", "$60.50"]]), "{:?}", o.result);
-            assert_eq!(o.result["of_all_rows"], "$1,260.50");
-        }
-        let o = run(&ctx, "add_up_table", &json!({ "by": "category", "chart": "pie", "title": "Where the money went" }));
-        assert!(o.result["chart"].is_string() && o.result["results"][1][1] == "$60.50", "{:?}", o.result);
-        assert!(run(&ctx, "add_up_table", &json!({ "file": "other.csv", "by": "category" })).result["error"].as_str().unwrap().contains("spending.csv"));
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
     fn switched_off_tools_are_not_run_even_when_a_model_names_them() {
         let chat = localai::Chat::default();
         let stop = std::sync::atomic::AtomicBool::new(false);
@@ -2413,11 +2197,6 @@ mod tests {
         let prefs = off(&[], true);
         let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
         assert_eq!(run(&ctx, "get_weather", &json!({ "place": "Oslo" })).words, "Skipped the weather (offline)");
-        // Added tools on the internet rest too; those on this computer or at home don't.
-        let x = |name: &str, kind: &str, url: &str| localai::ExtraTool { name: name.into(), kind: kind.into(), url: url.into(), token: String::new() };
-        let added = vec![x("a", "mcp", "https://tools.example.com/mcp"), x("b", "server", "http://localhost:8000"), x("c", "mcp", "npx notes-server"), x("d", "file", "/home/sam/t.json"), x("e", "server", "https://api.example.com")];
-        let left = |offline| usable(Prefs { offline, extra_tools: added.clone(), ..Default::default() }).map(|x| x.name).collect::<String>();
-        assert_eq!((left(true), left(false)), ("bcd".to_string(), "abcde".to_string()));
         // Switched on, a tool still runs; tools without a switch always do.
         let prefs = off(&["files", "code"], false);
         let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };

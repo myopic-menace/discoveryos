@@ -321,19 +321,6 @@ pub fn nav_glass(_: &Theme) -> container::Style {
     container::Style { background: Some(Background::Gradient(Gradient::Linear(fill))), border: border(Color::TRANSPARENT, 0.0, R_S), text_color: Some(TEXT), ..Default::default() }
 }
 
-/// The end of that bar where more pages lie past it: its glass, clearing
-/// toward the middle, under an arrow.
-pub fn bar_end(left: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, s| {
-        let hot = matches!(s, button::Status::Hovered | button::Status::Pressed);
-        let glass = mix(GLASS, rgb(0x93, 0xA0, 0xF2), 0.13);
-        let (from, to) = (alpha(glass, 1.0), alpha(glass, 0.0));
-        let stops = if left { [(0.0, from), (0.6, from), (1.0, to)] } else { [(0.0, to), (0.4, from), (1.0, from)] };
-        let fill = stops.into_iter().fold(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)), |g, (at, c)| g.add_stop(at, c));
-        button::Style { background: Some(Background::Gradient(Gradient::Linear(fill))), text_color: if hot { a1() } else { TEXT }, border: border(Color::TRANSPARENT, 0.0, R_S), shadow: Shadow::default() }
-    }
-}
-
 /// The sheet surface (`--sk-glass-sheet`): nearly opaque, for menus, pop-ups
 /// and dialogs, which sit over other content.
 pub fn frost() -> Background {
@@ -717,11 +704,4 @@ pub fn header_button(on: bool) -> impl Fn(&Theme, button::Status) -> button::Sty
 /// A box for the detailed log.
 pub fn log_box(_: &Theme) -> container::Style {
     container::Style { background: Some(alpha(VOID, 0.45).into()), border: border(Color::TRANSPARENT, 0.0, R_BTN), text_color: Some(TEXT2), ..Default::default() }
-}
-
-/// The dot of a list, drawn: the font's own is so small and high that it
-/// looks like dust. `line` is the height of a line of the text beside it.
-pub fn bullet<'a, M: 'a>(line: f32, color: Color) -> iced::Element<'a, M> {
-    let dot = container(iced::widget::Space::new(5, 5)).style(move |_: &Theme| container::Style { background: Some(color.into()), border: iced::border::rounded(2.5), ..Default::default() });
-    container(dot).width(18).height(line).padding(iced::Padding { left: 3.0, ..iced::Padding::ZERO }).align_y(iced::alignment::Vertical::Center).into()
 }

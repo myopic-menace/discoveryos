@@ -1,7 +1,6 @@
 //! The drive step: which drive, what happens to it, and the picture of it
 //! shown again on the review step.
 
-use crate::even_row::beside;
 use super::{h1, lede, small, App, Msg};
 use crate::disk::{self, Disk, DiskPlan, Level, Role, Seg, SegKind, SlotKind, Tag, GIB};
 use crate::style::{self, AMBER, soft, BOLD, DISPLAY, GREEN, MUTED, a2, RED, TEAL, TEXT, TEXT2};
@@ -275,6 +274,9 @@ impl App {
             return col.push(container(text("No drive that DiscoveryOS can use was found in this computer.").size(14.5)).padding(12).style(style::warn)).into();
         }
         let Some(drive) = self.drive.and_then(|i| self.drives.get(i)) else {
+            if self.strict_drive {
+                col = col.push(container(text("Pick a drive to continue.").size(14.5)).padding(12).style(style::warn));
+            }
             return col.into();
         };
         if self.probing.is_some() {
@@ -297,6 +299,11 @@ impl App {
         );
         if self.more {
             col = col.push(crate::fx::lined(container(self.more_options()).padding(20).width(Length::Fill).style(style::card), style::R_S));
+        }
+        if self.strict_drive {
+            if let Some(p) = self.drive_problem() {
+                col = col.push(container(text(p).size(14.5)).padding(12).width(Length::Fill).style(style::warn));
+            }
         }
         col.into()
     }
@@ -450,16 +457,17 @@ impl App {
         for (i, s) in self.manual.slots.iter().enumerate() {
             let size = human_size(s.size);
             let line: Element<'_, Msg> = match &s.kind {
-                SlotKind::Free => beside(
+                SlotKind::Free => row![
                     text(format!("Unused space, {size}")).size(14.5).color(MUTED).width(Length::Fill),
-                    button(text("New partition").size(14)).padding([7, 12]).style(style::plain).on_press(Msg::ManCreate(i)),
-                    10.0,
-                    130.0,
-                )
+                    button(text("New partition").size(14)).padding([7, 12]).style(style::plain).on_press(Msg::ManCreate(i))
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
                 .into(),
                 SlotKind::Existing(p) => {
-                    let words = column![text(p.what()).size(14.5), text(format!("{size}, partition {}", p.number)).size(12.5).color(MUTED)].spacing(1).width(Length::Fill);
-                    let mut r = Row::new().spacing(10).align_y(Alignment::Center);
+                    let mut r = Row::new().spacing(10).align_y(Alignment::Center).push(
+                        column![text(p.what()).size(14.5), text(format!("{size}, partition {}", p.number)).size(12.5).color(MUTED)].spacing(1).width(Length::Fill),
+                    );
                     if s.role == Role::Esp {
                         r = r.push(checkbox("Erase", s.erase).on_toggle(move |v| Msg::ManErase(i, v)).size(17).spacing(7).text_size(14).style(style::tick));
                     } else if s.role == Role::Root {
@@ -467,12 +475,12 @@ impl App {
                     }
                     r = r.push(pick_list(Role::ALL, Some(s.role), move |role| Msg::ManRole(i, role)).padding(8).text_size(14.0).width(170).style(style::select).menu_style(style::dropdown));
                     r = r.push(button(text("Delete").size(14)).padding([7, 12]).style(style::plain).on_press(Msg::ManDelete(i)));
-                    beside(words, r, 10.0, 130.0).into()
+                    r.into()
                 }
                 SlotKind::New => {
                     let typed = self.man_sizes.get(&s.start).cloned().unwrap_or_else(|| format!("{:.0}", s.size as f64 / 1.0e9));
-                    let words = column![text("New partition").size(14.5).color(GREEN), text(size).size(12.5).color(MUTED)].spacing(1).width(Length::Fill);
-                    let controls = row![
+                    row![
+                        column![text("New partition").size(14.5).color(GREEN), text(size).size(12.5).color(MUTED)].spacing(1).width(Length::Fill),
                         text_input("GB", &typed).on_input(move |t| Msg::ManSize(i, t)).padding(8).size(14).width(70).style(style::input),
                         text("GB").size(13.5).color(MUTED),
                         pick_list(Role::ALL, Some(s.role), move |role| Msg::ManRole(i, role)).padding(8).text_size(14.0).width(170).style(style::select).menu_style(style::dropdown),
@@ -480,8 +488,7 @@ impl App {
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center)
-                    .wrap();
-                    beside(words, controls, 10.0, 130.0).into()
+                    .into()
                 }
             };
             table = table.push(container(line).padding([8, 12]).width(Length::Fill).style(style::inset));

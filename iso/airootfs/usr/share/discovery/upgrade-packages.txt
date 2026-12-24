@@ -5,5 +5,3 @@ hidapi
 wl-clipboard
 orca
 espeak-ng
-rtkit
-xorg-xrdb

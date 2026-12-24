@@ -122,8 +122,6 @@ pub struct Voice {
     /// What it was doing when someone started talking (to go back to it
     /// when that was only a cough or its own voice).
     before: Option<Phase>,
-    /// Why it can't hear anyone right now (the microphone is muted, say).
-    trouble: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -298,8 +296,6 @@ pub enum Msg {
     Draft(text_editor::Action),
     EnterKey,
     ShiftInsert,
-    /// Esc in a one-line box, which keeps the key to itself.
-    FieldEscape,
     PasteField(Option<iced::advanced::widget::Id>, Option<String>),
     Send,
     Stop,
@@ -485,8 +481,6 @@ pub enum Msg {
     Note(String),
     /// Esc: close what's open, else leave an edit, else stop the answer.
     Escape,
-    /// Tab, or Shift + Tab for back.
-    Tab(bool),
     // The chat list's ⋯ menu (5.91)
     HoverChat(Option<String>),
     OpenSettingsAt(Tab),
@@ -608,8 +602,6 @@ pub struct App {
     /// The project whose page shows while its new chat is empty.
     in_project: Option<String>,
     draft: text_editor::Content,
-    /// Goes up each time the question box should get the keyboard.
-    want_box: u64,
     drafts: std::collections::HashMap<String, text_editor::Content>,
     pending: Vec<ai::Attachment>,
     attachment_epoch: u64,
@@ -705,10 +697,6 @@ pub struct App {
     // 5.91
     hover_chat: Option<String>,
     chat_menu: Option<(String, MenuPart)>,
-    /// Has a graphics chip that can make pictures.
-    can_draw: bool,
-    /// A project just made with New project and not saved yet.
-    unnamed: Option<String>,
     renaming: Option<(String, String)>,
     popup: Popup,
     tool_page: Option<&'static str>,
@@ -761,7 +749,6 @@ impl App {
             run_room: 0,
             in_project: None,
             draft: text_editor::Content::new(),
-            want_box: 1,
             drafts: std::collections::HashMap::new(),
             pending: Vec::new(),
             attachment_epoch: 0,
@@ -835,8 +822,6 @@ impl App {
             chat_offset: 0.0,
             hover_chat: None,
             chat_menu: None,
-            can_draw: addons::pictures_fit(),
-            unnamed: None,
             renaming: None,
             popup: Popup::None,
             tool_page: None,
@@ -936,7 +921,7 @@ impl App {
                     t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Settings)), Task::done(Msg::SettingsTab(which))]);
                 }
                 Ok("voice") => {
-                    a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(true)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Listening, before: None, trouble: None });
+                    a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(true)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Listening, before: None });
                     a.level = 0.45;
                 }
                 _ => {}
@@ -1277,7 +1262,7 @@ impl App {
     fn listen(&mut self, live: bool) -> Task<Msg> {
         let stop = Arc::new(AtomicBool::new(false));
         let speaking = Arc::new(AtomicBool::new(false));
-        self.voice = Some(Voice { live, stop: stop.clone(), speaking: speaking.clone(), phase: Phase::Listening, before: None, trouble: None });
+        self.voice = Some(Voice { live, stop: stop.clone(), speaking: speaking.clone(), phase: Phase::Listening, before: None });
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         std::thread::spawn(move || {
             voice::listen(&stop, &speaking, !live, if live { 700 } else { 1500 }, &mut |h| {
@@ -1295,10 +1280,6 @@ impl App {
     /// any of them (keep the computer awake for long work; end a Local AI
     /// without a window once its work is done).
     fn step(&mut self, msg: Msg) -> Task<Msg> {
-        // What is typed next is a question.
-        if matches!(msg, Msg::NewChat | Msg::TempChat | Msg::OpenChat(_) | Msg::OpenProject(_) | Msg::Raise | Msg::Send | Msg::CopiedFiles(..)) {
-            self.want_box += 1;
-        }
         let task = self.update(msg);
         self.mind_awake();
         if !self.away {
@@ -1593,6 +1574,7 @@ impl App {
                     if self.narrow() {
                         self.side_open = false;
                     }
+                    return text_editor_focus();
                 }
             }
             Msg::TempChat => {
@@ -1637,13 +1619,10 @@ impl App {
                 }
             }
             Msg::NewProject => {
-                if let Ok(p) = ai::new_project(&self.home, NEW_PROJECT) {
+                if let Ok(p) = ai::new_project(&self.home, "New project") {
                     self.refresh_lists();
                     self.start_chat(&p.id);
-                    let t = self.update(Msg::Sheet(Sheet::Project(p.id.clone())));
-                    self.unnamed = Some(p.id);
-                    // Its name is there to be typed over.
-                    return Task::batch([t, text_input::focus(text_input::Id::new("proj-name")), text_input::select_all(text_input::Id::new("proj-name"))]);
+                    return self.update(Msg::Sheet(Sheet::Project(p.id)));
                 }
             }
             Msg::ProjectExported(r) => match r {
@@ -2052,15 +2031,6 @@ impl App {
                     }
                 }
                 self.cancel_search();
-                if let Some(id) = self.unnamed.take().filter(|_| !self.copying_project) {
-                    // Made and left again without a word in it: never mind.
-                    let same = self.proj_name.trim() == NEW_PROJECT && self.proj_text.text().trim().is_empty();
-                    if same && ai::project_files(&self.home, &id).is_empty() {
-                        ai::delete_project(&self.home, &id);
-                        self.refresh_lists();
-                        self.start_chat("");
-                    }
-                }
                 if s == Sheet::None {
                     self.notice = None;
                     if self.sheet == Sheet::None && self.voice.is_some() {
@@ -2113,7 +2083,6 @@ impl App {
             Msg::PrefKeep(d) => {
                 let mut next = self.prefs.clone();
                 next.keep_days = d;
-                next.keep_chosen = true;
                 if !self.commit_prefs(next) { return Task::none(); }
             }
             Msg::PrefOffline(on) => {
@@ -2245,7 +2214,6 @@ impl App {
                         self.refresh_lists();
                     }
                 }
-                self.unnamed = None;
                 self.sheet = Sheet::None;
             }
             Msg::ProjAddFile => {
@@ -2412,13 +2380,6 @@ impl App {
                 return Task::batch([front, self.update(Msg::Attached(self.attachment_epoch, files))]);
             }
             Msg::Note(n) => self.notice = (!n.is_empty()).then_some(n),
-            // One Esc is enough to leave the search or a new name.
-            Msg::FieldEscape => {
-                if self.sheet == Sheet::Search || self.renaming.is_some() {
-                    return self.update(Msg::Sheet(Sheet::None));
-                }
-            }
-            Msg::Tab(back) => return crate::fx::tab(back),
             Msg::Escape => {
                 if self.sheet == Sheet::None && self.popup == Popup::None && self.voice.is_none() {
                     if self.editing.is_some() {
@@ -2441,7 +2402,7 @@ impl App {
                 if !voice::ready(&self.home) {
                     self.tab = Tab::Voice;
                     self.sheet = Sheet::Settings;
-                    self.notice = Some("To talk to Local AI, get the voice first (about 0.8 GB, all on this computer).".into());
+                    self.notice = Some("To talk to Local AI, get the voice first (about 0.6 GB, all on this computer).".into());
                     return Task::none();
                 }
                 if self.voice.as_ref().map(|v| !v.live).unwrap_or(false) {
@@ -2480,11 +2441,6 @@ impl App {
                     }
                 }
                 Heard::Nothing => self.carry_on_speaking(),
-                Heard::Trouble(t) => {
-                    if let Some(v) = &mut self.voice {
-                        v.trouble = t;
-                    }
-                }
                 Heard::Done(wav) => {
                     if let Some(v) = &mut self.voice {
                         v.phase = Phase::Hearing;
@@ -2531,7 +2487,7 @@ impl App {
                             let joined = if now.trim().is_empty() { t } else { format!("{} {t}", now.trim_end()) };
                             self.draft = text_editor::Content::with_text(&joined);
                             self.draft.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
-                            self.want_box += 1;
+                            return text_editor_focus();
                         }
                     }
                     Ok(t) => {
@@ -2857,8 +2813,6 @@ impl App {
                     }
                     self.today_new.clear();
                     self.today = td::load(&self.home);
-                    // The list's rows move the box along; the next thing can be typed right away.
-                    return text_input::focus(text_input::Id::new("today-new"));
                 }
             }
             Msg::TodayDone(id, done) => {
@@ -3582,19 +3536,17 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Msg> {
-        let win = iced::event::listen_with(|e, status, _| match e {
+        let win = iced::event::listen_with(|e, _, _| match e {
             iced::Event::Window(window::Event::Resized(s)) => Some(Msg::Resized(s)),
             iced::Event::Window(window::Event::FileDropped(p)) => Some(Msg::Dropped(p)),
             iced::Event::Window(window::Event::Focused) => Some(Msg::Focus(true)),
             iced::Event::Window(window::Event::Unfocused) => Some(Msg::Focus(false)),
             iced::Event::Window(window::Event::CloseRequested) => Some(Msg::CloseRequested),
-            iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Escape), .. }) if status == iced::event::Status::Captured => Some(Msg::FieldEscape),
             // Dictation pastes with Shift + Insert, which iced's one-line boxes take but ignore.
             iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Insert), modifiers, .. }) if modifiers.shift() && !modifiers.command() => Some(Msg::ShiftInsert),
             _ => None,
         });
         let keys = keyboard::on_key_press(|k, m| match k.as_ref() {
-            keyboard::Key::Named(keyboard::key::Named::Tab) => crate::fx::is_tab(&k, m).map(Msg::Tab),
             keyboard::Key::Character("n") if m.command() && m.shift() => Some(Msg::TempChat),
             keyboard::Key::Character("n") if m.command() => Some(Msg::NewChat),
             keyboard::Key::Character("k") if m.command() => Some(Msg::Sheet(Sheet::Search)),
@@ -3679,13 +3631,13 @@ impl App {
         if self.popup != Popup::None && self.sheet == Sheet::None {
             let shade = if self.narrow() { alpha(VOID, 0.55) } else { Color::TRANSPARENT };
             layers = layers.push(opaque(mouse_area(container(Space::new(Length::Fill, Length::Fill)).style(move |_: &Theme| container::Style { background: Some(shade.into()), ..Default::default() })).on_press(Msg::Popup(Popup::None))));
-            layers = layers.push(crate::fx::on_top(self.popup_view()));
+            layers = layers.push(self.popup_view());
         }
         if self.sheet != Sheet::None {
             layers = layers.push(opaque(
                 mouse_area(container(Space::new(Length::Fill, Length::Fill)).style(|_: &Theme| container::Style { background: Some(alpha(VOID, 0.65).into()), ..Default::default() })).on_press(Msg::Sheet(Sheet::None)),
             ));
-            layers = layers.push(crate::fx::on_top(opaque(self.sheet_view())).width(Length::Fill).height(Length::Fill).center_x(Length::Fill).center_y(Length::Fill).padding(16));
+            layers = layers.push(container(opaque(self.sheet_view())).width(Length::Fill).height(Length::Fill).center_x(Length::Fill).center_y(Length::Fill).padding(16));
         }
         layers.into()
     }
@@ -3716,14 +3668,12 @@ impl App {
             list = list.push(self.chat_row(ch));
         }
         if self.chats.is_empty() {
-            list = list.push(container(text("Your chats will be here.").size(13.5).color(MUTED)).padding([4, 10]));
+            list = list.push(text("Your chats will be here.").size(13.5).color(MUTED));
         }
-        // The projects take the room they need, up to about two fifths of the
-        // bar: with none or a few, the rest belongs to the chats.
-        let projects = scrollable(c).style(style::scroll);
-        let c = column![header, container(projects).padding([0, 12]).max_height(((self.window_height - 290.0) * 0.4).max(90.0)), container(label("Chats")).padding([0, 12])];
+        let projects = scrollable(c).height(Length::Fill).style(style::scroll);
+        let c = column![header, container(projects).padding([0, 12]).height(Length::FillPortion(2)), container(label("Chats")).padding([0, 12])];
         let lower = column![scrollable(list).height(Length::Fill).style(style::scroll), side_btn(Icon::Settings, "Settings", false, Msg::Sheet(Sheet::Settings))].spacing(4);
-        container(c.push(container(lower).padding([0, 12]).height(Length::Fill)).height(Length::Fill))
+        container(c.push(container(lower).padding([0, 12]).height(Length::FillPortion(3))).height(Length::Fill))
             .width(272)
             .height(Length::Fill)
             .style(|_: &Theme| container::Style { background: Some(style::SIDEBAR.into()), border: Border { color: EDGE, width: 1.0, radius: 0.0.into() }, ..Default::default() })
@@ -3804,8 +3754,7 @@ impl App {
     }
 
     fn top_bar(&self) -> Element<'_, Msg> {
-        let slim = self.width < 480.0;
-        let mut r = Row::new().spacing(if slim { 2 } else { 6 }).align_y(Alignment::Center).padding([8, if slim { 6 } else { 12 }]);
+        let mut r = Row::new().spacing(6).align_y(Alignment::Center).padding([8, 12]);
         if !self.side_open || self.narrow() {
             r = r.push(icon_btn(Icon::Sidebar, Msg::ToggleSide, false));
         }
@@ -3823,7 +3772,6 @@ impl App {
                 }
             };
             let tag = container(ic(mark, 13.0, color)).width(24).height(24).center_x(24).center_y(24).style(tile(alpha(color, 0.14), 7.0));
-            let name = short(name, self.name_room());
             r = r.push(button(row![tag, text(name).font(BOLD).size(15).wrapping(text::Wrapping::None), ic(Icon::ChevronDown, 14.0, MUTED)].spacing(8).align_y(Alignment::Center)).padding([7, 10]).style(pop_btn(self.popup == Popup::Model)).on_press(Msg::Popup(Popup::Model)));
             if self.auto() || self.model().map(|m| m.think).unwrap_or(false) {
                 r = r.push(button(row![text(EFFORTS[self.chat.effort.min(2) as usize]).size(14.5).color(TEXT2), ic(Icon::ChevronDown, 14.0, MUTED)].spacing(6).align_y(Alignment::Center)).padding([9, 10]).style(pop_btn(self.popup == Popup::Effort)).on_press(Msg::Popup(Popup::Effort)));
@@ -3869,7 +3817,7 @@ impl App {
             return (false, Some("Share your Obsidian vault in Settings \u{203a} Tools \u{203a} Obsidian notes"));
         }
         if k == "pictures" && !addons::ready(&self.home, "pictures") {
-            return (false, Some(if self.can_draw { "Get a picture model in Settings \u{203a} Pictures" } else { NO_PICTURES }));
+            return (false, Some("Get a picture model in Settings \u{203a} Pictures"));
         }
         (!self.chat.tools_off.iter().any(|x| x == k || (k == "search" && x == "web")), None)
     }
@@ -3981,7 +3929,7 @@ impl App {
         let side = if self.side_open { 272.0 } else { 0.0 };
         let left = match self.popup {
             Popup::Model | Popup::ConfirmOnline | Popup::AskOther => side + 12.0,
-            Popup::Effort => (side + 12.0 + 74.0 + self.model_name_len().min(self.name_room()) as f32 * 8.6).min(self.width - width - 12.0).max(0.0),
+            Popup::Effort => side + 12.0 + 74.0 + self.model_name_len() as f32 * 8.6,
             _ => 0.0,
         };
         let panel = opaque(panel.width(width));
@@ -3990,15 +3938,6 @@ impl App {
         } else {
             container(panel).width(Length::Fill).padding(Padding { top: 56.0, left, bottom: 12.0, right: 0.0 }).into()
         }
-    }
-
-    /// Letters the model's name can have in the top bar. The rest of the bar
-    /// keeps its room: a longer name ends in "…".
-    fn name_room(&self) -> usize {
-        let thinks = self.auto() || self.model().is_some_and(|m| m.think);
-        let effort = if thinks { 7.5 * EFFORTS[self.chat.effort.min(2) as usize].len() as f32 } else { 0.0 };
-        let rest = if self.narrow() { 272.0 } else if self.side_open { 677.0 } else { 407.0 } + effort + if self.chat.temporary { 45.0 } else { 0.0 };
-        (((self.width - rest) / 8.2) as usize).max(5)
     }
 
     fn model_name_len(&self) -> usize {
@@ -4055,7 +3994,7 @@ impl App {
                     c = c.push(b).push(Space::with_height(10));
                 }
             }
-            c = c.push(text(if self.chat.temporary { "A private chat" } else { "What can I help with?" }).font(style::DISPLAY).size(30).center().width(Length::Fill));
+            c = c.push(text(if self.chat.temporary { "A private chat" } else { "What can I help with?" }).font(style::DISPLAY).size(30));
             let words = if self.chat.temporary {
                 "Nothing here is saved or remembered, and it's gone when you leave it.".to_string()
             } else if self.auto() {
@@ -4407,12 +4346,7 @@ impl App {
             .center_x(84)
             .center_y(84);
         let end = button(text("End").font(BOLD).size(14)).padding([9, 18]).style(style::plain).on_press(Msg::VoiceMode);
-        let trouble = self.voice.as_ref().and_then(|v| v.trouble.clone()).filter(|_| phase == Phase::Listening);
-        let (words, tip, tip_color) = match trouble {
-            Some(t) => ("Can't hear you", t, AMBER),
-            None => (words, "Voice mode: just talk. It answers when you stop.".to_string(), MUTED),
-        };
-        let body = row![orb, column![text(words).size(16).font(BOLD), text(tip).size(13).color(tip_color)].spacing(3).width(Length::Fill), end].spacing(16).align_y(Alignment::Center);
+        let body = row![orb, column![text(words).size(16).font(BOLD), text("Voice mode: just talk. It answers when you stop.").size(13).color(MUTED)].spacing(3).width(Length::Fill), end].spacing(16).align_y(Alignment::Center);
         container(container(body).padding([10, 16]).max_width(820).style(|_: &Theme| container::Style { background: Some(style::card_glass()), border: border::rounded(style::R_S), shadow: style::SHADOW_CARD, ..Default::default() }))
             .width(Length::Fill)
             .center_x(Length::Fill)
@@ -4429,7 +4363,7 @@ impl App {
             let words = if t.id == "stopwatch" {
                 format!("Stopwatch {}", extras::mmss(t.banked + if t.started > 0 { self.now - t.started } else { 0 }))
             } else if t.ends > self.now {
-                format!("{}{} {}", t.label, if t.reminder { "," } else { "" }, extras::when_words(t, self.now))
+                format!("{} {}", t.label, extras::mmss(t.ends - self.now))
             } else {
                 format!("{}: done", t.label)
             };
@@ -4489,9 +4423,7 @@ impl App {
             .height(Length::Shrink)
             .key_binding(composer_keys)
             .style(|_: &Theme, _| text_editor::Style { background: Background::Color(Color::TRANSPARENT), border: Border::default(), icon: TEXT2, placeholder: style::FAINT_TEXT, value: TEXT, selection: alpha(soft(), 0.35) });
-        // A sheet or a menu has the keyboard while it is open; it comes back here after.
-        let typing = self.sheet == Sheet::None && self.popup == Popup::None && self.chat_menu.is_none() && self.renaming.is_none();
-        c = c.push(container(crate::fx::keyboard(editor, typing.then_some(self.want_box))).max_height(200));
+        c = c.push(container(editor).max_height(200));
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
         r = r.push(icon_btn(Icon::Attach, Msg::Attach, false));
         r = r.push(icon_btn(Icon::Camera, Msg::Snap, false));
@@ -4823,9 +4755,7 @@ impl App {
         let mut c = column![heading("Search chats"), text_input("Type a word", &self.search).id(text_input::Id::new("search")).on_input(Msg::SearchText).padding(12).size(16).style(style::input)].spacing(12);
         let mut l = Column::new().spacing(2);
         for (info, snip) in self.found.iter().take(60) {
-            // Found by its title alone: nothing more to show.
-            let words = (!snip.is_empty()).then(|| text(snip.clone()).size(13).color(MUTED));
-            l = l.push(button(column![text(info.title.clone()).size(14.5)].push_maybe(words).spacing(2)).width(Length::Fill).padding([8, 10]).style(side_style(false)).on_press(Msg::OpenChat(info.id.clone())));
+            l = l.push(button(column![text(info.title.clone()).size(14.5), text(snip.clone()).size(13).color(MUTED)].spacing(2)).width(Length::Fill).padding([8, 10]).style(side_style(false)).on_press(Msg::OpenChat(info.id.clone())));
         }
         if self.search_cancel.is_some() {
             l = l.push(text("Searching…").size(14).color(MUTED));
@@ -4855,8 +4785,7 @@ impl App {
             for (t, name, i) in TABS {
                 nav = nav.push(side_btn(i, name, self.tab == t, Msg::SettingsTab(t)));
             }
-            // A low window (a small laptop at 150%) shows them all by scrolling.
-            row![scrollable(nav).style(style::scroll), container(Space::new(1, Length::Fill)).style(|_: &Theme| container::Style { background: Some(FAINT.into()), ..Default::default() }), content].into()
+            row![nav, container(Space::new(1, Length::Fill)).style(|_: &Theme| container::Style { background: Some(FAINT.into()), ..Default::default() }), content].into()
         };
         iced::widget::stack![crate::fx::backdrop(), container(column![top, body]).width(Length::Fill).height(Length::Fill)].into()
     }
@@ -4981,8 +4910,7 @@ impl App {
     fn models_part(&self) -> Element<'_, Msg> {
         let room = self.room;
         let mut c = Column::new().spacing(20);
-        // Until this computer has been measured there is no number to give.
-        c = c.push(sub(&if room > 0 { format!("Bigger models are cleverer and slower. This computer runs models up to about {} at full speed.", gb(room)) } else { "Bigger models are cleverer and slower.".to_string() }));
+        c = c.push(sub(&format!("Bigger models are cleverer and slower. This computer runs models up to about {} at full speed.", gb(room))));
         let mut here: Vec<Element<Msg>> = Vec::new();
         for m in self.models.iter().filter(|m| !m.online) {
             let about = if self.too_big(m) { format!("{} \u{00b7} Bigger than this computer's memory, so it may not run: try a smaller one.", m.about()) } else { m.about() };
@@ -5186,7 +5114,6 @@ impl App {
             "files" => self.folders.folders.iter().map(|f| if self.folders.can_edit(f) { format!("{f} (edit)") } else { f.clone() }).collect::<Vec<_>>().join(", "),
             "code" => format!("{} s limit \u{00b7} {}", if p.code_seconds == 0 { 20 } else { p.code_seconds }, if p.code_net { "may use the internet" } else { "no internet" }),
             "pictures" if addons::ready(&self.home, "pictures") => addons::picture_model(&self.home).name,
-            "pictures" if !self.can_draw => NO_PICTURES.into(),
             "pictures" => "Get a picture model first".into(),
             "weather" => match &p.place {
                 Some(pl) => format!("{} \u{00b7} {}", pl.name, if pl.fahrenheit { "\u{00b0}F" } else { "\u{00b0}C" }),
@@ -5200,19 +5127,6 @@ impl App {
             "time" => {
                 let n = self.timers.len();
                 if n == 0 { "Nothing running".into() } else { format!("{n} running") }
-            }
-            "today" if self.account.set_up() => {
-                let n = self.today.items.iter().filter(|i| i.done == 0).count();
-                match n { 0 => "Nothing on your Today list".into(), n => format!("{n} on your Today list") }
-            }
-            "today" => "No mail or calendar connected yet".into(),
-            "skills" => {
-                let n = discovery_core::localai_skills::all(&self.home).iter().filter(|s| !p.skills_off.contains(&s.name)).count();
-                format!("{n} skill{} it can use", if n == 1 { "" } else { "s" })
-            }
-            "notes" => {
-                let v = discovery_core::localai_obsidian::shared(&self.home);
-                if v.is_empty() { "No Obsidian vault shared yet".into() } else { v.iter().map(|v| v.name.clone()).collect::<Vec<_>>().join(", ") }
             }
             _ => {
                 let n = extras::jobs(&self.home).iter().filter(|j| !j.done).count();
@@ -5277,7 +5191,7 @@ impl App {
                 rows.push(srow(&words, "It carries on in the background, also with Local AI closed.", None));
             }
             Some(st) => {
-                let when = if st.updated > 0 { discovery_core::util::fmt_time(st.updated, "%a %-d %b, %H:%M", true) } else { String::new() };
+                let when = if st.updated > 0 { discovery_core::util::run(&["date", "-d", &format!("@{}", st.updated), "+%a %-d %b, %H:%M"]).map(|o| o.out.trim().to_string()).unwrap_or_default() } else { String::new() };
                 if !st.model {
                     rows.push(srow("Not set up yet", &format!("Ask about what your files say, not just their names. Needs a small search model (about {} GB), then your folders are read once.", ix::MODEL_GB), Some(small_btn("Get it", Msg::IndexStart).into())));
                 } else if st.updated == 0 {
@@ -5433,11 +5347,6 @@ impl App {
                 let n = discovery_core::localai_skills::all(&self.home).len();
                 c = c.push(card(vec![srow(&format!("{n} skill{}", if n == 1 { "" } else { "s" }), "Make, change and switch off skills", Some(small_btn("Open Skills", Msg::SettingsTab(Tab::Skills)).into()))]));
             }
-            "today" => {
-                let now = if self.account.set_up() { "Connected" } else { "Nothing connected yet" };
-                c = c.push(card(vec![srow("Your mail and calendars", now, Some(small_btn("Open Check-ins", Msg::SettingsTab(Tab::Checkins)).into()))]));
-                c = c.push(sub("Ask things like \u{201c}what's on this week?\u{201d} or \u{201c}did the plumber write back?\u{201d}. Mail is only read, and a reply goes out only when you press Send."));
-            }
             "pictures" => {
                 let now = if addons::ready(&self.home, "pictures") { addons::picture_model(&self.home).name } else { "None yet".into() };
                 c = c.push(card(vec![srow("Picture model", &now, Some(small_btn("Change\u{2026}", Msg::SettingsTab(Tab::Pictures)).into()))]));
@@ -5467,11 +5376,11 @@ impl App {
                 let now = discovery_core::util::now_unix();
                 let mut rows: Vec<Element<Msg>> = Vec::new();
                 for t in &self.timers {
-                    let left = if t.id == "stopwatch" { extras::mmss(t.banked + if t.started > 0 { now - t.started } else { 0 }) } else { extras::when_words(t, now) };
+                    let left = if t.id == "stopwatch" { extras::mmss(t.banked + if t.started > 0 { now - t.started } else { 0 }) } else { extras::mmss(t.ends - now) };
                     rows.push(srow(&t.label, &left, Some(small_btn(if t.id == "stopwatch" { "Clear" } else { "Cancel" }, Msg::CancelTimer(t.id.clone())).into())));
                 }
                 if rows.is_empty() {
-                    rows.push(srow("No timers or reminders", "Ask in a chat or in voice mode: \u{201c}set a 10 minute timer for the tea\u{201d} or \u{201c}remind me to call Ana tomorrow at 9\u{201d}. They ring even with Local AI closed.", None));
+                    rows.push(srow("No timers running", "Ask in a chat or in voice mode: \u{201c}set a 10 minute timer for the tea\u{201d}. They ring even with Local AI closed.", None));
                 }
                 c = c.push(card(rows));
             }
@@ -5653,9 +5562,9 @@ impl iced::advanced::Widget<Msg, Theme, iced::Renderer> for RowMeasure<'_> {
 /// A turn's Markdown. Your own questions keep their line breaks, as typed.
 fn md_parse(m: &Turn) -> Vec<markdown::Item> {
     if m.user {
-        markdown::parse(&ai::hard_breaks(&ai::room_in_lists(&m.text))).collect()
+        markdown::parse(&ai::hard_breaks(&m.text)).collect()
     } else {
-        markdown::parse(&ai::room_in_lists(&ai::tables_as_text(&m.text))).collect()
+        markdown::parse(&ai::tables_as_text(&m.text)).collect()
     }
 }
 
@@ -5674,7 +5583,7 @@ fn md_view<'a>(items: &'a [markdown::Item], msg: usize, copied: Option<usize>) -
     c.into()
 }
 
-/// Markdown's bold and italic ask for the default font family; DiscoveryOS's is Jost (since 5.120).
+/// Markdown's bold and italic ask for the default font family; DiscoveryOS's is Bai Jamjuree (Moonglass, 5.115).
 fn spans_of(t: &markdown::Text) -> Vec<iced::advanced::text::Span<'static, markdown::Url>> {
     t.spans(md_style())
         .iter()
@@ -5682,7 +5591,7 @@ fn spans_of(t: &markdown::Text) -> Vec<iced::advanced::text::Span<'static, markd
         .map(|mut s| {
             if let Some(f) = s.font.as_mut() {
                 if f.family == iced::font::Family::SansSerif {
-                    f.family = iced::font::Family::Name("Jost");
+                    f.family = iced::font::Family::Name("Bai Jamjuree");
                     if f.weight == iced::font::Weight::Bold {
                         f.weight = iced::font::Weight::Semibold;
                     }
@@ -5742,20 +5651,15 @@ fn md_item<'a>(it: &'a markdown::Item, msg: usize, key: usize, copied: Option<us
         markdown::Item::List { start, items } => {
             let mut col = Column::new().spacing(6);
             for (n, sub) in items.iter().enumerate() {
-                // As tall as a line of the text beside it, or it sits above it.
-                let mark: Element<Msg> = match start {
-                    Some(s) => {
-                        // "10." needs more room than "1.": one width for the whole list.
-                        let digits = (s + items.len() as u64).saturating_sub(1).to_string().len();
-                        text(format!("{}.", s + n as u64)).size(15.5).line_height(1.45).color(TEXT2).wrapping(iced::widget::text::Wrapping::None).width(9.0 + 9.0 * digits as f32).into()
-                    }
-                    None => style::bullet(15.5 * 1.45, TEXT2),
+                let mark = match start {
+                    Some(s) => format!("{}.", s + n as u64),
+                    None => "\u{2022}".to_string(),
                 };
                 let mut inner = Column::new().spacing(6);
                 for (j, x) in sub.iter().enumerate() {
                     inner = inner.push(md_item(x, msg, key.wrapping_mul(31).wrapping_add(n * 7 + j + 1), copied));
                 }
-                col = col.push(row![mark, inner].spacing(6));
+                col = col.push(row![text(mark).size(15.5).color(TEXT2).width(18), inner].spacing(6));
             }
             col.into()
         }
@@ -5808,20 +5712,11 @@ fn srow<'a>(title: &str, what: &str, right: Option<Element<'a, Msg>>) -> Element
     if !what.is_empty() {
         left = left.push(text(what.to_string()).size(13).color(MUTED));
     }
-    let r: Element<Msg> = match right {
-        Some(x) => crate::even_row::beside(left, x, 14.0, 170.0).into(),
-        None => left.into(),
-    };
-    container(r).padding([12, 0]).into()
-}
-
-/// A name in at most `room` letters.
-fn short(name: String, room: usize) -> String {
-    if name.chars().count() <= room {
-        return name;
+    let mut r = Row::new().spacing(14).align_y(Alignment::Center).push(left);
+    if let Some(x) = right {
+        r = r.push(x);
     }
-    let cut: String = name.chars().take(room.saturating_sub(1)).collect();
-    format!("{}\u{2026}", cut.trim_end())
+    container(r).padding([12, 0]).into()
 }
 
 fn side_style(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
@@ -5983,10 +5878,6 @@ fn composer_keys(kp: text_editor::KeyPress) -> Option<text_editor::Binding<Msg>>
     let paste = || Some(text_editor::Binding::Sequence(vec![text_editor::Binding::Paste, text_editor::Binding::Custom(Msg::PasteImage)]));
     match kp.key.as_ref() {
         keyboard::Key::Named(Named::Enter) if !m.shift() => Some(text_editor::Binding::Custom(Msg::EnterKey)),
-        // The box has the keyboard from the start: Esc and the window's own keys
-        // (Ctrl + K, Ctrl + + and the like) go on to the window.
-        keyboard::Key::Named(Named::Escape) => Some(text_editor::Binding::Custom(Msg::Escape)),
-        keyboard::Key::Character(c) if m.command() && !m.alt() && !["a", "c", "v", "x"].iter().any(|k| c.eq_ignore_ascii_case(k)) => None,
         keyboard::Key::Named(Named::Insert) if m.shift() && !m.command() => paste(),
         keyboard::Key::Named(Named::Insert) if m.command() && !m.shift() => Some(text_editor::Binding::Copy),
         keyboard::Key::Named(Named::Delete) if m.shift() && !m.command() => Some(text_editor::Binding::Cut),
@@ -6001,10 +5892,6 @@ fn speaker_msg(n: Option<String>) -> Msg {
         None => Msg::SpeechDone,
     }
 }
-
-/// What a project is called until it is given a name.
-const NEW_PROJECT: &str = "New project";
-const NO_PICTURES: &str = "Needs a graphics chip and 16 GB of memory";
 
 /// Finds which one-line box has the keyboard, so a Shift + Insert paste lands there.
 struct FocusedField(Option<iced::advanced::widget::Id>);
@@ -6021,6 +5908,10 @@ impl iced::advanced::widget::Operation<Option<iced::advanced::widget::Id>> for F
     fn finish(&self) -> iced::advanced::widget::operation::Outcome<Option<iced::advanced::widget::Id>> {
         iced::advanced::widget::operation::Outcome::Some(self.0.clone())
     }
+}
+
+fn text_editor_focus() -> Task<Msg> {
+    Task::none()
 }
 
 async fn pick_files() -> Vec<PathBuf> {
@@ -6195,7 +6086,6 @@ pub fn run(args: &[String]) -> iced::Result {
         .font(crate::textimg::FONTS[6])
         .font(crate::textimg::FONTS[7])
         .font(crate::textimg::FONTS[8])
-        .font(crate::textimg::FONTS[9])
         .default_font(BODY)
         .antialiasing(true)
         .scale_factor(|a, _| a.scale())
@@ -6213,7 +6103,7 @@ pub fn run(args: &[String]) -> iced::Result {
 mod tests {
     use super::*;
 
-    pub(super) fn app(name: &str) -> App {
+    fn app(name: &str) -> App {
         let (mut a, _) = App::new();
         a.home = std::env::temp_dir().join(format!("discovery-localai-ui-{name}-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&a.home);
@@ -6487,35 +6377,6 @@ mod tests {
         let _ = a.update(Msg::OpenChat(id));
         assert_eq!(a.draft.text().trim(), "unfinished");
         assert!(a.drafts.is_empty());
-        let _ = std::fs::remove_dir_all(&a.home);
-    }
-
-    /// New project, then Esc: nothing is left behind. With a word in it, it stays.
-    #[test]
-    fn a_new_project_left_empty_goes_again() {
-        let mut a = app("empty-project");
-        let _ = a.update(Msg::NewProject);
-        assert_eq!(ai::list_projects(&a.home).len(), 1);
-        let _ = a.update(Msg::Escape);
-        assert!(a.sheet == Sheet::None && ai::list_projects(&a.home).is_empty() && a.projects.is_empty() && a.in_project.is_none());
-        let _ = a.update(Msg::NewProject);
-        let _ = a.update(Msg::ProjName("Garden".into()));
-        let _ = a.update(Msg::ProjSave);
-        assert_eq!(a.projects.iter().map(|p| p.name.clone()).collect::<Vec<_>>(), ["Garden"]);
-        let _ = a.update(Msg::NewProject);
-        let _ = a.update(Msg::ProjSave);
-        assert_eq!(a.projects.len(), 2, "saved as it is, on purpose");
-        let _ = std::fs::remove_dir_all(&a.home);
-    }
-
-    /// Every tool in Settings says something of its own.
-    #[test]
-    fn each_tool_says_what_it_has() {
-        let a = app("tool-words");
-        let night = a.tool_summary("later");
-        for (k, _, _) in discovery_core::localai_tools::SWITCHES.iter().filter(|x| x.0 != "later") {
-            assert_ne!(a.tool_summary(k), night, "{k}");
-        }
         let _ = std::fs::remove_dir_all(&a.home);
     }
 
@@ -6945,19 +6806,19 @@ mod tests {
     fn spoken_words_go_into_the_box_and_thumbs_are_kept() {
         let mut a = app("voice");
         // The microphone button: what was heard lands in the box, to check.
-        a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing, before: None, trouble: None });
+        a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing, before: None });
         let _ = a.update(Msg::HeardText(Ok("What's the weather tomorrow?".into())));
         assert!(a.voice.is_none());
         assert_eq!(a.draft.text().trim(), "What's the weather tomorrow?");
         // Heard but no words: it says so instead of going quiet.
-        a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing, before: None, trouble: None });
+        a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing, before: None });
         let _ = a.update(Msg::HeardText(Ok(String::new())));
         assert!(a.voice.is_none());
         assert!(a.notice.as_deref().unwrap_or("").contains("couldn't make out"));
         assert_eq!(a.draft.text().trim(), "What's the weather tomorrow?");
         a.notice = None;
         // Voice mode draws its own panel.
-        a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Speaking, before: None, trouble: None });
+        a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Speaking, before: None });
         let _ = a.view();
         let _ = a.update(Msg::VoiceMode);
         assert!(a.voice.is_none(), "End leaves voice mode");
@@ -7024,184 +6885,5 @@ mod tests {
             s.store(true, Ordering::Relaxed);
         }
         let _ = std::fs::remove_dir_all(&a.home);
-    }
-}
-
-/// Every part of Local AI, on a computer in use (see looks.rs).
-#[cfg(test)]
-mod looks {
-    use super::*;
-    use crate::looks;
-
-    const ANSWER: &str = "## What to do\n\nIt depends on the *weather*, and on **how much time** you have. See [the guide](https://example.org) and `discovery doctor`.\n\n1. Turn it off\n2. Take the back off, slowly:\n   - four screws\n     - one is under the sticker\n   - a cable\n3. Run this:\n   ```bash\n   sudo journalctl -b -1 -p warning --no-pager | grep -v 'some very long pattern to look for' | tail -n 200\n   ```\n10. Done\n\n| Item | Price | Where |\n|---|---:|---|\n| Battery | $41.00 | https://example.org/a/very/long/address/that/does/not/break/anywhere/at-all |\n| Screws | $2 | Shop |\n\nhttps://example.org/a/very/long/address/that/does/not/break/anywhere/at-all/and/goes/on/and/on";
-
-    fn used(name: &str) -> App {
-        let mut a = super::tests::app(name);
-        a.loaded = true;
-        a.models = vec![
-            Model { id: "qwen4:35b-a3b".into(), name: "Qwen4".into(), size: "35B".into(), think: true, tools: true, bytes: 22 << 30, ..Default::default() },
-            Model { id: "hf.co/someone/A-Model-With-A-Very-Long-Name-Instruct:Q4".into(), name: "A Model With A Very Long Name Instruct".into(), size: "7.6B".into(), bytes: 4 << 30, ..Default::default() },
-        ];
-        a.chat.model = "qwen4:35b-a3b".into();
-        for (n, title) in ["Fix the sound after waking", "A very long title that says everything there is to say about the holiday in the mountains", "Recipe"].iter().cycle().take(40).enumerate() {
-            a.chats.push(ChatInfo { id: format!("c{n}"), title: title.to_string(), pinned: n < 2, project: String::new(), updated: 0 });
-        }
-        for (n, p) in ["Garden", "The house renovation, second floor and the roof", "Work"].iter().enumerate() {
-            a.projects.push(Project { id: format!("p{n}"), name: p.to_string(), color: n as u8, ..Default::default() });
-        }
-        a
-    }
-
-    fn talked(name: &str) -> App {
-        let mut a = used(name);
-        a.chat.id = "c0".into();
-        for _ in 0..2 {
-            a.chat.msgs.push(Turn { user: true, text: "My laptop won't wake up.\nWhat now?".into(), ..Default::default() });
-            a.chat.msgs.push(Turn { text: ANSWER.into(), thinking: "The person wants steps.".into(), by: "A Model With A Very Long Name Instruct 7.6B".into(), files: vec!["Budget for the holiday in the mountains, second version.xlsx".into()], ..Default::default() });
-        }
-        a.reparse();
-        a
-    }
-
-    fn look(name: &str, a: &mut App, out: &mut Vec<String>) {
-        for (x, y) in looks::sizes(6000.0) {
-            a.width = x;
-            a.window_height = y;
-            a.side_open = !a.narrow();
-            a.row_heights.get_mut().clear();
-            out.extend(looks::faults(&format!("Local AI {name}"), Size::new(x, y), a.view()));
-        }
-        let _ = std::fs::remove_dir_all(&a.home);
-    }
-
-    #[test]
-    fn chats_look_right() {
-        let mut out = Vec::new();
-        look("empty", &mut used("look-empty"), &mut out);
-        look("chat", &mut talked("look-chat"), &mut out);
-        let mut a = talked("look-busy");
-        a.think_open.insert(1);
-        a.busy = Some(Arc::new(AtomicBool::new(false)));
-        a.status = "Making notes on the start of this long chat, so it can carry on\u{2026}".into();
-        a.notice = Some("The download of A Model With A Very Long Name Instruct stopped: the server did not answer. It carries on where it was next time.".into());
-        a.chat_menu = Some(("c1".into(), MenuPart::Main));
-        look("busy", &mut a, &mut out);
-        let mut a = talked("look-voice");
-        a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Listening, before: None, trouble: None });
-        let _ = a.update(Msg::Heard(Heard::Trouble(Some(discovery_core::mic::Problem::Unplugged.what()))));
-        look("voice mode, unplugged", &mut a, &mut out);
-        for p in [Popup::Model, Popup::AskOther, Popup::Effort, Popup::Tools] {
-            let mut a = talked("look-popup");
-            a.popup = p;
-            look(&format!("{p:?} menu"), &mut a, &mut out);
-        }
-        looks::none(out);
-    }
-
-    #[test]
-    fn sheets_look_right() {
-        let mut out = Vec::new();
-        for s in [Sheet::Search, Sheet::Today, Sheet::Project("p1".into())] {
-            let mut a = talked("look-sheet");
-            let _ = a.update(Msg::Sheet(s.clone()));
-            a.found = a.chats.iter().take(12).map(|c| (c.clone(), "words around what was found in the chat, on a line or two".into())).collect();
-            look(&format!("{s:?}"), &mut a, &mut out);
-        }
-        looks::none(out);
-    }
-
-    #[test]
-    fn settings_look_right() {
-        let mut out = Vec::new();
-        for (t, name, _) in TABS {
-            let mut a = talked("look-settings");
-            a.sheet = Sheet::Settings;
-            a.tab = t;
-            a.notice = Some("Saved.".into());
-            look(&format!("settings, {name}"), &mut a, &mut out);
-        }
-        looks::none(out);
-    }
-
-    /// An answer as it is written, on a computer without a graphics driver.
-    #[test]
-    fn an_answer_being_written_looks_right() {
-        let size = Size::new(910.0, 480.0);
-        let mut a = used("look-writing");
-        let _ = a.update(Msg::Resized(size));
-        a.window_height = size.height;
-        a.chat.msgs.push(Turn { user: true, text: "How long is a year on Mars?".into(), ..Default::default() });
-        a.chat.msgs.push(Turn { by: "A Model 7B".into(), ..Default::default() });
-        a.reparse();
-        a.busy = Some(Arc::new(AtomicBool::new(false)));
-        let mut c = looks::Changes::new("Local AI writing", size);
-        c.show(a.view());
-        let tool = |w: &str| Event::Tool(ai::ToolNote { name: "run_python".into(), words: w.into() });
-        let mut steps = vec![Event::Thinking("Look it up, ".into()), Event::Thinking("then count.".into()), tool("Searched your files for \u{201c}What are the main dog breeds?\u{201d}"), Event::Status("Running code".into()), tool("Ran a little Python")];
-        steps.extend(ANSWER.split_inclusive(' ').take(60).map(|w| Event::Text(w.into())));
-        steps.push(Event::Done(None));
-        for e in steps {
-            let _ = a.update(Msg::Engine(e));
-            c.show(a.view());
-        }
-        for m in [Msg::Sheet(Sheet::Today), Msg::TodayNew("Call".into()), Msg::TodayNew("Call the dentist".into()), Msg::TodayAdd, Msg::Sheet(Sheet::Settings), Msg::SettingsTab(Tab::Tools), Msg::Sheet(Sheet::None)] {
-            let _ = a.update(m);
-            c.show(a.view());
-        }
-        let _ = std::fs::remove_dir_all(&a.home);
-        looks::none(c.faults);
-    }
-
-    /// Thousands of random presses in every part: nothing may crash, words must
-    /// keep fitting, and Esc always leads back to the chat (`looks::press`).
-    #[test]
-    #[ignore = "run by itself: tests/run-all.sh"]
-    fn pressing_everything_in_local_ai() {
-        let dir = looks::somewhere_safe("localai");
-        let mut out = Vec::new();
-        let starts: Vec<Option<Msg>> = [None, Some(Msg::Sheet(Sheet::Search)), Some(Msg::Sheet(Sheet::Today)), Some(Msg::Sheet(Sheet::Project("p1".into())))]
-            .into_iter()
-            .chain(TABS.iter().map(|t| Some(Msg::OpenSettingsAt(t.0))))
-            .collect();
-        for seed in 0..looks::rounds(2) {
-            for (n, start) in starts.iter().enumerate() {
-                let mut dice = looks::Dice(seed * 1000 + n as u64);
-                let mut a = talked("pressing");
-                let size = [Size::new(1366.0, 700.0), Size::new(910.0, 480.0), Size::new(400.0, 620.0)][dice.roll(3)];
-                let _ = a.update(Msg::Resized(size));
-                a.window_height = size.height;
-                if let Some(m) = start {
-                    let _ = a.update(m.clone());
-                }
-                let mut last = std::collections::VecDeque::new();
-                let mut drawn = looks::Changes::new("Local AI pressed", size);
-                for turn in 0..40 {
-                    for m in looks::press(size, a.view(), &mut dice) {
-                        last.push_back(format!("{m:?}").chars().take(80).collect::<String>());
-                        if last.len() > 6 {
-                            last.pop_front();
-                        }
-                        looks::doing(&format!("Local AI, start {n}, seed {seed}: {last:?}"));
-                        let _ = a.update(m);
-                    }
-                    if size.width < 500.0 && turn % 2 == 0 {
-                        drawn.show(a.view());
-                        out.extend(drawn.faults.drain(..).map(|f| format!("{f} after {last:?}")));
-                    }
-                    if turn % 10 == 9 {
-                        out.extend(looks::faults(&format!("Local AI after {last:?}"), size, a.view()));
-                    }
-                }
-                for _ in 0..6 {
-                    let _ = a.update(Msg::Escape);
-                }
-                if a.sheet != Sheet::None || a.popup != Popup::None || a.editing.is_some() || a.chat_menu.is_some() {
-                    out.push(format!("Esc does not lead back to the chat from {:?} {:?} after {last:?}", a.sheet, a.popup));
-                }
-                let _ = std::fs::remove_dir_all(&a.home);
-            }
-        }
-        let _ = std::fs::remove_dir_all(dir);
-        looks::none(out);
     }
 }

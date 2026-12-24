@@ -554,7 +554,7 @@ impl PacmanWatch {
             .and_then(|(n, _)| n.parse().ok())
         {
             self.packages = n;
-            return Some((0.03, if n == 1 { "1 package to update".into() } else { format!("{n} packages to update") }));
+            return Some((0.03, format!("{n} packages to update")));
         }
         if let Some(v) = t.strip_prefix("Total Download Size:") {
             self.download_bytes = size_in_bytes(v.trim()).unwrap_or(0);

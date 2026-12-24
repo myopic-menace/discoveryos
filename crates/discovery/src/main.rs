@@ -144,11 +144,8 @@ fn run(args: &[String]) -> Result<u8> {
         "sign-in-once" => sign_in_once(args, rest),
         "secureboot" | "secure-boot" => as_root(args, || secureboot(&l)),
         "pin-unlock" => as_root(args, || pin_unlock(&l, rest)),
-        "history" | "restore" if own_files(args) => my_files_as_root(args),
         "history" => as_root(args, || history(&l, rest)),
         "restore" => as_root(args, || restore(&l, rest)),
-        // Only through /usr/lib/discovery/bin/my-files: a person's own files.
-        "my-files" => my_files(&l, rest),
         "apps" | "setup" => apps(&l, args, rest),
         "doctor" => doctor(&l, rest),
         "fix" => fix_cmd(&l, args, rest),
@@ -205,7 +202,9 @@ fn run(args: &[String]) -> Result<u8> {
         "unlock-screen" => unlock_screen(&l, args, rest),
         "help" | "--help" | "-h" => {
             print!("{HELP}");
-            print!("{}", discovery_core::HELP_BUG);
+            if home_dir().map(|h| claude::ai_set_up(&h)).unwrap_or(false) {
+                print!("{}", discovery_core::HELP_BUG);
+            }
             Ok(0)
         }
         "version" | "--version" => {
@@ -919,14 +918,6 @@ fn as_root(args: &[String], f: impl FnOnce() -> Result<u8>) -> Result<u8> {
         return window::become_admin(args);
     }
     let exe = std::env::current_exe()?;
-    // sudo only answers administrators, with a lecture; for everyone else
-    // pkexec asks for an administrator's password (5.149).
-    if util::have("pkexec") && !util::is_admin() {
-        println!("This changes or checks the whole computer, so it asks for the password of someone who looks after it.");
-        let mut argv: Vec<&str> = vec!["pkexec", "--keep-cwd", util::path_str(&exe)];
-        argv.extend(args.iter().map(|s| s.as_str()));
-        return Ok(child_code(util::run_tty(&argv, &[])?));
-    }
     let mut argv: Vec<&str> = vec!["sudo", util::path_str(&exe)];
     argv.extend(args.iter().map(|s| s.as_str()));
     Ok(child_code(util::run_tty(&argv, &[])?))
@@ -1016,32 +1007,7 @@ fn status(l: &Layout) -> Result<u8> {
 
 // ------------------------------------------------------------------ update
 
-/// The weekly update is owed until it has run its course. systemd counts the
-/// week as done the moment it starts the job, so a computer switched off while
-/// the job waited for mains power, or was half-way, lost that week (5.149).
-/// The stamp systemd keeps is set back meanwhile: the next start catches up.
-fn weekly_owed(stamp: &Path, owed: bool) {
-    let when = std::time::SystemTime::now() - Duration::from_secs(if owed { 8 * 86_400 } else { 0 });
-    if let Ok(f) = std::fs::File::options().write(true).open(stamp) {
-        let _ = f.set_modified(when);
-    }
-}
-
 fn update(l: &Layout, rest: &[String]) -> Result<u8> {
-    // Only when systemd started it: by hand it says nothing about the week.
-    if !rest.iter().any(|a| a == "--background") || std::env::var_os("INVOCATION_ID").is_none() {
-        return update_now(l, rest);
-    }
-    let stamp = Path::new("/var/lib/systemd/timers/stamp-discovery-auto-update.timer");
-    weekly_owed(stamp, true);
-    let r = update_now(l, rest);
-    if !matches!(r, Ok(75)) {
-        weekly_owed(stamp, false);
-    }
-    r
-}
-
-fn update_now(l: &Layout, rest: &[String]) -> Result<u8> {
     let mut o = UpdateOpts { date: DateChoice::Delayed, interactive: false, force: false, overlay: None, files_only: false, anyway: false };
     let mut cancel = false;
     let mut background = false;
@@ -1471,9 +1437,8 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
     println!("\nWhat can be cleared safely:\n");
     for i in &items {
         let size = match i.bytes {
-            Some(0) => "nothing".to_string(),
             Some(b) => util::human_size(b),
-            None => "some".to_string(),
+            None => "?".to_string(),
         };
         println!("  {:>9}   {}", size, i.title);
     }
@@ -1545,7 +1510,6 @@ fn backup_status(l: &Layout) {
             println!("No backup drive is chosen. Earlier copies of your files (file history) are on this drive only,");
             println!("so they would be lost together with it.");
             println!("\nPlug in a USB or second drive and type: discovery backup choose");
-            println!("Is there a drive with copies from before? Bring them back with: discovery backup restore");
         }
         Some(c) => {
             let state = if backup::present(&c.uuid) {
@@ -1585,155 +1549,46 @@ fn backup_status(l: &Layout) {
             println!("  discovery backup folders      Which of your folders go on the drive");
             println!("  discovery backup skip FOLDER  Leave a folder out (unskip puts it back)");
             println!("  discovery backup choose       Use another drive");
-            println!("  discovery backup restore      Bring everything on the drive back (nothing here is replaced)");
             println!("  discovery backup off          Stop backing up (the copies on the drive stay)");
             if !c.luks_uuid.is_empty() && backup::has_key(l, &c.luks_uuid) {
                 println!("  discovery backup forget-password  Ask for the drive's password each time instead");
             }
-            println!("\nTo get one file back, open the drive in Files: {}/{}/", backup::FOLDER, backup::host());
+            println!("\nTo get a file back, open the drive in Files: {}/{}/", backup::FOLDER, backup::host());
         }
     }
-}
-
-/// Which drive: the one named, or the one picked from a list. None: nothing picked.
-fn pick_drive(found: &[backup::Drive], want: Option<&str>, question: &str) -> Result<Option<usize>> {
-    if let Some(w) = want {
-        let n = found.iter().position(|d| d.uuid == w || d.label == w || d.path == w).or_else(|| found.iter().position(|d| d.partlabel == w)).or_else(|| w.parse::<usize>().ok().filter(|n| *n >= 1 && *n <= found.len()).map(|n| n - 1));
-        return n.map(Some).ok_or_else(|| format!("no drive called '{w}' was found. Plugged in now: {}", found.iter().map(|d| d.name()).collect::<Vec<_>>().join(", ")).into());
-    }
-    let names: Vec<String> = found.iter().map(|d| format!("{}{}", d.title(), if d.locked && !d.closed { ", has its own lock" } else { "" })).collect();
-    Ok(pick_one(question, &names))
-}
-
-/// One of a list, in Ground Control or at a terminal.
-fn pick_one(question: &str, names: &[String]) -> Option<usize> {
-    if window::on() {
-        return window::pick(question, names);
-    }
-    println!("{question}\n");
-    for (n, name) in names.iter().enumerate() {
-        println!("  {}. {name}", n + 1);
-    }
-    read_line("\nType a number and press Enter (q to leave): ").trim().parse::<usize>().ok().filter(|n| *n >= 1 && *n <= names.len()).map(|n| n - 1)
-}
-
-fn no_drive() -> u8 {
-    println!("No drive to back up to was found. Plug in a USB or second drive and try again.");
-    println!("A drive with nothing on it yet needs formatting first (COSMIC Disks).");
-    1
-}
-
-/// The password of a locked drive, tried before anything is done with it.
-fn drive_password(d: &backup::Drive) -> Result<String> {
-    hint!("\n{} is locked. Type its password once to open it.", d.name());
-    for left in (0..3).rev() {
-        let p = read_password(&format!("Password for {}: ", d.name()));
-        match backup::check(&d.luks_uuid, &backup::Secret::Password(&p)) {
-            Ok(()) => return Ok(p),
-            Err(e) if left > 0 && e.to_string().contains("did not open") => println!("That password did not open it. Try again."),
-            Err(e) => return Err(e),
-        }
-    }
-    bail!("the drive stays locked")
-}
-
-/// `discovery backup restore [DRIVE]`: everything from a backup drive back
-/// into the home folder of the person asking, on this or a new computer.
-fn backup_bring_back(l: &Layout, want: Option<&str>) -> Result<u8> {
-    let system = discovery_core::careful::system_drives(&l.esp);
-    let drives = backup::drives(&system);
-    if drives.is_empty() {
-        println!("No drive with a backup was found. Plug it in and try again.");
-        return Ok(1);
-    }
-    let chosen = backup::load(l).and_then(|c| drives.iter().position(|d| d.uuid == c.uuid || (!c.luks_uuid.is_empty() && d.luks_uuid == c.luks_uuid)));
-    let pick = match (want, drives.len(), can_ask()) {
-        (None, 1, _) => Some(0),
-        (None, _, false) => chosen,
-        _ => pick_drive(&drives, want, "Which drive are the copies on?")?,
-    };
-    let Some(pick) = pick else {
-        println!("Nothing changed.");
-        return Ok(0);
-    };
-    bring_back_from(l, &drives[pick], None, false)
-}
-
-/// `agreed`: they have just said yes to it.
-fn bring_back_from(l: &Layout, d: &backup::Drive, password: Option<&str>, agreed: bool) -> Result<u8> {
-    use discovery_core::bring_back;
-    let Some(user) = calling_user() else { bail!("run this as yourself, not as root, so it knows whose home folder the files go into") };
-    let home = Path::new("/home").join(&user);
-    let Some(who) = util::folder_owner(&home).filter(|o| o.0 != 0) else { bail!("the home folder {} could not be found", home.display()) };
-    let system = discovery_core::careful::system_drives(&l.esp);
-    let typed;
-    let secret = match (d.closed, password) {
-        (false, _) => None,
-        (_, Some(p)) => Some(backup::Secret::Password(p)),
-        _ if backup::has_key(l, &d.luks_uuid) => Some(backup::Secret::Key(backup::key_path(l, &d.luks_uuid))),
-        _ => {
-            typed = drive_password(d)?;
-            Some(backup::Secret::Password(&typed))
-        }
-    };
-    let (done, unplug) = bring_back::with_drive(l, d, secret, || backup::drives(&system), |mount| {
-        let kept = bring_back::found(mount, &user);
-        if kept.is_empty() {
-            bail!("no copies made by DiscoveryOS were found on {}. They would be in a folder called \u{201c}{}\u{201d}", d.name(), backup::FOLDER);
-        }
-        // One copy: nothing to pick. Nobody to ask: the newest of their own.
-        let pick = if kept.len() == 1 || !can_ask() {
-            0
-        } else {
-            let names: Vec<String> = kept.iter().map(bring_back::Kept::words).collect();
-            match pick_one("Which copy should be brought back?", &names) {
-                Some(n) => n,
-                None => return Ok(None),
-            }
-        };
-        let k = &kept[pick];
-        println!("{}", k.words());
-        println!("Everything in it goes into your home folder, where it was. Files that are already here stay as they are.\n");
-        if !agreed && can_ask() && !yes_no("Bring these files back now?", "Bring them back", "Not now")? {
-            return Ok(None);
-        }
-        println!("Copying. You can keep using the computer.");
-        bring_back::copy(k, &home, backup::posix(&d.fstype), Some(who)).map(Some)
-    })?;
-    match done {
-        None => println!("Nothing changed."),
-        Some(b) => {
-            util::log(&format!("bring back: {} files copied, {} already here", b.files, b.already));
-            flair::shine(&match b.files {
-                0 => "\nDone. Everything in that copy is already here.".to_string(),
-                n => format!("\nDone. {} brought back into your home folder.", util::count(n, "file", "files")),
-            });
-            if b.already > 0 && b.files > 0 {
-                println!("{} already here, and stayed as before.", util::count(b.already, "file was", "files were"));
-            }
-            if !b.note.is_empty() {
-                println!("{}", b.note);
-            }
-        }
-    }
-    if unplug {
-        println!("The drive can be unplugged.");
-    }
-    Ok(0)
 }
 
 fn backup_choose(l: &Layout, want: Option<&str>) -> Result<u8> {
     let system = discovery_core::careful::system_drives(&l.esp);
     let found = backup::drives(&system);
     if found.is_empty() {
-        return Ok(no_drive());
+        println!("No drive to back up to was found. Plug in a USB or second drive and try again.");
+        println!("A drive with nothing on it yet needs formatting first (COSMIC Disks).");
+        return Ok(1);
     }
-    let Some(pick) = pick_drive(&found, want, "Which drive should your files be copied to?")? else {
-        println!("Nothing changed.");
-        return Ok(0);
+    let pick = match want {
+        Some(w) => found.iter().position(|d| d.uuid == w || d.label == w || d.path == w).or_else(|| found.iter().position(|d| d.partlabel == w)).or_else(|| w.parse::<usize>().ok().filter(|n| *n >= 1 && *n <= found.len()).map(|n| n - 1)).ok_or_else(|| format!("no drive called '{w}' was found. Try: discovery backup choose"))?,
+        None => {
+            let names: Vec<String> = found.iter().map(|d| format!("{}{}", d.title(), if d.locked && !d.closed { ", has its own lock" } else { "" })).collect();
+            let picked = if window::on() {
+                window::pick("Which drive should your files be copied to?", &names)
+            } else {
+                println!("Drives a backup can go to:\n");
+                for (n, name) in names.iter().enumerate() {
+                    println!("  {}. {name}", n + 1);
+                }
+                read_line("\nType a number and press Enter (q to leave): ").trim().parse::<usize>().ok().filter(|n| *n >= 1 && *n <= found.len()).map(|n| n - 1)
+            };
+            match picked {
+                Some(n) => n,
+                None => {
+                    println!("Nothing changed.");
+                    return Ok(0);
+                }
+            }
+        }
     };
     let mut d = found[pick].clone();
-    let picked = d.clone();
     // A locked drive: its password, once, to see what is inside.
     let mut password: Option<String> = None;
     if d.closed {
@@ -1782,22 +1637,6 @@ fn backup_choose(l: &Layout, want: Option<&str>) -> Result<u8> {
     }
     if !backup::posix(&d.fstype) {
         println!("It is formatted for sharing with other systems ({}): the files are copied, but not who may open them{}.", d.fstype, if d.fstype == "vfat" { ", and files over 4 GB do not fit" } else { "" });
-    }
-    // Copies from before, made on another computer or an earlier install, and
-    // this drive is new here: those files are wanted back first, more often
-    // than not.
-    if can_ask() && c.last_ok == 0 {
-        let secret = password.as_deref().map(backup::Secret::Password);
-        let who = calling_user().unwrap_or_default();
-        let before = discovery_core::bring_back::with_drive(l, &picked, secret, || backup::drives(&system), |m| Ok(discovery_core::bring_back::found(m, &who))).map(|x| x.0).unwrap_or_default();
-        if !before.is_empty() {
-            println!("\nThis drive already holds copies of files from {}.", before[0].computer);
-            if yes_no("Bring those files back to this computer first? Files that are already here stay as they are.", "Bring them back", "Not now")? {
-                if let Err(e) = bring_back_from(l, &picked, password.as_deref(), true) {
-                    println!("That did not work: {e}. Try again with: Bring everything back.");
-                }
-            }
-        }
     }
     if window::on() {
         println!("\nThe first backup copies everything and can take a while.");
@@ -2021,10 +1860,6 @@ fn backup_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                 return Ok(0);
             }
             backup_now(l, false)
-        }
-        Some("restore") | Some("bring-back") => {
-            let _stay = (!util::is_root()).then(util::Unstopped::hold);
-            as_root(args, || backup_bring_back(l, rest.get(1).map(|s| s.as_str())))
         }
         Some("choose") | Some("to") => as_root(args, || backup_choose(l, rest.get(1).map(|s| s.as_str()))),
         Some("now") => {
@@ -2416,10 +2251,10 @@ fn added(l: &Layout, rest: &[String]) -> Result<u8> {
                     Ok(())
                 })?;
                 start_setup();
-                println!("{} added to the download list ('discovery apps' shows progress).", if app_ids.len() == 1 { "1 app was".to_string() } else { format!("{} apps were", app_ids.len()) });
+                println!("{} apps were added to the download list ('discovery apps' shows progress).", app_ids.len());
             }
             if !packages.is_empty() {
-                println!("Installing {} package{}", packages.len(), if packages.len() == 1 { "" } else { "s" });
+                println!("Installing {} packages", packages.len());
                 let mut argv = vec!["pacman", "-S", "--needed"];
                 argv.extend(packages.iter().map(|s| s.as_str()));
                 let code = discovery_core::pkg::run_tty(&argv)?;
@@ -3299,58 +3134,6 @@ fn copy_size(is_dir: bool, bytes: u64) -> String {
     }
 }
 
-const MY_FILES: &str = "/usr/lib/discovery/bin/my-files";
-
-/// Whose home folder this is in, and that folder.
-fn home_of(path: &Path) -> Option<(u32, PathBuf)> {
-    let top: PathBuf = path.components().take(3).collect();
-    (path.starts_with("/home") && top != Path::new("/home")).then(|| util::folder_owner(&top).map(|o| (o.0, top))).flatten()
-}
-
-/// Is this about a file of the person's own? Then no password is needed.
-fn own_files(args: &[String]) -> bool {
-    // SAFETY: a plain question about this program.
-    let me = unsafe { libc::getuid() };
-    me != 0
-        && Path::new(MY_FILES).is_file()
-        && util::have("pkexec")
-        && args.get(1).and_then(|a| home_path(a).ok()).and_then(|p| home_of(&p)).is_some_and(|(uid, _)| uid == me)
-}
-
-fn my_files_as_root(args: &[String]) -> Result<u8> {
-    let path = home_path(&args[1])?;
-    let mut argv: Vec<String> = vec!["pkexec".into(), MY_FILES.into()];
-    if window::on() {
-        argv.push(window::FLAG.into());
-    }
-    argv.extend([args[0].clone(), util::path_str(&path).to_string()]);
-    argv.extend(args.iter().skip(2).cloned());
-    let code = util::run_tty(&argv.iter().map(String::as_str).collect::<Vec<_>>(), &[])?;
-    // 127: not from here (signed in over the network, say): an administrator then.
-    if code == 127 {
-        return as_root(args, || bail!("this needs administrator rights"));
-    }
-    Ok(child_code(code))
-}
-
-/// 'history' and 'restore' for the person who asked (pkexec says who), in
-/// their own home folder and nowhere else.
-fn my_files(l: &Layout, rest: &[String]) -> Result<u8> {
-    let asked: Option<u32> = std::env::var("PKEXEC_UID").ok().and_then(|u| u.parse().ok());
-    let Some(uid) = asked.filter(|u| util::is_root() && *u != 0) else { bail!("use 'discovery history FILE' or 'discovery restore FILE'") };
-    let (Some(what), Some(file)) = (rest.first(), rest.get(1)) else { bail!("which file?") };
-    let path = home_path(file)?;
-    if home_of(&path).map(|h| h.0) != Some(uid) {
-        bail!("{} is not in your home folder", path.display());
-    }
-    let _ = util::log_to(&l.logdir.join("discovery.log"));
-    match what.as_str() {
-        "history" => history(l, &rest[1..]),
-        "restore" => restore(l, &rest[1..]),
-        _ => bail!("use 'discovery history FILE' or 'discovery restore FILE'"),
-    }
-}
-
 fn history(l: &Layout, rest: &[String]) -> Result<u8> {
     let Some(arg) = rest.first() else { bail!("which file? For example: discovery history Documents/notes.md") };
     let path = home_path(arg)?;
@@ -3741,8 +3524,7 @@ fn notify(l: &Layout) -> Result<u8> {
     }
     // After an upgrade that brought the Discovery icons, use them (once per account).
     if let Ok(home) = home_dir() {
-        // (Not on the USB stick, which has no Ground Control.)
-        if discovery_core::icons::first_time_default(&home, Path::new("/")) && !Path::new("/run/archiso").is_dir() {
+        if discovery_core::icons::first_time_default(&home, Path::new("/")) {
             note_once("icons-discovery", "Discovery's own icons are on", "Prefer COSMIC's? Ground Control \u{203a} Personalization switches back.");
         }
         discovery_core::icons::cursor_first_time(&home, Path::new("/"));
@@ -4051,7 +3833,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     // AppArmor (build 5.1).
     if apparmor::wanted() && Path::new("/usr/bin/apparmor_parser").exists() {
         out.push(match apparmor::status() {
-            Some(s) => Check::good(format!("AppArmor guards {} and watches {}", util::count(s.enforce as u64, "network service", "network services"), util::count(s.complain as u64, "other program", "other programs"))),
+            Some(s) => Check::good(format!("AppArmor guards {} network service(s) and watches {} other programs", s.enforce, s.complain)),
             None => Check::note("AppArmor is installed but not on yet", "It turns on with the next update, in a new version the computer can go back from."),
         });
     }
@@ -4100,11 +3882,8 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     if recovery::target_efi(l).is_some() {
         out.push(if recovery::entry_ok(l) {
             Check::good("Recovery is in the startup menu")
-        } else if uptime_secs() < 20 * 60 {
-            // Written ten minutes into a start that went well.
-            Check::good("Recovery joins the startup menu after a few minutes")
         } else {
-            Check::note("Recovery is not in the startup menu yet", "It is added a few minutes after a good start, or now with the fix.").with_fix("boot-entry")
+            Check::note("Recovery is not in the startup menu yet", "It is added after the next good startup, or now with the fix.").with_fix("boot-entry")
         });
     }
     if let Some(dev) = health::system_device() {
@@ -4118,8 +3897,10 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
         }
     }
     match (secure::keys_exist(), secure::secure_boot_on()) {
-        // Optional, so nothing to look at (5.149).
-        (false, _) => out.push(Check::good("Secure Boot is not set up. It is optional: Ground Control \u{203a} Settings")),
+        (false, _) => out.push(Check::note(
+            "Secure Boot is not set up",
+            "It stops a changed system from starting on this computer. Optional: Ground Control \u{203a} Settings \u{203a} Secure Boot takes you through it.",
+        )),
         (true, on) => {
             let bad = secure::unsigned(l);
             if !bad.is_empty() {
@@ -4199,7 +3980,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     }
     let undo_n = undo::list(l).len();
     if undo_n > 0 {
-        out.push(Check::good(format!("{} can be undone", util::count(undo_n as u64, "package change", "package changes"))));
+        out.push(Check::good(format!("{undo_n} package changes can be undone")));
     }
     for p in &st.pins {
         let there = ids.contains(&p.id) && ents.iter().any(|e| e.id == p.id && !e.staged);
@@ -4232,7 +4013,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     }
     if Path::new("/usr/lib/systemd/system/scx_loader.service").exists() {
         let ops = util::read_opt(Path::new("/sys/kernel/sched_ext/root/ops")).map(|s| s.trim().to_string()).unwrap_or_default();
-        out.push(Check::good(if ops.is_empty() { "The kernel's own CPU scheduler is in use".to_string() } else { format!("The desktop stays quick under heavy work (the {} scheduler is on)", ops.split('_').next().unwrap_or("").to_uppercase()) }));
+        out.push(Check::good(if ops.is_empty() { "The kernel's own CPU scheduler is in use".to_string() } else { format!("The {ops} CPU scheduler keeps the desktop responsive") }));
     }
     // The desktop must be registered as a desktop, or Lock Screen does nothing (build 5.4).
     let wrong = health::desktops_registered_wrong(&logind_sessions(), &desktop_users());
@@ -4315,11 +4096,6 @@ fn desktop_users() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Seconds since this start (a very long time when that can't be read).
-fn uptime_secs() -> u64 {
-    util::read_opt(Path::new("/proc/uptime")).and_then(|u| u.split('.').next().and_then(|s| s.trim().parse::<u64>().ok())).unwrap_or(u64::MAX)
-}
-
 /// The person behind sudo or pkexec (Ground Control uses pkexec).
 fn calling_user() -> Option<String> {
     if let Some(u) = std::env::var("SUDO_USER").ok().filter(|u| !u.is_empty() && u != "root") {
@@ -4342,7 +4118,7 @@ fn battery_ran_out_asleep(l: &Layout) -> bool {
     if marker.exists() {
         return true;
     }
-    let uptime = uptime_secs();
+    let uptime = util::read_opt(Path::new("/proc/uptime")).and_then(|u| u.split('.').next().and_then(|s| s.trim().parse::<u64>().ok())).unwrap_or(u64::MAX);
     if health::start_began_flat(uptime, policy::battery_percent()) {
         let _ = std::fs::create_dir_all(&l.run);
         let _ = std::fs::write(&marker, b"");
@@ -5337,7 +5113,7 @@ fn apparmor_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         None => {
             match (apparmor::wanted(), apparmor::status()) {
                 (false, _) => println!("Off (turn it on with: sudo discovery apparmor on)."),
-                (true, Some(s)) if util::is_root() => println!("On: {} guarded, {} other programs watched (they are never blocked).", util::count(s.enforce as u64, "network service", "network services"), s.complain),
+                (true, Some(s)) if util::is_root() => println!("On: {} network service(s) guarded, {} other programs watched (they are never blocked).", s.enforce, s.complain),
                 (true, Some(_)) => println!("On: network services are guarded, other programs are only watched. 'sudo discovery apparmor' counts them."),
                 (true, None) => println!("Not on yet: it turns on with the next update ('sudo discovery update' does it now)."),
             }
@@ -6342,6 +6118,11 @@ fn report_cmd(rest: &[String]) -> Result<u8> {
 fn bug_cmd(rest: &[String]) -> Result<u8> {
     use discovery_core::bug;
     let home = home_dir()?;
+    if !claude::ai_set_up(&home) {
+        // Not offered at all without an AI: the same answer as any unknown word.
+        eprintln!("'bug' is not something discovery knows. Try: discovery help");
+        return Ok(2);
+    }
     if rest.first().map(|s| s.as_str()) == Some("list") {
         let l = bug::list(&home);
         if l.is_empty() {
@@ -6356,7 +6137,7 @@ fn bug_cmd(rest: &[String]) -> Result<u8> {
         }
         return Ok(0);
     }
-    let (mut use_ai, mut want_last, mut shot, mut yes) = (claude::ai_set_up(&home), false, false, false);
+    let (mut use_ai, mut want_last, mut shot, mut yes) = (true, false, false, false);
     let mut words = Vec::new();
     for a in rest {
         match a.as_str() {
@@ -7156,7 +6937,7 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 } else if st.updated == 0 {
                     println!("Your files haven't been read for the search yet. Start it with: discovery ai index --get");
                 } else {
-                    println!("{} files in your shared folders, {} with words in them ({} passages). Last brought up to date {}.", st.files, st.with_text, st.passages, util::fmt_time(st.updated, "%a %-d %b, %H:%M", true));
+                    println!("{} files in your shared folders, {} with words in them ({} passages). Last brought up to date {}.", st.files, st.with_text, st.passages, util::run(&["date", "-d", &format!("@{}", st.updated), "+%a %-d %b %H:%M"]).map(|o| o.out.trim().to_string()).unwrap_or_default());
                 }
                 if !st.model {
                     println!("The search model ({}) isn't downloaded (about {} GB).", ix::MODEL, ix::MODEL_GB);
@@ -7652,19 +7433,4 @@ mod finger_tests {
         assert!(say("Enroll result: enroll-stage-passed").unwrap().contains("touch 2."));
         assert_eq!(say("Enroll result: enroll-completed").unwrap(), "Your finger is recorded.");
     }
-}
-
-#[cfg(test)]
-#[test]
-fn a_week_cut_short_is_still_owed() {
-    let stamp = std::env::temp_dir().join(format!("discovery-week-{}", std::process::id()));
-    let days = || stamp.metadata().unwrap().modified().unwrap().elapsed().unwrap_or_default().as_secs() / 86_400;
-    weekly_owed(&stamp, true);
-    assert!(!stamp.exists(), "nothing is made where systemd keeps no stamp");
-    std::fs::write(&stamp, "").unwrap();
-    weekly_owed(&stamp, true);
-    assert_eq!(days(), 8, "a week and more ago: due at the next start");
-    weekly_owed(&stamp, false);
-    assert_eq!(days(), 0);
-    let _ = std::fs::remove_file(&stamp);
 }

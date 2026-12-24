@@ -63,8 +63,7 @@ const ORDER: [Step; 10] =
 impl Step {
     fn stop(self) -> usize {
         match self {
-            // Repair isn't one of the steps of an install.
-            Step::Welcome | Step::Repair => 0,
+            Step::Welcome => 0,
             Step::Keyboard => 1,
             Step::Region => 2,
             Step::Drive => 3,
@@ -186,10 +185,6 @@ pub struct App {
     step: Step,
     demo: bool,
     narrow: bool,
-    /// Not narrow, but not much to spare: cards get taller so their words fit.
-    tight: bool,
-    /// Room for one app card across, beside the list of steps.
-    one_across: bool,
     hw: Hardware,
     catalog: Catalog,
     drives: Vec<Drive>,
@@ -258,8 +253,6 @@ pub struct App {
     bitlocker_ok: bool,
     swap: Swap,
     strict_drive: bool,
-    /// When the page last turned.
-    turned: std::time::Instant,
 
     checks_open: bool,
     online: bool,
@@ -341,8 +334,6 @@ impl App {
             step: Step::Welcome,
             demo,
             narrow: false,
-            tight: false,
-            one_across: false,
             drives: if demo { probe::demo_drives() } else { probe::drives() },
             others: Vec::new(),
             taken: probe::system_users(),
@@ -400,7 +391,6 @@ impl App {
             bitlocker_ok: false,
             swap: Swap::Zram,
             strict_drive: false,
-            turned: std::time::Instant::now(),
             checks_open: false,
             online: false,
             wifi_open: false,
@@ -535,10 +525,6 @@ impl App {
             return;
         }
         let Ok(want) = std::env::var("DISCOVERY_DEMO_STEP") else { return };
-        self.jump_to(&want);
-    }
-
-    fn jump_to(&mut self, want: &str) {
         self.name = "Sam Rivera".into();
         self.user = "sam".into();
         self.host = "sam-computer".into();
@@ -548,7 +534,7 @@ impl App {
         self.drive_read();
         self.mode = Some(Mode::Erase);
         self.layout = self.layouts.iter().find(|k| k.layout == "us" && k.variant == "colemak").cloned().or(self.layout.take());
-        self.step = match want {
+        self.step = match want.as_str() {
             "region" => Step::Region,
             "keyboard" => Step::Keyboard,
             "keyboard-french" => {
@@ -860,15 +846,10 @@ impl App {
     /// sight.
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         let was = self.step;
-        // Pressed twice in a row, Continue still goes one page on.
-        if matches!(msg, Msg::Next) && !cfg!(test) && self.turned.elapsed() < std::time::Duration::from_millis(400) {
-            return Task::none();
-        }
         let task = self.update_step(msg);
         if self.step == was {
             return task;
         }
-        self.turned = std::time::Instant::now();
         Task::batch([task, scrollable::snap_to(page_scroll(), scrollable::RelativeOffset::START)])
     }
 
@@ -1160,12 +1141,11 @@ impl App {
             Msg::RepFound(found) => {
                 self.rep.found = found;
                 self.rep.looked = true;
-                return text_input::focus(text_input::Id::new(more::REP_PW));
             }
             Msg::RepPick(i) => self.rep.pick = i,
             Msg::RepPw(p) => self.rep.pw = p,
             Msg::RepOpen => {
-                if let Some(f) = self.rep.found.get(self.rep.pick).filter(|f| !f.locked || !self.rep.pw.is_empty()).cloned() {
+                if let Some(f) = self.rep.found.get(self.rep.pick).cloned() {
                     if !self.demo && !self.rep.busy {
                         self.rep.busy = true;
                         self.rep.error.clear();
@@ -1185,8 +1165,6 @@ impl App {
                         // "Start this one" says it worked before the answer is in: take that back.
                         self.rep.note.clear();
                         self.rep.error = why;
-                        // Ready for another try, without a click in it first.
-                        return text_input::focus(text_input::Id::new(more::REP_PW));
                     }
                 }
             }
@@ -1390,12 +1368,8 @@ impl App {
                     return iced::exit();
                 }
             }
-            Msg::Resized(size) => {
-                self.narrow = size.width < 680.0;
-                self.tight = size.width < 1100.0;
-                self.one_across = size.width < 860.0;
-            }
-            Msg::Tab(back) => return crate::fx::tab(back),
+            Msg::Resized(size) => self.narrow = size.width < 680.0,
+            Msg::Tab(back) => return if back { iced::widget::focus_previous() } else { iced::widget::focus_next() },
         }
         Task::none()
     }
@@ -1404,7 +1378,10 @@ impl App {
         let mut subs = vec![
             window::close_requests().map(|_| Msg::CloseRequested),
             window::resize_events().map(|(_, size)| Msg::Resized(size)),
-            iced::keyboard::on_key_press(|key, mods| crate::fx::is_tab(&key, mods).map(Msg::Tab)),
+            iced::keyboard::on_key_press(|key, mods| match key {
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab) => Some(Msg::Tab(mods.shift())),
+                _ => None,
+            }),
         ];
         if self.step == Step::Installing {
             let cfg = self.config();
@@ -1527,16 +1504,6 @@ impl App {
             } else {
                 String::new()
             };
-            // Why Continue doesn't, where it was pressed: on the page it was
-            // often below the edge (5.149).
-            let wait = match self.step {
-                Step::Drive if self.strict_drive => self.drive_problem(),
-                Step::Account if self.strict && !self.account_ok() => Some("Something on this page still needs you, marked in red."),
-                _ => None,
-            };
-            if let Some(w) = wait {
-                layout = layout.push(container(container(text(w).size(14.5)).padding([10, 14]).style(style::warn)).width(Length::Fill).align_x(Alignment::End).padding([0.0, pad]));
-            }
             let back = crate::fx::pop(button(style::label("Back", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::Back));
             layout = layout.push(
                 container(row![back, horizontal_space(), text(note).size(14).color(MUTED), next].spacing(16).align_y(Alignment::Center))
@@ -1558,10 +1525,7 @@ impl App {
         let now = self.step.stop();
         let done_all = self.step == Step::Done;
         let mut col = Column::new().spacing(2).push(container(canvas(Brand).width(Length::Fill).height(44)).padding(iced::Padding { top: 0.0, right: 0.0, bottom: 14.0, left: 4.0 }));
-        // Repairing showed every step of an install ticked, as if one were
-        // under way (5.149): it has one line of its own.
-        let stops: &[&str] = if self.step == Step::Repair { &["Repair"] } else { &crate::sky::STOPS };
-        for (i, name) in stops.iter().enumerate() {
+        for (i, name) in crate::sky::STOPS.iter().enumerate() {
             let done = done_all || i < now;
             let cur = !done_all && i == now;
             let mark: Element<'_, Msg> = if done {
@@ -1689,7 +1653,7 @@ impl App {
         let chip = |label: &'static str, on: bool, msg: Msg| button(text(label).font(style::pick_font(on)).size(15)).padding([9, 15]).style(style::pick(on)).on_press(msg);
         let clock = field(
             "Clock",
-            row![chip("12-hour (3:15 PM)", self.clock12, Msg::Clock(true)), chip("24-hour (15:15)", !self.clock12, Msg::Clock(false))].spacing(8).wrap().into(),
+            row![chip("12-hour (3:15 PM)", self.clock12, Msg::Clock(true)), chip("24-hour (15:15)", !self.clock12, Msg::Clock(false))].spacing(8).into(),
             "Follows the language unless you change it.".into(),
             MUTED,
         );
@@ -1796,7 +1760,7 @@ impl App {
             card = card.push(text(format!("Using {}", k.name)).font(BOLD).size(14.5));
         }
         card = card.push(
-            text_input("Try it here: type a few letters and symbols", &self.kb_test).on_input(Msg::KbTest).padding(11).size(15).style(style::input),
+            text_input("Try it here: type a few letters and symbols to check they match", &self.kb_test).on_input(Msg::KbTest).padding(11).size(15).style(style::input),
         );
         col = col.push(crate::fx::lined(container(card).padding(20).width(Length::Fill).style(style::card), style::R_S));
         col.push(small("Used everywhere, including the unlock screen at startup. You can change it later in Settings.", MUTED)).into()
@@ -1968,8 +1932,8 @@ impl App {
             .padding([11, 12])
             .width(Length::Fill)
             .style(style::app_card(on));
-        if !self.one_across {
-            card = card.height(if self.tight { 134 } else { 108 });
+        if !self.narrow {
+            card = card.height(108);
         }
         if !a.fixed {
             card = card.on_press(Msg::App(a.id.clone()));
@@ -1998,13 +1962,13 @@ impl App {
                 button(row![icon, label].spacing(10).align_y(Alignment::Center))
                     .padding([8, 10])
                     .width(Length::Fill)
-                    .height(if self.tight { 72 } else { 56 })
+                    .height(56)
                     .style(style::tile_card(on))
                     .on_press(Msg::Cat(i))
                     .into(),
             );
         }
-        let tiles = grid(tiles, if self.one_across { 2 } else { 4 }, 12);
+        let tiles = grid(tiles, if self.narrow { 2 } else { 4 }, 12);
 
         // The apps to show: one category, or matches from all of them.
         let mut shown: Vec<&catalog::App> = Vec::new();
@@ -2031,7 +1995,7 @@ impl App {
                 .center_x(Length::Fill)
                 .into()
         } else {
-            grid(shown.into_iter().map(|a| self.app_card(a)).collect(), if self.one_across { 1 } else { 2 }, 20)
+            grid(shown.into_iter().map(|a| self.app_card(a)).collect(), if self.narrow { 1 } else { 2 }, 20)
         };
 
         // What's picked so far, and setup codes.
@@ -2666,89 +2630,5 @@ mod tests {
         for fine in ["robin", "sam2", "mary-ann", "j_smith", "sam-with-quite-a-long-name-123"] {
             assert_eq!(says(fine), "", "{fine}");
         }
-    }
-}
-
-/// Every screen of the installer (see looks.rs).
-#[cfg(test)]
-mod looks {
-    use super::*;
-    use crate::looks;
-
-    fn look(name: &str, a: &mut App, out: &mut Vec<String>) {
-        for (x, y) in looks::sizes(2600.0) {
-            let _ = a.update(Msg::Resized(Size::new(x, y)));
-            out.extend(looks::faults(&format!("Installer {name}"), Size::new(x, y), a.view()));
-        }
-    }
-
-    #[test]
-    fn steps_look_right() {
-        let mut out = Vec::new();
-        for want in ["welcome-checks", "wifi", "keyboard", "keyboard-french", "keyboard-more", "region", "drive", "drive-windows", "drive-replace", "drive-manual", "account", "extras", "apps-picked", "review-windows", "installing", "done", "failed", "repair"] {
-            let mut a = App::new();
-            a.demo = true;
-            a.jump_to(want);
-            look(want, &mut a, &mut out);
-        }
-        looks::none(out);
-    }
-
-    /// Continue pressed too early: what is missing, said beside it.
-    #[test]
-    fn continue_says_why_it_waits() {
-        let mut out = Vec::new();
-        for want in ["drive", "drive-windows", "account"] {
-            let mut a = App::new();
-            a.demo = true;
-            a.jump_to(want);
-            if want == "drive" {
-                a.drive = None;
-            }
-            a.mode = None;
-            a.pw.clear();
-            let _ = a.update(Msg::Next);
-            assert!(a.step == if want == "account" { Step::Account } else { Step::Drive });
-            look(&format!("{want}-too-early"), &mut a, &mut out);
-        }
-        looks::none(out);
-    }
-
-    #[test]
-    #[ignore = "run by itself: tests/run-all.sh"]
-    fn pressing_everything_in_the_installer() {
-        let dir = looks::somewhere_safe("installer");
-        let mut out = Vec::new();
-        for seed in 0..looks::rounds(2) {
-            for (n, want) in ["welcome-checks", "wifi", "keyboard-more", "region", "drive-windows", "drive-manual", "account", "extras", "apps-picked", "review-windows", "failed", "repair"].iter().enumerate() {
-                let mut dice = looks::Dice(seed * 1000 + n as u64);
-                let mut a = App::new();
-                a.demo = true;
-                a.jump_to(want);
-                let size = [Size::new(1366.0, 700.0), Size::new(910.0, 480.0), Size::new(400.0, 620.0)][dice.roll(3)];
-                let _ = a.update(Msg::Resized(size));
-                let mut last = std::collections::VecDeque::new();
-                let mut drawn = looks::Changes::new("Installer pressed", size);
-                for turn in 0..40 {
-                    for m in looks::press(size, a.view(), &mut dice) {
-                        last.push_back(format!("{m:?}").chars().take(80).collect::<String>());
-                        if last.len() > 6 {
-                            last.pop_front();
-                        }
-                        looks::doing(&format!("Installer, {want}, seed {seed}: {last:?}"));
-                        let _ = a.update(m);
-                    }
-                    if size.width < 500.0 && turn % 2 == 0 {
-                        drawn.show(a.view());
-                        out.extend(drawn.faults.drain(..).map(|f| format!("{f} after {last:?}")));
-                    }
-                    if turn % 10 == 9 {
-                        out.extend(looks::faults(&format!("Installer {want} after {last:?}"), size, a.view()));
-                    }
-                }
-            }
-        }
-        let _ = std::fs::remove_dir_all(dir);
-        looks::none(out);
     }
 }

@@ -3,7 +3,7 @@ Description=DiscoveryOS: weekly dev box upkeep
 
 [Timer]
 OnCalendar=weekly
-RandomizedDelaySec=1h
+RandomizedDelaySec=12h
 Persistent=true
 
 [Install]

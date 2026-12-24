@@ -13,46 +13,13 @@ serde_json = "1"
 libc = "0.2"
 
 # iced 0.13 with two fixes from 0.14: one crash (vendor/iced_graphics/src/damage.rs)
-# and drawings missing with the software renderer (vendor/iced_tiny_skia/src/lib.rs);
-# and one more crash fixed here (vendor/iced_widget/src/text_input.rs).
+# and drawings missing with the software renderer (vendor/iced_tiny_skia/src/lib.rs).
 [patch.crates-io]
 iced_graphics = { path = "vendor/iced_graphics" }
 iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
-iced_widget = { path = "vendor/iced_widget" }
 
 [profile.release]
 opt-level = 2
 lto = "thin"
 strip = true
 panic = "abort"
-
-# Drawing and laying out words, for the looks check (crates/discovery-installer/src/looks.rs)
-# and debug builds: many times quicker than without.
-[profile.dev.package.tiny-skia]
-opt-level = 2
-[profile.dev.package.tiny-skia-path]
-opt-level = 2
-[profile.dev.package.iced_tiny_skia]
-opt-level = 2
-[profile.dev.package.iced_graphics]
-opt-level = 2
-[profile.dev.package.cosmic-text]
-opt-level = 2
-[profile.dev.package.rustybuzz]
-opt-level = 2
-[profile.dev.package.ttf-parser]
-opt-level = 2
-[profile.dev.package.swash]
-opt-level = 2
-[profile.dev.package.png]
-opt-level = 2
-[profile.dev.package.image]
-opt-level = 2
-[profile.dev.package.fdeflate]
-opt-level = 2
-[profile.dev.package.miniz_oxide]
-opt-level = 2
-[profile.dev.package.resvg]
-opt-level = 2
-[profile.dev.package.usvg]
-opt-level = 2

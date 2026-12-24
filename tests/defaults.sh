@@ -130,12 +130,4 @@ check "changing the password changes the keyring's too" 'tail -1 "$P/passwd" | g
 check "a file that already opens the keyring keeps its own rule; only the missing kind is added" '[ "$(grep -c "^auth.*pam_gnome_keyring" "$P/cosmic-greeter")" = 1 ] && ! grep -q "^auth.*discovery-keyring" "$P/cosmic-greeter" && grep -q "^session .*auto_start  # discovery-keyring" "$P/cosmic-greeter"'
 check "a missing rule file is not made" '[ ! -e "$P/login" ]'
 check "signing in once opens it with the drive's password, never stopping the sign-in" 'grep -q "^session   optional  pam_exec.so quiet /usr/bin/discovery keyring sign-in-once$" iso/airootfs/etc/pam.d/discovery-sign-in-once && grep -qx "etc/pam.d/discovery-sign-in-once" tools/upgrade-etc.txt && grep -qx gnome-keyring iso/packages.x86_64'
-# An office app's question about a .csv floats (5.149).
-F="$T/usr/share/cosmic/com.system76.CosmicSettings.WindowRules/v1"; mkdir -p "$F"
-printf '[\n\t(appid: "Solaar", titles: [".*"]),\n]\n' > "$F/tiling_exception_defaults"
-run; run
-check "an office app's question never tiles, and COSMIC's own list is kept" '[ "$(wc -l < "$F/tiling_exception_defaults")" = 6 ] && grep -q Solaar "$F/tiling_exception_defaults" && [ "$(tail -n1 "$F/tiling_exception_defaults")" = "]" ] && [ "$(grep -c "(?i)office" "$F/tiling_exception_defaults")" = 1 ]'
-printf 'something else\n' > "$F/tiling_exception_defaults"; run
-check "a list written another way is left alone" '[ "$(cat "$F/tiling_exception_defaults")" = "something else" ]'
-check "the list is looked after when COSMIC is updated" 'grep -qx "Target = cosmic-comp" iso/airootfs/etc/pacman.d/hooks/95-discovery-defaults.hook'
 echo; echo "All $pass checks passed."

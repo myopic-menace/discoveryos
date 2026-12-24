@@ -42,14 +42,11 @@ pub enum Kind {
     Infographic,
     Slides,
     Document,
-    Sheet,
     Android,
 }
 
 const PAGE: &str = "Call save_file with a name ending in .html and the whole page as its content, one self-contained file: all CSS and JavaScript inside, nothing from the internet (no CDN, web fonts or linked pictures; draw with inline SVG or CSS). Finish every feature: no placeholders, no buttons that do nothing. It must fit a 390-pixel phone and a wide screen, keep what the person enters in localStorage, work with the keyboard and be easy to read. Pick a look that suits the subject: two or three colors, one clear focus, generous space, system fonts. Avoid purple gradients, emoji as icons and rows of identical cards.";
 const DOCUMENT: &str = "Call save_file with a name ending in .docx (or .pdf) and the whole text as its content, in Markdown: one `# Title`, `## Sections`, lists, `| tables |`, `> quotes`, `![what it shows](picture.png)` for a picture made in this chat, and \\pagebreak on its own line for a new page. Write the whole text, ready to use: no [placeholders] unless a fact is really missing, and then name them in your answer.";
-
-const SHEET: &str = "Call save_file with a name ending in .xlsx and comma-separated rows as its content. The first row names the columns; every row after it has one thing in each cell. Numbers stand alone in their cells, without units and without commas inside (1200, or $1200 for money), and every sum is a formula, so it stays right when a number changes: Total,=SUM(B2:B9). Give it the columns a person would really use (for a budget: Category,Planned,Actual,Difference, with =B2-C2 in Difference) and realistic starting numbers they can change.";
 
 /// What the person's message asks to have made, if anything.
 pub fn asked_for(text: &str) -> Option<Kind> {
@@ -61,8 +58,6 @@ pub fn asked_for(text: &str) -> Option<Kind> {
         Some(Kind::Infographic)
     } else if has(&["slide", "powerpoint", "pptx", " deck", "presentation"]) && !has(&["html presentation", "presentation as html", ".html"]) {
         Some(Kind::Slides)
-    } else if has(&["spreadsheet", "spread sheet", "excel", "xlsx", " csv", " budget"]) && !has(&[" page", " app ", "html", "document", " letter"]) && has(&["make", "create", "build", "write", "give me", "put ", "need", "want", "set up", "as a", "as an", "into a"]) {
-        Some(Kind::Sheet)
     } else if has(&["html", "web page", "webpage", "website", "web site", "landing page", "web app", " an app", " app that", " app for", "small app", "little app", "calculator", " tracker", " a game", "dashboard"]) {
         Some(Kind::Page)
     } else if has(&["word document", "word doc", "docx", " a document", "a letter", "cover letter", "resume", " a report", "handbook", "a memo", "as a pdf", "a pdf", " flyer", "checklist i can print"]) {
@@ -79,7 +74,6 @@ fn kind_of(file: &str) -> Option<Kind> {
         "pptx" => Kind::Slides,
         "apk" => Kind::Android,
         "docx" | "odt" | "pdf" => Kind::Document,
-        "xlsx" | "ods" | "csv" => Kind::Sheet,
         _ => return None,
     })
 }
@@ -122,16 +116,6 @@ pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, S
             }
             (from, text.len())
         }
-        Kind::Sheet => {
-            // A fenced block of comma-separated rows.
-            let from = text.find("```").and_then(|f| text[f..].find('\n').map(|n| f + n + 1))?;
-            let to = from + text[from..].find("\n```")?;
-            let rows = slides::read_csv(&text[from..to]);
-            if rows.len() < 3 || rows[0].len() < 2 || rows.iter().any(|r| r.len() != rows[0].len()) || !text[from..to].contains(|c: char| c.is_ascii_digit()) {
-                return None;
-            }
-            (from, to)
-        }
     };
     let (mut before, mut body, mut after) = (text[..from].trim_end(), text[from..to].trim(), text[to..].trim());
     // The fence round it goes too.
@@ -148,7 +132,6 @@ pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, S
         Kind::Infographic => "png",
         Kind::Slides => "pptx",
         Kind::Document => "docx",
-        Kind::Sheet => "xlsx",
         Kind::Android => "apk",
     };
     let title = if !is_page(body) {
@@ -158,7 +141,7 @@ pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, S
         l.find("<title>").and_then(|i| l[i..].find("</title").map(|e| body[i + 7..i + e].to_string())).unwrap_or_default()
     };
     let name: Vec<String> = title.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(5).map(str::to_lowercase).collect();
-    let name = if name.is_empty() { if k == Kind::Sheet { "sheet" } else { "file" }.to_string() } else { name.join("-") };
+    let name = if name.is_empty() { "file".to_string() } else { name.join("-") };
     Some((before.to_string(), format!("{name}.{ext}"), body.to_string(), after.to_string()))
 }
 
@@ -173,7 +156,6 @@ pub fn guide(chat: &Chat) -> Option<String> {
         Kind::Infographic => poster::HOW,
         Kind::Slides => slides::HOW,
         Kind::Document => DOCUMENT,
-        Kind::Sheet => SHEET,
         Kind::Android => apk::HOW,
     };
     let what = match k {
@@ -181,7 +163,6 @@ pub fn guide(chat: &Chat) -> Option<String> {
         Kind::Infographic => "an infographic",
         Kind::Slides => "a slide deck",
         Kind::Document => "a document",
-        Kind::Sheet => "a spreadsheet",
         Kind::Android => "an Android app",
     };
     Some(format!("\n\nIf this asks for {what}: {how} The content goes in save_file only, never in your answer: written there, the person gets no file. Once it's saved, answer in a sentence or two. To change a file you made, use edit_file with small find-and-replace changes instead of writing it all again."))
@@ -228,44 +209,6 @@ fn files(ctx: &Ctx) -> Vec<PathBuf> {
     v.extend(ctx.chat.msgs.iter().rev().flat_map(|m| m.attachments.iter().filter(|a| !a.image)).map(|a| PathBuf::from(&a.path)));
     v.retain(|p| written(p).is_some());
     v
-}
-
-/// The text of a table file (spreadsheets too): one made in this chat or
-/// dropped in, or one in a shared folder. With its name.
-pub fn table_of(ctx: &Ctx, name: &str) -> Result<(String, String), String> {
-    let table = |p: &Path| matches!(ext_of(&name_of(p)).as_str(), "csv" | "tsv" | "txt" | "xlsx" | "xls" | "ods");
-    let mut all: Vec<PathBuf> = ctx.trail.borrow().made.iter().rev().map(|m| m.0.clone()).collect();
-    all.extend(ctx.chat.msgs.iter().rev().flat_map(|m| m.files.iter().rev().cloned().chain(m.attachments.iter().map(|a| a.path.clone()))).map(PathBuf::from));
-    all.retain(|p| table(p) && p.is_file());
-    let want = name.rsplit('/').next().unwrap_or("").trim().to_lowercase();
-    // Files dropped in keep their own name beside the path.
-    let called = |p: &PathBuf| ctx.chat.msgs.iter().flat_map(|m| &m.attachments).find(|a| Path::new(&a.path) == p.as_path()).map(|a| a.name.clone()).unwrap_or_else(|| name_of(p));
-    let hit = if want.is_empty() { all.first() } else { all.iter().find(|p| called(p).to_lowercase() == want || name_of(p).to_lowercase() == want) };
-    if let Some(p) = hit {
-        let text = match written(p) {
-            Some(src) => fs::read_to_string(src).ok(),
-            None => crate::office::text(p),
-        };
-        return text.map(|t| (called(p), t)).ok_or_else(|| format!("{} couldn't be read.", called(p)));
-    }
-    if ctx.prefs.tool_on("files") && !name.trim().is_empty() {
-        // Named without its folder: looked for in the shared ones.
-        let g = crate::ai::Guard::new(&crate::ai::Settings::for_user(ctx.home), ctx.home);
-        let path = if g.existing(name, ctx.home).is_ok() {
-            Some(name.to_string())
-        } else {
-            let (_, v) = crate::ai::handle(&g, ctx.home, "/search", &serde_json::json!({ "query": want }));
-            v["matches"].as_array().into_iter().flatten().filter_map(|f| f["path"].as_str()).find(|p| name_of(Path::new(p)).to_lowercase() == want).map(str::to_string)
-        };
-        if let Some(p) = path {
-            if !table(Path::new(&p)) {
-                return Err(format!("{name} isn't a table: it works with .csv, .tsv, .xlsx, .xls and .ods files."));
-            }
-            return ctx.cache.shared(ctx.home, &p, ctx.stop).map(|t| (name_of(Path::new(&p)), t.to_string())).map_err(|e| e.words().to_string());
-        }
-    }
-    let names: Vec<String> = all.iter().take(8).map(called).collect();
-    Err(if names.is_empty() { "There is no such table file in this chat or the shared folders. Search the shared folders for it, or ask the person to drop it in.".into() } else { format!("There's no table called {name}. In this chat there is: {}.", names.join(", ")) })
 }
 
 /// Is there anything here to change?
@@ -508,9 +451,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             keep = true;
         }
         "xlsx" => {
-            let rows = slides::read_csv(content);
-            put(target, &slides::xlsx(&rows))?;
-            m.problems = slides::sheet_problems(&rows);
+            put(target, &slides::xlsx(&slides::read_csv(content)))?;
             keep = true;
         }
         "pdf" | "png" | "jpg" | "jpeg" => {
@@ -633,7 +574,6 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             }
             put(target, html.as_bytes())?;
             m.problems = outside(&html);
-            m.problems.extend(does_nothing(&html));
             // Stopped, or no browser to look with: the page is there all the same.
             if page::available() && !ctx.stop.load(std::sync::atomic::Ordering::Relaxed) {
                 if let Ok(l) = page::look(&html, page::Size::Screen) {
@@ -691,16 +631,6 @@ fn still_wrong(name: &str, problems: &[String]) -> Option<String> {
 fn outside(html: &str) -> Vec<String> {
     let hosts = page::from_outside(html);
     if hosts.is_empty() { Vec::new() } else { vec![format!("It loads things from the internet ({}), so it won't work offline. Put everything inside the file instead.", hosts.join(", "))] }
-}
-
-/// A page that says "click a card to flip it" with nothing in it that hears a
-/// click (5.149): the flashcards showed every answer and did nothing.
-fn does_nothing(html: &str) -> Option<String> {
-    let t = html.to_ascii_lowercase();
-    let says = ["click on ", "click a ", "click any", "click the ", "click each", "click to ", "tap on ", "tap a ", "tap any", "tap the ", "tap each", "tap to ", "to flip"];
-    let word = says.iter().find(|w| t.contains(*w))?;
-    let hears = ["addeventlistener", "onclick", "onpointer", "onmouse", "ontouch", "onchange", "oninput", "onsubmit", "onkey", ".on(", "<details", "checkbox", "\"radio", "'radio", "=radio", "<a ", ":target", ":focus"];
-    hears.iter().all(|w| !t.contains(w)).then(|| format!("The page says \u{201c}{}\u{201d} but nothing happens on a click: no script in it listens for one. Add a <script> that does what the page says, or take the words out.", word.trim()))
 }
 
 /// How many slides the person asked for: "7 slides", "a 10-slide deck".
@@ -855,24 +785,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sheet_of_sentences_goes_back_and_money_adds_up() {
-        assert_eq!(asked_for("Make me a monthly budget spreadsheet"), Some(Kind::Sheet));
-        assert_eq!(asked_for("Can you put that in an Excel file?"), Some(Kind::Sheet));
-        assert_eq!(asked_for("How much should I budget for food?"), None);
-        with("sheet", &Chat::default(), |ctx| {
-            let m = save(ctx, "budget.xlsx", "Monthly Budget\n1. Rent: 1200\n2. Food & Groceries: 600\nTotal: 1800").unwrap();
-            assert!(m.problems[0].starts_with("Everything is in one column"), "{:?}", m.problems);
-            let m = save(ctx, "b2.xlsx", "Item,Planned\nRent,$1200\nFood,\"$1,100.50\"\nTotal,2300.50").unwrap();
-            assert!(m.problems[0].contains("=SUM(B2:B3)"), "{:?}", m.problems);
-            assert!(save(ctx, "b3.xlsx", "Item,Planned\nRent,1200\nFood,600\nTotal,=SUM(B2:B3)").unwrap().problems.is_empty());
-            assert!(save(ctx, "b4.xlsx", "Item,Planned\nRent,1,200").unwrap().problems[0].contains("Row 2 has 3 cells"));
-        });
-        let chat = Chat { msgs: vec![crate::localai::Msg { user: true, text: "make a budget spreadsheet".into(), ..Default::default() }], ..Default::default() };
-        let (before, name, body, _) = written_out(&chat, "Here it is:\n\n```csv\nItem,Cost\nRent,1200\nFood,600\n```\nEnjoy!").unwrap();
-        assert_eq!((before.as_str(), name.as_str(), body.as_str()), ("Here it is:", "sheet.xlsx", "Item,Cost\nRent,1200\nFood,600"));
-    }
-
-    #[test]
     fn documents_and_tables_need_no_office_app() {
         with("doc", &Chat::default(), |ctx| {
             for (n, t) in [("letter.docx", "# Dear Ana\n\nHello **there**."), ("list.xlsx", "Item,Cost\nMilk,3.5\nAll,=SUM(B2:B2)")] {
@@ -927,8 +839,6 @@ mod tests {
             let m = edit(ctx, "", &[("Number: 67% |".into(), "Number: 66% |".into())]).unwrap();
             assert!(fs::read_to_string(written(&m.path).unwrap()).unwrap().contains("66%"));
         });
-        assert!(does_nothing("<p>Click on cards to flip them.</p><script>let n = 1</script>").is_some());
-        assert!(does_nothing("<p>Click on cards to flip them.</p><script>c.addEventListener('click', f)</script>").is_none() && does_nothing("<p>Hello</p>").is_none());
         with("page", &Chat::default(), |ctx| {
             let m = save(ctx, "app.html", "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Tips</h1><button onclick='gone()'>Go</button></body></html>").unwrap();
             assert!(m.problems.iter().any(|p| p.contains("gone")) && m.look.is_some(), "{m:?}");
@@ -958,10 +868,8 @@ mod tests {
         let mut model = localai::models(&home, &Default::default()).into_iter().find(|m| m.id == id).expect("the model is in Ollama");
         model.vision &= std::env::var_os("DISCOVERY_TRY_BLIND").is_none();
         let mut chat = Chat::new("", &id, std::env::var("DISCOVERY_TRY_EFFORT").ok().and_then(|e| e.parse().ok()).unwrap_or(1));
-        // A file dropped in with the first of them: DISCOVERY_TRY_FILE.
-        let mut dropped: Vec<localai::Attachment> = std::env::var("DISCOVERY_TRY_FILE").ok().and_then(|f| localai::attach(&home, &chat.id, Path::new(&f)).ok()).into_iter().collect();
         for ask in asks.split('|') {
-            chat.msgs.push(localai::Msg { user: true, text: ask.trim().into(), attachments: std::mem::take(&mut dropped), ..Default::default() });
+            chat.msgs.push(localai::Msg { user: true, text: ask.trim().into(), ..Default::default() });
             let req = localai::Request { home: home.clone(), chat: chat.clone(), model: model.clone(), carry_on: false };
             let mut a = localai::Msg::default();
             let t = std::time::Instant::now();

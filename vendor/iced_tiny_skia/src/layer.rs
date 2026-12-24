@@ -220,21 +220,6 @@ impl Layer {
                     .collect()
             },
             |text_a, text_b| {
-                // Discovery OS: a new line of text can take the turn of a
-                // drawing's. Each has its own place then: both were moved to
-                // where the drawing was, and the new line was cut off.
-                if text_a.transformation() != text_b.transformation() {
-                    return [text_a, text_b]
-                        .into_iter()
-                        .flat_map(|item| {
-                            item.as_slice()
-                                .iter()
-                                .filter_map(Text::visible_bounds)
-                                .map(|bounds| bounds * item.transformation())
-                        })
-                        .collect();
-                }
-
                 damage::list(
                     text_a.as_slice(),
                     text_b.as_slice(),
