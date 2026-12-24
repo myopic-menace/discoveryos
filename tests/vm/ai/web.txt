@@ -1,0 +1,14 @@
+# weather
+do i need an umbrella today
+im in cheyenne wyoming
+# news
+whats in the news today
+# facts
+who won the most recent super bowl
+how much is a framework 13 laptop right now
+# page
+summarize https://en.wikipedia.org/wiki/Kombucha in 3 bullets
+# link that is dead
+what does https://example.com/nothing-here-at-all say
+# picture
+draw me a cat on a couch

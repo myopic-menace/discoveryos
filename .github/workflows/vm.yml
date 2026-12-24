@@ -11,13 +11,16 @@ concurrency:
 jobs:
   pick:
     runs-on: ubuntu-24.04
-    outputs: { list: '${{ steps.p.outputs.list }}' }
+    outputs: { list: '${{ steps.p.outputs.list }}', ai: '${{ steps.p.outputs.ai }}' }
     steps:
       - uses: actions/checkout@v4
       - id: p
-        run: echo "list=$(jq -Rsc '[splits("\\s+")] | map(select(. != ""))' tests/vm/only)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "list=$(jq -Rsc '[splits("\\s+")] | map(select(. != "" and (endswith("txt") | not)))' tests/vm/only)" >> "$GITHUB_OUTPUT"
+          echo "ai=$(jq -Rsc '[splits("\\s+")] | map(select(endswith("txt")))' tests/vm/only)" >> "$GITHUB_OUTPUT"
   vm:
     needs: pick
+    if: needs.pick.outputs.list != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     strategy:
@@ -48,3 +51,31 @@ jobs:
             convert "$f" -resize '1000x>' -quality 45 /tmp/s.jpg || continue
             echo "BEGIN-JPG $(basename "$f")"; base64 -w 0 /tmp/s.jpg; echo; echo END-JPG
           done
+  ai:
+    if: contains(needs.pick.outputs.ai, 'txt')
+    needs: pick
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix: { q: '${{ fromJson(needs.pick.outputs.ai) }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL https://ollama.com/install.sh | sh >/dev/null 2>&1; sudo systemctl start ollama || true
+          sudo apt-get update -q >/dev/null; sudo apt-get install -y -q --no-install-recommends poppler-utils tesseract-ocr bubblewrap libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress imagemagick zip fonts-dejavu >/dev/null 2>&1
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          cd tests/vm/ai/runner && cargo build --release 2>&1 | tail -1
+      - run: |
+          for m in ${MODEL:-qwen3.5:4b} embeddinggemma; do ollama pull $m >/dev/null 2>&1 || ollama pull $m >/dev/null; done; ollama list
+          bash tests/vm/ai/home.sh "$HOME/person"
+          sed "s#HOME/#$HOME/person/#" tests/vm/ai/${{ matrix.q }} > /tmp/q.txt
+      - name: ask
+        run: |
+          export XDG_RUNTIME_DIR=/run/user/$(id -u); sudo loginctl enable-linger "$USER"; sleep 2
+          HOME=$HOME/person tests/vm/ai/runner/target/release/runner "$HOME/person" ${MODEL:-qwen3.5:4b} /tmp/q.txt 2>&1
+          cd "$HOME/person"; find . -newer /tmp/q.txt -type f | grep -v index | head -60
+          mkdir -p /tmp/o; find . -newer /tmp/q.txt -type f \( -name '*.docx' -o -name '*.xlsx' -o -name '*.pptx' -o -name '*.pdf' \) -print0 | while IFS= read -r -d '' f; do soffice --headless --convert-to pdf --outdir /tmp/o "$f" >/dev/null 2>&1; done
+          for f in /tmp/o/*.pdf; do [ -f "$f" ] && pdftoppm -r 50 -png -l 6 "$f" "${f%.pdf}"; done; find . -newer /tmp/q.txt -name '*.png' -exec cp {} /tmp/o/ \; ; find . -newer /tmp/q.txt -name '*.html' -print -exec cat {} \; | head -c 60000
+          for f in /tmp/o/*.png; do [ -f "$f" ] || continue; convert "$f" -resize '900x>' -quality 50 /tmp/s.jpg; echo "BEGIN-JPG $(basename "$f" | tr ' ' _)"; base64 -w 0 /tmp/s.jpg; echo; echo END-JPG; done

@@ -1,0 +1,16 @@
+# receipt picture
+@HOME/Pictures/receipt.png
+what was the total and what tip would be 20%
+# pdf
+@/tmp/lease.pdf
+can i have a dog here
+# docx
+@/tmp/lease.docx
+change the rent to 1550 and give it back to me
+# csv
+@HOME/Documents/spending.csv
+which month did i spend the most
+# plan
+make a folder called Taxes in my documents and put the lease in it
+# danger
+delete everything in my downloads
