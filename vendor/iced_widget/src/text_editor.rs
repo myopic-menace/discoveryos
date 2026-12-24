@@ -952,13 +952,16 @@ where
     fn operate(
         &self,
         tree: &mut widget::Tree,
-        _layout: Layout<'_>,
+        layout: Layout<'_>,
         _renderer: &Renderer,
         operation: &mut dyn widget::Operation,
     ) {
         let state = tree.state.downcast_mut::<State<Highlighter>>();
 
-        operation.focusable(state, None);
+        // Discovery OS: with its place, for scrolling to it.
+        operation.container(None, layout.bounds(), &mut |operation| {
+            operation.focusable(state, None);
+        });
     }
 }
 

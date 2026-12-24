@@ -1783,6 +1783,13 @@ pub fn system_prompt(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, pro
     system_prompt_cached(home, chat, model, prefs, project, &ExtractionCache::default(), &AtomicBool::new(false))
 }
 
+/// "Draw me a cat", not "draw up a letter" or "make a poster".
+fn wants_a_drawing(chat: &Chat) -> bool {
+    let Some(m) = chat.msgs.iter().rev().find(|m| m.user) else { return false };
+    let t = format!(" {} ", m.text.to_lowercase());
+    [" draw me ", " draw a ", " draw an ", " draw the ", "paint me", "a picture of", "an image of", "a drawing of", "a painting of", "a photo of"].iter().any(|w| t.contains(w)) && crate::localai_make::asked_for(&m.text).is_none()
+}
+
 /// Which country's money and measures to use, from the computer's own
 /// settings ("en_US.UTF-8"): budgets came out in pounds.
 fn where_words(locale: &str) -> Option<String> {
@@ -1836,6 +1843,15 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         if let Some(h) = crate::localai_extras::taste_hint(&crate::localai_extras::ratings(home)) {
             s.push_str(&format!("\n{h}"));
         }
+    }
+    // Without this, "install VLC" got the steps for a Windows .exe.
+    s.push_str("\nDiscoveryOS is a Linux system (based on Arch, with the COSMIC desktop). Apps come from the COSMIC Store or Ground Control \u{203a} Change your apps, not from .exe, .dmg or .deb files off websites; updates, fixes, backups and settings are in Ground Control. Give steps for this system, not for Windows or a Mac, unless they say it's for another computer.");
+    if model.tools && wants_a_drawing(chat) && !crate::localai_pictures::ready(home) {
+        s.push_str(if crate::localai_addons::pictures_fit() {
+            "\nYou can't draw pictures yet: there is no picture model on this computer. If they want a picture drawn, say so in a sentence and that they can get one in Settings \u{203a} Pictures. Don't make a file or a poster instead."
+        } else {
+            "\nYou can't draw pictures: this computer has no graphics chip fast enough for it. If they want a picture drawn, say so in a sentence. Don't make a file or a poster instead."
+        });
     }
     if let Some(w) = where_words(&["LC_ALL", "LC_MONETARY", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_default()) {
         s.push_str(&format!("\n{w}"));

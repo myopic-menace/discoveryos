@@ -257,6 +257,8 @@ pub struct App {
     bitlocker_ok: bool,
     swap: Swap,
     strict_drive: bool,
+    /// When the page last turned.
+    turned: std::time::Instant,
 
     checks_open: bool,
     online: bool,
@@ -397,6 +399,7 @@ impl App {
             bitlocker_ok: false,
             swap: Swap::Zram,
             strict_drive: false,
+            turned: std::time::Instant::now(),
             checks_open: false,
             online: false,
             wifi_open: false,
@@ -856,10 +859,15 @@ impl App {
     /// sight.
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
         let was = self.step;
+        // Pressed twice in a row, Continue still goes one page on.
+        if matches!(msg, Msg::Next) && !cfg!(test) && self.turned.elapsed() < std::time::Duration::from_millis(400) {
+            return Task::none();
+        }
         let task = self.update_step(msg);
         if self.step == was {
             return task;
         }
+        self.turned = std::time::Instant::now();
         Task::batch([task, scrollable::snap_to(page_scroll(), scrollable::RelativeOffset::START)])
     }
 
@@ -1383,7 +1391,7 @@ impl App {
                 self.tight = size.width < 1100.0;
                 self.one_across = size.width < 860.0;
             }
-            Msg::Tab(back) => return if back { iced::widget::focus_previous() } else { iced::widget::focus_next() },
+            Msg::Tab(back) => return crate::fx::tab(back),
         }
         Task::none()
     }
@@ -1392,10 +1400,7 @@ impl App {
         let mut subs = vec![
             window::close_requests().map(|_| Msg::CloseRequested),
             window::resize_events().map(|(_, size)| Msg::Resized(size)),
-            iced::keyboard::on_key_press(|key, mods| match key {
-                iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab) => Some(Msg::Tab(mods.shift())),
-                _ => None,
-            }),
+            iced::keyboard::on_key_press(|key, mods| crate::fx::is_tab(&key, mods).map(Msg::Tab)),
         ];
         if self.step == Step::Installing {
             let cfg = self.config();
@@ -1518,6 +1523,16 @@ impl App {
             } else {
                 String::new()
             };
+            // Why Continue doesn't, where it was pressed: on the page it was
+            // often below the edge (5.149).
+            let wait = match self.step {
+                Step::Drive if self.strict_drive => self.drive_problem(),
+                Step::Account if self.strict && !self.account_ok() => Some("Something on this page still needs you, marked in red."),
+                _ => None,
+            };
+            if let Some(w) = wait {
+                layout = layout.push(container(container(text(w).size(14.5)).padding([10, 14]).style(style::warn)).width(Length::Fill).align_x(Alignment::End).padding([0.0, pad]));
+            }
             let back = crate::fx::pop(button(style::label("Back", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::Back));
             layout = layout.push(
                 container(row![back, horizontal_space(), text(note).size(14).color(MUTED), next].spacing(16).align_y(Alignment::Center))

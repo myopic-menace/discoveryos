@@ -485,6 +485,8 @@ pub enum Msg {
     Note(String),
     /// Esc: close what's open, else leave an edit, else stop the answer.
     Escape,
+    /// Tab, or Shift + Tab for back.
+    Tab(bool),
     // The chat list's ⋯ menu (5.91)
     HoverChat(Option<String>),
     OpenSettingsAt(Tab),
@@ -2416,6 +2418,7 @@ impl App {
                     return self.update(Msg::Sheet(Sheet::None));
                 }
             }
+            Msg::Tab(back) => return crate::fx::tab(back),
             Msg::Escape => {
                 if self.sheet == Sheet::None && self.popup == Popup::None && self.voice.is_none() {
                     if self.editing.is_some() {
@@ -3591,6 +3594,7 @@ impl App {
             _ => None,
         });
         let keys = keyboard::on_key_press(|k, m| match k.as_ref() {
+            keyboard::Key::Named(keyboard::key::Named::Tab) => crate::fx::is_tab(&k, m).map(Msg::Tab),
             keyboard::Key::Character("n") if m.command() && m.shift() => Some(Msg::TempChat),
             keyboard::Key::Character("n") if m.command() => Some(Msg::NewChat),
             keyboard::Key::Character("k") if m.command() => Some(Msg::Sheet(Sheet::Search)),
@@ -3675,13 +3679,13 @@ impl App {
         if self.popup != Popup::None && self.sheet == Sheet::None {
             let shade = if self.narrow() { alpha(VOID, 0.55) } else { Color::TRANSPARENT };
             layers = layers.push(opaque(mouse_area(container(Space::new(Length::Fill, Length::Fill)).style(move |_: &Theme| container::Style { background: Some(shade.into()), ..Default::default() })).on_press(Msg::Popup(Popup::None))));
-            layers = layers.push(self.popup_view());
+            layers = layers.push(crate::fx::on_top(self.popup_view()));
         }
         if self.sheet != Sheet::None {
             layers = layers.push(opaque(
                 mouse_area(container(Space::new(Length::Fill, Length::Fill)).style(|_: &Theme| container::Style { background: Some(alpha(VOID, 0.65).into()), ..Default::default() })).on_press(Msg::Sheet(Sheet::None)),
             ));
-            layers = layers.push(container(opaque(self.sheet_view())).width(Length::Fill).height(Length::Fill).center_x(Length::Fill).center_y(Length::Fill).padding(16));
+            layers = layers.push(crate::fx::on_top(opaque(self.sheet_view())).width(Length::Fill).height(Length::Fill).center_x(Length::Fill).center_y(Length::Fill).padding(16));
         }
         layers.into()
     }
@@ -4425,7 +4429,7 @@ impl App {
             let words = if t.id == "stopwatch" {
                 format!("Stopwatch {}", extras::mmss(t.banked + if t.started > 0 { self.now - t.started } else { 0 }))
             } else if t.ends > self.now {
-                format!("{} {}", t.label, extras::mmss(t.ends - self.now))
+                format!("{}{} {}", t.label, if t.reminder { "," } else { "" }, extras::when_words(t, self.now))
             } else {
                 format!("{}: done", t.label)
             };
@@ -5198,7 +5202,7 @@ impl App {
                 if n == 0 { "Nothing running".into() } else { format!("{n} running") }
             }
             "today" if self.account.set_up() => {
-                let n = self.today.items.iter().filter(|i| !i.done).count();
+                let n = self.today.items.iter().filter(|i| i.done == 0).count();
                 match n { 0 => "Nothing on your Today list".into(), n => format!("{n} on your Today list") }
             }
             "today" => "No mail or calendar connected yet".into(),
@@ -5463,11 +5467,11 @@ impl App {
                 let now = discovery_core::util::now_unix();
                 let mut rows: Vec<Element<Msg>> = Vec::new();
                 for t in &self.timers {
-                    let left = if t.id == "stopwatch" { extras::mmss(t.banked + if t.started > 0 { now - t.started } else { 0 }) } else { extras::mmss(t.ends - now) };
+                    let left = if t.id == "stopwatch" { extras::mmss(t.banked + if t.started > 0 { now - t.started } else { 0 }) } else { extras::when_words(t, now) };
                     rows.push(srow(&t.label, &left, Some(small_btn(if t.id == "stopwatch" { "Clear" } else { "Cancel" }, Msg::CancelTimer(t.id.clone())).into())));
                 }
                 if rows.is_empty() {
-                    rows.push(srow("No timers running", "Ask in a chat or in voice mode: \u{201c}set a 10 minute timer for the tea\u{201d}. They ring even with Local AI closed.", None));
+                    rows.push(srow("No timers or reminders", "Ask in a chat or in voice mode: \u{201c}set a 10 minute timer for the tea\u{201d} or \u{201c}remind me to call Ana tomorrow at 9\u{201d}. They ring even with Local AI closed.", None));
                 }
                 c = c.push(card(rows));
             }

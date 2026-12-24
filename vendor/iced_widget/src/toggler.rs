@@ -467,7 +467,16 @@ where
     fn from(
         toggler: Toggler<'a, Message, Theme, Renderer>,
     ) -> Element<'a, Message, Theme, Renderer> {
-        Element::new(toggler)
+        // Discovery OS: with the keyboard too (see keys.rs).
+        let enabled = toggler.on_toggle.is_some();
+
+        crate::keys::Keyed::new(
+            Element::new(toggler),
+            crate::keys::Kind::Press,
+            enabled,
+            12.0,
+        )
+        .into()
     }
 }
 

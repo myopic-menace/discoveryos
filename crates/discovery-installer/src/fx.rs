@@ -14,7 +14,7 @@
 use crate::style;
 use iced::advanced::Renderer as _;
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::{tree, Operation, Tree};
+use iced::advanced::widget::{operation, tree, Operation, Tree};
 use iced::advanced::{mouse, overlay, renderer, Clipboard, Shell, Widget};
 use iced::event::{self, Event};
 use iced::widget::canvas::{self, Frame};
@@ -30,7 +30,16 @@ fn epoch() -> Instant {
     *E.get_or_init(Instant::now)
 }
 
-/// True when the computer asks for less motion: everything appears in place.
+/// No graphics driver (a virtual machine, a card Linux doesn't know): each
+/// picture is worked out by the processor, and a page sliding in took over a
+/// second to appear.
+fn no_graphics() -> bool {
+    std::env::var("ICED_BACKEND").is_ok_and(|v| v == "tiny-skia")
+        || !std::fs::read_dir("/dev/dri").is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("renderD")))
+}
+
+/// True when the computer asks for less motion, or is too slow at drawing for
+/// it: everything appears in place.
 pub fn still() -> bool {
     static S: OnceLock<bool> = OnceLock::new();
     *S.get_or_init(|| {
@@ -38,6 +47,9 @@ pub fn still() -> bool {
             return discovery_core::flair::setting_is_off(Some(&v));
         }
         if discovery_core::flair::setting_is_off(std::fs::read_to_string(discovery_core::flair::SETTING_FILE).ok().as_deref()) {
+            return true;
+        }
+        if no_graphics() {
             return true;
         }
         // GNOME's "animations" setting (Settings › Accessibility), which
@@ -960,6 +972,135 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Rise<'_, M> {
     }
     fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'_>, r: &iced::Renderer, t: Vector) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
         overlay::from_children(&mut self.children, tree, layout, r, t)
+    }
+}
+
+/// What a sheet or menu over the window is called: Tab stays inside it.
+pub const ON_TOP: &str = "on-top";
+
+/// Marks a sheet or menu as `ON_TOP`.
+pub fn on_top<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> iced::widget::Container<'a, M> {
+    iced::widget::container(content).id(iced::widget::container::Id::new(ON_TOP))
+}
+
+/// The Tab key, for a window's subscription: Some(back) if it was Tab.
+pub fn is_tab(key: &iced::keyboard::Key, mods: iced::keyboard::Modifiers) -> Option<bool> {
+    let tab = matches!(key, iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab));
+    (tab && !mods.command() && !mods.alt()).then(|| mods.shift())
+}
+
+/// Tab: the keyboard goes to the next button, switch or box (or the one
+/// before), and the page scrolls to it.
+pub fn tab<M: Send + 'static>(back: bool) -> iced::Task<M> {
+    iced::advanced::widget::operate(Tab { back, first: 0, count: 0, at: None }).discard()
+}
+
+#[cfg(test)]
+pub fn tab_operation(back: bool) -> Box<dyn Operation> {
+    Box::new(Tab { back, first: 0, count: 0, at: None })
+}
+
+/// Which one has the keyboard now, and how many there are.
+struct Tab {
+    back: bool,
+    first: usize,
+    count: usize,
+    at: Option<usize>,
+}
+impl Operation for Tab {
+    fn container(&mut self, id: Option<&iced::advanced::widget::Id>, _: Rectangle, children: &mut dyn FnMut(&mut dyn Operation)) {
+        if id == Some(&iced::advanced::widget::Id::new(ON_TOP)) {
+            self.first = self.count;
+        }
+        children(self);
+    }
+    fn focusable(&mut self, state: &mut dyn operation::Focusable, _: Option<&iced::advanced::widget::Id>) {
+        if state.is_focused() {
+            self.at = Some(self.count);
+        }
+        self.count += 1;
+    }
+    fn finish(&self) -> operation::Outcome<()> {
+        if self.count == self.first {
+            return operation::Outcome::None;
+        }
+        let last = self.count - 1;
+        let to = match self.at.filter(|a| *a >= self.first) {
+            Some(a) if self.back => if a == self.first { last } else { a - 1 },
+            Some(a) => if a == last { self.first } else { a + 1 },
+            None if self.back => last,
+            None => self.first,
+        };
+        operation::Outcome::Chain(Box::new(TabTo { to, count: 0, place: Rectangle::default(), pages: 0, next: None, inside: Vec::new(), found: None }))
+    }
+}
+
+/// A page that scrolls: which one it is, where, its content, and how far down it is.
+type Page = (usize, Rectangle, Rectangle, iced::Vector);
+
+struct TabTo {
+    to: usize,
+    count: usize,
+    place: Rectangle,
+    pages: usize,
+    next: Option<Page>,
+    inside: Vec<Page>,
+    found: Option<(Rectangle, Page)>,
+}
+impl Operation for TabTo {
+    fn container(&mut self, _: Option<&iced::advanced::widget::Id>, bounds: Rectangle, children: &mut dyn FnMut(&mut dyn Operation)) {
+        let page = self.next.take();
+        let here = std::mem::replace(&mut self.place, bounds);
+        self.inside.extend(page);
+        children(self);
+        if page.is_some() {
+            self.inside.pop();
+        }
+        self.place = here;
+    }
+    fn scrollable(&mut self, _: &mut dyn operation::Scrollable, _: Option<&iced::advanced::widget::Id>, bounds: Rectangle, content: Rectangle, translation: iced::Vector) {
+        self.next = Some((self.pages, bounds, content, translation));
+        self.pages += 1;
+    }
+    fn focusable(&mut self, state: &mut dyn operation::Focusable, _: Option<&iced::advanced::widget::Id>) {
+        if self.count == self.to {
+            state.focus();
+            self.found = self.inside.last().map(|p| (self.place, *p));
+        } else {
+            state.unfocus();
+        }
+        self.count += 1;
+    }
+    fn finish(&self) -> operation::Outcome<()> {
+        let Some((at, (page, bounds, content, down))) = self.found else { return operation::Outcome::None };
+        let (top, bottom) = (at.y - down.y, at.y + at.height - down.y);
+        // With a little of what is around it.
+        let room = 24.0f32.min((bounds.height - at.height).max(0.0) / 2.0);
+        let y = if top < bounds.y + room {
+            at.y - content.y - room
+        } else if bottom > bounds.y + bounds.height - room {
+            at.y + at.height - content.y - bounds.height + room
+        } else {
+            return operation::Outcome::None;
+        };
+        operation::Outcome::Chain(Box::new(ScrollTo { page, count: 0, to: operation::scrollable::AbsoluteOffset { x: down.x, y: y.clamp(0.0, (content.height - bounds.height).max(0.0)) } }))
+    }
+}
+
+struct ScrollTo {
+    page: usize,
+    count: usize,
+    to: operation::scrollable::AbsoluteOffset,
+}
+impl Operation for ScrollTo {
+    fn container(&mut self, _: Option<&iced::advanced::widget::Id>, _: Rectangle, children: &mut dyn FnMut(&mut dyn Operation)) {
+        children(self);
+    }
+    fn scrollable(&mut self, state: &mut dyn operation::Scrollable, _: Option<&iced::advanced::widget::Id>, _: Rectangle, _: Rectangle, _: iced::Vector) {
+        if self.count == self.page {
+            state.scroll_to(self.to);
+        }
+        self.count += 1;
     }
 }
 

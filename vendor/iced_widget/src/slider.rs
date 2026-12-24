@@ -385,7 +385,16 @@ where
                 }
             }
             Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => {
-                if cursor.is_over(layout.bounds()) {
+                // Discovery OS: only the keys it uses. With the mouse over a
+                // slider, Esc and every shortcut went nowhere.
+                if cursor.is_over(layout.bounds())
+                    && matches!(
+                        key,
+                        Key::Named(
+                            key::Named::ArrowUp | key::Named::ArrowDown
+                        )
+                    )
+                {
                     match key {
                         Key::Named(key::Named::ArrowUp) => {
                             let _ = increment(current_value).map(change);
@@ -540,7 +549,14 @@ where
     fn from(
         slider: Slider<'a, T, Message, Theme>,
     ) -> Element<'a, Message, Theme, Renderer> {
-        Element::new(slider)
+        // Discovery OS: with the keyboard too (see keys.rs).
+        crate::keys::Keyed::new(
+            Element::new(slider),
+            crate::keys::Kind::Slide,
+            true,
+            8.0,
+        )
+        .into()
     }
 }
 

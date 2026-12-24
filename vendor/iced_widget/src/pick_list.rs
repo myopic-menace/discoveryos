@@ -738,7 +738,14 @@ where
     fn from(
         pick_list: PickList<'a, T, L, V, Message, Theme, Renderer>,
     ) -> Self {
-        Self::new(pick_list)
+        // Discovery OS: with the keyboard too (see keys.rs).
+        crate::keys::Keyed::new(
+            Self::new(pick_list),
+            crate::keys::Kind::Pick,
+            true,
+            10.0,
+        )
+        .into()
     }
 }
 

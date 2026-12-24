@@ -30,6 +30,7 @@ use iced::{window, Alignment, Background, Border, Color, Element, Length, Shadow
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 mod job;
@@ -248,6 +249,8 @@ pub enum Msg {
     Go(Page),
     Focus(bool),
     Resized(Size),
+    /// Tab, or Shift + Tab for back.
+    Tab(bool),
     CloseRequested,
     CheckAgain,
     /// The check when the window opens: it never asks for a password.
@@ -819,6 +822,24 @@ impl SecureBoot {
 /// programs to ask (5.46).
 fn unit_enabled(unit: &str) -> bool {
     util::unit_enabled(unit)
+}
+
+/// Set once fprintd has said that this computer has no fingerprint reader.
+static NO_FINGER_READER: AtomicBool = AtomicBool::new(false);
+
+/// Asked off to the side: the first question starts fprintd, which takes a
+/// moment, and Home shouldn't wait for it.
+fn ask_for_finger_reader() {
+    std::thread::spawn(|| {
+        let user = std::env::var("USER").unwrap_or_default();
+        if let Ok(o) = util::run(&["timeout", "10", "fprintd-list", &user]) {
+            NO_FINGER_READER.store(no_finger_reader(&format!("{}{}", o.out, o.err)), Ordering::Relaxed);
+        }
+    });
+}
+
+fn no_finger_reader(said: &str) -> bool {
+    said.to_lowercase().contains("no devices available")
 }
 
 impl Settings {
@@ -1622,7 +1643,12 @@ impl Welcome {
             upd: UpdRun::default(),
             job: None,
             job_run: 0,
-            settings: Settings::read(),
+            settings: {
+                if util::have("fprintd-list") {
+                    ask_for_finger_reader();
+                }
+                Settings::read()
+            },
             report: Report::load(&l),
             checking: false,
             busy: None,
@@ -1872,6 +1898,7 @@ impl Welcome {
                 }
             }
             Msg::Resized(s) => self.size = s,
+            Msg::Tab(back) => return crate::fx::tab(back),
             Msg::CloseRequested => {
                 // Closing would stop the update halfway; it is safe, but wasted work.
                 if self.upd.running {
@@ -2857,6 +2884,7 @@ impl Welcome {
                 _ => None,
             }),
         ];
+        subs.push(iced::keyboard::on_key_press(|key, mods| crate::fx::is_tab(&key, mods).map(Msg::Tab)));
         if self.tour.is_some() {
             subs.push(iced::keyboard::on_key_press(|key, _| match key {
                 iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight) => Some(Msg::TourNext),
@@ -3469,7 +3497,7 @@ impl Welcome {
                 Switch::SignInOnce,
             ),
         ];
-        if let Some(on) = s.fingerprint {
+        if let Some(on) = s.fingerprint.filter(|on| *on || !NO_FINGER_READER.load(Ordering::Relaxed)) {
             cards.push(card(Icon::Help, "Fingerprint sign-in", "Accept a finger at sign-in and password prompts. Turning it on records a finger first.".into(), Some(on), Switch::Fingerprint));
         }
         cards.push(card(
@@ -5066,6 +5094,12 @@ mod tests {
             backup_pick: Default::default(),
             close_after: false,
         }
+    }
+
+    #[test]
+    fn no_fingerprint_switch_without_a_reader() {
+        assert!(no_finger_reader("No devices available\n"));
+        assert!(!no_finger_reader("found 1 devices\nDevice at /net/reactivated/Fprint/Device/0\nUser sam has no fingers enrolled for Goodix."));
     }
 
     #[test]

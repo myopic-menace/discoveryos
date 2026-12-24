@@ -275,9 +275,6 @@ impl App {
             return col.push(container(text("No drive that DiscoveryOS can use was found in this computer.").size(14.5)).padding(12).style(style::warn)).into();
         }
         let Some(drive) = self.drive.and_then(|i| self.drives.get(i)) else {
-            if self.strict_drive {
-                col = col.push(container(text("Pick a drive to continue.").size(14.5)).padding(12).style(style::warn));
-            }
             return col.into();
         };
         if self.probing.is_some() {
@@ -300,11 +297,6 @@ impl App {
         );
         if self.more {
             col = col.push(crate::fx::lined(container(self.more_options()).padding(20).width(Length::Fill).style(style::card), style::R_S));
-        }
-        if self.strict_drive {
-            if let Some(p) = self.drive_problem() {
-                col = col.push(container(text(p).size(14.5)).padding(12).width(Length::Fill).style(style::warn));
-            }
         }
         col.into()
     }

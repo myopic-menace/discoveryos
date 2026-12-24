@@ -38,7 +38,7 @@ pub struct Outcome {
 }
 
 /// The tool groups, as the Tools sheet lists them: (key, name, what it does).
-pub const GROUPS: [(&str, &str, &str); 19] = [
+pub const GROUPS: [(&str, &str, &str); 20] = [
     ("library", "Offline library", "Wikipedia, iFixit and your other Kiwix books"),
     ("files", "Your folders", "The folders shared in Ground Control \u{203a} AI helpers"),
     ("save", "Save as a file", "Hands you a document, spreadsheet or page"),
@@ -57,6 +57,7 @@ pub const GROUPS: [(&str, &str, &str); 19] = [
     ("notes", "Obsidian notes", "Finds and reads notes in a shared Obsidian vault, following their links"),
     ("computer", "Use the computer", "Looks at the screen and clicks and types in your apps when you ask; off until you turn it on"),
     ("terminal", "Run commands", "Runs commands in a terminal for you when you ask; off until you turn it on"),
+    ("pc", "About this computer", "Free space, memory, graphics chip and DiscoveryOS version"),
     ("extra", "Tools you added", "From Settings \u{203a} Tools"),
 ];
 
@@ -234,7 +235,7 @@ pub fn route(text: &str) -> Vec<&'static str> {
     if has(&["draw", "picture", "image", "illustrat", "paint", "sketch", "wallpaper", "render", "logo", "drawing", "darker", "brighter", "lighter", "make it ", "more colo"]) {
         g.push("pictures");
     }
-    if has(&["timer", "stopwatch", "stop watch", "remind me", "alarm", "wake me", "countdown", "count down", "how long has it been", "minutes", "seconds"]) {
+    if has(&["timer", "stopwatch", "stop watch", " remind", "alarm", "wake me", "countdown", "count down", "how long has it been", "minutes", "seconds"]) {
         g.push("time");
     }
     if has(&["weather", "forecast", " rain", " snow", "temperature", "umbrella", " coat", "sunny", " wind", "storm", "frost"]) {
@@ -243,11 +244,14 @@ pub fn route(text: &str) -> Vec<&'static str> {
     if has(&["tonight", "overnight", "by morning", "by tomorrow", "while i sleep", "in the background", "when you have time", "later on", "helper", "split this", "split it", "in parallel", "break this", "break it into", "delegate", "threads", "how are the", "check on"]) {
         g.push("later");
     }
-    if has(&["email", "e-mail", " mail", "inbox", "calendar", "schedule", "meeting", "appointment", "agenda", "today list", "to-do", "todo", "to do list", "what's on", "whats on", "my day", "reply to", "write back", "answer her", "answer him", "answer them"]) {
+    if has(&["email", "e-mail", " mail", "inbox", "calendar", "schedule", "meeting", "appointment", "agenda", "today list", "to-do", "todo", " to do ", "my list", "to the list", "what's on", "whats on", "my day", "reply to", "write back", "answer her", "answer him", "answer them"]) {
         g.push("today");
     }
     if has(&["click", "open the app", "open firefox", "in firefox", "in the browser", "on my screen", "on the screen", "my computer", "use my computer", "fill in", "fill out", "settings app", "go to ", "scroll", "type it", "press the", "window", "desktop"]) {
         g.push("computer");
+    }
+    if has(&["space", "storage", "disk", "drive", "memory", " ram", "graphics", " gpu", "processor", " cpu", "which version", "what version", "this computer", "my computer", "this pc", "my pc", "laptop", " specs"]) {
+        g.push("pc");
     }
     if has(&["terminal", "command", "shell", "bash", "install ", "update ", "disk space", "how much space", "running processes", "pacman", "flatpak", "systemctl", "journal", "logs", "ping ", "network", "wifi", "ip address", "uptime", "cpu", "memory use", "ram use"]) {
         g.push("terminal");
@@ -305,7 +309,8 @@ fn group_words(g: &str) -> &'static str {
         "search" => "search the internet",
         "code" => "run Python",
         "pictures" => "draw or change a picture",
-        "time" => "timers and a stopwatch",
+        "time" => "timers, reminders at a time and a stopwatch",
+        "pc" => "this computer's free space, memory, chips and version",
         "weather" => "the weather forecast",
         "later" => "do a long job overnight",
         "act" => "change things for the person, after their OK",
@@ -347,7 +352,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         if crate::localai_today::account(ctx.home).has_mail() && !p.offline {
             can.push("send_email (to, subject, text)");
         }
-        can.push("add_todo (text: a to-do for their Today list)");
+        can.push("add_todo (text: a to-do for their Today list, only as one step of a bigger plan: on its own, use today_list, which needs no plan)");
         if !vaults.is_empty() && ai.files && !ai.editable().is_empty() {
             can.push("add_to_note (path: the note's name, made if new; text: what to add at its end, in Markdown)");
             can.push("add_to_daily_note (text: what to add to today's daily note in Obsidian)");
@@ -388,6 +393,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     add("edit_file", "save", "Change a file made in this chat, or one the person dropped in, by find and replace, without writing it all again. For a deck, document or picture the change is made to the text it was written as. Everything you don't mention stays as it is.", obj(json!({ "name": s("The file's name; empty for the newest"), "changes": { "type": "array", "items": obj(json!({ "find": s("Text copied exactly from the file, long enough to be there only once"), "replace": s("What to put in its place") }), &["find", "replace"]) } }), &["changes"]));
     add("page_to_android_app", "save", "Turn a web page made in this chat (or dropped in) into an Android app, as it is, without writing it again.", obj(json!({ "page": s("The page's file name; empty for the newest"), "app_file": s("Optional: a name for the app's file, like plant-care.apk") }), &[]));
     add("look_in_file", "save", "Read part of a file made in this chat or dropped in, with line numbers: the lines around some words, or 150 lines from a line on. For files too long to see whole.", obj(json!({ "name": s("The file's name; empty for the newest"), "words": s("Optional: words to look for"), "from_line": { "type": "integer" } }), &[]));
+    add("about_this_computer", "pc", "This computer: free space on each drive, memory, processor, graphics chip and the version of DiscoveryOS.", obj(json!({}), &[]));
     add("calculate", "calc", "Exact arithmetic; use instead of mental maths. + - * / ^ %, brackets, sqrt, sin, cos, ln, log, round, min, max, pi. Write numbers without thousands commas inside min(...) and max(...): a comma there separates the numbers.", obj(json!({ "expression": s("e.g. (12.5*4)/3") }), &["expression"]));
     add("dates", "calc", "Now, or date sums: add (date + change), between (days), weekday.", obj(json!({ "what": { "type": "string", "enum": ["now", "add", "between", "weekday"] }, "date": s("e.g. 2026-12-25 or today"), "change": s("e.g. +30 days"), "other_date": s("For between") }), &["what"]));
     add("remember", "memory", "Save a short lasting note about the person for future chats, when they ask you to remember or share a lasting fact.", obj(json!({ "note": s("One sentence") }), &["note"]));
@@ -402,7 +408,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     if crate::localai_pictures::ready(ctx.home) {
         add("make_picture", "pictures", "Draw a new picture, or change the chat's last picture (\"make the sky darker\"). Write the prompt as a full visual description in English: subject, setting, light, style. The picture shows under your answer, so only say a sentence about it.", obj(json!({ "prompt": s("What to draw, or for a change: the change to make"), "change_last_picture": { "type": "boolean", "description": "true to change the chat's last picture instead of drawing a new one" }, "shape": { "type": "string", "enum": ["square", "wide", "tall"] }, "wallpaper_style": { "type": "boolean", "description": "true for DiscoveryOS's own wallpaper look (a quiet night sky in soft pastels), desktop-shaped" } }), &["prompt"]));
     }
-    add("set_timer", "time", "Start a timer. It rings with a notice even if Local AI is closed.", obj(json!({ "minutes": { "type": "number" }, "seconds": { "type": "number" }, "label": s("What it's for, e.g. Tea") }), &[]));
+    add("set_timer", "time", "Start a timer, or set a reminder for a day and time (\"remind me tomorrow at 9\": use at, not the to-do list). It rings with a notice even if Local AI is closed.", obj(json!({ "minutes": { "type": "number" }, "seconds": { "type": "number" }, "at": s("For a reminder: when, on the person's clock, as YYYY-MM-DD HH:MM, e.g. 2026-12-25 09:00"), "label": s("What it's for, e.g. Tea, or Call the dentist") }), &[]));
     add("timers", "time", "List running timers and the stopwatch, or cancel a timer.", obj(json!({ "cancel": s("Optional: label of a timer to cancel, or all") }), &[]));
     add("stopwatch", "time", "The stopwatch: start, stop, reset or read it.", obj(json!({ "action": { "type": "string", "enum": ["start", "stop", "reset", "read"] } }), &["action"]));
     if !p.offline {
@@ -501,6 +507,18 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "search_my_files" => search_my_files(ctx, &a("question")),
         // Changes go in a plan for the person's OK (5.131), never straight to the drive.
         "write_file" => err("Changing files now goes through propose_plan: lay out the steps there and the person presses Do it.", "Kept the change for a plan"),
+        // Only things for the Today list: easily taken off again, so no plan
+        // and no OK (5.149).
+        "propose_plan" if ctx.prefs.tool_on("today") && args["steps"].as_array().is_some_and(|s| !s.is_empty() && s.iter().all(|x| x["action"] == "add_todo")) => {
+            let mut added = Vec::new();
+            for x in args["steps"].as_array().into_iter().flatten() {
+                match crate::localai_today::add_todo(ctx.home, x["text"].as_str().unwrap_or("")) {
+                    Ok(i) => added.push(i.title),
+                    Err(e) => return err(&e.to_string(), "Couldn't add it"),
+                }
+            }
+            Outcome { words: format!("Added \u{201c}{}\u{201d} to Today", added.join("\u{201d} and \u{201c}")), result: json!({ "added": added, "note": "Done already, no OK needed." }), file: None }
+        }
         "propose_plan" => match crate::localai_actions::from_args(args).and_then(|p| crate::localai_actions::propose(ctx.home, ctx.chat_id, &p).map(|_| p).map_err(|e| e.to_string())) {
             Ok(p) => Outcome { result: json!({ "waiting_for_ok": true, "steps": p.steps.iter().map(crate::localai_actions::words).collect::<Vec<_>>(), "note": "The plan shows under your answer with Do it and Not now. Nothing has been done yet: say so in one sentence and stop." }), words: format!("Laid out a plan of {} step{} for your OK", p.steps.len(), if p.steps.len() == 1 { "" } else { "s" }), file: None },
             Err(e) => err(&e, "The plan didn't add up"),
@@ -617,6 +635,19 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 None => err("No project file by that name.", "Couldn't find the project file"),
             }
         }
+        "about_this_computer" => Outcome { result: about_computer(), words: "Looked at this computer".into(), file: None },
+        "set_timer" if !a("at").is_empty() => {
+            let at = match reminder_time(&a("at"), util::now_unix()) {
+                Ok(t) => t,
+                Err(e) => return err(&e, "Couldn't set the reminder"),
+            };
+            let t = match crate::localai_extras::set_reminder(ctx.home, at, &a("label")) {
+                Ok(t) => t,
+                Err(e) => return err(&e.0, "Couldn't set the reminder"),
+            };
+            let when = crate::localai_extras::when_words(&t, util::now_unix());
+            Outcome { result: json!({ "set": t.label, "reminds": when, "note": "If the computer is off then, the reminder shows at the next sign-in." }), words: format!("Set a reminder: {} ({when})", t.label), file: None }
+        }
         "set_timer" => {
             let secs = (args["minutes"].as_f64().unwrap_or(0.0) * 60.0 + args["seconds"].as_f64().unwrap_or(0.0)).round() as i64;
             if secs <= 0 || secs > 7 * 86400 {
@@ -638,7 +669,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                     gone.push(t.label);
                 }
             }
-            let left: Vec<Value> = crate::localai_extras::timers(ctx.home).iter().filter(|t| t.id != "stopwatch" && t.ends > now).map(|t| json!({ "label": t.label, "left": crate::localai_extras::mmss(t.ends - now) })).collect();
+            let left: Vec<Value> = crate::localai_extras::timers(ctx.home).iter().filter(|t| t.id != "stopwatch" && t.ends > now).map(|t| json!({ "label": t.label, if t.reminder { "reminds" } else { "left" }: crate::localai_extras::when_words(t, now) })).collect();
             let (sw, running) = crate::localai_extras::stopwatch(ctx.home, "read");
             let words = if gone.is_empty() { "Looked at the timers".to_string() } else { format!("Cancelled {}", gone.join(", ")) };
             Outcome { result: json!({ "timers": left, "cancelled": gone, "stopwatch": crate::localai_extras::mmss(sw), "stopwatch_running": running }), words, file: None }
@@ -657,7 +688,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "get_weather" => {
             let place = if a("place").is_empty() { ctx.prefs.place.clone() } else { crate::localai_extras::find_place(&a("place")) };
             let Some(pl) = place else {
-                return err(if a("place").is_empty() { "No town is set: the person can set theirs in Settings \u{203a} General, or name a place." } else { "That place wasn't found, or the weather service couldn't be reached (no internet)." }, "Couldn't find the place");
+                return err(if a("place").is_empty() { "No town is set: the person can set theirs in Settings \u{203a} Tools \u{203a} Weather, or name a place." } else { "That place wasn't found, or the weather service couldn't be reached (no internet)." }, "Couldn't find the place");
             };
             match crate::localai_extras::weather(&pl) {
                 Some(w) => Outcome { result: json!({ "place": w.place, "now": w.now, "days": w.days, "source": "Open-Meteo" }), words: format!("Checked the weather in {}", pl.name), file: None },
@@ -791,6 +822,7 @@ pub fn group_of(name: &str) -> Option<&'static str> {
         "run_command" => "terminal",
         "save_file" | "edit_file" | "look_in_file" | "page_to_android_app" => "save",
         "calculate" | "dates" => "calc",
+        "about_this_computer" => "pc",
         "remember" => "memory",
         "open_web_page" => "web",
         "web_search" => "search",
@@ -1223,6 +1255,56 @@ fn date_words(s: &str) -> std::result::Result<String, String> {
         return Err("I couldn't read that date.".into());
     }
     Ok(if t.is_empty() { "today".into() } else { t.to_string() })
+}
+
+/// "2026-12-25 09:00" (or only "09:00": the next time it is that late) as a
+/// moment on this computer's clock.
+fn reminder_time(at: &str, now: i64) -> std::result::Result<i64, String> {
+    let at = at.trim().replace('T', " ");
+    if !at.contains(':') || !at.chars().all(|c| c.is_ascii_digit() || c.is_ascii_alphabetic() || "-:/ ".contains(c)) {
+        return Err("Give the day and time as YYYY-MM-DD HH:MM.".into());
+    }
+    let mut t: i64 = date_cmd(&at, "%s")?.parse().map_err(|_| "Give the day and time as YYYY-MM-DD HH:MM.".to_string())?;
+    if t <= now && !at.contains(['-', '/', ' ']) {
+        t = date_cmd(&format!("tomorrow {at}"), "%s")?.parse().unwrap_or(t);
+    }
+    if t <= now {
+        return Err(format!("That time has passed: it is {} now.", util::fmt_time(now, "%Y-%m-%d %H:%M", true)));
+    }
+    if t > now + 366 * 86_400 {
+        return Err("A reminder can be up to a year ahead.".into());
+    }
+    Ok(t)
+}
+
+/// What a person asks about their own computer, without a terminal.
+fn about_computer() -> Value {
+    let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+    let field = |t: &str, k: &str| t.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_once(':')).map(|x| x.1.trim().to_string());
+    let mem = read("/proc/meminfo");
+    let kb = |k: &str| field(&mem, k).and_then(|v| v.split_whitespace().next().and_then(|n| n.parse::<u64>().ok())).unwrap_or(0) * 1024;
+    let drives: Vec<Value> = util::run(&["timeout", "5", "df", "-B1", "--local", "--output=target,size,avail,fstype"])
+        .map(|o| o.out)
+        .unwrap_or_default()
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            let (at, size, free, kind) = (w.first()?, w.get(1)?.parse::<u64>().ok()?, w.get(2)?.parse::<u64>().ok()?, w.get(3)?);
+            let own = *at == "/" || at.starts_with("/mnt/") || at.starts_with("/run/media/") || at.starts_with("/media/");
+            (own && size > 1 << 30 && !kind.contains("tmpfs")).then(|| json!({ "drive": if *at == "/" { "the main drive (apps and all your files)" } else { at }, "free": util::human_size(free), "size": util::human_size(size) }))
+        })
+        .collect();
+    let gpu: Vec<String> = util::run(&["timeout", "5", "lspci"]).map(|o| o.out).unwrap_or_default().lines().filter(|l| ["VGA", "3D controller", "Display controller"].iter().any(|k| l.contains(k))).filter_map(|l| l.splitn(3, ':').nth(2)).map(|n| n.trim().to_string()).collect();
+    json!({
+        "system": format!("DiscoveryOS {}", crate::release::Release::load().title()),
+        "drives": drives,
+        "memory": util::human_size(kb("MemTotal")),
+        "memory_free": util::human_size(kb("MemAvailable")),
+        "processor": field(&read("/proc/cpuinfo"), "model name").unwrap_or_default(),
+        "graphics": gpu,
+        "more": "Ground Control shows what takes the space (Fix a problem \u{203a} Free up space) and has the updates.",
+    })
 }
 
 fn date_cmd(spec: &str, fmt: &str) -> std::result::Result<String, String> {
@@ -2174,6 +2256,18 @@ mod tests {
         assert_eq!(r[0]["url"], "https://example.com/a?b=1");
         assert_eq!(r[0]["title"], "Example page");
         assert_eq!(r[0]["snippet"], "A short snippet & more");
+    }
+
+    #[test]
+    fn reminders_are_for_a_time_to_come() {
+        let now: i64 = date_cmd("2026-12-24 15:00", "%s").unwrap().parse().unwrap();
+        let at = |t: &str| reminder_time(t, now).map(|t| util::fmt_time(t, "%Y-%m-%d %H:%M", true));
+        assert_eq!(at("2026-12-25 09:00").unwrap(), "2026-12-25 09:00");
+        assert_eq!(at("2026-12-25T09:00").unwrap(), "2026-12-25 09:00");
+        assert!(at("2026-12-24 09:00").unwrap_err().contains("it is 2026-12-24 15:00 now"));
+        assert!(at("tomorrow").is_err() && at("$(reboot)").is_err() && at("2036-01-01 09:00").is_err());
+        assert!(route("remind me to call at 5").contains(&"time") && route("How much space do I have left?").contains(&"pc"));
+        assert!(about_computer()["memory"].as_str().is_some_and(|m| m.ends_with("GB")));
     }
 
     #[test]

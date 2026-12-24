@@ -458,3 +458,71 @@ fn drawing_only_what_changed_looks_the_same() {
     }
     none(c.faults);
 }
+
+/// Tab goes to everything that can be pressed, one after another and round
+/// again, scrolls there, and Enter does what the mouse would.
+#[test]
+fn everything_can_be_reached_without_a_mouse() {
+    use iced::advanced::widget::operation::Outcome;
+    use iced::keyboard::{key::Named, Event as Key, Key as K, Location, Modifiers};
+    use iced::widget::{button, checkbox, column, pick_list, scrollable, text, text_input, toggler, Space};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+    fonts();
+    let size = Size::new(300.0, 200.0);
+    let mut r: iced::Renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(crate::style::BODY, Pixels(16.0)));
+    let page: Element<'_, u32> = scrollable(
+        column![
+            button("One").on_press(1),
+            button("Not now"),
+            toggler(false).on_toggle(|_| 2),
+            Space::with_height(400),
+            checkbox("Three", false).on_toggle(|_| 3),
+            pick_list(vec!["a", "b", "c"], Some("b"), |p| if p == "c" { 139 } else { 0 }),
+            text_input("Name", "").on_input(|_| 5),
+            text("The end"),
+        ]
+        .spacing(10),
+    )
+    .into();
+    let mut ui = UserInterface::build(page, size, Cache::default(), &mut r);
+    let mut clip = iced::advanced::clipboard::Null;
+    let mut heard = Vec::new();
+    let mut down = Vec::new();
+    for back in [false, false, false, false, false, false, true] {
+        let mut op: Option<Box<dyn Operation>> = Some(crate::fx::tab_operation(back));
+        while let Some(mut o) = op.take() {
+            ui.operate(&r, &mut o);
+            if let Outcome::Chain(next) = o.finish() {
+                op = Some(next);
+            }
+        }
+        let press = |k: Named| {
+            iced::Event::Keyboard(Key::KeyPressed { key: K::Named(k), modified_key: K::Named(k), physical_key: iced::keyboard::key::Physical::Unidentified(iced::keyboard::key::NativeCode::Unidentified), location: Location::Standard, modifiers: Modifiers::empty(), text: None })
+        };
+        // Held down, it is still one press (a list goes on to the next).
+        let _ = ui.update(&[press(Named::Enter), press(Named::Enter)], mouse::Cursor::Unavailable, &mut r, &mut clip, &mut heard);
+        down.push(Pages::of(&mut ui, &r));
+    }
+    assert_eq!(heard, [1, 2, 3, 139, 139, 1], "{down:?}");
+    assert!(down[0] == 0.0 && down[2] > 200.0 && down[5] < 100.0 && down[6] > 200.0, "{down:?}");
+}
+
+/// How far down the page is.
+#[cfg(test)]
+struct Pages(f32);
+#[cfg(test)]
+impl Pages {
+    fn of<M>(ui: &mut iced_runtime::UserInterface<'_, M, iced::Theme, iced::Renderer>, r: &iced::Renderer) -> f32 {
+        let mut p = Pages(0.0);
+        ui.operate(r, &mut p);
+        p.0
+    }
+}
+impl Operation for Pages {
+    fn container(&mut self, _: Option<&Id>, _: Rectangle, children: &mut dyn FnMut(&mut dyn Operation)) {
+        children(self);
+    }
+    fn scrollable(&mut self, _: &mut dyn Scrollable, _: Option<&Id>, _: Rectangle, _: Rectangle, down: Vector) {
+        self.0 = down.y;
+    }
+}

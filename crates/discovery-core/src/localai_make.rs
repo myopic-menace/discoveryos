@@ -595,6 +595,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             }
             put(target, html.as_bytes())?;
             m.problems = outside(&html);
+            m.problems.extend(does_nothing(&html));
             // Stopped, or no browser to look with: the page is there all the same.
             if page::available() && !ctx.stop.load(std::sync::atomic::Ordering::Relaxed) {
                 if let Ok(l) = page::look(&html, page::Size::Screen) {
@@ -652,6 +653,16 @@ fn still_wrong(name: &str, problems: &[String]) -> Option<String> {
 fn outside(html: &str) -> Vec<String> {
     let hosts = page::from_outside(html);
     if hosts.is_empty() { Vec::new() } else { vec![format!("It loads things from the internet ({}), so it won't work offline. Put everything inside the file instead.", hosts.join(", "))] }
+}
+
+/// A page that says "click a card to flip it" with nothing in it that hears a
+/// click (5.149): the flashcards showed every answer and did nothing.
+fn does_nothing(html: &str) -> Option<String> {
+    let t = html.to_ascii_lowercase();
+    let says = ["click on ", "click a ", "click any", "click the ", "click each", "click to ", "tap on ", "tap a ", "tap any", "tap the ", "tap each", "tap to ", "to flip"];
+    let word = says.iter().find(|w| t.contains(*w))?;
+    let hears = ["addeventlistener", "onclick", "onpointer", "onmouse", "ontouch", "onchange", "oninput", "onsubmit", "onkey", ".on(", "<details", "checkbox", "\"radio", "'radio", "=radio", "<a ", ":target", ":focus"];
+    hears.iter().all(|w| !t.contains(w)).then(|| format!("The page says \u{201c}{}\u{201d} but nothing happens on a click: no script in it listens for one. Add a <script> that does what the page says, or take the words out.", word.trim()))
 }
 
 /// How many slides the person asked for: "7 slides", "a 10-slide deck".
@@ -878,6 +889,8 @@ mod tests {
             let m = edit(ctx, "", &[("Number: 67% |".into(), "Number: 66% |".into())]).unwrap();
             assert!(fs::read_to_string(written(&m.path).unwrap()).unwrap().contains("66%"));
         });
+        assert!(does_nothing("<p>Click on cards to flip them.</p><script>let n = 1</script>").is_some());
+        assert!(does_nothing("<p>Click on cards to flip them.</p><script>c.addEventListener('click', f)</script>").is_none() && does_nothing("<p>Hello</p>").is_none());
         with("page", &Chat::default(), |ctx| {
             let m = save(ctx, "app.html", "<!doctype html><html><head><meta name=viewport content='width=device-width'></head><body><h1>Tips</h1><button onclick='gone()'>Go</button></body></html>").unwrap();
             assert!(m.problems.iter().any(|p| p.contains("gone")) && m.look.is_some(), "{m:?}");

@@ -28,8 +28,11 @@ the source):
   Letters were left cut in half
   (`looks::Changes` checks this).
 
-`iced_widget` is a copy of iced_widget 0.13.4 from crates.io with one change in
-`src/text_input.rs` (5.149): clicking into the time zone box after typing a
+`iced_widget` is a copy of iced_widget 0.13.4 from crates.io with two changes
+(5.149). `src/keys.rs` is new: buttons, switches, checkboxes, lists and sliders
+can be reached with Tab, show a ring, and answer to Enter, Space and the arrow
+keys (iced only does this for text boxes); each of those files hands its widget
+to it. And in `src/text_input.rs`, clicking into the time zone box after typing a
 letter such as "ã" in it could stop the installer, because the place clicked
 was counted in the words shown and used in the words typed.
 

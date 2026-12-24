@@ -441,7 +441,16 @@ where
     fn from(
         checkbox: Checkbox<'a, Message, Theme, Renderer>,
     ) -> Element<'a, Message, Theme, Renderer> {
-        Element::new(checkbox)
+        // Discovery OS: with the keyboard too (see keys.rs).
+        let enabled = checkbox.on_toggle.is_some();
+
+        crate::keys::Keyed::new(
+            Element::new(checkbox),
+            crate::keys::Kind::Press,
+            enabled,
+            6.0,
+        )
+        .into()
     }
 }
 

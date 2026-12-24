@@ -445,7 +445,16 @@ where
     Renderer: crate::core::Renderer + 'a,
 {
     fn from(button: Button<'a, Message, Theme, Renderer>) -> Self {
-        Self::new(button)
+        // Discovery OS: with the keyboard too (see keys.rs).
+        let enabled = button.on_press.is_some();
+
+        crate::keys::Keyed::new(
+            Self::new(button),
+            crate::keys::Kind::Press,
+            enabled,
+            10.0,
+        )
+        .into()
     }
 }
 
