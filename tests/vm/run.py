@@ -222,10 +222,17 @@ def s_upgrade(r):
     r.files_ok("after going back")
     r.healthy("after going back")
     # And an update from there starts, although "go back" told the boot loader to prefer the old one.
-    r.fetch_upgrade()
-    newer = r.stage()
+    # This time as Ground Control runs it, with weekly updates switched off by the person.
+    r.m.ok("systemctl disable --now discovery-auto-update.timer")
+    r.m.ok(f"mkdir -p /var/tmp/whole && {CURL} {WEB}/upgrade.tar.gz | tar -xz -C /var/tmp/whole", wait=120)
+    code, out = r.m.run("bash /var/tmp/whole/*/upgrade.sh --admin 2>&1", wait=900)
+    print(out[-3000:])
+    r.check(code == 0, "upgrade.sh says it worked")
+    newer = r.state()["staged"]
     r.restart()
     r.check(r.version() == newer, "an update after going back starts")
+    r.check(r.m.run("systemctl is-enabled discovery-auto-update.timer")[1].strip() == "disabled", "weekly updates stay off")
+    r.check(r.m.run("systemctl is-enabled discovery-doctor.timer")[1].strip() == "enabled", "the other services stay on")
     r.healthy("after going back and forward")
 
 
@@ -705,6 +712,7 @@ def main():
         with t.extractfile(member) as src, open(f"{web}/overlay.tar", "wb") as dst:
             shutil.copyfileobj(src, dst)
     subprocess.run(["tar", "-xf", f"{web}/overlay.tar", "-C", web, "--strip-components=2", "usr/bin/discovery"], check=True)
+    shutil.copy(a.upgrade, f"{web}/upgrade.tar.gz")
     if a.installer:
         shutil.copy(a.installer, f"{web}/discovery-installer")
     if a.latest:
