@@ -71,22 +71,55 @@ pub enum Text {
 }
 
 impl Text {
+    /// Where a paragraph's words are.
+    ///
+    /// Discovery OS: its position is its anchor, which for centred words is
+    /// their middle, not their top left corner. With room for the parts of
+    /// letters that reach outside their line.
+    pub fn paragraph_bounds(
+        paragraph: &paragraph::Weak,
+        position: Point,
+    ) -> Rectangle {
+        let size = paragraph.min_bounds;
+
+        Rectangle::new(
+            Point::new(
+                match paragraph.horizontal_alignment {
+                    alignment::Horizontal::Left => position.x,
+                    alignment::Horizontal::Center => {
+                        position.x - size.width / 2.0
+                    }
+                    alignment::Horizontal::Right => position.x - size.width,
+                },
+                match paragraph.vertical_alignment {
+                    alignment::Vertical::Top => position.y,
+                    alignment::Vertical::Center => {
+                        position.y - size.height / 2.0
+                    }
+                    alignment::Vertical::Bottom => position.y - size.height,
+                },
+            ),
+            size,
+        )
+        .expand(3.0)
+    }
+
     /// Returns the visible bounds of the [`Text`].
     pub fn visible_bounds(&self) -> Option<Rectangle> {
         let (bounds, horizontal_alignment, vertical_alignment) = match self {
+            // Discovery OS: moved to where the words are first, cut to what
+            // is shown after that.
             Text::Paragraph {
                 position,
                 paragraph,
                 clip_bounds,
                 transformation,
                 ..
-            } => (
-                Rectangle::new(*position, paragraph.min_bounds)
+            } => {
+                return Self::paragraph_bounds(paragraph, *position)
                     .intersection(clip_bounds)
-                    .map(|bounds| bounds * *transformation),
-                Some(paragraph.horizontal_alignment),
-                Some(paragraph.vertical_alignment),
-            ),
+                    .map(|bounds| bounds * *transformation);
+            }
             Text::Editor {
                 editor,
                 position,

@@ -2686,6 +2686,7 @@ mod looks {
                 let size = [Size::new(1366.0, 700.0), Size::new(910.0, 480.0), Size::new(400.0, 620.0)][dice.roll(3)];
                 let _ = a.update(Msg::Resized(size));
                 let mut last = std::collections::VecDeque::new();
+                let mut drawn = looks::Changes::new("Installer pressed", size);
                 for turn in 0..40 {
                     for m in looks::press(size, a.view(), &mut dice) {
                         last.push_back(format!("{m:?}").chars().take(80).collect::<String>());
@@ -2694,6 +2695,10 @@ mod looks {
                         }
                         looks::doing(&format!("Installer, {want}, seed {seed}: {last:?}"));
                         let _ = a.update(m);
+                    }
+                    if size.width < 500.0 && turn % 2 == 0 {
+                        drawn.show(a.view());
+                        out.extend(drawn.faults.drain(..).map(|f| format!("{f} after {last:?}")));
                     }
                     if turn % 10 == 9 {
                         out.extend(looks::faults(&format!("Installer {want} after {last:?}"), size, a.view()));

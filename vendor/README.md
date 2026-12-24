@@ -4,7 +4,7 @@ Three crates of iced 0.13 are kept here with small fixes. iced 0.14 has the
 first two; check the third before its copy goes.
 
 `iced_graphics` is a copy of iced_graphics 0.13.0 from crates.io with one
-change in `src/damage.rs`: the comparison used to sort redraw regions now uses
+change in `src/damage.rs` (and the one in `src/text.rs` told below): the comparison used to sort redraw regions now uses
 `total_cmp`. Without it, the software renderer (used in virtual machines and
 on computers without working graphics drivers) aborts on current Rust.
 
@@ -21,6 +21,12 @@ the source):
   it), and is counted when working out what to redraw. The whole shadow used
   to be painted again, unclipped, whenever any part of its box changed, so
   cards grew darker with every change inside them.
+- `src/engine.rs`, `src/layer.rs` and `iced_graphics`' `src/text.rs` (5.149):
+  centred words are looked for where they are, not where they are anchored,
+  and a line of text that takes the turn of a drawing's in the list of what to
+  draw is redrawn in its own place. Words end at the edge of their own box.
+  Letters were left cut in half
+  (`looks::Changes` checks this).
 
 `iced_widget` is a copy of iced_widget 0.13.4 from crates.io with one change in
 `src/text_input.rs` (5.149): clicking into the time zone box after typing a

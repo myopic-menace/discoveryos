@@ -5450,6 +5450,7 @@ mod looks {
                 let size = [Size::new(1366.0, 700.0), Size::new(910.0, 480.0), Size::new(400.0, 620.0)][dice.roll(3)];
                 let _ = w.update(Msg::Resized(size));
                 let mut last = std::collections::VecDeque::new();
+                let mut drawn = looks::Changes::new("Ground Control pressed", size);
                 for turn in 0..40 {
                     for m in looks::press(size, w.view(), &mut dice) {
                         last.push_back(format!("{m:?}").chars().take(80).collect::<String>());
@@ -5458,6 +5459,10 @@ mod looks {
                         }
                         looks::doing(&format!("Ground Control, page {n}, seed {seed}: {last:?}"));
                         let _ = w.update(m);
+                    }
+                    if size.width < 500.0 && turn % 2 == 0 {
+                        drawn.show(w.view());
+                        out.extend(drawn.faults.drain(..).map(|f| format!("{f} after {last:?}")));
                     }
                     if turn % 10 == 9 {
                         out.extend(looks::faults(&format!("Ground Control after {last:?}"), size, w.view()));

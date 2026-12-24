@@ -569,6 +569,58 @@ fn chart_xml(c: &Chart) -> String {
     format!("{XML}<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"{R_NS}\"><c:roundedCorners val=\"0\"/><c:chart>{title}<c:plotArea><c:layout/>{plot}{axes}</c:plotArea>{legend}<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart><c:externalData r:id=\"rId1\"><c:autoUpdate val=\"0\"/></c:externalData></c:chartSpace>")
 }
 
+/// How amounts of money, thousands and percentages are shown in a sheet.
+const AMOUNTS: [&str; 5] = ["&quot;$&quot;#,##0.00", "&quot;\u{a3}&quot;#,##0.00", "&quot;\u{20ac}&quot;#,##0.00", "#,##0.##", "0.##%"];
+
+/// "$1,200", "-\u{a3}5.50", "1,200" and "12%" are numbers to add up, not
+/// words: the number, and which of `AMOUNTS` it is shown as.
+fn amount(t: &str) -> Option<(String, usize)> {
+    let (minus, t) = t.strip_prefix('-').map_or(("", t), |r| ("-", r));
+    let sign = ['$', '\u{a3}', '\u{20ac}'].iter().position(|s| t.starts_with(*s));
+    let body = if sign.is_some() { t.chars().skip(1).collect::<String>().trim().to_string() } else { t.to_string() };
+    let (body, percent) = body.strip_suffix('%').map_or((body.clone(), false), |b| (b.trim().to_string(), true));
+    if percent && sign.is_some() {
+        return None;
+    }
+    let whole = body.split('.').next().unwrap_or("");
+    let commas = whole.contains(',');
+    // 1,200,000 and not 1,2 or 12,34.
+    if commas && !(whole.split(',').skip(1).all(|g| g.len() == 3) && (1..=3).contains(&whole.find(',').unwrap_or(0))) {
+        return None;
+    }
+    if !(sign.is_some() || commas || percent) || !body.starts_with(|c: char| c.is_ascii_digit()) || !body.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',') {
+        return None;
+    }
+    let n: f64 = body.replace(',', "").parse().ok().filter(|n: &f64| *n < 1e15)?;
+    // Percentages keep what was typed: 12.5% is 0.125.
+    let n = if percent { format!("{}", (n * 1e6).round() / 1e8) } else { body.replace(',', "") };
+    Some((format!("{minus}{n}"), sign.unwrap_or(if percent { 4 } else { 3 })))
+}
+
+/// What is wrong with a sheet as the model wrote it, for it to put right.
+pub fn sheet_problems(rows: &[Vec<String>]) -> Vec<String> {
+    let rows: Vec<&Vec<String>> = rows.iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).collect();
+    let digits = |r: &[String]| r.iter().any(|c| c.contains(|c: char| c.is_ascii_digit()));
+    if rows.len() > 2 && rows.iter().all(|r| r.len() == 1) && rows.iter().filter(|r| digits(r)).count() > 1 {
+        return vec!["Everything is in one column, as sentences, so nothing can be added up. Write it again with save_file, each row with its parts in cells of their own, separated by commas, and sums as formulas, like:\nItem,Planned,Actual\nRent,1200,1200\nFood,600,540\nTotal,=SUM(B2:B3),=SUM(C2:C3)".into()];
+    }
+    let mut out = Vec::new();
+    let wide = rows.first().map_or(0, |r| r.len());
+    if let Some((n, r)) = rows.iter().enumerate().find(|(_, r)| wide > 1 && r.len() > wide) {
+        out.push(format!("Row {} has {} cells and the first row {wide}: is there a comma inside a number or a sentence? Write numbers without commas (1200), and put quotes around words with a comma.", n + 1, r.len()));
+    }
+    // A total typed by hand is wrong as soon as something above it changes.
+    let number = |c: &String| { let t = c.trim(); t.parse::<f64>().is_ok() || amount(t).is_some() };
+    for (n, r) in rows.iter().enumerate().filter(|(n, r)| *n > 2 && r[0].to_lowercase().contains("total")) {
+        if let Some(c) = (1..r.len()).find(|&c| number(&r[c]) && rows[1..n].iter().filter(|x| x.get(c).is_some_and(number)).count() > 1) {
+            let col = (b'A' + c.min(25) as u8) as char;
+            out.push(format!("The total in row {} is typed as a number, so it goes wrong when anything above it changes. Use a formula there, like =SUM({col}2:{col}{n}).", n + 1));
+            break;
+        }
+    }
+    out
+}
+
 /// A spreadsheet out of rows of cells: numbers as numbers, =SUM(A1:A3) as a
 /// sum that Excel and LibreOffice work out, the rest as words.
 pub fn xlsx(rows: &[Vec<String>]) -> Vec<u8> {
@@ -589,6 +641,10 @@ pub fn xlsx(rows: &[Vec<String>]) -> Vec<u8> {
             let at = format!("{}{}", col(c), r + 1);
             let t = v.trim();
             let bold = if r == 0 { " s=\"1\"" } else { "" };
+            if let Some((n, look)) = amount(t) {
+                x.push_str(&format!("<c r=\"{at}\" s=\"{}\"><v>{n}</v></c>", look + 2 + if r == 0 { AMOUNTS.len() } else { 0 }));
+                continue;
+            }
             // 007 and +1 555 are words, not numbers.
             let digits = t.trim_start_matches('-');
             let is_number = digits.starts_with(|c: char| c.is_ascii_digit()) && t.parse::<f64>().is_ok_and(f64::is_finite) && !(digits.len() > 1 && digits.starts_with('0') && !digits.starts_with("0.")) && digits.len() <= 15;
@@ -614,7 +670,11 @@ pub fn xlsx(rows: &[Vec<String>]) -> Vec<u8> {
             f("xl/workbook.xml", format!("{XML}<workbook xmlns=\"{ns}\" xmlns:r=\"{R_NS}\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets><calcPr calcId=\"0\" fullCalcOnLoad=\"1\"/></workbook>")),
             f("xl/_rels/workbook.xml.rels", format!("{XML}<Relationships xmlns=\"{PKG}/relationships\"><Relationship Id=\"rId1\" Type=\"{R_NS}/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"{R_NS}/styles\" Target=\"styles.xml\"/></Relationships>")),
             f("xl/worksheets/sheet1.xml", format!("{XML}<worksheet xmlns=\"{ns}\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>{}<sheetData>{x}</sheetData></worksheet>", if n > 0 { format!("<cols>{widths}</cols>") } else { String::new() })),
-            f("xl/styles.xml", format!("{XML}<styleSheet xmlns=\"{ns}\"><fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf/></cellStyleXfs><cellXfs count=\"2\"><xf xfId=\"0\"/><xf xfId=\"0\" fontId=\"1\" applyFont=\"1\"/></cellXfs></styleSheet>")),
+            f("xl/styles.xml", format!("{XML}<styleSheet xmlns=\"{ns}\"><numFmts count=\"{}\">{}</numFmts><fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf/></cellStyleXfs><cellXfs count=\"{}\"><xf xfId=\"0\"/><xf xfId=\"0\" fontId=\"1\" applyFont=\"1\"/>{}</cellXfs></styleSheet>",
+                AMOUNTS.len(),
+                AMOUNTS.iter().enumerate().map(|(i, a)| format!("<numFmt numFmtId=\"{}\" formatCode=\"{a}\"/>", 164 + i)).collect::<String>(),
+                2 + AMOUNTS.len() * 2,
+                (0..2).flat_map(|b| (0..AMOUNTS.len()).map(move |i| format!("<xf xfId=\"0\" fontId=\"{b}\" numFmtId=\"{}\" applyNumberFormat=\"1\"/>", 164 + i))).collect::<String>())),
         ],
         false,
     )
@@ -992,5 +1052,18 @@ mod tests {
             assert!(t.contains("\"Milk, 2%\",3.5") && t.contains("Zip,00501") && t.contains("Total,3.5"), "{t}");
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn amounts_are_numbers() {
+        let a = |t: &str| amount(t).map(|(n, k)| (n, AMOUNTS[k].contains('$'), k));
+        assert_eq!(a("$1,200.50"), Some(("1200.50".into(), true, 0)));
+        assert_eq!(a("-$5"), Some(("-5".into(), true, 0)));
+        assert_eq!(a("\u{a3}600"), Some(("600".into(), false, 1)));
+        assert_eq!(a("12,000"), Some(("12000".into(), false, 3)));
+        assert_eq!(a("12.5%"), Some(("0.125".into(), false, 4)));
+        for t in ["1200", "$", "1,2", "12,34", "$12/month", "%", "", "1,200 people", "-"] {
+            assert_eq!(a(t), None, "{t}");
+        }
     }
 }

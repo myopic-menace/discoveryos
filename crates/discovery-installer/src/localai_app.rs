@@ -703,6 +703,10 @@ pub struct App {
     // 5.91
     hover_chat: Option<String>,
     chat_menu: Option<(String, MenuPart)>,
+    /// Has a graphics chip that can make pictures.
+    can_draw: bool,
+    /// A project just made with New project and not saved yet.
+    unnamed: Option<String>,
     renaming: Option<(String, String)>,
     popup: Popup,
     tool_page: Option<&'static str>,
@@ -829,6 +833,8 @@ impl App {
             chat_offset: 0.0,
             hover_chat: None,
             chat_menu: None,
+            can_draw: addons::pictures_fit(),
+            unnamed: None,
             renaming: None,
             popup: Popup::None,
             tool_page: None,
@@ -1629,10 +1635,13 @@ impl App {
                 }
             }
             Msg::NewProject => {
-                if let Ok(p) = ai::new_project(&self.home, "New project") {
+                if let Ok(p) = ai::new_project(&self.home, NEW_PROJECT) {
                     self.refresh_lists();
                     self.start_chat(&p.id);
-                    return self.update(Msg::Sheet(Sheet::Project(p.id)));
+                    let t = self.update(Msg::Sheet(Sheet::Project(p.id.clone())));
+                    self.unnamed = Some(p.id);
+                    // Its name is there to be typed over.
+                    return Task::batch([t, text_input::focus(text_input::Id::new("proj-name")), text_input::select_all(text_input::Id::new("proj-name"))]);
                 }
             }
             Msg::ProjectExported(r) => match r {
@@ -2041,6 +2050,15 @@ impl App {
                     }
                 }
                 self.cancel_search();
+                if let Some(id) = self.unnamed.take().filter(|_| !self.copying_project) {
+                    // Made and left again without a word in it: never mind.
+                    let same = self.proj_name.trim() == NEW_PROJECT && self.proj_text.text().trim().is_empty();
+                    if same && ai::project_files(&self.home, &id).is_empty() {
+                        ai::delete_project(&self.home, &id);
+                        self.refresh_lists();
+                        self.start_chat("");
+                    }
+                }
                 if s == Sheet::None {
                     self.notice = None;
                     if self.sheet == Sheet::None && self.voice.is_some() {
@@ -2093,6 +2111,7 @@ impl App {
             Msg::PrefKeep(d) => {
                 let mut next = self.prefs.clone();
                 next.keep_days = d;
+                next.keep_chosen = true;
                 if !self.commit_prefs(next) { return Task::none(); }
             }
             Msg::PrefOffline(on) => {
@@ -2224,6 +2243,7 @@ impl App {
                         self.refresh_lists();
                     }
                 }
+                self.unnamed = None;
                 self.sheet = Sheet::None;
             }
             Msg::ProjAddFile => {
@@ -2834,6 +2854,8 @@ impl App {
                     }
                     self.today_new.clear();
                     self.today = td::load(&self.home);
+                    // The list's rows move the box along; the next thing can be typed right away.
+                    return text_input::focus(text_input::Id::new("today-new"));
                 }
             }
             Msg::TodayDone(id, done) => {
@@ -3690,7 +3712,7 @@ impl App {
             list = list.push(self.chat_row(ch));
         }
         if self.chats.is_empty() {
-            list = list.push(text("Your chats will be here.").size(13.5).color(MUTED));
+            list = list.push(container(text("Your chats will be here.").size(13.5).color(MUTED)).padding([4, 10]));
         }
         // The projects take the room they need, up to about two fifths of the
         // bar: with none or a few, the rest belongs to the chats.
@@ -3843,7 +3865,7 @@ impl App {
             return (false, Some("Share your Obsidian vault in Settings \u{203a} Tools \u{203a} Obsidian notes"));
         }
         if k == "pictures" && !addons::ready(&self.home, "pictures") {
-            return (false, Some("Get a picture model in Settings \u{203a} Pictures"));
+            return (false, Some(if self.can_draw { "Get a picture model in Settings \u{203a} Pictures" } else { NO_PICTURES }));
         }
         (!self.chat.tools_off.iter().any(|x| x == k || (k == "search" && x == "web")), None)
     }
@@ -4029,7 +4051,7 @@ impl App {
                     c = c.push(b).push(Space::with_height(10));
                 }
             }
-            c = c.push(text(if self.chat.temporary { "A private chat" } else { "What can I help with?" }).font(style::DISPLAY).size(30));
+            c = c.push(text(if self.chat.temporary { "A private chat" } else { "What can I help with?" }).font(style::DISPLAY).size(30).center().width(Length::Fill));
             let words = if self.chat.temporary {
                 "Nothing here is saved or remembered, and it's gone when you leave it.".to_string()
             } else if self.auto() {
@@ -4463,7 +4485,9 @@ impl App {
             .height(Length::Shrink)
             .key_binding(composer_keys)
             .style(|_: &Theme, _| text_editor::Style { background: Background::Color(Color::TRANSPARENT), border: Border::default(), icon: TEXT2, placeholder: style::FAINT_TEXT, value: TEXT, selection: alpha(soft(), 0.35) });
-        c = c.push(container(crate::fx::keyboard(editor, (self.sheet == Sheet::None).then_some(self.want_box))).max_height(200));
+        // A sheet or a menu has the keyboard while it is open; it comes back here after.
+        let typing = self.sheet == Sheet::None && self.popup == Popup::None && self.chat_menu.is_none() && self.renaming.is_none();
+        c = c.push(container(crate::fx::keyboard(editor, typing.then_some(self.want_box))).max_height(200));
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
         r = r.push(icon_btn(Icon::Attach, Msg::Attach, false));
         r = r.push(icon_btn(Icon::Camera, Msg::Snap, false));
@@ -4795,7 +4819,9 @@ impl App {
         let mut c = column![heading("Search chats"), text_input("Type a word", &self.search).id(text_input::Id::new("search")).on_input(Msg::SearchText).padding(12).size(16).style(style::input)].spacing(12);
         let mut l = Column::new().spacing(2);
         for (info, snip) in self.found.iter().take(60) {
-            l = l.push(button(column![text(info.title.clone()).size(14.5), text(snip.clone()).size(13).color(MUTED)].spacing(2)).width(Length::Fill).padding([8, 10]).style(side_style(false)).on_press(Msg::OpenChat(info.id.clone())));
+            // Found by its title alone: nothing more to show.
+            let words = (!snip.is_empty()).then(|| text(snip.clone()).size(13).color(MUTED));
+            l = l.push(button(column![text(info.title.clone()).size(14.5)].push_maybe(words).spacing(2)).width(Length::Fill).padding([8, 10]).style(side_style(false)).on_press(Msg::OpenChat(info.id.clone())));
         }
         if self.search_cancel.is_some() {
             l = l.push(text("Searching…").size(14).color(MUTED));
@@ -5156,6 +5182,7 @@ impl App {
             "files" => self.folders.folders.iter().map(|f| if self.folders.can_edit(f) { format!("{f} (edit)") } else { f.clone() }).collect::<Vec<_>>().join(", "),
             "code" => format!("{} s limit \u{00b7} {}", if p.code_seconds == 0 { 20 } else { p.code_seconds }, if p.code_net { "may use the internet" } else { "no internet" }),
             "pictures" if addons::ready(&self.home, "pictures") => addons::picture_model(&self.home).name,
+            "pictures" if !self.can_draw => NO_PICTURES.into(),
             "pictures" => "Get a picture model first".into(),
             "weather" => match &p.place {
                 Some(pl) => format!("{} \u{00b7} {}", pl.name, if pl.fahrenheit { "\u{00b0}F" } else { "\u{00b0}C" }),
@@ -5169,6 +5196,19 @@ impl App {
             "time" => {
                 let n = self.timers.len();
                 if n == 0 { "Nothing running".into() } else { format!("{n} running") }
+            }
+            "today" if self.account.set_up() => {
+                let n = self.today.items.iter().filter(|i| !i.done).count();
+                match n { 0 => "Nothing on your Today list".into(), n => format!("{n} on your Today list") }
+            }
+            "today" => "No mail or calendar connected yet".into(),
+            "skills" => {
+                let n = discovery_core::localai_skills::all(&self.home).iter().filter(|s| !p.skills_off.contains(&s.name)).count();
+                format!("{n} skill{} it can use", if n == 1 { "" } else { "s" })
+            }
+            "notes" => {
+                let v = discovery_core::localai_obsidian::shared(&self.home);
+                if v.is_empty() { "No Obsidian vault shared yet".into() } else { v.iter().map(|v| v.name.clone()).collect::<Vec<_>>().join(", ") }
             }
             _ => {
                 let n = extras::jobs(&self.home).iter().filter(|j| !j.done).count();
@@ -5388,6 +5428,11 @@ impl App {
             "skills" => {
                 let n = discovery_core::localai_skills::all(&self.home).len();
                 c = c.push(card(vec![srow(&format!("{n} skill{}", if n == 1 { "" } else { "s" }), "Make, change and switch off skills", Some(small_btn("Open Skills", Msg::SettingsTab(Tab::Skills)).into()))]));
+            }
+            "today" => {
+                let now = if self.account.set_up() { "Connected" } else { "Nothing connected yet" };
+                c = c.push(card(vec![srow("Your mail and calendars", now, Some(small_btn("Open Check-ins", Msg::SettingsTab(Tab::Checkins)).into()))]));
+                c = c.push(sub("Ask things like \u{201c}what's on this week?\u{201d} or \u{201c}did the plumber write back?\u{201d}. Mail is only read, and a reply goes out only when you press Send."));
             }
             "pictures" => {
                 let now = if addons::ready(&self.home, "pictures") { addons::picture_model(&self.home).name } else { "None yet".into() };
@@ -5953,6 +5998,10 @@ fn speaker_msg(n: Option<String>) -> Msg {
     }
 }
 
+/// What a project is called until it is given a name.
+const NEW_PROJECT: &str = "New project";
+const NO_PICTURES: &str = "Needs a graphics chip and 16 GB of memory";
+
 /// Finds which one-line box has the keyboard, so a Shift + Insert paste lands there.
 struct FocusedField(Option<iced::advanced::widget::Id>);
 
@@ -6434,6 +6483,35 @@ mod tests {
         let _ = a.update(Msg::OpenChat(id));
         assert_eq!(a.draft.text().trim(), "unfinished");
         assert!(a.drafts.is_empty());
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    /// New project, then Esc: nothing is left behind. With a word in it, it stays.
+    #[test]
+    fn a_new_project_left_empty_goes_again() {
+        let mut a = app("empty-project");
+        let _ = a.update(Msg::NewProject);
+        assert_eq!(ai::list_projects(&a.home).len(), 1);
+        let _ = a.update(Msg::Escape);
+        assert!(a.sheet == Sheet::None && ai::list_projects(&a.home).is_empty() && a.projects.is_empty() && a.in_project.is_none());
+        let _ = a.update(Msg::NewProject);
+        let _ = a.update(Msg::ProjName("Garden".into()));
+        let _ = a.update(Msg::ProjSave);
+        assert_eq!(a.projects.iter().map(|p| p.name.clone()).collect::<Vec<_>>(), ["Garden"]);
+        let _ = a.update(Msg::NewProject);
+        let _ = a.update(Msg::ProjSave);
+        assert_eq!(a.projects.len(), 2, "saved as it is, on purpose");
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    /// Every tool in Settings says something of its own.
+    #[test]
+    fn each_tool_says_what_it_has() {
+        let a = app("tool-words");
+        let night = a.tool_summary("later");
+        for (k, _, _) in discovery_core::localai_tools::SWITCHES.iter().filter(|x| x.0 != "later") {
+            assert_ne!(a.tool_summary(k), night, "{k}");
+        }
         let _ = std::fs::remove_dir_all(&a.home);
     }
 
@@ -7041,6 +7119,35 @@ mod looks {
         looks::none(out);
     }
 
+    /// An answer as it is written, on a computer without a graphics driver.
+    #[test]
+    fn an_answer_being_written_looks_right() {
+        let size = Size::new(910.0, 480.0);
+        let mut a = used("look-writing");
+        let _ = a.update(Msg::Resized(size));
+        a.window_height = size.height;
+        a.chat.msgs.push(Turn { user: true, text: "How long is a year on Mars?".into(), ..Default::default() });
+        a.chat.msgs.push(Turn { by: "A Model 7B".into(), ..Default::default() });
+        a.reparse();
+        a.busy = Some(Arc::new(AtomicBool::new(false)));
+        let mut c = looks::Changes::new("Local AI writing", size);
+        c.show(a.view());
+        let tool = |w: &str| Event::Tool(ai::ToolNote { name: "run_python".into(), words: w.into() });
+        let mut steps = vec![Event::Thinking("Look it up, ".into()), Event::Thinking("then count.".into()), tool("Searched your files for \u{201c}What are the main dog breeds?\u{201d}"), Event::Status("Running code".into()), tool("Ran a little Python")];
+        steps.extend(ANSWER.split_inclusive(' ').take(60).map(|w| Event::Text(w.into())));
+        steps.push(Event::Done(None));
+        for e in steps {
+            let _ = a.update(Msg::Engine(e));
+            c.show(a.view());
+        }
+        for m in [Msg::Sheet(Sheet::Today), Msg::TodayNew("Call".into()), Msg::TodayNew("Call the dentist".into()), Msg::TodayAdd, Msg::Sheet(Sheet::Settings), Msg::SettingsTab(Tab::Tools), Msg::Sheet(Sheet::None)] {
+            let _ = a.update(m);
+            c.show(a.view());
+        }
+        let _ = std::fs::remove_dir_all(&a.home);
+        looks::none(c.faults);
+    }
+
     /// Thousands of random presses in every part: nothing may crash, words must
     /// keep fitting, and Esc always leads back to the chat (`looks::press`).
     #[test]
@@ -7063,6 +7170,7 @@ mod looks {
                     let _ = a.update(m.clone());
                 }
                 let mut last = std::collections::VecDeque::new();
+                let mut drawn = looks::Changes::new("Local AI pressed", size);
                 for turn in 0..40 {
                     for m in looks::press(size, a.view(), &mut dice) {
                         last.push_back(format!("{m:?}").chars().take(80).collect::<String>());
@@ -7071,6 +7179,10 @@ mod looks {
                         }
                         looks::doing(&format!("Local AI, start {n}, seed {seed}: {last:?}"));
                         let _ = a.update(m);
+                    }
+                    if size.width < 500.0 && turn % 2 == 0 {
+                        drawn.show(a.view());
+                        out.extend(drawn.faults.drain(..).map(|f| format!("{f} after {last:?}")));
                     }
                     if turn % 10 == 9 {
                         out.extend(looks::faults(&format!("Local AI after {last:?}"), size, a.view()));

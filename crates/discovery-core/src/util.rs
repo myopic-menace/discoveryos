@@ -364,9 +364,25 @@ pub fn now_unix_ms() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
 }
 
+/// "Thursday 24 December" the way it is said in the United States:
+/// "Thursday, December 24".
+fn month_first(format: &str) -> String {
+    let mut f = format.to_string();
+    for m in ["%B", "%b"] {
+        f = f.replace(&format!("%-d {m} %Y"), &format!("{m} %-d, %Y")).replace(&format!("%-d {m}"), &format!("{m} %-d"));
+        for d in ["%A", "%a"] {
+            f = f.replace(&format!("{d} {m}"), &format!("{d}, {m}"));
+        }
+    }
+    f
+}
+
 /// strftime wrapper. `local` picks the computer's time zone, otherwise UTC.
 pub fn fmt_time(unix: i64, format: &str, local: bool) -> String {
-    let Ok(cfmt) = CString::new(format) else { return String::new() };
+    static US: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let us = *US.get_or_init(|| ["LC_ALL", "LC_TIME", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty()).is_some_and(|v| v.contains("_US")));
+    let format = &if us { month_first(format) } else { format.to_string() };
+    let Ok(cfmt) = CString::new(format.as_str()) else { return String::new() };
     let t: libc::time_t = unix as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let mut buf = [0u8; 128];
@@ -1322,5 +1338,14 @@ pub(crate) mod tests {
         assert_eq!(human_size(999_800_000), "1 GB");
         assert_eq!(human_size(31_914_983_424), "32 GB");
         assert_eq!(human_size(2_000_398_934_016), "2 TB");
+    }
+
+    #[test]
+    fn dates_are_said_the_american_way_in_america() {
+        assert_eq!(month_first("%A %-d %B"), "%A, %B %-d");
+        assert_eq!(month_first("%A, %-d %B"), "%A, %B %-d");
+        assert_eq!(month_first("%a %-d %b, %H:%M"), "%a, %b %-d, %H:%M");
+        assert_eq!(month_first("%-d %b %Y, %H:%M"), "%b %-d, %Y, %H:%M");
+        assert_eq!(month_first("%Y-%m-%d"), "%Y-%m-%d");
     }
 }

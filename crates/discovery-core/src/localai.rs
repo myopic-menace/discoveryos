@@ -355,6 +355,22 @@ pub fn tidy_old(home: &Path, keep_days: u32) {
     }
 }
 
+/// The words of this text around the first one asked for, whole words only.
+fn words_around(text: &str, words: &[String]) -> Option<String> {
+    let all: Vec<&str> = text.split_whitespace().collect();
+    let hit = all.iter().position(|w| { let w = w.to_lowercase(); words.iter().any(|x| w.contains(x.as_str())) })?;
+    let (mut from, mut to) = (hit, hit + 1);
+    let size = |a: usize, b: usize| all[a..b].iter().map(|w| w.chars().count() + 1).sum::<usize>();
+    while from > 0 && size(from - 1, hit) <= 40 {
+        from -= 1;
+    }
+    while to < all.len() && size(from, to + 1) <= 110 {
+        to += 1;
+    }
+    let s: String = all[from..to].join(" ").chars().take(200).collect();
+    Some(format!("{}{s}{}", if from > 0 { "\u{2026}" } else { "" }, if to < all.len() { "\u{2026}" } else { "" }))
+}
+
 /// Chats whose title or words hold every word asked for, with a bit of
 /// text around the first match.
 pub fn search(home: &Path, query: &str) -> Vec<(ChatInfo, String)> {
@@ -371,16 +387,7 @@ pub fn search_list(home: &Path, query: &str, chats: Vec<ChatInfo>, limit: usize,
         let all = format!("{}\n{}", c.title, c.msgs.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n"));
         let low = all.to_lowercase();
         if words.is_empty() || words.iter().all(|w| low.contains(w.as_str())) {
-            let snip = words
-                .first()
-                .and_then(|w| low.find(w.as_str()))
-                .map(|i| {
-                    // `low` and `all` can differ in length for a few letters; stay on safe ground.
-                    let start = all.char_indices().map(|(b, _)| b).filter(|&b| b <= i.saturating_sub(40)).last().unwrap_or(0);
-                    let s: String = all[start.min(all.len())..].chars().take(110).collect();
-                    s.split_whitespace().collect::<Vec<_>>().join(" ")
-                })
-                .unwrap_or_default();
+            let snip = c.msgs.iter().find_map(|m| words_around(&m.text, &words)).unwrap_or_default();
             out.push((info, snip));
         }
     }
@@ -598,8 +605,12 @@ pub struct Prefs {
     #[serde(default)]
     pub read_aloud: bool,
     /// Chats outside projects are deleted after this many days (0 = never).
-    #[serde(default = "year")]
+    #[serde(default)]
     pub keep_days: u32,
+    /// Whether the person set that. Up to 5.148 a year was the start, chosen
+    /// by nobody and said nowhere.
+    #[serde(default)]
+    pub keep_chosen: bool,
     /// Nothing in the app touches the internet (Claude models hide too).
     #[serde(default)]
     pub offline: bool,
@@ -718,13 +729,9 @@ impl Prefs {
 fn normal_speed() -> f32 {
     1.0
 }
-fn year() -> u32 {
-    365
-}
-
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), computer: false, terminal: false, check_every_step: false, computer_model: String::new(), computer_deaf: false }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 0, keep_chosen: false, offline: false, extra_tools: Vec::new(), shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), computer: false, terminal: false, check_every_step: false, computer_model: String::new(), computer_deaf: false }
     }
 }
 
@@ -739,7 +746,11 @@ fn prefs_readable(home: &Path) -> bool {
 }
 
 pub fn load_prefs(home: &Path) -> Prefs {
-    load_json(&data_dir(home).join("prefs.json")).unwrap_or_default()
+    let mut p: Prefs = load_json(&data_dir(home).join("prefs.json")).unwrap_or_default();
+    if p.keep_days == 365 && !p.keep_chosen {
+        p.keep_days = 0;
+    }
+    p
 }
 
 pub fn save_prefs(home: &Path, p: &Prefs) -> Result<()> {
@@ -1772,6 +1783,32 @@ pub fn system_prompt(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, pro
     system_prompt_cached(home, chat, model, prefs, project, &ExtractionCache::default(), &AtomicBool::new(false))
 }
 
+/// Which country's money and measures to use, from the computer's own
+/// settings ("en_US.UTF-8"): budgets came out in pounds.
+fn where_words(locale: &str) -> Option<String> {
+    let country = locale.split(['.', '@']).next()?.split_once('_')?.1;
+    let (name, money, measures) = match country {
+        "US" => ("the United States", "US dollars ($)", "miles, pounds, cups and Fahrenheit"),
+        "CA" => ("Canada", "Canadian dollars ($)", "metric measures"),
+        "GB" => ("the United Kingdom", "pounds (\u{a3})", "miles, kilograms and Celsius"),
+        "IE" => ("Ireland", "euros (\u{20ac})", "metric measures"),
+        "AU" => ("Australia", "Australian dollars ($)", "metric measures"),
+        "NZ" => ("New Zealand", "New Zealand dollars ($)", "metric measures"),
+        "DE" | "AT" | "FR" | "ES" | "IT" | "NL" | "BE" | "PT" | "FI" | "GR" | "SK" | "SI" | "EE" | "LV" | "LT" | "LU" | "MT" | "CY" | "HR" => ("the euro area", "euros (\u{20ac})", "metric measures"),
+        "CH" => ("Switzerland", "Swiss francs (CHF)", "metric measures"),
+        "SE" => ("Sweden", "Swedish kronor (kr)", "metric measures"),
+        "NO" => ("Norway", "Norwegian kroner (kr)", "metric measures"),
+        "DK" => ("Denmark", "Danish kroner (kr)", "metric measures"),
+        "PL" => ("Poland", "z\u{142}oty (z\u{142})", "metric measures"),
+        "BR" => ("Brazil", "reais (R$)", "metric measures"),
+        "MX" => ("Mexico", "Mexican pesos ($)", "metric measures"),
+        "JP" => ("Japan", "yen (\u{a5})", "metric measures"),
+        "IN" => ("India", "rupees (\u{20b9})", "metric measures"),
+        _ => return None,
+    };
+    Some(format!("The computer is set up for {name}: unless the person says otherwise, use {money} and {measures}."))
+}
+
 fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, project: Option<&Project>, cache: &ExtractionCache, stop: &AtomicBool) -> String {
     // The day, not the time: a model keeps what it has read and carries on
     // from there, but only up to the first letter that changed. With the
@@ -1799,6 +1836,9 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         if let Some(h) = crate::localai_extras::taste_hint(&crate::localai_extras::ratings(home)) {
             s.push_str(&format!("\n{h}"));
         }
+    }
+    if let Some(w) = where_words(&["LC_ALL", "LC_MONETARY", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_default()) {
+        s.push_str(&format!("\n{w}"));
     }
     if !prefs.about.trim().is_empty() {
         s.push_str(&format!("\n\nAbout the person and how they like answers:\n{}", prefs.about.trim()));
@@ -2032,12 +2072,18 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
     let mut wanted = wanted_tools(&req.chat);
     let library_ready = req.model.tools && library_ready();
     // What came out, so an answer with nothing in it never ends as a blank.
-    let (mut said, mut cut) = (false, false);
+    let (mut said, mut cut, mut again) = (false, false, false);
     let mut watch = |e: Event| {
         match &e {
             Event::Text(t) if !t.trim().is_empty() => said = true,
             Event::File(_) | Event::FileInstead(..) | Event::TakeBack(_) => said = true,
-            Event::CutShort => cut = true,
+            Event::CutShort => {
+                cut = true;
+                // Asked again below, so there is nothing to continue.
+                if !said && !req.carry_on && req.chat.effort > 0 && req.model.think {
+                    return;
+                }
+            }
             _ => {}
         }
         emit(e)
@@ -2045,6 +2091,11 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
     let result = if stop.load(Ordering::Relaxed) { Ok(()) } else if req.model.id.starts_with(crate::localai_online::PREFIX) { run_openai(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) } else if req.model.online { run_claude(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) } else { run_ollama(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) };
     let result = result.and_then(|()| match (said || req.carry_on || stop.load(Ordering::Relaxed), cut) {
         (true, _) => Ok(()),
+        // Out of room before the first word: once more, straight to the answer.
+        (false, true) if req.chat.effort > 0 && req.model.think => {
+            again = true;
+            Ok(())
+        }
         (false, true) => Err("It used all its room thinking and didn't get to the answer. Press Continue to let it finish, or ask again with less effort.".into()),
         (false, false) => Err("It finished without writing an answer. Press Try again, or ask in other words.".into()),
     });
@@ -2054,6 +2105,12 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
     }
     drop(ctx);
     drop(cache);
+    if again {
+        emit(Event::Status("That took all its room for thinking, so it answers straight away now\u{2026}".into()));
+        let mut chat = req.chat.clone();
+        chat.effort = 0;
+        return run(&Request { home: req.home.clone(), chat, model: req.model.clone(), carry_on: false }, stop, emit);
+    }
     match result {
         Ok(()) => emit(Event::Done(None)),
         Err(e) if stop.load(Ordering::Relaxed) => {
@@ -2723,9 +2780,10 @@ pub fn repeating(text: &str) -> bool {
 /// page.html", "I've re-generated and saved", "you can find the file")
 pub fn claims_saved(text: &str) -> bool {
     let t = text.to_lowercase().replace('\u{2019}', "'");
-    const SAID: [&str; 16] = [
+    const SAID: [&str; 27] = [
         "i've saved", "i have saved", "i saved", "and saved", "saved it as", "saved the file", "saved as ", "saved the updated",
         "i've created the file", "i've created a file", "i have created the file", "i've made the file", "i've updated the file", "i have updated the file", "you can find the file", "i've written the file",
+        "file is saved", "is now saved", "been saved", "is saved at", "is saved as", "is saved in your", "saved to your", "file is updated", "is now updated", "file has been updated", "has been updated and",
     ];
     SAID.iter().any(|s| t.contains(s)) && !t.contains("couldn't save") && !t.contains("can't save") && !t.contains("cannot save")
 }
@@ -4396,6 +4454,10 @@ mod tests {
         assert!(claims_saved("You can find the file, page.html, ready to open."));
         assert!(!claims_saved("Here is the code. Want me to save it as a file?"));
         assert!(!claims_saved("I couldn't save the file, sorry."));
+        assert!(where_words("en_US.UTF-8").unwrap().contains("US dollars"));
+        assert_eq!(where_words("C.UTF-8"), None);
+        assert!(claims_saved("Dear Sam,\nI move out on 1 May.\n\nThe file is saved at **move-out-notice.docx**."));
+        assert!(!claims_saved("Press Ctrl+S once you're done, then close it."));
     }
 
     /// Needs the stand-in Ollama on 127.0.0.1:11434 that claims a save once.

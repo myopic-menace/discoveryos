@@ -13,7 +13,7 @@ use iced::advanced::{mouse, renderer};
 use iced::{Color, Element, Pixels, Point, Rectangle, Size, Vector};
 use iced_tiny_skia::core::text::Paragraph as _;
 use iced_tiny_skia::graphics::text::{Paragraph, Text};
-use iced_tiny_skia::graphics::Viewport;
+use iced_tiny_skia::graphics::{damage, Viewport};
 use std::sync::Once;
 
 /// Window sizes, as the app sees them (the screen's size over its scale):
@@ -233,6 +233,84 @@ fn faults_with<M: 'static>(r: &mut iced::Renderer, name: &str, size: Size, view:
     report(out)
 }
 
+/// Computers without a graphics driver draw only what changed. This shows the
+/// screens of a window one after another that way, and says where that ends up
+/// looking different from the screen drawn whole: letters cut in half, things
+/// left behind.
+pub struct Changes {
+    name: String,
+    size: Size,
+    renderer: iced::Renderer,
+    cache: Option<iced_runtime::user_interface::Cache>,
+    kept: tiny_skia::Pixmap,
+    before: Option<Vec<iced_tiny_skia::Layer>>,
+    shown: usize,
+    pub faults: Vec<String>,
+}
+impl Changes {
+    pub fn new(name: &str, size: Size) -> Self {
+        fonts();
+        Changes {
+            name: name.into(),
+            size,
+            renderer: iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(crate::style::BODY, Pixels(16.0))),
+            cache: Some(Default::default()),
+            kept: tiny_skia::Pixmap::new(size.width as u32, size.height as u32).unwrap(),
+            before: None,
+            shown: 0,
+            faults: Vec::new(),
+        }
+    }
+
+    pub fn show<M: 'static>(&mut self, screen: Element<'_, M>) {
+        use iced::advanced::Renderer as _;
+        use iced_runtime::user_interface::UserInterface;
+        let (w, h) = (self.kept.width(), self.kept.height());
+        let (window, view) = (Rectangle::with_size(self.size), Viewport::with_physical_size(Size::new(w, h), 1.0));
+        let mut mask = tiny_skia::Mask::new(w, h).unwrap();
+        let none: [&str; 0] = [];
+        self.renderer.clear();
+        let mut ui = UserInterface::build(screen, self.size, self.cache.take().unwrap_or_default(), &mut self.renderer);
+        ui.draw(&mut self.renderer, &crate::style::theme(), &renderer::Style { text_color: crate::style::TEXT }, mouse::Cursor::Unavailable);
+        self.cache = Some(ui.into_cache());
+        let iced::Renderer::Secondary(r) = &mut self.renderer else { unreachable!() };
+        let now = r.layers().to_vec();
+        let damage = match &self.before {
+            Some(b) => damage::group(damage::diff(b, &now, |l| vec![l.bounds], iced_tiny_skia::Layer::damage), window),
+            None => vec![window],
+        };
+        r.draw(&mut self.kept.as_mut(), &mut mask, &view, &damage, crate::style::VOID, &none);
+        let mut whole = tiny_skia::Pixmap::new(w, h).unwrap();
+        r.draw(&mut whole.as_mut(), &mut mask, &view, &[window], crate::style::VOID, &none);
+        self.before = Some(now);
+        let (mut spots, mut at) = (0, (u32::MAX, u32::MAX, 0, 0));
+        for (i, (a, b)) in self.kept.pixels().iter().zip(whole.pixels()).enumerate() {
+            let far = |a: u8, b: u8| a.abs_diff(b) > 24;
+            if far(a.red(), b.red()) || far(a.green(), b.green()) || far(a.blue(), b.blue()) {
+                let (x, y) = (i as u32 % w, i as u32 / w);
+                spots += 1;
+                at = (at.0.min(x), at.1.min(y), at.2.max(x), at.3.max(y));
+            }
+        }
+        // (One row of dots at the edge of something cut off is only rounding.)
+        if spots > 6 && at.3 > at.1 && at.2 > at.0 {
+            let (name, n) = (&self.name, self.shown);
+            self.faults.push(format!("{name}, screen {n}: {spots} spots are not as they should be, from {},{} to {},{}", at.0, at.1, at.2, at.3));
+            if let Ok(dir) = std::env::var("LOOKS_DIR") {
+                let _ = std::fs::create_dir_all(&dir);
+                for (what, px) in [("kept", &self.kept), ("whole", &whole)] {
+                    let mut px = px.clone();
+                    px.data_mut().chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+                    let _ = px.save_png(format!("{dir}/{what}-{}-{n}.png", name.replace(['/', ' '], "_")));
+                }
+            }
+            // On from here as it should be, so one fault is told once.
+            self.kept = whole;
+        }
+        self.shown += 1;
+    }
+}
+
 /// Fails with the whole list, so one run shows everything there is to fix.
 pub fn none(faults: Vec<String>) {
     assert!(faults.is_empty(), "{} things look wrong:\n{}", faults.len(), faults.join("\n"));
@@ -355,4 +433,28 @@ fn what_looks_wrong_is_noticed() {
     assert!(say(row![Space::with_width(280), fine("Nowhere to go").wrapping(iced::widget::text::Wrapping::None)].into()).contains("Nowhere"));
     assert!(say(container(fine("Tiny").size(8)).padding(10).into()).contains("too small"));
     assert!(say(container(fine("Faint").color(crate::style::VOID)).padding(10).into()).contains("hard to read"));
+}
+
+#[test]
+fn drawing_only_what_changed_looks_the_same() {
+    use iced::widget::{button, column, container, text, text_input};
+    use iced::Length;
+    let screen = |typed: &'static str, dot: f32, step: &'static str| -> Element<'static, ()> {
+        let spot = container(text("")).width(9).height(9).style(crate::style::card);
+        column![
+            text_input("Name", typed).size(18).padding(12).on_input(|_| ()),
+            button(text("In the middle of it").width(Length::Fill).center()).width(300).padding(12).on_press(()),
+            text(step).size(13),
+            container(spot).padding(iced::Padding { left: dot, top: 4.0, ..iced::Padding::ZERO }),
+        ]
+        .spacing(2)
+        .padding(20)
+        .into()
+    };
+    let screens = [("treehill", 0.0, "Running"), ("treehill8", 40.0, "Ran a little Python"), ("treehill8-computer", 200.0, "Ran a little Python"), ("tree", 20.0, "Done")];
+    let mut c = Changes::new("a made-up window", Size::new(420.0, 260.0));
+    for (typed, dot, step) in screens {
+        c.show(screen(typed, dot, step));
+    }
+    none(c.faults);
 }

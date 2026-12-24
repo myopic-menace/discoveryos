@@ -42,11 +42,14 @@ pub enum Kind {
     Infographic,
     Slides,
     Document,
+    Sheet,
     Android,
 }
 
 const PAGE: &str = "Call save_file with a name ending in .html and the whole page as its content, one self-contained file: all CSS and JavaScript inside, nothing from the internet (no CDN, web fonts or linked pictures; draw with inline SVG or CSS). Finish every feature: no placeholders, no buttons that do nothing. It must fit a 390-pixel phone and a wide screen, keep what the person enters in localStorage, work with the keyboard and be easy to read. Pick a look that suits the subject: two or three colors, one clear focus, generous space, system fonts. Avoid purple gradients, emoji as icons and rows of identical cards.";
 const DOCUMENT: &str = "Call save_file with a name ending in .docx (or .pdf) and the whole text as its content, in Markdown: one `# Title`, `## Sections`, lists, `| tables |`, `> quotes`, `![what it shows](picture.png)` for a picture made in this chat, and \\pagebreak on its own line for a new page. Write the whole text, ready to use: no [placeholders] unless a fact is really missing, and then name them in your answer.";
+
+const SHEET: &str = "Call save_file with a name ending in .xlsx and comma-separated rows as its content. The first row names the columns; every row after it has one thing in each cell. Numbers stand alone in their cells, without units and without commas inside (1200, or $1200 for money), and every sum is a formula, so it stays right when a number changes: Total,=SUM(B2:B9). Give it the columns a person would really use (for a budget: Category,Planned,Actual,Difference, with =B2-C2 in Difference) and realistic starting numbers they can change.";
 
 /// What the person's message asks to have made, if anything.
 pub fn asked_for(text: &str) -> Option<Kind> {
@@ -58,6 +61,8 @@ pub fn asked_for(text: &str) -> Option<Kind> {
         Some(Kind::Infographic)
     } else if has(&["slide", "powerpoint", "pptx", " deck", "presentation"]) && !has(&["html presentation", "presentation as html", ".html"]) {
         Some(Kind::Slides)
+    } else if has(&["spreadsheet", "spread sheet", "excel", "xlsx", " csv", " budget"]) && !has(&[" page", " app ", "html", "document", " letter"]) && has(&["make", "create", "build", "write", "give me", "put ", "need", "want", "set up", "as a", "as an", "into a"]) {
+        Some(Kind::Sheet)
     } else if has(&["html", "web page", "webpage", "website", "web site", "landing page", "web app", " an app", " app that", " app for", "small app", "little app", "calculator", " tracker", " a game", "dashboard"]) {
         Some(Kind::Page)
     } else if has(&["word document", "word doc", "docx", " a document", "a letter", "cover letter", "resume", " a report", "handbook", "a memo", "as a pdf", "a pdf", " flyer", "checklist i can print"]) {
@@ -74,6 +79,7 @@ fn kind_of(file: &str) -> Option<Kind> {
         "pptx" => Kind::Slides,
         "apk" => Kind::Android,
         "docx" | "odt" | "pdf" => Kind::Document,
+        "xlsx" | "ods" | "csv" => Kind::Sheet,
         _ => return None,
     })
 }
@@ -116,6 +122,16 @@ pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, S
             }
             (from, text.len())
         }
+        Kind::Sheet => {
+            // A fenced block of comma-separated rows.
+            let from = text.find("```").and_then(|f| text[f..].find('\n').map(|n| f + n + 1))?;
+            let to = from + text[from..].find("\n```")?;
+            let rows = slides::read_csv(&text[from..to]);
+            if rows.len() < 3 || rows[0].len() < 2 || rows.iter().any(|r| r.len() != rows[0].len()) || !text[from..to].contains(|c: char| c.is_ascii_digit()) {
+                return None;
+            }
+            (from, to)
+        }
     };
     let (mut before, mut body, mut after) = (text[..from].trim_end(), text[from..to].trim(), text[to..].trim());
     // The fence round it goes too.
@@ -132,6 +148,7 @@ pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, S
         Kind::Infographic => "png",
         Kind::Slides => "pptx",
         Kind::Document => "docx",
+        Kind::Sheet => "xlsx",
         Kind::Android => "apk",
     };
     let title = if !is_page(body) {
@@ -141,7 +158,7 @@ pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, S
         l.find("<title>").and_then(|i| l[i..].find("</title").map(|e| body[i + 7..i + e].to_string())).unwrap_or_default()
     };
     let name: Vec<String> = title.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(5).map(str::to_lowercase).collect();
-    let name = if name.is_empty() { "file".to_string() } else { name.join("-") };
+    let name = if name.is_empty() { if k == Kind::Sheet { "sheet" } else { "file" }.to_string() } else { name.join("-") };
     Some((before.to_string(), format!("{name}.{ext}"), body.to_string(), after.to_string()))
 }
 
@@ -156,6 +173,7 @@ pub fn guide(chat: &Chat) -> Option<String> {
         Kind::Infographic => poster::HOW,
         Kind::Slides => slides::HOW,
         Kind::Document => DOCUMENT,
+        Kind::Sheet => SHEET,
         Kind::Android => apk::HOW,
     };
     let what = match k {
@@ -163,6 +181,7 @@ pub fn guide(chat: &Chat) -> Option<String> {
         Kind::Infographic => "an infographic",
         Kind::Slides => "a slide deck",
         Kind::Document => "a document",
+        Kind::Sheet => "a spreadsheet",
         Kind::Android => "an Android app",
     };
     Some(format!("\n\nIf this asks for {what}: {how} The content goes in save_file only, never in your answer: written there, the person gets no file. Once it's saved, answer in a sentence or two. To change a file you made, use edit_file with small find-and-replace changes instead of writing it all again."))
@@ -451,7 +470,9 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             keep = true;
         }
         "xlsx" => {
-            put(target, &slides::xlsx(&slides::read_csv(content)))?;
+            let rows = slides::read_csv(content);
+            put(target, &slides::xlsx(&rows))?;
+            m.problems = slides::sheet_problems(&rows);
             keep = true;
         }
         "pdf" | "png" | "jpg" | "jpeg" => {
@@ -782,6 +803,24 @@ mod tests {
         assert!(replace_one(t, " \n ", "y").is_err());
         assert_eq!(next_version("a-v9.html"), "a-v10.html");
         assert_eq!(next_version("tv.html"), "tv-v2.html");
+    }
+
+    #[test]
+    fn a_sheet_of_sentences_goes_back_and_money_adds_up() {
+        assert_eq!(asked_for("Make me a monthly budget spreadsheet"), Some(Kind::Sheet));
+        assert_eq!(asked_for("Can you put that in an Excel file?"), Some(Kind::Sheet));
+        assert_eq!(asked_for("How much should I budget for food?"), None);
+        with("sheet", &Chat::default(), |ctx| {
+            let m = save(ctx, "budget.xlsx", "Monthly Budget\n1. Rent: 1200\n2. Food & Groceries: 600\nTotal: 1800").unwrap();
+            assert!(m.problems[0].starts_with("Everything is in one column"), "{:?}", m.problems);
+            let m = save(ctx, "b2.xlsx", "Item,Planned\nRent,$1200\nFood,\"$1,100.50\"\nTotal,2300.50").unwrap();
+            assert!(m.problems[0].contains("=SUM(B2:B3)"), "{:?}", m.problems);
+            assert!(save(ctx, "b3.xlsx", "Item,Planned\nRent,1200\nFood,600\nTotal,=SUM(B2:B3)").unwrap().problems.is_empty());
+            assert!(save(ctx, "b4.xlsx", "Item,Planned\nRent,1,200").unwrap().problems[0].contains("Row 2 has 3 cells"));
+        });
+        let chat = Chat { msgs: vec![crate::localai::Msg { user: true, text: "make a budget spreadsheet".into(), ..Default::default() }], ..Default::default() };
+        let (before, name, body, _) = written_out(&chat, "Here it is:\n\n```csv\nItem,Cost\nRent,1200\nFood,600\n```\nEnjoy!").unwrap();
+        assert_eq!((before.as_str(), name.as_str(), body.as_str()), ("Here it is:", "sheet.xlsx", "Item,Cost\nRent,1200\nFood,600"));
     }
 
     #[test]
