@@ -828,8 +828,11 @@ pub fn human_size(bytes: u64) -> String {
     if b >= 1000.0 * GB {
         let tb = b / (1000.0 * GB);
         if (tb - tb.round()).abs() < 0.05 { format!("{:.0} TB", tb) } else { format!("{:.1} TB", tb) }
-    } else if b >= GB {
+    } else if b >= 9.95 * GB {
         format!("{:.0} GB", b / GB)
+    } else if b >= 0.9995 * GB {
+        // 1.4 GB, not "1 GB": free room and downloads are compared by eye (5.149).
+        format!("{:.1} GB", b / GB).replace(".0 GB", " GB")
     } else {
         format!("{:.0} MB", b / 1_000_000.0)
     }
@@ -1297,6 +1300,9 @@ pub(crate) mod tests {
         assert_eq!(human_size(1_000_204_886_016), "1 TB");
         assert_eq!(human_size(4_000_787_030_016), "4 TB");
         assert_eq!(human_size(500_107_862_016), "500 GB");
+        assert_eq!(human_size(1_449_000_000), "1.4 GB");
+        assert_eq!(human_size(8_010_000_000), "8 GB");
+        assert_eq!(human_size(999_800_000), "1 GB");
         assert_eq!(human_size(31_914_983_424), "32 GB");
         assert_eq!(human_size(2_000_398_934_016), "2 TB");
     }

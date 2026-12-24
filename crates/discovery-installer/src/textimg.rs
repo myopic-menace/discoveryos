@@ -12,6 +12,9 @@ use std::path::Path;
 /// titles and body, 500 to 600 for labels and actions.
 pub const JOST_LIGHT: &[u8] = include_bytes!("../../../assets/fonts/Jost-Light.ttf");
 pub const JOST: &[u8] = include_bytes!("../../../assets/fonts/Jost-Regular.ttf");
+/// For *emphasis* in answers: without it the words came out in whatever
+/// slanted font the computer had (5.149).
+pub const JOST_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/Jost-Italic.ttf");
 pub const JOST_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/Jost-Medium.ttf");
 pub const JOST_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Jost-SemiBold.ttf");
 /// Jost with 0.16em after every letter ("Jost Tracked"): Duskfall's uppercase
@@ -21,7 +24,7 @@ pub const JOST_TRACKED: &[u8] = include_bytes!("../../../assets/fonts/JostTracke
 pub const JOST_TRACKED_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/JostTracked-Medium.ttf");
 pub const JOST_TRACKED_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/JostTracked-SemiBold.ttf");
 /// Every font the windows load.
-pub const FONTS: [&[u8]; 9] = [JOST_LIGHT, JOST, JOST_MEDIUM, JOST_SEMIBOLD, JOST_TRACKED, JOST_TRACKED_MEDIUM, JOST_TRACKED_SEMIBOLD, SYMBOLS, SYMBOLS_BOLD];
+pub const FONTS: [&[u8]; 10] = [JOST_LIGHT, JOST, JOST_MEDIUM, JOST_SEMIBOLD, JOST_TRACKED, JOST_TRACKED_MEDIUM, JOST_TRACKED_SEMIBOLD, SYMBOLS, SYMBOLS_BOLD, JOST_ITALIC];
 /// The few signs Jost does not have (● ○ ✓ ✗ and so on): Inter's, cut
 /// down to just those.
 pub const SYMBOLS: &[u8] = include_bytes!("../../../assets/fonts/InterSymbols-Regular.ttf");

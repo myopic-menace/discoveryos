@@ -84,6 +84,9 @@ fn lines_of(p: &Paragraph, at: Point, clip: Rectangle, color: Color, layer: usiz
         faults.push(format!("cut off: {short:?} needs {:.0} by {:.0}, has {:.0} by {:.0}", min.width, min.height, w.unwrap_or(0.0), h.unwrap_or(0.0)));
     }
     let runs: Vec<_> = b.layout_runs().collect();
+    if runs.is_empty() && !all.trim().is_empty() {
+        faults.push(format!("no room to show it at all: {short:?}"));
+    }
     if runs.len() > 3 && min.width < 60.0 && all.len() > 12 {
         faults.push(format!("squeezed into {} lines {:.0} wide: {short:?}", runs.len(), min.width));
     }
@@ -129,7 +132,7 @@ fn faults_with<M: 'static>(r: &mut iced::Renderer, name: &str, size: Size, view:
     let (mut msgs, mut clip) = (Vec::new(), iced::advanced::clipboard::Null);
     let redraw = iced::Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now()));
     let _ = ui.update(&[redraw], mouse::Cursor::Unavailable, r, &mut clip, &mut msgs);
-    ui.draw(r, &iced::Theme::Dark, &renderer::Style { text_color: crate::style::TEXT }, mouse::Cursor::Unavailable);
+    ui.draw(r, &crate::style::theme(), &renderer::Style { text_color: crate::style::TEXT }, mouse::Cursor::Unavailable);
     let mut rows = Sideways::default();
     ui.operate(r, &mut rows);
     let iced::Renderer::Secondary(r) = r else { unreachable!() };

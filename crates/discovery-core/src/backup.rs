@@ -1307,7 +1307,9 @@ fn plug_mark_in(by_uuid: &Path, sys_block: &Path, uuid: &str) -> String {
 
 /// "today", "yesterday", "5 days ago".
 pub fn ago(then: i64, now: i64) -> String {
-    match (now - then).max(0) / 86_400 {
+    // By the calendar: last night is yesterday, not "today" (5.149).
+    let day = crate::localai_today::local_days;
+    match (day(now) - day(then)).max(0) {
         0 if now - then < 3600 => "just now".to_string(),
         0 => "today".to_string(),
         1 => "yesterday".to_string(),
@@ -1680,6 +1682,9 @@ mod tests {
         assert!(!due(&an_hour_ahead, now) && due(&an_hour_ahead, now + 3600 + EVERY));
         let failed_ahead = Config { uuid: "x".into(), last_ok: now - 2 * 86_400, last_try: now + 400 * 86_400, ..Default::default() };
         assert!(due(&failed_ahead, now));
+        // Noon here, whatever the clock where this runs.
+        let now = crate::localai_today::start_of_today() + 12 * 3600;
+        assert_eq!(ago(now - 13 * 3600, now), "yesterday");
         assert_eq!(ago(now - 100, now), "just now");
         assert_eq!(ago(now - 5 * 3600, now), "today");
         assert_eq!(ago(now - 30 * 3600, now), "yesterday");

@@ -938,7 +938,7 @@ fn local_unix(naive: i64) -> i64 {
 }
 
 /// The local date (days since 1970) of a moment.
-fn local_days(unix: i64) -> i64 {
+pub fn local_days(unix: i64) -> i64 {
     let y: i64 = util::fmt_time(unix, "%Y", true).parse().unwrap_or(1970);
     let m: u32 = util::fmt_time(unix, "%m", true).parse().unwrap_or(1);
     let d: u32 = util::fmt_time(unix, "%d", true).parse().unwrap_or(1);

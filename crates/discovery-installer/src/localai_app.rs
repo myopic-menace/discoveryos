@@ -4806,7 +4806,8 @@ impl App {
             for (t, name, i) in TABS {
                 nav = nav.push(side_btn(i, name, self.tab == t, Msg::SettingsTab(t)));
             }
-            row![nav, container(Space::new(1, Length::Fill)).style(|_: &Theme| container::Style { background: Some(FAINT.into()), ..Default::default() }), content].into()
+            // A low window (a small laptop at 150%) shows them all by scrolling.
+            row![scrollable(nav).style(style::scroll), container(Space::new(1, Length::Fill)).style(|_: &Theme| container::Style { background: Some(FAINT.into()), ..Default::default() }), content].into()
         };
         iced::widget::stack![crate::fx::backdrop(), container(column![top, body]).width(Length::Fill).height(Length::Fill)].into()
     }
@@ -4931,7 +4932,8 @@ impl App {
     fn models_part(&self) -> Element<'_, Msg> {
         let room = self.room;
         let mut c = Column::new().spacing(20);
-        c = c.push(sub(&format!("Bigger models are cleverer and slower. This computer runs models up to about {} at full speed.", gb(room))));
+        // Until this computer has been measured there is no number to give.
+        c = c.push(sub(&if room > 0 { format!("Bigger models are cleverer and slower. This computer runs models up to about {} at full speed.", gb(room)) } else { "Bigger models are cleverer and slower.".to_string() }));
         let mut here: Vec<Element<Msg>> = Vec::new();
         for m in self.models.iter().filter(|m| !m.online) {
             let about = if self.too_big(m) { format!("{} \u{00b7} Bigger than this computer's memory, so it may not run: try a smaller one.", m.about()) } else { m.about() };
@@ -5604,7 +5606,7 @@ fn md_view<'a>(items: &'a [markdown::Item], msg: usize, copied: Option<usize>) -
     c.into()
 }
 
-/// Markdown's bold and italic ask for the default font family; DiscoveryOS's is Bai Jamjuree (Moonglass, 5.115).
+/// Markdown's bold and italic ask for the default font family; DiscoveryOS's is Jost (since 5.120).
 fn spans_of(t: &markdown::Text) -> Vec<iced::advanced::text::Span<'static, markdown::Url>> {
     t.spans(md_style())
         .iter()
@@ -5612,7 +5614,7 @@ fn spans_of(t: &markdown::Text) -> Vec<iced::advanced::text::Span<'static, markd
         .map(|mut s| {
             if let Some(f) = s.font.as_mut() {
                 if f.family == iced::font::Family::SansSerif {
-                    f.family = iced::font::Family::Name("Bai Jamjuree");
+                    f.family = iced::font::Family::Name("Jost");
                     if f.weight == iced::font::Weight::Bold {
                         f.weight = iced::font::Weight::Semibold;
                     }
@@ -6121,6 +6123,7 @@ pub fn run(args: &[String]) -> iced::Result {
         .font(crate::textimg::FONTS[6])
         .font(crate::textimg::FONTS[7])
         .font(crate::textimg::FONTS[8])
+        .font(crate::textimg::FONTS[9])
         .default_font(BODY)
         .antialiasing(true)
         .scale_factor(|a, _| a.scale())

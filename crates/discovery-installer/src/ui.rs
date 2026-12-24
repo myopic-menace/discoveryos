@@ -185,6 +185,10 @@ pub struct App {
     step: Step,
     demo: bool,
     narrow: bool,
+    /// Not narrow, but not much to spare: cards get taller so their words fit.
+    tight: bool,
+    /// Room for one app card across, beside the list of steps.
+    one_across: bool,
     hw: Hardware,
     catalog: Catalog,
     drives: Vec<Drive>,
@@ -334,6 +338,8 @@ impl App {
             step: Step::Welcome,
             demo,
             narrow: false,
+            tight: false,
+            one_across: false,
             drives: if demo { probe::demo_drives() } else { probe::drives() },
             others: Vec::new(),
             taken: probe::system_users(),
@@ -1372,7 +1378,11 @@ impl App {
                     return iced::exit();
                 }
             }
-            Msg::Resized(size) => self.narrow = size.width < 680.0,
+            Msg::Resized(size) => {
+                self.narrow = size.width < 680.0;
+                self.tight = size.width < 1100.0;
+                self.one_across = size.width < 860.0;
+            }
             Msg::Tab(back) => return if back { iced::widget::focus_previous() } else { iced::widget::focus_next() },
         }
         Task::none()
@@ -1936,8 +1946,8 @@ impl App {
             .padding([11, 12])
             .width(Length::Fill)
             .style(style::app_card(on));
-        if !self.narrow {
-            card = card.height(108);
+        if !self.one_across {
+            card = card.height(if self.tight { 134 } else { 108 });
         }
         if !a.fixed {
             card = card.on_press(Msg::App(a.id.clone()));
@@ -1966,13 +1976,13 @@ impl App {
                 button(row![icon, label].spacing(10).align_y(Alignment::Center))
                     .padding([8, 10])
                     .width(Length::Fill)
-                    .height(56)
+                    .height(if self.tight { 72 } else { 56 })
                     .style(style::tile_card(on))
                     .on_press(Msg::Cat(i))
                     .into(),
             );
         }
-        let tiles = grid(tiles, if self.narrow { 2 } else { 4 }, 12);
+        let tiles = grid(tiles, if self.one_across { 2 } else { 4 }, 12);
 
         // The apps to show: one category, or matches from all of them.
         let mut shown: Vec<&catalog::App> = Vec::new();
@@ -1999,7 +2009,7 @@ impl App {
                 .center_x(Length::Fill)
                 .into()
         } else {
-            grid(shown.into_iter().map(|a| self.app_card(a)).collect(), if self.narrow { 1 } else { 2 }, 20)
+            grid(shown.into_iter().map(|a| self.app_card(a)).collect(), if self.one_across { 1 } else { 2 }, 20)
         };
 
         // What's picked so far, and setup codes.

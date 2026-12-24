@@ -680,7 +680,8 @@ fn answer_blocks(t: &str) -> Vec<(bool, String)> {
 
 /// "Today", "Yesterday" or "3 days ago", for the chat list.
 fn ago_words(when: i64) -> String {
-    match (util::now_unix() - when).max(0) / 86_400 {
+    let day = discovery_core::localai_today::local_days;
+    match (day(util::now_unix()) - day(when)).max(0) {
         0 => "Today".into(),
         1 => "Yesterday".into(),
         d => format!("{d} days ago"),
