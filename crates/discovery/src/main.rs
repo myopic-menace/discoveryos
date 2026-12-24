@@ -5568,6 +5568,18 @@ fn upgrade_online(l: &discovery_core::online::Latest, pass: &[String]) -> Result
     r
 }
 
+/// The upgrade.sh of an unpacked upgrade: in a real folder of `work`. A file
+/// can also hold a link in the folder's place. What it leads to would be
+/// checked and then run where any program in the account can still change it.
+fn script_in(work: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(work)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path().join("upgrade.sh"))
+        .find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
+}
+
 /// Install an upgrade file. `remove_after`: delete it once it is installed
 /// (a file from Downloads; a file from GitHub sits in a folder that goes anyway).
 fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool, trust: Trust) -> Result<u8> {
@@ -5583,11 +5595,7 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool, trust: Tr
     let _awake = util::KeepAwake::new("DiscoveryOS", "Installing an upgrade");
     let (result, stop) = sitting_out_a_stop(|| -> Result<u8> {
         util::run_ok(&["tar", "--no-same-owner", "--no-same-permissions", "-xf", util::path_str(file), "-C", util::path_str(&work)]).map_err(|_| "the file could not be unpacked. It may be incomplete: download it again")?;
-        let script = std::fs::read_dir(&work)?
-            .flatten()
-            .map(|e| e.path().join("upgrade.sh"))
-            .find(|p| p.is_file())
-            .ok_or("this file is not a DiscoveryOS upgrade (it has no upgrade.sh)")?;
+        let script = script_in(&work).ok_or("this file is not a DiscoveryOS upgrade (it has no upgrade.sh)")?;
         let dir = script.parent().unwrap().to_path_buf();
         // No shell: the folder's name comes from inside the file.
         let sums_ok = dir.join("SHA256SUMS").is_file()
@@ -7279,6 +7287,24 @@ mod exit_code_tests {
         assert!(!restart_helps(&[e("3", None, true), e("2", Some(1), false)], "2"), "an update that waits is not a way back");
         assert!(person_session("UID=1000\nCLASS=user\nSEAT=seat0\n"));
         assert!(!person_session("UID=967\nCLASS=greeter\n") && !person_session("CLASS=manager\n"));
+    }
+
+    #[test]
+    fn an_upgrade_runs_only_from_where_it_was_unpacked() {
+        let t = std::env::temp_dir().join(format!("discovery-script-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let (work, theirs) = (t.join("work"), t.join("theirs"));
+        std::fs::create_dir_all(work.join("a/upgrade.sh")).unwrap();
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::write(theirs.join("upgrade.sh"), "").unwrap();
+        std::os::unix::fs::symlink(&theirs, work.join("b")).unwrap();
+        std::fs::create_dir_all(work.join("c")).unwrap();
+        std::os::unix::fs::symlink(theirs.join("upgrade.sh"), work.join("c/upgrade.sh")).unwrap();
+        assert_eq!(script_in(&work), None, "a link to someone else's folder or file");
+        std::fs::create_dir_all(work.join("d")).unwrap();
+        std::fs::write(work.join("d/upgrade.sh"), "").unwrap();
+        assert_eq!(script_in(&work), Some(work.join("d/upgrade.sh")));
+        let _ = std::fs::remove_dir_all(&t);
     }
 
     #[test]
