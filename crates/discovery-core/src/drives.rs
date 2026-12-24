@@ -216,6 +216,19 @@ pub fn opened_at(fstab: &str, d: &DataDrive) -> Option<String> {
     fstab.lines().filter_map(fields).find(|(what, _)| names_drive(what, d)).map(|(_, at)| at)
 }
 
+/// The drive under a folder name that is still free: two drives of one name
+/// are listed in no fixed order, and the owner may open something at that
+/// place too, and two drives never share one folder (5.147).
+pub fn with_free_name(mut d: DataDrive, fstab: &str) -> DataDrive {
+    let base = d.name.clone();
+    let mut n = 2;
+    while fstab.lines().filter_map(fields).any(|(what, at)| !names_drive(&what, &d) && at.trim_end_matches('/') == mount_point(&d)) {
+        d.name = format!("{base} {n}");
+        n += 1;
+    }
+    d
+}
+
 /// Drives Discovery opens at startup: (UUID, where, kind of filesystem).
 pub fn ours(fstab: &str) -> Vec<(String, String, String)> {
     fstab
@@ -309,6 +322,17 @@ mod tests {
         // Closing looks only at Discovery's line, never at the owner's.
         assert_eq!(ours_at(&added, "1111-aaaa").as_deref(), Some("/mnt/Media4T"));
         assert_eq!(ours_at(tab, "1111-aaaa"), None);
+    }
+
+    #[test]
+    fn two_drives_never_share_a_folder() {
+        let d = find(DESK, &[])[0].clone();
+        assert_eq!(with_free_name(d.clone(), "UUID=2222 / btrfs rw 0 0\n").name, "Media4T");
+        // Another drive, or a shared folder of the owner's, is opened there already.
+        let tab = "UUID=9999  /mnt/Media4T  ext4  defaults  0 2  # discovery-drive\n//nas/files /mnt/Media4T\\0402/ cifs defaults 0 0\n";
+        assert_eq!(with_free_name(d.clone(), tab).name, "Media4T 3");
+        // Its own line doesn't count against it.
+        assert_eq!(with_free_name(d.clone(), "UUID=1111-aaaa /mnt/Media4T ext4 defaults 0 2\n").name, "Media4T");
     }
 
     #[test]

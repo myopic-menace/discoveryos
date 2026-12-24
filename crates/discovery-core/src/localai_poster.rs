@@ -69,7 +69,7 @@ fn read(text: &str) -> (String, Vec<Part>, String) {
     let (mut style, mut source, mut parts, mut code) = ("clean".to_string(), String::new(), Vec::<(Part, String)>::new(), false);
     for l in text.lines() {
         let t = l.trim();
-        let low = t.trim_start_matches(['-', '*', ' ']).to_lowercase();
+        let low = t.trim_start_matches(['-', '*', ' ']).to_ascii_lowercase();
         if t.starts_with("```") {
             // A fence round the whole of it isn't part of it.
             if !code && !low.contains("chart") {
@@ -353,6 +353,9 @@ pub mod tests {
     #[test]
     fn odd_text_is_said_and_never_stops_it() {
         assert!(html("just words", &|_| None).is_err());
+        // Letters that change length in lower case don't cut the source's first ones off.
+        let (h, _) = html("# A\n## B\n- x\n\nSource: \u{1e9e}\u{1e9e} \u{130}zmir \u{2126}hm", &|_| None).unwrap();
+        assert!(h.contains("Source: \u{1e9e}\u{1e9e} \u{130}zmir \u{2126}hm"), "{h}");
         let (_, p) = html("# A\n## B\n## C\n- x\n```chart pie\nx\n```\n```", &|_| None).unwrap();
         assert!(p[0].contains("nothing under"), "{p:?}");
         for t in ["# \n## \n### \nIcon:", "```\n# A\n## B\nNumber:\n```", "# A\n## B\n```chart line\na: 0\nb: 0\nc: 0"] {

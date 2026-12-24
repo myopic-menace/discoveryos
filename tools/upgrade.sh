@@ -40,6 +40,7 @@ STATE="${DISCOVERY_STATE:-/var/lib/discovery}"
 OS_RELEASE="${DISCOVERY_OS_RELEASE:-/etc/os-release}"
 CMDLINE="${DISCOVERY_CMDLINE:-/proc/cmdline}"
 RELEASE="${DISCOVERY_RELEASE:-/usr/share/discovery/release.json}"
+UNITS_NOW="$(dirname "$RELEASE")/enable-units.txt"
 # Discovery's own files stay out of sight in the home folder (build 5.7).
 KEEP="${XDG_STATE_HOME:-$HOME/.local/state}/discovery"
 if [ "$ADMIN" = 1 ]; then
@@ -379,9 +380,20 @@ if [ "$DRY" = 1 ] || sudo test -d "$root"; then
             if sudo "$WORK/usr/bin/discovery" stage-packages $pkgs >>"$LOG"; then ok "added: $pkgs"; else note "could not add $pkgs. After restarting: sudo pacman -S $pkgs"; fi
         elif asroot "$WORK/usr/bin/discovery" stage-packages $pkgs; then ok "added: $pkgs"; else note "could not add $pkgs. After restarting: sudo pacman -S $pkgs"; fi
     fi
+    # One this build already had and that is off was switched off on purpose
+    # (weekly updates, the gaming scheduler, a service of the person's own
+    # choosing): it stays off (5.147). One the running system doesn't have was
+    # never there to be switched off.
+    switched_off() {
+        grep -qxF -- "$1" "$UNITS_NOW" 2>/dev/null || return 1
+        systemctl cat "$1" >/dev/null 2>&1 || return 1
+        case "$(asroot systemctl --root="$root" is-enabled "$1" 2>/dev/null)" in disabled|masked) return 0 ;; esac
+        return 1
+    }
     n=0
     while IFS= read -r unit; do
         case "$unit" in ""|"#"*) continue ;; esac
+        if [ "$DRY" = 0 ] && switched_off "$unit"; then ok "$unit stays off, as you left it"; continue; fi
         if asroot systemctl --root="$root" enable "$unit" >/dev/null 2>&1; then n=$((n + 1)); else note "could not switch on $unit"; fi
     done < "$WORK/usr/share/discovery/enable-units.txt"
     ok "$n services checked"

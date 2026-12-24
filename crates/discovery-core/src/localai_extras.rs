@@ -810,7 +810,16 @@ fn app_entry(home: &Path, slug: &str) -> std::path::PathBuf {
 /// The app's name from its file name: "tip-calculator-v2.html" → "Tip Calculator".
 pub fn app_name(file: &Path) -> String {
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches("-v").trim_end_matches("_v");
+    let digits = |c: char| c.is_ascii_digit();
+    // The "-v2" of a newer version goes first, so it has the first one's name.
+    let bare = stem.trim_end_matches(digits);
+    let of = if bare.len() < stem.len() { bare.strip_suffix("-v").or(bare.strip_suffix("_v")).unwrap_or(&stem) } else { &stem };
+    let short = of.trim_end_matches(digits).trim_end_matches("-v").trim_end_matches("_v");
+    // "2048" is all name (5.147).
+    app_title(if short.trim_matches(['-', '_', ' ']).is_empty() { of } else { short })
+}
+
+fn app_title(stem: &str) -> String {
     let words: Vec<String> = stem.split(['-', '_', ' ']).filter(|w| !w.is_empty()).map(|w| {
         let mut c = w.chars();
         c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
@@ -856,7 +865,7 @@ pub fn is_app(home: &Path, file: &Path) -> bool {
 /// The small apps in the menu: (name, kept file).
 pub fn apps(home: &Path) -> Vec<(String, std::path::PathBuf)> {
     let mut v: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(apps_dir(home))
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "html")).map(|p| (app_name(&p), p)).collect())
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "html")).map(|p| (app_title(&p.file_stem().unwrap_or_default().to_string_lossy()), p)).collect())
         .unwrap_or_default();
     v.sort();
     v
@@ -889,6 +898,15 @@ mod app_tests {
         remove_app(&h, "Tip Calculator");
         assert!(apps(&h).is_empty() && !is_app(&h, &f));
         assert!(add_app(&h, &h.join("notes.txt")).is_err());
+        // A name of digits only is a name, and every version of a file has the same one.
+        let name = |f: &str| app_name(Path::new(f));
+        assert_eq!((name("2048.html"), name("2048-v2.html"), name("budget-2.html"), name("budget-2-v3.html")), ("2048".into(), "2048".into(), "Budget".into(), "Budget".into()));
+        let f = h.join("2048.html");
+        std::fs::write(&f, "<!doctype html>").unwrap();
+        add_app(&h, &f).unwrap();
+        assert_eq!(apps(&h)[0].0, "2048");
+        remove_app(&h, "2048");
+        assert!(apps(&h).is_empty());
         let _ = std::fs::remove_dir_all(&h);
     }
 }

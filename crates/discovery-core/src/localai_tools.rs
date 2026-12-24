@@ -429,7 +429,12 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
             add("read_project_file", "project", "Read one of this project's files in full.", obj(json!({ "name": s("File name") }), &["name"]));
         }
     }
-    t.extend(extra_tools(ctx.home));
+    // One tool of each name: online models refuse the whole question otherwise (5.147).
+    for x in extra_tools(ctx.home) {
+        if !t.iter().any(|y| y.name == x.name) {
+            t.push(x);
+        }
+    }
     t
 }
 
@@ -545,7 +550,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Err(e) => err(&e, "Couldn't find that in the file"),
         },
         "calculate" => match calc(&a("expression")) {
-            Ok(n) => Outcome { result: json!({ "expression": a("expression"), "result": fmt_num(n) }), words: format!("Worked out {}", a("expression")), file: None },
+            Ok(n) => Outcome { result: json!({ "expression": a("expression"), "result": fmt_result(&a("expression"), n) }), words: format!("Worked out {}", a("expression")), file: None },
             Err(e) => err(&e, "Couldn't work out the sum"),
         },
         "dates" => match dates(&a("what"), &a("date"), &a("change"), &a("other_date")) {
@@ -1182,6 +1187,11 @@ pub fn fmt_num(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 {
         return format!("{}", n as i64);
     }
+    // Small numbers keep their digits (5.147); below that it is only what
+    // rounding left over, as in 0.1 + 0.2 - 0.3.
+    if n.abs() < 1e-6 && n.abs() > 1e-13 {
+        return fmt_small(n);
+    }
     let s = format!("{:.12}", n);
     let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
     if s == "-0" {
@@ -1189,6 +1199,19 @@ pub fn fmt_num(n: f64) -> String {
     } else {
         s
     }
+}
+
+fn fmt_small(n: f64) -> String {
+    let s = format!("{n:.9e}");
+    let (m, e) = s.split_once('e').unwrap_or((&s, "0"));
+    format!("{}e{e}", m.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// A sum that itself has tiny numbers in it (1.6e-19 * 2, 10^-20) means its
+/// tiny result (5.147).
+fn fmt_result(expression: &str, n: f64) -> String {
+    let e: String = expression.to_lowercase().replace("**", "^").chars().filter(|c| !c.is_whitespace() && *c != '(').collect();
+    if n != 0.0 && n.abs() <= 1e-13 && (e.contains("e-") || e.contains("^-")) { fmt_small(n) } else { fmt_num(n) }
 }
 
 // ---------------------------------------------------------------- dates
@@ -2046,6 +2069,11 @@ mod tests {
         assert_eq!(fmt_num(calc("2**3").unwrap()), "8");
         assert_eq!(fmt_num(calc("-3^2").unwrap()), "-9");
         assert_eq!(fmt_num(calc("0.1+0.2").unwrap()), "0.3");
+        assert_eq!(fmt_num(calc("0.1+0.2-0.3").unwrap()), "0");
+        assert_eq!(fmt_num(calc("3 / 20000000").unwrap()), "1.5e-7");
+        for (e, r) in [("1.6e-19 * 2", "3.2e-19"), ("10^(-20)", "1e-20"), ("1e-19 - 1e-19", "0"), ("2e-3 * 2", "0.004")] {
+            assert_eq!(fmt_result(e, calc(e).unwrap()), r, "{e}");
+        }
         assert_eq!(fmt_num(calc("sqrt(16) + abs(-2)").unwrap()), "6");
         assert_eq!(fmt_num(calc("15% * 80").unwrap()), "12");
         assert_eq!(fmt_num(calc("10 % 3").unwrap()), "1");
@@ -2160,6 +2188,26 @@ mod tests {
         let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
         assert_eq!(run(&ctx, "calculate", &json!({ "expression": "6*7" })).result["result"], "42");
         assert_eq!(run(&ctx, "remember", &json!({ "note": "likes tea" })).words, "Remembered: likes tea");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn tools_added_twice_or_named_like_ours_are_offered_once() {
+        let home = std::env::temp_dir().join(format!("discovery-tools-twice-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut prefs = Prefs::default();
+        for (n, name) in ["dice", "Dice", "calculate"].iter().enumerate() {
+            let f = home.join(format!("{n}.json"));
+            std::fs::write(&f, r#"{"command":["true"],"description":"d"}"#).unwrap();
+            prefs.extra_tools.push(localai::ExtraTool { name: name.to_string(), kind: "file".into(), url: f.display().to_string(), token: String::new() });
+        }
+        localai::save_prefs(&home, &prefs).unwrap();
+        let (chat, stop) = (localai::Chat::default(), std::sync::atomic::AtomicBool::new(false));
+        let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
+        let t = everything(&ctx, false);
+        for name in ["dice", "calculate"] {
+            assert_eq!(t.iter().filter(|t| t.name == name).count(), 1, "{name}");
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 

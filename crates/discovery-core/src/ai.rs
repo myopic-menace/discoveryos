@@ -25,6 +25,26 @@ pub fn installed(root: &Path) -> bool {
     ["usr/bin/ollama", "var/lib/discovery-ai/bin/open-webui"].iter().any(|p| root.join(p).exists())
 }
 
+/// Why a folder can't become the models' own, which is handed to the AI
+/// service's account: part of the system, or in use for something else (5.147).
+pub fn models_folder_refused(dir: &Path) -> Option<String> {
+    let d = dir.display();
+    // As it really is: a link may lead somewhere else.
+    let real = dir.ancestors().find_map(|a| Some(fs::canonicalize(a).ok()?.join(dir.strip_prefix(a).ok()?))).unwrap_or_else(|| dir.to_path_buf());
+    if ["/usr", "/etc", "/boot", "/efi", "/proc", "/sys", "/dev", "/bin", "/sbin", "/lib", "/lib64"].iter().any(|s| real.starts_with(s)) {
+        return Some(format!("{d} is part of the system; choose a folder of its own, for example /home/AI-models"));
+    }
+    let files = match fs::read_dir(&real) {
+        Ok(rd) => rd.flatten().count(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Some(format!("{d} could not be opened ({e})")),
+    };
+    if files > 0 && !real.join("blobs").is_dir() && !real.join("manifests").is_dir() {
+        return Some(format!("{d} already has other things in it, and it would be handed to the AI service. Choose an empty or new folder, for example {}/AI-models", d.to_string().trim_end_matches('/')));
+    }
+    None
+}
+
 /// Where the installer's choices are kept for every account on the computer.
 pub const SYSTEM_SETTINGS: &str = "/var/lib/discovery/ai.json";
 /// Longest file content handed to a model in one go.
@@ -865,6 +885,23 @@ pub fn vram_words(mb: u64) -> &'static str {
 mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn models_get_a_folder_of_their_own() {
+        let t = scratch("models-folder");
+        assert!(models_folder_refused(&t.join("Documents")).unwrap().contains("Documents/AI-models"));
+        assert!(models_folder_refused(Path::new("/usr/bin")).is_some() && models_folder_refused(Path::new("/etc/new/x")).is_some());
+        symlink("/usr/share", t.join("sly")).unwrap();
+        assert!(models_folder_refused(&t.join("sly/new")).is_some());
+        // New, empty, or the models' folder already.
+        assert_eq!(models_folder_refused(&t.join("AI Models/new")), None);
+        fs::create_dir_all(t.join("AI Models")).unwrap();
+        assert_eq!(models_folder_refused(&t.join("AI Models")), None);
+        fs::create_dir_all(t.join("AI Models/blobs")).unwrap();
+        fs::write(t.join("AI Models/readme"), "").unwrap();
+        assert_eq!(models_folder_refused(&t.join("AI Models")), None);
+        let _ = fs::remove_dir_all(&t);
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let t = std::env::temp_dir().join(format!("discovery-ai-{name}-{}", std::process::id()));

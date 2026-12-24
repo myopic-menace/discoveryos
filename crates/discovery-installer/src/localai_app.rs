@@ -1389,6 +1389,12 @@ impl App {
     /// Something that was done after an OK reports back into its chat. When
     /// an answer is being written there, the report goes before its question:
     /// the words still coming belong to the last message.
+    /// The last message answers a question, so it can be asked again. A report
+    /// of what was done, or a wrap-up, has no question before it (5.147).
+    fn can_retry(&self) -> bool {
+        matches!(self.chat.msgs.as_slice(), [.., q, a] if q.user && !a.user)
+    }
+
     fn add_report(chat: &mut Chat, writing: bool, text: String, by: &str) {
         let at = if writing { chat.msgs.iter().rposition(|m| m.user).unwrap_or(chat.msgs.len()) } else { chat.msgs.len() };
         chat.msgs.insert(at, Turn { user: false, text, by: by.into(), ..Default::default() });
@@ -1568,6 +1574,9 @@ impl App {
             Msg::PickEffort(e) => {
                 self.popup = Popup::None;
                 self.chat.effort = EFFORTS.iter().position(|x| *x == e).unwrap_or(1) as u8;
+                if !self.chat.msgs.is_empty() && !self.chat.temporary {
+                    let _ = ai::save_chat(&self.home, &self.chat);
+                }
             }
             Msg::Draft(a) => {
                 let typed_space = matches!(a, text_editor::Action::Edit(text_editor::Edit::Insert(' ')));
@@ -1803,7 +1812,7 @@ impl App {
                 }
             }
             Msg::Retry => {
-                if self.busy.is_none() && self.chat.msgs.last().map(|m| !m.user).unwrap_or(false) {
+                if self.busy.is_none() && self.can_retry() {
                     if !self.can_ask() { return Task::none(); }
                     self.chat.msgs.pop();
                     if let Some(q) = self.chat.msgs.last_mut() {
@@ -1997,7 +2006,10 @@ impl App {
                 if url.starts_with("http://") || url.starts_with("https://") {
                     let name = if self.tool_name.trim().is_empty() { url.split("://").nth(1).unwrap_or("tool").split(['/', ':']).next().unwrap_or("tool").to_string() } else { self.tool_name.trim().to_string() };
                     let mut next = self.prefs.clone();
-                    next.extra_tools.push(ai::ExtraTool { name, kind: "server".into(), url, token: String::new() });
+                    match next.extra_tools.iter_mut().find(|x| x.kind == "server" && x.url == url) {
+                        Some(x) => x.name = name,
+                        None => next.extra_tools.push(ai::ExtraTool { name, kind: "server".into(), url, token: String::new() }),
+                    }
                     if !self.commit_prefs(next) { return Task::none(); }
                     self.tool_url.clear();
                     self.tool_name.clear();
@@ -2065,10 +2077,16 @@ impl App {
                 let dir = ai::data_dir(&self.home).join("tools");
                 let _ = std::fs::create_dir_all(&dir);
                 let dst = dir.join(p.file_name().unwrap_or_default());
-                if std::fs::copy(&p, &dst).is_ok() {
+                // One already in that folder stays as it is: copied onto itself it would be emptied.
+                let there = p.canonicalize().is_ok_and(|a| dst.canonicalize().is_ok_and(|b| a == b));
+                if there || std::fs::copy(&p, &dst).is_ok() {
                     let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "tool".into());
                     let mut next = self.prefs.clone();
-                    next.extra_tools.push(ai::ExtraTool { name, kind: "file".into(), url: dst.display().to_string(), token: String::new() });
+                    let url = dst.display().to_string();
+                    // Added again (a newer copy, say): still one tool.
+                    if !next.extra_tools.iter().any(|x| x.kind == "file" && x.url == url) {
+                        next.extra_tools.push(ai::ExtraTool { name, kind: "file".into(), url, token: String::new() });
+                    }
                     if !self.commit_prefs(next) { return Task::none(); }
                 }
             }
@@ -2238,7 +2256,8 @@ impl App {
             }
             Msg::Raise => {
                 let _ = std::fs::remove_file(raise_file());
-                if self.busy.is_none() && !self.chat.msgs.is_empty() {
+                // A private chat is kept nowhere: it stays until it is closed on purpose (5.147).
+                if self.busy.is_none() && !self.chat.msgs.is_empty() && !self.chat.temporary {
                     self.start_chat("");
                 }
                 return window::get_oldest().and_then(window::gain_focus);
@@ -3164,7 +3183,7 @@ impl App {
             }
             Msg::AskWith(id) => {
                 self.popup = Popup::None;
-                if self.busy.is_none() && !self.prefs.offline && self.models.iter().any(|m| m.id == id && m.online) && self.chat.msgs.last().is_some_and(|m| !m.user) {
+                if self.busy.is_none() && !self.prefs.offline && self.models.iter().any(|m| m.id == id && m.online) && self.can_retry() {
                     if !self.can_ask() { return Task::none(); }
                     self.chat.msgs.pop();
                     self.once = Some(id);
@@ -3985,8 +4004,10 @@ impl App {
                 acts = acts.push(tiny_btn(if self.copied == Some(i) { "Copied" } else { "Copy" }, Some(Msg::CopyTurn(i))));
             }
             if last {
-                acts = acts.push(tiny_btn("Try again", Some(Msg::Retry)));
-                if !self.prefs.offline && self.models.iter().any(|m| m.online) {
+                if self.can_retry() {
+                    acts = acts.push(tiny_btn("Try again", Some(Msg::Retry)));
+                }
+                if self.can_retry() && !self.prefs.offline && self.models.iter().any(|m| m.online) {
                     acts = acts.push(tiny_btn("Ask another model", Some(Msg::Popup(Popup::AskOther))));
                 }
                 if self.cut_short || m.stopped {
@@ -6022,6 +6043,51 @@ mod tests {
         let _ = a.messages_view();
         let _ = a.update(Msg::ToggleSide);
         assert!(a.row_heights.borrow().is_empty());
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn only_an_answer_is_tried_again() {
+        let mut a = app("retry-report");
+        a.chat.id = "retry-report".into();
+        a.chat.msgs = vec![Turn { user: true, text: "move it".into(), ..Default::default() }, Turn { text: "Here is the plan".into(), ..Default::default() }];
+        assert!(a.can_retry());
+        App::add_report(&mut a.chat, false, "Done: all 1 step.".into(), "Done after your OK");
+        let _ = a.update(Msg::Retry);
+        assert!(a.busy.is_none() && a.chat.msgs.len() == 3);
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn a_private_chat_stays_when_the_window_is_called_up() {
+        let mut a = app("raise-private");
+        a.chat.msgs.push(Turn { user: true, text: "secret".into(), ..Default::default() });
+        a.chat.temporary = true;
+        let _ = a.update(Msg::Raise);
+        assert_eq!(a.chat.msgs.len(), 1);
+        a.chat.temporary = false;
+        let _ = a.update(Msg::Raise);
+        assert!(a.chat.msgs.is_empty());
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn effort_and_tool_files_are_kept_once() {
+        let mut a = app("effort-tools");
+        a.chat.id = "effort".into();
+        a.chat.msgs.push(Turn { user: true, text: "hi".into(), ..Default::default() });
+        let _ = a.update(Msg::PickEffort(EFFORTS[2]));
+        assert_eq!(ai::load_chat(&a.home, "effort").unwrap().effort, 2);
+        let f = a.home.join("dice.json");
+        std::fs::write(&f, "{\"command\":[\"true\"]}").unwrap();
+        let before = a.prefs.extra_tools.len();
+        let _ = a.update(Msg::ToolFile(Some(f.clone())));
+        let _ = a.update(Msg::ToolFile(Some(f)));
+        // Picked from where it is kept: not emptied.
+        let kept = ai::data_dir(&a.home).join("tools/dice.json");
+        let _ = a.update(Msg::ToolFile(Some(kept.clone())));
+        assert_eq!(a.prefs.extra_tools.len(), before + 1);
+        assert!(std::fs::read_to_string(kept).unwrap().contains("true"));
         let _ = std::fs::remove_dir_all(&a.home);
     }
 

@@ -57,9 +57,7 @@ pub fn words(s: &Step) -> String {
         "make_folder" => format!("Make the folder {}", short(&s.path)),
         "move" => {
             let same_folder = Path::new(&s.path).parent() == Path::new(&s.to).parent();
-            // "bill.pdf" to "Bills": into the folder, whether it's there yet or not.
-            let into = Path::new(&s.to).is_dir() || s.to.ends_with('/') || Path::new(&s.path).extension().is_some() && Path::new(&s.to).extension().is_none();
-            if into {
+            if Path::new(&s.to).is_dir() || names_a_folder(s) {
                 format!("Move {} into {}", short(&s.path), short(&s.to))
             } else if same_folder {
                 format!("Rename {} to {}", short(&s.path), Path::new(&s.to).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
@@ -75,6 +73,12 @@ pub fn words(s: &Step) -> String {
         "run_command" => format!("Run the command `{}`", s.text.trim()),
         other => format!("{other} (not something Local AI can do)"),
     }
+}
+
+/// "bill.pdf" to "Bills" or to "Bills/": into the folder, whether it's there
+/// yet or not.
+fn names_a_folder(s: &Step) -> bool {
+    s.to.ends_with('/') || Path::new(&s.path).extension().is_some() && Path::new(&s.to).extension().is_none()
 }
 
 fn first_words(t: &str) -> String {
@@ -221,7 +225,11 @@ pub fn carry_out(home: &Path, chat: &str) -> Vec<(String, bool, String)> {
                 g.writable(&s.path, home)?;
                 folders_to(&g, home, &s.to)?;
                 let mut to = g.writable(&s.to, home)?;
-                // "Move it to Bills" means into that folder.
+                // "Move it to Bills" means into that folder, which is made when
+                // it isn't there yet: the plan said "into Bills" (5.147).
+                if names_a_folder(s) && !to.exists() {
+                    fs::create_dir(&to).map_err(|e| e.to_string())?;
+                }
                 if to.is_dir() && to != from {
                     to = g.writable(&to.join(from.file_name().ok_or("that can't be moved")?).to_string_lossy(), home)?;
                 }
@@ -339,6 +347,16 @@ mod tests {
         assert_eq!(fs::read_to_string(docs.join("2026/a/b/notes.md")).unwrap(), "# Notes");
         assert!(report(&r).starts_with("Done 5 of 6 steps."));
         assert_eq!(crate::localai_today::load(&h).waiting(), 1);
+        // Into a folder that isn't there yet, as the plan says, never a file of that name.
+        for (n, to) in [("bill.pdf", "Bills"), ("bill2.pdf", "Paid/2026/")] {
+            fs::write(docs.join(n), "pdf").unwrap();
+            let p = from_args(&json!({ "steps": [{ "action": "move", "path": d(n), "to": d(to) }] })).unwrap();
+            assert!(words(&p.steps[0]).contains(" into "));
+            propose(&h, "c3", &p).unwrap();
+            let r = carry_out(&h, "c3");
+            assert!(r[0].1, "{r:?}");
+            assert_eq!(fs::read_to_string(docs.join(to).join(n)).unwrap(), "pdf");
+        }
         // A command never runs after a step that didn't work.
         let p = from_args(&json!({ "steps": [{ "action": "move", "path": d("gone.txt"), "to": d("2026") }, { "action": "run_command", "text": "touch ran" }] })).unwrap();
         propose(&h, "c2", &p).unwrap();

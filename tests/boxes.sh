@@ -55,4 +55,28 @@ grep -Fxq 'New App.desktop' "$state/arch.apps"
 touch "$HOME/offline"
 aur install good
 grep -Fxq 'New App.desktop' "$state/arch.apps"
+rm "$HOME/offline"
+# The AUR helper could not be added: the half-made box goes, so the next try makes it again.
+cat > "$t/bin/podman" <<'STUB'
+#!/bin/sh
+[ -f "$HOME/made" ]
+STUB
+cat > "$t/bin/distrobox" <<'STUB'
+#!/bin/bash
+echo "$*" >> "$HOME/boxlog"
+case "$1 ${4:-}" in
+    create*) touch "$HOME/made" ;;
+    rm*) rm -f "$HOME/made" ;;
+    "enter sh") [ -f "$HOME/aur-up" ] ;;
+    "enter find") printf 'Base.desktop\n'; [ ! -f "$HOME/used" ] || printf 'Typed.desktop\n' ;;
+    "enter ") touch "$HOME/used" ;; # an app was installed in its terminal
+esac
+STUB
+if aur install good; then echo 'a box without its helper was kept'; exit 1; fi
+test ! -e "$HOME/made"
+touch "$HOME/aur-up"
+aur
+test -e "$HOME/made"
+grep -q 'distrobox-export --app /usr/share/applications/Typed.desktop' "$HOME/boxlog"
+if grep -q 'export --app /usr/share/applications/Base.desktop' "$HOME/boxlog"; then exit 1; fi
 echo 'Dev-box regression checks passed'

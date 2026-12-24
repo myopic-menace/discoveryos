@@ -1,6 +1,21 @@
 {
-  "version": "5.146",
+  "version": "5.147",
   "history": [
+    {
+      "version": "5.147",
+      "date": "2026-12-24",
+      "changes": [
+        "What you switched off stays off after an upgrade. Weekly background updates, the gaming scheduler and any system service you had turned off were switched on again by every upgrade",
+        "A private chat in Local AI is no longer closed by pressing its shortcut again",
+        "Local AI: moving a file into a folder that isn't there yet makes the folder. The file used to be given the folder's name instead",
+        "Local AI: Try again no longer appears under a report of what was done, where it broke the chat. The effort you pick is kept with the chat. Adding a tool twice no longer stops online models from answering, very small results are no longer shown as 0, and an app named 2048 keeps its name",
+        "Choosing where AI models are kept refuses a folder that already holds other things, such as Documents, and suggests a new one inside it. It used to be taken away from you",
+        "Two drives with the same name never open in the same folder",
+        "Your own mouse rules in Solaar are kept when the file was written by hand",
+        "The Arch box for AUR apps is made again when setting it up was cut short, and apps you install from a box's own terminal appear in your apps",
+        "Asking from the launcher can be tried again after it failed, and Wi-Fi networks with a backslash in their name can be joined"
+      ]
+    },
     {
       "version": "5.146",
       "date": "2026-12-23",
