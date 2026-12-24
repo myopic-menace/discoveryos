@@ -276,7 +276,7 @@ pub fn forget(l: &Layout) {
     let _ = fs::remove_file(file(l));
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Drive {
     pub path: String,
     pub uuid: String,
@@ -568,7 +568,7 @@ fn unfinished(dir: &Path) -> Vec<String> {
 
 /// Is everything written under `path` really on the drive? Only a clear
 /// "no" from the drive counts (it was unplugged, or is failing).
-fn flushed(path: &Path) -> bool {
+pub(crate) fn flushed(path: &Path) -> bool {
     util::run(&["sync", "-f", util::path_str(path)]).map(|o| o.code == 0).unwrap_or(true)
 }
 

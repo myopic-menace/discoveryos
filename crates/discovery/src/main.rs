@@ -1,5 +1,7 @@
 //! `discovery`: look after an installed DiscoveryOS.
 
+mod app_drive;
+
 use discovery_core::catalog::{Catalog, Queue};
 use discovery_core::deploy::{self, DateChoice, Staged, State, UpdateOpts};
 use discovery_core::layout::{self, Layout, KEEP_OTHERS};
@@ -79,6 +81,7 @@ fn run(args: &[String]) -> Result<u8> {
         "cleanup" => as_root(args, || cleanup(&l, rest)),
         "space" => as_root(args, || space_cmd(&l, rest)),
         "backup" => backup_cmd(&l, args, rest),
+        "app-drive" => app_drive::command(&l, args, rest),
         "undo" if rest.first().map(|s| s.as_str()) == Some("settings") => settings_undo(&l, args, &rest[1..]),
         "undo" => as_root(args, || undo_cmd(&l, rest)),
         "pin" => as_root(args, || pin_cmd(&l, rest)),
@@ -595,7 +598,7 @@ fn animations_cmd(args: &[String], rest: &[String]) -> Result<u8> {
 /// The commands people type (the ones `discovery help` shows). Tab completion
 /// offers exactly these, and a mistyped word is matched against them.
 const COMMANDS: &[&str] = &[
-    "status", "update", "back", "undo", "history", "restore", "apps", "backup", "space", "doctor", "fix", "upgrade", "recovery", "failed-update", "read-only", "apparmor", "boxes",
+    "status", "update", "back", "undo", "history", "restore", "apps", "app-drive", "backup", "space", "doctor", "fix", "upgrade", "recovery", "failed-update", "read-only", "apparmor", "boxes",
     "hotspot-updates", "weekly-updates", "pin", "unpin", "cleanup", "added", "reset", "firmware", "secureboot", "pin-unlock", "fingerprint", "sign-in-once", "scheduler", "power-saver",
     "adaptive-refresh", "unlock-screen", "icons", "zen-menu", "ask", "bug", "ai", "dictate", "android", "mouse", "windows", "power", "deck-steam", "drives", "permissions", "about", "changelog",
     "version", "help", "animations", "sky", "orbit", "moon", "library", "report", "mic", "keyring",

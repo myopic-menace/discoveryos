@@ -81,10 +81,32 @@ pub enum Ask {
     Confirm { text: String, yes: String, no: String },
     /// One of a list.
     Pick { text: String, options: Vec<String> },
-    /// Any of a list, all ticked at first.
-    PickMany { text: String, options: Vec<String>, yes: String },
+    /// Any of a list. `on`: what is ticked at first (empty: all of it).
+    /// `room`: the ticked ones have to fit somewhere, which is shown.
+    PickMany { text: String, options: Vec<String>, yes: String, on: Vec<bool>, room: Option<Room> },
     /// A password or PIN: never shown, and never kept.
     Secret { text: String },
+}
+
+/// Bytes each choice takes by itself, what some of them share (bytes, which
+/// ones), and how many there are to fill.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Room {
+    pub free: u64,
+    pub own: Vec<u64>,
+    pub shared: Vec<(u64, Vec<usize>)>,
+}
+
+impl Room {
+    pub fn takes(&self, on: &[bool]) -> u64 {
+        let on = |i: &usize| on.get(*i).copied().unwrap_or(false);
+        self.own.iter().enumerate().filter(|(i, _)| on(i)).map(|(_, b)| b).sum::<u64>() + self.shared.iter().filter(|(_, who)| who.iter().any(on)).map(|(b, _)| b).sum::<u64>()
+    }
+
+    fn parse(v: &Value) -> Option<Room> {
+        let shared = v["shared"].as_array()?.iter().map(|x| Some((x[0].as_u64()?, x[1].as_array()?.iter().filter_map(|n| n.as_u64().map(|n| n as usize)).collect()))).collect::<Option<_>>()?;
+        Some(Room { free: v["free"].as_u64()?, own: v["own"].as_array()?.iter().map(Value::as_u64).collect::<Option<_>>()?, shared })
+    }
 }
 
 impl Ask {
@@ -98,7 +120,10 @@ impl Ask {
         let v = match self {
             Ask::Confirm { text, yes, no } => json!({"kind": "confirm", "text": text, "yes": yes, "no": no}),
             Ask::Pick { text, options } => json!({"kind": "pick", "text": text, "options": options}),
-            Ask::PickMany { text, options, yes } => json!({"kind": "many", "text": text, "options": options, "yes": yes}),
+            Ask::PickMany { text, options, yes, on, room } => {
+                let room = room.as_ref().map(|r| json!({"free": r.free, "own": r.own, "shared": r.shared}));
+                json!({"kind": "many", "text": text, "options": options, "yes": yes, "on": on, "room": room})
+            }
             Ask::Secret { text } => json!({"kind": "secret", "text": text}),
         };
         format!("{ASK}{v}")
@@ -112,7 +137,13 @@ impl Ask {
         Some(match v["kind"].as_str()? {
             "confirm" => Ask::Confirm { text, yes: s("yes")?, no: s("no")? },
             "pick" => Ask::Pick { text, options: options()? },
-            "many" => Ask::PickMany { text, options: options()?, yes: s("yes")? },
+            "many" => Ask::PickMany {
+                text,
+                options: options()?,
+                yes: s("yes")?,
+                on: v["on"].as_array().map(|a| a.iter().map(|b| b.as_bool().unwrap_or(false)).collect()).unwrap_or_default(),
+                room: Room::parse(&v["room"]),
+            },
             "secret" => Ask::Secret { text },
             _ => return None,
         })
@@ -141,7 +172,12 @@ pub fn pick(text: &str, options: &[String]) -> Option<usize> {
 }
 
 pub fn pick_many(text: &str, options: &[String], yes: &str) -> Option<Vec<usize>> {
-    let v = ask(&Ask::PickMany { text: text.trim().into(), options: options.to_vec(), yes: yes.into() })?;
+    pick_some(text, options, yes, &[], None)
+}
+
+/// The same with some ticked at first, and what they take where they go.
+pub fn pick_some(text: &str, options: &[String], yes: &str, on: &[bool], room: Option<Room>) -> Option<Vec<usize>> {
+    let v = ask(&Ask::PickMany { text: text.trim().into(), options: options.to_vec(), yes: yes.into(), on: on.to_vec(), room })?;
     let mut n: Vec<usize> = v.as_array()?.iter().filter_map(|x| x.as_u64()).map(|x| x as usize).filter(|n| *n < options.len()).collect();
     n.sort_unstable();
     n.dedup();
@@ -161,7 +197,8 @@ mod tests {
         for a in [
             Ask::Confirm { text: "Clear these now?".into(), yes: "Clear them".into(), no: "Leave them".into() },
             Ask::Pick { text: "Which copy?\nNewest first".into(), options: vec!["Mon 3 Dec, 10:00".into(), "\"odd\" name".into()] },
-            Ask::PickMany { text: "Settings".into(), options: vec!["/etc/fstab".into()], yes: "Put back".into() },
+            Ask::PickMany { text: "Settings".into(), options: vec!["/etc/fstab".into()], yes: "Put back".into(), on: vec![], room: None },
+            Ask::PickMany { text: "Apps".into(), options: vec!["A".into(), "B".into()], yes: "Copy".into(), on: vec![true, false], room: Some(Room { free: 9, own: vec![1, 2], shared: vec![(4, vec![0, 1])] }) },
             Ask::Secret { text: "Password for Café drive".into() },
         ] {
             let l = a.line();
@@ -170,5 +207,15 @@ mod tests {
         }
         assert_eq!(Ask::parse("@ask {\"kind\":\"new\",\"text\":\"x\"}"), None);
         assert_eq!(Ask::parse("Which copy?"), None);
+        // From a program that knows nothing of ticks or room.
+        assert_eq!(Ask::parse("@ask {\"kind\":\"many\",\"text\":\"x\",\"options\":[],\"yes\":\"y\"}"), Some(Ask::PickMany { text: "x".into(), options: vec![], yes: "y".into(), on: vec![], room: None }));
+    }
+
+    #[test]
+    fn what_is_shared_counts_once() {
+        let r = Room { free: 100, own: vec![1, 2, 4], shared: vec![(10, vec![0, 1]), (20, vec![2])] };
+        assert_eq!(r.takes(&[true, true, false]), 13);
+        assert_eq!(r.takes(&[false, false, true]), 24);
+        assert_eq!(r.takes(&[]), 0);
     }
 }
