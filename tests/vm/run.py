@@ -607,7 +607,7 @@ def s_wrong_password(r):
     r.say("the right password works after four wrong ones")
     r.healthy("after wrong passwords")
     # The way it was: three tries (here one), then systemd gives up.
-    r.m.ok("sed -i 's/tries=0/tries=1/' /etc/kernel/cmdline && grep -q tries=1 /etc/kernel/cmdline && mount -o remount,bind,rw /boot && mkinitcpio -P", wait=300)
+    r.m.ok("sed -i 's/tries=0/tries=1/' /etc/kernel/cmdline && grep -q tries=1 /etc/kernel/cmdline && discovery read-only --run mkinitcpio -P", wait=300)
     r.m.off()
     r.m.start(network=True)
     r.check(r.m.wait_for("@ASK", wait=240), "the password is asked for")
