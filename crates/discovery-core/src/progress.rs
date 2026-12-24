@@ -108,6 +108,10 @@ const STEPS: &[(&str, f64, f64)] = &[
     ("Getting the signed list", 0.0, 4.0),
     ("Downloading DiscoveryOS", 4.0, 92.0),
     ("Checking the signature and checksum", 92.0, 100.0),
+    // 'discovery app-drive', each a screen of its own.
+    ("Copying the apps", 0.0, 100.0),
+    ("Updating the apps", 0.0, 100.0),
+    ("Installing the apps", 0.0, 100.0),
 ];
 
 fn stdout_is_tty() -> bool {

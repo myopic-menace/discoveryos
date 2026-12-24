@@ -295,6 +295,11 @@ pub enum Msg {
     ModelsPick,
     ModelsPicked(Option<PathBuf>),
     /// Bring a file back: choose a file (false) or a folder (true).
+    /// The drives with apps that are plugged in, and whether another drive is
+    /// there that could hold some.
+    AppDrives(Vec<discovery_core::appdrive::Seen>, bool),
+    /// `discovery app-drive`: what to do, the panel's title, and on which drive.
+    AppDrive(&'static str, &'static str, String),
     RestorePick(bool),
     RestorePicked(Option<PathBuf>),
     /// Back up your files › What goes on the drive (5.67).
@@ -1162,6 +1167,20 @@ pub struct Welcome {
     local_settings: bool,
     /// This account's choice of folders for the backup drive (5.67).
     backup_pick: discovery_core::backup::Choice,
+    /// Change your apps: the drives with apps on them, as last looked at.
+    app_drives: Vec<discovery_core::appdrive::Seen>,
+    /// A drive without apps is plugged in too.
+    app_drive_more: bool,
+    app_drive_open: bool,
+}
+
+/// What Change your apps shows of the drives that are plugged in.
+fn app_drives(l: &Layout) -> (Vec<discovery_core::appdrive::Seen>, bool) {
+    use discovery_core::appdrive;
+    let seen = appdrive::plugged(l);
+    // Asked only when it matters: without any there is a button already.
+    let more = !seen.is_empty() && appdrive::drives(&discovery_core::careful::system_drives(&l.esp)).iter().any(|d| !seen.iter().any(|s| s.uuid == d.uuid) && appdrive::unfit(d).is_none());
+    (seen, more)
 }
 
 fn home() -> Option<PathBuf> {
@@ -1685,6 +1704,9 @@ impl Welcome {
             android_reset_ask: false,
             local_settings: false,
             backup_pick: home().map(|h| discovery_core::backup::Choice::for_home(&h)).unwrap_or_default(),
+            app_drives: Vec::new(),
+            app_drive_more: false,
+            app_drive_open: false,
         }
         .with_upgrade()
     }
@@ -2221,6 +2243,15 @@ impl Welcome {
                 }
                 return self.update(Msg::Done(Page::Settings, r));
             }
+            Msg::AppDrives(d, more) => (self.app_drives, self.app_drive_more) = (d, more),
+            Msg::AppDrive(what, title, drive) => {
+                let mut args = vec!["app-drive", what];
+                if !drive.is_empty() {
+                    args.extend(["--drive", &drive]);
+                }
+                return self.start_job(Page::Apps, title, &args);
+            }
+            Msg::Fold(9) => self.app_drive_open = !self.app_drive_open,
             Msg::Fold(0) => self.more_fixes = !self.more_fixes,
             Msg::Fold(2) => self.old_versions = !self.old_versions,
             Msg::Fold(3) => self.claude_settings = !self.claude_settings,
@@ -2903,6 +2934,32 @@ impl Welcome {
                     while rx.next().await.is_some() {
                         let _ = out.send(Msg::JobsTick).await;
                     }
+                }),
+            ));
+        }
+        // A drive that is plugged in while Change your apps is open shows up
+        // by itself. Only looks at what is written down; nothing is opened.
+        if self.page == Page::Apps && self.focused && !self.job_running() {
+            subs.push(Subscription::run_with_id(
+                "app-drives",
+                iced::stream::channel(1, move |mut out| async move {
+                    let (tx, mut rx) = mpsc::unbounded();
+                    std::thread::spawn(move || {
+                        let l = Layout::from_env();
+                        let mut last = None;
+                        loop {
+                            let now = app_drives(&l);
+                            if last.as_ref() != Some(&now) && tx.unbounded_send(now.clone()).is_err() || tx.is_closed() {
+                                break;
+                            }
+                            last = Some(now);
+                            std::thread::sleep(Duration::from_secs(2));
+                        }
+                    });
+                    while let Some((d, more)) = rx.next().await {
+                        let _ = out.send(Msg::AppDrives(d, more)).await;
+                    }
+                    std::future::pending::<()>().await;
                 }),
             ));
         }
@@ -4666,21 +4723,76 @@ impl Welcome {
 
     // ---------------------------------------------------------------- apps, backup, help, guide
 
+    /// A row whose button goes under the words in a narrow window, where
+    /// beside them it left no room for either.
+    fn wide_row<'a>(&self, title: &str, about: &str, right: Element<'a, Msg>) -> Element<'a, Msg> {
+        if self.narrow() {
+            column![list_row(title, about, None), right].spacing(12).into()
+        } else {
+            list_row(title, about, Some(right))
+        }
+    }
+
     fn apps_page(&self) -> Element<'_, Msg> {
-        column![
-            self.heading("Change your apps", "The same app and use case lists as when installing, with what you already have ticked."),
+        let mut page = column![self.heading("Change your apps", "The same app and use case lists as when installing, with what you already have ticked.")].spacing(24);
+        if let Some(l) = self.status_line(Page::Apps) {
+            page = page.push(l);
+        }
+        page.push(
             list(vec![
-                list_row(
+                self.wide_row(
                     "Apps and use cases",
                     "Games, AI assistants, developer tools, creative and office apps, and more. New picks download in the background.",
-                    Some(btn("Change apps and use cases", Some(Msg::Apps)).into())
+                    btn("Change apps and use cases", Some(Msg::Apps))
                 ),
                 // Right under Change apps and use cases (5.69).
-                list_row("Anything else", "The COSMIC Store has thousands more apps from Flathub.", Some(btn_q("Open the COSMIC Store", Some(Msg::LaunchOpen("com.system76.CosmicStore".into()))).into())),
+                self.wide_row("Anything else", "The COSMIC Store has thousands more apps from Flathub.", btn_q("Open the COSMIC Store", Some(Msg::LaunchOpen("com.system76.CosmicStore".into())))),
             ])
-        ]
-        .spacing(24)
+        )
+        .push(section("Offline app drive", self.app_drive_part()))
         .into()
+    }
+
+    /// Apps on a USB drive (`discovery app-drive`). Each button opens a panel
+    /// that shows what happens.
+    fn app_drive_part(&self) -> Element<'_, Msg> {
+        use discovery_core::appdrive::age;
+        let free = self.free();
+        let go = |what, title, drive: &str| free.then(|| Msg::AppDrive(what, title, drive.to_string()));
+        if self.app_drives.is_empty() {
+            return list(vec![self.wide_row(
+                "Install apps without the internet",
+                "Put apps on a USB drive, and any DiscoveryOS computer can install them from it. Everything else on the drive stays as it is.",
+                btn_q("Make a drive", go("choose", "Offline app drive", "")),
+            )]);
+        }
+        let mut rows = Vec::new();
+        let mut col = Column::new().spacing(12);
+        for d in &self.app_drives {
+            let buttons = row![
+                btn_q("Install from it", go("install", "Install from the drive", &d.uuid)),
+                btn_q("Choose apps", go("choose", "Offline app drive", &d.uuid)),
+                btn_q("Refresh", go("refresh", "Refresh the drive", &d.uuid)),
+            ]
+            .spacing(8);
+            let about = format!("{} free. Refresh brings its apps up to date while this computer is online.", util::human_size(d.free));
+            rows.push(column![list_row(format!("{}: {} ready", d.name, plural(d.apps.len(), "app", "apps")), about, None), buttons.wrap()].spacing(12).into());
+        }
+        if self.app_drive_more {
+            rows.push(self.wide_row("Another drive", "Apps can go on more than one.", btn_q("Make a drive", go("choose", "Offline app drive", ""))));
+        }
+        col = col.push(list(rows));
+        let several = self.app_drives.len() > 1;
+        let mut apps = Column::new().spacing(6);
+        for d in &self.app_drives {
+            if several {
+                apps = apps.push(text(d.name.clone()).font(BOLD).size(14.5));
+            }
+            for a in &d.apps {
+                apps = apps.push(row![text(a.name.clone()).size(14.5).width(Length::Fill), small(age(a.when))].spacing(12));
+            }
+        }
+        col.push(self.fold("Apps on it", String::new(), self.app_drive_open, 9, container(apps).padding([0, 4]).into())).into()
     }
 
     fn backup_page(&self) -> Element<'_, Msg> {
@@ -5088,6 +5200,9 @@ mod tests {
             android_reset_ask: false,
             local_settings: false,
             backup_pick: Default::default(),
+            app_drives: Vec::new(),
+            app_drive_more: false,
+            app_drive_open: false,
             close_after: false,
         }
     }

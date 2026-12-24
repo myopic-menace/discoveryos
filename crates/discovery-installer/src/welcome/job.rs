@@ -53,9 +53,20 @@ pub struct Job {
 fn can_stop(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         Some("upgrade") => true,
+        Some("app-drive") => true,
         Some("backup") => args.get(1).is_some_and(|a| a != "off"),
         Some("fingerprint") => args.get(1).is_some_and(|a| a == "on"),
         _ => false,
+    }
+}
+
+/// What the ticked ones take where they go.
+fn room_words(r: &core_window::Room, ticks: &[bool]) -> String {
+    let (takes, free) = (r.takes(ticks), util::human_size(r.free));
+    match takes {
+        0 => format!("{free} free"),
+        t if t > r.free => format!("About {} to copy, and only {free} free. Untick some.", util::human_size(t)),
+        t => format!("About {} to copy, {free} free", util::human_size(t)),
     }
 }
 
@@ -85,7 +96,7 @@ impl Job {
     pub fn line(&mut self, l: &str) {
         if let Some(a) = Ask::parse(l) {
             self.ticks = match &a {
-                Ask::PickMany { options, .. } => vec![true; options.len()],
+                Ask::PickMany { options, on, .. } => (0..options.len()).map(|i| on.get(i).copied().unwrap_or(true)).collect(),
                 _ => Vec::new(),
             };
             self.ask = Some(a);
@@ -272,15 +283,22 @@ impl Welcome {
                     let rows = options.iter().enumerate().map(|(i, o)| list_row(o.clone(), "", Some(btn_q("Choose", Some(say(JobMsg::Answer(json!(i))))).into()))).collect();
                     q.push(list(rows)).push(btn_q("Cancel", Some(say(JobMsg::Answer(Value::Null)))))
                 }
-                Ask::PickMany { options, yes, .. } => {
+                Ask::PickMany { options, yes, room, .. } => {
                     let run = job.run;
                     let mut ticks = Column::new().spacing(8);
                     for (i, o) in options.iter().enumerate() {
                         ticks = ticks.push(checkbox(o.clone(), job.ticks.get(i).copied().unwrap_or(false)).size(18).spacing(8).text_size(14.5).style(style::tick).on_toggle(move |v| Msg::Job(run, JobMsg::Tick(i, v))));
                     }
                     let on: Vec<usize> = job.ticks.iter().enumerate().filter(|t| *t.1).map(|t| t.0).collect();
-                    let go = (!on.is_empty()).then(|| say(JobMsg::Answer(json!(on))));
-                    q.push(ticks).push(row![btn(yes.clone(), go), btn_q("Cancel", Some(say(JobMsg::Answer(Value::Null))))].spacing(10).wrap())
+                    // With a place to fill, none ticked is an answer too: empty it.
+                    let ok = room.as_ref().map_or(!on.is_empty(), |r| r.takes(&job.ticks) <= r.free);
+                    let go = ok.then(|| say(JobMsg::Answer(json!(on))));
+                    let end = row![btn(yes.clone(), go), btn_q("Cancel", Some(say(JobMsg::Answer(Value::Null))))].spacing(10).wrap();
+                    match room {
+                        None => q.push(ticks).push(end),
+                        // Above the list: it can be longer than the window.
+                        Some(r) => q.push(text(room_words(r, &job.ticks)).size(14).color(if ok { TEXT2 } else { AMBER })).push(end).push(ticks),
+                    }
                 }
                 Ask::Secret { .. } => {
                     let run = job.run;
@@ -424,6 +442,20 @@ mod tests {
         let mut w = with(&["undo"]);
         let _ = w.update(Msg::Job(7, JobMsg::End(0, String::new())));
         assert!(w.job_running());
+    }
+
+    #[test]
+    fn apps_for_a_drive_start_as_ticked_there() {
+        let mut j = job(&["app-drive", "choose"]);
+        let room = core_window::Room { free: 100_000_000, own: vec![10_000_000, 95_000_000], shared: vec![(20_000_000, vec![0, 1])] };
+        j.line(&Ask::PickMany { text: "Which?".into(), options: vec!["A".into(), "B".into()], yes: "Save".into(), on: vec![true, false], room: Some(room.clone()) }.line());
+        assert_eq!(j.ticks, [true, false]);
+        assert_eq!(room_words(&room, &j.ticks), "About 30 MB to copy, 100 MB free");
+        assert!(room_words(&room, &[true, true]).contains("Untick some"));
+        assert_eq!(room_words(&room, &[false, false]), "100 MB free");
+        j.line(&Ask::PickMany { text: "Which?".into(), options: vec!["A".into(), "B".into()], yes: "Go".into(), on: vec![], room: None }.line());
+        assert_eq!(j.ticks, [true, true]);
+        assert!(can_stop(&j.args));
     }
 
     #[test]

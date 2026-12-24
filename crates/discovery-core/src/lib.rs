@@ -6,6 +6,7 @@ pub mod android;
 pub mod apparmor;
 pub mod claude;
 pub mod crash;
+pub mod appdrive;
 pub mod backup;
 pub mod bootcfg;
 pub mod bootentry;
@@ -95,6 +96,7 @@ DiscoveryOS
   discovery history FILE    List earlier copies of a file or folder in your home
   discovery restore FILE    Bring back an earlier copy (asks which one)
   discovery apps            Show how the set-up of your apps is going
+  discovery app-drive       Apps on a USB drive, to install without the internet (make, install, refresh)
   discovery backup          A copy of your files on a USB or second drive (choose, now, skip FOLDER, off)
   discovery space           Room on the drive and what can be cleared; 'discovery space free' clears it
   discovery doctor          Check that everything is in order
