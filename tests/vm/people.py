@@ -36,11 +36,11 @@ class Screen:
         out = []
         for neg in (False, True):
             big = "/tmp/ocr.png"
-            subprocess.run(["convert", path, "-colorspace", "Gray", *(["-negate"] if neg else []), "-resize", "200%", "-normalize", big], check=True)
-            t = subprocess.run(["tesseract", big, "-", "--psm", "11", "tsv"], capture_output=True, text=True).stdout
+            subprocess.run(["convert", path, "-colorspace", "Gray", *(["-negate"] if neg else []), "-resize", "300%", "-normalize", big], check=True)
+            t = subprocess.run(["tesseract", big, "-", "--psm", "12", "tsv"], capture_output=True, text=True).stdout
             for w in csv.DictReader(io.StringIO(t), delimiter="\t", quoting=csv.QUOTE_NONE):
                 if (w.get("text") or "").strip() and float(w["conf"]) > 20:
-                    out.append((int(w["left"]) // 2, int(w["top"]) // 2, int(w["width"]) // 2, int(w["height"]) // 2, w["text"].strip(), neg))
+                    out.append((int(w["left"]) // 3, int(w["top"]) // 3, int(w["width"]) // 3, int(w["height"]) // 3, w["text"].strip(), neg))
         self.size = subprocess.run(["identify", "-format", "%w %h", path], capture_output=True, text=True).stdout.split()
         return out
 
