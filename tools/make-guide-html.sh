@@ -34,4 +34,6 @@ python3 -I "$here/tools/make-public-guide.py" "$src" "$rules" "$public"
 pandoc "$public" -f gfm -t html5 -s --metadata pagetitle="DiscoveryOS Guide" -H "$css" -o "$here/data/guide.html"
 # The roadmap is not on the computer, so links to it become plain words.
 perl -0pi -e 's{<a\s+href="\.\./Build/Roadmap\.md">(.*?)</a>}{$1}gs' "$here/data/guide.html"
+# What each build changed goes to the end, not before the first thing to learn.
+python3 -I "$here/tools/tidy-guide.py" "$here/data/guide.html"
 echo "Wrote data/guide.html"

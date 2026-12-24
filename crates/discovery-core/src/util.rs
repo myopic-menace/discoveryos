@@ -751,6 +751,23 @@ pub fn runtime_dir() -> PathBuf {
     d
 }
 
+/// May this person use sudo (is in the wheel group)?
+pub fn is_admin() -> bool {
+    if is_root() {
+        return true;
+    }
+    let Some(wheel) = fs::read_to_string("/etc/group").ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("wheel:")?.split(':').nth(1)?.parse::<u32>().ok())) else { return true };
+    let mut g = [0 as libc::gid_t; 256];
+    // SAFETY: the list has room for the 256 it is said to have.
+    let n = unsafe { libc::getgroups(256, g.as_mut_ptr()) };
+    n < 0 || g[..n as usize].contains(&wheel) || unsafe { libc::getgid() } == wheel
+}
+
+/// "1 package change", "3 package changes".
+pub fn count(n: u64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 /// Whose files a folder holds, for root working in it (5.84): its owner, or
 /// None when root must not work there at all (a folder of root's that others
 /// may write to, such as a shared scratch folder).

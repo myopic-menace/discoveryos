@@ -23,6 +23,14 @@ install -o live -g live -m 644 /usr/share/applications/org.discoveryos.Installer
 : > /home/live/.config/cosmic-initial-setup-done
 chown live:live /home/live/.config/cosmic-initial-setup-done
 
+# The dock: the installer first, so it can be opened again after closing it,
+# and Firefox, the browser on the stick (Zen is downloaded once installed).
+favs=/home/live/.config/cosmic/com.system76.CosmicAppList/v1/favorites
+if [ -f "$favs" ]; then
+    printf '%s\n' '[' '    "org.discoveryos.Installer",' '    "firefox",' '    "com.system76.CosmicFiles",' '    "com.system76.CosmicTerm",' '    "com.system76.CosmicSettings",' ']' > "$favs"
+    chown live:live "$favs"
+fi
+
 # The browser that comes on the stick is kept in one image file; make it
 # available as the system's app-store folder (read-only, no memory used).
 if [ -f /usr/share/discovery/flatpak.sfs ] && ! mountpoint -q /var/lib/flatpak; then

@@ -2389,7 +2389,7 @@ impl Welcome {
                 }
                 self.bug.busy = true;
                 self.bug.made = None;
-                let use_ai = !self.bug.no_ai;
+                let use_ai = self.bug.ai && !self.bug.no_ai;
                 return Task::perform(async move { make_bug(sentence, use_ai) }, Msg::BugMade);
             }
             Msg::BugMade(r) => {
@@ -4473,7 +4473,7 @@ impl Welcome {
     fn ai_page(&self) -> Element<'_, Msg> {
         let c = &self.claude;
         let n = self.narrow();
-        let mut page = crate::fx::Rise::new(self.page as u64).spacing(20).push(self.heading("AI helpers", "Claude beside Local AI. You choose who answers; neither ever runs anything for you."));
+        let mut page = crate::fx::Rise::new(self.page as u64).spacing(20).push(self.heading("AI helpers", "Claude beside Local AI. Nothing on this computer is changed without your OK."));
 
         // The two helpers, side by side and always the same height (5.39).
         let local_job = self.jobs.iter().find(|j| j.id == "ai/local");
@@ -4538,14 +4538,15 @@ impl Welcome {
             page = page.push(l);
         }
         // Settings are folded away: the page is for asking, most days (5.15).
-        if c.has_key || self.ai.is_some() {
+        // Without a key there is only Local AI, and nothing to choose (5.149).
+        if c.has_key {
             let chip = |w: claude::Who| button(text(w.words()).font(style::pick_font(c.who == Some(w))).size(14)).padding([7, 13]).style(style::pick(c.who == Some(w))).on_press(Msg::Who(w));
             let mut set = Column::new().spacing(16);
             let who = column![
                 text("Who answers").font(BOLD).size(14.5).color(TEXT),
                 row![chip(claude::Who::Claude), chip(claude::Who::Local)].spacing(8).wrap(),
                 chip(claude::Who::Battery),
-                small("Local AI answers whenever Claude can't: no key, or this month's limit is reached.")
+                small("Local AI answers whenever Claude can't, such as when this month's limit is reached.")
             ]
             .spacing(8);
             set = set.push(who);
@@ -4799,7 +4800,7 @@ impl Welcome {
         if !self.help_note.is_empty() {
             about = self.help_note.clone();
         }
-        let mut page = column![
+        let page = column![
             self.heading("Get help from someone", "Let a person you trust see and steer this computer while you watch, with RustDesk."),
             list(vec![list_row(
                 "Remote help",
@@ -4808,17 +4809,19 @@ impl Welcome {
             )])
         ]
         .spacing(24);
-        if self.bug.ai {
-            page = page.push(self.bug_section());
-        }
-        page.into()
+        page.push(self.bug_section()).into()
     }
 
     /// Report a bug: one sentence in, a cleaned and written-up report in Downloads.
     fn bug_section(&self) -> Element<'_, Msg> {
         let b = &self.bug;
         let mut col = Column::new().spacing(10);
-        col = col.push(small("Say what went wrong in one sentence. Discovery gathers the logs that match, removes your name, computer name, Wi-Fi names, addresses and serial numbers here on this computer, then the AI writes a short report. It is saved in Downloads, in the folder discovery-reports, ready to drop into the Discovery project."));
+        // Without an AI the cleaned logs are still worth having (5.149).
+        let ai = b.ai && !b.no_ai;
+        col = col.push(small(format!(
+            "Say what went wrong in one sentence. DiscoveryOS gathers the logs that match and removes your name, computer name, Wi-Fi names, addresses and serial numbers here on this computer{}. It is saved in Downloads, in the folder discovery-reports, ready to send to whoever helps you.",
+            if ai { ", then the AI writes a short report" } else { "" }
+        )));
         let can = !b.busy && !b.input.trim().is_empty();
         col = col.push(
             iced::widget::text_input("The Wi-Fi drops after the laptop wakes up\u{2026}", &b.input).on_input(Msg::BugInput).on_submit(Msg::BugSend).padding(10).size(14.5).style(style::input),
@@ -4826,8 +4829,8 @@ impl Welcome {
         col = col.push(
             row![
                 btn(if b.busy { "Writing the report\u{2026}" } else { "Make the report" }, can.then_some(Msg::BugSend)),
-                iced::widget::checkbox("Have the AI write it up", !b.no_ai).on_toggle(Msg::BugAi).size(16).spacing(8).text_size(13.5).style(style::tick),
             ]
+            .push_maybe(b.ai.then(|| iced::widget::checkbox("Have the AI write it up", !b.no_ai).on_toggle(Msg::BugAi).size(16).spacing(8).text_size(13.5).style(style::tick)))
             .spacing(14)
             .align_y(Alignment::Center)
             .wrap(),
@@ -4933,7 +4936,7 @@ impl Welcome {
         .spacing(if big { 10 } else { 6 })
         .max_width(if big { 900 } else { 640 });
         let inner = column![
-            column![container(art).width(Length::Fill).height(h).clip(true), container(Space::new(Length::Fill, 1)).style(edge_line)],
+            column![crate::fx::within(container(art).width(Length::Fill).height(h)), container(Space::new(Length::Fill, 1)).style(edge_line)],
             container(words).padding(iced::Padding { top: 24.0, right: pad, bottom: 10.0, left: pad }).width(Length::Fill).height(Length::Fill),
             container(nav).padding(iced::Padding { top: 14.0, right: pad, bottom: 22.0, left: pad }),
         ]
@@ -4967,6 +4970,7 @@ pub fn run(first: bool, page: Option<String>) -> iced::Result {
         .font(crate::textimg::FONTS[6])
         .font(crate::textimg::FONTS[7])
         .font(crate::textimg::FONTS[8])
+        .font(crate::textimg::FONTS[9])
         .default_font(style::BODY)
         .antialiasing(true)
         .exit_on_close_request(false)

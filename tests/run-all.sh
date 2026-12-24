@@ -71,6 +71,8 @@ if ! grep -q '\[\[ -f /usr/lib/discovery/initrd/unlock-pick \]\]' iso/airootfs/u
 fi
 command -v visudo >/dev/null || echo "  visudo not installed, sudo's own reading of its files skipped"
 echo "  ok"
+echo "== the owner's guide"
+python3 -I tools/tidy-guide.py --check data/guide.html | sed 's/^/  /'
 echo "== service lists agree"
 for u in $(grep '^enable ' iso/airootfs/usr/lib/systemd/system-preset/50-discovery.preset | awk '{print $2}'); do
     grep -qx "$u" iso/airootfs/usr/share/discovery/enable-units.txt || { echo "  $u is in the live preset but not the installed list"; exit 1; }

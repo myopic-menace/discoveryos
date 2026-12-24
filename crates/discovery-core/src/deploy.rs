@@ -389,8 +389,15 @@ pub fn pick_day(choice: DateChoice) -> Result<Day> {
             return Ok(d);
         }
     }
+    // With the clock wrong, the days asked for don't exist (5.149).
+    if archive_has(Day::parse(CLOCK_CHECK).unwrap_or(today)) {
+        bail!("the package archive has nothing for {} yet. Is this computer's date right? COSMIC Settings, Time & Language sets it.", today.dash());
+    }
     bail!("could not reach the package archive. Check the internet connection and try again.")
 }
+
+/// A day the package archive has for certain.
+const CLOCK_CHECK: &str = "2026-12-01";
 
 // ------------------------------------------------------------------ subvolumes
 

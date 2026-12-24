@@ -509,6 +509,38 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Glow<'_, M> {
 /// has no way to ask for it). `want` is a number that goes up each time the box
 /// should get it; None while something else is in front, which also takes it
 /// back, so words typed there don't land in a box nobody sees.
+pub struct Within<'a, M> {
+    content: Element<'a, M>,
+}
+
+/// Keeps a picture inside its own place: a drawing's pictures are otherwise
+/// painted past its edges when they are larger than it. For drawings only,
+/// nothing in it can be pressed.
+pub fn within<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    Element::new(Within { content: content.into() })
+}
+
+impl<M> Widget<M, iced::Theme, iced::Renderer> for Within<'_, M> {
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+    fn layout(&self, tree: &mut Tree, r: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        self.content.as_widget().layout(&mut tree.children[0], r, limits)
+    }
+    fn draw(&self, tree: &Tree, r: &mut iced::Renderer, theme: &iced::Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle) {
+        use iced::advanced::Renderer as _;
+        if let Some(b) = layout.bounds().intersection(vp) {
+            r.with_layer(b, |r| self.content.as_widget().draw(&tree.children[0], r, theme, style, layout, cursor, &b));
+        }
+    }
+}
+
 pub struct Keyboard<'a, M> {
     content: Element<'a, M>,
     want: Option<u64>,

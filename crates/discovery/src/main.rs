@@ -144,8 +144,11 @@ fn run(args: &[String]) -> Result<u8> {
         "sign-in-once" => sign_in_once(args, rest),
         "secureboot" | "secure-boot" => as_root(args, || secureboot(&l)),
         "pin-unlock" => as_root(args, || pin_unlock(&l, rest)),
+        "history" | "restore" if own_files(args) => my_files_as_root(args),
         "history" => as_root(args, || history(&l, rest)),
         "restore" => as_root(args, || restore(&l, rest)),
+        // Only through /usr/lib/discovery/bin/my-files: a person's own files.
+        "my-files" => my_files(&l, rest),
         "apps" | "setup" => apps(&l, args, rest),
         "doctor" => doctor(&l, rest),
         "fix" => fix_cmd(&l, args, rest),
@@ -202,9 +205,7 @@ fn run(args: &[String]) -> Result<u8> {
         "unlock-screen" => unlock_screen(&l, args, rest),
         "help" | "--help" | "-h" => {
             print!("{HELP}");
-            if home_dir().map(|h| claude::ai_set_up(&h)).unwrap_or(false) {
-                print!("{}", discovery_core::HELP_BUG);
-            }
+            print!("{}", discovery_core::HELP_BUG);
             Ok(0)
         }
         "version" | "--version" => {
@@ -918,6 +919,14 @@ fn as_root(args: &[String], f: impl FnOnce() -> Result<u8>) -> Result<u8> {
         return window::become_admin(args);
     }
     let exe = std::env::current_exe()?;
+    // sudo only answers administrators, with a lecture; for everyone else
+    // pkexec asks for an administrator's password (5.149).
+    if util::have("pkexec") && !util::is_admin() {
+        println!("This changes or checks the whole computer, so it asks for the password of someone who looks after it.");
+        let mut argv: Vec<&str> = vec!["pkexec", "--keep-cwd", util::path_str(&exe)];
+        argv.extend(args.iter().map(|s| s.as_str()));
+        return Ok(child_code(util::run_tty(&argv, &[])?));
+    }
     let mut argv: Vec<&str> = vec!["sudo", util::path_str(&exe)];
     argv.extend(args.iter().map(|s| s.as_str()));
     Ok(child_code(util::run_tty(&argv, &[])?))
@@ -1462,8 +1471,9 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
     println!("\nWhat can be cleared safely:\n");
     for i in &items {
         let size = match i.bytes {
+            Some(0) => "nothing".to_string(),
             Some(b) => util::human_size(b),
-            None => "?".to_string(),
+            None => "some".to_string(),
         };
         println!("  {:>9}   {}", size, i.title);
     }
@@ -3159,6 +3169,58 @@ fn copy_size(is_dir: bool, bytes: u64) -> String {
     }
 }
 
+const MY_FILES: &str = "/usr/lib/discovery/bin/my-files";
+
+/// Whose home folder this is in, and that folder.
+fn home_of(path: &Path) -> Option<(u32, PathBuf)> {
+    let top: PathBuf = path.components().take(3).collect();
+    (path.starts_with("/home") && top != Path::new("/home")).then(|| util::folder_owner(&top).map(|o| (o.0, top))).flatten()
+}
+
+/// Is this about a file of the person's own? Then no password is needed.
+fn own_files(args: &[String]) -> bool {
+    // SAFETY: a plain question about this program.
+    let me = unsafe { libc::getuid() };
+    me != 0
+        && Path::new(MY_FILES).is_file()
+        && util::have("pkexec")
+        && args.get(1).and_then(|a| home_path(a).ok()).and_then(|p| home_of(&p)).is_some_and(|(uid, _)| uid == me)
+}
+
+fn my_files_as_root(args: &[String]) -> Result<u8> {
+    let path = home_path(&args[1])?;
+    let mut argv: Vec<String> = vec!["pkexec".into(), MY_FILES.into()];
+    if window::on() {
+        argv.push(window::FLAG.into());
+    }
+    argv.extend([args[0].clone(), util::path_str(&path).to_string()]);
+    argv.extend(args.iter().skip(2).cloned());
+    let code = util::run_tty(&argv.iter().map(String::as_str).collect::<Vec<_>>(), &[])?;
+    // 127: not from here (signed in over the network, say): an administrator then.
+    if code == 127 {
+        return as_root(args, || bail!("this needs administrator rights"));
+    }
+    Ok(child_code(code))
+}
+
+/// 'history' and 'restore' for the person who asked (pkexec says who), in
+/// their own home folder and nowhere else.
+fn my_files(l: &Layout, rest: &[String]) -> Result<u8> {
+    let asked: Option<u32> = std::env::var("PKEXEC_UID").ok().and_then(|u| u.parse().ok());
+    let Some(uid) = asked.filter(|u| util::is_root() && *u != 0) else { bail!("use 'discovery history FILE' or 'discovery restore FILE'") };
+    let (Some(what), Some(file)) = (rest.first(), rest.get(1)) else { bail!("which file?") };
+    let path = home_path(file)?;
+    if home_of(&path).map(|h| h.0) != Some(uid) {
+        bail!("{} is not in your home folder", path.display());
+    }
+    let _ = util::log_to(&l.logdir.join("discovery.log"));
+    match what.as_str() {
+        "history" => history(l, &rest[1..]),
+        "restore" => restore(l, &rest[1..]),
+        _ => bail!("use 'discovery history FILE' or 'discovery restore FILE'"),
+    }
+}
+
 fn history(l: &Layout, rest: &[String]) -> Result<u8> {
     let Some(arg) = rest.first() else { bail!("which file? For example: discovery history Documents/notes.md") };
     let path = home_path(arg)?;
@@ -3549,7 +3611,8 @@ fn notify(l: &Layout) -> Result<u8> {
     }
     // After an upgrade that brought the Discovery icons, use them (once per account).
     if let Ok(home) = home_dir() {
-        if discovery_core::icons::first_time_default(&home, Path::new("/")) {
+        // (Not on the USB stick, which has no Ground Control.)
+        if discovery_core::icons::first_time_default(&home, Path::new("/")) && !Path::new("/run/archiso").is_dir() {
             note_once("icons-discovery", "Discovery's own icons are on", "Prefer COSMIC's? Ground Control \u{203a} Personalization switches back.");
         }
         discovery_core::icons::cursor_first_time(&home, Path::new("/"));
@@ -3858,7 +3921,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     // AppArmor (build 5.1).
     if apparmor::wanted() && Path::new("/usr/bin/apparmor_parser").exists() {
         out.push(match apparmor::status() {
-            Some(s) => Check::good(format!("AppArmor guards {} network service(s) and watches {} other programs", s.enforce, s.complain)),
+            Some(s) => Check::good(format!("AppArmor guards {} and watches {}", util::count(s.enforce as u64, "network service", "network services"), util::count(s.complain as u64, "other program", "other programs"))),
             None => Check::note("AppArmor is installed but not on yet", "It turns on with the next update, in a new version the computer can go back from."),
         });
     }
@@ -3907,8 +3970,11 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     if recovery::target_efi(l).is_some() {
         out.push(if recovery::entry_ok(l) {
             Check::good("Recovery is in the startup menu")
+        } else if uptime_secs() < 20 * 60 {
+            // Written ten minutes into a start that went well.
+            Check::good("Recovery joins the startup menu after a few minutes")
         } else {
-            Check::note("Recovery is not in the startup menu yet", "It is added after the next good startup, or now with the fix.").with_fix("boot-entry")
+            Check::note("Recovery is not in the startup menu yet", "It is added a few minutes after a good start, or now with the fix.").with_fix("boot-entry")
         });
     }
     if let Some(dev) = health::system_device() {
@@ -3922,10 +3988,8 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
         }
     }
     match (secure::keys_exist(), secure::secure_boot_on()) {
-        (false, _) => out.push(Check::note(
-            "Secure Boot is not set up",
-            "It stops a changed system from starting on this computer. Optional: Ground Control \u{203a} Settings \u{203a} Secure Boot takes you through it.",
-        )),
+        // Optional, so nothing to look at (5.149).
+        (false, _) => out.push(Check::good("Secure Boot is not set up. It is optional: Ground Control \u{203a} Settings")),
         (true, on) => {
             let bad = secure::unsigned(l);
             if !bad.is_empty() {
@@ -4005,7 +4069,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     }
     let undo_n = undo::list(l).len();
     if undo_n > 0 {
-        out.push(Check::good(format!("{undo_n} package changes can be undone")));
+        out.push(Check::good(format!("{} can be undone", util::count(undo_n as u64, "package change", "package changes"))));
     }
     for p in &st.pins {
         let there = ids.contains(&p.id) && ents.iter().any(|e| e.id == p.id && !e.staged);
@@ -4038,7 +4102,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     }
     if Path::new("/usr/lib/systemd/system/scx_loader.service").exists() {
         let ops = util::read_opt(Path::new("/sys/kernel/sched_ext/root/ops")).map(|s| s.trim().to_string()).unwrap_or_default();
-        out.push(Check::good(if ops.is_empty() { "The kernel's own CPU scheduler is in use".to_string() } else { format!("The {ops} CPU scheduler keeps the desktop responsive") }));
+        out.push(Check::good(if ops.is_empty() { "The kernel's own CPU scheduler is in use".to_string() } else { format!("The desktop stays quick under heavy work (the {} scheduler is on)", ops.split('_').next().unwrap_or("").to_uppercase()) }));
     }
     // The desktop must be registered as a desktop, or Lock Screen does nothing (build 5.4).
     let wrong = health::desktops_registered_wrong(&logind_sessions(), &desktop_users());
@@ -4121,6 +4185,11 @@ fn desktop_users() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Seconds since this start (a very long time when that can't be read).
+fn uptime_secs() -> u64 {
+    util::read_opt(Path::new("/proc/uptime")).and_then(|u| u.split('.').next().and_then(|s| s.trim().parse::<u64>().ok())).unwrap_or(u64::MAX)
+}
+
 /// The person behind sudo or pkexec (Ground Control uses pkexec).
 fn calling_user() -> Option<String> {
     if let Some(u) = std::env::var("SUDO_USER").ok().filter(|u| !u.is_empty() && u != "root") {
@@ -4143,7 +4212,7 @@ fn battery_ran_out_asleep(l: &Layout) -> bool {
     if marker.exists() {
         return true;
     }
-    let uptime = util::read_opt(Path::new("/proc/uptime")).and_then(|u| u.split('.').next().and_then(|s| s.trim().parse::<u64>().ok())).unwrap_or(u64::MAX);
+    let uptime = uptime_secs();
     if health::start_began_flat(uptime, policy::battery_percent()) {
         let _ = std::fs::create_dir_all(&l.run);
         let _ = std::fs::write(&marker, b"");
@@ -5138,7 +5207,7 @@ fn apparmor_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         None => {
             match (apparmor::wanted(), apparmor::status()) {
                 (false, _) => println!("Off (turn it on with: sudo discovery apparmor on)."),
-                (true, Some(s)) if util::is_root() => println!("On: {} network service(s) guarded, {} other programs watched (they are never blocked).", s.enforce, s.complain),
+                (true, Some(s)) if util::is_root() => println!("On: {} guarded, {} other programs watched (they are never blocked).", util::count(s.enforce as u64, "network service", "network services"), s.complain),
                 (true, Some(_)) => println!("On: network services are guarded, other programs are only watched. 'sudo discovery apparmor' counts them."),
                 (true, None) => println!("Not on yet: it turns on with the next update ('sudo discovery update' does it now)."),
             }
@@ -6143,11 +6212,6 @@ fn report_cmd(rest: &[String]) -> Result<u8> {
 fn bug_cmd(rest: &[String]) -> Result<u8> {
     use discovery_core::bug;
     let home = home_dir()?;
-    if !claude::ai_set_up(&home) {
-        // Not offered at all without an AI: the same answer as any unknown word.
-        eprintln!("'bug' is not something discovery knows. Try: discovery help");
-        return Ok(2);
-    }
     if rest.first().map(|s| s.as_str()) == Some("list") {
         let l = bug::list(&home);
         if l.is_empty() {
@@ -6162,7 +6226,7 @@ fn bug_cmd(rest: &[String]) -> Result<u8> {
         }
         return Ok(0);
     }
-    let (mut use_ai, mut want_last, mut shot, mut yes) = (true, false, false, false);
+    let (mut use_ai, mut want_last, mut shot, mut yes) = (claude::ai_set_up(&home), false, false, false);
     let mut words = Vec::new();
     for a in rest {
         match a.as_str() {

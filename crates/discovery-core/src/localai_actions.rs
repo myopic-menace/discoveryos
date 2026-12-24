@@ -238,6 +238,7 @@ pub fn carry_out(home: &Path, chat: &str) -> Vec<(String, bool, String)> {
                 }
                 fs::rename(&from, &to).map_err(|e| if e.raw_os_error() == Some(libc::EXDEV) { "the two places are on different drives; Local AI only moves within one drive".to_string() } else { e.to_string() })
             })(),
+            "send_email" if localai::load_prefs(home).offline => Err(crate::localai_today::STAYS_OFFLINE.into()),
             "send_email" => {
                 let acc = crate::localai_today::account(home);
                 let subject = if s.subject.trim().is_empty() { "(no subject)".to_string() } else { s.subject.clone() };

@@ -1564,6 +1564,9 @@ pub fn add_draft(home: &Path, title: &str, d: Draft) -> util::Result<Item> {
 
 /// Send an item's draft and mark it done.
 pub fn send_item(home: &Path, id: &str) -> Result<(), String> {
+    if localai::load_prefs(home).offline {
+        return Err(STAYS_OFFLINE.into());
+    }
     let acc = account(home);
     let t = load(home);
     let i = t.items.iter().find(|i| i.id == id).ok_or("That draft is gone.")?;
@@ -1574,6 +1577,9 @@ pub fn send_item(home: &Path, id: &str) -> Result<(), String> {
     send(&acc, &d)?;
     set_done(home, id, true, "Sent").map_err(|e| e.to_string())
 }
+
+/// Offline only means mail stays here too, until the person lets it go.
+pub const STAYS_OFFLINE: &str = "Offline only is on, so nothing was sent. Switch it off in Settings \u{203a} Privacy and data, then send it.";
 
 // ---------------------------------------------------------------- the check-in
 

@@ -613,8 +613,8 @@ pub fn answer_with(home: &Path, kind: Kind, system: &str, text: &str, local_only
     Ok(a)
 }
 
-/// Is an AI set up at all: a Claude key, or Local AI installed? Things that
-/// only make sense with an AI (Report a bug) stay out of sight otherwise.
+/// Is an AI set up at all: a Claude key, or Local AI installed? Without
+/// one, Report a bug saves the cleaned logs alone.
 pub fn ai_set_up(home: &Path) -> bool {
     has_key(home) || local_models_on_disk()
 }

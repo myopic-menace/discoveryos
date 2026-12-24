@@ -183,7 +183,10 @@ pub fn versions_of(l: &Layout, path: &Path) -> Result<Vec<(i64, PathBuf)>> {
     for (t, snap) in list(l) {
         let p = snap.join(rel);
         let Ok(m) = fs::symlink_metadata(&p) else { continue };
-        if !inside(&snap, &p) {
+        // In the same person's folder there: a link of theirs to somebody
+        // else's files doesn't open those (5.149).
+        let own = snap.join(rel.components().next().map(|c| PathBuf::from(c.as_os_str())).unwrap_or_default());
+        if !inside(&own, &p) {
             continue;
         }
         use std::os::unix::fs::MetadataExt;

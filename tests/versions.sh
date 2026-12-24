@@ -332,6 +332,17 @@ echo "second draft, longer" > "$T/top/@home/al/Documents/notes.md"
 check "snapshots are taken and read-only" '[ "$(ls $T/top/@home-history | wc -l)" = 3 ] && ! touch "$T/top/@home-history/$(ls $T/top/@home-history | head -1)/x" 2>/dev/null'
 # history/restore work on /home paths; point a symlink-free copy at the scratch home
 check "history refuses paths outside home" '! "$BIN" history /etc/passwd 2>/dev/null'
+# A person's own files, without being an administrator (through pkexec, which
+# says who asked). The home folder has to be a real one: a small one, removed again.
+H="/home/discovery-test-$$"; O="$T/top/@home/${H#/home/}"
+mkdir -p "$H/Documents" "$O/Documents"; echo "my first" > "$O/Documents/mine.md"; ln -s ../al "$O/peek"; chown -hR 12345:12345 "$H" "$O"
+sleep 1; "$BIN" home-snapshot
+check "a person sees earlier copies of their own file" 'PKEXEC_UID=12345 "$BIN" my-files history "$H/Documents/mine.md" | grep -q " 1\. "'
+check "and brings one back, as their own" 'PKEXEC_UID=12345 "$BIN" my-files restore "$H/Documents/mine.md" 1 > /dev/null && [ "$(cat "$H"/Documents/mine\ \(from*)" = "my first" ] && [ "$(stat -c %u "$H"/Documents/mine\ \(from*)" = 12345 ]'
+check "but not of somebody else's" '! PKEXEC_UID=12346 "$BIN" my-files history "$H/Documents/mine.md" 2>/dev/null && ! PKEXEC_UID=12345 "$BIN" my-files history /home/al/Documents/notes.md 2>/dev/null'
+check "not through a link to them either" 'PKEXEC_UID=12345 "$BIN" my-files history "$H/peek/Documents/notes.md" | grep -q "No earlier copies"'
+check "and nothing else runs that way" '! PKEXEC_UID=12345 "$BIN" my-files update "$H/Documents/mine.md" 2>/dev/null && ! "$BIN" my-files history "$H/Documents/mine.md" 2>/dev/null'
+rm -rf "$H"
 
 echo "17. Reports to send land in one folder"
 RH="$T/report-home"; mkdir -p "$RH"

@@ -234,7 +234,7 @@ pub fn route(text: &str) -> Vec<&'static str> {
     if has(&["draw", "picture", "image", "illustrat", "paint", "sketch", "wallpaper", "render", "logo", "drawing", "darker", "brighter", "lighter", "make it ", "more colo"]) {
         g.push("pictures");
     }
-    if has(&["timer", "stopwatch", "stop watch", "remind me in", "countdown", "count down", "how long has it been", "minutes", "seconds"]) {
+    if has(&["timer", "stopwatch", "stop watch", "remind me", "alarm", "wake me", "countdown", "count down", "how long has it been", "minutes", "seconds"]) {
         g.push("time");
     }
     if has(&["weather", "forecast", " rain", " snow", "temperature", "umbrella", " coat", "sunny", " wind", "storm", "frost"]) {
@@ -396,7 +396,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
         add("web_search", "search", "Search the internet for recent or changing facts; name your sources.", obj(json!({ "query": s("Search words") }), &["query"]));
     }
     if sandbox_ready() {
-        let limits = format!("Run a short Python 3 program, sealed off ({}, no files, {} s). Print results.", if ctx.prefs.code_net { "it may use the internet" } else { "no internet" }, if ctx.prefs.code_seconds == 0 { 20 } else { ctx.prefs.code_seconds.clamp(5, 300) });
+        let limits = format!("Run a short Python 3 program, sealed off ({}, no files, {} s). Print results.", if ctx.prefs.code_net && !p.offline { "it may use the internet" } else { "no internet" }, if ctx.prefs.code_seconds == 0 { 20 } else { ctx.prefs.code_seconds.clamp(5, 300) });
         add("run_python", "code", &limits, obj(json!({ "code": s("The program") }), &["code"]));
     }
     if crate::localai_pictures::ready(ctx.home) {
@@ -565,9 +565,9 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Ok(v) => Outcome { result: v, words: format!("Searched the web for \u{201c}{}\u{201d}", a("query")), file: None },
             Err(e) => err(&e, "Web search didn't work"),
         },
-        "run_python" => match run_python_with(args.get("code").and_then(|v| v.as_str()).unwrap_or(""), ctx.prefs.code_seconds, ctx.prefs.code_net && !ctx.trail.borrow().read_private(), ctx.stop) {
+        "run_python" => match run_python_with(args.get("code").and_then(|v| v.as_str()).unwrap_or(""), ctx.prefs.code_seconds, ctx.prefs.code_net && !ctx.prefs.offline && !ctx.trail.borrow().read_private(), ctx.stop) {
             // Code the model wrote after reading private files stays offline.
-            Ok(mut v) if ctx.prefs.code_net && ctx.trail.borrow().read_private() => {
+            Ok(mut v) if ctx.prefs.code_net && !ctx.prefs.offline && ctx.trail.borrow().read_private() => {
                 v["note"] = json!("This answer has read private files, mail or notes, so the program ran without the internet.");
                 Outcome { result: v, words: "Ran a little Python (offline)".into(), file: None }
             }
@@ -1786,11 +1786,18 @@ pub fn run_python_with(code: &str, seconds: u32, net: bool, stop: &std::sync::at
 
 // ---------------------------------------------------------------- tools the person added
 
+/// The added tools that may be used now: Offline only leaves out those at an
+/// address on the internet (5.149).
+fn usable(p: localai::Prefs) -> impl Iterator<Item = localai::ExtraTool> {
+    let offline = p.offline;
+    p.extra_tools.into_iter().filter(move |x| !(offline && x.kind != "file" && x.url.trim_start().starts_with("http") && !home_address(&x.url)))
+}
+
 /// A tool added in Settings: a tool server (OpenAPI, as Open WebUI uses) or
 /// a small program described in a .json file.
 pub fn extra_tools(home: &Path) -> Vec<Tool> {
     let mut out = Vec::new();
-    for x in localai::load_prefs(home).extra_tools {
+    for x in usable(localai::load_prefs(home)) {
         match x.kind.as_str() {
             // MCP tool servers (5.126): their kept list of tools.
             "mcp" => {
@@ -1916,7 +1923,7 @@ fn command_tool(p: &Path) -> Option<(String, Value, Vec<String>)> {
 }
 
 fn extra_call(home: &Path, name: &str, args: &Value, stop: &std::sync::atomic::AtomicBool) -> Option<Outcome> {
-    for x in localai::load_prefs(home).extra_tools {
+    for x in usable(localai::load_prefs(home)) {
         let pre = slug(&x.name);
         if x.kind == "mcp" {
             let Some(op) = name.strip_prefix(&format!("{pre}__")) else { continue };
@@ -2197,6 +2204,11 @@ mod tests {
         let prefs = off(&[], true);
         let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
         assert_eq!(run(&ctx, "get_weather", &json!({ "place": "Oslo" })).words, "Skipped the weather (offline)");
+        // Added tools on the internet rest too; those on this computer or at home don't.
+        let x = |name: &str, kind: &str, url: &str| localai::ExtraTool { name: name.into(), kind: kind.into(), url: url.into(), token: String::new() };
+        let added = vec![x("a", "mcp", "https://tools.example.com/mcp"), x("b", "server", "http://localhost:8000"), x("c", "mcp", "npx notes-server"), x("d", "file", "/home/sam/t.json"), x("e", "server", "https://api.example.com")];
+        let left = |offline| usable(Prefs { offline, extra_tools: added.clone(), ..Default::default() }).map(|x| x.name).collect::<String>();
+        assert_eq!((left(true), left(false)), ("bcd".to_string(), "abcde".to_string()));
         // Switched on, a tool still runs; tools without a switch always do.
         let prefs = off(&["files", "code"], false);
         let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };

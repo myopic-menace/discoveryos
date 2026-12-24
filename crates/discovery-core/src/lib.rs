@@ -186,7 +186,7 @@ Extras:
   discovery about --all          What changed in every build
 ";
 
-/// Shown in `discovery help` only when an AI is set up (claude::ai_set_up).
+/// Report a bug works without an AI too: the cleaned logs alone.
 pub const HELP_BUG: &str = "\
   discovery bug \"WHAT WENT WRONG\"   Gather and clean the logs, have the AI write a report, save it in Downloads/discovery-reports
   discovery bug --last           Add the command you just ran (and its exit status)
