@@ -131,6 +131,9 @@ class Screen:
 def sh(r, cmd, wait=120):
     print("$ " + cmd[:200] + "\n" + r.m.run(cmd, wait)[1], flush=True)
 
+def free_sudo(r):
+    sh(r, "echo 'Defaults !authenticate' > /etc/sudoers.d/zz-vm; chmod 440 /etc/sudoers.d/zz-vm; visudo -c | tail -1")
+
 def me(r, cmd, wait=120):
     print("% " + cmd[:200] + "\n" + R.desk(r, cmd, wait)[1], flush=True)
 
@@ -144,7 +147,7 @@ def p_newcomer(r):
     s.click("Hardware report", must=False); time.sleep(8); s.show("hardware-report")
     r.m.key("alt", "f4"); time.sleep(2); s.show("after-closing-report")
     if not s.find("Install DiscoveryOS"): s.show("where-is-the-installer")
-    s.click("Install DiscoveryOS"); time.sleep(2); s.show("keyboard")
+    s.click("About 10 minutes"); time.sleep(2); s.show("keyboard")
     s.click("Continue"); time.sleep(2); s.show("region")
     s.click("Continue"); time.sleep(3); s.show("drive")
     s.click("Continue"); time.sleep(2); s.show("drive-without-choosing")
@@ -263,25 +266,29 @@ def p_small(r):
 
 
 def p_two_people(r):
-    """A second person gets an account and uses the computer beside the first."""
+    """A second person gets an account, picks themselves at sign-in and uses the computer."""
     s = Screen(r)
-    r.install(parts=["ai/local", "ai/dictation"]); r.boot(); signin(r); r.make_files(); s.show("first")
-    # Added the way COSMIC Settings does (accounts-daemon), so what a new account gets is the system's doing.
-    sh(r, "busctl call org.freedesktop.Accounts /org/freedesktop/Accounts org.freedesktop.Accounts CreateUser ssi megan 'Megan' 0; echo megan:blue-lamp7 | chpasswd; id megan; ls -la /home/megan")
-    R.apps_ready(r)
-    r.m.key("meta_l", "esc"); time.sleep(2); s.show("locked")
-    me(r, "loginctl; busctl call org.freedesktop.DisplayManager /org/freedesktop/DisplayManager/Seat0 org.freedesktop.DisplayManager.Seat SwitchToGreeter"); time.sleep(6); s.show("switch-user")
-    s.click("Megan", must=False); time.sleep(2); s.show("picked-megan"); r.m.type("blue-lamp7\n"); time.sleep(40); s.show("megan-desktop")
-    sh(r, "loginctl; pgrep -u megan -a | head -60")
-    as_megan = lambda c: sh(r, "runuser -u megan -- env HOME=/home/megan XDG_RUNTIME_DIR=/run/user/$(id -u megan) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u megan)/bus bash -c " + shlex.quote("cd; " + c), 200)
-    as_megan("ls -la; ls -la .config .local/share; ls /home/test; cat /home/test/Documents/letter.txt; systemctl --user --failed --no-pager; discovery; discovery doctor; discovery ai status; discovery dictate status; discovery backup; discovery apps; discovery mic; discovery keyring; discovery permissions | head -20")
-    as_megan("journalctl --user -b -p warning --no-pager | tail -40; systemctl --user list-units 'discovery*' --all --no-pager")
-    r.m.key("alt", "f4"); time.sleep(1); r.m.key("meta_l"); time.sleep(2); r.m.type("local ai"); time.sleep(3); s.show("megan-launcher"); r.m.type("\n"); time.sleep(12); s.show("megan-local-ai")
-    r.m.key("alt", "f4"); time.sleep(1); r.m.key("meta_l"); time.sleep(2); r.m.type("ground control"); time.sleep(3); r.m.type("\n"); time.sleep(10); s.show("megan-ground-control")
-    sh(r, "systemctl start discovery-home-snapshot.service; ls /run/discovery/top/@home-history; discovery >/dev/null; ls /run/discovery/top/@home-history")
-    as_megan("echo hi > note.txt; discovery history note.txt; discovery history /home/test/Documents/letter.txt")
+    r.install(parts=["ai/local", "ai/dictation"]); r.boot(); signin(r); r.make_files()
+    sh(r, "busctl call org.freedesktop.Accounts /org/freedesktop/Accounts org.freedesktop.Accounts CreateUser ssi megan 'Megan' 0; echo megan:blue-lamp7 | chpasswd; id megan")
+    R.apps_ready(r); r.restart(); r.settled(); time.sleep(8); s.show("sign-in")
+    w, h = map(int, s.size)
+    s.press(int(w * .299), int(h * .568)); time.sleep(3); s.show("people-list")
+    s.click("Megan", must=False); time.sleep(3); s.show("picked-megan")
+    signin(r, "megan", "blue-lamp7"); s.show("megan-desktop")
+    sh(r, "loginctl; id megan; pgrep -u megan -a | grep -v '\\[' | cut -c1-120 | head -60; ls -la /dev/uinput; getfacl -p /dev/uinput")
+    uid = r.m.run("id -u megan")[1].strip()
+    as_megan = lambda c: sh(r, f"runuser -u megan -- env HOME=/home/megan USER=megan XDG_RUNTIME_DIR=/run/user/{uid} WAYLAND_DISPLAY=wayland-1 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus bash -c " + shlex.quote("cd; " + c), 200)
+    as_megan("ls -la; ls -la .config .local/share; ls /home/test; systemctl --user --failed --no-pager; discovery; discovery ai status; discovery dictate status; discovery backup; discovery apps; discovery mic; discovery keyring; discovery permissions | head -20")
+    s.show("megan-later")
+    for n in range(3): r.m.key("alt", "f4"); time.sleep(1)
+    s.show("megan-bare-desktop")
+    r.m.key("meta_l"); time.sleep(2); r.m.type("local ai"); time.sleep(3); r.m.type("\n"); time.sleep(12); s.show("megan-local-ai")
+    r.m.key("alt", "f4"); time.sleep(1)
+    for page in ("home", "backup", "updates", "ai", "apps", "help"):
+        as_megan(f"(setsid discovery-installer --welcome --page {page} >/tmp/m.log 2>&1 &)"); time.sleep(8); s.show("megan-gc-" + page); r.m.key("alt", "f4"); time.sleep(2)
+    as_megan("(setsid discovery update >/tmp/up.log 2>&1 &) ; sleep 8; cat /tmp/up.log"); s.show("megan-asks-for-update"); r.m.key("esc")
+    r.m.key("meta_l", "esc"); time.sleep(3); s.show("megan-locked"); r.m.type("blue-lamp7\n"); time.sleep(5)
     r.healthy("with two people")
-    r.restart(); time.sleep(5); s.show("sign-in-two-people")
 
 
 def p_away(r):
@@ -314,7 +321,7 @@ def p_new_drive(r):
     usb = os.path.join(r.dir, "usb.img")
     subprocess.run(["truncate", "-s", "8G", usb], check=True); subprocess.run(["mkfs.ext4", "-q", "-L", "Backups", usb], check=True)
     r.m.always = ["-drive", f"if=none,id=usb,format=raw,file={usb}", "-device", "usb-storage,drive=usb,removable=on,bus=xhci.0"]
-    r.install(autologin=True); r.boot(); R.signed_in(r); r.make_files()
+    r.install(autologin=True); r.boot(); R.signed_in(r); r.make_files(); free_sudo(r)
     sh(r, "runuser -u test -- bash -c 'cd; mkdir -p Pictures/Trip Projects .config/keep; echo pic > Pictures/Trip/one.jpg; ln -s one.jpg Pictures/Trip/two.jpg; echo secret > Documents/private.txt; chmod 600 Documents/private.txt; echo \"spaces & ümlaut\" > \"Documents/naïve plan.txt\"; echo p > Projects/x'")
     me(r, "discovery backup drives; discovery backup choose Backups; discovery backup; discovery backup now; discovery backup folders; discovery backup", 400)
     R.window(r, "discovery-installer --welcome --page backup", "SEE-backup")
@@ -325,7 +332,7 @@ def p_new_drive(r):
     for _ in range(40):
         if r.m.run("pgrep -u tess cosmic-panel")[0] == 0: break
         time.sleep(3)
-    time.sleep(20); s.show("new-computer")
+    time.sleep(20); s.show("new-computer"); free_sudo(r)
     as_t = lambda c, w=300: sh(r, "runuser -u tess -- env HOME=/home/tess XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus bash -c " + shlex.quote("cd; " + c), w)
     as_t("discovery backup; discovery backup choose Backups; discovery backup; discovery backup restore; discovery help | grep -i -A2 backup")
     as_t("(setsid ground-control --page backup >/tmp/gc.log 2>&1 &)"); time.sleep(10); s.show("backup-page-on-new"); r.m.key("alt", "f4")
@@ -334,7 +341,122 @@ def p_new_drive(r):
     r.healthy("on the new drive")
 
 
-PEOPLE = {"newcomer": p_newcomer, "small": p_small, "two-people": p_two_people, "away": p_away, "new-drive": p_new_drive,
+def p_passwords(r):
+    """Wrong passwords at the unlock screen, as it is, and with endless tries asked for from outside."""
+    s = Screen(r)
+    r.install(autologin=True); r.boot(); R.signed_in(r)
+    uuid = r.m.ok("cryptsetup luksUUID /dev/disk/by-partlabel/DiscoveryOS || blkid -t TYPE=crypto_LUKS -s UUID -o value").split()[-1]
+    sh(r, "cat /proc/cmdline; lsblk -f"); r.m.off()
+    for name, extra in (("as-it-is", []), ("tries-0", ["-smbios", f"type=11,value=io.systemd.stub.kernel-cmdline-extra=rd.luks.options={uuid}=discard,,tries=0"])):
+        r.m.start(extra=extra); r.m.wait_for("@ASK", wait=120); time.sleep(4)
+        for n in range(5):
+            r.m.type(f"wrong-{n}\n"); time.sleep(9); s.show(f"{name}-wrong-{n + 1}")
+        r.m.type(R.PW + "\n")
+        got = r.m.wait_for("@HELLO", wait=100); s.show(f"{name}-after-the-right-one")
+        r.expect(bool(got), f"starts with the right password after five wrong ones ({name})")
+        if not got:
+            for k in ("esc", "ret"): r.m.key(k); time.sleep(5); s.show(f"{name}-{k}")
+            time.sleep(120); s.show(f"{name}-two-minutes-later"); r.m.pull_plug()
+        else:
+            r.m.run("true"); sh(r, "cat /proc/cmdline; systemctl show -p Result systemd-cryptsetup@discovery"); r.m.off()
+
+
+def p_repair_screen(r):
+    """Nothing starts any more; someone uses Repair on the stick by mouse."""
+    s = Screen(r)
+    r.install(autologin=True); r.boot(); R.signed_in(r); r.make_files()
+    r.m.ok("mountpoint -q /efi || mount /efi; rm -rf /efi/EFI/*; sync"); r.off_for_usb()
+    r.m.start(iso=r.a.iso); r.m.up(wait=180); r.m.plug_in_disk(); s.see("Repair this computer", 120); time.sleep(5)
+    s.click("Repair this computer"); time.sleep(8); s.show("repair")
+    s.click("The password you unlock", must=False); r.m.type("wrong-one\n"); time.sleep(8); s.show("repair-wrong-password")
+    s.click("The password you unlock", must=False); r.m.key("ctrl", "a"); r.m.type(R.PW + "\n"); time.sleep(12); s.show("repair-open")
+    s.wheel(5); s.show("repair-lower")
+    if s.click("Fix it", must=False): time.sleep(45); s.show("repair-fixed"); s.wheel(-30); s.show("repair-fixed-top")
+    if s.click("Open my files", must=False): time.sleep(10); s.show("repair-files"); r.m.key("alt", "f4"); time.sleep(2)
+    s.wheel(30); s.click("Lock it again", must=False); time.sleep(5); s.show("repair-closed")
+    sh(r, "tail -30 /var/log/discovery-install.log; efibootmgr"); r.m.off()
+    r.boot(); R.signed_in(r); s.show("back"); r.files_ok("after Repair"); r.healthy("after Repair")
+
+
+def p_net_drops(r):
+    """The internet goes away in the middle of things and comes back."""
+    s = Screen(r)
+    link = lambda up: (r.say(f"internet {'back' if up else 'gone'}"), r.m.qmp("set_link", name="net0", up=up))
+    r.install(autologin=True, apps=["zen", "vlc", "libreoffice"], parts=["ai/local", "ai/dictation"])
+    r.boot(settle=False); R.signed_in(r); free_sudo(r)
+    time.sleep(20); sh(r, "cat /run/discovery/setup-status.json"); link(False); time.sleep(15); s.show("setup-offline")
+    R.window(r, "discovery-installer --welcome --page apps", "SEE-apps-offline"); R.window(r, "discovery-installer --welcome --page updates", "SEE-updates-offline")
+    time.sleep(150); sh(r, "cat /run/discovery/setup-status.json; discovery apps"); link(True)
+    R.apps_ready(r, 1800); sh(r, "discovery apps; journalctl -b -u 'discovery*' --no-pager | tail -40"); s.show("setup-finished")
+    old = r.version()
+    r.m.tell("discovery update --latest --anyway > /run/up.txt 2>&1; echo CODE $? >> /run/up.txt")
+    r.m.wait_for("@OUT", wait=0.1); time.sleep(25); link(False); time.sleep(100); link(True)
+    r.m.wait_for("@OUT", wait=1500); sh(r, "tail -c 2500 /run/up.txt; discovery")
+    link(False); time.sleep(5); me(r, "discovery update; discovery upgrade; discovery ai status; discovery doctor", 400); s.show("offline"); link(True)
+    if r.state()["staged"]: r.restart(password=R.PW); R.signed_in(r)
+    r.expect(r.version() != old, "the update that lost its connection was finished and started"); r.healthy("after lost connections")
+
+
+def p_sleep(r):
+    """Closing the lid and opening it again: at the desktop, locked, and while things are going on."""
+    s = Screen(r)
+    r.m.always = ["-global", "ICH9-LPC.disable_s3=0"]
+    r.install(autologin=True, parts=["ai/local", "ai/dictation"]); r.boot(); R.signed_in(r); R.apps_ready(r); free_sudo(r)
+    sh(r, "cat /sys/power/state /sys/power/mem_sleep; systemd-inhibit --list --no-pager")
+    def nap(name, secs=30):
+        print(R.desk(r, "systemctl suspend; echo $?")[1]); asleep = False
+        for _ in range(20):
+            time.sleep(1)
+            if r.m.qmp("query-status").get("status") == "suspended": asleep = True; break
+        r.say(f"{name}: asleep={asleep}"); time.sleep(secs if asleep else 1)
+        if asleep: r.m.qmp("system_wakeup")
+        time.sleep(4); s.show(f"{name}-woke"); time.sleep(6)
+        return asleep
+    for n in range(3): nap(f"nap-{n}"); r.m.type(R.PW + "\n"); time.sleep(6); s.show(f"nap-{n}-signed-in")
+    sh(r, "date; nmcli -t general; ping -c1 -W3 10.0.2.2 | tail -2; journalctl -b --no-pager | grep -iE 'suspend|resum|PM:' | tail -30; systemctl --failed --no-pager")
+    sh(r, "(setsid discovery update --latest --anyway >/run/up.txt 2>&1; echo CODE $? >>/run/up.txt) &"); time.sleep(15)
+    sh(r, "systemd-inhibit --list --no-pager; systemctl suspend; echo asked $?"); s.show("sleep-asked-during-update")
+    if r.m.qmp("query-status").get("status") == "suspended": time.sleep(40); r.m.qmp("system_wakeup")
+    for _ in range(90):
+        if "CODE" in r.m.run("cat /run/up.txt")[1]: break
+        time.sleep(10)
+    sh(r, "tail -c 1500 /run/up.txt; discovery"); r.healthy("after sleeping")
+
+
+def p_sound(r):
+    """Speakers, a headset that comes and goes, and which one is used."""
+    s = Screen(r)
+    r.m.always = ["-audiodev", "none,id=a0", "-audiodev", "none,id=a1", "-device", "intel-hda", "-device", "hda-duplex,audiodev=a0"]
+    r.install(autologin=True, parts=["ai/local", "ai/dictation"]); r.boot(); R.signed_in(r); free_sudo(r)
+    state = "wpctl status | sed -n '/Audio/,/Video/p'; pactl get-default-sink; pactl get-default-source; pactl list sinks | grep -E 'Name|Mute|Volume: '; discovery mic"
+    me(r, state); R.window(r, "discovery-installer --welcome --page settings", "SEE-settings-mic", 9)
+    me(r, "wpctl set-volume @DEFAULT_AUDIO_SINK@ 40%; pw-play /usr/share/sounds/freedesktop/stereo/bell.oga; echo played $?")
+    for n in range(2):
+        r.m.qmp("device_add", driver="usb-audio", id="headset", audiodev="a1", bus="xhci.0"); time.sleep(8); r.say("headset in"); me(r, state); s.show(f"headset-in-{n}")
+        me(r, "(timeout 20 pw-play /dev/zero --rate 48000 >/dev/null 2>&1 &) ; sleep 2; pactl list short sink-inputs")
+        r.m.qmp("device_del", id="headset"); time.sleep(5); r.say("headset out"); me(r, state)
+    for k in ("volumeup", "volumeup", "audiomute"): r.m.key(k); time.sleep(1)
+    s.show("volume-keys"); me(r, "wpctl get-volume @DEFAULT_AUDIO_SINK@; discovery dictate status; discovery mic test 2>&1 | tail -20", 90)
+    r.restart(password=R.PW); R.signed_in(r); me(r, state); r.healthy("with sound")
+
+
+def p_screens(r):
+    """A 4K screen, an ultrawide one, a second one that is plugged in, larger text."""
+    s = Screen(r)
+    r.install(autologin=True, parts=["ai/local"]); 
+    for w, h in ((3840, 2160), (3440, 1440), (1920, 1080)):
+        r.m.screen = (w, h); r.boot(); R.signed_in(r); s.show(f"{w}-desktop"); me(r, "cosmic-randr list")
+        for page in ("home", "apps", "personal", "settings"): R.window(r, f"discovery-installer --welcome --page {page}", f"SEE-{w}-gc-{page}")
+        R.window(r, "local-ai", f"SEE-{w}-local-ai", 12)
+        if w != 1920: r.m.off()
+    sh(r, "modprobe vkms; sleep 5; ls /sys/class/drm; for f in /sys/class/drm/card*-*/status; do echo $f $(cat $f); done"); me(r, "cosmic-randr list"); s.show("second-screen")
+    R.window(r, "discovery-installer --welcome --page home", "SEE-second-screen-gc"); sh(r, "journalctl -b --no-pager | grep -i 'cosmic-comp' | tail -15")
+    me(r, "cosmic-randr mode Virtual-1 1024 768 || true; cosmic-randr list"); time.sleep(3); s.show("smaller-while-running")
+    r.healthy("with other screens")
+
+
+PEOPLE = {"passwords": p_passwords, "repair-screen": p_repair_screen, "net-drops": p_net_drops, "sleep": p_sleep, "sound": p_sound, "screens": p_screens,
+          "newcomer": p_newcomer, "small": p_small, "two-people": p_two_people, "away": p_away, "new-drive": p_new_drive,
           "german": keyboard("de", "", "German", "Zebra-yü9", ["shift+y", "e", "b", "r", "a", "slash", "z", "bracket_left", "9"], "de_DE.UTF-8"),
           "french": keyboard("fr", "", "French", "maison!24é", ["semicolon", "q", "i", "s", "o", "n", "slash", "shift+2", "shift+4", "2"], "fr_FR.UTF-8")}
 R.SCENARIOS.clear(); R.SCENARIOS.update(PEOPLE)
