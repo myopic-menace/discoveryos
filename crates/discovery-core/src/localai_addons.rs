@@ -22,7 +22,7 @@ use std::time::Duration;
 /// What to do with a downloaded file.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Unpack {
-    /// Keep it as it is, under this name.
+    /// Keep it as it is, under this name (which may have a folder in it).
     Keep(&'static str),
     /// An archive (tar.bz2 or zip): unpack it into this folder ("" = the add-on's own).
     Into(&'static str),
@@ -66,7 +66,15 @@ const SD_BYTES: u64 = 45_990_592;
 const SD_DIR: &str = "sd-c48ce01";
 const HF: &str = "https://huggingface.co";
 
-/// Hearing and speaking, about 0.6 GB.
+/// The speech model's files one by one, from an address that names their
+/// version (5.149): its archive on GitHub was replaced on 24 December 2026,
+/// and from then on nobody could get the voice.
+fn ear(file: &str, keep: &'static str, sha256: &'static str, bytes: u64) -> Part {
+    const AT: &str = "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/1ab9323565ddb038682214b292f588070a538ce2";
+    Part { url: format!("{HF}/{AT}/{file}"), sha256, bytes, unpack: Unpack::Keep(keep) }
+}
+
+/// Hearing and speaking, about 0.8 GB.
 pub fn voice() -> Addon {
     let gh = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
     Addon {
@@ -74,7 +82,10 @@ pub fn voice() -> Addon {
         name: "Voice",
         parts: vec![
             Part { url: format!("{gh}/{SHERPA_VERSION}/{SHERPA}.tar.bz2"), sha256: "c0bdb7907d3a74bba1d55d22bf4d9fa75586cf1530614ebe88a27b9118e015c4", bytes: 28_156_791, unpack: Unpack::Into("") },
-            Part { url: format!("{gh}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2"), sha256: "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714", bytes: 482_440_461, unpack: Unpack::Into("") },
+            ear("encoder.int8.onnx", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/encoder.int8.onnx", "a32b12d17bbbc309d0686fbbcc2987b5e9b8333a7da83fa6b089f0a2acd651ab", 652_184_296),
+            ear("decoder.int8.onnx", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/decoder.int8.onnx", "b6bb64963457237b900e496ee9994b59294526439fbcc1fecf705b31a15c6b4e", 7_257_753),
+            ear("joiner.int8.onnx", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/joiner.int8.onnx", "7946164367946e7f9f29a122407c3252b680dbae9a51343eb2488d057c3c43d2", 1_739_080),
+            ear("tokens.txt", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/tokens.txt", "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d", 9_384),
             Part { url: format!("{gh}/tts-models/kokoro-int8-en-v0_19.tar.bz2"), sha256: "c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd", bytes: 103_248_205, unpack: Unpack::Into("") },
         ],
     }
@@ -163,6 +174,10 @@ fn part_here(home: &Path, p: &Part) -> bool {
     }
 }
 
+/// A file on Hugging Face, by an address that names its version (5.149):
+/// "main" is whatever the maker put there last, and a file that was replaced
+/// is thrown away here as damaged. tests/pinned-online.py asks each week
+/// whether they are all still there.
 fn hf(repo_file: &'static str, sha256: &'static str, bytes: u64) -> Part {
     let name = repo_file.rsplit('/').next().unwrap_or(repo_file);
     Part { url: format!("{HF}/{repo_file}"), sha256, bytes, unpack: Unpack::Keep(name) }
@@ -182,17 +197,17 @@ fn intern(s: &str) -> &'static str {
 }
 
 fn qwen3_4b() -> Part {
-    hf("unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf", "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a", 2_497_281_312)
+    hf("unsloth/Qwen3-4B-GGUF/resolve/22c9fc8a8c7700b76a1789366280a6a5a1ad1120/Qwen3-4B-Q4_K_M.gguf", "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a", 2_497_281_312)
 }
 
 /// The FLUX.2 picture decoder, which FLUX.2 klein and FLUX.3 Image Klein share.
 fn flux2_vae() -> Part {
-    hf("Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors", "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3", 336_211_292)
+    hf("Comfy-Org/flux2-klein-4B/resolve/5b3abca5c0dc1ecd4eaf3340868d09063fc1c965/split_files/vae/flux2-vae.safetensors", "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3", 336_211_292)
 }
 
 /// The FLUX.1 picture decoder, which the Z-Images and FLUX.1 schnell share.
 fn flux1_vae() -> Part {
-    hf("Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors", "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38", 335_304_388)
+    hf("Comfy-Org/z_image_turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/vae/ae.safetensors", "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38", 335_304_388)
 }
 
 fn model(key: &str, name: &str, tag: &str, about: &str, steps: u32, cfg: f32, edits: bool, files: Vec<(Role, Part)>) -> PictureModel {
@@ -210,8 +225,8 @@ pub fn picture_models() -> Vec<PictureModel> {
         2.0,
         false,
         vec![
-            (Role::Whole, hf("Lykon/dreamshaper-xl-lightning/resolve/main/DreamShaperXL_Lightning-SFW.safetensors", "832e7bb2302c3cd67c818ca4fe9dcbedf696d3070dab5463127263ec4db9899f", 6_939_220_250)),
-            (Role::Vae, hf("madebyollin/sdxl-vae-fp16-fix/resolve/main/sdxl.vae.safetensors", "235745af8d86bf4a4c1b5b4f529868b37019a10f7c0b2e79ad0abca3a22bc6e1", 334_641_162)),
+            (Role::Whole, hf("Lykon/dreamshaper-xl-lightning/resolve/561086c22aba3925b1e8803a73857f061635c7c3/DreamShaperXL_Lightning-SFW.safetensors", "832e7bb2302c3cd67c818ca4fe9dcbedf696d3070dab5463127263ec4db9899f", 6_939_220_250)),
+            (Role::Vae, hf("madebyollin/sdxl-vae-fp16-fix/resolve/207b116dae70ace3637169f1ddd2434b91b3a8cd/sdxl.vae.safetensors", "235745af8d86bf4a4c1b5b4f529868b37019a10f7c0b2e79ad0abca3a22bc6e1", 334_641_162)),
         ],
     );
     sdxl.sampler = "dpm++2m";
@@ -226,8 +241,8 @@ pub fn picture_models() -> Vec<PictureModel> {
         1.0,
         true,
         vec![
-            (Role::Llm, hf("Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3VL-4B-Instruct-Q4_K_M.gguf", "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a", 2_497_281_664)),
-            (Role::Diffusion, hf("leejet/flux-3-image-klein-GGUF/resolve/main/flux3-image-klein-Q8_0.gguf", "8b71ffd749bcacbd50cc0acca4f2d31a044c94412743e1e780db99bf13f89752", 6_151_716_032)),
+            (Role::Llm, hf("Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/1cd86afb9a95c410a6038ab3b40d8b578c892266/Qwen3VL-4B-Instruct-Q4_K_M.gguf", "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a", 2_497_281_664)),
+            (Role::Diffusion, hf("leejet/flux-3-image-klein-GGUF/resolve/57dfa91df2284f4985a4107c399d05d12e0f9b63/flux3-image-klein-Q8_0.gguf", "8b71ffd749bcacbd50cc0acca4f2d31a044c94412743e1e780db99bf13f89752", 6_151_716_032)),
             (Role::Vae, flux2_vae()),
         ],
     );
@@ -241,10 +256,10 @@ pub fn picture_models() -> Vec<PictureModel> {
         6.0,
         true,
         vec![
-            (Role::Llm, hf("Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/Qwen3VL-8B-Instruct-Q4_K_M.gguf", "67d1659bfe71b89d50b45a4ad1a9e5b997e5bb16ce5da66a6a6167abd569e9e2", 5_027_784_800)),
-            (Role::LlmVision, hf("Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-8B-Instruct-F16.gguf", "ca524100ebf825c9a870db1c580d03879e0da0ab2541697e2458e64891cf9d38", 1_159_029_824)),
-            (Role::Diffusion, hf("leejet/Qwen-Image-2.1-GGUF/resolve/main/qwen_image_2.1-Q8_0.gguf", "f8b244b00937f0e444a40dbf7866460871b89b30142594973b6012d1b471dc0a", 7_687_155_744)),
-            (Role::Vae, hf("Comfy-Org/Qwen-Image-2.1/resolve/main/vae/qwen_image_2.1_vae_bf16.safetensors", "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9", 675_509_688)),
+            (Role::Llm, hf("Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/f982a07559d4a2f6c8744d840bf6fccab30eea96/Qwen3VL-8B-Instruct-Q4_K_M.gguf", "67d1659bfe71b89d50b45a4ad1a9e5b997e5bb16ce5da66a6a6167abd569e9e2", 5_027_784_800)),
+            (Role::LlmVision, hf("Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/f982a07559d4a2f6c8744d840bf6fccab30eea96/mmproj-Qwen3VL-8B-Instruct-F16.gguf", "ca524100ebf825c9a870db1c580d03879e0da0ab2541697e2458e64891cf9d38", 1_159_029_824)),
+            (Role::Diffusion, hf("leejet/Qwen-Image-2.1-GGUF/resolve/0bca76da6edd8a18211e9717454615c1bbaaf6ed/qwen_image_2.1-Q8_0.gguf", "f8b244b00937f0e444a40dbf7866460871b89b30142594973b6012d1b471dc0a", 7_687_155_744)),
+            (Role::Vae, hf("Comfy-Org/Qwen-Image-2.1/resolve/aacf31a6d48e707f352ecba714cee0680da3479b/vae/qwen_image_2.1_vae_bf16.safetensors", "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9", 675_509_688)),
         ],
     );
     qwen21.sampler = "euler";
@@ -260,7 +275,7 @@ pub fn picture_models() -> Vec<PictureModel> {
             true,
             vec![
                 (Role::Llm, qwen3_4b()),
-                (Role::Diffusion, hf("leejet/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_0.gguf", "d1023499ef3f2f82ff7c50e6778495195c1b6cc34835741778868428111f9ff4", 2_460_378_560)),
+                (Role::Diffusion, hf("leejet/FLUX.2-klein-4B-GGUF/resolve/3b1f5a9dc3abb32238b053aeb3d823c30afdacbd/flux-2-klein-4b-Q4_0.gguf", "d1023499ef3f2f82ff7c50e6778495195c1b6cc34835741778868428111f9ff4", 2_460_378_560)),
                 (Role::Vae, flux2_vae()),
             ],
         ),
@@ -276,7 +291,7 @@ pub fn picture_models() -> Vec<PictureModel> {
             false,
             vec![
                 (Role::Llm, qwen3_4b()),
-                (Role::Diffusion, hf("leejet/Z-Image-Turbo-GGUF/resolve/main/z_image_turbo-Q4_K.gguf", "14b375ab4f226bc5378f68f37e899ef3c2242b8541e61e2bc1aff40976086fbd", 3_864_250_304)),
+                (Role::Diffusion, hf("leejet/Z-Image-Turbo-GGUF/resolve/c61c0e422dc8b541b7548cf33a4ef8302b0f8085/z_image_turbo-Q4_K.gguf", "14b375ab4f226bc5378f68f37e899ef3c2242b8541e61e2bc1aff40976086fbd", 3_864_250_304)),
                 (Role::Vae, flux1_vae()),
             ],
         ),
@@ -290,7 +305,7 @@ pub fn picture_models() -> Vec<PictureModel> {
             false,
             vec![
                 (Role::Llm, qwen3_4b()),
-                (Role::Diffusion, hf("unsloth/Z-Image-GGUF/resolve/main/z-image-Q4_K_M.gguf", "a62b929f76553b21f68894e9ed34d24b7fb67fb59b5689fa06981865986cce40", 5_066_995_776)),
+                (Role::Diffusion, hf("unsloth/Z-Image-GGUF/resolve/8acd92073b207fc779b9c77e87934cbe92d4aa10/z-image-Q4_K_M.gguf", "a62b929f76553b21f68894e9ed34d24b7fb67fb59b5689fa06981865986cce40", 5_066_995_776)),
                 (Role::Vae, flux1_vae()),
             ],
         ),
@@ -303,9 +318,9 @@ pub fn picture_models() -> Vec<PictureModel> {
             1.0,
             false,
             vec![
-                (Role::Diffusion, hf("leejet/FLUX.1-schnell-gguf/resolve/main/flux1-schnell-q4_0.gguf", "4f30741d2bfc786c92934ce925fcb0a43df3441e76504b797c3d5d5f0878fa6f", 6_884_606_880)),
-                (Role::ClipL, hf("comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors", "660c6f5b1abae9dc498ac2d21e1347d2abdb0cf6c0c0c8576cd796491d9a6cdd", 246_144_152)),
-                (Role::T5, hf("comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp8_e4m3fn.safetensors", "7d330da4816157540d6bb7838bf63a0f02f573fc48ca4d8de34bb0cbfd514f09", 4_893_934_904)),
+                (Role::Diffusion, hf("leejet/FLUX.1-schnell-gguf/resolve/6aed6e76e52ba97c0050cbb5b595bfb779a19545/flux1-schnell-q4_0.gguf", "4f30741d2bfc786c92934ce925fcb0a43df3441e76504b797c3d5d5f0878fa6f", 6_884_606_880)),
+                (Role::ClipL, hf("comfyanonymous/flux_text_encoders/resolve/6af2a98e3f615bdfa612fbd85da93d1ed5f69ef5/clip_l.safetensors", "660c6f5b1abae9dc498ac2d21e1347d2abdb0cf6c0c0c8576cd796491d9a6cdd", 246_144_152)),
+                (Role::T5, hf("comfyanonymous/flux_text_encoders/resolve/6af2a98e3f615bdfa612fbd85da93d1ed5f69ef5/t5xxl_fp8_e4m3fn.safetensors", "7d330da4816157540d6bb7838bf63a0f02f573fc48ca4d8de34bb0cbfd514f09", 4_893_934_904)),
                 (Role::Vae, flux1_vae()),
             ],
         ),
@@ -594,7 +609,8 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
         let done_already = match &p.unpack {
             Unpack::Keep(n) => {
                 let kept = d.join(n);
-                fs::metadata(&kept).map(|m| m.len() == p.bytes).unwrap_or(false) && sha256(&kept).as_deref() == Some(p.sha256)
+                // From the archive it used to come in: not fetched again.
+                (had && a.key == "voice" && kept.is_file()) || fs::metadata(&kept).map(|m| m.len() == p.bytes).unwrap_or(false) && sha256(&kept).as_deref() == Some(p.sha256)
             }
             Unpack::Into(sub) => had && if sub.is_empty() { d.join(archive_stem(p)).is_dir() } else { d.join(sub).is_dir() && (*sub != SD_DIR || picture_engine(home).exists()) },
         };
@@ -608,10 +624,13 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
             }
             if sha256(&file).as_deref() != Some(p.sha256) {
                 let _ = fs::remove_file(&file);
-                return Err(format!("{} didn't arrive whole, so it was thrown away. Press Get to try again.", part_name(p)));
+                return Err(format!("{} didn't arrive whole, so it was thrown away. Press Get to try again. If this happens twice, its maker has replaced the file: look for a DiscoveryOS upgrade.", part_name(p)));
             }
             match &p.unpack {
-                Unpack::Keep(n) => fs::rename(&file, d.join(n)).map_err(|e| format!("Couldn't keep {n}: {e}"))?,
+                Unpack::Keep(n) => {
+                    let to = d.join(n);
+                    to.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| fs::rename(&file, &to)).map_err(|e| format!("Couldn't keep {n}: {e}"))?
+                }
                 Unpack::Into(sub) => {
                     // Unpacked aside and moved over whole, so stopping halfway
                     // never leaves a piece that passes for all of it.
@@ -763,6 +782,8 @@ mod tests {
         let d = dir(&home, "voice");
         fs::create_dir_all(d.join("sherpa-onnx-v2.0.3-linux-x64-shared/bin")).unwrap();
         fs::create_dir_all(d.join("kokoro-int8-en-v0_19")).unwrap();
+        fs::create_dir_all(d.join("ears")).unwrap();
+        fs::write(d.join("ears/tokens.txt"), b"older").unwrap();
         fs::write(marker(&home, "voice"), b"").unwrap();
         assert!(!ready(&home, "voice") && needs_update(&home, "voice"));
         // The new engine as an archive; the models' address leads nowhere, so fetching them would fail.
@@ -777,6 +798,7 @@ mod tests {
             name: "Voice",
             parts: vec![
                 Part { url: format!("file://{}", tarball.display()), sha256: Box::leak(sha256(&tarball).unwrap().into_boxed_str()), bytes: fs::metadata(&tarball).unwrap().len(), unpack: Unpack::Into("") },
+                Part { url: "file:///nowhere/tokens.txt".into(), sha256: "00", bytes: 10, unpack: Unpack::Keep("ears/tokens.txt") },
                 Part { url: format!("file://{}/kokoro-int8-en-v0_19.tar.bz2", src.join("missing").display()), sha256: "00", bytes: 10, unpack: Unpack::Into("") },
             ],
         };
@@ -804,7 +826,13 @@ mod tests {
         for a in [voice(), pictures()] {
             assert!(a.parts.iter().all(|p| p.sha256.len() == 64 && p.url.starts_with("https://")));
         }
-        assert!(voice().bytes() < 700_000_000);
+        assert!(voice().bytes() < 850_000_000);
+        // Each file lands where hearing looks for it.
+        let h = Path::new("/h");
+        let ears: Vec<PathBuf> = voice().parts.iter().filter_map(|p| if let Unpack::Keep(n) = p.unpack { Some(dir(h, "voice").join(n)) } else { None }).collect();
+        for f in ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"] {
+            assert!(ears.contains(&voice_files(h).parakeet.join(f)), "{f}");
+        }
         assert!(pictures().bytes() > 5_000_000_000 && pictures().bytes() < 6_000_000_000);
     }
 

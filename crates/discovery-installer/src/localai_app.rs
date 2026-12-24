@@ -2582,7 +2582,7 @@ impl App {
                 if !voice::ready(&self.home) {
                     self.tab = Tab::Voice;
                     self.sheet = Sheet::Settings;
-                    self.notice = Some("To talk to Local AI, get the voice first (about 0.6 GB, all on this computer).".into());
+                    self.notice = Some("To talk to Local AI, get the voice first (about 0.8 GB, all on this computer).".into());
                     return Task::none();
                 }
                 if self.voice.as_ref().map(|v| !v.live).unwrap_or(false) {
