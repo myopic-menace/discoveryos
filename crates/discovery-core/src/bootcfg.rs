@@ -11,7 +11,10 @@ pub fn cmdline(luks_uuid: Option<&str>, fs_uuid: &str, id: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(u) = luks_uuid {
         parts.push(format!("rd.luks.name={u}=discovery"));
-        parts.push(format!("rd.luks.options={u}=discard"));
+        // tries=0: a wrong password is asked for again, however often. After
+        // three, systemd gave up, and the unlock screen said "Starting" for
+        // good (5.149).
+        parts.push(format!("rd.luks.options={u}=discard,tries=0"));
     }
     parts.push(format!("root=UUID={fs_uuid}"));
     parts.push(format!("rootflags=subvol=@sys/{id}"));
@@ -82,6 +85,17 @@ pub fn set_luks_option(text: &str, option: &str, on: bool) -> Result<String> {
     Ok(tokens.join(" ") + "\n")
 }
 
+/// Computers installed before 5.149 get endless tries at the password too.
+fn endless_tries(text: &str) -> String {
+    let asks = |t: &str| t.strip_prefix("rd.luks.options=").is_some_and(|o| !o.contains("tries="));
+    if text.split_whitespace().any(asks) {
+        if let Ok(new) = set_luks_option(text, "tries=0", true) {
+            return new;
+        }
+    }
+    text.to_string()
+}
+
 /// The name and version the boot menu shows and sorts by.
 pub fn os_release_boot(id: &str) -> String {
     format!(
@@ -101,7 +115,7 @@ pub fn write_identity(root: &Path, id: &str, pin: Day) -> Result<()> {
     let cl = etc.join("kernel/cmdline");
     let text = fs::read_to_string(&cl).map_err(|e| format!("cannot read {}: {e}", cl.display()))?;
     // AppArmor follows the new version's own packages and switch (build 5.1).
-    let text = crate::apparmor::cmdline_for(root, &retarget_cmdline(&text, id)?);
+    let text = crate::apparmor::cmdline_for(root, &endless_tries(&retarget_cmdline(&text, id)?));
     // The graphics driver starts first where it can, so the unlock screen
     // does not flash and go dark (5.44). Follows this computer's graphics.
     let sys = std::env::var_os("DISCOVERY_SYS").map(std::path::PathBuf::from).unwrap_or_else(|| "/sys".into());
@@ -123,7 +137,7 @@ mod tests {
     #[test]
     fn cmdline_forms() {
         let c = cmdline(Some("1111-2222"), "aaaa-bbbb", "20261203.141502");
-        assert!(c.starts_with("rd.luks.name=1111-2222=discovery rd.luks.options=1111-2222=discard root=UUID=aaaa-bbbb rootflags=subvol=@sys/20261203.141502 rw quiet"));
+        assert!(c.starts_with("rd.luks.name=1111-2222=discovery rd.luks.options=1111-2222=discard,tries=0 root=UUID=aaaa-bbbb rootflags=subvol=@sys/20261203.141502 rw quiet"));
         let plain = cmdline(None, "aaaa-bbbb", "20261203.141502");
         assert!(plain.starts_with("root=UUID=aaaa-bbbb rootflags=subvol=@sys/20261203.141502 "));
     }
@@ -144,10 +158,21 @@ mod tests {
     fn unlock_options() {
         let c = cmdline(Some("u"), "f", "20261203.141502");
         let on = set_luks_option(&c, "tpm2-device=auto", true).unwrap();
-        assert!(on.contains("rd.luks.options=u=tpm2-device=auto,discard "));
+        assert!(on.contains("rd.luks.options=u=tpm2-device=auto,discard,tries=0 "));
         assert_eq!(set_luks_option(&on, "tpm2-device=auto", true).unwrap(), on);
         assert_eq!(set_luks_option(&on, "tpm2-device=auto", false).unwrap(), c);
         assert!(set_luks_option("root=UUID=f rw", "tpm2-device=auto", true).is_err());
+    }
+
+    #[test]
+    fn wrong_passwords_are_asked_again() {
+        let old = "rd.luks.name=u=discovery rd.luks.options=u=tpm2-device=auto,discard root=UUID=f rootflags=subvol=@sys/x rw\n";
+        let new = endless_tries(old);
+        assert!(new.contains("rd.luks.options=u=tries=0,tpm2-device=auto,discard "), "{new}");
+        assert_eq!(endless_tries(&new), new);
+        for alone in ["root=UUID=f rootflags=subvol=@sys/x rw\n", "rd.luks.options=u=tries=5 rw\n", "rd.luks.name=u=discovery rw\n"] {
+            assert_eq!(endless_tries(alone), alone);
+        }
     }
 
     #[test]

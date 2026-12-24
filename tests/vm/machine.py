@@ -252,7 +252,9 @@ class Machine:
                     return line
 
     def up(self, password=None, wait=240):
-        """Wait until the system answers, typing the drive's password when asked."""
+        """Wait until the system answers, typing the drive's password when asked.
+        A list is typed one after the other, one each time it is asked."""
+        guesses = [password] if isinstance(password, str) else list(password or [])
         until = time.time() + wait * self.slow
         typed = False
         while time.time() < until:
@@ -264,6 +266,9 @@ class Machine:
                 return self.boot_id
             if password is None:
                 raise Trouble("a password was asked for")
+            if got and typed and len(guesses) > 1:
+                guesses.pop(0)
+            password = guesses[0]
             if got is None:
                 # The question was there before its screen, and the keys went nowhere.
                 for _ in range(len(password)):

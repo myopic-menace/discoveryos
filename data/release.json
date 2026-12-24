@@ -1,6 +1,14 @@
 {
-  "version": "5.148",
+  "version": "5.149",
   "history": [
+    {
+      "version": "5.149",
+      "date": "2026-12-24",
+      "changes": [
+        "A wrong password at the unlock screen is asked for again, as often as it takes. After three wrong ones it used to stop at \"Starting\" and stay there",
+        "If the drive can't be unlocked at all, the screen says so and offers a way on instead of waiting for ever"
+      ]
+    },
     {
       "version": "5.148",
       "date": "2026-12-24",

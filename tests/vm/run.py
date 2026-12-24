@@ -597,6 +597,33 @@ def s_recovery(r):
     r.healthy("after recovery")
 
 
+def s_wrong_password(r):
+    """Wrong passwords at the unlock screen: asked again each time, and a way on if unlocking stops for good."""
+    r.install()
+    r.boot()
+    r.fetch_upgrade()
+    r.stage()
+    r.restart(password=["not this", "nor this", "or this", "still wrong", PW])
+    r.say("the right password works after four wrong ones")
+    r.healthy("after wrong passwords")
+    # The way it was: three tries (here one), then systemd gives up.
+    r.m.ok("sed -i 's/tries=0/tries=1/' /etc/kernel/cmdline && grep -q tries=1 /etc/kernel/cmdline && discovery read-only --run mkinitcpio -P", wait=300)
+    r.m.off()
+    r.m.start(network=True)
+    r.check(r.m.wait_for("@ASK", wait=240), "the password is asked for")
+    time.sleep(3)
+    r.m.type("not this\n")
+    time.sleep(25)
+    r.m.shot("could-not-unlock")
+    r.m.type("\n")
+    r.check(r.m.wait_for("@ASK", wait=60), "Enter on the page for a failed start asks for the password again")
+    time.sleep(3)
+    r.m.shot("asked-again")
+    r.m.type(PW + "\n")
+    r.booted()
+    r.healthy("after trying again")
+
+
 def s_secure_boot(r):
     """Secure Boot with the computer's own keys, and a PIN: updates keep starting."""
     pin = "246810"
@@ -615,8 +642,8 @@ def s_secure_boot(r):
                f" printf %s '{answer}' | /usr/lib/systemd/systemd-reply-password 1 \"$s\"; for n in $(seq 50); do [ -e \"$f\" ] || break; sleep 0.1; done")
     out = r.m.run("for n in $(seq 180); do [ -e /run/pin.code ] && break; sleep 1; done; cat /run/pin.out | tail -5; cat /run/pin.code", wait=200)[1]
     r.check(out.strip().endswith("0"), f"the PIN is set: {out}")
-    r.restart(password=pin)
-    r.say("the PIN unlocks the drive")
+    r.restart(password=["135791", "975310", pin])
+    r.say("the PIN unlocks the drive, also after two wrong ones")
     r.fetch_upgrade()
     new = r.stage()
     r.restart(password=pin)
@@ -672,7 +699,7 @@ def s_windows(r):
 
 SCENARIOS = {
     "windows": s_windows,
-    "recovery": s_recovery, "secure-boot": s_secure_boot,
+    "recovery": s_recovery, "wrong-password": s_wrong_password, "secure-boot": s_secure_boot,
     "full-drive": s_full_drive,
     "install": s_install, "install-offline": s_install_offline, "upgrade": s_upgrade, "full-update": s_full_update,
     "power-cuts": s_power_cuts, "repair": s_repair, "install-again": s_install_again,
