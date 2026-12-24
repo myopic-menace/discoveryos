@@ -570,6 +570,39 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-5149">What's new in build 5.149</h2>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works now</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Apps on a USB drive</strong> (<a
+href="#711-apps-without-the-internet">7.11</a>)</td>
+<td>Put apps on a USB drive and install them on any DiscoveryOS computer
+without the internet</td>
+</tr>
+<tr class="even">
+<td><strong>An app crashed</strong> (<a
+href="#79-report-a-bug">7.9</a>)</td>
+<td>One notice offers a bug report that is already filled in</td>
+</tr>
+<tr class="odd">
+<td><strong>Older network printers</strong> (<a
+href="#162-printers-and-scanners">16.2</a>)</td>
+<td>One that print windows don't show is offered once, on your home
+network</td>
+</tr>
+<tr class="even">
+<td><strong>Local AI</strong></td>
+<td>An answer that never comes no longer keeps the computer awake; a
+download lets it sleep on battery and says when the drive is full</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-5101">What's new in build 5.101</h2>
 <p><strong>The Northlight look</strong> (<a
 href="#21-the-layout">2.1</a>). Blue frosted glass over a quiet night,
@@ -7397,6 +7430,11 @@ report and never sent to the AI</td>
 </table>
 <p>Copies of every report stay in
 <code>~/.local/state/discovery/bugs</code>.</p>
+<p><strong>When an app crashes,</strong> a notice says so, once a day at
+most for each app. Press it to open Report a bug, already filled in with
+the app, its version and where in the program it stopped. No file names
+and nothing you typed are in it. The report is saved in Downloads ›
+discovery-reports, and nothing is sent.</p>
 <h3 id="710-dictation">7.10 Dictation</h3>
 <p><strong>Dictation</strong> is a choice under <strong>AI
 assistants</strong> in <strong>Ground Control › Change your apps › Use
@@ -7447,6 +7485,26 @@ still does that. To use another key, change "discovery dictate" in
 <strong>COSMIC Settings › Input Devices › Keyboard › Keyboard shortcuts
 › Custom</strong>.</p>
 <hr />
+<h3 id="711-apps-without-the-internet">7.11 Apps without the
+internet</h3>
+<p>Plug in a USB drive and open <strong>Ground Control › Change your
+apps › Make a drive</strong>. Tick the apps you want; the space they
+need shows as you tick. Nothing else on the drive is changed.</p>
+<p>On another DiscoveryOS computer, plug the drive in and choose
+<strong>Install from it</strong> on the same page. Setting up a new
+computer? Leave the drive plugged in when it restarts, and the apps you
+picked come from it.</p>
+<p>Press <strong>Refresh</strong> now and then, while online, to update
+the apps on it. A few apps, such as Spotify, fetch their program from
+their maker and always need the internet. exFAT, FAT32 and ext4 drives
+work; Windows (NTFS) drives don't. A drive with a password works too
+once you have opened it in Files.</p>
+<p>If a FAT32 drive was pulled out while apps were being copied, it may
+refuse more until it is repaired: open <strong>Disks</strong>, choose
+it, and pick <strong>Repair Filesystem</strong>.</p>
+<p>In a terminal: <code>discovery app-drive</code> lists what is on it,
+and <code>make</code>, <code>add</code>, <code>remove</code>,
+<code>refresh</code> and <code>install</code> do the rest.</p>
 <h2 id="8-undo-go-back-and-start-over">8. Undo, go back, and start
 over</h2>
 <p>From smallest to biggest:</p>
@@ -8543,6 +8601,12 @@ driverless first, then ask Claude.</li>
 <p><strong>Printer stuck or jobs piling up:</strong>
 http://localhost:631 → <strong>Jobs</strong> → cancel all, then turn the
 printer off and on.</p>
+<p><strong>Older network printers.</strong> Most printers need no
+setting up: pick yours in the print window. An older one that print
+windows don't show may bring up "Add this printer?" once you have used
+your home network on three different days. Press it to add the printer,
+or close it and it won't ask again. Print Settings can always add one by
+hand.</p>
 <h3 id="163-sound">16.3 Sound</h3>
 <ul>
 <li><strong>Settings → Sound</strong> picks the output (speakers,
