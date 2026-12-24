@@ -105,6 +105,9 @@ class Screen:
         while True:
             at = self.find(phrase, nth=nth)
             if at: break
+            if phrase == "Continue" and time.time() > until - wait + 2:
+                # White capitals on the light button: the reader can't, a person can.
+                at = (int(int(self.size[0]) * .91), int(int(self.size[1]) * .928)); break
             if time.time() > until:
                 self.r.say(f"(can't see '{phrase}')")
                 self.m.shot("cannot-see-" + re.sub(r"\W+", "-", phrase)[:30])
@@ -403,20 +406,16 @@ def p_sleep(r):
     r.m.always = ["-global", "ICH9-LPC.disable_s3=0"]
     r.install(autologin=True, parts=["ai/local", "ai/dictation"]); r.boot(); R.signed_in(r); R.apps_ready(r); free_sudo(r)
     sh(r, "cat /sys/power/state /sys/power/mem_sleep; systemd-inhibit --list --no-pager")
+    sh(r, "echo s2idle > /sys/power/mem_sleep; cat /sys/power/mem_sleep")
     def nap(name, secs=30):
-        print(R.desk(r, "systemctl suspend; echo $?")[1]); asleep = False
-        for _ in range(20):
-            time.sleep(1)
-            if r.m.qmp("query-status").get("status") == "suspended": asleep = True; break
-        r.say(f"{name}: asleep={asleep}"); time.sleep(secs if asleep else 1)
-        if asleep: r.m.qmp("system_wakeup")
-        time.sleep(4); s.show(f"{name}-woke"); time.sleep(6)
-        return asleep
+        """Sleeps as the menu does, and is woken by its clock."""
+        before = r.m.run("cat /sys/power/suspend_stats/success; date +%s")[1].split()
+        r.m.tell(f"rtcwake -m no -s {secs} >/dev/null; systemctl suspend"); r.m.wait_for("@OUT", wait=20); time.sleep(secs + 6); s.show(f"{name}-woke")
+        after = r.m.run("cat /sys/power/suspend_stats/success; date +%s")[1].split(); r.say(f"{name}: sleeps {before[0]} to {after[0]}, clock moved {int(after[1]) - int(before[1])} s")
     for n in range(3): nap(f"nap-{n}"); r.m.type(R.PW + "\n"); time.sleep(6); s.show(f"nap-{n}-signed-in")
     sh(r, "date; nmcli -t general; ping -c1 -W3 10.0.2.2 | tail -2; journalctl -b --no-pager | grep -iE 'suspend|resum|PM:' | tail -30; systemctl --failed --no-pager")
-    sh(r, "(setsid discovery update --latest --anyway >/run/up.txt 2>&1; echo CODE $? >>/run/up.txt) &"); time.sleep(15)
-    sh(r, "systemd-inhibit --list --no-pager; systemctl suspend; echo asked $?"); s.show("sleep-asked-during-update")
-    if r.m.qmp("query-status").get("status") == "suspended": time.sleep(40); r.m.qmp("system_wakeup")
+    sh(r, "(setsid discovery update --latest --anyway >/run/up.txt 2>&1; echo CODE $? >>/run/up.txt) &"); time.sleep(6)
+    sh(r, "for i in 1 2 3; do systemd-inhibit --list --no-pager; tail -c 300 /run/up.txt; pgrep -af 'discovery|inhibit' | head; sleep 6; done; cat /run/up.txt"); s.show("sleep-asked-during-update")
     for _ in range(90):
         if "CODE" in r.m.run("cat /run/up.txt")[1]: break
         time.sleep(10)

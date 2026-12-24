@@ -20,7 +20,7 @@ X
 (cd /tmp && soffice --headless --convert-to pdf lease.txt >/dev/null 2>&1 && soffice --headless --convert-to docx lease.txt >/dev/null 2>&1)
 cp /tmp/lease.pdf Documents/House/lease.pdf
 printf 'DENVER WATER\nBill date December 3, 2026\nAmount due $61.20\nDue by December 28, 2026\n' > /tmp/bill.txt; (cd /tmp && soffice --headless --convert-to pdf bill.txt >/dev/null 2>&1); cp /tmp/bill.pdf Downloads/scan0001.pdf
-convert -size 900x500 xc:white -pointsize 34 -fill black -annotate +40+80 'CORNER CAFE\n\n2 x Latte        9.00\n1 x Bagel        4.25\nTax              1.06\nTOTAL           14.31\nThank you!' /tmp/receipt.png; cp /tmp/receipt.png Pictures/
+convert -size 900x500 xc:white -font DejaVu-Sans -pointsize 34 -fill black -annotate +40+80 'CORNER CAFE\n\n2 x Latte        9.00\n1 x Bagel        4.25\nTax              1.06\nTOTAL           14.31\nThank you!' /tmp/receipt.png; cp /tmp/receipt.png Pictures/
 python3 - "$H" <<'X'
 import random,sys,csv
 random.seed(3); r=["Date,Description,Category,Amount"]

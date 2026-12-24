@@ -63,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          curl -fsSL https://ollama.com/install.sh | sh >/dev/null 2>&1; sudo systemctl start ollama || true
+          curl -fsSL https://ollama.com/install.sh | sh >/dev/null 2>&1; sudo mkdir -p /etc/systemd/system/ollama.service.d; printf '[Service]\nEnvironment=OLLAMA_CONTEXT_LENGTH=16384\n' | sudo tee /etc/systemd/system/ollama.service.d/discovery-context.conf; sudo systemctl daemon-reload; sudo systemctl restart ollama || true
           sudo apt-get update -q >/dev/null; sudo apt-get install -y -q --no-install-recommends poppler-utils tesseract-ocr bubblewrap libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress imagemagick zip fonts-dejavu >/dev/null 2>&1
           sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           cd tests/vm/ai/runner && cargo build --release 2>&1 | tail -1
@@ -73,7 +73,7 @@ jobs:
           sed "s#HOME/#$HOME/person/#" tests/vm/ai/${{ matrix.q }} > /tmp/q.txt
       - name: ask
         run: |
-          export XDG_RUNTIME_DIR=/run/user/$(id -u); sudo loginctl enable-linger "$USER"; sleep 2
+          export LANG=en_US.UTF-8 XDG_RUNTIME_DIR=/run/user/$(id -u); for n in Cheyenne 'Cheyenne, Wyoming' 'Cheyenne Wyoming' 'Denver, CO'; do echo "GEO $n: $(curl -sG --data-urlencode "name=$n" 'https://geocoding-api.open-meteo.com/v1/search?count=1' | head -c 160)"; done; sudo loginctl enable-linger "$USER"; sleep 2
           HOME=$HOME/person tests/vm/ai/runner/target/release/runner "$HOME/person" ${MODEL:-qwen3.5:4b} /tmp/q.txt 2>&1
           cd "$HOME/person"; find . -newer /tmp/q.txt -type f | grep -v index | head -60
           mkdir -p /tmp/o; find . -newer /tmp/q.txt -type f \( -name '*.docx' -o -name '*.xlsx' -o -name '*.pptx' -o -name '*.pdf' \) -print0 | while IFS= read -r -d '' f; do soffice --headless --convert-to pdf --outdir /tmp/o "$f" >/dev/null 2>&1; done
