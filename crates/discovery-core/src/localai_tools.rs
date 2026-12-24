@@ -42,7 +42,7 @@ pub const GROUPS: [(&str, &str, &str); 20] = [
     ("library", "Offline library", "Wikipedia, iFixit and your other Kiwix books"),
     ("files", "Your folders", "The folders shared in Ground Control \u{203a} AI helpers"),
     ("save", "Save as a file", "Hands you a document, spreadsheet or page"),
-    ("calc", "Calculator and dates", "Exact sums, today's date, days between dates"),
+    ("calc", "Calculator and dates", "Exact sums, tables added up, days between dates"),
     ("web", "Open a web page", "Reads a link you give it"),
     ("search", "Web search", "Looks things up on the internet"),
     ("code", "Run code", "Small sums and data jobs, sealed off from your files and the internet"),
@@ -128,7 +128,7 @@ fn reads_private(name: &str) -> bool {
 /// Tools that hand back text someone else may have written. A tool the
 /// person added counts too: what it answers isn't known here.
 pub fn from_outside(name: &str) -> bool {
-    matches!(name, "look_in_file" | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && name != "more_tools")
+    matches!(name, "look_in_file" | "add_up_table" | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && name != "more_tools")
 }
 
 /// Small models write numbers and yes or no as words ("5", "true"), or 40.0
@@ -395,6 +395,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     add("look_in_file", "save", "Read part of a file made in this chat or dropped in, with line numbers: the lines around some words, or 150 lines from a line on. For files too long to see whole.", obj(json!({ "name": s("The file's name; empty for the newest"), "words": s("Optional: words to look for"), "from_line": { "type": "integer" } }), &[]));
     add("about_this_computer", "pc", "This computer: free space on each drive, memory, processor, graphics chip and the version of DiscoveryOS.", obj(json!({}), &[]));
     add("calculate", "calc", "Exact arithmetic; use instead of mental maths. + - * / ^ %, brackets, sqrt, sin, cos, ln, log, round, min, max, pi. Write numbers without thousands commas inside min(...) and max(...): a comma there separates the numbers.", obj(json!({ "expression": s("e.g. (12.5*4)/3") }), &["expression"]));
+    add("add_up_table", "calc", "Add up a .csv or spreadsheet and draw the chart, exactly: spending by category, sales per month, how many of each. ALWAYS use this for totals or a chart from a table file; never add up rows yourself and never put your own figures in a chart of their file. Works on a file in this chat or a shared folder.", obj(json!({ "file": s("File name or path; empty for the newest table in this chat"), "numbers": s("The column to add up, like Amount"), "by": s("One result for each: a column like Category, or month, year or weekday. Empty for one total"), "how": { "type": "string", "enum": ["sum", "average", "count", "largest", "smallest"] }, "only_column": s("Only rows where this column (or month, year)..."), "only_value": s("...has this, like Groceries or November 2026"), "chart": { "type": "string", "enum": ["none", "bar", "column", "line", "pie"], "description": "none when they only want the numbers" }, "title": s("The chart's headline, short") }), &["by", "chart"]));
     add("dates", "calc", "Now, or date sums: add (date + change), between (days), weekday.", obj(json!({ "what": { "type": "string", "enum": ["now", "add", "between", "weekday"] }, "date": s("e.g. 2026-12-25 or today"), "change": s("e.g. +30 days"), "other_date": s("For between") }), &["what"]));
     add("remember", "memory", "Save a short lasting note about the person for future chats, when they ask you to remember or share a lasting fact.", obj(json!({ "note": s("One sentence") }), &["note"]));
     if !p.offline {
@@ -575,6 +576,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             Ok(v) => Outcome { words: format!("Looked in {}", v["file"].as_str().unwrap_or("the file")), result: v, file: None },
             Err(e) => err(&e, "Couldn't find that in the file"),
         },
+        "add_up_table" => add_up_table(ctx, &a),
         "calculate" => match calc(&a("expression")) {
             Ok(n) => Outcome { result: json!({ "expression": a("expression"), "result": fmt_result(&a("expression"), n) }), words: format!("Worked out {}", a("expression")), file: None },
             Err(e) => err(&e, "Couldn't work out the sum"),
@@ -832,7 +834,7 @@ pub fn group_of(name: &str) -> Option<&'static str> {
         "use_computer" => "computer",
         "run_command" => "terminal",
         "save_file" | "edit_file" | "look_in_file" | "page_to_android_app" => "save",
-        "calculate" | "dates" => "calc",
+        "calculate" | "dates" | "add_up_table" => "calc",
         "about_this_computer" => "pc",
         "remember" => "memory",
         "open_web_page" => "web",
@@ -879,6 +881,58 @@ impl IfEmpty for String {
             self
         }
     }
+}
+
+/// A table file added up here, and drawn when they want a chart (5.150):
+/// the numbers never go through the model.
+fn add_up_table(ctx: &Ctx, a: &dyn Fn(&str) -> String) -> Outcome {
+    use crate::localai_table as table;
+    let no = |e: String| Outcome { result: json!({ "error": e }), words: "Couldn't add up the table".into(), file: None };
+    let (name, text) = match crate::localai_make::table_of(ctx, &a("file")) {
+        Ok(t) => t,
+        Err(e) => return no(e),
+    };
+    let only = if a("only_column").is_empty() || a("only_value").is_empty() { Vec::new() } else { vec![(a("only_column"), a("only_value"))] };
+    let ask = table::Ask { value: a("numbers"), by: a("by"), how: a("how"), only };
+    let t = match table::work_out(&table::rows(&text), &ask) {
+        Ok(t) => t,
+        Err(e) => return no(e),
+    };
+    let amount = |n: f64| crate::localai_poster::amount(n, &t.unit);
+    let mut v = json!({
+        "file": name,
+        "what": t.value,
+        "results": t.rows.iter().take(60).map(|r| json!([r.0, amount(r.1)])).collect::<Vec<_>>(),
+        "of_all_rows": amount(t.all),
+        "rows_counted": t.counted,
+        "note": "These are exact: give them as they are.",
+    });
+    if t.rows.len() > 60 {
+        v["left_out"] = json!(t.rows.len() - 60);
+    }
+    if t.unread > 0 {
+        v["rows_without_a_number"] = json!(t.unread);
+        v["note"] = json!("These are exact: give them as they are, and say how many rows had no number that could be read.");
+    }
+    let words = format!("Added up {} row{} of {name}", t.counted, if t.counted == 1 { "" } else { "s" });
+    let kind = a("chart").to_lowercase();
+    if kind == "none" || t.rows.len() < 2 {
+        return Outcome { result: v, words, file: None };
+    }
+    let title = a("title");
+    let stem = if title.is_empty() { format!("{} by {}", t.value, t.by) } else { title.clone() };
+    let o = made(crate::localai_make::save(ctx, &format!("{}.png", slug(&stem).replace('_', "-")), &table::drawing(&t, &title, &kind)), "Made");
+    if let Some(e) = o.result["error"].as_str() {
+        v["chart"] = json!(format!("The chart couldn't be drawn: {e}"));
+        return Outcome { result: v, words, file: None };
+    }
+    for k in ["file", "_look", "_instead_of"] {
+        if !o.result[k].is_null() {
+            v[if k == "file" { "chart" } else { k }] = o.result[k].clone();
+        }
+    }
+    v["note"] = json!(format!("{} The person sees the chart under your answer; don't make another. Say in a sentence or two what it shows.", v["note"].as_str().unwrap_or("")));
+    Outcome { result: v, words: format!("{words} and drew the chart"), file: o.file }
 }
 
 fn read_pdf(ctx: &Ctx, g: &crate::ai::Guard, asked: &str) -> Outcome {
@@ -2307,6 +2361,28 @@ mod tests {
         assert!(at("tomorrow").is_err() && at("$(reboot)").is_err() && at("2036-01-01 09:00").is_err());
         assert!(route("remind me to call at 5").contains(&"time") && route("How much space do I have left?").contains(&"pc"));
         assert!(about_computer()["memory"].as_str().is_some_and(|m| m.ends_with("GB")));
+    }
+
+    #[test]
+    fn a_table_dropped_in_is_added_up_without_the_model() {
+        let home = std::env::temp_dir().join(format!("discovery-addup-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let csv = home.join("1234-spending.csv");
+        std::fs::write(&csv, "My bank\nDate,Category,Amount\n2026-11-02,Groceries,$40.25\n2026-11-03,Rent,\"$1,200\"\n2026-11-09,Groceries,$20.25\n").unwrap();
+        let mut chat = localai::Chat::default();
+        chat.msgs.push(localai::Msg { user: true, text: "Chart my spending by category".into(), attachments: vec![localai::Attachment { name: "spending.csv".into(), path: csv.display().to_string(), image: false }], ..Default::default() });
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let (prefs, cache) = (Prefs::default(), localai::ExtractionCache::default());
+        let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, cache: &cache, trail: Default::default() };
+        for file in ["", "spending.csv"] {
+            let o = run(&ctx, "add_up_table", &json!({ "file": file, "numbers": "Amount", "by": "category", "chart": "none" }));
+            assert_eq!(o.result["results"], json!([["Rent", "$1,200"], ["Groceries", "$60.50"]]), "{:?}", o.result);
+            assert_eq!(o.result["of_all_rows"], "$1,260.50");
+        }
+        let o = run(&ctx, "add_up_table", &json!({ "by": "category", "chart": "pie", "title": "Where the money went" }));
+        assert!(o.result["chart"].is_string() && o.result["results"][1][1] == "$60.50", "{:?}", o.result);
+        assert!(run(&ctx, "add_up_table", &json!({ "file": "other.csv", "by": "category" })).result["error"].as_str().unwrap().contains("spending.csv"));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

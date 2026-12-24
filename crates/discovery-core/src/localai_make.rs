@@ -230,6 +230,44 @@ fn files(ctx: &Ctx) -> Vec<PathBuf> {
     v
 }
 
+/// The text of a table file (spreadsheets too): one made in this chat or
+/// dropped in, or one in a shared folder. With its name.
+pub fn table_of(ctx: &Ctx, name: &str) -> Result<(String, String), String> {
+    let table = |p: &Path| matches!(ext_of(&name_of(p)).as_str(), "csv" | "tsv" | "txt" | "xlsx" | "xls" | "ods");
+    let mut all: Vec<PathBuf> = ctx.trail.borrow().made.iter().rev().map(|m| m.0.clone()).collect();
+    all.extend(ctx.chat.msgs.iter().rev().flat_map(|m| m.files.iter().rev().cloned().chain(m.attachments.iter().map(|a| a.path.clone()))).map(PathBuf::from));
+    all.retain(|p| table(p) && p.is_file());
+    let want = name.rsplit('/').next().unwrap_or("").trim().to_lowercase();
+    // Files dropped in keep their own name beside the path.
+    let called = |p: &PathBuf| ctx.chat.msgs.iter().flat_map(|m| &m.attachments).find(|a| Path::new(&a.path) == p.as_path()).map(|a| a.name.clone()).unwrap_or_else(|| name_of(p));
+    let hit = if want.is_empty() { all.first() } else { all.iter().find(|p| called(p).to_lowercase() == want || name_of(p).to_lowercase() == want) };
+    if let Some(p) = hit {
+        let text = match written(p) {
+            Some(src) => fs::read_to_string(src).ok(),
+            None => crate::office::text(p),
+        };
+        return text.map(|t| (called(p), t)).ok_or_else(|| format!("{} couldn't be read.", called(p)));
+    }
+    if ctx.prefs.tool_on("files") && !name.trim().is_empty() {
+        // Named without its folder: looked for in the shared ones.
+        let g = crate::ai::Guard::new(&crate::ai::Settings::for_user(ctx.home), ctx.home);
+        let path = if g.existing(name, ctx.home).is_ok() {
+            Some(name.to_string())
+        } else {
+            let (_, v) = crate::ai::handle(&g, ctx.home, "/search", &serde_json::json!({ "query": want }));
+            v["matches"].as_array().into_iter().flatten().filter_map(|f| f["path"].as_str()).find(|p| name_of(Path::new(p)).to_lowercase() == want).map(str::to_string)
+        };
+        if let Some(p) = path {
+            if !table(Path::new(&p)) {
+                return Err(format!("{name} isn't a table: it works with .csv, .tsv, .xlsx, .xls and .ods files."));
+            }
+            return ctx.cache.shared(ctx.home, &p, ctx.stop).map(|t| (name_of(Path::new(&p)), t.to_string())).map_err(|e| e.words().to_string());
+        }
+    }
+    let names: Vec<String> = all.iter().take(8).map(called).collect();
+    Err(if names.is_empty() { "There is no such table file in this chat or the shared folders. Search the shared folders for it, or ask the person to drop it in.".into() } else { format!("There's no table called {name}. In this chat there is: {}.", names.join(", ")) })
+}
+
 /// Is there anything here to change?
 pub fn any_to_change(ctx: &Ctx) -> bool {
     !files(ctx).is_empty()

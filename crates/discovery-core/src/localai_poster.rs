@@ -126,8 +126,10 @@ fn read(text: &str) -> (String, Vec<Part>, String) {
     (style, parts, source)
 }
 
-fn amount(n: f64, unit: &str) -> String {
-    let t = if n.fract().abs() < 1e-9 { format!("{n:.0}") } else { format!("{n:.1}") };
+pub(crate) fn amount(n: f64, unit: &str) -> String {
+    // Money has two places or none: $12.50, not $12.5.
+    let money = matches!(unit.trim(), "$" | "\u{20ac}" | "\u{a3}");
+    let t = if n.fract().abs() < 1e-9 { format!("{n:.0}") } else if money { format!("{n:.2}") } else { format!("{n:.1}") };
     let (whole, rest) = t.split_once('.').map_or((t.as_str(), String::new()), |(a, b)| (a, format!(".{b}")));
     let (sign, digits) = whole.strip_prefix('-').map_or(("", whole), |d| ("-", d));
     let mut w = String::new();
@@ -152,8 +154,11 @@ fn chart(c: &Chart) -> String {
     let key = |names: &mut dyn Iterator<Item = (usize, String)>| names.map(|(i, n)| format!("<span><i class=\"a{}\"></i>{n}</span>", i % 6 + 1)).collect::<String>();
     let many = c.series.len() > 1;
     let legend = if many && c.kind != "pie" { format!("<div class=\"key\">{}</div>", key(&mut c.series.iter().enumerate().map(|(i, s)| (i, esc(s))))) } else { String::new() };
+    // Below zero: bars only, in a colour of their own.
+    let below = c.rows.iter().any(|r| r.1.iter().any(|v| *v < 0.0));
+    let colour = |s: usize, v: f64| if v < 0.0 && !many { 2 } else { s % 6 + 1 };
     match c.kind.as_str() {
-        "pie" => {
+        "pie" if !below => {
             let sum: f64 = c.rows.iter().map(|r| r.1[0].max(0.0)).sum::<f64>().max(1e-9);
             let round = 2.0 * std::f64::consts::PI * 80.0;
             let (mut at, mut x) = (0.0, String::new());
@@ -164,27 +169,39 @@ fn chart(c: &Chart) -> String {
             }
             format!("{title}<div class=\"pie\"><svg width=\"380\" height=\"380\" viewBox=\"0 0 220 220\">{x}</svg><div class=\"key tall\">{}</div></div>", key(&mut c.rows.iter().enumerate().map(|(i, r)| (i, format!("{} <b>{}</b>", esc(&r.0), amount(r.1[0], &c.unit))))))
         }
-        "line" if c.rows.len() > 2 => {
+        "line" if c.rows.len() > 2 && !below => {
             let (w, h) = (880.0, 320.0);
             let xy = |i: usize, v: f64| (20.0 + i as f64 * (w - 40.0) / (c.rows.len() - 1) as f64, h - 10.0 - v.max(0.0) / top * (h - 60.0));
             let mut x = format!("<path class=\"base\" d=\"M0 {0}H{w}\"/>", h - 10.0);
             for s in 0..c.series.len() {
                 let pts: Vec<String> = c.rows.iter().enumerate().map(|(i, r)| { let p = xy(i, r.1[s]); format!("{:.1} {:.1}", p.0, p.1) }).collect();
                 x.push_str(&format!("<path class=\"s{}\" fill=\"none\" stroke-width=\"6\" stroke-linejoin=\"round\" stroke-linecap=\"round\" d=\"M{}\"/>", s % 6 + 1, pts.join("L")));
-                // The first and the last are named; the line says the rest.
-                for i in [0, c.rows.len() - 1] {
-                    let (px, py) = xy(i, c.rows[i].1[s]);
-                    x.push_str(&format!("<circle class=\"f{}\" cx=\"{px:.1}\" cy=\"{py:.1}\" r=\"9\"/><text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"{}\">{}</text>", s % 6 + 1, if i == 0 { 0.0 } else { w }, py - 20.0, if i == 0 { "start" } else { "end" }, amount(c.rows[i].1[s], &c.unit)));
+                // The first, the last and the highest are named; the line says the rest.
+                let end = c.rows.len() - 1;
+                let high = (0..=end).max_by(|a, b| c.rows[*a].1[s].total_cmp(&c.rows[*b].1[s])).filter(|i| !many && *i > end / 6 && *i < end - end / 6);
+                if let Some((px, py)) = high.map(|i| xy(i, c.rows[i].1[s])) {
+                    x.push_str(&format!("<circle class=\"f{}\" cx=\"{px:.1}\" cy=\"{py:.1}\" r=\"9\"/><text x=\"{px:.1}\" y=\"{:.1}\" text-anchor=\"middle\">{}</text>", s % 6 + 1, py - 20.0, amount(top, &c.unit)));
+                }
+                for (i, next) in [(0, 1), (end, end - 1)] {
+                    let (px, mut py) = xy(i, c.rows[i].1[s]);
+                    let dot = py;
+                    // The line goes up from here: the number goes under it, where there is room.
+                    if !many && c.rows[next].1[s] > c.rows[i].1[s] && py < h - 60.0 {
+                        py += 62.0;
+                    }
+                    x.push_str(&format!("<circle class=\"f{}\" cx=\"{px:.1}\" cy=\"{dot:.1}\" r=\"9\"/><text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"{}\">{}</text>", s % 6 + 1, if i == 0 { 0.0 } else { w }, py - 20.0, if i == 0 { "start" } else { "end" }, amount(c.rows[i].1[s], &c.unit)));
                 }
             }
-            let step = c.rows.len().div_ceil(7);
+            // As many names under it as fit beside each other.
+            let long = c.rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(1) as f64 * 14.0 + 26.0;
+            let step = c.rows.len().div_ceil(((w / long) as usize).clamp(2, 7));
             let last = c.rows.len() - 1;
             for (i, r) in c.rows.iter().enumerate().filter(|(i, _)| i % step == 0 && (*i == 0 || last - i >= step) || *i == last) {
                 x.push_str(&format!("<text class=\"q\" x=\"{:.1}\" y=\"{}\" text-anchor=\"{}\">{}</text>", if i == 0 { 0.0 } else if i == last { w } else { xy(i, 0.0).0 }, h + 26.0, if i == 0 { "start" } else if i == last { "end" } else { "middle" }, esc(&r.0)));
             }
             format!("{title}{legend}<svg class=\"line\" width=\"{w}\" height=\"{}\" viewBox=\"0 0 {w} {}\">{x}</svg>", h + 40.0, h + 40.0)
         }
-        "column" if c.rows.len() <= 7 && c.rows.iter().all(|r| r.0.chars().count() <= 14) => {
+        "column" if !below && c.rows.len() <= 7 && c.rows.iter().all(|r| r.0.chars().count() <= 14) => {
             let x: String = c.rows.iter().map(|r| {
                 let bars: String = r.1.iter().enumerate().map(|(s, v)| format!("<div class=\"col\"><b>{}</b><div class=\"a{}\" style=\"height:{:.0}px\"></div></div>", amount(*v, &c.unit), s % 6 + 1, (v.abs() / top * 260.0).max(3.0))).collect();
                 format!("<div><div class=\"cols\">{bars}</div><p>{}</p></div>", esc(&r.0))
@@ -193,7 +210,7 @@ fn chart(c: &Chart) -> String {
         }
         _ => {
             let x: String = c.rows.iter().map(|r| {
-                let bars: String = r.1.iter().enumerate().map(|(s, v)| format!("<div class=\"bar\"><div class=\"a{}\" style=\"width:{:.1}%\"></div><b>{}</b></div>", s % 6 + 1, (v.abs() / top * 80.0).max(0.6), amount(*v, &c.unit))).collect();
+                let bars: String = r.1.iter().enumerate().map(|(s, v)| format!("<div class=\"bar\"><div class=\"a{}\" style=\"width:{:.1}%\"></div><b>{}</b></div>", colour(s, *v), (v.abs() / top * 80.0).max(0.6), amount(*v, &c.unit))).collect();
                 format!("<p>{}</p>{bars}", esc(&r.0))
             }).collect();
             format!("{title}{legend}<div class=\"bars\">{x}</div>")
@@ -312,7 +329,7 @@ pub fn html(text: &str, picture: &dyn Fn(&str) -> Option<PathBuf>) -> Result<(St
             .bars p{{margin:20px 0 8px}}.bars p:first-child{{margin-top:0}}.bar{{display:flex;align-items:center;gap:18px;margin:0 0 6px}}.bar div{{height:50px;border-radius:0 8px 8px 0}}.bar b,.col b{{white-space:nowrap}}\
             .columns{{display:flex;gap:28px;align-items:flex-end}}.columns>div{{flex:1;text-align:center;min-width:0}}.columns p{{margin:14px 0 0;font-size:26px}}.cols{{display:flex;gap:8px;align-items:flex-end;justify-content:center;border-bottom:3px solid #{quiet}}}.col{{flex:1;max-width:150px}}.col div{{border-radius:8px 8px 0 0;margin-top:6px}}\
             .pie{{display:flex;align-items:center;gap:60px}}.pie svg{{flex:none}}.key{{display:flex;flex-wrap:wrap;gap:10px 32px;margin:0 0 20px}}.key.tall{{flex-direction:column;gap:18px;margin:0}}.key i{{display:inline-block;width:24px;height:24px;border-radius:6px;margin-right:14px;vertical-align:-3px}}\
-            .line{{display:block;overflow:visible}}.line text{{font-size:28px;font-weight:700;fill:#{fg}}}.line .q{{font-weight:400;font-size:24px;fill:#{quiet}}}.base{{stroke:#{quiet};stroke-width:2}}\
+            .line{{display:block;overflow:visible}}.line text{{font-size:28px;font-weight:700;fill:#{fg};paint-order:stroke;stroke:#{bg};stroke-width:10px;stroke-linejoin:round}}section:nth-of-type(even) .line text{{stroke:#{card}}}.line .q{{font-weight:400;font-size:24px;fill:#{quiet}}}.base{{stroke:#{quiet};stroke-width:2}}\
             table{{border-collapse:collapse;width:100%;font-size:26px}}th{{text-align:left;border-bottom:4px solid #{a1}}}th,td{{padding:14px 12px}}td{{border-bottom:1px solid #{quiet}55}}\
             blockquote{{margin:0;padding-left:32px;border-left:8px solid #{a2};font-size:40px;line-height:1.3}}img{{display:block;width:100%;border-radius:22px}}footer{{padding:30px 72px 44px;font-size:22px;color:#{quiet}}}{accents}</style></head><body>{x}</body></html>",
             esc(&plain(&head.title)),

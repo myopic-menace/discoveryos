@@ -49,6 +49,7 @@ pub mod localai_page;
 pub mod localai_poster;
 pub mod localai_shell;
 pub mod localai_slides;
+pub mod localai_table;
 pub mod localai_pictures;
 pub mod localai_extras;
 pub mod localai_import;
