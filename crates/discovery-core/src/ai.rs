@@ -371,7 +371,7 @@ fn walk(dir: &Path, g: &Guard, budget: &mut usize, each: &mut dyn FnMut(&Path) -
 /// The words of a question worth looking for in files: "What did I write
 /// about tomatoes?" is about tomatoes. In English, Spanish, French and
 /// German; every word counts when none would be left.
-fn words_that_count(question: &str) -> Vec<String> {
+pub(crate) fn words_that_count(question: &str) -> Vec<String> {
     const SMALL: &str = " a an the of to in on at for from with about into by and or not no is are was were be been do does did have has had i me my mine we our you your he she it its they them their this that these those there here what which who whom whose when where why how much many can could would should will find show tell give look search file files note notes write wrote written say says said any some all please \
         el la los las un una de del en y o que qu\u{e9} mi mis es son por para con sobre d\u{f3}nde cu\u{e1}ndo c\u{f3}mo hay \
         le les une des du dans et ou est sont mon ma mes que quoi o\u{f9} quand comment pour avec sur \

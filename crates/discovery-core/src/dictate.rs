@@ -697,6 +697,11 @@ fn order_handy(what: &str, pid: Option<u32>) -> (bool, String) {
 
 /// Start Handy hidden and already listening; it carries on by itself.
 fn launch(listening: bool) -> (bool, String) {
+    match crate::handy::welcome_person(Path::new(crate::handy::DIR), &home()) {
+        Ok(true) => note(&home(), "Dictation was set up for this person"),
+        Ok(false) => {}
+        Err(e) => note(&home(), &format!("Dictation could not be set up for this person: {e}")),
+    }
     if let Err(e) = crate::handy::tune(&home(), false) {
         note(&home(), &format!("Handy's settings could not be brought up to date: {e}"));
     }
@@ -1313,7 +1318,8 @@ fn outdated(pid: u32) -> bool {
 fn freshen(f: &Files) -> bool {
     let Some(pid) = handy_pid() else { return true };
     let old = outdated(pid);
-    if !old && !crate::handy::pastes_too_fast(&f.home) {
+    let new_here = crate::handy::waits_for_model(Path::new(crate::handy::DIR), &f.home);
+    if !old && !new_here && !crate::handy::pastes_too_fast(&f.home) {
         return true;
     }
     let set = handy_settings(&f.home);
@@ -1323,7 +1329,7 @@ fn freshen(f: &Files) -> bool {
     }
     end(pid);
     let (ok, how) = launch(false);
-    note(&f.home, &format!("{}, so Handy was started over ({how})", if old { "it was updated" } else { "its settings are brought up to date" }));
+    note(&f.home, &format!("{}, so Handy was started over ({how})", if old { "it was updated" } else if new_here { "this person is new to it" } else { "its settings are brought up to date" }));
     ok
 }
 
@@ -1336,10 +1342,14 @@ pub fn refresh() -> Result<u8> {
     let f = Files::new();
     // At sign-in Handy may still be on its way up.
     for _ in 0..60 {
-        if handy_pid().is_some() || !crate::handy::pastes_too_fast(&f.home) {
+        if handy_pid().is_some() || !(crate::handy::pastes_too_fast(&f.home) || crate::handy::waits_for_model(Path::new(crate::handy::DIR), &f.home)) {
             break;
         }
         std::thread::sleep(Duration::from_secs(1));
+    }
+    // It didn't come up: ready for when it does.
+    if handy_pid().is_none() {
+        let _ = crate::handy::welcome_person(Path::new(crate::handy::DIR), &f.home);
     }
     // In the middle of a dictation it waits for its end.
     for _ in 0..360 {

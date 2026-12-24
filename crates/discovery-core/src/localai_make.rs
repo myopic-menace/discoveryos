@@ -958,8 +958,10 @@ mod tests {
         let mut model = localai::models(&home, &Default::default()).into_iter().find(|m| m.id == id).expect("the model is in Ollama");
         model.vision &= std::env::var_os("DISCOVERY_TRY_BLIND").is_none();
         let mut chat = Chat::new("", &id, std::env::var("DISCOVERY_TRY_EFFORT").ok().and_then(|e| e.parse().ok()).unwrap_or(1));
+        // A file dropped in with the first of them: DISCOVERY_TRY_FILE.
+        let mut dropped: Vec<localai::Attachment> = std::env::var("DISCOVERY_TRY_FILE").ok().and_then(|f| localai::attach(&home, &chat.id, Path::new(&f)).ok()).into_iter().collect();
         for ask in asks.split('|') {
-            chat.msgs.push(localai::Msg { user: true, text: ask.trim().into(), ..Default::default() });
+            chat.msgs.push(localai::Msg { user: true, text: ask.trim().into(), attachments: std::mem::take(&mut dropped), ..Default::default() });
             let req = localai::Request { home: home.clone(), chat: chat.clone(), model: model.clone(), carry_on: false };
             let mut a = localai::Msg::default();
             let t = std::time::Instant::now();

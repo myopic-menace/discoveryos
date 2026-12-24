@@ -746,7 +746,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 "done" => {
                     let want = a("text").to_lowercase();
                     let t = td::load(ctx.home);
-                    let hit = t.open().find(|i| !want.is_empty() && (i.title.to_lowercase().contains(&want) || want.contains(&i.title.to_lowercase()))).cloned();
+                    let hit = t.open().find(|i| !want.is_empty() && (i.title.to_lowercase().contains(&want) || want.contains(&i.title.to_lowercase()))).or_else(|| td::about_todo(&t, &want)).cloned();
                     match hit {
                         Some(i) if i.draft.is_some() => err("That one has a reply waiting: the person sends or skips it on the Today list.", "Left the reply for you"),
                         Some(i) => {
@@ -921,7 +921,7 @@ fn add_up_table(ctx: &Ctx, a: &dyn Fn(&str) -> String) -> Outcome {
     }
     let title = a("title");
     let stem = if title.is_empty() { format!("{} by {}", t.value, t.by) } else { title.clone() };
-    let o = made(crate::localai_make::save(ctx, &format!("{}.png", slug(&stem).replace('_', "-")), &table::drawing(&t, &title, &kind)), "Made");
+    let o = made(crate::localai_make::save(ctx, &format!("{}.png", slug(&stem).split('_').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-")), &table::drawing(&t, &title, &kind)), "Made");
     if let Some(e) = o.result["error"].as_str() {
         v["chart"] = json!(format!("The chart couldn't be drawn: {e}"));
         return Outcome { result: v, words, file: None };

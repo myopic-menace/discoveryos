@@ -373,6 +373,33 @@ pub fn prepare_person(home: &Path, model: &Path, m: &Model, language: &str, vers
     Ok(true)
 }
 
+/// Someone who wasn't the one to set Dictation up (a second account): their
+/// Handy waits for its first-run questions, while the speech model is on the
+/// computer already, in the shared folder `dir`.
+pub fn waits_for_model(dir: &Path, home: &Path) -> bool {
+    shared_model(dir).is_some() && untouched(util::read_opt(&home.join(DATA).join(STORE)).as_deref())
+}
+
+/// The speech model of this computer, if it is there whole.
+fn shared_model(dir: &Path) -> Option<(PathBuf, &'static Model, String)> {
+    let (m, lang) = this_computers_model();
+    let file = dir.join("models").join(m.file);
+    std::fs::metadata(&file).is_ok_and(|f| f.len() == m.bytes).then_some((file, m, lang))
+}
+
+/// Give a second person the model, the settings and Super + H (5.149). Until
+/// then only whoever installed could dictate. Handy must not be running: it
+/// writes its settings back. True when something was set up.
+pub fn welcome_person(dir: &Path, home: &Path) -> Result<bool> {
+    let Some((file, m, lang)) = shared_model(dir).filter(|_| waits_for_model(dir, home)) else { return Ok(false) };
+    if !prepare_person(home, &file, m, &lang, &installed(dir).unwrap_or_default())? {
+        return Ok(false);
+    }
+    crate::setup::dictation_shortcut(home)?;
+    let _ = crate::mouse::offer_hold_to_talk(home);
+    Ok(true)
+}
+
 /// Left once `tune` has seen to the paste time.
 const PASTE_MARK: &str = ".local/state/discovery/handy-paste-delay";
 
@@ -428,7 +455,11 @@ pub fn this_computers_model() -> (&'static Model, String) {
 pub fn missing(home: &Path) -> Option<&'static str> {
     let store = util::read_opt(&home.join(DATA).join(STORE));
     let picked = store.as_deref().and_then(|t| serde_json::from_str::<Value>(t).ok()).is_some_and(|v| !v["settings"]["selected_model"].as_str().unwrap_or("").is_empty());
-    (!picked).then_some("It has no speech model yet, so it can't turn speech into words. Get one with: sudo discovery dictate setup")
+    if picked {
+        return None;
+    }
+    // No administrator is needed for a model that is here already.
+    Some(if waits_for_model(Path::new(DIR), home) { "It isn't set up for you yet. That happens when you sign in, or now with: discovery dictate refresh" } else { "It has no speech model yet, so it can't turn speech into words. Get one with: sudo discovery dictate setup" })
 }
 
 #[cfg(test)]
@@ -544,5 +575,32 @@ mod tests {
         assert_eq!(unbase64("aGVsbG8="), Some(b"hello".to_vec()));
         assert_eq!(unbase64("aGVsbG8hIQ=="), Some(b"hello!!".to_vec()));
         assert_eq!(unbase64("a b"), None);
+    }
+
+    #[test]
+    fn a_second_person_can_dictate_too() {
+        let t = tmp("second");
+        let (dir, home) = (t.join("shared"), t.join("home"));
+        std::fs::create_dir_all(dir.join("models")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        // No model on the computer: nothing to give.
+        assert!(!waits_for_model(&dir, &home) && !welcome_person(&dir, &home).unwrap());
+        let (m, _) = this_computers_model();
+        std::fs::File::create(dir.join("models").join(m.file)).unwrap().set_len(m.bytes).unwrap();
+        // Their Handy came up first and wrote its own empty settings.
+        let store = home.join(DATA).join(STORE);
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        std::fs::write(&store, r#"{"settings":{"selected_model":"","onboarding_completed":false}}"#).unwrap();
+        assert!(waits_for_model(&dir, &home) && welcome_person(&dir, &home).unwrap());
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&store).unwrap()).unwrap();
+        assert!(!v["settings"]["selected_model"].as_str().unwrap().is_empty());
+        assert!(home.join(DATA).join("models").join(m.file).exists());
+        let keys = home.join(".config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom");
+        assert!(std::fs::read_to_string(&keys).unwrap().contains("discovery dictate"));
+        // Once only: a shortcut they take off stays off.
+        std::fs::write(&keys, "{}").unwrap();
+        assert!(!waits_for_model(&dir, &home) && !welcome_person(&dir, &home).unwrap());
+        assert_eq!(std::fs::read_to_string(&keys).unwrap(), "{}");
+        let _ = std::fs::remove_dir_all(&t);
     }
 }

@@ -63,7 +63,8 @@ const ORDER: [Step; 10] =
 impl Step {
     fn stop(self) -> usize {
         match self {
-            Step::Welcome => 0,
+            // Repair isn't one of the steps of an install.
+            Step::Welcome | Step::Repair => 0,
             Step::Keyboard => 1,
             Step::Region => 2,
             Step::Drive => 3,
@@ -1159,11 +1160,12 @@ impl App {
             Msg::RepFound(found) => {
                 self.rep.found = found;
                 self.rep.looked = true;
+                return text_input::focus(text_input::Id::new(more::REP_PW));
             }
             Msg::RepPick(i) => self.rep.pick = i,
             Msg::RepPw(p) => self.rep.pw = p,
             Msg::RepOpen => {
-                if let Some(f) = self.rep.found.get(self.rep.pick).cloned() {
+                if let Some(f) = self.rep.found.get(self.rep.pick).filter(|f| !f.locked || !self.rep.pw.is_empty()).cloned() {
                     if !self.demo && !self.rep.busy {
                         self.rep.busy = true;
                         self.rep.error.clear();
@@ -1183,6 +1185,8 @@ impl App {
                         // "Start this one" says it worked before the answer is in: take that back.
                         self.rep.note.clear();
                         self.rep.error = why;
+                        // Ready for another try, without a click in it first.
+                        return text_input::focus(text_input::Id::new(more::REP_PW));
                     }
                 }
             }
@@ -1554,7 +1558,10 @@ impl App {
         let now = self.step.stop();
         let done_all = self.step == Step::Done;
         let mut col = Column::new().spacing(2).push(container(canvas(Brand).width(Length::Fill).height(44)).padding(iced::Padding { top: 0.0, right: 0.0, bottom: 14.0, left: 4.0 }));
-        for (i, name) in crate::sky::STOPS.iter().enumerate() {
+        // Repairing showed every step of an install ticked, as if one were
+        // under way (5.149): it has one line of its own.
+        let stops: &[&str] = if self.step == Step::Repair { &["Repair"] } else { &crate::sky::STOPS };
+        for (i, name) in stops.iter().enumerate() {
             let done = done_all || i < now;
             let cur = !done_all && i == now;
             let mark: Element<'_, Msg> = if done {

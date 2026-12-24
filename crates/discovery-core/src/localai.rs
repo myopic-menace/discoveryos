@@ -1885,7 +1885,7 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
         let files = project_files(home, &p.id);
         if !files.is_empty() {
             // Small files go in whole; the rest are named, for read_project_file.
-            let mut budget = 24_000usize;
+            let mut budget = for_files(room_for(model)).min(6_000);
             s.push_str("\n\nProject files:");
             for f in files {
                 let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1896,8 +1896,8 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
                     s.push_str(&format!("\n- {name} (available to read with read_project_file; not read yet)"));
                 } else {
                     match cache.managed(home, &project_files_dir(home, &p.id), &f, stop) {
-                        Ok(t) if t.len() <= budget => {
-                            budget -= t.len();
+                        Ok(t) if tokens_of(&t) <= budget => {
+                            budget -= tokens_of(&t);
                             s.push_str(&format!("\n\n--- {name} ---\n{}", t.trim()));
                         }
                         Ok(_) => s.push_str(&format!("\n- {name} (long: read it with read_project_file)")),
@@ -1934,6 +1934,15 @@ fn wanted_tools(chat: &Chat) -> Vec<&'static str> {
     out
 }
 
+/// The tokens that go to files dropped in, of all a model keeps in mind.
+fn for_files(room: usize) -> usize {
+    (room * 6 / 10).saturating_sub(2_500).clamp(600, 15_000)
+}
+
+fn is_table(p: &Path) -> bool {
+    p.extension().is_some_and(|e| ["csv", "tsv", "xlsx", "xls", "ods"].contains(&e.to_string_lossy().to_lowercase().as_str()))
+}
+
 /// The text a user turn carries, with dropped text files added in.
 fn user_text(m: &Msg, home: &Path, chat_id: &str, room: usize, cache: &ExtractionCache, stop: &AtomicBool) -> String {
     let mut t = m.text.clone();
@@ -1941,14 +1950,14 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, room: usize, cache: &Extractio
         t.push_str(&format!("\n\n(Asked at {}.)", util::fmt_time(m.at, "%H:%M on %A %-d %B %Y", true)));
     }
     // As much of the files as the model can keep in mind with room left for
-    // the instructions and the answer (about four letters to a token).
+    // the instructions, the tools and the answer.
     let files = m.attachments.iter().filter(|a| !a.image).count();
-    let most = (room * 2 / files.max(1)).clamp(2_000, 60_000);
+    let most = for_files(room) / files.max(1);
     for a in m.attachments.iter().filter(|a| !a.image) {
         match cache.managed(home, &attachments_dir(home, chat_id), Path::new(&a.path), stop) {
             Ok(x) => {
-                let (x, cut) = crate::library::clip(&x, most);
-                t.push_str(&format!("\n\n--- {} ---\n{}{}", a.name, x, if cut { "\n(cut short)" } else { "" }));
+                let (x, cut) = crate::library::clip(&x, letters_in(&x, most));
+                t.push_str(&format!("\n\n--- {} ---\n{}{}", a.name, x, if !cut { "" } else if is_table(Path::new(&a.path)) { "\n(cut short here: add_up_table reads all of its rows)" } else { "\n(cut short)" }));
             }
             Err(ExtractError::MissingConverter) if is_office(Path::new(&a.path)) => t.push_str(&format!("\n\n(Attached {}, an office document. It can't be read because there is no office app on this computer. Tell the person that adding LibreOffice in Ground Control \u{203a} Change your apps lets you read such files.)", a.name)),
             Err(e) => t.push_str(&format!("\n\n(Attached {}: {})", a.name, e.words())),
@@ -2081,6 +2090,17 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
             return run_with_images(&again, stop, images, emit);
         }
     }
+    // "I got the milk", with milk on their Today list (5.149).
+    if req.model.tools && !req.carry_on && !req.chat.temporary && prefs.tool_on("today") {
+        let asked = req.chat.msgs.iter().rposition(|m| m.user);
+        if let Some((i, note)) = asked.and_then(|i| Some((i, crate::localai_today::done_note(&req.home, &req.chat.msgs[i].text)?))) {
+            let mut chat = req.chat.clone();
+            chat.msgs[i].text.push_str(&note);
+            // Longer than says_done looks at, so it is added once.
+            let again = Request { home: req.home.clone(), chat, model: req.model.clone(), carry_on: false };
+            return run_with_images(&again, stop, images, emit);
+        }
+    }
     let project = load_project(&req.home, &req.chat.project);
     let cache = ExtractionCache { images, ..Default::default() };
     let system = system_prompt_cached(&req.home, &req.chat, &req.model, &prefs, project.as_ref(), &cache, stop);
@@ -2137,9 +2157,29 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
     }
 }
 
-/// About how many tokens some text takes (four letters a token is close enough).
+/// About how many tokens some text takes: four letters to one, but each
+/// digit and most signs are one of their own, so a page of numbers takes
+/// twice what a page of words does. Counted as words, a spreadsheet dropped
+/// in filled the whole memory, and the question was refused (5.149).
 pub fn tokens_of(s: &str) -> usize {
-    s.len() / 4 + 1
+    s.chars().map(weight).sum::<usize>() / 8 + 1
+}
+
+/// In eighths of a token.
+fn weight(c: char) -> usize {
+    match c {
+        '0'..='9' => 8,
+        'a'..='z' | 'A'..='Z' | ' ' => 2,
+        _ if c.is_ascii() => 5,
+        // Accents a little more than letters, Chinese and the like a token or so each.
+        _ => 2 + 3 * (c.len_utf8() - 1).min(2),
+    }
+}
+
+/// As many letters of `text` as `most` tokens hold.
+fn letters_in(text: &str, most: usize) -> usize {
+    let mut left = most * 8;
+    text.chars().take_while(|c| { let w = weight(*c); let fits = w <= left; left = left.saturating_sub(w); fits }).count()
 }
 
 /// How many tokens the model can keep in mind at once.
@@ -2733,8 +2773,9 @@ const TOO_MANY_ROUNDS: &str = "The model kept asking for tools without answering
 /// oldest messages when there is too much, and those hold the question
 /// itself; so long results are shortened instead, the earliest first.
 fn fit_results(msgs: &mut [Value], room: usize) {
-    let limit = room * 3;
-    let len = |m: &Value| m["content"].as_str().map_or(0, str::len);
+    // In tokens: numbers take more of them than words do (5.149).
+    let limit = room * 3 / 4;
+    let len = |m: &Value| m["content"].as_str().map_or(0, tokens_of);
     let mut total: usize = msgs.iter().map(len).sum();
     let tools: Vec<usize> = (0..msgs.len()).filter(|i| msgs[*i]["role"] == "tool").collect();
     for (n, i) in tools.iter().enumerate() {
@@ -2743,12 +2784,13 @@ fn fit_results(msgs: &mut [Value], room: usize) {
         }
         let was = len(&msgs[*i]);
         // The newest result keeps as much as fits; earlier ones a taste.
-        let keep = if n + 1 == tools.len() { limit.saturating_sub(total - was).max(2_000) } else { 600.max(was.saturating_sub(total - limit)) };
+        let keep = if n + 1 == tools.len() { limit.saturating_sub(total - was).max(500) } else { 150.max(was.saturating_sub(total - limit)) };
         if was <= keep {
             continue;
         }
-        let short = format!("{} (cut short to fit the model's memory)", crate::library::clip(msgs[*i]["content"].as_str().unwrap_or(""), keep).0);
-        total = total - was + short.len();
+        let text = msgs[*i]["content"].as_str().unwrap_or("");
+        let short = format!("{} (cut short to fit the model's memory)", crate::library::clip(text, letters_in(text, keep)).0);
+        total = total - was + tokens_of(&short);
         msgs[*i]["content"] = json!(short);
     }
 }
@@ -2859,6 +2901,8 @@ fn ollama_words(e: &str, m: &Model) -> String {
         format!("{} isn't on this computer any more. Pick another model.", m.label())
     } else if ["memory", "oom", "unable to allocate", "runner process", "exit status", "terminated", "device lost"].iter().any(|w| low.contains(w)) {
         format!("{} needs more memory than is free right now. Close a game or big app, or pick a smaller model.", m.label())
+    } else if low.contains("context length") || low.contains("exceed_context") {
+        format!("This is more than {} can keep in mind at once. Ask in a new chat, or drop in fewer or shorter files.", m.label())
     } else if low.contains("does not support tools") {
         format!("{} can't use tools. Pick another model for this.", m.label())
     } else {
@@ -3923,13 +3967,33 @@ mod tests {
     }
 
     #[test]
+    fn a_long_table_leaves_room_for_the_answer() {
+        // Digits are a token each: as many letters of numbers take far more.
+        assert!(tokens_of("2026-11-03,$1450.00") >= 14 && tokens_of("the quick brown fox") <= 6);
+        let h = tmp_home("long-table");
+        let c = Chat::new("", "m", 1);
+        let dir = attachments_dir(&h, &c.id);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("spending.csv");
+        fs::write(&path, "2026-11-03,Groceries,Card,$145.05\n".repeat(2_000)).unwrap();
+        let msg = Msg { user: true, attachments: vec![Attachment { name: "spending.csv".into(), path: path.display().to_string(), image: false }], ..Default::default() };
+        for room in [8_192, 16_384, 32_768] {
+            let t = user_text(&msg, &h, &c.id, room, &ExtractionCache::default(), &AtomicBool::new(false));
+            assert!(tokens_of(&t) <= room * 6 / 10 && t.contains("add_up_table reads all"), "{room}: {}", tokens_of(&t));
+        }
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
     fn project_budget_skips_remaining_conversions() {
         let h = tmp_home("doc-project-budget");
         let p = new_project(&h, "Files").unwrap();
         let dir = project_files_dir(&h, &p.id);
         fs::create_dir_all(&dir).unwrap();
+        // The first one takes all the room there is for files.
+        let full = for_files(room_for(&Model::default())) * 4 - 4;
         for i in 0..100 {
-            fs::write(dir.join(format!("{i:03}.txt")), if i == 0 { "x".repeat(24_000) } else { "later".into() }).unwrap();
+            fs::write(dir.join(format!("{i:03}.txt")), if i == 0 { "x".repeat(full) } else { "later".into() }).unwrap();
         }
         let cache = ExtractionCache::default();
         let c = Chat::new(&p.id, "m", 1);

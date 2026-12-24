@@ -9,6 +9,9 @@ use discovery_core::ai;
 use iced::widget::{button, column, container, horizontal_space, row, scrollable, text, text_input, Column, Row, Space};
 use iced::{Alignment, Element, Length};
 
+/// The box for the drive's password.
+pub const REP_PW: &str = "repair-password";
+
 /// Everything repair mode keeps track of.
 #[derive(Debug, Clone, Default)]
 pub struct Repair {
@@ -355,7 +358,7 @@ impl App {
             }
             let mut line = Row::new().spacing(12).align_y(Alignment::Center);
             if locked {
-                line = line.push(text_input("The password you unlock the drive with", &r.pw).on_input(Msg::RepPw).on_submit(Msg::RepOpen).secure(true).padding(11).size(15).style(style::input));
+                line = line.push(text_input("The password you unlock the drive with", &r.pw).id(text_input::Id::new(REP_PW)).on_input(Msg::RepPw).on_submit(Msg::RepOpen).secure(true).padding(11).size(15).style(style::input));
             }
             col = col.push(line.push(go));
             if locked {
