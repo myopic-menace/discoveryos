@@ -180,6 +180,7 @@ const TOOL_LIST: &[(&str, &str, &str, &[&str])] = &[
     ("Back up now", "Back up now", "", &["backup", "now"]),
     ("Stop", "Stop backing up", "", &["backup", "off"]),
     ("Fix", "Wake from sleep", "When the laptop hangs in sleep and has to be switched off: turn off Discovery's idle power for internal chips and fetch a firmware (BIOS) update. Plug in the charger first.", &["fix", "sleep"]),
+    ("Bring back", "Bring everything back", "", &["backup", "restore"]),
 ];
 const TOOL_BACK: usize = 0;
 const TOOL_UNDO: usize = 1;
@@ -193,6 +194,7 @@ const TOOL_BACKUP_CHOOSE: usize = 8;
 const TOOL_BACKUP_NOW: usize = 9;
 const TOOL_BACKUP_OFF: usize = 10;
 const TOOL_SLEEP: usize = 11;
+const TOOL_BRING_BACK: usize = 12;
 
 /// The first-run tour: (heading, text). Each has its own drawing in gc_art.
 const TOUR: &[(&str, &str)] = &[
@@ -842,6 +844,12 @@ fn no_finger_reader(said: &str) -> bool {
     said.to_lowercase().contains("no devices available")
 }
 
+/// Looked for only while no backup drive is chosen: a new computer, or a new
+/// install after the old drive died.
+fn old_copies() -> Option<String> {
+    discovery_core::backup::load(&Layout::from_env()).is_none().then(discovery_core::bring_back::in_sight).flatten()
+}
+
 impl Settings {
     fn read() -> Settings {
         let root = Path::new("/");
@@ -1163,6 +1171,8 @@ pub struct Welcome {
     local_settings: bool,
     /// This account's choice of folders for the backup drive (5.67).
     backup_pick: discovery_core::backup::Choice,
+    /// An open drive that holds copies from before, while none is chosen (5.149).
+    old_copies: Option<String>,
 }
 
 fn home() -> Option<PathBuf> {
@@ -1689,6 +1699,7 @@ impl Welcome {
             android: AndroidUi::default(),
             android_reset_ask: false,
             local_settings: false,
+            old_copies: old_copies(),
             backup_pick: home().map(|h| discovery_core::backup::Choice::for_home(&h)).unwrap_or_default(),
         }
         .with_upgrade()
@@ -1793,6 +1804,7 @@ impl Welcome {
         let l = Layout::from_env();
         self.rollback = deploy::rollback(&l);
         self.settings = Settings::read();
+        self.old_copies = old_copies();
         let next_weekly = std::mem::take(&mut self.updates.next_weekly);
         self.updates = Updates::read();
         self.updates.next_weekly = next_weekly;
@@ -4727,12 +4739,25 @@ impl Welcome {
         use discovery_core::backup;
         let free = self.free();
         let now = util::now_unix();
+        let bring_back = |about: String, main: bool| {
+            let go = free.then_some(Msg::Tool(TOOL_BRING_BACK));
+            let b = if main { btn("Bring it back", go) } else { btn_q("Bring it back", go) };
+            list_row("Bring everything back", about, Some(b.into()))
+        };
+        const HOW: &str = "Files that are already here stay as they are, and the drive is only read.";
         match backup::load(&Layout::from_env()) {
+            None if self.old_copies.is_some() => {
+                let name = self.old_copies.clone().unwrap_or_default();
+                vec![
+                    bring_back(format!("\u{201c}{name}\u{201d} holds copies of your files from before. {HOW}"), true),
+                    list_row("Back up to a USB or second drive", "Pick a drive once, this one or another: from then on the folders you choose below are copied there about once a day whenever it is plugged in.", Some(btn_q("Choose a drive", free.then_some(Msg::Tool(TOOL_BACKUP_CHOOSE))).into())),
+                ]
+            }
             None => vec![list_row(
                 "Back up to a USB or second drive",
                 "File history lives on this drive, so it is lost together with it. Plug in another drive and pick it once: from then on the folders you choose below are copied there about once a day whenever it is plugged in. A drive with a password works too: it unlocks, backs up and locks again by itself.",
                 Some(btn_q("Choose a drive", free.then_some(Msg::Tool(TOOL_BACKUP_CHOOSE))).into()),
-            )],
+            ), bring_back(format!("From a drive that DiscoveryOS backed up to before, on this computer or an old one. {HOW}"), false)],
             Some(c) => {
                 let l = Layout::from_env();
                 let plugged = backup::plugged_in(&c);
@@ -4763,9 +4788,10 @@ impl Welcome {
                     list_row(title, about, Some(state)),
                     list_row(
                         "Back up now",
-                        format!("Copies your files to the drive now. To get a file back, open the drive in Files and look in \u{201c}{}\u{201d}.", backup::FOLDER),
+                        format!("Copies your files to the drive now. To get one file back, open the drive in Files and look in \u{201c}{}\u{201d}.", backup::FOLDER),
                         Some(btn_q("Back up now", (plugged && free).then_some(Msg::Tool(TOOL_BACKUP_NOW))).into()),
                     ),
+                    bring_back(format!("Every file on the drive that is no longer here, or all of them after a new install. {HOW}"), false),
                     list_row(
                         "Another drive, or none",
                         "Pick a different drive, or stop backing up. Copies already on a drive stay there.",
@@ -5092,6 +5118,7 @@ mod tests {
             android_reset_ask: false,
             local_settings: false,
             backup_pick: Default::default(),
+            old_copies: None,
             close_after: false,
         }
     }
@@ -5447,6 +5474,7 @@ mod looks {
             let mut w = used(page);
             (w.more_fixes, w.all_checks, w.old_versions, w.claude_settings, w.local_settings) = (true, true, true, true, true);
             (w.android_open, w.perm_open, w.mic.open, w.mouse.open, w.android_reset_ask) = (true, true, true, true, true);
+            w.old_copies = Some("The old backup drive".into());
             (w.claude.show_chats, w.claude.menu, w.claude.key_open, w.build_open) = (true, true, true, Some(0));
             w.note = Some((page, "The desktop's colours could not be changed. The settings file is not yours to write.".into(), false));
             look(&format!("{page:?}, opened"), &mut w, &mut out);

@@ -34,7 +34,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const FOLDER: &str = "Discovery backup";
-const MOUNT_AT: &str = "/run/discovery/backup-drive";
+pub(crate) const MOUNT_AT: &str = "/run/discovery/backup-drive";
 /// The name a drive lock is opened under for a backup. The desktop is told
 /// to leave it alone (93-discovery-backup.rules), so it never shows up in
 /// Files or holds the drive open.
@@ -587,7 +587,7 @@ fn tell_progress(from: impl std::io::Read, mut say: impl FnMut(String)) {
     }
 }
 
-fn progress_words(line: &str) -> Option<String> {
+pub(crate) fn progress_words(line: &str) -> Option<String> {
     let mut w = line.split_whitespace();
     let bytes: u64 = w.next()?.replace([',', '.'], "").parse().ok()?;
     w.next()?.strip_suffix('%')?.parse::<u32>().ok()?;
@@ -1164,12 +1164,12 @@ pub fn copying_from(l: &Layout) -> Option<PathBuf> {
 }
 
 /// Unlocked by a backup itself (nothing else uses this name).
-fn our_lock(d: &Drive) -> bool {
+pub(crate) fn our_lock(d: &Drive) -> bool {
     d.path == format!("/dev/mapper/{MAPPER}")
 }
 
 /// Mounted by a backup itself (nothing else mounts there).
-fn our_mount(d: &Drive) -> bool {
+pub(crate) fn our_mount(d: &Drive) -> bool {
     d.mountpoint.as_deref() == Some(MOUNT_AT)
 }
 

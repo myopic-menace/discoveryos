@@ -1545,6 +1545,7 @@ fn backup_status(l: &Layout) {
             println!("No backup drive is chosen. Earlier copies of your files (file history) are on this drive only,");
             println!("so they would be lost together with it.");
             println!("\nPlug in a USB or second drive and type: discovery backup choose");
+            println!("Is there a drive with copies from before? Bring them back with: discovery backup restore");
         }
         Some(c) => {
             let state = if backup::present(&c.uuid) {
@@ -1584,46 +1585,155 @@ fn backup_status(l: &Layout) {
             println!("  discovery backup folders      Which of your folders go on the drive");
             println!("  discovery backup skip FOLDER  Leave a folder out (unskip puts it back)");
             println!("  discovery backup choose       Use another drive");
+            println!("  discovery backup restore      Bring everything on the drive back (nothing here is replaced)");
             println!("  discovery backup off          Stop backing up (the copies on the drive stay)");
             if !c.luks_uuid.is_empty() && backup::has_key(l, &c.luks_uuid) {
                 println!("  discovery backup forget-password  Ask for the drive's password each time instead");
             }
-            println!("\nTo get a file back, open the drive in Files: {}/{}/", backup::FOLDER, backup::host());
+            println!("\nTo get one file back, open the drive in Files: {}/{}/", backup::FOLDER, backup::host());
         }
     }
+}
+
+/// Which drive: the one named, or the one picked from a list. None: nothing picked.
+fn pick_drive(found: &[backup::Drive], want: Option<&str>, question: &str) -> Result<Option<usize>> {
+    if let Some(w) = want {
+        let n = found.iter().position(|d| d.uuid == w || d.label == w || d.path == w).or_else(|| found.iter().position(|d| d.partlabel == w)).or_else(|| w.parse::<usize>().ok().filter(|n| *n >= 1 && *n <= found.len()).map(|n| n - 1));
+        return n.map(Some).ok_or_else(|| format!("no drive called '{w}' was found. Plugged in now: {}", found.iter().map(|d| d.name()).collect::<Vec<_>>().join(", ")).into());
+    }
+    let names: Vec<String> = found.iter().map(|d| format!("{}{}", d.title(), if d.locked && !d.closed { ", has its own lock" } else { "" })).collect();
+    Ok(pick_one(question, &names))
+}
+
+/// One of a list, in Ground Control or at a terminal.
+fn pick_one(question: &str, names: &[String]) -> Option<usize> {
+    if window::on() {
+        return window::pick(question, names);
+    }
+    println!("{question}\n");
+    for (n, name) in names.iter().enumerate() {
+        println!("  {}. {name}", n + 1);
+    }
+    read_line("\nType a number and press Enter (q to leave): ").trim().parse::<usize>().ok().filter(|n| *n >= 1 && *n <= names.len()).map(|n| n - 1)
+}
+
+fn no_drive() -> u8 {
+    println!("No drive to back up to was found. Plug in a USB or second drive and try again.");
+    println!("A drive with nothing on it yet needs formatting first (COSMIC Disks).");
+    1
+}
+
+/// The password of a locked drive, tried before anything is done with it.
+fn drive_password(d: &backup::Drive) -> Result<String> {
+    hint!("\n{} is locked. Type its password once to open it.", d.name());
+    for left in (0..3).rev() {
+        let p = read_password(&format!("Password for {}: ", d.name()));
+        match backup::check(&d.luks_uuid, &backup::Secret::Password(&p)) {
+            Ok(()) => return Ok(p),
+            Err(e) if left > 0 && e.to_string().contains("did not open") => println!("That password did not open it. Try again."),
+            Err(e) => return Err(e),
+        }
+    }
+    bail!("the drive stays locked")
+}
+
+/// `discovery backup restore [DRIVE]`: everything from a backup drive back
+/// into the home folder of the person asking, on this or a new computer.
+fn backup_bring_back(l: &Layout, want: Option<&str>) -> Result<u8> {
+    let system = discovery_core::careful::system_drives(&l.esp);
+    let drives = backup::drives(&system);
+    if drives.is_empty() {
+        println!("No drive with a backup was found. Plug it in and try again.");
+        return Ok(1);
+    }
+    let chosen = backup::load(l).and_then(|c| drives.iter().position(|d| d.uuid == c.uuid || (!c.luks_uuid.is_empty() && d.luks_uuid == c.luks_uuid)));
+    let pick = match (want, drives.len(), can_ask()) {
+        (None, 1, _) => Some(0),
+        (None, _, false) => chosen,
+        _ => pick_drive(&drives, want, "Which drive are the copies on?")?,
+    };
+    let Some(pick) = pick else {
+        println!("Nothing changed.");
+        return Ok(0);
+    };
+    bring_back_from(l, &drives[pick], None, false)
+}
+
+/// `agreed`: they have just said yes to it.
+fn bring_back_from(l: &Layout, d: &backup::Drive, password: Option<&str>, agreed: bool) -> Result<u8> {
+    use discovery_core::bring_back;
+    let Some(user) = calling_user() else { bail!("run this as yourself, not as root, so it knows whose home folder the files go into") };
+    let home = Path::new("/home").join(&user);
+    let Some(who) = util::folder_owner(&home).filter(|o| o.0 != 0) else { bail!("the home folder {} could not be found", home.display()) };
+    let system = discovery_core::careful::system_drives(&l.esp);
+    let typed;
+    let secret = match (d.closed, password) {
+        (false, _) => None,
+        (_, Some(p)) => Some(backup::Secret::Password(p)),
+        _ if backup::has_key(l, &d.luks_uuid) => Some(backup::Secret::Key(backup::key_path(l, &d.luks_uuid))),
+        _ => {
+            typed = drive_password(d)?;
+            Some(backup::Secret::Password(&typed))
+        }
+    };
+    let (done, unplug) = bring_back::with_drive(l, d, secret, || backup::drives(&system), |mount| {
+        let kept = bring_back::found(mount, &user);
+        if kept.is_empty() {
+            bail!("no copies made by DiscoveryOS were found on {}. They would be in a folder called \u{201c}{}\u{201d}", d.name(), backup::FOLDER);
+        }
+        // One copy: nothing to pick. Nobody to ask: the newest of their own.
+        let pick = if kept.len() == 1 || !can_ask() {
+            0
+        } else {
+            let names: Vec<String> = kept.iter().map(bring_back::Kept::words).collect();
+            match pick_one("Which copy should be brought back?", &names) {
+                Some(n) => n,
+                None => return Ok(None),
+            }
+        };
+        let k = &kept[pick];
+        println!("{}", k.words());
+        println!("Everything in it goes into your home folder, where it was. Files that are already here stay as they are.\n");
+        if !agreed && can_ask() && !yes_no("Bring these files back now?", "Bring them back", "Not now")? {
+            return Ok(None);
+        }
+        println!("Copying. You can keep using the computer.");
+        bring_back::copy(k, &home, backup::posix(&d.fstype), Some(who)).map(Some)
+    })?;
+    match done {
+        None => println!("Nothing changed."),
+        Some(b) => {
+            util::log(&format!("bring back: {} files copied, {} already here", b.files, b.already));
+            flair::shine(&match b.files {
+                0 => "\nDone. Everything in that copy is already here.".to_string(),
+                n => format!("\nDone. {} brought back into your home folder.", util::count(n, "file", "files")),
+            });
+            if b.already > 0 && b.files > 0 {
+                println!("{} already here, and stayed as before.", util::count(b.already, "file was", "files were"));
+            }
+            if !b.note.is_empty() {
+                println!("{}", b.note);
+            }
+        }
+    }
+    if unplug {
+        println!("The drive can be unplugged.");
+    }
+    Ok(0)
 }
 
 fn backup_choose(l: &Layout, want: Option<&str>) -> Result<u8> {
     let system = discovery_core::careful::system_drives(&l.esp);
     let found = backup::drives(&system);
     if found.is_empty() {
-        println!("No drive to back up to was found. Plug in a USB or second drive and try again.");
-        println!("A drive with nothing on it yet needs formatting first (COSMIC Disks).");
-        return Ok(1);
+        return Ok(no_drive());
     }
-    let pick = match want {
-        Some(w) => found.iter().position(|d| d.uuid == w || d.label == w || d.path == w).or_else(|| found.iter().position(|d| d.partlabel == w)).or_else(|| w.parse::<usize>().ok().filter(|n| *n >= 1 && *n <= found.len()).map(|n| n - 1)).ok_or_else(|| format!("no drive called '{w}' was found. Try: discovery backup choose"))?,
-        None => {
-            let names: Vec<String> = found.iter().map(|d| format!("{}{}", d.title(), if d.locked && !d.closed { ", has its own lock" } else { "" })).collect();
-            let picked = if window::on() {
-                window::pick("Which drive should your files be copied to?", &names)
-            } else {
-                println!("Drives a backup can go to:\n");
-                for (n, name) in names.iter().enumerate() {
-                    println!("  {}. {name}", n + 1);
-                }
-                read_line("\nType a number and press Enter (q to leave): ").trim().parse::<usize>().ok().filter(|n| *n >= 1 && *n <= found.len()).map(|n| n - 1)
-            };
-            match picked {
-                Some(n) => n,
-                None => {
-                    println!("Nothing changed.");
-                    return Ok(0);
-                }
-            }
-        }
+    let Some(pick) = pick_drive(&found, want, "Which drive should your files be copied to?")? else {
+        println!("Nothing changed.");
+        return Ok(0);
     };
     let mut d = found[pick].clone();
+    let picked = d.clone();
     // A locked drive: its password, once, to see what is inside.
     let mut password: Option<String> = None;
     if d.closed {
@@ -1672,6 +1782,22 @@ fn backup_choose(l: &Layout, want: Option<&str>) -> Result<u8> {
     }
     if !backup::posix(&d.fstype) {
         println!("It is formatted for sharing with other systems ({}): the files are copied, but not who may open them{}.", d.fstype, if d.fstype == "vfat" { ", and files over 4 GB do not fit" } else { "" });
+    }
+    // Copies from before, made on another computer or an earlier install, and
+    // this drive is new here: those files are wanted back first, more often
+    // than not.
+    if can_ask() && c.last_ok == 0 {
+        let secret = password.as_deref().map(backup::Secret::Password);
+        let who = calling_user().unwrap_or_default();
+        let before = discovery_core::bring_back::with_drive(l, &picked, secret, || backup::drives(&system), |m| Ok(discovery_core::bring_back::found(m, &who))).map(|x| x.0).unwrap_or_default();
+        if !before.is_empty() {
+            println!("\nThis drive already holds copies of files from {}.", before[0].computer);
+            if yes_no("Bring those files back to this computer first? Files that are already here stay as they are.", "Bring them back", "Not now")? {
+                if let Err(e) = bring_back_from(l, &picked, password.as_deref(), true) {
+                    println!("That did not work: {e}. Try again with: Bring everything back.");
+                }
+            }
+        }
     }
     if window::on() {
         println!("\nThe first backup copies everything and can take a while.");
@@ -1895,6 +2021,10 @@ fn backup_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                 return Ok(0);
             }
             backup_now(l, false)
+        }
+        Some("restore") | Some("bring-back") => {
+            let _stay = (!util::is_root()).then(util::Unstopped::hold);
+            as_root(args, || backup_bring_back(l, rest.get(1).map(|s| s.as_str())))
         }
         Some("choose") | Some("to") => as_root(args, || backup_choose(l, rest.get(1).map(|s| s.as_str()))),
         Some("now") => {

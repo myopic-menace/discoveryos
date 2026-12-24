@@ -2684,6 +2684,14 @@ mod looks {
             a.jump_to(want);
             look(want, &mut a, &mut out);
         }
+        // Continue pressed too early: what is missing, said beside it.
+        for want in ["drive", "drive-windows", "account"] {
+            let mut a = App::new();
+            a.demo = true;
+            a.jump_to(want);
+            let _ = a.update(Msg::Next);
+            look(&format!("{want}-too-early"), &mut a, &mut out);
+        }
         looks::none(out);
     }
 
