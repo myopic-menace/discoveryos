@@ -1,0 +1,8 @@
+[Unit]
+Description=DiscoveryOS: offer a bug report when an app of yours crashed
+
+# A program that crashes over and over: never give up after a burst.
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery crash-look
