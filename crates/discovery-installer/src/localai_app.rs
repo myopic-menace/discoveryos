@@ -667,8 +667,11 @@ pub struct App {
     away: bool,
     /// Held while there is long work, so the computer doesn't fall asleep on it.
     awake: Option<discovery_core::util::KeepAwake>,
-    /// What `awake` was decided for: (an answer, a download).
+    /// What `awake` was decided for: (an answer, a download), and when.
     awake_for: (bool, bool),
+    awake_at: std::time::Instant,
+    /// When the answer being written last showed any sign of life.
+    heard_at: std::time::Instant,
     today_new: String,
     today_edit: Option<(String, text_editor::Content)>,
     today_sending: Option<String>,
@@ -802,6 +805,8 @@ impl App {
             away: false,
             awake: None,
             awake_for: (false, false),
+            awake_at: std::time::Instant::now(),
+            heard_at: std::time::Instant::now(),
             today_new: String::new(),
             today_edit: None,
             today_sending: None,
@@ -1155,6 +1160,7 @@ impl App {
         self.md.extend(self.chat.msgs[start..].iter().map(md_parse));
         let stop = Arc::new(AtomicBool::new(false));
         self.busy = Some(stop.clone());
+        self.heard_at = std::time::Instant::now();
         let live = self.voice.as_ref().map(|v| v.live).unwrap_or(false);
         self.chat.spoken = live;
         // The question is kept from the moment it is sent.
@@ -1280,6 +1286,9 @@ impl App {
     /// any of them (keep the computer awake for long work; end a Local AI
     /// without a window once its work is done).
     fn step(&mut self, msg: Msg) -> Task<Msg> {
+        if matches!(msg, Msg::Engine(_)) {
+            self.heard_at = std::time::Instant::now();
+        }
         let task = self.update(msg);
         self.mind_awake();
         if !self.away {
@@ -1292,8 +1301,18 @@ impl App {
         if self.at_work() {
             return task;
         }
+        if self.busy.is_some() && !self.chat.temporary {
+            self.tell("Your answer didn't finish", &self.chat.title);
+        }
         self.wind_down();
         iced::exit()
+    }
+
+    /// An answer is asked for but nothing has come for so long that nothing
+    /// will (a hung engine or graphics driver). It must not keep the computer
+    /// awake for good, nor a Local AI without a window.
+    fn gone_quiet(&self) -> bool {
+        self.heard_at.elapsed() >= GONE_QUIET
     }
 
     fn tell(&self, title: &str, body: &str) {
@@ -1303,13 +1322,14 @@ impl App {
     }
 
     fn mind_awake(&mut self) {
-        let now = (self.busy.is_some(), self.pulling.is_some() || self.addon.is_some());
-        if now == self.awake_for {
+        let now = (self.busy.is_some() && !self.gone_quiet(), self.pulling.is_some() || self.addon.is_some());
+        // Looked at again now and then: the charger may have been pulled out.
+        if now == self.awake_for && self.awake_at.elapsed() < AWAKE_AGAIN {
             return;
         }
-        self.awake_for = now;
+        (self.awake_for, self.awake_at) = (now, std::time::Instant::now());
         // A download carries on by itself after sleep, so it isn't worth a battery.
-        let want = now.0 || (now.1 && !discovery_core::policy::on_battery());
+        let want = now.0 || (now.1 && !on_battery());
         if !want {
             self.awake = None;
         } else if self.awake.is_none() {
@@ -1321,7 +1341,7 @@ impl App {
     /// private chat's answer (it is kept nowhere), nor work on the screen
     /// itself (closing the window is how that is stopped).
     fn at_work(&self) -> bool {
-        (self.busy.is_some() && !self.stepped_aside && !self.chat.temporary) || self.pulling.is_some() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some()
+        (self.busy.is_some() && !self.stepped_aside && !self.chat.temporary && !self.gone_quiet()) || self.pulling.is_some() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some()
     }
 
     /// Close the window and carry on without it.
@@ -1331,6 +1351,9 @@ impl App {
         self.notice = None;
         if !cfg!(test) {
             voice::unload_echo_cancel();
+            if self.computer_running {
+                pc::stop_now();
+            }
         }
         let answering = self.busy.is_some() && !self.chat.temporary && !self.stepped_aside;
         if answering {
@@ -3586,7 +3609,7 @@ impl App {
             }),
         );
         // A second hand for timers, the stopwatch and voice mode.
-        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.waiting_for_models() || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done);
+        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.busy.is_some() || self.waiting_for_models() || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done);
         let tick = if busy_clock {
             Subscription::run_with_id(
                 "tick",
@@ -6005,6 +6028,11 @@ const CODE_KEYS: usize = 1 << 32;
 /// Said when the chat can't change while an answer is coming.
 const WAIT_FIRST: &str = "Still answering here. Wait for it to finish, or press Stop first.";
 const KEEP_EVERY: u64 = 20;
+/// Loading a very big model from a slow drive and reading a long chat on a
+/// slow computer take minutes without a word. Nothing takes this long.
+const GONE_QUIET: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// How often it is looked at again whether a download may keep the computer awake.
+const AWAKE_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The answer coming in is drawn again at most this often (20 times a
 /// second): smooth to read, and a long answer is not parsed again for every
@@ -6020,6 +6048,18 @@ fn show_new_text_later() -> Task<Msg> {
         let _ = tx.send(());
     });
     Task::perform(rx, |_| Msg::ShowNewText)
+}
+
+#[cfg(not(test))]
+fn on_battery() -> bool {
+    discovery_core::policy::on_battery()
+}
+
+#[cfg(test)]
+thread_local!(static UNPLUGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+#[cfg(test)]
+fn on_battery() -> bool {
+    UNPLUGGED.get()
 }
 
 fn raise_file() -> PathBuf {
@@ -6261,6 +6301,44 @@ mod tests {
         let _ = b.step(Msg::Pulled(PullEvent::Done(Some("The drive is full.".into()))));
         assert!(b.notice.is_none() && !b.at_work());
         let _ = std::fs::remove_dir_all(&b.home);
+    }
+
+    #[test]
+    fn a_hung_engine_keeps_nothing_awake_and_nothing_running() {
+        let mut a = app("hung");
+        a.prefs = Prefs::default();
+        a.chat.msgs.push(Turn { user: true, text: "What is a comet?".into(), ..Default::default() });
+        a.chat.msgs.push(Turn { user: false, ..Default::default() });
+        let stop = Arc::new(AtomicBool::new(false));
+        a.busy = Some(stop.clone());
+        let _ = a.step(Msg::Engine(Event::Text("A ball ".into())));
+        assert!(a.awake.is_some());
+        let _ = a.step(Msg::CloseRequested);
+        let _ = a.step(Msg::Tick);
+        assert!(a.away && a.busy.is_some() && a.awake.is_some());
+        // Nothing more ever comes: the computer may sleep, and Local AI ends.
+        a.heard_at = std::time::Instant::now().checked_sub(GONE_QUIET).unwrap();
+        let _ = a.step(Msg::Tick);
+        assert!(a.awake.is_none() && a.busy.is_none() && stop.load(Ordering::Relaxed));
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn a_download_stops_keeping_the_computer_awake_without_the_charger() {
+        let mut a = app("unplugged");
+        a.prefs = Prefs::default();
+        a.pulling = Some(("m:7b".into(), 0, 9, Arc::new(AtomicBool::new(false))));
+        let _ = a.step(Msg::Pulled(PullEvent::Progress(1, 9)));
+        assert!(a.awake.is_some());
+        UNPLUGGED.set(true);
+        a.awake_at = std::time::Instant::now().checked_sub(AWAKE_AGAIN).unwrap();
+        let _ = a.step(Msg::Pulled(PullEvent::Progress(2, 9)));
+        assert!(a.awake.is_none() && a.pulling.is_some());
+        UNPLUGGED.set(false);
+        a.awake_at = std::time::Instant::now().checked_sub(AWAKE_AGAIN).unwrap();
+        let _ = a.step(Msg::Pulled(PullEvent::Progress(3, 9)));
+        assert!(a.awake.is_some());
+        let _ = std::fs::remove_dir_all(&a.home);
     }
 
     #[test]
