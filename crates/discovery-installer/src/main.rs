@@ -100,7 +100,7 @@ fn main() -> ExitCode {
             println!("{label}");
             code
         }
-        Some("--local-ai") => match localai_app::run() {
+        Some("--local-ai") => match localai_app::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("Local AI could not open: {e}");

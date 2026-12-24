@@ -355,7 +355,7 @@ fn zim(what: &str, q: &Queue) -> Result<()> {
             }
             let (code, err) = download_watched(&argv, &part, total)?;
             said = err;
-            Ok(code)
+            Ok(util::curl_code(code, &said))
         })?;
         if hotspot {
             return Err(format!("{file} waits for ordinary Wi-Fi; {CARRIES_ON}").into());
@@ -411,7 +411,7 @@ pub(crate) fn fetch_file(url: &str, dest: &Path) -> Result<()> {
     let code = util::download_carrying_on(dest, 5, true, || {
         let o = util::run(&["curl", "-fsSL", "-C", "-", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "120", "-o", util::path_str(dest), url])?;
         said = o.err.trim().lines().last().unwrap_or("").to_string();
-        Ok(o.code)
+        Ok(util::curl_code(o.code, &said))
     })?;
     if code != 0 {
         return Err(format!("'curl' failed (exit {code}): {said}").into());
@@ -635,7 +635,7 @@ fn allow_uinput() -> Result<()> {
 }
 
 /// Local AI's app entry (5.83): DiscoveryOS's own chat app.
-pub const LOCAL_AI_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Local AI\nGenericName=AI chat\nComment=Chat with AI models that run on this computer\nExec=local-ai\nIcon=org.discoveryos.LocalAI\nStartupWMClass=org.discoveryos.LocalAI\nCategories=Utility;\nKeywords=AI;chat;Ollama;assistant;LLM;\n";
+pub const LOCAL_AI_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Local AI\nGenericName=AI chat\nComment=Chat with AI models that run on this computer\nExec=local-ai %F\nIcon=org.discoveryos.LocalAI\nStartupWMClass=org.discoveryos.LocalAI\nCategories=Utility;\nKeywords=AI;chat;Ollama;assistant;LLM;\nMimeType=image/png;image/jpeg;image/webp;image/gif;image/bmp;application/pdf;text/plain;text/markdown;text/csv;application/json;\n";
 
 /// Add a keyboard shortcut to the person's own COSMIC shortcuts, unless one
 /// already runs `command`. `mods` like ["Super", "Shift"].
@@ -1233,6 +1233,10 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
             // The step keeps its name so set-up lists from older builds still work.
             step(&["systemctl", "--global", "enable", "discovery-ai-library.service"])?;
             util::write_atomic(Path::new("/usr/local/share/applications/org.discoveryos.LocalAI.desktop"), LOCAL_AI_ENTRY.as_bytes(), 0o644)?;
+            // So that "Open with" knows it (5.148).
+            if util::have("update-desktop-database") {
+                let _ = util::run(&["update-desktop-database", "-q", "/usr/local/share/applications"]);
+            }
             Ok(())
         }
         "ai-webui-classic" => {

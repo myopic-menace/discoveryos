@@ -200,13 +200,18 @@ fn fetch_watched(url: &str, dest: &Path, total: u64) -> Result<()> {
             .args(["-fsSL", "-C", "-", "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60", "-o", d, url])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
         let size = || std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
         let (mut mark, mut at_mark, mut speed) = (std::time::Instant::now(), size(), String::new());
         loop {
             if let Some(st) = child.try_wait()? {
-                return Ok(st.code().unwrap_or(-1));
+                let mut said = String::new();
+                if let Some(mut e) = child.stderr.take() {
+                    use std::io::Read;
+                    let _ = e.read_to_string(&mut said);
+                }
+                return Ok(util::curl_code(st.code().unwrap_or(-1), &said));
             }
             let have = size();
             if mark.elapsed().as_millis() >= 900 {

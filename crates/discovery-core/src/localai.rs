@@ -1418,6 +1418,21 @@ pub fn ollama_up() -> bool {
     ollama_get("/api/version").is_some()
 }
 
+/// Wait up to `secs` for the engine to answer: right after signing in or
+/// waking up it may still be starting (5.148).
+pub fn wait_for_ollama(secs: u64) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        if ollama_up() {
+            return true;
+        }
+        if std::time::Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
+}
+
 // Cache only successful capability lists for content-addressed models. Never
 // retain /api/show's potentially large template or model metadata.
 #[derive(Default)]
@@ -1634,6 +1649,12 @@ pub fn room_to_download(bytes: u64, folder: &Path) -> std::result::Result<(), St
     }
 }
 
+/// Was it only the connection that failed (rather than the model or the drive)?
+/// `low`: the error in lower case.
+fn lost_connection(low: &str) -> bool {
+    ["dial tcp", "lookup", "timeout", "connection", "tls", "eof", "couldn't reach", "broke off", "no answer in time"].iter().any(|w| low.contains(w))
+}
+
 /// Ollama's download errors, in plain words.
 fn pull_words(e: &str, id: &str) -> String {
     let low = e.to_lowercase();
@@ -1641,7 +1662,7 @@ fn pull_words(e: &str, id: &str) -> String {
         format!("There's no model called {id}.")
     } else if low.contains("no space") {
         "The drive is full, so the download stopped. Remove a model you don't use, or make room, then press Get again.".into()
-    } else if ["dial tcp", "lookup", "timeout", "connection", "tls", "eof", "couldn't reach", "broke off", "no answer in time"].iter().any(|w| low.contains(w)) {
+    } else if lost_connection(&low) {
         "The download couldn't reach ollama.com. When the computer is online again, press Get: it carries on where it stopped.".into()
     } else {
         e.to_string()
@@ -1655,21 +1676,52 @@ pub fn pull(id: &str, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> 
     if let Some(imp) = offers().into_iter().find(|o| o.id == id).and_then(|o| o.import) {
         return crate::localai_import::import(id, &imp, stop, progress);
     }
+    pull_from(OLLAMA, id, 5, stop, progress)
+}
+
+/// The download itself, from the engine at `base`. A dropped connection (the
+/// computer slept, the Wi-Fi changed) doesn't end it: Ollama keeps what it
+/// has, so it is asked again after `pause_secs`, for about two and a half
+/// minutes once the download was under way (5.148).
+fn pull_from(base: &str, id: &str, pause_secs: u64, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> std::result::Result<(), String> {
     let body = json!({ "model": id, "stream": true });
-    let mut err = None;
-    let r = stream_lines(&format!("{OLLAMA}/api/pull"), &[], &body, stop, &mut |line| {
-        let v: Value = serde_json::from_str(line).unwrap_or(Value::Null);
-        if let Some(e) = v["error"].as_str() {
-            err = Some(e.to_string());
+    let (mut idle, mut under_way) = (0, false);
+    loop {
+        let mut err = None;
+        let mut moved = false;
+        // The part being fetched, and how much of it was there at first.
+        let mut part = (String::new(), 0u64);
+        let r = stream_lines(&format!("{base}/api/pull"), &[], &body, stop, &mut |line| {
+            let v: Value = serde_json::from_str(line).unwrap_or(Value::Null);
+            if let Some(e) = v["error"].as_str() {
+                err = Some(e.to_string());
+            }
+            if let (Some(c), Some(t)) = (v["completed"].as_u64(), v["total"].as_u64()) {
+                let digest = v["digest"].as_str().unwrap_or("");
+                if part.0 != digest {
+                    part = (digest.to_string(), c);
+                }
+                moved |= c > part.1;
+                progress(c, t);
+            }
+        });
+        let e = match (err, r) {
+            (Some(e), _) | (None, Err(e)) => e,
+            (None, Ok(_)) => return Ok(()),
+        };
+        idle = if moved { 0 } else { idle + 1 };
+        under_way |= moved;
+        let low = e.to_lowercase();
+        if stop.load(Ordering::Relaxed) || !(lost_connection(&low) || low.contains("couldn't connect")) || idle >= if under_way { 30 } else { 2 } {
+            return Err(pull_words(&e, id));
         }
-        if let (Some(c), Some(t)) = (v["completed"].as_u64(), v["total"].as_u64()) {
-            progress(c, t);
+        for _ in 0..pause_secs * 10 {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
-    });
-    if let Some(e) = err {
-        return Err(pull_words(&e, id));
     }
-    r.map(|_| ()).map_err(|e| pull_words(&e, id))
 }
 
 // ---------------------------------------------------------------- the engine
@@ -3891,6 +3943,52 @@ mod tests {
             assert!(s.contains(want), "{want}");
         }
         let _ = fs::remove_dir_all(&h);
+    }
+
+    /// A stand-in Ollama whose download breaks off: it is asked again.
+    #[test]
+    fn a_model_download_outlives_a_dropped_connection() {
+        use std::net::TcpListener;
+        let serve = |answers: Vec<&'static str>| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+            let srv = std::thread::spawn(move || {
+                for a in answers {
+                    let (mut s, _) = l.accept().unwrap();
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    let mut len = 0;
+                    loop {
+                        let mut line = String::new();
+                        r.read_line(&mut line).unwrap();
+                        if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                            len = v.trim().parse().unwrap();
+                        }
+                        if line == "\r\n" {
+                            break;
+                        }
+                    }
+                    std::io::Read::read_exact(&mut r, &mut vec![0; len]).unwrap();
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{a}", a.len());
+                }
+            });
+            (base, srv)
+        };
+        let lost = "{\"error\":\"Get https://x: dial tcp: lookup x: no such host\"}\n";
+        let some = "{\"digest\":\"a\",\"completed\":1,\"total\":9}\n{\"digest\":\"a\",\"completed\":5,\"total\":9}\n{\"error\":\"unexpected EOF\"}\n";
+        let stop = AtomicBool::new(false);
+        // Under way, then offline for a while, then back.
+        let (base, srv) = serve(vec![some, lost, lost, lost, "{\"digest\":\"a\",\"completed\":9,\"total\":9}\n{\"status\":\"success\"}\n"]);
+        let mut seen = Vec::new();
+        pull_from(&base, "m", 0, &stop, &mut |c, _| seen.push(c)).unwrap();
+        srv.join().unwrap();
+        assert_eq!(seen, [1, 5, 9]);
+        // Offline from the start: said soon. No such model: said at once.
+        let (base, srv) = serve(vec![lost, lost]);
+        assert!(pull_from(&base, "m", 0, &stop, &mut |_, _| ()).unwrap_err().contains("online again"));
+        srv.join().unwrap();
+        let (base, srv) = serve(vec!["{\"error\":\"pull model manifest: file does not exist\"}\n"]);
+        assert!(pull_from(&base, "m", 0, &stop, &mut |_, _| ()).unwrap_err().contains("no model called m"));
+        srv.join().unwrap();
     }
 
     /// A stand-in Ollama: one tool call (calculate), then an answer.

@@ -32,10 +32,10 @@ if ! "${DISCOVERY_CMD:-/usr/bin/discovery}" background-ok; then
     echo "App updates wait until the charger is plugged in (or the connection is not metered)."
     exit 0
 fi
-if ! flatpak update --system --noninteractive; then
-    echo "App updates did not finish (offline, or Flathub could not be reached). They are tried again later."
-    exit 1
-fi
+# One app that can't be updated must not keep the rest waiting: Zen's codecs
+# and Dictation below still get their turn (5.148).
+failed=0
+flatpak update --system --noninteractive || failed=1
 flatpak uninstall --system --unused --noninteractive || true
 # Zen plays common video formats on the graphics chip only with its runtime's
 # codecs extension. Flatpak normally adds it with the runtime; put it back if
@@ -53,5 +53,9 @@ esac
 # against its maker's signature, is put in the same way (5.135).
 if [ -x /usr/local/bin/handy ]; then
     "${DISCOVERY_CMD:-/usr/bin/discovery}" dictate setup --quiet || echo "Dictation could not be updated; tried again tomorrow."
+fi
+if [ "$failed" = 1 ]; then
+    echo "App updates did not all finish (offline, or Flathub could not be reached). They are tried again later."
+    exit 1
 fi
 mkdir -p "$(dirname "$STAMP")" && touch "$STAMP"

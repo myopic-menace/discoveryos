@@ -1,6 +1,21 @@
 {
-  "version": "5.147",
+  "version": "5.148",
   "history": [
+    {
+      "version": "5.148",
+      "date": "2026-12-24",
+      "changes": [
+        "Local AI finishes your answer when you close its window, and says when it is ready. Model and voice downloads carry on the same way. Opening Local AI again brings the same chat back. Private chats still end with the window.",
+        "The computer no longer falls asleep in the middle of a Local AI answer, an update or an upgrade you started.",
+        "Local AI is offered in \"Open with\" for pictures, PDFs and text files, and the file is added to your question. What opens them by default stays the same.",
+        "Big downloads (updates, models, offline copies, Android) wait for the connection to come back after sleep or a Wi-Fi change instead of giving up, and a server that is busy for a moment no longer makes them start over.",
+        "Local AI's web search tries its other sources when the first one can't be reached.",
+        "Overnight jobs, mail check-ins and the file search wait for Local AI's engine and the internet after the computer wakes, instead of skipping their turn without a word. Jobs you start yourself also run on battery.",
+        "One app that can't be updated no longer keeps video codecs and Dictation from getting their updates.",
+        "Closing Ground Control while it makes a change (firmware, dictation, a fix) waits until that is done.",
+        "The offline library says when Kiwix's list couldn't be read, instead of calling everything the newest edition."
+      ]
+    },
     {
       "version": "5.147",
       "date": "2026-12-24",

@@ -1656,6 +1656,14 @@ fn sorting_model(home: &Path) -> Option<Model> {
     localai::auto_pick(&models, "plan", 2, false, localai::run_room())
 }
 
+impl Found {
+    /// Was it only the connection (or Proton's Bridge, still starting)? Then
+    /// it is worth another try in a moment; a wrong password is not.
+    pub fn only_unreached(&self) -> bool {
+        !self.errors.is_empty() && self.errors.iter().all(|e| e.contains("Is the computer online?") || e.contains("isn't answering"))
+    }
+}
+
 /// Look at new mail and the calendars once and bring the Today list up to
 /// date. `model_ok`: the model may sort the mail (else a plain sort).
 pub fn check_in(home: &Path, model_ok: bool) -> Found {
@@ -2025,6 +2033,10 @@ BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261222T200000Z\r\nSTATUS:CANCELLED\r\nSUMMARY
         tidy(&mut t, util::now_unix());
         assert_eq!(t.items.len(), 1);
         assert!(notice(&Found::default()).is_none());
+        let with = |e: &[&str]| Found { errors: e.iter().map(|e| e.to_string()).collect(), ..Default::default() };
+        assert!(with(&["Couldn't reach the mail server. Is the computer online?"]).only_unreached());
+        assert!(!with(&[]).only_unreached());
+        assert!(!with(&["Couldn't reach the calendar. Is the computer online?", "The address or password wasn't accepted."]).only_unreached());
         assert_eq!(notice(&Found { new_items: vec!["Reply to Ana".into()], ..Default::default() }).unwrap().1, "Reply to Ana");
         let _ = fs::remove_dir_all(&h);
     }

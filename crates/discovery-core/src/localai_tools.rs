@@ -657,7 +657,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "get_weather" => {
             let place = if a("place").is_empty() { ctx.prefs.place.clone() } else { crate::localai_extras::find_place(&a("place")) };
             let Some(pl) = place else {
-                return err(if a("place").is_empty() { "No town is set: the person can set theirs in Settings \u{203a} General, or name a place." } else { "That place wasn't found." }, "Couldn't find the place");
+                return err(if a("place").is_empty() { "No town is set: the person can set theirs in Settings \u{203a} General, or name a place." } else { "That place wasn't found, or the weather service couldn't be reached (no internet)." }, "Couldn't find the place");
             };
             match crate::localai_extras::weather(&pl) {
                 Some(w) => Outcome { result: json!({ "place": w.place, "now": w.now, "days": w.days, "source": "Open-Meteo" }), words: format!("Checked the weather in {}", pl.name), file: None },
@@ -1648,13 +1648,21 @@ pub fn web_search(q: &str, results: u8, safe: bool, stop: &std::sync::atomic::At
         return Err("Say what to search for.".into());
     }
     let safe = if safe { "&kp=1" } else { "" };
-    let html = curl_get(&format!("https://html.duckduckgo.com/html/?q={}{safe}", pct(q)), 20, stop)?;
+    // A page that can't be reached is no reason to stop looking: the other
+    // two are asked just as when it turns the search away (5.148).
+    let first = curl_get(&format!("https://html.duckduckgo.com/html/?q={}{safe}", pct(q)), 20, stop);
+    let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
+    let (html, unreached) = match first {
+        Ok(h) => (h, None),
+        Err(e) if stopped() => return Err(e),
+        Err(e) => (String::new(), Some(e)),
+    };
     let mut results_list = parse_ddg(&html);
     if results_list.is_empty() && search_refused(&html) {
         // Several searches in a row can make DuckDuckGo ask for proof of a
         // person. Its other plain page often still answers, after a pause.
-        for _ in 0..30 {
-            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+        for _ in 0..if unreached.is_some() { 0 } else { 30 } {
+            if stopped() {
                 return Err("Stopped.".into());
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -1664,9 +1672,15 @@ pub fn web_search(q: &str, results: u8, safe: bool, stop: &std::sync::atomic::At
             // Wikipedia has an open door for programs: something true to go on.
             let wiki = wikipedia(q, stop);
             if wiki.is_empty() {
+                if stopped() {
+                    return Err("Stopped.".into());
+                }
+                if let Some(e) = unreached {
+                    return Err(e);
+                }
                 return Err("The search service isn't answering right now: it asks people to wait after many searches in a row. Tell the person to try again in a few minutes.".into());
             }
-            return Ok(json!({ "results": wiki, "note": "The web search service is refusing for a few minutes, so these are from Wikipedia only. Say so if that isn't enough." }));
+            return Ok(json!({ "results": wiki, "note": "The web search service isn't answering right now, so these are from Wikipedia only. Say so if that isn't enough." }));
         }
     }
     if results > 0 {
