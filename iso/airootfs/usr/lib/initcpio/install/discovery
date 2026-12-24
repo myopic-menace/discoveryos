@@ -37,6 +37,13 @@ build() {
         printf '%s\n' '# DiscoveryOS (5.87): plain choices instead of a locked emergency shell.' \
             '[Service]' 'ExecStart=' 'ExecStart=-/usr/lib/discovery/initrd/start-problem' \
             > "$BUILDROOT/etc/systemd/system/emergency.service.d/discovery.conf"
+        # 5.149: unlocking that stops for good (cancelled, or the drive can't
+        # be read) opens those choices. The wait above has no end, so nothing
+        # else would, and the screen said "Starting DiscoveryOS" for ever.
+        mkdir -p "$BUILDROOT/etc/systemd/system/systemd-cryptsetup@discovery.service.d"
+        printf '%s\n' '# DiscoveryOS (5.149): say so when the drive cannot be unlocked.' \
+            '[Unit]' 'OnFailure=emergency.target' 'OnFailureJobMode=replace-irreversibly' \
+            > "$BUILDROOT/etc/systemd/system/systemd-cryptsetup@discovery.service.d/discovery.conf"
     fi
 
     # All designs, and the picker that chooses one at startup from the small

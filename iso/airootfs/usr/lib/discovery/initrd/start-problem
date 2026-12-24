@@ -29,5 +29,6 @@ esac
 # The same as systemd's own emergency shell does when it is left: start over.
 printf '\n  Starting again...\n\n'
 systemctl daemon-reload >/dev/null 2>&1
+systemctl reset-failed >/dev/null 2>&1
 systemctl --job-mode=fail --no-block default
 exit 0
