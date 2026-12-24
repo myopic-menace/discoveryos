@@ -446,14 +446,31 @@ fn plugged_in(l: &Layout) {
     if !appdrive::have_tools() {
         return;
     }
-    // The desktop may want to open the drive itself: it goes first.
-    std::thread::sleep(Duration::from_secs(4));
     let system = system(l);
-    let seen = appdrive::find(l, &system);
-    if seen.is_empty() || deploy::booted_id().is_err() {
+    // At a start this also runs for a drive that stays plugged in; without
+    // any it is over here.
+    if appdrive::drives(&system).is_empty() || deploy::booted_id().is_err() {
         return;
     }
-    let on = appdrive::ids_on(&seen);
+    // The desktop may want to open the drive itself: it goes first.
+    std::thread::sleep(Duration::from_secs(4));
+    let mut seen = appdrive::find(l, &system);
+    loop {
+        tell(l, &seen);
+        // One plugged in meanwhile did not start this again.
+        let now = appdrive::find(l, &system);
+        if now == seen {
+            return;
+        }
+        seen = now;
+    }
+}
+
+fn tell(l: &Layout, seen: &[appdrive::Seen]) {
+    if seen.is_empty() {
+        return;
+    }
+    let on = appdrive::ids_on(seen);
     let waiting = |j: &discovery_core::catalog::Job| !j.done && j.actions.flatpak.iter().any(|f| on.contains(f));
     if discovery_core::catalog::Queue::load(&setup::queue_file(l)).is_some_and(|q| q.jobs.iter().any(waiting)) {
         start_setup();
@@ -462,14 +479,19 @@ fn plugged_in(l: &Layout) {
     let marker = l.run.join("app-drive-noted");
     let marks: Vec<String> = util::read_opt(&marker).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default();
     let mut said = marks.clone();
-    for d in seen.iter().filter(|d| !d.mark.is_empty() && !marks.contains(&d.mark)) {
+    // One that was in at the start was not just plugged in: no notice every day.
+    let up = util::read_opt(Path::new("/proc/uptime")).and_then(|u| u.split('.').next()?.trim().parse::<u64>().ok()).unwrap_or(u64::MAX);
+    for (n, d) in seen.iter().enumerate().filter(|(_, d)| !d.mark.is_empty() && !marks.contains(&d.mark)) {
         said.push(d.mark.clone());
+        if up < 180 {
+            continue;
+        }
         let new = d.apps.iter().filter(|a| !here.contains(&a.id)).count();
         if new > 0 {
             let title = format!("Offline app drive: {} ready", count(new));
             // A button that opens the page; the notice goes away by itself.
-            let show = "[ \"$(notify-send -a DiscoveryOS -i drive-removable-media -A open=Show \"$1\" \"$2\")\" = open ] && exec ground-control --page apps";
-            setup::in_each_session("discovery-app-drive-note", &["sh", "-c", show, "sh", &title, "They can be installed from the drive, without the internet."]);
+            let show = "[ \"$(timeout 10m notify-send -a DiscoveryOS -i drive-removable-media -A open=Show \"$1\" \"$2\")\" = open ] && exec ground-control --page apps";
+            setup::in_each_session(&format!("discovery-app-drive-note-{}-{n}", util::now_unix()), &["sh", "-c", show, "sh", &title, "They can be installed from the drive, without the internet."]);
         }
     }
     said.retain(|m| seen.iter().any(|d| d.mark == *m));

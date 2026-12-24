@@ -7,7 +7,7 @@
 # shellcheck disable=SC2016,SC2015,SC2034
 set -uo pipefail
 BIN="$(realpath "${1:-target/debug/discovery}")"
-for t in flatpak ostree gpg unshare; do command -v "$t" >/dev/null || { echo "  $t not installed, skipped"; exit 0; }; done
+for t in flatpak ostree gpg unshare python3; do command -v "$t" >/dev/null || { echo "  $t not installed, skipped"; exit 0; }; done
 [ "$(id -u)" = 0 ] || { echo "  needs root, skipped"; exit 0; }
 unshare -n true 2>/dev/null || { echo "  can't cut the network off here, skipped"; exit 0; }
 T="$(mktemp -d)"
@@ -162,7 +162,26 @@ check "another computer is brought up to date from it" '[ $rc = 0 ] && [ "$was" 
 online; computer nobody; drive "$S2" refresh; rc=$?
 check "one that is on no computer is fetched anew" '[ $rc = 0 ] && [ "$(cat "$S2/.ostree/repo/refs/mirrors/$COLL/app/org.test.One/$ARCH/stable")" = "$now" ]'
 
-echo "8. Too small a drive, and stopping halfway"
+echo "8. Apps picked while installing come from a drive that is plugged in"
+mkdir -p "$T/bin"
+for p in systemctl loginctl systemd-run busctl runuser; do printf '#!/bin/sh\nexit 0\n' > "$T/bin/$p"; done
+printf '#!/bin/sh\necho full\n' > "$T/bin/nmcli"
+printf '#!/bin/sh\n[ ! -e "%s" ]\n' "$T/cut" > "$T/bin/curl"
+chmod +x "$T/bin"/*
+drive "$S" remove org.test.Two
+computer new
+jobs() { printf '{"user":"","jobs":[{"id":"t/one","name":"One","flatpak":["org.test.One"]},{"id":"t/two","name":"Two","flatpak":["org.test.Two"]}]}' > "$DISCOVERY_STATE/setup-queue.json"; }
+setup() { PATH="$T/bin:$PATH" DISCOVERY_TEST_DRIVE="$1" DISCOVERY_TEST_NO_PAUSE=1 DISCOVERY_TOP="$T/top" DISCOVERY_ESP="$T/esp" "$BIN" apps --run > "$T/out" 2>&1 < /dev/null; }
+isdone() { python3 -I -c 'import json,sys; sys.exit(not [j for j in json.load(open(sys.argv[1]))["jobs"] if j["id"]==sys.argv[2]][0].get("done"))' "$DISCOVERY_STATE/setup-queue.json" "$1"; }
+jobs; offline; touch "$T/cut"; setup "$S"
+check "offline, what is on the drive is set up" 'have org.test.One && isdone t/one'
+check "and the rest waits without using up a try" '! have org.test.Two && ! isdone t/two && ! grep -q "\"attempts\": *[1-9]" "$DISCOVERY_STATE/setup-queue.json"'
+online; rm "$T/cut"; setup "$S"
+check "online the rest comes from the store" 'have org.test.Two && isdone t/two'
+computer newer; jobs; setup "$T/bad-swapped"
+check "a changed drive is passed over for the store" 'have org.test.One && isdone t/one && isdone t/two && grep -q "not installed from the drive" "$DISCOVERY_LOGDIR"/*'
+
+echo "9. Too small a drive, and stopping halfway"
 app org.test.Big org.test.Platform 23 '' 200000; listed
 use maker; flatpak install --system --noninteractive flathub org.test.Big >/dev/null 2>&1
 truncate -s 260M "$T/small.img"
@@ -173,7 +192,7 @@ else
     echo "  can't mount a scratch drive here, that part skipped"
 fi
 B="$T/stopped"; mkdir "$B"; drive "$B" add org.test.One
-"$(command -v python3 || echo true)" -I - "$BIN" "$B" > "$T/out" 2>&1 <<'P'
+python3 -I - "$BIN" "$B" > "$T/out" 2>&1 <<'P'
 import os, signal, subprocess, sys, time
 def size(): return sum(os.path.getsize(os.path.join(d, f)) for d, _, n in os.walk(sys.argv[2]) for f in n if os.path.exists(os.path.join(d, f)))
 start = size()

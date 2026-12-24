@@ -697,6 +697,11 @@ fn local_app(id: &str) -> Option<Ref> {
     Ref::parse(&format!("app/{id}/{}", to.to_str()?)).filter(|r| deployed(r).join("metadata").is_file() && from_flathub(r))
 }
 
+/// It is on this computer already.
+pub fn is_here(id: &str) -> bool {
+    local_app(id).is_some()
+}
+
 /// Installed for everyone, from Flathub, and able to go on a drive; then the
 /// names of those that can't, as they fetch their program from its maker.
 pub fn installed() -> (Vec<Local>, Vec<String>) {
@@ -1304,6 +1309,10 @@ pub struct Source {
 impl Source {
     /// Open every plugged-in drive that has apps. None when there is none.
     pub fn open(l: &Layout, system: &Drives) -> Option<Source> {
+        // A folder stands in for the drive in tests/app-drive.sh.
+        if let Some(at) = std::env::var_os("DISCOVERY_TEST_DRIVE").filter(|_| crate::layout::scratch_mode()) {
+            return Mounted::folder(Path::new(&at)).ok().filter(|m| Repo::on(&m.dir).is_some()).and_then(|m| Source::of(l, m).ok());
+        }
         let seen = find(l, system);
         if seen.is_empty() {
             return None;
