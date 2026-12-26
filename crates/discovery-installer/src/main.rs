@@ -26,6 +26,8 @@ mod localai_app;
 mod words;
 #[cfg(test)]
 mod soft_render;
+#[cfg(test)]
+mod looks;
 
 use iced::window;
 use iced::Size;

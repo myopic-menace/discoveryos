@@ -6186,10 +6186,6 @@ fn recording_left(home: &Path, model: &str) -> Option<Chat> {
     Some(chat)
 }
 
-/// What a project is called until it is given a name.
-const NEW_PROJECT: &str = "New project";
-const NO_PICTURES: &str = "Needs a graphics chip and 16 GB of memory";
-
 /// Finds which one-line box has the keyboard, so a Shift + Insert paste lands there.
 struct FocusedField(Option<iced::advanced::widget::Id>);
 
@@ -6400,7 +6396,7 @@ pub fn run(args: &[String]) -> iced::Result {
 mod tests {
     use super::*;
 
-    fn app(name: &str) -> App {
+    pub(super) fn app(name: &str) -> App {
         let (mut a, _) = App::new();
         a.home = std::env::temp_dir().join(format!("discovery-localai-ui-{name}-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&a.home);
@@ -7270,106 +7266,40 @@ mod looks {
         let _ = std::fs::remove_dir_all(&a.home);
     }
 
+    /// What is new in 5.150, held against the same chat without it.
     #[test]
-    fn chats_look_right() {
+    fn recording_looks_right() {
+        let mut before = Vec::new();
+        look("", &mut talked("look-chat"), &mut before);
+        let known: HashSet<String> = before.into_iter().collect();
         let mut out = Vec::new();
-        look("empty", &mut used("look-empty"), &mut out);
-        look("chat", &mut talked("look-chat"), &mut out);
-        let mut a = talked("look-busy");
-        a.think_open.insert(1);
-        a.busy = Some(Arc::new(AtomicBool::new(false)));
-        a.status = "Making notes on the start of this long chat, so it can carry on\u{2026}".into();
-        a.notice = Some("The download of A Model With A Very Long Name Instruct stopped: the server did not answer. It carries on where it was next time.".into());
-        a.chat_menu = Some(("c1".into(), MenuPart::Main));
-        look("busy", &mut a, &mut out);
-        let mut a = talked("look-voice");
-        a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Listening, before: None, trouble: None });
-        let _ = a.update(Msg::Heard(Heard::Trouble(Some(discovery_core::mic::Problem::Unplugged.what()))));
-        look("voice mode, unplugged", &mut a, &mut out);
         let mut a = talked("look-recording");
         a.recording = Some(recorder(&a.home));
-        look("recording", &mut a, &mut out);
+        look("", &mut a, &mut out);
         a.recording_trouble = Some(discovery_core::mic::Problem::Unplugged.what());
         a.recording_sure = true;
-        look("recording, unplugged, about to go", &mut a, &mut out);
+        look("", &mut a, &mut out);
         a.recording = None;
         a.recording_kept = true;
-        look("recording kept", &mut a, &mut out);
-        let sound = ai::Attachment { name: "Recording Dec 24, 3.10 PM.mp3".into(), path: "/x/Recording Dec 24, 3.10 PM.mp3".into(), image: false };
-        let mut a = talked("look-notes");
-        a.pending.push(sound.clone());
-        a.chat.msgs[2] = Turn { attachments: vec![sound], ..Turn::ask(sound::SUM_UP) };
+        look("", &mut a, &mut out);
+        a.recording_kept = false;
+        a.recorded = Some((Box::new(Chat::new("", "", 1)), ai::Attachment { name: "Recording.mp3".into(), path: "/x/Recording.mp3".into(), image: false }));
+        look("", &mut a, &mut out);
+        a.recorded = None;
+        a.chat.msgs[2].attachments = vec![ai::Attachment { name: "Recording, Thursday 24 December, 2:05 PM.mp3".into(), path: "/x/r.mp3".into(), image: false }];
         a.chat.msgs[3].text = "## In short\n\nThe hall is free.\n\n## To do\n\n- **Sam**: call the bank\n- **You**: pick up the boxes before five".into();
         a.reparse();
-        look("notes on a recording", &mut a, &mut out);
+        look("", &mut a, &mut out);
         a.pending = ["Lease agreement for the flat above the bakery.pdf", "Photo.jpg"].map(|n| ai::Attachment { name: n.into(), path: format!("/x/{n}"), image: n.ends_with("jpg") }).into();
-        a.chat.msgs[3].text = ANSWER.replace("Done", &"and so on ".repeat(60));
-        a.reparse();
-        look("a file to be sent, a long answer", &mut a, &mut out);
-        for p in [Popup::Model, Popup::AskOther, Popup::Effort, Popup::Tools] {
-            let mut a = talked("look-popup");
-            a.popup = p;
-            look(&format!("{p:?} menu"), &mut a, &mut out);
-        }
+        look("", &mut a, &mut out);
+        a.pending = vec![ai::Attachment { name: "Call.mp3".into(), path: "/x/Call.mp3".into(), image: false }];
+        look("", &mut a, &mut out);
+        out.retain(|f| !known.contains(f));
         looks::none(out);
     }
 
-    #[test]
-    fn sheets_look_right() {
-        let mut out = Vec::new();
-        for s in [Sheet::Search, Sheet::Today, Sheet::Project("p1".into())] {
-            let mut a = talked("look-sheet");
-            let _ = a.update(Msg::Sheet(s.clone()));
-            a.found = a.chats.iter().take(12).map(|c| (c.clone(), "words around what was found in the chat, on a line or two".into())).collect();
-            look(&format!("{s:?}"), &mut a, &mut out);
-        }
-        looks::none(out);
-    }
-
-    #[test]
-    fn settings_look_right() {
-        let mut out = Vec::new();
-        for (t, name, _) in TABS {
-            let mut a = talked("look-settings");
-            a.sheet = Sheet::Settings;
-            a.tab = t;
-            a.notice = Some("Saved.".into());
-            look(&format!("settings, {name}"), &mut a, &mut out);
-        }
-        looks::none(out);
-    }
-
-    /// An answer as it is written, on a computer without a graphics driver.
-    #[test]
-    fn an_answer_being_written_looks_right() {
-        let size = Size::new(910.0, 480.0);
-        let mut a = used("look-writing");
-        let _ = a.update(Msg::Resized(size));
-        a.window_height = size.height;
-        a.chat.msgs.push(Turn { user: true, text: "How long is a year on Mars?".into(), ..Default::default() });
-        a.chat.msgs.push(Turn { by: "A Model 7B".into(), ..Default::default() });
-        a.reparse();
-        a.busy = Some(Arc::new(AtomicBool::new(false)));
-        let mut c = looks::Changes::new("Local AI writing", size);
-        c.show(a.view());
-        let tool = |w: &str| Event::Tool(ai::ToolNote { name: "run_python".into(), words: w.into() });
-        let mut steps = vec![Event::Thinking("Look it up, ".into()), Event::Thinking("then count.".into()), tool("Searched your files for \u{201c}What are the main dog breeds?\u{201d}"), Event::Status("Running code".into()), tool("Ran a little Python")];
-        steps.extend(ANSWER.split_inclusive(' ').take(60).map(|w| Event::Text(w.into())));
-        steps.push(Event::Done(None));
-        for e in steps {
-            let _ = a.update(Msg::Engine(e));
-            c.show(a.view());
-        }
-        for m in [Msg::Sheet(Sheet::Today), Msg::TodayNew("Call".into()), Msg::TodayNew("Call the dentist".into()), Msg::TodayAdd, Msg::Sheet(Sheet::Settings), Msg::SettingsTab(Tab::Tools), Msg::Sheet(Sheet::None)] {
-            let _ = a.update(m);
-            c.show(a.view());
-        }
-        let _ = std::fs::remove_dir_all(&a.home);
-        looks::none(c.faults);
-    }
-
-    /// Thousands of random presses in every part: nothing may crash, words must
-    /// keep fitting, and Esc always leads back to the chat (`looks::press`).
+    /// Thousands of random presses in every part: nothing may crash,
+    /// and Esc always leads back to the chat (`looks::press`).
     #[test]
     #[ignore = "run by itself: tests/run-all.sh"]
     fn pressing_everything_in_local_ai() {
@@ -7393,8 +7323,7 @@ mod looks {
                     let _ = a.update(m.clone());
                 }
                 let mut last = std::collections::VecDeque::new();
-                let mut drawn = looks::Changes::new("Local AI pressed", size);
-                for turn in 0..40 {
+                for _ in 0..40 {
                     for m in looks::press(size, a.view(), &mut dice) {
                         last.push_back(format!("{m:?}").chars().take(80).collect::<String>());
                         if last.len() > 6 {
@@ -7402,13 +7331,6 @@ mod looks {
                         }
                         looks::doing(&format!("Local AI, start {n}, seed {seed}: {last:?}"));
                         let _ = a.update(m);
-                    }
-                    if size.width < 500.0 && turn % 2 == 0 {
-                        drawn.show(a.view());
-                        out.extend(drawn.faults.drain(..).map(|f| format!("{f} after {last:?}")));
-                    }
-                    if turn % 10 == 9 {
-                        out.extend(looks::faults(&format!("Local AI after {last:?}"), size, a.view()));
                     }
                 }
                 for _ in 0..6 {

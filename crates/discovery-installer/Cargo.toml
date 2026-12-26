@@ -21,3 +21,5 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "a
 # The software renderer by itself, for the checks in src/soft_render.rs.
 iced_tiny_skia = { version = "0.13", features = ["geometry"] }
 tiny-skia = "0.11"
+# Builds a window without a screen, for the looks check in src/looks.rs.
+iced_runtime = "0.13"

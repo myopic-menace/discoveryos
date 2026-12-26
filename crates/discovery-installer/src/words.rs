@@ -230,7 +230,7 @@ impl Words {
                 }
                 return iced::exit();
             }
-            Msg::Tab(back) => return crate::fx::tab(back),
+            Msg::Tab(back) => return if back { iced::widget::focus_previous() } else { iced::widget::focus_next() },
         }
         Task::none()
     }
@@ -312,7 +312,7 @@ impl Words {
             match key.as_ref() {
                 keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Msg::Escape),
                 keyboard::Key::Named(keyboard::key::Named::Enter) if modifiers.command() => Some(Msg::Enter),
-                _ if status == iced::event::Status::Ignored => crate::fx::is_tab(&key, modifiers).map(Msg::Tab),
+                keyboard::Key::Named(keyboard::key::Named::Tab) if status == iced::event::Status::Ignored => Some(Msg::Tab(modifiers.shift())),
                 _ => None,
             }
         })
