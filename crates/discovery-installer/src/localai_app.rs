@@ -628,7 +628,7 @@ pub struct App {
     recording: Option<sound::Recorder>,
     recording_sure: bool,
     recording_kept: bool,
-    recorded: Option<(Box<Chat>, ai::Attachment)>,
+    recorded: Option<Box<Chat>>,
     /// Why the microphone can't be heard while recording.
     recording_trouble: Option<String>,
     /// Notes whose to-dos went on the Today list: (chat, message).
@@ -919,9 +919,11 @@ impl App {
         }
         // DISCOVERY_DEMO_* open a chat or a sheet straight away, to look at it.
         let mut t = a.load_models();
-        if !cfg!(test) && sound::cut_short(&a.home).is_some() {
+        // Looked for now, before a new one can be started.
+        let left = if cfg!(test) { Vec::new() } else { sound::cut_short(&a.home) };
+        if !left.is_empty() {
             let (home, model) = (a.home.clone(), a.new_chat_model());
-            let found = async move { std::thread::spawn(move || recording_left(&home, &model)).join().ok().flatten() };
+            let found = async move { std::thread::spawn(move || left.into_iter().filter_map(|(dir, began)| recording_left(&home, &model, &dir, began)).last()).join().ok().flatten() };
             t = Task::batch([t, Task::perform(found, |c| Msg::RecordingFound(c.map(Box::new)))]);
         }
         // A voice got with an older build whose engine changed: fetch the new engine (small) by itself.
@@ -1168,18 +1170,21 @@ impl App {
         available
     }
 
-    /// A finished recording gets a chat of its own, and its notes.
-    fn sum_up_recording(&mut self, chat: Chat, a: ai::Attachment) -> Task<Msg> {
-        self.start_chat("");
-        self.chat = chat;
-        if !self.can_ask() {
-            // No model to ask: it stays in the question box.
-            self.pending.push(a);
-            self.draft = text_editor::Content::with_text(sound::SUM_UP);
+    /// A finished recording has a chat of its own, saved already: open it and
+    /// write its notes. Not over something typed here or a private chat,
+    /// which would be gone; and without a model, Try again is there for later.
+    fn sum_up_recording(&mut self, chat: Chat) -> Task<Msg> {
+        let private = self.chat.temporary && !self.chat.msgs.is_empty();
+        let adding = self.copying.is_some() || !self.copy_queue.is_empty() || !self.pending.is_empty();
+        if !self.away && (private || adding || !self.draft.text().trim().is_empty()) {
+            self.notice = Some(format!("{} is in your chats. Open it and press Try again to have its notes written.", chat.title));
             return Task::none();
         }
-        self.chat.msgs.push(Turn { attachments: vec![a], ..Turn::ask(sound::SUM_UP) });
-        self.ask(false)
+        self.start_chat("");
+        self.chat = chat;
+        self.chat_stamp = ai::chat_stamp(&self.home, &self.chat.id);
+        self.reparse();
+        self.update(Msg::Retry)
     }
 
     /// Send the chat to the model; the answer streams into a new message.
@@ -1404,7 +1409,7 @@ impl App {
     /// private chat's answer (it is kept nowhere), nor work on the screen
     /// itself (closing the window is how that is stopped).
     fn at_work(&self) -> bool {
-        (self.busy.is_some() && !self.stepped_aside && !self.chat.temporary && !self.gone_quiet()) || self.pulling.is_some() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || self.recorded.is_some()
+        (self.busy.is_some() && !self.stepped_aside && !self.chat.temporary && !self.gone_quiet()) || self.pulling.is_some() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
     }
 
     /// Close the window and carry on without it.
@@ -1981,8 +1986,8 @@ impl App {
                             self.tell(if picture { "Your picture is ready" } else { "Your answer is ready" }, &self.chat.title);
                         }
                         let back = self.step_aside(false);
-                        if let Some((chat, a)) = self.recorded.take() {
-                            return Task::batch([back, self.sum_up_recording(*chat, a)]);
+                        if let Some(chat) = self.recorded.take() {
+                            return Task::batch([back, self.sum_up_recording(*chat)]);
                         }
                         // Something said while it was stopping goes next.
                         if let Some(q) = self.queued.take() {
@@ -2544,7 +2549,8 @@ impl App {
                 if self.recording_sure {
                     self.recording_sure = false;
                     if let Some(r) = self.recording.take() {
-                        r.discard();
+                        // Its threads may be waiting for the sound server.
+                        std::thread::spawn(move || r.discard());
                     }
                 } else {
                     self.recording_sure = true;
@@ -2565,8 +2571,21 @@ impl App {
                 self.recording_kept = false;
                 match kept {
                     Err(e) => self.notice = Some(e),
-                    Ok(a) if self.busy.is_some() => self.recorded = Some((chat, a)),
-                    Ok(a) => return self.sum_up_recording(*chat, a),
+                    Ok(a) => {
+                        // A chat on the drive from the start: whatever happens
+                        // to its notes, the recording is there to find.
+                        let (mut chat, file) = (chat, a.path.clone());
+                        notes_to_come(&mut chat, a);
+                        if let Err(e) = ai::save_chat(&self.home, &chat) {
+                            self.notice = Some(format!("The chat with the recording couldn't be saved ({e}). The recording is {file}."));
+                        }
+                        self.refresh_lists();
+                        if self.busy.is_some() {
+                            self.recorded = Some(chat);
+                        } else {
+                            return self.sum_up_recording(*chat);
+                        }
+                    }
                 }
             }
             Msg::RecordingFound(None) => {}
@@ -6199,14 +6218,19 @@ fn speaker_msg(n: Option<String>) -> Msg {
 
 /// A recording that was cut short (the computer went off), kept as a chat
 /// whose notes are still to be written.
-fn recording_left(home: &Path, model: &str) -> Option<Chat> {
+fn recording_left(home: &Path, model: &str, from: &Path, began: i64) -> Option<Chat> {
     let mut chat = Chat::new("", model, 1);
-    chat.title = sound::name_for(sound::cut_short(home)?);
-    let a = sound::save_cut_short(home, &chat.id).ok()?;
-    chat.msgs.push(Turn { attachments: vec![a], ..Turn::ask(sound::SUM_UP) });
-    chat.msgs.push(Turn { user: false, stopped: true, ..Default::default() });
+    chat.title = sound::name_for(began);
+    let a = sound::save_cut_short(home, from, began, &chat.id).ok()?;
+    notes_to_come(&mut chat, a);
     ai::save_chat(home, &chat).ok()?;
     Some(chat)
+}
+
+/// The question a recording is asked with, and an answer that Try again writes.
+fn notes_to_come(chat: &mut Chat, a: ai::Attachment) {
+    chat.msgs.push(Turn { attachments: vec![a], ..Turn::ask(sound::SUM_UP) });
+    chat.msgs.push(Turn { user: false, stopped: true, ..Default::default() });
 }
 
 /// Finds which one-line box has the keyboard, so a Shift + Insert paste lands there.
@@ -6608,9 +6632,9 @@ mod tests {
         let _ = a.step(Msg::Recorded(chat.clone(), Ok(sound.clone())));
         assert!(a.recorded.is_some() && a.at_work() && a.chat.id != chat.id);
         let _ = a.step(Msg::Engine(Event::Done(None)));
-        // No model here to write them: it waits in the question box of its own chat.
+        // No model here to write them: its own chat says so, and Try again is there.
         assert!(a.recorded.is_none() && a.chat.id == chat.id && a.chat.title == "Recording");
-        assert!(a.pending == vec![sound.clone()] && a.draft.text().trim() == sound::SUM_UP && a.notice.is_some());
+        assert!(a.chat.msgs[0].attachments == vec![sound.clone()] && a.chat.msgs[0].text == sound::SUM_UP && a.can_retry() && a.notice.is_some());
         // One that couldn't be kept says why.
         a.recording_kept = true;
         let _ = a.step(Msg::Recorded(chat, Err("The drive is full.".into())));
@@ -6662,6 +6686,64 @@ mod tests {
         a.awake_at = std::time::Instant::now().checked_sub(AWAKE_AGAIN).unwrap();
         let _ = a.step(Msg::Pulled(PullEvent::Progress(3, 9)));
         assert!(a.awake.is_some());
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn a_recording_is_never_lost_and_costs_nothing_else() {
+        let kept = |a: &App, id: &str| ai::load_chat(&a.home, id).is_some_and(|c| c.msgs.iter().any(|m| m.attachments.iter().any(|x| Path::new(&x.path).exists())));
+        let made = |a: &App| {
+            let chat = Chat { title: "Recording Dec 24".into(), ..Chat::new("", "", 1) };
+            let dir = ai::attachments_dir(&a.home, &chat.id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("Recording.mp3"), "sound").unwrap();
+            let at = ai::Attachment { name: "Recording.mp3".into(), path: dir.join("Recording.mp3").display().to_string(), image: false };
+            (Box::new(chat), at)
+        };
+        // No model yet (or its engine is still starting): another chat is opened.
+        let mut a = app("rec-no-model");
+        a.models.clear();
+        a.recording_kept = true;
+        let (chat, at) = made(&a);
+        let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+        let _ = a.step(Msg::NewChat);
+        assert!(kept(&a, &chat.id), "opening a new chat threw the recording away");
+        // The window was closed on it.
+        a.away = true;
+        a.recording_kept = true;
+        let (chat, at) = made(&a);
+        let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+        assert!(kept(&a, &chat.id), "closing the window threw the recording away");
+        let _ = std::fs::remove_dir_all(&a.home);
+
+        // What was typed while it was put together stays.
+        let mut a = app("rec-typing");
+        a.draft = text_editor::Content::with_text("Ask Sam about the hall");
+        a.recording_kept = true;
+        let (chat, at) = made(&a);
+        let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+        assert_eq!(a.draft.text().trim(), "Ask Sam about the hall");
+        assert!(kept(&a, &chat.id) && a.notice.as_deref().is_some_and(|n| n.contains("Try again")));
+        // So does a private chat, which is kept nowhere else.
+        a.draft = text_editor::Content::new();
+        a.chat.temporary = true;
+        a.chat.msgs = vec![Turn::ask("Between us"), Turn { text: "Yes.".into(), ..Default::default() }];
+        a.recording_kept = true;
+        let (chat, at) = made(&a);
+        let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+        assert!(a.chat.temporary && a.chat.msgs.len() == 2 && kept(&a, &chat.id));
+        let _ = std::fs::remove_dir_all(&a.home);
+
+        // It waits for an answer from an engine that hangs, and the window is closed.
+        let mut a = app("rec-hung");
+        a.chat.msgs = vec![Turn::ask("Hello"), Turn { user: false, ..Default::default() }];
+        a.busy = Some(Arc::new(AtomicBool::new(false)));
+        a.recording_kept = true;
+        let (chat, at) = made(&a);
+        let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+        assert!(kept(&a, &chat.id) && a.at_work());
+        a.heard_at = std::time::Instant::now().checked_sub(GONE_QUIET).unwrap();
+        assert!(!a.at_work(), "it would stay without a window for good");
         let _ = std::fs::remove_dir_all(&a.home);
     }
 
@@ -7361,7 +7443,7 @@ mod looks {
         a.recording_kept = true;
         look("", &mut a, &mut out);
         a.recording_kept = false;
-        a.recorded = Some((Box::new(Chat::new("", "", 1)), ai::Attachment { name: "Recording.mp3".into(), path: "/x/Recording.mp3".into(), image: false }));
+        a.recorded = Some(Box::new(Chat::new("", "", 1)));
         look("", &mut a, &mut out);
         a.recorded = None;
         a.chat.msgs[2].attachments = vec![ai::Attachment { name: "Recording, Thursday 24 December, 2:05 PM.mp3".into(), path: "/x/r.mp3".into(), image: false }];
