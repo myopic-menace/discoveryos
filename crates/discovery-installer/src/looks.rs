@@ -60,6 +60,18 @@ fn fonts() {
         for bytes in crate::textimg::FONTS {
             f.load_font(bytes.into());
         }
+        // Where the ISO is built no fonts are installed, and drawing slanted
+        // words stops the program when there is no slanted font at all: ours
+        // stand in for it. Every desktop has one.
+        use iced_tiny_skia::graphics::text::cosmic_text::fontdb::Style;
+        let db = f.raw().db_mut();
+        if !db.faces().any(|x| x.style == Style::Italic) {
+            let ours: Vec<_> = db.faces().cloned().collect();
+            for mut x in ours {
+                x.style = Style::Italic;
+                db.push_face_info(x);
+            }
+        }
     });
 }
 
