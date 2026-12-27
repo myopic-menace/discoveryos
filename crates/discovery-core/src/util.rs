@@ -639,6 +639,10 @@ pub fn download_carrying_on(dest: &Path, pause_secs: u64, restart_ok: bool, mut 
         if last == 0 {
             return Ok(0);
         }
+        // Nothing can be written there (a full drive): waiting doesn't help.
+        if last == 23 {
+            return Ok(last);
+        }
         if matches!(last, 22 | 33 | 36) {
             if !restart_ok || before == 0 || from_start {
                 return Ok(last);
@@ -886,12 +890,24 @@ pub struct Unstopped {
 
 const STOPS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGHUP];
 
+/// Whether a stop arrived while one was held.
+static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Unstopped {
+    /// A stop came since the last `hold`. Some programs end on one with an
+    /// ordinary failure, which this tells apart from a real one.
+    pub fn told() -> bool {
+        TOLD.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn hold() -> Unstopped {
-        extern "C" fn carry_on(_: libc::c_int) {}
+        extern "C" fn carry_on(_: libc::c_int) {
+            TOLD.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        TOLD.store(false, std::sync::atomic::Ordering::SeqCst);
         let mut before = [libc::SIG_DFL; 2];
         for (n, sig) in STOPS.iter().enumerate() {
-            // SAFETY: a handler that does nothing is safe whenever it runs.
+            // SAFETY: a handler that only sets an atomic is safe whenever it runs.
             before[n] = unsafe { libc::signal(*sig, carry_on as extern "C" fn(libc::c_int) as libc::sighandler_t) };
             // Told to pay no heed already (nohup): that stays, for the
             // programs started from here too.
@@ -1178,6 +1194,15 @@ pub(crate) mod tests {
         })
         .unwrap();
         assert_eq!((code, runs), (6, 31));
+        // A full drive doesn't get emptier by waiting: said at once.
+        let mut runs = 0;
+        let code = download_carrying_on(&f, 0, true, || {
+            runs += 1;
+            if runs == 1 { add(10); }
+            Ok(23)
+        })
+        .unwrap();
+        assert_eq!((code, runs), (23, 1));
         // A server having a bad moment: asked again, with what is there kept.
         let mut runs = 0;
         let code = download_carrying_on(&f, 0, true, || {
@@ -1186,7 +1211,7 @@ pub(crate) mod tests {
             Ok(if runs == 1 { curl_code(22, "curl: (22) The requested URL returned error: 503") } else { 0 })
         })
         .unwrap();
-        assert_eq!((code, runs, fs::metadata(&f).unwrap().len()), (0, 2, 50));
+        assert_eq!((code, runs, fs::metadata(&f).unwrap().len()), (0, 2, 60));
         // Busy both times: curl's own code comes back.
         assert_eq!(download_carrying_on(&f, 0, true, || Ok(curl_code(22, "returned error: 429"))).unwrap(), 22);
         assert!(f.exists());

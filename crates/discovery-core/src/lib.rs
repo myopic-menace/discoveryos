@@ -5,6 +5,8 @@ pub mod ai;
 pub mod android;
 pub mod apparmor;
 pub mod claude;
+pub mod crash;
+pub mod appdrive;
 pub mod backup;
 pub mod bootcfg;
 pub mod bootentry;
@@ -32,6 +34,7 @@ pub mod mic;
 pub mod mouse;
 pub mod names;
 pub mod news;
+pub mod notice;
 pub mod office;
 pub mod online;
 pub mod perms;
@@ -65,6 +68,7 @@ pub mod localai_computer;
 pub mod lists;
 pub mod pkg;
 pub mod policy;
+pub mod printers;
 pub mod progress;
 pub mod readonly;
 pub mod recovery;
@@ -94,6 +98,7 @@ DiscoveryOS
   discovery history FILE    List earlier copies of a file or folder in your home
   discovery restore FILE    Bring back an earlier copy (asks which one)
   discovery apps            Show how the set-up of your apps is going
+  discovery app-drive       Apps on a USB drive, to install without the internet (make, install, refresh)
   discovery backup          A copy of your files on a USB or second drive (choose, now, skip FOLDER, off)
   discovery space           Room on the drive and what can be cleared; 'discovery space free' clears it
   discovery doctor          Check that everything is in order

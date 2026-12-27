@@ -1,0 +1,7 @@
+# DiscoveryOS: when a drive is plugged in from outside, see whether it has
+# apps on it (discovery-app-drive.service only looks: read-only, and nothing
+# is installed or changed). Drives inside the computer never start it.
+ACTION=="add", SUBSYSTEM=="block", SUBSYSTEMS=="usb", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_FS_UUID}=="?*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="discovery-app-drive.service"
+ACTION=="add", SUBSYSTEM=="block", KERNEL=="mmcblk*", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_FS_UUID}=="?*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="discovery-app-drive.service"
+# A drive with a lock (LUKS), once it has been opened in Files.
+ACTION!="remove", SUBSYSTEM=="block", ENV{DM_UUID}=="CRYPT-*", ENV{DM_NAME}=="luks-*", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_FS_UUID}=="?*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="discovery-app-drive.service"

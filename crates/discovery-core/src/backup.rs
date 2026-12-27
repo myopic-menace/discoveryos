@@ -276,7 +276,7 @@ pub fn forget(l: &Layout) {
     let _ = fs::remove_file(file(l));
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Drive {
     pub path: String,
     pub uuid: String,
@@ -568,7 +568,7 @@ fn unfinished(dir: &Path) -> Vec<String> {
 
 /// Is everything written under `path` really on the drive? Only a clear
 /// "no" from the drive counts (it was unplugged, or is failing).
-fn flushed(path: &Path) -> bool {
+pub(crate) fn flushed(path: &Path) -> bool {
     util::run(&["sync", "-f", util::path_str(path)]).map(|o| o.code == 0).unwrap_or(true)
 }
 
@@ -1235,8 +1235,9 @@ fn run_open(l: &Layout, cfg: &Config, d: &Drive, now: i64, interactive: bool) ->
     let (mount, ours) = match &d.mountpoint {
         // Where only a backup mounts it: left there by one that was stopped
         // halfway, and unmounted again after this one.
-        Some(m) => (PathBuf::from(m), our_mount(d)),
-        None => {
+        // Not where the app drive holds it: that is let go of when it is done.
+        Some(m) if !m.starts_with(crate::appdrive::MOUNT_AT) => (PathBuf::from(m), our_mount(d)),
+        _ => {
             fs::create_dir_all(MOUNT_AT)?;
             let dev = format!("UUID={}", d.uuid);
             let mut argv = vec!["mount", "-o", "rw,nosuid,nodev"];

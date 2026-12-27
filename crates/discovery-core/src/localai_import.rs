@@ -180,6 +180,9 @@ pub fn import(id: &str, imp: &Import, stop: &AtomicBool, progress: &mut dyn FnMu
                 if stop.load(Ordering::Relaxed) {
                     return Err("Stopped.".into());
                 }
+                if code == 23 {
+                    return Err(crate::localai_addons::DRIVE_FULL.into());
+                }
                 if code != 0 {
                     return Err("The download couldn't reach Hugging Face. When the computer is online again, press Get: it carries on where it stopped.".into());
                 }
