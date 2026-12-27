@@ -1,6 +1,7 @@
 //! Shared logic for DiscoveryOS: system versions, updates, settings
 //! carry-over, keyboards, the app catalog and file history.
 
+pub mod about;
 pub mod ai;
 pub mod android;
 pub mod apparmor;
@@ -9,6 +10,7 @@ pub mod crash;
 pub mod appdrive;
 pub mod backup;
 pub mod bootcfg;
+pub mod bringback;
 pub mod bootentry;
 pub mod bug;
 pub mod careful;

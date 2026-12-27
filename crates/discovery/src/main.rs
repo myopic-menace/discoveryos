@@ -1561,7 +1561,7 @@ fn backup_status(l: &Layout) {
             if !c.luks_uuid.is_empty() && backup::has_key(l, &c.luks_uuid) {
                 println!("  discovery backup forget-password  Ask for the drive's password each time instead");
             }
-            println!("\nTo get a file back, open the drive in Files: {}/{}/", backup::FOLDER, backup::host());
+            println!("\nTo get a file back, open the drive in Files: {}/{}/", backup::FOLDER, c.folder_name());
         }
     }
 }

@@ -479,22 +479,8 @@ impl App {
             let names: Vec<&str> = waiting.iter().map(|j| j.name.as_str()).collect();
             app.apps_note = format!("Still downloading: {}. Ground Control's Home page shows how far along it is.", names.join(", "));
         }
-        let flatpaks: Vec<&str> = installed.lines().map(str::trim).collect();
-        let packages: Vec<&str> = native.lines().map(str::trim).collect();
-        let mut found = BTreeSet::new();
-        for e in &app.catalog.extras {
-            for p in &e.parts {
-                let key = format!("{}/{}", e.id, p.id);
-                let done = queue.as_ref().map(|q| q.jobs.iter().any(|j| j.id == key && (j.done || j.attempts < discovery_core::setup::MAX_ATTEMPTS))).unwrap_or(false);
-                let a = &p.actions;
-                let present = (!a.pacman.is_empty() || !a.flatpak.is_empty())
-                    && a.pacman.iter().all(|x| packages.contains(&x.as_str()))
-                    && a.flatpak.iter().all(|x| flatpaks.contains(&x.as_str()));
-                if done || present {
-                    found.insert(key);
-                }
-            }
-        }
+        let list = |t: &str| -> Vec<String> { t.lines().map(|l| l.trim().to_string()).collect() };
+        let found = app.catalog.parts_present(queue.as_ref(), &list(&installed), &list(&native)).into_iter().collect();
         app.mark_set_up(found);
         app
     }

@@ -524,6 +524,32 @@ fn hold_open(at: &Path, own: &Path, why: For) -> Result<()> {
     util::run_ok(&["mount", "-o", &format!("bind,{ro}{HELD}"), util::path_str(at), util::path_str(own)]).map(|_| ())
 }
 
+/// Open a drive at `own` for reading only, without the clean-up a file
+/// system does when it was unplugged without warning: not a byte on it
+/// changes. `elsewhere`: where it is open already, if it is.
+pub(crate) fn open_quietly(uuid: &str, dev: &str, fstype: &str, elsewhere: Option<&str>, own: &Path) -> Result<()> {
+    if let Some(at) = elsewhere {
+        return hold_open(Path::new(at), own, For::Look);
+    }
+    fs::create_dir_all(own)?;
+    let still = match fstype {
+        "ext4" | "ext3" => ",noload",
+        "xfs" => ",norecovery",
+        // "nologreplay" by itself is no longer known to newer kernels.
+        "btrfs" => ",rescue=nologreplay",
+        _ => "",
+    };
+    let by_id = format!("UUID={uuid}");
+    let from = if fstype == "ntfs" || !Path::new("/dev/disk/by-uuid").is_dir() { dev } else { &by_id };
+    let how = format!("ro{still},{HELD}");
+    let mut argv = vec!["mount", "-o", &how];
+    if fstype == "ntfs" {
+        argv.extend(["-t", "ntfs3"]);
+    }
+    argv.extend([from, util::path_str(own)]);
+    util::run_ok(&argv).map(|_| ())
+}
+
 impl Mounted {
     pub fn open(d: &Drive, why: For) -> Result<Mounted> {
         if let Some(e) = unfit(d) {
@@ -544,18 +570,9 @@ impl Mounted {
             m.ours = true;
             return Ok(m);
         }
-        fs::create_dir_all(&own)?;
-        let still = match d.fstype.as_str() {
-            "ext4" => ",noload",
-            "xfs" => ",norecovery",
-            "btrfs" => ",nologreplay",
-            _ => "",
-        };
-        let dev = format!("UUID={}", d.uuid);
-        let mount = |how: &str| util::run_ok(&["mount", "-o", &format!("{how},{HELD}"), &dev, util::path_str(&own)]);
         match why {
-            For::Look => mount(&format!("ro{still}")),
-            For::Work => mount("rw"),
+            For::Look => open_quietly(&d.uuid, &d.path, &d.fstype, None, &own),
+            For::Work => fs::create_dir_all(&own).map_err(util::Error::from).and_then(|_| util::run_ok(&["mount", "-o", &format!("rw,{HELD}"), &format!("UUID={}", d.uuid), util::path_str(&own)]).map(|_| ())),
         }
         .ctx(format!("{} could not be opened", d.name()))?;
         m.ours = true;
