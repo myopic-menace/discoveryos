@@ -66,7 +66,7 @@ computer() { use "$1"; mkdir -p "$T/$1"/{state,run,log}; flatpak remote-add --sy
 online() { [ -d "$HUB" ] || mv "$HUB.away" "$HUB"; }
 offline() { [ -d "$HUB.away" ] || mv "$HUB" "$HUB.away"; }
 drive() { "$BIN" app-drive --at "$1" "${@:2}" > "$T/out" 2>&1 < /dev/null; }
-have() { flatpak list --system -a --columns=application 2>/dev/null | grep -qx "$1"; }
+have() { grep -qx "$1" <(flatpak list --system -a --columns=application 2>/dev/null); }
 commit() { flatpak info --system --show-commit "$1" 2>/dev/null; }
 onit() { (cd "$1/.ostree/repo/refs/mirrors/$COLL" && find . -type f) 2>/dev/null | sed 's|^\./||' | sort; }
 sound() { ostree fsck --repo="$1/.ostree/repo" >/dev/null 2>&1; }

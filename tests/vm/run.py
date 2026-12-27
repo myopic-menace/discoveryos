@@ -225,7 +225,9 @@ def s_upgrade(r):
     # This time as Ground Control runs it, with weekly updates switched off by the person.
     r.m.ok("systemctl disable --now discovery-auto-update.timer")
     r.m.ok(f"mkdir -p /var/tmp/whole && {CURL} {WEB}/upgrade.tar.gz | tar -xz -C /var/tmp/whole", wait=120)
-    code, out = r.m.run("bash /var/tmp/whole/*/upgrade.sh --admin 2>&1", wait=900)
+    # When the ISO is this very build, upgrade.sh rightly has nothing to do: the system is made to say it is older.
+    r.m.ok("mkdir -p /run/older && cp /usr/share/discovery/enable-units.txt /run/older/ && sed 's/\"version\": *\"[^\"]*\"/\"version\": \"5.1\"/' /usr/share/discovery/release.json > /run/older/release.json")
+    code, out = r.m.run("DISCOVERY_RELEASE=/run/older/release.json bash /var/tmp/whole/*/upgrade.sh --admin 2>&1", wait=900)
     print(out[-3000:])
     r.check(code == 0, "upgrade.sh says it worked")
     newer = r.state()["staged"]

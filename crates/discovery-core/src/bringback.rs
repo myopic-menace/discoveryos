@@ -146,8 +146,17 @@ fn pending_file(l: &Layout) -> PathBuf {
 }
 /// The key of the drive's lock (not its password), so the rest can be copied
 /// without asking again. For root only, and gone as soon as all is back.
+///
+/// It opens the backup drive for good, so it is written to this computer's
+/// drive only when that drive has a lock itself. Without one it stays in
+/// memory, and after a restart the password is asked for again.
 pub fn key_file(l: &Layout) -> PathBuf {
-    l.state.join("bring-back.key")
+    let kept = l.state.join("bring-back.key");
+    if kept.is_file() || util::read_opt(Path::new("/proc/cmdline")).is_some_and(|c| c.contains("rd.luks.name=")) {
+        kept
+    } else {
+        l.run.join("bring-back.key")
+    }
 }
 fn record_file(l: &Layout) -> PathBuf {
     l.state.join("brought-back.json")
@@ -1219,5 +1228,18 @@ mod tests {
         assert_eq!(left(&["Videos", "Music", ".steam"]), "Videos, Music and some app data");
         assert_eq!(left(&["a", "b", "c", "d", "e"]), "a, b, c and 2 more");
         assert_eq!(wallpaper_file("Path(\"/home/a/../b\")"), None);
+    }
+
+    #[test]
+    fn a_drive_key_stays_in_memory_on_a_computer_without_a_lock() {
+        let top = std::env::temp_dir().join(format!("discovery-bring-key-{}", std::process::id()));
+        let l = Layout { top: top.clone(), esp: top.join("efi"), state: top.join("state"), logdir: top.join("log"), run: top.join("run") };
+        let locked = util::read_opt(Path::new("/proc/cmdline")).is_some_and(|c| c.contains("rd.luks.name="));
+        assert_eq!(key_file(&l).starts_with(&l.state), locked);
+        // One the installer kept beside the record is found again.
+        fs::create_dir_all(&l.state).unwrap();
+        fs::write(l.state.join("bring-back.key"), "k").unwrap();
+        assert!(key_file(&l).starts_with(&l.state));
+        fs::remove_dir_all(&top).unwrap();
     }
 }

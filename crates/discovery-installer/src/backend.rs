@@ -1440,8 +1440,9 @@ fn target_layout(ctx: &Ctx) -> Layout {
 
 /// What is to come back, written down on the new system.
 fn note_backup(ctx: &Ctx, l: &Layout, pick: &bringback::Pick) -> Result<()> {
-    if Path::new(BACKUP_KEY).is_file() && !pick.luks_uuid.is_empty() {
-        let key = bringback::key_file(l);
+    // A computer without a drive lock of its own asks for the password again.
+    if ctx.cfg.encrypt && Path::new(BACKUP_KEY).is_file() && !pick.luks_uuid.is_empty() {
+        let key = l.state.join("bring-back.key");
         util::write_atomic(&key, &fs::read(BACKUP_KEY)?, 0o400)?;
     }
     bringback::begin(l, pick, &ctx.cfg.username)
