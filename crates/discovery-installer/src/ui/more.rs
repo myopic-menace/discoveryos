@@ -273,6 +273,9 @@ impl App {
             column![row![ring, column![h1("Installing DiscoveryOS"), text(&self.stage).font(BOLD).size(15.5).color(TEXT), lede(power), details].spacing(10).width(Length::Fill)].spacing(30).align_y(Alignment::Center)]
                 .spacing(22)
         };
+        if let Some(b) = self.bring_progress() {
+            col = col.push(b);
+        }
         if self.details {
             col = col.push(self.log_box(220.0));
         } else {

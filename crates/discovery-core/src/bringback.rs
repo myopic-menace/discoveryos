@@ -337,6 +337,12 @@ pub fn whole_disk(dev: &str) -> String {
     o.lines().filter_map(|l| l.split_once(' ')).filter(|(_, t)| matches!(t.trim(), "disk" | "loop")).map(|(n, _)| n.to_string()).last().unwrap_or_else(|| dev.to_string())
 }
 
+/// The whole drive a picked backup is on, when it is plugged in.
+pub fn disk_of(p: &Pick, system: &Drives) -> Option<String> {
+    let all = backup::drives(system);
+    all.iter().find(|d| d.uuid == p.uuid || (!p.luks_uuid.is_empty() && d.luks_uuid == p.luks_uuid)).map(|d| whole_disk(&d.path))
+}
+
 /// Could a locked drive hold a backup? Not DiscoveryOS's own, nor one on a
 /// drive that a system starts from.
 fn could_be(d: &Drive, part_types: &str) -> bool {
@@ -683,13 +689,18 @@ fn as_new(file: &Path, skel: &Path) -> bool {
     plain(file) && plain(skel) && util::same_bytes(file, skel)
 }
 
-/// Nobody has used this yet: not there, or as every new account starts.
-fn untouched(at: &Path, skel: &Path) -> bool {
-    let Ok(m) = fs::symlink_metadata(at) else { return true };
-    if m.is_dir() {
-        return fs::read_dir(at).is_ok_and(|d| d.flatten().all(|e| untouched(&e.path(), &skel.join(e.file_name()))));
+/// Nobody has used this yet: not there, or as every new account starts, but
+/// for what the installer itself sets.
+fn untouched(rel: &Path, to: &To, rules: &[String]) -> bool {
+    if is_left_out(rel, rules) {
+        return true;
     }
-    as_new(at, skel)
+    let at = to.home.join(rel);
+    let Ok(m) = fs::symlink_metadata(&at) else { return true };
+    if m.is_dir() {
+        return fs::read_dir(at).is_ok_and(|d| d.flatten().all(|e| untouched(&rel.join(e.file_name()), to, rules)));
+    }
+    as_new(&at, &to.skel.join(rel))
 }
 
 fn gone(p: &Pick, from: &Path) -> bool {
@@ -764,7 +775,7 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
             leave(&mut job, true);
         } else if to.in_use && hidden(r) && !again && !{
             let _as = AsUser::enter(to.uid, to.gid)?;
-            untouched(&to.home.join(r), &to.skel.join(r))
+            untouched(r, to, &rules)
         } {
             // An app that has been used here since: two sets of its files
             // must not be mixed.
