@@ -280,6 +280,7 @@ fn startable(ents: &[Entry], id: &str) -> bool {
 fn remove_entries(l: &Layout, id: &str) {
     for e in entries(l).into_iter().filter(|e| e.id == id) {
         let _ = fs::remove_file(&e.file);
+        util::step(&format!("startup entry removed: {}", e.file.display()));
     }
     util::sync_dir(&l.entries_dir());
 }
@@ -1380,6 +1381,7 @@ pub fn finalize(l: &Layout) -> Result<Option<String>> {
 
     let active = l.entries_dir().join(format!("{ENTRY_PREFIX}{id}+{TRIES}.efi"));
     fs::rename(&staged, &active).ctx("could not activate the update on the boot partition")?;
+    util::step(&format!("moved, not settled: {}", active.display()));
     util::sync_dir(&l.entries_dir());
 
     let mut st = State::read(l)?;
@@ -1778,6 +1780,7 @@ pub fn publish_in_place(l: &Layout) -> Result<Option<PathBuf>> {
         }
     }
     fs::rename(&tmp, &dest).ctx("could not put the rebuilt startup image in place")?;
+    util::step(&format!("moved, not settled: {}", dest.display()));
     util::sync_dir(&l.entries_dir());
     Ok(Some(dest))
 }

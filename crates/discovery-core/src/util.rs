@@ -141,6 +141,7 @@ pub fn run_env(argv: &[&str], env: &[(&str, &str)], input: Option<&[u8]>) -> Res
         bail!("empty command");
     }
     log(&format!("run: {}", describe(argv)));
+    step(&format!("before {}", argv[0]));
     let mut c = Command::new(argv[0]);
     plain_words(&mut c);
     c.args(&argv[1..]).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -156,6 +157,7 @@ pub fn run_env(argv: &[&str], env: &[(&str, &str)], input: Option<&[u8]>) -> Res
         }
     }
     let o = child.wait_with_output()?;
+    step(&format!("after {}", describe(argv)));
     let out = Output {
         code: o.status.code().unwrap_or(-1),
         out: String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -308,7 +310,9 @@ pub fn run_live(argv: &[&str], env: &[(&str, &str)]) -> Result<i32> {
     for (k, v) in env {
         c.env(k, v);
     }
+    step(&format!("before {}", describe(argv)));
     let st = c.status().ctx(format!("could not start '{}'", argv[0]))?;
+    step(&format!("after {}", describe(argv)));
     Ok(st.code().unwrap_or(-1))
 }
 
@@ -473,6 +477,7 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
             f.write_all(data)?;
             f.sync_all()?;
         }
+        step(&format!("written, not in place: {}", path.display()));
         // The boot partition (FAT) has one fixed mode for every file and
         // answers "not permitted" to any other; that is not a failure.
         if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)) {
@@ -481,7 +486,9 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
             }
         }
         fs::rename(&tmp, path).ctx(format!("could not replace {}", path.display()))?;
+        step(&format!("in place, not settled: {}", path.display()));
         sync_dir(dir);
+        step(&format!("saved {}", path.display()));
         Ok(())
     })();
     if res.is_err() {
@@ -531,9 +538,12 @@ pub fn copy_flush_rename(src: &Path, dst: &Path) -> Result<()> {
         let mut input = File::open(src).ctx(format!("cannot read {}", src.display()))?;
         let mut out = File::create(&tmp).ctx(format!("cannot write {}", tmp.display()))?;
         io::copy(&mut input, &mut out).ctx("copy failed (is the boot partition full?)")?;
+        step("startup image half copied");
         out.sync_all()?;
         drop(out);
+        step("startup image copied under its temporary name");
         fs::rename(&tmp, dst)?;
+        step(&format!("moved, not settled: {}", dst.display()));
         Ok(())
     })();
     if res.is_err() {
@@ -554,6 +564,31 @@ pub fn startup_tmp_name(pid: u32) -> String {
 pub fn is_startup_tmp_name(name: &str) -> bool {
     name == "discovery.tmp"
         || name.strip_prefix("discovery-").and_then(|r| r.strip_suffix(".tmp")).is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A place where tests/power-cut.py stops a command, to see what a power cut
+/// or a kill right there leaves behind. Only in builds made for testing, and
+/// there only on a scratch drive (layout.rs): in a release this is nothing.
+#[cfg(not(debug_assertions))]
+#[inline(always)]
+pub fn step(_what: &str) {}
+
+#[cfg(debug_assertions)]
+pub fn step(what: &str) {
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if !crate::layout::scratch_mode() {
+        return;
+    }
+    let Some(steps) = std::env::var_os("DISCOVERY_CUT_LOG") else { return };
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(steps) {
+        let _ = writeln!(f, "{n} {what}");
+    }
+    if std::env::var("DISCOVERY_CUT_AT").ok().and_then(|v| v.parse::<u32>().ok()) == Some(n) {
+        // The test copies the drives as they are now, then ends this program.
+        // SAFETY: raising a signal has no preconditions.
+        unsafe { libc::raise(libc::SIGSTOP) };
+    }
 }
 
 pub fn sync_dir(dir: &Path) {
