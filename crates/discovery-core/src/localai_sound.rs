@@ -831,6 +831,11 @@ pub fn prepare(req: &Request, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) ->
             }
             chat.research = false;
             chat.exact = true;
+            // Writing down what is there takes no long thinking, which kept a
+            // computer without a graphics chip busy for a quarter of an hour.
+            if chat.effort == 1 {
+                chat.effort = 0;
+            }
             return Ready::Instead(Box::new(chat));
         }
     }
