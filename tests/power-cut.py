@@ -517,11 +517,13 @@ def trouble():
     # system made it read-only): its version must stay then.
     def held():
         fresh(many_versions, V3)
-        sh("chattr", "+i", f"{LINUX}/discovery-20261103.090000.efi", f"{LINUX}/discovery-{V1}.efi")
+        oldest = "20261102.090000"  # the one that would go
+        sh("chattr", "+i", f"{LINUX}/discovery-{oldest}.efi")
         run("cleanup", booted=V3, ok=False)
-        for v, _, _ in entries().values():
-            need(v in versions(), f"{v} can still be picked at startup and is no longer on the drive")
-        need("20261102.090000" not in versions() or "20261104.090000" in versions(), "one that cannot go keeps the others")
+        need(oldest in versions(), f"{oldest} can still be started and is no longer on the drive")
+        sh("chattr", "-i", f"{LINUX}/discovery-{oldest}.efi")
+        run("cleanup", booted=V3)
+        need(oldest not in versions(), f"{oldest} stays for good")
 
     attempt("a startup entry that cannot be removed", held)
 
