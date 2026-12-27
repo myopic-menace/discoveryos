@@ -1685,10 +1685,119 @@ fn offer_remember(l: &Layout, c: &backup::Config, known: Option<&str>) {
     }
 }
 
+/// What is still to come back from the backup this computer was set up from
+/// (bringback.rs). Run hourly and when a drive is plugged in; does nothing
+/// unless the drive is there.
+fn bring_back_auto(l: &Layout, plugged: bool) -> Result<u8> {
+    use discovery_core::bringback::{self, End};
+    if !util::is_root() {
+        bail!("this is run by the system and needs administrator rights");
+    }
+    let _ = util::log_to(&l.logdir.join("discovery.log"));
+    let Some(job) = bringback::pending(l) else { return Ok(0) };
+    if deploy::booted_id().is_err() || bringback::busy(l) || backup::busy(l) {
+        return Ok(0);
+    }
+    if plugged {
+        // The desktop opens the drive itself first, as with a backup.
+        let signed_in = std::fs::read_dir("/run/user").is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().parse::<u32>().is_ok_and(|u| (1000..60000).contains(&u))));
+        std::thread::sleep(Duration::from_secs(if signed_in { 20 } else { 3 }));
+    }
+    if !bringback::plugged_in(&job.pick) || bringback::needs_password(l, &job.pick) {
+        return Ok(0);
+    }
+    match bring_back(l, &job, &mut |_, _| ()) {
+        Ok(End::Done(j)) => {
+            let (title, body) = back_words(&j);
+            tell_everyone("discovery-bring-back-note", false, "drive-removable-media", title, &body);
+        }
+        Ok(_) => {}
+        // Tried again by itself; the person is told by 'discovery notify'.
+        Err(e) => util::log(&format!("bring back: stopped: {e}")),
+    }
+    Ok(0)
+}
+
+fn bring_back(l: &Layout, job: &discovery_core::bringback::Job, say: &mut dyn FnMut(u64, u64)) -> Result<discovery_core::bringback::End> {
+    use discovery_core::bringback;
+    let Some((home, uid, gid)) = bringback::home_of(Path::new("/"), &job.user) else {
+        // That account was removed since: nobody waits for the files.
+        util::log(&format!("bring back: there is no account {} any more", job.user));
+        bringback::finish(l, job.clone())?;
+        return Ok(bringback::End::Later);
+    };
+    let to = bringback::To { home: &home, skel: Path::new("/etc/skel"), uid, gid, in_use: true };
+    bringback::carry_on(l, &discovery_core::careful::system_drives(&l.esp), &to, &|| false, say)
+}
+
+fn back_words(j: &discovery_core::bringback::Job) -> (&'static str, String) {
+    let left = j.left_words();
+    let keep = "To keep backing up, open Ground Control \u{203a} Back up your files.";
+    if j.lost {
+        ("The backup is gone from the drive", format!("The rest of your files could not be brought back: the backup is no longer on {}.", j.drive_name()))
+    } else if left.is_empty() {
+        ("Your files are back", format!("Everything has been copied from {}. {keep}", j.drive_name()))
+    } else if j.left.iter().any(|x| x.no_room) {
+        ("Your files are back", format!("There was no room for {left}. The copy on {} stays there. {keep}", j.drive_name()))
+    } else {
+        ("Your files are back", format!("Some files in {left} could not be read. What is on {} stays there. {keep}", j.drive_name()))
+    }
+}
+
+/// `discovery backup bring-back`: carry on now, with the drive's password if
+/// it takes one.
+fn bring_back_now(l: &Layout) -> Result<u8> {
+    use discovery_core::bringback::{self, End};
+    let Some(job) = bringback::pending(l) else {
+        println!("No files are waiting to come back from a backup.");
+        return Ok(0);
+    };
+    let name = job.drive_name();
+    if !bringback::plugged_in(&job.pick) {
+        bail!("some of your files are still on {name}. Plug it in, and they come back by themselves");
+    }
+    if bringback::needs_password(l, &job.pick) {
+        for left in (0..3).rev() {
+            match bringback::take_password(l, &job.pick, &read_password(&format!("{name} is locked. Its password: "))) {
+                Ok(()) => break,
+                Err(e) if left > 0 && e.to_string().contains("did not open") => println!("That password did not open it. Try again."),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    println!("Bringing the rest of your files back from {name}. You can keep using the computer.");
+    let mut last = 101;
+    let end = bring_back(l, &job, &mut |n, of| {
+        let p = (n.saturating_mul(100) / of.max(1)) as u32;
+        if p / 10 != last / 10 {
+            last = p;
+            println!("{p} %");
+        }
+    })?;
+    match end {
+        End::Done(j) => {
+            let (title, body) = back_words(&j);
+            flair::shine(&format!("\n{title}."));
+            println!("{body}");
+            Ok(0)
+        }
+        End::Unplugged => bail!("{name} was unplugged. Plug it in again and the rest comes back by itself"),
+        End::Later => Ok(0),
+    }
+}
+
 fn backup_now(l: &Layout, interactive: bool) -> Result<u8> {
     let Some(mut c) = backup::load(l) else {
         bail!("no backup drive is chosen yet. Choose one in Ground Control \u{203a} Back up your files, or with: discovery backup choose");
     };
+    // First what is still to come back from that drive, then the backup.
+    if interactive && discovery_core::bringback::waits_on(l, &c.uuid) {
+        let code = bring_back_now(l)?;
+        if code != 0 || discovery_core::bringback::waits_on(l, &c.uuid) {
+            return Ok(code);
+        }
+        println!();
+    }
     let system = discovery_core::careful::system_drives(&l.esp);
     let mut password: Option<String> = None;
     if interactive && backup::needs_password(l, &c) {
@@ -1843,6 +1952,10 @@ fn backup_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             if !backup::plugged_in(&c) {
                 return Ok(0);
             }
+            // The files of this computer come back from that drive first.
+            if discovery_core::bringback::waits_on(l, &c.uuid) {
+                return Ok(0);
+            }
             // Back up now is already copying (it may take hours the first
             // time): leave it to finish. Before 5.52 this look tried too, was
             // turned away and said "The backup did not work".
@@ -1869,6 +1982,10 @@ fn backup_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             }
             backup_now(l, false)
         }
+        Some("bring-back") => match rest.get(1).map(|s| s.as_str()) {
+            Some("--auto") => bring_back_auto(l, rest.iter().any(|a| a == "--plugged")),
+            _ => as_root(args, || bring_back_now(l)),
+        },
         Some("choose") | Some("to") => as_root(args, || backup_choose(l, rest.get(1).map(|s| s.as_str()))),
         Some("now") => {
             // Ctrl-C stops the copy. This one waits for the one with
@@ -3497,6 +3614,21 @@ fn notify(l: &Layout) -> Result<u8> {
     if let Ok(home) = home_dir() {
         discovery_core::localai_extras::wake_timers(&home);
     }
+    // The rest of the files is on a drive that isn't plugged in: said once a
+    // day for two weeks, then only the health check says it (5.151).
+    if let Some(j) = discovery_core::bringback::pending(l).filter(|j| std::env::var("USER").is_ok_and(|u| u == j.user)) {
+        let days = (util::now_unix() - j.started).max(0) / 86_400;
+        let how = if !discovery_core::bringback::plugged_in(&j.pick) {
+            Some(format!("Plug in {} and the rest comes back by itself.", j.drive_name()))
+        } else if !j.pick.luks_uuid.is_empty() && !backup::present(&j.pick.uuid) && !discovery_core::bringback::busy(l) {
+            Some(format!("{} is locked. Ground Control \u{203a} Fix a problem opens it with its password.", capital(&j.drive_name())))
+        } else {
+            None
+        };
+        if let (Some(how), true) = (how, days < 14) {
+            note_once(&format!("bring-back-{}-{days}", j.started), "Some of your files are still on the backup drive", &how);
+        }
+    }
     // Android apps stay out of the app list unless picked (5.28).
     if util::have("waydroid") {
         if let Ok(home) = home_dir() {
@@ -4093,6 +4225,17 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
         stale && homesnap::short_of_room(l),
         stale && unit_is("is-failed", "discovery-home-snapshot.service", "failed"),
     ));
+    // Files that come back from an earlier computer's backup (5.151).
+    if let Some(j) = discovery_core::bringback::pending(l) {
+        let here = discovery_core::bringback::plugged_in(&j.pick);
+        let c = Check::note(
+            "Some of your files are still coming back from the backup",
+            if discovery_core::bringback::busy(l) { "They are being copied now.".to_string() } else if here { "Leave the drive plugged in. The rest comes back by itself within the hour.".to_string() } else { format!("Plug in {} and the rest comes back by itself.", j.drive_name()) },
+        );
+        out.push(if here && !discovery_core::bringback::busy(l) { c.with_fix("bring-back") } else { c });
+    } else if let Some(j) = discovery_core::bringback::record(l).filter(|j| !j.left.is_empty() && util::now_unix() - j.finished < 30 * 86_400) {
+        out.push(Check::note(format!("{} stayed on the backup drive", capital(&j.left_words())), format!("{} Your backup folder on {} still has it.", if j.left.iter().any(|x| x.no_room) { "There was no room here." } else { "Some of it could not be read." }, j.drive_name())));
+    }
     // A copy on another drive (build 5.28). No line at all when none is chosen.
     if let Some(c) = backup::load(l) {
         let now = util::now_unix();
@@ -4345,6 +4488,7 @@ fn fix_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                 println!("Power Saver on battery is {}.", if undo { "off" } else { "on" });
                 0
             }
+            ("bring-back", _) => bring_back_now(l)?,
             ("drive-open", _) => fix_drive_open()?,
             ("android-store", _) => fix_android_store()?,
             ("sleep", undo) => fix_sleep(undo)?,
@@ -5117,6 +5261,11 @@ fn recovery_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
         Some(other) => bail!("'{other}' is not a recovery option. Try: discovery recovery"),
         None => as_root(args, || recovery_menu(l)),
     }
+}
+
+fn capital(t: &str) -> String {
+    let mut c = t.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 /// `yes` and `no` are what the buttons say in Ground Control.

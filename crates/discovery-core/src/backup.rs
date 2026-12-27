@@ -1243,7 +1243,7 @@ pub fn busy(l: &Layout) -> bool {
 pub fn run(l: &Layout, cfg: &mut Config, system: &Drives, interactive: bool, password: Option<&str>) -> Result<Outcome> {
     let _lock = util::Lock::take(&l.run.join("backup.lock")).ctx("a backup is already running")?;
     // Files that are not back yet would look deleted to it.
-    if crate::bringback::pending(l).is_some() {
+    if crate::bringback::waits_on(l, &cfg.uuid) {
         crate::bail!("{}", crate::bringback::NO_BACKUP_YET);
     }
     // Ctrl-C, or closing the window, stops the copy; this program goes on to
@@ -2041,6 +2041,53 @@ mod tests {
         let root = plain.join(FOLDER).join(host());
         assert_eq!(fs::read_to_string(root.join("latest/al/Documents/a.txt")).unwrap(), "three");
         assert_eq!(fs::read_to_string(root.join("changed").join(stamp(t0 + 86_400)).join("al/Documents/a.txt")).unwrap(), "two!");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn what_this_computer_does_not_have_stays_in_the_backup() {
+        let base = std::env::temp_dir().join(format!("discovery-keep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let put = |p: PathBuf| {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "x").unwrap();
+        };
+        let (homes, drive) = (base.join("homes"), base.join("drive"));
+        put(homes.join("bea/Documents/a"));
+        let choice = |f: &[&str]| vec![("bea".to_string(), Choice { everything: false, folders: f.iter().map(|x| x.to_string()).collect(), ..Default::default() })];
+        let keep = Keep { stamp: String::new(), paths: vec!["bea/Videos".into()], renamed: Some(("al".into(), "bea".into())) };
+        // One folder: the account that has a new name, one that is not here,
+        // and folders that did not fit.
+        let latest = drive.join(FOLDER).join("study/latest");
+        for f in ["al/Documents/a", "al/Videos/v", "al/Documents/gone", "cy/Music/m"] {
+            put(latest.join(f));
+        }
+        copy_to(&homes, &drive, "study", "vfat", &[], &scope_filters(&choice(&["Documents"])), 1_800_000_000, false, &keep).unwrap();
+        for (f, there) in [("bea/Documents/a", true), ("bea/Videos/v", true), ("cy/Music/m", true), ("bea/Documents/gone", false), ("al", false)] {
+            assert_eq!(latest.join(f).exists(), there, "{f}");
+        }
+        // Dated ones: the last with someone's files is never tidied away.
+        let root = drive.join(FOLDER).join("den");
+        for f in ["2026-12-07_0900/cy/Music/m", "2026-12-07_1000/bea/a", "2026-12-07_1100/bea/a", "2026-12-07_1200/bea/a"] {
+            put(root.join(f));
+        }
+        tidy(&root, "2026-12-07_1200", true, &Keep { stamp: "2026-12-07_1000".into(), ..Default::default() });
+        assert_eq!(dated(&root), ["2026-12-07_0900", "2026-12-07_1000", "2026-12-07_1200"]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn two_computers_with_one_name_have_two_folders() {
+        let base = std::env::temp_dir().join(format!("discovery-folders-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("study")).unwrap();
+        let (a, b) = ("a".repeat(32), "b".repeat(32));
+        assert_eq!(folder_for(&base, "study", &a, None), "study", "made by an older build");
+        let about = crate::about::About { version: crate::about::VERSION, id: a.clone(), ..Default::default() };
+        fs::write(base.join("study").join(crate::about::FILE), serde_json::to_string(&about).unwrap()).unwrap();
+        assert_eq!(folder_for(&base, "study", &a, None), "study");
+        assert_eq!(folder_for(&base, "study", &b, None), "study-2");
+        assert_eq!(folder_for(&base, "study", &b, Some(&a)), "study", "brought back from it");
         let _ = fs::remove_dir_all(&base);
     }
 }

@@ -108,6 +108,9 @@ pub struct Job {
     pub tries: u32,
     #[serde(default)]
     pub left: Vec<Left>,
+    /// The backup was gone from the drive before all of it was here.
+    #[serde(default)]
+    pub lost: bool,
 }
 
 impl Job {
@@ -155,6 +158,10 @@ fn read_job(p: &Path) -> Option<Job> {
 /// Files that are still to come back, if any.
 pub fn pending(l: &Layout) -> Option<Job> {
     read_job(&pending_file(l))
+}
+/// Is something still to come back from this very drive?
+pub fn waits_on(l: &Layout, uuid: &str) -> bool {
+    pending(l).is_some_and(|j| j.pick.uuid == uuid)
 }
 /// The backup this computer was brought back from, if it was.
 pub fn record(l: &Layout) -> Option<Job> {
@@ -459,6 +466,18 @@ pub fn plugged_in(p: &Pick) -> bool {
     backup::present(&p.uuid) || (!p.luks_uuid.is_empty() && backup::present(&p.luks_uuid))
 }
 
+/// Plugged in, but locked, with nothing here to open it with.
+pub fn needs_password(l: &Layout, p: &Pick) -> bool {
+    !p.luks_uuid.is_empty() && !backup::present(&p.uuid) && backup::present(&p.luks_uuid) && !key_file(l).is_file()
+}
+
+/// Ask the drive's lock with a password someone typed, and keep its key
+/// until all is back.
+pub fn take_password(l: &Layout, p: &Pick, password: &str) -> Result<()> {
+    backup::check(&p.luks_uuid, &backup::Secret::Password(password))?;
+    keep_key(&format!("/dev/disk/by-uuid/{}", p.luks_uuid), password, &key_file(l))
+}
+
 /// Find the drive of `p` and open it. None: it is not plugged in, or locked
 /// with no key here.
 fn open_for(l: &Layout, p: &Pick, system: &Drives) -> Result<Option<Opened>> {
@@ -492,6 +511,10 @@ fn open_for(l: &Layout, p: &Pick, system: &Drives) -> Result<Option<Opened>> {
         let o = util::run(&["cryptsetup", "open", "--readonly", "--type", "luks", "--volume-key-file", util::path_str(&key_file(l)), &dev, backup::MAPPER])?;
         if o.code != 0 {
             util::log(&format!("bring back: the key that was kept did not open the drive (cryptsetup {})", o.code));
+            // Of another lock: asked for again. (5: the drive is busy.)
+            if o.code == 1 || o.code == 2 {
+                let _ = fs::remove_file(key_file(l));
+            }
             return Ok(None);
         }
         let _ = util::run(&["udevadm", "settle", "--timeout=10"]);
@@ -504,6 +527,15 @@ fn open_for(l: &Layout, p: &Pick, system: &Drives) -> Result<Option<Opened>> {
 }
 
 // ---------------------------------------------------------------- copying
+
+/// The new account's home and numbers, by its name.
+pub fn home_of(root: &Path, user: &str) -> Option<(PathBuf, u32, u32)> {
+    let passwd = util::read_opt(&root.join("etc/passwd"))?;
+    let f: Vec<&str> = passwd.lines().map(|l| l.split(':').collect::<Vec<_>>()).find(|f| f.len() >= 7 && f[0] == user)?;
+    let (uid, gid) = (f[2].parse::<u32>().ok()?, f[3].parse::<u32>().ok()?);
+    let home = root.join(f[5].trim_start_matches('/'));
+    (uid >= 1000 && real_folder(&home) && util::folder_owner(&home).is_some_and(|(u, _)| u == uid)).then_some((home, uid, gid))
+}
 
 /// Where the files go.
 pub struct To<'a> {
@@ -673,7 +705,13 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
     for n in [backup::FOLDER, &job.pick.computer, &job.pick.snapshot, &job.pick.person] {
         at.push(n);
         if !real_folder(&at) {
-            crate::bail!("the backup is no longer on {}", job.drive_name());
+            if gone(&job.pick, drive) {
+                return Ok(End::Unplugged);
+            }
+            // Deleted from the drive: nothing to wait for.
+            let job = Job { lost: true, ..job.clone() };
+            finish(l, job.clone())?;
+            return Ok(End::Done(job));
         }
     }
     // Links, owners and permissions mean something on a Linux drive only.
@@ -1037,7 +1075,8 @@ mod tests {
         assert_eq!(look(&r.base.join("drive")).len(), 1);
         for (computer, person) in [("other", "al"), ("study", "bea")] {
             begin(&r.l, &Pick { computer: computer.into(), person: person.into(), ..r.pick() }, "al").unwrap();
-            assert!(r.go(false, &|| false).is_err());
+            let End::Done(j) = r.go(false, &|| false).unwrap() else { panic!() };
+            assert!(j.lost && r.home("Documents/a").is_none());
         }
         for bad in ["../x", "", ".hid", "a/b", "-rf"] {
             assert!(begin(&r.l, &Pick { computer: bad.into(), ..r.pick() }, "al").is_err(), "{bad}");
