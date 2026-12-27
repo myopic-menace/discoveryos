@@ -664,6 +664,22 @@ pub fn add_shortcut(home: &Path, mods: &[&str], key: &str, command: &str) -> Res
     Ok(())
 }
 
+/// Do the person's own COSMIC shortcuts already use these keys for something?
+pub fn shortcut_taken(home: &Path, mods: &[&str], key: &str) -> bool {
+    let p = home.join(".config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom");
+    let all = util::read_opt(&p).unwrap_or_default();
+    all.split("modifiers:").skip(1).any(|e| {
+        let e = e.split("):").next().unwrap_or("");
+        let Some((m, rest)) = e.split_once(']') else { return false };
+        let mut have: Vec<&str> = m.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        let mut want = mods.to_vec();
+        have.sort_unstable();
+        want.sort_unstable();
+        let k = rest.split_once("key:").and_then(|(_, k)| k.split('"').nth(1)).unwrap_or("");
+        have == want && k.eq_ignore_ascii_case(key)
+    })
+}
+
 /// Super + H runs `discovery dictate`, added to the person's own COSMIC
 /// shortcuts (theirs win over COSMIC's built-in ones, which use Super + H to
 /// move focus left; Super + Left still does that).
@@ -2054,6 +2070,18 @@ printf '%s\n' "${{DLAGENTS[@]}}"; echo "left over: ${{_i-none}}""#
         assert!(plain_error("'pacman -S x' failed (exit 1): error: target not found: x").contains("after the next DiscoveryOS update"));
         assert!(plain_error("'pacman -S x' failed (exit 1): error: failed to commit transaction (conflicting files)").contains("Try again"));
         assert_eq!(plain_error("could not add the Flathub app source"), "could not add the Flathub app source");
+    }
+
+    #[test]
+    fn a_shortcut_the_person_uses_is_seen() {
+        let home = std::env::temp_dir().join(format!("discovery-shortcut-taken-{}", std::process::id()));
+        assert!(!shortcut_taken(&home, &["Super", "Shift"], "e"));
+        add_shortcut(&home, &["Super"], "e", "files").unwrap();
+        add_shortcut(&home, &["Super", "Shift"], "a", "local-ai").unwrap();
+        assert!(!shortcut_taken(&home, &["Super", "Shift"], "e"));
+        add_shortcut(&home, &["Shift", "Super"], "E", "mine").unwrap();
+        assert!(shortcut_taken(&home, &["Super", "Shift"], "e"));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

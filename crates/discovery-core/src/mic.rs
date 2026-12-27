@@ -65,6 +65,12 @@ impl Problem {
         }
     }
 
+    /// `say` for places without the list of microphones below it.
+    pub fn what(&self) -> String {
+        let said = self.say();
+        said.split_inclusive(". ").filter(|s| !s.contains("below")).collect::<String>().trim_end().to_string()
+    }
+
     /// Whether `fix` can put it right without asking anything.
     pub fn fixable(&self) -> bool {
         !matches!(self, Problem::NoMic | Problem::Unplugged)
@@ -452,6 +458,11 @@ mod tests {
         let st = |d: &str| State { default: d.into(), mics: mics.clone() };
         assert_eq!(st("alsa_input.usb-Blue_Yeti-00.analog-stereo").problem(), Some(Problem::Muted));
         assert_eq!(st("alsa_output.pci-0000_0c_00.4.analog-stereo.monitor").problem(), Some(Problem::DefaultIsMonitor));
+        // In Local AI there is no list below to pick from.
+        assert_eq!(Problem::Muted.what(), "The microphone is muted.");
+        for p in [Problem::NoMic, Problem::DefaultIsLocalAi, Problem::DefaultIsMonitor, Problem::Quiet(5), Problem::Unplugged] {
+            assert!(!p.what().is_empty() && !p.what().contains("below"), "{p:?}");
+        }
         assert_eq!(st("discovery_ai_mic").problem(), Some(Problem::DefaultIsLocalAi));
         assert_eq!(st("alsa_input.pci-0000_0c_00.6.analog-stereo").problem(), Some(Problem::Unplugged));
         assert_eq!(State::default().problem(), Some(Problem::NoMic));

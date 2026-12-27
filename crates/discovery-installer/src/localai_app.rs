@@ -15,6 +15,8 @@ use discovery_core::localai_today as td;
 use discovery_core::localai_actions as act;
 use discovery_core::localai_skills as sk;
 use discovery_core::localai_computer as pc;
+use discovery_core::localai_sound as sound;
+use discovery_core::localai_words as words;
 use discovery_core::localai_voice::{self as voice, Heard};
 use iced::widget::{button, column, container, image, markdown, mouse_area, opaque, pick_list, row, scrollable, slider, stack, text, text_editor, text_input, toggler, Canvas, Column, Row, Space};
 use iced::{border, keyboard, window, Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Size, Subscription, Task, Theme};
@@ -375,6 +377,17 @@ pub enum Msg {
     TimersChanged,
     // Voice
     Mic,
+    /// The ready-made ask under a file.
+    SendThis(&'static str),
+    Record,
+    RecordTick,
+    RecordTrouble(Option<String>),
+    RecordDrop,
+    RecordKeep,
+    RecordFinish,
+    Recorded(Box<Chat>, Result<ai::Attachment, String>),
+    RecordingFound(Option<Box<Chat>>),
+    TodosToToday(usize),
     VoiceMode,
     Heard(Heard),
     HeardText(Result<String, String>),
@@ -428,6 +441,8 @@ pub enum Msg {
     AddonRemove(&'static str),
     // Brief, place, timers, jobs, taste
     PrefBrief(bool),
+    /// The window for words highlighted in any app, opened from Settings.
+    TryWords,
     // The helper that checks in (5.128).
     TodayCheck,
     TodayChecked(td::Found),
@@ -608,6 +623,16 @@ pub struct App {
     copying: Option<u64>,
     copy_queue: Vec<PathBuf>,
     copying_project: bool,
+    /// Recording a meeting or a call (5.150): going on, about to be thrown
+    /// away, being put together, and ready but waiting for an answer to end.
+    recording: Option<sound::Recorder>,
+    recording_sure: bool,
+    recording_kept: bool,
+    recorded: Option<(Box<Chat>, ai::Attachment)>,
+    /// Why the microphone can't be heard while recording.
+    recording_trouble: Option<String>,
+    /// Notes whose to-dos went on the Today list: (chat, message).
+    todos_added: HashSet<(String, usize)>,
     busy: Option<Arc<AtomicBool>>,
     cut_short: bool,
     /// Ticks spent waiting for Local AI's models to show up after opening.
@@ -755,6 +780,12 @@ impl App {
             copying: None,
             copy_queue: vec![],
             copying_project: false,
+            recording: None,
+            recording_sure: false,
+            recording_kept: false,
+            recorded: None,
+            recording_trouble: None,
+            todos_added: HashSet::new(),
             busy: None,
             cut_short: false,
             model_looks: 0,
@@ -857,6 +888,18 @@ impl App {
                 }
             }
         }
+        // Super + Shift + E helps with words highlighted in any app: added
+        // once too, unless the person already uses those keys.
+        if !a.prefs.words_shortcut_added && !cfg!(test) && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
+            let mods = ["Super", "Shift"];
+            let taken = discovery_core::setup::shortcut_taken(&a.home, &mods, "e");
+            if taken || discovery_core::setup::add_shortcut(&a.home, &mods, "e", words::COMMAND).is_ok() {
+                a.prefs.words_shortcut_added = true;
+                if ai::save_prefs(&a.home, &a.prefs).is_ok() && !taken {
+                    a.notice = Some(format!("New: highlight words in any app and press {} to fix, shorten or explain them.", words::SHORTCUT));
+                }
+            }
+        }
         // Echo cancelling left by a window that was stopped from outside goes.
         if !cfg!(test) && voice::ready(&a.home) {
             std::thread::spawn(voice::tidy_echo_cancel);
@@ -871,6 +914,11 @@ impl App {
         }
         // DISCOVERY_DEMO_* open a chat or a sheet straight away, to look at it.
         let mut t = a.load_models();
+        if !cfg!(test) && sound::cut_short(&a.home).is_some() {
+            let (home, model) = (a.home.clone(), a.new_chat_model());
+            let found = async move { std::thread::spawn(move || recording_left(&home, &model)).join().ok().flatten() };
+            t = Task::batch([t, Task::perform(found, |c| Msg::RecordingFound(c.map(Box::new)))]);
+        }
         // A voice got with an older build whose engine changed: fetch the new engine (small) by itself.
         if addons::needs_update(&a.home, "voice") && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
             t = Task::batch([t, Task::done(Msg::AddonGet("voice"))]);
@@ -1013,6 +1061,7 @@ impl App {
             self.drafts.insert(self.chat.id.clone(), draft);
         }
         for a in self.pending.drain(..) {
+            sound::forget(Path::new(&a.path));
             let _ = std::fs::remove_file(a.path);
         }
         if self.chat.temporary {
@@ -1112,6 +1161,20 @@ impl App {
             });
         }
         available
+    }
+
+    /// A finished recording gets a chat of its own, and its notes.
+    fn sum_up_recording(&mut self, chat: Chat, a: ai::Attachment) -> Task<Msg> {
+        self.start_chat("");
+        self.chat = chat;
+        if !self.can_ask() {
+            // No model to ask: it stays in the question box.
+            self.pending.push(a);
+            self.draft = text_editor::Content::with_text(sound::SUM_UP);
+            return Task::none();
+        }
+        self.chat.msgs.push(Turn { attachments: vec![a], ..Turn::ask(sound::SUM_UP) });
+        self.ask(false)
     }
 
     /// Send the chat to the model; the answer streams into a new message.
@@ -1303,7 +1366,7 @@ impl App {
     }
 
     fn mind_awake(&mut self) {
-        let now = (self.busy.is_some(), self.pulling.is_some() || self.addon.is_some());
+        let now = (self.busy.is_some() || self.recording.is_some(), self.pulling.is_some() || self.addon.is_some());
         if now == self.awake_for {
             return;
         }
@@ -1313,7 +1376,7 @@ impl App {
         if !want {
             self.awake = None;
         } else if self.awake.is_none() {
-            self.awake = Some(discovery_core::util::KeepAwake::new("Local AI", "Working on an answer or a download"));
+            self.awake = Some(discovery_core::util::KeepAwake::new("Local AI", "Working on an answer, a recording or a download"));
         }
     }
 
@@ -1321,7 +1384,7 @@ impl App {
     /// private chat's answer (it is kept nowhere), nor work on the screen
     /// itself (closing the window is how that is stopped).
     fn at_work(&self) -> bool {
-        (self.busy.is_some() && !self.stepped_aside && !self.chat.temporary) || self.pulling.is_some() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some()
+        (self.busy.is_some() && !self.stepped_aside && !self.chat.temporary) || self.pulling.is_some() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || self.recorded.is_some()
     }
 
     /// Close the window and carry on without it.
@@ -1356,6 +1419,8 @@ impl App {
     /// voice mode gives the microphone and speakers back, and a private
     /// chat's files go.
     fn wind_down(&mut self) {
+        // What was heard so far stays on the drive, and is offered at the next opening.
+        self.recording = None;
         if let Some(r) = self.ready.take() {
             r.2.store(true, Ordering::Relaxed);
         }
@@ -1762,6 +1827,12 @@ impl App {
                     s.store(true, Ordering::Relaxed);
                 }
             }
+            Msg::CloseRequested if self.recording.is_some() => {
+                // Nothing records behind a closed window: it ends here, and
+                // the notes are written as if Finish had been pressed.
+                let kept = self.update(Msg::RecordFinish);
+                return Task::batch([kept, self.go_away()]);
+            }
             Msg::CloseRequested => {
                 if self.at_work() {
                     return self.go_away();
@@ -1887,6 +1958,9 @@ impl App {
                             self.tell(if picture { "Your picture is ready" } else { "Your answer is ready" }, &self.chat.title);
                         }
                         let back = self.step_aside(false);
+                        if let Some((chat, a)) = self.recorded.take() {
+                            return Task::batch([back, self.sum_up_recording(*chat, a)]);
+                        }
                         // Something said while it was stopping goes next.
                         if let Some(q) = self.queued.take() {
                             return Task::batch([back, self.update(Msg::HeardText(Ok(q)))]);
@@ -2006,6 +2080,7 @@ impl App {
             Msg::Unattach(i) => {
                 if i < self.pending.len() {
                     let a = self.pending.remove(i);
+                    sound::forget(Path::new(&a.path));
                     let _ = std::fs::remove_file(a.path);
                 }
             }
@@ -2398,11 +2473,116 @@ impl App {
                 self.sheet = Sheet::Settings;
                 return self.update(Msg::SettingsTab(t));
             }
+            Msg::SendThis(ask) => {
+                self.draft = text_editor::Content::with_text(ask);
+                return self.update(Msg::Send);
+            }
+            Msg::Record => {
+                if self.recording.is_some() || self.recording_kept || self.recorded.is_some() {
+                    return Task::none();
+                }
+                if !voice::ready(&self.home) {
+                    let t = self.update(Msg::Mic);
+                    self.notice = Some("To write down what is said, get the voice first (about 0.8 GB, all on this computer).".into());
+                    return t;
+                }
+                self.end_voice();
+                self.recording_sure = false;
+                self.recording_trouble = None;
+                match sound::Recorder::start(&self.home) {
+                    Ok(r) => self.recording = Some(r),
+                    Err(e) => self.notice = Some(e),
+                }
+            }
+            Msg::RecordTick => {
+                let Some(r) = &self.recording else { return Task::none() };
+                if r.must_end() {
+                    self.notice = Some("The recording ended here: it was four hours long, or the drive is full.".into());
+                    return self.update(Msg::RecordFinish);
+                }
+                // Said while there is still time to put it right.
+                if r.heard().0 {
+                    self.recording_trouble = None;
+                } else if r.secs() >= 6 && self.recording_trouble.is_none() {
+                    self.recording_trouble = Some("Nothing is coming from your microphone yet.".into());
+                    return Task::perform(
+                        async { std::thread::spawn(|| discovery_core::mic::state().and_then(|st| st.problem()).map(|p| p.what())).join().ok().flatten() },
+                        Msg::RecordTrouble,
+                    );
+                }
+            }
+            Msg::RecordTrouble(t) => {
+                if let Some(t) = t.filter(|_| self.recording_trouble.is_some()) {
+                    self.recording_trouble = Some(t);
+                }
+            }
+            Msg::RecordDrop => {
+                // Asked once more: an hour of talking can't be had again.
+                if self.recording_sure {
+                    self.recording_sure = false;
+                    if let Some(r) = self.recording.take() {
+                        r.discard();
+                    }
+                } else {
+                    self.recording_sure = true;
+                }
+            }
+            Msg::RecordKeep => self.recording_sure = false,
+            Msg::RecordFinish => {
+                let Some(r) = self.recording.take() else { return Task::none() };
+                self.recording_sure = false;
+                self.recording_kept = true;
+                let mut chat = Chat::new("", &self.new_chat_model(), self.prefs.default_effort);
+                let (home, id) = (self.home.clone(), chat.id.clone());
+                chat.title = r.name();
+                let chat = Box::new(chat);
+                return Task::perform(async move { std::thread::spawn(move || r.finish(&home, &id)).join().unwrap_or_else(|_| Err("The recording couldn't be kept.".into())) }, move |a| Msg::Recorded(chat.clone(), a));
+            }
+            Msg::Recorded(chat, kept) => {
+                self.recording_kept = false;
+                match kept {
+                    Err(e) => self.notice = Some(e),
+                    Ok(a) if self.busy.is_some() => self.recorded = Some((chat, a)),
+                    Ok(a) => return self.sum_up_recording(*chat, a),
+                }
+            }
+            Msg::RecordingFound(None) => {}
+            Msg::RecordingFound(Some(chat)) => {
+                // The computer went off in the middle of it. It is a chat of its own now.
+                let name = chat.title.clone();
+                if self.busy.is_none() && self.chat.msgs.is_empty() && self.pending.is_empty() && self.draft.text().trim().is_empty() {
+                    let open = self.update(Msg::OpenChat(chat.id.clone()));
+                    self.notice = Some(format!("{name} was cut short, but what was heard until then is here. Press Try again to have it written down."));
+                    return open;
+                }
+                self.notice = Some(format!("{name} was cut short, but what was heard until then is in your chats. Open it and press Try again to have it written down."));
+            }
+            Msg::TodosToToday(i) => {
+                let Some(m) = self.chat.msgs.get(i) else { return Task::none() };
+                let mut added = 0;
+                for t in sound::to_dos(&m.text) {
+                    if self.today.items.iter().any(|x| x.done == 0 && x.title == t) {
+                        continue;
+                    }
+                    if let Err(e) = td::add_todo(&self.home, &t) {
+                        self.notice = Some(format!("Couldn't add that: {e}"));
+                        return Task::none();
+                    }
+                    added += 1;
+                }
+                self.today = td::load(&self.home);
+                self.todos_added.insert((self.chat.id.clone(), i));
+                self.notice = Some(match added {
+                    0 => "They were already on your Today list.".into(),
+                    1 => "It's on your Today list.".into(),
+                    n => format!("All {n} are on your Today list."),
+                });
+            }
             Msg::Mic => {
                 if !voice::ready(&self.home) {
                     self.tab = Tab::Voice;
                     self.sheet = Sheet::Settings;
-                    self.notice = Some("To talk to Local AI, get the voice first (about 0.6 GB, all on this computer).".into());
+                    self.notice = Some("To talk to Local AI, get the voice first (about 0.8 GB, all on this computer).".into());
                     return Task::none();
                 }
                 if self.voice.as_ref().map(|v| !v.live).unwrap_or(false) {
@@ -2412,6 +2592,7 @@ impl App {
                 self.end_voice();
                 return self.listen(false);
             }
+            Msg::VoiceMode if self.recording.is_some() => self.notice = Some("Finish the recording first, or its answers would be recorded too.".into()),
             Msg::VoiceMode => {
                 if self.voice.as_ref().map(|v| v.live).unwrap_or(false) {
                     self.end_voice();
@@ -3036,6 +3217,14 @@ impl App {
                     return self.update(Msg::TodayCheck);
                 }
             }
+            Msg::TryWords => {
+                let me = std::env::current_exe().unwrap_or_else(|_| "local-ai".into());
+                match std::process::Command::new(me).args(["--local-ai", "--words"]).spawn() {
+                    // Waited for, so it doesn't linger after it closes.
+                    Ok(mut c) => drop(std::thread::spawn(move || c.wait())),
+                    Err(_) => self.notice = Some("The window couldn't be opened.".into()),
+                }
+            }
             Msg::PrefBrief(on) => {
                 let mut next = self.prefs.clone();
                 next.morning_brief = on;
@@ -3608,7 +3797,28 @@ impl App {
         } else {
             Subscription::none()
         };
-        Subscription::batch([win, keys, raise, tick])
+        // The time and the sound of a recording, a few times a second.
+        let recording = if self.recording.is_some() {
+            Subscription::run_with_id(
+                "recording",
+                iced::stream::channel(1, move |mut out| async move {
+                    use iced::futures::{SinkExt, StreamExt};
+                    let (mut tx, mut rx) = iced::futures::channel::mpsc::channel::<()>(1);
+                    std::thread::spawn(move || loop {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        if tx.try_send(()).is_err_and(|e| e.is_disconnected()) {
+                            break;
+                        }
+                    });
+                    while rx.next().await.is_some() {
+                        let _ = out.send(Msg::RecordTick).await;
+                    }
+                }),
+            )
+        } else {
+            Subscription::none()
+        };
+        Subscription::batch([win, keys, raise, tick, recording])
     }
 
     // ------------------------------------------------------------ the window
@@ -3968,6 +4178,9 @@ impl App {
         if let Some(t) = self.timers_row() {
             c = c.push(container(t).width(Length::Fill).center_x(Length::Fill));
         }
+        if let Some(b) = self.recording_bar() {
+            c = c.push(b);
+        }
         c = c.push(self.composer());
         c.into()
     }
@@ -4067,6 +4280,11 @@ impl App {
         }
         let mut b = Column::new().spacing(8);
         for a in &m.attachments {
+            if sound::is_sound(Path::new(&a.path)) {
+                // To listen back to it.
+                b = b.push(button(row![ic(Icon::Speaker, 16.0, soft()), text(a.name.clone()).size(13.5).color(TEXT2)].spacing(8).align_y(Alignment::Center)).padding(0).style(bare).on_press(Msg::OpenFile(a.path.clone())));
+                continue;
+            }
             b = b.push(row![ic(if a.image { Icon::Palette } else { Icon::File }, 16.0, soft()), text(a.name.clone()).size(13.5).color(TEXT2)].spacing(8).align_y(Alignment::Center));
         }
         if !m.text.is_empty() {
@@ -4121,6 +4339,16 @@ impl App {
         }
         if m.stopped {
             c = c.push(text("Stopped.").size(13).color(MUTED));
+        }
+        // Notes on a recording: what was promised can go on the Today list.
+        let recording = !busy_here && i > 0 && self.chat.msgs[i - 1].attachments.iter().any(|a| sound::is_sound(Path::new(&a.path)));
+        let todos = if recording { sound::to_dos(&m.text).len() } else { 0 };
+        if todos > 0 {
+            c = c.push(if self.todos_added.contains(&(self.chat.id.clone(), i)) {
+                Element::from(row![ic(Icon::Check, 14.0, GREEN), text("On your Today list").size(13).color(GREEN)].spacing(6).align_y(Alignment::Center))
+            } else {
+                small_btn(&if todos == 1 { "Add the to-do to Today".to_string() } else { format!("Add {todos} to-dos to Today") }, Msg::TodosToToday(i)).into()
+            });
         }
         if !busy_here {
             let mut acts = Row::new().spacing(2);
@@ -4291,6 +4519,7 @@ impl App {
             "svg" => "Drawing",
             "json" => "Data",
             "png" | "jpg" | "jpeg" | "webp" => "Picture",
+            "mp3" | "ogg" | "m4a" | "wav" | "flac" => "Sound",
             "py" | "rs" | "js" | "sh" | "css" => "Code",
             _ => "File",
         };
@@ -4401,6 +4630,39 @@ impl App {
         Some(container(c).padding([14, 20]).max_width(560).style(|_: &Theme| container::Style { background: Some(CARD.into()), border: Border { color: alpha(AMBER, 0.35), width: 1.0, radius: style::R_S.into() }, ..Default::default() }).into())
     }
 
+    /// What is being recorded, for how long, and that it is heard.
+    fn recording_bar(&self) -> Option<Element<'_, Msg>> {
+        let body: Element<Msg> = if let Some(r) = &self.recording {
+            let dot = container(Space::new(10, 10)).style(tile(RED, 5.0));
+            let loud = (r.level() * 2.0).clamp(0.04, 1.0);
+            let bar = container(container(Space::new(56.0 * loud, 6)).style(tile(soft(), 3.0))).width(56).style(tile(FAINT, 3.0));
+            let head = row![dot, text(format!("Recording {}", sound::clock(r.secs()))).font(BOLD).size(15), bar].spacing(10).align_y(Alignment::Center);
+            let (words, color) = match (&self.recording_trouble, sound::leaves(self.model_for(&self.chat).as_ref())) {
+                (Some(t), _) => (t.clone(), AMBER),
+                (None, Some(w)) => (w, MUTED),
+                (None, None) => ("Your microphone and what this computer plays. It all stays on this computer.".to_string(), MUTED),
+            };
+            let acts = if self.recording_sure {
+                row![text("Throw it away?").size(13.5).color(TEXT2), small_btn("Keep recording", Msg::RecordKeep), small_btn("Throw away", Msg::RecordDrop)]
+            } else {
+                row![tiny_btn("Discard", Some(Msg::RecordDrop)), button(text("Finish").font(BOLD).size(14)).padding([8, 18]).style(style::primary).on_press(Msg::RecordFinish)]
+            };
+            let said = column![head, text(words).size(13).color(color)].spacing(3);
+            let acts = acts.spacing(8).align_y(Alignment::Center);
+            if self.width < 640.0 {
+                column![said, acts].spacing(8).into()
+            } else {
+                row![said.width(Length::Fill), acts].spacing(14).align_y(Alignment::Center).into()
+            }
+        } else if self.recording_kept || self.recorded.is_some() {
+            text(if self.recording_kept { "Putting the recording together\u{2026}" } else { "The recording is kept. Its notes come after this answer." }).size(14).color(TEXT2).into()
+        } else {
+            return None;
+        };
+        let card = container(body).padding([10, 16]).width(Length::Fill).max_width(820).style(|_: &Theme| container::Style { background: Some(style::card_glass()), border: border::rounded(style::R_S), shadow: style::SHADOW_CARD, ..Default::default() });
+        Some(container(card).width(Length::Fill).center_x(Length::Fill).padding(Padding { top: 4.0, bottom: 4.0, left: 14.0, right: 14.0 }).into())
+    }
+
     fn composer(&self) -> Element<'_, Msg> {
         if self.voice.as_ref().map(|v| v.live).unwrap_or(false) {
             return self.voice_panel();
@@ -4414,9 +4676,21 @@ impl App {
                 r = r.push(button(row![ic(if a.image { Icon::Palette } else { Icon::File }, 14.0, soft()), text(a.name.clone()).size(13), ic(Icon::Close, 12.0, MUTED)].spacing(6).align_y(Alignment::Center)).padding([5, 10]).style(chip_style).on_press(Msg::Unattach(i)));
             }
             c = c.push(r.wrap());
+            // What can be done with it, until something is typed.
+            if self.draft.text().trim().is_empty() && self.busy.is_none() && !copying && self.pending.iter().any(|a| !a.image) {
+                let heard = self.pending.iter().any(|a| sound::is_sound(Path::new(&a.path)));
+                let (words, ask) = if heard { ("Write notes", sound::SUM_UP) } else { ("Sum it up", "Sum this up") };
+                c = c.push(button(text(words).size(13)).padding([5, 10]).style(chip_style).on_press(Msg::SendThis(ask)));
+            }
         }
         let editor = text_editor(&self.draft)
-            .placeholder(if self.chat.msgs.is_empty() { "Ask anything" } else { "Reply" })
+            .placeholder(if self.pending.iter().any(|a| sound::is_sound(Path::new(&a.path))) {
+                "Ask about it, or send it as it is for notes"
+            } else if self.chat.msgs.is_empty() {
+                "Ask anything"
+            } else {
+                "Reply"
+            })
             .on_action(Msg::Draft)
             .size(16)
             .padding(6)
@@ -4431,6 +4705,12 @@ impl App {
             let on = self.chat.research;
             r = r.push(button(row![ic(Icon::Globe, 15.0, if on { VOID } else { TEXT2 }), text("Research").font(style::pick_font(on)).size(13.5)].spacing(6).align_y(Alignment::Center)).padding([6, 11]).style(style::pick(on)).on_press(Msg::Research));
         }
+        let on = self.recording.is_some();
+        r = r.push(if self.width < 640.0 {
+            icon_btn(Icon::Record, Msg::Record, on)
+        } else {
+            button(row![ic(Icon::Record, 15.0, if on { VOID } else { TEXT2 }), text("Record").font(style::pick_font(on)).size(13.5)].spacing(6).align_y(Alignment::Center)).padding([6, 11]).style(style::pick(on)).on_press(Msg::Record).into()
+        });
         r = r.push(Space::with_width(Length::Fill));
         let listening = self.voice.as_ref().map(|v| !v.live).unwrap_or(false);
         if listening {
@@ -4825,11 +5105,12 @@ impl App {
                     c = c.push(card(rows));
                 }
                 c = c.push(card(vec![srow("Morning brief", "The day, the weather and what finished overnight, the first time you open Local AI each day. Your town is set in Tools \u{203a} Weather.", Some(toggler(self.prefs.morning_brief).on_toggle(Msg::PrefBrief).style(style::switch).into()))]));
+                c = c.push(card(vec![srow("Help with words in any app", &format!("Highlight words anywhere, then press {}. It fixes, shortens, explains or translates them, and puts the new words in their place.", words::SHORTCUT), Some(small_btn("Try it", Msg::TryWords).into()))]));
                 let size = |z: f32, l: &'static str| -> Element<'_, Msg> { button(text(l).font(style::pick_font((self.prefs.text_scale - z).abs() < 0.05)).size(13.5)).padding([6, 10]).style(style::pick((self.prefs.text_scale - z).abs() < 0.05)).on_press(Msg::TextSize(z)).into() };
                 c = c.push(card(vec![srow("Text size", "Ctrl + and Ctrl \u{2212} change it too", Some(row![size(0.9, "Smaller"), size(1.0, "Normal"), size(1.2, "Bigger"), size(1.4, "Biggest")].spacing(4).wrap().into()))]));
                 c = c.push(card(vec![column![
                     text("Keyboard shortcuts").size(15),
-                    text("Super + Shift + A opens Local AI from anywhere \u{00b7} Enter sends, Shift + Enter starts a new line \u{00b7} Ctrl + N new chat \u{00b7} Ctrl + Shift + N private chat \u{00b7} Ctrl + K search \u{00b7} Ctrl + V pastes a picture too \u{00b7} Ctrl + B side bar \u{00b7} Ctrl + , settings \u{00b7} Esc goes back").size(13).color(MUTED),
+                    text("Super + Shift + A opens Local AI from anywhere \u{00b7} Super + Shift + E helps with highlighted words \u{00b7} Enter sends, Shift + Enter starts a new line \u{00b7} Ctrl + N new chat \u{00b7} Ctrl + Shift + N private chat \u{00b7} Ctrl + K search \u{00b7} Ctrl + V pastes a picture too \u{00b7} Ctrl + B side bar \u{00b7} Ctrl + , settings \u{00b7} Esc goes back").size(13).color(MUTED),
                 ]
                 .spacing(4)
                 .padding([12, 0])
@@ -5893,6 +6174,18 @@ fn speaker_msg(n: Option<String>) -> Msg {
     }
 }
 
+/// A recording that was cut short (the computer went off), kept as a chat
+/// whose notes are still to be written.
+fn recording_left(home: &Path, model: &str) -> Option<Chat> {
+    let mut chat = Chat::new("", model, 1);
+    chat.title = sound::name_for(sound::cut_short(home)?);
+    let a = sound::save_cut_short(home, &chat.id).ok()?;
+    chat.msgs.push(Turn { attachments: vec![a], ..Turn::ask(sound::SUM_UP) });
+    chat.msgs.push(Turn { user: false, stopped: true, ..Default::default() });
+    ai::save_chat(home, &chat).ok()?;
+    Some(chat)
+}
+
 /// Finds which one-line box has the keyboard, so a Shift + Insert paste lands there.
 struct FocusedField(Option<iced::advanced::widget::Id>);
 
@@ -6103,7 +6396,7 @@ pub fn run(args: &[String]) -> iced::Result {
 mod tests {
     use super::*;
 
-    fn app(name: &str) -> App {
+    pub(super) fn app(name: &str) -> App {
         let (mut a, _) = App::new();
         a.home = std::env::temp_dir().join(format!("discovery-localai-ui-{name}-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&a.home);
@@ -6261,6 +6554,37 @@ mod tests {
         let _ = b.step(Msg::Pulled(PullEvent::Done(Some("The drive is full.".into()))));
         assert!(b.notice.is_none() && !b.at_work());
         let _ = std::fs::remove_dir_all(&b.home);
+    }
+
+    #[test]
+    fn a_recording_waits_its_turn_and_its_to_dos_go_on_the_list() {
+        let mut a = app("recorded");
+        let sound = ai::Attachment { name: "Recording.mp3".into(), path: "/x/Recording.mp3".into(), image: false };
+        let chat = Box::new(Chat { title: "Recording".into(), ..Chat::new("", "", 1) });
+        // An answer is being written: the notes come after it.
+        a.chat.msgs = vec![Turn::ask("Hello"), Turn { user: false, ..Default::default() }];
+        a.busy = Some(Arc::new(AtomicBool::new(false)));
+        a.recording_kept = true;
+        let _ = a.step(Msg::Recorded(chat.clone(), Ok(sound.clone())));
+        assert!(a.recorded.is_some() && a.at_work() && a.chat.id != chat.id);
+        let _ = a.step(Msg::Engine(Event::Done(None)));
+        // No model here to write them: it waits in the question box of its own chat.
+        assert!(a.recorded.is_none() && a.chat.id == chat.id && a.chat.title == "Recording");
+        assert!(a.pending == vec![sound.clone()] && a.draft.text().trim() == sound::SUM_UP && a.notice.is_some());
+        // One that couldn't be kept says why.
+        a.recording_kept = true;
+        let _ = a.step(Msg::Recorded(chat, Err("The drive is full.".into())));
+        assert!(!a.recording_kept && a.notice.as_deref() == Some("The drive is full."));
+
+        a.pending.clear();
+        a.chat.msgs = vec![Turn { attachments: vec![sound], ..Turn::ask(sound::SUM_UP) }, Turn { text: "## To do\n- Sam: call the bank\n- You: buy tape".into(), ..Default::default() }];
+        td::add_todo(&a.home, "You: buy tape").unwrap();
+        a.today = td::load(&a.home);
+        let _ = a.step(Msg::TodosToToday(1));
+        let _ = a.step(Msg::TodosToToday(9));
+        assert_eq!(td::load(&a.home).open().filter(|i| i.title == "You: buy tape").count(), 1);
+        assert!(td::load(&a.home).open().any(|i| i.title == "Sam: call the bank") && a.todos_added.len() == 1);
+        let _ = std::fs::remove_dir_all(&a.home);
     }
 
     #[test]
@@ -6885,5 +7209,140 @@ mod tests {
             s.store(true, Ordering::Relaxed);
         }
         let _ = std::fs::remove_dir_all(&a.home);
+    }
+}
+
+/// Every part of Local AI, on a computer in use (see looks.rs).
+#[cfg(test)]
+mod looks {
+    use super::*;
+    use crate::looks;
+
+    const ANSWER: &str = "## What to do\n\nIt depends on the *weather*, and on **how much time** you have. See [the guide](https://example.org) and `discovery doctor`.\n\n1. Turn it off\n2. Take the back off, slowly:\n   - four screws\n     - one is under the sticker\n   - a cable\n3. Run this:\n   ```bash\n   sudo journalctl -b -1 -p warning --no-pager | grep -v 'some very long pattern to look for' | tail -n 200\n   ```\n10. Done\n\n| Item | Price | Where |\n|---|---:|---|\n| Battery | $41.00 | https://example.org/a/very/long/address/that/does/not/break/anywhere/at-all |\n| Screws | $2 | Shop |\n\nhttps://example.org/a/very/long/address/that/does/not/break/anywhere/at-all/and/goes/on/and/on";
+
+    fn used(name: &str) -> App {
+        let mut a = super::tests::app(name);
+        a.loaded = true;
+        a.models = vec![
+            Model { id: "qwen4:35b-a3b".into(), name: "Qwen4".into(), size: "35B".into(), think: true, tools: true, bytes: 22 << 30, ..Default::default() },
+            Model { id: "hf.co/someone/A-Model-With-A-Very-Long-Name-Instruct:Q4".into(), name: "A Model With A Very Long Name Instruct".into(), size: "7.6B".into(), bytes: 4 << 30, ..Default::default() },
+        ];
+        a.chat.model = "qwen4:35b-a3b".into();
+        for (n, title) in ["Fix the sound after waking", "A very long title that says everything there is to say about the holiday in the mountains", "Recipe"].iter().cycle().take(40).enumerate() {
+            a.chats.push(ChatInfo { id: format!("c{n}"), title: title.to_string(), pinned: n < 2, project: String::new(), updated: 0 });
+        }
+        for (n, p) in ["Garden", "The house renovation, second floor and the roof", "Work"].iter().enumerate() {
+            a.projects.push(Project { id: format!("p{n}"), name: p.to_string(), color: n as u8, ..Default::default() });
+        }
+        a
+    }
+
+    fn talked(name: &str) -> App {
+        let mut a = used(name);
+        a.chat.id = "c0".into();
+        for _ in 0..2 {
+            a.chat.msgs.push(Turn { user: true, text: "My laptop won't wake up.\nWhat now?".into(), ..Default::default() });
+            a.chat.msgs.push(Turn { text: ANSWER.into(), thinking: "The person wants steps.".into(), by: "A Model With A Very Long Name Instruct 7.6B".into(), files: vec!["Budget for the holiday in the mountains, second version.xlsx".into()], ..Default::default() });
+        }
+        a.reparse();
+        a
+    }
+
+    /// A recording that hears nothing, so no test ever listens to the room.
+    fn recorder(home: &Path) -> sound::Recorder {
+        std::env::set_var("DISCOVERY_TEST_MICROPHONE_SOUND", "true");
+        std::env::set_var("DISCOVERY_TEST_COMPUTER_SOUND", "true");
+        sound::Recorder::start(home).unwrap()
+    }
+
+    fn look(name: &str, a: &mut App, out: &mut Vec<String>) {
+        for (x, y) in looks::sizes(6000.0) {
+            a.width = x;
+            a.window_height = y;
+            a.side_open = !a.narrow();
+            a.row_heights.get_mut().clear();
+            out.extend(looks::faults(&format!("Local AI {name}"), Size::new(x, y), a.view()));
+        }
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    /// What is new in 5.150, held against the same chat without it.
+    #[test]
+    fn recording_looks_right() {
+        let mut before = Vec::new();
+        look("", &mut talked("look-chat"), &mut before);
+        let known: HashSet<String> = before.into_iter().collect();
+        let mut out = Vec::new();
+        let mut a = talked("look-recording");
+        a.recording = Some(recorder(&a.home));
+        look("", &mut a, &mut out);
+        a.recording_trouble = Some(discovery_core::mic::Problem::Unplugged.what());
+        a.recording_sure = true;
+        look("", &mut a, &mut out);
+        a.recording = None;
+        a.recording_kept = true;
+        look("", &mut a, &mut out);
+        a.recording_kept = false;
+        a.recorded = Some((Box::new(Chat::new("", "", 1)), ai::Attachment { name: "Recording.mp3".into(), path: "/x/Recording.mp3".into(), image: false }));
+        look("", &mut a, &mut out);
+        a.recorded = None;
+        a.chat.msgs[2].attachments = vec![ai::Attachment { name: "Recording, Thursday 24 December, 2:05 PM.mp3".into(), path: "/x/r.mp3".into(), image: false }];
+        a.chat.msgs[3].text = "## In short\n\nThe hall is free.\n\n## To do\n\n- **Sam**: call the bank\n- **You**: pick up the boxes before five".into();
+        a.reparse();
+        look("", &mut a, &mut out);
+        a.pending = ["Lease agreement for the flat above the bakery.pdf", "Photo.jpg"].map(|n| ai::Attachment { name: n.into(), path: format!("/x/{n}"), image: n.ends_with("jpg") }).into();
+        look("", &mut a, &mut out);
+        a.pending = vec![ai::Attachment { name: "Call.mp3".into(), path: "/x/Call.mp3".into(), image: false }];
+        look("", &mut a, &mut out);
+        out.retain(|f| !known.contains(f));
+        looks::none(out);
+    }
+
+    /// Thousands of random presses in every part: nothing may crash,
+    /// and Esc always leads back to the chat (`looks::press`).
+    #[test]
+    #[ignore = "run by itself: tests/run-all.sh"]
+    fn pressing_everything_in_local_ai() {
+        let dir = looks::somewhere_safe("localai");
+        let mut out = Vec::new();
+        let starts: Vec<Option<Msg>> = [None, Some(Msg::RecordKeep), Some(Msg::Sheet(Sheet::Search)), Some(Msg::Sheet(Sheet::Today)), Some(Msg::Sheet(Sheet::Project("p1".into())))]
+            .into_iter()
+            .chain(TABS.iter().map(|t| Some(Msg::OpenSettingsAt(t.0))))
+            .collect();
+        for seed in 0..looks::rounds(2) {
+            for (n, start) in starts.iter().enumerate() {
+                let mut dice = looks::Dice(seed * 1000 + n as u64);
+                let mut a = talked("pressing");
+                let size = [Size::new(1366.0, 700.0), Size::new(910.0, 480.0), Size::new(400.0, 620.0)][dice.roll(3)];
+                let _ = a.update(Msg::Resized(size));
+                a.window_height = size.height;
+                if matches!(start, Some(Msg::RecordKeep)) {
+                    a.recording = Some(recorder(&a.home));
+                }
+                if let Some(m) = start {
+                    let _ = a.update(m.clone());
+                }
+                let mut last = std::collections::VecDeque::new();
+                for _ in 0..40 {
+                    for m in looks::press(size, a.view(), &mut dice) {
+                        last.push_back(format!("{m:?}").chars().take(80).collect::<String>());
+                        if last.len() > 6 {
+                            last.pop_front();
+                        }
+                        looks::doing(&format!("Local AI, start {n}, seed {seed}: {last:?}"));
+                        let _ = a.update(m);
+                    }
+                }
+                for _ in 0..6 {
+                    let _ = a.update(Msg::Escape);
+                }
+                if a.sheet != Sheet::None || a.popup != Popup::None || a.editing.is_some() || a.chat_menu.is_some() {
+                    out.push(format!("Esc does not lead back to the chat from {:?} {:?} after {last:?}", a.sheet, a.popup));
+                }
+                let _ = std::fs::remove_dir_all(&a.home);
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        looks::none(out);
     }
 }

@@ -769,6 +769,7 @@ dependencies = [
  "discovery-core",
  "iced",
  "iced_graphics",
+ "iced_runtime",
  "iced_tiny_skia",
  "libc",
  "png",

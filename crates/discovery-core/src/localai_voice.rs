@@ -81,7 +81,7 @@ fn log_line(home: &Path, line: &str) {
 
 /// Keep what a failed run of the engine said (the last lines), and give
 /// back its last line for the notice.
-fn note_failure(home: &Path, what: &str, status: &std::process::ExitStatus, stderr: &[u8]) -> String {
+pub(crate) fn note_failure(home: &Path, what: &str, status: &std::process::ExitStatus, stderr: &[u8]) -> String {
     let err = String::from_utf8_lossy(stderr);
     let tail: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
     let tail = &tail[tail.len().saturating_sub(30)..];
@@ -98,7 +98,7 @@ fn note_failure(home: &Path, what: &str, status: &std::process::ExitStatus, stde
     tail.last().map(|l| l.trim().chars().take(160).collect()).unwrap_or_else(|| status.to_string())
 }
 
-fn threads() -> String {
+pub(crate) fn threads() -> String {
     std::thread::available_parallelism().map(|n| n.get().clamp(2, 8)).unwrap_or(4).to_string()
 }
 
@@ -600,7 +600,7 @@ pub fn sentences(text: &str) -> (Vec<String>, String) {
 pub fn say_to_file(home: &Path, text: &str, voice: &str, speed: f32) -> std::result::Result<PathBuf, String> {
     let f = addons::voice_files(home);
     let k = &f.kokoro;
-    let out = work_dir().join(format!("say-{}.wav", crate::util::now_unix_ms()));
+    let out = work_dir().join(format!("{}.wav", crate::localai::new_id("say-")));
     let o = Command::new(&f.tts)
         .arg(format!("--kokoro-model={}", k.join("model.int8.onnx").display()))
         .arg(format!("--kokoro-voices={}", k.join("voices.bin").display()))
@@ -855,5 +855,26 @@ mod tests {
         });
         std::env::remove_var("DISCOVERY_TEST_MIC");
         assert!(matches!(got.as_slice(), [Heard::Started, Heard::Done(_)]), "{got:?}");
+    }
+
+    /// The real add-on from the internet (0.8 GB), saying something and
+    /// hearing it back: cargo test -p discovery-core the_real_voice -- --ignored
+    #[test]
+    #[ignore = "downloads 0.8 GB"]
+    fn the_real_voice_hears_what_it_says() {
+        let home = std::env::temp_dir().join("discovery-real-voice");
+        let mut last = 0;
+        addons::install(&home, &addons::voice(), &AtomicBool::new(false), &mut |n, of| {
+            if n * 10 / of != last {
+                last = n * 10 / of;
+                eprintln!("{} of {of}", n);
+            }
+        })
+        .unwrap();
+        assert!(addons::ready(&home, "voice"));
+        let wav = say_to_file(&home, "The dentist is open tomorrow at nine.", "", 1.0).unwrap();
+        let t = hear(&home, &wav).unwrap().to_lowercase();
+        assert!(t.contains("dentist") && t.contains("tomorrow"), "{t}");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

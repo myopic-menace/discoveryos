@@ -1,6 +1,16 @@
 {
-  "version": "5.149",
+  "version": "5.150",
   "history": [
+    {
+      "version": "5.150",
+      "date": "2026-12-27",
+      "changes": [
+        "Help with words in any app: highlight some words and press Super + Shift + E. Local AI fixes the mistakes, makes them shorter, friendlier, plainer or more formal, explains or translates them, or writes a reply, and puts the new words in their place. It all stays on this computer",
+        "Record a meeting or a call: Record under Local AI's question box takes your microphone and what the computer plays, then writes down who said what, with notes and to-dos that go on your Today list with one press. A recording that is cut short by a power cut is kept",
+        "Sound and video files can be added to a question in Local AI, for notes or to ask about them",
+        "Local AI's voice and the Z-Image picture model can be downloaded again. Their makers had replaced the files, so every new download was thrown away as damaged. All such files are now fetched by version, and checked each week"
+      ]
+    },
     {
       "version": "5.149",
       "date": "2026-12-24",
