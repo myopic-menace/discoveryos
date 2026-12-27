@@ -47,7 +47,7 @@ mount -t tmpfs tmpfs "$T/dev"; mkdir "$T/dev/u" "$T/dev/w"
 mount -t overlay overlay -o "lowerdir=/dev,upperdir=$T/dev/u,workdir=$T/dev/w" /dev
 mkdir -p /dev/disk/by-uuid
 LINUX="$(cat "$T/linux.dev")"; STICK="$(cat "$T/stick.dev")"
-LU="$(blkid -s UUID -o value "$LINUX")"; SU="$(blkid -s UUID -o value "$STICK")"
+LU="$(blkid -p -s UUID -o value "$LINUX")"; SU="$(blkid -p -s UUID -o value "$STICK")"
 plug() { ln -sf "$1" "/dev/disk/by-uuid/$2"; }
 pull() { rm -f "/dev/disk/by-uuid/$1"; }
 plug "$LINUX" "$LU"; plug "$STICK" "$SU"

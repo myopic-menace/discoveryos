@@ -407,6 +407,7 @@ fn steps(ctx: &mut Ctx) -> Result<()> {
     util::run_ok(&["sync"])?;
     if ctx.cfg.restore.is_some() {
         bring_files_back(ctx);
+        SHARE.store(100, std::sync::atomic::Ordering::Relaxed);
         discovery_core::backup::relock();
         let _ = fs::remove_file(BACKUP_KEY);
         let _ = fs::copy(LOG, ctx.t("var/log/discovery/install.log"));

@@ -595,7 +595,7 @@ mod tests {
                 drop(a.update(Msg::Bring(Do::Pick(0, 0))));
                 a.step = Step::Drive;
             }),
-            ("late", false, |a| a.step = Step::Region),
+            ("late", false, |a| a.step = Step::Account),
             ("installing", false, |a| {
                 drop(a.update(Msg::Bring(Do::Pick(0, 0))));
                 a.step = Step::Installing;
@@ -609,7 +609,7 @@ mod tests {
             }),
         ];
         for (name, locked, set) in views {
-            for (x, y) in looks::sizes(1600.0) {
+            for (x, y) in [(1366.0, 700.0), (683.0, 1100.0), (400.0, 1100.0)] {
                 let mut a = app(locked);
                 a.narrow = x < 680.0;
                 a.step = Step::Restore;

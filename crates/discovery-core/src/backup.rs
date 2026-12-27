@@ -456,7 +456,9 @@ pub fn drives(system: &Drives) -> Vec<Drive> {
             if !ask.contains(&path) {
                 continue;
             }
-            let Ok(b) = util::run(&["blkid", "-o", "export", &path]) else { continue };
+            // (With no list of its own from before: it would answer from that,
+            // about the drive that had this name a moment ago.)
+            let Ok(b) = util::run(&["blkid", "-c", "/dev/null", "-o", "export", &path]) else { continue };
             for line in b.out.lines() {
                 match line.split_once('=') {
                     Some(("TYPE", t)) => r["fstype"] = Value::String(t.to_string()),
