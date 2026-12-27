@@ -922,7 +922,7 @@ impl App {
         // Looked for now, before a new one can be started.
         let left = if cfg!(test) { Vec::new() } else { sound::cut_short(&a.home) };
         if !left.is_empty() {
-            let (home, model) = (a.home.clone(), a.new_chat_model());
+            let (home, model) = (a.home.clone(), a.recording_model());
             let found = async move { std::thread::spawn(move || left.into_iter().filter_map(|(dir, began)| recording_left(&home, &model, &dir, began)).last()).join().ok().flatten() };
             t = Task::batch([t, Task::perform(found, |c| Msg::RecordingFound(c.map(Box::new)))]);
         }
@@ -1020,6 +1020,15 @@ impl App {
             return "auto".into();
         }
         ai::default_model(&self.models, &self.prefs, self.room).map(|m| m.id).unwrap_or_default()
+    }
+
+    /// What a recording's notes are written with. What was said in a room goes
+    /// to an online model only when the person made it theirs for new chats
+    /// (the recording says so), never because the models here aren't up yet.
+    fn recording_model(&self) -> String {
+        let id = self.new_chat_model();
+        let online = self.models.iter().any(|m| m.id == id && m.online);
+        if online && id != self.prefs.default_model { String::new() } else { id }
     }
 
     pub fn scale(&self) -> f64 {
@@ -2016,6 +2025,10 @@ impl App {
             }
             Msg::Retry => {
                 if self.busy.is_none() && self.can_retry() {
+                    // A recording kept before the models were there has none yet.
+                    if self.chat.model.is_empty() {
+                        self.chat.model = self.recording_model();
+                    }
                     if !self.can_ask() { return Task::none(); }
                     self.chat.msgs.pop();
                     if let Some(q) = self.chat.msgs.last_mut() {
@@ -2561,7 +2574,7 @@ impl App {
                 let Some(r) = self.recording.take() else { return Task::none() };
                 self.recording_sure = false;
                 self.recording_kept = true;
-                let mut chat = Chat::new("", &self.new_chat_model(), self.prefs.default_effort);
+                let mut chat = Chat::new("", &self.recording_model(), self.prefs.default_effort);
                 let (home, id) = (self.home.clone(), chat.id.clone());
                 chat.title = r.name();
                 let chat = Box::new(chat);
@@ -4676,10 +4689,12 @@ impl App {
     fn recording_bar(&self) -> Option<Element<'_, Msg>> {
         let body: Element<Msg> = if let Some(r) = &self.recording {
             let dot = container(Space::new(10, 10)).style(tile(RED, 5.0));
+            // Its notes are a chat of their own, whatever answers this one.
+            let notes_by = self.recording_model();
             let loud = (r.level() * 2.0).clamp(0.04, 1.0);
             let bar = container(container(Space::new(56.0 * loud, 6)).style(tile(soft(), 3.0))).width(56).style(tile(FAINT, 3.0));
             let head = row![dot, text(format!("Recording {}", sound::clock(r.secs()))).font(BOLD).size(15), bar].spacing(10).align_y(Alignment::Center);
-            let (words, color) = match (&self.recording_trouble, sound::leaves(self.model_for(&self.chat).as_ref())) {
+            let (words, color) = match (&self.recording_trouble, sound::leaves(self.models.iter().find(|m| m.id == notes_by))) {
                 (Some(t), _) => (t.clone(), AMBER),
                 (None, Some(w)) => (w, MUTED),
                 (None, None) => ("Your microphone and what this computer plays. It all stays on this computer.".to_string(), MUTED),
@@ -6631,6 +6646,7 @@ mod tests {
         a.recording_kept = true;
         let _ = a.step(Msg::Recorded(chat.clone(), Ok(sound.clone())));
         assert!(a.recorded.is_some() && a.at_work() && a.chat.id != chat.id);
+        a.models.clear();
         let _ = a.step(Msg::Engine(Event::Done(None)));
         // No model here to write them: its own chat says so, and Try again is there.
         assert!(a.recorded.is_none() && a.chat.id == chat.id && a.chat.title == "Recording");
@@ -6744,6 +6760,33 @@ mod tests {
         assert!(kept(&a, &chat.id) && a.at_work());
         a.heard_at = std::time::Instant::now().checked_sub(GONE_QUIET).unwrap();
         assert!(!a.at_work(), "it would stay without a window for good");
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn a_recording_goes_online_only_when_that_is_said() {
+        let mut a = app("rec-online");
+        a.loaded = true;
+        a.models.push(Model { id: "claude-x".into(), name: "Claude".into(), online: true, ..Default::default() });
+        let at = || ai::Attachment { name: "Recording.mp3".into(), path: "/x/Recording.mp3".into(), image: false };
+        let shown = |a: &App| sound::leaves(a.models.iter().find(|m| m.id == a.recording_model())).is_some();
+        // New chats go to a service the person picked, this one to a model here: the notes are a new chat.
+        a.prefs.default_model = "claude-x".into();
+        assert!(shown(&a), "it says it all stays here, and the words go to Claude");
+        // The engine here isn't up, and nobody picked the service that is left.
+        a.prefs.default_model.clear();
+        a.models.retain(|m| m.online);
+        assert!(!shown(&a) && a.recording_model().is_empty());
+        let mut chat = Chat::new("", &a.recording_model(), 1);
+        chat.title = "Recording".into();
+        a.recording_kept = true;
+        let _ = a.step(Msg::Recorded(Box::new(chat), Ok(at())));
+        assert!(a.busy.is_none() && a.can_retry() && a.notice.is_some());
+        // It is there now: Try again finds it by itself, as after a recording that was cut short.
+        a.models.push(Model { id: "m:7b".into(), name: "M".into(), bytes: 4 << 30, ..Default::default() });
+        let _ = a.step(Msg::Retry);
+        assert!(a.busy.is_some() && a.chat.model == "m:7b");
+        a.busy.take().unwrap().store(true, Ordering::Relaxed);
         let _ = std::fs::remove_dir_all(&a.home);
     }
 
