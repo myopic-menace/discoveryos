@@ -19,7 +19,7 @@ since has no content yet (Linux writes a moved file's new directory entry
 empty and fills in where its content is later: vfat_rename in
 fs/fat/namei_vfat.c), so after a power cut it is empty.
 """
-import argparse, datetime, fcntl, json, os, random, re, shutil, signal, subprocess, sys, tempfile, time
+import argparse, datetime, fcntl, json, os, random, re, shutil, signal, subprocess, sys, tempfile, time  # noqa: E401
 
 here = os.path.dirname(os.path.abspath(__file__))
 ap = argparse.ArgumentParser()
@@ -90,11 +90,13 @@ open(f"{T}/explicit", "w").write("base\nhtop\n")
 
 # ---------------------------------------------------------------- the drive
 
-lock = open("/tmp/loop.lock", "w")
+# Where several tests share a machine: a file to hold while a drive is open.
+lock = open(os.environ.get("DISCOVERY_LOOP_LOCK", os.devnull), "a")
 
 
 def mount(img=IMG):
-    fcntl.flock(lock, fcntl.LOCK_EX)
+    if lock.name != os.devnull:
+        fcntl.flock(lock, fcntl.LOCK_EX)
     sh("mount", "-o", "loop,commit=300", img, TOP)
 
 
@@ -103,7 +105,8 @@ def umount():
         if subprocess.run(["umount", TOP], capture_output=True).returncode == 0:
             break
         time.sleep(0.1)
-    fcntl.flock(lock, fcntl.LOCK_UN)
+    if lock.name != os.devnull:
+        fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def read(p, default=""):
@@ -150,12 +153,15 @@ def need(cond, what):
 def entry_whole(name, vid):
     root = f"{TOP}/@sys/{vid}/boot/discovery.efi"
     try:
-        return os.path.getsize(f"{LINUX}/{name}") >= UKI and open(root, "rb").read() == open(f"{LINUX}/{name}", "rb").read(UKI)
+        have = open(f"{LINUX}/{name}", "rb").read()
+        # (While an image is being replaced, the one from before is as good.)
+        return len(have) == UKI and have in (open(root, "rb").read(), *([IMAGE_BEFORE] if vid == V3 else []))
     except OSError:
         return False
 
 
 CURRENT = [V3]  # what runs
+IMAGE_BEFORE = b""
 
 
 def boot():
@@ -421,6 +427,176 @@ def put(src, dst):
     shutil.copytree(src, dst)
 
 
+def fresh(before, booted):
+    sh("cp", "--sparse=always", f"{T}/base.img", IMG)
+    put(f"{T}/esp-base", ESP)
+    shutil.rmtree(RUN, ignore_errors=True)
+    mount()
+    CURRENT[0] = booted
+    before()
+    return {"staged": state().get("staged"), "new": max(versions())}
+
+
+def start(name, at, **env):
+    _, cmd, booted, _ = SITUATIONS[name]
+    open(f"{T}/steps", "w").close()
+    p = subprocess.Popen([BIN, *cmd], env={**ENV, "DISCOVERY_BOOTED": booted, "DISCOVERY_CUT_LOG": f"{T}/steps", "DISCOVERY_CUT_AT": str(at), **env},
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    _, status = os.waitpid(p.pid, os.WUNTRACED)
+    p.returncode = 0
+    return p if os.WIFSTOPPED(status) else None
+
+
+def go_on(p):
+    os.kill(p.pid, signal.SIGCONT)
+    _, status = os.waitpid(p.pid, 0)
+    return os.waitstatus_to_exitcode(status)
+
+
+def attempt(what, f):
+    """One try with a drive of its own."""
+    global tried
+    tried += 1
+    try:
+        f()
+    except (Fault, subprocess.CalledProcessError, OSError, KeyError) as e:
+        faults.append(("trouble", "", what, str(e)))
+        print(f"  FAULT {what}: {e}", flush=True)
+    finally:
+        subprocess.run(["chattr", "-R", "-i", STATE, LINUX], capture_output=True)
+        subprocess.run(["umount", f"{T}/var"], capture_output=True)
+        umount()
+
+
+def trouble():
+    """What is not a cut: a drive closed or refusing in the middle, and two
+    commands at the same moment."""
+    first = len(faults)
+
+    # The view of the whole drive is closed (at shutdown everything is) while
+    # a command is at work. The records, in /var, are still there.
+    def closed(name, at):
+        before, _, booted, holds = SITUATIONS[name]
+        was = fresh(before, booted)
+        os.makedirs(f"{T}/var", exist_ok=True)
+        dev = sh("findmnt", "-nvo", "SOURCE", TOP).strip()
+        sh("mount", "-o", "subvol=@var", dev, f"{T}/var")
+        p = start(name, at, DISCOVERY_STATE=f"{T}/var/lib/discovery")
+        if p is None:
+            return
+        sh("umount", TOP)
+        go_on(p)
+        sh("mount", "-o", "commit=300", dev, TOP)
+        sh("umount", f"{T}/var")
+        if name == "switch at shutdown":
+            now = boot()
+            need(was["staged"] in versions(), "the prepared update was thrown away")
+            after_live(was["staged"], now)
+        else:
+            recover(was, holds)
+
+    for name in ("clean-up", "switch at shutdown", "clean-up after a good start"):
+        for at in range(1, 12):
+            attempt(f"{name}, the drive closed at step {at}", lambda: closed(name, at))
+
+    # The record cannot be written (a full drive, one gone read-only).
+    def stuck(name):
+        before, cmd, booted, holds = SITUATIONS[name]
+        was = fresh(before, booted)
+        sh("chattr", "+i", STATE)
+        run(*cmd, booted=booted, ok=False)
+        sh("chattr", "-i", STATE)
+        recover(was, holds)
+
+    # (After a failed update the clean-up still removes it, although that may
+    # cost the notice: on a full drive that is what makes room again.)
+    for name in ("switch at shutdown", "cancel", "go back with an update waiting", "clean-up", "update", "pin"):
+        attempt(f"{name}, the record cannot be written", lambda: stuck(name))
+
+    # The boot partition does not let go of a file (it is damaged, and the
+    # system made it read-only): its version must stay then.
+    def held():
+        fresh(many_versions, V3)
+        sh("chattr", "+i", f"{LINUX}/discovery-20261103.090000.efi", f"{LINUX}/discovery-{V1}.efi")
+        run("cleanup", booted=V3, ok=False)
+        for v, _, _ in entries().values():
+            need(v in versions(), f"{v} can still be picked at startup and is no longer on the drive")
+        need("20261102.090000" not in versions() or "20261104.090000" in versions(), "one that cannot go keeps the others")
+
+    attempt("a startup entry that cannot be removed", held)
+
+    # An update being prepared, and what else can come at that moment.
+    def together():
+        fresh(lambda: None, V3)
+        p = start("update", "pacman")
+        need(p, "the update did not start")
+        # (Stopped where pacman works inside the new version.)
+        r = run("guard", booted=V3, ok=False, env={"DISCOVERY_WHAT": "pacman -S htop"})
+        need(r.returncode != 0, "a package can be installed that is missing after the restart")
+        for cmd in (["back"], ["cleanup"], ["pin"], ["update", "--cancel"]):
+            need(run(*cmd, booted=V3, ok=False).returncode != 0, f"{cmd} ran in the middle of an update")
+        t = time.time()
+        run("finalize", booted=V3, ok=False)
+        need(time.time() - t < 45, "the shutdown waited too long for the update")
+        os.killpg(p.pid, signal.SIGKILL)
+        os.waitpid(p.pid, 0)
+        need(run("guard", booted=V3, ok=False).returncode == 0, "packages stay refused after an update that was stopped")
+        run("finalize", booted=V3)
+        recover({}, NOTHING)
+
+    attempt("an update being prepared and everything else at once", together)
+
+    # A package change that began first is waited for, and is in the copy.
+    def package_first():
+        fresh(lambda: None, V3)
+        busy = f"{TOP}/@sys/{V3}/usr/lib/discovery/pacman/db.lck"
+        open(busy, "w").close()
+        p = subprocess.Popen(["bash", "-c", "exec -a pacman sleep 60"])  # (its name is "sleep": the lock alone holds for 30 seconds)
+        u = subprocess.Popen([BIN, "update", "--force"], env={**ENV, "DISCOVERY_BOOTED": V3}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        time.sleep(3)
+        need(run("guard", booted=V3, ok=False).returncode == 0, "a package change that was there first is refused")
+        open(f"{TOP}/@sys/{V3}/usr/bin/htop", "w").close()
+        os.remove(busy)
+        need(u.wait() == 0, "the update failed")
+        p.kill()
+        p.wait()
+        need(os.path.exists(f"{TOP}/@sys/{state()['staged']}/usr/bin/htop"), "the package is missing in the new version")
+
+    attempt("a package change just before an update", package_first)
+
+    # The undo copy a package change makes, while the clean-up is at work.
+    def undo_copy():
+        fresh(lambda: None, V3)
+        run("guard", booted=V3, env={"DISCOVERY_WHAT": "pacman -S one"})
+        for at in range(1, 9):
+            p = start("package change", at, DISCOVERY_WHAT=f"pacman -S n{at}")
+            if p is None:
+                break
+            run("cleanup", "--after-boot", booted=V3)
+            go_on(p)
+            need(f"pacman -S n{at}" in run("undo", "--list", booted=V3).stdout, f"the copy made before a package change is gone (stopped at step {at})")
+
+    attempt("a package change during a clean-up", undo_copy)
+
+    # A clock that was set back: the new version is still the newest.
+    def clock():
+        fresh(lambda: None, V3)
+        future = "20990101.000000"
+        sh("btrfs", "subvolume", "snapshot", f"{TOP}/@sys/{V3}", f"{TOP}/@sys/{future}")
+        r = f"{TOP}/@sys/{future}"
+        open(f"{r}/etc/discovery/version", "w").write(future + "\n")
+        open(f"{r}/etc/kernel/cmdline", "w").write(f"root=UUID=fff rootflags=subvol=@sys/{future} rw\n")
+        shutil.copy(f"{r}/boot/discovery.efi", f"{LINUX}/discovery-{future}.efi")
+        need(boot() == future, "the test is wrong")
+        run("update", "--force", booted=future)
+        new = state()["staged"]
+        run("finalize", booted=future)
+        need(boot() == new, "an update made while the clock was behind never starts")
+
+    attempt("a clock that was set back", clock)
+    print(f"  {'ok   ' if len(faults) == first else 'FAIL '} trouble: {len(faults) - first} faults", flush=True)
+
+
 faults, tried = [], 0
 try:
     make_base()
@@ -439,6 +615,7 @@ try:
         before()
         was = {"staged": state().get("staged"), "new": max(versions())}
         if name == "startup image rebuilt":
+            IMAGE_BEFORE = open(f"{LINUX}/discovery-{V3}.efi", "rb").read()
             open(f"{TOP}/@sys/{V3}/boot/discovery.efi", "wb").write(os.urandom(UKI))
         sh("sync", "-f", TOP)
         umount()
@@ -485,6 +662,8 @@ try:
         print(f"  {'ok   ' if len(faults) == first else 'FAIL '} {name}: cut short at {n} places, {len(faults) - first} faults", flush=True)
         if len(faults) >= 10 and not args.keep_going:
             break
+    if not args.only or args.only in "trouble":
+        trouble()
 finally:
     subprocess.run(["umount", TOP], capture_output=True)
     if not os.environ.get("KEEP"):

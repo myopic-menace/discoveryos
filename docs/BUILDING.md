@@ -71,6 +71,7 @@ Leave the last word out to run every situation. Without `/dev/kvm` it works too,
 | --- | --- |
 | `cargo test` | Settings carry-over, version names, boot entries, dates, keyboards, catalog, drive list |
 | `tests/versions.sh` | Updates, failed updates, going back, clean-up and file history on a real scratch Btrfs filesystem (the package manager is a stand-in) |
+| `tests/power-cut.py` | A power cut, a kill, a drive that refuses or closes, and two commands at once, at every step of the same work |
 | `tests/install.sh` | The installer's disk work on scratch devices (pacman, mkinitcpio and bootctl are stand-ins) |
 | `tests/defaults.sh` | The script that re-applies defaults after package changes |
 
