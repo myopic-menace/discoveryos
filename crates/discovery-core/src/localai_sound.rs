@@ -702,9 +702,10 @@ const TO_DO: &str = "To do";
 
 fn notes_ask(name: &str, sides: bool, parts: bool) -> String {
     let who = if sides { " \u{201c}You\u{201d} is the person you are writing for, \u{201c}Others\u{201d} is whoever was heard through their computer (it can be several people)." } else { "" };
+    let doer = if sides { "start every bullet with who said they will do it, then what (\u{201c}You: call the bank\u{201d}, \u{201c}Others: book the hall\u{201d})" } else { "who, what" };
     let from = if parts { "Below are your own notes on each part of a recording, in order" } else { "Below is what was said in a recording, each line starting with the time" };
     format!(
-        "{from} ({name}).{who} It was written down by a computer, so names and odd words can be misheard.\n\nWrite notes for someone who has no time to listen to it, in the language it was spoken in, with these headings and nothing before them:\n\n## In short\nTwo to four sentences: what it was about and what came of it.\n\n## What was said\nThe points that matter, grouped by subject, as short bullets. Put the time a point starts at its end, like (12:30).\n\n## Decided\nWhat was agreed. Leave this heading out if nothing was.\n\n## {TO_DO}\nOne bullet for each thing someone said they or someone else will do: who, what, and by when if it was said. Leave this heading out if there is none.\n\nUse only what was said. Don't guess at a name, a number or a date that isn't there."
+        "{from} ({name}).{who} It was written down by a computer, so names and odd words can be misheard.\n\nWrite notes for someone who has no time to listen to it, in the language it was spoken in, with these headings and nothing before them:\n\n## In short\nTwo to four sentences: what it was about and what came of it.\n\n## What was said\nThe points that matter, grouped by subject, as short bullets. Put the time a point starts at its end, like (12:30).\n\n## Decided\nWhat was agreed. Leave this heading out if nothing was.\n\n## {TO_DO}\nOne bullet for each thing someone said they or someone else will do: {doer}, and by when if it was said. Leave this heading out if there is none.\n\nUse only what was said. Don't guess at a name, a number or a date that isn't there. Don't give a reason for something unless somebody said it."
     )
 }
 
@@ -901,6 +902,9 @@ pub fn to_dos(notes: &str) -> Vec<String> {
             Some((rest, t)) if t.ends_with(')') && t.contains(':') && t.trim_end_matches(')').chars().all(|c| c.is_ascii_digit() || ":, -\u{2013}".contains(c)) => rest.trim_end_matches('.'),
             _ => b,
         };
+        // On the person's own list, "You" goes without saying.
+        let own = b.strip_prefix("You: ").map(|r| r.chars().take(1).flat_map(char::to_uppercase).chain(r.chars().skip(1)).collect::<String>());
+        let b = own.as_deref().unwrap_or(b);
         let none = ["none", "nothing", "no "].iter().any(|n| b.to_lowercase().starts_with(n));
         if b.chars().count() > 3 && !none {
             out.push(b.to_string());
@@ -1031,7 +1035,7 @@ mod tests {
     #[test]
     fn to_dos_come_out_of_the_notes() {
         let n = "## In short\n- Not this.\n\n## To do\n- **You**: send the budget by Friday. (0:32)\n* [ ] Sam: call the bank (the one on Main)\n- None mentioned\n\n## Other\n- nor this one";
-        assert_eq!(to_dos(n), ["You: send the budget by Friday", "Sam: call the bank (the one on Main)"]);
+        assert_eq!(to_dos(n), ["Send the budget by Friday", "Sam: call the bank (the one on Main)"]);
         assert!(to_dos("## Decided\n- all of it").is_empty());
     }
 

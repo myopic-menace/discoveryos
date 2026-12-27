@@ -68,9 +68,9 @@ impl Job {
             Job::Shorter => "Say the same in about half as many words. Keep every name, number, date and request.".into(),
             Job::Friendlier => "Rewrite it to sound warm and friendly, the way a kind colleague writes. Keep the meaning, every fact and about the same length, and don't soften what is certain: \u{201c}will\u{201d} stays \u{201c}will\u{201d}.".into(),
             Job::Formal => "Rewrite it to sound polite and professional, without stiff phrases. Keep the meaning, every fact and about the same length, and don't soften what is certain: \u{201c}will\u{201d} stays \u{201c}will\u{201d}.".into(),
-            Job::Simpler => "Rewrite it in plain, everyday words and short sentences that anyone can follow. Keep every fact.".into(),
+            Job::Simpler => "Rewrite it in plain, everyday words and short sentences that anyone can follow. Swap legal, official and technical terms for the words people use at home (a \u{201c}lessee\u{201d} is a \u{201c}tenant\u{201d}). Keep every fact.".into(),
             Job::Explain => "Explain what it means in plain words, in a few short sentences. Say what matters most first, and what, if anything, the reader has to do.".into(),
-            Job::Reply => "It is a message the person received. Write a short, friendly reply for them to send. Don't make up facts, dates or promises: where one is needed, leave a gap in [brackets].".into(),
+            Job::Reply => "Somebody sent this message to the person you help. Write what that person could send back to the sender: short and friendly, in the language of the message, saying yes to what is asked. Don't repeat the message. Don't make up facts, dates or names: where one is needed, leave a gap in [brackets].".into(),
             Job::Own(t) => t.trim().to_string(),
         }
     }

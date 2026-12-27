@@ -1784,6 +1784,11 @@ pub fn system_prompt(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, pro
 }
 
 fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, project: Option<&Project>, cache: &ExtractionCache, stop: &AtomicBool) -> String {
+    if chat.exact {
+        // A small model that is also told all of the below mixes things into
+        // the notes that nobody said (seen with Qwen3.5 4B).
+        return "You write notes that keep strictly to the text you are given.".into();
+    }
     // The day, not the time: a model keeps what it has read and carries on
     // from there, but only up to the first letter that changed. With the
     // minute in here every question made it read the whole chat again
@@ -1795,7 +1800,7 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
          Use your tools whenever they make the answer more right: calculate for any arithmetic, dates for anything about days, save_file when the person wants a file. Don't mention tools by name. If a tool fails, say so plainly and carry on as best you can.\n\
          When an answer uses pages your tools brought (the offline library, a web page or a search), end with a short Sources list of those pages, as Markdown links. Any other answer has no Sources list. When you answer from the person's own files, name the file and page in the answer (the files also show as cards under it).\n\
          Never claim you did something you didn't.\n\
-         Be honest about guesses: when an answer gives facts you didn't get from a tool or a source in this chat and you aren't sure of them, end with one short italic line such as _From memory, not checked against a source._ Leave it off opinions, writing, sums you worked out and small talk.",
+         Be honest about guesses: when an answer gives facts you didn't get from a tool, a file, a recording or a source in this chat and you aren't sure of them, end with one short italic line such as _From memory, not checked against a source._ Leave it off opinions, writing, sums you worked out and small talk.",
         if model.online { "" } else { ", running on the person's own computer, so the chat stays private" }
     );
     if chat.spoken {
