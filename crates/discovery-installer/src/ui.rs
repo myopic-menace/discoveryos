@@ -940,6 +940,7 @@ impl App {
             Msg::AppDrives(d) => self.app_drives = d,
             Msg::Next => match self.step {
                 Step::Drive if self.drive_problem().is_some() => self.strict_drive = true,
+                Step::Restore if self.bring_waits() => self.bring_unopened(),
                 Step::Account if !self.account_ok() => self.strict = true,
                 Step::Review => {
                     // The drive is checked once more: it may have been changed in Disks since.
@@ -2385,7 +2386,8 @@ impl App {
                 button(style::label("Restart now", 14.5)).padding([12, 24]).height(48).style(style::primary).on_press(Msg::Restart),
                 button(style::label("Keep exploring", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::Leave)
             ]
-            .spacing(12),
+            .spacing(12)
+            .wrap(),
         ]
         .spacing(16))
         .spacing(16)

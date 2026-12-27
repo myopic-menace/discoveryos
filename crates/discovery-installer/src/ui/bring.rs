@@ -342,6 +342,18 @@ impl App {
         Task::none()
     }
 
+    /// A locked drive was picked but not opened: going on would leave the
+    /// files behind without a word.
+    pub(super) fn bring_waits(&self) -> bool {
+        !self.bring.lock.is_empty()
+    }
+
+    pub(super) fn bring_unopened(&mut self) {
+        if !self.bring.busy {
+            self.bring.error = "Open the drive with its password first, or pick Start fresh.".into();
+        }
+    }
+
     /// Lock what was unlocked here, as the window closes.
     pub(super) fn bring_close(&self) {
         if !self.demo && self.bring.sources.iter().any(|s| !s.luks_uuid.is_empty() && !s.locked) {
@@ -416,9 +428,10 @@ impl App {
         if !b.error.is_empty() && b.lock.is_empty() {
             list = list.push(container(text(&b.error).size(14.5)).padding(12).width(Length::Fill).style(style::warn));
         }
+        let found = if b.sources.iter().any(|s| !s.people.is_empty()) { "A backup drive is plugged in." } else { "A drive that may hold your backup is plugged in." };
         let mut col = column![
             h1("Bring your files back?"),
-            lede("A backup drive is plugged in. This computer can start with the files and apps from your last one."),
+            lede(format!("{found} This computer can start with the files and apps from your last one.")),
             list,
         ]
         .spacing(14);
@@ -557,6 +570,18 @@ mod tests {
         let _ = a.update(Msg::Bring(Do::Fresh));
         assert!(a.config().restore.is_none());
         assert_eq!((a.apps.clone(), a.parts.clone(), a.user.as_str()), (was.0, was.1, ""));
+    }
+
+    #[test]
+    fn a_locked_drive_is_not_passed_by_without_a_word() {
+        let mut a = app(true);
+        a.step = Step::Restore;
+        let _ = a.update(Msg::Bring(Do::Lock("demo-lock".into())));
+        let _ = a.update(Msg::Next);
+        assert!(a.step == Step::Restore && !a.bring.error.is_empty());
+        let _ = a.update(Msg::Bring(Do::Fresh));
+        let _ = a.update(Msg::Next);
+        assert_eq!(a.step, Step::Region);
     }
 
     #[test]

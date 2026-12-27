@@ -25,3 +25,19 @@ loader goes back to the previous version by itself and you are told.
 **Drive lock.** The drive is encrypted with LUKS2 using your password. The
 unlock screen uses the keyboard layout chosen in the installer. Three designs
 are included; Orbit is the default.
+
+**Bringing a computer back.** Each backup also writes
+`about-this-computer.json` beside the files: the apps and use cases, other
+apps and packages that were added, and DiscoveryOS's own harmless settings
+(look, wallpaper, mouse buttons, which folders are backed up). Passwords and
+keys are never in that file. When a drive with a backup, or a locked one, is
+plugged in, the installer has one more step that offers it. The files are
+copied last, when DiscoveryOS is finished and checked, so nothing that happens
+there can fail an installation. What is on the drive is not trusted: it is
+opened read-only and copied with the new account's own rights, links as links,
+without devices, owners or set-user marks, and a file that is there already is
+never replaced. What is left is written down in
+`/var/lib/discovery/bring-back.json` and `discovery-bring-back.service` carries
+on whenever the drive is plugged in. Backups to that drive wait until then, and
+go on in the old computer's folder. The code is `bringback.rs`; the tests are
+`tests/bring-back.sh` and part 5 of `tests/install.sh`.
