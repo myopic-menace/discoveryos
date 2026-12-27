@@ -63,6 +63,11 @@ pub struct State {
     /// A prepared update waiting for the next shutdown.
     #[serde(default)]
     pub staged: Option<String>,
+    /// A version that is being made or being taken away. After a power cut in
+    /// the middle it is half a system: the clean-up removes it, and Repair on
+    /// the USB stick never takes it for the one to start.
+    #[serde(default)]
+    pub unfinished: Option<String>,
     /// Set by "go back": the version the boot loader was told to start.
     #[serde(default)]
     pub chosen: Option<String>,
@@ -123,6 +128,16 @@ pub fn new_id() -> String {
     util::fmt_time(util::now_unix(), "%Y%m%d.%H%M%S", false)
 }
 
+/// A name for a version made now from `running`. The boot loader starts the
+/// newest name: with a clock that was set back (an empty clock battery after
+/// a power cut) the update would come after the version it was made from,
+/// and never start.
+fn id_after(running: &str, now: i64) -> String {
+    let after = if valid_id(running) { id_unix(running) + 1 } else { 0 };
+    // Any later try is a second on, whichever of the two counts.
+    util::fmt_time(now.max(after), "%Y%m%d.%H%M%S", false)
+}
+
 pub fn valid_id(id: &str) -> bool {
     id.len() == 15
         && id.as_bytes()[8] == b'.'
@@ -134,10 +149,14 @@ pub fn id_when(id: &str) -> String {
     if !valid_id(id) {
         return id.to_string();
     }
+    util::fmt_time(id_unix(id), "%-d %b %Y, %H:%M", true)
+}
+
+/// The moment a (valid) version name stands for.
+pub(crate) fn id_unix(id: &str) -> i64 {
     let n = |a: usize, b: usize| id[a..b].parse::<i64>().unwrap_or(0);
     let day = Day { y: n(0, 4) as i32, m: n(4, 6) as u32, d: n(6, 8) as u32 };
-    let unix = day.to_days() * 86_400 + n(9, 11) * 3600 + n(11, 13) * 60 + n(13, 15);
-    util::fmt_time(unix, "%-d %b %Y, %H:%M", true)
+    day.to_days() * 86_400 + n(9, 11) * 3600 + n(11, 13) * 60 + n(13, 15)
 }
 
 // ------------------------------------------------------------------ the running system
@@ -277,12 +296,19 @@ fn startable(ents: &[Entry], id: &str) -> bool {
     ents.iter().any(|e| e.id == id && !e.staged)
 }
 
-fn remove_entries(l: &Layout, id: &str) {
+/// All of a version's startup entries, gone for certain. An entry that stays
+/// (a boot partition the system made read-only because it is damaged) stops
+/// the removal of its version: the boot loader would start a system that is
+/// no longer there.
+fn remove_entries(l: &Layout, id: &str) -> Result<()> {
     for e in entries(l).into_iter().filter(|e| e.id == id) {
-        let _ = fs::remove_file(&e.file);
-        util::step(&format!("startup entry removed: {}", e.file.display()));
+        match fs::remove_file(&e.file) {
+            Err(why) if e.file.is_file() => bail!("the startup entry of the version from {} could not be removed: {why}", id_when(id)),
+            _ => util::step(&format!("startup entry removed: {}", e.file.display())),
+        }
     }
     util::sync_dir(&l.entries_dir());
+    Ok(())
 }
 
 // ------------------------------------------------------------------ package date
@@ -415,18 +441,17 @@ pub(crate) fn delete_subvolume(l: &Layout, path: &Path) -> Result<()> {
 }
 
 fn drop_version(l: &Layout, st: &mut State, id: &str) -> Result<()> {
-    remove_entries(l, id);
+    remove_entries(l, id)?;
     delete_subvolume(l, &l.version_root(id))?;
     let _ = fs::remove_dir_all(l.etc_base(id));
     st.versions.retain(|m| m.id != id);
     st.rejected.retain(|x| x != id);
     st.pins.retain(|p| p.id != id);
     st.proven.remove(id);
-    if st.staged.as_deref() == Some(id) {
-        st.staged = None;
-    }
-    if st.chosen.as_deref() == Some(id) {
-        st.chosen = None;
+    for one in [&mut st.staged, &mut st.unfinished, &mut st.chosen] {
+        if one.as_deref() == Some(id) {
+            *one = None;
+        }
     }
     Ok(())
 }
@@ -489,8 +514,9 @@ pub fn last_failed_pin(st: &State) -> Option<Day> {
 /// Half-written startup images left on the boot partition by a copy that was
 /// cut short (a power cut, a full partition): about 150 MB each, and while
 /// they sit there the clean-up removes fallback versions it could have kept.
-/// Only ones untouched for an hour go, because a rebuild of the running
-/// version's image (after a kernel or driver change) may be writing one now.
+/// Only ones whose program is gone, or untouched for an hour, go, because a
+/// rebuild of the running version's image (after a kernel or driver change)
+/// may be writing one now.
 pub fn clear_stray_startup_files(l: &Layout, now: i64) -> Vec<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let mut gone = Vec::new();
@@ -502,7 +528,10 @@ pub fn clear_stray_startup_files(l: &Layout, now: i64) -> Vec<PathBuf> {
             continue;
         }
         let Ok(m) = e.metadata() else { continue };
-        if m.is_file() && now - m.mtime() > 3600 && fs::remove_file(e.path()).is_ok() {
+        // The program that was writing it is gone (its number is in the name).
+        let writer = name.strip_prefix("discovery-").and_then(|n| n.strip_suffix(".tmp"));
+        let stopped = writer.is_some_and(|pid| !Path::new("/proc").join(pid).exists());
+        if m.is_file() && (stopped || now - m.mtime() > 3600) && fs::remove_file(e.path()).is_ok() {
             util::log(&format!("clean-up: removed a half-written startup image ({name}, {})", util::human_size(m.len())));
             gone.push(e.path());
         }
@@ -564,6 +593,21 @@ pub fn prune(l: &Layout, keep_others: usize) -> Result<Vec<String>> {
         id == booted || st.staged.as_deref() == Some(id) || st.chosen.as_deref() == Some(id) || st.pin_of(id).is_some()
     };
 
+    // What did not start is written down before it is removed: after a power
+    // cut in between, nothing would tell the person that the computer went
+    // back by itself, and the weekly update would prepare the same again.
+    let failed_now: Vec<String> = ents.iter().filter(|e| e.failed() && !st.failed.contains(&e.id) && l.version_root(&e.id).is_dir()).map(|e| e.id.clone()).filter(|id| !protected(id, &st)).collect();
+    if !failed_now.is_empty() {
+        for id in failed_now {
+            if let Some(pin) = st.meta(&id).map(|m| m.pin.clone()).or_else(|| read_pin(&l.version_root(&id)).map(|d| d.slash())) {
+                st.failed_pins.insert(id.clone(), pin);
+            }
+            st.failed.push(id);
+        }
+        // On a full drive it is saved below, when there is room again.
+        let _ = st.save(l);
+    }
+
     // Failed and rejected versions go first.
     for id in list_ids(l) {
         if protected(&id, &st) {
@@ -571,13 +615,7 @@ pub fn prune(l: &Layout, keep_others: usize) -> Result<Vec<String>> {
         }
         let failed = ents.iter().any(|e| e.id == id && e.failed());
         let orphan = entries_complete && !startable(&ents, &id);
-        if failed || orphan || st.rejected.contains(&id) {
-            if failed && !st.failed.contains(&id) {
-                st.failed.push(id.clone());
-                if let Some(pin) = st.meta(&id).map(|m| m.pin.clone()).or_else(|| read_pin(&l.version_root(&id)).map(|d| d.slash())) {
-                    st.failed_pins.insert(id.clone(), pin);
-                }
-            }
+        if failed || orphan || st.rejected.contains(&id) || st.unfinished.as_deref() == Some(id.as_str()) {
             // One version that cannot be removed (a busy or failing drive)
             // must not lose what was learnt about the others: the record is
             // saved either way, and the error is reported at the end.
@@ -590,9 +628,12 @@ pub fn prune(l: &Layout, keep_others: usize) -> Result<Vec<String>> {
             }
         }
     }
-    // Boot entries whose system copy is gone.
+    // Boot entries whose system copy is gone. Only when the drive is clearly
+    // readable (the running version is on it): with the drive closed in the
+    // meantime, as at shutdown, or not answering, every version looks gone,
+    // and with all entries removed nothing would start any more.
     for e in &ents {
-        if !l.version_root(&e.id).exists() {
+        if l.version_root(&booted).is_dir() && matches!(l.version_root(&e.id).try_exists(), Ok(false)) {
             let _ = fs::remove_file(&e.file);
         }
     }
@@ -655,6 +696,9 @@ fn in_stage(root: &Path, argv: &[&str]) -> Result<i32> {
 
 /// Listed in the release, one path per line: files a newer build dropped.
 pub const OBSOLETE: &str = "usr/share/discovery/obsolete-files.txt";
+
+/// The services an installed system has switched on, one per line.
+const UNITS: &str = "usr/share/discovery/enable-units.txt";
 
 fn remove_obsolete(root: &Path) {
     let Some(list) = util::read_opt(&root.join(OBSOLETE)) else { return };
@@ -946,6 +990,13 @@ fn cancel_staged_unless_running(l: &Layout, running: Option<&str>) -> Result<Opt
         return Ok(None);
     }
     stage_umount(l);
+    // The decision first: cut short after the startup image was removed, the
+    // record still said "waiting", and package changes and weekly updates
+    // were refused until a shutdown noticed. On a full drive this cannot be
+    // written, and removing the version is what makes room.
+    st.staged = None;
+    st.unfinished = Some(id.clone());
+    let _ = st.save(l);
     drop_version(l, &mut st, &id)?;
     st.save(l)?;
     Ok(Some(id))
@@ -1001,6 +1052,16 @@ fn make_room(l: &Layout) -> Result<()> {
     Ok(())
 }
 
+fn preparing_file(l: &Layout) -> PathBuf {
+    l.run.join("preparing")
+}
+
+/// A system version is being prepared right now, from a copy already made.
+pub fn being_prepared(l: &Layout) -> bool {
+    let f = preparing_file(l);
+    f.exists() && util::Lock::take(&f).is_err()
+}
+
 /// Build a new system version from a plan and leave it waiting for the next
 /// restart. The running system is not touched. Returns the new version's name.
 pub fn stage_version(l: &Layout, plan: &Plan, say: &mut dyn FnMut(&str)) -> Result<String> {
@@ -1015,21 +1076,35 @@ pub fn stage_version(l: &Layout, plan: &Plan, say: &mut dyn FnMut(&str)) -> Resu
     // A lock left over from a stopped pacman is cleared (5.42), so updates
     // never wait on nothing.
     let secs = std::time::Duration::from_secs;
-    if crate::pkg::wait_free_with(&busy, secs(600), secs(5), secs(30), &crate::pkg::pacman_running, &mut |m| say(m)).is_err() {
-        bail!("the package manager is busy with something else. Try again when it has finished.");
-    }
+    // From the copy on, packages installed in the running system would be
+    // missing after the restart, so they are refused until then, as they are
+    // while a finished update waits (being_prepared; the package manager's
+    // hook asks). One that began before is waited for and is in the copy.
+    let _preparing = loop {
+        if crate::pkg::wait_free_with(&busy, secs(600), secs(5), secs(30), &crate::pkg::pacman_running, &mut |m| say(m)).is_err() {
+            bail!("the package manager is busy with something else. Try again when it has finished.");
+        }
+        let preparing = util::Lock::take_wait(&preparing_file(l), 5)?;
+        if !busy.exists() {
+            break preparing;
+        }
+    };
     if let Some(old) = cancel_staged(l)? {
         util::log(&format!("replaced the earlier prepared version {old}"));
     }
     make_room(l)?;
 
-    let mut id = new_id();
+    let mut id = id_after(&booted, util::now_unix());
     while l.version_root(&id).exists() {
         // Names are timestamps; wait for the next second.
         std::thread::sleep(std::time::Duration::from_millis(1100));
-        id = new_id();
+        id = id_after(&booted, util::now_unix());
     }
     let new_root = l.version_root(&id);
+    // Written down before there is anything of it.
+    let mut st = State::read(l)?;
+    st.unfinished = Some(id.clone());
+    st.save(l)?;
     say("Making a copy of the system to work on");
     util::run_ok(&["btrfs", "subvolume", "snapshot", util::path_str(&plan.source), util::path_str(&new_root)])
         .ctx("could not copy the system")?;
@@ -1054,6 +1129,7 @@ pub fn stage_version(l: &Layout, plan: &Plan, say: &mut dyn FnMut(&str)) -> Resu
         Ok(()) => {
             let mut st = State::read(l)?;
             st.staged = Some(id.clone());
+            st.unfinished = None;
             st.save(l)?;
             Ok(id)
         }
@@ -1148,6 +1224,7 @@ fn add_overlay(new_root: &Path, o: &UpdateOpts, say: &mut dyn FnMut(&str)) -> Re
         // The unlock screens name this computer's keyboard layout (drawn by
         // the installer); the upgrade file only has the default label.
         let labels = keyboard_labels(new_root);
+        let units_before = util::read_opt(&new_root.join(UNITS)).unwrap_or_default();
         util::run_ok(&["tar", "--no-same-owner", "-xf", util::path_str(tar), "-C", util::path_str(new_root)])?;
         for (path, bytes) in labels {
             let _ = fs::write(path, bytes);
@@ -1172,6 +1249,18 @@ fn add_overlay(new_root: &Path, o: &UpdateOpts, say: &mut dyn FnMut(&str)) -> Re
             if !sudo_said_yes(&checked) {
                 util::log("sudo could not read the password-dots setting; it was left out");
                 let _ = fs::remove_file(&dots);
+            }
+        }
+        // Services this build is the first to have are switched on here, in
+        // one go with the files (upgrade.sh does so for all of them after
+        // this, but the update is waiting by then: closed or cut off in
+        // between, it was switched to without them, for good).
+        let after = util::read_opt(&new_root.join(UNITS)).unwrap_or_default();
+        for unit in after.lines().map(str::trim).filter(|u| !u.is_empty() && !u.starts_with('#') && !units_before.lines().any(|b| b.trim() == *u)) {
+            match util::run(&["systemctl", &format!("--root={}", util::path_str(new_root)), "enable", unit]) {
+                Ok(o) if o.code == 0 => util::log(&format!("switched on {unit}, new in this build")),
+                Ok(o) => util::log(&format!("could not switch on {unit}: {}", o.err.trim())),
+                Err(e) => util::log(&format!("could not switch on {unit}: {e}")),
             }
         }
         // Files earlier builds had and this one no longer does (an overlay
@@ -1273,7 +1362,27 @@ fn build_stage(l: &Layout, plan: &Plan, id: &str, new_root: &Path, say: &mut dyn
     say("Checking the new version");
     check_version(new_root)?;
 
-    let staged = l.entries_dir().join(format!("{ENTRY_PREFIX}{id}.efi.staged"));
+    place_waiting_image(l, id, new_root, say)?;
+    if secure::keys_exist() {
+        // The boot loader updates itself from these signed copies.
+        secure::sign_loader_copies(new_root);
+    }
+    // Everything is on the drive before the record says an update is
+    // waiting. Saving the record alone does not flush the new version's
+    // files: after a power cut it would be incomplete, yet switched to.
+    util::run_ok(&["sync", "-f", util::path_str(new_root)]).ctx("could not write the new version to the drive")?;
+    Ok(())
+}
+
+fn waiting_image(l: &Layout, id: &str) -> PathBuf {
+    l.entries_dir().join(format!("{ENTRY_PREFIX}{id}.efi.staged"))
+}
+
+/// Put a version's own startup image on the boot partition, under the
+/// waiting name that the boot loader does not look at.
+fn place_waiting_image(l: &Layout, id: &str, root: &Path, say: &mut dyn FnMut(&str)) -> Result<()> {
+    let uki = root.join(UKI_IN_ROOT);
+    let staged = waiting_image(l, id);
     util::copy_flush_rename(&uki, &staged).ctx("could not put the startup image on the boot partition")?;
     if !util::same_bytes(&uki, &staged) {
         let _ = fs::remove_file(&staged);
@@ -1287,14 +1396,17 @@ fn build_stage(l: &Layout, plan: &Plan, id: &str, new_root: &Path, say: &mut dyn
             let _ = fs::remove_file(&staged);
             bail!("the startup image could not be signed for Secure Boot ({e}). Nothing was changed.");
         }
-        // The boot loader updates itself from these signed copies.
-        secure::sign_loader_copies(new_root);
     }
-    // Everything is on the drive before the record says an update is
-    // waiting. Saving the record alone does not flush the new version's
-    // files: after a power cut it would be incomplete, yet switched to.
-    util::run_ok(&["sync", "-f", util::path_str(new_root)]).ctx("could not write the new version to the drive")?;
     Ok(())
+}
+
+/// A startup image on the boot partition is all there: at least as long as
+/// the one kept inside its version (a signature only adds to it). What a
+/// power cut or the check of the partition after one leaves of a file is
+/// empty or cut short.
+fn image_whole(file: &Path, root: &Path) -> bool {
+    let len = |p: &Path| fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len());
+    len(file).is_some_and(|n| n > 0 && n >= len(&root.join(UKI_IN_ROOT)).unwrap_or(0))
 }
 
 /// Cheap checks that catch a version that could not possibly start.
@@ -1340,12 +1452,20 @@ pub fn finalize(l: &Layout) -> Result<Option<String>> {
     ensure_esp(l)?;
     let booted = booted_id()?;
     let new_root = l.version_root(&id);
-    let staged = l.entries_dir().join(format!("{ENTRY_PREFIX}{id}.efi.staged"));
+    // The drive can be closed again at any moment during a shutdown, or not
+    // answer. That says nothing about the update, which stays prepared.
+    if !l.version_root(&booted).is_dir() {
+        bail!("the system drive could not be read; the update stays prepared and is tried again at the next shutdown");
+    }
+    let staged = waiting_image(l, &id);
+    let live: Vec<Entry> = entries(l).into_iter().filter(|e| e.id == id && !e.staged).collect();
     // A shutdown that lost power right after the update was activated left
     // the record saying "still waiting" although its startup entry is already
     // live (and may be the version running now). That update is complete:
     // only the record is brought up to date, and nothing is removed.
-    if !staged.is_file() && (booted == id || entries(l).iter().any(|e| e.id == id && !e.staged)) {
+    if booted == id || live.iter().any(|e| image_whole(&e.file, &new_root)) {
+        // Both names, when the cut fell in the middle of the renaming.
+        let _ = fs::remove_file(&staged);
         let mut st = State::read(l)?;
         st.staged = None;
         // The rest of the switch that was cut short (see the end of this
@@ -1359,11 +1479,25 @@ pub fn finalize(l: &Layout) -> Result<Option<String>> {
         util::log(&format!("update {id} was already activated; the record was brought up to date"));
         return Ok(None);
     }
-    if !new_root.is_dir() || !staged.is_file() {
+    // A package change inside it (add_to_staged) that was cut short: some
+    // program or library may be half there. It is made afresh instead.
+    let half = new_root.join("usr/lib/discovery/pacman/db.lck").exists();
+    if half || !new_root.is_dir() || !image_whole(&staged, &new_root) && check_version(&new_root).is_err() {
         let mut st = State::read(l)?;
         drop_version(l, &mut st, &id)?;
         st.save(l)?;
-        bail!("the prepared update was incomplete and has been removed");
+        let why = "the prepared update was incomplete and has been removed";
+        mark_switch_set_aside(l, &id, why);
+        bail!("{why}");
+    }
+    // The update is all there and only its startup image on the boot
+    // partition was lost with the power: it is put there again.
+    if !image_whole(&staged, &new_root) {
+        for e in live.iter().filter(|e| e.file.is_file()) {
+            let _ = fs::remove_file(&e.file);
+        }
+        util::log(&format!("the startup image of update {id} was missing or cut short; putting it back"));
+        place_waiting_image(l, &id, &new_root, &mut |_| {})?;
     }
 
     let base = l.etc_base(&id);
@@ -1380,9 +1514,7 @@ pub fn finalize(l: &Layout) -> Result<Option<String>> {
     util::run_ok(&["sync", "-f", util::path_str(&new_root)]).ctx("could not write the update to the drive; it stays prepared and is tried again at the next shutdown")?;
 
     let active = l.entries_dir().join(format!("{ENTRY_PREFIX}{id}+{TRIES}.efi"));
-    fs::rename(&staged, &active).ctx("could not activate the update on the boot partition")?;
-    util::step(&format!("moved, not settled: {}", active.display()));
-    util::sync_dir(&l.entries_dir());
+    util::move_into_place(&staged, &active).ctx("could not activate the update on the boot partition")?;
 
     let mut st = State::read(l)?;
     st.staged = None;
@@ -1587,7 +1719,13 @@ pub fn after_good_boot(l: &Layout) -> Result<()> {
     st.proven.entry(booted.clone()).or_insert_with(clock);
     refresh_checkpoint(l, &mut st);
     if st.staged.as_deref() == Some(booted.as_str()) {
+        // The shutdown that switched to it was cut short (see finalize): an
+        // earlier "go back" is over too.
         st.staged = None;
+        st.chosen = None;
+        if !layout::no_efi_vars() {
+            let _ = util::run(&["bootctl", "set-default", ""]);
+        }
     }
     if st.chosen.as_deref() == Some(booted.as_str()) {
         // Keep preferring it until the next update, but nothing more to do.
@@ -1649,21 +1787,37 @@ pub fn go_back(l: &Layout, target: Option<&str>) -> Result<String> {
         bail!("that is the version already running");
     }
     // The choice is recorded, then the boot loader is told, and only then is
-    // a waiting update dropped: if the boot loader refuses, the record is put
+    // a waiting update removed: if the boot loader refuses, the record is put
     // back and the update keeps waiting. (A record without the boot loader
     // setting does no harm; the setting without the record would keep later
-    // updates from starting, because nothing would ever clear it.)
+    // updates from starting, because nothing would ever clear it.) The one
+    // record says both things: with the update still noted as waiting, a
+    // power cut before it was removed had the next shutdown switch to it,
+    // away from the version gone back to.
     let mut st = State::read(l)?;
-    let before = st.chosen.replace(target.clone());
+    let before = (st.chosen.clone(), st.staged.clone(), st.unfinished.clone());
+    st.chosen = Some(target.clone());
+    // (Never the running version: see cancel_staged_unless_running.)
+    let dropped = st.staged.take().filter(|id| *id != booted);
+    if dropped.is_some() {
+        st.unfinished = dropped.clone();
+    }
     st.save(l)?;
     if !layout::no_efi_vars() {
         if let Err(e) = util::run_ok(&["bootctl", "set-default", &format!("{ENTRY_PREFIX}{target}.efi")]) {
-            st.chosen = before;
+            (st.chosen, st.staged, st.unfinished) = before;
             let _ = st.save(l);
             return Err(e).ctx("could not tell the boot loader which version to start");
         }
     }
-    cancel_staged(l)?;
+    if let Some(id) = dropped {
+        stage_umount(l);
+        // One that will not go now goes at the next clean-up.
+        if let Err(e) = drop_version(l, &mut st, &id) {
+            util::log(&format!("the update {id} that was waiting could not be removed yet: {e}"));
+        }
+        let _ = st.save(l);
+    }
     let mut st = State::read(l)?;
     // A version picked on purpose is wanted again, even if it was left
     // earlier: it stays as a fallback instead of going at the next clean-up.
@@ -1764,14 +1918,9 @@ pub fn publish_in_place(l: &Layout) -> Result<Option<PathBuf>> {
     if ensure_esp(l).is_err() {
         bail!("the boot partition is not mounted at {}; the new startup image was not put in place", l.esp.display());
     }
-    let dest = entries(l)
-        .into_iter()
-        .find(|e| e.id == booted && !e.staged)
-        .map(|e| e.file)
-        .unwrap_or_else(|| l.entries_dir().join(format!("{ENTRY_PREFIX}{booted}.efi")));
     // Prepare and sign a copy next to it first, so a failed signature never
     // replaces the working, signed entry.
-    let tmp = dest.with_file_name(format!(".{}.new", dest.file_name().and_then(|n| n.to_str()).unwrap_or("entry")));
+    let tmp = l.entries_dir().join(format!(".{ENTRY_PREFIX}{booted}.efi.new"));
     util::copy_flush_rename(&uki, &tmp)?;
     if secure::keys_exist() {
         if let Err(e) = secure::sign(&tmp) {
@@ -1779,9 +1928,14 @@ pub fn publish_in_place(l: &Layout) -> Result<Option<PathBuf>> {
             return Err(Error(format!("the rebuilt startup image could not be signed for Secure Boot, so the old one was kept: {e}")));
         }
     }
-    fs::rename(&tmp, &dest).ctx("could not put the rebuilt startup image in place")?;
-    util::step(&format!("moved, not settled: {}", dest.display()));
-    util::sync_dir(&l.entries_dir());
+    // Looked up last: a new version's first start being counted as good
+    // meanwhile changes the name.
+    let dest = entries(l)
+        .into_iter()
+        .find(|e| e.id == booted && !e.staged)
+        .map(|e| e.file)
+        .unwrap_or_else(|| l.entries_dir().join(format!("{ENTRY_PREFIX}{booted}.efi")));
+    util::move_into_place(&tmp, &dest).ctx("could not put the rebuilt startup image in place")?;
     Ok(Some(dest))
 }
 
@@ -1832,17 +1986,19 @@ mod tests {
         let dir = l.entries_dir();
         fs::create_dir_all(&dir).unwrap();
         let keep = dir.join("discovery-20261101.090000.efi");
-        for f in ["discovery.tmp", "discovery-4242.tmp", ".discovery-20261101.090000.efi.new", "discovery-20261101.090000.efi", ".hidden"] {
+        // One of a program that is still at work, one of a program that is gone.
+        let (mine, gone_one) = (util::startup_tmp_name(std::process::id()), "discovery-4294967295.tmp");
+        for f in ["discovery.tmp", &mine, gone_one, ".discovery-20261101.090000.efi.new", "discovery-20261101.090000.efi", ".hidden"] {
             fs::write(dir.join(f), "x").unwrap();
         }
         assert_eq!(parse_entry_name(&util::startup_tmp_name(4242)), None, "a copy in progress is never taken for a startup entry");
         let now = util::now_unix();
-        // Just written: a rebuild may be using them.
-        assert!(clear_stray_startup_files(&l, now).is_empty());
+        // Just written: a rebuild may be using them, unless its program was stopped.
+        assert_eq!(clear_stray_startup_files(&l, now), vec![dir.join(gone_one)]);
         // Untouched for more than an hour: gone, and nothing else is.
         let mut gone = clear_stray_startup_files(&l, now + 3700);
         gone.sort();
-        assert_eq!(gone, vec![dir.join(".discovery-20261101.090000.efi.new"), dir.join("discovery-4242.tmp"), dir.join("discovery.tmp")]);
+        assert_eq!(gone, vec![dir.join(".discovery-20261101.090000.efi.new"), dir.join(&mine), dir.join("discovery.tmp")]);
         assert!(keep.is_file() && dir.join(".hidden").is_file());
     }
 
@@ -1939,6 +2095,30 @@ mod tests {
         assert!(!valid_id("latest"));
         let id = new_id();
         assert!(valid_id(&id), "{id}");
+    }
+
+    #[test]
+    fn a_new_version_is_named_after_the_running_one_whatever_the_clock_says() {
+        let running = "20261203.141502";
+        assert_eq!(id_after(running, id_unix(running) + 86_400), "20261204.141502");
+        assert_eq!(id_after(running, 0), "20261203.141503", "a clock that was set back");
+        assert_eq!(id_after("test", 86_400), "19700102.000000");
+    }
+
+    #[test]
+    fn an_image_cut_short_is_not_whole() {
+        let l = scratch_layout("whole");
+        let root = l.version_root("20261203.141502");
+        fs::create_dir_all(root.join("boot")).unwrap();
+        fs::write(root.join(UKI_IN_ROOT), b"startup image").unwrap();
+        let f = l.state.join("entry.efi");
+        assert!(!image_whole(&f, &root), "not there");
+        for (bytes, whole) in [(&b""[..], false), (b"startup", false), (b"startup image", true), (b"startup image, signed", true)] {
+            fs::write(&f, bytes).unwrap();
+            assert_eq!(image_whole(&f, &root), whole);
+        }
+        assert!(!image_whole(&l.state, &root), "a folder in the way is no image");
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
     }
 
     #[test]

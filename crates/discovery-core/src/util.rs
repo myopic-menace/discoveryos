@@ -487,6 +487,9 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
         }
         fs::rename(&tmp, path).ctx(format!("could not replace {}", path.display()))?;
         step(&format!("in place, not settled: {}", path.display()));
+        if on_fat(dir) {
+            settle(path)?;
+        }
         sync_dir(dir);
         step(&format!("saved {}", path.display()));
         Ok(())
@@ -542,8 +545,7 @@ pub fn copy_flush_rename(src: &Path, dst: &Path) -> Result<()> {
         out.sync_all()?;
         drop(out);
         step("startup image copied under its temporary name");
-        fs::rename(&tmp, dst)?;
-        step(&format!("moved, not settled: {}", dst.display()));
+        move_into_place(&tmp, dst)?;
         Ok(())
     })();
     if res.is_err() {
@@ -552,6 +554,37 @@ pub fn copy_flush_rename(src: &Path, dst: &Path) -> Result<()> {
     }
     sync_dir(dir);
     res
+}
+
+/// Give a file on the boot partition (FAT) its name, for good. A rename
+/// there writes the new name first as an empty file; what it holds is filled
+/// in when the file itself is written back, up to half a minute later, and
+/// writing out the folder alone does not do that. A power cut in between
+/// (right after a shutdown switched to an update, say) left a startup entry
+/// with nothing in it, and the image's old name was gone.
+pub fn move_into_place(from: &Path, to: &Path) -> Result<()> {
+    fs::rename(from, to)?;
+    step(&format!("moved, not settled: {}", to.display()));
+    settle(to)?;
+    if let Some(dir) = to.parent() {
+        sync_dir(dir);
+    }
+    Ok(())
+}
+
+fn settle(path: &Path) -> Result<()> {
+    File::open(path).and_then(|f| f.sync_all()).ctx(format!("could not write {} to the drive", path.display()))?;
+    step(&format!("settled: {}", path.display()));
+    Ok(())
+}
+
+fn on_fat(dir: &Path) -> bool {
+    let Ok(c) = CString::new(dir.as_os_str().as_bytes()) else { return false };
+    // SAFETY: c is a valid C string and st is a valid out-pointer.
+    unsafe {
+        let mut st: libc::statfs = std::mem::zeroed();
+        libc::statfs(c.as_ptr(), &mut st) == 0 && st.f_type as i64 == 0x4d44
+    }
 }
 
 /// The name `copy_flush_rename` writes under before the file has its own.

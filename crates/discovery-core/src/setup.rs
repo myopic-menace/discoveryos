@@ -1,7 +1,7 @@
 //! Downloads the apps and extras that were picked, once the computer is online.
 
 use crate::catalog::{Job, Queue};
-use crate::deploy::State;
+use crate::deploy::{self, State};
 use crate::layout::Layout;
 use crate::util::{self, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -1782,7 +1782,7 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
         }
         Ok(disk.clone())
     })?;
-    let update_waiting = State::load(l).staged.is_some();
+    let update_waiting = deploy::being_prepared(l) || State::load(l).staged.is_some();
     let mut online_now: Option<bool> = None;
     let mut skipped: Vec<String> = Vec::new();
     let mut deferred: Vec<String> = Vec::new();
@@ -1836,7 +1836,7 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
         let system_packages = !job.actions.pacman.is_empty() || job.actions.run.iter().any(|r| r.starts_with("aur:"));
         // Looked up for each such job, not once: an update can finish
         // preparing while an earlier job (a big download) was still running.
-        let wait = if system_packages && State::load(l).staged.is_some() {
+        let wait = if system_packages && (deploy::being_prepared(l) || State::load(l).staged.is_some()) {
             // System packages wait until the prepared update has been restarted into.
             true
         } else if job.actions.run.iter().any(|r| r == "firmware-updates") && crate::policy::on_battery() {

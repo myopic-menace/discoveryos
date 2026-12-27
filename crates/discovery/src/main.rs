@@ -3016,6 +3016,13 @@ fn guard(l: &Layout, rest: &[String]) -> Result<u8> {
         }
         return Ok(0);
     }
+    if deploy::being_prepared(l) {
+        eprintln!();
+        eprintln!("An update is being prepared right now. Packages installed meanwhile would be missing after the next restart.");
+        eprintln!("Restart when the update is ready, then try again.");
+        eprintln!();
+        return Ok(1);
+    }
     if State::load(l).staged.is_some() {
         eprintln!();
         eprintln!("A new system version is waiting for a restart. Packages installed now would be missing after it.");
@@ -3892,7 +3899,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     if let Some((id, why)) = deploy::switch_set_aside(l) {
         out.push(Check::note(
             format!("The update from {} could not be switched on, so it was set aside", deploy::id_when(&id)),
-            format!("Nothing was lost, and the next weekly update prepares a fresh one. What stopped it at {} shutdowns in a row: {}", deploy::SWITCH_TRIES, sentence(&why)),
+            format!("Nothing was lost, and the next weekly update prepares a fresh one. What stopped it: {}", sentence(&why)),
         ));
     }
     if let Some(r) = deploy::rollback_of(&st, &deploy::entries(l), &booted).filter(|r| !r.answered) {
