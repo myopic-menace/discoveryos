@@ -20,6 +20,7 @@ cleanup() {
   [ -z "${ESP:-}" ] || losetup -d "$ESP" 2>/dev/null || true
   [ -z "${BACKUP:-}" ] || losetup -d "$BACKUP" 2>/dev/null || true
   [ -z "${ROOT:-}" ] || losetup -d "$ROOT" 2>/dev/null || true
+  [ ! -f /dev/mapper/discovery-backup ] || rm -f /dev/mapper/discovery-backup
   rm -rf "$T"
 }
 trap cleanup EXIT
@@ -278,7 +279,17 @@ withback() { cfg false | sed "s/^ \"apps\"/ \"restore\":{\"uuid\":\"$BU\",\"driv
 sleep 1.1
 withback | sed "s#\"disk\":\"\"#\"disk\":\"$BACKUP\"#" | DISCOVERY_CHROOT="$T/chroot-own" "$BIN" --backend > "$T/events5" 2>/dev/null || true
 check "the drive with the backup is refused as the one to install on" 'tail -1 "$T/events5" | grep -q "holds the backup" && [ "$(wc -l < "$T/events5")" = 1 ]'
-withback | DISCOVERY_CHROOT="$T/chroot-own" "$BIN" --backend > "$T/events5" || { tail -3 "$T/events5"; fail "the install with a backup finished"; }
+# Another locked drive was opened to look inside, and then this backup was
+# picked: its lock is closed before any drive is touched (it may be the one to
+# install on). The lock and the tool are stand-ins.
+LOCK=/dev/mapper/discovery-backup; mkdir -p "$T/locktool"
+if [ ! -e "$LOCK" ]; then
+  mkdir -p /dev/mapper; touch "$LOCK"
+  printf '#!/bin/sh\n[ "$1 $2" = "close discovery-backup" ] && { wc -l < "%s"; rm -f %s; } >> "%s"\nexit 0\n' "$T/events5" "$LOCK" "$T/closed" > "$T/locktool/cryptsetup"
+  chmod +x "$T/locktool/cryptsetup"
+else echo 0 > "$T/closed"; fi
+withback | PATH="$T/locktool:$PATH" DISCOVERY_CHROOT="$T/chroot-own" "$BIN" --backend > "$T/events5" || { tail -3 "$T/events5"; fail "the install with a backup finished"; }
+check "a lock opened on another drive is closed before the drives are touched" '[ "$(cat "$T/closed")" = 0 ]'
 check "it finished, and says the files are back" 'tail -1 "$T/events5" | grep -q "\"t\":\"done\"" && grep "\"t\":\"files\"" "$T/events5" | grep -q "\"back\":\"all\",\"left\":\"\""'
 check "progress still only goes up" 'python3 -c "
 import json

@@ -661,14 +661,18 @@ pub fn size(p: &Pick, system: &Drives) -> Result<u64> {
     Ok(pieces(&from, &rules).iter().fold(0u64, |s, r| s.saturating_add(to_copy(&from, r, None, &rules, &|| false))))
 }
 
-/// Room that stays free: a computer filled to the brim is no use.
+/// Room that stays free: for the apps that are still to come, and more than
+/// an update asks for (health::UPDATE_ROOM), or this computer would never
+/// get one.
 fn reserve(total: u64) -> u64 {
-    (5 << 30).min(total / 20)
+    (2 * crate::health::UPDATE_ROOM).min(total / 6)
 }
 
 /// Files that are exactly as every new account starts with make way for the
-/// person's own, where the backup has them.
-fn make_way(from: &Path, rel: &Path, to: &To, rules: &[String]) {
+/// person's own, where the backup has them. What the backup has is looked at
+/// as root: its folders can be private to another number than the account's.
+fn make_way(from: &Path, rel: &Path, to: &To, rules: &[String]) -> Result<()> {
+    let mut both = Vec::new();
     let mut todo = vec![rel.to_path_buf()];
     while let Some(r) = todo.pop() {
         let s = to.skel.join(&r);
@@ -677,10 +681,17 @@ fn make_way(from: &Path, rel: &Path, to: &To, rules: &[String]) {
         }
         if real_folder(&s) {
             todo.extend(fs::read_dir(&s).into_iter().flatten().flatten().map(|e| r.join(e.file_name())));
-        } else if fs::symlink_metadata(from.join(&r)).is_ok_and(|m| m.is_file()) && as_new(&to.home.join(&r), &s) {
-            let _ = fs::remove_file(to.home.join(&r));
+        } else if fs::symlink_metadata(from.join(&r)).is_ok_and(|m| m.is_file()) {
+            both.push((to.home.join(&r), s));
         }
     }
+    let _as = AsUser::enter(to.uid, to.gid)?;
+    for (here, skel) in both {
+        if as_new(&here, &skel) {
+            let _ = fs::remove_file(here);
+        }
+    }
+    Ok(())
 }
 
 /// The very file every new account starts with, unchanged.
@@ -781,10 +792,7 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
             // must not be mixed.
             util::log(&format!("bring back: {key} is in use here already and stays as it is"));
         } else {
-            {
-                let _as = AsUser::enter(to.uid, to.gid)?;
-                make_way(&from, r, to, &rules);
-            }
+            make_way(&from, r, to, &rules)?;
             let mut hear = |n: u64| say(done_bytes.saturating_add(n.min(*need)), total);
             let (code, said) = rsync(&from, r, to, &temp, linux, again, &rules, stop, &mut hear)?;
             if stop() && code != 0 {
@@ -1048,6 +1056,40 @@ mod tests {
         assert!(!r.base.join("home").join(TEMP).exists());
         assert!(pending(&r.l).is_none());
         assert_eq!(record(&r.l).unwrap().pick, r.pick());
+    }
+
+    /// The backup's folders are private to a number that is someone else's
+    /// here: what is in them must still take the place of the new account's
+    /// untouched files.
+    #[test]
+    fn files_of_an_account_with_another_number_come_back_too() {
+        if !util::is_root() {
+            return;
+        }
+        let r = Rig::new("numbers");
+        let home = r.old(".bashrc", "mine").parent().unwrap().to_path_buf();
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::chown(&home, Some(4001), Some(4001)).unwrap();
+        for d in ["skel", "home"] {
+            fs::write(r.base.join(d).join(".bashrc"), "as every new account").unwrap();
+        }
+        for f in ["home", "home/.bashrc"] {
+            std::os::unix::fs::chown(r.base.join(f), Some(4002), Some(4002)).unwrap();
+        }
+        begin(&r.l, &r.pick(), "bea").unwrap();
+        let (home, skel) = (r.base.join("home"), r.base.join("skel"));
+        let to = To { home: &home, skel: &skel, uid: 4002, gid: 4002, in_use: false };
+        assert!(matches!(copy(&r.l, pending(&r.l).unwrap(), &r.base.join("drive"), &to, &|| false, &mut |_, _| ()).unwrap(), End::Done(_)));
+        assert_eq!(r.home(".bashrc").unwrap(), "mine");
+    }
+
+    /// Files must not take the room the first update asks for: a computer
+    /// filled up to there would never be updated again.
+    #[test]
+    fn room_for_updates_stays_free() {
+        for gib in [48u64, 64, 128, 256, 1024] {
+            assert!(reserve(gib << 30) > crate::health::UPDATE_ROOM + (2 << 30), "{gib} GiB");
+        }
     }
 
     #[test]

@@ -1410,6 +1410,9 @@ pub fn plain_error(raw: &str) -> String {
     if crate::pkg::is_lock_error(raw) || l.contains("another app is still being installed") {
         return "another install was running at the same time. It is tried again by itself".to_string();
     }
+    if is_refused(raw) {
+        return "a system update is being prepared or waits for a restart. It is tried again by itself".to_string();
+    }
     if is_offline_error(raw) {
         return "it could not be downloaded (is the computer online?). It is tried again by itself".to_string();
     }
@@ -1492,8 +1495,14 @@ fn is_offline_error(raw: &str) -> bool {
 /// Errors that say nothing about the app itself: another install held the
 /// package database, or the internet dropped. They are tried again without
 /// using up one of the job's tries, up to TRANSIENT_LIMIT times.
+/// The package manager's hook said no ('discovery guard'): an update began to
+/// be prepared, or waits for its restart, since this job was started.
+fn is_refused(raw: &str) -> bool {
+    raw.contains("failed to run transaction hooks")
+}
+
 pub fn is_transient(raw: &str) -> bool {
-    crate::pkg::is_lock_error(raw) || raw.contains("another app is still being installed") || is_offline_error(raw)
+    crate::pkg::is_lock_error(raw) || raw.contains("another app is still being installed") || is_offline_error(raw) || is_refused(raw)
 }
 const TRANSIENT_LIMIT: u32 = 30;
 

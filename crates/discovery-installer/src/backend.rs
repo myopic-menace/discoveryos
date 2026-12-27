@@ -278,6 +278,13 @@ pub const BACK_LATER: &str = "/run/discovery/bring-back.later";
 fn check_backup(ctx: &Ctx, pick: &bringback::Pick) -> Result<()> {
     let _ = fs::remove_file(BACK_LATER);
     SHARE.store(WITH_FILES, std::sync::atomic::Ordering::Relaxed);
+    // Another locked drive, opened to look inside before this one was picked,
+    // is closed: it may be the one to install on, which can't be divided up
+    // while its lock is open.
+    let opened = !pick.luks_uuid.is_empty() && discovery_core::backup::drives(&live_drives()).iter().any(|d| d.uuid == pick.uuid && !d.closed);
+    if !opened {
+        discovery_core::backup::relock();
+    }
     let Some(from) = bringback::disk_of(pick, &live_drives()) else {
         util::log("bring back: the backup drive is not plugged in; its files come back after the first start");
         return Ok(());

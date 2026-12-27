@@ -128,13 +128,17 @@ pub fn new_id() -> String {
     util::fmt_time(util::now_unix(), "%Y%m%d.%H%M%S", false)
 }
 
-/// A name for a version made now from `running`. The boot loader starts the
-/// newest name: with a clock that was set back (an empty clock battery after
-/// a power cut) the update would come after the version it was made from,
-/// and never start.
+/// A name for a version made now. The boot loader starts the newest name:
+/// with a clock that was set back (an empty clock battery after a power cut)
+/// the update would come after the version it was made from, or a newer one
+/// that is kept, and never start. So it is after every other one there is.
+fn next_id(l: &Layout, booted: &str, now: i64) -> String {
+    let newest = list_ids(l).into_iter().chain([booted.to_string()]).filter(|id| valid_id(id)).max();
+    id_after(newest.as_deref().unwrap_or(booted), now)
+}
+
 fn id_after(running: &str, now: i64) -> String {
     let after = if valid_id(running) { id_unix(running) + 1 } else { 0 };
-    // Any later try is a second on, whichever of the two counts.
     util::fmt_time(now.max(after), "%Y%m%d.%H%M%S", false)
 }
 
@@ -1094,12 +1098,7 @@ pub fn stage_version(l: &Layout, plan: &Plan, say: &mut dyn FnMut(&str)) -> Resu
     }
     make_room(l)?;
 
-    let mut id = id_after(&booted, util::now_unix());
-    while l.version_root(&id).exists() {
-        // Names are timestamps; wait for the next second.
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        id = id_after(&booted, util::now_unix());
-    }
+    let id = next_id(l, &booted, util::now_unix());
     let new_root = l.version_root(&id);
     // Written down before there is anything of it.
     let mut st = State::read(l)?;
@@ -2103,6 +2102,21 @@ mod tests {
         assert_eq!(id_after(running, id_unix(running) + 86_400), "20261204.141502");
         assert_eq!(id_after(running, 0), "20261203.141503", "a clock that was set back");
         assert_eq!(id_after("test", 86_400), "19700102.000000");
+    }
+
+    #[test]
+    fn a_new_version_is_named_after_every_other_with_a_clock_set_back() {
+        // Gone back from a pinned version to the one before it; then the
+        // clock lost its time. A name before the pinned one would never
+        // start, and the pinned one's own name was waited for without end.
+        let l = scratch_layout("names");
+        let (running, pinned) = ("20261203.141502", "20261203.141503");
+        for id in [running, pinned] {
+            fs::create_dir_all(l.version_root(id)).unwrap();
+        }
+        assert_eq!(next_id(&l, running, 0), "20261203.141504");
+        assert_eq!(next_id(&l, running, id_unix(running) + 86_400), "20261204.141502");
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
     }
 
     #[test]
