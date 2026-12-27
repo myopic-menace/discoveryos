@@ -200,6 +200,25 @@ impl Catalog {
             .collect()
     }
 
+    /// The use case parts ("games/steam") that count as set up: the
+    /// first-start list finished them or still has them to do, or everything
+    /// they install is there.
+    pub fn parts_present(&self, queue: Option<&Queue>, flatpaks: &[String], packages: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        for e in &self.extras {
+            for p in &e.parts {
+                let key = format!("{}/{}", e.id, p.id);
+                let listed = queue.is_some_and(|q| q.jobs.iter().any(|j| j.id == key && (j.done || j.attempts < crate::setup::MAX_ATTEMPTS)));
+                let a = &p.actions;
+                let present = (!a.pacman.is_empty() || !a.flatpak.is_empty()) && a.pacman.iter().all(|x| packages.contains(x)) && a.flatpak.iter().all(|x| flatpaks.contains(x));
+                if listed || present {
+                    out.push(key);
+                }
+            }
+        }
+        out
+    }
+
     pub fn setup_code(&self, picked: &[String]) -> String {
         let bits: Vec<bool> = self.code_apps().iter().map(|a| !a.fixed && picked.contains(&a.id)).collect();
         let mut out = String::from(CODE_PREFIX);

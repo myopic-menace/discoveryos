@@ -1,5 +1,6 @@
 //! The installer window.
 
+mod bring;
 mod drive;
 mod more;
 
@@ -36,6 +37,8 @@ const TIPS: [(&str, &str); 4] = [
 pub enum Step {
     Welcome,
     Keyboard,
+    /// Only when a Discovery backup is plugged in (5.151).
+    Restore,
     Region,
     Drive,
     Account,
@@ -57,14 +60,14 @@ fn page_scroll() -> scrollable::Id {
 /// The room the list of steps takes down the left side.
 const STEPS_W: f32 = 214.0;
 
-const ORDER: [Step; 10] =
-    [Step::Welcome, Step::Keyboard, Step::Region, Step::Drive, Step::Account, Step::Extras, Step::Apps, Step::Review, Step::Installing, Step::Done];
+const ORDER: [Step; 11] =
+    [Step::Welcome, Step::Keyboard, Step::Restore, Step::Region, Step::Drive, Step::Account, Step::Extras, Step::Apps, Step::Review, Step::Installing, Step::Done];
 
 impl Step {
     fn stop(self) -> usize {
         match self {
             Step::Welcome => 0,
-            Step::Keyboard => 1,
+            Step::Keyboard | Step::Restore => 1,
             Step::Region => 2,
             Step::Drive => 3,
             Step::Account => 4,
@@ -87,6 +90,8 @@ pub enum Msg {
     Next,
     Back,
     Goto(Step),
+    /// Bringing a computer back from its backup.
+    Bring(bring::Do),
     Zone(Zone),
     Layout(KeyLayout),
     Lang(Lang),
@@ -282,6 +287,7 @@ pub struct App {
     log_tail: String,
     log_note: String,
     rep: more::Repair,
+    bring: bring::Bring,
 
     /// Opened from an installed system only to add apps.
     apps_only: bool,
@@ -417,6 +423,7 @@ impl App {
             log_tail: String::new(),
             log_note: String::new(),
             rep: more::Repair::default(),
+            bring: bring::Bring::default(),
             apps_only: false,
             have: BTreeSet::new(),
             have_parts: BTreeSet::new(),
@@ -479,22 +486,8 @@ impl App {
             let names: Vec<&str> = waiting.iter().map(|j| j.name.as_str()).collect();
             app.apps_note = format!("Still downloading: {}. Ground Control's Home page shows how far along it is.", names.join(", "));
         }
-        let flatpaks: Vec<&str> = installed.lines().map(str::trim).collect();
-        let packages: Vec<&str> = native.lines().map(str::trim).collect();
-        let mut found = BTreeSet::new();
-        for e in &app.catalog.extras {
-            for p in &e.parts {
-                let key = format!("{}/{}", e.id, p.id);
-                let done = queue.as_ref().map(|q| q.jobs.iter().any(|j| j.id == key && (j.done || j.attempts < discovery_core::setup::MAX_ATTEMPTS))).unwrap_or(false);
-                let a = &p.actions;
-                let present = (!a.pacman.is_empty() || !a.flatpak.is_empty())
-                    && a.pacman.iter().all(|x| packages.contains(&x.as_str()))
-                    && a.flatpak.iter().all(|x| flatpaks.contains(&x.as_str()));
-                if done || present {
-                    found.insert(key);
-                }
-            }
-        }
+        let list = |t: &str| -> Vec<String> { t.lines().map(|l| l.trim().to_string()).collect() };
+        let found = app.catalog.parts_present(queue.as_ref(), &list(&installed), &list(&native)).into_iter().collect();
         app.mark_set_up(found);
         app
     }
@@ -540,6 +533,13 @@ impl App {
         self.mode = Some(Mode::Erase);
         self.layout = self.layouts.iter().find(|k| k.layout == "us" && k.variant == "colemak").cloned().or(self.layout.take());
         self.step = match want.as_str() {
+            "restore" | "restore-locked" => {
+                let locked = want == "restore-locked";
+                (self.name, self.user, self.host, self.drive) = (String::new(), String::new(), String::new(), None);
+                self.bring.sources = bring::demo_sources(locked);
+                let _ = self.bring_do(if locked { bring::Do::Lock("demo-lock".into()) } else { bring::Do::Pick(0, 0) });
+                Step::Restore
+            }
             "region" => Step::Region,
             "keyboard" => Step::Keyboard,
             "keyboard-french" => {
@@ -757,6 +757,7 @@ impl App {
                 ai
             }),
             open_drives: self.others.iter().map(|d| d.uuid.clone()).collect(),
+            restore: self.bring_pick(),
             test: None,
         }
     }
@@ -920,9 +921,12 @@ impl App {
     fn update_step(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::Start => self.step = Step::Keyboard,
-            Msg::Leave => return iced::exit(),
+            Msg::Leave => {
+                self.bring_close();
+                return iced::exit();
+            }
             Msg::Back => {
-                self.step = self.step.shift(-1);
+                self.turn(-1);
                 self.look_for_drives();
                 self.check_power();
                 return self.look_for_apps();
@@ -932,9 +936,11 @@ impl App {
                 self.look_for_drives();
                 return self.look_for_apps();
             }
+            Msg::Bring(what) => return self.bring_do(what),
             Msg::AppDrives(d) => self.app_drives = d,
             Msg::Next => match self.step {
                 Step::Drive if self.drive_problem().is_some() => self.strict_drive = true,
+                Step::Restore if self.bring_waits() => self.bring_unopened(),
                 Step::Account if !self.account_ok() => self.strict = true,
                 Step::Review => {
                     // The drive is checked once more: it may have been changed in Disks since.
@@ -952,7 +958,7 @@ impl App {
                     }
                 }
                 _ => {
-                    self.step = self.step.shift(1);
+                    self.turn(1);
                     self.look_for_drives();
                     return self.look_for_apps();
                 }
@@ -983,6 +989,8 @@ impl App {
                 self.lang = l;
             }
             Msg::KbTest(s) => self.kb_test = s,
+            // Not the drive the files are to come from.
+            Msg::Drive(i) if self.drives.get(i).is_some_and(|d| self.has_the_backup(d)) => {}
             Msg::Drive(i) => {
                 if self.drive != Some(i) || !self.disks.contains_key(&i) {
                     self.drive = Some(i);
@@ -1407,6 +1415,7 @@ impl App {
                         self.read_log();
                     }
                 }
+                Event::Files { back, left } => (self.bring.back, self.bring.left) = (back, left),
                 Event::Done => {
                     self.progress = 100.0;
                     self.pw.clear();
@@ -1433,6 +1442,7 @@ impl App {
                     if self.rep.opened.is_some() && !self.demo {
                         let _ = repair::call::<bool>(&["close"], None);
                     }
+                    self.bring_close();
                     return iced::exit();
                 }
             }
@@ -1451,6 +1461,10 @@ impl App {
                 _ => None,
             }),
         ];
+        // Drives with a backup are looked for until the installation starts.
+        if !self.demo && !self.apps_only && !matches!(self.step, Step::Installing | Step::Done | Step::Failed | Step::Repair) {
+            subs.push(bring::plugs());
+        }
         if self.step == Step::Installing {
             let cfg = self.config();
             let demo = self.demo;
@@ -1530,6 +1544,7 @@ impl App {
         let body: Element<'_, Msg> = match self.step {
             Step::Welcome => self.welcome(),
             Step::Keyboard => self.keyboard_step(),
+            Step::Restore => self.bring_step(),
             Step::Region => self.region(),
             Step::Drive => self.drive_step(),
             Step::Account => self.account(),
@@ -1553,6 +1568,9 @@ impl App {
         }
         if self.wifi_open {
             page = page.push(self.wifi_panel());
+        }
+        if let Some(strip) = self.bring_strip() {
+            page = page.push(strip);
         }
         page = page.push(body);
         let scroll = scrollable(container(page).padding([24.0, pad]).width(Length::Fill)).id(page_scroll()).height(Length::Fill).width(Length::Fill).style(style::scroll);
@@ -2320,6 +2338,9 @@ impl App {
             let words = self.others.iter().map(discovery_core::drives::describe).collect::<Vec<_>>().join("; ");
             rows.insert(1, ("Other drives", text(format!("Kept as they are: {words}")).size(15).into(), Step::Drive));
         }
+        if let Some(words) = self.bring_review() {
+            rows.insert(0, ("Your backup", text(words).size(15).into(), Step::Restore));
+        }
         let mut table = Column::new();
         for (n, (label, value, step)) in rows.into_iter().enumerate() {
             if n > 0 {
@@ -2351,17 +2372,24 @@ impl App {
         } else {
             "You'll type your password to unlock the drive, then sign in."
         };
+        // With a second drive plugged in, which one to pull out is said.
+        let stick = if self.bring_done().is_some() { "the USB stick you started from" } else { "the USB stick" };
         column![
             canvas(Check).width(54).height(54),
             h1("DiscoveryOS is installed"),
-            lede(format!("Restart, and pull out the USB stick when the screen goes dark. {unlock}")),
+            lede(format!("Restart, and pull out {stick} when the screen goes dark. {unlock}")),
+        ]
+        .push_maybe(self.bring_done().map(lede))
+        .push(column![
             lede(self.first_start_words()),
             row![
                 button(style::label("Restart now", 14.5)).padding([12, 24]).height(48).style(style::primary).on_press(Msg::Restart),
                 button(style::label("Keep exploring", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::Leave)
             ]
-            .spacing(12),
+            .spacing(12)
+            .wrap(),
         ]
+        .spacing(16))
         .spacing(16)
         .into()
     }
@@ -2525,8 +2553,15 @@ fn run_backend(cfg: Config, demo: bool, tx: mpsc::UnboundedSender<Event>) {
         while p < 100.0 {
             p = (p + if (12.0..72.0).contains(&p) { 0.95 } else { 0.6 }).min(100.0);
             let stage = stages.iter().find(|s| p <= s.1 && (cfg.encrypt || s.0 != "Locking the drive")).map(|s| s.0).unwrap_or("Checking everything");
-            send(Event::Progress { percent: p, stage: stage.to_string() });
+            send(Event::Progress { percent: if cfg.restore.is_some() { p * 0.6 } else { p }, stage: stage.to_string() });
             std::thread::sleep(std::time::Duration::from_millis(110));
+        }
+        if cfg.restore.is_some() {
+            for n in 0..80 {
+                send(Event::Progress { percent: 60.0 + n as f32 * 0.5, stage: "Bringing back your files".into() });
+                std::thread::sleep(std::time::Duration::from_millis(110));
+            }
+            send(Event::Files { back: crate::backend::Back::All, left: String::new() });
         }
         send(Event::Done);
         return;

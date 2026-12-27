@@ -1101,6 +1101,50 @@ fn aur_build(pkg: &str, work: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Jobs for what was on the computer the files came back from (5.151),
+/// besides the apps picked in the installer: "back/<store id>".
+pub const FROM_BACKUP: &str = "back/";
+pub const BACK_PACKAGES: &str = "packages-back";
+
+pub fn jobs_from_backup(p: &crate::bringback::Pick) -> Vec<Job> {
+    use crate::catalog::Actions;
+    let mut v: Vec<Job> = p.other_apps.iter().map(|(id, name)| Job::new(&format!("{FROM_BACKUP}{id}"), name, Actions { flatpak: vec![id.clone()], ..Default::default() })).collect();
+    if !p.packages.is_empty() {
+        v.push(Job::new("back/packages", "Your other programs", Actions { run: vec![BACK_PACKAGES.into()], ..Default::default() }));
+    }
+    v
+}
+
+/// Programs added by hand on the earlier computer. Only names the app
+/// sources have today; one that does not go in does not hold up the rest.
+fn packages_back() -> Result<()> {
+    let l = Layout::from_env();
+    let Some(want) = crate::bringback::pending(&l).or_else(|| crate::bringback::record(&l)).map(|j| j.pick.packages) else { return Ok(()) };
+    pacman_patiently(&["pacman", "-Sy", "--noconfirm"]).ctx("could not refresh the package list")?;
+    let known = util::run(&["pacman", "-Slq"])?.out;
+    let known: std::collections::HashSet<&str> = known.lines().collect();
+    let (go, none): (Vec<&str>, Vec<&str>) = want.iter().map(|s| s.as_str()).partition(|p| known.contains(p));
+    if !none.is_empty() {
+        util::log(&format!("from the earlier computer, but no longer offered: {}", none.join(", ")));
+    }
+    if go.is_empty() {
+        return Ok(());
+    }
+    let add = |names: &[&str]| pacman_patiently(&[&["pacman", "-S", "--needed", "--noconfirm", "--"], names].concat());
+    match add(&go) {
+        Err(e) if is_transient(&e.0) || crate::pkg::is_lock_error(&e.0) => Err(e),
+        Err(_) => {
+            for p in go {
+                if let Err(e) = add(&[p]) {
+                    util::log(&format!("from the earlier computer, not installed: {p}: {e}"));
+                }
+            }
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    }
+}
+
 fn run_named(name: &str, q: &Queue) -> Result<()> {
     if let Some(pkg) = name.strip_prefix("aur:") {
         return aur_host(pkg);
@@ -1134,6 +1178,7 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
             }
             microg()
         }
+        BACK_PACKAGES => packages_back(),
         "kiwix-folder" => kiwix_folder(q).map(|_| ()),
         "claude-code" => claude_code(q),
         "handy" => handy(q),
@@ -1583,7 +1628,8 @@ fn small_batch(jobs: &[&Job], synced: &mut bool, flathub: &mut bool, have: &[Str
     let mut done = Vec::new();
     if with_apps >= 2 {
         // Picked knowingly: their first opening asks nothing (perms.rs).
-        let _ = crate::perms::mark_picked(Path::new("/"), &apps.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let picked = jobs.iter().filter(|j| !j.id.starts_with(FROM_BACKUP)).flat_map(|j| j.actions.flatpak.iter().cloned());
+        let _ = crate::perms::mark_picked(Path::new("/"), &picked.collect::<Vec<_>>());
     }
     if with_apps >= 2 && (*flathub || ensure_flathub().unwrap_or(false)) {
         *flathub = true;
@@ -1618,7 +1664,7 @@ fn from_app_drive(l: &Layout, q: &mut Queue) -> Vec<String> {
         return done;
     }
     if !crate::layout::scratch_mode() {
-        let _ = crate::perms::mark_picked(Path::new("/"), &there.iter().map(|x| x.1.clone()).collect::<Vec<_>>());
+        let _ = crate::perms::mark_picked(Path::new("/"), &there.iter().filter(|x| !x.0.starts_with(FROM_BACKUP)).map(|x| x.1.clone()).collect::<Vec<_>>());
     }
     let _awake = util::KeepAwake::new("DiscoveryOS", "Installing apps from a USB drive");
     for (job, app) in there {
@@ -1658,7 +1704,9 @@ fn do_job(job: &Job, q: &Queue, synced: &mut bool, flathub: &mut bool, have_apps
     // Picked in the installer or in Change your apps: their first opening
     // asks nothing about permissions (perms.rs). Noted before they install,
     // so the check that runs when apps change already knows.
-    if !a.flatpak.is_empty() {
+    // Not those an earlier computer's backup named: nobody has read that
+    // list app by app, so they ask like any other app.
+    if !a.flatpak.is_empty() && !job.id.starts_with(FROM_BACKUP) {
         let _ = crate::perms::mark_picked(Path::new("/"), &a.flatpak);
     }
     let store: Vec<&String> = a.flatpak.iter().filter(|id| !have_apps.contains(id)).collect();
@@ -1833,7 +1881,7 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
             }
             continue;
         }
-        let system_packages = !job.actions.pacman.is_empty() || job.actions.run.iter().any(|r| r.starts_with("aur:"));
+        let system_packages = !job.actions.pacman.is_empty() || job.actions.run.iter().any(|r| r.starts_with("aur:") || r == BACK_PACKAGES);
         // Looked up for each such job, not once: an update can finish
         // preparing while an earlier job (a big download) was still running.
         let wait = if system_packages && (deploy::being_prepared(l) || State::load(l).staged.is_some()) {

@@ -1,0 +1,11 @@
+[Unit]
+Description=DiscoveryOS: look hourly whether files are still to come back from a backup
+ConditionPathExists=/var/lib/discovery/bring-back.json
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

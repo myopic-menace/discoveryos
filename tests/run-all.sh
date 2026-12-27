@@ -110,6 +110,8 @@ echo "== a power cut or a kill at every step of the same (scratch Btrfs, a few m
 python3 tests/power-cut.py target/debug/discovery --every 3 | tail -1
 echo "== installer disk work (scratch devices)"
 bash tests/install.sh target/debug/discovery-installer | tail -1
+echo "== bringing files back from a backup (scratch drives, a spoiled backup)"
+bash tests/bring-back.sh target/debug/discovery target/debug/discovery-installer | tail -1
 echo "== dividing up drives (image files, a real Windows filesystem)"
 bash tests/disk.sh target/debug/discovery-installer | tail -1
 echo "== upgrade file (rehearsed as a normal user)"
