@@ -1029,6 +1029,22 @@ impl Desk for Cosmic {
     }
 
     fn act(&mut self, s: &Step, x: i32, y: i32) -> Result<(), String> {
+        // The notice covers a corner where buttons like Send and Save sit: a
+        // click there would land on it, and that means Stop.
+        if let Some(n) = self.notice.clone().filter(|_| s.x.is_some() && !matches!(s.action.as_str(), "key" | "wait")) {
+            n.hide(true);
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let did = self.act_there(s, x, y);
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            n.hide(false);
+            return did;
+        }
+        self.act_there(s, x, y)
+    }
+}
+
+impl Cosmic {
+    fn act_there(&self, s: &Step, x: i32, y: i32) -> Result<(), String> {
         let (xs, ys) = (x.max(0).to_string(), y.max(0).to_string());
         let point = |extra: &dyn Fn() -> Result<(), String>| -> Result<(), String> {
             ydotool(&["mousemove", "--absolute", "-x", &xs, "-y", &ys])?;
@@ -1321,6 +1337,11 @@ fn clicked(line: &str) -> Option<u32> {
     rest.split(',').next()?.trim().parse().ok()
 }
 
+/// Keeps the number of the notice that is up.
+fn notice_file() -> PathBuf {
+    crate::util::runtime_dir().join("discovery-computer-notice")
+}
+
 impl Notice {
     pub fn show() -> Notice {
         let n = Notice(Default::default());
@@ -1342,6 +1363,10 @@ impl Notice {
                 });
             }
             n.lock().ear = Some(c);
+        }
+        // One left by a run that was cut off (a crash, say) stays up for good.
+        if let Some(id) = fs::read_to_string(notice_file()).ok().and_then(|t| t.trim().parse::<u32>().ok()) {
+            notices("CloseNotification", &[&format!("uint32 {id}")]);
         }
         n.now("Getting started");
         let me = n.clone();
@@ -1371,6 +1396,7 @@ impl Notice {
         // "(uint32 7,)"
         if let Some(id) = id.and_then(|t| t.trim().trim_start_matches("(uint32 ").trim_end_matches(",)").parse().ok()) {
             s.id = id;
+            let _ = fs::write(notice_file(), id.to_string());
         }
     }
 
@@ -1411,6 +1437,7 @@ impl Notice {
             s.ear.take()
         };
         self.take_down();
+        let _ = fs::remove_file(notice_file());
         if let Some(mut c) = ear {
             let _ = c.kill();
             let _ = c.wait();
@@ -1642,12 +1669,12 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                         s.done.push(format!("(not done: {e}.)"));
                         continue;
                     }
-                    step = Step { action: "open".into(), app: want, note: step.note, ..Default::default() };
+                    step = Step { action: "open".into(), app: want, note: step.note, why: step.why, ..Default::default() };
                 }
             }
         }
         match step.action.as_str() {
-            "done" => return End::Done([step.text.trim(), step.note.trim(), "Done."].into_iter().find(|w| !w.is_empty()).unwrap_or_default().to_string()),
+            "done" => return End::Done([step.text.trim(), step.note.trim(), step.why.trim(), "Done."].into_iter().find(|w| !w.is_empty()).unwrap_or_default().to_string()),
             "give_up" => return End::Failed(if step.text.trim().is_empty() { "It couldn't finish the job.".into() } else { step.text.trim().to_string() }),
             _ => {}
         }
@@ -1707,6 +1734,10 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         }
         // Noted while still at it is a guess: "175.52", before Enter was
         // pressed, and then it held the calculator to that (Qwen3 VL 8B).
+        if step.action == "open" && step.note.is_empty() && s.steps > 0 {
+            // What it said it saw goes along to the next app.
+            step.note = clip(&step.why, 120);
+        }
         let leaves = matches!(step.action.as_str(), "open" | "other_screen" | "scroll" | "click" | "double_click") || step.action == "key" && s.front.is_empty();
         s.done.push(if step.note.is_empty() || !leaves { w } else { format!("{w}{NOTED}{})", step.note) });
         before = seen.map(|g| (g, step));
@@ -2258,7 +2289,7 @@ mod tests {
         let mut eyes = Script(vec![
             r#"{"action":"open","app":"Calculator","left":"the sum, then Files"}"#,
             r#"{"action":"done","left":"open Files and type it","note":"Total 191.52"}"#,
-            r#"{"action":"click","app":"Files","target":"Files icon","x":795,"y":795,"note":"Total 191.52"}"#,
+            r#"{"action":"click","app":"Files","target":"Files icon","x":795,"y":795,"why":"The calculator shows 191.52"}"#,
             r#"{"action":"type","app":"Files","text":"191.52"}"#,
             r#"{"action":"type","app":"Calculator","text":"1"}"#,
             r#"{"action":"click","app":"Calculator","x":10,"y":10,"undoable":true}"#,
@@ -2274,6 +2305,7 @@ mod tests {
         let did: Vec<&str> = desk.did.iter().map(|d| d.0.as_str()).collect();
         assert_eq!(did.len(), 5, "{did:?}");
         assert!(did[0] == "open Calculator" && did[1] == "open Files" && did[2].starts_with("Type") && did[3].starts_with("Click") && did[4].contains("\u{201c}1\u{201d}"));
+        assert!(eyes.1[3].contains("Open Files (noted: The calculator shows 191.52)"));
         assert!(eyes.1[5].contains("The keyboard is in Files, not in Calculator"));
     }
 
