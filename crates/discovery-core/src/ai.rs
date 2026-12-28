@@ -172,7 +172,8 @@ fn usual_folder(home: &Path, english: &str) -> Option<PathBuf> {
 }
 
 fn under(home: &Path, name: &str) -> PathBuf {
-    let p = Path::new(name);
+    // Models write ~/Documents as often as the whole path.
+    let p = Path::new(name.strip_prefix("~/").unwrap_or(name));
     if p.is_absolute() {
         return p.to_path_buf();
     }

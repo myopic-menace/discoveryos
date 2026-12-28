@@ -32,6 +32,7 @@ def wanted():
     for u, s, n in re.findall(r'Part \{ url: format!\("(\{gh\}[^"]+)"\), sha256: "([0-9a-f]{64})", bytes: ([\w]+)', t):
         out.append((re.sub(r"\{(\w+)\}", lambda m: gh if m[1] == "gh" else words[m[1]], u), s, number(n)))
     out.append((words["SD"], words["SD_SHA256"], sizes["SD_BYTES"]))
+    out.append((words["SIMPLEX"], words["SIMPLEX_SHA256"], sizes["SIMPLEX_BYTES"]))
     # Everything pinned was read above; a new way of writing one is not passed over.
     pinned = set(re.findall(r'"([0-9a-f]{64})"', t)) - {s for _, s, _ in out}
     if pinned:

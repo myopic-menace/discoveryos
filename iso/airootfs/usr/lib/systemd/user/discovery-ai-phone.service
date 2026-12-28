@@ -1,0 +1,22 @@
+[Unit]
+Description=DiscoveryOS: Local AI answers messages from your phone (SimpleX)
+# Switched on in Local AI › Settings › Phone, and only then.
+After=network-online.target
+ConditionPathExists=/usr/bin/ollama
+
+[Service]
+ExecStart=/usr/bin/discovery ai phone run
+Restart=on-failure
+RestartSec=5
+# When it cannot start at all, try less and less often instead of every few
+# seconds for good.
+RestartSteps=5
+RestartMaxDelaySec=10min
+# Force quit (System Monitor's Kill) means stop, not start again.
+RestartPreventExitStatus=SIGKILL
+NoNewPrivileges=yes
+# A last answer is stopped and kept for the next start.
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target
