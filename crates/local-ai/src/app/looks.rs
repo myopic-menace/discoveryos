@@ -49,6 +49,23 @@ fn look(name: &str, a: App, out: &mut Vec<String>) -> App {
     c.app
 }
 
+/// Following an answer down means finding the chat by its name, also when it
+/// has just taken the place of an empty one.
+#[test]
+fn the_chat_is_found_by_its_name() {
+    let size = Size::new(1100.0, 760.0);
+    let mut c = looks::in_window(used("look-name"), size);
+    let mut cat = looks::Cat::new(1);
+    assert!(!cat.finds(&c, size, "chat"));
+    let b = talked("look-name-2");
+    c.app.chat = b.chat.clone();
+    c.app.reparse();
+    assert!(cat.finds(&c, size, "chat"));
+    for home in [&c.app.home, &b.home] {
+        let _ = std::fs::remove_dir_all(home);
+    }
+}
+
 /// Every part and every menu, on a new computer and on one in use.
 #[test]
 fn every_part_looks_right() {

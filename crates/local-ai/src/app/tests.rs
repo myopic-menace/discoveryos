@@ -1044,3 +1044,19 @@ fn editing_a_question_drops_what_came_after() {
     let _ = std::fs::remove_dir_all(&a.home);
 
 }
+
+#[test]
+fn a_new_window_keeps_the_place_in_the_chat() {
+    let mut a = app("place");
+    let _ = a.update(Msg::ChatScrolled(900.0, 0.0));
+    let _ = a.update(Msg::ChatScrolled(300.0, 600.0));
+    assert!(!a.follow_reply);
+    // Closed and opened again: the new window says that it is at the top.
+    let _ = a.open_window();
+    let _ = a.update(Msg::ChatScrolled(0.0, 900.0));
+    assert!(a.opening.is_none() && a.chat_offset == 300.0);
+    // From then on it is him scrolling.
+    let _ = a.update(Msg::ChatScrolled(900.0, 0.0));
+    assert!(a.follow_reply);
+    let _ = std::fs::remove_dir_all(&a.home);
+}

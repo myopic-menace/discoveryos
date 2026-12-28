@@ -146,6 +146,24 @@ impl Cat {
         Cat { renderer: renderer(), cache: None, dice: Dice(seed) }
     }
 
+    /// Is there a part that scrolls with this name, after what was there before?
+    pub fn finds<A: Application>(&mut self, c: &Cosmic<A>, size: Size, name: &'static str) -> bool {
+        struct Find(Id, bool);
+        impl Operation for Find {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn scrollable(&mut self, id: Option<&Id>, _: Rectangle, _: Rectangle, _: Vector, _: &mut dyn Scrollable) {
+                self.1 |= id == Some(&self.0);
+            }
+        }
+        let mut find = Find(Id::new(name), false);
+        let mut ui = UserInterface::build(c.app.view_main(), size, self.cache.take().unwrap_or_default(), &mut self.renderer);
+        ui.operate(&self.renderer, &mut find);
+        self.cache = Some(ui.into_cache());
+        find.1
+    }
+
     /// Presses a spot that answers to the mouse, now and then with words
     /// typed into it or the wheel turned. Gives back what the window was told.
     pub fn press<A: Application>(&mut self, c: &Cosmic<A>, size: Size) -> Vec<cosmic::Action<A::Message>> {

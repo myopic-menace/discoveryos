@@ -86,7 +86,7 @@ const TABS: [(Tab, &str, &str); 11] = [
     (Tab::Tools, "Tools", "applications-utilities-symbolic"),
     (Tab::Skills, "Skills", "edit-symbolic"),
     (Tab::Schedules, "Schedules", "office-calendar-symbolic"),
-    (Tab::Checkins, "Check-ins", "mail-mark-unread-symbolic"),
+    (Tab::Checkins, "Check-ins", "object-select-symbolic"),
     (Tab::Phone, "Phone", "smartphone-symbolic"),
     (Tab::Voice, "Voice", "audio-input-microphone-symbolic"),
     (Tab::Pictures, "Pictures", "image-x-generic-symbolic"),
@@ -295,8 +295,6 @@ impl std::fmt::Display for Pick {
 pub enum Msg {
     /// The window's close button (or Alt + F4).
     CloseRequested,
-    /// A window is there.
-    Opened,
     Loaded(Vec<Model>),
     Resized(Size),
     ToggleSide,
@@ -820,7 +818,7 @@ pub struct App {
     undrawn: bool,
     follow_reply: bool,
     chat_offset: f32,
-    /// A window on its way: whether its chat goes to the end, or else where to.
+    /// A chat or a window just opened: whether it goes to the end, or else where to.
     opening: Option<(bool, f32)>,
     // 5.91
     hover_chat: Option<String>,
@@ -1228,8 +1226,7 @@ impl App {
 
     fn narrow(&self) -> bool {
         let side = if self.core.nav_bar_active() && !self.core.is_condensed() { 296.0 } else { 0.0 };
-        let beside = if self.beside() && !self.core.is_condensed() { 400.0 } else { 0.0 };
-        self.width - side - beside < NARROW
+        self.width - side < NARROW
     }
 
     /// Something is open beside the chat.
@@ -2096,22 +2093,24 @@ impl App {
                     }
                 }
             }
-            // A new window starts at the top by itself: that is not him scrolling.
-            Msg::ChatScrolled(..) if self.opening.is_some() => {}
+            // The first word from a chat just opened, or in a new window: it
+            // starts at the top by itself, that is not him scrolling.
+            Msg::ChatScrolled(..) if self.opening.is_some() => {
+                return match self.opening.take() {
+                    Some((false, y)) => iced::widget::operation::scroll_to(Id::new("chat"), scrollable::AbsoluteOffset { x: None, y: Some(y) }),
+                    _ => to("chat", 1.0),
+                };
+            }
             Msg::ChatScrolled(y, remaining) => {
                 if remaining <= 12.0 {
                     self.follow_reply = true;
                 } else if y < self.chat_offset {
                     self.follow_reply = false;
+                } else if y == self.chat_offset {
+                    // Not scrolled: the chat grew, or was drawn anew.
+                    return self.follow_end();
                 }
                 self.chat_offset = y;
-            }
-            Msg::Opened => {
-                return match self.opening.take() {
-                    Some((true, _)) => to("chat", 1.0),
-                    Some((false, y)) => iced::widget::operation::scroll_to(Id::new("chat"), scrollable::AbsoluteOffset { x: None, y: Some(y) }),
-                    None => Task::none(),
-                };
             }
             Msg::JumpLatest => {
                 self.follow_reply = true;
@@ -4050,7 +4049,6 @@ impl App {
     fn subscriptions(&self) -> Subscription<Msg> {
         let win = iced::event::listen_with(|e, status, _| match e {
             iced::Event::Window(window::Event::FileDropped(p)) => Some(Msg::Dropped(p)),
-            iced::Event::Window(window::Event::Opened { .. }) => Some(Msg::Opened),
             iced::Event::Window(window::Event::Focused) => Some(Msg::Focus(true)),
             // Closed from outside the window (the dock, Super + Q).
             iced::Event::Window(window::Event::CloseRequested) => Some(Msg::CloseRequested),
@@ -4731,7 +4729,14 @@ impl cosmic::Application for App {
     }
 
     fn update(&mut self, msg: Msg) -> cosmic::app::Task<Msg> {
+        let before = (self.sheet == Sheet::Settings, self.beside());
         let task = self.step(msg).map(cosmic::Action::App);
+        let now = (self.sheet == Sheet::Settings, self.beside());
+        if before != now && !now.0 {
+            // The chat is drawn anew after Settings, and when something opens
+            // or closes beside it: back to its place.
+            self.opening = Some((self.follow_reply, self.chat_offset));
+        }
         if self.core.show_context() != self.beside() {
             self.core.set_show_context(self.beside());
         }

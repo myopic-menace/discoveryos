@@ -3,6 +3,7 @@
 
 use super::*;
 use cosmic::iced::widget::{column, row};
+use cosmic::widget::id_container;
 
 impl App {
     // ------------------------------------------------------------ the side
@@ -20,7 +21,7 @@ impl App {
             c = c.push(ui::nav_item(side_row(i, name), self.tab == t, Msg::SettingsTab(t)));
         }
         // Eleven parts are more than a low window holds: the list scrolls.
-        column![ui::nav_item(side_row("go-previous-symbolic", "Back to chats"), false, Msg::Sheet(Sheet::None)), ui::rule(), scrollable(c).height(Length::Fill)].spacing(8).into()
+        column![ui::nav_item(side_row("go-previous-symbolic", "Back to chats"), false, Msg::Sheet(Sheet::None)), ui::rule(), scrollable(c).spacing(4).height(Length::Fill)].spacing(8).into()
     }
 
     fn chats_side(&self) -> Element<'_, Msg> {
@@ -40,7 +41,7 @@ impl App {
         }
         p = p.push(ui::nav_item(side_row("folder-new-symbolic", "New project"), false, Msg::NewProject));
         // Many projects scroll by themselves, so the chats stay in sight.
-        let p: Element<Msg> = if self.projects.len() > 5 { scrollable(p).height(ui::px(20.0) * 6.0 + 100.0).into() } else { p.into() };
+        let p: Element<Msg> = if self.projects.len() > 5 && self.window_height >= 760.0 { scrollable(p).spacing(4).height(ui::px(20.0) * 6.0 + 100.0).into() } else { p.into() };
 
         let mut list = Column::new().spacing(4);
         for ch in self.chats.iter().take(200) {
@@ -49,17 +50,15 @@ impl App {
         if self.chats.is_empty() {
             list = list.push(container(small("Your chats will be here.")).padding([6, 12]));
         }
-        column![
-            top,
-            heading("Projects"),
-            p,
-            heading("Chats"),
-            scrollable(list).height(Length::Fill),
-            ui::rule(),
-            ui::nav_item(side_row("emblem-system-symbolic", "Settings"), false, Msg::Sheet(Sheet::Settings)),
-        ]
-        .spacing(4)
-        .into()
+        // In a low window there is no room for the chats by themselves: then
+        // everything above Settings scrolls as one.
+        let low = self.window_height < 560.0 + ui::px(20.0) * 2.0 * self.projects.len().min(5) as f32;
+        let chats: Element<Msg> = if low {
+            scrollable(column![top, heading("Projects"), p, heading("Chats"), list].spacing(4)).spacing(4).height(Length::Fill).into()
+        } else {
+            column![top, heading("Projects"), p, heading("Chats"), scrollable(list).spacing(4).height(Length::Fill)].spacing(4).height(Length::Fill).into()
+        };
+        column![chats, ui::rule(), ui::nav_item(side_row("emblem-system-symbolic", "Settings"), false, Msg::Sheet(Sheet::Settings))].spacing(4).into()
     }
 
     /// One chat in the list: its name, a ⋯ button on the one pointed at
@@ -296,29 +295,28 @@ impl App {
         if self.sheet == Sheet::Settings {
             return self.settings_page();
         }
-        let mut c = Column::new().width(Length::Fill).height(Length::Fill);
-        if self.narrow() {
+        // Every part has its place, also while there is nothing in it: a part
+        // that moves up or down starts anew, so the chat would lose its place
+        // and the box the keyboard.
+        fn slot<'a>(e: Option<Element<'a, Msg>>) -> Element<'a, Msg> {
+            container(e.unwrap_or_else(|| Space::new().into())).into()
+        }
+        let bar = self.narrow().then(|| {
             let r = Row::with_children(self.model_bar()).push(fill());
-            c = c.push(self.tools_bar().into_iter().fold(r, |r, e| r.push(e)).spacing(4).align_y(Alignment::Center).padding([4, 4]));
-        }
-        let body_: Element<Msg> = if self.chat.msgs.is_empty() { self.empty_view() } else { self.messages_view() };
-        c = c.push(container(body_).height(Length::Fill));
-        if !self.follow_reply && !self.chat.msgs.is_empty() {
-            c = c.push(container(btn("Jump to latest", Some(Msg::JumpLatest))).center_x(Length::Fill).padding([4, 0]));
-        }
-        if let Some(n) = &self.notice {
+            self.tools_bar().into_iter().fold(r, |r, e| r.push(e)).spacing(4).align_y(Alignment::Center).padding([4, 4]).into()
+        });
+        let jump = (!self.follow_reply && !self.chat.msgs.is_empty()).then(|| container(btn("Jump to latest", Some(Msg::JumpLatest))).center_x(Length::Fill).padding([4, 0]).into());
+        let note = self.notice.as_ref().map(|n| {
             // A small note that goes by itself (5.91: was an orange line).
             let note = row![body(n.clone()), icon_btn("window-close-symbolic", "Close", false, Some(Msg::Note(String::new())))].spacing(8).align_y(Alignment::Center);
-            c = c.push(container(ui::floating(note).padding(ui::sides(4.0, 4.0, 4.0, 16.0)).max_width(640)).center_x(Length::Fill).padding([4, 14]));
-        }
-        if let Some(t) = self.timers_row() {
-            c = c.push(container(t).center_x(Length::Fill));
-        }
-        if let Some(b) = self.recording_bar() {
-            c = c.push(b);
-        }
-        c = c.push(self.composer());
-        c.into()
+            container(ui::floating(note).padding(ui::sides(4.0, 4.0, 4.0, 16.0)).max_width(640)).center_x(Length::Fill).padding([4, 14]).into()
+        });
+        let timers = self.timers_row().map(|t| container(t).center_x(Length::Fill).into());
+        // Each in a named box of its own: a part that scrolls takes over the
+        // name of the one that was in its place, and then nothing finds the
+        // chat to follow an answer down.
+        let chat = if self.chat.msgs.is_empty() { id_container(self.empty_view(), Id::new("empty-page")) } else { id_container(self.messages_view(), Id::new("chat-page")) };
+        column![slot(bar), container(chat).height(Length::Fill), slot(jump), slot(note), slot(timers), slot(self.recording_bar()), self.composer()].width(Length::Fill).height(Length::Fill).into()
     }
 
     fn empty_view(&self) -> Element<'_, Msg> {
