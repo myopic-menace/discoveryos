@@ -831,7 +831,7 @@ def s_computer(r):
     desk(r, "(setsid local-ai > /tmp/local-ai.log 2>&1 &)")
     time.sleep(12)
     r.m.shot("local-ai")
-    r.m.type(f"open http://10.0.2.2:{fake_model.PORT}/page in firefox and click each square, then type the words\n")
+    r.m.type(f"open {model.page} in firefox and click each square, then type the words\n")
 
     def until(done, seconds):
         end = time.time() + seconds * r.m.slow

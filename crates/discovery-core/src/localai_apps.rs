@@ -246,6 +246,9 @@ pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
     if ["use my computer", "use the computer", "on my screen", "on the screen", "with the mouse", "with my mouse", "control my computer", "control the computer"].iter().any(|p| t.contains(p)) && !t.trim_start().starts_with("how ") {
         return true;
     }
+    if asks_for_a_site(&t) {
+        return true;
+    }
     let mut opens = false;
     for part in t.split(['.', ',', ';', ':', '!', '?', '\n']).flat_map(|p| p.split(" and then ")).flat_map(|p| p.split(" and ")).flat_map(|p| p.split(" then ")) {
         let mut p = part.trim();
@@ -264,15 +267,73 @@ pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
         if let Some(what) = after(&["in ", "using ", "with "]) {
             opens |= names_app(what, all);
         }
+        if asks_for_a_setting(p, &t) {
+            return true;
+        }
+        // "make a folder in the file manager", "pause the song in Spotify"
+        if after(&["make ", "create ", "add ", "delete ", "remove ", "rename ", "move ", "copy ", "paste ", "save ", "select ", "choose ", "pick ", "check ", "tick ", "untick ", "play ", "pause ", "stop ", "find ", "look up ", "show me ", "sort ", "turn on ", "turn off ", "change ", "set "]).is_some()
+            && [" in ", " into ", " on ", " with ", " using "].iter().filter_map(|w| p.rsplit_once(w)).any(|(_, w)| names_one_app(w, all))
+        {
+            return true;
+        }
         if after(&["click ", "double-click ", "double click ", "right-click ", "right click ", "scroll "]).is_some() {
             return true;
         }
         // "type hello in the text editor": only with an app to type in.
-        if after(&["type ", "press ", "go to ", "fill in ", "fill out ", "search for ", "write "]).is_some() && (opens || p.rsplit_once(" in ").or_else(|| p.rsplit_once(" into ")).is_some_and(|(_, w)| names_app(w, all))) {
+        if after(&["type ", "press ", "go to ", "fill in ", "fill out ", "search for ", "write "]).is_some() && !p.contains("my files") && !p.contains("my mail") && !p.contains("my email") && (opens || p.rsplit_once(" in ").or_else(|| p.rsplit_once(" into ")).is_some_and(|(_, w)| names_app(w, all))) {
             return true;
         }
     }
     false
+}
+
+/// "Turn on light mode", "mute the sound", "change my wallpaper": a setting of
+/// the computer, whether or not the settings are named.
+fn asks_for_a_setting(part: &str, all: &str) -> bool {
+    // Settings of something else: a page, a program being written, a picture.
+    if words_of(all).any(|w| matches!(w, "website" | "webpage" | "page" | "css" | "html" | "code" | "script" | "function" | "button" | "picture" | "image" | "photo" | "drawing" | "slide" | "slides" | "logo" | "essay" | "story" | "reminder" | "timer" | "alarm")) {
+        return false;
+    }
+    let Some(what) = ["turn on ", "turn off ", "turn up ", "turn down ", "turn ", "switch on ", "switch off ", "switch to ", "switch ", "enable ", "disable ", "change ", "set ", "make ", "increase ", "decrease ", "raise ", "lower ", "mute ", "unmute ", "put on ", "go to "].iter().find_map(|v| part.strip_prefix(v)) else {
+        return matches!(part, "mute" | "unmute" | "mute it" | "unmute it");
+    };
+    let near = words_of(what).filter(|w| !matches!(*w, "the" | "my" | "to" | "on" | "off" | "up" | "down" | "computer's" | "computer" | "desktop" | "screen's" | "system" | "cosmic")).take(3).collect::<Vec<_>>().join(" ");
+    ["dark mode", "light mode", "dark theme", "light theme", "night light", "do not disturb", "wallpaper", "background", "volume", "sound", "sounds", "microphone", "brightness", "bluetooth", "wifi", "wi-fi", "airplane mode", "theme", "accent color", "accent colour", "resolution", "refresh rate", "scaling", "screen scale", "notifications", "keyboard layout", "keyboard shortcut", "mouse speed", "touchpad", "power mode", "default browser", "time zone", "settings"]
+        .iter()
+        .any(|s| near == *s || *s != "settings" && near.starts_with(&format!("{s} ")))
+}
+
+/// "Open youtube.com", "go to https://...": a site to put on the screen, not
+/// one to read and tell about, which needs no screen.
+fn asks_for_a_site(t: &str) -> bool {
+    if words_of(t).any(|w| matches!(w, "summarize" | "summarise" | "summary" | "tell" | "explain" | "what" | "what's" | "read" | "how" | "why" | "compare")) {
+        return false;
+    }
+    let mut p = t.trim();
+    while let Some(rest) = POLITE.iter().find_map(|w| p.strip_prefix(w)) {
+        p = rest.trim_start();
+    }
+    let Some(what) = ["open up ", "open ", "go to ", "visit ", "browse to ", "bring up "].iter().find_map(|v| p.strip_prefix(v)) else { return false };
+    let first = what.split_whitespace().next().unwrap_or("").trim_end_matches([',', '.', '!', '?']);
+    let site = first.strip_prefix("https://").or_else(|| first.strip_prefix("http://"));
+    let host = site.unwrap_or(first).split(['/', ':']).next().unwrap_or("");
+    let ends = host.rsplit_once('.').map(|(_, e)| e);
+    // "notes.md" and "report.pdf" are files.
+    site.is_some() && !host.is_empty() || ends.is_some_and(|e| matches!(e, "com" | "org" | "net" | "io" | "gov" | "edu" | "tv" | "dev" | "app" | "co" | "uk" | "de" | "ca" | "us" | "me" | "ai" | "gg" | "fm" | "info"))
+}
+
+fn words_of(t: &str) -> impl Iterator<Item = &str> {
+    t.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '-')).filter(|w| !w.is_empty())
+}
+
+/// An app by name at the end of a wish. The person's files and mail are read
+/// without the screen, so "find it in my files" is not about an app.
+fn names_one_app(what: &str, all: &[App]) -> bool {
+    let w = plain(what);
+    if matches!(w.as_str(), "files" | "folder" | "folders" | "mail" | "email" | "e mail" | "music" | "web" | "internet" | "editor" | "text file" | "store") {
+        return false;
+    }
+    kind(&w).is_some() || all.iter().any(|a| plain(&a.name) == w)
 }
 
 /// Does this begin with an app's name ("the calculator to work out...")?
@@ -366,6 +427,16 @@ mod tests {
             "Work it out, then open the calculator and check",
             "Use my computer to turn on dark mode",
             "Could you go to the settings and turn off sounds",
+            "Turn on light mode in the settings",
+            "turn on dark mode",
+            "Can you turn the volume down a bit?",
+            "Mute the sound please",
+            "Change my wallpaper to something green",
+            "Please switch Bluetooth off",
+            "Open youtube.com and play some jazz",
+            "go to https://example.org/shop",
+            "Make a new folder called Comics in the file manager",
+            "Play the next song in Steam",
         ] {
             assert!(asks_for_computer(t, &all), "{t}");
         }
@@ -382,6 +453,18 @@ mod tests {
             "Start with the basics and explain steam engines",
             "Press releases: write one about our bake sale",
             "Open question: is water wet?",
+            "Make a dark mode for my website",
+            "Change the background of this picture to blue",
+            "Set a timer for ten minutes",
+            "Find the electric bill in my files",
+            "Search for the invoice in my email",
+            "Go to example.com and tell me what they sell",
+            "Open notes.md",
+            "How do I turn on dark mode?",
+            "Make a sound argument for buying a house",
+            "Set the scene for a ghost story",
+            "Change the settings of the novel to Boston",
+            "Turn this into a table",
         ] {
             assert!(!asks_for_computer(t, &all), "{t}");
         }

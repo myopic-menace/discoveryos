@@ -246,7 +246,7 @@ pub fn route(text: &str) -> Vec<&'static str> {
     if has(&["email", "e-mail", " mail", "inbox", "calendar", "schedule", "meeting", "appointment", "agenda", "today list", "to-do", "todo", "to do list", "what's on", "whats on", "my day", "reply to", "write back", "answer her", "answer him", "answer them"]) {
         g.push("today");
     }
-    if has(&["click", "open the app", "open firefox", "in firefox", "in the browser", "on my screen", "on the screen", "my computer", "use my computer", "fill in", "fill out", "settings app", "go to ", "scroll", "type it", "press the", "window", "desktop"]) {
+    if has(&["click", "open the app", "open firefox", "in firefox", "in the browser", "on my screen", "on the screen", "my computer", "use my computer", "fill in", "fill out", "settings app", "in the settings", "in settings", "dark mode", "light mode", "volume", "brightness", "bluetooth", "go to ", "scroll", "type it", "press the", "window", "desktop"]) {
         g.push("computer");
     }
     if has(&["terminal", "command", "shell", "bash", "install ", "update ", "disk space", "how much space", "running processes", "pacman", "flatpak", "systemctl", "journal", "logs", "ping ", "network", "wifi", "ip address", "uptime", "cpu", "memory use", "ram use"]) {

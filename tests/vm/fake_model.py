@@ -16,7 +16,7 @@ PORT = 8098
 CHAT, EYES = "test-chat:latest", "qwen3-vl:8b"
 WORDS = "48 comics: $191.52, isn't it?"
 # Where the squares come, in hundredths of the page: corners, edges, middle.
-SPOTS = [(50, 50), (4, 6), (94, 5), (5, 92), (92, 90), (71, 33)]
+SPOTS = [(50, 50), (4, 6), (94, 28), (5, 92), (92, 90), (71, 33)]
 PAGE = """<!DOCTYPE html><meta charset=utf-8><title>Test page</title>
 <style>body{margin:0;background:#fff;font:20px sans-serif}#s,#t{position:fixed;width:24px;height:24px;border:0;padding:0;background:#f0f}
 #t{width:500px;height:44px;left:20%;top:45%;background:#0f0;color:#000;display:none;outline:0}</style>
@@ -36,7 +36,8 @@ def can(model):
 
 
 class Model:
-    def __init__(self):
+    def __init__(self, page=f"http://10.0.2.2:{PORT}/page"):
+        self.page = page     # its address, seen from the virtual computer
         self.told = []       # what the page said
         self.looks = 0
         self.saw = []        # the picture's size, and where the square was in it
@@ -59,7 +60,7 @@ class Model:
                 self.wfile.write(b)
 
             def do_GET(self):
-                name = [{"name": m, "model": m, "size": 4 << 30, "digest": "0" * 64, "modified_at": "2026-01-01T00:00:00Z", "capabilities": can(m),
+                name = [{"name": m, "model": m, "size": 4 << 30, "digest": m.encode().hex(), "modified_at": "2026-01-01T00:00:00Z", "capabilities": can(m),
                          "details": {"family": "qwen3vl", "parameter_size": "8.2B"}} for m in (CHAT, EYES)]
                 if self.path == "/page":
                     self.send(PAGE.replace("SPOTS", json.dumps(SPOTS)), "text/html")
@@ -116,7 +117,7 @@ class Model:
         if any("typed" in t for t in self.told):
             return {"action": "done", "text": "All six squares are clicked and the words are in."}
         if not any("open" in t for t in self.told):
-            return {"action": "wait"} if self.steps else {"action": "open", "app": f"http://10.0.2.2:{PORT}/page"}
+            return {"action": "wait"} if self.steps else {"action": "open", "app": self.page}
         for color, what in (((255, 0, 255), "square"), ((0, 255, 0), "box")):
             at = middle(raw, w, h, color)
             if at:
