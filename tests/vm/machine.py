@@ -41,7 +41,8 @@ ExecStart=/bin/sh -c 'while :; do for f in /run/systemd/ask-password/ask.*; do [
 """
 DROPIN = "[Unit]\nWants=%s\n"
 
-KEYS = {" ": "spc", "-": "minus", "\n": "ret", ".": "dot", "\x1b": "esc"}
+KEYS = {" ": "spc", "-": "minus", "\n": "ret", ".": "dot", "\x1b": "esc", "/": "slash", ",": "comma"}
+SHIFTED = {":": "semicolon", "?": "slash"}
 
 
 class Trouble(Exception):
@@ -88,7 +89,8 @@ class Machine:
             path = os.path.join(self.dir, s)
             if os.path.exists(path):
                 os.unlink(path)
-        a = ["qemu-system-x86_64", "-name", self.name, "-machine", "q35,smm=on" if self.secure else "q35", "-accel", "kvm" if self.kvm else "tcg,thread=multi",
+        # A plain mouse: the VMware one swallows moves sent to it (nudge).
+        a = ["qemu-system-x86_64", "-name", self.name, "-machine", "q35,vmport=off" + (",smm=on" if self.secure else ""), "-accel", "kvm" if self.kvm else "tcg,thread=multi",
              "-cpu", "host" if self.kvm else "max", "-smp", "4", "-m", str(self.memory),
              "-drive", f"if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M{'.secboot' if self.secure else ''}.fd",
              "-drive", f"if=pflash,format=raw,file={self.vars}",
@@ -213,8 +215,15 @@ class Machine:
         for c in text:
             if c.isupper():
                 self.key("shift", c.lower())
+            elif c in SHIFTED:
+                self.key("shift", SHIFTED[c])
             else:
                 self.key(KEYS.get(c, c))
+
+    def nudge(self, dx, dy):
+        """The person's own mouse moves a little."""
+        self.qmp("input-send-event", events=[{"type": "rel", "data": {"axis": a, "value": v}} for a, v in (("x", dx), ("y", dy))])
+        time.sleep(0.05)
 
     # ------------------------------------------------------------ talking to the system inside
 

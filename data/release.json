@@ -1,6 +1,19 @@
 {
-  "version": "5.155",
+  "version": "5.156",
   "history": [
+    {
+      "version": "5.156",
+      "date": "2026-12-28",
+      "changes": [
+        "Local AI does whole jobs on your computer now. Ask \"Open the calculator and work out 48 comics at 3.99 each, then type the answer in the text editor\", \"turn on dark mode\" or \"open this page and tell me what it costs\". It opens apps by name, and each step is quicker. Turn it on in Settings › Tools › Use the computer",
+        "Its window closes while it works and comes back by itself when it's done or wants your OK, with the button in view. Before, the window could stay out of sight while it waited for you",
+        "A notice says each step while it works. Click it or press Super + Escape to stop. Taking the mouse pauses it; a small nudge no longer does",
+        "With Use the computer switched off, Local AI says it can't do the job and offers to turn it on. It no longer writes as if it had done it",
+        "The first time, COSMIC asks whether apps may take screenshots. Local AI now tells you to press Allow instead of seeming stuck",
+        "Setting up Local AI also installs what it needs for the mouse and keyboard, also without Dictation",
+        "Going to an address or searching for words you gave needs no OK. Sending, buying, deleting and anything else that can't be undone still does"
+      ]
+    },
     {
       "version": "5.155",
       "date": "2026-12-28",
