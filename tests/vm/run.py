@@ -731,13 +731,16 @@ def s_computer(r):
     ai = "/home/test/.local/share/discovery/local-ai"
     prefs = {"default_model": fake_model.CHAT, "computer": True, "computer_model": fake_model.EYES, "computer_deaf": True, "shortcut_added": True, "words_shortcut_added": True}
     r.m.ok(f"install -d -o test -g test /home/test/.local/share/discovery {ai} && printf '%s' {shlex.quote(json.dumps(prefs))} > {ai}/prefs.json && chown test:test {ai}/prefs.json")
+    # What setting up Local AI does for the mouse and keys (setup.rs).
+    r.m.ok("pacman -Sy --noconfirm --needed ydotool >/tmp/pac.log 2>&1 || { tail -20 /tmp/pac.log; false; }", wait=300)
+    r.m.ok("echo uinput > /etc/modules-load.d/uinput.conf; echo 'KERNEL==\"uinput\", SUBSYSTEM==\"misc\", TAG+=\"uaccess\", OPTIONS+=\"static_node=uinput\"' > /etc/udev/rules.d/43-uinput.rules; udevadm control --reload-rules; modprobe uinput; udevadm trigger --name-match=uinput; udevadm settle")
     # The stand-in for Ollama answers where Ollama would.
     r.m.run("systemctl disable --now ollama.service ollama.socket")
     r.m.ok(f"systemd-run --unit=fake-ollama --property=Restart=always systemd-socket-activate -l 127.0.0.1:11434 /usr/lib/systemd/systemd-socket-proxyd 10.0.2.2:{fake_model.PORT}; sleep 2; curl -fsS 127.0.0.1:11434/api/version")
     # COSMIC's one question, answered beforehand (it is tried by hand: docs/BUILDING.md).
     desk(r, "gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot '' \"['yes']\"")
-    # As the dock does it.
-    desk(r, "systemctl --user stop discovery-ydotoold.service; (setsid local-ai > /tmp/local-ai.log 2>&1 &)")
+    # As the dock does it. The key and mouse helper isn't running yet: Local AI starts it.
+    desk(r, "(setsid local-ai > /tmp/local-ai.log 2>&1 &)")
     time.sleep(12)
     r.m.shot("local-ai")
     r.m.type(f"open http://10.0.2.2:{fake_model.PORT}/page in firefox and click each square, then type the words\n")

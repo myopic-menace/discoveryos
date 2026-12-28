@@ -3235,14 +3235,14 @@ impl IfBlank for String {
 /// POST JSON with curl and hand each line of the answer over as it arrives.
 /// Headers (and so a key) go to curl on standard input, never on its command
 /// line. Stopping kills curl at once, even mid-line.
-pub fn stream_lines(url: &str, headers: &[String], body: &Value, stop: &AtomicBool, each: &mut dyn FnMut(&str)) -> std::result::Result<i32, String> {
+pub fn stream_lines(url: &str, headers: &[String], body: &impl Serialize, stop: &AtomicBool, each: &mut dyn FnMut(&str)) -> std::result::Result<i32, String> {
     stream_lines_until(url, headers, body, stop, &AtomicBool::new(false), each)
 }
 
 /// As stream_lines, and `halt` ends the stream too (set from `each` when the
 /// answer has gone wrong, such as a model repeating itself), without it
 /// counting as the person pressing Stop.
-pub fn stream_lines_until(url: &str, headers: &[String], body: &Value, stop: &AtomicBool, halt: &AtomicBool, each: &mut dyn FnMut(&str)) -> std::result::Result<i32, String> {
+pub fn stream_lines_until(url: &str, headers: &[String], body: &impl Serialize, stop: &AtomicBool, halt: &AtomicBool, each: &mut dyn FnMut(&str)) -> std::result::Result<i32, String> {
     if stop.load(Ordering::Relaxed) { return Ok(0); }
     let dir = util::runtime_dir();
     let file = dir.join(format!("{}.json", new_id("discovery-localai-")));
