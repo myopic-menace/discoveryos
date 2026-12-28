@@ -247,7 +247,7 @@ impl App {
             _ => "Working\u{2026}",
         };
         let gap = cosmic::theme::spacing().space_xs;
-        let mut side = column![widget::selectable_text::title4(head)].spacing(gap).width(Length::Fill);
+        let mut side = column![widget::text::title4(head)].spacing(gap).width(Length::Fill);
         if let Stage::Failed(why) = &job.stage {
             side = side.push(toned(why.clone(), Tone::Warn));
         }

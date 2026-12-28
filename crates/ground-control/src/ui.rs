@@ -51,25 +51,32 @@ pub enum Item<'a> {
     Press(list::ListButton<'a, Msg>),
 }
 
+type Words<'a> = widget::Text<'a, Theme, cosmic::Renderer>;
+
 impl<'a> From<El<'a>> for Item<'a> {
     fn from(e: El<'a>) -> Self {
         Item::Row(e)
     }
 }
 
-// Words anyone can select and copy (5.41).
-pub fn words<'a>(s: impl Into<String>) -> SelectableText<'a> {
-    selectable_text::body(s.into())
+pub fn words<'a>(s: impl Into<String>) -> Words<'a> {
+    widget::text::body(s.into())
 }
 /// The smaller words under a title.
-pub fn small<'a>(s: impl Into<String>) -> SelectableText<'a> {
-    selectable_text::caption(s.into())
+pub fn small<'a>(s: impl Into<String>) -> Words<'a> {
+    widget::text::caption(s.into())
 }
-pub fn bold<'a>(s: impl Into<String>) -> SelectableText<'a> {
-    selectable_text::heading(s.into())
+pub fn bold<'a>(s: impl Into<String>) -> Words<'a> {
+    widget::text::heading(s.into())
+}
+
+/// Words worth copying (answers, faults, what was made), which can be
+/// selected (5.41). Tab stops at each, so ordinary words are not these.
+pub fn copyable<'a>(s: impl Into<String>) -> SelectableText<'a> {
+    selectable_text::body(s.into())
 }
 pub fn toned<'a>(s: impl Into<String>, tone: Tone) -> SelectableText<'a> {
-    words(s).class(tone.class())
+    copyable(s).class(tone.class())
 }
 
 pub fn primary<'a>(label: impl Into<String>, msg: Option<Msg>) -> El<'a> {
@@ -209,7 +216,7 @@ pub fn page<'a>(title: impl Into<String>, about: impl Into<String>) -> widget::C
 pub fn answer<'a>(t: &str) -> El<'a> {
     let mut col = column::with_capacity(4).spacing(theme::spacing().space_xxs);
     for (cmd, b) in crate::app::answer_blocks(t) {
-        col = col.push(if cmd { command(b) } else { words(b).into() });
+        col = col.push(if cmd { command(b) } else { copyable(b).into() });
     }
     col.into()
 }

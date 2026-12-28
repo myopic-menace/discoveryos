@@ -71,7 +71,9 @@ impl App {
     /// The working line or last result on a page.
     pub(super) fn status_line(&self, page: Page) -> Option<El<'_>> {
         if let Some((_, doing)) = self.busy.as_ref().filter(|b| b.0 == page) {
-            return Some(row![progress_bar::indeterminate_circular().size(20.0), words(doing.clone()).width(Length::Fill)].spacing(gap()).align_y(Alignment::Center).into());
+            // Its close button was pressed meanwhile: say why it is still here.
+            let doing = if self.close_after { format!("{doing} Ground Control closes by itself when it is done.") } else { doing.clone() };
+            return Some(row![progress_bar::indeterminate_circular().size(20.0), words(doing).width(Length::Fill)].spacing(gap()).align_y(Alignment::Center).into());
         }
         let (_, t, ok) = self.note.as_ref().filter(|n| n.0 == page)?;
         let tone = if *ok { Tone::Good } else { Tone::Warn };
@@ -148,7 +150,7 @@ impl App {
         for c in sorted {
             let mut col = column![words(c.title.clone())].spacing(4).width(Length::Fill);
             if !c.detail.is_empty() {
-                col = col.push(small(c.detail.clone()));
+                col = col.push(widget::selectable_text::caption(c.detail.clone()));
             }
             let mut fix = None;
             if let Some(f) = &c.fix {
@@ -212,7 +214,7 @@ impl App {
             }
         };
         let check = plain(if self.checking { "Checking\u{2026}" } else { "Check again" }, (!self.checking).then_some(Msg::CheckAgain));
-        let state = row![mark(tone, 40), column![widget::selectable_text::title4(title), small(about)].spacing(2).width(Length::Fill)].spacing(room()).align_y(Alignment::Center);
+        let state = row![mark(tone, 40), column![widget::text::title4(title), small(about)].spacing(2).width(Length::Fill)].spacing(room()).align_y(Alignment::Center);
         page = page.push(card(beside(n, state.into(), Some(check))));
 
         // A prepared update, with the main button.
@@ -321,7 +323,7 @@ impl App {
                 format!("{} Nothing was changed, and the computer keeps using this version.", self.upd.failed.clone().unwrap_or_default()),
             ),
         };
-        let mut side = column![widget::selectable_text::title4(head), words(about)].spacing(gap());
+        let mut side = column![widget::text::title4(head), words(about)].spacing(gap());
         if st == UpdState::Preparing {
             side = side.push(steps_list(&self.upd));
         }
@@ -1152,7 +1154,7 @@ impl App {
         }
         for (i, t) in c.turns.iter().enumerate() {
             if t.user {
-                let bubble = container(words(shown_question(&t.text))).padding([gap(), room()]).max_width(520).class(theme::Container::Secondary);
+                let bubble = container(ui::copyable(shown_question(&t.text))).padding([gap(), room()]).max_width(520).class(theme::Container::Secondary);
                 talk = talk.push(container(bubble).align_right(Length::Fill));
                 continue;
             }
@@ -1163,7 +1165,7 @@ impl App {
                     let copy = button::icon(widget::icon::from_name(if done { "object-select-symbolic" } else { "edit-copy-symbolic" })).on_press(Msg::CopyCmd(i, j));
                     ans = ans.push(row![ui::command(b), widget::tooltip(copy, widget::text::body(if done { "Copied" } else { "Copy" }), widget::tooltip::Position::Top)].spacing(gap()).align_y(Alignment::Center));
                 } else {
-                    ans = ans.push(words(b));
+                    ans = ans.push(ui::copyable(b));
                 }
             }
             if let Some(b) = c.bys.get(i).filter(|b| !b.is_empty()) {
@@ -1511,7 +1513,7 @@ impl App {
         } else {
             row![container(dots).width(Length::Fill), buttons(turn)].align_y(Alignment::Center).into()
         };
-        let text = column![small(format!("{} of {}", i + 1, TOUR.len())), widget::selectable_text::title2(head), words(body)].spacing(gap()).max_width(680);
+        let text = column![small(format!("{} of {}", i + 1, TOUR.len())), widget::text::title2(head), words(body)].spacing(gap()).max_width(680);
         let side = if n { s.space_s } else { s.space_l };
         let all = column![art, container(text).padding([s.space_m, side, 0, side]).width(Length::Fill).height(if n { 210 } else { 170 }), container(nav).padding([s.space_xs, side, s.space_m, side])];
         container(all).width(Length::Fill).height(Length::Fill).class(theme::Container::WindowBackground).into()
