@@ -755,8 +755,8 @@ mod tests {
             println!("> {q}\n{out}\n");
         };
         ask("Every Friday at 5, write a short poem about the weekend");
-        ask("On weekdays at 7:30 in the morning give me one odd fact about birds");
         ask("Which jobs have I set?");
+        ask("On weekdays at 7:30 in the morning give me one odd fact about birds");
         for s in all(&h) {
             println!("{} | {} | {}", s.title, s.when.words(), s.task);
         }

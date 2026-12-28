@@ -269,7 +269,8 @@ pub fn route(text: &str) -> Vec<&'static str> {
 fn set_times(t: &str) -> bool {
     let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
     const DAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
-    has(&["schedule", "every day", "every week", "every month", "every morning", "every evening", "every night", "every other", "each day", "each week", "each month", "each morning", "each evening", "on weekdays", "on weekends", "at noon", "at midnight"])
+    // "Which jobs have I set?" is about them as well.
+    has(&["schedule", " jobs", "weekday", "every day", "every week", "every month", "every morning", "every evening", "every night", "every other", "each day", "each week", "each month", "each morning", "each evening", "on weekends", "at noon", "at midnight"])
         || DAYS.iter().any(|d| ["every ", "each ", "on "].iter().any(|b| t.contains(&format!("{b}{d}"))))
         || (has(&["tomorrow", "tonight", "daily", "weekly", "monthly"]) && has(&[" at 1", " at 2", " at 3", " at 4", " at 5", " at 6", " at 7", " at 8", " at 9"]))
 }
@@ -2313,7 +2314,7 @@ mod tests {
         assert!(run(&c, "schedule_job", &json!({ "title": "z", "task": "z", "time": "17:00", "days": "daily" })).words.starts_with("Didn't"));
         assert_eq!(run(&ctx(), "scheduled_jobs", &json!({ "action": "list" })).result["jobs"].as_array().unwrap().len(), 2);
         assert_eq!(run(&ctx(), "scheduled_jobs", &json!({ "action": "remove", "title": "rent" })).words, "Removed \u{201c}Rent\u{201d}");
-        for (q, want) in [("Every Friday at 5, sum up my week", true), ("on weekdays at 8 give me the news", true), ("tomorrow at 9 check the price", true), ("What happened on Friday night in the match?", false), ("write a poem about snow", false)] {
+        for (q, want) in [("Every Friday at 5, sum up my week", true), ("on weekdays at 8 give me the news", true), ("tomorrow at 9 check the price", true), ("Which jobs have I set?", true), ("Every weekday at noon check the mail", true), ("What happened on Friday night in the match?", false), ("write a poem about snow", false)] {
             assert_eq!(set_times(&format!(" {} ", q.to_lowercase())), want || q.contains("on Friday"), "{q}");
         }
         let _ = std::fs::remove_dir_all(&home);
