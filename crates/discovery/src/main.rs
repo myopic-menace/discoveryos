@@ -6805,6 +6805,66 @@ fn launcher_ask() -> Result<u8> {
     Ok(0)
 }
 
+/// Messages from the person's phone: `run` is what the service does, the
+/// rest is Settings › Phone for the command line.
+fn ai_phone(home: &Path, rest: &[String]) -> Result<u8> {
+    use discovery_core::localai_phone as phone;
+    let on = || {
+        if phone::running(home) {
+            return Ok(());
+        }
+        bail!("Messages from your phone are switched off. Turn them on in Local AI \u{203a} Settings \u{203a} Phone.")
+    };
+    match rest.get(1).map(String::as_str).unwrap_or("status") {
+        "run" => {
+            if let Err(e) = phone::run(home) {
+                eprintln!("{e}");
+                return Ok(1);
+            }
+        }
+        "link" => {
+            on()?;
+            let old = phone::state(home).link;
+            phone::new_link(home)?;
+            for _ in 0..60 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let s = phone::state(home);
+                if let Some(l) = s.link.filter(|l| old.as_ref() != Some(l)) {
+                    if let Some(q) = discovery_core::qr::encode(&l.address) {
+                        println!("{}", q.terminal());
+                    }
+                    println!("{}\n\nIn SimpleX Chat on your phone: tap the pencil (new chat), then choose to scan or paste a link.\nIt works once, for 15 minutes.", l.address);
+                    return Ok(0);
+                }
+                if !s.error.is_empty() {
+                    bail!("{}", s.error);
+                }
+            }
+            bail!("No code came. Check the internet connection and try again.");
+        }
+        "remove" => {
+            on()?;
+            let s = phone::state(home);
+            let Some(name) = rest.get(2) else { bail!("say which phone: discovery ai phone remove NAME") };
+            let Some(p) = s.phones.iter().find(|p| p.name.eq_ignore_ascii_case(name)) else { bail!("no phone called {name} is linked") };
+            phone::remove(home, p.id)?;
+            println!("{} can't write to Local AI any more.", p.name);
+        }
+        "status" => {
+            let s = phone::state(home);
+            println!("Messages from your phone are {}.", if phone::running(home) { "on" } else { "off" });
+            for p in &s.phones {
+                println!("  {} (linked {})", p.name, util::fmt_time(p.since, "%-d %B %Y", true));
+            }
+            if !s.error.is_empty() {
+                println!("{}", s.error);
+            }
+        }
+        _ => bail!("use: discovery ai phone status, link or remove NAME"),
+    }
+    Ok(0)
+}
+
 fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
     use discovery_core::ai::{self, Settings};
     // Local AI is Ollama plus DiscoveryOS's own chat app (5.83); Open WebUI only where it was set up before.
@@ -7076,6 +7136,7 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             }
             Ok(0)
         }
+        "phone" => ai_phone(&home, rest),
         "jobs" => {
             let n = discovery_core::localai_extras::run_jobs(&home);
             println!("{n} overnight job{} done.", if n == 1 { "" } else { "s" });

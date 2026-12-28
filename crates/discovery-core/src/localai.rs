@@ -205,6 +205,9 @@ pub struct Chat {
     /// Voice mode is on: answers are heard, not read.
     #[serde(skip)]
     pub spoken: bool,
+    /// Asked from the person's phone, and read there.
+    #[serde(skip)]
+    pub phone: bool,
 }
 
 fn one() -> u8 {
@@ -273,9 +276,9 @@ pub fn chat_stamp(home: &Path, id: &str) -> Option<std::time::SystemTime> {
 }
 
 /// How a job's answer is signed: "Qwen4 35B · overnight".
-pub const JOB_SIGNS: [&str; 4] = [" \u{00b7} overnight", " \u{00b7} wrap-up", " \u{00b7} helper", " \u{00b7} scheduled"];
+pub const JOB_SIGNS: [&str; 5] = [" \u{00b7} overnight", " \u{00b7} wrap-up", " \u{00b7} helper", " \u{00b7} scheduled", " \u{00b7} phone"];
 
-/// Answers a job (overnight, helpers) wrote into the saved chat while a
+/// Answers a job (overnight, helpers) or a message from the phone wrote into the saved chat while a
 /// window had it open: they join the window's copy, each with the question
 /// it answers, before whatever is being asked right now. True when any came.
 pub fn take_in_jobs(ours: &mut Chat, saved: &Chat) -> bool {
@@ -691,6 +694,9 @@ pub struct Prefs {
     /// the person can steer it or say stop, when the voice add-on is there).
     #[serde(default, skip_serializing_if = "is_false")]
     pub computer_deaf: bool,
+    /// Messages from the person's phone, through SimpleX (localai_phone).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub phone: bool,
 }
 
 fn is_zero(n: &u8) -> bool {
@@ -748,7 +754,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), computer_deaf: false }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), computer_deaf: false, phone: false }
     }
 }
 
@@ -1823,6 +1829,9 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
     if chat.spoken {
         s.push_str("\nThis is a spoken conversation: your answer is read out loud. Answer in a few natural sentences, without lists, tables, headings or Markdown, unless the person asks for detail.");
     }
+    if chat.phone {
+        s.push_str("\nThe person is away from the computer and reads your answer on their phone, in a chat app: keep it short, with short paragraphs and no tables. Files you make are sent to them there.");
+    }
     if chat.effort == 2 {
         s.push_str("\nThis question deserves care: think it through, check your working and give a complete answer.");
     } else if chat.effort == 0 {
@@ -2438,7 +2447,7 @@ pub fn warm(home: &Path, chat: &Chat, model: &Model, stop: &Arc<AtomicBool>) {
         let _ = stream_lines(&url, &[], &json!({ "model": model.id, "messages": [], "options": run_options(&model.id) }), &AtomicBool::new(false), &mut quiet);
     }
     let mut prefs = load_prefs(home);
-    prefs.tools_off.extend(chat.tools_off.iter().cloned());
+    chat.tools_off.iter().for_each(|g| prefs.set_tool(g, false));
     let project = load_project(home, &chat.project);
     let cache = ExtractionCache::default();
     let system = system_prompt_cached(home, chat, model, &prefs, project.as_ref(), &cache, stop);

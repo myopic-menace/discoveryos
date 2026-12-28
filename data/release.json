@@ -1,6 +1,16 @@
 {
-  "version": "5.151",
+  "version": "5.152",
   "history": [
+    {
+      "version": "5.152",
+      "date": "2026-12-28",
+      "changes": [
+        "Message Local AI from your phone: in Local AI, open Settings › Phone, turn it on and scan the code with SimpleX Chat, a free app without accounts or phone numbers. The models on this computer answer, wherever you are. Questions, photos, files and voice messages work, and files it makes are sent to you",
+        "Messages from the phone wait while the computer is off or asleep. From the phone, Local AI never uses your apps or runs commands, asks for your yes before it changes a file, and never uses an online model",
+        "The results of jobs at set times are sent to your phone too, once it is linked",
+        "Local AI can make a folder or a file when a model writes its place as ~/Documents. It used to say the folder wasn't there"
+      ]
+    },
     {
       "version": "5.151",
       "date": "2026-12-28",
