@@ -2,7 +2,7 @@
 Type=Application
 Name=Repair the Startup Menu
 Comment=Put DiscoveryOS back in the computer's startup menu
-Exec=discovery-installer --welcome --page tools
+Exec=ground-control --page tools
 Icon=org.discoveryos.FixBoot
 Terminal=false
 # Kept out of the app drawer: Ground Control's Tools card opens these.

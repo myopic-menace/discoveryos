@@ -2,9 +2,12 @@
 //! terminal window). What it says, what it asks and how it ended all show in
 //! the page it was started from. The other end is discovery_core::window.
 
+use super::pages::{hero, steps_list};
 use super::*;
+use crate::ui::{bold, buttons, card, item, page, plain, primary, section, small, toned, words, Item, Tone};
+use cosmic::iced::Length;
+use cosmic::widget::{column, secure_input, settings, Column};
 use discovery_core::window::{self as core_window, Ask};
-use iced::widget::{column, row};
 use serde_json::{json, Value};
 use std::process::ChildStdin;
 
@@ -142,7 +145,7 @@ fn start(program: &str, args: &[String], tx: mpsc::UnboundedSender<JobMsg>) -> s
     Ok(stdin)
 }
 
-impl Welcome {
+impl App {
     pub fn job_running(&self) -> bool {
         self.job.as_ref().is_some_and(Job::running)
     }
@@ -165,7 +168,7 @@ impl Welcome {
         self.job = Some(Job { run, page, title: title.into(), args, stage, upd: UpdRun::default(), ask: None, ticks: Vec::new(), typed: String::new(), stdin });
         Task::batch([
             Task::run(rx, move |m| Msg::Job(run, m)),
-            scrollable::scroll_to(scrollable::Id::new(PAGE_SCROLL), scrollable::AbsoluteOffset { x: 0.0, y: 0.0 }),
+            to_top(),
         ])
     }
 
@@ -175,7 +178,7 @@ impl Welcome {
             JobMsg::Line(l) => {
                 job.line(&l);
                 if matches!(job.ask, Some(Ask::Secret { .. })) && l.starts_with(core_window::ASK) {
-                    return text_input::focus(text_input::Id::new(TYPED));
+                    return widget::text_input::focus(TYPED.clone());
                 }
             }
             JobMsg::Answer(v) => job.answer(v),
@@ -238,19 +241,15 @@ impl Welcome {
         Task::none()
     }
 
-    pub fn job_page<'a>(&'a self, job: &'a Job) -> Element<'a, Msg> {
-        let n = self.narrow();
-        let say = |m: JobMsg| Msg::Job(job.run, m);
+    pub(super) fn job_page<'a>(&'a self, job: &'a Job) -> Column<'a, Msg, cosmic::Theme> {
+        let run = job.run;
+        let say = move |m: JobMsg| Msg::Job(run, m);
         let state = match &job.stage {
             Stage::Done => UpdState::UpToDate,
             Stage::Failed(_) => UpdState::Failed,
             _ if job.upd.pct > 0.0 => UpdState::Preparing,
             _ => UpdState::Checking,
         };
-        let size = if n { 104.0 } else { 132.0 };
-        let ring = Canvas::new(UpdateRing { state, pct: job.upd.pct, since: self.started }).width(size).height(size);
-
-        let mut side = Column::new().spacing(12).width(Length::Fill);
         let head = match (&job.stage, &job.ask) {
             (Stage::Failed(_), _) => "It did not finish",
             (Stage::Done, _) => "Done",
@@ -258,103 +257,91 @@ impl Welcome {
             (_, Some(_)) => "One question",
             _ => "Working\u{2026}",
         };
-        side = side.push(text(head).font(DISPLAY).size(if n { 18.0 } else { 20.0 }).color(TEXT));
+        let gap = cosmic::theme::spacing().space_xs;
+        let mut side = column![widget::text::title4(head)].spacing(gap).width(Length::Fill);
         if let Stage::Failed(why) = &job.stage {
-            side = side.push(text(why.clone()).size(14.5).color(AMBER));
+            side = side.push(toned(why.clone(), Tone::Warn));
         }
         if !job.upd.steps.is_empty() && job.running() {
-            side = side.push(steps_list(&job.upd, self.started));
+            side = side.push(steps_list(&job.upd));
         } else {
-            if !job.upd.said.is_empty() {
-                let said = &job.upd.said;
-                let from = said.len().saturating_sub(60);
-                side = side.push(text(said[from..].join("\n")).size(14).color(TEXT2));
+            let said = &job.upd.said;
+            if !said.is_empty() {
+                side = side.push(words(said[said.len().saturating_sub(60)..].join("\n")));
             }
             if job.running() && !job.upd.detail.is_empty() {
                 side = side.push(small(job.upd.detail.clone()));
             }
         }
-
+        let mut choices = None;
         if let Some(ask) = &job.ask {
-            let mut q = Column::new().spacing(12).push(text(ask.text().to_string()).font(BOLD).size(14.5));
-            q = match ask {
-                Ask::Confirm { yes, no, .. } => q.push(row![btn(yes.clone(), Some(say(JobMsg::Answer(json!(true))))), btn_q(no.clone(), Some(say(JobMsg::Answer(json!(false)))))].spacing(10).wrap()),
+            side = side.push(bold(ask.text()));
+            let cancel = || plain("Cancel", Some(say(JobMsg::Answer(Value::Null))));
+            match ask {
+                Ask::Confirm { yes, no, .. } => side = side.push(buttons(vec![primary(yes.clone(), Some(say(JobMsg::Answer(json!(true))))), plain(no.clone(), Some(say(JobMsg::Answer(json!(false)))))])),
                 Ask::Pick { options, .. } => {
-                    let rows = options.iter().enumerate().map(|(i, o)| list_row(o.clone(), "", Some(btn_q("Choose", Some(say(JobMsg::Answer(json!(i))))).into()))).collect();
-                    q.push(list(rows)).push(btn_q("Cancel", Some(say(JobMsg::Answer(Value::Null)))))
+                    side = side.push(cancel());
+                    let row = |(i, o): (usize, &String)| item(false, o.clone(), "", Some(plain("Choose", Some(say(JobMsg::Answer(json!(i)))))));
+                    choices = Some(section("", options.iter().enumerate().map(row).collect()));
                 }
                 Ask::PickMany { options, yes, room, .. } => {
-                    let run = job.run;
-                    let mut ticks = Column::new().spacing(8);
-                    for (i, o) in options.iter().enumerate() {
-                        ticks = ticks.push(checkbox(o.clone(), job.ticks.get(i).copied().unwrap_or(false)).size(18).spacing(8).text_size(14.5).style(style::tick).on_toggle(move |v| Msg::Job(run, JobMsg::Tick(i, v))));
-                    }
                     let on: Vec<usize> = job.ticks.iter().enumerate().filter(|t| *t.1).map(|t| t.0).collect();
+                    let row = |(i, o): (usize, &String)| Item::Press(settings::item::builder(o.clone()).checkbox(job.ticks.get(i).copied().unwrap_or(false), move |v| say(JobMsg::Tick(i, v))));
+                    choices = Some(section("", options.iter().enumerate().map(row).collect()));
                     // With a place to fill, none ticked is an answer too: empty it.
                     let ok = room.as_ref().map_or(!on.is_empty(), |r| r.takes(&job.ticks) <= r.free);
-                    let go = ok.then(|| say(JobMsg::Answer(json!(on))));
-                    let end = row![btn(yes.clone(), go), btn_q("Cancel", Some(say(JobMsg::Answer(Value::Null))))].spacing(10).wrap();
-                    match room {
-                        None => q.push(ticks).push(end),
-                        // Above the list: it can be longer than the window.
-                        Some(r) => q.push(text(room_words(r, &job.ticks)).size(14).color(if ok { TEXT2 } else { AMBER })).push(end).push(ticks),
+                    if let Some(r) = room {
+                        let t = room_words(r, &job.ticks);
+                        side = if ok { side.push(small(t)) } else { side.push(toned(t, Tone::Warn)) };
                     }
+                    side = side.push(buttons(vec![primary(yes.clone(), ok.then(|| say(JobMsg::Answer(json!(on))))), cancel()]));
                 }
                 Ask::Secret { .. } => {
-                    let run = job.run;
-                    let field = text_input("", &job.typed)
-                        .id(text_input::Id::new(TYPED))
-                        .secure(true)
-                        .on_input(move |t| Msg::Job(run, JobMsg::Typed(t)))
-                        .on_submit(say(JobMsg::TypedDone))
-                        .padding(10)
-                        .size(14.5)
-                        .width(Length::Fill)
-                        .style(style::input);
-                    q.push(container(field).max_width(360))
-                        .push(row![btn("Continue", (!job.typed.is_empty()).then(|| say(JobMsg::TypedDone))), btn_q("Cancel", Some(say(JobMsg::Answer(Value::Null))))].spacing(10).wrap())
+                    let field = secure_input("", job.typed.as_str(), None, true).id(TYPED.clone()).on_input(move |t| say(JobMsg::Typed(t))).on_submit(move |_| say(JobMsg::TypedDone)).width(320);
+                    side = side.push(field).push(buttons(vec![primary("Continue", (!job.typed.is_empty()).then(|| say(JobMsg::TypedDone))), cancel()]));
                 }
-            };
-            side = side.push(q);
+            }
         } else {
             match &job.stage {
                 Stage::Running => {
                     side = side.push(small("You can keep working, and close this window: it finishes first."));
                     if can_stop(&job.args) {
-                        side = side.push(btn_q("Stop", Some(say(JobMsg::Stop))));
+                        side = side.push(plain("Stop", Some(say(JobMsg::Stop))));
                     }
                 }
                 Stage::Stopping => {}
-                Stage::Done if job.wants_restart() => side = side.push(row![btn("Restart now", Some(Msg::UpdRestart)), btn_q("Later", Some(say(JobMsg::Close)))].spacing(10).wrap()),
-                Stage::Done => side = side.push(btn("Close", Some(say(JobMsg::Close)))),
+                Stage::Done if job.wants_restart() => side = side.push(buttons(vec![primary("Restart now", Some(Msg::UpdRestart)), plain("Later", Some(say(JobMsg::Close)))])),
+                Stage::Done => side = side.push(primary("Close", Some(say(JobMsg::Close)))),
                 Stage::Failed(why) => {
-                    side = side.push(btn("Close", Some(say(JobMsg::Close))));
+                    side = side.push(primary("Close", Some(say(JobMsg::Close))));
                     let said = &job.upd.said;
                     let log = format!("'discovery {}', run from Ground Control, did not finish.\nWhy, in its own words: {why}\nWhat it printed:\n{}\n", job.args.join(" "), said[said.len().saturating_sub(80)..].join("\n"));
-                    if let Some(e) = self.explain_ui(format!("job:{}", job.run), log) {
-                        side = side.push(e);
-                    }
+                    side = side.push_maybe(self.explain_ui(format!("job:{}", job.run), log));
                 }
             }
         }
-        if let Some(l) = self.status_line(job.page) {
-            side = side.push(l);
-        }
+        side = side.push_maybe(self.status_line(job.page));
         // No ring at a question: nothing is going on until it is answered.
-        let hero: Element<'_, Msg> = if job.ask.is_some() {
-            side.into()
-        } else if n { column![container(ring).center_x(Length::Fill), side].spacing(14).into() } else { row![ring, side].spacing(28).align_y(Alignment::Start).into() };
-        crate::fx::Rise::new(1000 + job.run as u64)
-            .spacing(20)
-            .push(self.heading(job.title.clone(), ""))
-            .push(crate::fx::lined(container(hero).padding(20).width(Length::Fill).style(hero_style), style::R_S))
-            .into()
+        let body = if job.ask.is_some() { side.into() } else { hero(self.narrow(), self.ring(state, job.upd.pct), side) };
+        page(job.title.clone(), "").push(card(body)).push_maybe(choices)
     }
 }
 
-/// The page's scroll area, and the field a password is typed in.
-pub const PAGE_SCROLL: &str = "page";
-const TYPED: &str = "job-typed";
+/// The field a password is typed in.
+static TYPED: LazyLock<Id> = LazyLock::new(|| Id::new("job-typed"));
+
+/// A command as it is halfway or over, for the looks check.
+#[cfg(test)]
+pub(super) fn looks_like(ask: Option<Ask>, stage: Stage) -> App {
+    let mut w = tests::with(&["upgrade"]);
+    if let Some(j) = w.job.as_mut() {
+        j.title = "Put settings back".into();
+        j.upd.said = vec!["Comparing with the last good start.".into(), "Restart when it suits you.".into()];
+        j.ticks = vec![true, false];
+        (j.ask, j.stage) = (ask, stage);
+    }
+    w
+}
 
 #[cfg(test)]
 mod tests {
@@ -375,7 +362,7 @@ mod tests {
         }
     }
 
-    fn with(args: &[&str]) -> Welcome {
+    pub(super) fn with(args: &[&str]) -> App {
         let mut w = super::super::tests::blank();
         w.tour = None;
         w.page = Page::Tools;

@@ -704,6 +704,8 @@ def s_windows(r):
     r.files_ok("next to Windows")
 
 
+# ---------------------------------------------------------- a person at the desktop
+
 def desk(r, cmd, wait=120):
     """A command as the person signed in, inside their desktop."""
     line = "export XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus; eval \"$(systemctl --user show-environment | grep -E '^(WAYLAND_DISPLAY|DISPLAY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|XDG_DATA_DIRS)=' | sed 's/^/export /')\"; " + cmd
@@ -713,7 +715,7 @@ def desk(r, cmd, wait=120):
 def signed_in(r):
     """Wait for the desktop of the account that signs in by itself."""
     for _ in range(60):
-        if desk(r, "pgrep -u test cosmic-panel >/dev/null")[0] == 0:
+        if desk(r, "systemctl --user is-active -q graphical-session.target || pgrep -u test cosmic-panel >/dev/null")[0] == 0:
             break
         time.sleep(3)
     r.check(desk(r, "pgrep -u test cosmic-panel >/dev/null")[0] == 0, "the desktop is up")
@@ -797,10 +799,56 @@ def s_computer(r):
     print(desk(r, "cat /tmp/local-ai.log; ps -C local-ai,discovery-installer -o pid,pcpu,etime,args; journalctl --user -b -p warning --no-pager | tail -30")[1])
 
 
+def window(r, cmd, name, rest=9):
+    """Open a window, take its picture, and close it again. It has to be alive until then."""
+    desk(r, f"(setsid {cmd} > /tmp/{name}.log 2>&1 &)")
+    time.sleep(rest)
+    r.m.shot(name)
+    prog = cmd.split()[0][:15]  # as the system shortens names
+    alive = desk(r, f"pgrep -u test -x {shlex.quote(prog)} >/dev/null")[0] == 0
+    log = r.m.run(f"tail -c 1500 /tmp/{name}.log")[1].strip()
+    r.expect(alive and "panicked" not in log, f"{cmd} opens" + (f" [{log}]" if log else ""))
+    desk(r, f"pkill -u test -x {shlex.quote(prog)}; sleep 1")
+
+
+def s_ground_control(r):
+    """At the real desktop: the tour opens after the first sign-in, and every page of Ground Control opens."""
+    r.install(autologin=True)
+    r.boot()
+    r.fetch_upgrade()
+    new = r.stage()
+    # The released build opened its tour at the start above, and with that
+    # removed the entry that opens it. Put back as releases until 5.153 wrote
+    # it: it names the installer, which hands over to Ground Control.
+    entry = "/home/test/.config/autostart/org.discoveryos.Welcome.desktop"
+    r.m.ok(f"install -d -o test -g test {os.path.dirname(entry)}; printf '[Desktop Entry]\\nType=Application\\nName=Ground Control\\n"
+           f"Exec=discovery-installer --welcome --first\\nTerminal=false\\n' > {entry}; chown test:test {entry}; sync")
+    r.restart()
+    r.check(r.version() == new, f"this build runs ({r.build()})")
+    signed_in(r)
+    r.m.shot("first-sign-in")
+    r.expect(desk(r, "pgrep -u test -x ground-control >/dev/null")[0] == 0, "the tour opens after the first sign-in")
+    r.expect(r.m.run(f"test -e {entry}")[0] != 0, "and only that once")
+    desk(r, "pkill -u test -x ground-control; sleep 1")
+    for page in ("home", "updates", "settings", "tools", "personal", "boxes", "ai", "apps", "android", "backup", "help"):
+        window(r, f"ground-control --page {page}", f"gc-{page}")
+    # The way older menu entries ask for it.
+    desk(r, "(setsid discovery-installer --welcome --page updates > /tmp/old.log 2>&1 &)")
+    time.sleep(6)
+    r.expect(desk(r, "pgrep -u test -x ground-control >/dev/null")[0] == 0, "the old name still opens it")
+    # Light mode, changed while it is open.
+    desk(r, "mkdir -p ~/.config/cosmic/com.system76.CosmicTheme.Mode/v1; echo false > ~/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark")
+    time.sleep(6)
+    r.m.shot("gc-light")
+    print(r.m.run("ldd /usr/bin/ground-control; ls -l /usr/bin/ground-control; cat /tmp/gc-home.log | tail -20")[1])
+    print(desk(r, "ps -o rss,cputime,comm -C ground-control; journalctl --user -b --no-pager | grep -i ground | tail")[1])
+    r.healthy("at the desktop")
+
+
 SCENARIOS = {
     "computer": s_computer,
     "windows": s_windows,
-    "recovery": s_recovery, "wrong-password": s_wrong_password, "secure-boot": s_secure_boot,
+    "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "secure-boot": s_secure_boot,
     "full-drive": s_full_drive,
     "install": s_install, "install-offline": s_install_offline, "upgrade": s_upgrade, "full-update": s_full_update,
     "power-cuts": s_power_cuts, "repair": s_repair, "install-again": s_install_again,

@@ -1675,7 +1675,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             return End::Failed(why);
         }
         // "Press Enter", without where: in the app it was just in.
-        if step.app.is_empty() && matches!(step.action.as_str(), "type" | "key" | "scroll") {
+        // Or with the page's address where the app's name goes.
+        if step.app.is_empty() && matches!(step.action.as_str(), "type" | "key" | "scroll") || step.app.contains("://") && step.action != "open" {
             step.app = s.front.clone();
         }
         // Words for an app that isn't in front would land in the wrong one. And
