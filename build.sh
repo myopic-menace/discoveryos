@@ -156,7 +156,7 @@ inside() {
     pacman-key --populate >/dev/null 2>&1 || true
     pacman -Sy --noconfirm --needed archlinux-keyring
     pacman -Syuu --noconfirm
-    pacman -S --noconfirm --needed archiso rust gcc
+    pacman -S --noconfirm --needed archiso rust gcc pkgconf libxkbcommon
 
     step 2 "Compiling the installer and the system tools"
     rm -rf "$work/src" "$work/profile" "$work/archiso"

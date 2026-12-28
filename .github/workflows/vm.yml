@@ -42,6 +42,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Compile this branch and make its upgrade file
         run: |
+          # Ground Control's toolkit asks for it (build.sh has the same).
+          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q --no-install-recommends libxkbcommon-dev >/dev/null
           cargo build --release --locked
           bash tools/make-upgrade.sh
           cp target/release/discovery-installer out/

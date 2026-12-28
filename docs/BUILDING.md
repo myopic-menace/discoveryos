@@ -89,7 +89,8 @@ Leave the last word out to run every situation. Without `/dev/kvm` it works too,
     vendor/iced_graphics/   iced 0.13 with one crash fix from 0.14
     tests/                  see below
 
-To see the installer without building an ISO (needs Rust):
+To see the installer or Ground Control without building an ISO (needs Rust,
+and libxkbcommon with its headers for Ground Control):
 
     cargo run -p discovery-installer
     cargo run -p ground-control
