@@ -1,4 +1,4 @@
-//! "Bring your files back?" (5.151): the step that is there only when a
+//! "Bring your files back?" (5.153): the step that is there only when a
 //! drive with a Discovery backup, or a locked one that could have one, is
 //! plugged in. What is picked here fills in the steps after it.
 

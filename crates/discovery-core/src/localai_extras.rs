@@ -128,6 +128,8 @@ pub struct Brief {
     pub weather: Option<Weather>,
     /// Overnight jobs finished since the last brief: (title, chat id).
     pub done: Vec<(String, String)>,
+    /// The same for jobs done at a set time (5.151).
+    pub ready: Vec<(String, String)>,
     pub timers: Vec<String>,
     /// Open things on the Today list, and today's calendar (5.128).
     pub today: usize,
@@ -151,12 +153,16 @@ pub fn brief(home: &Path, prefs: &localai::Prefs) -> Brief {
         _ => "Good evening",
     };
     let weather = if prefs.offline { None } else { prefs.place.as_ref().and_then(weather) };
-    let done = jobs(home).into_iter().filter(|j| j.done && !j.told).map(|j| (j.task.clone(), j.chat.clone())).collect();
+    let (ready, done): (Vec<Job>, Vec<Job>) = jobs(home).into_iter().filter(|j| j.done && !j.told).partition(|j| !j.schedule.is_empty());
+    let done = done.into_iter().map(|j| (j.task, j.chat)).collect();
+    // Once each, however often it ran.
+    let mut told = std::collections::HashSet::new();
+    let ready = ready.into_iter().filter(|j| j.error.is_empty() && told.insert(j.schedule.clone())).map(|j| (j.title, j.chat)).collect();
     let t = crate::localai_today::load(home);
     let now = util::now_unix();
     let tonight = crate::localai_today::start_of_today() + 86400;
     let events = t.events.iter().filter(|e| e.start < tonight && (e.end > now || e.all_day)).map(|e| format!("{}{}", if e.all_day { "All day".to_string() } else { util::fmt_time(e.start, "%-I:%M %p", true) }, format!(" \u{00b7} {}", e.title))).collect();
-    Brief { hello: hello.into(), day: util::fmt_time(now, "%A, %-d %B", true), weather, done, timers: timers(home).iter().filter(|t| t.ends > now).map(|t| t.label.clone()).collect(), today: t.waiting(), events }
+    Brief { hello: hello.into(), day: util::fmt_time(now, "%A, %-d %B", true), weather, done, ready, timers: timers(home).iter().filter(|t| t.ends > now).map(|t| t.label.clone()).collect(), today: t.waiting(), events }
 }
 
 /// The brief was seen: not again today, and finished jobs are told.
@@ -260,6 +266,12 @@ pub struct Job {
     /// The wrap-up of a chat's helpers, written into that chat.
     #[serde(default)]
     pub wrap: bool,
+    /// A job done at a set time (5.151): which one, and the time it is for
+    /// (0 when it was started by hand).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub schedule: String,
+    #[serde(default)]
+    pub slot: i64,
 }
 
 struct JobsLock(#[allow(dead_code)] fs::File);
@@ -411,12 +423,39 @@ pub fn cancel_job(home: &Path, id: &str) {
 /// Do the jobs that are waiting, one after another (the night timer runs
 /// this). Each answer goes into the chat it was asked in.
 pub fn run_jobs(home: &Path) -> usize {
-    if !jobs(home).iter().any(|j| !j.done) {
-        return 0;
-    }
-    // One runner at a time (the night timer, Start now, the command line):
-    // the graphics card works on one job, never two.
-    let Some(_lock) = jobs_lock(home) else { return 0 };
+    work_through(home, false)
+}
+
+/// Only the jobs whose set time has come: what is meant for tonight stays
+/// for tonight (5.151).
+pub fn run_scheduled(home: &Path) -> usize {
+    work_through(home, true)
+}
+
+/// The next job: one with a set time goes before one for "by morning".
+fn next_job(js: Vec<Job>, only_scheduled: bool) -> Option<Job> {
+    let mut js: Vec<Job> = js.into_iter().filter(|j| !j.done && (!only_scheduled || !j.schedule.is_empty())).collect();
+    let i = js.iter().position(|j| !j.schedule.is_empty()).unwrap_or(0);
+    (!js.is_empty()).then(|| js.swap_remove(i))
+}
+
+fn work_through(home: &Path, only_scheduled: bool) -> usize {
+    // One runner at a time (the night timer, a set time, Start now, the
+    // command line): the graphics card works on one job, never two. Another
+    // one at work may do these too, or only its own: wait for it.
+    let began = std::time::Instant::now();
+    let _lock = loop {
+        if next_job(jobs(home), only_scheduled).is_none() {
+            return 0;
+        }
+        if let Some(l) = jobs_lock(home) {
+            break l;
+        }
+        if began.elapsed().as_secs() > 4 * 3600 {
+            return 0;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    };
     // A job marked as started by a runner that was stopped (a shutdown) waits again.
     let _ = change_jobs(home, |js| js.iter_mut().filter(|j| !j.done).for_each(|j| j.started = 0));
     // The timer often fires the moment the computer wakes or somebody signs
@@ -433,29 +472,42 @@ pub fn run_jobs(home: &Path) -> usize {
     // The job that is having its second go.
     let mut again = String::new();
     loop {
-        let Some(job) = jobs(home).into_iter().find(|j| !j.done) else { break };
+        let Some(job) = next_job(jobs(home), only_scheduled) else { break };
         let _ = change_jobs(home, |js| js.iter_mut().filter(|j| j.id == job.id).for_each(|j| j.started = util::now_unix()));
         let mut chat = localai::load_chat(home, &job.chat).unwrap_or_else(|| {
             let mut c = Chat::new("", &model.id, 2);
             c.title = localai::title_for(&job.task);
             c
         });
+        let scheduled = !job.schedule.is_empty();
+        let began = util::now_unix();
         let note = if job.wrap {
-            "(Written when the helpers were done.)"
+            "(Written when the helpers were done.)".to_string()
         } else if !job.parent.is_empty() {
-            HELPER_NOTE
+            HELPER_NOTE.to_string()
         } else {
-            "(Asked to be done overnight.)"
+            "(Asked to be done overnight.)".to_string()
         };
-        let there_before = localai::load_chat(home, &job.chat).is_some();
+        let there_before = chat.id == job.chat;
+        // Asked before and never answered (the engine was away): asked anew.
+        if scheduled && chat.msgs.last().is_some_and(|m| m.user && m.text.starts_with(&job.task)) {
+            chat.msgs.pop();
+        }
         // A helper's chat already holds its task.
-        if !chat.msgs.last().is_some_and(|m| m.user) {
+        if scheduled {
+            chat.msgs.push(crate::localai_schedule::question(&job, began));
+            // On the drive too, so the answer joins the question it belongs to.
+            let _ = localai::save_chat(home, &chat);
+        } else if !chat.msgs.last().is_some_and(|m| m.user) {
             chat.msgs.push(Msg::ask(format!("{}\n\n{note}", job.task)));
         }
-        chat.msgs.push(Msg { user: false, by: format!("{} \u{00b7} {}", model.label(), if job.parent.is_empty() { "overnight" } else if job.wrap { "wrap-up" } else { "helper" }), ..Default::default() });
+        chat.msgs.push(Msg { user: false, at: began, by: format!("{} \u{00b7} {}", model.label(), if scheduled { "scheduled" } else if job.parent.is_empty() { "overnight" } else if job.wrap { "wrap-up" } else { "helper" }), ..Default::default() });
         let mut ask = chat.clone();
         ask.msgs.pop();
         ask.effort = 2;
+        if scheduled {
+            crate::localai_schedule::recent(&mut ask);
+        }
         // Nobody is there to watch it use the computer. And "overnight" in the
         // task must not make it put the same job on the list again.
         ask.tools_off.extend(["computer", "later"].map(String::from));
@@ -520,7 +572,13 @@ pub fn run_jobs(home: &Path) -> usize {
             }
             None => (chat, there_before),
         };
-        let chat = Chat { updated: util::now_unix(), ..chat };
+        let mut chat = Chat { updated: util::now_unix(), ..chat };
+        // A long job that worked out can be kept as a skill, when the person
+        // comes to look (5.151).
+        if !scheduled && job.parent.is_empty() && err.is_none() {
+            chat.skill_offer = crate::localai_skills::worth_saving(&chat, &prefs);
+        }
+        let answer = chat.msgs.iter().rev().find(|m| !m.user && m.at == began).cloned();
         if !gone && localai::save_chat(home, &chat).is_err() {
             notify("An overnight job couldn't be saved", "Check that there is room on the drive. The job will be tried again later.");
             break;
@@ -536,7 +594,11 @@ pub fn run_jobs(home: &Path) -> usize {
             notify("An overnight job couldn't be marked done", "Check that there is room on the drive.");
             break;
         }
-        if !job.parent.is_empty() && !job.wrap {
+        if scheduled {
+            // Its chat was deleted while it waited: this is the new one.
+            let job = Job { chat: chat.id.clone(), ..job };
+            crate::localai_schedule::finished(home, &job, answer.as_ref().filter(|_| !gone), err.as_deref());
+        } else if !job.parent.is_empty() && !job.wrap {
             wrap_up_if_ready(home, &job.parent);
         } else {
             notify(if err.is_none() { if job.wrap { "Your helpers are done" } else { "Done overnight" } } else { "An overnight job didn't finish" }, &chat.title);

@@ -67,7 +67,7 @@ pub struct Config {
     /// home folder at startup (build 5.32). Shown on the review step.
     #[serde(default)]
     pub open_drives: Vec<String>,
-    /// The backup to bring files, settings and apps back from (5.151).
+    /// The backup to bring files, settings and apps back from (5.153).
     #[serde(default)]
     pub restore: Option<bringback::Pick>,
     /// For rehearsals on scratch devices: skip partitioning and use these.

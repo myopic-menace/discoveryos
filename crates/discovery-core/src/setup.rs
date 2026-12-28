@@ -1101,7 +1101,7 @@ fn aur_build(pkg: &str, work: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Jobs for what was on the computer the files came back from (5.151),
+/// Jobs for what was on the computer the files came back from (5.153),
 /// besides the apps picked in the installer: "back/<store id>".
 pub const FROM_BACKUP: &str = "back/";
 pub const BACK_PACKAGES: &str = "packages-back";

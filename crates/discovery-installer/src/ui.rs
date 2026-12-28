@@ -37,7 +37,7 @@ const TIPS: [(&str, &str); 4] = [
 pub enum Step {
     Welcome,
     Keyboard,
-    /// Only when a Discovery backup is plugged in (5.151).
+    /// Only when a Discovery backup is plugged in (5.153).
     Restore,
     Region,
     Drive,

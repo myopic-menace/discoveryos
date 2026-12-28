@@ -1,9 +1,9 @@
 {
-  "version": "5.151",
+  "version": "5.153",
   "history": [
     {
-      "version": "5.151",
-      "date": "2026-12-27",
+      "version": "5.153",
+      "date": "2026-12-28",
       "changes": [
         "Bring your files back while installing: plug in your backup drive, pick your name after the keyboard step, and your files, apps, look and MX mouse buttons come back. If the drive is pulled out or the power goes, the rest comes back when you plug it in again",
         "Backups now also remember which apps you have and how your computer looks. Make one new backup so your next computer gets them too",
@@ -22,6 +22,17 @@
         "While recording, Local AI says correctly whether the words will leave this computer",
         "A video without sound no longer stops the rest of its chat",
         "Help with words says when a text is too long instead of offering half of it, and puts the new words in place on Dvorak, Workman, BÉPO and Neo 2 keyboards too"
+      ]
+    },
+    {
+      "version": "5.151",
+      "date": "2026-12-28",
+      "changes": [
+        "Local AI does jobs at times you set: say \"every Friday at 5 PM, write my weekly review\" in a chat, or set one in Settings › Schedules. Every week, every month or once. It works with Local AI closed, puts each answer in the job's own chat and tells you. A time that passes while the computer is off is made up for once",
+        "After a hard job, Local AI offers to write down how it was done as a skill, so next time goes quicker. You see the steps first and can change them, and nothing is saved until you press Save. Switch the offer off in Settings › Skills",
+        "Anything a job wants to change or send waits in its chat for your OK",
+        "A tool switched off for one chat now stays off there when it is \"Use the computer\" or \"Run commands\" too, and overnight jobs never use your screen",
+        "In a low window, every part of Local AI's Settings can be reached"
       ]
     },
     {

@@ -3620,9 +3620,11 @@ fn notify(l: &Layout) -> Result<u8> {
     // Local AI's timers go on after a restart (5.135).
     if let Ok(home) = home_dir() {
         discovery_core::localai_extras::wake_timers(&home);
+        // The jobs at set times keep their timer, also when their settings came from a backup.
+        let _ = discovery_core::localai_schedule::set_timer(&home);
     }
     // The rest of the files is on a drive that isn't plugged in: said once a
-    // day for two weeks, then only the health check says it (5.151).
+    // day for two weeks, then only the health check says it (5.153).
     if let Some(j) = discovery_core::bringback::pending(l).filter(|j| std::env::var("USER").is_ok_and(|u| u == j.user)) {
         let days = (util::now_unix() - j.started).max(0) / 86_400;
         let how = if !discovery_core::bringback::plugged_in(&j.pick) {
@@ -4232,7 +4234,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
         stale && homesnap::short_of_room(l),
         stale && unit_is("is-failed", "discovery-home-snapshot.service", "failed"),
     ));
-    // Files that come back from an earlier computer's backup (5.151).
+    // Files that come back from an earlier computer's backup (5.153).
     if let Some(j) = discovery_core::bringback::pending(l) {
         let here = discovery_core::bringback::plugged_in(&j.pick);
         let c = Check::note(
@@ -7345,6 +7347,24 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 println!("Last checked {}.", util::fmt_time(t.checked, "%-I:%M %p", true));
             }
             return Ok(0);
+        }
+        // Jobs at set times (5.151): list them, or do what is due (the timer runs this).
+        "schedule" | "schedules" => {
+            use discovery_core::localai_schedule as plan;
+            if rest.get(1).map(|s| s.as_str()) == Some("run") {
+                let (n, all_done) = plan::run_due(&home);
+                println!("{n} scheduled job{} done.", if n == 1 { "" } else { "s" });
+                // The timer's service is started again in a while when one still waits.
+                return Ok(if all_done { 0 } else { 1 });
+            }
+            let list = plan::all(&home);
+            if list.is_empty() {
+                println!("No jobs are set. Ask in Local AI (\"every Friday at 5 PM, write my weekly review\") or open its Settings \u{203a} Schedules.");
+            }
+            for s in list {
+                println!("{}: {}\n  {}", s.title, s.when.words(), plan::state(&s, util::now_unix()));
+            }
+            Ok(0)
         }
         "jobs" => {
             let n = discovery_core::localai_extras::run_jobs(&home);

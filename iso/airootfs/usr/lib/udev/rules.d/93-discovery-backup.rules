@@ -2,7 +2,7 @@
 # is the chosen backup drive and a backup is due (discovery-backup.service
 # does nothing at all unless a backup drive has been chosen).
 ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_FS_UUID}=="?*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="discovery-backup.service", ENV{SYSTEMD_WANTS}+="discovery-bring-back.service"
-# The same for files that are still to come back from a backup (5.151;
+# The same for files that are still to come back from a backup (5.153;
 # discovery-bring-back.service does nothing when none are).
 # A drive with its own lock (LUKS) counts too: with its password remembered,
 # the backup unlocks it, copies and locks it again by itself (5.43).

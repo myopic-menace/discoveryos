@@ -1,4 +1,4 @@
-//! A new computer brought back from a Discovery backup (5.151): the
+//! A new computer brought back from a Discovery backup (5.153): the
 //! installer is pointed at the backup drive and the files, the apps and the
 //! look come back.
 //!

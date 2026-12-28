@@ -244,7 +244,7 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.151, December 27, 2026. Covers every build up to this
+<p><em>Version 5.153, December 28, 2026. Covers every build up to this
 one.</em> <em>Written for anyone running DiscoveryOS, including people
 who have never used Linux before.</em> <em>What changed in each build is
 also in Ground Control, under <strong>What's changed</strong>.</em></p>
@@ -362,7 +362,7 @@ href="#85-put-settings-back">8.5</a>)</td>
 <td><strong>Move to a new computer, or start over</strong></td>
 <td>Back up your files, then install from the USB stick with the backup
 drive plugged in and say yes to <strong>Bring your files back?</strong>
-(<a href="#moving-to-a-new-computer-or-starting-over-build-5151">Section
+(<a href="#moving-to-a-new-computer-or-starting-over-build-5153">Section
 9</a>)</td>
 </tr>
 <tr class="even">
@@ -577,7 +577,7 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
-<h2 id="whats-new-in-build-5151">What's new in build 5.151</h2>
+<h2 id="whats-new-in-build-5153">What's new in build 5.153</h2>
 <table>
 <thead>
 <tr class="header">
@@ -588,7 +588,7 @@ what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <tbody>
 <tr class="odd">
 <td><strong>A new computer, or starting over</strong> (<a
-href="#moving-to-a-new-computer-or-starting-over-build-5151">Section
+href="#moving-to-a-new-computer-or-starting-over-build-5153">Section
 9</a>)</td>
 <td>With your backup drive plugged in, the installer asks <strong>Bring
 your files back?</strong> and your files, apps, look and mouse buttons
@@ -635,6 +635,31 @@ network</td>
 <td><strong>Local AI</strong></td>
 <td>An answer that never comes no longer keeps the computer awake; a
 download lets it sleep on battery and says when the drive is full</td>
+</tr>
+</tbody>
+</table>
+<h2 id="whats-new-in-build-5151">What's new in build 5.151</h2>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works now</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Jobs at set times</strong> (<a
+href="#77-local-ai">7.7</a>)</td>
+<td>Say "every Friday at 5 PM, write my weekly review", or set one in
+<strong>Settings › Schedules</strong>. It works with Local AI
+closed</td>
+</tr>
+<tr class="even">
+<td><strong>Skills from hard jobs</strong> (<a
+href="#77-local-ai">7.7</a>)</td>
+<td>Local AI offers to write down how a hard job was done, so next time
+goes quicker. Nothing is saved until you press
+<strong>Save</strong></td>
 </tr>
 </tbody>
 </table>
@@ -6108,9 +6133,9 @@ layout too</td>
 <tr class="odd">
 <td><strong>Bring your files back?</strong></td>
 <td>Only there when a drive with a DiscoveryOS backup, or a locked drive
-that could be one, is plugged in (build 5.151). Pick your name, or
+that could be one, is plugged in (build 5.153). Pick your name, or
 <strong>Start fresh</strong> (<a
-href="#moving-to-a-new-computer-or-starting-over-build-5151">Section
+href="#moving-to-a-new-computer-or-starting-over-build-5153">Section
 9</a>)</td>
 </tr>
 <tr class="even">
@@ -6581,10 +6606,10 @@ have.</p>
 <p><strong>Between "ready" and restarting, pacman is locked.</strong> A
 safeguard refuses <code>sudo pacman -S</code> and <code>-R</code> so the
 two can't collide. Restart first. The same goes for the few minutes
-while an update is being prepared (5.151).</p>
+while an update is being prepared (5.153).</p>
 </blockquote>
 <blockquote>
-<p><strong>If the power goes (5.151).</strong> A power cut or a forced
+<p><strong>If the power goes (5.153).</strong> A power cut or a forced
 shutdown while an update is being prepared or switched to doesn't lose
 it, and doesn't stop the next one.</p>
 </blockquote>
@@ -6634,7 +6659,7 @@ come with each build. To bring a newer build onto a computer that's
 already running, without reinstalling:</p>
 <p><strong>The easy way:</strong> open Ground Control ›
 <strong>Updates</strong>. When a newer build is out it says "DiscoveryOS
-5.151 is ready to install" (with its number). Press <strong>Upgrade
+5.153 is ready to install" (with its number). Press <strong>Upgrade
 now</strong>, give your password once, watch the progress ring from
 download to <strong>Restart now</strong>, and restart. No terminal is
 needed. <code>discovery upgrade</code> in a terminal does the same. It
@@ -7127,7 +7152,7 @@ formal or plainer, explains them, writes a reply, or does what you type
 words where the old ones were; <strong>Copy</strong> only copies them. A
 model on this computer does it, never an online one. If the text is too
 long for the model, it says so, and putting words in place also works on
-Dvorak, Workman, BÉPO and Neo 2 keyboards (5.151).</li>
+Dvorak, Workman, BÉPO and Neo 2 keyboards (5.153).</li>
 <li><strong>Record a meeting or a call (build 5.150):</strong>
 <strong>Record</strong> under the question box records your microphone
 and what the computer plays, for up to four hours.
@@ -7142,7 +7167,21 @@ for it. A recording is kept as its own chat right away, even with no
 model ready or a model that has stopped answering; if the notes can't be
 written yet, press <strong>Try again</strong> there later. A full drive
 doesn't lose it either: Local AI says where the recording is. What you
-were typing and a private chat stay as they are (5.151).</li>
+were typing and a private chat stay as they are (5.153).</li>
+<li><strong>Jobs at set times (build 5.151):</strong> say "every Friday
+at 5 PM, write my weekly review" in a chat, or press <strong>New
+job</strong> in <strong>Settings › Schedules</strong>: every week on the
+days you pick, once a month, or once. Local AI does it by itself, open
+or closed, with the most capable model on this computer, puts the answer
+in the job's own chat and tells you. A time that passes while the
+computer is off or asleep is made up for once, when it's back on. A job
+can look things up and make files; anything it wants to change or send
+waits in its chat for your OK.</li>
+<li><strong>A skill from a hard job (build 5.151):</strong> after a job
+that took many steps, a card asks whether to remember how it was done.
+<strong>Write it down</strong> puts the steps in a form for you to look
+over and change. Nothing is saved until you press <strong>Save</strong>.
+Settings › Skills switches the offer off.</li>
 <li><strong>Pictures (build 5.86):</strong> on a computer with a
 graphics chip and at least 16 GB of memory, <strong>Settings ›
 Pictures</strong> offers seven picture models: FLUX.2 klein (about 5.3
@@ -7860,7 +7899,7 @@ Local AI models, all of which can be downloaded again.
 program is needed. A new computer can also take them all back while it
 is being installed (below).</li>
 <li>Each backup also keeps a list of the apps you had, your look and
-your MX mouse buttons (5.151). Passwords are never in it.</li>
+your MX mouse buttons (5.153). Passwords are never in it.</li>
 <li>The drive isn't erased or reformatted, and what's already on it is
 left alone. Discovery never offers the drive it runs from.</li>
 <li>A copy that is cut short (the drive pulled out, the computer shut
@@ -7909,8 +7948,8 @@ touched.</li>
 </ul>
 <p>Copying to Proton Drive isn't built: the only Linux tool for it is
 unmaintained and unreliable. It stays on the roadmap.</p>
-<h3 id="moving-to-a-new-computer-or-starting-over-build-5151">Moving to
-a new computer, or starting over (build 5.151)</h3>
+<h3 id="moving-to-a-new-computer-or-starting-over-build-5153">Moving to
+a new computer, or starting over (build 5.153)</h3>
 <p><strong>Before you leave the old one:</strong></p>
 <ol type="1">
 <li>A backup holds Documents, Pictures and Music unless you chose
@@ -7919,7 +7958,7 @@ home folder</strong> first, under <strong>What goes on the
 drive</strong>.</li>
 <li>Make a fresh backup: <strong>Ground Control › Back up your files ›
 Back up now</strong>, and wait for <strong>Backup finished</strong>. A
-computer that has just updated to 5.151 needs this once, so the backup
+computer that has just updated to 5.153 needs this once, so the backup
 knows its apps, look and mouse buttons.</li>
 </ol>
 <p><strong>On the new one:</strong></p>

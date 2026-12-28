@@ -249,7 +249,7 @@ fn person(user: &str, home: &Path) -> Person {
 
 /// The description in a computer's folder on a backup drive, with everything
 /// left out that has no business there. None when there is none (a backup
-/// made before 5.151), or none this build can read.
+/// made before 5.153), or none this build can read.
 pub fn read(folder: &Path) -> Option<About> {
     let mut a: About = serde_json::from_str(&small_file(&folder.join(FILE), FILE_MAX)?).ok()?;
     if a.version == 0 || a.version > VERSION {

@@ -283,7 +283,7 @@ pub struct Config {
     /// The drive lock's id, when the file system is behind one (5.43).
     #[serde(default)]
     pub luks_uuid: String,
-    /// This computer's folder on the drive (5.151): its name, unless that
+    /// This computer's folder on the drive (5.153): its name, unless that
     /// belongs to another computer, or the folder of the backup it was
     /// brought back from. Empty until the first backup.
     #[serde(default)]
@@ -752,7 +752,7 @@ fn tidy(root: &Path, name: &str, complete: bool, keep: &Keep) {
 }
 
 /// Something in earlier backups that this computer does not have itself
-/// (5.151), so no backup may tidy it away.
+/// (5.153), so no backup may tidy it away.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Keep {
     /// The dated backup this computer was brought back from, when some of it

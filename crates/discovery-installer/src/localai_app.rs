@@ -6,13 +6,14 @@
 
 use crate::gc_art::{Icon, IconArt};
 use crate::sel_rich;
-use crate::style::{self, alpha, soft, BODY, BOLD, CARD, DIVIDER, EDGE, FAINT, GREEN, MUTED, RAISED, RED, TEAL, TEXT, TEXT2, VOID, AMBER, a2, a3, ROSE};
+use crate::style::{self, alpha, soft, BODY, BOLD, CARD, EDGE, FAINT, GREEN, MUTED, RAISED, RED, TEAL, TEXT, TEXT2, VOID, AMBER, a2, a3, ROSE};
 use discovery_core::localai::{self as ai, Chat, ChatInfo, Event, Model, Msg as Turn, Prefs, Project};
 use discovery_core::localai_addons as addons;
 use discovery_core::localai_extras as extras;
 use discovery_core::localai_online as online;
 use discovery_core::localai_today as td;
 use discovery_core::localai_actions as act;
+use discovery_core::localai_schedule as jobs;
 use discovery_core::localai_skills as sk;
 use discovery_core::localai_computer as pc;
 use discovery_core::localai_sound as sound;
@@ -43,6 +44,7 @@ pub enum Tab {
     Models,
     Tools,
     Skills,
+    Schedules,
     Checkins,
     Voice,
     Pictures,
@@ -50,12 +52,13 @@ pub enum Tab {
     Data,
 }
 
-const TABS: [(Tab, &str, Icon); 9] = [
+const TABS: [(Tab, &str, Icon); 10] = [
     (Tab::General, "General", Icon::Settings),
     (Tab::Models, "Models", Icon::Box),
     (Tab::Tools, "Tools", Icon::Sliders),
     (Tab::Skills, "Skills", Icon::Edit),
-    (Tab::Checkins, "Check-ins", Icon::Clock),
+    (Tab::Schedules, "Schedules", Icon::Clock),
+    (Tab::Checkins, "Check-ins", Icon::Check),
     (Tab::Voice, "Voice", Icon::Mic),
     (Tab::Pictures, "Pictures", Icon::Image),
     (Tab::Memory, "Memory and taste", Icon::Ai),
@@ -375,6 +378,7 @@ pub enum Msg {
     /// The shortcut or the dock was used while the window was open.
     Raise,
     TimersChanged,
+    JobsChanged,
     // Voice
     Mic,
     /// The ready-made ask under a file.
@@ -482,6 +486,29 @@ pub enum Msg {
     SkillAdd,
     SkillPicked(Option<PathBuf>),
     SkillFolder,
+    SkillOffers(bool),
+    /// The offer after a hard job (5.151): write it down, look at what was
+    /// written, or not now.
+    SkillWrite,
+    SkillWritten(String, Result<sk::Draft, String>),
+    SkillLook,
+    SkillNotNow,
+    /// Settings › Schedules (5.151).
+    PlanNew,
+    PlanEdit(String),
+    PlanName(String),
+    PlanTask(text_editor::Action),
+    PlanKind(Repeat),
+    PlanDays(Vec<u8>),
+    PlanDay(u8),
+    PlanMonthDay(String),
+    PlanDate(String),
+    PlanTime(String),
+    PlanSave,
+    PlanCancel,
+    PlanOn(String, bool),
+    PlanRemove(String),
+    PlanRun(String),
     PlaceText(String),
     PlaceFind,
     PlaceFound(Option<extras::Place>),
@@ -561,6 +588,52 @@ struct SkillForm {
     when: String,
     steps: text_editor::Content,
     error: Option<String>,
+    /// Written down from this chat's job (5.151): Save and Cancel lead back there.
+    from: Option<String>,
+}
+
+/// How often a job runs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Repeat {
+    Week,
+    Month,
+    Once,
+}
+
+/// Settings › Schedules: the job being set or changed.
+struct PlanForm {
+    /// Its id ("" for a new one).
+    id: String,
+    name: String,
+    task: text_editor::Content,
+    kind: Repeat,
+    days: Vec<u8>,
+    month_day: String,
+    date: String,
+    time: String,
+    error: Option<String>,
+}
+
+impl PlanForm {
+    fn new() -> PlanForm {
+        PlanForm { id: String::new(), name: String::new(), task: text_editor::Content::new(), kind: Repeat::Week, days: Vec::new(), month_day: "1".into(), date: String::new(), time: String::new(), error: None }
+    }
+
+    /// When it would run, or what is still missing.
+    fn when(&self) -> Result<jobs::When, String> {
+        let time = if self.time.trim().is_empty() { Err("Say at what time.".to_string()) } else { jobs::read_time(&self.time) };
+        let w = match self.kind {
+            Repeat::Week if self.days.is_empty() => return Err("Pick one or more days.".into()),
+            Repeat::Week => jobs::When { time: time?, days: self.days.clone(), ..Default::default() },
+            Repeat::Month => {
+                let d = self.month_day.trim().parse::<u8>().ok().filter(|d| (1..=31).contains(d)).ok_or("Say which day of the month, from 1 to 31.")?;
+                jobs::When { time: time?, month_day: d, ..Default::default() }
+            }
+            Repeat::Once if self.date.trim().is_empty() => return Err("Say on which date, like 2027-01-15.".into()),
+            Repeat::Once => jobs::When { time: time?, date: self.date.trim().into(), ..Default::default() },
+        };
+        w.check().map(|_| w)
+    }
 }
 
 /// Settings › Check-ins: the mail account being connected.
@@ -656,6 +729,11 @@ pub struct App {
     proj_name: String,
     proj_text: text_editor::Content,
     skill_form: Option<SkillForm>,
+    /// The chat whose job is being written down as a skill, and what came of it.
+    skill_writing: Option<String>,
+    skill_draft: Option<(String, sk::Draft)>,
+    plan_form: Option<PlanForm>,
+    plan_note: Option<String>,
     skill_note: Option<String>,
     tool_url: String,
     tool_name: String,
@@ -811,6 +889,10 @@ impl App {
             proj_name: String::new(),
             proj_text: text_editor::Content::new(),
             skill_form: None,
+            skill_writing: None,
+            skill_draft: None,
+            plan_form: None,
+            plan_note: None,
             skill_note: None,
             tool_url: String::new(),
             tool_name: String::new(),
@@ -970,6 +1052,7 @@ impl App {
                         "settings-models" => Tab::Models,
                         "settings-checkins" => Tab::Checkins,
                         "settings-skills" => Tab::Skills,
+                        "settings-schedules" => Tab::Schedules,
                         "settings-data" => Tab::Data,
                         _ => Tab::General,
                     };
@@ -1970,6 +2053,12 @@ impl App {
                                 m.error = e;
                             }
                         }
+                        // Nothing is written down yet: a card asks first.
+                        self.chat.skill_offer = sk::worth_saving(&self.chat, &self.prefs);
+                        if self.skill_draft.as_ref().is_some_and(|d| d.0 == self.chat.id) {
+                            // More was done since: what was written is out of date.
+                            self.skill_draft = None;
+                        }
                         self.reparse_last();
                         self.save();
                         self.status.clear();
@@ -2910,6 +2999,15 @@ impl App {
                     self.take_in_jobs();
                 }
             }
+            // A job began or ended in the background (5.151): its chat turns
+            // up in the list, and its answer in the chat when that is open.
+            Msg::JobsChanged => {
+                self.chats = ai::list_chats(&self.home);
+                if self.busy.is_none() {
+                    self.take_in_jobs();
+                    self.look_at_helpers();
+                }
+            }
             Msg::TimersChanged => {
                 self.timers = extras::timers(&self.home);
                 self.now = discovery_core::util::now_unix();
@@ -3207,18 +3305,23 @@ impl App {
             }
             Msg::SkillNew => {
                 self.skill_note = None;
-                self.skill_form = Some(SkillForm { was: None, name: String::new(), when: String::new(), steps: text_editor::Content::new(), error: None });
+                self.skill_form = Some(SkillForm { was: None, name: String::new(), when: String::new(), steps: text_editor::Content::new(), error: None, from: None });
             }
             Msg::SkillEdit(name) => {
                 self.skill_note = None;
                 if let Some(k) = sk::find(&self.home, &name) {
-                    self.skill_form = Some(SkillForm { was: Some(k.name.clone()), name: sk::title(&k.name), when: k.description.clone(), steps: text_editor::Content::with_text(&k.body), error: None });
+                    self.skill_form = Some(SkillForm { was: Some(k.name.clone()), name: sk::title(&k.name), when: k.description.clone(), steps: text_editor::Content::with_text(&k.body), error: None, from: None });
                 }
             }
             Msg::SkillName(v) => if let Some(f) = self.skill_form.as_mut() { f.name = v },
             Msg::SkillWhen(v) => if let Some(f) = self.skill_form.as_mut() { f.when = v },
             Msg::SkillSteps(a) => if let Some(f) = self.skill_form.as_mut() { f.steps.perform(a) },
-            Msg::SkillCancel => self.skill_form = None,
+            Msg::SkillCancel => {
+                // Back to the chat it came from, where the card still waits.
+                if self.skill_form.take().is_some_and(|f| f.from.is_some()) {
+                    self.sheet = Sheet::None;
+                }
+            }
             Msg::SkillSave => {
                 if let Some(f) = self.skill_form.as_mut() {
                     let new_name = sk::tidy_name(&f.name);
@@ -3234,8 +3337,16 @@ impl App {
                             if let Some(old) = f.was.clone().filter(|o| *o != k.name) {
                                 let _ = sk::remove(&self.home, &old);
                             }
-                            self.skill_note = Some(format!("Saved \u{201c}{}\u{201d}. Chats use it from now on.", sk::title(&k.name)));
+                            let said = format!("Saved \u{201c}{}\u{201d}. Chats use it from now on.", sk::title(&k.name));
+                            let from = f.from.clone();
                             self.skill_form = None;
+                            if let Some(chat) = from {
+                                self.skill_answered(&chat);
+                                self.sheet = Sheet::None;
+                                self.notice = Some(said);
+                            } else {
+                                self.skill_note = Some(said);
+                            }
                         }
                         Err(e) => f.error = Some(e),
                     }
@@ -3261,6 +3372,96 @@ impl App {
                 let _ = std::fs::create_dir_all(&d);
                 open(&d.display().to_string());
             }
+            Msg::SkillOffers(on) => {
+                let mut next = self.prefs.clone();
+                next.skill_offers_off = !on;
+                self.commit_prefs(next);
+            }
+            Msg::SkillWrite => {
+                if self.skill_writing.is_some() || self.busy.is_some() {
+                    return Task::none();
+                }
+                let Some(model) = self.model_for(&self.chat) else {
+                    self.notice = Some("There's no model yet. Open Settings \u{203a} Models to download one.".into());
+                    return Task::none();
+                };
+                let (home, chat) = (self.home.clone(), self.chat.clone());
+                let id = chat.id.clone();
+                self.skill_writing = Some(id.clone());
+                let work = async move { std::thread::spawn(move || sk::draft(&home, &model, &chat, &AtomicBool::new(false))).join().unwrap_or_else(|_| Err("It couldn't be written down. Try again.".into())) };
+                return Task::perform(work, move |d| Msg::SkillWritten(id.clone(), d));
+            }
+            Msg::SkillWritten(chat, draft) => {
+                self.skill_writing = None;
+                match draft {
+                    Ok(d) => {
+                        self.skill_draft = Some((chat.clone(), d));
+                        // Straight to it, unless the person has gone on to something else.
+                        if self.chat.id == chat && self.chat.skill_offer && self.busy.is_none() && self.sheet == Sheet::None && self.popup == Popup::None && self.voice.is_none() {
+                            return self.update(Msg::SkillLook);
+                        }
+                    }
+                    Err(e) => self.notice = Some(e),
+                }
+            }
+            Msg::SkillLook => {
+                let Some((chat, d)) = self.skill_draft.clone().filter(|d| d.0 == self.chat.id) else { return Task::none() };
+                let open = self.update(Msg::OpenSettingsAt(Tab::Skills));
+                self.skill_form = Some(SkillForm { was: None, name: d.name, when: d.when, steps: text_editor::Content::with_text(&d.steps), error: None, from: Some(chat) });
+                return open;
+            }
+            Msg::SkillNotNow => {
+                let id = self.chat.id.clone();
+                self.skill_answered(&id);
+            }
+            Msg::PlanNew => {
+                self.plan_note = None;
+                self.plan_form = Some(PlanForm::new());
+            }
+            Msg::PlanEdit(id) => {
+                self.plan_note = None;
+                if let Some(s) = jobs::all(&self.home).into_iter().find(|s| s.id == id) {
+                    let kind = if !s.when.date.is_empty() { Repeat::Once } else if s.when.month_day > 0 { Repeat::Month } else { Repeat::Week };
+                    self.plan_form = Some(PlanForm { id: s.id, name: s.title, task: text_editor::Content::with_text(&s.task), kind, days: s.when.days, month_day: s.when.month_day.max(1).to_string(), date: s.when.date, time: jobs::clock(s.when.time), error: None });
+                }
+            }
+            Msg::PlanName(v) => if let Some(f) = self.plan_form.as_mut() { f.name = v },
+            Msg::PlanTask(a) => if let Some(f) = self.plan_form.as_mut() { f.task.perform(a) },
+            Msg::PlanKind(k) => if let Some(f) = self.plan_form.as_mut() { (f.kind, f.error) = (k, None) },
+            Msg::PlanDays(d) => if let Some(f) = self.plan_form.as_mut() { (f.days, f.error) = (d, None) },
+            Msg::PlanDay(d) => {
+                if let Some(f) = self.plan_form.as_mut() {
+                    f.error = None;
+                    if f.days.contains(&d) { f.days.retain(|x| *x != d) } else { f.days.push(d) }
+                    f.days.sort();
+                }
+            }
+            Msg::PlanMonthDay(v) => if let Some(f) = self.plan_form.as_mut() { (f.month_day, f.error) = (v, None) },
+            Msg::PlanDate(v) => if let Some(f) = self.plan_form.as_mut() { (f.date, f.error) = (v, None) },
+            Msg::PlanTime(v) => if let Some(f) = self.plan_form.as_mut() { (f.time, f.error) = (v, None) },
+            Msg::PlanCancel => self.plan_form = None,
+            Msg::PlanSave => {
+                if let Some(f) = self.plan_form.as_mut() {
+                    let task = f.task.text();
+                    let name = if f.name.trim().is_empty() { ai::title_for(&task) } else { f.name.trim().to_string() };
+                    // A new job must not quietly replace one that's there.
+                    if jobs::all(&self.home).iter().any(|s| s.id != f.id && s.title.to_lowercase() == name.to_lowercase()) {
+                        f.error = Some(format!("You already have a job called {name}."));
+                        return Task::none();
+                    }
+                    match f.when().and_then(|w| jobs::save(&self.home, &f.id, &f.name, &task, w, "")) {
+                        Ok((s, _)) => {
+                            let now = discovery_core::util::now_unix();
+                            self.plan_note = Some(format!("Saved \u{201c}{}\u{201d}. {}.", s.title, jobs::state(&s, now)));
+                            self.plan_form = None;
+                        }
+                        Err(e) => f.error = Some(e),
+                    }
+                }
+            }
+            Msg::PlanOn(id, on) => self.plan_note = jobs::switch(&self.home, &id, on).err(),
+            Msg::PlanRemove(id) => self.plan_note = Some(jobs::remove(&self.home, &id).map(|_| "Removed. Its chat is still there.".to_string()).unwrap_or_else(|e| e)),
+            Msg::PlanRun(id) => self.plan_note = Some(jobs::run_now(&self.home, &id).map(|_| "Working on it now. The answer goes into its chat, with a notice; you can close Local AI.".to_string()).unwrap_or_else(|e| e)),
             Msg::PrefCheckins(on) => {
                 let mut next = self.prefs.clone();
                 next.checkins = on && self.account.set_up();
@@ -3321,6 +3522,8 @@ impl App {
                 self.notice = None;
                 self.skill_form = None;
                 self.skill_note = None;
+                self.plan_form = None;
+                self.plan_note = None;
                 if t == Tab::Tools {
                     self.folders = discovery_core::ai::Settings::for_user(&self.home);
                     return Task::perform(async { std::thread::spawn(discovery_core::library::books).join().unwrap_or_default() }, Msg::BooksLoaded);
@@ -3805,20 +4008,27 @@ impl App {
         });
         // A second start of Local AI only leaves this file and quits; this window answers it.
         let timer_file = ai::data_dir(&self.home).join("timers.json");
+        let jobs_file = ai::data_dir(&self.home).join("jobs.json");
         let raise = Subscription::run_with_id(
             "raise",
             iced::stream::channel(1, move |mut out| async move {
                 use iced::futures::{SinkExt, StreamExt};
                 let (mut tx, mut rx) = iced::futures::channel::mpsc::channel::<Msg>(2);
                 let timer_file = timer_file.clone();
+                let jobs_file = jobs_file.clone();
                 std::thread::spawn(move || {
                     use std::os::unix::fs::MetadataExt;
-                    let mut seen = None;
+                    let (mut seen, mut jobs_seen) = (None, None);
                     loop {
                         std::thread::sleep(std::time::Duration::from_millis(600));
                         if tx.is_closed() { break; }
                         if raise_file().exists() { let _ = tx.try_send(Msg::Raise); }
-                        let stamp = std::fs::metadata(&timer_file).ok().map(|m| (m.ino(), m.mtime(), m.mtime_nsec()));
+                        let stamp_of = |f: &Path| std::fs::metadata(f).ok().map(|m| (m.ino(), m.mtime(), m.mtime_nsec()));
+                        let jobs_now = stamp_of(&jobs_file);
+                        if jobs_seen != Some(jobs_now) && (jobs_seen.is_none() || tx.try_send(Msg::JobsChanged).is_ok()) {
+                            jobs_seen = Some(jobs_now);
+                        }
+                        let stamp = stamp_of(&timer_file);
                         if seen != Some(stamp) && tx.try_send(Msg::TimersChanged).is_ok() {
                             seen = Some(stamp);
                         }
@@ -4315,6 +4525,9 @@ impl App {
         if let Some(p) = self.computer_card() {
             c = c.push(p);
         }
+        if let Some(p) = self.skill_card() {
+            c = c.push(p);
+        }
         scrollable(container(c).width(Length::Fill).center_x(Length::Fill)).id(scrollable::Id::new("chat")).height(Length::Fill).style(style::scroll)
             .on_scroll(|v| {
                 let y = v.absolute_offset().y;
@@ -4447,6 +4660,38 @@ impl App {
 
     fn helpers_wrap_waiting(&self) -> bool {
         self.helpers.iter().any(|j| !j.done) || (self.helpers.iter().any(|j| !j.wrap) && !self.helpers.iter().any(|j| j.wrap))
+    }
+
+    /// The offer to keep a skill was answered in this chat.
+    fn skill_answered(&mut self, chat: &str) {
+        self.skill_draft.take_if(|d| d.0 == chat);
+        if self.chat.id == chat {
+            sk::offer_answered(&mut self.chat);
+            self.save();
+        } else if let Some(mut c) = ai::load_chat(&self.home, chat) {
+            sk::offer_answered(&mut c);
+            let _ = ai::save_chat(&self.home, &c);
+        }
+    }
+
+    /// After a hard job (5.151): keep how it was done as a skill? Nothing is
+    /// written until the person asks, and nothing saved until they press Save.
+    fn skill_card(&self) -> Option<Element<'_, Msg>> {
+        if !self.chat.skill_offer || self.prefs.skill_offers_off || self.busy.is_some() || self.plan.is_some() || self.computer.is_some() {
+            return None;
+        }
+        let writing = self.skill_writing.as_deref() == Some(self.chat.id.as_str());
+        let ready = self.skill_draft.as_ref().is_some_and(|d| d.0 == self.chat.id);
+        let mut col = Column::new().spacing(8);
+        col = col.push(text("Remember how this was done?").font(BOLD).size(15));
+        col = col.push(text(if ready { "The steps are written down. Look them over; they're kept only when you press Save." } else { "Local AI writes the steps down as a skill, so next time goes quicker. You see them first, and nothing is saved without your OK." }).size(13).color(MUTED));
+        let go = if ready {
+            button(text("Look it over").font(BOLD).size(14)).padding([8, 18]).style(style::primary).on_press(Msg::SkillLook)
+        } else {
+            button(text(if writing { "Writing it down\u{2026}" } else { "Write it down" }).font(BOLD).size(14)).padding([8, 18]).style(style::primary).on_press_maybe((self.skill_writing.is_none()).then_some(Msg::SkillWrite))
+        };
+        col = col.push(row![Space::with_width(Length::Fill), tiny_btn("Not now", (!writing).then_some(Msg::SkillNotNow)), go].spacing(8).align_y(Alignment::Center));
+        Some(container(col).padding([14, 18]).max_width(620).style(|_: &Theme| container::Style { background: Some(style::card_glass()), border: Border { color: style::ice_edge(0.35), width: 1.0, radius: style::R_S.into() }, shadow: style::SHADOW_CARD, ..Default::default() }).into())
     }
 
     /// The helper threads this chat handed out: name, where each stands, Open.
@@ -4672,6 +4917,9 @@ impl App {
         }
         for (task, chat) in &b.done {
             c = c.push(button(row![ic(Icon::Clock, 14.0, TEAL), text(format!("Done overnight: {task}")).size(13.5).color(TEAL)].spacing(6).align_y(Alignment::Center)).padding([4, 0]).style(bare).on_press(Msg::OpenChat(chat.clone())));
+        }
+        for (title, chat) in &b.ready {
+            c = c.push(button(row![ic(Icon::Clock, 14.0, TEAL), text(format!("Ready: {title}")).size(13.5).color(TEAL)].spacing(6).align_y(Alignment::Center)).padding([4, 0]).style(bare).on_press(Msg::OpenChat(chat.clone())));
         }
         for t in &b.timers {
             c = c.push(text(format!("Timer running: {t}")).size(13.5).color(MUTED));
@@ -4970,15 +5218,18 @@ impl App {
         let mut c = Column::new().spacing(14);
         if let Some(f) = &self.skill_form {
             let field = |label: &str, hint: &str, v: &str, m: fn(String) -> Msg| -> Element<'_, Msg> {
-                column![text(label.to_string()).size(14), text_input(hint, v).on_input(m).padding(10).size(15)].spacing(6).into()
+                column![text(label.to_string()).size(14), text_input(hint, v).on_input(m).padding(10).size(15).style(style::input)].spacing(6).into()
             };
             let mut form = Column::new().spacing(14);
             form = form.push(style::kicker(if f.was.is_some() { "Change the skill" } else { "A new skill" }, false));
+            if f.from.is_some() {
+                form = form.push(sub("Written down from your chat. Change anything you like; it's kept only when you press Save."));
+            }
             form = form.push(field("Name", "For example: Plain letter", &f.name, Msg::SkillName));
             form = form.push(field("When to use it", "For example: When I share a letter from the bank or the council", &f.when, Msg::SkillWhen));
             form = form.push(column![
                 text("The steps").size(14),
-                container(text_editor(&f.steps).on_action(Msg::SkillSteps).placeholder("1. Say who it's from in one sentence.\n2. List what I need to do, with dates.\n3. Explain the hard words.").height(220).padding(10).size(15)).style(|_: &Theme| container::Style { border: Border { color: DIVIDER, width: 1.0, radius: 8.0.into() }, ..Default::default() }),
+                text_editor(&f.steps).on_action(Msg::SkillSteps).placeholder("1. Say who it's from in one sentence.\n2. List what I need to do, with dates.\n3. Explain the hard words.").height(220).padding(10).size(15).style(style::editor),
             ].spacing(6));
             if let Some(e) = &f.error {
                 form = form.push(text(e.clone()).size(13.5).color(AMBER));
@@ -5010,10 +5261,93 @@ impl App {
         }
         c = c.push(card(rows));
         c = c.push(row![small_btn("New skill", Msg::SkillNew), small_btn("Add a skill folder\u{2026}", Msg::SkillAdd), button(text("Open the skills folder").size(13).color(MUTED)).padding([6, 8]).style(bare).on_press(Msg::SkillFolder)].spacing(8).align_y(Alignment::Center).wrap());
+        c = c.push(card(vec![srow("Offer to save a skill", "After a job that took many steps, a card asks whether to write down how it was done", Some(toggler(!self.prefs.skill_offers_off).on_toggle(Msg::SkillOffers).style(style::switch).into()))]));
         if !self.prefs.tool_on("skills") {
             c = c.push(text("Skills are switched off in Settings \u{203a} Tools, so chats don't use them.").size(13).color(AMBER));
         }
         c = c.push(sub("Skill folders from Claude and other assistants work too: a folder with a SKILL.md. Nothing in a skill is ever run; Local AI only reads it."));
+        c.into()
+    }
+
+    /// Settings › Schedules: the jobs that run at set times (5.151).
+    fn schedules_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(14);
+        let now = discovery_core::util::now_unix();
+        if let Some(f) = &self.plan_form {
+            let pick = |name: &str, on: bool, m: Msg| button(text(name.to_string()).font(style::pick_font(on)).size(13.5)).padding([7, 12]).style(style::pick(on)).on_press(m);
+            let boxed = |hint: &str, v: &str, m: fn(String) -> Msg| text_input(hint, v).on_input(m).on_submit(Msg::PlanSave).padding(10).size(15).style(style::input);
+            let mut form = Column::new().spacing(14);
+            form = form.push(style::kicker(if f.id.is_empty() { "A new job" } else { "Change the job" }, false));
+            form = form.push(column![text("Name").size(14), boxed("For example: Weekly review", &f.name, Msg::PlanName)].spacing(6));
+            form = form.push(column![
+                text("What to do").size(14),
+                text_editor(&f.task).on_action(Msg::PlanTask).placeholder("For example: Go through my Today list and calendar, and write a short review of my week.").height(120).padding(10).size(15).style(style::editor),
+            ].spacing(6));
+            form = form.push(column![text("When").size(14), row![pick("Every week", f.kind == Repeat::Week, Msg::PlanKind(Repeat::Week)), pick("Every month", f.kind == Repeat::Month, Msg::PlanKind(Repeat::Month)), pick("Once", f.kind == Repeat::Once, Msg::PlanKind(Repeat::Once))].spacing(6).wrap()].spacing(6));
+            match f.kind {
+                Repeat::Week => {
+                    let mut days = Row::new().spacing(6);
+                    for (d, name) in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].iter().enumerate() {
+                        days = days.push(pick(name, f.days.contains(&(d as u8)), Msg::PlanDay(d as u8)));
+                    }
+                    form = form.push(column![days.wrap(), row![tiny_btn("Every day", Some(Msg::PlanDays((0..7).collect()))), tiny_btn("Weekdays", Some(Msg::PlanDays((0..5).collect())))].spacing(2)].spacing(6));
+                }
+                Repeat::Month => form = form.push(column![text("Day of the month (31 is the last day)").size(14), boxed("1", &f.month_day, Msg::PlanMonthDay).width(120)].spacing(6)),
+                Repeat::Once => form = form.push(column![text("Date").size(14), boxed("Like 2027-01-15", &f.date, Msg::PlanDate).width(200)].spacing(6)),
+            }
+            form = form.push(column![text("Time").size(14), boxed("Like 5 PM", &f.time, Msg::PlanTime).width(200)].spacing(6));
+            // What it comes to, while it is being written.
+            let come = f.when().ok().map(|w| match w.next(now) {
+                Some(t) => format!("{}. Next: {}.", w.words(), jobs::moment(t, now)),
+                None => "That time has already passed.".into(),
+            });
+            if let Some(e) = &f.error {
+                form = form.push(text(e.clone()).size(13.5).color(AMBER));
+            } else if let Some(w) = come {
+                form = form.push(text(w).size(13.5).color(soft()));
+            }
+            form = form.push(row![Space::with_width(Length::Fill), button(text("Cancel").size(14)).padding([8, 14]).style(style::plain).on_press(Msg::PlanCancel), button(text("Save").size(14)).padding([8, 16]).style(style::primary).on_press(Msg::PlanSave)].spacing(8).align_y(Alignment::Center));
+            return c.push(card(vec![form.padding([12, 0]).into()])).into();
+        }
+        c = c.push(sub("Local AI does these by itself at the times you set, open or closed, with the most capable model on this computer. Each answer goes into the job's own chat, with a notice. You can also just ask in a chat: \u{201c}every Friday at 5 PM, write my weekly review\u{201d}."));
+        if let Some(n) = &self.plan_note {
+            c = c.push(text(n.clone()).size(13.5).color(soft()));
+        }
+        let list = jobs::all(&self.home);
+        let at_work = extras::jobs(&self.home);
+        let mut rows: Vec<Element<Msg>> = Vec::new();
+        if list.is_empty() {
+            rows.push(srow("No jobs yet", "Set one below, or ask for it in a chat.", None));
+        }
+        for s in &list {
+            let waiting = at_work.iter().find(|j| !j.done && j.schedule == s.id);
+            let state = match waiting {
+                Some(j) if j.started > 0 => "Working on it now".into(),
+                Some(_) => "Waiting for its turn".into(),
+                None => jobs::state(s, now),
+            };
+            let mut what = format!("{} \u{00b7} {state}", s.when.words());
+            if !s.error.is_empty() && waiting.is_none() {
+                what.push_str(&format!("\nLast time it didn't finish: {}", s.error));
+            }
+            let id = s.id.clone();
+            let mut btns = Row::new().spacing(4).align_y(Alignment::Center);
+            btns = btns.push(icon_btn(Icon::Edit, Msg::PlanEdit(s.id.clone()), false));
+            btns = btns.push(icon_btn(Icon::Trash, Msg::PlanRemove(s.id.clone()), false));
+            btns = btns.push(toggler(s.on).on_toggle(move |v| Msg::PlanOn(id.clone(), v)).style(style::switch));
+            let quiet = |t: &str, m: Msg| button(text(t.to_string()).size(13).color(soft())).padding([4, 0]).style(bare).on_press(m);
+            let mut acts = Row::new().spacing(18);
+            if waiting.is_none() {
+                acts = acts.push(quiet("Do it now", Msg::PlanRun(s.id.clone())));
+            }
+            if !s.chat.is_empty() {
+                acts = acts.push(quiet("Open its chat", Msg::OpenChat(s.chat.clone())));
+            }
+            rows.push(column![srow(&s.title, &what, Some(btns.into())), container(acts).padding(Padding { top: 0.0, bottom: 8.0, left: 0.0, right: 0.0 })].into());
+        }
+        c = c.push(card(rows));
+        c = c.push(small_btn("New job", Msg::PlanNew));
+        c = c.push(sub("A time that passes while the computer is off or asleep is made up for once, when it's back on. A job can look things up, read what you've shared and make files, but anything it wants to change or send waits in its chat for your OK."));
         c.into()
     }
 
@@ -5122,6 +5456,8 @@ impl App {
             for (t, name, i) in TABS {
                 nav = nav.push(side_btn(i, name, self.tab == t, Msg::SettingsTab(t)));
             }
+            // Ten parts are more than a low window holds: the list scrolls.
+            let nav = scrollable(nav).height(Length::Fill).style(style::scroll);
             row![nav, container(Space::new(1, Length::Fill)).style(|_: &Theme| container::Style { background: Some(FAINT.into()), ..Default::default() }), content].into()
         };
         iced::widget::stack![crate::fx::backdrop(), container(column![top, body]).width(Length::Fill).height(Length::Fill)].into()
@@ -5228,6 +5564,7 @@ impl App {
             Tab::Models => c = c.push(self.models_part()),
             Tab::Checkins => c = c.push(self.checkins_part()),
             Tab::Skills => c = c.push(self.skills_part()),
+            Tab::Schedules => c = c.push(self.schedules_part()),
             Tab::Data => {
                 let keep = |d: u32, l: &'static str| -> Element<'_, Msg> { button(text(l).font(style::pick_font(self.prefs.keep_days == d)).size(13.5)).padding([6, 10]).style(style::pick(self.prefs.keep_days == d)).on_press(Msg::PrefKeep(d)).into() };
                 c = c.push(card(vec![
@@ -5467,7 +5804,7 @@ impl App {
                 if n == 0 { "Nothing running".into() } else { format!("{n} running") }
             }
             _ => {
-                let n = extras::jobs(&self.home).iter().filter(|j| !j.done).count();
+                let n = extras::jobs(&self.home).iter().filter(|j| !j.done && j.schedule.is_empty()).count();
                 if n == 0 { "Nothing for tonight".into() } else { format!("{n} waiting for tonight") }
             }
         }
@@ -5723,7 +6060,8 @@ impl App {
                 c = c.push(card(rows));
             }
             _ => {
-                let js = extras::jobs(&self.home);
+                let mut js = extras::jobs(&self.home);
+                js.retain(|j| j.schedule.is_empty());
                 let mut rows: Vec<Element<Msg>> = Vec::new();
                 for j in js.iter().rev() {
                     let state = if !j.done && j.started > 0 { "Working on it now".to_string() } else if !j.done { "Waiting for its turn".to_string() } else if j.error.is_empty() { "Done \u{00b7} the answer is in its chat".to_string() } else { format!("Didn't finish: {}", j.error) };
@@ -5737,6 +6075,8 @@ impl App {
                 if js.iter().any(|j| !j.done) {
                     c = c.push(row![Space::with_width(Length::Fill), small_btn("Do them now", Msg::RunJobsNow)]);
                 }
+                let n = jobs::all(&self.home).iter().filter(|s| s.on).count();
+                c = c.push(card(vec![srow("At times you set", &if n == 0 { "Like every Friday at 5 PM".to_string() } else { format!("{n} job{} set", if n == 1 { "" } else { "s" }) }, Some(small_btn("Open Schedules", Msg::SettingsTab(Tab::Schedules)).into()))]));
             }
         }
         if let Some(n) = &self.notice {
@@ -5841,7 +6181,7 @@ impl App {
             text_input("Name", &self.proj_name).id(text_input::Id::new("proj-name")).on_input(Msg::ProjName).padding(10).size(16).style(style::input),
             text("Instructions").size(15),
             sub("Every chat in this project starts with these."),
-            container(text_editor(&self.proj_text).on_action(Msg::ProjText).placeholder("For example: I garden in zone 5b, raised beds, no pesticides.").height(140).padding(10).size(15)).style(|_: &Theme| container::Style { border: Border { color: DIVIDER, width: 1.0, radius: 8.0.into() }, ..Default::default() }),
+            text_editor(&self.proj_text).on_action(Msg::ProjText).placeholder("For example: I garden in zone 5b, raised beds, no pesticides.").height(140).padding(10).size(15).style(style::editor),
             text("Files").size(15),
             sub("Every chat in this project can read them."),
         ]
@@ -7330,6 +7670,76 @@ mod tests {
     }
 
     #[test]
+    fn a_skill_is_only_kept_when_the_person_saves_it() {
+        let mut a = app("skill-offer");
+        a.chat.title = "Bills".into();
+        a.chat.msgs = vec![Turn::ask("Which bill went up?"), Turn::default()];
+        a.reparse();
+        a.busy = Some(Arc::new(AtomicBool::new(false)));
+        for t in ["search_my_files", "read_file", "read_file", "calculate", "save_file"] {
+            let _ = a.update(Msg::Engine(Event::Tool(ai::ToolNote { name: t.into(), words: "Did it".into() })));
+        }
+        let _ = a.update(Msg::Engine(Event::Text("The phone bill.".into())));
+        let _ = a.update(Msg::Engine(Event::Done(None)));
+        assert!(a.chat.skill_offer && a.skill_card().is_some());
+        let mine = |a: &App| sk::all(&a.home).into_iter().filter(|k| !k.builtin).count();
+        let draft = sk::Draft { name: "Compare bills".into(), when: "When a bill went up".into(), steps: "1. Read both.".into() };
+        let _ = a.update(Msg::SkillWritten(a.chat.id.clone(), Ok(draft.clone())));
+        assert!(a.skill_form.is_some() && a.sheet == Sheet::Settings && mine(&a) == 0, "shown, not saved");
+        // Cancel: back in the chat, the card still there, nothing kept.
+        let _ = a.update(Msg::SkillCancel);
+        assert!(a.sheet == Sheet::None && a.skill_card().is_some() && mine(&a) == 0);
+        let _ = a.update(Msg::SkillLook);
+        let _ = a.update(Msg::SkillSave);
+        assert_eq!(mine(&a), 1);
+        assert!(a.sheet == Sheet::None && a.skill_card().is_none() && a.notice.as_ref().is_some_and(|n| n.contains("Compare bills")));
+        assert!(!ai::load_chat(&a.home, &a.chat.id).unwrap().skill_offer, "answered for good");
+        // Written while the person is in another chat: it waits in its own.
+        a.chat.skill_offer = true;
+        a.chat.skill_seen = 0;
+        a.save();
+        let first = a.chat.id.clone();
+        let _ = a.update(Msg::NewChat);
+        let _ = a.update(Msg::SkillWritten(first.clone(), Ok(draft)));
+        assert!(a.sheet == Sheet::None && a.skill_form.is_none());
+        let _ = a.update(Msg::OpenChat(first));
+        assert!(a.skill_card().is_some());
+        let _ = a.update(Msg::SkillNotNow);
+        assert!(a.skill_card().is_none() && a.skill_draft.is_none() && mine(&a) == 1);
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn a_job_is_set_changed_and_removed_in_settings() {
+        let mut a = app("schedules");
+        let _ = a.update(Msg::OpenSettingsAt(Tab::Schedules));
+        let _ = a.update(Msg::PlanNew);
+        let _ = a.update(Msg::PlanSave);
+        assert!(a.plan_form.as_ref().unwrap().error.is_some());
+        a.plan_form.as_mut().unwrap().task = text_editor::Content::with_text("Write my weekly review");
+        let _ = a.update(Msg::PlanDay(4));
+        let _ = a.update(Msg::PlanTime("5".into()));
+        let _ = a.update(Msg::PlanSave);
+        assert!(a.plan_form.as_ref().unwrap().error.as_ref().unwrap().contains("AM or"));
+        let _ = a.update(Msg::PlanTime("5 PM".into()));
+        let _ = a.update(Msg::PlanSave);
+        assert!(a.plan_form.is_none() && a.plan_note.as_ref().unwrap().contains("Next: "));
+        let s = jobs::all(&a.home).remove(0);
+        assert_eq!((s.title.as_str(), s.when.words().as_str()), ("Write my weekly review", "Every Friday at 5:00 PM"));
+        let _ = a.update(Msg::PlanEdit(s.id.clone()));
+        assert_eq!(a.plan_form.as_ref().unwrap().time, "5:00 PM");
+        let _ = a.update(Msg::PlanKind(Repeat::Month));
+        let _ = a.update(Msg::PlanSave);
+        let list = jobs::all(&a.home);
+        assert_eq!((list.len(), list[0].when.month_day, list[0].when.days.len()), (1, 1, 0));
+        let _ = a.update(Msg::PlanOn(s.id.clone(), false));
+        assert!(!jobs::all(&a.home)[0].on);
+        let _ = a.update(Msg::PlanRemove(s.id));
+        assert!(jobs::all(&a.home).is_empty());
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
     fn spoken_words_go_into_the_box_and_thumbs_are_kept() {
         let mut a = app("voice");
         // The microphone button: what was heard lands in the box, to check.
@@ -7498,6 +7908,49 @@ mod looks {
         a.pending = vec![ai::Attachment { name: "Call.mp3".into(), path: "/x/Call.mp3".into(), image: false }];
         look("", &mut a, &mut out);
         out.retain(|f| !known.contains(f));
+        looks::none(out);
+    }
+
+    /// What is new in 5.151: the skill card in a chat, and Schedules.
+    #[test]
+    fn skills_and_schedules_look_right() {
+        let mut before = Vec::new();
+        look("", &mut talked("look-chat-2"), &mut before);
+        let known: HashSet<String> = before.into_iter().collect();
+        let mut out = Vec::new();
+        let mut a = talked("look-skill");
+        a.chat.skill_offer = true;
+        look("skill offer", &mut a, &mut out);
+        a.skill_writing = Some(a.chat.id.clone());
+        look("skill offer", &mut a, &mut out);
+        a.skill_writing = None;
+        a.skill_draft = Some((a.chat.id.clone(), sk::Draft { name: "Compare bills".into(), when: "When I ask which bill went up, or why".into(), steps: "1. Find both bills.\n2. Compare them line by line.".into() }));
+        look("skill offer", &mut a, &mut out);
+        out.retain(|f| !known.contains(&f.replace("skill offer", "")));
+        let mut a = talked("look-skill-form");
+        a.chat.skill_offer = true;
+        a.skill_draft = Some((a.chat.id.clone(), sk::Draft { name: "Compare bills".into(), when: "When I ask which bill went up, or why".into(), steps: "1. Find both bills.\n2. Compare them line by line.".into() }));
+        let _ = a.update(Msg::SkillLook);
+        look("skill form", &mut a, &mut out);
+        let mut a = used("look-schedules");
+        let _ = a.update(Msg::OpenSettingsAt(Tab::Schedules));
+        look("no schedules", &mut a, &mut out);
+        for (n, w) in [jobs::When { time: 1020, days: vec![4], ..Default::default() }, jobs::When { time: 485, days: vec![0, 1, 2, 4], ..Default::default() }, jobs::When { time: 720, month_day: 31, ..Default::default() }].into_iter().enumerate() {
+            let name = ["Weekly review", "The news about the things I follow, in a few short lines", "Bills"][n];
+            jobs::save(&a.home, "", name, "Do it", w, "").unwrap();
+        }
+        // look() clears the home after itself: the list is read while it draws.
+        let list = std::fs::read(ai::data_dir(&a.home).join("schedules.json")).unwrap();
+        look("schedules", &mut a, &mut out);
+        std::fs::create_dir_all(ai::data_dir(&a.home)).unwrap();
+        std::fs::write(ai::data_dir(&a.home).join("schedules.json"), list).unwrap();
+        for kind in [Repeat::Week, Repeat::Month, Repeat::Once] {
+            let _ = a.update(Msg::PlanNew);
+            let _ = a.update(Msg::PlanKind(kind));
+            let _ = a.update(Msg::PlanDays(vec![4]));
+            let _ = a.update(Msg::PlanTime("5 PM".into()));
+            look("schedule form", &mut a, &mut out);
+        }
         looks::none(out);
     }
 
