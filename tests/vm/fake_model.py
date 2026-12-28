@@ -31,6 +31,10 @@ put();tell({open:[innerWidth,innerHeight,devicePixelRatio]});
 </script>"""
 
 
+def can(model):
+    return ["completion", "tools"] + (["vision"] if model == EYES else [])
+
+
 class Model:
     def __init__(self):
         self.told = []       # what the page said
@@ -55,7 +59,7 @@ class Model:
                 self.wfile.write(b)
 
             def do_GET(self):
-                name = [{"name": m, "model": m, "size": 4 << 30, "digest": "0" * 64, "modified_at": "2026-01-01T00:00:00Z",
+                name = [{"name": m, "model": m, "size": 4 << 30, "digest": "0" * 64, "modified_at": "2026-01-01T00:00:00Z", "capabilities": can(m),
                          "details": {"family": "qwen3vl", "parameter_size": "8.2B"}} for m in (CHAT, EYES)]
                 if self.path == "/page":
                     self.send(PAGE.replace("SPOTS", json.dumps(SPOTS)), "text/html")
@@ -72,8 +76,7 @@ class Model:
                     me.told.append(d)
                     self.send("{}")
                 elif self.path == "/api/show":
-                    can = ["completion", "tools"] + (["vision"] if d.get("model") == EYES else [])
-                    self.send(json.dumps({"capabilities": can, "details": {"family": "qwen3vl"}, "model_info": {}}))
+                    self.send(json.dumps({"capabilities": can(d.get("model")), "details": {"family": "qwen3vl"}, "model_info": {}}))
                 elif self.path == "/api/chat":
                     self.send(json.dumps({"model": d.get("model"), "message": me.answer(d), "done": True, "done_reason": "stop"}) + "\n")
                 else:

@@ -760,7 +760,7 @@ def s_computer(r):
     r.m.shot("asks")
     hits = [t for t in model.told if "n" in t]
     print("told:", model.told, "\nsaw:", model.saw, "\nsteps:", model.steps)
-    print(desk(r, f"cat /tmp/local-ai.log; cat {ai}/computer/*; systemctl --user status discovery-ydotoold --no-pager; cat .config/cosmic/com.system76.CosmicComp/v1/input_devices; cosmic-randr list --kdl; ls -l /dev/uinput /dev/input; grep -A4 -i mouse /proc/bus/input/devices")[1])
+    print(desk(r, f"cat /tmp/local-ai.log; tail -c 1500 {ai}/chats/*.json; cat {ai}/computer/*; systemctl --user status discovery-ydotoold --no-pager; cat .config/cosmic/com.system76.CosmicComp/v1/input_devices; cosmic-randr list --kdl; ls -l /dev/uinput /dev/input; grep -A4 -i mouse /proc/bus/input/devices")[1])
     r.check(any("open" in t for t in model.told), "it opened the page")
     r.expect(len(hits) == len(fake_model.SPOTS) and all(t["hit"] for t in hits), f"each square was hit at the first try: {hits}")
     r.expect(all(abs(t["dx"]) <= 4 and abs(t["dy"]) <= 4 for t in hits), "within four points of the middle")

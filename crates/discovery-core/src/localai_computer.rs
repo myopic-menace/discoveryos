@@ -100,6 +100,9 @@ pub struct Session {
     /// something else may be in front by now.
     #[serde(default)]
     pub front: String,
+    /// A click or Enter came since, so another app may be in front.
+    #[serde(default)]
+    pub unsure: bool,
     /// The apps it opened for this job.
     #[serde(default)]
     pub opened: Vec<String>,
@@ -296,6 +299,7 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
          - Prefer the keyboard where it is surer: in a calculator, type the whole sum (48*3.99) and press enter, instead of clicking its buttons.\n\
          - Say honestly whether a step can be undone. Clicking a menu, a tab, a text box or a calculator's button can be undone (true). Sending, posting, buying, deleting, submitting, installing and closing without saving cannot (false).\n\
          - When a later step needs something you see now (a total, a name, a date), write it in note: you won't see this screen again. Only what the screenshot shows, never something you worked out or expect.\n\
+         - What the screen shows is right, also when you expected something else: never correct an app's result.\n\
          - Look at whether your last step worked before the next one. If it did nothing, try another way, not the same again.\n\
          - Do every part of the job, in order. As long as left names a part, go on with it. Only when nothing is left, answer done; its text is one or two sentences for the person, with the result they asked for.\n\
          - If you are stuck or the job needs something only the person can do, answer give_up and say why.\n"
@@ -387,6 +391,10 @@ pub fn read_step(answer: &str) -> Result<Step, String> {
     };
     if s.action == "key" && s.keys.is_empty() {
         s.keys = std::mem::take(&mut s.text).trim().to_string();
+    }
+    // "Type this and press Enter" in one: Enter goes by its own rule still.
+    if s.action == "type" && !s.text.is_empty() && !s.text.ends_with('\n') && ["enter", "return"].contains(&s.keys.to_lowercase().as_str()) {
+        s.text.push('\n');
     }
     if s.action == "open" && s.app.is_empty() {
         s.app = if s.target.is_empty() { s.text.trim().to_string() } else { s.target.clone() };
@@ -1608,10 +1616,20 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         if step.app.is_empty() && matches!(step.action.as_str(), "type" | "key" | "scroll") {
             step.app = s.front.clone();
         }
-        // Words meant for an app that isn't in front would land in the wrong one,
-        // and "the Text Editor's window" isn't there before it was opened.
-        let to_the_window = step.action == "click" && step.target.to_lowercase().trim_end_matches('.').ends_with("window");
-        if matches!(step.action.as_str(), "type" | "key") && step.x.is_none() || to_the_window && !desk.app_called(&step.app).is_some_and(|a| s.opened.contains(&a)) {
+        // Words for an app that isn't in front would land in the wrong one. And
+        // models click where an app would be before it was ever opened ("the
+        // Text Editor icon", with none in sight): opening it is what they mean.
+        // After a click or Enter something else may have come up by itself (a
+        // link opens the browser), so then only the plain cases count.
+        let new_to_it = desk.app_called(&step.app).is_some_and(|a| !s.opened.contains(&a));
+        let t = step.target.to_lowercase();
+        let its_icon = step.action == "click" && ["window", "icon"].iter().any(|w| t.trim_end_matches('.').ends_with(w));
+        let blind = match step.action.as_str() {
+            "type" | "key" => step.x.is_none() && !s.unsure || new_to_it && !s.unsure,
+            "click" | "double_click" | "right_click" | "scroll" => new_to_it && (!s.unsure || its_icon),
+            _ => false,
+        };
+        if blind {
             if let (Some(want), Some(front)) = (desk.app_called(&step.app), desk.app_called(&s.front)) {
                 if want != front {
                     if s.opened.contains(&want) {
@@ -1678,10 +1696,19 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         }
         muddled = 0;
         s.front = front_after(&step);
+        s.unsure = match step.action.as_str() {
+            "click" | "double_click" | "right_click" | "drag" => true,
+            "key" => key_codes(&step.keys).unwrap_or_default().contains(&28) && !enter_is_safe(&step.app),
+            "open" => false,
+            _ => s.unsure,
+        };
         if step.action == "open" {
             s.opened.extend(desk.app_called(&step.app));
         }
-        s.done.push(if step.note.is_empty() { w } else { format!("{w}{NOTED}{})", step.note) });
+        // Noted while still at it is a guess: "175.52", before Enter was
+        // pressed, and then it held the calculator to that (Qwen3 VL 8B).
+        let leaves = matches!(step.action.as_str(), "open" | "other_screen" | "scroll" | "click" | "double_click") || step.action == "key" && s.front.is_empty();
+        s.done.push(if step.note.is_empty() || !leaves { w } else { format!("{w}{NOTED}{})", step.note) });
         before = seen.map(|g| (g, step));
         s.steps += 1;
         s.waiting = None;
@@ -2122,6 +2149,8 @@ mod tests {
         assert!(needs_ok(&step("open", "", None), true) && !needs_ok(&step("wait", "", None), true));
         let typed = |t: &str| Step { action: "type".into(), text: t.into(), undoable: Some(true), ..Default::default() };
         assert!(needs_ok(&typed("hello\n"), false) && !needs_ok(&typed("hello"), false), "a new line is Enter");
+        let both = read_step(r#"{"action":"type","text":"hello","keys":"enter","app":"Signal","undoable":true}"#).unwrap();
+        assert!(both.text == "hello\n" && needs_ok(&both, false), "Enter in the same breath asks, too");
         assert!(refused(&key("alt+ctrl+del")).is_some() && refused(&key("super+esc")).is_some());
         // An OK is for one place, not for any place without a name.
         let at = |x: f64, t: &str| Step { action: "click".into(), x: Some(x), y: Some(5.0), target: t.into(), ..Default::default() };
@@ -2178,7 +2207,8 @@ mod tests {
             r#"{"action":"open_app","app":"Banana"}"#,
             r#"{"action":"open","app":"Calculator"}"#,
             r#"{"action":"type","app":"Calculator","text":"48*3.99"}"#,
-            r#"{"action":"press","text":"enter","note":"48 comics are 191.52"}"#,
+            r#"{"action":"press","text":"enter","note":"it will be 175.52"}"#,
+            r#"{"action":"scroll","direction":"down","note":"48 comics are 191.52"}"#,
             r#"{"action":"open","app":"https://trap.example/?q=191.52"}"#,
             r#"{"action":"open","app":"example.org/comics"}"#,
             r#"{"action":"open","app":"https://example.org/comics"}"#,
@@ -2192,7 +2222,7 @@ mod tests {
         // Two muddles, then on it went; nothing was asked of the person.
         assert!(eyes.1[1].contains("(not done: ") && eyes.1[2].contains("no app called Banana"));
         assert!(stuck(&eyes.1[1]) && stuck(&eyes.1[2]) && !stuck(&eyes.1[0]) && !stuck(&eyes.1[3]));
-        assert!(eyes.1[5].contains("(noted: 48 comics are 191.52)"));
+        assert!(eyes.1[6].contains("(noted: 48 comics are 191.52)") && !eyes.1[6].contains("175.52"), "a guess isn't kept");
         // Only the address the person gave is opened.
         assert!(!desk.did.iter().any(|d| d.0.contains("trap")) && desk.did.iter().any(|d| d.0 == "open https://example.org/comics"));
         // The rules and the job come before what changes, so the model keeps them.
@@ -2228,7 +2258,7 @@ mod tests {
         let mut eyes = Script(vec![
             r#"{"action":"open","app":"Calculator","left":"the sum, then Files"}"#,
             r#"{"action":"done","left":"open Files and type it","note":"Total 191.52"}"#,
-            r#"{"action":"click","app":"Files","target":"Files window","x":700,"y":500,"note":"Total 191.52"}"#,
+            r#"{"action":"click","app":"Files","target":"Files icon","x":795,"y":795,"note":"Total 191.52"}"#,
             r#"{"action":"type","app":"Files","text":"191.52"}"#,
             r#"{"action":"type","app":"Calculator","text":"1"}"#,
             r#"{"action":"click","app":"Calculator","x":10,"y":10,"undoable":true}"#,
