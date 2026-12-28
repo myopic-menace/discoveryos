@@ -62,6 +62,10 @@ fn check(name: &str, w: &App, width: f32, faults: &mut Vec<String>) {
         }
     }
     let folder = std::env::var_os("LOOKS_DIR").map(PathBuf::from);
+    // Drawing takes minutes in a debug build, and none of the checks need it.
+    if cfg!(debug_assertions) && folder.is_none() {
+        return;
+    }
     for (look, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
         let c = theme.cosmic();
         let (back, text): (Color, Color) = (c.background(false).base.into(), c.background(false).on.into());

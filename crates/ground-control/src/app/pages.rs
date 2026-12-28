@@ -1454,7 +1454,7 @@ impl App {
                 Some(v) => small(format!("Fixed in {v}")).class(Tone::Good.class()),
                 None => small("Open"),
             };
-            item(false, format!("{n}. {title}"), when.clone(), Some(state.into()))
+            self.item( format!("{n}. {title}"), when.clone(), Some(state.into()))
         });
         page.push(section("Your reports", past.collect()))
     }

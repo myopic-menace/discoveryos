@@ -159,9 +159,9 @@ pub fn link<'a>(title: impl Into<String>, icon_name: &'static str, about: String
         .spacing(s.space_s)
         .align_y(Alignment::Center)
         .push(symbol(icon_name, 20, Tone::Plain))
-        .push(widget::text::body(title.into()))
-        // In a narrow window this wraps, not the title.
-        .push(widget::text::caption(about).class(tone.class()).width(Length::Fill).align_x(Alignment::End))
+        .push(widget::text::body(title.into()).width(Length::FillPortion(2)))
+        // Shared out: in a narrow window either wraps, neither is squeezed.
+        .push(widget::text::caption(about).class(tone.class()).width(Length::FillPortion(3)).align_x(Alignment::End))
         .push(symbol("go-next-symbolic", 16, Tone::Plain));
     Item::Press(list::button(content).on_press(msg))
 }
