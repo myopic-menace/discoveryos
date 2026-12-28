@@ -7,6 +7,8 @@
 #     bash tests/online-upgrade.sh target/debug/discovery
 # shellcheck disable=SC2016,SC2034  # checks are strings evaluated later
 set -euo pipefail
+# As accounts have it on DiscoveryOS: a pretend administrator leaves alone what a group could write to.
+umask 022
 # shellcheck source=tests/whole-grep.sh
 . "$(dirname "$0")/whole-grep.sh"
 BIN="$(realpath "${1:?a test build of discovery}")"

@@ -92,17 +92,17 @@ check "what is on it is sound" 'sound "$S"'
 echo "2. An app that fetches itself can't go on a drive"
 online
 drive "$S" add org.test.Extra; rc=$?
-check "it is said, and the rest is untouched" '[ $rc != 0 ] && grep -q "without the internet" "$T/out" && ! onit "$S" | grep -q Extra && sound "$S"'
+check "it is said, and the rest is untouched" '[ $rc != 0 ] && grep -q "without the internet" "$T/out" && ! onit "$S" | grep -c >/dev/null Extra && sound "$S"'
 
 echo "3. An app this computer does not have is fetched for the drive only"
 computer empty
 S2="$T/stick2"; mkdir "$S2"
 drive "$S2" add org.test.One; rc=$?
-check "it is on the drive" '[ $rc = 0 ] && onit "$S2" | grep -q "^app/org.test.One/" && sound "$S2"'
+check "it is on the drive" '[ $rc = 0 ] && onit "$S2" | grep -c >/dev/null "^app/org.test.One/" && sound "$S2"'
 check "and not on the computer" '! have org.test.One && [ -z "$(ls "$DISCOVERY_STATE")" ]'
 offline
 drive "$S2" add org.test.Three; rc=$?
-check "offline that is said" '[ $rc != 0 ] && grep -q "could not be downloaded" "$T/out" && onit "$S2" | grep -q "^app/org.test.One/"'
+check "offline that is said" '[ $rc != 0 ] && grep -q "could not be downloaded" "$T/out" && onit "$S2" | grep -c >/dev/null "^app/org.test.One/"'
 
 echo "4. Another computer installs from it, offline"
 computer other
@@ -140,9 +140,9 @@ check "a drive whose folders point elsewhere is left alone" '[ $rc != 0 ] && [ -
 
 echo "6. Taking one off keeps what another needs"
 drive "$S" remove "The One"; rc=$?
-check "it is gone, its runtime is not" '[ $rc = 0 ] && ! onit "$S" | grep -q org.test.One && onit "$S" | grep -q "^runtime/org.test.Platform/" && sound "$S"'
+check "it is gone, its runtime is not" '[ $rc = 0 ] && ! onit "$S" | grep -c >/dev/null org.test.One && onit "$S" | grep -c >/dev/null "^runtime/org.test.Platform/" && sound "$S"'
 drive "$S" remove org.test.Three
-check "a runtime nothing needs goes with it" '! onit "$S" | grep -q org.test.Other && sound "$S"'
+check "a runtime nothing needs goes with it" '! onit "$S" | grep -c >/dev/null org.test.Other && sound "$S"'
 computer third
 drive "$S" install org.test.Two; rc=$?
 check "the other still installs" '[ $rc = 0 ] && have org.test.Two'
@@ -187,7 +187,7 @@ use maker; flatpak install --system --noninteractive flathub org.test.Big >/dev/
 truncate -s 260M "$T/small.img"
 if mkfs.ext4 -q "$T/small.img" 2>/dev/null && mkdir -p "$T/small" && mount -o loop "$T/small.img" "$T/small" 2>/dev/null; then
     drive "$T/small" add org.test.One org.test.Big; rc=$?
-    check "what fits is on it, what does not is named" 'onit "$T/small" | grep -q org.test.One && ! onit "$T/small" | grep -q org.test.Big && grep -q "has room for" "$T/out" && sound "$T/small"'
+    check "what fits is on it, what does not is named" 'onit "$T/small" | grep -c >/dev/null org.test.One && ! onit "$T/small" | grep -c >/dev/null org.test.Big && grep -q "has room for" "$T/out" && sound "$T/small"'
 else
     echo "  can't mount a scratch drive here, that part skipped"
 fi
@@ -203,9 +203,9 @@ if p.poll() is None:
     os.killpg(p.pid, signal.SIGHUP)
 p.wait()
 P
-check "stopped: it says so, and what was there works" 'grep -q "Stopped" "$T/out" && onit "$B" | grep -q org.test.One && ! onit "$B" | grep -q org.test.Big && sound "$B" && [ "$(du -sm "$B" | cut -f1)" -lt 20 ]'
+check "stopped: it says so, and what was there works" 'grep -q "Stopped" "$T/out" && onit "$B" | grep -c >/dev/null org.test.One && ! onit "$B" | grep -c >/dev/null org.test.Big && sound "$B" && [ "$(du -sm "$B" | cut -f1)" -lt 20 ]'
 drive "$B" add org.test.Big; rc=$?
-check "and it can be finished later" '[ $rc = 0 ] && onit "$B" | grep -q org.test.Big && sound "$B"'
+check "and it can be finished later" '[ $rc = 0 ] && onit "$B" | grep -c >/dev/null org.test.Big && sound "$B"'
 
 echo "$pass checks passed, $fail failed"
 [ "$fail" = 0 ]
