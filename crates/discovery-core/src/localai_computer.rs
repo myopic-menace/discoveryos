@@ -301,8 +301,8 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
          - When a later step needs something you see now (a total, a name, a date), write it in note: you won't see this screen again. Only what the screenshot shows, never something you worked out or expect.\n\
          - What the screen shows is right, also when you expected something else: never correct an app's result.\n\
          - Look at whether your last step worked before the next one. If it did nothing, try another way, not the same again.\n\
-         - A setting that already shows what they want (a tick beside it, a switch that is on) is done: don't click it again.
-- Do every part of the job, in order. As long as left names a part, go on with it. Only when nothing is left, answer done; its text is one or two sentences for the person, with the result they asked for.\n\
+         - A setting that already shows what they want (a tick beside it, a switch that is on) is done: don't click it again.\n\
+         - Do every part of the job, in order. As long as left names a part, go on with it. Only when nothing is left, answer done; its text is one or two sentences for the person, with the result they asked for.\n\
          - If you are stuck or the job needs something only the person can do, answer give_up and say why.\n"
     );
     if !here.is_empty() {
@@ -2389,8 +2389,8 @@ mod tests {
             }
         }
         let light = |left: &str| format!("{{\"action\":\"click\",\"x\":1,\"y\":1,\"target\":\"Light\",\"undoable\":true,\"left\":\"{left}\"}}");
-        let (first, again) = (light("light mode"), light(""));
-        let mut eyes = Script(vec![&first, &again], vec![]);
+        let (first, again): (&str, &str) = (light("light mode").leak(), light("").leak());
+        let mut eyes = Script(vec![first, again], vec![]);
         let mut s = Session { task: "x".into(), ..Default::default() };
         let e = run(&mut s, Rules::default(), None, &mut Turns(10), &mut eyes, &AtomicBool::new(false), &mut |_| {});
         assert!(matches!(&e, End::Done(w) if w.contains("Click Light")), "{e:?}");
