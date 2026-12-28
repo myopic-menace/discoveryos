@@ -11,7 +11,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use iced::font::{Family, Weight};
 use iced::overlay::menu;
-use iced::widget::{button, checkbox, container, pick_list, progress_bar, scrollable, slider, text, text_input, toggler};
+use iced::widget::{button, checkbox, container, pick_list, progress_bar, scrollable, slider, text, text_editor, text_input, toggler};
 use iced::{gradient, Background, Border, Color, Font, Gradient, Radians, Shadow, Theme, Vector};
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
@@ -504,6 +504,16 @@ pub fn input(_: &Theme, s: text_input::Status) -> text_input::Style {
         _ => ice(0.14),
     };
     text_input::Style { background: CARD.into(), border: border(edge, 1.0, R_BTN), icon: TEXT2, placeholder: FAINT_TEXT, value: TEXT, selection: alpha(a2(), 0.40) }
+}
+
+/// The same field with room for several lines.
+pub fn editor(_: &Theme, s: text_editor::Status) -> text_editor::Style {
+    let edge = match s {
+        text_editor::Status::Focused => a2(),
+        text_editor::Status::Hovered => ice(0.28),
+        _ => ice(0.14),
+    };
+    text_editor::Style { background: CARD.into(), border: border(edge, 1.0, R_BTN), icon: TEXT2, placeholder: FAINT_TEXT, value: TEXT, selection: alpha(a2(), 0.40) }
 }
 
 /// A toggle (`sk-switch`): white knob; on, periwinkle into lilac (iced fills
