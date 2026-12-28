@@ -1,6 +1,15 @@
 {
-  "version": "5.156",
+  "version": "5.157",
   "history": [
+    {
+      "version": "5.157",
+      "date": "2026-12-28",
+      "changes": [
+        "Local AI is a COSMIC app now, like Ground Control. It is made of the desktop's own parts, so it follows your colours, light or dark, and window style the moment you change them, and works better with the keyboard. Your chats, projects, models and settings are all still there, and everything it did it still does",
+        "Settings and lists such as Today and Projects open the way they do in other COSMIC apps, and so does the window for highlighted words",
+        "Settings › Mail and calendar shows your mail and calendars. It showed the overnight jobs by mistake"
+      ]
+    },
     {
       "version": "5.156",
       "date": "2026-12-28",
