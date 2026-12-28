@@ -81,7 +81,8 @@ Leave the last word out to run every situation. Without `/dev/kvm` it works too,
     crates/
       discovery-core/       versions, updates, settings carry-over, keyboards, catalog
       discovery/            the `discovery` command
-      discovery-installer/  the installer window and its disk helper
+      discovery-installer/  the installer window and its disk helper, Local AI's window
+      ground-control/       Ground Control, made with COSMIC's own toolkit (libcosmic)
     data/catalog.json       apps and extras offered by the installer
     iso/                    archiso profile: packages, units, defaults, unlock screen
     assets/fonts/           Space Grotesk and Inter (SIL Open Font License)
@@ -89,9 +90,11 @@ Leave the last word out to run every situation. Without `/dev/kvm` it works too,
     vendor/iced_graphics/   iced 0.13 with one crash fix from 0.14
     tests/                  see below
 
-To see the installer without building an ISO (needs Rust):
+To see the installer or Ground Control without building an ISO (needs Rust,
+and libxkbcommon with its headers for Ground Control):
 
     cargo run -p discovery-installer
+    cargo run -p ground-control
 
 Outside a DiscoveryOS USB session it runs as a demonstration and never
 touches a drive.

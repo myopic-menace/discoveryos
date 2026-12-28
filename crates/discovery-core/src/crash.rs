@@ -183,7 +183,7 @@ pub fn parse_app(id: &str, text: &str) -> Option<App> {
         words.extend(cmd.iter().filter_map(|w| w.strip_prefix("--command=")).map(|w| plain(base(w))));
     } else {
         words.push(plain(base(program)));
-        // "ground-control" is a link to the program that runs.
+        // A command can be a link to the program that runs, as "local-ai" is.
         let at = if program.starts_with('/') { PathBuf::from(program) } else { Path::new("/usr/bin").join(program) };
         words.extend(fs::canonicalize(at).ok().and_then(|p| p.file_name().map(|n| plain(&n.to_string_lossy()))));
     }

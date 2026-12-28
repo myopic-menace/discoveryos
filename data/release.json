@@ -1,6 +1,15 @@
 {
-  "version": "5.153",
+  "version": "5.154",
   "history": [
+    {
+      "version": "5.154",
+      "date": "2026-12-28",
+      "changes": [
+        "Ground Control is a COSMIC app now. It is made of the desktop's own parts, so it follows your colours, light or dark, and window style the moment you change them, and works better with the keyboard and a screen reader. Everything it did is still there, in the same places",
+        "Pressing close while a fix is running says that Ground Control closes by itself when it is done",
+        "The bold titles of COSMIC apps use DiscoveryOS's own typeface too"
+      ]
+    },
     {
       "version": "5.153",
       "date": "2026-12-28",

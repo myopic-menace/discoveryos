@@ -3,7 +3,6 @@
 //! an iced canvas as they were designed. Arcs become cubic curves.
 
 use iced::widget::canvas::path::Builder;
-use iced::widget::canvas::Path;
 use iced::Point;
 
 fn numbers(s: &str) -> Vec<(char, Vec<f32>)> {
@@ -250,11 +249,6 @@ pub fn add(b: &mut Builder, d: &str) {
             _ => {}
         }
     }
-}
-
-/// A path from SVG path data.
-pub fn path(d: &str) -> Path {
-    Path::new(|b| add(b, d))
 }
 
 #[cfg(test)]
