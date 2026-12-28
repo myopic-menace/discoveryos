@@ -335,7 +335,7 @@ fn names_one_app(what: &str, all: &[App]) -> bool {
     if matches!(w.as_str(), "files" | "folder" | "folders" | "mail" | "email" | "e mail" | "music" | "web" | "internet" | "editor" | "text file" | "store") {
         return false;
     }
-    kind(&w).is_some() || all.iter().any(|a| plain(&a.name) == w)
+    !w.is_empty() && (kind(&w).is_some() || all.iter().any(|a| plain(&a.name) == w || plain(&a.name).starts_with(&format!("{w} "))))
 }
 
 /// Does this begin with an app's name ("the calculator to work out...")?
