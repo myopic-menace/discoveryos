@@ -404,6 +404,11 @@ pub enum Msg {
     PlanDo,
     PlanDone(String, Vec<(String, bool, String)>),
     PlanSkip,
+    /// What a job started from the card is doing, and "turn it on" and
+    /// "can it see the screen?" for using the computer.
+    ComputerSays(String),
+    ComputerOn,
+    SeeScreen,
     /// The person's answer on the computer card: go ahead, or stop.
     Computer(bool),
     ComputerDone(String, String),
@@ -687,6 +692,10 @@ pub struct App {
     computer_running: bool,
     /// Local AI's window was moved out of the way while it uses the computer.
     stepped_aside: bool,
+    /// Asked for something in an app while using the computer is off: offer to turn it on.
+    offer_computer: bool,
+    /// The window's size, for bringing it back as it was.
+    size: Option<Size>,
     /// The window was closed while an answer or a download was going: it is
     /// finished without one, then Local AI ends (5.148).
     away: bool,
@@ -830,6 +839,8 @@ impl App {
             computer: None,
             computer_running: false,
             stepped_aside: false,
+            offer_computer: false,
+            size: None,
             away: false,
             awake: None,
             awake_for: (false, false),
@@ -1136,6 +1147,7 @@ impl App {
 
     fn start_chat(&mut self, project: &str) {
         self.leave_chat();
+        self.offer_computer = false;
         let model = self.new_chat_model();
         self.chat = Chat::new(project, &model, self.prefs.default_effort);
         self.in_project = (!project.is_empty()).then(|| project.to_string());
@@ -1206,6 +1218,7 @@ impl App {
             self.chat.msgs.push(Turn { user: false, by, ..Default::default() });
         }
         self.cut_short = false;
+        self.offer_computer = false;
         self.notice = None;
         self.status.clear();
         self.follow_reply = true;
@@ -1287,7 +1300,7 @@ impl App {
         chat.msgs.push(Turn { attachments: self.pending.clone(), ..Turn::ask(typed) });
         self.keep_offline(&mut chat);
         let Some(model) = self.model_for(&chat).filter(|m| !m.online) else { return };
-        let key = ai::warm_key(&chat, &model);
+        let key = ai::warm_key(&self.home, &chat, &model);
         if let Some((k, at, stop)) = &self.ready {
             if *k == key && at.elapsed().as_secs() < 240 {
                 return;
@@ -1621,6 +1634,7 @@ impl App {
                 if self.width != s.width { self.row_heights.get_mut().clear(); }
                 self.width = s.width;
                 self.window_height = s.height;
+                self.size = Some(s);
                 if self.narrow() != was {
                     self.side_open = !self.narrow();
                 }
@@ -1809,6 +1823,11 @@ impl App {
             }
             Msg::Send => {
                 let q = ai::from_box(self.draft.text().trim());
+                // "Go ahead" typed or said instead of pressed.
+                if let Some(yes) = self.computer.as_ref().filter(|_| self.pending.is_empty() && self.busy.is_none() && !self.computer_running).and_then(|_| pc::yes_or_no(&q)) {
+                    self.draft = text_editor::Content::new();
+                    return self.update(Msg::Computer(yes));
+                }
                 if (q.is_empty() && self.pending.is_empty()) || self.busy.is_some() || !self.can_ask() {
                     return Task::none();
                 }
@@ -1957,7 +1976,13 @@ impl App {
                         } else if self.away || (!self.focused && (slow || picture) && !stopped) {
                             self.tell(if picture { "Your picture is ready" } else { "Your answer is ready" }, &self.chat.title);
                         }
+                        let aside = self.stepped_aside;
                         let back = self.step_aside(false);
+                        if aside {
+                            self.tell_card();
+                        }
+                        let asked = self.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
+                        self.offer_computer = !self.prefs.computer && !stopped && !self.chat.temporary && discovery_core::localai_apps::wants(&self.home, &asked);
                         if let Some((chat, a)) = self.recorded.take() {
                             return Task::batch([back, self.sum_up_recording(*chat, a)]);
                         }
@@ -2433,17 +2458,25 @@ impl App {
                 }
                 return self.load_models();
             }
+            // Called up while it works on the screen: it pauses, with its card.
+            Msg::Raise if self.stepped_aside => {
+                pc::pause_now();
+                return self.step_aside(false);
+            }
             Msg::Raise => {
                 let files = take_raised();
                 let was_away = std::mem::take(&mut self.away);
                 // A private chat is kept nowhere: it stays until it is closed on purpose (5.147).
                 // Neither does one go whose window was only closed for a while.
-                if self.busy.is_none() && !self.chat.msgs.is_empty() && !self.chat.temporary && (!was_away || !files.is_empty()) {
+                // Nor one where a card waits for an answer: calling the window up is how
+                // people went looking for it, and got an empty chat instead (5.152).
+                let card = self.computer.is_some() || self.computer_running || self.plan.is_some();
+                if self.busy.is_none() && !self.chat.msgs.is_empty() && !self.chat.temporary && (!was_away && !card || !files.is_empty()) {
                     self.start_chat("");
                 }
                 let front = if was_away {
                     self.focused = true;
-                    open_window()
+                    open_window(self.size)
                 } else {
                     window::get_oldest().and_then(window::gain_focus)
                 };
@@ -2769,14 +2802,54 @@ impl App {
                         return Task::none();
                     }
                     self.computer_running = true;
-                    let aside = self.step_aside(true);
-                    return Task::batch([aside, Task::perform(async move { std::thread::spawn(move || { let w = pc::answer(&h, &id, true, &AtomicBool::new(false), &mut |_| {}); (id, w) }).join().unwrap_or_default() }, |(id, w)| Msg::ComputerDone(id, w))]);
+                    let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+                    std::thread::spawn(move || {
+                        let words = pc::answer(&h, &id, true, &AtomicBool::new(false), &mut |w| {
+                            let _ = tx.unbounded_send(Msg::ComputerSays(w.to_string()));
+                        });
+                        let _ = tx.unbounded_send(Msg::ComputerDone(id, words));
+                    });
+                    return Task::run(rx, |m| m);
                 }
+            }
+            Msg::ComputerSays(w) => {
+                if w == pc::STARTING {
+                    self.notice = None;
+                    if self.away {
+                        pc::stop_now();
+                    } else {
+                        return self.step_aside(true);
+                    }
+                } else if !self.stepped_aside {
+                    self.notice = Some(w);
+                }
+            }
+            Msg::ComputerOn => {
+                self.offer_computer = false;
+                let on = self.update(Msg::PrefTool("computer", true));
+                if !self.prefs.computer {
+                    return on;
+                }
+                if pc::missing(&self.home).is_empty() {
+                    // The job itself looks at the screen, and asks first if it must.
+                    return self.update(Msg::Retry);
+                }
+                self.sheet = Sheet::Settings;
+                return Task::batch([self.update(Msg::SettingsTab(Tab::Tools)), self.update(Msg::ToolPage(Some("computer")))]);
+            }
+            Msg::SeeScreen => {
+                self.notice = Some("Looking at the screen. If COSMIC asks whether apps may take screenshots, press Allow.".into());
+                return see_screen(true);
             }
             Msg::ComputerDone(id, words) => {
                 self.computer_running = false;
+                self.notice = None;
+                let aside = self.stepped_aside;
                 let back = self.step_aside(false);
                 self.computer = pc::waiting(&self.home, &self.chat.id);
+                if aside {
+                    self.tell_card();
+                }
                 let mine = self.chat.id == id;
                 let mut chat = if mine { self.chat.clone() } else { match ai::load_chat(&self.home, &id) { Some(c) => c, None => return back } };
                 if !words.is_empty() {
@@ -3394,6 +3467,11 @@ impl App {
                         let _ = discovery_core::setup::add_shortcut(&self.home, &["Super"], "Escape", "discovery ai stop");
                         if k == "computer" {
                             let _ = pc::steady_pointer(&self.home);
+                            if !cfg!(test) && self.sheet == Sheet::Settings {
+                                // COSMIC's question comes now, while the person
+                                // is setting it up, not in the middle of a job.
+                                return see_screen(false);
+                            }
                         }
                     }
                 } else {
@@ -4260,6 +4338,9 @@ impl App {
         if let Some(p) = self.computer_card() {
             c = c.push(p);
         }
+        if let Some(p) = self.offer_card() {
+            c = c.push(p);
+        }
         scrollable(container(c).width(Length::Fill).center_x(Length::Fill)).id(scrollable::Id::new("chat")).height(Length::Fill).style(style::scroll)
             .on_scroll(|v| {
                 let y = v.absolute_offset().y;
@@ -4425,7 +4506,7 @@ impl App {
         let mut col = Column::new().spacing(8);
         col = col.push(text(s.task.clone()).font(BOLD).size(15));
         if s.paused {
-            col = col.push(text("Paused because you used the mouse. Go ahead carries on from where things are now.").size(13).color(MUTED));
+            col = col.push(text("Paused, because you took the mouse or called this window up. Go ahead carries on from where things are now.").size(13).color(MUTED));
         } else if s.to_start {
             col = col.push(text("Local AI wants to use your computer for this. Something from a web page, mail or file was read in this chat, so it waits for you to start it.").size(13).color(MUTED));
         } else if let Some(st) = &s.waiting {
@@ -4442,18 +4523,45 @@ impl App {
         Some(container(col).padding([14, 18]).max_width(620).style(|_: &Theme| container::Style { background: Some(style::card_glass()), border: Border { color: style::ice_edge(0.35), width: 1.0, radius: style::R_S.into() }, shadow: style::SHADOW_CARD, ..Default::default() }).into())
     }
 
-    /// Minimize the window while Local AI works on the screen (so it sees
-    /// the person's apps, not itself), and bring it back afterwards.
+    /// Take the window away while Local AI works on the screen (so it sees the
+    /// person's apps, not itself), and bring it back afterwards. It is closed
+    /// and opened, not minimized: under Wayland no window can un-minimize
+    /// itself, so the card that waits for an OK stayed out of sight (5.152).
     fn step_aside(&mut self, away: bool) -> Task<Msg> {
         if away == self.stepped_aside {
             return Task::none();
         }
         self.stepped_aside = away;
         if away {
-            window::get_oldest().and_then(|id| window::minimize(id, true))
+            self.focused = false;
+            window::get_oldest().and_then(window::close)
         } else {
-            window::get_oldest().and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)]))
+            self.focused = true;
+            self.follow_reply = true;
+            Task::batch([open_window(self.size), self.follow_end()])
         }
+    }
+
+    /// A card waits after a job on the screen: a notice as well, in case
+    /// something full screen covers the window.
+    fn tell_card(&self) {
+        if let Some(s) = &self.computer {
+            self.tell(if s.paused { "Local AI paused" } else { "Local AI needs your OK" }, &s.waiting.as_ref().filter(|_| !s.paused).map(pc::words).unwrap_or_else(|| s.task.clone()));
+        }
+    }
+
+    /// Asked for something in an app while using the computer is off.
+    fn offer_card(&self) -> Option<Element<'_, Msg>> {
+        if !self.offer_computer || self.busy.is_some() || self.prefs.computer {
+            return None;
+        }
+        let on = button(text("Turn it on").font(BOLD).size(14)).padding([8, 18]).style(style::primary).on_press(Msg::ComputerOn);
+        let col = column![
+            text("Let Local AI use the computer?").font(BOLD).size(15),
+            text("It looks at your screen and clicks and types in your apps when you ask. It checks with you before anything that can't be undone.").size(13).color(MUTED),
+            row![Space::with_width(Length::Fill), on],
+        ].spacing(8);
+        Some(container(col).padding([14, 18]).max_width(620).style(|_: &Theme| container::Style { background: Some(style::card_glass()), border: Border { color: style::ice_edge(0.35), width: 1.0, radius: style::R_S.into() }, shadow: style::SHADOW_CARD, ..Default::default() }).into())
     }
 
     fn helpers_card(&self) -> Option<Element<'_, Msg>> {
@@ -5573,7 +5681,10 @@ impl App {
                 if k == "computer" {
                     rows.push(srow("Listen while it works", if voice::ready(&self.home) { "Say \u{201c}stop\u{201d}, \u{201c}wait\u{201d}, or what to change, as it goes" } else { "Needs the voice add-on, in Settings \u{203a} Voice" }, Some(toggler(!p.computer_deaf).on_toggle(Msg::ComputerListens).style(style::switch).into())));
                 }
-                rows.push(srow("Stop it", if k == "computer" && pc::mouse_watch_ready() { "Press Super + Escape or Stop on the notice. Moving your mouse pauses it." } else { "Press Super + Escape, or Stop on the notice at the top of the screen" }, None));
+                if k == "computer" {
+                    rows.push(srow("See the screen", "COSMIC asks once whether apps may take screenshots. If that was turned down, it asks again.", Some(small_btn("Ask again", Msg::SeeScreen).into())));
+                }
+                rows.push(srow("Stop it", if k == "computer" && pc::mouse_watch_ready() { "Press Super + Escape or click the notice. Taking the mouse yourself pauses it." } else { "Press Super + Escape, or click the notice" }, None));
                 c = c.push(card(rows));
                 c = c.push(sub(if k == "computer" {
                     "It looks at the screen and clicks and types for you, one step at a time, with a notice up the whole time. Pictures of your screen stay on this computer. It never types passwords or codes, and text it reads on a page or in mail can't give it orders."
@@ -6328,6 +6439,28 @@ fn call_up(files: &[PathBuf]) {
     }
 }
 
+/// Look at the screen once, so COSMIC asks whether apps may take screenshots
+/// if it hasn't yet (`again`: even if the person once said no).
+fn see_screen(again: bool) -> Task<Msg> {
+    Task::perform(
+        async move {
+            std::thread::spawn(move || {
+                if again {
+                    pc::ask_to_see_again();
+                }
+                match pc::can_see(&AtomicBool::new(false), &mut || {}) {
+                    Ok(_) if again => "Local AI can see the screen.".to_string(),
+                    Ok(_) => String::new(),
+                    Err(b) => b.words(),
+                }
+            })
+            .join()
+            .unwrap_or_default()
+        },
+        Msg::Note,
+    )
+}
+
 /// The files a second start left (none: it only calls the window up).
 fn take_raised() -> Vec<PathBuf> {
     let files = std::fs::read(raise_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -6340,11 +6473,11 @@ fn given(args: &[String]) -> Vec<PathBuf> {
     args.iter().filter_map(|a| std::fs::canonicalize(a).ok()).filter(|p| p.is_file()).collect()
 }
 
-fn open_window() -> Task<Msg> {
+fn open_window(was: Option<Size>) -> Task<Msg> {
     let (_, open) = window::open(window::Settings {
         // Closing goes through Msg::CloseRequested, which keeps an unfinished answer and tidies up.
         exit_on_close_request: false,
-        size: std::env::var("DISCOVERY_DEMO_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some(Size::new(w.parse().ok()?, h.parse().ok()?)))).unwrap_or(Size::new(1100.0, 760.0)),
+        size: std::env::var("DISCOVERY_DEMO_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some(Size::new(w.parse().ok()?, h.parse().ok()?)))).or(was).unwrap_or(Size::new(1100.0, 760.0)),
         min_size: Some(Size::new(360.0, 480.0)),
         platform_specific: window::settings::PlatformSpecific { application_id: APP_ID.to_string(), ..Default::default() },
         ..Default::default()
@@ -6384,7 +6517,7 @@ pub fn run(args: &[String]) -> iced::Result {
         .scale_factor(|a, _| a.scale())
         .run_with(move || {
             let (a, t) = App::new();
-            let mut t = Task::batch([open_window(), t]);
+            let mut t = Task::batch([open_window(None), t]);
             if !files.is_empty() {
                 t = Task::batch([t, Task::done(Msg::Attached(a.attachment_epoch, files))]);
             }

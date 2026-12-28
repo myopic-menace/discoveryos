@@ -1881,10 +1881,13 @@ fn about_time(text: &str) -> bool {
 /// for, and what it used. They stay for the rest of the chat, so "and in
 /// Boulder?" after a question about the weather still has the weather, and
 /// the model needn't read the chat again because its tools changed (5.143).
-fn wanted_tools(chat: &Chat) -> Vec<&'static str> {
+fn wanted_tools(home: &Path, chat: &Chat) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
     for m in &chat.msgs {
-        let asked = if m.user { tools::route(&m.text) } else { Vec::new() };
+        let mut asked = if m.user { tools::route(&m.text) } else { Vec::new() };
+        if m.user && !asked.contains(&"computer") && crate::localai_apps::wants(home, &m.text) {
+            asked.push("computer");
+        }
         for g in asked.into_iter().chain(m.tools.iter().filter_map(|t| tools::group_of(&t.name))) {
             if !out.contains(&g) {
                 out.push(g);
@@ -1895,10 +1898,25 @@ fn wanted_tools(chat: &Chat) -> Vec<&'static str> {
 }
 
 /// The text a user turn carries, with dropped text files added in.
+/// Goes with a question that asks for something in the person's own apps.
+const JOB_ON: &str = "\n\n(From the app, not the person: they want this done on their own screen. Call use_computer now with the whole job, in their words. Don't work any of it out yourself first, and don't say it is done unless use_computer says it finished.)";
+const JOB_OFF: &str = "\n\n(From the app, not the person: using the computer is switched off, so you can't open, click or type anything on their screen. Say that first, in one sentence: it is turned on in Settings \u{203a} Tools \u{203a} Use the computer. Then give what help you can here. Never write as if you did it.)";
+const JOB_NUDGE: &str = "(From the app, not the person.) Nothing has happened on their screen: use_computer wasn't called. Call use_computer now with the whole job, in the person's words. Write nothing else.";
+
+/// Tools that do a job for the person's apps, or set it up for their OK.
+fn does_the_job(tool: &str) -> bool {
+    matches!(tool, "use_computer" | "run_command" | "propose_plan")
+}
+
 fn user_text(m: &Msg, home: &Path, chat_id: &str, room: usize, cache: &ExtractionCache, stop: &AtomicBool) -> String {
     let mut t = m.text.clone();
     if m.at > 0 && about_time(&m.text) {
         t.push_str(&format!("\n\n(Asked at {}.)", util::fmt_time(m.at, "%H:%M on %A %-d %B %Y", true)));
+    }
+    // A job for the person's own apps. Without a word about it, models did the
+    // sum themselves and wrote as if they had used the calculator (5.152).
+    if m.user && crate::localai_apps::wants(home, &m.text) {
+        t.push_str(if load_prefs(home).computer { JOB_ON } else { JOB_OFF });
     }
     // As much of the files as the model can keep in mind with room left for
     // the instructions and the answer (about four letters to a token).
@@ -2058,13 +2076,21 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     let cache = ExtractionCache { images, ..Default::default() };
     let system = system_prompt_cached(&req.home, &req.chat, &req.model, &prefs, project.as_ref(), &cache, stop);
     let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, chat: &req.chat, stop, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary, trail: Default::default(), cache: &cache };
-    let mut wanted = wanted_tools(&req.chat);
+    let mut wanted = wanted_tools(&req.home, &req.chat);
     let library_ready = req.model.tools && library_ready();
     // What came out, so an answer with nothing in it never ends as a blank.
     let (mut said, mut cut) = (false, false);
+    // Asked to do something in the person's apps, and whether that was tried.
+    let job = req.chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| crate::localai_apps::wants(&req.home, &m.text)) && !req.chat.exact;
+    let tried = std::cell::Cell::new(false);
+    let told_off = std::cell::Cell::new(false);
     let mut watch = |e: Event| {
         match &e {
-            Event::Text(t) if !t.trim().is_empty() => said = true,
+            Event::Text(t) if !t.trim().is_empty() => {
+                said = true;
+                told_off.set(told_off.get() || t.contains("Settings"));
+            }
+            Event::Tool(n) if does_the_job(&n.name) => tried.set(true),
             Event::File(_) | Event::FileInstead(..) | Event::TakeBack(_) => said = true,
             Event::CutShort => cut = true,
             _ => {}
@@ -2080,6 +2106,14 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     // Said here and not left to the model, which may call it ready.
     if let Some(b) = ctx.trail.borrow().broken.as_ref().filter(|_| result.is_ok() && !stop.load(Ordering::Relaxed)) {
         emit(Event::Text(format!("\n\n*{b} Say \u{201c}fix it\u{201d}, or pick a bigger model.*")));
+    }
+    // Nor may it be left thinking a job was done that wasn't.
+    if job && !tried.get() && result.is_ok() && !stop.load(Ordering::Relaxed) {
+        if prefs.computer {
+            emit(Event::Text("\n\n*Nothing was done in your apps: this model answered without using the computer. Ask again, or pick another model.*".into()));
+        } else if !told_off.get() {
+            emit(Event::Text("\n\n*Nothing was done in your apps: using the computer is off. Turn it on in Settings \u{203a} Tools \u{203a} Use the computer.*".into()));
+        }
     }
     drop(ctx);
     drop(cache);
@@ -2424,7 +2458,7 @@ pub fn warm(home: &Path, chat: &Chat, model: &Model, stop: &Arc<AtomicBool>) {
     let cache = ExtractionCache::default();
     let system = system_prompt_cached(home, chat, model, &prefs, project.as_ref(), &cache, stop);
     let ctx = Ctx { home, chat_id: &chat.id, chat, stop, prefs: &prefs, project: project.as_ref(), private: chat.temporary, trail: Default::default(), cache: &cache };
-    let tl = if model.tools { tools::available(&ctx, library_ready(), &wanted_tools(chat)) } else { Vec::new() };
+    let tl = if model.tools { tools::available(&ctx, library_ready(), &wanted_tools(home, chat)) } else { Vec::new() };
     let req = Request { home: home.to_path_buf(), chat: chat.clone(), model: model.clone(), carry_on: false };
     let from = chat.summary_upto.min(chat.msgs.len() - 1);
     let mut msgs = opening(&system, if from > 0 { &chat.summary } else { "" });
@@ -2453,8 +2487,8 @@ pub fn warm(home: &Path, chat: &Chat, model: &Model, stop: &Arc<AtomicBool>) {
 
 /// What a question calls for, for telling whether `warm` read the right
 /// things: the tools on offer and what is to be made.
-pub fn warm_key(chat: &Chat, model: &Model) -> String {
-    format!("{}|{}|{}|{}|{}|{:?}|{:?}|{}", chat.id, model.id, chat.effort, chat.spoken, chat.msgs.len(), wanted_tools(chat), chat.tools_off, crate::localai_make::guide(chat).unwrap_or_default().len())
+pub fn warm_key(home: &Path, chat: &Chat, model: &Model) -> String {
+    format!("{}|{}|{}|{}|{}|{:?}|{:?}|{}", chat.id, model.id, chat.effort, chat.spoken, chat.msgs.len(), wanted_tools(home, chat), chat.tools_off, crate::localai_make::guide(chat).unwrap_or_default().len())
 }
 
 /// The instructions, and the summary that stands for the start of a long chat.
@@ -2486,6 +2520,8 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     let (mut wrote, mut silent) = (false, false);
     let mut nudged = false;
     let mut fixing = false;
+    // A job for the person's apps that nothing was done about yet.
+    let mut job = !req.carry_on && req.chat.msgs.last().is_some_and(|q| q.user && crate::localai_apps::wants(&req.home, &q.text));
     let mut asked: Vec<String> = Vec::new();
     // A model that isn't in memory takes a while before its first word (Strata
     // says so too): a few words instead of a bare "…".
@@ -2597,6 +2633,14 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             emit(Event::Status("Putting it right\u{2026}".into()));
             continue;
         }
+        // Small models answer in words instead of doing it: asked once more.
+        if job && calls.is_empty() && !cut && !stop.load(Ordering::Relaxed) && tl.iter().any(|t| t.name == "use_computer") {
+            job = false;
+            emit(Event::TakeBack(text.clone()));
+            msgs.push(json!({ "role": "assistant", "content": text }));
+            msgs.push(json!({ "role": "user", "content": JOB_NUDGE }));
+            continue;
+        }
         // Small models also write the whole file into the answer (seen with
         // Qwen 3.5 9B): save it for them, without writing it all again.
         if calls.is_empty() && !made_file && !cut && !stop.load(Ordering::Relaxed) && tl.iter().any(|t| t.name == "save_file") {
@@ -2654,6 +2698,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 Value::String(s) => serde_json::from_str(s).unwrap_or(json!({})),
                 v => v.clone(),
             };
+            job &= !does_the_job(&name);
             let mut result = run_tool(ctx, &name, &args, wanted, emit);
             if matches!(name.as_str(), "save_file" | "edit_file" | "page_to_android_app") {
                 let ok = result["error"].is_null();
@@ -3543,10 +3588,10 @@ mod tests {
         // Tools, once called for, stay on offer for the follow-up.
         let mut c = c;
         c.msgs = vec![Msg::ask("What's the weather in Denver?"), Msg { text: "Sunny".into(), ..Default::default() }];
-        let before = wanted_tools(&c);
+        let before = wanted_tools(&h, &c);
         assert!(!before.is_empty());
         c.msgs.push(Msg::ask("and in Boulder?"));
-        assert_eq!(wanted_tools(&c), before);
+        assert_eq!(wanted_tools(&h, &c), before);
         let _ = fs::remove_dir_all(&h);
     }
 
