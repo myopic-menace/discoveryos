@@ -18,6 +18,7 @@ use discovery_core::localai_skills as sk;
 use discovery_core::localai_computer as pc;
 use discovery_core::localai_sound as sound;
 use discovery_core::localai_words as words;
+use discovery_core::localai_phone as phone;
 use discovery_core::localai_voice::{self as voice, Heard};
 use iced::widget::{button, column, container, image, markdown, mouse_area, opaque, pick_list, row, scrollable, slider, stack, text, text_editor, text_input, toggler, Canvas, Column, Row, Space};
 use iced::{border, keyboard, window, Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Size, Subscription, Task, Theme};
@@ -37,6 +38,19 @@ fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
+/// What Settings › Phone shows.
+#[derive(Default)]
+struct PhonePage {
+    state: phone::State,
+    running: bool,
+    /// The code on show, drawn once for each invitation.
+    code: Option<(String, iced::widget::svg::Handle)>,
+    /// When a code was asked for, until it is there.
+    asked: i64,
+    servers: String,
+    error: Option<String>,
+}
+
 /// The parts of Settings.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tab {
@@ -46,19 +60,21 @@ pub enum Tab {
     Skills,
     Schedules,
     Checkins,
+    Phone,
     Voice,
     Pictures,
     Memory,
     Data,
 }
 
-const TABS: [(Tab, &str, Icon); 10] = [
+const TABS: [(Tab, &str, Icon); 11] = [
     (Tab::General, "General", Icon::Settings),
     (Tab::Models, "Models", Icon::Box),
     (Tab::Tools, "Tools", Icon::Sliders),
     (Tab::Skills, "Skills", Icon::Edit),
     (Tab::Schedules, "Schedules", Icon::Clock),
     (Tab::Checkins, "Check-ins", Icon::Check),
+    (Tab::Phone, "Phone", Icon::Phone),
     (Tab::Voice, "Voice", Icon::Mic),
     (Tab::Pictures, "Pictures", Icon::Image),
     (Tab::Memory, "Memory and taste", Icon::Ai),
@@ -450,6 +466,15 @@ pub enum Msg {
     AddonEvent(AddonEvent),
     AddonStop,
     AddonRemove(&'static str),
+    // Messages from the person's phone.
+    PrefPhone(bool),
+    PhoneLink,
+    PhoneCopy,
+    PhoneUnlink,
+    PhoneRemove(i64),
+    PhoneServers(String),
+    PhoneServersSave,
+    PhoneServersUsual,
     // Brief, place, timers, jobs, taste
     PrefBrief(bool),
     /// The window for words highlighted in any app, opened from Settings.
@@ -791,6 +816,7 @@ pub struct App {
     today_sending: Option<String>,
     checking: bool,
     account: td::Account,
+    phone: PhonePage,
     mail: MailForm,
     tab: Tab,
     place_text: String,
@@ -938,6 +964,7 @@ impl App {
             today_sending: None,
             checking: false,
             account: td::Account::default(),
+            phone: PhonePage::default(),
             mail: MailForm::default(),
             tab: Tab::General,
             place_text: String::new(),
@@ -1064,6 +1091,7 @@ impl App {
                         "settings-tools" | "settings-later" => Tab::Tools,
                         "settings-models" => Tab::Models,
                         "settings-checkins" => Tab::Checkins,
+                        "settings-phone" => Tab::Phone,
                         "settings-skills" => Tab::Skills,
                         "settings-schedules" => Tab::Schedules,
                         "settings-data" => Tab::Data,
@@ -2324,6 +2352,9 @@ impl App {
                 let mut next = self.prefs.clone();
                 next.offline = on;
                 if !self.commit_prefs(next) { return Task::none(); }
+                if self.prefs.phone && !cfg!(test) {
+                    std::thread::spawn(move || phone::set_on(!on));
+                }
                 return self.load_models();
             }
             Msg::Forget(i) => {
@@ -3129,6 +3160,9 @@ impl App {
                         return self.update(Msg::OpenChat(self.chat.id.clone()));
                     }
                 }
+                if self.on_phone_page() {
+                    self.look_at_phone();
+                }
                 // The files being read: how far along, every few seconds.
                 if self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running) && self.now % 3 == 0 && !self.index_looking {
                     return self.look_at_index();
@@ -3146,7 +3180,7 @@ impl App {
                 if self.addon.is_some() {
                     return Task::none();
                 }
-                let a = if key == "voice" { addons::voice() } else { addons::pictures_for(&addons::picture_model(&self.home)) };
+                let a = if key == "voice" { addons::voice() } else if key == "phone" { addons::phone() } else { addons::pictures_for(&addons::picture_model(&self.home)) };
                 let stop = Arc::new(AtomicBool::new(false));
                 self.addon = Some((key, 0, a.bytes(), stop.clone()));
                 self.notice = None;
@@ -3184,7 +3218,7 @@ impl App {
                     Some(e) if !stopped => self.notice = Some(e),
                     None if self.away && !stopped => {
                         if self.notice.is_none() {
-                            self.tell("Your download is ready", if key == "voice" { "Local AI can listen and speak now." } else { "Ask for a picture in any chat." });
+                            self.tell("Your download is ready", if key == "voice" { "Local AI can listen and speak now." } else if key == "phone" { "Now link your phone in Settings \u{203a} Phone." } else { "Ask for a picture in any chat." });
                         }
                     }
                     None if key == "voice" => return self.update(Msg::HearVoice),
@@ -3199,6 +3233,9 @@ impl App {
             Msg::AddonRemove(key) => {
                 if key == "voice" {
                     self.end_voice();
+                }
+                if key == "phone" && self.prefs.phone {
+                    let _ = self.update(Msg::PrefPhone(false));
                 }
                 addons::remove(&self.home, key);
             }
@@ -3556,6 +3593,50 @@ impl App {
                     return self.update(Msg::TodayCheck);
                 }
             }
+            Msg::PrefPhone(on) => {
+                let mut next = self.prefs.clone();
+                next.phone = on;
+                if !self.commit_prefs(next) { return Task::none(); }
+                self.phone.error = None;
+                if !cfg!(test) {
+                    std::thread::spawn(move || phone::set_on(on));
+                }
+                self.look_at_phone();
+                if on && self.phone.state.phones.is_empty() {
+                    return self.update(Msg::PhoneLink);
+                }
+            }
+            Msg::PhoneLink => {
+                self.phone.error = phone::new_link(&self.home).err().map(|e| e.0);
+                self.phone.asked = discovery_core::util::now_unix();
+            }
+            Msg::PhoneCopy => {
+                if let Some(l) = &self.phone.state.link {
+                    return iced::clipboard::write(l.address.clone());
+                }
+            }
+            Msg::PhoneUnlink => {
+                let _ = phone::drop_link(&self.home);
+                (self.phone.state.link, self.phone.code) = (None, None);
+            }
+            Msg::PhoneRemove(id) => {
+                self.phone.error = phone::remove(&self.home, id).err().map(|e| e.0);
+                self.phone.state.phones.retain(|p| p.id != id);
+            }
+            Msg::PhoneServers(t) => self.phone.servers = t,
+            Msg::PhoneServersUsual => {
+                self.phone.servers.clear();
+                return self.update(Msg::PhoneServersSave);
+            }
+            Msg::PhoneServersSave => match phone::set_servers(&self.home, &self.phone.servers) {
+                Ok(l) => {
+                    self.phone.error = None;
+                    self.phone.servers.clear();
+                    self.phone.state.servers = l.clone();
+                    self.notice = Some(if l.is_empty() { "SimpleX's own servers are used for phones you link from now on.".into() } else { "Your servers are used for phones you link from now on. A phone that is linked already moves over when you remove it and link it again.".into() });
+                }
+                Err(e) => self.phone.error = Some(e),
+            },
             Msg::TryWords => {
                 let me = std::env::current_exe().unwrap_or_else(|_| "local-ai".into());
                 match std::process::Command::new(me).args(["--local-ai", "--words"]).spawn() {
@@ -3605,6 +3686,10 @@ impl App {
                 self.notice = None;
                 self.skill_form = None;
                 self.skill_note = None;
+                if t == Tab::Phone {
+                    self.phone.error = None;
+                    self.look_at_phone();
+                }
                 self.plan_form = None;
                 self.plan_note = None;
                 if t == Tab::Tools {
@@ -4128,7 +4213,7 @@ impl App {
             }),
         );
         // A second hand for timers, the stopwatch and voice mode.
-        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.busy.is_some() || self.waiting_for_models() || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done);
+        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.busy.is_some() || self.waiting_for_models() || self.on_phone_page() || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done);
         let tick = if busy_clock {
             Subscription::run_with_id(
                 "tick",
@@ -5546,6 +5631,102 @@ impl App {
         c.into()
     }
 
+    fn on_phone_page(&self) -> bool {
+        self.sheet == Sheet::Settings && self.tab == Tab::Phone && self.prefs.phone
+    }
+
+    /// What the service wrote down last: a code, a new phone, what went wrong.
+    fn look_at_phone(&mut self) {
+        let p = &mut self.phone;
+        p.state = phone::state(&self.home);
+        p.running = phone::running(&self.home);
+        match &p.state.link {
+            Some(l) => {
+                p.asked = 0;
+                if p.code.as_ref().is_none_or(|c| c.0 != l.address) {
+                    p.code = discovery_core::qr::encode(&l.address).map(|q| (l.address.clone(), iced::widget::svg::Handle::from_memory(q.svg().into_bytes())));
+                }
+            }
+            None => p.code = None,
+        }
+        if !p.state.error.is_empty() || discovery_core::util::now_unix() - p.asked > 60 {
+            p.asked = 0;
+        }
+    }
+
+    fn phone_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(16);
+        let p = &self.phone;
+        c = c.push(sub("Message Local AI from your phone, wherever you are, and the models on this computer answer. Questions, photos, files and voice messages all work. It uses SimpleX Chat, a free app without accounts or phone numbers."));
+        let ready = addons::ready(&self.home, "phone");
+        if !ready || !self.prefs.phone {
+            c = c.push(self.addon_card("phone", "SimpleX for this computer", "The part that sends and receives the messages. It is kept in your home folder, and nothing is installed on the system.", addons::phone().bytes()));
+        }
+        if ready {
+            let what = if self.prefs.offline {
+                "Offline only is on (Privacy and data), so nothing is sent or received"
+            } else if !self.prefs.phone {
+                "Off: nothing is connected"
+            } else if p.running {
+                "On, also while this window is closed"
+            } else {
+                "Starting\u{2026}"
+            };
+            c = c.push(card(vec![srow("Answer messages from my phone", what, Some(toggler(self.prefs.phone && !self.prefs.offline).on_toggle_maybe((!self.prefs.offline).then_some(Msg::PrefPhone)).style(style::switch).into()))]));
+        }
+        for e in [&p.error.clone().unwrap_or_default(), &p.state.error] {
+            if ready && self.prefs.phone && !e.is_empty() {
+                c = c.push(text(e.clone()).size(13.5).color(AMBER));
+            }
+        }
+        if ready && self.prefs.phone && !self.prefs.offline {
+            c = c.push(label("Your phones"));
+            let mut rows: Vec<Element<Msg>> = Vec::new();
+            for f in &p.state.phones {
+                rows.push(srow(&f.name, &format!("Linked {}", discovery_core::util::fmt_time(f.since, "%-d %B %Y", true)), Some(small_btn("Remove", Msg::PhoneRemove(f.id)).into())));
+            }
+            if let Some((_, code)) = &p.code {
+                let step = |n: &str, t: &str| row![text(n.to_string()).font(BOLD).size(14).color(a2()), text(t.to_string()).size(14).width(Length::Fill)].spacing(10);
+                let steps = column![
+                    step("1", "On your phone, get SimpleX Chat from F-Droid, Google Play, the App Store or simplex.chat, and choose a name in it."),
+                    step("2", "Tap the pencil (new chat), then choose to scan a link."),
+                    step("3", "Scan this code. Local AI says hello a moment later."),
+                    text("The code works once, for 15 minutes, and only the phone that scans it can write to Local AI.").size(13).color(MUTED),
+                    row![small_btn("Copy as a link", Msg::PhoneCopy), button(text("Cancel").size(13)).padding([8, 8]).style(bare).on_press(Msg::PhoneUnlink)].spacing(6).align_y(Alignment::Center),
+                ].spacing(10);
+                let code = iced::widget::svg(code.clone()).width(220).height(220);
+                rows.push(container(if self.narrow() { Element::from(column![code, steps].spacing(16)) } else { row![code, steps].spacing(20).align_y(Alignment::Center).into() }).padding([14, 0]).into());
+            } else {
+                let title = if p.state.phones.is_empty() { "Link your phone" } else { "Link another phone" };
+                let right = button(text(if p.asked > 0 { "Making a code\u{2026}" } else { "Show a code" }).size(14)).padding([8, 14]).style(if p.state.phones.is_empty() { style::primary } else { style::plain });
+                rows.push(srow(title, "Shows a code to scan with SimpleX Chat", Some(right.on_press_maybe((p.asked == 0).then_some(Msg::PhoneLink)).into())));
+            }
+            c = c.push(card(rows));
+            c = c.push(label("Servers"));
+            let own = !p.state.servers.is_empty();
+            let mut col = Column::new().spacing(8);
+            if own {
+                let named = |kind: &str| {
+                    let l: Vec<&str> = p.state.servers.iter().filter(|s| s.starts_with(kind)).filter_map(|s| s.split_once('@')).map(|s| s.1).collect();
+                    l.join(", ")
+                };
+                let files = named("xftp://");
+                let what = format!("{} for messages{}", named("smp://"), if files.is_empty() { String::new() } else { format!(", {files} for files") });
+                col = col.push(srow("Your own servers", &what, Some(small_btn("Use SimpleX's", Msg::PhoneServersUsual).into())));
+            } else {
+                col = col.push(text("SimpleX's servers").size(15));
+                col = col.push(text("Messages are scrambled from your phone to this computer, so the servers in between can't read them. To use servers you run yourself, put their addresses here: smp:// for messages and xftp:// for files. Set the same ones in the app on your phone.").size(13).color(MUTED));
+                col = col.push(row![text_input("smp://\u{2026}@my.server xftp://\u{2026}@my.server", &p.servers).id(text_input::Id::new("phone-servers")).on_input(Msg::PhoneServers).on_submit(Msg::PhoneServersSave).padding(9).size(14).style(style::input), small_btn("Save", Msg::PhoneServersSave)].spacing(8).align_y(Alignment::Center));
+            }
+            if own && !p.state.servers.iter().any(|s| s.starts_with("xftp://")) {
+                col = col.push(text("Photos and files still go through SimpleX's servers until you add an xftp:// one.").size(13).color(AMBER));
+            }
+            c = c.push(card(vec![container(col).padding([if own { 0 } else { 12 }, 0]).into()]));
+        }
+        c = c.push(sub("This computer has to be on, awake and online to answer. Otherwise your messages wait for it, up to three weeks (photos and files two days). From your phone, Local AI never uses your apps or runs commands, whatever is switched on in Tools, and an online model never answers. Each conversation is also a chat here in Local AI, and the results of your schedules are sent to your phone too."));
+        c.into()
+    }
+
     fn search_sheet(&self) -> Element<'_, Msg> {
         let mut c = column![heading("Search chats"), text_input("Type a word", &self.search).id(text_input::Id::new("search")).on_input(Msg::SearchText).padding(12).size(16).style(style::input)].spacing(12);
         let mut l = Column::new().spacing(2);
@@ -5687,6 +5868,7 @@ impl App {
             },
             Tab::Models => c = c.push(self.models_part()),
             Tab::Checkins => c = c.push(self.checkins_part()),
+            Tab::Phone => c = c.push(self.phone_part()),
             Tab::Skills => c = c.push(self.skills_part()),
             Tab::Schedules => c = c.push(self.schedules_part()),
             Tab::Data => {
@@ -6618,7 +6800,9 @@ fn divider<'a>() -> Element<'a, Msg> {
 
 fn gb(bytes: u64) -> String {
     let g = bytes as f64 / 1e9;
-    if g >= 10.0 {
+    if g < 0.1 {
+        format!("{:.0} MB", bytes as f64 / 1e6)
+    } else if g >= 10.0 {
         format!("{g:.0} GB")
     } else {
         format!("{g:.1} GB")
@@ -7871,6 +8055,38 @@ mod tests {
                 let _ = a.view();
             }
         }
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn the_phone_page_shows_a_code_and_the_linked_phones() {
+        let mut a = app("phone");
+        let d = phone::dir(&a.home);
+        std::fs::create_dir_all(&d).unwrap();
+        let addon = addons::dir(&a.home, "phone");
+        std::fs::create_dir_all(addon.join("core-1/libs")).unwrap();
+        std::fs::write(addon.join("core-1/libs/libsimplex.so"), "").unwrap();
+        std::fs::write(addon.join(".ready"), "").unwrap();
+        let _ = a.update(Msg::OpenSettingsAt(Tab::Phone));
+        let _ = a.update(Msg::PrefPhone(true));
+        assert!(a.prefs.phone && a.phone.asked > 0, "turning it on asks for the first code");
+        assert_eq!(std::fs::read_dir(d.join("asks")).unwrap().count(), 1);
+        std::fs::write(d.join("state.json"), r#"{"link":{"address":"https://s.example/i#abc","made":1},"phones":[{"id":3,"name":"Pixel","since":1}],"servers":["smp://k@my.server"]}"#).unwrap();
+        let _ = a.update(Msg::Tick);
+        assert!(a.phone.code.is_some() && a.phone.asked == 0);
+        for w in [1100.0, 400.0] {
+            let _ = a.update(Msg::Resized(Size::new(w, 800.0)));
+            let _ = a.view();
+        }
+        let _ = a.update(Msg::PhoneRemove(3));
+        assert!(a.phone.state.phones.is_empty());
+        let _ = a.update(Msg::PhoneServers("my.server".into()));
+        let _ = a.update(Msg::PhoneServersSave);
+        assert!(a.phone.error.as_ref().is_some_and(|e| e.contains("smp://")));
+        let _ = a.update(Msg::PhoneServersUsual);
+        assert!(a.phone.error.is_none() && a.phone.state.servers.is_empty());
+        let _ = a.update(Msg::PhoneUnlink);
+        assert!(a.phone.code.is_none());
         let _ = std::fs::remove_dir_all(&a.home);
     }
 

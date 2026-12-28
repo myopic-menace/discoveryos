@@ -554,6 +554,14 @@ pub fn finished(home: &Path, j: &extras::Job, answer: Option<&Msg>, error: Optio
         (None, Some(a)) => extras::notify(&format!("{} is ready", j.title), &first_words(a)),
         (None, None) => {}
     }
+    // The same on the person's phone, whole, when one is linked.
+    let words = match (error, answer) {
+        (Some(e), _) => format!("**{} didn't finish**\n\n{e}", j.title),
+        (None, Some(a)) => format!("**{}**\n\n{}{}", j.title, a.text, if plan { "\n\nIt has a plan that waits for your OK in Local AI on your computer." } else { "" }),
+        (None, None) => return,
+    };
+    let files: Vec<PathBuf> = answer.into_iter().flat_map(|a| &a.files).map(PathBuf::from).collect();
+    crate::localai_phone::tell(home, &words, &files);
 }
 
 /// The note under the question, so the answer knows which time it is for.
