@@ -99,7 +99,8 @@ pub struct ToolNote {
 pub struct Msg {
     pub user: bool,
     pub text: String,
-    /// When a question was asked (0 in chats from before 5.143).
+    /// When a question was asked (0 in chats from before 5.143), or a job's
+    /// answer was begun (from 5.151; 0 for other answers).
     #[serde(default, skip_serializing_if = "is_zero64")]
     pub at: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -187,6 +188,13 @@ pub struct Chat {
     /// Research mode (5.130): plan, search and read before answering with a report.
     #[serde(default, skip_serializing_if = "is_false")]
     pub research: bool,
+    /// The last job here was a hard one: a card offers to write down how it
+    /// was done, as a skill (5.151).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub skill_offer: bool,
+    /// How many of the first messages that offer has been answered for.
+    #[serde(default, skip_serializing_if = "is_none_yet")]
+    pub skill_seen: usize,
     /// This answer keeps to what it was given (notes on a recording), so a
     /// model on this computer is asked to be careful rather than inventive.
     #[serde(skip)]
@@ -265,7 +273,7 @@ pub fn chat_stamp(home: &Path, id: &str) -> Option<std::time::SystemTime> {
 }
 
 /// How a job's answer is signed: "Qwen4 35B · overnight".
-pub const JOB_SIGNS: [&str; 3] = [" \u{00b7} overnight", " \u{00b7} wrap-up", " \u{00b7} helper"];
+pub const JOB_SIGNS: [&str; 4] = [" \u{00b7} overnight", " \u{00b7} wrap-up", " \u{00b7} helper", " \u{00b7} scheduled"];
 
 /// Answers a job (overnight, helpers) wrote into the saved chat while a
 /// window had it open: they join the window's copy, each with the question
@@ -274,7 +282,10 @@ pub fn take_in_jobs(ours: &mut Chat, saved: &Chat) -> bool {
     let signed = |m: &Msg| !m.user && JOB_SIGNS.iter().any(|s| m.by.ends_with(s));
     let mut new = Vec::new();
     for (i, m) in saved.msgs.iter().enumerate().filter(|(_, m)| signed(m)) {
-        if ours.msgs.iter().any(|o| signed(o) && o.by == m.by && (o.text == m.text || !m.text.is_empty() && o.text.starts_with(m.text.as_str()))) {
+        // Every week's answer may read the same ("Nothing new"): those that
+        // carry their time are told apart by it (5.151).
+        if ours.msgs.iter().any(|o| signed(o) && o.by == m.by && if o.at > 0 && m.at > 0 { o.at == m.at } else {o.text == m.text || !m.text.is_empty() && o.text.starts_with(m.text.as_str())
+        }) {
             continue;
         }
         let asked = i.checked_sub(1).and_then(|q| saved.msgs.get(q)).filter(|q| q.user && !ours.msgs.contains(q));
@@ -661,6 +672,9 @@ pub struct Prefs {
     /// Skills switched off, by name (5.132); every skill is on unless listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills_off: Vec<String>,
+    /// Don't offer to save a skill after a hard job (5.151).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub skill_offers_off: bool,
     /// Using the computer and running commands (5.136): both off until the
     /// person turns them on; they check before what can't be undone, or
     /// before every step.
@@ -680,6 +694,9 @@ pub struct Prefs {
 }
 
 fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+fn is_none_yet(n: &usize) -> bool {
     *n == 0
 }
 fn is_zero32(n: &u32) -> bool {
@@ -731,7 +748,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), computer: false, terminal: false, check_every_step: false, computer_model: String::new(), computer_deaf: false }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), computer_deaf: false }
     }
 }
 
@@ -2050,7 +2067,9 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     // Tools switched off for just this chat count too.
     for g in &req.chat.tools_off {
         if prefs.tool_on(g) {
-            prefs.tools_off.push(g.clone());
+            // Not a push onto tools_off: "computer" and "terminal" have
+            // switches of their own, and stayed on in overnight jobs (5.151).
+            prefs.set_tool(g, false);
         }
     }
     // Research mode: plan, search and read first, then answer from what was

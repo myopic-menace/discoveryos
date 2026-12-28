@@ -1,0 +1,787 @@
+//! Jobs at set times (build 5.151): "every Friday at 5, write my weekly
+//! review". A job runs by itself with the most capable model on this
+//! computer, Local AI open or closed, and its answer goes into a chat of its
+//! own with a notice.
+//!
+//! One timer per account wakes at all the times that are set
+//! (~/.config/systemd/user/discovery-ai-schedule.timer, written here and
+//! only there while a job is set). It starts discovery-ai-schedule.service,
+//! which puts what is due on the jobs list (localai_extras) and works
+//! through it. Nothing looks at the clock in between.
+//!
+//! A time that passed while the computer was off or asleep is made up for
+//! once, when it is back. Changes a job wants to make still wait as a plan
+//! for the person's OK: a job never does them by itself.
+
+use crate::localai::{self, Chat, Msg};
+use crate::localai_extras as extras;
+use crate::localai_today::{civil_from_days, days_from_civil, days_in_month, local_days, local_unix, weekday};
+use crate::util;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const TIMER: &str = "discovery-ai-schedule.timer";
+const SERVICE: &str = "discovery-ai-schedule.service";
+/// Most jobs one person can set.
+pub const MOST: usize = 30;
+/// How the answer to such a job is signed (one of localai::JOB_SIGNS).
+pub const SIGN: &str = " \u{00b7} scheduled";
+
+/// When a job runs. Exactly one of `days`, `month_day` and `date` is set.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct When {
+    /// Minutes into the day.
+    pub time: u32,
+    /// Days of the week, Monday = 0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub days: Vec<u8>,
+    /// Once a month, on this day (the last one in a shorter month).
+    #[serde(default)]
+    pub month_day: u8,
+    /// Only once, on this day (YYYY-MM-DD).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub date: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Schedule {
+    pub id: String,
+    pub title: String,
+    pub task: String,
+    pub when: When,
+    /// The chat its answers go into ("" until the first one).
+    #[serde(default)]
+    pub chat: String,
+    #[serde(default)]
+    pub project: String,
+    #[serde(default)]
+    pub on: bool,
+    /// Set, changed or switched on at this moment: only times after it count.
+    #[serde(default)]
+    pub since: i64,
+    /// The last of its times that has been taken care of.
+    #[serde(default)]
+    pub ran_for: i64,
+    /// When it last finished, and what went wrong.
+    #[serde(default)]
+    pub ran: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
+const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+fn day_of(date: &str) -> Option<i64> {
+    let mut p = date.split('-').map(|x| x.parse::<i64>().ok());
+    let (y, m, d) = (p.next()??, p.next()??, p.next()??);
+    if p.next().is_some() || !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m as u32) as i64 {
+        return None;
+    }
+    Some(days_from_civil(y, m as u32, d as u32))
+}
+
+impl When {
+    fn on_day(&self, day: i64) -> bool {
+        if !self.date.is_empty() {
+            return day_of(&self.date) == Some(day);
+        }
+        if self.month_day > 0 {
+            let (y, m, d) = civil_from_days(day);
+            return d == (self.month_day as u32).min(days_in_month(y, m));
+        }
+        self.days.contains(&(weekday(day) as u8))
+    }
+
+    fn at(&self, day: i64) -> i64 {
+        local_unix(day * 86400 + self.time as i64 * 60)
+    }
+
+    /// The next of its times after `now`.
+    pub fn next(&self, now: i64) -> Option<i64> {
+        let today = local_days(now);
+        if !self.date.is_empty() {
+            return day_of(&self.date).map(|d| self.at(d)).filter(|t| *t > now);
+        }
+        (today..today + 63).filter(|d| self.on_day(*d)).map(|d| self.at(d)).find(|t| *t > now)
+    }
+
+    /// The last of its times up to `now`.
+    pub fn last(&self, now: i64) -> Option<i64> {
+        let today = local_days(now);
+        if !self.date.is_empty() {
+            return day_of(&self.date).map(|d| self.at(d)).filter(|t| *t <= now);
+        }
+        (0..63).map(|n| today - n).filter(|d| self.on_day(*d)).map(|d| self.at(d)).find(|t| *t <= now)
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        if self.time >= 1440 {
+            return Err("Say the time like 5 PM or 17:00.".into());
+        }
+        if !self.date.is_empty() {
+            return day_of(&self.date).map(|_| ()).ok_or_else(|| "Write the date like 2027-01-15.".into());
+        }
+        if self.month_day > 31 || self.month_day == 0 && (self.days.is_empty() || self.days.iter().any(|d| *d > 6)) {
+            return Err("Say on which days it should run.".into());
+        }
+        Ok(())
+    }
+
+    /// "Every Friday at 5:00 PM".
+    pub fn words(&self) -> String {
+        let at = clock(self.time);
+        if !self.date.is_empty() {
+            let day = day_of(&self.date).map(|d| util::fmt_time(self.at(d), "%A, %-d %B %Y", true)).unwrap_or_else(|| self.date.clone());
+            return format!("Once, on {day} at {at}");
+        }
+        if self.month_day > 0 {
+            let n = self.month_day;
+            if n == 31 {
+                return format!("On the last day of each month at {at}");
+            }
+            let th = match n { 1 | 21 | 31 => "st", 2 | 22 => "nd", 3 | 23 => "rd", _ => "th" };
+            return format!("On the {n}{th} of each month at {at}");
+        }
+        let mut d = self.days.clone();
+        d.sort();
+        d.dedup();
+        match d.as_slice() {
+            [0, 1, 2, 3, 4, 5, 6] => format!("Every day at {at}"),
+            [0, 1, 2, 3, 4] => format!("Every weekday at {at}"),
+            [5, 6] => format!("Every weekend day at {at}"),
+            _ => {
+                let names: Vec<&str> = d.iter().filter_map(|x| DAYS.get(*x as usize).copied()).collect();
+                match names.split_last() {
+                    Some((last, [])) => format!("Every {last} at {at}"),
+                    Some((last, rest)) => format!("Every {} and {last} at {at}", rest.join(", ")),
+                    None => format!("At {at}"),
+                }
+            }
+        }
+    }
+
+    /// The line for the timer (systemd's calendar format).
+    fn calendar(&self) -> String {
+        let (h, m) = (self.time / 60, self.time % 60);
+        if !self.date.is_empty() {
+            return format!("{} {h:02}:{m:02}:00", self.date);
+        }
+        if self.month_day > 0 {
+            // The 30th of February doesn't come: from the 28th on it wakes on
+            // each day, and `last` knows which one is meant.
+            return if self.month_day > 28 { format!("*-*-28..31 {h:02}:{m:02}:00") } else { format!("*-*-{:02} {h:02}:{m:02}:00", self.month_day) };
+        }
+        let days: Vec<&str> = (0..7u8).filter(|d| self.days.contains(d)).map(|d| &DAYS[d as usize][..3]).collect();
+        format!("{} *-*-* {h:02}:{m:02}:00", days.join(","))
+    }
+}
+
+/// "5:00 PM".
+pub fn clock(minutes: u32) -> String {
+    let (h, m) = (minutes / 60 % 24, minutes % 60);
+    format!("{}:{m:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" })
+}
+
+/// A time as people and models write it: "5 PM", "5:30pm", "17:00", "noon".
+pub fn read_time(s: &str) -> Result<u32, String> {
+    let bad = || "Say the time like 5 PM or 17:00.".to_string();
+    let t: String = s.trim().to_lowercase().chars().filter(|c| !c.is_whitespace() && *c != '.').collect();
+    match t.as_str() {
+        "noon" | "midday" => return Ok(720),
+        "midnight" => return Ok(0),
+        _ => {}
+    }
+    let (num, half) = if let Some(n) = t.strip_suffix("am") { (n, Some(0)) } else if let Some(n) = t.strip_suffix("pm") { (n, Some(12)) } else { (t.as_str(), None) };
+    let mut parts = num.split(':');
+    let part = |x: Option<&str>| x.filter(|x| !x.is_empty() && x.len() <= 2 && x.chars().all(|c| c.is_ascii_digit())).and_then(|x| x.parse::<u32>().ok());
+    let h = part(parts.next()).ok_or_else(bad)?;
+    let rest = parts.next();
+    let m = match rest { Some(_) => part(rest).ok_or_else(bad)?, None => 0 };
+    // "17:00:00"
+    if parts.next().is_some_and(|x| part(Some(x)).is_none()) || parts.next().is_some() || m > 59 {
+        return Err(bad());
+    }
+    match half {
+        Some(add) if (1..=12).contains(&h) => Ok((h % 12 + add) * 60 + m),
+        // "17:00 PM"
+        Some(12) if (13..24).contains(&h) => Ok(h * 60 + m),
+        Some(_) => Err(bad()),
+        None if h > 23 => Err(bad()),
+        // "5" could be either.
+        None if rest.is_none() && h <= 12 => Err(format!("Is that {h} AM or {h} PM?")),
+        None => Ok(h * 60 + m),
+    }
+}
+
+/// Days as people and models write them: "Friday", "every day", "weekdays",
+/// "mon, wed", "Monday to Thursday".
+pub fn read_days(s: &str) -> Vec<u8> {
+    let t = s.to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|x| t.contains(x));
+    if has(&["every day", "everyday", "daily", "all days", "each day", "every morning", "every evening", "every night"]) {
+        return (0..7).collect();
+    }
+    let mut out: Vec<u8> = Vec::new();
+    if has(&["weekday", "week day", "workday", "work day", "working day"]) {
+        out.extend(0..5);
+    }
+    if has(&["weekend"]) {
+        out.extend([5, 6]);
+    }
+    let mut from: Option<u8> = None;
+    let mut range = false;
+    for w in t.replace(['-', '\u{2013}'], " to ").split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()) {
+        let day = DAYS.iter().position(|d| {
+            let d = d.to_lowercase();
+            w.len() >= 3 && (d.starts_with(w) || w.strip_suffix('s').is_some_and(|w| w.len() >= 3 && d.starts_with(w)))
+        });
+        match day {
+            Some(d) => {
+                let d = d as u8;
+                if let (true, Some(f)) = (range, from) {
+                    let mut x = f;
+                    while x != d {
+                        x = (x + 1) % 7;
+                        out.push(x);
+                    }
+                } else {
+                    out.push(d);
+                }
+                from = Some(d);
+                range = false;
+            }
+            None => range = matches!(w, "to" | "through" | "until" | "till") && from.is_some(),
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+// ---------------------------------------------------------------- the list
+
+fn file(home: &Path) -> PathBuf {
+    localai::data_dir(home).join("schedules.json")
+}
+
+pub fn all(home: &Path) -> Vec<Schedule> {
+    fs::read(file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Change the list. The window and the timer's program both do, so each
+/// waits for the other. A list that is there but can't be read is left as
+/// it is rather than written over.
+fn change<T>(home: &Path, f: impl FnOnce(&mut Vec<Schedule>) -> Result<T, String>) -> Result<T, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    let dir = localai::data_dir(home);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let turn = fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join("schedules.lock")).map_err(|e| e.to_string())?;
+    // SAFETY: flock on a descriptor this function owns; closing it lets go.
+    unsafe { libc::flock(turn.as_raw_fd(), libc::LOCK_EX) };
+    let mut list: Vec<Schedule> = match fs::read(file(home)) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|_| "The list of scheduled jobs can't be read, so it was left as it is.".to_string())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let before = list.clone();
+    let out = f(&mut list)?;
+    if list != before {
+        util::write_atomic(&file(home), serde_json::to_string_pretty(&list).unwrap_or_default().as_bytes(), 0o600).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
+/// Set a job, or change one (the same id, or without one the same name).
+/// Gives the job, and whether it was there before.
+pub fn save(home: &Path, id: &str, title: &str, task: &str, when: When, project: &str) -> Result<(Schedule, bool), String> {
+    let task = task.trim();
+    if task.is_empty() {
+        return Err("Say what the job is.".into());
+    }
+    when.check()?;
+    let now = util::now_unix();
+    if !when.date.is_empty() && when.next(now).is_none() {
+        return Err("That time has already passed.".into());
+    }
+    let title: String = if title.trim().is_empty() { localai::title_for(task) } else { title.trim().chars().take(60).collect() };
+    let out = change(home, |list| {
+        let same = |s: &Schedule| if id.is_empty() { s.title.to_lowercase() == title.to_lowercase() } else { s.id == id };
+        if let Some(s) = list.iter_mut().find(|s| same(s)) {
+            (s.title, s.task, s.when, s.on, s.since) = (title.clone(), task.into(), when, true, now);
+            return Ok((s.clone(), true));
+        }
+        if list.len() >= MOST {
+            return Err(format!("There are {MOST} jobs already. Remove one first."));
+        }
+        let s = Schedule { id: localai::new_id("s"), title: title.clone(), task: task.into(), when, project: project.into(), on: true, since: now, ..Default::default() };
+        list.push(s.clone());
+        Ok((s, false))
+    })?;
+    set_timer(home)?;
+    Ok(out)
+}
+
+pub fn switch(home: &Path, id: &str, on: bool) -> Result<(), String> {
+    change(home, |list| {
+        let Some(s) = list.iter_mut().find(|s| s.id == id) else { return Ok(()) };
+        if on && s.when.next(util::now_unix()).is_none() {
+            return Err("That time has already passed: change it first.".into());
+        }
+        // What came by while it was off isn't made up for.
+        if on && !s.on {
+            s.since = util::now_unix();
+        }
+        s.on = on;
+        Ok(())
+    })?;
+    set_timer(home)
+}
+
+/// Take a job off the list. Its chat stays.
+pub fn remove(home: &Path, id: &str) -> Result<(), String> {
+    change(home, |list| {
+        list.retain(|s| s.id != id);
+        Ok(())
+    })?;
+    // One that waits for its turn goes too; one being worked on finishes.
+    let _ = extras::change_jobs(home, |js| js.retain(|j| j.schedule != id || j.done || j.started > 0));
+    set_timer(home)
+}
+
+/// The one a person or a model means by a name.
+pub fn find(home: &Path, name: &str) -> Option<Schedule> {
+    let n = name.trim().to_lowercase();
+    let list = all(home);
+    if n.is_empty() {
+        return None;
+    }
+    if let Some(s) = list.iter().find(|s| s.id == n || s.title.to_lowercase() == n) {
+        return Some(s.clone());
+    }
+    // Part of a name, when only one has it.
+    let mut hits = list.iter().filter(|s| s.title.to_lowercase().contains(&n) || n.contains(&s.title.to_lowercase()));
+    match (hits.next(), hits.next()) {
+        (Some(s), None) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// How a job stands, for the list, beside its `words`: "Next: Friday, 1 January".
+pub fn state(s: &Schedule, now: i64) -> String {
+    let next = s.when.next(now).filter(|_| s.on);
+    match next {
+        Some(t) => format!("Next: {}", day_words(t, now)),
+        None if s.when.date.is_empty() || s.ran == 0 => "Switched off".into(),
+        None => "Done".into(),
+    }
+}
+
+/// "today", "Friday, 1 January".
+fn day_words(t: i64, now: i64) -> String {
+    match local_days(t) - local_days(now) {
+        0 => "today".to_string(),
+        1 => "tomorrow".to_string(),
+        _ => util::fmt_time(t, "%A, %-d %B", true),
+    }
+}
+
+/// "today at 5:00 PM", "Friday, 1 January at 5:00 PM".
+pub fn moment(t: i64, now: i64) -> String {
+    format!("{} at {}", day_words(t, now), util::fmt_time(t, "%-I:%M %p", true))
+}
+
+// ---------------------------------------------------------------- the timer
+
+fn timer_text(list: &[Schedule]) -> Option<String> {
+    let mut times: Vec<String> = list.iter().filter(|s| s.on).map(|s| format!("OnCalendar={}\n", s.when.calendar())).collect();
+    if times.is_empty() {
+        return None;
+    }
+    times.sort();
+    times.dedup();
+    Some(format!(
+        "# Written by Local AI from Settings \u{203a} Schedules; changes made here are lost.\n[Unit]\nDescription=DiscoveryOS: the jobs Local AI does at set times\n\n[Timer]\nUnit={SERVICE}\n{}# A time that passed with the computer off is made up for once.\nPersistent=true\nAccuracySec=15s\n\n[Install]\nWantedBy=timers.target\n",
+        times.concat()
+    ))
+}
+
+/// systemd only ever hears about the signed-in person's own home, so a test
+/// or a copy elsewhere never sets a real timer.
+fn real(home: &Path) -> bool {
+    !cfg!(test) && std::env::var_os("HOME").is_some_and(|h| Path::new(&h) == home)
+}
+
+fn systemctl(args: &[&str]) -> bool {
+    Command::new("systemctl").arg("--user").args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+/// Make the timer match the list: every time that is set, or no timer at all.
+pub fn set_timer(home: &Path) -> Result<(), String> {
+    let f = home.join(".config/systemd/user").join(TIMER);
+    let want = timer_text(&all(home));
+    let there = fs::read_to_string(&f).ok();
+    if want == there {
+        return Ok(());
+    }
+    let Some(text) = want else {
+        if real(home) {
+            systemctl(&["disable", "--now", TIMER]);
+        }
+        let _ = fs::remove_file(&f);
+        if real(home) {
+            systemctl(&["daemon-reload"]);
+        }
+        return Ok(());
+    };
+    fs::create_dir_all(f.parent().expect("a folder")).map_err(|e| e.to_string())?;
+    util::write_atomic(&f, text.as_bytes(), 0o644).map_err(|e| e.to_string())?;
+    if real(home) && !(systemctl(&["daemon-reload"]) && systemctl(&["enable", TIMER]) && systemctl(&["restart", TIMER])) {
+        // Not taken for set next time: opening Local AI tries again.
+        let _ = fs::remove_file(&f);
+        return Err("The job is on the list, but its timer couldn't be started. Sign out and in again, then open Local AI.".into());
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- doing them
+
+/// Put every job whose time has come on the jobs list. Gives how many.
+pub fn queue_due(home: &Path, now: i64) -> usize {
+    let waiting: Vec<String> = extras::jobs(home).into_iter().filter(|j| !j.done).map(|j| j.schedule).collect();
+    let due = change(home, |list| {
+        // One that ran once stays a week, so its answer can be found from the list.
+        list.retain(|s| s.when.date.is_empty() || s.on || s.ran == 0 || s.ran > now - 7 * 86400);
+        let mut due = Vec::new();
+        for s in list.iter_mut().filter(|s| s.on) {
+            let Some(slot) = s.when.last(now).filter(|t| *t > s.since && *t > s.ran_for) else { continue };
+            s.ran_for = slot;
+            if !s.when.date.is_empty() {
+                s.on = false;
+            }
+            // Last time's is still waiting for its turn: that one will do.
+            if !waiting.contains(&s.id) {
+                due.push((s.clone(), slot));
+            }
+        }
+        Ok(due)
+    })
+    .unwrap_or_default();
+    due.iter().filter(|(s, slot)| queue(home, s, *slot).is_ok()).count()
+}
+
+/// Do a job now, whatever its time.
+pub fn run_now(home: &Path, id: &str) -> Result<(), String> {
+    let s = all(home).into_iter().find(|s| s.id == id).ok_or("That job isn't there any more.")?;
+    if extras::jobs(home).iter().any(|j| !j.done && j.schedule == s.id) {
+        return Ok(());
+    }
+    queue(home, &s, 0)?;
+    if real(home) {
+        systemctl(&["start", "--no-block", SERVICE]);
+    }
+    Ok(())
+}
+
+fn queue(home: &Path, s: &Schedule, slot: i64) -> Result<(), String> {
+    let now = util::now_unix();
+    let mut j = extras::Job { id: localai::new_id("j"), task: s.task.clone(), made: now, title: s.title.clone(), schedule: s.id.clone(), slot, ..Default::default() };
+    j.chat = match localai::load_chat(home, &s.chat).filter(|_| !s.chat.is_empty()) {
+        Some(c) => c.id,
+        None => {
+            // Deleted, or the first time. The question shows straight away.
+            let mut c = Chat::new(&s.project, "", 2);
+            c.title = s.title.clone();
+            c.msgs.push(question(&j, now));
+            localai::save_chat(home, &c).map_err(|e| e.to_string())?;
+            let id = c.id.clone();
+            change(home, |list| {
+                list.iter_mut().filter(|x| x.id == s.id).for_each(|x| x.chat = id.clone());
+                Ok(())
+            })?;
+            c.id
+        }
+    };
+    extras::change_jobs(home, |js| js.push(j)).map_err(|e| e.to_string())
+}
+
+/// What the timer starts: what is due, one after another. False when a job
+/// is still waiting (the engine didn't answer), so it is tried again soon.
+pub fn run_due(home: &Path) -> (usize, bool) {
+    let now = util::now_unix();
+    queue_due(home, now);
+    // Once a job's day is over it is said, not tried for ever.
+    let late = extras::change_jobs(home, |js| {
+        let mut late = Vec::new();
+        for j in js.iter_mut().filter(|j| !j.done && j.started == 0 && !j.schedule.is_empty() && j.made < now - 12 * 3600) {
+            j.done = true;
+            j.error = "Local AI's engine didn't answer.".into();
+            late.push(j.clone());
+        }
+        late
+    })
+    .unwrap_or_default();
+    for j in &late {
+        finished(home, j, None, Some("Local AI's engine didn't answer. Restarting the computer usually helps."));
+    }
+    let n = extras::run_scheduled(home);
+    // The next one-off may have been the last of them.
+    let _ = set_timer(home);
+    (n, !extras::jobs(home).iter().any(|j| !j.done && !j.schedule.is_empty()))
+}
+
+/// A scheduled job is done, or couldn't be: the list says when and what went
+/// wrong, and the person gets a notice. The one place this is told from.
+/// `answer` is None when nothing was written, or its chat was deleted.
+pub fn finished(home: &Path, j: &extras::Job, answer: Option<&Msg>, error: Option<&str>) {
+    let _ = change(home, |list| {
+        for s in list.iter_mut().filter(|s| s.id == j.schedule) {
+            s.ran = util::now_unix();
+            s.error = error.unwrap_or("").into();
+            if answer.is_some() {
+                s.chat = j.chat.clone();
+            }
+        }
+        Ok(())
+    });
+    // A change it wants to make waits for the person, never done by itself.
+    let plan = crate::localai_actions::pending(home, &j.chat).is_some_and(|p| answer.is_some_and(|a| p.made >= a.at));
+    match (error, answer) {
+        (Some(e), _) => extras::notify(&format!("{} didn't finish", j.title), e),
+        (None, Some(_)) if plan => extras::notify(&format!("{} has something for you to OK", j.title), "Open its chat in Local AI to see the plan."),
+        (None, Some(a)) => extras::notify(&format!("{} is ready", j.title), &first_words(a)),
+        (None, None) => {}
+    }
+}
+
+/// The note under the question, so the answer knows which time it is for.
+pub fn note(j: &extras::Job, now: i64) -> String {
+    if j.slot == 0 {
+        return "(A scheduled job, started by hand. Do it fully without asking anything.)".into();
+    }
+    let at = util::fmt_time(j.slot, "%A %-d %B, %-I:%M %p", true);
+    let late = if now - j.slot > 3600 { " It is done later because the computer was off or busy then." } else { "" };
+    format!("(A scheduled job, for {at}.{late} Do it fully without asking anything.)")
+}
+
+/// What stands in the chat as asked.
+pub fn question(j: &extras::Job, now: i64) -> Msg {
+    Msg { at: now, ..Msg::ask(format!("{}\n\n{}", j.task, note(j, now))) }
+}
+
+/// What the model reads of the job's chat: the last times it ran and what
+/// was said since, not a year of them.
+pub fn recent(chat: &mut Chat) {
+    const RUNS: usize = 3;
+    let runs: Vec<usize> = chat.msgs.iter().enumerate().filter(|(_, m)| !m.user && m.by.ends_with(SIGN)).map(|(i, _)| i).collect();
+    if runs.len() < RUNS {
+        return;
+    }
+    let from = runs[runs.len() - (RUNS - 1)];
+    let from = from.checked_sub(1).filter(|q| chat.msgs[*q].user).unwrap_or(from);
+    chat.msgs.drain(..from);
+    chat.summary.clear();
+    chat.summary_upto = 0;
+}
+
+/// The start of an answer, for its notice.
+pub fn first_words(m: &Msg) -> String {
+    let plain: String = m.text.lines().map(|l| l.trim_start_matches(['#', '-', '*', '>', ' '])).filter(|l| !l.trim().is_empty()).take(3).collect::<Vec<_>>().join(" ").replace("**", "");
+    if plain.chars().count() <= 140 { plain } else { plain.chars().take(138).collect::<String>().trim_end().to_string() + "\u{2026}" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn home(n: &str) -> PathBuf {
+        let h = std::env::temp_dir().join(format!("discovery-schedule-{n}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(&h).unwrap();
+        h
+    }
+
+    fn at(y: i64, m: u32, d: u32, h: i64, min: i64) -> i64 {
+        local_unix(days_from_civil(y, m, d) * 86400 + h * 3600 + min * 60)
+    }
+
+    #[test]
+    fn times_and_days_are_read_as_people_write_them() {
+        for (s, want) in [("5 PM", 1020), ("5pm", 1020), ("5:30 p.m.", 1050), ("17:00", 1020), ("17:00:00", 1020), ("12 am", 0), ("12pm", 720), ("noon", 720), ("08:05", 485), ("17:00 PM", 1020), ("0:00", 0)] {
+            assert_eq!(read_time(s), Ok(want), "{s}");
+        }
+        assert!(read_time("5").unwrap_err().contains("AM or"));
+        for s in ["", "soon", "25:00", "5:75", "13 am", "5:0:0:0", "-5:00", "5:"] {
+            assert!(read_time(s).is_err(), "{s}");
+        }
+        assert_eq!(read_days("Friday"), [4]);
+        assert_eq!(read_days("every Friday"), [4]);
+        assert_eq!(read_days("Mondays and Thursdays"), [0, 3]);
+        assert_eq!(read_days("mon, wed, fri"), [0, 2, 4]);
+        assert_eq!(read_days("Monday to Thursday"), [0, 1, 2, 3]);
+        assert_eq!(read_days("fri-mon"), [0, 4, 5, 6]);
+        assert_eq!(read_days("weekdays"), [0, 1, 2, 3, 4]);
+        assert_eq!(read_days("weekends"), [5, 6]);
+        assert_eq!(read_days("daily").len(), 7);
+        assert!(read_days("every month").is_empty() && read_days("every two hours").is_empty() && read_days("s").is_empty());
+    }
+
+    #[test]
+    fn the_next_and_the_last_time_are_right() {
+        // 1 January 2027 is a Friday.
+        let fri = When { time: 1020, days: vec![4], ..Default::default() };
+        let noon = at(2027, 1, 1, 12, 0);
+        assert_eq!(fri.next(noon), Some(at(2027, 1, 1, 17, 0)));
+        assert_eq!(fri.last(noon), Some(at(2026, 12, 25, 17, 0)));
+        assert_eq!(fri.next(at(2027, 1, 1, 17, 0)), Some(at(2027, 1, 8, 17, 0)));
+        assert_eq!(fri.last(at(2027, 1, 1, 17, 0)), Some(at(2027, 1, 1, 17, 0)));
+        assert_eq!(fri.words(), "Every Friday at 5:00 PM");
+        assert_eq!(fri.calendar(), "Fri *-*-* 17:00:00");
+        let last = When { time: 540, month_day: 31, ..Default::default() };
+        assert_eq!(last.next(at(2027, 2, 3, 0, 0)), Some(at(2027, 2, 28, 9, 0)));
+        assert_eq!(last.last(at(2027, 2, 3, 0, 0)), Some(at(2027, 1, 31, 9, 0)));
+        assert_eq!(last.words(), "On the last day of each month at 9:00 AM");
+        assert_eq!(When { time: 0, month_day: 22, ..Default::default() }.words(), "On the 22nd of each month at 12:00 AM");
+        let once = When { time: 720, date: "2027-01-02".into(), ..Default::default() };
+        assert_eq!((once.next(noon), once.last(noon)), (Some(at(2027, 1, 2, 12, 0)), None));
+        assert_eq!(once.last(at(2027, 5, 1, 0, 0)), Some(at(2027, 1, 2, 12, 0)));
+        assert_eq!(once.words(), "Once, on Saturday, 2 January 2027 at 12:00 PM");
+        assert!(When { date: "2027-02-30".into(), ..Default::default() }.check().is_err() && When::default().check().is_err());
+        assert_eq!(When { time: 480, days: vec![4, 0, 2], ..Default::default() }.words(), "Every Monday, Wednesday and Friday at 8:00 AM");
+    }
+
+    #[test]
+    fn a_job_is_queued_once_for_its_time_and_made_up_for_once() {
+        let h = home("due");
+        let (s, there) = save(&h, "", "Weekly review", "Write my weekly review", When { time: 1020, days: vec![4], ..Default::default() }, "p1").unwrap();
+        assert!(!there);
+        let first = s.when.next(util::now_unix()).unwrap();
+        assert_eq!(queue_due(&h, first - 1), 0, "not before its time");
+        // Three weeks away: once, for the last of them.
+        let back = first + 21 * 86400 + 7200;
+        assert_eq!(queue_due(&h, back), 1);
+        assert_eq!(queue_due(&h, back + 60), 0, "not twice");
+        let js = extras::jobs(&h);
+        assert_eq!((js.len(), js[0].schedule.as_str(), js[0].slot), (1, s.id.as_str(), s.when.last(back).unwrap()));
+        assert!(note(&js[0], back).contains("done later"));
+        let c = localai::load_chat(&h, &js[0].chat).unwrap();
+        assert_eq!((c.title.as_str(), c.project.as_str()), ("Weekly review", "p1"));
+        // The next week, with last week's still waiting: one is enough.
+        assert_eq!(queue_due(&h, back + 7 * 86400), 0);
+        assert_eq!(extras::jobs(&h).len(), 1);
+        // Done, then the next one goes into the same chat.
+        extras::change_jobs(&h, |js| js[0].done = true).unwrap();
+        assert_eq!(queue_due(&h, back + 14 * 86400), 1);
+        assert_eq!(extras::jobs(&h).iter().find(|j| !j.done).unwrap().chat, c.id);
+        // Switched off, nothing; on again, the time in between isn't made up for.
+        switch(&h, &s.id, false).unwrap();
+        assert!(!h.join(".config/systemd/user").join(TIMER).exists());
+        assert_eq!(queue_due(&h, back + 60 * 86400), 0);
+        // Removed, the one that waited goes too.
+        remove(&h, &s.id).unwrap();
+        assert!(all(&h).is_empty() && !extras::jobs(&h).iter().any(|j| !j.done));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_job_for_once_ends_by_itself_and_the_same_name_changes_a_job() {
+        let h = home("once");
+        let tomorrow = util::fmt_time(util::now_unix() + 86400, "%Y-%m-%d", true);
+        let (s, _) = save(&h, "", "Prices", "Look up prices", When { time: 720, date: tomorrow.clone(), ..Default::default() }, "").unwrap();
+        let t = s.when.next(util::now_unix()).unwrap();
+        assert!(fs::read_to_string(h.join(".config/systemd/user").join(TIMER)).unwrap().contains(&format!("OnCalendar={tomorrow} 12:00:00\n")));
+        assert_eq!(queue_due(&h, t + 5), 1);
+        assert!(!all(&h)[0].on);
+        let j = extras::jobs(&h).remove(0);
+        finished(&h, &j, None, None);
+        assert_eq!(state(&all(&h)[0], t + 60), "Done");
+        // Said again with other words: the same job, on again.
+        let (n, there) = save(&h, "", "prices", "Look up fuel prices", When { time: 480, days: vec![0], ..Default::default() }, "").unwrap();
+        assert!(there && n.id == s.id && n.on && all(&h).len() == 1);
+        assert_eq!(find(&h, "price").unwrap().id, s.id);
+        assert!(save(&h, "", "Old", "x", When { time: 0, date: "2020-01-01".into(), ..Default::default() }, "").unwrap_err().contains("passed"));
+        // A list that can't be read is left alone.
+        fs::write(file(&h), "{ not a list").unwrap();
+        assert!(save(&h, "", "New", "x", When { time: 0, days: vec![0], ..Default::default() }, "").is_err());
+        assert_eq!(fs::read_to_string(file(&h)).unwrap(), "{ not a list");
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn only_the_last_runs_are_read_again() {
+        let mut c = Chat::default();
+        for n in 0..5 {
+            c.msgs.push(Msg::ask(format!("q{n}")));
+            c.msgs.push(Msg { text: format!("a{n}"), by: format!("M 7B{SIGN}"), ..Default::default() });
+            c.msgs.push(Msg::ask(format!("shorter {n}")));
+            c.msgs.push(Msg { text: "ok".into(), by: "M 7B".into(), ..Default::default() });
+        }
+        c.msgs.push(Msg::ask("q5"));
+        recent(&mut c);
+        assert_eq!(c.msgs[0].text, "q3");
+        assert_eq!(c.msgs.last().unwrap().text, "q5");
+    }
+
+    #[test]
+    fn the_same_answer_two_weeks_running_is_kept_twice() {
+        let week = |n: i64| [Msg { at: n, ..Msg::ask("Anything new?") }, Msg { text: "Nothing new.".into(), at: n, by: format!("M 7B{SIGN}"), ..Default::default() }];
+        let mut open = Chat { msgs: week(100).to_vec(), ..Default::default() };
+        let saved = Chat { msgs: [week(100), week(200)].concat(), ..Default::default() };
+        assert!(localai::take_in_jobs(&mut open, &saved));
+        assert_eq!(open.msgs, saved.msgs);
+        assert!(!localai::take_in_jobs(&mut open, &saved));
+    }
+
+    /// With a real model behind Ollama: DISCOVERY_REAL_MODEL=qwen3.5:4b.
+    #[test]
+    #[ignore = "asks a real model"]
+    fn a_real_model_sets_a_job_does_it_and_writes_a_skill() {
+        let h = home("real");
+        let id = std::env::var("DISCOVERY_REAL_MODEL").unwrap();
+        let prefs = localai::Prefs::default();
+        let model = localai::models(&h, &prefs).into_iter().find(|m| m.id == id).expect("the model");
+        let ask = |q: &str| {
+            let chat = Chat { msgs: vec![Msg::ask(q)], ..Chat::new("", &id, 1) };
+            let req = localai::Request { home: h.clone(), chat, model: model.clone(), carry_on: false };
+            let mut out = String::new();
+            localai::run(&req, &std::sync::Arc::new(false.into()), &mut |e| match e {
+                localai::Event::Text(t) => out.push_str(&t),
+                localai::Event::Tool(t) => println!("  tool {}: {}", t.name, t.words),
+                localai::Event::Done(Some(e)) => println!("  error {e}"),
+                _ => {}
+            });
+            println!("> {q}\n{out}\n");
+        };
+        ask("Every Friday at 5, write a short poem about the weekend");
+        ask("Which jobs have I set?");
+        ask("On weekdays at 7:30 in the morning give me one odd fact about birds");
+        for s in all(&h) {
+            println!("{} | {} | {}", s.title, s.when.words(), s.task);
+        }
+        assert!(all(&h).iter().any(|s| s.when == When { time: 1020, days: vec![4], ..Default::default() }));
+        let s = all(&h).into_iter().find(|s| s.when.days == [4]).unwrap();
+        run_now(&h, &s.id).unwrap();
+        assert_eq!(run_due(&h), (1, true));
+        run_now(&h, &s.id).unwrap();
+        assert_eq!(run_due(&h), (1, true));
+        let c = localai::load_chat(&h, &all(&h).into_iter().find(|x| x.id == s.id).unwrap().chat).unwrap();
+        c.msgs.iter().for_each(|m| println!("[{}] {}", if m.user { "asked" } else { m.by.as_str() }, m.text));
+        assert_eq!((c.msgs.len(), all(&h).len()), (4, 2), "asked and answered twice, and it set no job of its own");
+        let t = |n: &str, w: &str| localai::ToolNote { name: n.into(), words: w.into() };
+        let job = Chat {
+            msgs: vec![
+                Msg::ask("Compare my last two phone bills and tell me what went up"),
+                Msg { text: "The total went from $41.20 to $58.90. Data roaming was new.".into(), tools: vec![t("search_my_files", "Searched your files for phone bill"), t("read_file", "Read Bills/phone-nov.pdf"), t("read_file", "Read Bills/phone-dec.pdf"), t("calculate", "Worked out 58.90-41.20")], ..Default::default() },
+                Msg::ask("Put it in a table, only the lines that changed, biggest first, and save it as a spreadsheet"),
+                Msg { text: "Saved: three lines changed.".into(), tools: vec![t("calculate", "Worked out 3 differences"), t("save_file", "Made phone-changes.xlsx")], files: vec!["/x/phone-changes.xlsx".into()], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        assert!(crate::localai_skills::worth_saving(&job, &prefs));
+        let d = crate::localai_skills::draft(&h, &model, &job, &false.into()).unwrap();
+        println!("{}\n{}\n{}", d.name, d.when, d.steps);
+        let _ = fs::remove_dir_all(&h);
+    }
+}

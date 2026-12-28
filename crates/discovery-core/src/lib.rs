@@ -49,6 +49,7 @@ pub mod localai_apk;
 pub mod localai_apps;
 pub mod localai_page;
 pub mod localai_poster;
+pub mod localai_schedule;
 pub mod localai_shell;
 pub mod localai_slides;
 pub mod localai_pictures;
@@ -160,6 +161,7 @@ Extras:
   discovery ai share FOLDER      Let it look in a folder (unshare takes it back, never keeps one off limits)
   discovery ai edit on|off       Let it change files in every shared folder, or only read them
   discovery ai edit on|off FOLDER   The same for one shared folder
+  discovery ai schedule          List the jobs Local AI does at set times
   discovery ai models FOLDER     Keep downloaded models in another folder
   discovery dictate              Start or stop dictation (the Dictation extra; also Super + H)
   discovery dictate status       What dictation is doing and did last, for when it misbehaves
