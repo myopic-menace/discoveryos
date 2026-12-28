@@ -443,8 +443,15 @@ impl Opened {
         let own = Path::new(MOUNT_AT).join(d.uuid.replace(['/', '.'], ""));
         fs::create_dir_all(&own)?;
         // Left here by one that was stopped halfway.
+        // Its rsync can go on reading for a moment.
+        for _ in 0..10 {
+            if !util::is_mountpoint(&own) || util::run(&["umount", util::path_str(&own)]).is_ok_and(|o| o.code == 0) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
         if util::is_mountpoint(&own) {
-            let _ = util::run(&["umount", util::path_str(&own)]);
+            let _ = util::run(&["umount", "-l", util::path_str(&own)]);
         }
         let elsewhere = d.mountpoint.as_deref().filter(|m| Path::new(m) != own);
         crate::appdrive::open_quietly(&d.uuid, &d.path, &d.fstype, elsewhere, &own).ctx(format!("{} could not be opened", d.name()))?;
@@ -703,6 +710,48 @@ fn make_way(from: &Path, rel: &Path, to: &To, rules: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Folders of the backup that are links in the home folder here (a big folder
+/// moved to another drive, say). Nothing is copied through them: older rsyncs
+/// follow such a link (3.2.7 does, 3.2.8 does not).
+fn linked(from: &Path, rel: &Path, home: &Path, rules: &[String]) -> Vec<PathBuf> {
+    let (mut found, mut todo) = (Vec::new(), vec![rel.to_path_buf()]);
+    // A link on the way to it counts for all of it.
+    let mut at = PathBuf::new();
+    for n in rel.parent().into_iter().flat_map(|p| p.iter()) {
+        at.push(n);
+        if fs::symlink_metadata(home.join(&at)).is_ok_and(|m| m.is_symlink()) {
+            return vec![rel.to_path_buf()];
+        }
+    }
+    while let Some(r) = todo.pop() {
+        if is_left_out(&r, rules) || !real_folder(&from.join(&r)) {
+            continue;
+        }
+        match fs::symlink_metadata(home.join(&r)) {
+            Ok(m) if m.is_symlink() => found.push(r),
+            Ok(m) if m.is_dir() => todo.extend(fs::read_dir(from.join(&r)).into_iter().flatten().flatten().map(|e| r.join(e.file_name()))),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// An rsync rule for exactly this path and what is in it.
+fn exactly(rel: &Path) -> OsString {
+    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+    let b = rel.as_os_str().as_bytes();
+    let mut v = b"--exclude=/".to_vec();
+    // A backslash only means something in a rule that has one of the others.
+    let special = b.iter().any(|c| b"*?[".contains(c));
+    for c in b {
+        if special && b"*?[\\".contains(c) {
+            v.push(b'\\');
+        }
+        v.push(*c);
+    }
+    OsString::from_vec(v)
+}
+
 /// The very file every new account starts with, unchanged.
 fn as_new(file: &Path, skel: &Path) -> bool {
     let plain = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
@@ -724,7 +773,8 @@ fn untouched(rel: &Path, to: &To, rules: &[String]) -> bool {
 }
 
 fn gone(p: &Pick, from: &Path) -> bool {
-    if Path::new("/dev/disk/by-uuid").is_dir() && !p.uuid.is_empty() { !backup::present(&p.uuid) } else { fs::read_dir(from).is_err() }
+    // A test's drive is a folder, never one of this computer's drives.
+    if !cfg!(test) && Path::new("/dev/disk/by-uuid").is_dir() && !p.uuid.is_empty() { !backup::present(&p.uuid) } else { fs::read_dir(from).is_err() }
 }
 
 /// Copy what is left of `job` from an opened drive. Split from `carry_on`
@@ -801,9 +851,22 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
             // must not be mixed.
             util::log(&format!("bring back: {key} is in use here already and stays as it is"));
         } else {
+            let links = linked(&from, r, to.home, &rules);
+            for x in &links {
+                util::log(&format!("bring back: {} is a link here and is left as it is", x.display()));
+                job.left.push(Left { name: name(x), bytes: to_copy(&from, x, None, &rules, stop), no_room: false });
+            }
+            if links.contains(r) {
+                job.done.push(key);
+                job.current.clear();
+                job.tries = 0;
+                done_bytes = done_bytes.saturating_add(*need);
+                save(l, &job)?;
+                continue;
+            }
             make_way(&from, r, to, &rules)?;
             let mut hear = |n: u64| say(done_bytes.saturating_add(n.min(*need)), total);
-            let (code, said) = rsync(&from, r, to, &temp, linux, again, &rules, stop, &mut hear)?;
+            let (code, said) = rsync(&from, r, to, &temp, linux, again, &rules, &links, stop, &mut hear)?;
             if stop() && code != 0 {
                 return Ok(End::Later);
             }
@@ -842,7 +905,7 @@ pub fn copy(l: &Layout, mut job: Job, drive: &Path, to: &To, stop: &dyn Fn() -> 
 
 /// rsync, as the new account. The one right it has on top is to read any
 /// file: the backup's belong to whatever numbers the old computer used.
-fn argv(from: &Path, rel: &Path, to: &To, temp: &Path, linux: bool, again: bool, rules: &[String]) -> Vec<OsString> {
+fn argv(from: &Path, rel: &Path, to: &To, temp: &Path, linux: bool, again: bool, rules: &[String], links: &[PathBuf]) -> Vec<OsString> {
     let mut a: Vec<OsString> = Vec::new();
     if util::is_root() && to.uid != 0 {
         let caps = "-all,+dac_read_search";
@@ -862,6 +925,7 @@ fn argv(from: &Path, rel: &Path, to: &To, temp: &Path, linux: bool, again: bool,
     for r in rules {
         a.push(format!("--exclude={r}").into());
     }
+    a.extend(links.iter().map(|x| exactly(x)));
     let mut t = OsString::from("--temp-dir=");
     t.push(temp);
     a.push(t);
@@ -877,10 +941,10 @@ fn argv(from: &Path, rel: &Path, to: &To, temp: &Path, linux: bool, again: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn rsync(from: &Path, rel: &Path, to: &To, temp: &Path, linux: bool, again: bool, rules: &[String], stop: &dyn Fn() -> bool, hear: &mut dyn FnMut(u64)) -> Result<(i32, String)> {
+fn rsync(from: &Path, rel: &Path, to: &To, temp: &Path, linux: bool, again: bool, rules: &[String], links: &[PathBuf], stop: &dyn Fn() -> bool, hear: &mut dyn FnMut(u64)) -> Result<(i32, String)> {
     use std::io::{BufRead as _, Read as _};
     use std::process::{Command, Stdio};
-    let a = argv(from, rel, to, temp, linux, again, rules);
+    let a = argv(from, rel, to, temp, linux, again, rules, links);
     util::log(&format!("bring back: copying {}{}", rel.display(), if again { " (carrying on)" } else { "" }));
     let mut c = Command::new(&a[0]);
     c.args(&a[1..]).env("LC_ALL", "C").current_dir("/").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -1029,7 +1093,6 @@ mod tests {
                 assert!(n >= last && n <= of, "progress went from {last} to {n} of {of}");
                 last = n;
             });
-            // A test's drive is not in /dev, so a machine with that folder would call it unplugged.
             e
         }
     }
@@ -1113,12 +1176,21 @@ mod tests {
         // A folder here that is a link: the person's own, or left by an app.
         symlink(&outside, r.base.join("home/Pictures")).unwrap();
         r.old("Pictures/evil", "x");
+        // And one further down, with a name that means something to rsync.
+        r.old("Documents/a [b]\\c*/evil", "x");
+        fs::create_dir_all(r.base.join("home/Documents")).unwrap();
+        symlink(&outside, r.base.join("home/Documents/a [b]\\c*")).unwrap();
+        r.old("Documents/a b/fine", "x");
         // A link in the backup where a folder is expected later.
         let old = docs.parent().unwrap().to_path_buf();
         symlink(&outside, old.join("Music")).unwrap();
         assert!(std::process::Command::new("mkfifo").arg(docs.join("pipe")).status().unwrap().success());
         begin(&r.l, &r.pick(), "al").unwrap();
-        r.go(false, &|| false).unwrap();
+        let End::Done(j) = r.go(false, &|| false).unwrap() else { panic!() };
+        let mut left: Vec<&str> = j.left.iter().map(|x| x.name.as_str()).collect();
+        left.sort();
+        assert_eq!(left, ["Documents/a [b]\\c*", "Pictures"]);
+        assert_eq!(r.home("Documents/a b/fine").unwrap(), "x");
         let home = r.base.join("home");
         let m = fs::symlink_metadata(home.join("Documents/tool")).unwrap();
         assert_eq!(m.permissions().mode() & 0o7022, 0);
