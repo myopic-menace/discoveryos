@@ -4813,7 +4813,10 @@ impl App {
             .height(Length::Shrink)
             .key_binding(composer_keys)
             .style(|_: &Theme, _| text_editor::Style { background: Background::Color(Color::TRANSPARENT), border: Border::default(), icon: TEXT2, placeholder: style::FAINT_TEXT, value: TEXT, selection: alpha(soft(), 0.35) });
-        c = c.push(container(editor).max_height(200));
+        // Typed right away, also when the window comes back with a card (5.153).
+        // A sheet or a menu has the keyboard while it is open; it comes back here after.
+        let typing = self.sheet == Sheet::None && self.popup == Popup::None && self.chat_menu.is_none() && self.renaming.is_none() && self.editing.is_none();
+        c = c.push(container(crate::fx::keyboard(editor, typing.then_some(1))).max_height(200));
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
         r = r.push(icon_btn(Icon::Attach, Msg::Attach, false));
         r = r.push(icon_btn(Icon::Camera, Msg::Snap, false));
@@ -6278,6 +6281,10 @@ fn composer_keys(kp: text_editor::KeyPress) -> Option<text_editor::Binding<Msg>>
     let paste = || Some(text_editor::Binding::Sequence(vec![text_editor::Binding::Paste, text_editor::Binding::Custom(Msg::PasteImage)]));
     match kp.key.as_ref() {
         keyboard::Key::Named(Named::Enter) if !m.shift() => Some(text_editor::Binding::Custom(Msg::EnterKey)),
+        // The box has the keyboard from the start: Esc and the window's own keys
+        // (Ctrl + K, Ctrl + + and the like) go on to the window.
+        keyboard::Key::Named(Named::Escape) => Some(text_editor::Binding::Custom(Msg::Escape)),
+        keyboard::Key::Character(c) if m.command() && !m.alt() && !["a", "c", "v", "x"].iter().any(|k| c.eq_ignore_ascii_case(k)) => None,
         keyboard::Key::Named(Named::Insert) if m.shift() && !m.command() => paste(),
         keyboard::Key::Named(Named::Insert) if m.command() && !m.shift() => Some(text_editor::Binding::Copy),
         keyboard::Key::Named(Named::Delete) if m.shift() && !m.command() => Some(text_editor::Binding::Cut),
@@ -6696,6 +6703,52 @@ mod tests {
         let _ = b.step(Msg::Pulled(PullEvent::Done(Some("The drive is full.".into()))));
         assert!(b.notice.is_none() && !b.at_work());
         let _ = std::fs::remove_dir_all(&b.home);
+    }
+
+    #[test]
+    fn it_steps_aside_for_a_job_and_comes_back_with_its_card() {
+        let mut a = app("aside");
+        let job = "Click the Save button on my screen";
+        a.chat.msgs = vec![Turn::ask(job), Turn { user: false, ..Default::default() }];
+        a.busy = Some(Arc::new(AtomicBool::new(false)));
+        let id = a.chat.id.clone();
+        let _ = a.step(Msg::Engine(Event::Status(pc::STARTING.into())));
+        assert!(a.stepped_aside && !a.focused);
+        // Called up meanwhile: back it comes, with the same chat.
+        let _ = a.step(Msg::Raise);
+        assert!(!a.stepped_aside && a.focused && a.chat.id == id);
+        // A step waits for an OK, and the window is there to ask.
+        let _ = a.step(Msg::Engine(Event::Status(pc::STARTING.into())));
+        let waiting = pc::Session { task: job.into(), waiting: Some(pc::Step { action: "click".into(), target: "the Save button".into(), ..Default::default() }), ..Default::default() };
+        pc::keep(&a.home, &id, &waiting);
+        a.chat.msgs[1].text = "It waits for your OK.".into();
+        let _ = a.step(Msg::Engine(Event::Done(None)));
+        assert!(!a.stepped_aside && a.computer.is_some());
+        // Looking for it from the dock doesn't bring an empty chat.
+        let _ = a.step(Msg::Raise);
+        assert!(a.chat.id == id && a.computer.is_some());
+        // "No" in the question box answers the card.
+        a.draft = text_editor::Content::with_text("no");
+        let _ = a.step(Msg::Send);
+        assert!(a.computer.is_none() && a.chat.msgs.iter().filter(|m| m.user).count() <= 2);
+        let _ = std::fs::remove_dir_all(&a.home);
+    }
+
+    #[test]
+    fn asked_for_the_screen_while_it_is_off_it_offers_to_turn_it_on() {
+        let mut a = app("offer");
+        for (ask, offered) in [("Click the Save button on my screen", true), ("What is a good name for a cat?", false)] {
+            a.chat.msgs = vec![Turn::ask(ask), Turn { user: false, text: "An answer.".into(), ..Default::default() }];
+            a.busy = Some(Arc::new(AtomicBool::new(false)));
+            let _ = a.step(Msg::Engine(Event::Done(None)));
+            assert_eq!(a.offer_card().is_some(), offered, "{ask}");
+        }
+        a.chat.msgs = vec![Turn::ask("Click the Save button on my screen"), Turn { user: false, text: "It is off.".into(), ..Default::default() }];
+        a.busy = Some(Arc::new(AtomicBool::new(false)));
+        let _ = a.step(Msg::Engine(Event::Done(None)));
+        let _ = a.step(Msg::ComputerOn);
+        assert!(a.prefs.computer && a.offer_card().is_none());
+        let _ = std::fs::remove_dir_all(&a.home);
     }
 
     #[test]
@@ -7409,6 +7462,40 @@ mod looks {
     }
 
     /// What is new in 5.150, held against the same chat without it.
+    #[test]
+    fn using_the_computer_looks_right() {
+        let mut before = Vec::new();
+        // What these screens had to say before any of this.
+        let mut plain = talked("look-chat-2");
+        look("", &mut plain, &mut before);
+        plain.prefs.computer = true;
+        look("", &mut plain, &mut before);
+        plain.sheet = Sheet::Settings;
+        look("", &mut plain, &mut before);
+        let known: HashSet<String> = before.into_iter().collect();
+        let mut out = Vec::new();
+        let mut a = talked("look-computer");
+        a.offer_computer = true;
+        look("", &mut a, &mut out);
+        a.offer_computer = false;
+        a.prefs.computer = true;
+        let step = pc::Step { action: "click".into(), target: "the Send button of the message to the whole neighborhood".into(), app: "Thunderbird".into(), ..Default::default() };
+        for s in [
+            pc::Session { task: "Write to the neighbors".into(), waiting: Some(step), ..Default::default() },
+            pc::Session { task: "Write to the neighbors".into(), paused: true, ..Default::default() },
+            pc::Session { task: "Write to the neighbors, then put the date in the calendar and tell me when it is".into(), to_start: true, ..Default::default() },
+        ] {
+            a.computer = Some(s);
+            look("", &mut a, &mut out);
+        }
+        a.computer = None;
+        a.sheet = Sheet::Settings;
+        a.tool_page = Some("computer");
+        look("", &mut a, &mut out);
+        out.retain(|f| !known.contains(f));
+        looks::none(out);
+    }
+
     #[test]
     fn recording_looks_right() {
         let mut before = Vec::new();

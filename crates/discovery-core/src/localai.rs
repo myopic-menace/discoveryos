@@ -1897,10 +1897,11 @@ fn wanted_tools(home: &Path, chat: &Chat) -> Vec<&'static str> {
     out
 }
 
-/// The text a user turn carries, with dropped text files added in.
 /// Goes with a question that asks for something in the person's own apps.
 const JOB_ON: &str = "\n\n(From the app, not the person: they want this done on their own screen. Call use_computer now with the whole job, in their words. Don't work any of it out yourself first, and don't say it is done unless use_computer says it finished.)";
 const JOB_OFF: &str = "\n\n(From the app, not the person: using the computer is switched off, so you can't open, click or type anything on their screen. Say that first, in one sentence: it is turned on in Settings \u{203a} Tools \u{203a} Use the computer. Then give what help you can here. Never write as if you did it.)";
+/// In a chat where the tool is off: one that runs with nobody watching.
+const JOB_NOT_HERE: &str = "\n\n(From the app, not the person: you can't open, click or type anything on their screen in this chat. If that is what they want, say so first, in one sentence. Then give what help you can here. Never write as if you did it.)";
 const JOB_NUDGE: &str = "(From the app, not the person.) Nothing has happened on their screen: use_computer wasn't called. Call use_computer now with the whole job, in the person's words. Write nothing else.";
 
 /// Tools that do a job for the person's apps, or set it up for their OK.
@@ -1908,7 +1909,13 @@ fn does_the_job(tool: &str) -> bool {
     matches!(tool, "use_computer" | "run_command" | "propose_plan")
 }
 
-fn user_text(m: &Msg, home: &Path, chat_id: &str, room: usize, cache: &ExtractionCache, stop: &AtomicBool) -> String {
+/// Is using the computer off for this chat, whatever Settings says?
+fn no_screen(c: &Chat) -> bool {
+    c.tools_off.iter().any(|t| t == "computer")
+}
+
+/// The text a user turn carries, with dropped text files added in.
+fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, cache: &ExtractionCache, stop: &AtomicBool) -> String {
     let mut t = m.text.clone();
     if m.at > 0 && about_time(&m.text) {
         t.push_str(&format!("\n\n(Asked at {}.)", util::fmt_time(m.at, "%H:%M on %A %-d %B %Y", true)));
@@ -1916,7 +1923,7 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, room: usize, cache: &Extractio
     // A job for the person's own apps. Without a word about it, models did the
     // sum themselves and wrote as if they had used the calculator (5.152).
     if m.user && crate::localai_apps::wants(home, &m.text) {
-        t.push_str(if load_prefs(home).computer { JOB_ON } else { JOB_OFF });
+        t.push_str(if no_screen { JOB_NOT_HERE } else if load_prefs(home).computer { JOB_ON } else { JOB_OFF });
     }
     // As much of the files as the model can keep in mind with room left for
     // the instructions and the answer (about four letters to a token).
@@ -2109,7 +2116,9 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     }
     // Nor may it be left thinking a job was done that wasn't.
     if job && !tried.get() && result.is_ok() && !stop.load(Ordering::Relaxed) {
-        if prefs.computer {
+        if no_screen(&req.chat) {
+            emit(Event::Text("\n\n*Nothing was done in your apps: this chat can't use the computer.*".into()));
+        } else if prefs.computer {
             emit(Event::Text("\n\n*Nothing was done in your apps: this model answered without using the computer. Ask again, or pick another model.*".into()));
         } else if !told_off.get() {
             emit(Event::Text("\n\n*Nothing was done in your apps: using the computer is off. Turn it on in Settings \u{203a} Tools \u{203a} Use the computer.*".into()));
@@ -2188,7 +2197,7 @@ fn make_room_cached(req: &Request, system: &str, tools: usize, cache: &Extractio
     let mut from = c.summary_upto.min(c.msgs.len());
     let mut summary = if from > 0 { c.summary.clone() } else { String::new() };
     let budget = room_for(&req.model) * 6 / 10;
-    let text = |m: &Msg| user_text(m, &req.home, &c.id, room_for(&req.model), cache, stop);
+    let text = |m: &Msg| user_text(m, &req.home, &c.id, no_screen(c), room_for(&req.model), cache, stop);
     let size = |from: usize, summary: &str| tokens_of(system) + tools + tokens_of(summary) + c.msgs[from..].iter().map(|m| tokens_of(&text(m)) + PICTURE_TOKENS * m.attachments.iter().filter(|a| a.image).count()).sum::<usize>();
     if size(from, &summary) <= budget || c.msgs.len() < 4 {
         return (summary, from);
@@ -2408,7 +2417,7 @@ fn ollama_history(req: &Request, ctx: &Ctx, from: usize, upto: usize, stop: &Ato
     let newest_made = req.chat.msgs.iter().rposition(|x| !x.user && x.files.iter().any(|f| can_change(Path::new(f))));
     for (i, x) in req.chat.msgs.iter().enumerate().take(upto).skip(from) {
         if x.user {
-            let mut text = user_text(x, &req.home, &req.chat.id, room_for(&req.model), ctx.cache, stop);
+            let mut text = user_text(x, &req.home, &req.chat.id, no_screen(&req.chat), room_for(&req.model), ctx.cache, stop);
             if !m.vision {
                 for a in x.attachments.iter().filter(|a| a.image) {
                     text.push_str(&format!("\n\n(A picture, {}, was attached here; this model can't see pictures.)", a.name));
@@ -2902,7 +2911,7 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 image["source"]["data"] = Value::String(data);
                 content.push(image);
             }
-            content.push(json!({ "type": "text", "text": user_text(x, &req.home, &req.chat.id, room_for(&req.model), ctx.cache, stop).if_blank("(see attachment)") }));
+            content.push(json!({ "type": "text", "text": user_text(x, &req.home, &req.chat.id, no_screen(&req.chat), room_for(&req.model), ctx.cache, stop).if_blank("(see attachment)") }));
             let mut user = json!({ "role": "user" });
             user["content"] = Value::Array(content);
             msgs.push(user);
@@ -3042,7 +3051,7 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     let newest_made = req.chat.msgs.iter().rposition(|x| !x.user && x.files.iter().any(|f| can_change(Path::new(f))));
     for (i, x) in req.chat.msgs.iter().enumerate().skip(from) {
         if x.user {
-            let words = user_text(x, &req.home, &req.chat.id, room_for(&req.model), ctx.cache, stop).if_blank("(see attachment)");
+            let words = user_text(x, &req.home, &req.chat.id, no_screen(&req.chat), room_for(&req.model), ctx.cache, stop).if_blank("(see attachment)");
             let pics = images_of(x, &ctx.cache.images, stop, i + 1 < req.chat.msgs.len())?;
             if pics.is_empty() {
                 msgs.push(json!({ "role": "user", "content": words }));
@@ -3576,10 +3585,16 @@ mod tests {
         assert!(!s.contains(&util::fmt_time(util::now_unix(), "%H:%M", true)), "a clock in the instructions makes the model read everything again each minute");
         // The time goes with a question it matters to, as it was when asked.
         let (cache, stop) = (ExtractionCache::default(), AtomicBool::new(false));
-        let say = |m: &Msg| user_text(m, &h, "c", 16_384, &cache, &stop);
+        let say = |m: &Msg| user_text(m, &h, "c", false, 16_384, &cache, &stop);
         let t = Msg { at: 1_766_500_000, ..Msg::ask("How long until 5 pm?") };
         assert!(say(&t).contains("(Asked at ") && say(&t) == say(&t));
         assert_eq!(say(&Msg::ask("What is the capital of Peru?")), "What is the capital of Peru?");
+        // A job for the screen: told whether it can be done, and never to pretend.
+        let job = Msg::ask("Click the Save button on my screen");
+        assert!(say(&job).contains("switched off") && !say(&job).contains("Call use_computer"));
+        save_prefs(&h, &Prefs { computer: true, ..load_prefs(&h) }).unwrap();
+        assert!(say(&job).contains("Call use_computer now"));
+        assert!(user_text(&job, &h, "c", true, 16_384, &cache, &stop).contains("in this chat"));
         assert_eq!(say(&Msg { at: 0, ..t }), "How long until 5 pm?");
         // Chats kept by earlier builds still open, and new ones stay small.
         let old: Msg = serde_json::from_str(r#"{"user":true,"text":"hello"}"#).unwrap();
@@ -3812,13 +3827,13 @@ mod tests {
         c.msgs.push(Msg { user: true, attachments: vec![Attachment { name: "private.txt".into(), path: p.display().to_string(), image: false }], ..Default::default() });
         let cache = ExtractionCache::default();
         let stop = AtomicBool::new(false);
-        assert!(user_text(&c.msgs[0], &h, &c.id, 16_384, &cache, &stop).contains("a private document"));
+        assert!(user_text(&c.msgs[0], &h, &c.id, false, 16_384, &cache, &stop).contains("a private document"));
         save_chat(&h, &c).unwrap();
         assert!(load_chat(&h, &c.id).is_none());
         drop(cache);
         fs::remove_file(&p).unwrap();
         let fresh = ExtractionCache::default();
-        assert!(!user_text(&c.msgs[0], &h, &c.id, 16_384, &fresh, &stop).contains("a private document"));
+        assert!(!user_text(&c.msgs[0], &h, &c.id, false, 16_384, &fresh, &stop).contains("a private document"));
         let _ = fs::remove_dir_all(&h);
     }
 
@@ -3847,7 +3862,7 @@ mod tests {
         let (_, from) = make_room_cached(&req, "", 0, &cache, &stop, &mut |_| panic!("unexpected summary"));
         assert_eq!(from, 0);
         for msg in &req.chat.msgs {
-            assert!(user_text(msg, &h, &req.chat.id, 180_000, &cache, &stop).contains("PDF fixture"));
+            assert!(user_text(msg, &h, &req.chat.id, false, 180_000, &cache, &stop).contains("PDF fixture"));
         }
         assert_eq!(&*cache.managed(&h, &dir, &path, &stop).unwrap(), "PDF fixture");
         assert_eq!(cache.state.borrow().extractions, 1);
