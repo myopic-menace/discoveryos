@@ -156,8 +156,7 @@ inside() {
     pacman-key --populate >/dev/null 2>&1 || true
     pacman -Sy --noconfirm --needed archlinux-keyring
     pacman -Syuu --noconfirm
-    # rsync: the tests of bringing files back run it, as the system does.
-    pacman -S --noconfirm --needed archiso rust gcc pkgconf libxkbcommon rsync
+    pacman -S --noconfirm --needed archiso rust gcc pkgconf libxkbcommon
 
     step 2 "Compiling the installer and the system tools"
     rm -rf "$work/src" "$work/profile" "$work/archiso"
