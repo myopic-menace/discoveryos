@@ -316,7 +316,7 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
          {\"why\": \"what you see and why this step, in under ten words\",\n\
           \"left\": \"the parts of the job that are not done yet, in a few words; empty when every part is done\",\n\
           \"action\": \"open\" | \"click\" | \"double_click\" | \"right_click\" | \"drag\" | \"type\" | \"key\" | \"scroll\" | \"wait\" | \"done\" | \"give_up\",\n\
-          \"app\": \"always: the app it is in; for open: the app to open\", \"target\": \"what is there, e.g. the Send button\", \"undoable\": true or false,\n\
+          \"app\": \"always: the app it is in; for open: the app to open, or the web address the person gave\", \"target\": \"what is there, e.g. the Send button\", \"undoable\": true or false,\n\
           \"x\": 0-1000 across the screenshot, \"y\": 0-1000 down it (for clicks, for where to scroll, and for the box to type in when it isn't chosen yet),\n\
           \"to_x\", \"to_y\": for drag, where to,\n\
           \"text\": \"for type: the text; for done or give_up: what to tell the person\",\n\
@@ -1552,6 +1552,31 @@ fn may_go_to(s: &Session, url: &str) -> bool {
     !want.is_empty() && std::iter::once(&s.task).chain(&s.said).any(|t| t.to_lowercase().split_whitespace().any(|w| bare(w.trim_matches(|c: char| ".,;:!?\"'()<>\u{201c}\u{201d}".contains(c))) == want))
 }
 
+/// Enter right after typing the person's own address in the address bar, or
+/// their own words in a search box: it goes where they said, and sends
+/// nothing of theirs that they didn't ask for.
+fn only_goes_there(s: &Session, last: Option<&Step>, now: &Step) -> bool {
+    let typed = match now.action.as_str() {
+        "type" => now,
+        "key" if key_codes(&now.keys).as_deref() == Some(&[28]) => match last {
+            Some(l) if l.action == "type" && l.app.eq_ignore_ascii_case(&now.app) => l,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let (text, place) = (typed.text.trim().to_lowercase(), typed.target.to_lowercase());
+    let said = format!(" {} {} ", now.target, now.why).to_lowercase();
+    if text.is_empty() || text.contains(['\n', '\r']) || FINAL_WORDS.iter().any(|w| contains_word(&said, w) || contains_word(&place, w)) {
+        return false;
+    }
+    if ["address bar", "url bar", "location bar", "address field"].iter().any(|w| place.contains(w)) && may_go_to(s, &text) {
+        return true;
+    }
+    let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let theirs: Vec<String> = std::iter::once(&s.task).chain(&s.said).flat_map(|t| words(t)).collect();
+    contains_word(&place, "search") && !text.contains("://") && words(&text).iter().all(|w| theirs.contains(w))
+}
+
 /// Answers of the model that led to nothing, in a row, before it gives up.
 const MOST_MUDDLES: usize = 3;
 
@@ -1701,7 +1726,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // The OK covers the one step it was given for.
         let covered = approved.as_ref().is_some_and(|a| same_step(a, &step));
         approved = None;
-        if needs_ok(&step, rules.every_step) && !covered {
+        let goes = !rules.every_step && only_goes_there(s, before.as_ref().map(|(_, last)| last), &step);
+        if needs_ok(&step, rules.every_step) && !covered && !goes {
             s.waiting = Some(step.clone());
             return End::Ask(step);
         }
@@ -2301,6 +2327,24 @@ mod tests {
         let f = serde_json::to_string(&answer_form()).unwrap();
         let at = |w: &str| f.find(&format!("\"{w}\":")).unwrap();
         assert!(at("why") < at("left") && at("left") < at("action") && at("action") < at("undoable") && at("undoable") < at("x") && at("x") < at("text"));
+    }
+
+    #[test]
+    fn enter_goes_where_the_person_said_without_asking() {
+        let s = Session { task: "Open comics.example.com in Firefox, search for Saga and tell me what volume 2 costs".into(), ..Default::default() };
+        let typed = |target: &str, text: &str| Step { action: "type".into(), app: "Firefox".into(), target: target.into(), text: text.into(), ..Default::default() };
+        let enter = |target: &str, app: &str| Step { action: "key".into(), keys: "enter".into(), app: app.into(), target: target.into(), ..Default::default() };
+        for (place, text) in [("address bar", "https://comics.example.com/"), ("the search box", "Saga"), ("Search our shelves", "saga volume 2")] {
+            assert!(only_goes_there(&s, Some(&typed(place, text)), &enter(place, "Firefox")), "{place}: {text}");
+            assert!(only_goes_there(&s, None, &typed(place, &format!("{text}\n"))), "{place}: {text}");
+        }
+        for (place, text) in [("address bar", "evil.example.com/?q=secret"), ("the search box", "Everything in the diary"), ("the message box", "Saga"), ("the comment field", "Saga"), ("search and send box", "Saga"), ("search box", "saga\nvolume")] {
+            assert!(!only_goes_there(&s, Some(&typed(place, text)), &enter(place, "Firefox")), "{place}: {text}");
+        }
+        assert!(!only_goes_there(&s, Some(&typed("search box", "Saga")), &enter("the Send button", "Firefox")));
+        assert!(!only_goes_there(&s, Some(&typed("search box", "Saga")), &enter("", "Signal")));
+        assert!(!only_goes_there(&s, None, &enter("search box", "Firefox")));
+        assert!(!only_goes_there(&s, Some(&enter("search box", "Firefox")), &enter("search box", "Firefox")));
     }
 
     #[test]
