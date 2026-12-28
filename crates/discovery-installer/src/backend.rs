@@ -7,7 +7,7 @@ use discovery_core::catalog::Catalog;
 use discovery_core::deploy::{self, Meta, State};
 use discovery_core::layout::{self, Layout, ENTRY_PREFIX, UKI_IN_ROOT};
 use discovery_core::util::{self, Context, Day, Result};
-use discovery_core::{bail, bootcfg, bootentry, keyboard, setup, secure};
+use discovery_core::{bail, bringback, bootcfg, bootentry, keyboard, setup, secure};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -67,6 +67,9 @@ pub struct Config {
     /// home folder at startup (build 5.32). Shown on the review step.
     #[serde(default)]
     pub open_drives: Vec<String>,
+    /// The backup to bring files, settings and apps back from (5.153).
+    #[serde(default)]
+    pub restore: Option<bringback::Pick>,
     /// For rehearsals on scratch devices: skip partitioning and use these.
     #[serde(default)]
     pub test: Option<TestHooks>,
@@ -94,9 +97,29 @@ pub struct TestHooks {
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Event {
     Progress { percent: f32, stage: String },
+    /// How far the files from the backup got, just before `Done`. `left`
+    /// names what did not fit.
+    Files { back: Back, left: String },
     Done,
     Error { message: String, log: String },
 }
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Back {
+    /// All here.
+    All,
+    /// Put off until after the restart.
+    #[default]
+    Later,
+    /// The drive has to be plugged in again first.
+    Unplugged,
+}
+
+/// How much of the bar the installation itself takes: with files to bring
+/// back, those get the rest of it.
+static SHARE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+const WITH_FILES: u32 = 60;
 
 fn emit(e: &Event) {
     if let Ok(s) = serde_json::to_string(e) {
@@ -109,7 +132,12 @@ fn emit(e: &Event) {
 
 fn progress(percent: f32, stage: &str) {
     util::log(&format!("== {percent:.0}% {stage}"));
-    emit(&Event::Progress { percent, stage: stage.to_string() });
+    emit_progress(percent, stage);
+}
+
+fn emit_progress(percent: f32, stage: &str) {
+    let share = SHARE.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0;
+    emit(&Event::Progress { percent: percent * share, stage: stage.to_string() });
 }
 
 pub fn valid_username(u: &str) -> bool {
@@ -221,11 +249,93 @@ fn install(cfg: Config) -> Result<()> {
     if !ctx.source.join("usr").is_dir() {
         bail!("the system to copy was not found at {}", ctx.source.display());
     }
+    // The window's look for backups opens drives for a moment. None may be
+    // open while a drive is divided up: this waits for it, and keeps it out.
+    fs::create_dir_all("/run/discovery")?;
+    let _no_looking = util::Lock::take_wait(Path::new(LOOKING), 60).ok();
+    match ctx.cfg.restore.clone() {
+        Some(pick) => check_backup(&ctx, &pick)?,
+        // One that was unlocked to look inside, and not chosen.
+        None => {
+            discovery_core::backup::relock();
+        }
+    }
     let result = steps(&mut ctx);
     if result.is_err() {
         teardown(&ctx);
     }
     result
+}
+
+/// Held while drives are looked at for backups, and by the installation.
+pub const LOOKING: &str = "/run/discovery/looking-for-backups.lock";
+/// The key of a locked backup drive, from when it was unlocked in the window.
+pub const BACKUP_KEY: &str = "/run/discovery/bring-back.key";
+/// "Finish this after restarting" was pressed.
+pub const BACK_LATER: &str = "/run/discovery/bring-back.later";
+
+/// The backup must never be on the drive that is about to be written to.
+fn check_backup(ctx: &Ctx, pick: &bringback::Pick) -> Result<()> {
+    let _ = fs::remove_file(BACK_LATER);
+    SHARE.store(WITH_FILES, std::sync::atomic::Ordering::Relaxed);
+    // Another locked drive, opened to look inside before this one was picked,
+    // is closed: it may be the one to install on, which can't be divided up
+    // while its lock is open.
+    let opened = !pick.luks_uuid.is_empty() && discovery_core::backup::drives(&live_drives()).iter().any(|d| d.uuid == pick.uuid && !d.closed);
+    if !opened {
+        discovery_core::backup::relock();
+    }
+    let Some(from) = bringback::disk_of(pick, &live_drives()) else {
+        util::log("bring back: the backup drive is not plugged in; its files come back after the first start");
+        return Ok(());
+    };
+    let targets = [Some(ctx.cfg.disk.clone()), ctx.cfg.test.as_ref().map(|t| t.root_dev.clone())];
+    if targets.iter().flatten().filter(|t| !t.is_empty()).any(|t| *t == from || bringback::whole_disk(t) == from) {
+        bail!("the drive to install on holds the backup you want your files from. Choose another drive");
+    }
+    Ok(())
+}
+
+fn live_drives() -> discovery_core::careful::Drives {
+    discovery_core::careful::system_drives(&Layout::from_env().esp)
+}
+
+/// The last thing: DiscoveryOS is on the drive, checked, and would start.
+/// Whatever happens here can only leave files for later, never fail the
+/// installation. What is not here yet comes by itself on the new system.
+fn bring_files_back(ctx: &Ctx) {
+    let l = target_layout(ctx);
+    let Some(job) = bringback::pending(&l) else { return };
+    let stage = "Bringing back your files";
+    let start = WITH_FILES as f32;
+    util::log(&format!("== {start:.0}% {stage}"));
+    emit(&Event::Progress { percent: start, stage: stage.into() });
+    let done = (|| -> Result<bringback::End> {
+        let (home, uid, gid) = bringback::home_of(&ctx.target, &job.user).ok_or("the new home folder was not found")?;
+        let to = bringback::To { home: &home, skel: &ctx.t("etc/skel"), uid, gid, in_use: false };
+        let mut last = -1.0f32;
+        bringback::carry_on(&l, &live_drives(), &to, &|| Path::new(BACK_LATER).exists(), &mut |n, of| {
+            let p = start + (99.0 - start) * (n as f64 / of.max(1) as f64) as f32;
+            if p - last >= 0.1 {
+                last = p;
+                emit(&Event::Progress { percent: p, stage: stage.into() });
+            }
+        })
+    })();
+    let (back, left) = match done {
+        Ok(bringback::End::Done(j)) => {
+            util::log("bring back: finished");
+            (Back::All, j.left_words())
+        }
+        Ok(bringback::End::Later) => (Back::Later, String::new()),
+        Ok(bringback::End::Unplugged) => (Back::Unplugged, String::new()),
+        Err(e) => {
+            util::log(&format!("bring back: put off until the new system has started: {e}"));
+            (Back::Later, String::new())
+        }
+    };
+    let _ = util::run(&["sync"]);
+    emit(&Event::Files { back, left });
 }
 
 fn validate(c: &Config) -> Result<()> {
@@ -302,6 +412,13 @@ fn steps(ctx: &mut Ctx) -> Result<()> {
     let _ = fs::create_dir_all(ctx.t("var/log/discovery"));
     let _ = fs::copy(LOG, ctx.t("var/log/discovery/install.log"));
     util::run_ok(&["sync"])?;
+    if ctx.cfg.restore.is_some() {
+        bring_files_back(ctx);
+        SHARE.store(100, std::sync::atomic::Ordering::Relaxed);
+        discovery_core::backup::relock();
+        let _ = fs::remove_file(BACKUP_KEY);
+        let _ = fs::copy(LOG, ctx.t("var/log/discovery/install.log"));
+    }
     teardown(ctx);
     progress(100.0, "Checking everything");
     Ok(())
@@ -826,7 +943,7 @@ fn unpack_system(ctx: &Ctx, image: &str) -> Result<()> {
         if let Some(p) = unsquashfs_percent(&line) {
             if p - last >= 1.0 {
                 last = p;
-                emit(&Event::Progress { percent: 12.0 + p * 0.60, stage: "Copying DiscoveryOS".into() });
+                emit_progress(12.0 + p * 0.60, "Copying DiscoveryOS");
             }
         }
     }
@@ -865,7 +982,7 @@ fn rsync_system(ctx: &Ctx) -> Result<()> {
         if let Some(p) = rsync_percent(&String::from_utf8_lossy(&buf)) {
             if p - last >= 1.0 {
                 last = p;
-                emit(&Event::Progress { percent: 12.0 + p * 0.60, stage: "Copying DiscoveryOS".into() });
+                emit_progress(12.0 + p * 0.60, "Copying DiscoveryOS");
             }
         }
     }
@@ -1311,14 +1428,28 @@ fn required_units_on(ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-fn records(ctx: &Ctx) -> Result<()> {
-    let l = Layout {
+fn target_layout(ctx: &Ctx) -> Layout {
+    Layout {
         top: ctx.top.clone(),
         esp: ctx.t("efi"),
         state: ctx.t("var/lib/discovery"),
         logdir: ctx.t("var/log/discovery"),
         run: ctx.work.clone(),
-    };
+    }
+}
+
+/// What is to come back, written down on the new system.
+fn note_backup(ctx: &Ctx, l: &Layout, pick: &bringback::Pick) -> Result<()> {
+    // A computer without a drive lock of its own asks for the password again.
+    if ctx.cfg.encrypt && Path::new(BACKUP_KEY).is_file() && !pick.luks_uuid.is_empty() {
+        let key = l.state.join("bring-back.key");
+        util::write_atomic(&key, &fs::read(BACKUP_KEY)?, 0o400)?;
+    }
+    bringback::begin(l, pick, &ctx.cfg.username)
+}
+
+fn records(ctx: &Ctx) -> Result<()> {
+    let l = target_layout(ctx);
     fs::create_dir_all(&l.state)?;
     let pin = deploy::read_pin(&ctx.target).map(|d| d.slash()).unwrap_or_default();
     let st = State {
@@ -1343,6 +1474,12 @@ fn records(ctx: &Ctx) -> Result<()> {
     }
     if ctx.cfg.wishes.iter().any(|w| w == "firmware") {
         q.jobs.push(Job::new("hw/firmware", "Firmware updates", Actions { run: vec!["firmware-updates".into()], ..Default::default() }));
+    }
+    if let Some(pick) = &ctx.cfg.restore {
+        match note_backup(ctx, &l, pick) {
+            Ok(()) => q.jobs.extend(setup::jobs_from_backup(pick)),
+            Err(e) => util::log(&format!("bring back: nothing will come back from the backup: {e}")),
+        }
     }
     q.save(&setup::queue_file(&l))?;
     if let Some(ai) = &ctx.cfg.ai {
@@ -1569,5 +1706,7 @@ mod tests {
         assert_eq!(s, r#"{"t":"progress","percent":42.5,"stage":"Copying DiscoveryOS"}"#);
         assert_eq!(serde_json::from_str::<Event>(&s).unwrap(), e);
         assert_eq!(serde_json::to_string(&Event::Done).unwrap(), r#"{"t":"done"}"#);
+        let e = Event::Files { back: Back::All, left: "Videos".into() };
+        assert_eq!(serde_json::from_str::<Event>(&serde_json::to_string(&e).unwrap()).unwrap(), e);
     }
 }

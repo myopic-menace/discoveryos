@@ -59,6 +59,25 @@ pub fn sign(file: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Sign a file the computer starts from. The signing tool writes over the
+/// file it is given, and a power cut in that second left a startup image (or
+/// the boot loader itself) cut short; on a new computer it is the only one.
+/// So a copy is signed and put in its place whole. Without room for a copy
+/// it is signed as it is.
+fn sign_beside(file: &Path) -> Result<()> {
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let copy = file.with_file_name(format!(".{name}.new"));
+    let room = file.parent().and_then(|d| util::free_bytes(d).ok()).unwrap_or(0);
+    if room < fs::metadata(file).map(|m| m.len()).unwrap_or(0) + (4 << 20) || util::copy_flush_rename(file, &copy).is_err() {
+        return sign(file);
+    }
+    let done = sign(&copy).and_then(|_| if util::same_bytes(file, &copy) { fs::remove_file(&copy).map_err(Into::into) } else { util::move_into_place(&copy, file) });
+    if done.is_err() {
+        let _ = fs::remove_file(&copy);
+    }
+    done
+}
+
 /// Make signed copies of the boot loader and firmware updater inside one
 /// system version. Missing files are skipped; failures are only logged,
 /// because the copy already on the boot partition keeps working.
@@ -94,7 +113,7 @@ pub fn sign_everything(l: &Layout) -> Result<usize> {
         bail!("no startup image was found on the boot partition, so nothing was signed");
     }
     for f in &files {
-        sign(f).ctx("a startup file could not be signed")?;
+        sign_beside(f).ctx("a startup file could not be signed")?;
     }
     for id in deploy::list_ids(l) {
         sign_loader_copies(&l.version_root(&id));
@@ -223,6 +242,19 @@ mod tests {
         // Said to be signed, but there is no file to put on the drive: not signed.
         let gone = sign(&d.join("gone.efi")).unwrap_err().to_string();
         assert!(gone.contains("could not be written to the drive"), "{gone}");
+        // A file in use is never written over: a copy is signed (the stand-in
+        // looks at the file in use while it signs) and takes its place whole.
+        let tool = d.join("sbctl");
+        fs::write(&tool, "#!/bin/sh\n[ \"$(cat \"${0%/*}/b.efi\")\" = image ] || exit 3\nprintf ' signed' >> \"$2\"\n").unwrap();
+        fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::env::set_var("DISCOVERY_SBCTL", &tool);
+        fs::write(d.join("b.efi"), "image").unwrap();
+        sign_beside(&d.join("b.efi")).unwrap();
+        assert_eq!(fs::read_to_string(d.join("b.efi")).unwrap(), "image signed");
+        // A signature that fails leaves the file as it was, and no copy.
+        assert!(sign_beside(&d.join("b.efi")).is_err());
+        assert_eq!(fs::read_to_string(d.join("b.efi")).unwrap(), "image signed");
+        assert!(!d.join(".b.efi.new").exists());
         std::env::remove_var("DISCOVERY_SBCTL");
         let _ = fs::remove_dir_all(&d);
     }

@@ -8,16 +8,15 @@ mod backend;
 mod disk;
 mod probe;
 mod repair;
+mod restore;
 mod icons;
 mod sky;
 mod star_path;
 mod style;
 mod textimg;
 mod ui;
-mod welcome;
 mod svgpath;
 mod gc_art;
-mod even_row;
 mod foreign;
 mod fx;
 mod sel_rich;
@@ -37,11 +36,7 @@ pub const APP_ID: &str = "org.discoveryos.Installer";
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    // Started as "ground-control" (a link in /usr/bin): open Ground Control.
     let called = std::env::args().next().unwrap_or_default();
-    if called.rsplit('/').next() == Some("ground-control") {
-        args.insert(0, "--welcome".into());
-    }
     // Started as "local-ai" (a link in /usr/bin): the Local AI chat app (5.83).
     if called.rsplit('/').next() == Some("local-ai") {
         args.insert(0, "--local-ai".into());
@@ -49,12 +44,13 @@ fn main() -> ExitCode {
     // Moonglass's palette, as the person's desktop has it (5.115).
     // Whether to move asks gsettings (a separate program): a window asks
     // now, while it opens, not in its first frame.
-    if !matches!(args.first().map(String::as_str), Some("--backend" | "--repair" | "--probe-disk" | "--label" | "--keyboard-labels" | "--help" | "-h")) {
+    if !matches!(args.first().map(String::as_str), Some("--backend" | "--repair" | "--restore" | "--probe-disk" | "--label" | "--keyboard-labels" | "--help" | "-h")) {
         std::thread::spawn(fx::calm);
     }
     match args.first().map(|s| s.as_str()) {
         Some("--backend") => ExitCode::from(backend::main()),
         Some("--repair") => ExitCode::from(repair::main(&args[1..])),
+        Some("--restore") => ExitCode::from(restore::main(&args[1..])),
         Some("--probe-disk") => {
             // discovery-installer --probe-disk /dev/sda : what is on a drive, as JSON (needs root)
             match args.get(1).map(|p| disk::probe(p)) {
@@ -118,19 +114,13 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        // Ground Control was a window of this program's until 5.154. Older
+        // autostart entries and menu items still ask for it here.
         Some("--welcome") => {
-            // The welcome window belongs to an installed system, not the USB session.
-            if ui::in_live_session() {
-                return ExitCode::SUCCESS;
-            }
-            let page = args.windows(2).find(|w| w[0] == "--page").map(|w| w[1].clone());
-            match welcome::run(args.iter().any(|a| a == "--first"), page) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("The welcome window could not open: {e}");
-                    ExitCode::FAILURE
-                }
-            }
+            use std::os::unix::process::CommandExt;
+            let e = std::process::Command::new("ground-control").args(&args[1..]).exec();
+            eprintln!("Ground Control could not open: {e}");
+            ExitCode::FAILURE
         }
         // The first opening of a new App Store app: may it use the internet,
         // camera, microphone, files? (5.47, run by 'discovery app-open').

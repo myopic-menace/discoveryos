@@ -90,11 +90,13 @@ pub fn prune(l: &Layout) {
     for id in expired(&points, &versions, util::now_unix()) {
         drop_point(l, &id);
     }
-    // Copies without a note (an interrupted run) are of no use.
+    // Copies without a note (an interrupted run) are of no use. One made in
+    // the last hour may be about to get its note: the package manager's hook
+    // takes a copy whenever a change starts, also during a clean-up.
     if let Ok(rd) = fs::read_dir(l.undo_dir()) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if deploy::valid_id(&name) && !record(l, &name).is_file() {
+            if deploy::valid_id(&name) && !record(l, &name).is_file() && util::now_unix() - deploy::id_unix(&name) > 3600 {
                 drop_point(l, &name);
             }
         }

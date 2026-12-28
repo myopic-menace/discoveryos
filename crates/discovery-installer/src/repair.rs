@@ -116,14 +116,16 @@ fn layout_here() -> Layout {
     Layout { top: b.join("top"), esp: b.join("esp"), state: b.join("top/@var/lib/discovery"), logdir: b.join("top/@var/log/discovery"), run: b.join("run") }
 }
 
-/// The version that is meant to start: the one picked by "go back", else the newest that is not waiting.
+/// The version that is meant to start: the one picked by "go back", else the
+/// newest that is not waiting and not a preparation (or a removal) that was
+/// cut short: half a system, which must not be given a startup entry.
 fn current_id(l: &Layout, st: &State) -> Option<String> {
     if let Some(c) = &st.chosen {
         if l.version_root(c).is_dir() {
             return Some(c.clone());
         }
     }
-    let mut ids: Vec<String> = deploy::list_ids(l).into_iter().filter(|id| st.staged.as_deref() != Some(id) && !st.failed.contains(id) && !st.rejected.contains(id)).collect();
+    let mut ids: Vec<String> = deploy::list_ids(l).into_iter().filter(|id| st.staged.as_deref() != Some(id) && !st.failed.contains(id) && !st.rejected.contains(id) && st.unfinished.as_deref() != Some(id)).collect();
     ids.sort();
     ids.pop()
 }
@@ -437,7 +439,7 @@ fn close() {
     }
 }
 
-fn reply<T: Serialize>(r: Result<T>) -> u8 {
+pub fn reply<T: Serialize>(r: Result<T>) -> u8 {
     match r {
         Ok(v) => {
             println!("{}", serde_json::json!({ "ok": v }));
@@ -476,20 +478,40 @@ fn exe() -> String {
 
 /// Run one repair action through the root helper and read its answer.
 pub fn call<T: for<'a> Deserialize<'a>>(args: &[&str], input: Option<&str>) -> std::result::Result<T, String> {
+    ask("--repair", args, input)
+}
+
+/// Ask a root helper of this program (`--repair`, `--restore`) something.
+pub fn ask<T: for<'a> Deserialize<'a>>(helper: &str, args: &[&str], input: Option<&str>) -> std::result::Result<T, String> {
     let exe = exe();
-    let mut argv: Vec<&str> = if util::is_root() { vec![&exe, "--repair"] } else { vec!["sudo", "-n", &exe, "--repair"] };
+    let mut argv: Vec<&str> = if util::is_root() { vec![&exe, helper] } else { vec!["sudo", "-n", &exe, helper] };
     argv.extend_from_slice(args);
     let o = util::run_env(&argv, &[], input.map(|s| s.as_bytes())).map_err(|e| e.to_string())?;
-    let v: Value = serde_json::from_str(o.out.trim()).map_err(|_| "The repair helper could not be started.".to_string())?;
+    let v: Value = serde_json::from_str(o.out.trim()).map_err(|_| "The helper program could not be started.".to_string())?;
     if let Some(e) = v.get("error").and_then(|e| e.as_str()) {
         return Err(e.to_string());
     }
-    serde_json::from_value(v.get("ok").cloned().unwrap_or(Value::Null)).map_err(|_| "The repair helper gave an answer that could not be read.".to_string())
+    serde_json::from_value(v.get("ok").cloned().unwrap_or(Value::Null)).map_err(|_| "The helper program gave an answer that could not be read.".to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_a_system_is_never_the_one_to_start() {
+        let d = std::env::temp_dir().join(format!("discovery-repair-half-{}", std::process::id()));
+        let l = Layout { top: d.join("top"), esp: d.join("esp"), state: d.join("state"), logdir: d.join("log"), run: d.join("run") };
+        let (good, half) = ("20261201.100000", "20261208.100000");
+        for id in [good, half] {
+            fs::create_dir_all(l.version_root(id)).unwrap();
+        }
+        // The power went while an update was being prepared.
+        let st = State { unfinished: Some(half.into()), ..Default::default() };
+        assert_eq!(current_id(&l, &st).as_deref(), Some(good));
+        assert_eq!(current_id(&l, &State::default()).as_deref(), Some(half));
+        let _ = fs::remove_dir_all(d);
+    }
 
     #[test]
     fn finds_installations() {

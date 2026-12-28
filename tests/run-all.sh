@@ -22,10 +22,10 @@ fi
 echo "  ok"
 echo "== every window takes its colours from style.rs (the Moonglass look, docs/DESIGN.md)"
 # Screens may not type colours of their own; drawings (icons, art, the sky) may.
-if grep -nE 'from_rgba?8?\(|Color \{ r:|Color::(BLACK|WHITE)\b' crates/discovery-installer/src/{welcome,ui,ask,apk,foreign,localai_app,repair}.rs crates/discovery-installer/src/{ui,welcome}/*.rs; then
+if grep -nE 'from_rgba?8?\(|Color \{ r:|Color::(BLACK|WHITE)\b' crates/discovery-installer/src/{ui,ask,apk,foreign,localai_app,repair}.rs crates/discovery-installer/src/ui/*.rs; then
     echo "  the lines above use a colour of their own: add it to style.rs and use it from there"; exit 1
 fi
-if grep -nE '\.scrollable\(|[^_]scrollable\(' crates/discovery-installer/src/{welcome,ui,ask,apk,foreign,localai_app}.rs crates/discovery-installer/src/{ui,welcome}/*.rs | grep -v 'style::scroll' | grep -v 'Direction::Horizontal' | grep -vE '^\S+:\s*//' | grep -vE 'use iced|widget::\{' ; then
+if grep -nE '\.scrollable\(|[^_]scrollable\(' crates/discovery-installer/src/{ui,ask,apk,foreign,localai_app}.rs crates/discovery-installer/src/ui/*.rs | grep -v 'style::scroll' | grep -v 'Direction::Horizontal' | grep -vE '^\S+:\s*//' | grep -vE 'use iced|widget::\{' ; then
     echo "  the lines above make a scroll area without style::scroll"; exit 1
 fi
 echo "  ok"
@@ -101,10 +101,17 @@ echo "== memory settings for compressed memory"
 bash tests/memory.sh | tail -1
 echo "== apps set up in the background (stand-in programs)"
 bash tests/setup-queue.sh target/debug/discovery | tail -1
+echo "== the offline app drive (a small store of its own, real Flatpak)"
+bash tests/app-drive.sh target/debug/discovery | tail -1
 echo "== updates, going back, clean-up (scratch Btrfs)"
 bash tests/versions.sh target/debug/discovery | tail -1
+echo "== a power cut or a kill at every step of the same (scratch Btrfs, a few minutes)"
+# Every third step here; without --every it stops at each one.
+python3 tests/power-cut.py target/debug/discovery --every 3 | tail -1
 echo "== installer disk work (scratch devices)"
 bash tests/install.sh target/debug/discovery-installer | tail -1
+echo "== bringing files back from a backup (scratch drives, a spoiled backup)"
+bash tests/bring-back.sh target/debug/discovery target/debug/discovery-installer | tail -1
 echo "== dividing up drives (image files, a real Windows filesystem)"
 bash tests/disk.sh target/debug/discovery-installer | tail -1
 echo "== upgrade file (rehearsed as a normal user)"

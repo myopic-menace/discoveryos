@@ -309,9 +309,8 @@ fn tail(path: &Path, lines: usize) -> Option<String> {
     Some(all[from..].join("\n"))
 }
 
-/// Collect what matters for this sentence. `last` is the command just run and its exit status.
-pub fn gather(home: &Path, sentence: &str, last: Option<(String, String)>) -> Vec<Section> {
-    let mut out = Vec::new();
+/// What this computer runs, and its screens when the sentence is about them.
+fn versions(sentence: &str, screens: bool) -> Section {
     let r = crate::release::Release::load();
     let dmi = |f: &str| util::read_opt(&Path::new("/sys/class/dmi/id").join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
     let mut v = format!("DiscoveryOS {}\nKernel {}\nComputer: {} {}\n", r.title(), out_of(&["uname", "-r"]), dmi("sys_vendor"), dmi("product_name"));
@@ -320,7 +319,7 @@ pub fn gather(home: &Path, sentence: &str, last: Option<(String, String)>) -> Ve
         v.push_str(&pkgs);
         v.push('\n');
     }
-    if names_display(sentence) {
+    if screens && names_display(sentence) {
         v.push_str(&format!("Unlock screen: {}\n", crate::gpu::describe(Path::new("/sys"))));
         let screens = out_of(&["cosmic-randr", "list"]);
         if !screens.is_empty() {
@@ -329,7 +328,12 @@ pub fn gather(home: &Path, sentence: &str, last: Option<(String, String)>) -> Ve
             v.push('\n');
         }
     }
-    out.push(Section { title: "Versions".into(), body: v });
+    Section { title: "Versions".into(), body: v }
+}
+
+/// Collect what matters for this sentence. `last` is the command just run and its exit status.
+pub fn gather(home: &Path, sentence: &str, last: Option<(String, String)>) -> Vec<Section> {
+    let mut out = vec![versions(sentence, true)];
 
     if let Some((cmd, status)) = last {
         out.push(Section { title: "The command just run".into(), body: format!("{cmd}\nexit status: {status}") });
@@ -409,7 +413,7 @@ pub fn next_number(home: &Path) -> u32 {
     list(home).iter().map(|r| r.number).max().unwrap_or(0) + 1
 }
 
-const SYSTEM: &str = "You turn a bug report from the owner of a DiscoveryOS laptop into a short report a developer can act on. DiscoveryOS is the owner's own Arch Linux based system with the COSMIC desktop: versioned updates (`discovery update`, `discovery back`), read-only system files, Flatpak apps, dev boxes (Distrobox), Ground Control (its settings and health app, crates/discovery-installer/src/welcome.rs), the `discovery` command (crates/discovery/src/main.rs, logic in crates/discovery-core/src/), the installer, and files under iso/airootfs/.\n\n\
+const SYSTEM: &str = "You turn a bug report from the owner of a DiscoveryOS laptop into a short report a developer can act on. DiscoveryOS is the owner's own Arch Linux based system with the COSMIC desktop: versioned updates (`discovery update`, `discovery back`), read-only system files, Flatpak apps, dev boxes (Distrobox), Ground Control (its settings and health app, crates/ground-control), the `discovery` command (crates/discovery/src/main.rs, logic in crates/discovery-core/src/), the installer, and files under iso/airootfs/.\n\n\
 You get the owner's sentence and logs that were cleaned on the laptop ([user], [computer], [wifi-name], [ip], [mac], [serial] are placeholders, not errors).\n\n\
 Write Markdown with exactly these sections, each short:\n\
 ## What happened\nOne or two sentences in plain English.\n\
@@ -438,9 +442,21 @@ pub fn make(home: &Path, sentence: &str, last: Option<(String, String)>, use_ai:
     if sentence.is_empty() {
         crate::bail!("say what went wrong in a sentence");
     }
+    write_up(home, sentence, gather(home, sentence, last), use_ai, screenshot)
+}
+
+/// A report about an app that crashed (crash.rs). Only what is known about
+/// the crash goes in and none of the logs, which can name the files that were open.
+pub fn make_crash(home: &Path, sentence: &str, crash: &crate::crash::Facts, use_ai: bool) -> Result<Made> {
+    let sentence = Some(sentence.trim()).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| crash.sentence());
+    let sections = vec![versions(&sentence, false), Section { title: "The crash".into(), body: crash.text() }];
+    write_up(home, &sentence, sections, use_ai, None)
+}
+
+fn write_up(home: &Path, sentence: &str, sections: Vec<Section>, use_ai: bool, screenshot: Option<PathBuf>) -> Result<Made> {
     let private = Private::find(home);
     let sentence_clean = clean_sentence(sentence, &private);
-    let sections: Vec<Section> = gather(home, sentence, last)
+    let sections: Vec<Section> = sections
         .into_iter()
         .map(|s| Section { title: s.title, body: clean(&s.body, &private) })
         .collect();
@@ -616,6 +632,21 @@ mod tests {
         assert_eq!(topics("the update failed again"), vec!["Updates and upgrades"]);
         assert_eq!(topics("something odd"), vec!["General"]);
         assert!(topics("Pebble buttons stopped working").contains(&"Mouse, keyboard and touchpad"));
+    }
+
+    #[test]
+    fn a_crash_report_has_no_logs_in_it() {
+        let home = std::env::temp_dir().join(format!("discovery-bug-crash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        // Discovery's own log is in every other report.
+        fs::create_dir_all(home.join(".local/state/discovery")).unwrap();
+        fs::write(home.join(".local/state/discovery/x.log"), "opened letter.pdf").unwrap();
+        let c = crate::crash::Facts { id: "org.gimp.GIMP".into(), name: "GIMP".into(), signal: 11, frames: vec!["draw (gimp-3.0)".into()], ..Default::default() };
+        let m = make_crash(&home, "  ", &c, false).unwrap();
+        assert!(m.text.starts_with("# Bug report 01: GIMP closed unexpectedly\n") && m.text.contains("### The crash") && m.text.contains("0  draw (gimp-3.0)"), "{}", m.text);
+        assert!(!m.text.contains("letter") && !m.text.contains("Warnings and errors"));
+        assert_eq!(m.text.matches("\n### ").count(), 2);
+        fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

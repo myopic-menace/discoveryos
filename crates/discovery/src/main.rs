@@ -1,5 +1,7 @@
 //! `discovery`: look after an installed DiscoveryOS.
 
+mod app_drive;
+
 use discovery_core::catalog::{Catalog, Queue};
 use discovery_core::deploy::{self, DateChoice, Staged, State, UpdateOpts};
 use discovery_core::layout::{self, Layout, KEEP_OTHERS};
@@ -79,6 +81,7 @@ fn run(args: &[String]) -> Result<u8> {
         "cleanup" => as_root(args, || cleanup(&l, rest)),
         "space" => as_root(args, || space_cmd(&l, rest)),
         "backup" => backup_cmd(&l, args, rest),
+        "app-drive" => app_drive::command(&l, args, rest),
         "undo" if rest.first().map(|s| s.as_str()) == Some("settings") => settings_undo(&l, args, &rest[1..]),
         "undo" => as_root(args, || undo_cmd(&l, rest)),
         "pin" => as_root(args, || pin_cmd(&l, rest)),
@@ -439,6 +442,11 @@ fn run(args: &[String]) -> Result<u8> {
             Ok(0)
         }),
         "notify" => notify(&l),
+        // When a crash was kept (discovery-crash.path), and the notices with a
+        // button, which wait on their own so nothing else waits for them.
+        "crash-look" => crash_look(),
+        "crash-notice" => crash_notice(),
+        "printer-notice" => printer_notice(),
         // At sign-in and when Steam's log closes (discovery-steam-tools.service).
         "steam-tools" => steam_tools(false),
         "careful" => careful_cmd(&l, rest),
@@ -595,7 +603,7 @@ fn animations_cmd(args: &[String], rest: &[String]) -> Result<u8> {
 /// The commands people type (the ones `discovery help` shows). Tab completion
 /// offers exactly these, and a mistyped word is matched against them.
 const COMMANDS: &[&str] = &[
-    "status", "update", "back", "undo", "history", "restore", "apps", "backup", "space", "doctor", "fix", "upgrade", "recovery", "failed-update", "read-only", "apparmor", "boxes",
+    "status", "update", "back", "undo", "history", "restore", "apps", "app-drive", "backup", "space", "doctor", "fix", "upgrade", "recovery", "failed-update", "read-only", "apparmor", "boxes",
     "hotspot-updates", "weekly-updates", "pin", "unpin", "cleanup", "added", "reset", "firmware", "secureboot", "pin-unlock", "fingerprint", "sign-in-once", "scheduler", "power-saver",
     "adaptive-refresh", "unlock-screen", "icons", "zen-menu", "ask", "bug", "ai", "dictate", "android", "mouse", "windows", "power", "deck-steam", "drives", "permissions", "about", "changelog",
     "version", "help", "animations", "sky", "orbit", "moon", "library", "report", "mic", "keyring",
@@ -1553,7 +1561,7 @@ fn backup_status(l: &Layout) {
             if !c.luks_uuid.is_empty() && backup::has_key(l, &c.luks_uuid) {
                 println!("  discovery backup forget-password  Ask for the drive's password each time instead");
             }
-            println!("\nTo get a file back, open the drive in Files: {}/{}/", backup::FOLDER, backup::host());
+            println!("\nTo get a file back, open the drive in Files: {}/{}/", backup::FOLDER, c.folder_name());
         }
     }
 }
@@ -1677,10 +1685,119 @@ fn offer_remember(l: &Layout, c: &backup::Config, known: Option<&str>) {
     }
 }
 
+/// What is still to come back from the backup this computer was set up from
+/// (bringback.rs). Run hourly and when a drive is plugged in; does nothing
+/// unless the drive is there.
+fn bring_back_auto(l: &Layout, plugged: bool) -> Result<u8> {
+    use discovery_core::bringback::{self, End};
+    if !util::is_root() {
+        bail!("this is run by the system and needs administrator rights");
+    }
+    let _ = util::log_to(&l.logdir.join("discovery.log"));
+    let Some(job) = bringback::pending(l) else { return Ok(0) };
+    if deploy::booted_id().is_err() || bringback::busy(l) || backup::busy(l) {
+        return Ok(0);
+    }
+    if plugged {
+        // The desktop opens the drive itself first, as with a backup.
+        let signed_in = std::fs::read_dir("/run/user").is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().parse::<u32>().is_ok_and(|u| (1000..60000).contains(&u))));
+        std::thread::sleep(Duration::from_secs(if signed_in { 20 } else { 3 }));
+    }
+    if !bringback::plugged_in(&job.pick) || bringback::needs_password(l, &job.pick) {
+        return Ok(0);
+    }
+    match bring_back(l, &job, &mut |_, _| ()) {
+        Ok(End::Done(j)) => {
+            let (title, body) = back_words(&j);
+            tell_everyone("discovery-bring-back-note", false, "drive-removable-media", title, &body);
+        }
+        Ok(_) => {}
+        // Tried again by itself; the person is told by 'discovery notify'.
+        Err(e) => util::log(&format!("bring back: stopped: {e}")),
+    }
+    Ok(0)
+}
+
+fn bring_back(l: &Layout, job: &discovery_core::bringback::Job, say: &mut dyn FnMut(u64, u64)) -> Result<discovery_core::bringback::End> {
+    use discovery_core::bringback;
+    let Some((home, uid, gid)) = bringback::home_of(Path::new("/"), &job.user) else {
+        // That account was removed since: nobody waits for the files.
+        util::log(&format!("bring back: there is no account {} any more", job.user));
+        bringback::finish(l, job.clone())?;
+        return Ok(bringback::End::Later);
+    };
+    let to = bringback::To { home: &home, skel: Path::new("/etc/skel"), uid, gid, in_use: true };
+    bringback::carry_on(l, &discovery_core::careful::system_drives(&l.esp), &to, &|| false, say)
+}
+
+fn back_words(j: &discovery_core::bringback::Job) -> (&'static str, String) {
+    let left = j.left_words();
+    let keep = "To keep backing up, open Ground Control \u{203a} Back up your files.";
+    if j.lost {
+        ("The backup is gone from the drive", format!("The rest of your files could not be brought back: the backup is no longer on {}.", j.drive_name()))
+    } else if left.is_empty() {
+        ("Your files are back", format!("Everything has been copied from {}. {keep}", j.drive_name()))
+    } else if j.left.iter().any(|x| x.no_room) {
+        ("Your files are back", format!("There was no room for {left}. The copy on {} stays there. {keep}", j.drive_name()))
+    } else {
+        ("Your files are back", format!("Some files in {left} could not be read. What is on {} stays there. {keep}", j.drive_name()))
+    }
+}
+
+/// `discovery backup bring-back`: carry on now, with the drive's password if
+/// it takes one.
+fn bring_back_now(l: &Layout) -> Result<u8> {
+    use discovery_core::bringback::{self, End};
+    let Some(job) = bringback::pending(l) else {
+        println!("No files are waiting to come back from a backup.");
+        return Ok(0);
+    };
+    let name = job.drive_name();
+    if !bringback::plugged_in(&job.pick) {
+        bail!("some of your files are still on {name}. Plug it in, and they come back by themselves");
+    }
+    if bringback::needs_password(l, &job.pick) {
+        for left in (0..3).rev() {
+            match bringback::take_password(l, &job.pick, &read_password(&format!("{name} is locked. Its password: "))) {
+                Ok(()) => break,
+                Err(e) if left > 0 && e.to_string().contains("did not open") => println!("That password did not open it. Try again."),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    println!("Bringing the rest of your files back from {name}. You can keep using the computer.");
+    let mut last = 101;
+    let end = bring_back(l, &job, &mut |n, of| {
+        let p = (n.saturating_mul(100) / of.max(1)) as u32;
+        if p / 10 != last / 10 {
+            last = p;
+            println!("{p} %");
+        }
+    })?;
+    match end {
+        End::Done(j) => {
+            let (title, body) = back_words(&j);
+            flair::shine(&format!("\n{title}."));
+            println!("{body}");
+            Ok(0)
+        }
+        End::Unplugged => bail!("{name} was unplugged. Plug it in again and the rest comes back by itself"),
+        End::Later => Ok(0),
+    }
+}
+
 fn backup_now(l: &Layout, interactive: bool) -> Result<u8> {
     let Some(mut c) = backup::load(l) else {
         bail!("no backup drive is chosen yet. Choose one in Ground Control \u{203a} Back up your files, or with: discovery backup choose");
     };
+    // First what is still to come back from that drive, then the backup.
+    if interactive && discovery_core::bringback::waits_on(l, &c.uuid) {
+        let code = bring_back_now(l)?;
+        if code != 0 || discovery_core::bringback::waits_on(l, &c.uuid) {
+            return Ok(code);
+        }
+        println!();
+    }
     let system = discovery_core::careful::system_drives(&l.esp);
     let mut password: Option<String> = None;
     if interactive && backup::needs_password(l, &c) {
@@ -1835,6 +1952,10 @@ fn backup_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             if !backup::plugged_in(&c) {
                 return Ok(0);
             }
+            // The files of this computer come back from that drive first.
+            if discovery_core::bringback::waits_on(l, &c.uuid) {
+                return Ok(0);
+            }
             // Back up now is already copying (it may take hours the first
             // time): leave it to finish. Before 5.52 this look tried too, was
             // turned away and said "The backup did not work".
@@ -1861,6 +1982,10 @@ fn backup_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             }
             backup_now(l, false)
         }
+        Some("bring-back") => match rest.get(1).map(|s| s.as_str()) {
+            Some("--auto") => bring_back_auto(l, rest.iter().any(|a| a == "--plugged")),
+            _ => as_root(args, || bring_back_now(l)),
+        },
         Some("choose") | Some("to") => as_root(args, || backup_choose(l, rest.get(1).map(|s| s.as_str()))),
         Some("now") => {
             // Ctrl-C stops the copy. This one waits for the one with
@@ -3008,6 +3133,13 @@ fn guard(l: &Layout, rest: &[String]) -> Result<u8> {
         }
         return Ok(0);
     }
+    if deploy::being_prepared(l) {
+        eprintln!();
+        eprintln!("An update is being prepared right now. Packages installed meanwhile would be missing after the next restart.");
+        eprintln!("Restart when the update is ready, then try again.");
+        eprintln!();
+        return Ok(1);
+    }
     if State::load(l).staged.is_some() {
         eprintln!();
         eprintln!("A new system version is waiting for a restart. Packages installed now would be missing after it.");
@@ -3491,6 +3623,21 @@ fn notify(l: &Layout) -> Result<u8> {
         // The jobs at set times keep their timer, also when their settings came from a backup.
         let _ = discovery_core::localai_schedule::set_timer(&home);
     }
+    // The rest of the files is on a drive that isn't plugged in: said once a
+    // day for two weeks, then only the health check says it (5.153).
+    if let Some(j) = discovery_core::bringback::pending(l).filter(|j| std::env::var("USER").is_ok_and(|u| u == j.user)) {
+        let days = (util::now_unix() - j.started).max(0) / 86_400;
+        let how = if !discovery_core::bringback::plugged_in(&j.pick) {
+            Some(format!("Plug in {} and the rest comes back by itself.", j.drive_name()))
+        } else if !j.pick.luks_uuid.is_empty() && !backup::present(&j.pick.uuid) && !discovery_core::bringback::busy(l) {
+            Some(format!("{} is locked. Ground Control \u{203a} Fix a problem opens it with its password.", capital(&j.drive_name())))
+        } else {
+            None
+        };
+        if let (Some(how), true) = (how, days < 14) {
+            note_once(&format!("bring-back-{}-{days}", j.started), "Some of your files are still on the backup drive", &how);
+        }
+    }
     // Android apps stay out of the app list unless picked (5.28).
     if util::have("waydroid") {
         if let Ok(home) = home_dir() {
@@ -3613,7 +3760,8 @@ fn notify(l: &Layout) -> Result<u8> {
         );
         // Open Ground Control once for it, so the next step is right there.
         if !marker_exists(&format!("rollback-open-{}", r.failed)) {
-            let opened = std::process::Command::new("discovery-installer").arg("--welcome").spawn().is_ok();
+            // On its own: what this service starts itself ends with it.
+            let opened = discovery_core::notice::start(None, &["/usr/bin/ground-control"]);
             if opened {
                 set_marker(&format!("rollback-open-{}", r.failed));
             }
@@ -3660,6 +3808,10 @@ fn notify(l: &Layout) -> Result<u8> {
     if l.state.join("wish-pin").exists() {
         note_once("wish-pin", "Finish setting up PIN unlock", "Once Secure Boot is on, switch on PIN unlock in Ground Control \u{203a} Settings.");
     }
+    // "Add this printer?" (5.149): looks once and waits for the answer on its own.
+    if !on_live_stick() {
+        discovery_core::notice::start(Some("discovery-printer-notice"), &["/usr/bin/discovery", "printer-notice"]);
+    }
     // Follow the app set-up until it settles (at most about two hours).
     let mut last = String::new();
     let deadline = std::time::Instant::now() + Duration::from_secs(2 * 3600);
@@ -3693,6 +3845,119 @@ fn notify(l: &Layout) -> Result<u8> {
         }
         // While offline nothing changes quickly, so look less often.
         std::thread::sleep(Duration::from_secs(if s.state == "waiting" { 60 } else { 10 }));
+    }
+    Ok(0)
+}
+
+/// The live USB stick: nothing there is anyone's own.
+fn on_live_stick() -> bool {
+    Path::new("/run/archiso").exists()
+}
+
+/// Something crashed (discovery-crash.service): if it was an app this person
+/// was using, offer a report. Silent about everything else.
+fn crash_look() -> Result<u8> {
+    use discovery_core::crash;
+    let uid = unsafe { libc::getuid() };
+    let started = util::now_unix();
+    if util::is_root() || on_live_stick() || !crash::kept_for(Path::new(space::COREDUMPS), uid, started - 120) {
+        return Ok(0);
+    }
+    let home = home_dir()?;
+    let mut said = crash::Said::load(&home);
+    let ask = || {
+        let o = util::run(&[
+            "journalctl", "-q", "--no-pager", "-a", "-o", "json", &format!("--output-fields={}", crash::FIELDS), "-n", "20", &format!("--since=@{}", started - 120),
+            &format!("MESSAGE_ID={}", crash::MESSAGE_ID), &format!("COREDUMP_UID={uid}"),
+        ]);
+        crash::parse_journal(&o.map(|o| o.out).unwrap_or_default(), uid)
+    };
+    // The journal's line comes after the file, once systemd has read a large one through.
+    let mut new = Vec::new();
+    for wait in [2, 3, 5, 10, 20, 40] {
+        std::thread::sleep(Duration::from_secs(wait));
+        new = ask();
+        new.retain(|c| c.at > said.seen);
+        if !new.is_empty() {
+            break;
+        }
+    }
+    if new.is_empty() {
+        return Ok(0);
+    }
+    // A moment for the rest of an app to go, and for others that went with it.
+    std::thread::sleep(Duration::from_secs(3));
+    new = ask();
+    new.retain(|c| c.at > said.seen);
+    said.seen = new.iter().map(|c| c.at).max().unwrap_or(said.seen);
+    said.save(&home)?;
+    // Signing out or shutting down: whatever stopped now was going to.
+    let ending = |argv: &[&str]| util::run(argv).is_ok_and(|o| o.out.trim() == "stopping");
+    if ending(&["systemctl", "--user", "is-system-running"]) || ending(&["systemctl", "is-system-running"]) {
+        return Ok(0);
+    }
+    let apps = crash::apps(&crash::app_dirs(&home));
+    let mut lost: Vec<(crash::Found, crash::Crash)> = Vec::new();
+    for c in new {
+        if let Some(f) = crash::which(&c, &apps).filter(|f| !lost.iter().any(|(l, _)| l.app.id == f.app.id)) {
+            lost.push((f, c));
+        }
+    }
+    if lost.len() > crash::AT_ONCE {
+        return Ok(0);
+    }
+    for (f, c) in lost {
+        if said.may(&f.app.id, util::now_unix()) && !f.still_there(&c) {
+            crash::Facts::of(&f, &c).save(&home)?;
+            // Refused while an earlier notice still waits: one at a time.
+            if !discovery_core::notice::start(Some("discovery-crash-notice"), &["/usr/bin/discovery", "crash-notice"]) {
+                crash::Facts::forget(&home);
+            }
+            break;
+        }
+    }
+    Ok(0)
+}
+
+/// "GIMP closed unexpectedly", for two hours; pressing it opens Report a bug, filled in.
+fn crash_notice() -> Result<u8> {
+    use discovery_core::{crash, notice};
+    let home = home_dir()?;
+    let Some(facts) = crash::Facts::load(&home) else { return Ok(0) };
+    crash::Facts::forget(&home);
+    let count = |how: fn(&mut crash::Said, &str)| {
+        let mut said = crash::Said::load(&home);
+        how(&mut said, &facts.id);
+        let _ = said.save(&home);
+    };
+    let body = "If it keeps happening, a report helps to get it fixed. Press here to make one.";
+    let answer = notice::ask(&facts.icon, &facts.sentence(), body, "Report a bug", Duration::from_secs(2 * 3600), || count(|s, id| s.told(id, util::now_unix())));
+    if answer == notice::Answer::Pressed {
+        count(crash::Said::answered);
+        facts.save(&home)?;
+        notice::start(None, &["/usr/bin/ground-control", "--page", "crash"]);
+    }
+    Ok(0)
+}
+
+/// "Add this printer?" (printers.rs): once ever for each printer, and only
+/// where no print window shows it by itself.
+fn printer_notice() -> Result<u8> {
+    use discovery_core::{notice, printers};
+    if util::is_root() || on_live_stick() {
+        return Ok(0);
+    }
+    let home = home_dir()?;
+    let Some((offer, model)) = printers::look(&home) else { return Ok(0) };
+    let body = format!("{} is on your network. Press here to add it, or close this to leave it.", notice::no_markup(&offer.title));
+    let answer = notice::ask("printer", "Add this printer?", &body, "Add it", Duration::from_secs(12 * 3600), || printers::offered(&home, &offer));
+    if answer == notice::Answer::Pressed {
+        let (title, body) = if printers::add(&offer, &model) {
+            ("The printer is ready", format!("Pick {} the next time you print.", notice::no_markup(&offer.title)))
+        } else {
+            ("The printer could not be added", "Print Settings can add it: press Add there.".to_string())
+        };
+        let _ = util::run(&["notify-send", "-a", "DiscoveryOS", "-i", "printer", "--", title, &body]);
     }
     Ok(0)
 }
@@ -3768,7 +4033,7 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     if let Some((id, why)) = deploy::switch_set_aside(l) {
         out.push(Check::note(
             format!("The update from {} could not be switched on, so it was set aside", deploy::id_when(&id)),
-            format!("Nothing was lost, and the next weekly update prepares a fresh one. What stopped it at {} shutdowns in a row: {}", deploy::SWITCH_TRIES, sentence(&why)),
+            format!("Nothing was lost, and the next weekly update prepares a fresh one. What stopped it: {}", sentence(&why)),
         ));
     }
     if let Some(r) = deploy::rollback_of(&st, &deploy::entries(l), &booted).filter(|r| !r.answered) {
@@ -3969,6 +4234,17 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
         stale && homesnap::short_of_room(l),
         stale && unit_is("is-failed", "discovery-home-snapshot.service", "failed"),
     ));
+    // Files that come back from an earlier computer's backup (5.153).
+    if let Some(j) = discovery_core::bringback::pending(l) {
+        let here = discovery_core::bringback::plugged_in(&j.pick);
+        let c = Check::note(
+            "Some of your files are still coming back from the backup",
+            if discovery_core::bringback::busy(l) { "They are being copied now.".to_string() } else if here { "Leave the drive plugged in. The rest comes back by itself within the hour.".to_string() } else { format!("Plug in {} and the rest comes back by itself.", j.drive_name()) },
+        );
+        out.push(if here && !discovery_core::bringback::busy(l) { c.with_fix("bring-back") } else { c });
+    } else if let Some(j) = discovery_core::bringback::record(l).filter(|j| !j.left.is_empty() && util::now_unix() - j.finished < 30 * 86_400) {
+        out.push(Check::note(format!("{} stayed on the backup drive", capital(&j.left_words())), format!("{} Your backup folder on {} still has it.", if j.left.iter().any(|x| x.no_room) { "There was no room here." } else { "Some of it could not be read." }, j.drive_name())));
+    }
     // A copy on another drive (build 5.28). No line at all when none is chosen.
     if let Some(c) = backup::load(l) {
         let now = util::now_unix();
@@ -4221,6 +4497,7 @@ fn fix_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                 println!("Power Saver on battery is {}.", if undo { "off" } else { "on" });
                 0
             }
+            ("bring-back", _) => bring_back_now(l)?,
             ("drive-open", _) => fix_drive_open()?,
             ("android-store", _) => fix_android_store()?,
             ("sleep", undo) => fix_sleep(undo)?,
@@ -4995,6 +5272,11 @@ fn recovery_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
     }
 }
 
+fn capital(t: &str) -> String {
+    let mut c = t.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
 /// `yes` and `no` are what the buttons say in Ground Control.
 fn yes_no(question: &str, yes: &str, no: &str) -> Result<bool> {
     use std::io::Write;
@@ -5570,6 +5852,18 @@ fn upgrade_online(l: &discovery_core::online::Latest, pass: &[String]) -> Result
     r
 }
 
+/// The upgrade.sh of an unpacked upgrade: in a real folder of `work`. A file
+/// can also hold a link in the folder's place. What it leads to would be
+/// checked and then run where any program in the account can still change it.
+fn script_in(work: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(work)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path().join("upgrade.sh"))
+        .find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
+}
+
 /// Install an upgrade file. `remove_after`: delete it once it is installed
 /// (a file from Downloads; a file from GitHub sits in a folder that goes anyway).
 fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool, trust: Trust) -> Result<u8> {
@@ -5585,11 +5879,7 @@ fn upgrade_from_file(file: &Path, pass: &[String], remove_after: bool, trust: Tr
     let _awake = util::KeepAwake::new("DiscoveryOS", "Installing an upgrade");
     let (result, stop) = sitting_out_a_stop(|| -> Result<u8> {
         util::run_ok(&["tar", "--no-same-owner", "--no-same-permissions", "-xf", util::path_str(file), "-C", util::path_str(&work)]).map_err(|_| "the file could not be unpacked. It may be incomplete: download it again")?;
-        let script = std::fs::read_dir(&work)?
-            .flatten()
-            .map(|e| e.path().join("upgrade.sh"))
-            .find(|p| p.is_file())
-            .ok_or("this file is not a DiscoveryOS upgrade (it has no upgrade.sh)")?;
+        let script = script_in(&work).ok_or("this file is not a DiscoveryOS upgrade (it has no upgrade.sh)")?;
         let dir = script.parent().unwrap().to_path_buf();
         // No shell: the folder's name comes from inside the file.
         let sums_ok = dir.join("SHA256SUMS").is_file()
@@ -6749,7 +7039,7 @@ fn launcher_ask() -> Result<u8> {
             send(json!("Finished"));
         } else if let Some(id) = req.get("Activate").and_then(|i| i.as_u64()) {
             if !claude::available(&home) {
-                let _ = std::process::Command::new("discovery-installer").args(["--welcome", "--page", "ai"]).spawn();
+                let _ = std::process::Command::new("ground-control").args(["--page", "ai"]).spawn();
                 send(json!("Close"));
                 continue;
             }
@@ -6781,7 +7071,7 @@ fn launcher_ask() -> Result<u8> {
                     answered = (!failed).then(|| (typed.clone(), lines, cmds));
                 }
                 1 => {
-                    let _ = std::process::Command::new("discovery-installer").args(["--welcome", "--page", "ai"]).spawn();
+                    let _ = std::process::Command::new("ground-control").args(["--page", "ai"]).spawn();
                     send(json!("Close"));
                 }
                 n if n >= 10 => {
@@ -7360,6 +7650,24 @@ mod exit_code_tests {
         assert!(!restart_helps(&[e("3", None, true), e("2", Some(1), false)], "2"), "an update that waits is not a way back");
         assert!(person_session("UID=1000\nCLASS=user\nSEAT=seat0\n"));
         assert!(!person_session("UID=967\nCLASS=greeter\n") && !person_session("CLASS=manager\n"));
+    }
+
+    #[test]
+    fn an_upgrade_runs_only_from_where_it_was_unpacked() {
+        let t = std::env::temp_dir().join(format!("discovery-script-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let (work, theirs) = (t.join("work"), t.join("theirs"));
+        std::fs::create_dir_all(work.join("a/upgrade.sh")).unwrap();
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::write(theirs.join("upgrade.sh"), "").unwrap();
+        std::os::unix::fs::symlink(&theirs, work.join("b")).unwrap();
+        std::fs::create_dir_all(work.join("c")).unwrap();
+        std::os::unix::fs::symlink(theirs.join("upgrade.sh"), work.join("c/upgrade.sh")).unwrap();
+        assert_eq!(script_in(&work), None, "a link to someone else's folder or file");
+        std::fs::create_dir_all(work.join("d")).unwrap();
+        std::fs::write(work.join("d/upgrade.sh"), "").unwrap();
+        assert_eq!(script_in(&work), Some(work.join("d/upgrade.sh")));
+        let _ = std::fs::remove_dir_all(&t);
     }
 
     #[test]

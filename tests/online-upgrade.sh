@@ -7,6 +7,8 @@
 #     bash tests/online-upgrade.sh target/debug/discovery
 # shellcheck disable=SC2016,SC2034  # checks are strings evaluated later
 set -euo pipefail
+# As accounts have it on DiscoveryOS: a pretend administrator leaves alone what a group could write to.
+umask 022
 # shellcheck source=tests/whole-grep.sh
 . "$(dirname "$0")/whole-grep.sh"
 BIN="$(realpath "${1:?a test build of discovery}")"
@@ -276,6 +278,13 @@ if unshare -Ur true 2>/dev/null; then
     inner inner-old "$T/home/Downloads/$name"
     DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" admin "$T/home/Downloads/$name"
     check "a signed build that is not newer is not run, whatever the file is called" '[ "$r" = 1 ] && [ ! -s "$T/ran.log" ] && grep -q "passed over" "$T/out.log"'
+    # The signed build in a folder of the account's own, and a file holding only a link
+    # to it: another program could swap upgrade.sh there once it was checked.
+    cp "$T/inner-good" "$T/inner/discovery-upgrade-build$V/SHA256SUMS.minisig"
+    mkdir -p "$T/linked"; ln -sfn "$T/inner/discovery-upgrade-build$V" "$T/linked/discovery-upgrade-build$V"
+    tar -czf "$T/home/Downloads/$name" -C "$T/linked" "discovery-upgrade-build$V"
+    DISCOVERY_RELEASES_URL="http://127.0.0.1:9/none" admin "$T/home/Downloads/$name"
+    check "a file that leads out of the administrator's folder is never run" '[ "$r" = 1 ] && [ ! -s "$T/ran.log" ]'
     api 0; rm -f "$T/home/Downloads/"*
     admin
     check "an unsigned build on GitHub is refused" '[ "$r" = 1 ] && [ ! -s "$T/ran.log" ] && [ -z "$(find "$T/state" -name "upgrade.*")" ]'

@@ -20,7 +20,7 @@ OUT="$HERE/out"
 BUILD="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$HERE/data/release.json" | head -n1)"
 NAME="discovery-upgrade-build$BUILD"
 
-for b in discovery discovery-installer; do
+for b in discovery discovery-installer ground-control; do
     [ -x "$BIN/$b" ] || { echo "Compile first: cargo build --release ($BIN/$b is missing)"; exit 1; }
 done
 [ -f "$HERE/data/guide.html" ] || { echo "data/guide.html is missing (bash tools/make-guide-html.sh GUIDE.md)"; exit 1; }
@@ -52,6 +52,7 @@ done < "$HERE/tools/upgrade-etc.txt"
 
 install -Dm755 "$BIN/discovery" "$files/usr/bin/discovery"
 install -Dm755 "$BIN/discovery-installer" "$files/usr/bin/discovery-installer"
+install -Dm755 "$BIN/ground-control" "$files/usr/bin/ground-control"
 install -Dm644 "$HERE/data/catalog.json" "$files/usr/share/discovery/catalog.json"
 # The public half of the release key: 'discovery upgrade' checks builds from GitHub with it.
 if [ -f "$HERE/keys/discovery-os.pub" ]; then

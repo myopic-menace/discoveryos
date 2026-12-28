@@ -33,20 +33,6 @@ pub struct SelText {
     align_y: alignment::Vertical,
 }
 
-/// Selectable text, used like iced's `text`.
-pub fn text(content: impl ToString) -> SelText {
-    SelText {
-        content: content.to_string(),
-        size: None,
-        color: None,
-        font: None,
-        width: Length::Shrink,
-        height: Length::Shrink,
-        align_x: alignment::Horizontal::Left,
-        align_y: alignment::Vertical::Top,
-    }
-}
-
 impl SelText {
     pub fn size(mut self, s: impl Into<Pixels>) -> Self {
         self.size = Some(s.into());

@@ -7,7 +7,6 @@ etc/systemd/system/systemd-firstboot.service -> /dev/null
 etc/systemd/system/systemd-homed-firstboot.service -> /dev/null
 etc/systemd/user/timers.target.wants/discovery-notify.timer -> /usr/lib/systemd/user/discovery-notify.timer
 usr/lib/systemd/system/discovery-live.target.wants/discovery-live-session.service -> ../discovery-live-session.service
-usr/bin/ground-control -> discovery-installer
 usr/bin/local-ai -> discovery-installer
 usr/bin/ubuntu -> ../lib/discovery/bin/box
 usr/bin/debian -> ../lib/discovery/bin/box
@@ -16,6 +15,7 @@ usr/lib/systemd/user/timers.target.wants/discovery-boxes.timer -> ../discovery-b
 usr/lib/systemd/user/default.target.wants/discovery-android-launchers.path -> ../discovery-android-launchers.path
 usr/lib/systemd/user/default.target.wants/discovery-mice-watch.service -> ../discovery-mice-watch.service
 usr/lib/systemd/user/default.target.wants/discovery-app-permissions.path -> ../discovery-app-permissions.path
+usr/lib/systemd/user/default.target.wants/discovery-crash.path -> ../discovery-crash.path
 usr/lib/systemd/user/default.target.wants/discovery-dictation.path -> ../discovery-dictation.path
 usr/lib/systemd/user/default.target.wants/discovery-dictation.service -> ../discovery-dictation.service
 usr/lib/systemd/user/default.target.wants/discovery-steam-desktop.path -> ../discovery-steam-desktop.path

@@ -115,6 +115,9 @@ impl App {
         if self.drive.is_none() {
             return Some("Pick a drive to continue.");
         }
+        if self.drive.and_then(|i| self.drives.get(i)).is_some_and(|d| self.has_the_backup(d)) {
+            return Some("That drive holds the backup you are bringing back. Pick another.");
+        }
         if self.probing.is_some() {
             return Some("Still looking at what is on that drive. One moment.");
         }
@@ -256,21 +259,23 @@ impl App {
         let mut list = Column::new().spacing(20);
         for (i, d) in self.drives.iter().enumerate() {
             let selected = self.drive == Some(i);
+            let backup = self.backup_words(d);
+            let usable = d.usable && !self.has_the_backup(d);
             let mut line = Row::new().spacing(14).align_y(Alignment::Center).push(
-                column![text(&d.title).font(DISPLAY).size(18), text(&d.detail).size(14).color(if d.usable { TEXT2 } else { MUTED })].spacing(2).width(Length::Fill),
+                column![text(&d.title).font(DISPLAY).size(18), text(match backup { Some(b) => format!("{} {b}", d.detail), None => d.detail.clone() }).size(14).color(if usable { TEXT2 } else { MUTED })].spacing(2).width(Length::Fill),
             );
             if d.usable && self.drive.is_some() {
                 let (label, st) = self.drive_chip(selected);
                 line = line.push(container(text(label).font(BOLD).size(13)).padding([4, 11]).style(st));
             }
             let mut b = button(line).padding([14, 20]).width(Length::Fill).style(style::row_card(selected));
-            if d.usable {
+            if usable {
                 b = b.on_press(Msg::Drive(i));
             }
             list = list.push(b);
         }
         let mut col = column![h1("Choose a drive for DiscoveryOS"), lede("Pick the drive first. Your other drives are left exactly as they are."), list].spacing(14);
-        if self.drives.iter().all(|d| !d.usable) {
+        if self.drives.iter().all(|d| !d.usable || self.has_the_backup(d)) {
             return col.push(container(text("No drive that DiscoveryOS can use was found in this computer.").size(14.5)).padding(12).style(style::warn)).into();
         }
         let Some(drive) = self.drive.and_then(|i| self.drives.get(i)) else {
