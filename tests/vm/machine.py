@@ -41,7 +41,8 @@ ExecStart=/bin/sh -c 'while :; do for f in /run/systemd/ask-password/ask.*; do [
 """
 DROPIN = "[Unit]\nWants=%s\n"
 
-KEYS = {" ": "spc", "-": "minus", "\n": "ret", ".": "dot", "\x1b": "esc"}
+KEYS = {" ": "spc", "-": "minus", "\n": "ret", ".": "dot", "\x1b": "esc", "/": "slash", ",": "comma"}
+SHIFTED = {":": "semicolon", "?": "slash"}
 
 
 class Trouble(Exception):
@@ -213,8 +214,15 @@ class Machine:
         for c in text:
             if c.isupper():
                 self.key("shift", c.lower())
+            elif c in SHIFTED:
+                self.key("shift", SHIFTED[c])
             else:
                 self.key(KEYS.get(c, c))
+
+    def nudge(self, dx, dy):
+        """The person's own mouse moves a little."""
+        self.qmp("input-send-event", events=[{"type": "rel", "data": {"axis": a, "value": v}} for a, v in (("x", dx), ("y", dy))])
+        time.sleep(0.05)
 
     # ------------------------------------------------------------ talking to the system inside
 

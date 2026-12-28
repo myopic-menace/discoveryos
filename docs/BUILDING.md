@@ -85,7 +85,7 @@ Leave the last word out to run every situation. Without `/dev/kvm` it works too,
     iso/                    archiso profile: packages, units, defaults, unlock screen
     assets/fonts/           Space Grotesk and Inter (SIL Open Font License)
     tools/make-art.py       draws the wallpaper and unlock-screen pictures
-    vendor/iced_graphics/   iced 0.13 with one crash fix from 0.14
+    vendor/                 three crates of iced 0.13 with small fixes (vendor/README.md)
     tests/                  see below
 
 To see the installer without building an ISO (needs Rust):

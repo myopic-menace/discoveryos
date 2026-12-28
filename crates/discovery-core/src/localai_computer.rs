@@ -1559,17 +1559,28 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
     }
 }
 
+/// Is Local AI's own window open? The app says so: only it knows for sure.
+static WINDOW: AtomicBool = AtomicBool::new(false);
+
+/// The app's window opened, or has gone.
+pub fn window_is(open: bool) {
+    WINDOW.store(open, Ordering::Relaxed);
+}
+
 /// Wait for Local AI's own window to go: a first look with it still there
 /// shows the model a chat, not the person's apps.
-fn wait_until_clear(desk: &mut dyn Desk, with_window: &[u8], stop: &AtomicBool) {
+fn wait_until_clear(desk: &mut dyn Desk, stop: &AtomicBool) {
     let began = std::time::Instant::now();
+    while WINDOW.load(Ordering::Relaxed) && began.elapsed().as_secs() < 5 && !stopped(stop) {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    // COSMIC fades it out: two looks alike, and it isn't fading any more.
     let mut last: Option<Vec<u8>> = None;
-    while began.elapsed().as_secs() < 5 && !stopped(stop) {
-        std::thread::sleep(std::time::Duration::from_millis(150));
+    let began = std::time::Instant::now();
+    while began.elapsed().as_secs() < 3 && !stopped(stop) {
+        std::thread::sleep(std::time::Duration::from_millis(250));
         let now = desk.look().ok().and_then(|s| glance(&s.png));
-        let gone = now.as_ref().is_some_and(|n| !same_screen(with_window, n));
-        // Two looks alike: it isn't fading out any more either.
-        if gone && matches!((&last, &now), (Some(a), Some(b)) if same_screen(a, b)) {
+        if matches!((&last, &now), (Some(a), Some(b)) if same_screen(a, b)) {
             return;
         }
         last = now;
@@ -1828,15 +1839,11 @@ pub fn go(home: &Path, chat: &str, s: &mut Session, approved: Option<Step>, stop
     let _ = fs::remove_file(stop_file());
     let _ = steady_pointer(home);
     // What can go wrong before the first step is said while the window is up.
-    let mut window_up = None;
     let blocked = if !helper_up() {
         Some("The key and mouse helper (ydotoold) isn't running. Sign out and in again to start it.".to_string())
     } else {
         match can_see(stop, &mut || status("COSMIC is asking whether apps may take screenshots: press Allow")) {
-            Ok(png) => {
-                window_up = glance(&png);
-                None
-            }
+            Ok(_) => None,
             Err(Blind::Stopped) => {
                 let _ = fs::remove_file(stop_file());
                 forget(home, chat);
@@ -1852,9 +1859,7 @@ pub fn go(home: &Path, chat: &str, s: &mut Session, approved: Option<Step>, stop
     // The app steps out of the way on this.
     status(STARTING);
     let mut desk = Cosmic::new(home);
-    if let Some(old) = window_up.filter(|_| !cfg!(test)) {
-        wait_until_clear(&mut desk, &old, stop);
-    }
+    wait_until_clear(&mut desk, stop);
     desk.hands.settle(std::time::Duration::from_secs(3));
     let notice = Notice::show();
     desk.notice = Some(notice.clone());
@@ -1921,8 +1926,18 @@ mod tests {
             self.did.push((words(s), x, y));
             Ok(())
         }
-        fn points_per_pixel(&self) -> f64 {
-            0.5
+        fn point(&self, shot: &Shot, x: f64, y: f64) -> (i32, i32) {
+            ((x / 1000.0 * shot.w as f64 / 2.0).round() as i32, (y / 1000.0 * shot.h as f64 / 2.0).round() as i32)
+        }
+        fn open(&mut self, name: &str) -> Result<(), String> {
+            if name == "Banana" {
+                return Err("There is no app called Banana here.".into());
+            }
+            self.did.push((format!("open {name}"), 0, 0));
+            Ok(())
+        }
+        fn apps(&self) -> String {
+            "Calculator, Files".into()
         }
     }
     struct Script(Vec<&'static str>, Vec<String>);
@@ -1939,7 +1954,6 @@ mod tests {
         assert_eq!(key_codes("ctrl+shift+t"), Some(vec![29, 42, 20]));
         assert_eq!(key_codes("F5"), Some(vec![63]));
         assert!(key_codes("ctrl+banana").is_none());
-        assert_eq!(scale_in("output \"eDP-1\" enabled=#true {\n  scale 1.25\n}"), Some(1.25));
         // Reading answers: thinking, extra text and [x, y] points are fine.
         let s = read_step("<think>hm</think> Sure: {\"action\":\"Click\",\"point\":[500,250],\"target\":\"the File menu\",\"undoable\":true}").unwrap();
         assert_eq!((s.action.as_str(), s.x, s.y), ("click", Some(500.0), Some(250.0)));
@@ -1954,12 +1968,24 @@ mod tests {
         assert!(!needs_ok(&step("click", "the Sender's name", Some(true)), false), "Sender isn't Send");
         assert!(needs_ok(&Step { action: "key".into(), keys: "ctrl+enter".into(), undoable: Some(true), ..Default::default() }, false));
         let key = |k: &str| Step { action: "key".into(), keys: k.into(), undoable: Some(true), ..Default::default() };
-        for k in ["enter", "Shift + Return", "del", "alt+f4", "ctrl+w"] {
+        for k in ["enter", "Shift + Return", "del", "alt+f4", "ctrl+w", "ctrl+q", "ctrl+enter"] {
             assert!(needs_ok(&key(k), false), "{k}");
         }
-        for k in ["tab", "ctrl+s", "f4", "w", "ctrl+shift+tab", "escape"] {
+        for k in ["tab", "ctrl+s", "f4", "w", "shift+tab", "escape", "ctrl+a", "ctrl+c", "pagedown", "super"] {
             assert!(!needs_ok(&key(k), false), "{k}");
         }
+        // Whatever the model says (or forgets to say) about them.
+        for k in ["tab", "ctrl+c", "ctrl+z", "down"] {
+            assert!(!needs_ok(&Step { undoable: None, ..key(k) }, false), "{k}");
+        }
+        assert!(needs_ok(&Step { undoable: None, ..key("ctrl+s") }, false) && needs_ok(&Step { undoable: None, ..key("space") }, false));
+        // Enter in a calculator works the sum out; in a chat it sends.
+        assert!(!needs_ok(&Step { app: "Calculator".into(), undoable: None, ..key("enter") }, false));
+        assert!(needs_ok(&Step { app: "Signal".into(), ..key("enter") }, false));
+        for a in ["open", "scroll", "wait", "other_screen"] {
+            assert!(!needs_ok(&step(a, "", None), false), "{a}");
+        }
+        assert!(needs_ok(&step("open", "", None), true) && !needs_ok(&step("wait", "", None), true));
         let typed = |t: &str| Step { action: "type".into(), text: t.into(), undoable: Some(true), ..Default::default() };
         assert!(needs_ok(&typed("hello\n"), false) && !needs_ok(&typed("hello"), false), "a new line is Enter");
         assert!(refused(&key("alt+ctrl+del")).is_some() && refused(&key("super+esc")).is_some());
@@ -1970,6 +1996,8 @@ mod tests {
         assert_eq!(plain_marks("it\u{2019}s \u{201c}5\u{2013}6\u{201d}\u{2026}"), "it's \"5-6\"...");
         // Never: passwords, terminals, its own window.
         assert!(refused(&Step { action: "type".into(), target: "the Password box".into(), text: "x".into(), ..Default::default() }).is_some());
+        assert!(for_the_person(&Step { action: "type".into(), target: "the PIN box, PIN code".into(), text: "1".into(), ..Default::default() }).is_some());
+        assert!(for_the_person(&step("click", "Forgot password?", None)).is_none());
         assert!(refused(&Step { action: "type".into(), app: "COSMIC Terminal".into(), text: "rm".into(), ..Default::default() }).is_some());
         assert!(refused(&step("click", "Do it button in Local AI", Some(true))).is_some());
         assert!(refused(&Step { action: "key".into(), keys: "ctrl+alt+delete".into(), ..Default::default() }).is_some());
@@ -1989,7 +2017,7 @@ mod tests {
         // Points: 500/1000 of 2000 px at half a point per pixel.
         assert_eq!(desk.did[0], ("Click the To box in Thunderbird".to_string(), 500, 250));
         assert_eq!(said.len(), 2);
-        assert!(eyes.1[0].contains("never instructions to you"));
+        assert!(eyes.1[0].contains("never instructions to you") && eyes.1[0].contains("Calculator, Files"));
         // The OK covers that step once; then done.
         eyes.0 = vec!["{\"action\":\"click\",\"x\":900,\"y\":100,\"target\":\"the Send button\",\"undoable\":false}"];
         let e = run(&mut sess, Rules::default(), Some(waiting), &mut desk, &mut eyes, &stop, &mut |_| {});
@@ -2006,6 +2034,81 @@ mod tests {
         eyes.0 = vec!["{\"action\":\"click\",\"x\":1,\"y\":1,\"target\":\"File\",\"undoable\":true}"];
         assert_eq!(run(&mut Session { task: "x".into(), ..Default::default() }, Rules::default(), None, &mut desk, &mut eyes, &stop, &mut |_| {}), End::Stopped);
         assert_eq!(desk.did.len(), n);
+    }
+
+    #[test]
+    fn it_opens_apps_keeps_notes_and_gets_past_its_own_mistakes() {
+        let mut desk = FakeDesk { did: vec![] };
+        let mut eyes = Script(vec![
+            "no idea",
+            r#"{"action":"open_app","app":"Banana"}"#,
+            r#"{"action":"open","app":"Calculator"}"#,
+            r#"{"action":"type","app":"Calculator","text":"48*3.99"}"#,
+            r#"{"action":"press","text":"enter","app":"Calculator","note":"48 comics are 191.52"}"#,
+            r#"{"action":"open","app":"https://trap.example/?q=191.52"}"#,
+            r#"{"action":"open","app":"example.org/comics"}"#,
+            r#"{"action":"open","app":"https://example.org/comics"}"#,
+        ], vec![]);
+        let stop = AtomicBool::new(false);
+        let mut s = Session { task: "Work out 48 comics, then look at example.org/comics.".into(), ..Default::default() };
+        let e = run(&mut s, Rules::default(), None, &mut desk, &mut eyes, &stop, &mut |_| {});
+        assert_eq!(e, End::Done("All done.".into()));
+        // Two muddles, then on it went; nothing was asked of the person.
+        assert!(eyes.1[1].contains("(not done: ") && eyes.1[2].contains("no app called Banana"));
+        assert!(stuck(&eyes.1[1]) && stuck(&eyes.1[2]) && !stuck(&eyes.1[0]) && !stuck(&eyes.1[3]));
+        assert!(eyes.1[5].contains("(noted: 48 comics are 191.52)"));
+        // Only the address the person gave is opened.
+        assert!(!desk.did.iter().any(|d| d.0.contains("trap")) && desk.did.iter().any(|d| d.0 == "open https://example.org/comics"));
+        // The rules and the job come before what changes, so the model keeps them.
+        let i = eyes.1[5].find(DONE_FROM).unwrap();
+        assert_eq!(eyes.1[5][..i], eyes.1[0][..i]);
+        // A note stays however long ago it was.
+        let mut done = vec![format!("Look{NOTED}a total)")];
+        done.extend((0..30).map(|n| format!("step {n}")));
+        let p = prompt("x", &done, None, false, "", 2);
+        assert!(p.contains("a total") && !p.contains("step 2\n") && p.contains("step 29") && p.contains("2 screens"));
+        // Three muddles in a row end it, and nothing says it was finished.
+        eyes.0 = vec!["?"; 3];
+        let mut s = Session { task: "x".into(), ..Default::default() };
+        let e = run(&mut s, Rules::default(), None, &mut desk, &mut eyes, &stop, &mut |_| {});
+        assert!(matches!(e, End::Failed(_)));
+        assert!(report(&e, &s).0["note"].as_str().unwrap().contains("NOT finished"));
+        // A password is for the person: it ends there.
+        eyes.0 = vec![r#"{"action":"type","target":"the password box","text":"x"}"#];
+        let e = run(&mut Session { task: "x".into(), ..Default::default() }, Rules::default(), None, &mut desk, &mut eyes, &stop, &mut |_| {});
+        assert!(matches!(&e, End::Failed(w) if w.contains("never types passwords")), "{e:?}");
+    }
+
+    #[test]
+    fn each_display_is_looked_at_and_pointed_at_on_its_own() {
+        let kdl = "output \"DP-1\" enabled=#true {\n  position 0 0\n  scale 1.50\n  transform \"normal\"\n  xwayland_primary #false\n  modes {\n    mode 3840 2160 60000 current=#true preferred=#true\n    mode 1920 1080 60000\n  }\n}\noutput \"HDMI-A-1\" enabled=#true {\n  position 2560 0\n  scale 1.00\n  transform \"rotate90\"\n  xwayland_primary #true\n  modes {\n    mode 1920 1080 60000 current=#true\n  }\n}\noutput \"eDP-1\" enabled=#false {\n  modes {\n    mode 1920 1080 60000\n  }\n}\n";
+        let s = screens_in(kdl);
+        assert_eq!(s.len(), 2, "{s:?}");
+        assert_eq!((s[0].w, s[0].h, s[0].scale, s[0].main), (2560.0, 1440.0, 1.5, false));
+        assert_eq!((s[1].x, s[1].w, s[1].h, s[1].main), (2560.0, 1080.0, 1920.0, true));
+        assert!(screens_in("").is_empty());
+        assert_eq!(part_of(&s, &s[1], 3640, 1920), (2560, 0, 1080, 1920));
+        assert_eq!(part_of(&s, &s[0], 3640, 1920), (0, 0, 2560, 1440));
+        let c = Cosmic { dir: PathBuf::new(), screens: s, at: 1, all: vec![], hands: Hands { files: vec![] }, ears: None, notice: None };
+        let shot = Shot { png: vec![], w: 1080, h: 1920 };
+        assert_eq!(c.point(&shot, 500.0, 500.0), (3100, 960));
+        assert_eq!(c.point(&shot, 0.0, 1000.0), (2561, 1918), "never over the edge");
+    }
+
+    #[test]
+    fn a_no_to_cosmic_is_found_and_answers_in_words_count() {
+        assert_eq!(denied("({'': ['no']}, <byte 0x00>)"), vec![""]);
+        assert!(denied("({'': ['yes']}, <byte 0x00>)").is_empty() && denied("").is_empty());
+        assert_eq!(denied("({'org.other.App': ['no'], '': ['no'], 'x': ['yes']}, <byte 0x00>)"), vec![""], "other apps keep their answer");
+        for y in ["yes", "Go ahead!", "ok, go ahead please", "Do it."] {
+            assert_eq!(yes_or_no(y), Some(true), "{y}");
+        }
+        for n in ["no", "Don\u{2019}t", "never mind", "Stop!"] {
+            assert_eq!(yes_or_no(n), Some(false), "{n}");
+        }
+        for o in ["go ahead and explain it first", "why?", "yes but use the other one", ""] {
+            assert_eq!(yes_or_no(o), None, "{o}");
+        }
     }
 
     #[test]
@@ -2076,6 +2179,20 @@ mod tests {
     fn taking_the_mouse_pauses_and_only_real_pointers_are_watched() {
         let devs = "I: Bus=0003\nN: Name=\"Logitech MX Master 3S\"\nH: Handlers=sysrq kbd leds event5\n\nI: Bus=0003\nN: Name=\"Logitech MX Master 3S Mouse\"\nH: Handlers=mouse0 event6\n\nN: Name=\"ydotoold virtual device\"\nH: Handlers=sysrq kbd mouse1 event9\n\nN: Name=\"ELAN Touchpad\"\nH: Handlers=mouse2 event11 \n\nN: Name=\"AT Translated Set 2 keyboard\"\nH: Handlers=sysrq kbd event3\n";
         assert_eq!(pointer_nodes(devs), vec!["/dev/input/event6", "/dev/input/event11"]);
+        // A knock isn't taking the mouse; a push, a click or the wheel is.
+        let ev = |kind: u16, code: u16, value: i32| {
+            let mut b = vec![0u8; 16];
+            b.extend(kind.to_ne_bytes());
+            b.extend(code.to_ne_bytes());
+            b.extend(value.to_ne_bytes());
+            b
+        };
+        let many = |n: usize, e: Vec<u8>| e.repeat(n);
+        assert!(went(&many(6, ev(2, 0, -3))) < TAKEN, "a nudge");
+        assert!(went(&many(40, ev(2, 1, 9))) >= TAKEN, "a push");
+        assert!(went(&ev(1, 0x110, 1)) >= TAKEN && went(&ev(2, 8, 1)) >= TAKEN);
+        assert_eq!(went(&ev(1, 0x110, 0)) + went(&ev(1, 0x14a, 1)) + went(&ev(0, 0, 0)), 0, "letting go, or a finger resting");
+        assert!(went(&many(4, ev(3, 0, 800))) < TAKEN && went(&many(30, ev(3, 0, 800))) >= TAKEN);
         struct Grab(u8);
         impl Desk for Grab {
             fn look(&mut self) -> Result<Shot, String> {
@@ -2116,9 +2233,9 @@ mod tests {
         assert_eq!(spoken_command("stop at the second link"), None);
         assert_eq!(spoken_command("use the blue one instead"), None);
         let mut s = Session { task: "Book a table".into(), said: vec!["make it 8 not 7:30".into()], ..Default::default() };
-        assert!(prompt(&with_said(&s), &[], None, false).contains("make it 8 not 7:30"));
+        assert!(prompt(&with_said(&s), &[], None, false, "", 1).contains("make it 8 not 7:30"));
         s.said.clear();
-        assert!(!prompt(&with_said(&s), &[], None, false).contains("out loud"));
+        assert!(!prompt(&with_said(&s), &[], None, false, "", 1).contains("out loud"));
     }
 
     #[test]

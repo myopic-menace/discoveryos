@@ -10,6 +10,7 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -697,7 +698,98 @@ def s_windows(r):
     r.files_ok("next to Windows")
 
 
+def desk(r, cmd, wait=120):
+    """A command as the person signed in, inside their desktop."""
+    line = "export XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus; eval \"$(systemctl --user show-environment | grep -E '^(WAYLAND_DISPLAY|DISPLAY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|XDG_DATA_DIRS)=' | sed 's/^/export /')\"; " + cmd
+    return r.m.run("runuser -u test -- env HOME=/home/test USER=test bash -c " + shlex.quote("cd; " + line), wait)
+
+
+def signed_in(r):
+    """Wait for the desktop of the account that signs in by itself."""
+    for _ in range(60):
+        if desk(r, "pgrep -u test cosmic-panel >/dev/null")[0] == 0:
+            break
+        time.sleep(3)
+    r.check(desk(r, "pgrep -u test cosmic-panel >/dev/null")[0] == 0, "the desktop is up")
+    time.sleep(15)
+
+
+def s_computer(r):
+    """Local AI uses the computer for real: it looks, clicks to the point, types, asks before Enter, and stops when the mouse is taken."""
+    import fake_model
+    model = fake_model.Model()
+    model.keep = r.dir
+    r.install(encrypt=False, autologin=True)
+    r.boot(password=None)
+    # The stick carries the released build: this one's come with its upgrade.
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart(password=None)
+    r.check(r.version() == new, f"this build runs ({r.build()})")
+    signed_in(r)
+    r.m.shot("desktop")
+    ai = "/home/test/.local/share/discovery/local-ai"
+    prefs = {"default_model": fake_model.CHAT, "computer": True, "computer_model": fake_model.EYES, "computer_deaf": True, "shortcut_added": True, "words_shortcut_added": True}
+    r.m.ok(f"install -d -o test -g test /home/test/.local/share/discovery {ai} && printf '%s' {shlex.quote(json.dumps(prefs))} > {ai}/prefs.json && chown test:test {ai}/prefs.json")
+    # The stand-in for Ollama answers where Ollama would.
+    r.m.run("systemctl disable --now ollama.service ollama.socket")
+    r.m.ok(f"systemd-run --unit=fake-ollama --property=Restart=always systemd-socket-activate -l 127.0.0.1:11434 /usr/lib/systemd/systemd-socket-proxyd 10.0.2.2:{fake_model.PORT}; sleep 2; curl -fsS 127.0.0.1:11434/api/version")
+    # COSMIC's one question, answered beforehand (it is tried by hand: docs/BUILDING.md).
+    desk(r, "gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot '' \"['yes']\"")
+    # As the dock does it.
+    desk(r, "systemctl --user stop discovery-ydotoold.service; (setsid local-ai > /tmp/local-ai.log 2>&1 &)")
+    time.sleep(12)
+    r.m.shot("local-ai")
+    r.m.type(f"open http://10.0.2.2:{fake_model.PORT}/page in firefox and click each square, then type the words\n")
+
+    def until(done, seconds):
+        end = time.time() + seconds * r.m.slow
+        while time.time() < end and not done():
+            time.sleep(1)
+        return done()
+    until(lambda: any("open" in t for t in model.told), 90)
+    r.m.shot("page")
+    # A knock on the desk isn't taking the mouse.
+    until(lambda: any(t.get("n") == 1 for t in model.told), 60)
+    r.m.nudge(3, 2)
+    until(lambda: any(s["action"] == "key" for s in model.steps), 180)
+    time.sleep(6)
+    r.m.shot("asks")
+    hits = [t for t in model.told if "n" in t]
+    print("told:", model.told, "\nsaw:", model.saw, "\nsteps:", model.steps)
+    print(desk(r, f"cat /tmp/local-ai.log; cat {ai}/computer/*; systemctl --user status discovery-ydotoold --no-pager; cat .config/cosmic/com.system76.CosmicComp/v1/input_devices; cosmic-randr list --kdl; ls -l /dev/uinput /dev/input; grep -A4 -i mouse /proc/bus/input/devices")[1])
+    r.check(any("open" in t for t in model.told), "it opened the page")
+    r.expect(len(hits) == len(fake_model.SPOTS) and all(t["hit"] for t in hits), f"each square was hit at the first try: {hits}")
+    r.expect(all(abs(t["dx"]) <= 4 and abs(t["dy"]) <= 4 for t in hits), "within four points of the middle")
+    r.check(model.steps and model.steps[-1]["action"] == "key", "the words are typed, and Enter is next")
+    r.expect(not any("typed" in t for t in model.told), "Enter waits for the person")
+    # The window came back with its card, and the keyboard is in it.
+    r.m.type("go ahead\n")
+    until(lambda: model.steps[-1]["action"] == "done", 60)
+    time.sleep(6)
+    r.m.shot("done")
+    typed = [t["typed"] for t in model.told if "typed" in t]
+    r.expect(typed == [fake_model.WORDS], f"after the OK, Enter was pressed once, and the words arrived whole: {typed}")
+    chats = r.m.run(f"cat {ai}/chats/*.json")[1]
+    r.expect("All six squares" in chats, "the chat says how it ended")
+    # Taking the mouse makes it step back.
+    model.job, model.wait = 2, 2
+    n = len(model.steps)
+    r.m.type("now open firefox again and scroll down the page\n")
+    until(lambda: len(model.steps) > n + 1, 60)
+    for _ in range(12):
+        r.m.nudge(40, 25)
+    time.sleep(8)
+    r.m.shot("taken")
+    was = len(model.steps)
+    time.sleep(8)
+    r.expect(len(model.steps) > n and len(model.steps) == was, f"it stops when the mouse is taken ({was - n} steps)")
+    r.expect('"paused":true' in r.m.run(f"cat {ai}/computer/*.json")[1].replace(" ", ""), "and waits to be told to carry on")
+    print(desk(r, "cat /tmp/local-ai.log; ps -C local-ai,discovery-installer -o pid,pcpu,etime,args; journalctl --user -b -p warning --no-pager | tail -30")[1])
+
+
 SCENARIOS = {
+    "computer": s_computer,
     "windows": s_windows,
     "recovery": s_recovery, "wrong-password": s_wrong_password, "secure-boot": s_secure_boot,
     "full-drive": s_full_drive,

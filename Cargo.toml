@@ -17,6 +17,7 @@ libc = "0.2"
 [patch.crates-io]
 iced_graphics = { path = "vendor/iced_graphics" }
 iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
+iced_winit = { path = "vendor/iced_winit" }
 
 [profile.release]
 opt-level = 2

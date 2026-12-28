@@ -406,6 +406,8 @@ pub enum Msg {
     PlanSkip,
     /// What a job started from the card is doing, and "turn it on" and
     /// "can it see the screen?" for using the computer.
+    /// The window it closed to step aside is gone from the screen.
+    WindowGone,
     ComputerSays(String),
     ComputerOn,
     SeeScreen,
@@ -2812,6 +2814,11 @@ impl App {
                     return Task::run(rx, |m| m);
                 }
             }
+            Msg::WindowGone => {
+                if self.stepped_aside {
+                    pc::window_is(false);
+                }
+            }
             Msg::ComputerSays(w) => {
                 if w == pc::STARTING {
                     self.notice = None;
@@ -4534,7 +4541,8 @@ impl App {
         self.stepped_aside = away;
         if away {
             self.focused = false;
-            window::get_oldest().and_then(window::close)
+            // The core takes its first look once the window has really gone.
+            window::get_oldest().and_then(window::close).chain(Task::done(Msg::WindowGone))
         } else {
             self.focused = true;
             self.follow_reply = true;
@@ -6474,6 +6482,7 @@ fn given(args: &[String]) -> Vec<PathBuf> {
 }
 
 fn open_window(was: Option<Size>) -> Task<Msg> {
+    pc::window_is(true);
     let (_, open) = window::open(window::Settings {
         // Closing goes through Msg::CloseRequested, which keeps an unfinished answer and tidies up.
         exit_on_close_request: false,
