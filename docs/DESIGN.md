@@ -12,7 +12,7 @@ themselves live in code, in one place each.
 | Where | The one place it lives |
 | --- | --- |
 | Our own apps (the installer, the permission and Android windows) | `crates/discovery-installer/src/style.rs` (colours, surfaces, widget styles) `fx.rs` (backdrop, raised layers, motion) and `art.rs` (the art, frosted glass, the glass outline) |
-| Ground Control (since 5.152) and Local AI (since 5.154) | `crates/ground-control` and `crates/local-ai`, made with libcosmic: COSMIC's own parts, colours, text sizes and spacing, whatever theme is on. `src/ui.rs` in each has the few pieces every page is made of. Nothing below this table applies to them, except "status colours mean status" and "few words" |
+| Ground Control (since 5.154) and Local AI (since 5.157) | `crates/ground-control` and `crates/local-ai`, made with libcosmic: COSMIC's own parts, colours, text sizes and spacing, whatever theme is on. `src/ui.rs` in each has the few pieces every page is made of. Nothing below this table applies to them, except "status colours mean status" and "few words" |
 | The desktop (COSMIC theme and panel) | `/usr/share/discovery/look/duskfall`, made with `tools/make-duskfall-theme.sh` (never edit the generated theme files); also copied to `/etc/skel/.config/cosmic` |
 | GTK 4 apps on accounts without COSMIC's GNOME theming | `data/theme/duskfall-gtk.css` |
 | COSMIC Terminal | the "Duskfall" scheme in the look folder and in `/etc/skel/.config/cosmic/com.system76.CosmicTerm/v1` |

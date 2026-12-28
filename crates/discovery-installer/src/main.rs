@@ -8,6 +8,7 @@ mod backend;
 mod disk;
 mod probe;
 mod repair;
+mod restore;
 mod icons;
 mod sky;
 mod star_path;
@@ -18,6 +19,8 @@ mod foreign;
 mod fx;
 #[cfg(test)]
 mod soft_render;
+#[cfg(test)]
+mod looks;
 
 use iced::window;
 use iced::Size;
@@ -30,12 +33,13 @@ fn main() -> ExitCode {
     // Moonglass's palette, as the person's desktop has it (5.115).
     // Whether to move asks gsettings (a separate program): a window asks
     // now, while it opens, not in its first frame.
-    if !matches!(args.first().map(String::as_str), Some("--backend" | "--repair" | "--probe-disk" | "--label" | "--keyboard-labels" | "--help" | "-h")) {
+    if !matches!(args.first().map(String::as_str), Some("--backend" | "--repair" | "--restore" | "--probe-disk" | "--label" | "--keyboard-labels" | "--help" | "-h")) {
         std::thread::spawn(fx::calm);
     }
     match args.first().map(|s| s.as_str()) {
         Some("--backend") => ExitCode::from(backend::main()),
         Some("--repair") => ExitCode::from(repair::main(&args[1..])),
+        Some("--restore") => ExitCode::from(restore::main(&args[1..])),
         Some("--probe-disk") => {
             // discovery-installer --probe-disk /dev/sda : what is on a drive, as JSON (needs root)
             match args.get(1).map(|p| disk::probe(p)) {
@@ -84,8 +88,8 @@ fn main() -> ExitCode {
             println!("{label}");
             code
         }
-        // Ground Control and Local AI were windows of this program's until 5.152
-        // and 5.154. Older autostart entries and menu items still ask for them here.
+        // Ground Control and Local AI were windows of this program's until 5.154
+        // and 5.157. Older autostart entries and menu items still ask for them here.
         Some(old @ ("--welcome" | "--local-ai")) => {
             use std::os::unix::process::CommandExt;
             let (program, name) = if old == "--welcome" { ("ground-control", "Ground Control") } else { ("local-ai", "Local AI") };

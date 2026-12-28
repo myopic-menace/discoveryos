@@ -1,0 +1,14 @@
+[Unit]
+Description=DiscoveryOS: bring back the rest of the files from the backup this computer was set up from
+ConditionPathExists=/etc/discovery/version
+ConditionPathExists=/var/lib/discovery/bring-back.json
+
+# Started by device events, which come in bursts, like discovery-backup.service.
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery backup bring-back --auto --plugged
+Nice=5
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+TimeoutStartSec=infinity

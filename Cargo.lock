@@ -1527,6 +1527,7 @@ dependencies = [
  "ab_glyph",
  "discovery-core",
  "iced 0.13.1",
+ "iced_runtime 0.13.2",
  "iced_tiny_skia 0.13.0",
  "libc",
  "png 0.17.16",

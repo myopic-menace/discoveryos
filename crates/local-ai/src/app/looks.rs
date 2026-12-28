@@ -105,7 +105,7 @@ fn recording_looks_right() {
     a.recording_kept = true;
     a = look("", a, &mut out);
     a.recording_kept = false;
-    a.recorded = Some((Box::new(Chat::new("", "", 1)), ai::Attachment { name: "Recording.mp3".into(), path: "/x/Recording.mp3".into(), image: false }));
+    a.recorded = Some(Box::new(Chat::new("", "", 1)));
     a = look("", a, &mut out);
     a.recorded = None;
     a.chat.msgs[2].attachments = vec![ai::Attachment { name: "Recording, Thursday 24 December, 2:05 PM.mp3".into(), path: "/x/r.mp3".into(), image: false }];

@@ -1,6 +1,6 @@
 //! The sun coming up over the edge of a planet (`assets/space/sunrise.png`,
 //! drawn by `tools/make-sunrise.py`), Ev's pick. The installer's Star Path
-//! (star_path.rs) ends on it; Ground Control's Home had it until 5.152.
+//! (star_path.rs) ends on it; Ground Control's Home had it until 5.154.
 
 use iced::advanced::image as pic;
 use iced::widget::image::Handle;

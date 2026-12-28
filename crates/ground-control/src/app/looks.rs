@@ -13,7 +13,8 @@ use cosmic::iced::futures::executor::block_on;
 use cosmic::iced::runtime::user_interface::{Cache, UserInterface};
 use cosmic::iced::{mouse, Color, Pixels, Rectangle};
 use cosmic::Theme;
-use discovery_core::window::Ask;
+use discovery_core::appdrive::{OnDrive, Seen};
+use discovery_core::window::{Ask, Room};
 
 /// The room a page gets: a slim window, the usual one, a wide one.
 const WIDTHS: [f32; 3] = [360.0, 700.0, 1400.0];
@@ -195,6 +196,18 @@ fn all() -> Vec<(String, App)> {
     let mut w = at(Page::Updates);
     w.updates.held = Some(("linux-firmware >= 20250613.12fe085f-5 upgrade requires manual intervention".into(), "https://archlinux.org/news/x/".into()));
     v.push(("Updates-held".into(), w));
+    // Drives with apps on them, and a report for an app that crashed.
+    let drive = |name: &str, apps: &[&str]| Seen { uuid: name.into(), name: name.into(), free: 21_000_000_000, apps: apps.iter().map(|a| OnDrive { name: a.to_string(), when: util::now_unix() - 40 * 86_400, ..Default::default() }).collect(), ..Default::default() };
+    let mut w = at(Page::Apps);
+    w.app_drives = vec![drive("SanDisk Ultra Fit", &["GNU Image Manipulation Program", "Steam"])];
+    v.push(("Apps-drive".into(), w));
+    let mut w = at(Page::Apps);
+    w.app_drives = vec![drive("SanDisk Ultra Fit", &["GNU Image Manipulation Program", "Steam"]), drive("Stick", &["VLC"])];
+    (w.app_drive_more, w.app_drive_open) = (true, true);
+    v.push(("Apps-drives".into(), w));
+    let mut w = at(Page::Help);
+    w.bug = BugUi { crash: Some(Default::default()), first: true, input: "GIMP closed unexpectedly".into(), ..BugUi::default() };
+    v.push(("Help-crash".into(), w));
     // A key being typed; a command that runs, asks, and ends.
     let mut w = at(Page::Ai);
     w.claude.key_open = true;
@@ -203,7 +216,8 @@ fn all() -> Vec<(String, App)> {
     let asks = [
         ("confirm", Ask::Confirm { text: "Put back both settings?".into(), yes: "Put them back".into(), no: "Leave them".into() }),
         ("pick", Ask::Pick { text: "Which copy do you want?".into(), options: options.clone() }),
-        ("many", Ask::PickMany { text: "Which settings should go back?".into(), options, yes: "Put back".into() }),
+        ("many", Ask::PickMany { text: "Which settings should go back?".into(), options, yes: "Put back".into(), on: Vec::new(), room: None }),
+        ("room", Ask::PickMany { text: "Which apps go on the drive?".into(), options: vec!["GNU Image Manipulation Program".into(), "Steam".into()], yes: "Save to the drive".into(), on: vec![true, false], room: Some(Room { free: 400_000_000, own: vec![900_000_000, 20_000_000], shared: vec![] }) }),
         ("secret", Ask::Secret { text: "The drive's password".into() }),
     ];
     for (name, ask) in asks {

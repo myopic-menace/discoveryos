@@ -1293,7 +1293,7 @@ impl App {
     // ---------------------------------------------------------------- apps, backup, help, guide
 
     fn apps_page(&self) -> Col<'_> {
-        page("Change your apps", "The same app and use case lists as when installing, with what you already have ticked.").push(section(
+        let page = page("Change your apps", "The same app and use case lists as when installing, with what you already have ticked.").push_maybe(self.status_line(Page::Apps)).push(section(
             "",
             vec![
                 self.item(
@@ -1303,7 +1303,51 @@ impl App {
                 ),
                 self.item("Anything else", "The COSMIC Store has thousands more apps from Flathub.", Some(plain("Open the COSMIC Store", Some(Msg::LaunchOpen("com.system76.CosmicStore".into()))))),
             ],
-        ))
+        ));
+        self.app_drive_part(page)
+    }
+
+    /// Apps on a USB drive (`discovery app-drive`). Each button opens a panel
+    /// that shows what happens.
+    fn app_drive_part<'a>(&'a self, page: Col<'a>) -> Col<'a> {
+        use discovery_core::appdrive::age;
+        let free = self.free();
+        let go = |what, title, drive: &str| free.then(|| Msg::AppDrive(what, title, drive.to_string()));
+        let name = "Offline app drive";
+        if self.app_drives.is_empty() {
+            return page.push(section(
+                name,
+                vec![self.item(
+                    "Install apps without the internet",
+                    "Put apps on a USB drive, and any DiscoveryOS computer can install them from it. Everything else on the drive stays as it is.",
+                    Some(plain("Make a drive", go("choose", name, ""))),
+                )],
+            ));
+        }
+        let mut rows = Vec::new();
+        for d in &self.app_drives {
+            let about = format!("{} free. Refresh brings its apps up to date while this computer is online.", util::human_size(d.free));
+            let can = buttons(vec![
+                plain("Install from it", go("install", "Install from the drive", &d.uuid)),
+                plain("Choose apps", go("choose", name, &d.uuid)),
+                plain("Refresh", go("refresh", "Refresh the drive", &d.uuid)),
+            ]);
+            rows.push(Item::Row(column![ui::label(format!("{}: {} ready", d.name, plural(d.apps.len(), "app", "apps")), about), can].spacing(gap()).into()));
+        }
+        if self.app_drive_more {
+            rows.push(self.item("Another drive", "Apps can go on more than one.", Some(plain("Make a drive", go("choose", name, "")))));
+        }
+        let several = self.app_drives.len() > 1;
+        page.push(section(name, rows)).push(fold("Apps on it", String::new(), self.app_drive_open, Msg::Fold(9), || {
+            let mut apps = Vec::new();
+            for d in &self.app_drives {
+                if several {
+                    apps.push(Item::Row(bold(d.name.clone()).into()));
+                }
+                apps.extend(d.apps.iter().map(|a| item(false, a.name.clone(), "", Some(small(age(a.when)).into()))));
+            }
+            apps
+        }))
     }
 
     fn backup_page(&self) -> Col<'_> {
@@ -1410,42 +1454,59 @@ impl App {
     fn help_page(&self) -> Col<'_> {
         let about = if self.help_note.is_empty() { "Shows an ID and a one-time password to read to them. Nothing is shared until you do.".to_string() } else { self.help_note.clone() };
         let open = primary(if self.help_installed { "Open remote help" } else { "Set up remote help" }, (!self.help_busy).then_some(Msg::Help));
-        let page = page("Get help from someone", "Let a person you trust see and steer this computer while you watch, with RustDesk.").push(section("", vec![self.item("Remote help", about, Some(open))]));
+        let (name, about_it) = ("Get help from someone", "Let a person you trust see and steer this computer while you watch, with RustDesk.");
+        let remote = self.item("Remote help", about, Some(open));
+        if self.bug.first {
+            return self.bug_sections(page("Report a bug", ""), "").push(section(name, vec![Item::Row(small(about_it).into()), remote]));
+        }
+        let page = page(name, about_it).push(section("", vec![remote]));
         if self.bug.ai {
-            self.bug_sections(page)
+            self.bug_sections(page, "Report a bug")
         } else {
             page
         }
     }
 
     /// Report a bug: one sentence in, a cleaned and written-up report in Downloads.
-    fn bug_sections<'a>(&'a self, page: Col<'a>) -> Col<'a> {
+    fn bug_sections<'a>(&'a self, page: Col<'a>, name: &'a str) -> Col<'a> {
         let b = &self.bug;
         let can = !b.busy && !b.input.trim().is_empty();
-        let mut rows = vec![Item::Row(
-            column![
-                small("Say what went wrong in one sentence. Discovery gathers the logs that match, removes your name, computer name, Wi-Fi names, addresses and serial numbers here on this computer, then the AI writes a short report. It is saved in Downloads, in the folder discovery-reports, ready to drop into the Discovery project."),
-                text_input("The Wi-Fi drops after the laptop wakes up\u{2026}", b.input.as_str()).on_input(Msg::BugInput).on_submit(|_| Msg::BugSend),
-                buttons(vec![
-                    primary(if b.busy { "Writing the report\u{2026}" } else { "Make the report" }, can.then_some(Msg::BugSend)),
-                    checkbox(!b.no_ai).label("Have the AI write it up").on_toggle(Msg::BugAi).into(),
-                ]),
-            ]
-            .spacing(room())
-            .into(),
-        )];
+        let mut rows = Vec::new();
+        if b.crash.is_some() || b.ai {
+            let mut go = vec![primary(if b.busy { "Writing the report\u{2026}" } else { "Make the report" }, can.then_some(Msg::BugSend))];
+            if b.ai {
+                go.push(checkbox(!b.no_ai).label("Have the AI write it up").on_toggle(Msg::BugAi).into());
+            }
+            let about = if b.crash.is_some() {
+                "This is filled in already; add what you were doing if it helps. The report says which app and version it was, how it stopped and where in the program. No file names, nothing you typed and nothing that was open. It is saved in Downloads, in the folder discovery-reports."
+            } else {
+                "Say what went wrong in one sentence. Discovery gathers the logs that match, removes your name, computer name, Wi-Fi names, addresses and serial numbers here on this computer, then the AI writes a short report. It is saved in Downloads, in the folder discovery-reports, ready to drop into the Discovery project."
+            };
+            rows.push(Item::Row(
+                column![
+                    small(about),
+                    text_input("The Wi-Fi drops after the laptop wakes up\u{2026}", b.input.as_str()).on_input(Msg::BugInput).on_submit(|_| Msg::BugSend),
+                    buttons(go),
+                ]
+                .spacing(room())
+                .into(),
+            ));
+        }
         match &b.made {
             Some(Ok((path, summary, by))) => {
                 let mut done = column![toned(format!("Saved: {path}"), Tone::Good)].spacing(gap());
                 if !summary.is_empty() {
                     done = done.push(ui::answer(summary));
                 }
-                rows.push(Item::Row(done.push(small(by.clone())).push(plain("Show the file", Some(Msg::BugOpen))).into()));
+                if !by.is_empty() {
+                    done = done.push(small(by.clone()));
+                }
+                rows.push(Item::Row(done.push(plain("Show the file", Some(Msg::BugOpen))).into()));
             }
             Some(Err(e)) => rows.push(Item::Row(toned(e.clone(), Tone::Warn).into())),
             None => {}
         }
-        let page = page.push(section("Report a bug", rows));
+        let page = if rows.is_empty() { page } else { page.push(section(name, rows)) };
         if b.list.is_empty() {
             return page;
         }

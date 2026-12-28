@@ -3,6 +3,10 @@ Description=DiscoveryOS: switch to a prepared update at shutdown
 ConditionPathExists=/etc/discovery/version
 RequiresMountsFor=/efi /var
 After=local-fs.target
+# At shutdown this runs before the whole-drive view that preparing an update
+# opened is closed: closed in the middle of the switch, the prepared version
+# looked gone and was thrown away.
+After=run-discovery-top.mount
 
 [Service]
 Type=oneshot

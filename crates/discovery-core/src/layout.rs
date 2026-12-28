@@ -92,6 +92,10 @@ pub fn scratch_mode() -> bool {
 }
 
 pub fn no_efi_vars() -> bool {
+    // tests/power-cut.py has a boot loader of its own to be told things.
+    if scratch_mode() && env::var_os("DISCOVERY_FAKE_EFI").is_some() {
+        return false;
+    }
     env::var_os("DISCOVERY_NO_EFI").is_some() || !std::path::Path::new("/sys/firmware/efi/efivars").is_dir()
 }
 

@@ -730,9 +730,11 @@ impl App {
     /// What is being recorded, for how long, and that it is heard.
     fn recording_bar(&self) -> Option<Element<'_, Msg>> {
         let inside: Element<Msg> = if let Some(r) = &self.recording {
+            // Its notes are a chat of their own, whatever answers this one.
+            let notes_by = self.recording_model();
             let loud = (r.level() * 2.0).clamp(0.04, 1.0);
             let head = row![ui::dot(10.0, |t| Tone::Bad.color(t).unwrap_or_default()), bold(format!("Recording {}", sound::clock(r.secs()))), container(ui::meter(loud)).width(56)].spacing(10).align_y(Alignment::Center);
-            let (words, tone) = match (&self.recording_trouble, sound::leaves(self.model_for(&self.chat).as_ref())) {
+            let (words, tone) = match (&self.recording_trouble, sound::leaves(self.models.iter().find(|m| m.id == notes_by))) {
                 (Some(t), _) => (t.clone(), Tone::Warn),
                 (None, Some(w)) => (w, Tone::Plain),
                 (None, None) => ("Your microphone and what this computer plays. It all stays on this computer.".to_string(), Tone::Plain),

@@ -56,9 +56,20 @@ pub struct Job {
 fn can_stop(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         Some("upgrade") => true,
+        Some("app-drive") => true,
         Some("backup") => args.get(1).is_some_and(|a| a != "off"),
         Some("fingerprint") => args.get(1).is_some_and(|a| a == "on"),
         _ => false,
+    }
+}
+
+/// What the ticked ones take where they go.
+fn room_words(r: &core_window::Room, ticks: &[bool]) -> String {
+    let (takes, free) = (r.takes(ticks), util::human_size(r.free));
+    match takes {
+        0 => format!("{free} free"),
+        t if t > r.free => format!("About {} to copy, and only {free} free. Untick some.", util::human_size(t)),
+        t => format!("About {} to copy, {free} free", util::human_size(t)),
     }
 }
 
@@ -88,7 +99,7 @@ impl Job {
     pub fn line(&mut self, l: &str) {
         if let Some(a) = Ask::parse(l) {
             self.ticks = match &a {
-                Ask::PickMany { options, .. } => vec![true; options.len()],
+                Ask::PickMany { options, on, .. } => (0..options.len()).map(|i| on.get(i).copied().unwrap_or(true)).collect(),
                 _ => Vec::new(),
             };
             self.ask = Some(a);
@@ -273,11 +284,17 @@ impl App {
                     let row = |(i, o): (usize, &String)| item(false, o.clone(), "", Some(plain("Choose", Some(say(JobMsg::Answer(json!(i)))))));
                     choices = Some(section("", options.iter().enumerate().map(row).collect()));
                 }
-                Ask::PickMany { options, yes, .. } => {
+                Ask::PickMany { options, yes, room, .. } => {
                     let on: Vec<usize> = job.ticks.iter().enumerate().filter(|t| *t.1).map(|t| t.0).collect();
                     let row = |(i, o): (usize, &String)| Item::Press(settings::item::builder(o.clone()).checkbox(job.ticks.get(i).copied().unwrap_or(false), move |v| say(JobMsg::Tick(i, v))));
                     choices = Some(section("", options.iter().enumerate().map(row).collect()));
-                    side = side.push(buttons(vec![primary(yes.clone(), (!on.is_empty()).then(|| say(JobMsg::Answer(json!(on))))), cancel()]));
+                    // With a place to fill, none ticked is an answer too: empty it.
+                    let ok = room.as_ref().map_or(!on.is_empty(), |r| r.takes(&job.ticks) <= r.free);
+                    if let Some(r) = room {
+                        let t = room_words(r, &job.ticks);
+                        side = if ok { side.push(small(t)) } else { side.push(toned(t, Tone::Warn)) };
+                    }
+                    side = side.push(buttons(vec![primary(yes.clone(), ok.then(|| say(JobMsg::Answer(json!(on))))), cancel()]));
                 }
                 Ask::Secret { .. } => {
                     let field = secure_input("", job.typed.as_str(), None, true).id(TYPED.clone()).on_input(move |t| say(JobMsg::Typed(t))).on_submit(move |_| say(JobMsg::TypedDone)).width(320);
@@ -412,6 +429,20 @@ mod tests {
         let mut w = with(&["undo"]);
         let _ = w.update(Msg::Job(7, JobMsg::End(0, String::new())));
         assert!(w.job_running());
+    }
+
+    #[test]
+    fn apps_for_a_drive_start_as_ticked_there() {
+        let mut j = job(&["app-drive", "choose"]);
+        let room = core_window::Room { free: 100_000_000, own: vec![10_000_000, 95_000_000], shared: vec![(20_000_000, vec![0, 1])] };
+        j.line(&Ask::PickMany { text: "Which?".into(), options: vec!["A".into(), "B".into()], yes: "Save".into(), on: vec![true, false], room: Some(room.clone()) }.line());
+        assert_eq!(j.ticks, [true, false]);
+        assert_eq!(room_words(&room, &j.ticks), "About 30 MB to copy, 100 MB free");
+        assert!(room_words(&room, &[true, true]).contains("Untick some"));
+        assert_eq!(room_words(&room, &[false, false]), "100 MB free");
+        j.line(&Ask::PickMany { text: "Which?".into(), options: vec!["A".into(), "B".into()], yes: "Go".into(), on: vec![], room: None }.line());
+        assert_eq!(j.ticks, [true, true]);
+        assert!(can_stop(&j.args));
     }
 
     #[test]

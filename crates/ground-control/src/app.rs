@@ -290,6 +290,11 @@ pub enum Msg {
     AiPicked(bool, Option<PathBuf>),
     ModelsPick,
     ModelsPicked(Option<PathBuf>),
+    /// The drives with apps that are plugged in, and whether another drive is
+    /// there that could hold some.
+    AppDrives(Vec<discovery_core::appdrive::Seen>, bool),
+    /// `discovery app-drive`: what to do, the panel's title, and on which drive.
+    AppDrive(&'static str, &'static str, String),
     /// Bring a file back: choose a file (false) or a folder (true).
     RestorePick(bool),
     RestorePicked(Option<PathBuf>),
@@ -488,6 +493,10 @@ struct BugUi {
     input: String,
     no_ai: bool,
     busy: bool,
+    /// An app that crashed: the notice about it was pressed (crash.rs).
+    crash: Option<discovery_core::crash::Facts>,
+    /// Opened for a crash: this comes first on the page, also without an AI.
+    first: bool,
     /// The saved file, the write-up and who wrote it; or what went wrong.
     made: Option<Result<(String, String, String), String>>,
     /// Earlier reports: number, title, when, fixed in.
@@ -503,18 +512,35 @@ impl BugUi {
             ..BugUi::default()
         }
     }
+
+    /// Filled in for the app the notice was about.
+    fn for_crash(mut self) -> BugUi {
+        let Some(h) = home() else { return self };
+        self.crash = discovery_core::crash::Facts::load(&h);
+        if let Some(c) = &self.crash {
+            self.input = c.sentence();
+            self.first = true;
+            discovery_core::crash::Facts::forget(&h);
+        }
+        self
+    }
 }
 
 /// Make a bug report in the background: (saved file, write-up, who wrote it).
-fn make_bug(sentence: String, use_ai: bool) -> Result<(String, String, String), String> {
+fn make_bug(sentence: String, crash: Option<discovery_core::crash::Facts>, use_ai: bool) -> Result<(String, String, String), String> {
     let h = home().ok_or("Your home folder could not be found.")?;
-    match discovery_core::bug::make(&h, &sentence, None, use_ai, None) {
+    let made = match &crash {
+        Some(c) => discovery_core::bug::make_crash(&h, &sentence, c, use_ai),
+        None => discovery_core::bug::make(&h, &sentence, None, use_ai, None),
+    };
+    match made {
         Ok(m) => {
             let summary = m.text.split("\n## Cleaned logs").next().unwrap_or("").lines().skip(4).collect::<Vec<_>>().join("\n");
             let by = match (m.by.is_empty(), m.note) {
                 (false, Some(n)) => format!("Written up by {} \u{b7} {n}", m.by),
                 (false, None) => format!("Written up by {}", m.by),
                 (true, Some(n)) => n,
+                (true, None) if crash.is_some() => String::new(),
                 (true, None) => "Cleaned logs only".to_string(),
             };
             Ok((m.copy.display().to_string(), summary.trim().to_string(), by))
@@ -1105,6 +1131,22 @@ pub struct App {
     local_settings: bool,
     /// This account's choice of folders for the backup drive (5.67).
     backup_pick: discovery_core::backup::Choice,
+    /// The window is the one in use.
+    focused: bool,
+    /// Change your apps: the drives with apps on them, as last looked at.
+    app_drives: Vec<discovery_core::appdrive::Seen>,
+    /// A drive without apps is plugged in too.
+    app_drive_more: bool,
+    app_drive_open: bool,
+}
+
+/// What Change your apps shows of the drives that are plugged in.
+fn app_drives(l: &Layout) -> (Vec<discovery_core::appdrive::Seen>, bool) {
+    use discovery_core::appdrive;
+    let seen = appdrive::plugged(l);
+    // Asked only when it matters: without any there is a button already.
+    let more = !seen.is_empty() && appdrive::drives(&discovery_core::careful::system_drives(&l.esp)).iter().any(|d| !seen.iter().any(|s| s.uuid == d.uuid) && appdrive::unfit(d).is_none());
+    (seen, more)
 }
 
 fn home() -> Option<PathBuf> {
@@ -1433,6 +1475,10 @@ impl App {
             android_reset_ask: false,
             local_settings: false,
             backup_pick: home().map(|h| discovery_core::backup::Choice::for_home(&h)).unwrap_or_default(),
+            focused: true,
+            app_drives: Vec::new(),
+            app_drive_more: false,
+            app_drive_open: false,
         }
         .with_upgrade()
     }
@@ -1623,6 +1669,7 @@ impl App {
                 }
             }
             Msg::Focus(on) => {
+                self.focused = on;
                 // A window left open for days: when it is looked at again it
                 // shows what is true now (an update the weekly run prepared,
                 // a newer health check), not what was true when it opened.
@@ -1960,6 +2007,15 @@ impl App {
                 }
                 return self.update(Msg::Done(Page::Settings, r));
             }
+            Msg::AppDrives(d, more) => (self.app_drives, self.app_drive_more) = (d, more),
+            Msg::AppDrive(what, title, drive) => {
+                let mut args = vec!["app-drive", what];
+                if !drive.is_empty() {
+                    args.extend(["--drive", &drive]);
+                }
+                return self.start_job(Page::Apps, title, &args);
+            }
+            Msg::Fold(9) => self.app_drive_open = !self.app_drive_open,
             Msg::Fold(0) => self.more_fixes = !self.more_fixes,
             Msg::Fold(2) => self.old_versions = !self.old_versions,
             Msg::Fold(3) => self.claude_settings = !self.claude_settings,
@@ -2146,8 +2202,9 @@ impl App {
                 }
                 self.bug.busy = true;
                 self.bug.made = None;
-                let use_ai = !self.bug.no_ai;
-                return work(move || { make_bug(sentence, use_ai) }, Msg::BugMade);
+                let use_ai = self.bug.ai && !self.bug.no_ai;
+                let crash = self.bug.crash.clone();
+                return work(move || { make_bug(sentence, crash, use_ai) }, Msg::BugMade);
             }
             Msg::BugMade(r) => {
                 self.bug.busy = false;
@@ -2156,8 +2213,9 @@ impl App {
                 }
                 // What was typed stays when the report could not be made (5.78).
                 let input = std::mem::take(&mut self.bug.input);
+                let crash = self.bug.crash.take().filter(|_| r.is_err());
                 let made = Some(r);
-                self.bug = BugUi { made, input, no_ai: self.bug.no_ai, ..BugUi::read() };
+                self.bug = BugUi { made, input, crash, first: self.bug.first, no_ai: self.bug.no_ai, ..BugUi::read() };
             }
             Msg::BugOpen => {
                 if let Some(h) = home() {
@@ -2628,6 +2686,31 @@ impl App {
                 })
             }));
         }
+        // A drive that is plugged in while Change your apps is open shows up
+        // by itself. Only looks at what is written down; nothing is opened.
+        if self.page == Page::Apps && self.focused && !self.job_running() {
+            subs.push(Subscription::run_with("app-drives", |_| {
+                iced::stream::channel(1, move |mut out: mpsc::Sender<Msg>| async move {
+                    let (tx, mut rx) = mpsc::unbounded();
+                    std::thread::spawn(move || {
+                        let l = Layout::from_env();
+                        let mut last = None;
+                        loop {
+                            let now = app_drives(&l);
+                            if last.as_ref() != Some(&now) && tx.unbounded_send(now.clone()).is_err() || tx.is_closed() {
+                                break;
+                            }
+                            last = Some(now);
+                            std::thread::sleep(Duration::from_secs(2));
+                        }
+                    });
+                    while let Some((d, more)) = rx.next().await {
+                        let _ = out.send(Msg::AppDrives(d, more)).await;
+                    }
+                    std::future::pending::<()>().await;
+                })
+            }));
+        }
         Subscription::batch(subs)
     }
 
@@ -2673,7 +2756,7 @@ fn page_named(name: &str) -> Option<Page> {
         "settings" => Page::Settings,
         "tools" | "fix" => Page::Tools,
         "personalization" | "personal" => Page::Personal,
-        "help" | "bug" => Page::Help,
+        "help" | "bug" | "crash" => Page::Help,
         "android" => Page::Android,
         "backup" => Page::Backup,
         "apps" => Page::Apps,
@@ -2704,6 +2787,9 @@ impl cosmic::Application for App {
             w.tour = None;
             if p == Page::Android {
                 w.android = AndroidUi::read();
+            }
+            if flags.page.as_deref() == Some("crash") {
+                w.bug = std::mem::take(&mut w.bug).for_crash();
             }
         }
         w.sync_nav();
@@ -2817,6 +2903,10 @@ mod tests {
             android_reset_ask: false,
             local_settings: false,
             backup_pick: Default::default(),
+            focused: true,
+            app_drives: Vec::new(),
+            app_drive_more: false,
+            app_drive_open: false,
             close_after: false,
         }
     }
@@ -2842,6 +2932,18 @@ mod tests {
         for i in 0..TOUR.len() {
             assert!(!crate::tour_art::tour_layers(i).is_empty());
         }
+    }
+
+    #[test]
+    fn a_crash_report_is_filled_in() {
+        let mut w = blank();
+        w.page = Page::Help;
+        w.bug = BugUi { crash: Some(discovery_core::crash::Facts { name: "GIMP".into(), ..Default::default() }), first: true, input: "GIMP closed unexpectedly".into(), ..BugUi::default() };
+        // It could not be saved: what it was about stays.
+        let _ = w.update(Msg::BugMade(Err("no room".into())));
+        assert!(w.bug.crash.is_some() && w.bug.input == "GIMP closed unexpectedly");
+        let _ = w.update(Msg::BugMade(Ok(("a.md".into(), String::new(), String::new()))));
+        assert!(w.bug.crash.is_none() && w.bug.first && w.bug.input.is_empty());
     }
 
     #[test]

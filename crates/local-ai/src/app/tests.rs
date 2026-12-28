@@ -178,10 +178,11 @@ fn a_recording_waits_its_turn_and_its_to_dos_go_on_the_list() {
     a.recording_kept = true;
     let _ = a.step(Msg::Recorded(chat.clone(), Ok(sound.clone())));
     assert!(a.recorded.is_some() && a.at_work() && a.chat.id != chat.id);
+    a.models.clear();
     let _ = a.step(Msg::Engine(Event::Done(None)));
-    // No model here to write them: it waits in the question box of its own chat.
+    // No model here to write them: its own chat says so, and Try again is there.
     assert!(a.recorded.is_none() && a.chat.id == chat.id && a.chat.title == "Recording");
-    assert!(a.pending == vec![sound.clone()] && a.draft.text().trim() == sound::SUM_UP && a.notice.is_some());
+    assert!(a.chat.msgs[0].attachments == vec![sound.clone()] && a.chat.msgs[0].text == sound::SUM_UP && a.can_retry() && a.notice.is_some());
     // One that couldn't be kept says why.
     a.recording_kept = true;
     let _ = a.step(Msg::Recorded(chat, Err("The drive is full.".into())));
@@ -195,6 +196,129 @@ fn a_recording_waits_its_turn_and_its_to_dos_go_on_the_list() {
     let _ = a.step(Msg::TodosToToday(9));
     assert_eq!(td::load(&a.home).open().filter(|i| i.title == "You: buy tape").count(), 1);
     assert!(td::load(&a.home).open().any(|i| i.title == "Sam: call the bank") && a.todos_added.len() == 1);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn a_hung_engine_keeps_nothing_awake_and_nothing_running() {
+    let mut a = app("hung");
+    a.prefs = Prefs::default();
+    a.chat.msgs.push(Turn { user: true, text: "What is a comet?".into(), ..Default::default() });
+    a.chat.msgs.push(Turn { user: false, ..Default::default() });
+    let stop = Arc::new(AtomicBool::new(false));
+    a.busy = Some(stop.clone());
+    let _ = a.step(Msg::Engine(Event::Text("A ball ".into())));
+    assert!(a.awake.is_some());
+    let _ = a.step(Msg::CloseRequested);
+    let _ = a.step(Msg::Tick);
+    assert!(a.away && a.busy.is_some() && a.awake.is_some());
+    // Nothing more ever comes: the computer may sleep, and Local AI ends.
+    a.heard_at = std::time::Instant::now().checked_sub(GONE_QUIET).unwrap();
+    let _ = a.step(Msg::Tick);
+    assert!(a.awake.is_none() && a.busy.is_none() && stop.load(Ordering::Relaxed));
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn a_download_stops_keeping_the_computer_awake_without_the_charger() {
+    let mut a = app("unplugged");
+    a.prefs = Prefs::default();
+    a.pulling = Some(("m:7b".into(), 0, 9, Arc::new(AtomicBool::new(false))));
+    let _ = a.step(Msg::Pulled(PullEvent::Progress(1, 9)));
+    assert!(a.awake.is_some());
+    UNPLUGGED.set(true);
+    a.awake_at = std::time::Instant::now().checked_sub(AWAKE_AGAIN).unwrap();
+    let _ = a.step(Msg::Pulled(PullEvent::Progress(2, 9)));
+    assert!(a.awake.is_none() && a.pulling.is_some());
+    UNPLUGGED.set(false);
+    a.awake_at = std::time::Instant::now().checked_sub(AWAKE_AGAIN).unwrap();
+    let _ = a.step(Msg::Pulled(PullEvent::Progress(3, 9)));
+    assert!(a.awake.is_some());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn a_recording_is_never_lost_and_costs_nothing_else() {
+    let kept = |a: &App, id: &str| ai::load_chat(&a.home, id).is_some_and(|c| c.msgs.iter().any(|m| m.attachments.iter().any(|x| Path::new(&x.path).exists())));
+    let made = |a: &App| {
+        let chat = Chat { title: "Recording Dec 24".into(), ..Chat::new("", "", 1) };
+        let dir = ai::attachments_dir(&a.home, &chat.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Recording.mp3"), "sound").unwrap();
+        let at = ai::Attachment { name: "Recording.mp3".into(), path: dir.join("Recording.mp3").display().to_string(), image: false };
+        (Box::new(chat), at)
+    };
+    // No model yet (or its engine is still starting): another chat is opened.
+    let mut a = app("rec-no-model");
+    a.models.clear();
+    a.recording_kept = true;
+    let (chat, at) = made(&a);
+    let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+    let _ = a.step(Msg::NewChat);
+    assert!(kept(&a, &chat.id), "opening a new chat threw the recording away");
+    // The window was closed on it.
+    a.away = true;
+    a.recording_kept = true;
+    let (chat, at) = made(&a);
+    let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+    assert!(kept(&a, &chat.id), "closing the window threw the recording away");
+    let _ = std::fs::remove_dir_all(&a.home);
+
+    // What was typed while it was put together stays.
+    let mut a = app("rec-typing");
+    a.draft = text_editor::Content::with_text("Ask Sam about the hall");
+    a.recording_kept = true;
+    let (chat, at) = made(&a);
+    let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+    assert_eq!(a.draft.text().trim(), "Ask Sam about the hall");
+    assert!(kept(&a, &chat.id) && a.notice.as_deref().is_some_and(|n| n.contains("Try again")));
+    // So does a private chat, which is kept nowhere else.
+    a.draft = text_editor::Content::new();
+    a.chat.temporary = true;
+    a.chat.msgs = vec![Turn::ask("Between us"), Turn { text: "Yes.".into(), ..Default::default() }];
+    a.recording_kept = true;
+    let (chat, at) = made(&a);
+    let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+    assert!(a.chat.temporary && a.chat.msgs.len() == 2 && kept(&a, &chat.id));
+    let _ = std::fs::remove_dir_all(&a.home);
+
+    // It waits for an answer from an engine that hangs, and the window is closed.
+    let mut a = app("rec-hung");
+    a.chat.msgs = vec![Turn::ask("Hello"), Turn { user: false, ..Default::default() }];
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    a.recording_kept = true;
+    let (chat, at) = made(&a);
+    let _ = a.step(Msg::Recorded(chat.clone(), Ok(at)));
+    assert!(kept(&a, &chat.id) && a.at_work());
+    a.heard_at = std::time::Instant::now().checked_sub(GONE_QUIET).unwrap();
+    assert!(!a.at_work(), "it would stay without a window for good");
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn a_recording_goes_online_only_when_that_is_said() {
+    let mut a = app("rec-online");
+    a.loaded = true;
+    a.models.push(Model { id: "claude-x".into(), name: "Claude".into(), online: true, ..Default::default() });
+    let at = || ai::Attachment { name: "Recording.mp3".into(), path: "/x/Recording.mp3".into(), image: false };
+    let shown = |a: &App| sound::leaves(a.models.iter().find(|m| m.id == a.recording_model())).is_some();
+    // New chats go to a service the person picked, this one to a model here: the notes are a new chat.
+    a.prefs.default_model = "claude-x".into();
+    assert!(shown(&a), "it says it all stays here, and the words go to Claude");
+    // The engine here isn't up, and nobody picked the service that is left.
+    a.prefs.default_model.clear();
+    a.models.retain(|m| m.online);
+    assert!(!shown(&a) && a.recording_model().is_empty());
+    let mut chat = Chat::new("", &a.recording_model(), 1);
+    chat.title = "Recording".into();
+    a.recording_kept = true;
+    let _ = a.step(Msg::Recorded(Box::new(chat), Ok(at())));
+    assert!(a.busy.is_none() && a.can_retry() && a.notice.is_some());
+    // It is there now: Try again finds it by itself, as after a recording that was cut short.
+    a.models.push(Model { id: "m:7b".into(), name: "M".into(), bytes: 4 << 30, ..Default::default() });
+    let _ = a.step(Msg::Retry);
+    assert!(a.busy.is_some() && a.chat.model == "m:7b");
+    a.busy.take().unwrap().store(true, Ordering::Relaxed);
     let _ = std::fs::remove_dir_all(&a.home);
 }
 

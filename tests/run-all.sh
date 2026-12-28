@@ -101,10 +101,17 @@ echo "== memory settings for compressed memory"
 bash tests/memory.sh | tail -1
 echo "== apps set up in the background (stand-in programs)"
 bash tests/setup-queue.sh target/debug/discovery | tail -1
+echo "== the offline app drive (a small store of its own, real Flatpak)"
+bash tests/app-drive.sh target/debug/discovery | tail -1
 echo "== updates, going back, clean-up (scratch Btrfs)"
 bash tests/versions.sh target/debug/discovery | tail -1
+echo "== a power cut or a kill at every step of the same (scratch Btrfs, a few minutes)"
+# Every third step here; without --every it stops at each one.
+python3 tests/power-cut.py target/debug/discovery --every 3 | tail -1
 echo "== installer disk work (scratch devices)"
 bash tests/install.sh target/debug/discovery-installer | tail -1
+echo "== bringing files back from a backup (scratch drives, a spoiled backup)"
+bash tests/bring-back.sh target/debug/discovery target/debug/discovery-installer | tail -1
 echo "== dividing up drives (image files, a real Windows filesystem)"
 bash tests/disk.sh target/debug/discovery-installer | tail -1
 echo "== upgrade file (rehearsed as a normal user)"
