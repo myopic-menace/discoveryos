@@ -298,7 +298,9 @@ impl App {
                 }
                 Ask::Secret { .. } => {
                     let field = secure_input("", job.typed.as_str(), None, true).id(TYPED.clone()).on_input(move |t| say(JobMsg::Typed(t))).on_submit(move |_| say(JobMsg::TypedDone)).width(320);
-                    side = side.push(field).push(buttons(vec![primary("Continue", (!job.typed.is_empty()).then(|| say(JobMsg::TypedDone))), cancel()]));
+                    // In a part of its own: a named part next to lines that come
+                    // and go can get a neighbour's state, and the app stops.
+                    side = side.push(column![field]).push(buttons(vec![primary("Continue", (!job.typed.is_empty()).then(|| say(JobMsg::TypedDone))), cancel()]));
                 }
             }
         } else {
