@@ -166,8 +166,6 @@ pub const EDGE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.020 };
 pub const OUTLINE_FAINT: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0226 };
 /// Lines between rows (`--sk-line`, 10%), quiet hover fills.
 pub const FAINT: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.020 };
-/// Outlines of chips and the off switch (22 to 30%).
-pub const DIVIDER: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.085 };
 
 // Duskfall type: Jost. 300 for numbers, 400 for titles and body, 500 to 600
 // for labels and actions. Headings, labels and buttons are uppercase with
