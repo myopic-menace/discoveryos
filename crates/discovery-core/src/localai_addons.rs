@@ -11,6 +11,7 @@
 //!              for its build, so a newer one is fetched by itself) and
 //!              the picture models picked in Settings › Pictures, each with
 //!              the text reader and picture decoder it needs
+//!   phone/     SimpleX's library, for messages from the person's phone
 
 use crate::util;
 use std::fs;
@@ -38,7 +39,7 @@ pub struct Part {
 
 #[derive(Debug, Clone)]
 pub struct Addon {
-    /// Its folder name, and its name in prefs: "voice" or "pictures".
+    /// Its folder name, and its name in prefs: "voice", "pictures" or "phone".
     pub key: &'static str,
     pub name: &'static str,
     pub parts: Vec<Part>,
@@ -64,6 +65,12 @@ const SD: &str = "https://github.com/leejet/stable-diffusion.cpp/releases/downlo
 const SD_SHA256: &str = "1941732181fdeef66f864571ccbb2959dccc5eb9099307fba202a01e906bc79f";
 const SD_BYTES: u64 = 45_990_592;
 const SD_DIR: &str = "sd-c48ce01";
+/// SimpleX's own library, the one its Python package uses, for messages
+/// from the person's phone (localai_phone). AGPL-3.0, from SimpleX Chat.
+const SIMPLEX: &str = "https://github.com/simplex-chat/simplex-chat-libs/releases/download/core-7.2.0.1/simplex-chat-libs-linux-x86_64.zip";
+const SIMPLEX_SHA256: &str = "6257e985a230bbe3919f6b1156cd6baeb7974ebf505ee8859aa6d3f900c5fa62";
+const SIMPLEX_BYTES: u64 = 50_263_683;
+const SIMPLEX_DIR: &str = "core-7.2.0.1";
 const HF: &str = "https://huggingface.co";
 
 /// The speech model's files one by one, from an address that names their
@@ -89,6 +96,23 @@ pub fn voice() -> Addon {
             Part { url: format!("{gh}/tts-models/kokoro-int8-en-v0_19.tar.bz2"), sha256: "c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd", bytes: 103_248_205, unpack: Unpack::Into("") },
         ],
     }
+}
+
+/// Messages from the person's phone, through SimpleX: about 50 MB, 260 MB unpacked.
+pub fn phone() -> Addon {
+    Addon { key: "phone", name: "SimpleX", parts: vec![Part { url: SIMPLEX.into(), sha256: SIMPLEX_SHA256, bytes: SIMPLEX_BYTES, unpack: Unpack::Into(SIMPLEX_DIR) }] }
+}
+
+/// The library itself: this build's, or the one from before until the new one is fetched.
+pub fn phone_library(home: &Path) -> PathBuf {
+    let d = dir(home, "phone");
+    let in_dir = |d: &Path| d.join("libs/libsimplex.so");
+    let ours = in_dir(&d.join(SIMPLEX_DIR));
+    if ours.exists() {
+        return ours;
+    }
+    let older = fs::read_dir(&d).into_iter().flatten().flatten().map(|e| in_dir(&e.path())).find(|p| p.exists());
+    older.unwrap_or(ours)
 }
 
 /// What a picture model's file is for, which decides how stable-diffusion.cpp is told about it.
@@ -485,6 +509,7 @@ pub fn ready(home: &Path, key: &str) -> bool {
         && match key {
             "voice" => voice_files(home).tts.exists(),
             "pictures" => picture_model_here(home, &picture_model(home)) && picture_engine(home).exists(),
+            "phone" => phone_library(home).exists(),
             _ => true,
         }
 }
@@ -667,6 +692,13 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
                 if (n == "sd" || n.starts_with("sd-")) && n != SD_DIR && e.path().is_dir() {
                     let _ = fs::remove_dir_all(e.path());
                 }
+            }
+        }
+    }
+    if a.key == "phone" {
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            if e.file_name().to_string_lossy().starts_with("core-") && e.file_name() != SIMPLEX_DIR {
+                let _ = fs::remove_dir_all(e.path());
             }
         }
     }
