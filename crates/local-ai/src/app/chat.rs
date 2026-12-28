@@ -314,9 +314,10 @@ impl App {
         let timers = self.timers_row().map(|t| container(t).center_x(Length::Fill).into());
         // Each in a named box of its own: a part that scrolls takes over the
         // name of the one that was in its place, and then nothing finds the
-        // chat to follow an answer down.
+        // chat to follow an answer down. (A plain container around it would go
+        // by the same name, and one of the two would lose its state.)
         let chat = if self.chat.msgs.is_empty() { id_container(self.empty_view(), Id::new("empty-page")) } else { id_container(self.messages_view(), Id::new("chat-page")) };
-        column![slot(bar), container(chat).height(Length::Fill), slot(jump), slot(note), slot(timers), slot(self.recording_bar()), self.composer()].width(Length::Fill).height(Length::Fill).into()
+        column![slot(bar), Element::from(chat), slot(jump), slot(note), slot(timers), slot(self.recording_bar()), self.composer()].width(Length::Fill).height(Length::Fill).into()
     }
 
     fn empty_view(&self) -> Element<'_, Msg> {
@@ -387,7 +388,7 @@ impl App {
             top += h + 18.0;
         }
         drop(heights);
-        for card in [self.helpers_card(), self.plan_card(), self.computer_card(), self.skill_card()].into_iter().flatten() {
+        for card in [self.helpers_card(), self.plan_card(), self.computer_card(), self.offer_card(), self.skill_card()].into_iter().flatten() {
             c = c.push(card);
         }
         scrollable(container(c).center_x(Length::Fill)).id(Id::new("chat")).height(Length::Fill)
@@ -552,7 +553,7 @@ impl App {
         let mut col = Column::new().spacing(8);
         col = col.push(bold(s.task.clone()));
         if s.paused {
-            col = col.push(small("Paused because you used the mouse. Go ahead carries on from where things are now."));
+            col = col.push(small("Paused, because you took the mouse or called this window up. Go ahead carries on from where things are now."));
         } else if s.to_start {
             col = col.push(small("Local AI wants to use your computer for this. Something from a web page, mail or file was read in this chat, so it waits for you to start it."));
         } else if let Some(st) = &s.waiting {
@@ -565,6 +566,19 @@ impl App {
         let free = !self.computer_running;
         col = col.push(small("Super + Escape stops it any time"));
         col = col.push(ui::ending(vec![quiet("Stop", free.then_some(Msg::Computer(false))), go(if free { "Go ahead" } else { "Working\u{2026}" }, free.then_some(Msg::Computer(true)))]));
+        Some(card(col).max_width(620).into())
+    }
+
+    /// Asked for something in an app while using the computer is off.
+    pub(super) fn offer_card(&self) -> Option<Element<'_, Msg>> {
+        if !self.offer_computer || self.busy.is_some() || self.prefs.computer {
+            return None;
+        }
+        let col = column![
+            bold("Let Local AI use the computer?"),
+            small("It looks at your screen and clicks and types in your apps when you ask. It checks with you before anything that can't be undone."),
+            ui::ending(vec![go("Turn it on", Some(Msg::ComputerOn))]),
+        ].spacing(8);
         Some(card(col).max_width(620).into())
     }
 
@@ -782,7 +796,7 @@ impl App {
                 let on = Color::from(c.primary(false).component.on);
                 text_editor::Style { background: Color::TRANSPARENT.into(), border: Default::default(), placeholder: on.scale_alpha(0.7), value: on, selection: Color::from(c.accent.base).scale_alpha(0.4) }
             });
-        c = c.push(container(editor).max_height(200));
+        c = c.push(id_container(container(editor).max_height(200), Id::new(ASK)));
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
         r = r.push(icon_btn("mail-attachment-symbolic", "Add files", false, Some(Msg::Attach)));
         r = r.push(icon_btn("camera-photo-symbolic", "Show part of the screen", false, Some(Msg::Snap)));

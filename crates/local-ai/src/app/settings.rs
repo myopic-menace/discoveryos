@@ -467,7 +467,10 @@ impl App {
                 if k == "computer" {
                     rows.push(switch("Listen while it works", if voice::ready(&self.home) { "Say \u{201c}stop\u{201d}, \u{201c}wait\u{201d}, or what to change, as it goes" } else { "Needs the voice add-on, in Settings \u{203a} Voice" }, !p.computer_deaf, Some(Msg::ComputerListens)));
                 }
-                rows.push(self.item("Stop it", if k == "computer" && pc::mouse_watch_ready() { "Press Super + Escape or Stop on the notice. Moving your mouse pauses it." } else { "Press Super + Escape, or Stop on the notice at the top of the screen" }, None));
+                if k == "computer" {
+                    rows.push(self.item("See the screen", "COSMIC asks once whether apps may take screenshots. If that was turned down, it asks again.", Some(btn("Ask again", Some(Msg::SeeScreen)))));
+                }
+                rows.push(self.item("Stop it", if k == "computer" && pc::mouse_watch_ready() { "Press Super + Escape or click the notice. Taking the mouse yourself pauses it." } else { "Press Super + Escape, or click the notice" }, None));
                 c = c.push(section("", rows));
                 c = c.push(body(if k == "computer" {
                     "It looks at the screen and clicks and types for you, one step at a time, with a notice up the whole time. Pictures of your screen stay on this computer. It never types passwords or codes, and text it reads on a page or in mail can't give it orders."

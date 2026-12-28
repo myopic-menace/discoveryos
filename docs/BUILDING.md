@@ -56,7 +56,7 @@ If anything fails, these files say why:
 
 ## Tests
 
-`tests/vm/run.py` installs DiscoveryOS from the real ISO in a virtual computer (QEMU with UEFI firmware) and puts it through what can happen to a real one: installs with and without the internet, over a broken install, updates, updates that don't start, power cuts at random moments, a full drive, the recovery menu, Repair mode, Secure Boot with a PIN, and older releases upgraded by their own `discovery upgrade` (`released-5.92`). GitHub runs all of it each Sunday and on `claude/` branches that touch `tests/vm` ("Virtual computers"). By hand it needs `qemu-system-x86`, `ovmf` and `swtpm`, a downloaded ISO and an upgrade file:
+`tests/vm/run.py` installs DiscoveryOS from the real ISO in a virtual computer (QEMU with UEFI firmware) and puts it through what can happen to a real one: installs with and without the internet, over a broken install, updates, updates that don't start, power cuts at random moments, a full drive, the recovery menu, Repair mode, Secure Boot with a PIN, older releases upgraded by their own `discovery upgrade` (`released-5.92`), and Local AI using the computer with the real screen, mouse and keyboard (`computer`: only the model is a stand-in, `tests/vm/fake_model.py`). GitHub runs all of it each Sunday and on `claude/` branches that touch `tests/vm` ("Virtual computers"). By hand it needs `qemu-system-x86`, `ovmf` and `swtpm`, a downloaded ISO and an upgrade file:
 
     bash tools/make-upgrade.sh
     python3 tests/vm/run.py --iso discovery-os.iso --upgrade out/discovery-upgrade-build*.tar.gz --installer target/release/discovery-installer upgrade
@@ -88,7 +88,7 @@ Leave the last word out to run every situation. Without `/dev/kvm` it works too,
     iso/                    archiso profile: packages, units, defaults, unlock screen
     assets/fonts/           Space Grotesk and Inter (SIL Open Font License)
     tools/make-art.py       draws the wallpaper and unlock-screen pictures
-    vendor/iced_graphics/   iced 0.13 with one crash fix from 0.14
+    vendor/                 three crates of iced 0.13 with small fixes (vendor/README.md)
     tests/                  see below
 
 To see the installer, Ground Control or Local AI without building an ISO (needs

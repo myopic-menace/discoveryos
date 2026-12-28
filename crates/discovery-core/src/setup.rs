@@ -1289,6 +1289,12 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
                     }
                 }
             }
+            // Its hands, should "Use the computer" be turned on: until then
+            // nothing runs. It only came with Dictation before.
+            if crate::pkg::run(&["pacman", "-S", "--needed", "--noconfirm", "ydotool"]).map(|o| o.code != 0).unwrap_or(true) {
+                util::log("local AI: ydotool, which moves the mouse and types for \"Use the computer\", could not be installed");
+            }
+            allow_uinput()?;
             let _ = ollama_context(false);
             let _ = ollama_speed(false);
             let _ = util::run(&["systemctl", "restart", "ollama.service"]);

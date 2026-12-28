@@ -107,6 +107,40 @@ fn every_part_looks_right() {
 
 /// What is new in 5.150, held against the same chat without it.
 #[test]
+fn using_the_computer_looks_right() {
+    let mut before = Vec::new();
+    // What these screens had to say before any of this.
+    let mut plain = talked("look-chat-2");
+    plain = look("computer", plain, &mut before);
+    plain.prefs.computer = true;
+    plain = look("computer", plain, &mut before);
+    plain.sheet = Sheet::Settings;
+    look("computer", plain, &mut before);
+    let known: HashSet<String> = before.into_iter().collect();
+    let mut out = Vec::new();
+    let mut a = talked("look-computer");
+    a.offer_computer = true;
+    a = look("computer", a, &mut out);
+    a.offer_computer = false;
+    a.prefs.computer = true;
+    let step = pc::Step { action: "click".into(), target: "the Send button of the message to the whole neighborhood".into(), app: "Thunderbird".into(), ..Default::default() };
+    for s in [
+        pc::Session { task: "Write to the neighbors".into(), waiting: Some(step), ..Default::default() },
+        pc::Session { task: "Write to the neighbors".into(), paused: true, ..Default::default() },
+        pc::Session { task: "Write to the neighbors, then put the date in the calendar and tell me when it is".into(), to_start: true, ..Default::default() },
+    ] {
+        a.computer = Some(s);
+        a = look("computer", a, &mut out);
+    }
+    a.computer = None;
+    a.sheet = Sheet::Settings;
+    a.tool_page = Some("computer");
+    look("computer", a, &mut out);
+    out.retain(|f| !known.contains(f));
+    looks::none(out);
+}
+
+#[test]
 fn recording_looks_right() {
     let mut before = Vec::new();
     look("", talked("look-chat"), &mut before);

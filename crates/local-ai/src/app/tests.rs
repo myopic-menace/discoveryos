@@ -168,6 +168,52 @@ fn closing_the_window_finishes_the_work_first() {
 }
 
 #[test]
+fn it_steps_aside_for_a_job_and_comes_back_with_its_card() {
+    let mut a = app("aside");
+    let job = "Click the Save button on my screen";
+    a.chat.msgs = vec![Turn::ask(job), Turn { user: false, ..Default::default() }];
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    let id = a.chat.id.clone();
+    let _ = a.step(Msg::Engine(Event::Status(pc::STARTING.into())));
+    assert!(a.stepped_aside && !a.focused);
+    // Called up meanwhile: back it comes, with the same chat.
+    let _ = a.step(Msg::Raise);
+    assert!(!a.stepped_aside && a.focused && a.chat.id == id);
+    // A step waits for an OK, and the window is there to ask.
+    let _ = a.step(Msg::Engine(Event::Status(pc::STARTING.into())));
+    let waiting = pc::Session { task: job.into(), waiting: Some(pc::Step { action: "click".into(), target: "the Save button".into(), ..Default::default() }), ..Default::default() };
+    pc::keep(&a.home, &id, &waiting);
+    a.chat.msgs[1].text = "It waits for your OK.".into();
+    let _ = a.step(Msg::Engine(Event::Done(None)));
+    assert!(!a.stepped_aside && a.computer.is_some());
+    // Looking for it from the dock doesn't bring an empty chat.
+    let _ = a.step(Msg::Raise);
+    assert!(a.chat.id == id && a.computer.is_some());
+    // "No" in the question box answers the card.
+    a.draft = text_editor::Content::with_text("no");
+    let _ = a.step(Msg::Send);
+    assert!(a.computer.is_none() && a.chat.msgs.iter().filter(|m| m.user).count() <= 2);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn asked_for_the_screen_while_it_is_off_it_offers_to_turn_it_on() {
+    let mut a = app("offer");
+    for (ask, offered) in [("Click the Save button on my screen", true), ("What is a good name for a cat?", false)] {
+        a.chat.msgs = vec![Turn::ask(ask), Turn { user: false, text: "An answer.".into(), ..Default::default() }];
+        a.busy = Some(Arc::new(AtomicBool::new(false)));
+        let _ = a.step(Msg::Engine(Event::Done(None)));
+        assert_eq!(a.offer_card().is_some(), offered, "{ask}");
+    }
+    a.chat.msgs = vec![Turn::ask("Click the Save button on my screen"), Turn { user: false, text: "It is off.".into(), ..Default::default() }];
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    let _ = a.step(Msg::Engine(Event::Done(None)));
+    let _ = a.step(Msg::ComputerOn);
+    assert!(a.prefs.computer && a.offer_card().is_none());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
 fn a_recording_waits_its_turn_and_its_to_dos_go_on_the_list() {
     let mut a = app("recorded");
     let sound = ai::Attachment { name: "Recording.mp3".into(), path: "/x/Recording.mp3".into(), image: false };
