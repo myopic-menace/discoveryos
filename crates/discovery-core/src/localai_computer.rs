@@ -1685,7 +1685,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // Another click could undo it, or send something twice.
         if matches!(step.action.as_str(), "click" | "double_click") && step.left.is_empty() && approved.is_none() {
             let w = words(&step);
-            if before.as_ref().is_some_and(|(_, last)| same_step(last, &step)) && s.done.contains(&w) {
+            let there = |last: &Step| matches!((last.x, last.y, step.x, step.y), (Some(a), Some(b), Some(x), Some(y)) if (a - x).abs() <= 12.0 && (b - y).abs() <= 12.0);
+            if before.as_ref().is_some_and(|(_, last)| same_step(last, &step) && there(last)) && s.done.contains(&w) {
                 return End::Done(format!("Done. The last step was: {w}."));
             }
         }
@@ -2408,6 +2409,11 @@ mod tests {
         let e = run(&mut s, Rules::default(), None, &mut Turns(10), &mut eyes, &AtomicBool::new(false), &mut |_| {});
         assert!(matches!(&e, End::Done(w) if w.contains("Click Light")), "{e:?}");
         assert_eq!(s.steps, 1);
+        // One like it in another place is another one.
+        let mut eyes = Script(vec![first, light("").replace("\"x\":1", "\"x\":300").leak(), "{\"action\":\"done\",\"text\":\"Both.\"}"], vec![]);
+        let mut s = Session { task: "x".into(), ..Default::default() };
+        let e = run(&mut s, Rules::default(), None, &mut Turns(10), &mut eyes, &AtomicBool::new(false), &mut |_| {});
+        assert!(matches!(&e, End::Done(w) if w == "Both.") && s.steps == 2, "{e:?}");
         // Something small that did change counts.
         assert!(!same_screen(&[90; 50], &{ let mut b = [90; 50]; b[7] = 60; b }));
     }

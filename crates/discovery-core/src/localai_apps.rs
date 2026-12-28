@@ -250,7 +250,9 @@ pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
         return true;
     }
     let mut opens = false;
-    for part in t.split(['.', ',', ';', ':', '!', '?', '\n']).flat_map(|p| p.split(" and then ")).flat_map(|p| p.split(" and ")).flat_map(|p| p.split(" then ")) {
+    // The dots and colons in an address or a file's name don't end a sentence.
+    let whole: String = t.char_indices().map(|(i, c)| if matches!(c, '.' | ':' | ',' | '?') && t[i + c.len_utf8()..].starts_with(|n: char| !n.is_whitespace() && !matches!(n, '"' | '\'' | '\u{201d}')) { '\u{b7}' } else { c }).collect();
+    for part in whole.split(['.', ',', ';', ':', '!', '?', '\n']).flat_map(|p| p.split(" and then ")).flat_map(|p| p.split(" and ")).flat_map(|p| p.split(" then ")) {
         let mut p = part.trim();
         while let Some(rest) = POLITE.iter().find_map(|w| p.strip_prefix(w)) {
             p = rest.trim_start();
@@ -271,7 +273,7 @@ pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
             return true;
         }
         // "make a folder in the file manager", "pause the song in Spotify"
-        if after(&["make ", "create ", "add ", "delete ", "remove ", "rename ", "move ", "copy ", "paste ", "save ", "select ", "choose ", "pick ", "check ", "tick ", "untick ", "play ", "pause ", "stop ", "find ", "look up ", "show me ", "sort ", "turn on ", "turn off ", "change ", "set "]).is_some()
+        if after(&["make ", "create ", "add ", "delete ", "remove ", "rename ", "move ", "copy ", "paste ", "save ", "select ", "choose ", "pick ", "check ", "tick ", "untick ", "play ", "pause ", "stop ", "find ", "look up ", "show me ", "sort ", "open ", "go to ", "visit ", "turn on ", "turn off ", "change ", "set "]).is_some()
             && [" in ", " into ", " on ", " with ", " using "].iter().filter_map(|w| p.rsplit_once(w)).any(|(_, w)| names_one_app(w, all))
         {
             return true;
@@ -434,6 +436,7 @@ mod tests {
             "Change my wallpaper to something green",
             "Please switch Bluetooth off",
             "Open youtube.com and play some jazz",
+            "Open example.com/comics in Zen, search for Saga and tell me what volume 2 costs",
             "go to https://example.org/shop",
             "Make a new folder called Comics in the file manager",
             "Play the next song in Steam",
