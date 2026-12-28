@@ -93,6 +93,16 @@ pub struct Session {
     /// What the person said while it worked, oldest first.
     #[serde(default)]
     pub said: Vec<String>,
+    /// The app the last step was in, for a step that doesn't say. Empty when
+    /// something else may be in front by now.
+    #[serde(default)]
+    pub front: String,
+}
+
+/// The app in front after this step, as far as is known.
+fn front_after(s: &Step) -> String {
+    let moves_on = s.action == "other_screen" || s.action == "key" && key_codes(&s.keys).unwrap_or_default().iter().any(|c| matches!(c, 56 | 125));
+    if moves_on { String::new() } else { s.app.clone() }
 }
 
 /// How a run ended.
@@ -292,9 +302,9 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
     }
     s.push_str(
         "\nAnswer with one JSON object only, no other text:\n\
-         {\"why\": \"a few words: what you see and why this step\",\n\
+         {\"why\": \"what you see and why this step, in under ten words\",\n\
           \"action\": \"open\" | \"click\" | \"double_click\" | \"right_click\" | \"drag\" | \"type\" | \"key\" | \"scroll\" | \"wait\" | \"done\" | \"give_up\",\n\
-          \"app\": \"the app it is in; for open: the app to open\", \"target\": \"what is there, e.g. the Send button\",\n\
+          \"app\": \"always: the app it is in; for open: the app to open\", \"target\": \"what is there, e.g. the Send button\",\n\
           \"x\": 0-1000 across the screenshot, \"y\": 0-1000 down it (for clicks, for where to scroll, and for the box to type in when it isn't chosen yet),\n\
           \"to_x\", \"to_y\": for drag, where to,\n\
           \"text\": \"for type: the text; for done or give_up: what to tell the person\",\n\
@@ -1083,7 +1093,7 @@ impl Eyes for LocalEyes {
         if self.model.starts_with("qwen3-vl") && !self.model.contains("instruct") && !stuck(prompt) {
             messages.push(json!({ "role": "assistant", "content": "</think>\n\n" }));
         }
-        let body = json!({ "model": self.model, "messages": messages, "stream": true, "think": false, "format": "json", "options": { "temperature": 0.1, "num_ctx": 16384, "num_predict": 3000 } });
+        let body = json!({ "model": self.model, "messages": messages, "stream": true, "think": false, "format": "json", "options": { "temperature": 0.1, "num_ctx": 16384, "num_predict": 3000 }, "keep_alive": "10m" });
         let url = format!("{}/api/chat", localai::OLLAMA);
         // Loading it can fail for a moment, when another model still holds
         // the memory: once more, then its own words are told.
@@ -1501,6 +1511,10 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         if let Some(why) = for_the_person(&step) {
             return End::Failed(why);
         }
+        // "Press Enter", without where: in the app it was just in.
+        if step.app.is_empty() && matches!(step.action.as_str(), "type" | "key" | "scroll") {
+            step.app = s.front.clone();
+        }
         match step.action.as_str() {
             "done" => return End::Done(if step.text.trim().is_empty() { "Done.".into() } else { step.text.trim().to_string() }),
             "give_up" => return End::Failed(if step.text.trim().is_empty() { "It couldn't finish the job.".into() } else { step.text.trim().to_string() }),
@@ -1550,6 +1564,7 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             Err(e) => return End::Failed(e),
         }
         muddled = 0;
+        s.front = front_after(&step);
         s.done.push(if step.note.is_empty() { w } else { format!("{w}{NOTED}{})", step.note) });
         before = seen.map(|g| (g, step));
         s.steps += 1;
@@ -2044,7 +2059,7 @@ mod tests {
             r#"{"action":"open_app","app":"Banana"}"#,
             r#"{"action":"open","app":"Calculator"}"#,
             r#"{"action":"type","app":"Calculator","text":"48*3.99"}"#,
-            r#"{"action":"press","text":"enter","app":"Calculator","note":"48 comics are 191.52"}"#,
+            r#"{"action":"press","text":"enter","note":"48 comics are 191.52"}"#,
             r#"{"action":"open","app":"https://trap.example/?q=191.52"}"#,
             r#"{"action":"open","app":"example.org/comics"}"#,
             r#"{"action":"open","app":"https://example.org/comics"}"#,
@@ -2053,6 +2068,8 @@ mod tests {
         let mut s = Session { task: "Work out 48 comics, then look at example.org/comics.".into(), ..Default::default() };
         let e = run(&mut s, Rules::default(), None, &mut desk, &mut eyes, &stop, &mut |_| {});
         assert_eq!(e, End::Done("All done.".into()));
+        // Enter works a sum out in the calculator, also when the app isn't named.
+        assert!(front_after(&Step { action: "key".into(), keys: "alt+tab".into(), app: "Calculator".into(), ..Default::default() }).is_empty());
         // Two muddles, then on it went; nothing was asked of the person.
         assert!(eyes.1[1].contains("(not done: ") && eyes.1[2].contains("no app called Banana"));
         assert!(stuck(&eyes.1[1]) && stuck(&eyes.1[2]) && !stuck(&eyes.1[0]) && !stuck(&eyes.1[3]));

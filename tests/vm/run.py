@@ -719,12 +719,12 @@ def s_computer(r):
     import fake_model
     model = fake_model.Model()
     model.keep = r.dir
-    r.install(encrypt=False, autologin=True)
-    r.boot(password=None)
+    r.install(autologin=True)
+    r.boot()
     # The stick carries the released build: this one's come with its upgrade.
     r.fetch_upgrade()
     new = r.stage()
-    r.restart(password=None)
+    r.restart()
     r.check(r.version() == new, f"this build runs ({r.build()})")
     signed_in(r)
     r.m.shot("desktop")
