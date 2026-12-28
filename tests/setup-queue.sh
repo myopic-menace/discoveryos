@@ -20,6 +20,10 @@ printf '#!/bin/sh\nexit 0\n' > "$T/bin/curl"
 cat > "$T/bin/pacman" <<FAKE
 #!/bin/sh
 echo "pacman \$*" >> "$T/calls"
+if [ "\$1" = -Slq ]; then printf 'htop\nncdu\n'; exit 0; fi
+if [ -f "$T/refused" ] && [ "\$1" = -S ]; then
+    echo "An update is being prepared right now."; echo "error: command failed to execute correctly" >&2
+    echo "error: failed to commit transaction (failed to run transaction hooks)" >&2; exit 1; fi
 case " \$* " in *" bindfs "*) echo "error: target not found: bindfs" >&2; exit 1 ;; esac
 if [ -f "$T/missing" ]; then
     case " \$* " in *" \$(cat "$T/missing") "*) echo "error: target not found: \$(cat "$T/missing")" >&2; exit 1 ;; esac
@@ -91,6 +95,17 @@ echo 2 > "$T/hiccups"; : > "$T/calls"; run
 check "Steam is set up in the same run" '[ "$(field games/steam done)" = True ]'
 check "it took three goes" '[ "$(grep -c "^pacman -S --needed" "$T/calls")" = 3 ]'
 check "no try was used up" '[ "$(field games/steam attempts)" = 0 ]'
+
+echo "4. An update starts being prepared while programs from a backup are installed: the hook refuses them"
+cat > "$Q" <<'J'
+{"user":"","jobs":[{"id":"back/packages","name":"Your other programs","run":["packages-back"]},{"id":"dev/helix","name":"Helix","pacman":["helix"]}]}
+J
+printf '{"uuid":"AB-1","computer":"study","snapshot":"2026-12-07_2145","person":"al","packages":["htop","ncdu"],"user":"al","started":1}' > "$T/state/brought-back.json"
+touch "$T/refused"; run; run; run; run
+check "they are not taken for installed" '[ "$(field back/packages done)" != True ]'
+check "no try was used up, by them or by another app" '[ "$(field back/packages attempts)" = 0 ] && [ "$(field dev/helix attempts)" = 0 ]'
+rm "$T/refused"; : > "$T/calls"; run
+check "after the restart they are installed" '[ "$(field back/packages done)" = True ] && grep -q "^pacman -S --needed --noconfirm -- htop ncdu$" "$T/calls" && [ "$(field dev/helix done)" = True ]'
 
 if [ "$fail" -gt 0 ]; then echo "$fail of $((pass + fail)) checks FAILED"; cat "$T/out"; tail -30 "$T/log/discovery.log" 2>/dev/null; exit 1; fi
 echo "All $pass checks passed."

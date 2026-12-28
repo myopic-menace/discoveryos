@@ -596,7 +596,7 @@ impl Hands {
 
     /// Did the person take the mouse since the last call: a click, a scroll,
     /// or a real move? A knock on the desk, or a hand coming to rest, isn't
-    /// one: that paused every job right after Send (5.152).
+    /// one: that paused every job right after Send (5.156).
     pub fn moved(&mut self) -> bool {
         self.read() >= TAKEN
     }
@@ -833,7 +833,10 @@ fn plain_marks(t: &str) -> String {
 
 /// Ctrl + V in the app in front.
 pub(crate) fn press_paste() -> Result<(), String> {
-    ydotool(&["key", "29:1", "47:1", "47:0", "29:0"])
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    let (layout, variant) = crate::keyboard::in_use(&home);
+    let v = crate::keyboard::v_key(&layout, &variant);
+    ydotool(&["key", "29:1", &format!("{v}:1"), &format!("{v}:0"), "29:0"])
 }
 
 /// Type words as they are. ydotool only has the keys of a US keyboard, so

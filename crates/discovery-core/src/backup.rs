@@ -180,6 +180,9 @@ pub fn homes_in(source: &Path) -> Vec<(String, Choice)> {
                     let live = Path::new("/home").join(&n);
                     let mut c = Choice::for_home(&live);
                     c.folders = c.folders.iter().map(|f| local_name(&live, f)).collect();
+                    if !c.everything && !c.folders.is_empty() {
+                        c.folders.extend(look_files(&live));
+                    }
                     (n, c)
                 })
                 .collect()
@@ -187,6 +190,31 @@ pub fn homes_in(source: &Path) -> Vec<(String, Choice)> {
         .unwrap_or_default();
     v.sort_by(|a, b| a.0.cmp(&b.0));
     v
+}
+
+/// What the desktop's look needs from the home folder: an icon set the
+/// person added, and the wallpaper. Small, and without them a computer
+/// brought back from the backup would not look like the old one.
+fn look_files(home: &Path) -> Vec<String> {
+    let mut v = Vec::new();
+    let icons = crate::icons::current(home);
+    for d in [".local/share/icons", ".icons"] {
+        if clean_folder(&icons).is_some_and(|i| !i.contains('/')) && fs::symlink_metadata(home.join(d).join(&icons)).is_ok_and(|m| m.is_dir()) {
+            v.push(format!("{d}/{icons}"));
+        }
+    }
+    let paper = crate::about::small_file(&home.join(crate::about::WALLPAPER), 64 << 10).and_then(|t| crate::bringback::wallpaper_file(&t));
+    if let Some(rel) = paper.as_deref().map(Path::new).and_then(|p| p.strip_prefix(home).ok()).and_then(|p| clean_folder(p.to_str()?)) {
+        if fs::symlink_metadata(home.join(&rel)).is_ok_and(|m| m.is_file()) {
+            v.push(rel);
+        }
+    }
+    v
+}
+
+/// An account's folder on a drive or in /home: a plain name.
+pub fn account_name(user: &str) -> bool {
+    !user.is_empty() && user.len() <= 64 && !user.starts_with(['.', '-']) && user != "lost+found" && user.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
 }
 
 /// rsync filter rules that copy only the chosen folders of each account
@@ -199,7 +227,7 @@ pub fn scope_filters(homes: &[(String, Choice)]) -> Vec<String> {
         }
     };
     for (user, c) in homes {
-        if user.is_empty() || !user.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')) || user.starts_with('.') {
+        if !account_name(user) {
             continue;
         }
         if c.everything {
@@ -217,6 +245,10 @@ pub fn scope_filters(homes: &[(String, Choice)]) -> Vec<String> {
                 add(format!("--include=/{user}/{}/", parts[..i].join("/")));
             }
             add(format!("--include=/{user}/{f}/***"));
+            if parts.len() > 1 {
+                // The wallpaper is a file, not a folder.
+                add(format!("--include=/{user}/{f}"));
+            }
         }
         // Local AI's chats and projects ride along with whatever is backed up (5.83).
         for d in [".local/", ".local/share/", ".local/share/discovery/"] {
@@ -251,9 +283,19 @@ pub struct Config {
     /// The drive lock's id, when the file system is behind one (5.43).
     #[serde(default)]
     pub luks_uuid: String,
+    /// This computer's folder on the drive (5.153): its name, unless that
+    /// belongs to another computer, or the folder of the backup it was
+    /// brought back from. Empty until the first backup.
+    #[serde(default)]
+    pub folder: String,
 }
 
 impl Config {
+    /// This computer's folder on the drive, for showing.
+    pub fn folder_name(&self) -> String {
+        if self.folder.is_empty() { host() } else { self.folder.clone() }
+    }
+
     pub fn name(&self) -> String {
         if self.label.is_empty() { "the backup drive".to_string() } else { format!("\u{201c}{}\u{201d}", self.label) }
     }
@@ -276,7 +318,7 @@ pub fn forget(l: &Layout) {
     let _ = fs::remove_file(file(l));
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Drive {
     pub path: String,
     pub uuid: String,
@@ -414,7 +456,9 @@ pub fn drives(system: &Drives) -> Vec<Drive> {
             if !ask.contains(&path) {
                 continue;
             }
-            let Ok(b) = util::run(&["blkid", "-o", "export", &path]) else { continue };
+            // (With no list of its own from before: it would answer from that,
+            // about the drive that had this name a moment ago.)
+            let Ok(b) = util::run(&["blkid", "-c", "/dev/null", "-o", "export", &path]) else { continue };
             for line in b.out.lines() {
                 match line.split_once('=') {
                     Some(("TYPE", t)) => r["fstype"] = Value::String(t.to_string()),
@@ -568,7 +612,7 @@ fn unfinished(dir: &Path) -> Vec<String> {
 
 /// Is everything written under `path` really on the drive? Only a clear
 /// "no" from the drive counts (it was unplugged, or is failing).
-fn flushed(path: &Path) -> bool {
+pub(crate) fn flushed(path: &Path) -> bool {
     util::run(&["sync", "-f", util::path_str(path)]).map(|o| o.code == 0).unwrap_or(true)
 }
 
@@ -692,19 +736,72 @@ fn bring_back_replaced(root: &Path) {
 /// files out (rsync 23, `complete` false) is kept, but nothing older goes
 /// because of it: an earlier backup may be the only one holding the files it
 /// missed, and what unfinished ones copied may be too.
-fn tidy(root: &Path, name: &str, complete: bool) {
+fn tidy(root: &Path, name: &str, complete: bool, keep: &Keep) {
     if !complete {
         util::log("backup: some files were not copied, so no earlier backup was removed this time");
         return;
     }
     // Never the one just made, whatever the clock said when the others were
     // (a clock set back sorts it as the oldest).
-    for old in to_prune(&dated(root)).into_iter().filter(|o| o != name) {
+    for old in to_prune(&dated(root)).into_iter().filter(|o| o != name && !only_copy(root, o, name, keep)) {
         let _ = fs::remove_dir_all(root.join(old));
     }
     for old in unfinished(root) {
         let _ = fs::remove_dir_all(root.join(old));
     }
+}
+
+/// Something in earlier backups that this computer does not have itself
+/// (5.153), so no backup may tidy it away.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Keep {
+    /// The dated backup this computer was brought back from, when some of it
+    /// did not fit here.
+    pub stamp: String,
+    /// What did not fit, as "al/Videos".
+    pub paths: Vec<String>,
+    /// Someone whose account has another name since: the old one and the new.
+    pub renamed: Option<(String, String)>,
+}
+
+/// The files of someone with a new account name are still theirs: in the
+/// backup the next one builds on, their folder gets the new name too, so
+/// nothing is copied a second time.
+fn follow_name(before: &Path, source: &Path, keep: &Keep) {
+    let Some((old, new)) = &keep.renamed else { return };
+    if !account_name(old) || !account_name(new) || people_in(source).contains(old) || !source.join(new).is_dir() {
+        return;
+    }
+    let (a, b) = (before.join(old), before.join(new));
+    if fs::symlink_metadata(&a).is_ok_and(|m| m.is_dir()) && fs::symlink_metadata(&b).is_err() {
+        let _ = fs::rename(a, b);
+    }
+}
+
+/// The accounts in one backup.
+fn people_in(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir).map(|d| d.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).filter_map(|e| e.file_name().into_string().ok()).filter(|n| account_name(n)).collect()).unwrap_or_default()
+}
+
+/// Is `old` the last backup holding someone's files? Someone who is not in
+/// the newest one (`name`): their account is not on this computer, such as
+/// after it was set up again for one person.
+fn only_copy(root: &Path, old: &str, name: &str, keep: &Keep) -> bool {
+    if !keep.stamp.is_empty() && keep.stamp == old {
+        return true;
+    }
+    let now = people_in(&root.join(name));
+    let later: Vec<String> = dated(root).into_iter().filter(|d| d.as_str() > old && d != name).collect();
+    people_in(&root.join(old)).iter().any(|p| !now.contains(p) && !later.iter().any(|d| root.join(d).join(p).is_dir()))
+}
+
+/// For a drive with one folder `latest`: what is there of someone whose
+/// account is not on this computer, and what did not fit here, stays.
+fn hands_off(latest: &Path, source: &Path, keep: &Keep) -> Vec<String> {
+    let here = people_in(source);
+    let mut v: Vec<String> = people_in(latest).into_iter().filter(|p| !here.contains(p)).collect();
+    v.extend(keep.paths.iter().filter_map(|p| clean_folder(p)));
+    v.iter().map(|p| format!("--filter=P /{p}{}", if fs::symlink_metadata(latest.join(p)).is_ok_and(|m| m.is_dir()) { "/***" } else { "" })).collect()
 }
 
 /// What rsync's exit code means for a backup: Ok(note) or Err(why).
@@ -732,12 +829,35 @@ fn unreadable(source: &Path) -> bool {
 /// Copy `source` (a folder holding everyone's home) to the backup folder at
 /// `mount` now. Split from `run` so it can be tried on any two folders.
 pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], scope: &[String], now: i64, interactive: bool) -> Result<(String, String)> {
+    copy_to(source, mount, &host(), fstype, skip, scope, now, interactive, &Keep::default())
+}
+
+/// Which folder on the drive is this computer's: `want`, unless a different
+/// computer wrote the one there (two can have the same name, and one set up
+/// afresh is a different computer): then "NAME-2" and so on. `own` is this
+/// computer's word for itself, `was` that of the one it was brought back
+/// from. A folder without a description was made by an older build, or is
+/// new: it is used, as before.
+pub fn folder_for(base: &Path, want: &str, own: &str, was: Option<&str>) -> String {
+    for n in 1..100 {
+        let name = if n == 1 { want.to_string() } else { format!("{want}-{n}") };
+        match crate::about::read(&base.join(&name)).map(|a| a.id) {
+            Some(id) if !(id.is_empty() || id == own || was == Some(id.as_str())) => continue,
+            _ => return name,
+        }
+    }
+    want.to_string()
+}
+
+/// `copy` into the folder `folder`, leaving alone what `keep` names.
+#[allow(clippy::too_many_arguments)]
+pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[String], scope: &[String], now: i64, interactive: bool, keep: &Keep) -> Result<(String, String)> {
     // No home folders to read (not mounted, say) is not the same as
     // everything having been deleted: never copy that over a good backup.
     if unreadable(source) {
         crate::bail!("the home folders could not be read, so nothing was copied");
     }
-    let root = mount.join(FOLDER).join(host());
+    let root = mount.join(FOLDER).join(folder);
     fs::create_dir_all(&root).ctx("the backup folder could not be made on the drive (is it read-only?)")?;
     let src = util::path_str(source).to_string();
     if posix(fstype) {
@@ -757,6 +877,9 @@ pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], scope: &
             let stale = unfinished(&root);
             for old in stale.iter().skip(2) {
                 let _ = fs::remove_dir_all(root.join(old));
+            }
+            if let Some(p) = before.last() {
+                follow_name(&root.join(p), source, keep);
             }
             let link = before.last().map(|p| format!("../{p}"));
             let mut args = rsync_args(true, &src, util::path_str(&part), link.as_deref(), None, skip, scope, interactive);
@@ -788,11 +911,11 @@ pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], scope: &
                     let latest = root.join("latest");
                     let _ = fs::remove_file(&latest);
                     let _ = std::os::unix::fs::symlink(&name, &latest);
-                    tidy(&root, &name, note.is_empty());
+                    tidy(&root, &name, note.is_empty(), keep);
                     if !said.trim().is_empty() {
                         util::log(&format!("backup: rsync said: {}", said.lines().take(20).collect::<Vec<_>>().join(" | ")));
                     }
-                    return Ok((format!("{FOLDER}/{}/{name}", host()), note));
+                    return Ok((format!("{FOLDER}/{folder}/{name}"), note));
                 }
                 Err(why) => {
                     if why == FULL {
@@ -800,12 +923,16 @@ pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], scope: &
                         // unfinished ones left, and of the oldest backup, and
                         // try once more.
                         let _ = fs::remove_dir_all(&part);
-                        if attempt == 0 && (!stale.is_empty() || before.len() > 1) {
+                        // The oldest that may go: not the newest, nor the last
+                        // one with someone's files.
+                        let newest = before.last().cloned().unwrap_or_default();
+                        let oldest = before.iter().find(|o| **o != newest && !only_copy(&root, o, &newest, keep));
+                        if attempt == 0 && (!stale.is_empty() || oldest.is_some()) {
                             for old in &stale {
                                 let _ = fs::remove_dir_all(root.join(old));
                             }
-                            if before.len() > 1 {
-                                let _ = fs::remove_dir_all(root.join(&before[0]));
+                            if let Some(oldest) = oldest {
+                                let _ = fs::remove_dir_all(root.join(oldest));
                             }
                             continue;
                         }
@@ -822,7 +949,11 @@ pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], scope: &
     let latest = root.join("latest");
     fs::create_dir_all(&latest)?;
     let changed = root.join("changed").join(&name);
-    let args = rsync_args(false, &src, util::path_str(&latest), None, Some(util::path_str(&changed)), skip, scope, interactive);
+    let mut args = rsync_args(false, &src, util::path_str(&latest), None, Some(util::path_str(&changed)), skip, scope, interactive);
+    follow_name(&latest, source, keep);
+    for f in hands_off(&latest, source, keep) {
+        args.insert(1, f);
+    }
     let once = || -> Result<(i32, String)> {
         let (code, said) = rsync(&args, interactive)?;
         // As above: with its progress shown rsync's words are not read here, so
@@ -858,7 +989,7 @@ pub fn copy(source: &Path, mount: &Path, fstype: &str, skip: &[String], scope: &
             if !said.trim().is_empty() {
                 util::log(&format!("backup: rsync said: {}", said.lines().take(20).collect::<Vec<_>>().join(" | ")));
             }
-            Ok((format!("{FOLDER}/{}/latest", host()), note))
+            Ok((format!("{FOLDER}/{folder}/latest"), note))
         }
         Err(why) => crate::bail!("{why}"),
     }
@@ -1113,6 +1244,10 @@ pub fn busy(l: &Layout) -> bool {
 /// remembered on this computer, and locked again afterwards.
 pub fn run(l: &Layout, cfg: &mut Config, system: &Drives, interactive: bool, password: Option<&str>) -> Result<Outcome> {
     let _lock = util::Lock::take(&l.run.join("backup.lock")).ctx("a backup is already running")?;
+    // Files that are not back yet would look deleted to it.
+    if crate::bringback::waits_on(l, &cfg.uuid) {
+        crate::bail!("{}", crate::bringback::NO_BACKUP_YET);
+    }
     // Ctrl-C, or closing the window, stops the copy; this program goes on to
     // unmount the drive and lock it again, so it is never left open.
     let _stay = interactive.then(util::Unstopped::hold);
@@ -1141,6 +1276,9 @@ fn keep_outcome(l: &Layout, cfg: &Config) {
     // Noted during this backup (a drive picked before 5.43 while open in Files).
     if kept.luks_uuid.is_empty() {
         kept.luks_uuid = cfg.luks_uuid.clone();
+    }
+    if !cfg.folder.is_empty() {
+        kept.folder = cfg.folder.clone();
     }
     let _ = save(l, &kept);
 }
@@ -1224,7 +1362,7 @@ fn run_inner(l: &Layout, cfg: &mut Config, system: &Drives, now: i64, interactiv
     Ok(o)
 }
 
-fn run_open(l: &Layout, cfg: &Config, d: &Drive, now: i64, interactive: bool) -> Result<Outcome> {
+fn run_open(l: &Layout, cfg: &mut Config, d: &Drive, now: i64, interactive: bool) -> Result<Outcome> {
     // From the newest file-history snapshot when there is a recent one.
     let _ = crate::deploy::ensure_top(l);
     let snapshots = crate::homesnap::list(l);
@@ -1235,8 +1373,9 @@ fn run_open(l: &Layout, cfg: &Config, d: &Drive, now: i64, interactive: bool) ->
     let (mount, ours) = match &d.mountpoint {
         // Where only a backup mounts it: left there by one that was stopped
         // halfway, and unmounted again after this one.
-        Some(m) => (PathBuf::from(m), our_mount(d)),
-        None => {
+        // Not where the app drive holds it: that is let go of when it is done.
+        Some(m) if !m.starts_with(crate::appdrive::MOUNT_AT) => (PathBuf::from(m), our_mount(d)),
+        _ => {
             fs::create_dir_all(MOUNT_AT)?;
             let dev = format!("UUID={}", d.uuid);
             let mut argv = vec!["mount", "-o", "rw,nosuid,nodev"];
@@ -1248,11 +1387,23 @@ fn run_open(l: &Layout, cfg: &Config, d: &Drive, now: i64, interactive: bool) ->
             (PathBuf::from(MOUNT_AT), true)
         }
     };
-    let scope = scope_filters(&homes_in(&source));
+    let homes = homes_in(&source);
+    let scope = scope_filters(&homes);
     // File history is told which snapshot is in use (see `copying_from`).
     let note = source_note(l);
     let _ = if source.starts_with(l.home_history()) { fs::write(&note, util::path_str(&source)) } else { fs::remove_file(&note) };
-    let r = copy(&source, &mount, &d.fstype, &cfg.skip, &scope, now, interactive);
+    let from = crate::bringback::record(l).filter(|b| b.pick.uuid == cfg.uuid);
+    let (own, base) = (crate::about::own_id(l), mount.join(FOLDER));
+    let want = if !cfg.folder.is_empty() { cfg.folder.clone() } else { from.as_ref().map(|b| b.pick.computer.clone()).unwrap_or_else(host) };
+    let folder = folder_for(&base, &want, &own, from.as_ref().map(|b| b.pick.id.as_str()));
+    let keep = from.filter(|b| b.pick.computer == folder).map(|b| b.keep()).unwrap_or_default();
+    let r = copy_to(&source, &mount, &folder, &d.fstype, &cfg.skip, &scope, now, interactive, &keep);
+    if r.is_ok() {
+        // What this computer is like, for setting up a new one the same way.
+        let people: Vec<(String, PathBuf)> = homes.iter().filter(|(n, c)| account_name(n) && (c.everything || !c.folders.is_empty())).map(|(n, _)| (n.clone(), Path::new("/home").join(n))).collect();
+        crate::about::write(l, &base.join(&folder), &people, now);
+        cfg.folder = folder;
+    }
     let _ = fs::remove_file(&note);
     let on_drive = flushed(&mount);
     let mut unplug_ok = false;
@@ -1713,6 +1864,7 @@ mod tests {
                 "--include=/al/Documents/***",
                 "--include=/al/Projects/",
                 "--include=/al/Projects/site/***",
+                "--include=/al/Projects/site",
                 "--include=/al/BigDrive/***",
                 "--include=/al/.local/",
                 "--include=/al/.local/share/",
@@ -1803,9 +1955,9 @@ mod tests {
         for n in ["2026-12-07_0900", "2026-12-07_2145", "2026-12-07_2200.part"] {
             fs::create_dir_all(base.join(n)).unwrap();
         }
-        tidy(&base, "2026-12-07_2145", false);
+        tidy(&base, "2026-12-07_2145", false, &Keep::default());
         assert!(base.join("2026-12-07_0900").is_dir() && base.join("2026-12-07_2200.part").is_dir(), "kept after a partial copy");
-        tidy(&base, "2026-12-07_2145", true);
+        tidy(&base, "2026-12-07_2145", true, &Keep::default());
         assert!(!base.join("2026-12-07_0900").exists() && !base.join("2026-12-07_2200.part").exists());
         assert!(base.join("2026-12-07_2145").is_dir());
         let _ = fs::remove_dir_all(&base);
@@ -1891,6 +2043,53 @@ mod tests {
         let root = plain.join(FOLDER).join(host());
         assert_eq!(fs::read_to_string(root.join("latest/al/Documents/a.txt")).unwrap(), "three");
         assert_eq!(fs::read_to_string(root.join("changed").join(stamp(t0 + 86_400)).join("al/Documents/a.txt")).unwrap(), "two!");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn what_this_computer_does_not_have_stays_in_the_backup() {
+        let base = std::env::temp_dir().join(format!("discovery-keep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let put = |p: PathBuf| {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "x").unwrap();
+        };
+        let (homes, drive) = (base.join("homes"), base.join("drive"));
+        put(homes.join("bea/Documents/a"));
+        let choice = |f: &[&str]| vec![("bea".to_string(), Choice { everything: false, folders: f.iter().map(|x| x.to_string()).collect(), ..Default::default() })];
+        let keep = Keep { stamp: String::new(), paths: vec!["bea/Videos".into()], renamed: Some(("al".into(), "bea".into())) };
+        // One folder: the account that has a new name, one that is not here,
+        // and folders that did not fit.
+        let latest = drive.join(FOLDER).join("study/latest");
+        for f in ["al/Documents/a", "al/Videos/v", "al/Documents/gone", "cy/Music/m"] {
+            put(latest.join(f));
+        }
+        copy_to(&homes, &drive, "study", "vfat", &[], &scope_filters(&choice(&["Documents"])), 1_800_000_000, false, &keep).unwrap();
+        for (f, there) in [("bea/Documents/a", true), ("bea/Videos/v", true), ("cy/Music/m", true), ("bea/Documents/gone", false), ("al", false)] {
+            assert_eq!(latest.join(f).exists(), there, "{f}");
+        }
+        // Dated ones: the last with someone's files is never tidied away.
+        let root = drive.join(FOLDER).join("den");
+        for f in ["2026-12-07_0900/cy/Music/m", "2026-12-07_1000/bea/a", "2026-12-07_1100/bea/a", "2026-12-07_1200/bea/a"] {
+            put(root.join(f));
+        }
+        tidy(&root, "2026-12-07_1200", true, &Keep { stamp: "2026-12-07_1000".into(), ..Default::default() });
+        assert_eq!(dated(&root), ["2026-12-07_0900", "2026-12-07_1000", "2026-12-07_1200"]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn two_computers_with_one_name_have_two_folders() {
+        let base = std::env::temp_dir().join(format!("discovery-folders-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("study")).unwrap();
+        let (a, b) = ("a".repeat(32), "b".repeat(32));
+        assert_eq!(folder_for(&base, "study", &a, None), "study", "made by an older build");
+        let about = crate::about::About { version: crate::about::VERSION, id: a.clone(), ..Default::default() };
+        fs::write(base.join("study").join(crate::about::FILE), serde_json::to_string(&about).unwrap()).unwrap();
+        assert_eq!(folder_for(&base, "study", &a, None), "study");
+        assert_eq!(folder_for(&base, "study", &b, None), "study-2");
+        assert_eq!(folder_for(&base, "study", &b, Some(&a)), "study", "brought back from it");
         let _ = fs::remove_dir_all(&base);
     }
 }

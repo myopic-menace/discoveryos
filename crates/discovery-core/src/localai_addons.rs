@@ -619,6 +619,9 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
             if stop.load(Ordering::Relaxed) {
                 return Err("Stopped.".into());
             }
+            if code == 23 {
+                return Err(DRIVE_FULL.into());
+            }
             if code != 0 {
                 return Err("The download didn't finish. Check the internet connection and press Get again; it carries on from where it stopped.".into());
             }
@@ -705,6 +708,9 @@ fn unpack(file: &Path, into: &Path) -> bool {
     }
     run(Command::new("tar").arg("-xf").arg(file).arg("-C").arg(into))
 }
+
+/// curl's 23: nothing more can be written there.
+pub(crate) const DRIVE_FULL: &str = "The drive is full, so the download stopped. Make room, then press Get again: it carries on from where it stopped.";
 
 /// One curl run, carrying on from what `to` already holds.
 pub(crate) fn fetch(url: &str, to: &Path, stop: &AtomicBool, progress: &mut dyn FnMut(u64)) -> std::result::Result<i32, String> {

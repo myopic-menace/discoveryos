@@ -1,7 +1,7 @@
 //! Downloads the apps and extras that were picked, once the computer is online.
 
 use crate::catalog::{Job, Queue};
-use crate::deploy::State;
+use crate::deploy::{self, State};
 use crate::layout::Layout;
 use crate::util::{self, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -126,9 +126,12 @@ pub fn has_flathub() -> bool {
         .unwrap_or(false)
 }
 
-/// Make Flathub ready in the COSMIC Store: add it when missing (needs the
-/// internet), switch it back on when it was switched off. Ok(false) when
-/// offline; it is tried again later.
+/// Flathub's address and key as the flatpak package brings them.
+const FLATHUB_HERE: &str = "/usr/share/flatpak/remotes.d/flathub.flatpakrepo";
+
+/// Make Flathub ready in the COSMIC Store: add it when missing, switch it
+/// back on when it was switched off. Ok(false) when that needs the internet
+/// and there is none; it is tried again later.
 pub fn ensure_flathub() -> Result<bool> {
     if has_flathub() {
         return Ok(true);
@@ -136,6 +139,9 @@ pub fn ensure_flathub() -> Result<bool> {
     let listed = util::run(&["flatpak", "remotes", "--system", "--columns=name"]).map(|o| o.out.lines().any(|l| l.trim() == "flathub")).unwrap_or(false);
     if listed {
         step(&["flatpak", "remote-modify", "--system", "--enable", "flathub"])?;
+        return Ok(true);
+    }
+    if Path::new(FLATHUB_HERE).is_file() && step(&["flatpak", "remote-add", "--system", "--if-not-exists", "flathub", FLATHUB_HERE]).is_ok() && has_flathub() {
         return Ok(true);
     }
     if !online() {
@@ -1095,6 +1101,50 @@ fn aur_build(pkg: &str, work: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Jobs for what was on the computer the files came back from (5.153),
+/// besides the apps picked in the installer: "back/<store id>".
+pub const FROM_BACKUP: &str = "back/";
+pub const BACK_PACKAGES: &str = "packages-back";
+
+pub fn jobs_from_backup(p: &crate::bringback::Pick) -> Vec<Job> {
+    use crate::catalog::Actions;
+    let mut v: Vec<Job> = p.other_apps.iter().map(|(id, name)| Job::new(&format!("{FROM_BACKUP}{id}"), name, Actions { flatpak: vec![id.clone()], ..Default::default() })).collect();
+    if !p.packages.is_empty() {
+        v.push(Job::new("back/packages", "Your other programs", Actions { run: vec![BACK_PACKAGES.into()], ..Default::default() }));
+    }
+    v
+}
+
+/// Programs added by hand on the earlier computer. Only names the app
+/// sources have today; one that does not go in does not hold up the rest.
+fn packages_back() -> Result<()> {
+    let l = Layout::from_env();
+    let Some(want) = crate::bringback::pending(&l).or_else(|| crate::bringback::record(&l)).map(|j| j.pick.packages) else { return Ok(()) };
+    pacman_patiently(&["pacman", "-Sy", "--noconfirm"]).ctx("could not refresh the package list")?;
+    let known = util::run(&["pacman", "-Slq"])?.out;
+    let known: std::collections::HashSet<&str> = known.lines().collect();
+    let (go, none): (Vec<&str>, Vec<&str>) = want.iter().map(|s| s.as_str()).partition(|p| known.contains(p));
+    if !none.is_empty() {
+        util::log(&format!("from the earlier computer, but no longer offered: {}", none.join(", ")));
+    }
+    if go.is_empty() {
+        return Ok(());
+    }
+    let add = |names: &[&str]| pacman_patiently(&[&["pacman", "-S", "--needed", "--noconfirm", "--"], names].concat());
+    match add(&go) {
+        Err(e) if is_transient(&e.0) || crate::pkg::is_lock_error(&e.0) => Err(e),
+        Err(_) => {
+            for p in go {
+                if let Err(e) = add(&[p]) {
+                    util::log(&format!("from the earlier computer, not installed: {p}: {e}"));
+                }
+            }
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    }
+}
+
 fn run_named(name: &str, q: &Queue) -> Result<()> {
     if let Some(pkg) = name.strip_prefix("aur:") {
         return aur_host(pkg);
@@ -1128,6 +1178,7 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
             }
             microg()
         }
+        BACK_PACKAGES => packages_back(),
         "kiwix-folder" => kiwix_folder(q).map(|_| ()),
         "claude-code" => claude_code(q),
         "handy" => handy(q),
@@ -1365,6 +1416,9 @@ pub fn plain_error(raw: &str) -> String {
     if crate::pkg::is_lock_error(raw) || l.contains("another app is still being installed") {
         return "another install was running at the same time. It is tried again by itself".to_string();
     }
+    if is_refused(raw) {
+        return "a system update is being prepared or waits for a restart. It is tried again by itself".to_string();
+    }
     if is_offline_error(raw) {
         return "it could not be downloaded (is the computer online?). It is tried again by itself".to_string();
     }
@@ -1447,8 +1501,14 @@ fn is_offline_error(raw: &str) -> bool {
 /// Errors that say nothing about the app itself: another install held the
 /// package database, or the internet dropped. They are tried again without
 /// using up one of the job's tries, up to TRANSIENT_LIMIT times.
+/// The package manager's hook said no ('discovery guard'): an update began to
+/// be prepared, or waits for its restart, since this job was started.
+fn is_refused(raw: &str) -> bool {
+    raw.contains("failed to run transaction hooks")
+}
+
 pub fn is_transient(raw: &str) -> bool {
-    crate::pkg::is_lock_error(raw) || raw.contains("another app is still being installed") || is_offline_error(raw)
+    crate::pkg::is_lock_error(raw) || raw.contains("another app is still being installed") || is_offline_error(raw) || is_refused(raw)
 }
 const TRANSIENT_LIMIT: u32 = 30;
 
@@ -1534,9 +1594,10 @@ pub fn work_order(q: &Queue) -> Vec<String> {
 /// Set-up steps that work without the internet.
 const LOCAL_STEPS: [&str; 3] = ["solaar-buttons", "firefox-smartcard", "kiwix-folder"];
 
-fn needs_network(job: &Job) -> bool {
+/// `have`: store apps that are installed already.
+fn needs_network(job: &Job, have: &[String]) -> bool {
     let a = &job.actions;
-    !a.pacman.is_empty() || !a.flatpak.is_empty() || a.run.iter().any(|r| !LOCAL_STEPS.contains(&r.as_str()) && !r.starts_with("firewall:") && !r.starts_with("a11y:"))
+    !a.pacman.is_empty() || a.flatpak.iter().any(|f| !have.contains(f)) || a.run.iter().any(|r| !LOCAL_STEPS.contains(&r.as_str()) && !r.starts_with("firewall:") && !r.starts_with("a11y:"))
 }
 
 /// The pending small jobs (under SMALL_MB) that the run can try together.
@@ -1548,7 +1609,7 @@ pub const SMALL_MB: u64 = 300;
 /// shared store runtimes resolved once. If a batch fails, nothing is lost:
 /// each job then installs its own part as before. Returns the store apps
 /// that were installed.
-fn small_batch(jobs: &[&Job], synced: &mut bool, flathub: &mut bool) -> Vec<String> {
+fn small_batch(jobs: &[&Job], synced: &mut bool, flathub: &mut bool, have: &[String]) -> Vec<String> {
     let mut pkgs: Vec<&str> = Vec::new();
     let mut apps: Vec<&str> = Vec::new();
     let (mut with_pkgs, mut with_apps) = (0, 0);
@@ -1556,7 +1617,7 @@ fn small_batch(jobs: &[&Job], synced: &mut bool, flathub: &mut bool) -> Vec<Stri
         if !j.actions.pacman.is_empty() {
             with_pkgs += 1;
         }
-        if !j.actions.flatpak.is_empty() {
+        if j.actions.flatpak.iter().any(|f| !have.contains(f)) {
             with_apps += 1;
         }
         for p in &j.actions.pacman {
@@ -1565,7 +1626,7 @@ fn small_batch(jobs: &[&Job], synced: &mut bool, flathub: &mut bool) -> Vec<Stri
             }
         }
         for a in &j.actions.flatpak {
-            if !apps.contains(&a.as_str()) {
+            if !apps.contains(&a.as_str()) && !have.contains(a) {
                 apps.push(a);
             }
         }
@@ -1582,7 +1643,8 @@ fn small_batch(jobs: &[&Job], synced: &mut bool, flathub: &mut bool) -> Vec<Stri
     let mut done = Vec::new();
     if with_apps >= 2 {
         // Picked knowingly: their first opening asks nothing (perms.rs).
-        let _ = crate::perms::mark_picked(Path::new("/"), &apps.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let picked = jobs.iter().filter(|j| !j.id.starts_with(FROM_BACKUP)).flat_map(|j| j.actions.flatpak.iter().cloned());
+        let _ = crate::perms::mark_picked(Path::new("/"), &picked.collect::<Vec<_>>());
     }
     if with_apps >= 2 && (*flathub || ensure_flathub().unwrap_or(false)) {
         *flathub = true;
@@ -1597,12 +1659,69 @@ fn small_batch(jobs: &[&Job], synced: &mut bool, flathub: &mut bool) -> Vec<Stri
     done
 }
 
+/// Store apps on the list that are on a plugged-in offline app drive come
+/// from there (appdrive.rs), whether the computer is online or not. Returns
+/// those that did. What did not work comes from Flathub like the others, and
+/// the drive is let go of before any long download starts.
+fn from_app_drive(l: &Layout, q: &mut Queue) -> Vec<String> {
+    use crate::appdrive;
+    let wanted = |q: &Queue| -> Vec<(String, String)> {
+        let jobs = q.jobs.iter().filter(|j| !j.done && j.attempts < MAX_ATTEMPTS);
+        jobs.flat_map(|j| j.actions.flatpak.iter().map(|f| (j.id.clone(), f.clone()))).collect()
+    };
+    let mut done = Vec::new();
+    if wanted(q).is_empty() || !appdrive::have_tools() {
+        return done;
+    }
+    let Some(drive) = appdrive::Source::open(l, &crate::careful::system_drives(&l.esp)) else { return done };
+    let there: Vec<(String, String)> = wanted(q).into_iter().filter(|(_, f)| drive.has(f) && !appdrive::is_here(f)).collect();
+    if there.is_empty() || !ensure_flathub().unwrap_or(false) {
+        return done;
+    }
+    if !crate::layout::scratch_mode() {
+        let _ = crate::perms::mark_picked(Path::new("/"), &there.iter().filter(|x| !x.0.starts_with(FROM_BACKUP)).map(|x| x.1.clone()).collect::<Vec<_>>());
+    }
+    let _awake = util::KeepAwake::new("DiscoveryOS", "Installing apps from a USB drive");
+    for (job, app) in there {
+        if done.contains(&app) {
+            continue;
+        }
+        let name = q.jobs.iter().find(|j| j.id == job).map(|j| j.name.clone()).unwrap_or_default();
+        let s = Status::of(q, "working", &name);
+        s.save(l);
+        live_status(l, &s);
+        util::log(&format!("setting up from the app drive: {app}"));
+        match drive.install(&app, &mut |_, _| ()) {
+            Ok(()) => done.push(app),
+            Err(e) => {
+                util::log(&format!("  not installed from the drive: {e}"));
+                if e.0 == appdrive::UNPLUGGED || e.0 == appdrive::STOPPED {
+                    break;
+                }
+                // Said while it waits for the internet instead.
+                let kept = edit_queue(l, |disk| {
+                    if let Some(j) = disk.jobs.iter_mut().find(|j| j.id == job) {
+                        j.error = Some(e.to_string());
+                    }
+                    Ok(disk.clone())
+                });
+                if let Ok(k) = kept {
+                    *q = k;
+                }
+            }
+        }
+    }
+    done
+}
+
 fn do_job(job: &Job, q: &Queue, synced: &mut bool, flathub: &mut bool, have_apps: &[String]) -> Result<()> {
     let a = &job.actions;
     // Picked in the installer or in Change your apps: their first opening
     // asks nothing about permissions (perms.rs). Noted before they install,
     // so the check that runs when apps change already knows.
-    if !a.flatpak.is_empty() {
+    // Not those an earlier computer's backup named: nobody has read that
+    // list app by app, so they ask like any other app.
+    if !a.flatpak.is_empty() && !job.id.starts_with(FROM_BACKUP) {
         let _ = crate::perms::mark_picked(Path::new("/"), &a.flatpak);
     }
     let store: Vec<&String> = a.flatpak.iter().filter(|id| !have_apps.contains(id)).collect();
@@ -1726,12 +1845,12 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
         }
         Ok(disk.clone())
     })?;
-    let update_waiting = State::load(l).staged.is_some();
+    let update_waiting = deploy::being_prepared(l) || State::load(l).staged.is_some();
     let mut online_now: Option<bool> = None;
     let mut skipped: Vec<String> = Vec::new();
     let mut deferred: Vec<String> = Vec::new();
     let (mut synced, mut flathub) = (false, false);
-    let mut have_apps: Vec<String> = Vec::new();
+    let mut have_apps: Vec<String> = from_app_drive(l, &mut q);
     {
         let small: Vec<&Job> = q
             .jobs
@@ -1742,7 +1861,8 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
         if small.len() >= 2 && *online_now.get_or_insert_with(online) {
             let s = Status::of(&q, "working", SMALL_BATCH);
             s.save(l);
-            have_apps = small_batch(&small, &mut synced, &mut flathub);
+            let more = small_batch(&small, &mut synced, &mut flathub, &have_apps);
+            have_apps.extend(more);
         }
     }
     loop {
@@ -1776,10 +1896,10 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
             }
             continue;
         }
-        let system_packages = !job.actions.pacman.is_empty() || job.actions.run.iter().any(|r| r.starts_with("aur:"));
+        let system_packages = !job.actions.pacman.is_empty() || job.actions.run.iter().any(|r| r.starts_with("aur:") || r == BACK_PACKAGES);
         // Looked up for each such job, not once: an update can finish
         // preparing while an earlier job (a big download) was still running.
-        let wait = if system_packages && State::load(l).staged.is_some() {
+        let wait = if system_packages && (deploy::being_prepared(l) || State::load(l).staged.is_some()) {
             // System packages wait until the prepared update has been restarted into.
             true
         } else if job.actions.run.iter().any(|r| r == "firmware-updates") && crate::policy::on_battery() {
@@ -1793,7 +1913,7 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
             deferred.push(job.name.clone());
             true
         } else {
-            needs_network(&job) && !*online_now.get_or_insert_with(online)
+            needs_network(&job, &have_apps) && !*online_now.get_or_insert_with(online)
         };
         if wait {
             skipped.push(job.id.clone());
@@ -1811,7 +1931,7 @@ pub fn run_queue(l: &Layout) -> Result<Status> {
             // Look again whether the computer is still online: the connection
             // may have gone part-way (a closed lid, Wi-Fi dropping). Then this
             // was not a real try, and the jobs after it wait too.
-            let online_after = !needs_network(&job) || *online_now.insert(online());
+            let online_after = !needs_network(&job, &have_apps) || *online_now.insert(online());
             counted = counts_as_try(&e.0, online_after);
         }
         q = edit_queue(l, |disk| {
@@ -2177,15 +2297,15 @@ printf '%s\n' "${{DLAGENTS[@]}}"; echo "left over: ${{_i-none}}""#
         let si = "pkgbase = system76-keyboard-configurator\n\tpkgver = 1.3.12\n\tmakedepends = cargo\n\tmakedepends = systemd\n\tdepends = gtk3\n\tdepends = hidapi>=0.10\n\tdepends = xz\n\toptdepends = foo: bar\n\npkgname = system76-keyboard-configurator\n";
         assert_eq!(srcinfo_needs(si), vec!["cargo", "systemd", "gtk3", "hidapi", "xz"]);
         let j = Job::new("x", "x", Actions { run: vec!["aur:system76-keyboard-configurator".into()], ..Default::default() });
-        assert!(needs_network(&j));
+        assert!(needs_network(&j, &[]));
     }
 
     #[test]
     fn firewall_and_kiwix_folder_work_offline() {
         let j = Job::new("x", "x", Actions { run: vec!["firewall:ssh".into()], ..Default::default() });
-        assert!(!needs_network(&j));
+        assert!(!needs_network(&j, &[]));
         let j = Job::new("x", "x", Actions { run: vec!["zim:other/archlinux_en_all_maxi".into()], ..Default::default() });
-        assert!(needs_network(&j));
+        assert!(needs_network(&j, &[]));
     }
 
     #[test]
@@ -2375,7 +2495,7 @@ printf '%s\n' "${{DLAGENTS[@]}}"; echo "left over: ${{_i-none}}""#
             let (local, network) = (known(&LOCAL, &s), known(&NETWORK, &s) || s == "nvidia-extras");
             assert!(local != network, "the step '{s}' is new: say here whether it needs the internet");
             let job = Job::new("x", "x", Actions { run: vec![s.clone()], ..Default::default() });
-            assert_eq!(needs_network(&job), network, "{s}");
+            assert_eq!(needs_network(&job, &[]), network, "{s}");
             // And how big it is, so that the small ones go first.
             assert_eq!(estimate_mb(&job) > 0, network, "{s}");
         }
@@ -2430,8 +2550,8 @@ printf '%s\n' "${{DLAGENTS[@]}}"; echo "left over: ${{_i-none}}""#
     fn only_some_steps_need_the_internet() {
         let local = Job::new("x", "x", Actions { run: vec!["solaar-buttons".into()], enable: vec!["a.service".into()], ..Default::default() });
         let net = Job::new("y", "y", Actions { flatpak: vec!["org.x".into()], ..Default::default() });
-        assert!(!needs_network(&local));
-        assert!(needs_network(&net));
+        assert!(!needs_network(&local, &[]));
+        assert!(needs_network(&net, &[]));
     }
 
     #[test]

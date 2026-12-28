@@ -1,5 +1,5 @@
 //! The apps on this computer, for Local AI's "Use the computer" (build
-//! 5.152): which there are, which one the person means, opening it without
+//! 5.156): which there are, which one the person means, opening it without
 //! hunting for its picture on the screen, and telling whether a message asks
 //! for something to be done in an app at all.
 
