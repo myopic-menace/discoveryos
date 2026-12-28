@@ -20,7 +20,7 @@ impl App {
     }
 
     fn search_sheet(&self) -> Element<'_, Msg> {
-        let mut c = column![field("Type a word", &self.search).id(Id::new("search")).on_input(Msg::SearchText)].spacing(12);
+        let mut c = column![ui::named("search", field("Type a word", &self.search).on_input(Msg::SearchText))].spacing(12);
         let mut l = Column::new().spacing(2);
         for (info, snip) in self.found.iter().take(60) {
             l = l.push(ui::menu_item(label(info.title.clone(), snip.clone()), Some(Msg::OpenChat(info.id.clone()))));
@@ -72,7 +72,7 @@ impl App {
             let id = i.id.clone();
             l.push(ui::tick(i.title.clone(), false, move |_| Msg::TodayDone(id.clone(), true)));
         }
-        let new = field("Add something to do", &self.today_new).id(Id::new("today-new")).on_input(Msg::TodayNew).on_submit(|_| Msg::TodayAdd);
+        let new = ui::named("today-new", field("Add something to do", &self.today_new).on_input(Msg::TodayNew).on_submit(|_| Msg::TodayAdd));
         l.push(Item::Row(row![new, btn("Add", Some(Msg::TodayAdd))].spacing(8).align_y(Alignment::Center).into()));
         c = c.push(section("Your list", l));
         // The calendar.
@@ -147,7 +147,7 @@ impl App {
 
     fn project_sheet(&self, id: &str) -> Element<'_, Msg> {
         let mut c = column![
-            field("Name", &self.proj_name).id(Id::new("proj-name")).on_input(Msg::ProjName),
+            ui::named("proj-name", field("Name", &self.proj_name).on_input(Msg::ProjName)),
             bold("Instructions"),
             small("Every chat in this project starts with these."),
             text_editor(&self.proj_text).on_action(Msg::ProjText).placeholder("For example: I garden in zone 5b, raised beds, no pesticides.").height(140).padding(10).size(px(14.0)),

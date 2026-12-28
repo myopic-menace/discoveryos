@@ -272,7 +272,7 @@ impl Words {
         let free = ready && !self.busy();
         let doing = self.waiting.as_ref().or(self.answers.last().map(|a| &a.job));
         let jobs = ui::buttons(w::JOBS.iter().map(|(j, name)| pick(*name, doing == Some(j), free.then(|| Msg::Do(j.clone())))).collect());
-        let ask = ui::field("Or say what to do: translate to Spanish, make it a list\u{2026}", &self.ask).id(Id::new(BOX)).on_input(Msg::Ask).on_submit(|_| Msg::AskSend);
+        let ask = ui::named(BOX, ui::field("Or say what to do: translate to Spanish, make it a list\u{2026}", &self.ask).on_input(Msg::Ask).on_submit(|_| Msg::AskSend));
 
         let mut page = column![column![bold(if self.typing { "Nothing is highlighted" } else { "Highlighted" }), given].spacing(8)].spacing(16);
         if self.typing && words.is_empty() {
@@ -496,6 +496,25 @@ mod tests {
         let began = std::time::Instant::now();
         end_work();
         assert!(began.elapsed().as_millis() < 50);
+    }
+
+    /// Lines come and go above and below the box; two parts once got each
+    /// other's state then, and the window was gone as soon as it opened.
+    #[test]
+    fn lines_that_come_and_go_leave_the_box_alone() {
+        let mut cat = looks::Cat::new(1);
+        let mut a = Words::new(Core::default());
+        a.typing = true;
+        let mut c = looks::in_window(a, SIZE);
+        cat.look(&c, SIZE);
+        for n in 0..64_u32 {
+            // Two of the three change between one look and the next.
+            let n = n ^ (n / 8);
+            c.app.given = (n & 1 == 0).then(|| "teh cat".into());
+            c.app.model = (n & 2 == 0).then_some(None);
+            c.app.typing = n & 4 == 0;
+            cat.look(&c, SIZE);
+        }
     }
 
     #[test]

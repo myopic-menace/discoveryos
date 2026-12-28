@@ -181,6 +181,18 @@ pub fn secret<'a, M: Clone + 'static>(hint: impl Into<String>, value: &'a str) -
     text_input::secure_input(hint.into(), value, None, true).size(px(14.0)).width(Length::Fill)
 }
 
+/// A box with a name, so that the keyboard can be sent to it. It stands in a
+/// part of its own: the toolkit finds what it kept of a named part by the name
+/// but leaves it in its old place among its neighbours, so when one of those
+/// came or went, two parts got each other's state and the app stopped.
+pub fn named<'a, M: Clone + 'static>(name: &'static str, field: text_input::TextInput<'a, M>) -> El<'a, M> {
+    still(field.id(cosmic::widget::Id::new(name)))
+}
+/// Any other part with a name, kept away from its neighbours in the same way.
+pub fn still<'a, M: 'static>(e: impl Into<El<'a, M>>) -> El<'a, M> {
+    widget::Column::new().push(e).into()
+}
+
 /// A row of a card: plain, or one that can be pressed as a whole.
 pub enum Item<'a, M> {
     Row(El<'a, M>),

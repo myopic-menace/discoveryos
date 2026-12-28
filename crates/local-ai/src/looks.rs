@@ -164,6 +164,12 @@ impl Cat {
         find.1
     }
 
+    /// Lays the window out again, with what its parts remember from before.
+    pub fn look<A: Application>(&mut self, c: &Cosmic<A>, size: Size) {
+        let ui = UserInterface::build(c.app.view_main(), size, self.cache.take().unwrap_or_default(), &mut self.renderer);
+        self.cache = Some(ui.into_cache());
+    }
+
     /// Presses a spot that answers to the mouse, now and then with words
     /// typed into it or the wheel turned. Gives back what the window was told.
     pub fn press<A: Application>(&mut self, c: &Cosmic<A>, size: Size) -> Vec<cosmic::Action<A::Message>> {

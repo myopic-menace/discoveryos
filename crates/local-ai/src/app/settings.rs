@@ -30,7 +30,7 @@ impl App {
                 c = c.push(section("", vec![column![
                     body("How it answers"),
                     small("A sentence or two about you and how you like answers. Every chat starts with it."),
-                    field("For example: I'm a gardener in Colorado; keep answers short and practical.", &self.prefs.about).id(Id::new("about")).on_input(Msg::PrefAbout),
+                    ui::named("about", field("For example: I'm a gardener in Colorado; keep answers short and practical.", &self.prefs.about).on_input(Msg::PrefAbout)),
                 ]
                 .spacing(6)
                 
@@ -159,7 +159,7 @@ impl App {
         let q = self.pull_name.trim().to_lowercase();
         let mut box_ = Column::new().spacing(10);
         box_ = box_.push(row![
-            field("Search, or type a name from ollama.com like gemma4:12b", &self.pull_name).id(Id::new("pull-name")).on_input(Msg::PullName).on_submit(move |_| Msg::Pull(self.pull_name.trim().to_string())),
+            ui::named("pull-name", field("Search, or type a name from ollama.com like gemma4:12b", &self.pull_name).on_input(Msg::PullName).on_submit(move |_| Msg::Pull(self.pull_name.trim().to_string()))),
             go("Get", (!q.is_empty() && self.pulling.is_none()).then(|| Msg::Pull(self.pull_name.trim().to_string()))),
         ]
         .spacing(6)
@@ -229,7 +229,7 @@ impl App {
             let name = self.online.services.iter().find(|s| &s.id == id).map(|s| s.name.clone()).unwrap_or_default();
             add = add.push(body(format!("Which {name} models should Local AI offer?")));
             if list.len() > 12 {
-                add = add.push(field("Find a model", &f.find).id(Id::new("online-find")).on_input(Msg::OnFind));
+                add = add.push(ui::named("online-find", field("Find a model", &f.find).on_input(Msg::OnFind)));
             }
             let q = f.find.trim().to_lowercase();
             // Ticked ones first, then the rest by name; a long list is cut short.
@@ -258,8 +258,8 @@ impl App {
                 if *id == "other" {
                     add = add.push(small("Any service that speaks the ChatGPT way works, like Together, Fireworks, Perplexity or one at work."));
                     add = add.push(row![
-                        field("Its name", &f.name).id(Id::new("online-name")).on_input(Msg::OnName).width(150),
-                        field("https://\u{2026}/v1", &f.url).id(Id::new("online-url")).on_input(Msg::OnUrl),
+                        ui::named("online-name", field("Its name", &f.name).on_input(Msg::OnName).width(150)),
+                        ui::named("online-url", field("https://\u{2026}/v1", &f.url).on_input(Msg::OnUrl)),
                     ].spacing(6));
                     add = add.push(small(*at));
                 } else {
@@ -267,7 +267,7 @@ impl App {
                 }
                 let ready = !f.busy && !f.key.trim().is_empty() && (*id != "other" || (!f.url.trim().is_empty() && !f.name.trim().is_empty()));
                 add = add.push(row![
-                    secret("Paste the key", &f.key).id(Id::new("online-key")).on_input(Msg::OnKey).on_submit_maybe(ready.then_some(Msg::OnConnect).map(|m| move |_: String| m.clone())),
+                    ui::named("online-key", secret("Paste the key", &f.key).on_input(Msg::OnKey).on_submit_maybe(ready.then_some(Msg::OnConnect).map(|m| move |_: String| m.clone()))),
                     go(if f.busy { "Checking\u{2026}" } else { "Connect" }, ready.then_some(Msg::OnConnect)),
                 ].spacing(6).align_y(Alignment::Center));
                 add = add.push(small("The key stays on this computer, readable only by you."));
@@ -298,11 +298,11 @@ impl App {
             col = col.push(small(*what));
         }
         col = col.push(row![
-            field("Name", &f.name).id(Id::new("mcp-name")).on_input(Msg::McpName).width(130),
-            field("A command (npx -y \u{2026}, uvx \u{2026}) or an https:// address", &f.target).id(Id::new("mcp-target")).on_input(Msg::McpTarget).on_submit(move |_| Msg::McpAdd),
+            ui::named("mcp-name", field("Name", &f.name).on_input(Msg::McpName).width(130)),
+            ui::named("mcp-target", field("A command (npx -y \u{2026}, uvx \u{2026}) or an https:// address", &f.target).on_input(Msg::McpTarget).on_submit(move |_| Msg::McpAdd)),
         ].spacing(6));
         if discovery_core::localai_mcp::is_web(f.target.trim()) {
-            col = col.push(secret("Its key or token, if it asks for one", &f.token).id(Id::new("mcp-token")).on_input(Msg::McpToken));
+            col = col.push(ui::named("mcp-token", secret("Its key or token, if it asks for one", &f.token).on_input(Msg::McpToken)));
         }
         if let Some(pkg) = discovery_core::localai_mcp::missing(f.target.trim()) {
             col = col.push(row![body(format!("This one needs {pkg} first.")).tone(Tone::Warn), btn(&format!("Get {pkg}"), Some(Msg::McpHelper(pkg)))].spacing(10).align_y(Alignment::Center));
@@ -342,7 +342,7 @@ impl App {
         t.push(column![
             body("Add a tool"),
             small("A tool server's address (the OpenAPI kind Open WebUI uses), or a tool file (.json with a description, parameters and a command)."),
-            row![field("Name", &self.tool_name).id(Id::new("tool-name")).on_input(Msg::ToolName).width(110), field("http://localhost:9000", &self.tool_url).id(Id::new("tool-url")).on_input(Msg::ToolUrl).on_submit(move |_| Msg::AddServer), btn("Add", Some(Msg::AddServer))].spacing(6).align_y(Alignment::Center),
+            row![ui::named("tool-name", field("Name", &self.tool_name).on_input(Msg::ToolName).width(110)), ui::named("tool-url", field("http://localhost:9000", &self.tool_url).on_input(Msg::ToolUrl).on_submit(move |_| Msg::AddServer)), btn("Add", Some(Msg::AddServer))].spacing(6).align_y(Alignment::Center),
             btn("Add a tool file\u{2026}", Some(Msg::AddToolFile)),
         ]
         .spacing(8)
@@ -537,7 +537,7 @@ impl App {
                     column![
                         body("Your town"),
                         small("For the weather, in the morning brief and when you ask. Only the town's name is looked up (Open-Meteo, no account)."),
-                        row![field("Town, like Denver", &self.place_text).id(Id::new("place")).on_input(Msg::PlaceText).on_submit(move |_| Msg::PlaceFind), btn("Set", Some(Msg::PlaceFind))].spacing(6).align_y(Alignment::Center),
+                        row![ui::named("place", field("Town, like Denver", &self.place_text).on_input(Msg::PlaceText).on_submit(move |_| Msg::PlaceFind)), btn("Set", Some(Msg::PlaceFind))].spacing(6).align_y(Alignment::Center),
                     ]
                     .spacing(6)
                     
@@ -601,7 +601,7 @@ impl App {
             return c.into();
         }
         c = c.push(row![
-            field("Search, or paste a Hugging Face link", &self.pic_query).id(Id::new("pic-query")).on_input(Msg::PicQuery).on_submit(move |_| Msg::PicLook),
+            ui::named("pic-query", field("Search, or paste a Hugging Face link", &self.pic_query).on_input(Msg::PicQuery).on_submit(move |_| Msg::PicLook)),
             btn(if self.pic_looking { "Looking\u{2026}" } else { "Look up" }, (!self.pic_looking && !self.pic_query.trim().is_empty()).then_some(Msg::PicLook)),
         ]
         .spacing(6)
@@ -848,8 +848,8 @@ impl App {
             if !f.preset.is_empty() {
                 let p = td::preset(f.preset);
                 col = col.push(small(p.password_at));
-                col = col.push(field("Your email address", &f.address).id(Id::new("mail-address")).on_input(Msg::MailAddress));
-                col = col.push(secret(if f.preset == "proton" { "Bridge password (from Bridge, not your Proton password)" } else { "App password" }, &f.password).id(Id::new("mail-password")).on_input(Msg::MailPassword).on_submit(move |_| Msg::MailSave));
+                col = col.push(ui::named("mail-address", field("Your email address", &f.address).on_input(Msg::MailAddress)));
+                col = col.push(ui::named("mail-password", secret(if f.preset == "proton" { "Bridge password (from Bridge, not your Proton password)" } else { "App password" }, &f.password).on_input(Msg::MailPassword).on_submit(move |_| Msg::MailSave)));
                 if f.preset == "proton" {
                     col = col.push(if td::bridge_installed() {
                         row![small("Proton Mail Bridge is on this computer.").width(Length::Fill), btn("Open Bridge", Some(Msg::OpenBridge))].spacing(8).align_y(Alignment::Center)
@@ -882,7 +882,7 @@ impl App {
         let mut add = column![
             body("Add a calendar by its private address"),
             small(format!("{help} The address is kept on this computer only.")),
-            row![field("https://\u{2026}.ics", &self.mail.cal).id(Id::new("cal-url")).on_input(Msg::CalText).on_submit(move |_| Msg::CalAdd), btn("Add", Some(Msg::CalAdd))].spacing(8).align_y(Alignment::Center),
+            row![ui::named("cal-url", field("https://\u{2026}.ics", &self.mail.cal).on_input(Msg::CalText).on_submit(move |_| Msg::CalAdd)), btn("Add", Some(Msg::CalAdd))].spacing(8).align_y(Alignment::Center),
         ].spacing(8);
         if a.has_mail() {
             if let Some(e) = &self.mail.error {
@@ -959,7 +959,7 @@ impl App {
             } else {
                 col = col.push(body("SimpleX's servers"));
                 col = col.push(small("Messages are scrambled from your phone to this computer, so the servers in between can't read them. To use servers you run yourself, put their addresses here: smp:// for messages and xftp:// for files. Set the same ones in the app on your phone."));
-                col = col.push(row![field("smp://\u{2026}@my.server xftp://\u{2026}@my.server", &p.servers).id(Id::new("phone-servers")).on_input(Msg::PhoneServers).on_submit(move |_| Msg::PhoneServersSave), btn("Save", Some(Msg::PhoneServersSave))].spacing(8).align_y(Alignment::Center));
+                col = col.push(row![ui::named("phone-servers", field("smp://\u{2026}@my.server xftp://\u{2026}@my.server", &p.servers).on_input(Msg::PhoneServers).on_submit(move |_| Msg::PhoneServersSave)), btn("Save", Some(Msg::PhoneServersSave))].spacing(8).align_y(Alignment::Center));
             }
             if own && !p.state.servers.iter().any(|s| s.starts_with("xftp://")) {
                 col = col.push(body("Photos and files still go through SimpleX's servers until you add an xftp:// one.").tone(Tone::Warn));

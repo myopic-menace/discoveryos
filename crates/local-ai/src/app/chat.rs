@@ -68,7 +68,7 @@ impl App {
         let menu = self.chat_menu.as_ref().filter(|m| m.0 == ch.id).map(|m| m.1);
         if let Some((id, t)) = &self.renaming {
             if *id == ch.id {
-                return field("Chat name", t).id(Id::new("rename")).on_input(Msg::RenameText).on_submit(|_| Msg::RenameDone).into();
+                return ui::named("rename", field("Chat name", t).on_input(Msg::RenameText).on_submit(|_| Msg::RenameDone));
             }
         }
         let mut r = Row::new().spacing(8).align_y(Alignment::Center);
@@ -402,7 +402,7 @@ impl App {
         if let Some((e, t)) = &self.editing {
             if *e == i {
                 return column![
-                    field("Your message", t).id(Id::new("edit")).on_input(Msg::EditText).on_submit(|_| Msg::EditSend),
+                    ui::named("edit", field("Your message", t).on_input(Msg::EditText).on_submit(|_| Msg::EditSend)),
                     ui::ending(vec![btn("Cancel", Some(Msg::EditCancel)), go("Send", Some(Msg::EditSend))])
                 ]
                 .spacing(8)
@@ -796,7 +796,7 @@ impl App {
                 let on = Color::from(c.primary(false).component.on);
                 text_editor::Style { background: Color::TRANSPARENT.into(), border: Default::default(), placeholder: on.scale_alpha(0.7), value: on, selection: Color::from(c.accent.base).scale_alpha(0.4) }
             });
-        c = c.push(id_container(container(editor).max_height(200), Id::new(ASK)));
+        c = c.push(ui::still(id_container(container(editor).max_height(200), Id::new(ASK))));
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
         r = r.push(icon_btn("mail-attachment-symbolic", "Add files", false, Some(Msg::Attach)));
         r = r.push(icon_btn("camera-photo-symbolic", "Show part of the screen", false, Some(Msg::Snap)));
