@@ -8,6 +8,7 @@ mod backend;
 mod disk;
 mod probe;
 mod repair;
+mod restore;
 mod icons;
 mod sky;
 mod star_path;
@@ -49,12 +50,13 @@ fn main() -> ExitCode {
     // Moonglass's palette, as the person's desktop has it (5.115).
     // Whether to move asks gsettings (a separate program): a window asks
     // now, while it opens, not in its first frame.
-    if !matches!(args.first().map(String::as_str), Some("--backend" | "--repair" | "--probe-disk" | "--label" | "--keyboard-labels" | "--help" | "-h")) {
+    if !matches!(args.first().map(String::as_str), Some("--backend" | "--repair" | "--restore" | "--probe-disk" | "--label" | "--keyboard-labels" | "--help" | "-h")) {
         std::thread::spawn(fx::calm);
     }
     match args.first().map(|s| s.as_str()) {
         Some("--backend") => ExitCode::from(backend::main()),
         Some("--repair") => ExitCode::from(repair::main(&args[1..])),
+        Some("--restore") => ExitCode::from(restore::main(&args[1..])),
         Some("--probe-disk") => {
             // discovery-installer --probe-disk /dev/sda : what is on a drive, as JSON (needs root)
             match args.get(1).map(|p| disk::probe(p)) {

@@ -1,0 +1,11 @@
+[Unit]
+Description=DiscoveryOS: notice when an app crashes
+ConditionPathExists=!/run/archiso
+
+# systemd keeps a file here for each crash. Watching the folder costs
+# nothing until one arrives.
+[Path]
+PathChanged=/var/lib/systemd/coredump
+
+[Install]
+WantedBy=default.target

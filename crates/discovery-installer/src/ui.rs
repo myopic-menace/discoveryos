@@ -1,5 +1,6 @@
 //! The installer window.
 
+mod bring;
 mod drive;
 mod more;
 
@@ -36,6 +37,8 @@ const TIPS: [(&str, &str); 4] = [
 pub enum Step {
     Welcome,
     Keyboard,
+    /// Only when a Discovery backup is plugged in (5.153).
+    Restore,
     Region,
     Drive,
     Account,
@@ -57,14 +60,14 @@ fn page_scroll() -> scrollable::Id {
 /// The room the list of steps takes down the left side.
 const STEPS_W: f32 = 214.0;
 
-const ORDER: [Step; 10] =
-    [Step::Welcome, Step::Keyboard, Step::Region, Step::Drive, Step::Account, Step::Extras, Step::Apps, Step::Review, Step::Installing, Step::Done];
+const ORDER: [Step; 11] =
+    [Step::Welcome, Step::Keyboard, Step::Restore, Step::Region, Step::Drive, Step::Account, Step::Extras, Step::Apps, Step::Review, Step::Installing, Step::Done];
 
 impl Step {
     fn stop(self) -> usize {
         match self {
             Step::Welcome => 0,
-            Step::Keyboard => 1,
+            Step::Keyboard | Step::Restore => 1,
             Step::Region => 2,
             Step::Drive => 3,
             Step::Account => 4,
@@ -87,6 +90,8 @@ pub enum Msg {
     Next,
     Back,
     Goto(Step),
+    /// Bringing a computer back from its backup.
+    Bring(bring::Do),
     Zone(Zone),
     Layout(KeyLayout),
     Lang(Lang),
@@ -147,6 +152,8 @@ pub enum Msg {
     // Welcome, header, region.
     Checks,
     Booted(bool, Option<String>),
+    /// The plugged-in drives with apps on them (discovery_core::appdrive).
+    AppDrives(Vec<discovery_core::appdrive::Seen>),
     WifiToggle,
     WifiScan,
     Nets(Vec<Network>, bool),
@@ -256,6 +263,7 @@ pub struct App {
 
     checks_open: bool,
     online: bool,
+    app_drives: Vec<discovery_core::appdrive::Seen>,
     wifi_open: bool,
     nets: Vec<Network>,
     wifi_pick: String,
@@ -279,6 +287,7 @@ pub struct App {
     log_tail: String,
     log_note: String,
     rep: more::Repair,
+    bring: bring::Bring,
 
     /// Opened from an installed system only to add apps.
     apps_only: bool,
@@ -393,6 +402,7 @@ impl App {
             strict_drive: false,
             checks_open: false,
             online: false,
+            app_drives: Vec::new(),
             wifi_open: false,
             nets: Vec::new(),
             wifi_pick: String::new(),
@@ -413,6 +423,7 @@ impl App {
             log_tail: String::new(),
             log_note: String::new(),
             rep: more::Repair::default(),
+            bring: bring::Bring::default(),
             apps_only: false,
             have: BTreeSet::new(),
             have_parts: BTreeSet::new(),
@@ -445,6 +456,7 @@ impl App {
         app.demo = std::env::var_os("DISCOVERY_DEMO").is_some();
         app.apps_only = true;
         app.step = Step::Apps;
+        app.app_drives = discovery_core::appdrive::plugged(&discovery_core::layout::Layout::from_env());
         let installed = discovery_core::util::run(&["flatpak", "list", "--app", "--columns=application"]).map(|o| o.out).unwrap_or_default();
         let native = discovery_core::util::run(&["pacman", "-Qq"]).map(|o| o.out).unwrap_or_default();
         let ids: Vec<String> = app
@@ -474,22 +486,8 @@ impl App {
             let names: Vec<&str> = waiting.iter().map(|j| j.name.as_str()).collect();
             app.apps_note = format!("Still downloading: {}. Ground Control's Home page shows how far along it is.", names.join(", "));
         }
-        let flatpaks: Vec<&str> = installed.lines().map(str::trim).collect();
-        let packages: Vec<&str> = native.lines().map(str::trim).collect();
-        let mut found = BTreeSet::new();
-        for e in &app.catalog.extras {
-            for p in &e.parts {
-                let key = format!("{}/{}", e.id, p.id);
-                let done = queue.as_ref().map(|q| q.jobs.iter().any(|j| j.id == key && (j.done || j.attempts < discovery_core::setup::MAX_ATTEMPTS))).unwrap_or(false);
-                let a = &p.actions;
-                let present = (!a.pacman.is_empty() || !a.flatpak.is_empty())
-                    && a.pacman.iter().all(|x| packages.contains(&x.as_str()))
-                    && a.flatpak.iter().all(|x| flatpaks.contains(&x.as_str()));
-                if done || present {
-                    found.insert(key);
-                }
-            }
-        }
+        let list = |t: &str| -> Vec<String> { t.lines().map(|l| l.trim().to_string()).collect() };
+        let found = app.catalog.parts_present(queue.as_ref(), &list(&installed), &list(&native)).into_iter().collect();
         app.mark_set_up(found);
         app
     }
@@ -535,6 +533,13 @@ impl App {
         self.mode = Some(Mode::Erase);
         self.layout = self.layouts.iter().find(|k| k.layout == "us" && k.variant == "colemak").cloned().or(self.layout.take());
         self.step = match want.as_str() {
+            "restore" | "restore-locked" => {
+                let locked = want == "restore-locked";
+                (self.name, self.user, self.host, self.drive) = (String::new(), String::new(), String::new(), None);
+                self.bring.sources = bring::demo_sources(locked);
+                let _ = self.bring_do(if locked { bring::Do::Lock("demo-lock".into()) } else { bring::Do::Pick(0, 0) });
+                Step::Restore
+            }
             "region" => Step::Region,
             "keyboard" => Step::Keyboard,
             "keyboard-french" => {
@@ -752,6 +757,7 @@ impl App {
                 ai
             }),
             open_drives: self.others.iter().map(|d| d.uuid.clone()).collect(),
+            restore: self.bring_pick(),
             test: None,
         }
     }
@@ -772,7 +778,7 @@ impl App {
     /// if it is, which time zone the connection is in.
     pub fn boot(&self) -> Task<Msg> {
         if self.demo {
-            return Task::none();
+            return self.look_for_apps();
         }
         Task::perform(
             async {
@@ -781,6 +787,65 @@ impl App {
             },
             |(online, zone)| Msg::Booted(online, zone),
         )
+    }
+
+    /// Which apps are on a drive that is plugged in, each time the app list
+    /// is opened. On an installed system that is known already; from the USB
+    /// stick it is looked up now (read-only, and only on this page: never
+    /// while a drive is being divided or written to).
+    fn look_for_apps(&self) -> Task<Msg> {
+        if self.step != Step::Apps {
+            return Task::none();
+        }
+        let installed = self.apps_only || self.demo;
+        Task::perform(
+            async move {
+                if installed {
+                    return discovery_core::appdrive::plugged(&discovery_core::layout::Layout::from_env());
+                }
+                let mut argv = vec!["/usr/bin/discovery", "app-drive", "--look"];
+                if !discovery_core::util::is_root() {
+                    argv.splice(0..0, ["sudo", "-n"]);
+                }
+                discovery_core::util::run(&argv).ok().and_then(|o| serde_json::from_str(o.out.trim()).ok()).unwrap_or_default()
+            },
+            Msg::AppDrives,
+        )
+    }
+
+    /// Under the app list: where what is picked comes from, and how much.
+    fn picked_words(&self) -> String {
+        let picked = self.picked();
+        // On an installed system what is there already is ticked too.
+        let new: Vec<&&catalog::App> = picked.iter().filter(|a| !self.have.contains(&a.id)).collect();
+        let from_drive = new.iter().filter(|a| self.on_drive(a)).count();
+        let mb: u32 = new.iter().filter(|a| !self.on_drive(a)).map(|a| a.mb).sum();
+        if picked.is_empty() {
+            "Nothing extra yet. You still get Zen and the built-in desktop apps.".to_string()
+        } else if from_drive > 0 {
+            let when = if self.apps_only { "Leave the USB drive plugged in" } else { "Leave the USB drive plugged in when you restart" };
+            let rest = if mb > 0 { format!(" About {} to download.", size_text((mb + 5) / 10 * 10)) } else { String::new() };
+            format!("{from_drive} from the USB drive, no internet needed. {when}.{rest}")
+        } else if new.is_empty() {
+            "Nothing new picked yet.".to_string()
+        } else if self.apps_only {
+            format!("About {} to download.", size_text((mb + 5) / 10 * 10))
+        } else {
+            format!("About {} to download after you restart.", size_text((mb + 5) / 10 * 10))
+        }
+    }
+
+    /// On the last page: how the apps get here.
+    fn first_start_words(&self) -> String {
+        match self.app_drives.first().filter(|_| self.picked().iter().any(|a| self.on_drive(a))) {
+            Some(d) => format!("Leave the drive with your apps ({}) plugged in: they install from it at the first start. The rest downloads the first time the computer is online.", d.name),
+            None => "The first time the computer is online, your browser and the apps you picked download in the background.".to_string(),
+        }
+    }
+
+    /// This app would come from a plugged-in drive.
+    fn on_drive(&self, a: &catalog::App) -> bool {
+        !a.flatpak.is_empty() && a.pacman.is_empty() && self.app_drives.iter().any(|d| d.apps.iter().any(|x| x.id == a.flatpak))
     }
 
     pub fn scale(&self) -> f64 {
@@ -856,18 +921,26 @@ impl App {
     fn update_step(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::Start => self.step = Step::Keyboard,
-            Msg::Leave => return iced::exit(),
+            Msg::Leave => {
+                self.bring_close();
+                return iced::exit();
+            }
             Msg::Back => {
-                self.step = self.step.shift(-1);
+                self.turn(-1);
                 self.look_for_drives();
                 self.check_power();
+                return self.look_for_apps();
             }
             Msg::Goto(s) => {
                 self.step = s;
                 self.look_for_drives();
+                return self.look_for_apps();
             }
+            Msg::Bring(what) => return self.bring_do(what),
+            Msg::AppDrives(d) => self.app_drives = d,
             Msg::Next => match self.step {
                 Step::Drive if self.drive_problem().is_some() => self.strict_drive = true,
+                Step::Restore if self.bring_waits() => self.bring_unopened(),
                 Step::Account if !self.account_ok() => self.strict = true,
                 Step::Review => {
                     // The drive is checked once more: it may have been changed in Disks since.
@@ -885,8 +958,9 @@ impl App {
                     }
                 }
                 _ => {
-                    self.step = self.step.shift(1);
+                    self.turn(1);
                     self.look_for_drives();
+                    return self.look_for_apps();
                 }
             },
             Msg::Zone(z) => {
@@ -915,6 +989,8 @@ impl App {
                 self.lang = l;
             }
             Msg::KbTest(s) => self.kb_test = s,
+            // Not the drive the files are to come from.
+            Msg::Drive(i) if self.drives.get(i).is_some_and(|d| self.has_the_backup(d)) => {}
             Msg::Drive(i) => {
                 if self.drive != Some(i) || !self.disks.contains_key(&i) {
                     self.drive = Some(i);
@@ -1339,6 +1415,7 @@ impl App {
                         self.read_log();
                     }
                 }
+                Event::Files { back, left } => (self.bring.back, self.bring.left) = (back, left),
                 Event::Done => {
                     self.progress = 100.0;
                     self.pw.clear();
@@ -1365,6 +1442,7 @@ impl App {
                     if self.rep.opened.is_some() && !self.demo {
                         let _ = repair::call::<bool>(&["close"], None);
                     }
+                    self.bring_close();
                     return iced::exit();
                 }
             }
@@ -1383,6 +1461,10 @@ impl App {
                 _ => None,
             }),
         ];
+        // Drives with a backup are looked for until the installation starts.
+        if !self.demo && !self.apps_only && !matches!(self.step, Step::Installing | Step::Done | Step::Failed | Step::Repair) {
+            subs.push(bring::plugs());
+        }
         if self.step == Step::Installing {
             let cfg = self.config();
             let demo = self.demo;
@@ -1462,6 +1544,7 @@ impl App {
         let body: Element<'_, Msg> = match self.step {
             Step::Welcome => self.welcome(),
             Step::Keyboard => self.keyboard_step(),
+            Step::Restore => self.bring_step(),
             Step::Region => self.region(),
             Step::Drive => self.drive_step(),
             Step::Account => self.account(),
@@ -1485,6 +1568,9 @@ impl App {
         }
         if self.wifi_open {
             page = page.push(self.wifi_panel());
+        }
+        if let Some(strip) = self.bring_strip() {
+            page = page.push(strip);
         }
         page = page.push(body);
         let scroll = scrollable(container(page).padding([24.0, pad]).width(Length::Fill)).id(page_scroll()).height(Length::Fill).width(Length::Fill).style(style::scroll);
@@ -1920,10 +2006,9 @@ impl App {
             "Already installed".to_string()
         } else if a.fixed {
             "Always included, your default browser".to_string()
-        } else if a.like.is_empty() {
-            size_text(a.mb)
         } else {
-            format!("Like {}  ·  {}", a.like, size_text(a.mb))
+            let from = if self.on_drive(a) { "On the USB drive".to_string() } else { size_text(a.mb) };
+            if a.like.is_empty() { from } else { format!("Like {}  ·  {from}", a.like) }
         };
         let meta = column![title.wrap(), text(&a.text).size(13.5).color(TEXT2), text(foot).size(12.5).color(MUTED)].spacing(3).width(Length::Fill);
         let mark: Element<'a, Msg> = if on { canvas(Icon::new("tick", VOID)).width(14).height(14).into() } else { Space::new(14, 14).into() };
@@ -2000,12 +2085,7 @@ impl App {
 
         // What's picked so far, and setup codes.
         let picked = self.picked();
-        let mb: u32 = picked.iter().map(|a| a.mb).sum();
-        let sum = if picked.is_empty() {
-            "Nothing extra yet. You still get Zen and the built-in desktop apps.".to_string()
-        } else {
-            format!("About {} to download after you restart.", size_text((mb + 5) / 10 * 10))
-        };
+        let sum = self.picked_words();
         let top = row![
             column![
                 text(format!("{} app{} picked", picked.len(), if picked.len() == 1 { "" } else { "s" })).font(BOLD).size(15),
@@ -2258,6 +2338,9 @@ impl App {
             let words = self.others.iter().map(discovery_core::drives::describe).collect::<Vec<_>>().join("; ");
             rows.insert(1, ("Other drives", text(format!("Kept as they are: {words}")).size(15).into(), Step::Drive));
         }
+        if let Some(words) = self.bring_review() {
+            rows.insert(0, ("Your backup", text(words).size(15).into(), Step::Restore));
+        }
         let mut table = Column::new();
         for (n, (label, value, step)) in rows.into_iter().enumerate() {
             if n > 0 {
@@ -2289,17 +2372,24 @@ impl App {
         } else {
             "You'll type your password to unlock the drive, then sign in."
         };
+        // With a second drive plugged in, which one to pull out is said.
+        let stick = if self.bring_done().is_some() { "the USB stick you started from" } else { "the USB stick" };
         column![
             canvas(Check).width(54).height(54),
             h1("DiscoveryOS is installed"),
-            lede(format!("Restart, and pull out the USB stick when the screen goes dark. {unlock}")),
-            lede("The first time the computer is online, your browser and the apps you picked download in the background."),
+            lede(format!("Restart, and pull out {stick} when the screen goes dark. {unlock}")),
+        ]
+        .push_maybe(self.bring_done().map(lede))
+        .push(column![
+            lede(self.first_start_words()),
             row![
                 button(style::label("Restart now", 14.5)).padding([12, 24]).height(48).style(style::primary).on_press(Msg::Restart),
                 button(style::label("Keep exploring", 14.5)).padding([12, 24]).height(48).style(style::plain).on_press(Msg::Leave)
             ]
-            .spacing(12),
+            .spacing(12)
+            .wrap(),
         ]
+        .spacing(16))
         .spacing(16)
         .into()
     }
@@ -2463,8 +2553,15 @@ fn run_backend(cfg: Config, demo: bool, tx: mpsc::UnboundedSender<Event>) {
         while p < 100.0 {
             p = (p + if (12.0..72.0).contains(&p) { 0.95 } else { 0.6 }).min(100.0);
             let stage = stages.iter().find(|s| p <= s.1 && (cfg.encrypt || s.0 != "Locking the drive")).map(|s| s.0).unwrap_or("Checking everything");
-            send(Event::Progress { percent: p, stage: stage.to_string() });
+            send(Event::Progress { percent: if cfg.restore.is_some() { p * 0.6 } else { p }, stage: stage.to_string() });
             std::thread::sleep(std::time::Duration::from_millis(110));
+        }
+        if cfg.restore.is_some() {
+            for n in 0..80 {
+                send(Event::Progress { percent: 60.0 + n as f32 * 0.5, stage: "Bringing back your files".into() });
+                std::thread::sleep(std::time::Duration::from_millis(110));
+            }
+            send(Event::Files { back: crate::backend::Back::All, left: String::new() });
         }
         send(Event::Done);
         return;
@@ -2573,6 +2670,26 @@ mod tests {
         assert_eq!(other, "The installer stopped unexpectedly (it ended with code 1): sudo: se requiere una contrase\u{f1}a");
         let long = stopped_message(&"x".repeat(5000), Some(1));
         assert!(long.chars().count() < 280, "{}", long.chars().count());
+    }
+
+    #[test]
+    fn apps_on_a_plugged_in_drive_are_said_to_be_there() {
+        use discovery_core::appdrive::{OnDrive, Seen};
+        let mut a = App::new();
+        a.apps.clear();
+        a.have.clear();
+        assert!(a.picked_words().starts_with("Nothing extra yet"));
+        let two: Vec<(String, String)> = a.catalog.apps().filter(|x| !x.fixed && x.pacman.is_empty() && x.aur.is_empty() && !x.flatpak.is_empty()).take(2).map(|x| (x.id.clone(), x.flatpak.clone())).collect();
+        a.apps.insert(two[0].0.clone());
+        let _ = a.update(Msg::AppDrives(vec![Seen { name: "Travel".into(), apps: vec![OnDrive { id: two[0].1.clone(), ..Default::default() }], ..Default::default() }]));
+        assert_eq!(a.picked_words(), "1 from the USB drive, no internet needed. Leave the USB drive plugged in when you restart.");
+        assert!(a.first_start_words().contains("(Travel) plugged in"));
+        a.apps.insert(two[1].0.clone());
+        assert!(a.picked_words().contains("to download."));
+        // Pulled out again: it all downloads.
+        let _ = a.update(Msg::AppDrives(vec![]));
+        assert!(a.picked_words().ends_with("to download after you restart."));
+        assert!(a.first_start_words().contains("online"));
     }
 
     #[test]

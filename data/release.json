@@ -1,6 +1,30 @@
 {
-  "version": "5.151",
+  "version": "5.153",
   "history": [
+    {
+      "version": "5.153",
+      "date": "2026-12-28",
+      "changes": [
+        "Bring your files back while installing: plug in your backup drive, pick your name after the keyboard step, and your files, apps, look and MX mouse buttons come back. If the drive is pulled out or the power goes, the rest comes back when you plug it in again",
+        "Backups now also remember which apps you have and how your computer looks. Make one new backup so your next computer gets them too",
+        "A power cut or a forced shutdown while an update is being prepared or switched to no longer loses the update or gets in the way of the next one",
+        "Packages can't be installed during the few minutes an update is being prepared, because they would have been missing after the restart",
+        "Apps on a USB drive: Ground Control › Change your apps › Make a drive puts the apps you tick on a USB drive, and any DiscoveryOS computer can then install them without the internet. Everything else on the drive stays as it is, and Refresh brings its apps up to date",
+        "Apps you picked while installing DiscoveryOS come from a plugged-in app drive first. Every file on the drive is checked against Flathub's signature before it is installed",
+        "When an app crashes, one notice offers a bug report that is already filled in. It holds no file names and nothing you typed, and nothing is sent anywhere",
+        "An older network printer that print windows don't show is offered once on your home network. Pressing the notice adds it",
+        "A Local AI answer that never comes no longer keeps the computer awake, or keeps Local AI running unseen after its window was closed",
+        "Local AI downloads let the computer sleep again once the charger is unplugged, and say so at once when the drive is full instead of trying again for minutes",
+        "Closing Local AI's window always stops it from using the screen",
+        "Upgrading from a downloaded file is safer: only what was checked can run",
+        "After an update that didn't start, Ground Control stays open instead of closing again by itself",
+        "A recorded meeting is kept as its own chat right away, also when no model is ready or the engine hangs. Finishing one no longer clears what you were typing or a private chat",
+        "While recording, Local AI says correctly whether the words will leave this computer",
+        "A video without sound no longer stops the rest of its chat",
+        "Help with words says when a text is too long instead of offering half of it, and puts the new words in place on Dvorak, Workman, BÉPO and Neo 2 keyboards too",
+        "On computers with a security chip, three parts of starting up no longer fail because the chip was not ready yet"
+      ]
+    },
     {
       "version": "5.151",
       "date": "2026-12-28",

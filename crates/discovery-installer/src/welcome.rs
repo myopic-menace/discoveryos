@@ -295,6 +295,11 @@ pub enum Msg {
     ModelsPick,
     ModelsPicked(Option<PathBuf>),
     /// Bring a file back: choose a file (false) or a folder (true).
+    /// The drives with apps that are plugged in, and whether another drive is
+    /// there that could hold some.
+    AppDrives(Vec<discovery_core::appdrive::Seen>, bool),
+    /// `discovery app-drive`: what to do, the panel's title, and on which drive.
+    AppDrive(&'static str, &'static str, String),
     RestorePick(bool),
     RestorePicked(Option<PathBuf>),
     /// Back up your files › What goes on the drive (5.67).
@@ -493,6 +498,10 @@ struct BugUi {
     input: String,
     no_ai: bool,
     busy: bool,
+    /// An app that crashed: the notice about it was pressed (crash.rs).
+    crash: Option<discovery_core::crash::Facts>,
+    /// Opened for a crash: this comes first on the page, also without an AI.
+    first: bool,
     /// The saved file, the write-up and who wrote it; or what went wrong.
     made: Option<Result<(String, String, String), String>>,
     /// Earlier reports: number, title, when, fixed in.
@@ -508,18 +517,35 @@ impl BugUi {
             ..BugUi::default()
         }
     }
+
+    /// Filled in for the app the notice was about.
+    fn for_crash(mut self) -> BugUi {
+        let Some(h) = home() else { return self };
+        self.crash = discovery_core::crash::Facts::load(&h);
+        if let Some(c) = &self.crash {
+            self.input = c.sentence();
+            self.first = true;
+            discovery_core::crash::Facts::forget(&h);
+        }
+        self
+    }
 }
 
 /// Make a bug report in the background: (saved file, write-up, who wrote it).
-fn make_bug(sentence: String, use_ai: bool) -> Result<(String, String, String), String> {
+fn make_bug(sentence: String, crash: Option<discovery_core::crash::Facts>, use_ai: bool) -> Result<(String, String, String), String> {
     let h = home().ok_or("Your home folder could not be found.")?;
-    match discovery_core::bug::make(&h, &sentence, None, use_ai, None) {
+    let made = match &crash {
+        Some(c) => discovery_core::bug::make_crash(&h, &sentence, c, use_ai),
+        None => discovery_core::bug::make(&h, &sentence, None, use_ai, None),
+    };
+    match made {
         Ok(m) => {
             let summary = m.text.split("\n## Cleaned logs").next().unwrap_or("").lines().skip(4).collect::<Vec<_>>().join("\n");
             let by = match (m.by.is_empty(), m.note) {
                 (false, Some(n)) => format!("Written up by {} \u{b7} {n}", m.by),
                 (false, None) => format!("Written up by {}", m.by),
                 (true, Some(n)) => n,
+                (true, None) if crash.is_some() => String::new(),
                 (true, None) => "Cleaned logs only".to_string(),
             };
             Ok((m.copy.display().to_string(), summary.trim().to_string(), by))
@@ -1141,6 +1167,20 @@ pub struct Welcome {
     local_settings: bool,
     /// This account's choice of folders for the backup drive (5.67).
     backup_pick: discovery_core::backup::Choice,
+    /// Change your apps: the drives with apps on them, as last looked at.
+    app_drives: Vec<discovery_core::appdrive::Seen>,
+    /// A drive without apps is plugged in too.
+    app_drive_more: bool,
+    app_drive_open: bool,
+}
+
+/// What Change your apps shows of the drives that are plugged in.
+fn app_drives(l: &Layout) -> (Vec<discovery_core::appdrive::Seen>, bool) {
+    use discovery_core::appdrive;
+    let seen = appdrive::plugged(l);
+    // Asked only when it matters: without any there is a button already.
+    let more = !seen.is_empty() && appdrive::drives(&discovery_core::careful::system_drives(&l.esp)).iter().any(|d| !seen.iter().any(|s| s.uuid == d.uuid) && appdrive::unfit(d).is_none());
+    (seen, more)
 }
 
 fn home() -> Option<PathBuf> {
@@ -1664,6 +1704,9 @@ impl Welcome {
             android_reset_ask: false,
             local_settings: false,
             backup_pick: home().map(|h| discovery_core::backup::Choice::for_home(&h)).unwrap_or_default(),
+            app_drives: Vec::new(),
+            app_drive_more: false,
+            app_drive_open: false,
         }
         .with_upgrade()
     }
@@ -2200,6 +2243,15 @@ impl Welcome {
                 }
                 return self.update(Msg::Done(Page::Settings, r));
             }
+            Msg::AppDrives(d, more) => (self.app_drives, self.app_drive_more) = (d, more),
+            Msg::AppDrive(what, title, drive) => {
+                let mut args = vec!["app-drive", what];
+                if !drive.is_empty() {
+                    args.extend(["--drive", &drive]);
+                }
+                return self.start_job(Page::Apps, title, &args);
+            }
+            Msg::Fold(9) => self.app_drive_open = !self.app_drive_open,
             Msg::Fold(0) => self.more_fixes = !self.more_fixes,
             Msg::Fold(2) => self.old_versions = !self.old_versions,
             Msg::Fold(3) => self.claude_settings = !self.claude_settings,
@@ -2389,8 +2441,9 @@ impl Welcome {
                 }
                 self.bug.busy = true;
                 self.bug.made = None;
-                let use_ai = !self.bug.no_ai;
-                return Task::perform(async move { make_bug(sentence, use_ai) }, Msg::BugMade);
+                let use_ai = self.bug.ai && !self.bug.no_ai;
+                let crash = self.bug.crash.clone();
+                return Task::perform(async move { make_bug(sentence, crash, use_ai) }, Msg::BugMade);
             }
             Msg::BugMade(r) => {
                 self.bug.busy = false;
@@ -2399,8 +2452,9 @@ impl Welcome {
                 }
                 // What was typed stays when the report could not be made (5.78).
                 let input = std::mem::take(&mut self.bug.input);
+                let crash = self.bug.crash.take().filter(|_| r.is_err());
                 let made = Some(r);
-                self.bug = BugUi { made, input, no_ai: self.bug.no_ai, ..BugUi::read() };
+                self.bug = BugUi { made, input, crash, first: self.bug.first, no_ai: self.bug.no_ai, ..BugUi::read() };
             }
             Msg::BugOpen => {
                 if let Some(h) = home() {
@@ -2880,6 +2934,32 @@ impl Welcome {
                     while rx.next().await.is_some() {
                         let _ = out.send(Msg::JobsTick).await;
                     }
+                }),
+            ));
+        }
+        // A drive that is plugged in while Change your apps is open shows up
+        // by itself. Only looks at what is written down; nothing is opened.
+        if self.page == Page::Apps && self.focused && !self.job_running() {
+            subs.push(Subscription::run_with_id(
+                "app-drives",
+                iced::stream::channel(1, move |mut out| async move {
+                    let (tx, mut rx) = mpsc::unbounded();
+                    std::thread::spawn(move || {
+                        let l = Layout::from_env();
+                        let mut last = None;
+                        loop {
+                            let now = app_drives(&l);
+                            if last.as_ref() != Some(&now) && tx.unbounded_send(now.clone()).is_err() || tx.is_closed() {
+                                break;
+                            }
+                            last = Some(now);
+                            std::thread::sleep(Duration::from_secs(2));
+                        }
+                    });
+                    while let Some((d, more)) = rx.next().await {
+                        let _ = out.send(Msg::AppDrives(d, more)).await;
+                    }
+                    std::future::pending::<()>().await;
                 }),
             ));
         }
@@ -4643,21 +4723,76 @@ impl Welcome {
 
     // ---------------------------------------------------------------- apps, backup, help, guide
 
+    /// A row whose button goes under the words in a narrow window, where
+    /// beside them it left no room for either.
+    fn wide_row<'a>(&self, title: &str, about: &str, right: Element<'a, Msg>) -> Element<'a, Msg> {
+        if self.narrow() {
+            column![list_row(title, about, None), right].spacing(12).into()
+        } else {
+            list_row(title, about, Some(right))
+        }
+    }
+
     fn apps_page(&self) -> Element<'_, Msg> {
-        column![
-            self.heading("Change your apps", "The same app and use case lists as when installing, with what you already have ticked."),
+        let mut page = column![self.heading("Change your apps", "The same app and use case lists as when installing, with what you already have ticked.")].spacing(24);
+        if let Some(l) = self.status_line(Page::Apps) {
+            page = page.push(l);
+        }
+        page.push(
             list(vec![
-                list_row(
+                self.wide_row(
                     "Apps and use cases",
                     "Games, AI assistants, developer tools, creative and office apps, and more. New picks download in the background.",
-                    Some(btn("Change apps and use cases", Some(Msg::Apps)).into())
+                    btn("Change apps and use cases", Some(Msg::Apps))
                 ),
                 // Right under Change apps and use cases (5.69).
-                list_row("Anything else", "The COSMIC Store has thousands more apps from Flathub.", Some(btn_q("Open the COSMIC Store", Some(Msg::LaunchOpen("com.system76.CosmicStore".into()))).into())),
+                self.wide_row("Anything else", "The COSMIC Store has thousands more apps from Flathub.", btn_q("Open the COSMIC Store", Some(Msg::LaunchOpen("com.system76.CosmicStore".into())))),
             ])
-        ]
-        .spacing(24)
+        )
+        .push(section("Offline app drive", self.app_drive_part()))
         .into()
+    }
+
+    /// Apps on a USB drive (`discovery app-drive`). Each button opens a panel
+    /// that shows what happens.
+    fn app_drive_part(&self) -> Element<'_, Msg> {
+        use discovery_core::appdrive::age;
+        let free = self.free();
+        let go = |what, title, drive: &str| free.then(|| Msg::AppDrive(what, title, drive.to_string()));
+        if self.app_drives.is_empty() {
+            return list(vec![self.wide_row(
+                "Install apps without the internet",
+                "Put apps on a USB drive, and any DiscoveryOS computer can install them from it. Everything else on the drive stays as it is.",
+                btn_q("Make a drive", go("choose", "Offline app drive", "")),
+            )]);
+        }
+        let mut rows = Vec::new();
+        let mut col = Column::new().spacing(12);
+        for d in &self.app_drives {
+            let buttons = row![
+                btn_q("Install from it", go("install", "Install from the drive", &d.uuid)),
+                btn_q("Choose apps", go("choose", "Offline app drive", &d.uuid)),
+                btn_q("Refresh", go("refresh", "Refresh the drive", &d.uuid)),
+            ]
+            .spacing(8);
+            let about = format!("{} free. Refresh brings its apps up to date while this computer is online.", util::human_size(d.free));
+            rows.push(column![list_row(format!("{}: {} ready", d.name, plural(d.apps.len(), "app", "apps")), about, None), buttons.wrap()].spacing(12).into());
+        }
+        if self.app_drive_more {
+            rows.push(self.wide_row("Another drive", "Apps can go on more than one.", btn_q("Make a drive", go("choose", "Offline app drive", ""))));
+        }
+        col = col.push(list(rows));
+        let several = self.app_drives.len() > 1;
+        let mut apps = Column::new().spacing(6);
+        for d in &self.app_drives {
+            if several {
+                apps = apps.push(text(d.name.clone()).font(BOLD).size(14.5));
+            }
+            for a in &d.apps {
+                apps = apps.push(row![text(a.name.clone()).size(14.5).width(Length::Fill), small(age(a.when))].spacing(12));
+            }
+        }
+        col.push(self.fold("Apps on it", String::new(), self.app_drive_open, 9, container(apps).padding([0, 4]).into())).into()
     }
 
     fn backup_page(&self) -> Element<'_, Msg> {
@@ -4796,46 +4931,52 @@ impl Welcome {
         if !self.help_note.is_empty() {
             about = self.help_note.clone();
         }
-        let mut page = column![
-            self.heading("Get help from someone", "Let a person you trust see and steer this computer while you watch, with RustDesk."),
-            list(vec![list_row(
-                "Remote help",
-                about,
-                Some(btn(if self.help_installed { "Open remote help" } else { "Set up remote help" }, (!self.help_busy).then_some(Msg::Help)).into())
-            )])
-        ]
-        .spacing(24);
+        let remote = list(vec![list_row(
+            "Remote help",
+            about,
+            Some(btn(if self.help_installed { "Open remote help" } else { "Set up remote help" }, (!self.help_busy).then_some(Msg::Help)).into())
+        )]);
+        let about = "Let a person you trust see and steer this computer while you watch, with RustDesk.";
+        if self.bug.first {
+            return column![self.heading("Report a bug", ""), self.bug_form(), section("Get help from someone", column![small(about), remote].spacing(10))].spacing(24).into();
+        }
+        let mut page = column![self.heading("Get help from someone", about), remote].spacing(24);
         if self.bug.ai {
-            page = page.push(self.bug_section());
+            page = page.push(section("Report a bug", self.bug_form()));
         }
         page.into()
     }
 
     /// Report a bug: one sentence in, a cleaned and written-up report in Downloads.
-    fn bug_section(&self) -> Element<'_, Msg> {
+    fn bug_form(&self) -> Element<'_, Msg> {
         let b = &self.bug;
         let mut col = Column::new().spacing(10);
-        col = col.push(small("Say what went wrong in one sentence. Discovery gathers the logs that match, removes your name, computer name, Wi-Fi names, addresses and serial numbers here on this computer, then the AI writes a short report. It is saved in Downloads, in the folder discovery-reports, ready to drop into the Discovery project."));
-        let can = !b.busy && !b.input.trim().is_empty();
-        col = col.push(
-            iced::widget::text_input("The Wi-Fi drops after the laptop wakes up\u{2026}", &b.input).on_input(Msg::BugInput).on_submit(Msg::BugSend).padding(10).size(14.5).style(style::input),
-        );
-        col = col.push(
-            row![
-                btn(if b.busy { "Writing the report\u{2026}" } else { "Make the report" }, can.then_some(Msg::BugSend)),
-                iced::widget::checkbox("Have the AI write it up", !b.no_ai).on_toggle(Msg::BugAi).size(16).spacing(8).text_size(13.5).style(style::tick),
-            ]
-            .spacing(14)
-            .align_y(Alignment::Center)
-            .wrap(),
-        );
+        if b.crash.is_some() || b.ai {
+            col = col.push(small(if b.crash.is_some() {
+                "This is filled in already; add what you were doing if it helps. The report says which app and version it was, how it stopped and where in the program. No file names, nothing you typed and nothing that was open. It is saved in Downloads, in the folder discovery-reports."
+            } else {
+                "Say what went wrong in one sentence. Discovery gathers the logs that match, removes your name, computer name, Wi-Fi names, addresses and serial numbers here on this computer, then the AI writes a short report. It is saved in Downloads, in the folder discovery-reports, ready to drop into the Discovery project."
+            }));
+            let can = !b.busy && !b.input.trim().is_empty();
+            col = col.push(
+                iced::widget::text_input("The Wi-Fi drops after the laptop wakes up\u{2026}", &b.input).on_input(Msg::BugInput).on_submit(Msg::BugSend).padding(10).size(14.5).style(style::input),
+            );
+            let mut go = Row::new().spacing(14).align_y(Alignment::Center).push(btn(if b.busy { "Writing the report\u{2026}" } else { "Make the report" }, can.then_some(Msg::BugSend)));
+            if b.ai {
+                go = go.push(iced::widget::checkbox("Have the AI write it up", !b.no_ai).on_toggle(Msg::BugAi).size(16).spacing(8).text_size(13.5).style(style::tick));
+            }
+            col = col.push(go.wrap());
+        }
         match &b.made {
             Some(Ok((path, summary, by))) => {
                 let mut done = Column::new().spacing(8).push(text(format!("Saved: {path}")).font(BOLD).size(14).color(GREEN));
                 if !summary.is_empty() {
                     done = done.push(answer_text(summary));
                 }
-                done = done.push(small(by.clone())).push(btn_q("Show the file", Some(Msg::BugOpen)));
+                if !by.is_empty() {
+                    done = done.push(small(by.clone()));
+                }
+                done = done.push(btn_q("Show the file", Some(Msg::BugOpen)));
                 col = col.push(crate::fx::lined(container(done).padding(20).width(Length::Fill).style(card_style), style::R_S));
             }
             Some(Err(e)) => col = col.push(text(e.clone()).size(14).color(AMBER)),
@@ -4852,7 +4993,7 @@ impl Welcome {
             }
             col = col.push(text("Your reports").font(BOLD).size(14)).push(list(rows));
         }
-        section("Report a bug", col)
+        col.into()
     }
 
     fn guide_page(&self) -> Element<'_, Msg> {
@@ -4982,7 +5123,7 @@ pub fn run(first: bool, page: Option<String>) -> iced::Result {
                 Some("settings") => Some(Page::Settings),
                 Some("tools") | Some("fix") => Some(Page::Tools),
                 Some("personalization") | Some("personal") => Some(Page::Personal),
-                Some("help") | Some("bug") => Some(Page::Help),
+                Some("help") | Some("bug") | Some("crash") => Some(Page::Help),
                 Some("android") => Some(Page::Android),
                 Some("backup") => Some(Page::Backup),
                 Some("apps") => Some(Page::Apps),
@@ -4993,6 +5134,9 @@ pub fn run(first: bool, page: Option<String>) -> iced::Result {
                 w.tour = None;
                 if p == Page::Android {
                     w.android = AndroidUi::read();
+                }
+                if page.as_deref() == Some("crash") {
+                    w.bug = std::mem::take(&mut w.bug).for_crash();
                 }
             }
             let t = w.first_task();
@@ -5056,6 +5200,9 @@ mod tests {
             android_reset_ask: false,
             local_settings: false,
             backup_pick: Default::default(),
+            app_drives: Vec::new(),
+            app_drive_more: false,
+            app_drive_open: false,
             close_after: false,
         }
     }
@@ -5081,6 +5228,20 @@ mod tests {
         for i in 0..TOUR.len() {
             assert!(!gc_art::tour_layers(i).is_empty());
         }
+    }
+
+    #[test]
+    fn a_crash_report_is_filled_in() {
+        let mut w = blank();
+        w.page = Page::Help;
+        w.bug = BugUi { crash: Some(discovery_core::crash::Facts { name: "GIMP".into(), ..Default::default() }), first: true, input: "GIMP closed unexpectedly".into(), ..BugUi::default() };
+        let _ = w.view();
+        // It could not be saved: what it was about stays.
+        let _ = w.update(Msg::BugMade(Err("no room".into())));
+        assert!(w.bug.crash.is_some() && w.bug.input == "GIMP closed unexpectedly");
+        let _ = w.update(Msg::BugMade(Ok(("a.md".into(), String::new(), String::new()))));
+        assert!(w.bug.crash.is_none() && w.bug.first && w.bug.input.is_empty());
+        let _ = w.view();
     }
 
     #[test]

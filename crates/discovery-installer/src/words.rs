@@ -10,7 +10,7 @@ use iced::widget::{button, column, container, scrollable, text, text_input, Row}
 use iced::{keyboard, window, Alignment, Element, Length, Padding, Size, Subscription, Task};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const SIZE: Size = Size::new(600.0, 640.0);
 const BOX: &str = "words-ask";
@@ -18,6 +18,20 @@ const PAGE: &str = "words-page";
 
 /// Set when the new words are to be pasted, once the window is gone.
 static PASTE: AtomicBool = AtomicBool::new(false);
+
+/// What stops the question being worked on, and whether it has ended.
+static WORKING: Mutex<Option<(Arc<AtomicBool>, Arc<AtomicBool>)>> = Mutex::new(None);
+
+/// The window was closed in the middle of an answer: the question, with the
+/// highlighted words in it, is a file until its program ends. Neither stays.
+fn end_work() {
+    let Some((stop, ended)) = WORKING.lock().ok().and_then(|mut w| w.take()) else { return };
+    stop.store(true, Ordering::Relaxed);
+    let began = std::time::Instant::now();
+    while !ended.load(Ordering::Relaxed) && began.elapsed().as_millis() < 1000 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
 
 #[derive(Debug, Clone)]
 enum Msg {
@@ -114,10 +128,15 @@ impl Words {
         let (n, words, stop, j) = (self.n, self.words().to_string(), self.stop.clone(), job.clone());
         self.answers.push(Answer { job, text: String::new(), done: false });
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+        let ended = Arc::new(AtomicBool::new(false));
+        if let Ok(mut w) = WORKING.lock() {
+            *w = Some((stop.clone(), ended.clone()));
+        }
         std::thread::spawn(move || {
             let r = w::work(&m, &j, &words, &stop, &mut |t| {
                 let _ = tx.unbounded_send(Msg::Bit(n, t.to_string()));
             });
+            ended.store(true, Ordering::Relaxed);
             let _ = tx.unbounded_send(Msg::Done(n, r));
         });
         Task::batch([Task::stream(rx), scrollable::snap_to(scrollable::Id::new(PAGE), scrollable::RelativeOffset::START)])
@@ -365,6 +384,7 @@ pub fn run() -> iced::Result {
             );
             (Words::new(), Task::batch([Task::done(Msg::Highlighted(given)), find]))
         });
+    end_work();
     drop(held);
     if r.is_ok() && PASTE.load(Ordering::Relaxed) {
         w::paste_in_front();
@@ -439,6 +459,26 @@ mod tests {
         let _ = a.update(Msg::Bit(n, "late".into()));
         let _ = a.update(Msg::Done(n, Ok("late".into())));
         assert!(a.answers.is_empty() && !a.busy());
+    }
+
+    #[test]
+    fn closing_the_window_ends_the_question_first() {
+        let (stop, ended) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        *WORKING.lock().unwrap() = Some((stop.clone(), ended.clone()));
+        let (s, e) = (stop.clone(), ended.clone());
+        std::thread::spawn(move || {
+            while !s.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            e.store(true, Ordering::Relaxed);
+        });
+        end_work();
+        assert!(stop.load(Ordering::Relaxed) && ended.load(Ordering::Relaxed));
+        // Nothing was asked: nothing to wait for.
+        let began = std::time::Instant::now();
+        end_work();
+        assert!(began.elapsed().as_millis() < 50);
     }
 
     #[test]
