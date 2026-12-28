@@ -41,7 +41,7 @@
         "While recording, Local AI says correctly whether the words will leave this computer",
         "A video without sound no longer stops the rest of its chat",
         "Help with words says when a text is too long instead of offering half of it, and puts the new words in place on Dvorak, Workman, BÉPO and Neo 2 keyboards too",
-        "On computers with a security chip, three parts of starting up no longer fail because the chip was not ready yet"
+        "On computers with a security chip, three parts of starting up no longer fail now and then because the chip was not ready yet"
       ]
     },
     {
