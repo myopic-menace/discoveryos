@@ -1538,7 +1538,7 @@ impl App {
     }
 
     fn mind_awake(&mut self) {
-        let now = ((self.busy.is_some() && !self.gone_quiet()) || self.recording.is_some(), self.pulling.is_some() || self.addon.is_some());
+        let now = ((self.busy.is_some() && !self.gone_quiet()) || self.recording.is_some() || self.computer_running, self.pulling.is_some() || self.addon.is_some());
         // Looked at again now and then: the charger may have been pulled out.
         if now == self.awake_for && self.awake_at.elapsed() < AWAKE_AGAIN {
             return;
