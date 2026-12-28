@@ -757,9 +757,43 @@ def s_ground_control(r):
     r.healthy("at the desktop")
 
 
+def s_local_ai(r):
+    """At the real desktop: Local AI opens after an update from the release before, is one window however often it is started, and closes."""
+    r.install(autologin=True)
+    r.boot()
+    # Until 5.154 its name in /usr/bin was a link to the installer.
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, f"this build runs ({r.build()})")
+    r.expect(r.m.run("test -f /usr/bin/local-ai -a ! -L /usr/bin/local-ai && /usr/bin/discovery-installer --help | grep -q 'installer window'")[0] == 0, "Local AI and the installer are two programs")
+    signed_in(r)
+    desk(r, "pkill -u test -x ground-control; sleep 1")
+    # A chat to look at, and every kind of page.
+    ai = "/home/test/.local/share/discovery/local-ai"
+    chat = {"id": "c1", "title": "Raised beds", "msgs": [{"user": True, "text": "What goes where?"}, {"text": "## A plan\n\n| Bed | Spring |\n|---|---|\n| Sunny | Peas |\n\n1. **Start** inside\n\n```python\nprint(1)\n```"}], "updated": 1}
+    r.m.run(f"runuser -u test -- mkdir -p {ai}/chats; echo {shlex.quote(json.dumps(chat))} > {ai}/chats/c1.json; chown test: {ai}/chats/c1.json")
+    for name, asks in [("new", ""), ("chat", "DISCOVERY_DEMO_CHAT=c1"), *((s, f"DISCOVERY_DEMO_SHEET={s}") for s in ("today", "settings", "models", "settings-tools", "settings-schedules", "settings-voice"))]:
+        desk(r, f"({asks} DISCOVERY_DEMO_SIZE=1100x760 setsid local-ai > /tmp/ai-{name}.log 2>&1 &)")
+        time.sleep(8)
+        r.m.shot(f"ai-{name}")
+        log = r.m.run(f"tail -c 1500 /tmp/ai-{name}.log")[1].strip()
+        r.expect(desk(r, "pgrep -u test -x local-ai >/dev/null")[0] == 0 and "panicked" not in log, f"Local AI opens ({name})" + (f" [{log}]" if log else ""))
+        desk(r, "pkill -u test -x local-ai; sleep 1")
+    # The way older menu entries ask for it; and a second start is the same window.
+    desk(r, "(setsid discovery-installer --local-ai > /tmp/old.log 2>&1 &)")
+    time.sleep(6)
+    desk(r, "timeout 20 local-ai")
+    r.expect(desk(r, "test $(pgrep -u test -x local-ai | wc -l) = 1")[0] == 0, "a second start shows the first window")
+    r.m.shot("ai-again")
+    print(desk(r, "ps -o rss,cputime,args -C local-ai")[1])
+    window(r, "local-ai --words", "ai-words")
+    r.healthy("at the desktop")
+
+
 SCENARIOS = {
     "windows": s_windows,
-    "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "secure-boot": s_secure_boot,
+    "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "local-ai": s_local_ai, "secure-boot": s_secure_boot,
     "full-drive": s_full_drive,
     "install": s_install, "install-offline": s_install_offline, "upgrade": s_upgrade, "full-update": s_full_update,
     "power-cuts": s_power_cuts, "repair": s_repair, "install-again": s_install_again,

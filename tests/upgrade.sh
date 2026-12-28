@@ -72,7 +72,7 @@ B="$(tar -xOf "$dir/overlay.tar" usr/share/discovery/release.json | sed -n 's/.*
 check "it holds upgrade.sh, overlay.tar and checksums" '[ -f "$dir/overlay.tar" ] && [ -f "$dir/SHA256SUMS" ]'
 check "the checksums match" '(cd "$dir" && sha256sum --quiet -c SHA256SUMS)'
 tar -tvf "$dir/overlay.tar" > "$T/long"; tar -tf "$dir/overlay.tar" > "$T/names"
-check "the programs are inside" 'grep -qx usr/bin/discovery "$T/names" && grep -qx usr/bin/discovery-installer "$T/names" && grep -qx usr/bin/ground-control "$T/names"'
+check "the programs are inside" 'grep -qx usr/bin/discovery "$T/names" && grep -qx usr/bin/discovery-installer "$T/names" && grep -qx usr/bin/ground-control "$T/names" && grep -qx usr/bin/local-ai "$T/names"'
 check "no folders, only files (folders keep their owners)" '! grep -q "^d" "$T/long"'
 check "no /etc file outside the list" '[ -z "$(grep ^etc/ "$T/names" | grep -vxFf <(grep -v "^#" "$LIST"))" ]'
 

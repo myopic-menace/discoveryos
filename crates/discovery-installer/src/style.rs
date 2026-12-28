@@ -11,7 +11,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use iced::font::{Family, Weight};
 use iced::overlay::menu;
-use iced::widget::{button, checkbox, container, pick_list, progress_bar, scrollable, slider, text, text_editor, text_input, toggler};
+use iced::widget::{button, checkbox, container, pick_list, progress_bar, scrollable, text, text_input, toggler};
 use iced::{gradient, Background, Border, Color, Font, Gradient, Radians, Shadow, Theme, Vector};
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
@@ -90,16 +90,12 @@ pub fn mix(a: Color, b: Color, k: f32) -> Color {
 pub const VOID: Color = rgb(0x00, 0x01, 0x03);
 /// Window body where one solid colour is needed: the sky's top.
 pub const NAVY: Color = rgb(0x04, 0x09, 0x1A);
-/// Inputs and wells: the raised surface (fields are raised too).
-pub const SUNKEN: Color = rgb(0x0A, 0x0E, 0x18);
 /// Solid raised surface where one is needed (rows that are buttons, pop-ups),
 /// with the sheen worked in.
 pub const CARD: Color = rgb(0x10, 0x14, 0x1E);
 /// Dialogs, menus, hover: the sheet surface (`--sk-glass-sheet`, 9,13,25 at
 /// 96%, with the sheen).
 pub const LIFT: Color = rgb(0x15, 0x19, 0x24);
-/// The side bar: open on the backdrop.
-pub const SIDEBAR: Color = rgb(0x04, 0x09, 0x1A);
 /// A selected row or the current page: the raised surface, a little lighter
 /// (`sk-ind`, white at 12%).
 pub const RAISED: Color = rgb(0x1B, 0x1F, 0x29);
@@ -154,20 +150,10 @@ pub fn ice(a: f32) -> Color {
 pub fn shade(a: f32) -> Color {
     Color { r: 0.0, g: 0.0, b: 0.0, a: (1.0 - (1.0 - a).powf(2.2)).clamp(0.0, 1.0) }
 }
-/// The edge at a given strength (as in the standard's CSS).
-pub fn ice_edge(a: f32) -> Color {
-    ice(a)
-}
-/// Duskfall surfaces have no outline (`border: 1px solid transparent`); the
-/// inset light and shade (`fx::lined`) give them their edge. Kept for the few
-/// controls that need a hairline: white at 10%.
-pub const EDGE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.020 };
 /// The card's faint outline (2.1): 1 wide inside the edge, white at 13%.
 pub const OUTLINE_FAINT: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0226 };
 /// Lines between rows (`--sk-line`, 10%), quiet hover fills.
 pub const FAINT: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.020 };
-/// Outlines of chips and the off switch (22 to 30%).
-pub const DIVIDER: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.085 };
 
 // Duskfall type: Jost. 300 for numbers, 400 for titles and body, 500 to 600
 // for labels and actions. Headings, labels and buttons are uppercase with
@@ -262,8 +248,6 @@ pub fn scroll(_: &Theme, s: scrollable::Status) -> scrollable::Style {
 pub const SHADOW_CARD: Shadow = Shadow { color: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.97 }, offset: Vector { x: 8.0, y: 11.0 }, blur_radius: 17.0 };
 /// The contact shadow (`2px 4px 6px #00000061`), for small raised things.
 pub const SHADOW_CONTACT: Shadow = Shadow { color: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.65 }, offset: Vector { x: 2.0, y: 4.0 }, blur_radius: 6.0 };
-/// Sheets, menus and dialogs: the same cast shadow.
-pub const SHADOW_FLOAT: Shadow = SHADOW_CARD;
 
 /// The raised surface's own fill: `#050810` at 38% over the backdrop. iced
 /// has no backdrop blur, but the backdrop is a smooth fade, which a blur
@@ -294,12 +278,6 @@ pub fn set_on_scene() {
 
 pub fn on_scene() -> bool {
     ON_SCENE.load(Ordering::Relaxed)
-}
-
-/// The sheet surface (`--sk-glass-sheet`): nearly opaque, for menus, pop-ups
-/// and dialogs, which sit over other content.
-pub fn frost() -> Background {
-    LIFT.into()
 }
 
 /// The accent gradient (`--sk-aurora`), accent 1 to 3, left to right: for
@@ -506,16 +484,6 @@ pub fn input(_: &Theme, s: text_input::Status) -> text_input::Style {
     text_input::Style { background: CARD.into(), border: border(edge, 1.0, R_BTN), icon: TEXT2, placeholder: FAINT_TEXT, value: TEXT, selection: alpha(a2(), 0.40) }
 }
 
-/// The same field with room for several lines.
-pub fn editor(_: &Theme, s: text_editor::Status) -> text_editor::Style {
-    let edge = match s {
-        text_editor::Status::Focused => a2(),
-        text_editor::Status::Hovered => ice(0.28),
-        _ => ice(0.14),
-    };
-    text_editor::Style { background: CARD.into(), border: border(edge, 1.0, R_BTN), icon: TEXT2, placeholder: FAINT_TEXT, value: TEXT, selection: alpha(a2(), 0.40) }
-}
-
 /// A toggle (`sk-switch`): white knob; on, periwinkle into lilac (iced fills
 /// a switch with one colour, so the middle of the two); off, a muted track
 /// with a light edge.
@@ -553,16 +521,6 @@ pub const BAR: f32 = 6.0;
 /// Give it a height of `BAR`.
 pub fn meter(_: &Theme) -> progress_bar::Style {
     progress_bar::Style { background: ice(0.16).into(), bar: progress_fill(), border: border(Color::TRANSPARENT, 0.0, 999.0) }
-}
-
-/// Sliders (`sk-range`): the gradient only before the white thumb (26 wide,
-/// with a halo of white at 14%), the track after it.
-pub fn slide(_: &Theme, s: slider::Status) -> slider::Style {
-    let hot = matches!(s, slider::Status::Hovered | slider::Status::Dragged);
-    slider::Style {
-        rail: slider::Rail { backgrounds: (aurora_plain(), TRACK.into()), width: 8.0, border: border(Color::TRANSPARENT, 0.0, 9.0) },
-        handle: slider::Handle { shape: slider::HandleShape::Circle { radius: 13.0 }, background: Color::WHITE.into(), border_width: if hot { 7.0 } else { 6.0 }, border_color: ice(0.14) },
-    }
 }
 
 pub fn select(_: &Theme, s: pick_list::Status) -> pick_list::Style {

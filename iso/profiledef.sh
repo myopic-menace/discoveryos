@@ -20,6 +20,7 @@ file_permissions=(
   ["/usr/bin/discovery"]="0:0:755"
   ["/usr/bin/discovery-installer"]="0:0:755"
   ["/usr/bin/ground-control"]="0:0:755"
+  ["/usr/bin/local-ai"]="0:0:755"
   ["/usr/lib/discovery/bin/"]="0:0:755"
   ["/usr/lib/NetworkManager/dispatcher.d/50-discovery-setup"]="0:0:755"
   ["/usr/lib/discovery/initrd/"]="0:0:755"

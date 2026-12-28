@@ -9,17 +9,11 @@ discovery-core = { path = "../discovery-core" }
 serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true
-iced = { version = "0.13.1", default-features = false, features = ["wgpu", "tiny-skia", "canvas", "advanced", "image", "svg", "markdown"] }
-# Paragraph internals (cosmic-text) for text that can be selected (sel_text.rs).
-iced_graphics = "0.13"
+iced = { version = "0.13.1", default-features = false, features = ["wgpu", "tiny-skia", "canvas", "advanced", "image", "svg"] }
 ab_glyph = "0.2"
 png = "0.17"
-# The desktop's own file chooser (through the portal), for picking folders and files.
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
 [dev-dependencies]
 # The software renderer by itself, for the checks in src/soft_render.rs.
 iced_tiny_skia = { version = "0.13", features = ["geometry"] }
 tiny-skia = "0.11"
-# Builds a window without a screen, for the looks check in src/looks.rs.
-iced_runtime = "0.13"

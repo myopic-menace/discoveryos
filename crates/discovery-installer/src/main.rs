@@ -14,18 +14,10 @@ mod star_path;
 mod style;
 mod textimg;
 mod ui;
-mod svgpath;
-mod gc_art;
 mod foreign;
 mod fx;
-mod sel_rich;
-mod sel_text;
-mod localai_app;
-mod words;
 #[cfg(test)]
 mod soft_render;
-#[cfg(test)]
-mod looks;
 
 use iced::window;
 use iced::Size;
@@ -34,12 +26,7 @@ use std::process::ExitCode;
 pub const APP_ID: &str = "org.discoveryos.Installer";
 
 fn main() -> ExitCode {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let called = std::env::args().next().unwrap_or_default();
-    // Started as "local-ai" (a link in /usr/bin): the Local AI chat app (5.83).
-    if called.rsplit('/').next() == Some("local-ai") {
-        args.insert(0, "--local-ai".into());
-    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
     // Moonglass's palette, as the person's desktop has it (5.115).
     // Whether to move asks gsettings (a separate program): a window asks
     // now, while it opens, not in its first frame.
@@ -97,27 +84,13 @@ fn main() -> ExitCode {
             println!("{label}");
             code
         }
-        // The words highlighted in another app (Super + Shift + E).
-        Some("--local-ai") if args.get(1).is_some_and(|a| a == "--words") => match words::run() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("Local AI could not open: {e}");
-                ExitCode::FAILURE
-            }
-        },
-        Some("--local-ai") => match localai_app::run(&args[1..]) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("Local AI could not open: {e}");
-                ExitCode::FAILURE
-            }
-        },
-        // Ground Control was a window of this program's until 5.152. Older
-        // autostart entries and menu items still ask for it here.
-        Some("--welcome") => {
+        // Ground Control and Local AI were windows of this program's until 5.152
+        // and 5.154. Older autostart entries and menu items still ask for them here.
+        Some(old @ ("--welcome" | "--local-ai")) => {
             use std::os::unix::process::CommandExt;
-            let e = std::process::Command::new("ground-control").args(&args[1..]).exec();
-            eprintln!("Ground Control could not open: {e}");
+            let (program, name) = if old == "--welcome" { ("ground-control", "Ground Control") } else { ("local-ai", "Local AI") };
+            let e = std::process::Command::new(program).args(&args[1..]).exec();
+            eprintln!("{name} could not open: {e}");
             ExitCode::FAILURE
         }
         // The first opening of a new App Store app: may it use the internet,
