@@ -4411,6 +4411,7 @@ impl App {
                 let n = self.timers.len();
                 if n == 0 { "Nothing running".into() } else { format!("{n} running") }
             }
+            "today" => if !self.account.set_up() { "Nothing connected yet".into() } else if self.prefs.checkins { "Checks every three hours".into() } else { "Looks when you ask".into() },
             _ => {
                 let n = extras::jobs(&self.home).iter().filter(|j| !j.done && j.schedule.is_empty()).count();
                 if n == 0 { "Nothing for tonight".into() } else { format!("{n} waiting for tonight") }

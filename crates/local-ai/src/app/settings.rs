@@ -561,6 +561,11 @@ impl App {
                 }
                 c = c.push(section("", rows));
             }
+            "today" => {
+                let set = self.account.set_up();
+                let what = if set { "Which mail and calendars it reads, and whether it checks by itself every three hours." } else { "Connect your mail or a calendar first. It only reads, and nothing is sent until you press Send." };
+                c = c.push(section("", vec![self.item(if set { "Your mail and calendars" } else { "Nothing connected yet" }, what, Some(btn("Open Check-ins", Some(Msg::SettingsTab(Tab::Checkins)))))]));
+            }
             _ => {
                 let mut js = extras::jobs(&self.home);
                 js.retain(|j| j.schedule.is_empty());
