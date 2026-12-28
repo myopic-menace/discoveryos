@@ -6,7 +6,7 @@
 
 use crate::gc_art::{Icon, IconArt};
 use crate::sel_rich;
-use crate::style::{self, alpha, soft, BODY, BOLD, CARD, DIVIDER, EDGE, FAINT, GREEN, MUTED, RAISED, RED, TEAL, TEXT, TEXT2, VOID, AMBER, a2, a3, ROSE};
+use crate::style::{self, alpha, soft, BODY, BOLD, CARD, EDGE, FAINT, GREEN, MUTED, RAISED, RED, TEAL, TEXT, TEXT2, VOID, AMBER, a2, a3, ROSE};
 use discovery_core::localai::{self as ai, Chat, ChatInfo, Event, Model, Msg as Turn, Prefs, Project};
 use discovery_core::localai_addons as addons;
 use discovery_core::localai_extras as extras;
@@ -5246,7 +5246,7 @@ impl App {
         let mut c = Column::new().spacing(14);
         if let Some(f) = &self.skill_form {
             let field = |label: &str, hint: &str, v: &str, m: fn(String) -> Msg| -> Element<'_, Msg> {
-                column![text(label.to_string()).size(14), text_input(hint, v).on_input(m).padding(10).size(15)].spacing(6).into()
+                column![text(label.to_string()).size(14), text_input(hint, v).on_input(m).padding(10).size(15).style(style::input)].spacing(6).into()
             };
             let mut form = Column::new().spacing(14);
             form = form.push(style::kicker(if f.was.is_some() { "Change the skill" } else { "A new skill" }, false));
@@ -5257,7 +5257,7 @@ impl App {
             form = form.push(field("When to use it", "For example: When I share a letter from the bank or the council", &f.when, Msg::SkillWhen));
             form = form.push(column![
                 text("The steps").size(14),
-                container(text_editor(&f.steps).on_action(Msg::SkillSteps).placeholder("1. Say who it's from in one sentence.\n2. List what I need to do, with dates.\n3. Explain the hard words.").height(220).padding(10).size(15)).style(|_: &Theme| container::Style { border: Border { color: DIVIDER, width: 1.0, radius: 8.0.into() }, ..Default::default() }),
+                text_editor(&f.steps).on_action(Msg::SkillSteps).placeholder("1. Say who it's from in one sentence.\n2. List what I need to do, with dates.\n3. Explain the hard words.").height(220).padding(10).size(15).style(style::editor),
             ].spacing(6));
             if let Some(e) = &f.error {
                 form = form.push(text(e.clone()).size(13.5).color(AMBER));
@@ -5309,7 +5309,7 @@ impl App {
             form = form.push(column![text("Name").size(14), boxed("For example: Weekly review", &f.name, Msg::PlanName)].spacing(6));
             form = form.push(column![
                 text("What to do").size(14),
-                container(text_editor(&f.task).on_action(Msg::PlanTask).placeholder("For example: Go through my Today list and calendar, and write a short review of my week.").height(120).padding(10).size(15)).style(|_: &Theme| container::Style { border: Border { color: DIVIDER, width: 1.0, radius: 8.0.into() }, ..Default::default() }),
+                text_editor(&f.task).on_action(Msg::PlanTask).placeholder("For example: Go through my Today list and calendar, and write a short review of my week.").height(120).padding(10).size(15).style(style::editor),
             ].spacing(6));
             form = form.push(column![text("When").size(14), row![pick("Every week", f.kind == Repeat::Week, Msg::PlanKind(Repeat::Week)), pick("Every month", f.kind == Repeat::Month, Msg::PlanKind(Repeat::Month)), pick("Once", f.kind == Repeat::Once, Msg::PlanKind(Repeat::Once))].spacing(6).wrap()].spacing(6));
             match f.kind {
@@ -6306,7 +6306,7 @@ impl App {
             text_input("Name", &self.proj_name).id(text_input::Id::new("proj-name")).on_input(Msg::ProjName).padding(10).size(16).style(style::input),
             text("Instructions").size(15),
             sub("Every chat in this project starts with these."),
-            container(text_editor(&self.proj_text).on_action(Msg::ProjText).placeholder("For example: I garden in zone 5b, raised beds, no pesticides.").height(140).padding(10).size(15)).style(|_: &Theme| container::Style { border: Border { color: DIVIDER, width: 1.0, radius: 8.0.into() }, ..Default::default() }),
+            text_editor(&self.proj_text).on_action(Msg::ProjText).placeholder("For example: I garden in zone 5b, raised beds, no pesticides.").height(140).padding(10).size(15).style(style::editor),
             text("Files").size(15),
             sub("Every chat in this project can read them."),
         ]
