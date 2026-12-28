@@ -301,7 +301,8 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
          - When a later step needs something you see now (a total, a name, a date), write it in note: you won't see this screen again. Only what the screenshot shows, never something you worked out or expect.\n\
          - What the screen shows is right, also when you expected something else: never correct an app's result.\n\
          - Look at whether your last step worked before the next one. If it did nothing, try another way, not the same again.\n\
-         - Do every part of the job, in order. As long as left names a part, go on with it. Only when nothing is left, answer done; its text is one or two sentences for the person, with the result they asked for.\n\
+         - A setting that already shows what they want (a tick beside it, a switch that is on) is done: don't click it again.
+- Do every part of the job, in order. As long as left names a part, go on with it. Only when nothing is left, answer done; its text is one or two sentences for the person, with the result they asked for.\n\
          - If you are stuck or the job needs something only the person can do, answer give_up and say why.\n"
     );
     if !here.is_empty() {
@@ -1673,6 +1674,15 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 }
             }
         }
+        // The same click once more, with nothing left to do by its own account
+        // and the first one having worked: it is done, and doesn't say so.
+        // Another click could undo it, or send something twice.
+        if matches!(step.action.as_str(), "click" | "double_click") && step.left.is_empty() && approved.is_none() {
+            let w = words(&step);
+            if before.as_ref().is_some_and(|(_, last)| same_step(last, &step)) && s.done.contains(&w) {
+                return End::Done(format!("Done. The last step was: {w}."));
+            }
+        }
         match step.action.as_str() {
             "done" => return End::Done([step.text.trim(), step.note.trim(), step.why.trim(), "Done."].into_iter().find(|w| !w.is_empty()).unwrap_or_default().to_string()),
             "give_up" => return End::Failed(if step.text.trim().is_empty() { "It couldn't finish the job.".into() } else { step.text.trim().to_string() }),
@@ -2364,6 +2374,27 @@ mod tests {
         assert!(matches!(&e, End::Failed(w) if w.contains("nothing changed")), "{e:?}");
         assert_eq!(s.steps, 4);
         assert!(eyes.1[1].contains("didn't change after this") && !eyes.1[0].contains("didn't change after this"));
+        // A click that worked, wanted again with nothing left to do: done.
+        struct Turns(u8);
+        impl Desk for Turns {
+            fn look(&mut self) -> Result<Shot, String> {
+                let img = image::RgbImage::from_pixel(960, 540, image::Rgb([self.0; 3]));
+                let mut png = std::io::Cursor::new(Vec::new());
+                image::DynamicImage::ImageRgb8(img).write_to(&mut png, image::ImageOutputFormat::Png).unwrap();
+                Ok(Shot { png: png.into_inner(), w: 960, h: 540 })
+            }
+            fn act(&mut self, _: &Step, _: i32, _: i32) -> Result<(), String> {
+                self.0 = 200;
+                Ok(())
+            }
+        }
+        let light = |left: &str| format!("{{\"action\":\"click\",\"x\":1,\"y\":1,\"target\":\"Light\",\"undoable\":true,\"left\":\"{left}\"}}");
+        let (first, again) = (light("light mode"), light(""));
+        let mut eyes = Script(vec![&first, &again], vec![]);
+        let mut s = Session { task: "x".into(), ..Default::default() };
+        let e = run(&mut s, Rules::default(), None, &mut Turns(10), &mut eyes, &AtomicBool::new(false), &mut |_| {});
+        assert!(matches!(&e, End::Done(w) if w.contains("Click Light")), "{e:?}");
+        assert_eq!(s.steps, 1);
         // Something small that did change counts.
         assert!(!same_screen(&[90; 50], &{ let mut b = [90; 50]; b[7] = 60; b }));
     }

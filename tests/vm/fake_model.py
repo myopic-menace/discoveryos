@@ -16,7 +16,7 @@ PORT = 8098
 CHAT, EYES = "test-chat:latest", "qwen3-vl:8b"
 WORDS = "48 comics: $191.52, isn't it?"
 # Where the squares come, in hundredths of the page: corners, edges, middle.
-SPOTS = [(50, 50), (4, 6), (94, 5), (5, 92), (92, 90), (71, 33)]
+SPOTS = [(50, 50), (4, 6), (94, 28), (5, 92), (92, 90), (71, 33)]
 PAGE = """<!DOCTYPE html><meta charset=utf-8><title>Test page</title>
 <style>body{margin:0;background:#fff;font:20px sans-serif}#s,#t{position:fixed;width:24px;height:24px;border:0;padding:0;background:#f0f}
 #t{width:500px;height:44px;left:20%;top:45%;background:#0f0;color:#000;display:none;outline:0}</style>
