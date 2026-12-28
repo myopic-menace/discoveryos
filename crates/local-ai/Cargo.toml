@@ -1,0 +1,28 @@
+[package]
+name = "local-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+discovery-core = { path = "../discovery-core" }
+serde_json.workspace = true
+# COSMIC's own toolkit, so the window looks and behaves like the desktop's
+# other apps. No `rev` here: libcosmic's own crates ask for each other at this
+# address, and a `rev` would build a second copy of them. Cargo.lock pins the
+# commit (every build uses --locked).
+libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = false, features = [
+    "a11y",
+    "dbus-config",
+    "multi-window",
+    "tokio",
+    "wayland",
+    "wgpu",
+    "winit",
+    "xdg-portal",
+    "markdown",
+] }
+# The kinds of picture shown in a chat (libcosmic's own iced reads none).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# The desktop's own file chooser (through the portal), for picking folders and files.
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }

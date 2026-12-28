@@ -1,0 +1,922 @@
+//! What Local AI does, without a window.
+use super::*;
+
+/// The window with everything open in it.
+fn whole(a: &App) {
+    let _ = cosmic::ApplicationExt::view_main(a);
+    let _ = a.drawer();
+}
+
+pub(super) fn app(name: &str) -> App {
+    let (mut a, _) = App::new();
+    a.home = std::env::temp_dir().join(format!("discovery-localai-ui-{name}-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&a.home);
+    a.models = vec![Model { id: "m:7b".into(), name: "M".into(), size: "7B".into(), think: true, tools: true, bytes: 4 << 30, ..Default::default() }];
+    a.chat.model = "m:7b".into();
+    a
+}
+
+#[test]
+fn missing_local_model_requires_explicit_online_confirmation() {
+    let mut a = app("online-choice");
+    a.prefs.offline = false;
+    a.chat.msgs.push(Turn { user: true, text: "local".into(), ..Default::default() });
+    a.prefs.default_model = "remote".into();
+    let _ = a.update(Msg::Loaded(vec![Model { id: "remote".into(), online: true, ..Default::default() }]));
+    assert!(!a.can_ask());
+    let pick = Pick { id: "remote".into(), label: "Claude".into() };
+    let _ = a.update(Msg::PickModel(pick.clone()));
+    assert!(!a.can_ask());
+    let _ = a.update(Msg::ConfirmOnline("other".into(), pick.id.clone()));
+    assert!(!a.can_ask());
+    let _ = a.update(Msg::PickModel(pick.clone()));
+    let _ = a.update(Msg::ConfirmOnline(a.chat.id.clone(), pick.id));
+    assert!(a.can_ask());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn model_refreshes_coalesce_while_busy() {
+    let mut a = app("refresh-busy");
+    a.scanning = true;
+    a.loaded = true;
+    a.models.clear();
+    a.model_looks = 3;
+    let _ = a.update(Msg::Tick);
+    assert!(!a.scan_again);
+    let _ = a.load_models();
+    let _ = a.load_models();
+    assert!(a.scan_again && a.scanning);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn links_in_answers_open_pages_not_files() {
+    assert!(link_opens("https://a.org") && link_opens("HTTP://127.0.0.1:8080/x") && link_opens("obsidian://open?vault=v"));
+    assert!(!link_opens("file:///usr/share/applications/x.desktop") && !link_opens("steam://run/1") && !link_opens("javascript:alert(1)"));
+}
+
+#[test]
+fn code_is_extracted_only_for_the_requested_copy() {
+    let items = md_parse(&Turn { text: "```\nhello\n```".into(), ..Default::default() });
+    assert_eq!(code_text(&items, 0, CODE_KEYS + 1).as_deref(), Some("hello"));
+    assert!(code_text(&items, 0, CODE_KEYS + 2).is_none());
+}
+
+#[test]
+fn timer_snapshot_expires_and_preserves_stopwatch() {
+    let mut a = app("timer-snapshot");
+    a.timers = vec![extras::Timer::default(), extras::Timer { id: "stopwatch".into(), ..Default::default() }];
+    let _ = a.update(Msg::Tick);
+    assert_eq!(a.timers.len(), 1);
+    assert_eq!(a.timers[0].id, "stopwatch");
+    let _ = a.update(Msg::TimersChanged);
+    assert!(a.timers.is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn late_attachment_cannot_cross_chats() {
+    let mut a = app("copy-epoch");
+    let epoch = a.attachment_epoch;
+    a.copying = Some(epoch);
+    a.draft = text_editor::Content::with_text("hold");
+    let _ = a.update(Msg::Send);
+    assert!(a.chat.msgs.is_empty());
+    let f = a.home.join("old.txt");
+    std::fs::write(&f, "old").unwrap();
+    let _ = a.update(Msg::NewChat);
+    let file = ai::Attachment { path: f.display().to_string(), ..Default::default() };
+    let _ = a.update(Msg::CopiedFiles(epoch, vec![file], vec![]));
+    assert!(!f.exists() && a.pending.is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn viewport_preserves_unknown_and_nearby_rows() {
+    assert!(!outside_chat(0.0, 0.0, 4000.0, 600.0));
+    assert!(!outside_chat(2000.0, 1300.0, 4000.0, 600.0));
+    assert!(outside_chat(0.0, 400.0, 4000.0, 600.0));
+    assert!(outside_chat(4900.0, 100.0, 4000.0, 600.0));
+    let mut a = app("viewport");
+    a.chat.msgs = vec![Turn::default(); 80];
+    a.row_heights.get_mut().resize(80, 100.0);
+    let _ = a.messages_view();
+    let _ = a.update(Msg::ToggleSide);
+    assert!(a.row_heights.borrow().is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn only_an_answer_is_tried_again() {
+    let mut a = app("retry-report");
+    a.chat.id = "retry-report".into();
+    a.chat.msgs = vec![Turn { user: true, text: "move it".into(), ..Default::default() }, Turn { text: "Here is the plan".into(), ..Default::default() }];
+    assert!(a.can_retry());
+    App::add_report(&mut a.chat, false, "Done: all 1 step.".into(), "Done after your OK");
+    let _ = a.update(Msg::Retry);
+    assert!(a.busy.is_none() && a.chat.msgs.len() == 3);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn closing_the_window_finishes_the_work_first() {
+    let mut a = app("away");
+    a.prefs = Prefs::default();
+    a.chat.msgs.push(Turn { user: true, text: "What is a comet?".into(), ..Default::default() });
+    a.chat.msgs.push(Turn { user: false, ..Default::default() });
+    let stop = Arc::new(AtomicBool::new(false));
+    a.busy = Some(stop.clone());
+    let _ = a.step(Msg::Engine(Event::Text("A ball ".into())));
+    let _ = a.step(Msg::CloseRequested);
+    // The window goes, the answer carries on.
+    assert!(a.away && a.busy.is_some() && !stop.load(Ordering::Relaxed));
+    let _ = a.step(Msg::Engine(Event::Text("of ice.".into())));
+    // Called up again: the same chat, still being answered.
+    let _ = a.step(Msg::Raise);
+    assert!(!a.away && a.chat.msgs.len() == 2 && a.busy.is_some());
+    let _ = a.step(Msg::CloseRequested);
+    let _ = a.step(Msg::Engine(Event::Done(None)));
+    assert!(a.busy.is_none() && !a.at_work());
+    let kept = ai::load_chat(&a.home, &a.chat.id).unwrap();
+    assert!(kept.msgs[1].text == "A ball of ice." && !kept.msgs[1].stopped);
+    let _ = std::fs::remove_dir_all(&a.home);
+
+    // A download goes on; a private chat's answer doesn't, and nothing of it stays.
+    let mut b = app("away-private");
+    b.prefs = Prefs::default();
+    b.chat.temporary = true;
+    b.chat.msgs.push(Turn { user: true, text: "Secret".into(), ..Default::default() });
+    b.chat.msgs.push(Turn { user: false, ..Default::default() });
+    let (answer, pull) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    b.busy = Some(answer.clone());
+    assert!(!b.at_work());
+    b.pulling = Some(("m:7b".into(), 1, 2, pull.clone()));
+    let _ = b.step(Msg::CloseRequested);
+    assert!(b.away && answer.load(Ordering::Relaxed) && !pull.load(Ordering::Relaxed));
+    let _ = b.step(Msg::Engine(Event::Done(None)));
+    assert!(b.chat.msgs.is_empty() && b.busy.is_none() && b.at_work());
+    // Work on the screen is not started for a closed window.
+    b.busy = Some(Arc::new(AtomicBool::new(false)));
+    let _ = b.step(Msg::Engine(Event::Status(pc::STARTING.into())));
+    assert!(b.busy.as_ref().unwrap().load(Ordering::Relaxed) && !b.stepped_aside);
+    let _ = b.step(Msg::Engine(Event::Done(None)));
+    // It fails: said in a notice, and there is nothing left to do.
+    let _ = b.step(Msg::Pulled(PullEvent::Done(Some("The drive is full.".into()))));
+    assert!(b.notice.is_none() && !b.at_work());
+    let _ = std::fs::remove_dir_all(&b.home);
+}
+
+#[test]
+fn a_recording_waits_its_turn_and_its_to_dos_go_on_the_list() {
+    let mut a = app("recorded");
+    let sound = ai::Attachment { name: "Recording.mp3".into(), path: "/x/Recording.mp3".into(), image: false };
+    let chat = Box::new(Chat { title: "Recording".into(), ..Chat::new("", "", 1) });
+    // An answer is being written: the notes come after it.
+    a.chat.msgs = vec![Turn::ask("Hello"), Turn { user: false, ..Default::default() }];
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    a.recording_kept = true;
+    let _ = a.step(Msg::Recorded(chat.clone(), Ok(sound.clone())));
+    assert!(a.recorded.is_some() && a.at_work() && a.chat.id != chat.id);
+    let _ = a.step(Msg::Engine(Event::Done(None)));
+    // No model here to write them: it waits in the question box of its own chat.
+    assert!(a.recorded.is_none() && a.chat.id == chat.id && a.chat.title == "Recording");
+    assert!(a.pending == vec![sound.clone()] && a.draft.text().trim() == sound::SUM_UP && a.notice.is_some());
+    // One that couldn't be kept says why.
+    a.recording_kept = true;
+    let _ = a.step(Msg::Recorded(chat, Err("The drive is full.".into())));
+    assert!(!a.recording_kept && a.notice.as_deref() == Some("The drive is full."));
+
+    a.pending.clear();
+    a.chat.msgs = vec![Turn { attachments: vec![sound], ..Turn::ask(sound::SUM_UP) }, Turn { text: "## To do\n- Sam: call the bank\n- You: buy tape".into(), ..Default::default() }];
+    td::add_todo(&a.home, "You: buy tape").unwrap();
+    a.today = td::load(&a.home);
+    let _ = a.step(Msg::TodosToToday(1));
+    let _ = a.step(Msg::TodosToToday(9));
+    assert_eq!(td::load(&a.home).open().filter(|i| i.title == "You: buy tape").count(), 1);
+    assert!(td::load(&a.home).open().any(|i| i.title == "Sam: call the bank") && a.todos_added.len() == 1);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn files_opened_with_local_ai_are_the_ones_that_are_there() {
+    let d = std::env::temp_dir().join(format!("discovery-openwith-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let f = d.join("a letter.pdf");
+    std::fs::write(&f, "x").unwrap();
+    let args = [f.display().to_string(), d.display().to_string(), d.join("gone.txt").display().to_string()];
+    assert_eq!(given(&args), [std::fs::canonicalize(&f).unwrap()]);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_private_chat_stays_when_the_window_is_called_up() {
+    let mut a = app("raise-private");
+    a.chat.msgs.push(Turn { user: true, text: "secret".into(), ..Default::default() });
+    a.chat.temporary = true;
+    let _ = a.update(Msg::Raise);
+    assert_eq!(a.chat.msgs.len(), 1);
+    a.chat.temporary = false;
+    let _ = a.update(Msg::Raise);
+    assert!(a.chat.msgs.is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn effort_and_tool_files_are_kept_once() {
+    let mut a = app("effort-tools");
+    a.chat.id = "effort".into();
+    a.chat.msgs.push(Turn { user: true, text: "hi".into(), ..Default::default() });
+    let _ = a.update(Msg::PickEffort(EFFORTS[2]));
+    assert_eq!(ai::load_chat(&a.home, "effort").unwrap().effort, 2);
+    let f = a.home.join("dice.json");
+    std::fs::write(&f, "{\"command\":[\"true\"]}").unwrap();
+    let before = a.prefs.extra_tools.len();
+    let _ = a.update(Msg::ToolFile(Some(f.clone())));
+    let _ = a.update(Msg::ToolFile(Some(f)));
+    // Picked from where it is kept: not emptied.
+    let kept = ai::data_dir(&a.home).join("tools/dice.json");
+    let _ = a.update(Msg::ToolFile(Some(kept.clone())));
+    assert_eq!(a.prefs.extra_tools.len(), before + 1);
+    assert!(std::fs::read_to_string(kept).unwrap().contains("true"));
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn unavailable_model_preserves_work() {
+    let mut a = app("unavailable");
+    a.models.clear();
+    a.draft = text_editor::Content::with_text("waiting");
+    let _ = a.update(Msg::Send);
+    assert_eq!(a.draft.text().trim(), "waiting");
+    assert!(a.chat.msgs.is_empty());
+    a.chat.msgs.push(Turn { user: true, text: "before".into(), ..Default::default() });
+    a.chat.msgs.push(Turn { text: "reply".into(), ..Default::default() });
+    let _ = a.update(Msg::Retry);
+    a.editing = Some((0, "after".into()));
+    let _ = a.update(Msg::EditSend);
+    assert_eq!(a.chat.msgs[0].text, "before");
+    assert_eq!(a.chat.msgs[1].text, "reply");
+    assert!(a.editing.is_some());
+    a.prefs.offline = true;
+    a.models.push(Model { online: true, ..Default::default() });
+    assert!(!a.can_ask());
+    let _ = a.update(Msg::Loaded(a.models.clone()));
+    assert!(a.models.is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn incomplete_export_is_reported() {
+    let mut a = app("export-error");
+    let dir = ai::data_dir(&a.home).join("chats");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("bad.json"), "{").unwrap();
+    let result = ai::export_chats(&a.home, &a.home.join("out"));
+    let _ = a.update(Msg::Exported(Err(result.unwrap_err().to_string())));
+    assert!(a.notice.unwrap().contains("incomplete"));
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn another_reply_cannot_replace_an_open_or_sending_draft() {
+    let mut a = app("today-two-replies");
+    let first = td::add_draft(&a.home, "First", td::Draft { body: "Original".into(), ..Default::default() }).unwrap();
+    let second = td::add_draft(&a.home, "Second", td::Draft { body: "Second".into(), ..Default::default() }).unwrap();
+    a.today = td::load(&a.home);
+    let _ = a.update(Msg::TodayEdit(first.id.clone()));
+    let _ = a.update(Msg::TodayEditAct(text_editor::Action::Edit(text_editor::Edit::Insert('!'))));
+    let _ = a.update(Msg::TodayEdit(second.id.clone()));
+    let (id, text) = a.today_edit.as_ref().unwrap();
+    assert_eq!(id, &first.id);
+    assert!(text.text().contains('!'));
+    let _ = a.update(Msg::TodayEditCancel);
+    a.today_sending = Some(first.id.clone());
+    let _ = a.update(Msg::TodayEdit(first.id));
+    assert!(a.today_edit.is_none());
+    let _ = a.update(Msg::TodayEdit(second.id.clone()));
+    assert_eq!(a.today_edit.as_ref().unwrap().0, second.id);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn drafts_belong_to_saved_chats_only() {
+    let mut a = app("draft-scope");
+    a.chat.msgs.push(Turn { user: true, text: "sent".into(), ..Default::default() });
+    a.save();
+    let id = a.chat.id.clone();
+    a.draft = text_editor::Content::with_text("unfinished");
+    let _ = a.update(Msg::TempChat);
+    assert!(a.draft.text().trim().is_empty());
+    a.draft = text_editor::Content::with_text("private");
+    let _ = a.update(Msg::OpenChat(id));
+    assert_eq!(a.draft.text().trim(), "unfinished");
+    assert!(a.drafts.is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn failed_preference_write_keeps_previous_value() {
+    let mut a = app("prefs-error");
+    std::fs::create_dir_all(ai::data_dir(&a.home).join("prefs.json")).unwrap();
+    let old = a.prefs.keep_days;
+    let _ = a.update(Msg::PrefKeep(if old == 0 { 30 } else { 0 }));
+    assert_eq!(a.prefs.keep_days, old);
+    assert!(a.notice.as_deref().unwrap().contains("saved"));
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn scrolling_up_pauses_following_until_jump() {
+    let mut a = app("scroll");
+    let _ = a.update(Msg::ChatScrolled(700.0, 0.0));
+    let _ = a.update(Msg::ChatScrolled(700.0, 50.0));
+    assert!(a.follow_reply);
+    let _ = a.update(Msg::ChatScrolled(300.0, 450.0));
+    let _ = a.update(Msg::Engine(Event::Text("more".into())));
+    assert!(!a.follow_reply);
+    let _ = a.update(Msg::JumpLatest);
+    assert!(a.follow_reply);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn stale_search_cannot_replace_current_query() {
+    let mut a = app("search-generation");
+    a.sheet = Sheet::Search;
+    let _ = a.update(Msg::SearchText("first".into()));
+    let old = a.search_generation;
+    let cancel = a.search_cancel.clone().unwrap();
+    let _ = a.update(Msg::SearchText("second".into()));
+    assert!(cancel.load(Ordering::Relaxed));
+    let _ = a.update(Msg::SearchDone(old, vec![]));
+    assert!(a.search_cancel.is_some());
+    let _ = a.update(Msg::SearchText(String::new()));
+    assert!(a.search_cancel.is_none());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn incremental_sidebar_matches_disk_order() {
+    let mut a = app("sidebar-order");
+    a.refresh_lists();
+    for pinned in [false, true, false] {
+        a.start_chat("");
+        a.chat.pinned = pinned;
+        a.chat.msgs.push(Turn { user: true, text: "hi".into(), ..Default::default() });
+        a.keep_unfinished();
+        a.save();
+        assert_eq!(a.chats, ai::list_chats(&a.home));
+    }
+    a.start_chat("");
+    a.chat.temporary = true;
+    a.chat.msgs.push(Turn { user: true, text: "private".into(), ..Default::default() });
+    a.save();
+    assert_eq!(a.chats, ai::list_chats(&a.home));
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn failed_today_writes_keep_the_text_for_retry() {
+    let mut a = app("today-retry");
+    std::fs::create_dir_all(ai::data_dir(&a.home).join("today.json")).unwrap();
+    let _ = a.update(Msg::TodayNew("Keep me".into()));
+    let _ = a.update(Msg::TodayAdd);
+    assert_eq!(a.today_new, "Keep me");
+    a.today_edit = Some(("id".into(), text_editor::Content::with_text("New reply")));
+    let _ = a.update(Msg::TodayEditSave);
+    assert_eq!(a.today_edit.as_ref().unwrap().1.text().trim(), "New reply");
+    assert!(a.notice.as_deref().unwrap().contains("draft"));
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn project_removal_waits_for_active_request() {
+    let mut a = app("project-removal");
+    let project = ai::new_project(&a.home, "Files").unwrap();
+    let source = a.home.join("note.txt");
+    std::fs::write(&source, "example").unwrap();
+    let stored = ai::add_project_file(&a.home, &project.id, &source).unwrap();
+    a.sheet = Sheet::Project(project.id.clone());
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    let _ = a.update(Msg::ProjRemoveFile("note.txt".into()));
+    assert!(stored.exists());
+    let _ = a.update(Msg::ProjDelete);
+    assert!(ai::load_project(&a.home, &project.id).is_some());
+    a.busy = None;
+    let _ = a.update(Msg::ProjRemoveFile("note.txt".into()));
+    assert!(!stored.exists());
+    let _ = a.update(Msg::ProjDelete);
+    assert!(ai::load_project(&a.home, &project.id).is_none());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn removing_the_last_calendar_sticks_and_stops_checkins_only_when_empty() {
+    let mut a = app("calendar-removal");
+    a.prefs.checkins = true;
+    a.account = td::Account { calendars: vec!["https://example.org/a.ics".into(), "https://example.org/b.ics".into()], ..Default::default() };
+    td::save_account(&a.home, &a.account).unwrap();
+    let _ = a.update(Msg::CalRemove(0));
+    assert_eq!(td::account(&a.home).calendars, ["https://example.org/b.ics"]);
+    assert!(a.prefs.checkins);
+    let mut connecting = a.account.clone();
+    connecting.address = "user@example.org".into();
+    connecting.password = "sample".into();
+    connecting.imap = "imap.example.org".into();
+    let _ = a.update(Msg::CalRemove(0));
+    assert!(!td::account(&a.home).set_up());
+    assert!(!a.prefs.checkins && !ai::load_prefs(&a.home).checkins);
+    // A sign-in started before removal must not bring the calendar back.
+    let _ = a.update(Msg::MailSaved(Ok(connecting)));
+    assert!(td::account(&a.home).calendars.is_empty());
+    a.prefs.checkins = true;
+    let _ = a.update(Msg::CalText("https://example.org/c.ics".into()));
+    let _ = a.update(Msg::CalAdd);
+    let _ = a.update(Msg::CalRemove(0));
+    assert!(a.prefs.checkins && td::account(&a.home).has_mail());
+    assert!(td::account(&a.home).calendars.is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn a_report_never_lands_in_the_answer_being_written() {
+    let mut a = app("report");
+    a.chat.msgs = vec![Turn { user: true, text: "tidy".into(), ..Default::default() }, Turn { text: "plan".into(), ..Default::default() }, Turn { user: true, text: "and?".into(), ..Default::default() }, Turn::default()];
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    let id = a.chat.id.clone();
+    let _ = a.update(Msg::PlanDone(id, vec![("Moved".into(), true, String::new())]));
+    let _ = a.update(Msg::Engine(Event::Text("Hello".into())));
+    assert_eq!(a.chat.msgs.len(), 5);
+    assert!(a.chat.msgs[2].text.contains("Moved") && a.chat.msgs[3].text == "and?" && a.chat.msgs[4].text == "Hello");
+    // A job writes into the saved chat while it is open here.
+    a.busy = None;
+    a.save();
+    let mut other = ai::load_chat(&a.home, &a.chat.id).unwrap();
+    other.msgs.push(Turn { text: "By morning".into(), by: "Q \u{00b7} overnight".into(), ..Default::default() });
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    ai::save_chat(&a.home, &other).unwrap();
+    a.save();
+    assert_eq!(ai::load_chat(&a.home, &a.chat.id).unwrap().msgs.last().unwrap().text, "By morning");
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn web_switches_keep_chat_and_settings_separate() {
+    let mut a = app("web");
+    a.prefs = Prefs::default();
+    a.chat.msgs.push(Turn { user: true, text: "Hi".into(), ..Default::default() });
+    let updated = a.chat.updated;
+    let stop = Arc::new(AtomicBool::new(false));
+    a.busy = Some(stop.clone());
+    a.popup = Popup::Tools;
+    for on in [false, false, true, false] {
+        let _ = a.update(Msg::ChatTool("search", on));
+        whole(&a);
+        assert_eq!(a.tool_state("search").0, on);
+        let saved = ai::load_chat(&a.home, &a.chat.id).unwrap();
+        assert_eq!(saved.updated, updated);
+        assert_eq!(saved.tools_off.len(), usize::from(!on));
+        assert!(ai::load_prefs(&a.home).tool_on("web"));
+    }
+    assert!(stop.load(Ordering::Relaxed));
+    a.busy = None;
+    a.popup = Popup::None;
+    a.sheet = Sheet::Settings;
+    a.tab = Tab::Tools;
+    for page in [None, Some("search")] {
+        a.tool_page = page;
+        for on in [false, true] {
+            let _ = a.update(Msg::PrefTool("search", on));
+            whole(&a);
+            assert_eq!(a.tool_page, page);
+            assert_eq!(ai::load_prefs(&a.home).tool_on("web"), on);
+            assert!(!a.tool_state("search").0);
+        }
+    }
+    a.chat.tools_off = vec!["web".into()];
+    assert!(!a.tool_state("search").0);
+    let _ = a.update(Msg::ChatTool("search", true));
+    assert!(a.chat.tools_off.is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn an_unfinished_answer_is_kept_as_it_comes_and_when_the_window_closes() {
+    let mut a = app("keep");
+    a.prefs = Prefs::default();
+    a.chat.msgs.push(Turn { user: true, text: "What is a comet?".into(), ..Default::default() });
+    a.chat.msgs.push(Turn { user: false, ..Default::default() });
+    let stop = Arc::new(AtomicBool::new(false));
+    a.busy = Some(stop.clone());
+    // From the moment it is sent, the question is on the drive.
+    a.keep_unfinished();
+    let kept = ai::load_chat(&a.home, &a.chat.id).unwrap();
+    assert_eq!(kept.msgs[0].text, "What is a comet?");
+    assert!(kept.msgs[1].stopped && kept.msgs[1].text.is_empty());
+    a.kept_at = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(KEEP_EVERY + 1));
+    let old = a.kept_at;
+    let _ = a.update(Msg::Engine(Event::Status("loading".into())));
+    assert_eq!(a.kept_at, old);
+    // Soon after, nothing is written again; later on, it is.
+    let _ = a.update(Msg::Engine(Event::Text("A comet is ".into())));
+    assert!(ai::load_chat(&a.home, &a.chat.id).unwrap().msgs[1].text.is_empty());
+    a.kept_at = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(KEEP_EVERY + 1));
+    let _ = a.update(Msg::Engine(Event::Text("a ball of ice ".into())));
+    assert_eq!(ai::load_chat(&a.home, &a.chat.id).unwrap().msgs[1].text, "A comet is");
+    assert_eq!(a.chat.msgs[1].text, "A comet is a ball of ice ");
+    // In the window itself the answer is still being written, not stopped.
+    assert!(!a.chat.msgs[1].stopped && a.busy.is_some());
+    // Closing the window: the answer so far is kept, marked as stopped, and its work is told to stop.
+    let src = a.home.join("notes.txt");
+    std::fs::write(&src, "notes").unwrap();
+    let unsent = ai::attach(&a.home, &a.chat.id, &src).unwrap();
+    let unsent_path = PathBuf::from(&unsent.path);
+    a.pending.push(unsent);
+    a.wind_down();
+    assert!(stop.load(Ordering::Relaxed));
+    let kept = ai::load_chat(&a.home, &a.chat.id).unwrap();
+    assert_eq!(kept.msgs[1].text, "A comet is a ball of ice");
+    assert!(kept.msgs[1].stopped);
+    assert!(!unsent_path.exists());
+    // A finished answer is not marked as stopped by closing.
+    let mut b = app("keep-done");
+    b.prefs = Prefs::default();
+    b.chat.msgs.push(Turn { user: true, text: "Hi".into(), ..Default::default() });
+    b.chat.msgs.push(Turn { user: false, ..Default::default() });
+    b.busy = Some(Arc::new(AtomicBool::new(false)));
+    let _ = b.update(Msg::Engine(Event::Text("Hello.".into())));
+    let _ = b.update(Msg::Engine(Event::Done(None)));
+    b.wind_down();
+    let done = ai::load_chat(&b.home, &b.chat.id).unwrap();
+    assert!(!done.msgs[1].stopped && done.msgs[1].text == "Hello.");
+    // A private chat is never written, and its files go with the window.
+    let mut c = app("keep-private");
+    c.prefs = Prefs::default();
+    c.chat.temporary = true;
+    let made = ai::outputs_dir(&c.home, &c.chat.id);
+    std::fs::create_dir_all(&made).unwrap();
+    std::fs::write(made.join("list.txt"), "milk").unwrap();
+    c.chat.msgs.push(Turn { user: true, text: "Secret".into(), ..Default::default() });
+    c.chat.msgs.push(Turn { user: false, ..Default::default() });
+    c.busy = Some(Arc::new(AtomicBool::new(false)));
+    c.keep_unfinished();
+    c.wind_down();
+    assert!(ai::load_chat(&c.home, &c.chat.id).is_none());
+    assert!(!made.exists());
+    for h in [&a.home, &b.home, &c.home] {
+        let _ = std::fs::remove_dir_all(h);
+    }
+}
+
+#[test]
+fn failed_web_setting_write_does_not_show_a_false_off_state() {
+    let mut a = app("web-save-error");
+    a.prefs = Prefs::default();
+    std::fs::create_dir_all(ai::data_dir(&a.home).join("prefs.json")).unwrap();
+    let _ = a.update(Msg::PrefTool("search", false));
+    assert!(a.prefs.tool_on("search"));
+    assert!(a.notice.is_some());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn switching_chats_removes_only_unsent_attachment_copies() {
+    let mut a = app("pending-files");
+    let src = a.home.join("notes.txt");
+    std::fs::write(&src, "notes").unwrap();
+    let sent = ai::attach(&a.home, &a.chat.id, &src).unwrap();
+    let unsent = ai::attach(&a.home, &a.chat.id, &src).unwrap();
+    let sent_path = PathBuf::from(&sent.path);
+    let unsent_path = PathBuf::from(&unsent.path);
+    a.chat.msgs.push(Turn { user: true, attachments: vec![sent], ..Default::default() });
+    a.pending.push(unsent);
+    let mut other = Chat::new("", "m:7b", 1);
+    other.msgs.push(Turn { user: true, text: "other".into(), ..Default::default() });
+    ai::save_chat(&a.home, &other).unwrap();
+    let _ = a.update(Msg::OpenChat(other.id));
+    assert!(a.pending.is_empty());
+    assert!(!unsent_path.exists());
+    assert!(sent_path.exists() && src.exists());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn esc_closes_then_stops_and_busy_clicks_say_why() {
+    let mut a = app("esc");
+    a.chat.msgs.push(Turn { user: true, text: "Hi".into(), ..Default::default() });
+    a.chat.msgs.push(Turn { user: false, ..Default::default() });
+    let stop = Arc::new(AtomicBool::new(false));
+    a.busy = Some(stop.clone());
+    // The loading line goes once words start.
+    let _ = a.update(Msg::Engine(Event::Status("Loading M 7B into memory\u{2026}".into())));
+    whole(&a);
+    let _ = a.update(Msg::Engine(Event::Thinking("hmm".into())));
+    assert!(a.status.is_empty());
+    // Another chat can't open mid-answer, and that is said, not silent.
+    let _ = a.update(Msg::NewChat);
+    assert_eq!(a.notice.as_deref(), Some(WAIT_FIRST));
+    assert_eq!(a.chat.msgs.len(), 2);
+    let before = ai::list_projects(&a.home).len();
+    let id = a.chat.id.clone();
+    let _ = a.update(Msg::NewProject);
+    assert_eq!(a.chat.id, id);
+    assert_eq!(ai::list_projects(&a.home).len(), before);
+    let _ = a.update(Msg::Engine(Event::Text("Still here".into())));
+    assert_eq!(a.chat.msgs.last().unwrap().text, "Still here");
+    // Esc first closes what is open, then stops the answer.
+    let _ = a.update(Msg::Sheet(Sheet::Search));
+    let _ = a.update(Msg::Escape);
+    assert!(a.sheet == Sheet::None && !stop.load(Ordering::Relaxed));
+    let _ = a.update(Msg::Escape);
+    assert!(stop.load(Ordering::Relaxed));
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn a_fast_answer_is_drawn_at_most_every_so_often() {
+    let mut a = app("redraw");
+    a.chat.msgs.push(Turn { user: true, text: "Hi".into(), ..Default::default() });
+    a.chat.msgs.push(Turn { user: false, ..Default::default() });
+    a.reparse();
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    let _ = a.update(Msg::Engine(Event::Text("One ".into())));
+    assert!(!a.undrawn && a.drawn_at.is_some(), "the first words are drawn at once");
+    let _ = a.update(Msg::Engine(Event::Text("two ".into())));
+    let _ = a.update(Msg::Engine(Event::Text("three".into())));
+    assert!(a.undrawn, "words straight after wait for the next drawing");
+    assert_eq!(a.chat.msgs[1].text, "One two three", "but none of them is lost");
+    let _ = a.update(Msg::ShowNewText);
+    assert!(!a.undrawn);
+    let _ = a.update(Msg::Engine(Event::Text(" four".into())));
+    let _ = a.update(Msg::Engine(Event::Done(None)));
+    assert!(!a.undrawn && a.drawn_at.is_none() && a.md.len() == 2);
+    // A late reminder after the answer is done changes nothing.
+    let _ = a.update(Msg::ShowNewText);
+    assert_eq!(a.chat.msgs[1].text, "One two three four");
+}
+
+#[test]
+fn the_model_gets_ready_while_the_question_is_typed() {
+    let mut a = app("ready");
+    let m = |id: &str, gb: u64| Model { id: id.into(), name: id.into(), bytes: gb << 30, tools: true, ..Default::default() };
+    a.models = vec![m("big", 12), m("small", 3)];
+    a.chat.model = "small".into();
+    a.get_ready("How do I ", false);
+    let (key, _, stop) = a.ready.clone().expect("reading ahead");
+    // More words that change nothing: the same reading goes on.
+    a.get_ready("How do I fold a ", false);
+    assert!(a.ready.as_ref().unwrap().0 == key && !stop.load(Ordering::Relaxed));
+    // Words that call for other tools start it again, and end the first.
+    a.get_ready("How do I fold a hat, and what's the weather ", false);
+    assert!(a.ready.as_ref().unwrap().0 != key && stop.load(Ordering::Relaxed));
+    // Never while an answer is on its way, nor for research.
+    a.ready = None;
+    a.chat.research = true;
+    a.get_ready("How do I ", false);
+    a.chat.research = false;
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    a.get_ready("How do I ", false);
+    assert!(a.ready.is_none());
+    // Auto waits until the words tell a quick question from a hard one.
+    a.busy = None;
+    a.chat.model = "auto".into();
+    a.get_ready("Can you ", false);
+    assert!(a.ready.is_none());
+    a.get_ready("Can you explain ", false);
+    assert!(a.ready.as_ref().unwrap().0.contains("|big|"));
+}
+
+#[test]
+fn streamed_answer_lands_in_the_chat_and_is_saved() {
+    let mut a = app("stream");
+    a.chat.msgs.push(Turn { user: true, text: "Hi there".into(), ..Default::default() });
+    a.chat.title = ai::title_for("Hi there");
+    a.chat.msgs.push(Turn { user: false, by: "M 7B".into(), ..Default::default() });
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    let _ = a.update(Msg::Engine(Event::Thinking("hmm".into())));
+    let _ = a.update(Msg::Engine(Event::Tool(ai::ToolNote { name: "calculate".into(), words: "Worked out 6*7".into() })));
+    let _ = a.update(Msg::Engine(Event::Text("It's **42**.".into())));
+    let _ = a.update(Msg::Engine(Event::CutShort));
+    let _ = a.update(Msg::Engine(Event::Done(None)));
+    assert!(a.busy.is_none() && a.cut_short);
+    let m = a.chat.msgs.last().unwrap();
+    assert_eq!(m.text, "It's **42**.");
+    assert_eq!(m.thinking, "hmm");
+    assert_eq!(m.tools.len(), 1);
+    assert_eq!(a.md.len(), 2);
+    assert!(ai::load_chat(&a.home, &a.chat.id).is_some());
+    whole(&a);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn every_sheet_draws() {
+    let mut a = app("sheets");
+    for s in [Sheet::Search, Sheet::Settings, Sheet::Models] {
+        let _ = a.update(Msg::Sheet(s));
+        whole(&a);
+    }
+    let _ = a.update(Msg::Resized(Size::new(400.0, 800.0)));
+    whole(&a);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn every_settings_part_draws_wide_and_narrow() {
+    let mut a = app("settings");
+    let _ = a.update(Msg::Sheet(Sheet::Settings));
+    for w in [1100.0, 400.0] {
+        let _ = a.update(Msg::Resized(Size::new(w, 800.0)));
+        for (t, _, _) in TABS {
+            let _ = a.update(Msg::SettingsTab(t));
+            whole(&a);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn the_phone_page_shows_a_code_and_the_linked_phones() {
+    let mut a = app("phone");
+    let d = phone::dir(&a.home);
+    std::fs::create_dir_all(&d).unwrap();
+    let addon = addons::dir(&a.home, "phone");
+    std::fs::create_dir_all(addon.join("core-1/libs")).unwrap();
+    std::fs::write(addon.join("core-1/libs/libsimplex.so"), "").unwrap();
+    std::fs::write(addon.join(".ready"), "").unwrap();
+    let _ = a.update(Msg::OpenSettingsAt(Tab::Phone));
+    let _ = a.update(Msg::PrefPhone(true));
+    assert!(a.prefs.phone && a.phone.asked > 0, "turning it on asks for the first code");
+    assert_eq!(std::fs::read_dir(d.join("asks")).unwrap().count(), 1);
+    std::fs::write(d.join("state.json"), r#"{"link":{"address":"https://s.example/i#abc","made":1},"phones":[{"id":3,"name":"Pixel","since":1}],"servers":["smp://k@my.server"]}"#).unwrap();
+    let _ = a.update(Msg::Tick);
+    assert!(a.phone.code.is_some() && a.phone.asked == 0);
+    for w in [1100.0, 400.0] {
+        let _ = a.update(Msg::Resized(Size::new(w, 800.0)));
+        whole(&a);
+    }
+    let _ = a.update(Msg::PhoneRemove(3));
+    assert!(a.phone.state.phones.is_empty());
+    let _ = a.update(Msg::PhoneServers("my.server".into()));
+    let _ = a.update(Msg::PhoneServersSave);
+    assert!(a.phone.error.as_ref().is_some_and(|e| e.contains("smp://")));
+    let _ = a.update(Msg::PhoneServersUsual);
+    assert!(a.phone.error.is_none() && a.phone.state.servers.is_empty());
+    let _ = a.update(Msg::PhoneUnlink);
+    assert!(a.phone.code.is_none());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn a_skill_is_only_kept_when_the_person_saves_it() {
+    let mut a = app("skill-offer");
+    a.chat.title = "Bills".into();
+    a.chat.msgs = vec![Turn::ask("Which bill went up?"), Turn::default()];
+    a.reparse();
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    for t in ["search_my_files", "read_file", "read_file", "calculate", "save_file"] {
+        let _ = a.update(Msg::Engine(Event::Tool(ai::ToolNote { name: t.into(), words: "Did it".into() })));
+    }
+    let _ = a.update(Msg::Engine(Event::Text("The phone bill.".into())));
+    let _ = a.update(Msg::Engine(Event::Done(None)));
+    assert!(a.chat.skill_offer && a.skill_card().is_some());
+    let mine = |a: &App| sk::all(&a.home).into_iter().filter(|k| !k.builtin).count();
+    let draft = sk::Draft { name: "Compare bills".into(), when: "When a bill went up".into(), steps: "1. Read both.".into() };
+    let _ = a.update(Msg::SkillWritten(a.chat.id.clone(), Ok(draft.clone())));
+    assert!(a.skill_form.is_some() && a.sheet == Sheet::Settings && mine(&a) == 0, "shown, not saved");
+    // Cancel: back in the chat, the card still there, nothing kept.
+    let _ = a.update(Msg::SkillCancel);
+    assert!(a.sheet == Sheet::None && a.skill_card().is_some() && mine(&a) == 0);
+    let _ = a.update(Msg::SkillLook);
+    let _ = a.update(Msg::SkillSave);
+    assert_eq!(mine(&a), 1);
+    assert!(a.sheet == Sheet::None && a.skill_card().is_none() && a.notice.as_ref().is_some_and(|n| n.contains("Compare bills")));
+    assert!(!ai::load_chat(&a.home, &a.chat.id).unwrap().skill_offer, "answered for good");
+    // Written while the person is in another chat: it waits in its own.
+    a.chat.skill_offer = true;
+    a.chat.skill_seen = 0;
+    a.save();
+    let first = a.chat.id.clone();
+    let _ = a.update(Msg::NewChat);
+    let _ = a.update(Msg::SkillWritten(first.clone(), Ok(draft)));
+    assert!(a.sheet == Sheet::None && a.skill_form.is_none());
+    let _ = a.update(Msg::OpenChat(first));
+    assert!(a.skill_card().is_some());
+    let _ = a.update(Msg::SkillNotNow);
+    assert!(a.skill_card().is_none() && a.skill_draft.is_none() && mine(&a) == 1);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn a_job_is_set_changed_and_removed_in_settings() {
+    let mut a = app("schedules");
+    let _ = a.update(Msg::OpenSettingsAt(Tab::Schedules));
+    let _ = a.update(Msg::PlanNew);
+    let _ = a.update(Msg::PlanSave);
+    assert!(a.plan_form.as_ref().unwrap().error.is_some());
+    a.plan_form.as_mut().unwrap().task = text_editor::Content::with_text("Write my weekly review");
+    let _ = a.update(Msg::PlanDay(4));
+    let _ = a.update(Msg::PlanTime("5".into()));
+    let _ = a.update(Msg::PlanSave);
+    assert!(a.plan_form.as_ref().unwrap().error.as_ref().unwrap().contains("AM or"));
+    let _ = a.update(Msg::PlanTime("5 PM".into()));
+    let _ = a.update(Msg::PlanSave);
+    assert!(a.plan_form.is_none() && a.plan_note.as_ref().unwrap().contains("Next: "));
+    let s = jobs::all(&a.home).remove(0);
+    assert_eq!((s.title.as_str(), s.when.words().as_str()), ("Write my weekly review", "Every Friday at 5:00 PM"));
+    let _ = a.update(Msg::PlanEdit(s.id.clone()));
+    assert_eq!(a.plan_form.as_ref().unwrap().time, "5:00 PM");
+    let _ = a.update(Msg::PlanKind(Repeat::Month));
+    let _ = a.update(Msg::PlanSave);
+    let list = jobs::all(&a.home);
+    assert_eq!((list.len(), list[0].when.month_day, list[0].when.days.len()), (1, 1, 0));
+    let _ = a.update(Msg::PlanOn(s.id.clone(), false));
+    assert!(!jobs::all(&a.home)[0].on);
+    let _ = a.update(Msg::PlanRemove(s.id));
+    assert!(jobs::all(&a.home).is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn spoken_words_go_into_the_box_and_thumbs_are_kept() {
+    let mut a = app("voice");
+    // The microphone button: what was heard lands in the box, to check.
+    a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing, before: None });
+    let _ = a.update(Msg::HeardText(Ok("What's the weather tomorrow?".into())));
+    assert!(a.voice.is_none());
+    assert_eq!(a.draft.text().trim(), "What's the weather tomorrow?");
+    // Heard but no words: it says so instead of going quiet.
+    a.voice = Some(Voice { live: false, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Hearing, before: None });
+    let _ = a.update(Msg::HeardText(Ok(String::new())));
+    assert!(a.voice.is_none());
+    assert!(a.notice.as_deref().unwrap_or("").contains("couldn't make out"));
+    assert_eq!(a.draft.text().trim(), "What's the weather tomorrow?");
+    a.notice = None;
+    // Voice mode draws its own panel.
+    a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Speaking, before: None });
+    whole(&a);
+    let _ = a.update(Msg::VoiceMode);
+    assert!(a.voice.is_none(), "End leaves voice mode");
+    // A thumb on an answer is remembered, and pressing it again takes it back.
+    a.chat.msgs.push(Turn { user: true, text: "hi".into(), ..Default::default() });
+    a.chat.msgs.push(Turn { user: false, text: "Hello there.".into(), ..Default::default() });
+    let _ = a.update(Msg::Rate(1, Some(true)));
+    assert_eq!(a.chat.msgs[1].liked, Some(true));
+    assert_eq!(extras::ratings(&a.home).len(), 1);
+    let _ = a.update(Msg::Rate(1, Some(true)));
+    assert_eq!(a.chat.msgs[1].liked, None);
+    assert!(extras::ratings(&a.home).is_empty());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn lists_carry_on_in_the_box_and_dictation_can_paste() {
+    let mut a = app("lists");
+    let typed = |a: &mut App, s: &str| {
+        for c in s.chars() {
+            let _ = a.update(Msg::Draft(text_editor::Action::Edit(text_editor::Edit::Insert(c))));
+        }
+    };
+    typed(&mut a, "Thoughts:");
+    let _ = a.update(Msg::Draft(text_editor::Action::Edit(text_editor::Edit::Enter)));
+    typed(&mut a, "- one");
+    assert_eq!(a.draft.text().trim_end(), "Thoughts:\n\u{2022} one", "a dash and a space become a bullet");
+    let _ = a.update(Msg::EnterKey);
+    typed(&mut a, "two");
+    assert_eq!(a.draft.text().trim_end(), "Thoughts:\n\u{2022} one\n\u{2022} two", "Return starts the next bullet");
+    let _ = a.update(Msg::EnterKey);
+    let _ = a.update(Msg::EnterKey);
+    assert_eq!(a.draft.text().trim_end(), "Thoughts:\n\u{2022} one\n\u{2022} two", "Return on an empty bullet ends the list");
+    assert!(a.busy.is_none(), "nothing was sent");
+    assert_eq!(discovery_core::localai::from_box(a.draft.text().trim()), "Thoughts:\n- one\n- two");
+    // A sent question with a list is drawn as one.
+    a.chat.msgs.push(Turn { user: true, text: "Thoughts:\n- one\n- two".into(), ..Default::default() });
+    a.reparse();
+    assert!(matches!(a.md[0].last(), Some(markdown::Item::List { .. })));
+    whole(&a);
+    // Shift + Return is a new line; pasting (Handy uses Shift + Insert) is COSMIC's own.
+    let kp = |key: keyboard::Key, modifiers| text_editor::KeyPress { modified_key: key.clone(), physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified), key, modifiers, text: None, status: text_editor::Status::Focused { is_hovered: false } };
+    assert!(matches!(composer_keys(kp(keyboard::Key::Named(keyboard::key::Named::Enter), keyboard::Modifiers::SHIFT)), Some(text_editor::Binding::Enter)));
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn editing_a_question_drops_what_came_after() {
+    let mut a = app("edit");
+    a.chat.msgs.push(Turn { user: true, text: "one".into(), ..Default::default() });
+    a.chat.msgs.push(Turn { user: false, text: "a".into(), ..Default::default() });
+    a.chat.msgs.push(Turn { user: true, text: "two".into(), ..Default::default() });
+    a.chat.msgs.push(Turn { user: false, text: "b".into(), ..Default::default() });
+    let _ = a.update(Msg::EditStart(0));
+    let _ = a.update(Msg::EditText("uno".into()));
+    let _ = a.update(Msg::EditSend);
+    // The question, then the new answer being written.
+    assert_eq!(a.chat.msgs.len(), 2);
+    assert_eq!(a.chat.msgs[0].text, "uno");
+    if let Some(s) = &a.busy {
+        s.store(true, Ordering::Relaxed);
+    }
+    let _ = std::fs::remove_dir_all(&a.home);
+
+}

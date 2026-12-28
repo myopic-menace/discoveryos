@@ -1,0 +1,218 @@
+//! Every part of Local AI, on a computer in use (see looks.rs).
+use super::*;
+use crate::looks;
+
+const ANSWER: &str = "## What to do\n\nIt depends on the *weather*, and on **how much time** you have. See [the guide](https://example.org) and `discovery doctor`.\n\n1. Turn it off\n2. Take the back off, slowly:\n   - four screws\n     - one is under the sticker\n   - a cable\n3. Run this:\n   ```bash\n   sudo journalctl -b -1 -p warning --no-pager | grep -v 'some very long pattern to look for' | tail -n 200\n   ```\n10. Done\n\n| Item | Price | Where |\n|---|---:|---|\n| Battery | $41.00 | https://example.org/a/very/long/address/that/does/not/break/anywhere/at-all |\n| Screws | $2 | Shop |\n\nhttps://example.org/a/very/long/address/that/does/not/break/anywhere/at-all/and/goes/on/and/on";
+
+fn used(name: &str) -> App {
+    let mut a = super::tests::app(name);
+    a.loaded = true;
+    a.models = vec![
+        Model { id: "qwen4:35b-a3b".into(), name: "Qwen4".into(), size: "35B".into(), think: true, tools: true, bytes: 22 << 30, ..Default::default() },
+        Model { id: "hf.co/someone/A-Model-With-A-Very-Long-Name-Instruct:Q4".into(), name: "A Model With A Very Long Name Instruct".into(), size: "7.6B".into(), bytes: 4 << 30, ..Default::default() },
+    ];
+    a.chat.model = "qwen4:35b-a3b".into();
+    for (n, title) in ["Fix the sound after waking", "A very long title that says everything there is to say about the holiday in the mountains", "Recipe"].iter().cycle().take(40).enumerate() {
+        a.chats.push(ChatInfo { id: format!("c{n}"), title: title.to_string(), pinned: n < 2, project: String::new(), updated: 0 });
+    }
+    for (n, p) in ["Garden", "The house renovation, second floor and the roof", "Work"].iter().enumerate() {
+        a.projects.push(Project { id: format!("p{n}"), name: p.to_string(), color: n as u8, ..Default::default() });
+    }
+    a
+}
+
+fn talked(name: &str) -> App {
+    let mut a = used(name);
+    a.chat.id = "c0".into();
+    for _ in 0..2 {
+        a.chat.msgs.push(Turn { user: true, text: "My laptop won't wake up.\nWhat now?".into(), ..Default::default() });
+        a.chat.msgs.push(Turn { text: ANSWER.into(), thinking: "The person wants steps.".into(), by: "A Model With A Very Long Name Instruct 7.6B".into(), files: vec!["Budget for the holiday in the mountains, second version.xlsx".into()], ..Default::default() });
+    }
+    a.reparse();
+    a
+}
+
+/// A recording that hears nothing, so no test ever listens to the room.
+fn recorder(home: &Path) -> sound::Recorder {
+    std::env::set_var("DISCOVERY_TEST_MICROPHONE_SOUND", "true");
+    std::env::set_var("DISCOVERY_TEST_COMPUTER_SOUND", "true");
+    sound::Recorder::start(home).unwrap()
+}
+
+fn look(name: &str, a: App, out: &mut Vec<String>) -> App {
+    let mut c = looks::in_window(a, Size::new(1366.0, 700.0));
+    for size in looks::sizes(6000.0) {
+        looks::resize(&mut c, size);
+        out.extend(looks::faults(&format!("Local AI {name}"), &c, size));
+    }
+    let _ = std::fs::remove_dir_all(&c.app.home);
+    c.app
+}
+
+/// Every part and every menu, on a new computer and on one in use.
+#[test]
+fn every_part_looks_right() {
+    let mut out = Vec::new();
+    look("new", super::tests::app("look-new"), &mut out);
+    let mut a = super::tests::app("look-no-models");
+    a.models.clear();
+    a.loaded = true;
+    look("no models", a, &mut out);
+    look("chat", talked("look-used"), &mut out);
+    for (t, name, _) in TABS {
+        let mut a = used("look-tab");
+        let _ = a.update(Msg::OpenSettingsAt(t));
+        look(&format!("Settings {name}"), a, &mut out);
+    }
+    for g in discovery_core::localai_tools::SWITCHES.iter().map(|t| t.0) {
+        let mut a = used("look-tool");
+        let _ = a.update(Msg::OpenSettingsAt(Tab::Tools));
+        let _ = a.update(Msg::ToolPage(Some(g)));
+        look(&format!("Settings tool {g}"), a, &mut out);
+    }
+    for (name, m) in [
+        ("search", Msg::Sheet(Sheet::Search)),
+        ("today", Msg::Sheet(Sheet::Today)),
+        ("project", Msg::Sheet(Sheet::Project("p1".into()))),
+        ("models menu", Msg::Popup(Popup::Model)),
+        ("effort menu", Msg::Popup(Popup::Effort)),
+        ("tools menu", Msg::Popup(Popup::Tools)),
+        ("ask other", Msg::Popup(Popup::AskOther)),
+        ("chat menu", Msg::ChatMenu(Some("c1".into()))),
+        ("research", Msg::Research),
+    ] {
+        let mut a = talked("look-open");
+        let _ = a.update(m);
+        look(name, a, &mut out);
+    }
+    looks::none(out);
+}
+
+/// What is new in 5.150, held against the same chat without it.
+#[test]
+fn recording_looks_right() {
+    let mut before = Vec::new();
+    look("", talked("look-chat"), &mut before);
+    let known: HashSet<String> = before.into_iter().collect();
+    let mut out = Vec::new();
+    let mut a = talked("look-recording");
+    a.recording = Some(recorder(&a.home));
+    a = look("", a, &mut out);
+    a.recording_trouble = Some(discovery_core::mic::Problem::Unplugged.what());
+    a.recording_sure = true;
+    a = look("", a, &mut out);
+    a.recording = None;
+    a.recording_kept = true;
+    a = look("", a, &mut out);
+    a.recording_kept = false;
+    a.recorded = Some((Box::new(Chat::new("", "", 1)), ai::Attachment { name: "Recording.mp3".into(), path: "/x/Recording.mp3".into(), image: false }));
+    a = look("", a, &mut out);
+    a.recorded = None;
+    a.chat.msgs[2].attachments = vec![ai::Attachment { name: "Recording, Thursday 24 December, 2:05 PM.mp3".into(), path: "/x/r.mp3".into(), image: false }];
+    a.chat.msgs[3].text = "## In short\n\nThe hall is free.\n\n## To do\n\n- **Sam**: call the bank\n- **You**: pick up the boxes before five".into();
+    a.reparse();
+    a = look("", a, &mut out);
+    a.pending = ["Lease agreement for the flat above the bakery.pdf", "Photo.jpg"].map(|n| ai::Attachment { name: n.into(), path: format!("/x/{n}"), image: n.ends_with("jpg") }).into();
+    a = look("", a, &mut out);
+    a.pending = vec![ai::Attachment { name: "Call.mp3".into(), path: "/x/Call.mp3".into(), image: false }];
+    look("", a, &mut out);
+    out.retain(|f| !known.contains(f));
+    looks::none(out);
+}
+
+/// What is new in 5.151: the skill card in a chat, and Schedules.
+#[test]
+fn skills_and_schedules_look_right() {
+    let mut before = Vec::new();
+    look("", talked("look-chat-2"), &mut before);
+    let known: HashSet<String> = before.into_iter().collect();
+    let mut out = Vec::new();
+    let mut a = talked("look-skill");
+    a.chat.skill_offer = true;
+    a = look("skill offer", a, &mut out);
+    a.skill_writing = Some(a.chat.id.clone());
+    a = look("skill offer", a, &mut out);
+    a.skill_writing = None;
+    a.skill_draft = Some((a.chat.id.clone(), sk::Draft { name: "Compare bills".into(), when: "When I ask which bill went up, or why".into(), steps: "1. Find both bills.\n2. Compare them line by line.".into() }));
+    look("skill offer", a, &mut out);
+    out.retain(|f| !known.contains(&f.replace("skill offer", "")));
+    let mut a = talked("look-skill-form");
+    a.chat.skill_offer = true;
+    a.skill_draft = Some((a.chat.id.clone(), sk::Draft { name: "Compare bills".into(), when: "When I ask which bill went up, or why".into(), steps: "1. Find both bills.\n2. Compare them line by line.".into() }));
+    let _ = a.update(Msg::SkillLook);
+    look("skill form", a, &mut out);
+    let mut a = used("look-schedules");
+    let _ = a.update(Msg::OpenSettingsAt(Tab::Schedules));
+    a = look("no schedules", a, &mut out);
+    for (n, w) in [jobs::When { time: 1020, days: vec![4], ..Default::default() }, jobs::When { time: 485, days: vec![0, 1, 2, 4], ..Default::default() }, jobs::When { time: 720, month_day: 31, ..Default::default() }].into_iter().enumerate() {
+        let name = ["Weekly review", "The news about the things I follow, in a few short lines", "Bills"][n];
+        jobs::save(&a.home, "", name, "Do it", w, "").unwrap();
+    }
+    // look() clears the home after itself: the list is read while it draws.
+    let list = std::fs::read(ai::data_dir(&a.home).join("schedules.json")).unwrap();
+    a = look("schedules", a, &mut out);
+    std::fs::create_dir_all(ai::data_dir(&a.home)).unwrap();
+    std::fs::write(ai::data_dir(&a.home).join("schedules.json"), list).unwrap();
+    for kind in [Repeat::Week, Repeat::Month, Repeat::Once] {
+        let _ = a.update(Msg::PlanNew);
+        let _ = a.update(Msg::PlanKind(kind));
+        let _ = a.update(Msg::PlanDays(vec![4]));
+        let _ = a.update(Msg::PlanTime("5 PM".into()));
+        a = look("schedule form", a, &mut out);
+    }
+    looks::none(out);
+}
+
+/// Thousands of random presses in every part: nothing may crash,
+/// and Esc always leads back to the chat (`looks::Cat`).
+#[test]
+#[ignore = "run by itself: tests/run-all.sh"]
+fn pressing_everything_in_local_ai() {
+    let dir = looks::somewhere_safe("localai");
+    let mut out = Vec::new();
+    let starts: Vec<Option<Msg>> = [None, Some(Msg::RecordKeep), Some(Msg::Sheet(Sheet::Search)), Some(Msg::Sheet(Sheet::Today)), Some(Msg::Sheet(Sheet::Project("p1".into())))]
+        .into_iter()
+        .chain(TABS.iter().map(|t| Some(Msg::OpenSettingsAt(t.0))))
+        .collect();
+    for seed in 0..looks::rounds(2) {
+        for (n, start) in starts.iter().enumerate() {
+            let mut cat = looks::Cat::new(seed * 1000 + n as u64);
+            let size = [Size::new(1366.0, 700.0), Size::new(910.0, 480.0), Size::new(400.0, 620.0)][cat.dice.roll(3)];
+            let mut c = looks::in_window(talked("pressing"), size);
+            let tell = |c: &mut cosmic::app::cosmic::Cosmic<App>, m: Msg| {
+                let _ = c.update(cosmic::Action::App(m));
+            };
+            if matches!(start, Some(Msg::RecordKeep)) {
+                c.app.recording = Some(recorder(&c.app.home));
+            }
+            if let Some(m) = start {
+                tell(&mut c, m.clone());
+            }
+            let mut last = std::collections::VecDeque::new();
+            for _ in 0..40 {
+                for m in cat.press(&c, size) {
+                    last.push_back(match &m {
+                        cosmic::Action::App(m) => format!("{m:?}").chars().take(80).collect::<String>(),
+                        _ => "a button of COSMIC's own".into(),
+                    });
+                    if last.len() > 6 {
+                        last.pop_front();
+                    }
+                    looks::doing(&format!("Local AI, start {n}, seed {seed}: {last:?}"));
+                    let _ = c.update(m);
+                }
+            }
+            for _ in 0..6 {
+                tell(&mut c, Msg::Escape);
+            }
+            let a = &c.app;
+            if a.sheet != Sheet::None || a.popup != Popup::None || a.editing.is_some() || a.chat_menu.is_some() {
+                out.push(format!("Esc does not lead back to the chat from {:?} {:?} after {last:?}", a.sheet, a.popup));
+            }
+            let _ = std::fs::remove_dir_all(&a.home);
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    looks::none(out);
+}
+

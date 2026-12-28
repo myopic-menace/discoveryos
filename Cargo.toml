@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/discovery-core", "crates/discovery", "crates/discovery-installer", "crates/ground-control"]
+members = ["crates/discovery-core", "crates/discovery", "crates/discovery-installer", "crates/ground-control", "crates/local-ai"]
 
 [workspace.package]
 version = "0.1.0"

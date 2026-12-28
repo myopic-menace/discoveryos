@@ -1,0 +1,245 @@
+//! The looks check: a whole window, with its bar, its side and whatever is
+//! open in it, is laid out without a screen at the sizes people use, and its
+//! words are read back: none may run out of the window or be squeezed into a
+//! sliver. It runs with the other tests, so before every release. And a cat
+//! on the desk: random presses, which nothing may crash.
+//!
+//! Each window's own tests list its screens and fill them the way a used
+//! computer does. LOOKS_DIR=folder also draws each, dark and light.
+
+use cosmic::app::cosmic::Cosmic;
+use cosmic::app::{Action, ApplicationExt};
+use cosmic::iced::advanced::renderer::{Headless, Style};
+use cosmic::iced::advanced::widget::operation::Scrollable;
+use cosmic::iced::advanced::widget::Operation;
+use cosmic::iced::futures::executor::block_on;
+use cosmic::iced::runtime::user_interface::{Cache, State, UserInterface};
+use cosmic::iced::{mouse, window, Color, Event, Pixels, Point, Rectangle, Size, Vector};
+use cosmic::widget::Id;
+use cosmic::{Application, Theme};
+use std::sync::Once;
+
+/// Window sizes, as the app sees them (the screen's size over its scale):
+/// a wide desktop window, a laptop at 100% and 150%, half a laptop screen,
+/// and a slim window, which is also what much larger text leaves.
+const SIZES: [(f32, f32); 5] = [(1900.0, 1000.0), (1366.0, 700.0), (910.0, 480.0), (683.0, 700.0), (400.0, 620.0)];
+
+/// The same with the window as tall as a whole page, so nothing waits below:
+/// for the slimmer sizes, where things get tight.
+pub fn sizes(tall: f32) -> Vec<Size> {
+    SIZES.into_iter().chain(SIZES.into_iter().filter(|s| s.0 < 1000.0).map(|s| (s.0, tall))).map(|(w, h)| Size::new(w, h)).collect()
+}
+
+/// The words on a screen, and the parts of it that scroll sideways.
+#[derive(Default)]
+struct Words {
+    all: Vec<(String, Rectangle)>,
+    sideways: Vec<Rectangle>,
+}
+
+impl Operation for Words {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+    fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
+        self.all.push((text.to_string(), bounds));
+    }
+    fn scrollable(&mut self, _: Option<&Id>, bounds: Rectangle, content: Rectangle, _: Vector, _: &mut dyn Scrollable) {
+        if content.width > bounds.width + 1.0 {
+            self.sideways.push(Rectangle { x: f32::MIN / 4.0, width: f32::MAX / 2.0, y: content.y, height: content.height });
+        }
+    }
+}
+
+fn fonts() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let mut f = cosmic::iced::advanced::graphics::text::font_system().write().unwrap();
+        // The desktop's own font; where the ISO is built none is installed.
+        for bytes in [
+            include_bytes!("../../../assets/fonts/Jost-Regular.ttf").as_slice(),
+            include_bytes!("../../../assets/fonts/Jost-SemiBold.ttf").as_slice(),
+            include_bytes!("../../../assets/fonts/Jost-Bold.ttf").as_slice(),
+        ] {
+            f.load_font(bytes.into());
+        }
+    });
+}
+
+fn renderer() -> cosmic::Renderer {
+    fonts();
+    block_on(<cosmic::Renderer as Headless>::new(cosmic::font::default(), Pixels(14.0), Some("tiny-skia"))).expect("the software renderer")
+}
+
+/// The app in a window of this size, the way COSMIC tells it.
+pub fn in_window<A: Application>(mut app: A, size: Size) -> Cosmic<A> {
+    app.core_mut().set_main_window_id(Some(window::Id::unique()));
+    let mut c = Cosmic::new(app);
+    resize(&mut c, size);
+    c
+}
+
+pub fn resize<A: Application>(c: &mut Cosmic<A>, size: Size) {
+    let id = c.app.core().main_window_id().expect("a window");
+    let beside = |c: &Cosmic<A>| (c.app.core().nav_bar_active(), c.app.core().show_context(), c.app.core().is_condensed());
+    let before = beside(c);
+    let _ = c.update(cosmic::Action::Cosmic(Action::WindowResize(id, size.width, size.height)));
+    // The side and the panel slide in and out: looked at once they are there.
+    if beside(c) != before {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
+/// Everything wrong with the window at this size, in words.
+pub fn faults<A: Application>(name: &str, c: &Cosmic<A>, size: Size) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut r = renderer();
+    let mut ui = UserInterface::build(c.app.view_main(), size, Cache::new(), &mut r);
+    let mut words = Words::default();
+    ui.operate(&r, &mut words);
+    assert!(!words.all.is_empty(), "{name} at {size:?} shows no words");
+    let mut say = |what: String| out.push(format!("{name} at {:.0} by {:.0}: {what}", size.width, size.height));
+    for (t, b) in &words.all {
+        if words.sideways.iter().any(|s| s.contains(b.center())) {
+            continue;
+        }
+        if b.x < -0.5 || b.x + b.width > size.width + 0.5 {
+            say(format!("runs out of the window: {t:?}"));
+        }
+        let longest = t.split_whitespace().map(|x| x.chars().count()).max().unwrap_or(0).min(30) as f32;
+        if t.chars().count() > 24 && b.width < 100.0 || b.width < longest * 3.0 {
+            say(format!("squeezed to {:.0}: {t:?}", b.width));
+        }
+    }
+    if let Some(folder) = std::env::var_os("LOOKS_DIR").map(std::path::PathBuf::from) {
+        let _ = std::fs::create_dir_all(&folder);
+        for (look, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+            let k = theme.cosmic();
+            let (back, text): (Color, Color) = (k.background(false).base.into(), k.background(false).on.into());
+            ui.draw(&mut r, &theme, &Style { icon_color: text, text_color: text, scale_factor: 1.0 }, mouse::Cursor::Unavailable);
+            let (w, h) = (size.width as u32, size.height as u32);
+            let px = r.screenshot(Size::new(w, h), 1.0, back);
+            let to = folder.join(format!("{}-{w}x{h}-{look}.png", name.replace(['/', ' ', ','], "_")));
+            image::save_buffer(to, &px, w, h, image::ColorType::Rgba8).unwrap();
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Fails with the whole list, so one run shows everything there is to fix.
+pub fn none(faults: Vec<String>) {
+    assert!(faults.is_empty(), "{} things look wrong:\n{}", faults.len(), faults.join("\n"));
+}
+
+/// Someone who presses things at random in one window.
+pub struct Cat {
+    renderer: cosmic::Renderer,
+    /// What the window's parts remember between presses.
+    cache: Option<Cache>,
+    pub dice: Dice,
+}
+
+impl Cat {
+    pub fn new(seed: u64) -> Cat {
+        Cat { renderer: renderer(), cache: None, dice: Dice(seed) }
+    }
+
+    /// Presses a spot that answers to the mouse, now and then with words
+    /// typed into it or the wheel turned. Gives back what the window was told.
+    pub fn press<A: Application>(&mut self, c: &Cosmic<A>, size: Size) -> Vec<cosmic::Action<A::Message>> {
+        use cosmic::iced::keyboard::{key::Named, Event as Key, Key as K, Location, Modifiers};
+        let (r, dice) = (&mut self.renderer, &mut self.dice);
+        let mut ui = UserInterface::build(c.app.view_main(), size, self.cache.take().unwrap_or_default(), r);
+        let (mut msgs, mut clip) = (Vec::new(), cosmic::iced::advanced::clipboard::Null);
+        let mut at = Point::ORIGIN;
+        let mut typing = false;
+        for n in 0..60 {
+            // A page is scrolled as well, or its lower half never gets a turn.
+            if n % 20 == 10 {
+                let turn = mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Pixels { x: 0.0, y: 700.0 - dice.roll(2100) as f32 } };
+                let _ = ui.update(&[Event::Mouse(turn)], mouse::Cursor::Available(at), r, &mut clip, &mut msgs);
+            }
+            at = Point::new(dice.roll(size.width as usize) as f32, dice.roll(size.height as usize) as f32);
+            let (state, _) = ui.update(&[Event::Mouse(mouse::Event::CursorMoved { position: at })], mouse::Cursor::Available(at), r, &mut clip, &mut msgs);
+            let State::Updated { mouse_interaction: i, .. } = state else { break };
+            typing = i == mouse::Interaction::Text;
+            if matches!(i, mouse::Interaction::Pointer | mouse::Interaction::Text | mouse::Interaction::Grab) {
+                break;
+            }
+        }
+        let here = mouse::Cursor::Available(at);
+        let button = if dice.roll(12) == 0 { mouse::Button::Right } else { mouse::Button::Left };
+        for e in [mouse::Event::ButtonPressed(button), mouse::Event::ButtonReleased(button)] {
+            let _ = ui.update(&[Event::Mouse(e)], here, r, &mut clip, &mut msgs);
+        }
+        if typing {
+            let words = ["hello", "0", "99999999999999999999", "\u{1f469}\u{200d}\u{1f680} \u{5b87}\u{5b99}", "../..", " ", "'; \" $(x)", "sam@example.org"];
+            let mut keys: Vec<(K, Option<String>)> = words[dice.roll(words.len())].chars().map(|c| (K::Character(c.to_string().into()), Some(c.to_string()))).collect();
+            if dice.roll(3) == 0 {
+                keys.push((K::Named(Named::Backspace), None));
+            }
+            if dice.roll(3) == 0 {
+                keys.push((K::Named(Named::Enter), Some("\r".into())));
+            }
+            for (key, text) in keys {
+                let e = Key::KeyPressed {
+                    key: key.clone(),
+                    modified_key: key,
+                    physical_key: cosmic::iced::keyboard::key::Physical::Unidentified(cosmic::iced::keyboard::key::NativeCode::Unidentified),
+                    location: Location::Standard,
+                    modifiers: Modifiers::empty(),
+                    text: text.map(Into::into),
+                    repeat: false,
+                };
+                let _ = ui.update(&[Event::Keyboard(e)], here, r, &mut clip, &mut msgs);
+            }
+        }
+        self.cache = Some(ui.into_cache());
+        msgs
+    }
+}
+
+/// Random numbers that come out the same every time, so a fault found once
+/// can be found again.
+pub struct Dice(pub u64);
+impl Dice {
+    pub fn roll(&mut self, sides: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize % sides.max(1)
+    }
+}
+
+/// How often to go round: PRESSING=20 for a long run.
+pub fn rounds(usual: u64) -> u64 {
+    std::env::var("PRESSING").ok().and_then(|n| n.parse().ok()).unwrap_or(usual)
+}
+
+/// Said when something crashes: what was pressed to get there.
+pub fn doing(what: &str) {
+    static ONCE: Once = Once::new();
+    static NOW: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    *NOW.lock().unwrap_or_else(|e| e.into_inner()) = what.to_string();
+    ONCE.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |i| {
+            before(i);
+            eprintln!("while in {}", NOW.lock().unwrap_or_else(|e| e.into_inner()));
+        }));
+    });
+}
+
+/// A home of its own and no programs to start: whatever gets pressed, nothing
+/// happens to the computer the test runs on. Only for the tests that
+/// tests/run-all.sh runs one at a time (`--ignored pressing`).
+pub fn somewhere_safe(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("discovery-pressing-{name}-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("XDG_") || k == "DBUS_SESSION_BUS_ADDRESS" || k == "WAYLAND_DISPLAY" || k == "DISPLAY") {
+        std::env::remove_var(k);
+    }
+    std::env::set_var("HOME", &dir);
+    std::env::set_var("PATH", dir.join("no-programs"));
+    dir
+}
