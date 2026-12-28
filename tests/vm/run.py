@@ -734,13 +734,18 @@ def s_ground_control(r):
     r.boot()
     r.fetch_upgrade()
     new = r.stage()
+    # The released build opened its tour at the start above, and with that
+    # removed the entry that opens it. Put back as releases until 5.151 wrote
+    # it: it names the installer, which hands over to Ground Control.
+    entry = "/home/test/.config/autostart/org.discoveryos.Welcome.desktop"
+    r.m.ok(f"install -d -o test -g test {os.path.dirname(entry)}; printf '[Desktop Entry]\\nType=Application\\nName=Ground Control\\n"
+           f"Exec=discovery-installer --welcome --first\\nTerminal=false\\n' > {entry}; chown test:test {entry}; sync")
     r.restart()
     r.check(r.version() == new, f"this build runs ({r.build()})")
     signed_in(r)
     r.m.shot("first-sign-in")
-    # The account was made by the released build: its autostart entry may still
-    # name the installer, which hands over to Ground Control.
     r.expect(desk(r, "pgrep -u test -x ground-control >/dev/null")[0] == 0, "the tour opens after the first sign-in")
+    r.expect(r.m.run(f"test -e {entry}")[0] != 0, "and only that once")
     desk(r, "pkill -u test -x ground-control; sleep 1")
     for page in ("home", "updates", "settings", "tools", "personal", "boxes", "ai", "apps", "android", "backup", "help"):
         window(r, f"ground-control --page {page}", f"gc-{page}")
