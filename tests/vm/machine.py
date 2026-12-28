@@ -89,7 +89,8 @@ class Machine:
             path = os.path.join(self.dir, s)
             if os.path.exists(path):
                 os.unlink(path)
-        a = ["qemu-system-x86_64", "-name", self.name, "-machine", "q35,smm=on" if self.secure else "q35", "-accel", "kvm" if self.kvm else "tcg,thread=multi",
+        # A plain mouse: the VMware one swallows moves sent to it (nudge).
+        a = ["qemu-system-x86_64", "-name", self.name, "-machine", "q35,vmport=off" + (",smm=on" if self.secure else ""), "-accel", "kvm" if self.kvm else "tcg,thread=multi",
              "-cpu", "host" if self.kvm else "max", "-smp", "4", "-m", str(self.memory),
              "-drive", f"if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M{'.secboot' if self.secure else ''}.fd",
              "-drive", f"if=pflash,format=raw,file={self.vars}",
