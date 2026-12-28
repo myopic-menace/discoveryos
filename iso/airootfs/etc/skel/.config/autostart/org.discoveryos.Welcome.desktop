@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Ground Control
-Exec=discovery-installer --welcome --first
+Exec=ground-control --first
 Icon=org.discoveryos.Welcome
 Terminal=false
 X-GNOME-Autostart-enabled=true

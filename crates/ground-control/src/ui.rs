@@ -1,0 +1,219 @@
+//! The parts every page is made of, all of them COSMIC's own: rows in a
+//! section, a section that folds, buttons, and words in the theme's colours.
+
+use crate::app::Msg;
+use cosmic::iced::{Alignment, Color, Length};
+use cosmic::theme;
+use cosmic::widget::{self, button, column, icon, list, row, selectable_text, settings, SelectableText};
+use cosmic::Theme;
+
+pub type El<'a> = cosmic::Element<'a, Msg>;
+
+/// What a line of text or an icon says by its colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Plain,
+    Good,
+    Warn,
+    Bad,
+    Accent,
+}
+
+impl Tone {
+    fn color(self, t: &Theme) -> Option<Color> {
+        let c = t.cosmic();
+        match self {
+            Tone::Plain => None,
+            Tone::Good => Some(c.success_text_color().into()),
+            Tone::Warn => Some(c.warning_text_color().into()),
+            Tone::Bad => Some(c.destructive_text_color().into()),
+            Tone::Accent => Some(c.accent_text_color().into()),
+        }
+    }
+
+    pub fn class(self) -> theme::Text {
+        fn style(t: &Theme, tone: Tone) -> cosmic::iced::widget::text::Style {
+            cosmic::iced::widget::text::Style { color: tone.color(t), ..Default::default() }
+        }
+        theme::Text::Custom(match self {
+            Tone::Plain => |t| style(t, Tone::Plain),
+            Tone::Good => |t| style(t, Tone::Good),
+            Tone::Warn => |t| style(t, Tone::Warn),
+            Tone::Bad => |t| style(t, Tone::Bad),
+            Tone::Accent => |t| style(t, Tone::Accent),
+        })
+    }
+}
+
+/// A row of a section: plain, or one that can be pressed as a whole.
+pub enum Item<'a> {
+    Row(El<'a>),
+    Press(list::ListButton<'a, Msg>),
+}
+
+impl<'a> From<El<'a>> for Item<'a> {
+    fn from(e: El<'a>) -> Self {
+        Item::Row(e)
+    }
+}
+
+// Words anyone can select and copy (5.41).
+pub fn words<'a>(s: impl Into<String>) -> SelectableText<'a> {
+    selectable_text::body(s.into())
+}
+/// The smaller words under a title.
+pub fn small<'a>(s: impl Into<String>) -> SelectableText<'a> {
+    selectable_text::caption(s.into())
+}
+pub fn bold<'a>(s: impl Into<String>) -> SelectableText<'a> {
+    selectable_text::heading(s.into())
+}
+pub fn toned<'a>(s: impl Into<String>, tone: Tone) -> SelectableText<'a> {
+    words(s).class(tone.class())
+}
+
+pub fn primary<'a>(label: impl Into<String>, msg: Option<Msg>) -> El<'a> {
+    button::suggested(label.into()).on_press_maybe(msg).into()
+}
+pub fn plain<'a>(label: impl Into<String>, msg: Option<Msg>) -> El<'a> {
+    button::standard(label.into()).on_press_maybe(msg).into()
+}
+pub fn danger<'a>(label: impl Into<String>, msg: Option<Msg>) -> El<'a> {
+    button::destructive(label.into()).on_press_maybe(msg).into()
+}
+/// A quiet button, for what is rarely wanted.
+pub fn quiet<'a>(label: impl Into<String>, msg: Option<Msg>) -> El<'a> {
+    button::text(label.into()).on_press_maybe(msg).into()
+}
+
+/// Buttons beside each other, going on to the next line when they don't fit.
+pub fn buttons<'a>(list: Vec<El<'a>>) -> El<'a> {
+    row::with_children(list).spacing(theme::spacing().space_xxs).align_y(Alignment::Center).wrap().into()
+}
+
+pub fn symbol<'a>(name: &'static str, size: u16, tone: Tone) -> El<'a> {
+    let i = icon::from_name(name).size(size).symbolic(true).icon();
+    match tone {
+        Tone::Plain => i.into(),
+        _ => i.class(theme::Svg::custom(move |t: &Theme| widget::svg::Style { color: tone.color(t) })).into(),
+    }
+}
+
+/// The mark in front of something that went well or needs a look.
+pub fn mark<'a>(tone: Tone, size: u16) -> El<'a> {
+    let name = match tone {
+        Tone::Good => "emblem-ok-symbolic",
+        Tone::Warn => "dialog-warning-symbolic",
+        Tone::Bad => "dialog-error-symbolic",
+        _ => "dialog-information-symbolic",
+    };
+    symbol(name, size, tone)
+}
+
+/// A title and the line under it.
+pub fn label<'a>(title: impl Into<String>, about: impl Into<String>) -> El<'a> {
+    let about = about.into();
+    let mut c = column::with_capacity(2).spacing(2).push(words(title)).width(Length::Fill);
+    if !about.is_empty() {
+        c = c.push(small(about));
+    }
+    c.into()
+}
+
+/// A row: a title, a line about it, and something on the right (under them
+/// in a narrow window).
+pub fn item<'a>(narrow: bool, title: impl Into<String>, about: impl Into<String>, right: Option<El<'a>>) -> Item<'a> {
+    beside(narrow, label(title, about), right).into()
+}
+
+pub fn beside<'a>(narrow: bool, left: El<'a>, right: Option<El<'a>>) -> El<'a> {
+    let s = theme::spacing();
+    let Some(right) = right else { return left };
+    if narrow {
+        column::with_capacity(2).spacing(s.space_xxs).push(left).push(right).width(Length::Fill).into()
+    } else {
+        row::with_capacity(2).spacing(s.space_s).align_y(Alignment::Center).push(widget::container(left).width(Length::Fill)).push(right).into()
+    }
+}
+
+/// A row with a switch, pressed anywhere on it. Without a message the switch
+/// shows its state and cannot be moved.
+pub fn switch<'a>(title: impl Into<String>, about: impl Into<String>, on: bool, set: Option<impl Fn(bool) -> Msg + 'static>) -> Item<'a> {
+    let about: String = about.into();
+    let b = settings::item::builder(title.into());
+    let b = if about.is_empty() { b } else { b.description(about) };
+    Item::Press(b.toggler_maybe(on, set))
+}
+
+/// A row that opens another page.
+pub fn link<'a>(title: impl Into<String>, icon_name: &'static str, about: String, tone: Tone, msg: Msg) -> Item<'a> {
+    let s = theme::spacing();
+    let content = row::with_capacity(4)
+        .spacing(s.space_s)
+        .align_y(Alignment::Center)
+        .push(symbol(icon_name, 20, Tone::Plain))
+        .push(widget::text::body(title.into()))
+        // In a narrow window this wraps, not the title.
+        .push(widget::text::caption(about).class(tone.class()).width(Length::Fill).align_x(Alignment::End))
+        .push(symbol("go-next-symbolic", 16, Tone::Plain));
+    Item::Press(list::button(content).on_press(msg))
+}
+
+/// Rows in one card, with an optional title above it.
+pub fn section<'a>(title: &'a str, items: Vec<Item<'a>>) -> El<'a> {
+    let mut s = settings::section();
+    if !title.is_empty() {
+        s = s.title(title);
+    }
+    for i in items {
+        s = match i {
+            Item::Row(e) => s.add(e),
+            Item::Press(b) => s.add(b),
+        };
+    }
+    s.into()
+}
+
+/// The one card that sums up a page: roomier than a row.
+pub fn card<'a>(content: impl Into<El<'a>>) -> El<'a> {
+    let s = theme::spacing();
+    widget::container(content).padding(s.space_m).width(Length::Fill).class(theme::Container::List).into()
+}
+
+/// A row that opens and closes the rows after it.
+pub fn fold<'a>(title: &'a str, about: String, open: bool, msg: Msg, items: impl FnOnce() -> Vec<Item<'a>>) -> El<'a> {
+    let s = theme::spacing();
+    let head = row::with_capacity(2)
+        .spacing(s.space_s)
+        .align_y(Alignment::Center)
+        .push(column::with_capacity(2).spacing(2).push(widget::text::body(title)).push(widget::text::caption(about)).width(Length::Fill))
+        .push(symbol(if open { "pan-up-symbolic" } else { "pan-down-symbolic" }, 16, Tone::Plain));
+    let mut rows = vec![Item::Press(list::button(head).on_press(msg))];
+    if open {
+        rows.extend(items());
+    }
+    section("", rows)
+}
+
+/// A page: its name, a line about it, and what is on it.
+pub fn page<'a>(title: impl Into<String>, about: impl Into<String>) -> widget::Column<'a, Msg, Theme> {
+    let about: String = about.into();
+    let mut head = column::with_capacity(2).spacing(4).push(widget::text::title3(title.into()));
+    if !about.is_empty() {
+        head = head.push(words(about));
+    }
+    column::with_capacity(8).spacing(theme::spacing().space_m).width(Length::Fill).push(head)
+}
+
+/// An answer or a report, with the command lines picked out.
+pub fn answer<'a>(t: &str) -> El<'a> {
+    let mut col = column::with_capacity(4).spacing(theme::spacing().space_xxs);
+    for (cmd, b) in crate::app::answer_blocks(t) {
+        col = col.push(if cmd { command(b) } else { words(b).into() });
+    }
+    col.into()
+}
+
+pub fn command<'a>(b: String) -> El<'a> {
+    widget::container(selectable_text::monotext(b)).padding([4, 10]).class(theme::Container::Secondary).into()
+}

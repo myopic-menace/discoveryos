@@ -176,6 +176,7 @@ inside() {
     local root="$work/profile/airootfs"
     install -Dm755 "$work/target/release/discovery" "$root/usr/bin/discovery"
     install -Dm755 "$work/target/release/discovery-installer" "$root/usr/bin/discovery-installer"
+    install -Dm755 "$work/target/release/ground-control" "$root/usr/bin/ground-control"
     install -Dm644 "$src/data/catalog.json" "$root/usr/share/discovery/catalog.json"
     # The public half of the release key: 'discovery upgrade' checks builds from GitHub with it.
     if [ -f "$src/keys/discovery-os.pub" ]; then
