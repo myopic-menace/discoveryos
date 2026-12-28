@@ -42,6 +42,9 @@ P
 # The programs may themselves be somewhere under /home.
 touch "$T/discovery" "$T/installer"; mount --bind "$BIN" "$T/discovery"; mount --bind "$INST" "$T/installer"; BIN="$T/discovery"; INST="$T/installer"; cd /
 mount --bind "$T/home" /home; mount --bind "$T/passwd" /etc/passwd
+# What a new account starts with, whatever this computer keeps there (GitHub's: several hundred megabytes).
+mkdir -p "$T/skel/.config"; for f in .bashrc .bash_profile .config/started; do echo "as every new account" > "$T/skel/$f"; done
+mkdir -p /etc/skel; mount --bind "$T/skel" /etc/skel
 mkdir -p /run/discovery; mount --bind "$T/run" /run/discovery
 mount -t tmpfs tmpfs "$T/dev"; mkdir "$T/dev/u" "$T/dev/w"
 mount -t overlay overlay -o "lowerdir=/dev,upperdir=$T/dev/u,workdir=$T/dev/w" /dev
