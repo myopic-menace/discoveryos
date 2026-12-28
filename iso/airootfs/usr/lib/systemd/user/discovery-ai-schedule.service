@@ -1,0 +1,18 @@
+[Unit]
+Description=DiscoveryOS: do Local AI's jobs whose set time has come
+ConditionPathExists=/usr/bin/ollama
+# Tried again for as long as a job waits; after half a day it says so and stops.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# Started by discovery-ai-schedule.timer, which Local AI writes when a job is
+# set. The person picked the time, so it runs on battery too, and the
+# computer stays awake until the job is done.
+ExecStart=/usr/bin/systemd-inhibit --what=idle:sleep --who="Local AI" --why="Doing a job set for this time" /usr/bin/discovery ai schedule run
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=5h
+# Local AI's engine wasn't ready: again in ten minutes.
+Restart=on-failure
+RestartSec=10min
