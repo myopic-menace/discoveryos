@@ -46,6 +46,17 @@ build() {
             > "$BUILDROOT/etc/systemd/system/systemd-cryptsetup@discovery.service.d/discovery.conf"
     fi
 
+    # 5.153: measuring the startup into the security chip could begin before
+    # udev had looked at the chip. It then failed, and so did what builds on
+    # it later (systemd-pcrproduct, systemd-pcrlogin). This part of starting
+    # only runs on computers with such a chip; it waits ten seconds at most.
+    if [[ -f /usr/lib/systemd/system/systemd-tpm2-setup-early.service ]]; then
+        mkdir -p "$BUILDROOT/etc/systemd/system/systemd-tpm2-setup-early.service.d"
+        printf '%s\n' '# DiscoveryOS (5.153): wait until udev has looked at the security chip.' \
+            '[Service]' 'ExecStartPre=-/usr/bin/udevadm wait --timeout=10 --initialized=yes /dev/tpmrm0' \
+            > "$BUILDROOT/etc/systemd/system/systemd-tpm2-setup-early.service.d/discovery.conf"
+    fi
+
     # All designs, and the picker that chooses one at startup from the small
     # file Ground Control writes to the boot partition
     # (loader/credentials/discovery-unlock.cred). Without that file, or if it

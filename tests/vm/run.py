@@ -141,6 +141,10 @@ class Run:
     def healthy(self, note=""):
         """Nothing failed to start and the health check has nothing to fix."""
         failed = self.m.run("systemctl --failed --plain --no-legend --no-pager")[1].strip()
+        # Builds before 5.153 could measure into the security chip before it was ready. The build under test may not.
+        if tuple(int(n) for n in re.search(r"(\d+)\.(\d+)", self.build()).groups()) < (5, 153):
+            old = ("systemd-tpm2-setup-early.service", "systemd-pcrproduct.service", "systemd-pcrlogin@")
+            failed = "\n".join(i for i in failed.splitlines() if not i.split()[0].startswith(old))
         # A virtual computer has no real clock battery, fingerprint reader and so on: those are not units that fail.
         self.expect(not failed, f"nothing failed to start {note} {failed}")
         if self.network:
@@ -226,7 +230,9 @@ def s_upgrade(r):
     # This time as Ground Control runs it, with weekly updates switched off by the person.
     r.m.ok("systemctl disable --now discovery-auto-update.timer")
     r.m.ok(f"mkdir -p /var/tmp/whole && {CURL} {WEB}/upgrade.tar.gz | tar -xz -C /var/tmp/whole", wait=120)
-    code, out = r.m.run("bash /var/tmp/whole/*/upgrade.sh --admin 2>&1", wait=900)
+    # When the ISO is this very build, upgrade.sh rightly has nothing to do: the system is made to say it is older.
+    r.m.ok("mkdir -p /run/older && cp /usr/share/discovery/enable-units.txt /run/older/ && sed 's/\"version\": *\"[^\"]*\"/\"version\": \"5.1\"/' /usr/share/discovery/release.json > /run/older/release.json")
+    code, out = r.m.run("DISCOVERY_RELEASE=/run/older/release.json bash /var/tmp/whole/*/upgrade.sh --admin 2>&1", wait=900)
     print(out[-3000:])
     r.check(code == 0, "upgrade.sh says it worked")
     newer = r.state()["staged"]
@@ -735,7 +741,7 @@ def s_ground_control(r):
     r.fetch_upgrade()
     new = r.stage()
     # The released build opened its tour at the start above, and with that
-    # removed the entry that opens it. Put back as releases until 5.151 wrote
+    # removed the entry that opens it. Put back as releases until 5.153 wrote
     # it: it names the installer, which hands over to Ground Control.
     entry = "/home/test/.config/autostart/org.discoveryos.Welcome.desktop"
     r.m.ok(f"install -d -o test -g test {os.path.dirname(entry)}; printf '[Desktop Entry]\\nType=Application\\nName=Ground Control\\n"

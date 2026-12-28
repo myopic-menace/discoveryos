@@ -18,7 +18,9 @@ cleanup() {
   for m in $(grep "$T/repair" /proc/mounts | awk '{print $2}' | sort -r); do umount "$m" 2>/dev/null || true; done
   umount -R "$T/look" 2>/dev/null || true; umount -R "$T/work/target" 2>/dev/null || true; umount "$T/work/top" 2>/dev/null || true
   [ -z "${ESP:-}" ] || losetup -d "$ESP" 2>/dev/null || true
+  [ -z "${BACKUP:-}" ] || losetup -d "$BACKUP" 2>/dev/null || true
   [ -z "${ROOT:-}" ] || losetup -d "$ROOT" 2>/dev/null || true
+  [ ! -f /dev/mapper/discovery-backup ] || rm -f /dev/mapper/discovery-backup
   rm -rf "$T"
 }
 trap cleanup EXIT
@@ -255,6 +257,60 @@ assert a[\"folders\"]==[\"Documents\",\"Projects\"] and a[\"edit\"] and a[\"mode
 else
   echo "  skipped: the tools for Windows partitions are not installed here"
 fi
+
+echo "5. With files from a backup (tests/bring-back.sh spoils backups; this is the way through the installer)"
+chmod 711 "$T"   # the new account has to reach its home folder
+truncate -s 3G "$T/backup.img"; mkfs.ext4 -q -L "Blue drive" "$T/backup.img"; BACKUP=$(losetup --find --show "$T/backup.img")
+mount "$BACKUP" "$T/look"; A="$T/look/Discovery backup/study"; O="$A/2026-12-07_2145/al"
+mkdir -p "$O/Documents" "$O/.config/app" "$O/.config/cosmic/com.system76.CosmicAppletTime/v1"
+echo dear > "$O/Documents/letter.txt"; echo 1 > "$O/.config/app/set"; echo old > "$O/.config/cosmic/com.system76.CosmicAppletTime/v1/military_time"
+chown -R 1234:1234 "$O"
+echo '{"version":1,"id":"0123456789abcdef0123456789abcdef","made":1,"people":{}}' > "$A/about-this-computer.json"
+before=$(cd "$T/look" && find . -printf '%p %m %U %s %T@\n' | sort | md5sum); umount "$T/look"
+BU=$(blkid -p -s UUID -o value "$BACKUP")
+# This one gives the home folder to the new account, as the real program does.
+cat > "$T/chroot-own" <<OWN
+#!/usr/bin/env bash
+[ "\$2" = chown ] && { chown -R 1000:1000 "\$1\${@: -1}"; exit; }
+exec "$T/fake-chroot" "\$@"
+OWN
+chmod +x "$T/chroot-own"
+withback() { cfg false | sed "s/^ \"apps\"/ \"restore\":{\"uuid\":\"$BU\",\"drive\":\"Blue drive\",\"computer\":\"study\",\"snapshot\":\"2026-12-07_2145\",\"person\":\"al\",\"other_apps\":[[\"org.kde.krita\",\"Krita\"]],\"packages\":[\"htop\"]},\n \"apps\"/"; }
+sleep 1.1
+withback | sed "s#\"disk\":\"\"#\"disk\":\"$BACKUP\"#" | DISCOVERY_CHROOT="$T/chroot-own" "$BIN" --backend > "$T/events5" 2>/dev/null || true
+check "the drive with the backup is refused as the one to install on" 'tail -1 "$T/events5" | grep -q "holds the backup" && [ "$(wc -l < "$T/events5")" = 1 ]'
+# Another locked drive was opened to look inside, and then this backup was
+# picked: its lock is closed before any drive is touched (it may be the one to
+# install on). The lock and the tool are stand-ins.
+LOCK=/dev/mapper/discovery-backup; mkdir -p "$T/locktool"
+if [ ! -e "$LOCK" ]; then
+  mkdir -p /dev/mapper; touch "$LOCK"
+  printf '#!/bin/sh\n[ "$1 $2" = "close discovery-backup" ] && { wc -l < "%s"; rm -f %s; } >> "%s"\nexit 0\n' "$T/events5" "$LOCK" "$T/closed" > "$T/locktool/cryptsetup"
+  chmod +x "$T/locktool/cryptsetup"
+else echo 0 > "$T/closed"; fi
+withback | PATH="$T/locktool:$PATH" DISCOVERY_CHROOT="$T/chroot-own" "$BIN" --backend > "$T/events5" || { tail -3 "$T/events5"; fail "the install with a backup finished"; }
+check "a lock opened on another drive is closed before the drives are touched" '[ "$(cat "$T/closed")" = 0 ]'
+check "it finished, and says the files are back" 'tail -1 "$T/events5" | grep -q "\"t\":\"done\"" && grep "\"t\":\"files\"" "$T/events5" | grep -q "\"back\":\"all\",\"left\":\"\""'
+check "progress still only goes up" 'python3 -c "
+import json
+p=[json.loads(l)[\"percent\"] for l in open(\"$T/events5\") if \"\\\"progress\\\"\" in l]
+assert p==sorted(p) and p[-1]==100, p"'
+check "nothing stays mounted" '! grep -qE "$T/work|run/discovery/bring-back" /proc/mounts'
+mount "$ROOT" "$T/look"; H="$T/look/@home/al"; V="$T/look/@var/lib/discovery"
+check "the files are there and belong to the account" '[ "$(cat "$H/Documents/letter.txt")" = dear ] && [ "$(cat "$H/.config/app/set")" = 1 ] && [ -z "$(find "$H" ! -uid 1000)" ]'
+check "what was chosen in the installer wins" '[ "$(cat "$H/.config/cosmic/com.system76.CosmicAppletTime/v1/military_time")" = true ]'
+check "nothing waits any more, and where it came from is remembered" '[ ! -e "$V/bring-back.json" ] && grep -q study "$V/brought-back.json"'
+check "the other apps are queued" 'python3 -c "
+import json
+ids=[j[\"id\"] for j in json.load(open(\"$V/setup-queue.json\"))[\"jobs\"]]; assert ids[-2:]==[\"back/org.kde.krita\",\"back/packages\"], ids"'
+umount "$T/look"; mount -o ro "$BACKUP" "$T/look"
+check "the backup did not change" '[ "$(cd "$T/look" && find . -printf "%p %m %U %s %T@\n" | sort | md5sum)" = "$before" ]'
+umount "$T/look"
+losetup -d "$BACKUP"; BACKUP=""; sleep 1.1
+withback | DISCOVERY_CHROOT="$T/chroot-own" "$BIN" --backend > "$T/events6" || { tail -3 "$T/events6"; fail "the install without the backup drive finished"; }
+mount "$ROOT" "$T/look"
+check "with the drive pulled out it still installs, and the files wait for it" 'grep -q "\"back\":\"unplugged\"" "$T/events6" && tail -1 "$T/events6" | grep -q "\"t\":\"done\"" && grep -q study "$V/bring-back.json"'
+umount "$T/look"
 
 echo
 echo "All $pass checks passed."

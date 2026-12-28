@@ -290,6 +290,39 @@ pub fn xkb_from_vconsole(text: &str) -> Option<(String, String)> {
     Some((layout, value("XKBVARIANT").unwrap_or_default()))
 }
 
+/// The key that types v, by its number (Linux's KEY_ codes), so that Ctrl + V
+/// can be pressed for a program. The number belongs to the key's place: on a
+/// Workman keyboard the place of an English V is C, and Ctrl + C is no paste.
+/// Taken from the layouts in xkeyboard-config.
+pub fn v_key(layout: &str, variant: &str) -> u32 {
+    match (layout, variant) {
+        ("us", "dvorak-r") => 51,
+        ("fr", "dvorak") => 22,
+        (_, v) if v.contains("dvorak") || v.starts_with("dvp") => 52,
+        ("us", v) if v.starts_with("workman") || v == "colemak_dh_ortho" => 48,
+        ("fr", v) if v.starts_with("bepo") => 22,
+        ("fr", "ergol_iso") => 46,
+        ("de", "neo") => 17,
+        ("lv", "ergonomic") => 21,
+        ("lt", "ratise") => 49,
+        ("tr", "e") => 40,
+        ("tr", "f") | (_, "ku_f" | "crh_f") => 46,
+        ("pt" | "br", v) if v.starts_with("nativo") => 50,
+        _ => 47,
+    }
+}
+
+/// The person's keyboard as COSMIC keeps it (the first one, when there are
+/// several), else the one the computer was set up with.
+pub fn in_use(home: &Path) -> (String, String) {
+    let first = |t: &str, key: &str| t.split_once(key).and_then(|(_, r)| r.split('"').nth(1)).map(|v| v.split(',').next().unwrap_or("").trim().to_string());
+    let cosmic = fs::read_to_string(home.join(".config/cosmic/com.system76.CosmicComp/v1/xkb_config")).ok();
+    cosmic
+        .and_then(|t| Some((first(&t, "layout:").filter(|l| !l.is_empty())?, first(&t, "variant:").unwrap_or_default())))
+        .or_else(|| xkb_from_vconsole(&fs::read_to_string("/etc/vconsole.conf").ok()?))
+        .unwrap_or_default()
+}
+
 /// vconsole.conf with its KEYMAP set to `keymap`, or None when it already is.
 /// Every other line stays as it was.
 pub fn with_console_keymap(text: &str, keymap: &str) -> Option<String> {
@@ -371,6 +404,21 @@ mod tests {
     use super::*;
 
     const LST: &str = "! model\n  pc105 Generic 105-key PC\n\n! layout\n  us              English (US)\n  fr              French\n  custom          A user-defined custom Layout\n\n! variant\n  colemak         us: English (Colemak)\n  dvorak          us: English (Dvorak)\n  azerty          fr: French (AZERTY)\n  bepo            fr: French (BEPO)\n\n! option\n  grp Switching to another layout\n";
+
+    #[test]
+    fn the_v_key_is_where_the_keyboard_has_it() {
+        for (l, v, n) in [("us", "", 47), ("fr", "", 47), ("us", "colemak", 47), ("us", "colemak_dh", 47), ("us", "dvorak", 52), ("us", "workman", 48), ("fr", "bepo", 22), ("de", "neo", 17), ("tr", "f", 46)] {
+            assert_eq!(v_key(l, v), n, "{l} {v}");
+        }
+        let home = std::env::temp_dir().join(format!("discovery-in-use-{}", std::process::id()));
+        let p = home.join(".config/cosmic/com.system76.CosmicComp/v1/xkb_config");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, cosmic_xkb_config("us,ru", "workman,")).unwrap();
+        assert_eq!(in_use(&home), ("us".into(), "workman".into()));
+        fs::write(&p, cosmic_xkb_config("de", "")).unwrap();
+        assert_eq!(in_use(&home), ("de".into(), String::new()));
+        let _ = fs::remove_dir_all(home);
+    }
 
     #[test]
     fn console_keymap_follows_the_layout() {

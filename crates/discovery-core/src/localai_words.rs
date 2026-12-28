@@ -145,15 +145,12 @@ pub fn get_ready(m: &Model) {
 /// Work on the words, giving each bit of the answer as it comes. Returns the
 /// whole of it, tidied.
 pub fn work(m: &Model, job: &Job, words: &str, stop: &AtomicBool, each: &mut dyn FnMut(&str)) -> Result<String, String> {
-    let mut body = json!({ "model": m.id, "messages": [{ "role": "user", "content": prompt(job, words) }], "stream": true, "options": options(m, job) });
-    if m.think {
-        body["think"] = json!(false);
-    }
+    let body = body(m, job, words);
     let (mut out, mut wrong) = (String::new(), None);
     localai::stream_lines(&format!("{}/api/chat", crate::localai::OLLAMA), &[], &body, stop, &mut |l| {
         let Ok(v) = serde_json::from_str::<Value>(l) else { return };
-        if let Some(e) = v["error"].as_str() {
-            wrong = Some(e.to_string());
+        if let Some(e) = trouble(&v) {
+            wrong = Some(e);
         }
         let t = v["message"]["content"].as_str().unwrap_or("");
         if !t.is_empty() {
@@ -162,10 +159,31 @@ pub fn work(m: &Model, job: &Job, words: &str, stop: &AtomicBool, each: &mut dyn
         }
     })?;
     if let Some(e) = wrong {
-        return Err(format!("The model stopped: {e}"));
+        return Err(e);
     }
     let t = tidy(&out, words);
     if t.trim().is_empty() { Err("The model gave nothing back. Try again.".into()) } else { Ok(t) }
+}
+
+/// What Ollama is asked. Left to itself it drops the middle of a text that is
+/// longer than it can keep in mind and answers from the rest, and that answer
+/// would be put in place of the whole: here it has to say so instead.
+fn body(m: &Model, job: &Job, words: &str) -> Value {
+    let mut body = json!({ "model": m.id, "messages": [{ "role": "user", "content": prompt(job, words) }], "stream": true, "truncate": false, "shift": false, "options": options(m, job) });
+    if m.think {
+        body["think"] = json!(false);
+    }
+    body
+}
+
+/// Why this line of the answer means that the answer can't be used, if it does.
+fn trouble(line: &Value) -> Option<String> {
+    let e = line["error"].as_str().unwrap_or("");
+    // Cut off at the end of what fits: half a text must not replace a whole one.
+    if line["done_reason"] == "length" || e.contains("context length") {
+        return Some("That is more text than this model can take at once. Highlight a shorter part, or ask about it in a chat.".into());
+    }
+    (!e.is_empty()).then(|| format!("The model stopped: {e}"))
 }
 
 /// Mistakes are put right the same way every time. Several models come set
@@ -245,6 +263,18 @@ mod tests {
             assert!(Job::Own(q.into()).replaces(), "{q}");
         }
         assert!(Job::Fix.replaces() && !Job::Reply.replaces());
+    }
+
+    #[test]
+    fn half_an_answer_is_never_given_as_the_whole() {
+        let m = Model { id: "no-such-model".into(), think: true, ..Default::default() };
+        let b = body(&m, &Job::Fix, "x");
+        assert!(b["truncate"] == false && b["shift"] == false && b["think"] == false);
+        let said = |t: &str| trouble(&serde_json::from_str(t).unwrap());
+        assert!(said(r#"{"message":{"content":""},"done":true,"done_reason":"length"}"#).unwrap().contains("more text"));
+        assert!(said(r#"{"error":"the prompt is longer than the context length"}"#).unwrap().contains("more text"));
+        assert_eq!(said(r#"{"error":"out of memory"}"#).unwrap(), "The model stopped: out of memory");
+        assert_eq!(said(r#"{"message":{"content":"Hi"},"done":true,"done_reason":"stop"}"#), None);
     }
 
     #[test]

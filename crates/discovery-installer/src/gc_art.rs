@@ -1,5 +1,5 @@
 //! The line icons of Local AI's window. They began as Ground Control's, which
-//! is an app of its own since 5.152 (crates/ground-control).
+//! is an app of its own since 5.154 (crates/ground-control).
 
 use crate::fx::{self, Kept};
 use crate::svgpath;
@@ -13,7 +13,7 @@ fn stroke(color: Color, width: f32) -> Stroke<'static> {
 
 /// The side-bar and button icons, drawn on a 24 x 24 grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[allow(dead_code)] // some wait for a use since Ground Control moved out (5.152)
+#[allow(dead_code)] // some wait for a use since Ground Control moved out (5.154)
 pub enum Icon {
     Home,
     Updates,

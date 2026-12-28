@@ -4,7 +4,7 @@
 //! afterwards. (Called "Welcome to DiscoveryOS" before build 5; the app id
 //! is unchanged so panel pins and autostart entries keep working.)
 //!
-//! Since 5.152 it is a COSMIC app of its own, built with libcosmic: before,
+//! Since 5.154 it is a COSMIC app of its own, built with libcosmic: before,
 //! it was a window of the installer's. It uses COSMIC's own parts and has no
 //! look of its own, so it follows the desktop's colours, font and corners.
 //!

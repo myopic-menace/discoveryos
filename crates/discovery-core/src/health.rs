@@ -200,6 +200,11 @@ pub const FIXES: &[(&str, &str, &str)] = &[
         "Nothing to undo: it only adds the entry.",
     ),
     (
+        "bring-back",
+        "Bring back the rest of your files from the backup drive now (it asks for the drive's password if it takes one).",
+        "Nothing to undo: files you already have here are never replaced.",
+    ),
+    (
         "old-versions",
         "Remove system versions that can no longer be started or are no longer needed. The one in use and the ones to go back to stay.",
         "Nothing to undo: only versions past use go.",

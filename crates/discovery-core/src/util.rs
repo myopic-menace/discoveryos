@@ -141,6 +141,7 @@ pub fn run_env(argv: &[&str], env: &[(&str, &str)], input: Option<&[u8]>) -> Res
         bail!("empty command");
     }
     log(&format!("run: {}", describe(argv)));
+    step(&format!("before {}", argv[0]));
     let mut c = Command::new(argv[0]);
     plain_words(&mut c);
     c.args(&argv[1..]).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -156,6 +157,7 @@ pub fn run_env(argv: &[&str], env: &[(&str, &str)], input: Option<&[u8]>) -> Res
         }
     }
     let o = child.wait_with_output()?;
+    step(&format!("after {}", describe(argv)));
     let out = Output {
         code: o.status.code().unwrap_or(-1),
         out: String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -308,7 +310,9 @@ pub fn run_live(argv: &[&str], env: &[(&str, &str)]) -> Result<i32> {
     for (k, v) in env {
         c.env(k, v);
     }
+    step(&format!("before {}", describe(argv)));
     let st = c.status().ctx(format!("could not start '{}'", argv[0]))?;
+    step(&format!("after {}", describe(argv)));
     Ok(st.code().unwrap_or(-1))
 }
 
@@ -473,6 +477,7 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
             f.write_all(data)?;
             f.sync_all()?;
         }
+        step(&format!("written, not in place: {}", path.display()));
         // The boot partition (FAT) has one fixed mode for every file and
         // answers "not permitted" to any other; that is not a failure.
         if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)) {
@@ -481,7 +486,12 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
             }
         }
         fs::rename(&tmp, path).ctx(format!("could not replace {}", path.display()))?;
+        step(&format!("in place, not settled: {}", path.display()));
+        if on_fat(dir) {
+            settle(path)?;
+        }
         sync_dir(dir);
+        step(&format!("saved {}", path.display()));
         Ok(())
     })();
     if res.is_err() {
@@ -531,9 +541,11 @@ pub fn copy_flush_rename(src: &Path, dst: &Path) -> Result<()> {
         let mut input = File::open(src).ctx(format!("cannot read {}", src.display()))?;
         let mut out = File::create(&tmp).ctx(format!("cannot write {}", tmp.display()))?;
         io::copy(&mut input, &mut out).ctx("copy failed (is the boot partition full?)")?;
+        step("startup image half copied");
         out.sync_all()?;
         drop(out);
-        fs::rename(&tmp, dst)?;
+        step("startup image copied under its temporary name");
+        move_into_place(&tmp, dst)?;
         Ok(())
     })();
     if res.is_err() {
@@ -542,6 +554,37 @@ pub fn copy_flush_rename(src: &Path, dst: &Path) -> Result<()> {
     }
     sync_dir(dir);
     res
+}
+
+/// Give a file on the boot partition (FAT) its name, for good. A rename
+/// there writes the new name first as an empty file; what it holds is filled
+/// in when the file itself is written back, up to half a minute later, and
+/// writing out the folder alone does not do that. A power cut in between
+/// (right after a shutdown switched to an update, say) left a startup entry
+/// with nothing in it, and the image's old name was gone.
+pub fn move_into_place(from: &Path, to: &Path) -> Result<()> {
+    fs::rename(from, to)?;
+    step(&format!("moved, not settled: {}", to.display()));
+    settle(to)?;
+    if let Some(dir) = to.parent() {
+        sync_dir(dir);
+    }
+    Ok(())
+}
+
+fn settle(path: &Path) -> Result<()> {
+    File::open(path).and_then(|f| f.sync_all()).ctx(format!("could not write {} to the drive", path.display()))?;
+    step(&format!("settled: {}", path.display()));
+    Ok(())
+}
+
+fn on_fat(dir: &Path) -> bool {
+    let Ok(c) = CString::new(dir.as_os_str().as_bytes()) else { return false };
+    // SAFETY: c is a valid C string and st is a valid out-pointer.
+    unsafe {
+        let mut st: libc::statfs = std::mem::zeroed();
+        libc::statfs(c.as_ptr(), &mut st) == 0 && st.f_type as i64 == 0x4d44
+    }
 }
 
 /// The name `copy_flush_rename` writes under before the file has its own.
@@ -554,6 +597,31 @@ pub fn startup_tmp_name(pid: u32) -> String {
 pub fn is_startup_tmp_name(name: &str) -> bool {
     name == "discovery.tmp"
         || name.strip_prefix("discovery-").and_then(|r| r.strip_suffix(".tmp")).is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A place where tests/power-cut.py stops a command, to see what a power cut
+/// or a kill right there leaves behind. Only in builds made for testing, and
+/// there only on a scratch drive (layout.rs): in a release this is nothing.
+#[cfg(not(debug_assertions))]
+#[inline(always)]
+pub fn step(_what: &str) {}
+
+#[cfg(debug_assertions)]
+pub fn step(what: &str) {
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if !crate::layout::scratch_mode() {
+        return;
+    }
+    let Some(steps) = std::env::var_os("DISCOVERY_CUT_LOG") else { return };
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(steps) {
+        let _ = writeln!(f, "{n} {what}");
+    }
+    if std::env::var("DISCOVERY_CUT_AT").ok().and_then(|v| v.parse::<u32>().ok()) == Some(n) {
+        // The test copies the drives as they are now, then ends this program.
+        // SAFETY: raising a signal has no preconditions.
+        unsafe { libc::raise(libc::SIGSTOP) };
+    }
 }
 
 pub fn sync_dir(dir: &Path) {
@@ -638,6 +706,10 @@ pub fn download_carrying_on(dest: &Path, pause_secs: u64, restart_ok: bool, mut 
         last = once()?;
         if last == 0 {
             return Ok(0);
+        }
+        // Nothing can be written there (a full drive): waiting doesn't help.
+        if last == 23 {
+            return Ok(last);
         }
         if matches!(last, 22 | 33 | 36) {
             if !restart_ok || before == 0 || from_start {
@@ -886,12 +958,24 @@ pub struct Unstopped {
 
 const STOPS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGHUP];
 
+/// Whether a stop arrived while one was held.
+static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Unstopped {
+    /// A stop came since the last `hold`. Some programs end on one with an
+    /// ordinary failure, which this tells apart from a real one.
+    pub fn told() -> bool {
+        TOLD.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn hold() -> Unstopped {
-        extern "C" fn carry_on(_: libc::c_int) {}
+        extern "C" fn carry_on(_: libc::c_int) {
+            TOLD.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        TOLD.store(false, std::sync::atomic::Ordering::SeqCst);
         let mut before = [libc::SIG_DFL; 2];
         for (n, sig) in STOPS.iter().enumerate() {
-            // SAFETY: a handler that does nothing is safe whenever it runs.
+            // SAFETY: a handler that only sets an atomic is safe whenever it runs.
             before[n] = unsafe { libc::signal(*sig, carry_on as extern "C" fn(libc::c_int) as libc::sighandler_t) };
             // Told to pay no heed already (nohup): that stays, for the
             // programs started from here too.
@@ -1178,6 +1262,15 @@ pub(crate) mod tests {
         })
         .unwrap();
         assert_eq!((code, runs), (6, 31));
+        // A full drive doesn't get emptier by waiting: said at once.
+        let mut runs = 0;
+        let code = download_carrying_on(&f, 0, true, || {
+            runs += 1;
+            if runs == 1 { add(10); }
+            Ok(23)
+        })
+        .unwrap();
+        assert_eq!((code, runs), (23, 1));
         // A server having a bad moment: asked again, with what is there kept.
         let mut runs = 0;
         let code = download_carrying_on(&f, 0, true, || {
@@ -1186,7 +1279,7 @@ pub(crate) mod tests {
             Ok(if runs == 1 { curl_code(22, "curl: (22) The requested URL returned error: 503") } else { 0 })
         })
         .unwrap();
-        assert_eq!((code, runs, fs::metadata(&f).unwrap().len()), (0, 2, 50));
+        assert_eq!((code, runs, fs::metadata(&f).unwrap().len()), (0, 2, 60));
         // Busy both times: curl's own code comes back.
         assert_eq!(download_carrying_on(&f, 0, true, || Ok(curl_code(22, "returned error: 429"))).unwrap(), 22);
         assert!(f.exists());

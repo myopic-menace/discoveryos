@@ -79,8 +79,11 @@ pub const LONGEST: u64 = 4 * 3600;
 /// Room that has to stay free on the drive while recording.
 const ROOM: u64 = 2 << 30;
 
-fn recording_dir(home: &Path) -> PathBuf {
-    localai::data_dir(home).join("recording")
+/// Where recordings are written while they go on: each in a folder of its
+/// own, so that one that couldn't be kept yet is never written over.
+fn recording_dirs(home: &Path) -> Vec<PathBuf> {
+    let ours = |e: &fs::DirEntry| e.file_name().to_string_lossy().starts_with("recording");
+    fs::read_dir(localai::data_dir(home)).into_iter().flatten().flatten().filter(ours).map(|e| e.path()).filter(|p| p.is_dir()).collect()
 }
 
 /// A recording going on. Dropping it stops the recording, and what was heard stays on the drive.
@@ -122,7 +125,8 @@ fn speaker_now() -> String {
     if std::env::var_os("DISCOVERY_TEST_COMPUTER_SOUND").is_some() {
         return String::new();
     }
-    Command::new("pactl").arg("get-default-sink").stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+    // A sound server that hangs must not hold the recording up.
+    Command::new("timeout").args(["-k", "1", "3", "pactl", "get-default-sink"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
 
 /// Write one side down until `stop`. The clock decides where sound belongs:
@@ -224,9 +228,10 @@ fn keep_side(others: bool, to: &Path, since: Instant, stop: &AtomicBool, level: 
 
 impl Recorder {
     pub fn start(home: &Path) -> Res<Recorder> {
-        let dir = recording_dir(home);
+        let dir = localai::data_dir(home).join(localai::new_id("recording-"));
         fs::create_dir_all(&dir).map_err(|e| format!("The recording couldn't be started ({e})."))?;
         if util::free_bytes(&dir).is_ok_and(|b| b < ROOM + (1 << 30)) {
+            let _ = fs::remove_dir_all(&dir);
             return Err("There isn't enough room on the drive for a recording. Free up a few GB first.".into());
         }
         let began = util::now_unix();
@@ -288,23 +293,26 @@ impl Drop for Recorder {
     }
 }
 
-/// When a recording began that never got finished (the computer went off).
-pub fn cut_short(home: &Path) -> Option<i64> {
-    let d = recording_dir(home);
-    let began = fs::read_to_string(d.join("began")).ok()?.trim().parse().ok()?;
-    let long = ["you.raw", "others.raw"].iter().any(|f| fs::metadata(d.join(f)).is_ok_and(|m| m.len() > RATE as u64 * 2 * 5));
-    if !long {
-        let _ = fs::remove_dir_all(&d);
-        return None;
+/// Recordings that never got finished (the computer went off), or couldn't
+/// be kept: where each is, and when it began. Asked before a new one starts.
+pub fn cut_short(home: &Path) -> Vec<(PathBuf, i64)> {
+    let mut out = Vec::new();
+    for d in recording_dirs(home) {
+        let long = ["you.raw", "others.raw"].iter().any(|f| fs::metadata(d.join(f)).is_ok_and(|m| m.len() > RATE as u64 * 2 * 5));
+        if long {
+            let began = fs::read_to_string(d.join("began")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or_else(util::now_unix);
+            out.push((d, began));
+        } else {
+            let _ = fs::remove_dir_all(&d);
+        }
     }
-    Some(began)
+    out.sort_by_key(|x| x.1);
+    out
 }
 
 /// Keep what a recording that was cut short had heard.
-pub fn save_cut_short(home: &Path, chat: &str) -> Res<Attachment> {
-    let d = recording_dir(home);
-    let began = fs::read_to_string(d.join("began")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or_else(util::now_unix);
-    keep(home, &d, began, chat)
+pub fn save_cut_short(home: &Path, from: &Path, began: i64, chat: &str) -> Res<Attachment> {
+    keep(home, from, began, chat)
 }
 
 /// "Recording Dec 24, 3.10 PM", or in the person's own clock.
@@ -318,7 +326,11 @@ fn keep(home: &Path, from: &Path, began: i64, chat: &str) -> Res<Attachment> {
     fs::create_dir_all(&dir).map_err(bad)?;
     let (you, others) = (from.join("you.raw"), from.join("others.raw"));
     let wav = dir.join(".mixing.wav");
-    mix(&you, &others, &wav).map_err(bad)?;
+    if let Err(e) = mix(&you, &others, &wav) {
+        // The drive is full: half a copy only takes more of it.
+        let _ = fs::remove_file(&wav);
+        return Err(bad(e));
+    }
     let to = crate::localai_tools::unique(&dir.join(format!("{}.mp3", name_for(began))));
     let kept = squeeze(&wav, &to);
     if kept != wav {
@@ -769,6 +781,8 @@ pub enum Ready {
     Ends(Option<String>),
 }
 
+const NEEDS_VOICE: &str = "To hear what is said in a recording, Local AI needs its voice (about 0.8 GB, all on this computer). Get it in Settings \u{203a} Voice, then press Try again.";
+
 /// Before an answer: write down any recording in the chat that isn't yet,
 /// and turn a plain "sum it up" into what the notes are written from.
 pub fn prepare(req: &Request, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> Ready {
@@ -777,17 +791,27 @@ pub fn prepare(req: &Request, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) ->
         return Ready::AsItIs;
     }
     let home = &req.home;
-    for a in &sounds {
+    let Some(last) = req.chat.msgs.iter().rposition(|m| m.user) else { return Ready::AsItIs };
+    let files = req.chat.msgs.iter().enumerate().filter(|(_, m)| m.user).flat_map(|(i, m)| m.attachments.iter().map(move |a| (i, a)));
+    for (i, a) in files.filter(|(_, a)| !a.image && is_sound(Path::new(&a.path))) {
         let p = Path::new(&a.path);
         if words_of(p).is_some() || !p.exists() {
             continue;
         }
+        // A video without sound, sent earlier: its own answer said so, and
+        // that mustn't be the answer to everything else in this chat too.
+        let earlier = i < last;
+        let tried = req.chat.msgs.get(i + 1).is_some_and(|m| !m.user && !m.error.is_empty() && m.error != NEEDS_VOICE);
+        if earlier && (tried || !voice::ready(home)) {
+            continue;
+        }
         if !voice::ready(home) {
-            return Ready::Ends(Some("To hear what is said in a recording, Local AI needs its voice (about 0.8 GB, all on this computer). Get it in Settings \u{203a} Voice, then press Try again.".into()));
+            return Ready::Ends(Some(NEEDS_VOICE.into()));
         }
         emit(Event::Status(format!("Listening to {}\u{2026}", a.name)));
         let text = match write_down(home, p, stop, &mut |n| emit(Event::Status(format!("Writing down what was said\u{2026} {n}%")))) {
             Ok(t) => t,
+            Err(_) if earlier && !stop.load(Ordering::Relaxed) => continue,
             Err(e) => return Ready::Ends(Some(e)),
         };
         if stop.load(Ordering::Relaxed) {
@@ -803,7 +827,6 @@ pub fn prepare(req: &Request, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) ->
             emit(Event::File(to.display().to_string()));
         }
     }
-    let Some(last) = req.chat.msgs.iter().rposition(|m| m.user) else { return Ready::AsItIs };
     let here: Vec<&Attachment> = req.chat.msgs[last].attachments.iter().filter(|a| is_sound(Path::new(&a.path))).collect();
     // As much as `user_text` gives the model of a file.
     let room = (localai::room_for(&req.model) * 2).clamp(2_000, 60_000);
@@ -983,13 +1006,16 @@ mod tests {
     #[test]
     fn both_sides_are_kept_in_step_and_in_one_file() {
         let d = scratch("record");
+        // One from before that couldn't be kept: a new one leaves it alone.
+        let before = localai::data_dir(&d).join("recording");
+        fs::create_dir_all(&before).unwrap();
+        fs::write(before.join("you.raw"), vec![1u8; 400_000]).unwrap();
         // The microphone talks at once; the computer is silent, then breaks off and is opened again.
         std::env::set_var("DISCOVERY_TEST_MICROPHONE_SOUND", "head -c 200000 /dev/urandom; sleep 30");
         std::env::set_var("DISCOVERY_TEST_COMPUTER_SOUND", "head -c 3201 /dev/zero");
         let r = Recorder::start(&d).unwrap();
         std::thread::sleep(Duration::from_millis(3300));
         assert!(r.heard() == (true, false) && !r.must_end() && r.secs() == 3);
-        assert!(cut_short(&d).is_none() || cut_short(&d).unwrap() <= util::now_unix());
         let a = r.finish(&d, "c1").unwrap();
         std::env::remove_var("DISCOVERY_TEST_MICROPHONE_SOUND");
         std::env::remove_var("DISCOVERY_TEST_COMPUTER_SOUND");
@@ -999,7 +1025,7 @@ mod tests {
         assert!(len(&you) >= 200_000 && len(&you) % 2 == 0 && len(&others) % 2 == 0, "{} {}", len(&you), len(&others));
         // Quiet stands in for what never came, up to about a second ago.
         assert!(len(&others) as f32 / 32000.0 > 2.0, "{}", len(&others));
-        assert!(!recording_dir(&d).exists() && cut_short(&d).is_none());
+        assert!(recording_dirs(&d) == [before.clone()] && fs::metadata(before.join("you.raw")).unwrap().len() == 400_000);
         forget(Path::new(&a.path));
         assert!(!you.exists() && !others.exists());
         let _ = fs::remove_dir_all(d);
@@ -1008,19 +1034,29 @@ mod tests {
     #[test]
     fn a_recording_that_was_cut_short_is_still_there() {
         let d = scratch("cut");
-        assert!(cut_short(&d).is_none());
-        let r = recording_dir(&d);
-        fs::create_dir_all(&r).unwrap();
-        fs::write(r.join("began"), "1766600000").unwrap();
-        fs::write(r.join("you.raw"), vec![1u8; 1000]).unwrap();
+        assert!(cut_short(&d).is_empty());
+        // The folder 5.150 used, and one of its own.
+        let left = |name: &str, began: &str, len: usize| {
+            let r = localai::data_dir(&d).join(name);
+            fs::create_dir_all(&r).unwrap();
+            fs::write(r.join("began"), began).unwrap();
+            fs::write(r.join("you.raw"), vec![1u8; len]).unwrap();
+            r
+        };
+        let r = left("recording", "1766600000", 1000);
         // A second of it isn't worth a word.
-        assert!(cut_short(&d).is_none() && !r.exists());
-        fs::create_dir_all(&r).unwrap();
-        fs::write(r.join("began"), "1766600000").unwrap();
-        fs::write(r.join("you.raw"), vec![1u8; 400_000]).unwrap();
-        assert_eq!(cut_short(&d), Some(1766600000));
-        let a = save_cut_short(&d, "c2").unwrap();
-        assert!(Path::new(&a.path).exists() && cut_short(&d).is_none());
+        assert!(cut_short(&d).is_empty() && !r.exists());
+        let r = left("recording", "1766600000", 400_000);
+        assert_eq!(cut_short(&d), [(r.clone(), 1766600000)]);
+        let two = left("recording-2", "1766700000", 400_000);
+        assert_eq!(cut_short(&d).iter().map(|x| x.1).collect::<Vec<_>>(), [1766600000, 1766700000]);
+        let a = save_cut_short(&d, &r, 1766600000, "c2").unwrap();
+        assert!(Path::new(&a.path).exists() && cut_short(&d) == [(two.clone(), 1766700000)]);
+        // No room for the copy: the recording stays, and no half a copy does.
+        fs::remove_file(two.join("you.raw")).unwrap();
+        fs::create_dir(two.join("you.raw")).unwrap();
+        assert!(save_cut_short(&d, &two, 1766700000, "c3").is_err() && two.exists());
+        assert!(!localai::attachments_dir(&d, "c3").join(".mixing.wav").exists());
         let _ = fs::remove_dir_all(d);
     }
 
@@ -1052,6 +1088,23 @@ mod tests {
         for t in ["What did Sam say about the budget?", "summarize what Sam said", "translate it"] {
             assert!(!wants_notes(t), "{t}");
         }
+    }
+
+    #[test]
+    fn a_video_without_words_does_not_end_the_whole_chat() {
+        let d = scratch("silent");
+        let f = d.join("holiday.mp4");
+        fs::write(&f, "no sound").unwrap();
+        let ask = |t: &str, with: bool| crate::localai::Msg { attachments: if with { vec![Attachment { name: "holiday.mp4".into(), path: f.display().to_string(), image: false }] } else { vec![] }, ..crate::localai::Msg::ask(t) };
+        let said = |e: &str| crate::localai::Msg { error: e.into(), ..Default::default() };
+        let mut chat = Chat::new("", "m", 1);
+        chat.msgs = vec![ask("What is this?", true), said(NO_SOUND), ask("Never mind. What is 2 + 2?", false)];
+        let ready = |chat: Chat| prepare(&Request { home: d.clone(), chat, model: Model::default(), carry_on: false }, &AtomicBool::new(false), &mut |_| {});
+        assert!(matches!(ready(chat.clone()), Ready::AsItIs));
+        // Asked about itself, it still says what is missing.
+        chat.msgs.truncate(1);
+        assert!(matches!(ready(chat), Ready::Ends(Some(e)) if e == NEEDS_VOICE));
+        let _ = fs::remove_dir_all(d);
     }
 
     #[test]

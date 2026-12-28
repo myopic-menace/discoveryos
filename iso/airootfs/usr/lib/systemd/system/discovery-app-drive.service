@@ -1,0 +1,15 @@
+[Unit]
+Description=DiscoveryOS: see whether a plugged-in drive has apps on it
+ConditionPathExists=/etc/discovery/version
+# A due backup to the same drive goes first.
+After=discovery-backup.service
+# Started by device events, which come in bursts (see discovery-backup.service).
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/discovery app-drive --plugged
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=5min
