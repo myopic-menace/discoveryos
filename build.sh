@@ -156,13 +156,14 @@ inside() {
     pacman-key --populate >/dev/null 2>&1 || true
     pacman -Sy --noconfirm --needed archlinux-keyring
     pacman -Syuu --noconfirm
-    # rsync: the tests of bringing files back run it, as the system does.
-    pacman -S --noconfirm --needed archiso rust gcc pkgconf libxkbcommon rsync
+    pacman -S --noconfirm --needed archiso rust gcc pkgconf libxkbcommon
 
     step 2 "Compiling the installer and the system tools"
     rm -rf "$work/src" "$work/profile" "$work/archiso"
     mkdir -p "$work/src" "$work/target" "$out"
     cp -a "$src/Cargo.toml" "$src/Cargo.lock" "$src/crates" "$src/vendor" "$src/data" "$src/assets" "$src/keys" "$work/src/"
+    # The checks below really copy files, as the system does, so they need rsync.
+    pacman -S --noconfirm --needed rsync
     # Each step is chained with && so a failed compile can never be hidden by
     # a later step that succeeds (set -e does not apply to the left of ||).
     (
