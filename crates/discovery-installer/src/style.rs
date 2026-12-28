@@ -108,10 +108,6 @@ pub const TEXT: Color = rgb(0xF4, 0xF6, 0xFA);
 /// Secondary text, `#AEB6CC`.
 pub const TEXT2: Color = rgb(0xAE, 0xB6, 0xCC);
 pub const MUTED: Color = rgb(0xAE, 0xB6, 0xCC);
-/// Secondary text straight on the art (`--sk-text-art`).
-pub const ON_ART: Color = rgb(0xDD, 0xE4, 0xF6);
-/// Secondary text on frosted glass and the glass side bar (`--sk-muted-frost`).
-pub const ON_FROST: Color = rgb(0xCB, 0xD3, 0xE8);
 /// The tint of frosted glass, under its sheen (see `art.rs`).
 pub const GLASS: Color = rgb(0x09, 0x0D, 0x1B);
 /// The card's sheen, from its top left to its bottom right (2.1).
@@ -119,8 +115,6 @@ pub const SHEEN: [Color; 2] = [rgb(0xD6, 0xE2, 0xFF), rgb(0xA0, 0xAA, 0xE6)];
 /// The card's solid fill where nothing can be blurred behind it (2.1's
 /// fallback): the installer's cards over Star Path.
 pub const CARD_SOLID: Color = rgb(0x0E, 0x14, 0x24);
-/// The side bar's outline, from the top left (`--sk-outline`).
-pub const OUTLINE: [Color; 3] = [Color::WHITE, rgb(0xE3, 0xEA, 0xFF), rgb(0xF3, 0xEB, 0xFF)];
 /// Glyphs on tiles.
 pub const ICE: Color = rgb(0xF4, 0xF6, 0xFA);
 /// Status: good, mint.
@@ -197,8 +191,6 @@ pub const SYMBOL: Font = Font::with_name("Inter");
 pub const SYMBOL_BOLD: Font = Font { family: Family::Name("Inter"), weight: Weight::Semibold, ..Font::DEFAULT };
 /// Kickers ("THIS COMPUTER", `sk-kicker`): 600, uppercase, tracked.
 pub const KICKER: Font = Font { family: Family::Name(TRACKED), weight: Weight::Medium, ..Font::DEFAULT };
-/// Card headings (`sk-h2`): 400, uppercase, tracked.
-pub const CARD_HEAD: Font = Font { family: Family::Name(TRACKED), weight: Weight::Medium, ..Font::DEFAULT };
 /// Button labels (`sk-btn`): 600, uppercase, tracked.
 pub const ACTION: Font = Font { family: Family::Name(TRACKED), weight: Weight::Semibold, ..Font::DEFAULT };
 /// The wordmark: "DISCOVERYOS" in tracked Jost, as the standard's example.
@@ -248,11 +240,6 @@ pub fn aurora_title<'a, M: 'a>(label: &str, size: f32) -> iced::Element<'a, M> {
 /// A raised tile with a light glyph or initials inside (`sk-tile`).
 pub fn app_tile(color: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style { background: Some(color.into()), border: border(Color::TRANSPARENT, 0.0, radius), text_color: Some(ICE), shadow: SHADOW_CONTACT, ..Default::default() }
-}
-
-/// The round badge behind a card's or row's icon (`sk-badge`): white at 10%.
-pub fn badge(_: &Theme) -> container::Style {
-    container::Style { background: Some(ice(0.10).into()), border: border(Color::TRANSPARENT, 0.0, 999.0), text_color: Some(TEXT), ..Default::default() }
 }
 
 /// Scroll bars: a slim pill on no rail, brighter while used.
@@ -309,18 +296,6 @@ pub fn on_scene() -> bool {
     ON_SCENE.load(Ordering::Relaxed)
 }
 
-/// The side bar's Outline Glass (`--sk-frost-nav`): a wash of the three
-/// accents over `GLASS`, nearly solid as iced cannot blur what passes behind.
-/// Put it in `art::outlined` for its outline.
-pub fn nav_glass(_: &Theme) -> container::Style {
-    let wash = |c: Color, k: f32| alpha(mix(GLASS, c, k), 0.95);
-    let fill = gradient::Linear::new(Radians(std::f32::consts::PI))
-        .add_stop(0.0, wash(rgb(0x8F, 0xE0, 0xDE), 0.16))
-        .add_stop(0.5, wash(rgb(0x93, 0xA0, 0xF2), 0.13))
-        .add_stop(1.0, wash(rgb(0xCB, 0xA2, 0xEA), 0.16));
-    container::Style { background: Some(Background::Gradient(Gradient::Linear(fill))), border: border(Color::TRANSPARENT, 0.0, R_S), text_color: Some(TEXT), ..Default::default() }
-}
-
 /// The sheet surface (`--sk-glass-sheet`): nearly opaque, for menus, pop-ups
 /// and dialogs, which sit over other content.
 pub fn frost() -> Background {
@@ -336,11 +311,6 @@ pub fn aurora_fill() -> Background {
 /// The accent gradient (edges, bars, markers).
 pub fn aurora_plain() -> Background {
     Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, a1()).add_stop(0.55, a2()).add_stop(1.0, a3())))
-}
-
-/// The same from top to bottom, for the side bar's marker.
-pub fn aurora_down() -> Background {
-    Background::Gradient(Gradient::Linear(gradient::Linear::new(Radians(std::f32::consts::PI)).add_stop(0.0, a1()).add_stop(0.55, a2()).add_stop(1.0, a3())))
 }
 
 /// The accent gradient on a slant (135 degrees, `--sk-aurora-diag`), for
@@ -380,11 +350,6 @@ pub fn clear(_: &Theme) -> container::Style {
 /// Wrap it in `fx::lined` for the sheen, light and edges.
 pub fn card(_: &Theme) -> container::Style {
     container::Style { border: border(Color::TRANSPARENT, 0.0, R_S), ..Default::default() }
-}
-
-/// The hero card that sums up a screen (`sk-hero`): the same surface.
-pub fn hero_card(t: &Theme) -> container::Style {
-    card(t)
 }
 
 /// A well inside a card (a log, a code): the raised surface's solid fallback.
@@ -563,23 +528,6 @@ pub fn switch(_: &Theme, s: toggler::Status) -> toggler::Style {
         foreground: Color::WHITE,
         foreground_border_width: 0.0,
         foreground_border_color: Color::TRANSPARENT,
-    }
-}
-
-/// A switch that may be waiting (while a password command runs): iced's
-/// "disabled" state does not say whether the switch is on, so it was drawn
-/// as off. This keeps the on colour, dimmed, until it can be used again.
-pub fn switch_showing(on: bool) -> impl Fn(&Theme, toggler::Status) -> toggler::Style {
-    move |t, s| match s {
-        toggler::Status::Disabled if on => toggler::Style {
-            background: alpha(mix(a2(), a3(), 0.5), 0.45),
-            background_border_width: 1.0,
-            background_border_color: alpha(mix(a2(), a3(), 0.5), 0.45),
-            foreground: alpha(Color::WHITE, 0.7),
-            foreground_border_width: 0.0,
-            foreground_border_color: Color::TRANSPARENT,
-        },
-        _ => switch(t, s),
     }
 }
 

@@ -2,7 +2,7 @@
 Type=Application
 Name=Undo Last Package Change
 Comment=Return to how the system was before the last pacman install or removal
-Exec=discovery-installer --welcome --page tools
+Exec=ground-control --page tools
 Icon=org.discoveryos.Undo
 Terminal=false
 # Kept out of the app drawer: Ground Control's Tools card opens these.

@@ -3613,7 +3613,7 @@ fn notify(l: &Layout) -> Result<u8> {
         );
         // Open Ground Control once for it, so the next step is right there.
         if !marker_exists(&format!("rollback-open-{}", r.failed)) {
-            let opened = std::process::Command::new("discovery-installer").arg("--welcome").spawn().is_ok();
+            let opened = std::process::Command::new("ground-control").spawn().is_ok();
             if opened {
                 set_marker(&format!("rollback-open-{}", r.failed));
             }
@@ -6749,7 +6749,7 @@ fn launcher_ask() -> Result<u8> {
             send(json!("Finished"));
         } else if let Some(id) = req.get("Activate").and_then(|i| i.as_u64()) {
             if !claude::available(&home) {
-                let _ = std::process::Command::new("discovery-installer").args(["--welcome", "--page", "ai"]).spawn();
+                let _ = std::process::Command::new("ground-control").args(["--page", "ai"]).spawn();
                 send(json!("Close"));
                 continue;
             }
@@ -6781,7 +6781,7 @@ fn launcher_ask() -> Result<u8> {
                     answered = (!failed).then(|| (typed.clone(), lines, cmds));
                 }
                 1 => {
-                    let _ = std::process::Command::new("discovery-installer").args(["--welcome", "--page", "ai"]).spawn();
+                    let _ = std::process::Command::new("ground-control").args(["--page", "ai"]).spawn();
                     send(json!("Close"));
                 }
                 n if n >= 10 => {

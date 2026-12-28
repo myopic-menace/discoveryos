@@ -1,0 +1,23 @@
+[package]
+name = "ground-control"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+discovery-core = { path = "../discovery-core" }
+serde_json.workspace = true
+# COSMIC's own toolkit, so the window looks and behaves like the desktop's
+# other apps. No `rev` here: libcosmic's own crates ask for each other at this
+# address, and a `rev` would build a second copy of them. Cargo.lock pins the
+# commit (every build uses --locked).
+libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = false, features = [
+    "a11y",
+    "dbus-config",
+    "multi-window",
+    "tokio",
+    "wayland",
+    "wgpu",
+    "winit",
+    "xdg-portal",
+] }

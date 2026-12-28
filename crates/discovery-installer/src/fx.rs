@@ -1,7 +1,7 @@
 //! Duskfall motion and the things iced has no widget for (5.120): the dusk
 //! fade behind every window, the raised surface's light and shading
-//! (`lined`), Glide (new content rising in, the side bar's marker travelling,
-//! a pressed control swelling slightly) and the main button's soft glow.
+//! (`lined`), Glide (new content rising in, a
+//! pressed control swelling slightly) and the main button's soft glow.
 //!
 //! Duskfall's background is quiet: no stars, moving glows or anything that
 //! keeps moving, so a window with nothing changing on it is not redrawn at
@@ -19,16 +19,11 @@ use iced::advanced::{mouse, overlay, renderer, Clipboard, Shell, Widget};
 use iced::event::{self, Event};
 use iced::widget::canvas::{self, Frame};
 use iced::{gradient::Linear, window, Border, Color, Element, Length, Rectangle, Shadow, Size, Vector};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-// ---------------------------------------------------------------- clock and settings
-
-fn epoch() -> Instant {
-    static E: OnceLock<Instant> = OnceLock::new();
-    *E.get_or_init(Instant::now)
-}
+// ---------------------------------------------------------------- settings
 
 /// True when the computer asks for less motion: everything appears in place.
 pub fn still() -> bool {
@@ -56,51 +51,6 @@ pub fn still() -> bool {
 pub fn calm() -> bool {
     static C: OnceLock<bool> = OnceLock::new();
     still() || *C.get_or_init(|| std::thread::available_parallelism().map(|n| n.get() <= 2).unwrap_or(false))
-}
-
-static FOCUSED: AtomicBool = AtomicBool::new(true);
-
-/// Whether the window has the focus.
-pub fn focused() -> bool {
-    FOCUSED.load(Ordering::Relaxed)
-}
-
-fn ms() -> u64 {
-    epoch().elapsed().as_millis() as u64
-}
-
-/// The one continuous motion Ev kept (5.120): the moon on Home's ring. It
-/// runs only while the window has the focus, and never with reduced motion.
-pub fn moving() -> bool {
-    !calm() && focused()
-}
-
-/// Seconds of motion: the clock with the time spent in the background left
-/// out, so the moon carries on from where it stopped instead of jumping.
-pub fn motion_clock() -> f32 {
-    let now = match AWAY_SINCE.load(Ordering::Relaxed) {
-        u64::MAX => ms(),
-        since => since,
-    };
-    now.saturating_sub(AWAY_MS.load(Ordering::Relaxed)) as f32 / 1000.0
-}
-
-/// Milliseconds spent without the focus, and when the current spell began.
-static AWAY_MS: AtomicU64 = AtomicU64::new(0);
-static AWAY_SINCE: AtomicU64 = AtomicU64::new(u64::MAX);
-
-fn set_focused(on: bool) {
-    if FOCUSED.swap(on, Ordering::Relaxed) == on {
-        return;
-    }
-    if on {
-        let since = AWAY_SINCE.swap(u64::MAX, Ordering::Relaxed);
-        if since != u64::MAX {
-            AWAY_MS.fetch_add(ms().saturating_sub(since), Ordering::Relaxed);
-        }
-    } else {
-        AWAY_SINCE.store(ms(), Ordering::Relaxed);
-    }
 }
 
 /// The shortest wait until the next frame that something drawn last time
@@ -293,11 +243,9 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Backdrop {
     fn on_event(&mut self, _: &mut Tree, event: Event, layout: Layout<'_>, _: mouse::Cursor, _: &iced::Renderer, _: &mut dyn Clipboard, shell: &mut Shell<'_, M>, _: &Rectangle) -> event::Status {
         match event {
             Event::Window(window::Event::Focused) => {
-                set_focused(true);
                 shell.request_redraw(window::RedrawRequest::NextFrame);
             }
             Event::Window(window::Event::Unfocused) => {
-                set_focused(false);
                 // One more frame, so nothing is left half way across.
                 shell.request_redraw(window::RedrawRequest::NextFrame);
             }
@@ -396,11 +344,6 @@ pub fn card_shadows(r: &mut iced::Renderer, b: Rectangle, radius: f32) {
         shadow_only(r, b, radius, style::SHADOW_CARD);
         shadow_only(r, b, radius, Shadow { color: style::shade(0.38), offset: Vector::new(2.0, 4.0), blur_radius: 6.0 });
     }
-}
-
-/// The faint outline alone, over a surface drawn some other way.
-pub fn card_outline(r: &mut iced::Renderer, b: Rectangle, radius: f32) {
-    r.fill_quad(renderer::Quad { bounds: b, border: Border { color: style::OUTLINE_FAINT, width: 1.0, radius: radius.into() }, shadow: Shadow::default() }, Color::TRANSPARENT);
 }
 
 /// The whole card under content that has no fill of its own.
@@ -603,125 +546,6 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Pop<'_, M> {
 
 // ---------------------------------------------------------------- the sliding highlight
 
-/// A list (a column, or a row with `across`) whose current item is marked by
-/// a short bar in the accent gradient, 3 by 20, at its left (under it in a
-/// row). The bar keeps its one length and slides to a new choice in 320 ms
-/// instead of jumping. `current` is the index of the current item among the
-/// list's children.
-pub struct Slider<'a, M> {
-    content: Element<'a, M>,
-    current: Option<usize>,
-    across: bool,
-}
-
-pub fn slider<'a, M: 'a>(content: impl Into<Element<'a, M>>, current: Option<usize>, across: bool) -> Element<'a, M> {
-    Element::new(Slider { content: content.into(), current, across })
-}
-
-/// Where the bar sits for an item at `b`.
-fn marker(b: Rectangle, across: bool) -> Rectangle {
-    if across {
-        Rectangle { x: b.center_x() - 10.0, y: b.y + b.height - 3.0, width: 20.0, height: 3.0 }
-    } else {
-        Rectangle { x: b.x + 4.0, y: b.center_y() - 10.0, width: 3.0, height: 20.0 }
-    }
-}
-
-#[derive(Default)]
-struct SlideState {
-    to: Option<Rectangle>,
-    from: Option<Rectangle>,
-    start: Option<Instant>,
-}
-
-const SLIDE: f32 = 0.32;
-
-/// The marker's own curve, `cubic-bezier(.3,.7,.2,1)`.
-fn slide_ease(x: f32) -> f32 {
-    bezier(0.3, 0.7, 0.2, 1.0, x)
-}
-
-fn lerp_rect(a: Rectangle, b: Rectangle, k: f32) -> Rectangle {
-    Rectangle { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, width: a.width + (b.width - a.width) * k, height: a.height + (b.height - a.height) * k }
-}
-
-impl SlideState {
-    fn at(&self, now: Instant) -> Option<Rectangle> {
-        let to = self.to?;
-        match (self.from, self.start) {
-            (Some(from), Some(s)) => Some(lerp_rect(from, to, slide_ease(now.saturating_duration_since(s).as_secs_f32() / SLIDE))),
-            _ => Some(to),
-        }
-    }
-}
-
-impl<M> Widget<M, iced::Theme, iced::Renderer> for Slider<'_, M> {
-    fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<SlideState>()
-    }
-    fn state(&self) -> tree::State {
-        tree::State::new(SlideState::default())
-    }
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.content)]
-    }
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
-    }
-    fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
-    }
-    fn layout(&self, tree: &mut Tree, r: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
-        let node = self.content.as_widget().layout(&mut tree.children[0], r, limits);
-        let size = node.size();
-        layout::Node::with_children(size, vec![node])
-    }
-    fn operate(&self, tree: &mut Tree, layout: Layout<'_>, r: &iced::Renderer, op: &mut dyn Operation) {
-        self.content.as_widget().operate(&mut tree.children[0], layout.children().next().unwrap(), r, op);
-    }
-    fn on_event(&mut self, tree: &mut Tree, event: Event, layout: Layout<'_>, cursor: mouse::Cursor, r: &iced::Renderer, cb: &mut dyn Clipboard, shell: &mut Shell<'_, M>, vp: &Rectangle) -> event::Status {
-        if let Event::Window(window::Event::RedrawRequested(now)) = event {
-            let inner = layout.children().next().unwrap();
-            let target = self.current.and_then(|i| inner.children().nth(i)).map(|l| marker(l.bounds(), self.across));
-            let st = tree.state.downcast_mut::<SlideState>();
-            if target != st.to {
-                let was = st.at(now);
-                // A new place (not the window resizing, which moves both).
-                let moved = matches!((was, target), (Some(a), Some(b)) if if self.across { (a.y - b.y).abs() < 1.0 } else { (a.x - b.x).abs() < 1.0 });
-                st.from = if moved && !still() { was } else { None };
-                st.start = st.from.map(|_| now);
-                st.to = target;
-            }
-            if let Some(s) = st.start {
-                if now.saturating_duration_since(s).as_secs_f32() < SLIDE {
-                    shell.request_redraw(window::RedrawRequest::NextFrame);
-                } else {
-                    st.start = None;
-                    st.from = None;
-                }
-            }
-        }
-        self.content.as_widget_mut().on_event(&mut tree.children[0], event, layout.children().next().unwrap(), cursor, r, cb, shell, vp)
-    }
-    fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle, r: &iced::Renderer) -> mouse::Interaction {
-        self.content.as_widget().mouse_interaction(&tree.children[0], layout.children().next().unwrap(), cursor, vp, r)
-    }
-    fn draw(&self, tree: &Tree, r: &mut iced::Renderer, theme: &iced::Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, vp: &Rectangle) {
-        let inner = layout.children().next().unwrap();
-        let st = tree.state.downcast_ref::<SlideState>();
-        self.content.as_widget().draw(&tree.children[0], r, theme, style, inner, cursor, vp);
-        // Before the first frame has placed it, the bar is by the current item.
-        let at = st.at(Instant::now()).or_else(|| self.current.and_then(|i| inner.children().nth(i)).map(|l| marker(l.bounds(), self.across)));
-        if let Some(b) = at {
-            let fill = if self.across { style::aurora_plain() } else { style::aurora_down() };
-            r.fill_quad(renderer::Quad { bounds: b, border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 3.0.into() }, shadow: Shadow::default() }, fill);
-        }
-    }
-    fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'_>, r: &iced::Renderer, t: Vector) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
-        self.content.as_widget_mut().overlay(&mut tree.children[0], layout.children().next().unwrap(), r, t)
-    }
-}
-
 // ---------------------------------------------------------------- rising in
 
 /// A column whose blocks rise in when it first shows (`sk-rise`): each comes
@@ -920,19 +744,6 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(5), "the new backdrop never came");
             std::thread::sleep(Duration::from_millis(10));
         }
-    }
-
-    #[test]
-    fn the_marker_keeps_one_length() {
-        let item = |y: f32, w: f32| Rectangle { x: 8.0, y, width: w, height: 42.0 };
-        let (a, b) = (marker(item(0.0, 200.0), false), marker(item(80.0, 200.0), false));
-        for k in [0.0, 0.3, 1.0] {
-            let m = lerp_rect(a, b, slide_ease(k));
-            assert_eq!((m.width, m.height), (3.0, 20.0));
-        }
-        let (a, b) = (marker(item(0.0, 90.0), true), marker(item(0.0, 160.0), true));
-        assert_eq!((a.width, b.width), (20.0, 20.0), "whatever the item's width");
-        assert!(slide_ease(0.5) > 0.5 && (slide_ease(1.0) - 1.0).abs() < 1e-3);
     }
 
     #[test]

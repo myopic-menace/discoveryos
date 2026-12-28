@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Makes Sunrise, the art behind Ground Control's Home, from
-tools/art/sunrise.html: assets/space/sunrise.png and the small blurred copy
+tools/art/sunrise.html: assets/space/sunrise.png
 the frosted glass over it is worked out from (art.rs). Also the installer's
 two: the same view at night (night.png) and with the edge lit (path.png).
 
@@ -15,7 +15,7 @@ import re
 import subprocess
 import sys
 
-from PIL import Image, ImageFilter
+from PIL import Image
 
 root = pathlib.Path(__file__).resolve().parent.parent
 out = root / "assets/space"
@@ -43,11 +43,7 @@ def draw(scene, size):
 
 
 out.mkdir(exist_ok=True)
-art = draw("sunrise", (2048, 1706))
-# Blurred by 20 of the art's own units (it is 1440 of them wide), one point
-# for each 8 by 8.
-small = art.resize((180, 150), Image.BOX).filter(ImageFilter.GaussianBlur(20 / 8))
-small.save(out / "sunrise-blur.png", optimize=True)
+draw("sunrise", (2048, 1706))
 draw("night", (1440, 1200))
 draw("path", (1440, 1200))
 tmp.unlink()
