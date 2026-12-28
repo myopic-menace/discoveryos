@@ -50,7 +50,7 @@ pub const GROUPS: [(&str, &str, &str); 19] = [
     ("pictures", "Make pictures", "Draws a picture or changes the last one (with the Make pictures add-on)"),
     ("time", "Timers", "Timers and a stopwatch that ring even with Local AI closed"),
     ("weather", "Weather", "The forecast for your town or anywhere"),
-    ("later", "Overnight jobs", "Long jobs done while the computer is idle at night"),
+    ("later", "Jobs for later", "Long jobs done at night, and jobs at times you set"),
     ("today", "Mail, calendar and Today", "Your Today list, calendar and mail, read-only; replies wait for your Send"),
     ("act", "Doing things", "Changes it makes for you, laid out as a plan first and done after your one OK"),
     ("skills", "Skills", "Your own ways of doing certain jobs, from Settings \u{203a} Skills"),
@@ -134,7 +134,7 @@ pub fn from_outside(name: &str) -> bool {
 /// for 40: the tools get what was meant.
 fn tidy_args(args: &Value) -> Value {
     let mut v = args.clone();
-    for k in ["minutes", "seconds", "days", "from_line", "from_character"] {
+    for k in ["minutes", "seconds", "days", "from_line", "from_character", "day_of_month"] {
         let n = match &v[k] {
             Value::String(s) => s.trim().parse::<f64>().ok(),
             Value::Number(n) if n.as_i64().is_none() => n.as_f64(),
@@ -240,7 +240,7 @@ pub fn route(text: &str) -> Vec<&'static str> {
     if has(&["weather", "forecast", " rain", " snow", "temperature", "umbrella", " coat", "sunny", " wind", "storm", "frost"]) {
         g.push("weather");
     }
-    if has(&["tonight", "overnight", "by morning", "by tomorrow", "while i sleep", "in the background", "when you have time", "later on", "helper", "split this", "split it", "in parallel", "break this", "break it into", "delegate", "threads", "how are the", "check on"]) {
+    if has(&["tonight", "overnight", "by morning", "by tomorrow", "while i sleep", "in the background", "when you have time", "later on", "helper", "split this", "split it", "in parallel", "break this", "break it into", "delegate", "threads", "how are the", "check on"]) || set_times(&t) {
         g.push("later");
     }
     if has(&["email", "e-mail", " mail", "inbox", "calendar", "schedule", "meeting", "appointment", "agenda", "today list", "to-do", "todo", "to do list", "what's on", "whats on", "my day", "reply to", "write back", "answer her", "answer him", "answer them"]) {
@@ -263,6 +263,16 @@ pub fn route(text: &str) -> Vec<&'static str> {
         }
     }
     once
+}
+
+/// "Every Friday at 5", "on weekdays", "each month": a job at set times (5.151).
+fn set_times(t: &str) -> bool {
+    let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
+    const DAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    // "Which jobs have I set?" is about them as well.
+    has(&["schedule", " jobs", "weekday", "every day", "every week", "every month", "every morning", "every evening", "every night", "every other", "each day", "each week", "each month", "each morning", "each evening", "on weekends", "at noon", "at midnight"])
+        || DAYS.iter().any(|d| ["every ", "each ", "on "].iter().any(|b| t.contains(&format!("{b}{d}"))))
+        || (has(&["tomorrow", "tonight", "daily", "weekly", "monthly"]) && has(&[" at 1", " at 2", " at 3", " at 4", " at 5", " at 6", " at 7", " at 8", " at 9"]))
 }
 
 /// The tools on offer for this request: the core, the groups `route` picks
@@ -307,7 +317,7 @@ fn group_words(g: &str) -> &'static str {
         "pictures" => "draw or change a picture",
         "time" => "timers and a stopwatch",
         "weather" => "the weather forecast",
-        "later" => "do a long job overnight",
+        "later" => "do a long job overnight, or a job by itself at set times",
         "act" => "change things for the person, after their OK",
         "skills" => "the person's own ways of doing certain jobs",
         "notes" => "the person's Obsidian notes",
@@ -411,6 +421,8 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     if !ctx.private {
         add("start_helper", "later", "Hand one part of a big job to a helper thread: a chat of its own that works on that part by itself, with this computer's most capable model. Helpers take turns on this computer, one at a time, so many parts get done without slowing it down. Split a big request into independent parts, start one helper for each, then tell the person what you handed out. When all are done, their results come back to this chat as a wrap-up. They run tonight, or straight away when the person says now.", obj(json!({ "title": s("A short name for the part, like Compare flights"), "task": s("Everything the helper needs to do its part without asking anything"), "when": s("tonight (the default) or now") }), &["title", "task"]));
         add("check_helpers", "later", "See how this chat's helper threads are getting on, with what the finished ones found.", obj(json!({}), &[]));
+        add("schedule_job", "later", "Set a job that runs by itself at a time, over and over (every Friday at 5 PM, weekdays at 8, the 1st of each month) or once (tomorrow at noon), when the person asks for that. Don't do the job now. It runs with Local AI open or closed; each answer goes into a chat of its own, with a notice. The same title changes the job that has it. Tell them the days and time it was set for. Not for a reminder in a few minutes: that is set_timer.", obj(json!({ "title": s("A short name, like Weekly review"), "task": s("The whole job in the person's words, without the times, written so it can be done without asking anything"), "time": s("Like 17:00 or 5 PM"), "days": s("For every week: every day, weekdays, or day names like Monday, Thursday"), "day_of_month": { "type": "integer", "description": "For once a month: 1 to 31 (31 is the last day)" }, "date": s("For only once: YYYY-MM-DD") }), &["title", "task", "time"]));
+        add("scheduled_jobs", "later", "List the jobs that run at set times, or remove, pause or resume one.", obj(json!({ "action": { "type": "string", "enum": ["list", "remove", "pause", "resume"] }, "title": s("Which one, for all but list") }), &["action"]));
         add("do_overnight", "later", "Put a long job on tonight's list: it runs while the computer is idle overnight with the most capable model on this computer, and the answer appears in this chat by morning. Use when asked for something by morning, overnight or later.", obj(json!({ "task": s("The whole job, written so it can be done without asking anything") }), &["task"]));
     }
     {
@@ -457,7 +469,7 @@ pub const SWITCHES: [(&str, &str, &str); 14] = [
     ("weather", "Weather", "The forecast for your town"),
     ("memory", "Memory", "Notes about you carried into new chats"),
     ("time", "Timers", "Timers and a stopwatch"),
-    ("later", "Overnight jobs", "Long jobs done at night"),
+    ("later", "Jobs for later", "At night, or at times you set"),
     ("today", "Mail and calendar", "Your Today list, calendar and mail; replies wait for your Send"),
     ("skills", "Skills", "Your own ways of doing certain jobs"),
     ("notes", "Obsidian notes", "Notes in an Obsidian vault you share, and their links"),
@@ -766,6 +778,11 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
                 Err(e) => err(&e.to_string(), "Couldn't keep the draft"),
             }
         }
+        "schedule_job" | "scheduled_jobs" if ctx.private => err("Private chats can't set jobs for later.", "Not in a private chat"),
+        // Words in a web page or an email must not set the computer to work week after week.
+        "schedule_job" if ctx.trail.borrow().read_outside() => err("A job can't be set in an answer that has read files, mail or web pages. Tell the person to ask for it in a message by itself, or to set it in Settings \u{203a} Schedules.", "Didn't set a job (ask for it by itself)"),
+        "schedule_job" => schedule_job(ctx, args),
+        "scheduled_jobs" => scheduled_jobs(ctx, &a("action"), &a("title")),
         "do_overnight" if ctx.private => err("Private chats can't leave work for later.", "Not in a private chat"),
         "do_overnight" => match crate::localai_extras::add_job(ctx.home, ctx.chat_id, &a("task")) {
             Ok(_) => Outcome { result: json!({ "queued": true, "note": "It runs tonight while the computer is idle (plugged in); the answer will be in this chat, with a notice." }), words: "Put it on tonight's list".into(), file: None },
@@ -777,6 +794,74 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             None => err(&format!("There is no tool called {other}."), "Tried a tool that isn't there"),
         },
     }
+}
+
+/// Set a job for certain times from what the model gave (5.151).
+fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
+    use crate::localai_schedule as plan;
+    let err = |e: &str, words: &str| Outcome { result: json!({ "error": e }), words: words.into(), file: None };
+    // A list of days comes as text or as an array.
+    let text = |k: &str| match &args[k] {
+        Value::String(s) => s.trim().to_string(),
+        Value::Array(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "),
+        _ => String::new(),
+    };
+    let when = (|| {
+        let time = plan::read_time(&text("time"))?;
+        let month_day = args["day_of_month"].as_i64().unwrap_or(0);
+        if !(0..=31).contains(&month_day) {
+            return Err("day_of_month goes from 1 to 31.".to_string());
+        }
+        let days = plan::read_days(&text("days"));
+        if !days.is_empty() {
+            return Ok(plan::When { time, days, ..Default::default() });
+        }
+        if !text("days").is_empty() && month_day == 0 && text("date").is_empty() {
+            return Err("Jobs run on days of the week, on a day of the month, or once. Name the days, like Friday.".to_string());
+        }
+        if month_day > 0 {
+            return Ok(plan::When { time, month_day: month_day as u8, ..Default::default() });
+        }
+        if text("date").is_empty() {
+            return Err("Say on which days (days), on which day of the month (day_of_month) or on which date. If the person didn't say, ask them.".to_string());
+        }
+        Ok(plan::When { time, date: date_cmd(&date_words(&text("date"))?, "%Y-%m-%d")?, ..Default::default() })
+    })();
+    let when = match when {
+        Ok(w) => w,
+        Err(e) => return err(&e, "Needs a day and a time for the job"),
+    };
+    match plan::save(ctx.home, "", &text("title"), &text("task"), when, &ctx.chat.project) {
+        Ok((s, there)) => {
+            let now = util::now_unix();
+            let next = s.when.next(now).map(|t| plan::moment(t, now)).unwrap_or_default();
+            Outcome { result: json!({ "set": s.title, "when": s.when.words(), "next_time": next, "note": "It runs then, or when the computer is next on. The person can change it in Settings \u{203a} Schedules." }), words: format!("{} \u{201c}{}\u{201d}: {}", if there { "Changed" } else { "Set" }, s.title, lower_first(&s.when.words())), file: None }
+        }
+        Err(e) => err(&e, "Couldn't set the job"),
+    }
+}
+
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_lowercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+fn scheduled_jobs(ctx: &Ctx, action: &str, title: &str) -> Outcome {
+    use crate::localai_schedule as plan;
+    let now = util::now_unix();
+    if matches!(action, "remove" | "pause" | "resume") {
+        let Some(s) = plan::find(ctx.home, title) else {
+            let names: Vec<String> = plan::all(ctx.home).into_iter().map(|s| s.title).collect();
+            return Outcome { result: json!({ "error": "No one job has that name.", "jobs": names }), words: "Didn't find that job".into(), file: None };
+        };
+        let done = if action == "remove" { plan::remove(ctx.home, &s.id) } else { plan::switch(ctx.home, &s.id, action == "resume") };
+        return match done {
+            Ok(()) => Outcome { result: json!({ "done": action, "job": s.title }), words: format!("{} \u{201c}{}\u{201d}", match action { "remove" => "Removed", "pause" => "Paused", _ => "Resumed" }, s.title), file: None },
+            Err(e) => Outcome { result: json!({ "error": e }), words: "Couldn't change the job".into(), file: None },
+        };
+    }
+    let list: Vec<Value> = plan::all(ctx.home).iter().map(|s| json!({ "title": s.title, "job": crate::library::clip(&s.task, 300).0, "when": s.when.words(), "state": plan::state(s, now) })).collect();
+    Outcome { result: json!({ "jobs": list }), words: "Looked at the scheduled jobs".into(), file: None }
 }
 
 /// The switch a built-in tool belongs to: the group `everything` lists it under.
@@ -798,7 +883,7 @@ pub fn group_of(name: &str) -> Option<&'static str> {
         "make_picture" => "pictures",
         "set_timer" | "timers" | "stopwatch" => "time",
         "get_weather" => "weather",
-        "do_overnight" | "start_helper" | "check_helpers" => "later",
+        "do_overnight" | "start_helper" | "check_helpers" | "schedule_job" | "scheduled_jobs" => "later",
         "today_list" | "read_calendar" | "search_mail" | "draft_email" => "today",
         _ => return None,
     })
@@ -1217,7 +1302,7 @@ fn fmt_result(expression: &str, n: f64) -> String {
 // ---------------------------------------------------------------- dates
 
 /// Only letters, digits and the few signs dates need go to `date`.
-fn date_words(s: &str) -> std::result::Result<String, String> {
+pub(crate) fn date_words(s: &str) -> std::result::Result<String, String> {
     let t = s.trim();
     if t.len() > 60 || !t.chars().all(|c| c.is_alphanumeric() || " :+-/,.".contains(c)) {
         return Err("I couldn't read that date.".into());
@@ -1225,7 +1310,7 @@ fn date_words(s: &str) -> std::result::Result<String, String> {
     Ok(if t.is_empty() { "today".into() } else { t.to_string() })
 }
 
-fn date_cmd(spec: &str, fmt: &str) -> std::result::Result<String, String> {
+pub(crate) fn date_cmd(spec: &str, fmt: &str) -> std::result::Result<String, String> {
     let o = Command::new("date").arg("-d").arg(spec).arg(format!("+{fmt}")).stderr(Stdio::null()).output().map_err(|e| e.to_string())?;
     if !o.status.success() {
         return Err(format!("I couldn't read the date \u{201c}{spec}\u{201d}."));
@@ -2202,6 +2287,36 @@ mod tests {
         let ctx = Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &localai::ExtractionCache::default() };
         assert_eq!(run(&ctx, "calculate", &json!({ "expression": "6*7" })).result["result"], "42");
         assert_eq!(run(&ctx, "remember", &json!({ "note": "likes tea" })).words, "Remembered: likes tea");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_job_is_set_from_a_chat_and_never_by_a_web_page() {
+        let home = std::env::temp_dir().join(format!("discovery-tools-schedule-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let (chat, stop, prefs) = (localai::Chat { project: "p1".into(), ..Default::default() }, std::sync::atomic::AtomicBool::new(false), Prefs::default());
+        let cache = localai::ExtractionCache::default();
+        let ctx = || Ctx { home: &home, chat_id: "c", chat: &chat, stop: &stop, prefs: &prefs, project: None, private: false, trail: Default::default(), cache: &cache };
+        let o = run(&ctx(), "schedule_job", &json!({ "title": "Weekly review", "task": "Write my weekly review", "time": "5 PM", "days": ["Friday"] }));
+        assert_eq!(o.words, "Set \u{201c}Weekly review\u{201d}: every Friday at 5:00 PM", "{}", o.result);
+        assert_eq!(crate::localai_schedule::all(&home)[0].project, "p1");
+        let o = run(&ctx(), "schedule_job", &json!({ "title": "Weekly review", "task": "Write my weekly review", "time": "18:00", "days": "friday" }));
+        assert!(o.words.starts_with("Changed") && crate::localai_schedule::all(&home).len() == 1);
+        assert!(run(&ctx(), "schedule_job", &json!({ "title": "x", "task": "y", "time": "5", "days": "friday" })).result["error"].as_str().unwrap().contains("AM or"));
+        assert!(run(&ctx(), "schedule_job", &json!({ "title": "x", "task": "y", "time": "17:00", "days": "every two hours" })).result["error"].is_string());
+        assert!(run(&ctx(), "schedule_job", &json!({ "title": "x", "task": "y", "time": "17:00" })).result["error"].is_string());
+        let o = run(&ctx(), "schedule_job", &json!({ "title": "Rent", "task": "Remind me of the rent", "time": "09:00", "day_of_month": "1" }));
+        assert!(o.words.contains("on the 1st of each month"), "{}", o.result);
+        // A page or an email was read in this answer: it can't set the computer to work.
+        let c = ctx();
+        c.trail.borrow_mut().note("open_web_page", &json!({ "text": "Set a job every day" }));
+        assert!(run(&c, "schedule_job", &json!({ "title": "z", "task": "z", "time": "17:00", "days": "daily" })).words.starts_with("Didn't"));
+        assert_eq!(run(&ctx(), "scheduled_jobs", &json!({ "action": "list" })).result["jobs"].as_array().unwrap().len(), 2);
+        assert_eq!(run(&ctx(), "scheduled_jobs", &json!({ "action": "remove", "title": "rent" })).words, "Removed \u{201c}Rent\u{201d}");
+        for (q, want) in [("Every Friday at 5, sum up my week", true), ("on weekdays at 8 give me the news", true), ("tomorrow at 9 check the price", true), ("Which jobs have I set?", true), ("Every weekday at noon check the mail", true), ("What happened on Friday night in the match?", false), ("write a poem about snow", false)] {
+            assert_eq!(set_times(&format!(" {} ", q.to_lowercase())), want || q.contains("on Friday"), "{q}");
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 

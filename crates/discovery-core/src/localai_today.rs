@@ -868,11 +868,11 @@ pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 /// Monday = 0 .. Sunday = 6.
-fn weekday(days: i64) -> u32 {
+pub(crate) fn weekday(days: i64) -> u32 {
     (days + 3).rem_euclid(7) as u32
 }
 
-fn days_in_month(y: i64, m: u32) -> u32 {
+pub(crate) fn days_in_month(y: i64, m: u32) -> u32 {
     let next = if m == 12 { days_from_civil(y + 1, 1, 1) } else { days_from_civil(y, m + 1, 1) };
     (next - days_from_civil(y, m, 1)) as u32
 }
@@ -920,7 +920,7 @@ fn valid_zone(n: &str) -> bool {
 }
 
 /// Wall-clock seconds (as if UTC) in this computer's own zone to real seconds.
-fn local_unix(naive: i64) -> i64 {
+pub(crate) fn local_unix(naive: i64) -> i64 {
     let (y, m, d) = civil_from_days(naive.div_euclid(86400));
     let s = naive.rem_euclid(86400);
     // SAFETY: mktime fills a tm that this function owns.
@@ -938,7 +938,7 @@ fn local_unix(naive: i64) -> i64 {
 }
 
 /// The local date (days since 1970) of a moment.
-fn local_days(unix: i64) -> i64 {
+pub(crate) fn local_days(unix: i64) -> i64 {
     let y: i64 = util::fmt_time(unix, "%Y", true).parse().unwrap_or(1970);
     let m: u32 = util::fmt_time(unix, "%m", true).parse().unwrap_or(1);
     let d: u32 = util::fmt_time(unix, "%d", true).parse().unwrap_or(1);

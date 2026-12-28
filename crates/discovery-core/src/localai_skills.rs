@@ -319,6 +319,143 @@ pub fn has_original(name: &str) -> bool {
     builtin_dir().join(tidy_name(name)).join("SKILL.md").is_file()
 }
 
+// ---------------------------------------------------------------- from a hard job (5.151)
+
+/// Tools that say nothing about how a job was done.
+const SMALL_STEPS: [&str; 8] = ["more_tools", "remember", "set_timer", "timers", "stopwatch", "dates", "schedule_job", "scheduled_jobs"];
+
+/// The messages the offer is about: what was asked and done since the last
+/// time the person answered it.
+fn job_of(chat: &localai::Chat) -> &[localai::Msg] {
+    &chat.msgs[chat.skill_seen.min(chat.msgs.len())..]
+}
+
+/// Was what just got done hard enough to be worth writing down? It took many
+/// steps with more than one tool, or the person had to put it right a few
+/// times. Counted from what happened: no model is asked, so it costs nothing.
+pub fn worth_saving(chat: &localai::Chat, prefs: &localai::Prefs) -> bool {
+    if prefs.skill_offers_off || !prefs.tool_on("skills") || chat.tools_off.iter().any(|g| g == "skills") || chat.temporary || chat.research || !chat.parent.is_empty() {
+        return false;
+    }
+    let job = job_of(chat);
+    let Some(last) = job.last().filter(|m| !m.user && !m.stopped && m.error.is_empty() && !m.text.trim().is_empty()) else { return false };
+    if last.by.ends_with(crate::localai_schedule::SIGN) || last.liked == Some(false) {
+        return false;
+    }
+    let steps: Vec<&localai::ToolNote> = job.iter().flat_map(|m| &m.tools).filter(|t| !SMALL_STEPS.contains(&t.name.as_str())).collect();
+    // It followed a skill: there is one already.
+    if steps.iter().any(|t| t.name == "use_skill") || last.tools.is_empty() && last.files.is_empty() {
+        return false;
+    }
+    let mut kinds: Vec<&str> = steps.iter().map(|t| t.name.as_str()).collect();
+    kinds.sort();
+    kinds.dedup();
+    let asked = job.iter().filter(|m| m.user).count();
+    steps.len() >= 5 && kinds.len() >= 2 || asked >= 3 && steps.len() >= 4
+}
+
+/// The person answered the offer (saved it, or not now): it isn't made again
+/// for the same job.
+pub fn offer_answered(chat: &mut localai::Chat) {
+    chat.skill_offer = false;
+    chat.skill_seen = chat.msgs.len();
+}
+
+/// A skill written down from a chat, for the person to look over. Nothing is
+/// saved by making one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Draft {
+    pub name: String,
+    pub when: String,
+    pub steps: String,
+}
+
+/// What the model is asked: the job as it went, and how to write it down.
+pub fn draft_ask(chat: &localai::Chat, room: usize) -> String {
+    let job = job_of(chat);
+    // The questions matter most, then the way it was done, then the answers.
+    let each = (room / job.len().max(1)).clamp(400, 4000);
+    let mut s = String::new();
+    for m in job {
+        if m.user {
+            s.push_str(&format!("\nThe person asked:\n{}\n", crate::library::clip(m.text.trim(), each).0));
+            for a in &m.attachments {
+                s.push_str(&format!("(with the file {})\n", a.name));
+            }
+        } else {
+            for t in m.tools.iter().filter(|t| !SMALL_STEPS.contains(&t.name.as_str()) && !t.words.is_empty()) {
+                s.push_str(&format!("- {}\n", t.words));
+            }
+            for f in &m.files {
+                s.push_str(&format!("- Made the file {}\n", Path::new(f).file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+            }
+            s.push_str(&format!("It answered:\n{}\n", crate::library::clip(m.text.trim(), each / 2).0));
+        }
+    }
+    let s = crate::library::clip(&s, room).0;
+    format!(
+        "Below is a job an assistant did for a person. Write down how to do this kind of job, so that next time it goes right the first time. Write for the assistant.\n\n\
+         - Give the steps in the order that worked, each a short order. Leave out detours that led nowhere.\n\
+         - Put in what the person corrected or asked for: the form, the order, the length, what to leave out.\n\
+         - It will be used for other cases of the same kind: leave out what was only true this time (names, numbers, dates, private details), and say where to find such things instead.\n\
+         - Only what the job below shows. Between 3 and 10 steps.\n\n\
+         Answer in exactly this form and nothing else:\n\
+         NAME: two to four words\n\
+         WHEN: one sentence that starts with \"When\", saying which requests this is for\n\
+         STEPS:\n1. ...\n2. ...\n\n\
+         The job:\n{s}"
+    )
+}
+
+/// Read what the model wrote.
+pub fn read_draft(text: &str) -> Option<Draft> {
+    let mut d = Draft::default();
+    let mut steps: Vec<&str> = Vec::new();
+    let mut in_steps = false;
+    for line in text.lines() {
+        let bare = line.trim().trim_start_matches(['*', '#', ' ']);
+        let (head, rest) = bare.split_once(':').map(|(h, r)| (h.trim_matches(['*', ' ']).to_uppercase(), r.trim().trim_matches('*').trim())).unwrap_or_default();
+        match head.as_str() {
+            "NAME" if !in_steps => d.name = rest.trim_matches(['"', '\u{201c}', '\u{201d}', '.']).chars().take(60).collect(),
+            "WHEN" if !in_steps => d.when = rest.chars().take(LINE).collect(),
+            "STEPS" if !in_steps => {
+                in_steps = true;
+                if !rest.is_empty() {
+                    steps.push(rest);
+                }
+            }
+            _ if in_steps && !line.trim().starts_with("```") => steps.push(line.trim_end()),
+            _ => {}
+        }
+    }
+    d.steps = steps.join("\n").trim().to_string();
+    (!tidy_name(&d.name).is_empty() && !d.when.is_empty() && !d.steps.is_empty()).then_some(d)
+}
+
+/// Write down how the chat's last job was done. Asked for by the person;
+/// takes one answer from the model.
+pub fn draft(home: &Path, model: &localai::Model, chat: &localai::Chat, stop: &std::sync::atomic::AtomicBool) -> Result<Draft, String> {
+    // Letters, at four to a token, with half the room left for writing.
+    let ask = draft_ask(chat, (localai::room_for(model) * 2).clamp(4_000, 40_000));
+    let mut why = String::new();
+    // A small model misses the form now and then.
+    for _ in 0..2 {
+        match localai::one_answer(home, model, &ask, stop) {
+            Ok(t) => {
+                if let Some(d) = read_draft(&t) {
+                    return Ok(d);
+                }
+                why = "It couldn't be put into steps. Try again, or write it yourself in Settings \u{203a} Skills.".into();
+            }
+            Err(e) => why = if e == "empty" { "The model wrote nothing. Try again.".into() } else { e },
+        }
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+    }
+    Err(why)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,6 +497,54 @@ mod tests {
         assert!(find(&h, "plain-letter").is_none());
         assert!(remove(&h, "nothing-here").is_err());
         let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_hard_job_is_offered_once_and_an_easy_one_never() {
+        use crate::localai::{Chat, Msg, Prefs, ToolNote};
+        let tool = |n: &str| ToolNote { name: n.into(), words: format!("Did {n}") };
+        let answer = |tools: &[&str]| Msg { text: "Here it is.".into(), tools: tools.iter().map(|t| tool(t)).collect(), ..Default::default() };
+        let p = Prefs::default();
+        let mut c = Chat { msgs: vec![Msg::ask("Compare my bills"), answer(&["search_my_files", "read_file", "read_file", "calculate"])], ..Default::default() };
+        assert!(!worth_saving(&c, &p), "four steps are not a hard job");
+        c.msgs[1].tools.push(tool("save_file"));
+        assert!(worth_saving(&c, &p));
+        // Never when it failed, was stopped, disliked, private or followed a skill.
+        for spoil in [|m: &mut Msg| m.error = "x".into(), |m: &mut Msg| m.stopped = true, |m: &mut Msg| m.liked = Some(false), |m: &mut Msg| m.tools.push(ToolNote { name: "use_skill".into(), words: String::new() }), |m: &mut Msg| m.by = format!("M 7B{}", crate::localai_schedule::SIGN)] {
+            let mut x = c.clone();
+            spoil(&mut x.msgs[1]);
+            assert!(!worth_saving(&x, &p));
+        }
+        assert!(!worth_saving(&Chat { temporary: true, ..c.clone() }, &p));
+        assert!(!worth_saving(&c, &Prefs { skill_offers_off: true, ..Default::default() }));
+        // Looking the same thing up five times is one kind of step.
+        assert!(!worth_saving(&Chat { msgs: vec![Msg::ask("x"), answer(&["web_search"; 6])], ..Default::default() }, &p));
+        // Put right twice by the person: worth keeping with fewer steps.
+        let turns = [Msg::ask("a"), answer(&["save_file", "edit_file"]), Msg::ask("b"), answer(&["edit_file"]), Msg::ask("c"), answer(&["edit_file"])];
+        assert!(worth_saving(&Chat { msgs: turns.to_vec(), ..Default::default() }, &p));
+        // Answered: not for the same job again, nor for the thanks after it.
+        offer_answered(&mut c);
+        assert!(!worth_saving(&c, &p));
+        c.msgs.extend([Msg::ask("Thanks"), answer(&[])]);
+        assert!(!worth_saving(&c, &p));
+        c.msgs.extend([Msg::ask("Now the phone"), answer(&["read_file", "read_file", "calculate", "calculate", "save_file"])]);
+        assert!(worth_saving(&c, &p));
+        // A chat cut shorter than what was answered for doesn't trip.
+        c.msgs.truncate(1);
+        assert!(!worth_saving(&c, &p));
+    }
+
+    #[test]
+    fn what_the_model_writes_down_is_read_with_or_without_decoration() {
+        let d = read_draft("NAME: Compare bills\nWHEN: When I ask which bill went up.\nSTEPS:\n1. Find both bills.\n2. Note: the total is on page 2.\n   - Skip the ads.").unwrap();
+        assert_eq!((d.name.as_str(), d.when.as_str()), ("Compare bills", "When I ask which bill went up."));
+        assert_eq!(d.steps, "1. Find both bills.\n2. Note: the total is on page 2.\n   - Skip the ads.");
+        let d = read_draft("```\n**Name:** \"Compare bills\"\n**When:** When bills differ\n**Steps:**\n1. Read them\n```").unwrap();
+        assert_eq!((d.name.as_str(), d.when.as_str(), d.steps.as_str()), ("Compare bills", "When bills differ", "1. Read them"));
+        assert!(read_draft("Sure! Here are some steps.").is_none() && read_draft("NAME: x\nWHEN: y\nSTEPS:").is_none());
+        let c = localai::Chat { msgs: vec![localai::Msg::ask("Old"), localai::Msg::ask("Compare the bills")], skill_seen: 1, ..Default::default() };
+        let a = draft_ask(&c, 5000);
+        assert!(a.contains("Compare the bills") && !a.contains("Old"));
     }
 
     #[test]

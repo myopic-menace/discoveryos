@@ -1,6 +1,17 @@
 {
-  "version": "5.150",
+  "version": "5.151",
   "history": [
+    {
+      "version": "5.151",
+      "date": "2026-12-28",
+      "changes": [
+        "Local AI does jobs at times you set: say \"every Friday at 5 PM, write my weekly review\" in a chat, or set one in Settings › Schedules. Every week, every month or once. It works with Local AI closed, puts each answer in the job's own chat and tells you. A time that passes while the computer is off is made up for once",
+        "After a hard job, Local AI offers to write down how it was done as a skill, so next time goes quicker. You see the steps first and can change them, and nothing is saved until you press Save. Switch the offer off in Settings › Skills",
+        "Anything a job wants to change or send waits in its chat for your OK",
+        "A tool switched off for one chat now stays off there when it is \"Use the computer\" or \"Run commands\" too, and overnight jobs never use your screen",
+        "In a low window, every part of Local AI's Settings can be reached"
+      ]
+    },
     {
       "version": "5.150",
       "date": "2026-12-27",
