@@ -140,6 +140,10 @@ class Run:
     def healthy(self, note=""):
         """Nothing failed to start and the health check has nothing to fix."""
         failed = self.m.run("systemctl --failed --plain --no-legend --no-pager")[1].strip()
+        # Builds before 5.153 could measure into the security chip before it was ready. The build under test may not.
+        if tuple(int(n) for n in re.search(r"(\d+)\.(\d+)", self.build()).groups()) < (5, 153):
+            old = ("systemd-tpm2-setup-early.service", "systemd-pcrproduct.service", "systemd-pcrlogin@")
+            failed = "\n".join(i for i in failed.splitlines() if not i.split()[0].startswith(old))
         # A virtual computer has no real clock battery, fingerprint reader and so on: those are not units that fail.
         self.expect(not failed, f"nothing failed to start {note} {failed}")
         if self.network:
