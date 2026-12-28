@@ -1,5 +1,5 @@
 //! The apps on this computer, for Local AI's "Use the computer" (build
-//! 5.152): which there are, which one the person means, opening it without
+//! 5.156): which there are, which one the person means, opening it without
 //! hunting for its picture on the screen, and telling whether a message asks
 //! for something to be done in an app at all.
 
@@ -250,7 +250,9 @@ pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
         return true;
     }
     let mut opens = false;
-    for part in t.split(['.', ',', ';', ':', '!', '?', '\n']).flat_map(|p| p.split(" and then ")).flat_map(|p| p.split(" and ")).flat_map(|p| p.split(" then ")) {
+    // The dots and colons in an address or a file's name don't end a sentence.
+    let whole: String = t.char_indices().map(|(i, c)| if matches!(c, '.' | ':' | ',' | '?') && t[i + c.len_utf8()..].starts_with(|n: char| !n.is_whitespace() && !matches!(n, '"' | '\'' | '\u{201d}')) { '\u{b7}' } else { c }).collect();
+    for part in whole.split(['.', ',', ';', ':', '!', '?', '\n']).flat_map(|p| p.split(" and then ")).flat_map(|p| p.split(" and ")).flat_map(|p| p.split(" then ")) {
         let mut p = part.trim();
         while let Some(rest) = POLITE.iter().find_map(|w| p.strip_prefix(w)) {
             p = rest.trim_start();
@@ -271,7 +273,7 @@ pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
             return true;
         }
         // "make a folder in the file manager", "pause the song in Spotify"
-        if after(&["make ", "create ", "add ", "delete ", "remove ", "rename ", "move ", "copy ", "paste ", "save ", "select ", "choose ", "pick ", "check ", "tick ", "untick ", "play ", "pause ", "stop ", "find ", "look up ", "show me ", "sort ", "turn on ", "turn off ", "change ", "set "]).is_some()
+        if after(&["make ", "create ", "add ", "delete ", "remove ", "rename ", "move ", "copy ", "paste ", "save ", "select ", "choose ", "pick ", "check ", "tick ", "untick ", "play ", "pause ", "stop ", "find ", "look up ", "show me ", "sort ", "open ", "go to ", "visit ", "turn on ", "turn off ", "change ", "set "]).is_some()
             && [" in ", " into ", " on ", " with ", " using "].iter().filter_map(|w| p.rsplit_once(w)).any(|(_, w)| names_one_app(w, all))
         {
             return true;
@@ -333,7 +335,7 @@ fn names_one_app(what: &str, all: &[App]) -> bool {
     if matches!(w.as_str(), "files" | "folder" | "folders" | "mail" | "email" | "e mail" | "music" | "web" | "internet" | "editor" | "text file" | "store") {
         return false;
     }
-    kind(&w).is_some() || all.iter().any(|a| plain(&a.name) == w)
+    !w.is_empty() && (kind(&w).is_some() || all.iter().any(|a| plain(&a.name) == w || plain(&a.name).starts_with(&format!("{w} "))))
 }
 
 /// Does this begin with an app's name ("the calculator to work out...")?
@@ -434,6 +436,7 @@ mod tests {
             "Change my wallpaper to something green",
             "Please switch Bluetooth off",
             "Open youtube.com and play some jazz",
+            "Open example.com/comics in Zen, search for Saga and tell me what volume 2 costs",
             "go to https://example.org/shop",
             "Make a new folder called Comics in the file manager",
             "Play the next song in Steam",

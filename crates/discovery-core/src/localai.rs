@@ -1947,7 +1947,7 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
         t.push_str(&format!("\n\n(Asked at {}.)", util::fmt_time(m.at, "%H:%M on %A %-d %B %Y", true)));
     }
     // A job for the person's own apps. Without a word about it, models did the
-    // sum themselves and wrote as if they had used the calculator (5.152).
+    // sum themselves and wrote as if they had used the calculator (5.156).
     if m.user && crate::localai_apps::wants(home, &m.text) {
         t.push_str(if no_screen { JOB_NOT_HERE } else if load_prefs(home).computer { JOB_ON } else { JOB_OFF });
     }

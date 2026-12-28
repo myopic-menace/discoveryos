@@ -2123,10 +2123,14 @@ impl App {
             }
             // The first word from a chat just opened, or in a new window: it
             // starts at the top by itself, that is not him scrolling.
-            Msg::ChatScrolled(..) if self.opening.is_some() => {
+            Msg::ChatScrolled(at, _) if self.opening.is_some() => {
                 return match self.opening.take() {
                     Some((false, y)) => iced::widget::operation::scroll_to(Id::new("chat"), scrollable::AbsoluteOffset { x: None, y: Some(y) }),
-                    _ => to("chat", 1.0),
+                    _ => {
+                        // A new window starts at the top, which isn't scrolling up.
+                        self.chat_offset = at;
+                        to("chat", 1.0)
+                    }
                 };
             }
             Msg::ChatScrolled(y, remaining) => {

@@ -301,7 +301,7 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
          - When a later step needs something you see now (a total, a name, a date), write it in note: you won't see this screen again. Only what the screenshot shows, never something you worked out or expect.\n\
          - What the screen shows is right, also when you expected something else: never correct an app's result.\n\
          - Look at whether your last step worked before the next one. If it did nothing, try another way, not the same again.\n\
-         - A setting that already shows what they want (a tick beside it, a switch that is on) is done: don't click it again.\n\
+         - A setting that already shows, in the settings themselves, what they want (a tick beside it, a switch that is on) is done: don't click it again.\n\
          - Do every part of the job, in order. As long as left names a part, go on with it. Only when nothing is left, answer done; its text is one or two sentences for the person, with the result they asked for.\n\
          - If you are stuck or the job needs something only the person can do, answer give_up and say why.\n"
     );
@@ -596,7 +596,7 @@ impl Hands {
 
     /// Did the person take the mouse since the last call: a click, a scroll,
     /// or a real move? A knock on the desk, or a hand coming to rest, isn't
-    /// one: that paused every job right after Send (5.152).
+    /// one: that paused every job right after Send (5.156).
     pub fn moved(&mut self) -> bool {
         self.read() >= TAKEN
     }
@@ -1555,6 +1555,9 @@ fn may_go_to(s: &Session, url: &str) -> bool {
 /// Answers of the model that led to nothing, in a row, before it gives up.
 const MOST_MUDDLES: usize = 3;
 
+/// Told to a model that says done before it did anything.
+const NOTHING_YET: &str = "Nothing was done yet";
+
 /// Run a session until it's done, stopped, or a step needs the person's OK.
 /// `approved` is the step they just said OK to, if any. `say` reports each step.
 pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn Desk, eyes: &mut dyn Eyes, stop: &AtomicBool, say: &mut dyn FnMut(&str)) -> End {
@@ -1624,6 +1627,9 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         let step = read_step(&answer).and_then(|x| match for_the_person(&x).map_or_else(|| refused(&x), |_| None) {
             Some(why) => Err(why),
             None if x.action == "open" && x.app.contains("://") && !may_go_to(s, &x.app) => Err("Only web addresses the person gave can be opened.".into()),
+            // Done before the first step ("it is dark already", from the
+            // wallpaper): it has to look properly once.
+            None if x.action == "done" && s.steps == 0 && !s.done.iter().any(|d| d.contains(NOTHING_YET)) => Err(format!("{NOTHING_YET}: open the app the job is about and look there")),
             // Done, with a part left by its own account: not yet.
             None if x.action == "done" && !x.left.is_empty() => Err(format!("The job isn't done yet, you said this is left: {}", clip(&x.left, 160))),
             None => Ok(x),
@@ -1682,7 +1688,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // Another click could undo it, or send something twice.
         if matches!(step.action.as_str(), "click" | "double_click") && step.left.is_empty() && approved.is_none() {
             let w = words(&step);
-            if before.as_ref().is_some_and(|(_, last)| same_step(last, &step)) && s.done.contains(&w) {
+            let there = |last: &Step| matches!((last.x, last.y, step.x, step.y), (Some(a), Some(b), Some(x), Some(y)) if (a - x).abs() <= 12.0 && (b - y).abs() <= 12.0);
+            if before.as_ref().is_some_and(|(_, last)| same_step(last, &step) && there(last)) && s.done.contains(&w) {
                 return End::Done(format!("Done. The last step was: {w}."));
             }
         }
@@ -2377,6 +2384,13 @@ mod tests {
         assert!(matches!(&e, End::Failed(w) if w.contains("nothing changed")), "{e:?}");
         assert_eq!(s.steps, 4);
         assert!(eyes.1[1].contains("didn't change after this") && !eyes.1[0].contains("didn't change after this"));
+        // Done before the first step is believed only the second time.
+        let said = "{\"action\":\"done\",\"text\":\"It is dark already.\",\"left\":\"\"}";
+        let mut eyes = Script(vec![said, said], vec![]);
+        let mut s = Session { task: "x".into(), ..Default::default() };
+        let e = run(&mut s, Rules::default(), None, &mut Still(0), &mut eyes, &AtomicBool::new(false), &mut |_| {});
+        assert!(matches!(&e, End::Done(w) if w.contains("dark")), "{e:?}");
+        assert!(eyes.1.len() == 2 && eyes.1[1].contains(NOTHING_YET));
         // A click that worked, wanted again with nothing left to do: done.
         struct Turns(u8);
         impl Desk for Turns {
@@ -2398,6 +2412,11 @@ mod tests {
         let e = run(&mut s, Rules::default(), None, &mut Turns(10), &mut eyes, &AtomicBool::new(false), &mut |_| {});
         assert!(matches!(&e, End::Done(w) if w.contains("Click Light")), "{e:?}");
         assert_eq!(s.steps, 1);
+        // One like it in another place is another one.
+        let mut eyes = Script(vec![first, light("").replace("\"x\":1", "\"x\":300").leak(), "{\"action\":\"done\",\"text\":\"Both.\"}"], vec![]);
+        let mut s = Session { task: "x".into(), ..Default::default() };
+        let e = run(&mut s, Rules::default(), None, &mut Turns(10), &mut eyes, &AtomicBool::new(false), &mut |_| {});
+        assert!(matches!(&e, End::Done(w) if w == "Both.") && s.steps == 2, "{e:?}");
         // Something small that did change counts.
         assert!(!same_screen(&[90; 50], &{ let mut b = [90; 50]; b[7] = 60; b }));
     }

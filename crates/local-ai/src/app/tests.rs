@@ -184,8 +184,14 @@ fn it_steps_aside_for_a_job_and_comes_back_with_its_card() {
     let waiting = pc::Session { task: job.into(), waiting: Some(pc::Step { action: "click".into(), target: "the Save button".into(), ..Default::default() }), ..Default::default() };
     pc::keep(&a.home, &id, &waiting);
     a.chat.msgs[1].text = "It waits for your OK.".into();
+    a.chat_offset = 700.0;
     let _ = a.step(Msg::Engine(Event::Done(None)));
     assert!(!a.stepped_aside && a.computer.is_some());
+    // The new window starts at the top of a long chat and is then tiled:
+    // it goes on to the end, where the card is.
+    let _ = a.step(Msg::ChatScrolled(0.0, 400.0));
+    let _ = a.step(Msg::ChatScrolled(0.0, 300.0));
+    assert!(a.follow_reply);
     // Looking for it from the dock doesn't bring an empty chat.
     let _ = a.step(Msg::Raise);
     assert!(a.chat.id == id && a.computer.is_some());
