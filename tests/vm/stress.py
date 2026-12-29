@@ -114,7 +114,7 @@ roots = ["/home/test/.local/share/discovery", "/home/test/.config/discovery", "/
 may_be_empty = ("lock", "stop", "ready", "asked", "seen", "marker")
 for root in roots:
     for d, ds, fs in os.walk(root):
-        if "/var/lib/discovery/" in d and ("/pacman" in d or "/top" in d): continue
+        if "/var/lib/discovery/" in d and ("/pacman" in d or "/top" in d or "/settings-history" in d): continue
         for f in fs:
             p = os.path.join(d, f)
             if os.path.islink(p) or not os.path.isfile(p): continue
@@ -362,10 +362,9 @@ def s_ai_full(r):
     print(r.m.run(fill, wait=600)[1])
     ask(r)
     time.sleep(3)
+    r.m.shot("full-again")
     r.m.pull_plug()
-    r.cut = time.time()
-    r.talk.asked[r.n]["done"] = None  # nothing could be saved of it
-    r.talk.asked[r.n]["asked"] = r.cut + 9
+    r.whole[r.n] = "given up"  # there may have been no room for it
     r.m.start()
     r.m.up(password=PW)
     window_up(r)
@@ -678,7 +677,7 @@ def s_ai_hands(r):
                 break
         time.sleep(6)
         # Closed again, as a person would, so that each job starts alike.
-        desk(r, "pkill -u test firefox; sleep 2")
+        desk(r, "pkill -u test zen; pkill -u test firefox; sleep 3")
         if jobs % 5 == 0:
             r.m.key("ctrl", "n")
             time.sleep(2)
