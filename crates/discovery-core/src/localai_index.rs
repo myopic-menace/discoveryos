@@ -122,6 +122,9 @@ pub struct Meta {
     pub updated: i64,
     pub files: Vec<FileEntry>,
     pub chunks: Vec<Chunk>,
+    /// The file with the numbers that belong to this list.
+    #[serde(default, skip_serializing)]
+    pub numbers: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -138,7 +141,11 @@ impl Store {
         if meta.format != FORMAT || meta.model != MODEL || meta.dims != DIMS {
             return None;
         }
-        let bytes = fs::read(d.join("vectors.bin")).ok()?;
+        let numbers = if meta.numbers.is_empty() { "vectors.bin" } else { &meta.numbers };
+        if numbers.contains('/') {
+            return None;
+        }
+        let bytes = fs::read(d.join(numbers)).ok()?;
         if bytes.len() != meta.chunks.len() * DIMS * 4 {
             return None;
         }
@@ -153,11 +160,26 @@ impl Store {
         for v in &self.vectors {
             bytes.extend_from_slice(&v.to_le_bytes());
         }
-        // Numbers first, then the list that says how many there are: a
-        // stop between the two leaves sizes that don't match, which counts
-        // as no index rather than a wrong one.
-        util::write_atomic(&d.join("vectors.bin"), &bytes, 0o600)?;
-        util::write_atomic(&d.join("meta.json"), serde_json::to_string(&self.meta)?.as_bytes(), 0o600)
+        // The numbers under a new name first, then the list that names them:
+        // a stop between the two leaves the index from before. (With one name
+        // for all, new numbers could stand beside the old list, and be taken
+        // for its own when there were as many.)
+        let numbers = format!("vectors-{}.bin", crate::localai::new_id(""));
+        util::write_atomic(&d.join(&numbers), &bytes, 0o600)?;
+        #[derive(Serialize)]
+        struct Named<'a> {
+            #[serde(flatten)]
+            meta: &'a Meta,
+            numbers: &'a str,
+        }
+        util::write_atomic(&d.join("meta.json"), serde_json::to_string(&Named { meta: &self.meta, numbers: &numbers })?.as_bytes(), 0o600)?;
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with("vectors") && n != numbers || n.starts_with(".vectors") {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+        Ok(())
     }
 
     fn vector(&self, i: usize) -> &[f32] {
@@ -483,7 +505,7 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
     let files = shared_files(home);
     prog.total = files.len();
     report(&prog, say);
-    let mut new = Store { meta: Meta { format: FORMAT, model: MODEL.into(), dims: DIMS, updated: 0, files: Vec::new(), chunks: Vec::new() }, vectors: Vec::new() };
+    let mut new = Store { meta: Meta { format: FORMAT, model: MODEL.into(), dims: DIMS, updated: 0, files: Vec::new(), chunks: Vec::new(), numbers: String::new() }, vectors: Vec::new() };
     let (reader, now) = (reader(), util::now_unix());
     let mut read = 0usize;
     let mut since_save = 0usize;
@@ -888,7 +910,7 @@ mod tests {
         for v in [unit(&[1.0, 0.2]), unit(&[0.2, 1.0]), unit(&[0.0, 0.0, 1.0]), unit(&[0.0, 0.1, 1.0])] {
             vectors.extend(v);
         }
-        Store { meta: Meta { format: FORMAT, model: MODEL.into(), dims: DIMS, updated: 1, files, chunks }, vectors }
+        Store { meta: Meta { format: FORMAT, model: MODEL.into(), dims: DIMS, updated: 1, files, chunks, numbers: String::new() }, vectors }
     }
 
     #[test]
@@ -919,12 +941,20 @@ mod tests {
         let s = store();
         s.save(&home).unwrap();
         let back = Store::load(&home).unwrap();
-        assert_eq!(back.meta, s.meta);
+        assert_eq!(Meta { numbers: String::new(), ..back.meta.clone() }, s.meta);
         assert_eq!(back.vectors.len(), s.vectors.len());
+        // Saved again: one file of numbers stays.
+        back.save(&home).unwrap();
+        let numbers = || fs::read_dir(dir(&home)).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("vectors")).map(|e| e.path()).collect::<Vec<_>>();
+        assert_eq!(numbers().len(), 1);
+        // A stop between the two: the index from before is still whole.
+        fs::write(dir(&home).join("vectors-9.bin"), [0u8; 8]).unwrap();
+        assert!(Store::load(&home).is_some());
+        fs::remove_file(dir(&home).join("vectors-9.bin")).unwrap();
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(dir(&home)).unwrap().permissions().mode() & 0o777, 0o700);
-        // Numbers cut short (a stop mid-save): no index rather than a wrong one.
-        fs::write(dir(&home).join("vectors.bin"), [0u8; 8]).unwrap();
+        // Numbers cut short: no index rather than a wrong one.
+        fs::write(&numbers()[0], [0u8; 8]).unwrap();
         assert!(Store::load(&home).is_none());
         forget(&home);
         assert!(!dir(&home).exists());

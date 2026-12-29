@@ -202,6 +202,8 @@ pub fn import(id: &str, imp: &Import, stop: &AtomicBool, progress: &mut dyn FnMu
                 }
             }
             upload(&part, &f.sha256, stop)?;
+            // Ollama's own copy has to be on the drive before this one goes.
+            util::settle_all();
             let _ = fs::remove_file(&part);
         }
         before += f.bytes;

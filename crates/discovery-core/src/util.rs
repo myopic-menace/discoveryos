@@ -630,6 +630,36 @@ pub fn sync_dir(dir: &Path) {
     }
 }
 
+/// Copy a file to a new name so that it is there whole or not at all, also
+/// after a power cut. A plain copy that is only renamed into place can come
+/// back empty: its name is on the drive before what is in it.
+pub fn copy_whole(src: &Path, dst: &Path) -> Result<()> {
+    let dir = dst.parent().ok_or_else(|| Error(format!("no parent for {}", dst.display())))?;
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // Beside the folder, not in it: what is in it may be listed meanwhile.
+    let beside = dir.parent().unwrap_or(dir);
+    let tmp = beside.join(format!(".copying.tmp{}-{seq}", std::process::id()));
+    let res = (|| -> Result<()> {
+        fs::copy(src, &tmp)?;
+        File::open(&tmp)?.sync_all()?;
+        fs::rename(&tmp, dst)?;
+        sync_dir(dir);
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    drop_stale_tmp(beside, &beside.join("copying"), Path::new("/proc"));
+    res
+}
+
+/// Wait until everything written so far is on the drives. After a long
+/// download this can be gigabytes that a power cut would still take.
+pub fn settle_all() {
+    // SAFETY: takes nothing, returns nothing.
+    unsafe { libc::sync() }
+}
+
 pub fn same_bytes(a: &Path, b: &Path) -> bool {
     let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
     if ma.len() != mb.len() {
@@ -1384,6 +1414,12 @@ pub(crate) mod tests {
         let d = std::env::temp_dir().join(format!("discovery-atomic-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         write_atomic(&d.join("a"), b"one", 0o644).unwrap();
+        fs::write(d.with_file_name(".copying.tmp4294967295-1"), "half").unwrap();
+        copy_whole(&d.join("a"), &d.join("c")).unwrap();
+        assert_eq!(fs::read(d.join("c")).unwrap(), b"one");
+        assert!(copy_whole(&d.join("none"), &d.join("e")).is_err() && !d.join("e").exists());
+        assert!(!d.with_file_name(".copying.tmp4294967295-1").exists(), "a copy cut short is cleared away");
+        fs::remove_file(d.join("c")).unwrap();
         write_atomic(&d.join("a"), b"two", 0o600).unwrap();
         assert_eq!(fs::read_to_string(d.join("a")).unwrap(), "two");
         assert_eq!(fs::metadata(d.join("a")).unwrap().permissions().mode() & 0o777, 0o600);

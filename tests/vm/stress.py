@@ -15,7 +15,7 @@ import time
 
 import fake_model
 from machine import Trouble
-from run import PW, desk
+from run import PW, desk, signed_in
 
 PORT = 8097
 AI = "/home/test/.local/share/discovery/local-ai"
@@ -128,7 +128,7 @@ for root in roots:
             elif size == 0 and root != "/etc" and not any(w in f for w in may_be_empty): bad.append("empty: " + p)
             if ".tmp" in f and root != "/etc": bad.append("left over: " + p)
 kept = {}
-for p in %r:
+for p in FILES:
     try: kept[p] = open(p).read()
     except OSError as e: kept[p] = "GONE " + str(e)
 print(json.dumps({"bad": bad, "chats": chats, "files": n, "kept": kept}))
@@ -204,7 +204,7 @@ def look(r, note, cut=None):
     """Everything saved reads back, nothing that was there is gone, and each
     answer is there as far as it had come. `cut`: when the power went."""
     files = [f"{AI}/{f}" for f in MINE] + [f"{AI}/prefs.json", "/home/test/Documents/letter.txt"]
-    r.m.ok(f"cat > /run/look.py <<'END'\n{LOOK % files}\nEND")
+    r.m.ok(f"cat > /run/look.py <<'END'\n{LOOK.replace('FILES', repr(files))}\nEND")
     got = json.loads(r.m.ok("python3 -I /run/look.py", wait=200))
     r.expect(not got["bad"], f"every saved file is whole {note} ({got['files']} files) {got['bad']}")
     for f, text in MINE.items():
@@ -480,6 +480,34 @@ MEM = ("for p in local-ai cosmic-comp cosmic-panel cosmic-session pipewire disco
        f" echo avail - $(awk '/MemAvailable/{{print $2}}' /proc/meminfo) 0 0; echo used - $(df -k --output=used / | tail -1) 0 0; echo mine - $(du -sk {AI} | cut -f1) 0 0; echo runtime - $(du -sk /run/user/1000 --exclude=doc 2>/dev/null | cut -f1) 0 0; echo log - $(du -sk /var/log/journal | cut -f1) 0 0")
 
 
+def memory(r):
+    """Per program: KB in memory, open files, threads."""
+    m = {}
+    for i in r.m.ok(MEM, wait=200).splitlines():
+        w = i.split()
+        if len(w) == 5 and w[2].isdigit():
+            a = m.setdefault(w[0], [0, 0, 0])
+            a[0] += int(w[2])
+            a[1] += int(w[3])
+            a[2] += int(w[4])
+    return m
+
+
+def told(m):
+    return ", ".join(f"{k} {v[0] / 1024:.0f} MB" + (f" {v[1]} files {v[2]} threads" if v[1] else "") for k, v in m.items())
+
+
+def grew(r, rows):
+    # The first quarter is for warming up.
+    a, b = rows[len(rows) // 4], rows[-1]
+    hours = max((b[0] - a[0]) / 3600, 0.1)
+    for prog in ("local-ai", "cosmic-comp", "cosmic-panel"):
+        if prog in a[2] and prog in b[2]:
+            x, y = a[2][prog], b[2][prog]
+            r.expect((y[0] - x[0]) / 1024 / hours < 40, f"{prog} grew by {(y[0] - x[0]) / 1024 / hours:.0f} MB an hour ({x[0] // 1024} to {y[0] // 1024} MB)")
+            r.expect(y[1] - x[1] < 40 and y[2] - x[2] < 20, f"{prog} keeps no files or threads open: {x[1:]} to {y[1:]}")
+
+
 def s_ai_long(r):
     """Hours of chatting without a pause: memory, open files and the drive must not grow without end."""
     ready(r, Talk(pace=0.03, words=350))
@@ -505,33 +533,167 @@ def s_ai_long(r):
             time.sleep(2)
         if time.time() - last > 600:
             last = time.time()
-            m = {}
-            for i in r.m.ok(MEM, wait=200).splitlines():
-                w = i.split()
-                if len(w) == 5 and w[2].isdigit():
-                    a = m.setdefault(w[0], [0, 0, 0])
-                    a[0] += int(w[2])
-                    a[1] += int(w[3])
-                    a[2] += int(w[4])
-            rows.append((time.time() - r.t0, asked, m))
-            r.say(f"{asked} answers; " + ", ".join(f"{k} {v[0] / 1024:.0f} MB" + (f" {v[1]} files {v[2]} threads" if v[1] else "") for k, v in m.items()))
+            rows.append((time.time() - r.t0, asked, memory(r)))
+            r.say(f"{asked} answers; " + told(rows[-1][2]))
             r.m.shot(f"hour-{len(rows)}")
     r.expect(r.m.run("pgrep -x local-ai; pgrep -x cosmic-comp")[1] == pids, "Local AI and the desktop are the same that began")
     look(r, f"after {asked} answers")
     crashes(r, "in all that time")
-    # The first quarter is for warming up.
-    a, b = rows[len(rows) // 4], rows[-1]
-    hours = max((b[0] - a[0]) / 3600, 0.1)
-    for prog in ("local-ai", "cosmic-comp", "cosmic-panel"):
-        if prog in a[2] and prog in b[2]:
-            x, y = a[2][prog], b[2][prog]
-            r.expect((y[0] - x[0]) / 1024 / hours < 40, f"{prog} grew by {(y[0] - x[0]) / 1024 / hours:.0f} MB an hour ({x[0] // 1024} to {y[0] // 1024} MB)")
-            r.expect(y[1] - x[1] < 40 and y[2] - x[2] < 20, f"{prog} keeps no files or threads open: {x[1:]} to {y[1:]}")
+    grew(r, rows)
     r.settled()
     r.network = True
     r.healthy("at the end")
 
 
+BLOBS = r"""cd /var/lib/ollama/blobs 2>/dev/null || exit 0
+for b in sha256-*; do case "$b" in *partial*|'sha256-*') continue ;; esac; s=$(sha256sum "$b" | cut -d' ' -f1); [ "sha256-$s" = "$b" ] || echo "DAMAGED $b $(stat -c '%s %b' "$b")"; done
+find /var/lib/ollama/manifests -type f -size 0 -printf 'EMPTY %p\n'"""
+
+
+def s_ai_downloads(r):
+    """The power goes, or the engine is killed, while a model comes in and right after: the next try finishes it, and nothing broken passes for whole."""
+    r.install(autologin=True)
+    r.boot()
+    r.make_files()
+    r.fetch_upgrade()
+    r.stage()
+    r.restart()
+    r.m.ok("pacman -Sy --noconfirm --needed ollama >/tmp/pac.log 2>&1 || { tail -20 /tmp/pac.log; false; }", wait=600)
+    share = json.dumps({"files": True, "folders": ["Documents"]})
+    r.m.ok(f"systemctl enable --now ollama.service; install -d -o test -g test /home/test/.config/discovery; printf %s {shlex.quote(share)} > /home/test/.config/discovery/ai.json; echo 'The tomatoes go in mid May.' > /home/test/Documents/garden.txt; chown -R test:test /home/test; sync")
+    get = "rm -f /tmp/get.done; (discovery ai index --get > /tmp/get.log 2>&1; echo $? > /tmp/get.done) > /dev/null 2>&1 &"
+    done = lambda: r.m.run("cat /tmp/get.done 2>/dev/null")[1].strip()  # noqa: E731
+
+    def finish(note):
+        """The same button again, until it is there."""
+        for _ in range(3):
+            desk(r, get)
+            for _ in range(400):
+                if done():
+                    break
+                time.sleep(1)
+            if done() == "0":
+                break
+            r.say(f"(again: {r.m.run('tail -c 400 /tmp/get.log')[1]})")
+            time.sleep(10)
+        r.expect(done() == "0", f"the download finishes {note} " + r.m.run("tail -c 400 /tmp/get.log")[1])
+        whole(note)
+
+    def whole(note):
+        broken = r.m.run(BLOBS, wait=300)[1].strip()
+        r.expect(not broken, f"no model on the drive is damaged {note} {broken}")
+        code, out = desk(r, "discovery ai index find when do the tomatoes go out", wait=200)
+        r.expect(code == 0 and "garden.txt" in out, f"the search finds the file {note}" + ("" if code == 0 and "garden.txt" in out else " " + out[-600:]))
+
+    def fresh():
+        r.m.ok("systemctl start ollama; for n in $(seq 40); do ollama list >/dev/null 2>&1 && break; sleep 1; done; ollama rm embeddinggemma 2>/dev/null; true", wait=100)
+        desk(r, "discovery ai index forget")
+        r.m.ok("sync")
+
+    t = time.time()
+    finish("the first time")
+    takes = time.time() - t
+    r.say(f"a whole download and its first use take {takes:.0f} s")
+    rng = random.Random(r.a.seed)
+    end = r.t0 + r.a.minutes * 60
+    n = 0
+    while time.time() < end or n < 2:
+        fresh()
+        n += 1
+        desk(r, get)
+        if n % 3 == 0:
+            wait = rng.uniform(1, takes * 0.6)
+            time.sleep(wait)
+            r.m.run("pkill -KILL -x ollama")
+            r.say(f"{n}: the engine was killed {wait:.1f} s into it")
+            time.sleep(12)
+        else:
+            if n % 3 == 1:
+                wait = rng.uniform(1, takes * 0.7)
+                time.sleep(wait)
+            else:
+                for _ in range(400):
+                    if done():
+                        break
+                    time.sleep(0.2)
+                wait = rng.uniform(0, 4)
+                time.sleep(wait)
+            r.m.pull_plug()
+            r.say(f"{n}: the power went {wait:.1f} s " + ("into it" if n % 3 == 1 else "after it said it was done"))
+            r.boot(settle=False)
+            r.m.ok("for n in $(seq 60); do ollama list >/dev/null 2>&1 && break; sleep 1; done", wait=100)
+            if n % 3 == 2:
+                r.expect("embeddinggemma" in r.m.run("ollama list")[1], "what was said to be there is there")
+                whole("after a power cut right after")
+        finish(f"after fault {n}")
+    r.files_ok("at the end")
+    r.settled()
+    r.healthy("at the end")
+
+
+def s_ai_hands(r):
+    """Hours of using the computer: the same job again and again, each time to its end, with memory that doesn't grow."""
+    model = fake_model.Model()
+    r.install(autologin=True)
+    r.boot()
+    r.fetch_upgrade()
+    r.stage()
+    r.restart()
+    signed_in(r)
+    prefs = {**PREFS, "computer": True, "computer_model": fake_model.EYES, "computer_deaf": True}
+    r.m.ok(f"install -d -o test -g test /home/test/.local/share/discovery {AI} && printf '%s' {shlex.quote(json.dumps(prefs))} > {AI}/prefs.json && chown test:test {AI}/prefs.json")
+    r.m.ok("pacman -Sy --noconfirm --needed ydotool >/tmp/pac.log 2>&1 || { tail -20 /tmp/pac.log; false; }", wait=300)
+    r.m.ok("echo uinput > /etc/modules-load.d/uinput.conf; echo 'KERNEL==\"uinput\", SUBSYSTEM==\"misc\", TAG+=\"uaccess\", OPTIONS+=\"static_node=uinput\"' > /etc/udev/rules.d/43-uinput.rules; udevadm control --reload-rules; modprobe uinput; udevadm trigger --name-match=uinput; udevadm settle")
+    r.m.run("systemctl disable --now ollama.service ollama.socket; systemctl mask --runtime sleep.target suspend.target")
+    r.m.ok(f"systemd-run --unit=fake-ollama --property=Restart=always systemd-socket-activate -l 127.0.0.1:11434 /usr/lib/systemd/systemd-socket-proxyd 10.0.2.2:{fake_model.PORT}; sleep 2; curl -fsS 127.0.0.1:11434/api/version")
+    desk(r, "gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot '' \"['yes']\"")
+    desk(r, "(setsid local-ai > /tmp/local-ai.log 2>&1 &)")
+    time.sleep(12)
+    pids = r.m.run("pgrep -x cosmic-comp; pgrep -xo local-ai")[1]
+
+    def until(good, seconds):
+        end = time.time() + seconds * r.m.slow
+        while time.time() < end and not good():
+            time.sleep(0.5)
+        return good()
+    end = r.t0 + r.a.minutes * 60
+    rows, last, jobs, bad = [], 0, 0, 0
+    while time.time() < end or jobs < 2:
+        jobs += 1
+        model.told, model.steps, model.saw = [], [], []
+        r.m.type(f"job {jobs}: open {model.page} in firefox and click each square, then type the words\n")
+        good = until(lambda: model.steps and model.steps[-1]["action"] == "key", 300)
+        time.sleep(5)
+        if good:
+            r.m.type("go ahead\n")
+            good = until(lambda: any(s["action"] == "done" for s in model.steps), 90)
+        typed = [t["typed"] for t in model.told if "typed" in t]
+        good = good and typed == [fake_model.WORDS]
+        if not good:
+            bad += 1
+            r.m.shot(f"job-{jobs}")
+            print("told:", model.told, "\nsteps:", model.steps[-4:], r.m.run("tail -c 1500 /tmp/local-ai.log")[1])
+            r.expect(False, f"job {jobs} reached its end")
+            if bad >= 4:
+                break
+        time.sleep(6)
+        # Closed again, as a person would, so that each job starts alike.
+        desk(r, "pkill -u test firefox; sleep 2")
+        if jobs % 5 == 0:
+            r.m.key("ctrl", "n")
+            time.sleep(2)
+        if time.time() - last > 600:
+            last = time.time()
+            rows.append((time.time() - r.t0, jobs, memory(r)))
+            r.say(f"{jobs} jobs; " + told(rows[-1][2]))
+    r.expect(r.m.run("pgrep -x cosmic-comp; pgrep -xo local-ai")[1] == pids, "Local AI and the desktop are the same that began")
+    crashes(r, "in all that time")
+    grew(r, rows)
+    print(r.m.run("ls /tmp /run/user/1000 | head -60; du -sh /tmp /run/user/1000")[1])
+
+
 SCENARIOS = {
+    "ai-hands": s_ai_hands,
+    "ai-downloads": s_ai_downloads,
     "ai-cuts": s_ai_cuts, "start-cuts": s_start_cuts, "ai-full": s_ai_full, "ai-crashes": s_ai_crashes, "ai-long": s_ai_long,
 }
