@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Local AI
+Comment=Give Local AI a job from the panel, see what it's doing and stop it
+Exec=local-ai --panel
+Icon=org.discoveryos.LocalAI
+Terminal=false
+NoDisplay=true
+Categories=COSMIC;
+Keywords=COSMIC;Applet;AI;
+X-CosmicApplet=true
+X-CosmicShrinkable=true
+X-CosmicHoverPopup=Auto

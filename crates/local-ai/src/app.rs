@@ -15,6 +15,7 @@ mod looks;
 mod tests;
 
 use crate::rich;
+use crate::window as desk;
 use marks::{code_text, md_parse, md_view, project_dot, thumb, tool_icon, util_day};
 use crate::ui::{self, body, bold, btn, card, field, fill, go, icon_btn, label, meter, pick, px, quiet, secret, section, small, switch, symbol, title, with_icon, Item, Tone, Toned};
 use cosmic::iced::widget::{container, mouse_area, scrollable, slider, stack, Column, Row, Space};
@@ -34,6 +35,7 @@ use discovery_core::localai_computer as pc;
 use discovery_core::localai_sound as sound;
 use discovery_core::localai_words as words;
 use discovery_core::localai_phone as phone;
+use discovery_core::localai_panel as panel;
 use discovery_core::localai_voice::{self as voice, Heard};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -420,6 +422,18 @@ pub enum Msg {
     Keyboard,
     /// The window it closed to step aside is gone from the screen.
     WindowGone,
+    /// A window opened again needs its name (window.rs tells it by that).
+    Named,
+    /// The window was minimized, or came back, whoever did it (5.158).
+    Moved(bool),
+    /// Its glass is off, so it can be minimized now, and back on.
+    Lower,
+    Glass,
+    /// It was to minimize a while ago.
+    StillThere,
+    /// Something done at the icon in the panel.
+    Order(panel::Order),
+    PanelIcon(bool),
     /// What a job started from the card is doing, and "turn it on" and
     /// "can it see the screen?" for using the computer.
     ComputerSays(String),
@@ -791,6 +805,22 @@ pub struct App {
     computer_running: bool,
     /// Local AI's window was moved out of the way while it uses the computer.
     stepped_aside: bool,
+    /// The window was closed for that: it can't be minimized here.
+    shut: bool,
+    /// The window was out of sight already when the work on the screen began,
+    /// so it stays there afterwards.
+    was_down: bool,
+    /// What is going on was asked for at the icon in the panel, with the
+    /// window closed.
+    tray: bool,
+    /// Asked for at the icon while the models were still being looked for.
+    tray_ask: Option<String>,
+    /// The chat the icon shows the answers of, and something it should say.
+    tray_chat: String,
+    tray_note: String,
+    /// What it is doing on the screen, and what the icon was told last.
+    doing: String,
+    told: Option<panel::Now>,
     /// Asked for something in an app while using the computer is off: offer to turn it on.
     offer_computer: bool,
     /// The window was just opened: the question box gets the keyboard with it.
@@ -955,6 +985,14 @@ impl App {
             computer: None,
             computer_running: false,
             stepped_aside: false,
+            shut: false,
+            was_down: false,
+            tray: false,
+            tray_ask: None,
+            tray_chat: String::new(),
+            tray_note: String::new(),
+            doing: String::new(),
+            told: None,
             offer_computer: false,
             just_opened: true,
             away: false,
@@ -1059,6 +1097,7 @@ impl App {
             // Pictures got with an older build: the newer picture maker (small) by itself (5.104).
             t = Task::batch([t, Task::done(Msg::PicGet(addons::picture_model(&a.home).key))]);
         }
+        a.first_icon();
         a.today = td::load(&a.home);
         a.account = td::account(&a.home);
         // The morning brief, on the first opening of the day (the weather takes a moment).
@@ -1507,6 +1546,7 @@ impl App {
         }
         let task = self.update(msg);
         self.mind_awake();
+        self.mind_panel();
         if !self.away {
             return task;
         }
@@ -1557,12 +1597,13 @@ impl App {
     /// private chat's answer (it is kept nowhere), nor work on the screen
     /// itself (closing the window is how that is stopped).
     fn at_work(&self) -> bool {
-        (self.busy.is_some() && !self.stepped_aside && !self.chat.temporary && !self.gone_quiet()) || self.pulling.is_some() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
+        (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
     }
 
     /// Close the window and carry on without it.
     fn go_away(&mut self) -> Task<Msg> {
         self.end_voice();
+        (self.tray, self.tray_ask) = (false, None);
         self.queued = None;
         self.notice = None;
         if !cfg!(test) {
@@ -1790,6 +1831,11 @@ impl App {
                 self.run_room = ai::run_room();
                 if self.chat.msgs.is_empty() && self.chat.model.is_empty() {
                     self.chat.model = self.new_chat_model();
+                }
+                if !self.waiting_for_models() {
+                    if let Some(q) = self.tray_ask.take_if(|q| !q.is_empty()) {
+                        return self.ask_from_panel(q);
+                    }
                 }
             }
             Msg::Resized(s) => {
@@ -2047,10 +2093,11 @@ impl App {
                     Event::Status(w) => {
                         // Out of the way while it works on the screen, back when it's done.
                         let aside = w == pc::STARTING && !self.stepped_aside;
-                        if aside && self.away {
+                        if aside && self.away && !self.tray {
                             // The person closed the window: nothing works on their screen now.
                             return self.update(Msg::Stop);
                         }
+                        self.doing = w.clone();
                         self.status = w;
                         if aside {
                             return self.step_aside(true);
@@ -2100,7 +2147,9 @@ impl App {
                             self.start_chat("");
                         } else if self.away && (failed || stopped) {
                             self.tell("Your answer didn't finish", &self.chat.title);
-                        } else if self.away || (!self.focused && (slow || picture) && !stopped) {
+                        } else if self.stepped_aside && self.computer.is_some() {
+                            // Its card has a notice of its own, below.
+                        } else if self.away || (!self.focused && (slow || picture || self.was_down && self.stepped_aside) && !stopped) {
                             self.tell(if picture { "Your picture is ready" } else { "Your answer is ready" }, &self.chat.title);
                         }
                         let aside = self.stepped_aside;
@@ -2608,11 +2657,14 @@ impl App {
             // Called up while it works on the screen: it pauses, with its card.
             Msg::Raise if self.stepped_aside => {
                 pc::pause_now();
-                return self.step_aside(false);
+                self.stepped_aside = false;
+                let files = take_raised();
+                let front = self.show_window();
+                return if files.is_empty() { front } else { Task::batch([front, self.update(Msg::Attached(self.attachment_epoch, files))]) };
             }
             Msg::Raise => {
                 let files = take_raised();
-                let was_away = std::mem::take(&mut self.away);
+                let was_away = self.away;
                 // A private chat is kept nowhere: it stays until it is closed on purpose (5.147).
                 // Neither does one go whose window was only closed for a while.
                 // Nor one where a card waits for an answer: calling the window up is how
@@ -2621,12 +2673,7 @@ impl App {
                 if self.busy.is_none() && !self.chat.msgs.is_empty() && !self.chat.temporary && (!was_away && !card || !files.is_empty()) {
                     self.start_chat("");
                 }
-                let front = if was_away {
-                    self.focused = true;
-                    self.open_window()
-                } else {
-                    self.main_window().map(window::gain_focus).unwrap_or_else(Task::none)
-                };
+                let front = self.show_window();
                 if files.is_empty() {
                     return front;
                 }
@@ -2979,14 +3026,59 @@ impl App {
                 }
             }
             Msg::WindowGone => {
-                if self.stepped_aside {
+                if self.stepped_aside && self.shut {
                     pc::window_is(false);
                 }
             }
+            Msg::Moved(down) => {
+                if down && self.stepped_aside {
+                    // The core takes its first look now.
+                    pc::window_is(false);
+                } else if !down && self.stepped_aside {
+                    // Brought back by the person, from the panel or the
+                    // dock: the same as calling it up.
+                    pc::pause_now();
+                    self.stepped_aside = false;
+                    return self.show_window();
+                }
+            }
+            Msg::Lower => {
+                if self.stepped_aside && !self.shut {
+                    if desk::put_down() {
+                        return later(2000, Msg::StillThere);
+                    }
+                    self.shut = true;
+                    return self.close_window().chain(Task::done(Msg::WindowGone));
+                }
+                return self.glass(true);
+            }
+            Msg::Glass => {
+                if !desk::is_down() {
+                    return self.glass(true);
+                }
+            }
+            Msg::StillThere => {
+                if self.stepped_aside && !self.was_down && !self.shut && !desk::is_down() {
+                    self.shut = true;
+                    return self.close_window().chain(Task::done(Msg::WindowGone));
+                }
+            }
+            // Its name is given where the windows are (`update` below).
+            Msg::Named => {}
+            Msg::Order(o) => {
+                self.tray_ask = None;
+                return self.order(o);
+            }
+            Msg::PanelIcon(on) => {
+                self.notice = panel::icon(&self.home, on).err().map(|e| e.to_string());
+                self.prefs.panel_icon_added = true;
+                let _ = ai::save_prefs(&self.home, &self.prefs);
+            }
             Msg::ComputerSays(w) => {
+                self.doing = w.clone();
                 if w == pc::STARTING {
                     self.notice = None;
-                    if self.away {
+                    if self.away && !self.tray {
                         pc::stop_now();
                     } else {
                         return self.step_aside(true);
@@ -3022,6 +3114,9 @@ impl App {
                     self.tell_card();
                 }
                 let mine = self.chat.id == id;
+                if aside && self.was_down && self.computer.is_none() {
+                    self.tell("Local AI is done", words.lines().next().unwrap_or_default());
+                }
                 let mut chat = if mine { self.chat.clone() } else { match ai::load_chat(&self.home, &id) { Some(c) => c, None => return back } };
                 if !words.is_empty() {
                     Self::add_report(&mut chat, mine && self.busy.is_some(), words, "On your computer");
@@ -3629,7 +3724,7 @@ impl App {
             },
             Msg::TryWords => {
                 let me = std::env::current_exe().unwrap_or_else(|_| "local-ai".into());
-                match std::process::Command::new(me).args(["--local-ai", "--words"]).spawn() {
+                match std::process::Command::new(me).arg("--words").spawn() {
                     // Waited for, so it doesn't linger after it closes.
                     Ok(mut c) => drop(std::thread::spawn(move || c.wait())),
                     Err(_) => self.notice = Some("The window couldn't be opened.".into()),
@@ -3810,6 +3905,7 @@ impl App {
                         let _ = discovery_core::setup::add_shortcut(&self.home, &["Super"], "Escape", "discovery ai stop");
                         if k == "computer" {
                             let _ = pc::steady_pointer(&self.home);
+                            self.first_icon();
                             if !cfg!(test) && self.sheet == Sheet::Settings {
                                 // COSMIC's question comes now, while the person
                                 // is setting it up, not in the middle of a job.
@@ -4163,7 +4259,10 @@ impl App {
             let (timer_file, jobs_file) = (timer_file.clone(), jobs_file.clone());
             iced::stream::channel(1, move |mut out: iced::futures::channel::mpsc::Sender<Msg>| async move {
                 use iced::futures::{SinkExt, StreamExt};
-                let (mut tx, mut rx) = iced::futures::channel::mpsc::channel::<Msg>(2);
+                let (mut tx, mut rx) = iced::futures::channel::mpsc::channel::<Msg>(8);
+                // Minimized or back: the job on the screen hears of it.
+                let mut moved = tx.clone();
+                if !cfg!(test) { desk::follow(move |down| { let _ = moved.try_send(Msg::Moved(down)); }); }
                 let timer_file = timer_file.clone();
                 let jobs_file = jobs_file.clone();
                 std::thread::spawn(move || {
@@ -4173,6 +4272,7 @@ impl App {
                         std::thread::sleep(std::time::Duration::from_millis(600));
                         if tx.is_closed() { break; }
                         if raise_file().exists() { let _ = tx.try_send(Msg::Raise); }
+                        if let Some(o) = panel::take_order() { let _ = tx.try_send(Msg::Order(o)); }
                         let stamp_of = |f: &Path| std::fs::metadata(f).ok().map(|m| (m.ino(), m.mtime(), m.mtime_nsec()));
                         let jobs_now = stamp_of(&jobs_file);
                         if jobs_seen != Some(jobs_now) && (jobs_seen.is_none() || tx.try_send(Msg::JobsChanged).is_ok()) {
@@ -4286,23 +4386,170 @@ impl App {
         }
     }
 
-    /// Close the window while Local AI works on the screen (so it sees the
-    /// person's apps, not itself), and open it again afterwards: COSMIC lets
-    /// no window bring itself back once it is minimized. All that was in it
-    /// is kept in `self`.
+    /// Out of the way while Local AI works on the screen (so it sees the
+    /// person's apps, not itself), and back afterwards. Minimized where COSMIC
+    /// lets it come back from that (5.158), else closed and opened again; all
+    /// that was in it is kept in `self`. A window that was out of sight
+    /// before stays so.
     fn step_aside(&mut self, away: bool) -> Task<Msg> {
         if away == self.stepped_aside {
             return Task::none();
         }
         self.stepped_aside = away;
-        if away {
-            self.focused = false;
-            // The core takes its first look once the window has really gone.
-            self.close_window().chain(Task::done(Msg::WindowGone))
-        } else {
-            self.follow_reply = true;
-            self.open_window()
+        if !away {
+            return if self.was_down { Task::none() } else { self.show_window() };
         }
+        self.focused = false;
+        self.was_down = self.away || desk::is_down();
+        if self.was_down {
+            pc::window_is(false);
+            return Task::none();
+        }
+        // The core takes its first look once the window has really gone.
+        // COSMIC 1.12 falls over, and every open app with it, when a window
+        // with blurred glass moves to or from the panel ("Custom Shaders not
+        // initialized"): so the glass goes first, and comes back after.
+        if desk::can() {
+            return Task::batch([self.glass(false), later(250, Msg::Lower)]);
+        }
+        self.shut = true;
+        self.close_window().chain(Task::done(Msg::WindowGone))
+    }
+
+    /// The window in front, whether it was closed, minimized or behind something.
+    fn show_window(&mut self) -> Task<Msg> {
+        self.was_down = false;
+        self.tray = false;
+        if std::mem::take(&mut self.away) | std::mem::take(&mut self.shut) {
+            self.follow_reply = true;
+            return self.open_window();
+        }
+        if desk::bring_up() {
+            pc::window_is(true);
+            self.just_opened = true;
+            self.focused = true;
+            return Task::batch([self.follow_end(), later(900, Msg::Glass)]);
+        }
+        self.focused = true;
+        self.main_window().map(window::gain_focus).unwrap_or_else(Task::none)
+    }
+
+    // ------------------------------------------------- the icon in the panel
+
+    /// Its icon comes into the panel by itself once, for those who let it use
+    /// the computer. Taken out, it stays out.
+    fn first_icon(&mut self) {
+        if !self.prefs.computer || self.prefs.panel_icon_added || cfg!(test) || std::env::var_os("DISCOVERY_DEMO_SIZE").is_some() {
+            return;
+        }
+        self.prefs.panel_icon_added = true;
+        if ai::save_prefs(&self.home, &self.prefs).is_ok() {
+            let _ = panel::icon(&self.home, true);
+        }
+    }
+
+    /// Something the person did at the icon in the panel (panel.rs).
+    fn order(&mut self, o: panel::Order) -> Task<Msg> {
+        self.tray_note.clear();
+        // While it works on the screen only Stop counts: whatever else is
+        // pressed at the icon then may be its own doing.
+        let idle = self.busy.is_none() && !self.computer_running && !self.stepped_aside;
+        match o {
+            panel::Order::Stop => {
+                self.tray_ask = None;
+                if self.stepped_aside || self.computer_running {
+                    pc::stop_now();
+                }
+                self.update(Msg::Stop)
+            }
+            panel::Order::Open { chat } => {
+                let there = if idle && !self.private_open() && !chat.is_empty() && chat != self.chat.id { self.update(Msg::OpenChat(chat)) } else { Task::none() };
+                if self.stepped_aside {
+                    return Task::batch([there, self.update(Msg::Raise)]);
+                }
+                Task::batch([there, self.show_window()])
+            }
+            _ if !idle => Task::none(),
+            _ if self.private_open() => {
+                self.tray_note = "A private chat is open in Local AI's window. Close it first, or ask there.".into();
+                Task::none()
+            }
+            panel::Order::Go { chat, yes } => {
+                self.tray = self.away;
+                self.tray_chat = chat.clone();
+                let there = if chat != self.chat.id { self.update(Msg::OpenChat(chat)) } else { Task::none() };
+                self.look_at_helpers();
+                Task::batch([there, self.update(Msg::Computer(yes))])
+            }
+            panel::Order::Ask { chat, text } => {
+                self.tray = self.away;
+                let there = if chat.is_empty() {
+                    // A chat with nothing in it yet is new enough.
+                    if !self.chat.msgs.is_empty() {
+                        self.start_chat("");
+                    }
+                    Task::none()
+                } else if chat != self.chat.id {
+                    self.update(Msg::OpenChat(chat))
+                } else {
+                    Task::none()
+                };
+                if self.loaded && !self.waiting_for_models() {
+                    return Task::batch([there, self.ask_from_panel(text)]);
+                }
+                self.tray_ask = Some(text);
+                there
+            }
+        }
+    }
+
+    /// Send this as if it had been typed in the window. What is typed there
+    /// already, and not sent, stays.
+    fn ask_from_panel(&mut self, text: String) -> Task<Msg> {
+        let typed = std::mem::replace(&mut self.draft, text_editor::Content::with_text(&text));
+        let added = std::mem::take(&mut self.pending);
+        let t = self.update(Msg::Send);
+        if self.busy.is_none() && !self.computer_running && self.computer.is_none() {
+            self.tray_note = self.notice.clone().unwrap_or_else(|| "That couldn't be sent. Open Local AI to see why.".into());
+        }
+        self.draft = typed;
+        self.pending = added;
+        self.tray_chat = self.chat.id.clone();
+        t
+    }
+
+    fn private_open(&self) -> bool {
+        self.chat.temporary && !self.chat.msgs.is_empty()
+    }
+
+    /// Tell the icon in the panel how things stand.
+    fn mind_panel(&mut self) {
+        let working = self.busy.is_some() || self.computer_running || self.tray_ask.is_some();
+        let private = self.chat.temporary;
+        let asked = self.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.as_str()).unwrap_or_default();
+        let clip = |t: &str, n: usize| if t.chars().count() > n { t.chars().take(n).collect::<String>().trim_end().to_string() + "\u{2026}" } else { t.to_string() };
+        let mine = !private && !self.tray_chat.is_empty() && self.tray_chat == self.chat.id;
+        // The reports of a job on the screen come after its answer.
+        let answer = if working || !mine { String::new() } else {
+            let last = self.chat.msgs.iter().rev().take_while(|m| !m.user).find(|m| !m.text.trim().is_empty() || !m.error.is_empty());
+            last.map(|m| clip(&if m.text.trim().is_empty() { m.error.clone() } else { panel::plainly(&m.text) }, 1500)).unwrap_or_default()
+        };
+        let note = if working { "" } else if self.plan.is_some() && !self.plan_running { "It made a plan and waits for your OK in its window." } else if self.offer_computer { "Using the computer is turned off. You can turn it on in the window." } else { &self.tray_note };
+        let now = panel::Now {
+            pid: std::process::id(),
+            chat: if private { String::new() } else { self.chat.id.clone() },
+            asked: if private { "Private chat".into() } else { clip(asked, 160) },
+            working,
+            screen: self.stepped_aside,
+            doing: if !working { String::new() } else if self.stepped_aside { self.doing.clone() } else if self.status.is_empty() || private { "Writing the answer\u{2026}".into() } else { self.status.clone() },
+            card: self.computer.as_ref().filter(|_| !working && !private).map(|s| panel::Card {
+                words: if s.paused { s.task.clone() } else if s.to_start { format!("Use your computer for: {}", s.task) } else { s.waiting.as_ref().map(pc::words).unwrap_or_default() },
+                paused: s.paused,
+            }),
+            answer,
+            note: note.to_string(),
+        };
+        if cfg!(test) { self.told = Some(now) } else { panel::tell(&mut self.told, now) }
     }
 
     /// A card waits after a job on the screen: a notice as well, in case
@@ -4666,6 +4913,16 @@ const REDRAW_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Msg::ShowNewText once REDRAW_EVERY has passed, so the last words before
 /// a pause are not left undrawn until the next ones come.
+/// A message for itself, in so many milliseconds.
+fn later(ms: u64, msg: Msg) -> Task<Msg> {
+    let (tx, rx) = cosmic::iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        let _ = tx.send(msg);
+    });
+    Task::future(rx).then(|m| m.map(Task::done).unwrap_or_else(|_| Task::none()))
+}
+
 fn show_new_text_later() -> Task<Msg> {
     let (tx, rx) = iced::futures::channel::oneshot::channel::<()>();
     std::thread::spawn(move || {
@@ -4765,6 +5022,12 @@ impl App {
         self.core.main_window_id()
     }
 
+    /// The blur behind the window, where the person's theme has it.
+    fn glass(&self, on: bool) -> Task<Msg> {
+        let Some(id) = self.main_window().filter(|_| self.core.blur(&cosmic::theme::active(), None)) else { return Task::none() };
+        if on { window::enable_blur(id) } else { window::disable_blur(id) }
+    }
+
     fn close_window(&mut self) -> Task<Msg> {
         self.main_window().map(window::close).unwrap_or_else(Task::none)
     }
@@ -4772,6 +5035,7 @@ impl App {
     /// Open the window again, as it was: COSMIC's own opening is only for the first.
     fn open_window(&mut self) -> Task<Msg> {
         pc::window_is(true);
+        (self.away, self.shut) = (false, false);
         self.just_opened = true;
         let (id, open) = window::open(window::Settings {
             size: Size::new(self.width, self.window_height),
@@ -4786,7 +5050,7 @@ impl App {
         self.core.set_main_window_id(Some(id));
         self.focused = true;
         self.opening = Some((self.follow_reply, self.chat_offset));
-        open.discard()
+        open.discard().chain(cosmic::Task::done(Msg::Named))
     }
 }
 
@@ -4819,6 +5083,8 @@ const ASK: &str = "ask";
 /// How the window is started.
 pub struct Flags {
     files: Vec<PathBuf>,
+    /// Started from the icon in the panel, for this: no window.
+    order: Option<panel::Order>,
 }
 
 impl cosmic::Application for App {
@@ -4844,7 +5110,14 @@ impl cosmic::Application for App {
             all.push(Task::done(cosmic::Action::App(Msg::Attached(a.attachment_epoch, flags.files))));
         }
         if let Some(id) = a.main_window() {
-            all.push(cosmic::ApplicationExt::set_window_title(&mut a, "Local AI".into(), id));
+            all.push(cosmic::ApplicationExt::set_window_title(&mut a, desk::TITLE.into(), id));
+        }
+        if let Some(o) = flags.order {
+            (a.away, a.focused) = (true, false);
+            pc::window_is(false);
+            // Until the order is read there is nothing to stay for.
+            a.tray_ask = Some(String::new());
+            all.push(Task::done(cosmic::Action::App(Msg::Order(o))));
         }
         (a, Task::batch(all))
     }
@@ -4905,6 +5178,12 @@ impl cosmic::Application for App {
     }
 
     fn update(&mut self, msg: Msg) -> cosmic::app::Task<Msg> {
+        if matches!(msg, Msg::Named) {
+            return match self.main_window() {
+                Some(id) => cosmic::ApplicationExt::set_window_title(self, desk::TITLE.into(), id),
+                None => Task::none(),
+            };
+        }
         let before = (self.sheet == Sheet::Settings, self.beside());
         let typed = self.typing();
         let mut task = self.step(msg);
@@ -4944,6 +5223,8 @@ impl cosmic::Application for App {
 }
 
 pub fn run(args: &[String]) -> iced::Result {
+    // `--order`: the icon in the panel left word what to do.
+    let ordered = args.first().is_some_and(|a| a == "--order");
     let files = given(args);
     // One window: starting it again (the dock, the shortcut) brings it forward with a new chat.
     let lock = runtime_dir().join("discovery-local-ai.lock");
@@ -4953,15 +5234,23 @@ pub fn run(args: &[String]) -> iced::Result {
             std::mem::forget(l);
         }
         Err(_) => {
-            call_up(&files);
+            // The Local AI that runs already reads an order by itself.
+            if !ordered {
+                call_up(&files);
+            }
             return Ok(());
         }
+    }
+    let order = if ordered { panel::take_order() } else { None };
+    if ordered && order.is_none() {
+        return Ok(());
     }
     // It can finish an answer or a download with its window closed.
     let settings = cosmic::app::Settings::default()
         .size(first_size())
         .size_limits(iced::Limits::NONE.min_width(LEAST.width).min_height(LEAST.height))
-        .exit_on_close(false);
-    cosmic::app::run::<App>(settings, Flags { files })
+        .exit_on_close(false)
+        .no_main_window(order.is_some());
+    cosmic::app::run::<App>(settings, Flags { files, order })
 }
 

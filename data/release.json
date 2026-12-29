@@ -1,6 +1,17 @@
 {
-  "version": "5.157",
+  "version": "5.158",
   "history": [
+    {
+      "version": "5.158",
+      "date": "2026-12-29",
+      "changes": [
+        "Local AI types right with any keyboard layout. With Colemak, Dvorak and others, its words and shortcuts came out scrambled when it used your computer",
+        "Its window minimizes while it uses your computer and comes back when it's done or wants your OK, instead of closing and opening again. If you had it minimized or closed yourself, it stays that way and tells you with a notice",
+        "Local AI has an icon in the panel. Click it to give it a job or ask something, see what it's doing, stop it, or answer when it wants your OK, also while its window is closed. It appears by itself if Use the computer is on, and Settings › Tools › Use the computer switches it off or on",
+        "\"Go to YouTube in Brave\" opens the site right away, in the browser you name",
+        "\"Try it\", next to Help with words in any app in Local AI's settings, opens the window for highlighted words again"
+      ]
+    },
     {
       "version": "5.157",
       "date": "2026-12-28",

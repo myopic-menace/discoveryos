@@ -13,6 +13,7 @@ serde_json.workspace = true
 # commit (every build uses --locked).
 libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = false, features = [
     "a11y",
+    "applet",
     "dbus-config",
     "multi-window",
     "tokio",
