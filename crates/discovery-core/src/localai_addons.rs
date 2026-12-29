@@ -612,6 +612,11 @@ fn part_name(p: &Part) -> String {
 /// Fetch, check and unpack an add-on. `progress(done, total)` in bytes.
 /// A download that was cut short carries on from where it stopped next time.
 pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> std::result::Result<(), String> {
+    // Kept on another drive that isn't connected: a new folder in its place
+    // would mean getting all of them again.
+    if let Ok(to) = fs::read_link(root(home)).map_err(|_| ()).and_then(|t| if t.exists() { Err(()) } else { Ok(t) }) {
+        return Err(format!("Voices and picture makers are kept in {}, and that drive isn't connected. Connect it, then try again.", to.display()));
+    }
     let d = dir(home, a.key);
     let parts_dir = root(home).join(".parts");
     fs::create_dir_all(&d).and_then(|_| fs::create_dir_all(&parts_dir)).map_err(|e| format!("Couldn't make the add-on's folder: {e}"))?;

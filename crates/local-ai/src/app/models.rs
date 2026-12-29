@@ -93,6 +93,9 @@ impl App {
             c = c.push(section("Downloading", vec![Item::Row(
                 row![column![row![ui::one_line(body(name)).width(Length::Fill), small(how)].spacing(12).align_y(Alignment::Center), meter(part)].spacing(8).width(Length::Fill), icon_btn("media-playback-stop-symbolic", "Stop", false, Some(Msg::PullStop))].spacing(16).align_y(Alignment::Center).into(),
             )]));
+            if self.place.missing.is_some() {
+                c = c.push(body("The drive it goes to isn't connected. Connect it and the download goes on from there.").tone(Tone::Warn));
+            }
         }
         if let Some(m) = fetch {
             c = c.push(section("", vec![self.item(format!("Get \u{201c}{typed}\u{201d}"), if nothing { "It isn't on this list. Fetch it by that name from ollama.com." } else { "Fetch it by that name from ollama.com." }, Some(go("Get", Some(m))))]));

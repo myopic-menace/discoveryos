@@ -1884,6 +1884,9 @@ pub fn pull(id: &str, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> 
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || ":._-/".contains(c)) {
         return Err("That isn't a model name.".into());
     }
+    if let Some(w) = crate::localai_place::missing() {
+        return Err(w);
+    }
     if let Some(imp) = offers().into_iter().find(|o| o.id == id).and_then(|o| o.import) {
         return crate::localai_import::import(id, &imp, stop, progress);
     }
@@ -1923,7 +1926,22 @@ fn pull_from(base: &str, id: &str, pause_secs: u64, stop: &AtomicBool, progress:
         idle = if moved { 0 } else { idle + 1 };
         under_way |= moved;
         let low = e.to_lowercase();
-        if stop.load(Ordering::Relaxed) || !(lost_connection(&low) || low.contains("couldn't connect")) || idle >= if under_way { 30 } else { 2 } {
+        if stop.load(Ordering::Relaxed) {
+            return Err(pull_words(&e, id));
+        }
+        // The drive it was going to was pulled out: what came is on it, and
+        // the rest follows once it is back. It never goes anywhere else.
+        if let Some(w) = if base == OLLAMA { crate::localai_place::missing_now() } else { None } {
+            if !under_way {
+                return Err(w);
+            }
+            if !crate::localai_place::wait_back(stop) {
+                return Ok(());
+            }
+            idle = 0;
+            continue;
+        }
+        if !(lost_connection(&low) || low.contains("couldn't connect")) || idle >= if under_way { 30 } else { 2 } {
             return Err(pull_words(&e, id));
         }
         for _ in 0..pause_secs * 10 {
@@ -3011,8 +3029,10 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             }
         })
         .map_err(|e| {
-            if e.contains("Couldn't connect") || e.contains("(7)") {
-                crate::localai_place::missing().unwrap_or_else(|| "Local AI isn't running. It starts by itself in a moment; if not, restart the computer.".to_string())
+            if let Some(w) = crate::localai_place::missing_now() {
+                w
+            } else if e.contains("Couldn't connect") || e.contains("(7)") {
+                "Local AI isn't running. It starts by itself in a moment; if not, restart the computer.".to_string()
             } else if e.starts_with("The connection broke off") {
                 // Ollama's model process ended part way: nearly always memory.
                 format!("{} stopped part way, most likely because memory ran short. Press Try again, or close a big app or pick a smaller model.", m.label())
@@ -3288,7 +3308,9 @@ fn tool_results_are_kept_within_the_models_memory() {
 
 fn ollama_words(e: &str, m: &Model) -> String {
     let low = e.to_lowercase();
-    if low.contains("not found") {
+    if let Some(w) = crate::localai_place::missing_now() {
+        w
+    } else if low.contains("not found") {
         format!("{} isn't on this computer any more. Pick another model.", m.label())
     } else if ["memory", "oom", "unable to allocate", "runner process", "exit status", "terminated", "device lost"].iter().any(|w| low.contains(w)) {
         format!("{} needs more memory than is free right now. Close a game or big app, or pick a smaller model.", m.label())

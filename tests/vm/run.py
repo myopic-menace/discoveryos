@@ -805,8 +805,86 @@ def s_local_ai(r):
 OLLAMA = "http://127.0.0.1:11434/api"
 
 
-def s_models(r):
-    """Local AI's models move to other drives and a home folder, through a power cut and a pulled drive, and a reinstall finds them again."""
+def pulled_out(r, mine, names, move, answers):
+    """The USB drive with the models (late0) is pulled out in the middle of things, and plugged in again."""
+    usual = "/mnt/Big/AI Models/Ollama"
+
+    def out(what):
+        r.m.qmp("device_del", id="late0")
+        code, text = r.m.run("for n in $(seq 30); do [ -e /dev/disk/by-uuid/$(sed -n 's,^PathExists=/dev/disk/by-uuid/,,p' /etc/systemd/system/discovery-models.path) ] || break; sleep 1; done; "
+                             "for n in $(seq 20); do findmnt -n /mnt/Big >/dev/null || break; sleep 1; done; systemctl is-active ollama; findmnt -n /mnt/Big; ls -A /mnt/Big; discovery ai models", wait=90)
+        print(f"-- pulled out {what}:\n{text}")
+        r.expect("isn't connected" in text and "Big" in text, f"pulled out {what}: it says which drive is missing")
+        r.expect(text.split("\n")[0].strip() != "active", "the engine rests")
+        r.expect(r.m.run("ls -A /mnt/Big")[1].strip() == "", "the drive's empty folder stays empty")
+
+    def back():
+        r.m.qmp("device_add", driver="usb-storage", id="late0", drive="late", bus="xhci.0")
+        text = r.m.run("for n in $(seq 60); do systemctl is-active -q ollama && break; sleep 1; done; sleep 2; findmnt -no SOURCE,LABEL /mnt/Big; systemctl is-active ollama")[1]
+        r.expect("active" in text.split(), f"plugged in again: {text.strip()}")
+        r.expect(names() == mine, "and every model is back")
+
+    # In an answer, with another program looking at a file there (as Files does),
+    # and with another name on the drive when it comes back.
+    r.m.ok("e2label $(findmnt -no SOURCE /mnt/Big) Renamed; echo hi > /mnt/Big/note.txt; systemd-run -q --unit=looking sh -c 'cd /mnt/Big; exec sleep 5000 < /mnt/Big/note.txt'")
+    r.m.run(f"( curl -sS {OLLAMA}/generate -d '{{\"model\":\"smollm:135m\",\"prompt\":\"Tell a very long story\",\"options\":{{\"num_predict\":20000}}}}' > /tmp/answer.log 2>&1 ) > /dev/null 2>&1 &")
+    time.sleep(8)
+    out("in an answer")
+    print(r.m.run("tail -c 300 /tmp/answer.log; journalctl -b -n 25 --no-pager -o cat -u ollama -u mnt-Big.mount")[1])
+    back()
+    answers("after that")
+    r.m.run("systemctl stop looking")
+    # In a download: it waits, and goes on where it was.
+    r.m.run("( discovery ai models get qwen2.5:3b > /tmp/get.log 2>&1; echo ended $? >> /tmp/get.log ) > /dev/null 2>&1 &")
+    r.m.run("for n in $(seq 300); do [ \"$(tail -n 1 /tmp/get.log | awk '{print ($2 > 300000000)}')\" = 1 ] && break; sleep 0.2; done", wait=90)
+    out("in a download")
+    before = r.m.run("tail -n 2 /tmp/get.log")[1].strip()
+    r.expect("ended" not in before, f"the download waits: {before}")
+    n = int(r.m.run("wc -l < /tmp/get.log")[1])
+    mine_now = sorted(mine)
+    r.m.qmp("device_add", driver="usb-storage", id="late0", drive="late", bus="xhci.0")
+    after = r.m.run(f"for n in $(seq 400); do grep -q ended /tmp/get.log && break; sleep 1; done; tail -n +{n + 1} /tmp/get.log | head -n 3; tail -n 2 /tmp/get.log", wait=420)[1]
+    print(after)
+    r.expect("is ready" in after, "with the drive back it finishes by itself")
+    first = [int(i.split()[1]) for i in after.splitlines() if i.startswith("@ ")]
+    r.expect(first and first[0] > 200_000_000, "and nothing came twice")
+    r.expect("qwen2.5:3b" in names(), "the new model is there")
+    r.m.ok("ollama rm qwen2.5:3b")
+    r.check(names() == mine_now, "with all the others")
+    # In a move away from it, and then in one to it.
+    r.m.ok("install -d -o test -g test /home/test/Other")
+    r.m.run("( SUDO_USER=test discovery ai models move /home/test/Other --app > /tmp/away.log 2>&1 < <(exec sleep 1000 2>/dev/null); echo ended >> /tmp/away.log ) > /dev/null 2>&1 &")
+    time.sleep(3)
+    out("in a move away from it")
+    print(r.m.run("for n in $(seq 60); do grep -q ended /tmp/away.log && break; sleep 1; done; grep -v '^@' /tmp/away.log; cat /etc/systemd/system/ollama.service.d/discovery-models.conf", wait=90)[1])
+    r.expect("unplugged" in r.m.run("cat /tmp/away.log")[1], "the move stops and says why")
+    back()
+    move("/home/test/Other")
+    r.check(names() == mine, "tried again, every model is moved")
+    r.m.run("( SUDO_USER=test discovery ai models move '/mnt/Big/AI Models' --app > /tmp/to.log 2>&1 < <(exec sleep 1000 2>/dev/null); echo ended >> /tmp/to.log ) > /dev/null 2>&1 &")
+    time.sleep(3)
+    r.m.qmp("device_del", id="late0")
+    print(r.m.run("for n in $(seq 60); do grep -q ended /tmp/to.log && break; sleep 1; done; grep -v '^@' /tmp/to.log; sleep 5; findmnt -n /mnt/Big; ls -A /mnt/Big", wait=90)[1])
+    r.expect("unplugged" in r.m.run("cat /tmp/to.log")[1], "a move to it stops and says why")
+    r.expect(r.m.run("ls -A /mnt/Big")[1].strip() == "", "and leaves nothing in its empty folder")
+    r.check(names() == mine, "every model still works from where it was")
+    r.m.qmp("device_add", driver="usb-storage", id="late0", drive="late", bus="xhci.0")
+    # Nothing waits for this drive now, so it opens as at the next start.
+    r.m.run("sleep 4; mount /mnt/Big")
+    move("/mnt/Big/AI Models")
+    r.check(names() == mine, f"tried again, they are all in {usual}")
+    answers("after all of that")
+
+
+def late(r):
+    """The drive "big" is plugged in by USB while the computer runs."""
+    r.m.qmp("blockdev-add", **{"node-name": "late", "driver": "qcow2", "file": {"driver": "file", "filename": os.path.join(r.dir, "big.qcow2")}})
+    r.m.qmp("device_add", driver="usb-storage", id="late0", drive="late", bus="xhci.0")
+    r.m.run("for n in $(seq 40); do [ -e /dev/disk/by-label/Big ] && break; sleep 0.5; done")
+
+
+def model_drives(r, drives):
+    """A computer with four models and other drives. Gives back the models, and ways to look, move and ask."""
     def names():
         out = r.m.run(f"curl -fsS --retry 30 --retry-delay 1 --retry-all-errors {OLLAMA}/tags", wait=60)[1]
         try:
@@ -817,6 +895,8 @@ def s_models(r):
     def move(to, good=True, wait=400):
         code, out = r.m.run(f"SUDO_USER=test discovery ai models move '{to}' --app < <(exec sleep 1000 2>/dev/null)", wait=wait)
         out = "\n".join(i for i in out.splitlines() if not i.startswith("@ "))
+        if (code == 0) != good:
+            print(r.m.run("cat /etc/systemd/system/ollama.service.d/discovery-models.conf; journalctl -b --no-pager -o cat -u ollama -u discovery-models.path -n 60; findmnt; discovery log 2>/dev/null | tail -20")[1])
         r.check((code == 0) == good, f"moving to {to}: {out[-600:]}")
         return out
 
@@ -832,11 +912,11 @@ def s_models(r):
         r.m.ok("systemctl enable --now ollama.service")
         print(r.m.run("systemctl cat ollama.service --no-pager; id ollama; ls -ld /var/lib/ollama")[1])
 
-    r.m.others = [("big", 12), ("win", 12)]
+    r.m.others = [(n, 12) for n in drives]
     r.install()
     r.boot()
     set_up()
-    r.m.ok("mkfs.ext4 -q -L Big /dev/disk/by-id/virtio-big && mkfs.ntfs -q -f -L Games /dev/disk/by-id/virtio-win && udevadm settle", wait=200)
+    r.m.ok("; ".join(f"mkfs.ext4 -q -L Big /dev/disk/by-id/virtio-{n} || exit 1" if n == "big" else f"mkfs.ntfs -q -f -L Games /dev/disk/by-id/virtio-{n} || exit 1" for n in drives) + "; udevadm settle", wait=200)
     r.m.ok("for m in all-minilm smollm:135m; do for n in 1 2 3; do ollama pull $m >/dev/null 2>&1 && break; sleep 10; done; done", wait=600)
     # A big one that only has to be carried, so there is time for a power cut.
     r.m.ok("""cd /var/lib/ollama && head -c 3G /dev/urandom > b && s=$(sha256sum b | cut -d' ' -f1) && mv b blobs/sha256-$s
@@ -844,9 +924,18 @@ def s_models(r):
         mkdir -p manifests/registry.ollama.ai/library/heavy
         echo "{\\"schemaVersion\\":2,\\"mediaType\\":\\"application/vnd.docker.distribution.manifest.v2+json\\",\\"config\\":$c,\\"layers\\":[{\\"mediaType\\":\\"application/vnd.ollama.image.model\\",\\"digest\\":\\"sha256:$s\\",\\"size\\":3221225472}]}" > manifests/registry.ollama.ai/library/heavy/latest
         chown -R ollama:ollama /var/lib/ollama; sync""", wait=200)
+    # One the engine puts together itself, as with those from Hugging Face.
+    r.m.ok("cd /tmp && printf 'FROM smollm:135m\\nSYSTEM Hi\\n' > made && ollama create made -f made")
     mine = names()
-    r.check(len(mine) == 3, f"three models are here: {mine}")
+    r.check(len(mine) == 4, f"four models are here: {mine}")
+    print(r.m.run("ollama --version; ls -R /var/lib/ollama/manifests* | head -40")[1])
     answers("from the usual place")
+    return mine, names, move, answers, set_up
+
+
+def s_models(r):
+    """Local AI's models move to another drive, through a power cut and a start without it, and a reinstall finds them again."""
+    mine, names, move, answers, set_up = model_drives(r, ["big"])
     # Opened by a click in Files: under /run/media, for that person alone.
     r.m.ok("mkdir -p /run/media/test && setfacl -m u:test:rx /run/media/test 2>/dev/null; mkdir -p /run/media/test/Big && mount /dev/disk/by-id/virtio-big /run/media/test/Big && mkdir '/run/media/test/Big/AI Models' && chown -R test:test /run/media/test/Big")
     # The power goes while the big one is on its way.
@@ -868,30 +957,18 @@ def s_models(r):
     r.healthy("with models on another drive")
     # The drive is taken out, then plugged in again while the computer runs.
     r.m.off()
-    r.m.others = [("win", 12)]
+    r.m.others = []
     r.boot()
     r.expect(r.m.run("systemctl is-active ollama")[1].strip() == "inactive", "without the drive the engine waits")
     r.expect(r.m.run("ls -A /mnt/Big")[1].strip() == "", "and nothing is written where the drive belongs")
     # Plugged in while the computer runs: the engine starts by itself.
-    r.m.qmp("blockdev-add", **{"node-name": "late", "driver": "qcow2", "file": {"driver": "file", "filename": os.path.join(r.dir, "big.qcow2")}})
-    r.m.qmp("device_add", driver="usb-storage", id="late0", drive="late", bus="xhci.0")
+    late(r)
     r.expect(r.m.run("for n in $(seq 40); do systemctl is-active -q ollama && break; sleep 1; done; sleep 3; findmnt -no SOURCE /mnt/Big")[1].strip() != "", "plugged in later, the drive opens")
     r.expect(names() == mine, "and the models are back by themselves")
     r.m.off()
-    r.m.others = [("big", 12), ("win", 12)]
+    r.m.others = [("big", 12)]
     r.boot()
     r.check(names() == mine, "with the drive back they are all there")
-    # A home folder, and a drive in Windows' format.
-    r.m.ok("install -d -o test -g test '/home/test/My models'")
-    move("/home/test/My models")
-    r.check(names() == mine, "in a home folder too")
-    answers("from a home folder")
-    r.m.ok("mkdir -p /run/media/test/Games && mount -t ntfs3 -o uid=1000,gid=1000,umask=022,windows_names /dev/disk/by-id/virtio-win /run/media/test/Games && mkdir /run/media/test/Games/AI && ls -la /run/media/test/Games")
-    move("/run/media/test/Games/AI")
-    r.check(names() == mine, "on a drive in Windows' format too")
-    answers("from a drive in Windows' format")
-    move("/mnt/Big/AI Models")
-    r.check(names() == mine, "and back again")
     # Files of a person and an account the new system doesn't know by number.
     r.m.ok("systemctl stop discovery-models.path ollama; chown -R 987:986 '/mnt/Big/AI Models/Ollama'; chmod -R o-rwx '/mnt/Big/AI Models/Ollama'; echo mine > /mnt/Big/letter.txt; sync")
     uuid = r.m.ok("blkid -s UUID -o value /dev/disk/by-id/virtio-big").strip()
@@ -911,6 +988,38 @@ def s_models(r):
     r.restart()
     r.check(names() == mine, "and they stay")
     r.healthy("after a reinstall with the old models")
+
+
+def s_models_usb(r):
+    """The USB drive with Local AI's models is pulled out in an answer, a download and a move, and comes back by another name."""
+    mine, names, move, answers, _ = model_drives(r, ["big"])
+    r.m.off()
+    r.m.others = []
+    r.boot()
+    late(r)
+    r.m.ok("mkdir -p /run/media/test/Big && mount /dev/disk/by-label/Big /run/media/test/Big && mkdir '/run/media/test/Big/AI Models' && chown -R test:test /run/media/test/Big")
+    move("/run/media/test/Big/AI Models")
+    pulled_out(r, mine, names, move, answers)
+    r.healthy("after all that")
+
+
+def s_models_windows(r):
+    """Local AI's models move to a home folder and to a drive in Windows' format, and work from there."""
+    mine, names, move, answers, _ = model_drives(r, ["win"])
+    # A home folder, and a drive in Windows' format.
+    r.m.ok("install -d -o test -g test '/home/test/My models'")
+    move("/home/test/My models")
+    r.check(names() == mine, "in a home folder too")
+    answers("from a home folder")
+    r.m.ok("mkdir -p /run/media/test/Games && mount -t ntfs3 -o uid=1000,gid=1000,umask=022,windows_names /dev/disk/by-id/virtio-win /run/media/test/Games && mkdir /run/media/test/Games/AI && ls -la /run/media/test/Games")
+    move("/run/media/test/Games/AI")
+    r.check(names() == mine, "on a drive in Windows' format too")
+    answers("from a drive in Windows' format")
+    r.restart()
+    r.check(names() == mine, "and after a restart")
+    answers("then too")
+    move("/home/test/My models")
+    r.check(names() == mine, "and back again")
 
 
 def s_computer(r):
@@ -1010,7 +1119,7 @@ def s_computer(r):
 SCENARIOS = {
     "computer": s_computer,
     "windows": s_windows,
-    "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "local-ai": s_local_ai, "models": s_models, "secure-boot": s_secure_boot,
+    "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "local-ai": s_local_ai, "models": s_models, "models-usb": s_models_usb, "models-windows": s_models_windows, "secure-boot": s_secure_boot,
     "full-drive": s_full_drive,
     "install": s_install, "install-offline": s_install_offline, "upgrade": s_upgrade, "full-update": s_full_update,
     "power-cuts": s_power_cuts, "repair": s_repair, "install-again": s_install_again,

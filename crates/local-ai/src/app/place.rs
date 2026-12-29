@@ -81,6 +81,8 @@ impl App {
             PlaceMsg::Read(p) => {
                 if let Some(w) = p.missing.clone().filter(|_| self.models.iter().all(|m| m.online)) {
                     self.notice = Some(w);
+                } else if self.place.missing.is_some() && p.missing.is_none() && p.models > 0 && p.shown == self.place.shown {
+                    self.notice = Some("The drive is back, and so are your models.".into());
                 }
                 self.place = p;
             }

@@ -7284,10 +7284,27 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             let f = place::look_in(&place::now());
             println!("Local AI's models are in {} ({}, {}).", place::shown(&f.dir).display(), if f.models.len() == 1 { "1 model".into() } else { format!("{} models", f.models.len()) }, util::human_size(f.bytes));
             println!("To move them: discovery ai models move FOLDER");
+            if let Some(w) = place::missing() {
+                println!("{w}");
+            }
             return Ok(0);
         };
         if matches!(dir.as_str(), "move" | "tidy") {
             return models_move(args, rest);
+        }
+        if dir == "get" {
+            let Some(id) = rest.get(2) else { bail!("say which model: discovery ai models get qwen3:4b") };
+            let (tty, mut last) = (unsafe { libc::isatty(1) } == 1, std::time::Instant::now() - std::time::Duration::from_secs(1));
+            discovery_core::localai::pull(id, &std::sync::atomic::AtomicBool::new(false), &mut |done, total| {
+                if last.elapsed().as_millis() >= 400 {
+                    last = std::time::Instant::now();
+                    if tty { print!("\r{} of {}      ", util::human_size(done), util::human_size(total)) } else { println!("@ {done} {total}") }
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                }
+            })
+            .map_err(|e| util::Error(e.trim_end_matches('.').to_string()))?;
+            println!("{}{id} is ready.", if tty { "\n" } else { "" });
+            return Ok(0);
         }
         if !dir.starts_with('/') || dir.contains("..") || dir.chars().any(|c| c.is_control() || c == '"' || c == '\\' || c == '$' || c == '%') {
             bail!("give the full path of the folder, starting with /");
@@ -7303,6 +7320,9 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             // Looked at as the administrator: the models' own folder may be closed to you.
             if let Some(why) = ai::models_folder_refused(Path::new(norm)) {
                 bail!("{why}");
+            }
+            if let Some(p) = place::waits_for_drive(Path::new(norm)) {
+                bail!("the drive that belongs at {} isn't connected. Connect it first", p.display());
             }
             std::fs::create_dir_all(dir)?;
             let n = place::change(Path::new(norm), false, calling_ids(), &std::sync::atomic::AtomicBool::new(false), &mut |_, _, _| {}).map_err(util::Error)?;

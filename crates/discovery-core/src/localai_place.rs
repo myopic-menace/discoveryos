@@ -63,7 +63,13 @@ fn blob_name(digest: &str) -> Option<String> {
     (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("sha256-{hex}"))
 }
 
-/// Every manifest: its path within `manifests`, and the name the model goes by.
+/// Where the engine keeps the models' names. Since 0.40 the ones it puts
+/// together itself (what Local AI gets from Hugging Face) are only in the
+/// second, as links into `blobs`.
+const NAMES: [&str; 2] = ["manifests-v2", "manifests"];
+
+/// Every manifest: its path within `dir`, and the name the model goes by. A
+/// model can have one in both places.
 fn manifests(dir: &Path) -> Vec<(PathBuf, String)> {
     fn walk(at: &Path, rel: &Path, out: &mut Vec<PathBuf>, depth: u32) {
         for e in fs::read_dir(at).into_iter().flatten().flatten() {
@@ -71,19 +77,25 @@ fn manifests(dir: &Path) -> Vec<(PathBuf, String)> {
             let rel = rel.join(e.file_name());
             if t.is_dir() && depth > 0 {
                 walk(&e.path(), &rel, out, depth - 1);
-            } else if t.is_file() && !e.file_name().to_string_lossy().starts_with('.') {
+            } else if (t.is_file() || t.is_symlink() && e.path().is_file()) && !e.file_name().to_string_lossy().starts_with('.') {
                 out.push(rel);
             }
         }
     }
     let mut found = Vec::new();
-    walk(&dir.join("manifests"), Path::new(""), &mut found, 6);
+    for top in NAMES {
+        walk(&dir.join(top), Path::new(top), &mut found, 6);
+    }
     found.sort();
     found
         .into_iter()
         .filter_map(|rel| {
             let parts: Vec<String> = rel.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-            let [host, middle @ .., tag] = parts.as_slice() else { return None };
+            let [_, host, middle @ .., tag] = parts.as_slice() else { return None };
+            let host = match host.as_str() {
+                "ollama.com" => "registry.ollama.ai".to_string(),
+                h => h.replace("%3A", ":").replace("%3a", ":"),
+            };
             let name = match (host.as_str(), middle) {
                 (_, []) => return None,
                 ("registry.ollama.ai", [lib, rest @ ..]) if lib == "library" && !rest.is_empty() => rest.join("/"),
@@ -95,22 +107,41 @@ fn manifests(dir: &Path) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// The files a model is made of, with their sizes.
-fn pieces(manifest: &Path) -> Option<Vec<(String, u64)>> {
-    let v: Value = serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
+/// The files a model is made of, with their sizes. `rel`: its manifest, in the
+/// engine's folder `dir`.
+fn pieces(dir: &Path, rel: &Path) -> Option<Vec<(String, u64)>> {
+    let v: Value = serde_json::from_slice(&fs::read(dir.join(rel)).ok()?).ok()?;
+    // One that lists others, each a file of its own among the blobs.
+    if let Some(l) = v["manifests"].as_array().filter(|_| !v["layers"].is_array()) {
+        let mut all = Vec::new();
+        for m in l {
+            let rel = Path::new("blobs").join(blob_name(m["digest"].as_str()?)?);
+            all.push((rel.file_name()?.to_str()?.to_string(), fs::metadata(dir.join(&rel)).ok()?.len()));
+            all.extend(of(&serde_json::from_slice(&fs::read(dir.join(&rel)).ok()?).ok()?)?);
+        }
+        return Some(all);
+    }
+    of(&v)
+}
+
+fn of(v: &Value) -> Option<Vec<(String, u64)>> {
     std::iter::once(&v["config"]).chain(v["layers"].as_array()?).map(|l| Some((blob_name(l["digest"].as_str()?)?, l["size"].as_u64()?))).collect()
 }
 
 fn is_engine_dir(d: &Path) -> bool {
-    d.join("blobs").is_dir() && d.join("manifests").is_dir()
+    d.join("blobs").is_dir() && NAMES.iter().any(|n| d.join(n).is_dir())
 }
 
 /// The models in exactly this folder.
 pub fn look_in(dir: &Path) -> Found {
     let mut f = Found { dir: dir.to_path_buf(), ..Default::default() };
     let mut seen = BTreeSet::new();
+    let mut named = BTreeSet::new();
     for (rel, name) in manifests(dir) {
-        let whole = pieces(&dir.join("manifests").join(rel)).filter(|p| p.iter().all(|(n, size)| fs::metadata(dir.join("blobs").join(n)).is_ok_and(|m| m.len() == *size)));
+        if !named.insert(name.clone()) {
+            continue;
+        }
+        let whole = pieces(dir, &rel).filter(|p| p.iter().all(|(n, size)| fs::metadata(dir.join("blobs").join(n)).is_ok_and(|m| m.len() == *size)));
         match whole {
             Some(p) => {
                 f.bytes += p.into_iter().filter(|(n, _)| seen.insert(n.clone())).map(|x| x.1).sum::<u64>();
@@ -358,6 +389,9 @@ pub fn look(home: &Path, picked: &Path) -> Res<Look> {
     if ["/usr", "/etc", "/boot", "/efi", "/proc", "/sys", "/dev", "/root", "/tmp", "/opt", "/srv", "/var"].iter().any(|s| picked.starts_with(s) && !picked.starts_with(USUAL)) || ["/", "/home", "/mnt", "/run", "/run/media"].iter().any(|s| picked == Path::new(s)) {
         return Err("That folder belongs to the system. Pick one on another drive or in your home folder.".into());
     }
+    if let Some(p) = waits_for_drive(&picked) {
+        return Err(format!("The drive that belongs at {} isn't connected. Connect it, then pick the folder again.", p.display()));
+    }
     let drive = drive_of(&picked).ok_or("That folder's drive couldn't be read.")?;
     if !drive.has_owners() && !drive.windows() {
         return Err(match drive.fstype.as_str() {
@@ -469,14 +503,24 @@ fn copy_blob(from: &Path, to: &Path, stop: &AtomicBool, moved: &mut dyn FnMut(u6
     r
 }
 
+/// A drive that went away while it was read or written.
+fn pulled(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::EIO | libc::ENODEV | libc::ENXIO | libc::EROFS | libc::ENOENT | libc::ENOTCONN | libc::ESHUTDOWN))
+}
+
+const PULLED: &str = "The drive stopped answering (was it unplugged?). Your models are still where they were.";
+
 fn read_words(e: &std::io::Error) -> String {
+    if pulled(e) {
+        return "The drive your models are on stopped answering (was it unplugged?). Nothing was changed. Connect it and pick the folder again to carry on.".into();
+    }
     format!("A model couldn't be read ({e}). Nothing was changed.")
 }
 
 fn write_words(e: &std::io::Error) -> String {
     match e.raw_os_error() {
         Some(libc::ENOSPC) | Some(libc::EDQUOT) => "The drive filled up on the way. Your models are still where they were.".into(),
-        Some(libc::EIO) | Some(libc::ENODEV) | Some(libc::ENXIO) | Some(libc::EROFS) | Some(libc::ENOENT) | Some(libc::ENOTCONN) => "The drive stopped answering (was it unplugged?). Your models are still where they were.".into(),
+        _ if pulled(e) => PULLED.into(),
         _ => format!("The folder couldn't be written to ({e}). Your models are still where they were."),
     }
 }
@@ -484,9 +528,14 @@ fn write_words(e: &std::io::Error) -> String {
 /// Bring everything in `from` that `to` lacks over to it: first the blobs,
 /// then the manifests that name them. `from` is only read.
 pub fn copy_all(from: &Path, to: &Path, stop: &AtomicBool, say: Say) -> Res<()> {
+    // The drive `to` is on: when it is pulled out its folder's path leads to
+    // the system's own drive, where nothing may be written.
+    let on = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
     for d in ["blobs", "manifests"] {
         fs::create_dir_all(to.join(d)).map_err(|e| write_words(&e))?;
     }
+    let drive = on(to).ok_or(PULLED)?;
+    let still = || if on(to) == Some(drive) { Ok(()) } else { Err(PULLED.to_string()) };
     // Halves of an earlier try.
     for e in fs::read_dir(to.join("blobs")).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".moving-")) {
         let _ = fs::remove_file(e.path());
@@ -499,13 +548,27 @@ pub fn copy_all(from: &Path, to: &Path, stop: &AtomicBool, say: Say) -> Res<()> 
         if stop.load(Ordering::Relaxed) {
             return Err(STOPPED.into());
         }
+        still()?;
         copy_blob(&from.join("blobs").join(name), &to.join("blobs").join(name), stop, &mut |n| {
             done += n;
             say(done, total, "Copying");
         })?;
     }
     for (rel, _) in manifests(from) {
-        let (a, b) = (from.join("manifests").join(&rel), to.join("manifests").join(&rel));
+        still()?;
+        let (a, b) = (from.join(&rel), to.join(&rel));
+        // A link into the blobs stays one, where the drive can hold it.
+        if let Ok(l) = fs::read_link(&a) {
+            if fs::read_link(&b).is_ok_and(|x| x == l) {
+                continue;
+            }
+            fs::create_dir_all(b.parent().unwrap_or(to)).map_err(|e| write_words(&e))?;
+            let part = b.with_file_name(".moving-name");
+            let _ = fs::remove_file(&part);
+            if l.is_relative() && std::os::unix::fs::symlink(&l, &part).and_then(|()| fs::rename(&part, &b)).is_ok() {
+                continue;
+            }
+        }
         let text = fs::read(&a).map_err(|e| read_words(&e))?;
         // One that is whole there and says the same stays as it is.
         if fs::read(&b).is_ok_and(|t| t == text) {
@@ -521,7 +584,7 @@ pub fn copy_all(from: &Path, to: &Path, stop: &AtomicBool, say: Say) -> Res<()> 
 /// Is every model of `from` whole in `to`, with the same pieces?
 fn all_there(from: &Path, to: &Path) -> bool {
     manifests(from).into_iter().all(|(rel, _)| {
-        let (a, b) = (pieces(&from.join("manifests").join(&rel)), pieces(&to.join("manifests").join(&rel)));
+        let (a, b) = (pieces(from, &rel), pieces(to, &rel));
         match (a, b) {
             (Some(a), Some(b)) => a == b && b.iter().all(|(n, size)| fs::metadata(to.join("blobs").join(n)).is_ok_and(|m| m.len() == *size) || !from.join("blobs").join(n).exists()),
             // One that was broken before isn't a reason to stop.
@@ -545,7 +608,9 @@ pub fn clear_old(old: &Path, new: &Path) -> bool {
     }
     let gone = fs::remove_dir(old.join("blobs")).is_ok();
     if gone {
-        let _ = fs::remove_dir_all(old.join("manifests"));
+        for d in NAMES.iter().chain(&["metadata"]) {
+            let _ = fs::remove_dir_all(old.join(d));
+        }
         // The folder itself too when it was made for this; never the usual one.
         if old != Path::new(USUAL) {
             let _ = fs::remove_dir(old);
@@ -648,7 +713,9 @@ pub fn change(engine: &Path, copy: bool, person: Option<(u32, u32)>, stop: &Atom
         format!("{why} Your models are still where they were, and work from there.")
     };
     if copy {
-        if let Err(e) = copy_all(&old, engine, stop, &mut |_, _, _| {}).and_then(|()| hand_over(engine, &drive, person).map(|_| ())) {
+        // Pulled out since: the folder is gone, or it is another drive's now.
+        let there = drive_of(engine).is_some_and(|d| d.node == drive.node) && engine.join("blobs").is_dir();
+        if let Err(e) = there.then_some(()).ok_or_else(|| PULLED.to_string()).and_then(|()| copy_all(&old, engine, stop, &mut |_, _, _| {})).and_then(|()| hand_over(engine, &drive, person).map(|_| ())) {
             let _ = util::run(&["systemctl", "start", "ollama.service"]);
             return Err(e);
         }
@@ -738,16 +805,80 @@ pub fn move_extras(home: &Path, picked: &Path) -> Res<()> {
     if link.is_symlink() { fs::remove_file(&link) } else { fs::remove_dir_all(&link) }.map_err(|e| format!("The voices and picture makers were moved, but their old copy is still at {} ({e}).", link.display()))
 }
 
+/// Is the drive the watch unit waits for out of the computer? Known the moment
+/// it is pulled, while its folder can still look as if it were there.
+fn unplugged(watch: &str, by_uuid: &Path) -> bool {
+    let uuid = watch.lines().find_map(|l| l.strip_prefix("PathExists=/dev/disk/by-uuid/")).unwrap_or("").trim();
+    !uuid.is_empty() && by_uuid.is_dir() && !by_uuid.join(uuid).exists()
+}
+
+/// Is `dir` where a drive from fstab belongs that isn't open now? What is
+/// written there would land on the system's drive, and hide under the other
+/// one once it is back.
+pub fn waits_for_drive(dir: &Path) -> Option<PathBuf> {
+    let tab = util::read_opt(Path::new("/etc/fstab"))?;
+    belongs_to(&tab, dir).filter(|p| !util::is_mountpoint(p))
+}
+
+fn belongs_to(fstab: &str, dir: &Path) -> Option<PathBuf> {
+    fstab
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .map(|p| PathBuf::from(p.replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\")))
+        .filter(|p| p.starts_with("/mnt") || p.starts_with("/media") || p.starts_with("/run/media"))
+        .filter(|p| dir.starts_with(p))
+        .max_by_key(|p| p.as_os_str().len())
+}
+
+/// The same, a moment after something went wrong: the engine can be gone a
+/// little before its drive is.
+pub fn missing_now() -> Option<String> {
+    if crate::localai::models_folder() == Path::new(USUAL) {
+        return None;
+    }
+    for _ in 0..5 {
+        if let Some(w) = missing() {
+            return Some(w);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    None
+}
+
+/// Wait for the drive with the models, and the engine on it, to be back.
+/// False: stopped before that.
+pub fn wait_back(stop: &AtomicBool) -> bool {
+    let mut looks = 0;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        if missing().is_none() {
+            // Back, but the engine can't start from it: that is said, not waited out.
+            if engine_has(1).is_some() || looks > 60 {
+                return true;
+            }
+            looks += 1;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
 /// Why the models can't be reached now, when their drive or folder is gone.
 pub fn missing() -> Option<String> {
     let dir = crate::localai::models_folder();
-    if dir == Path::new(USUAL) || dir.is_dir() {
+    if dir == Path::new(USUAL) {
+        return None;
+    }
+    let out = util::read_opt(Path::new(WATCH)).is_some_and(|w| unplugged(&w, Path::new("/dev/disk/by-uuid")));
+    if dir.is_dir() && !out {
         return None;
     }
     let shown = shown(&dir);
     let drive = dir.strip_prefix("/mnt").ok().or_else(|| dir.strip_prefix("/run/media").ok()).and_then(|p| p.iter().next()).map(|n| n.to_string_lossy().into_owned());
     Some(match drive {
-        Some(d) if !util::is_mountpoint(&Path::new("/mnt").join(&d)) => format!("Your models are on the drive \u{201c}{d}\u{201d}, which isn't connected. Connect it and they're back, or pick another folder in Settings \u{203a} Models."),
+        Some(d) if out || !util::is_mountpoint(&Path::new("/mnt").join(&d)) => format!("Your models are on the drive \u{201c}{d}\u{201d}, which isn't connected. Connect it and they're back, or pick another folder in Settings \u{203a} Models."),
         _ => format!("The folder your models were in, {}, isn't there any more. Put it back, or pick another folder in Settings \u{203a} Models.", shown.display()),
     })
 }
@@ -766,6 +897,31 @@ pub fn list_words(f: &Found) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pulled_drive_is_noticed_and_nothing_goes_in_its_empty_folder() {
+        let d = std::env::temp_dir().join(format!("dl-pulled-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        assert!(unplugged(&watch_unit("1111-aaaa"), &d));
+        fs::write(d.join("1111-aaaa"), "").unwrap();
+        assert!(!unplugged(&watch_unit("1111-aaaa"), &d) && !unplugged("", &d));
+        // No such folder: a computer without udev, where nothing is known.
+        assert!(!unplugged(&watch_unit("1111-aaaa"), &d.join("none")));
+        let tab = "# /mnt/Old\nUUID=1  /  btrfs  rw  0 0\nUUID=2  /mnt/My\\040Games  ntfs3  rw  0 0\nUUID=3 /mnt/Big ext4 rw 0 0\n";
+        assert_eq!(belongs_to(tab, Path::new("/mnt/My Games/AI")), Some("/mnt/My Games".into()));
+        assert_eq!(belongs_to(tab, Path::new("/mnt/Big")), Some("/mnt/Big".into()));
+        assert!(belongs_to(tab, Path::new("/mnt/Bigger/AI")).is_none() && belongs_to(tab, Path::new("/home/me")).is_none());
+        // Its folder went while files were on their way: nothing is made in its place.
+        let (from, to) = (d.join("from"), d.join("to"));
+        for f in [&from, &to] { fs::create_dir_all(f.join("blobs")).unwrap(); }
+        let name = format!("sha256-{}", sum(b"abc"));
+        fs::write(from.join("blobs").join(&name), b"abc").unwrap();
+        let gone = to.clone();
+        let r = copy_all(&from, &to, &AtomicBool::new(false), &mut |_, _, _| { let _ = fs::remove_dir_all(&gone); });
+        assert_eq!(r.unwrap_err(), PULLED);
+        assert!(!to.exists());
+        let _ = fs::remove_dir_all(&d);
+    }
 
     fn sum(b: &[u8]) -> String {
         use std::process::{Command, Stdio};
@@ -793,6 +949,36 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn models_the_engine_put_together_itself_go_along() {
+        let t = scratch("v2");
+        let (old, new) = (t.join("old"), t.join("new"));
+        put(&old, "registry.ollama.ai/library/got/1b", &[b"cfg", b"got"]);
+        put(&old, "registry.ollama.ai/library/made/latest", &[b"cfg", b"made"]);
+        // As 0.40 keeps it: the manifest is a blob, the name a link to it.
+        let text = fs::read(old.join("manifests/registry.ollama.ai/library/made/latest")).unwrap();
+        let blob = format!("sha256-{}", sum(&text));
+        fs::write(old.join("blobs").join(&blob), &text).unwrap();
+        fs::remove_dir_all(old.join("manifests/registry.ollama.ai/library/made")).unwrap();
+        // And one that lists it, under a host with a port.
+        let list = serde_json::json!({ "manifests": [{ "digest": blob.replace('-', ":") }] }).to_string();
+        let lists = format!("sha256-{}", sum(list.as_bytes()));
+        fs::write(old.join("blobs").join(&lists), &list).unwrap();
+        for (dir, blob) in [("ollama.com/library/made", &blob), ("my%3A5000/a/b", &lists)] {
+            let d = old.join("manifests-v2").join(dir);
+            fs::create_dir_all(&d).unwrap();
+            std::os::unix::fs::symlink(format!("../../../../blobs/{blob}"), d.join("latest")).unwrap();
+        }
+        let f = look_in(&old);
+        assert_eq!(f.models, ["got:1b", "my:5000/a/b:latest", "made:latest"], "{:?}", f.broken);
+        copy_all(&old, &new, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
+        assert_eq!(look_in(&new).models, f.models);
+        assert!(fs::read_link(new.join("manifests-v2/ollama.com/library/made/latest")).is_ok() && all_there(&old, &new));
+        assert!(clear_old(&old, &new) && !old.exists());
+        assert_eq!(look_in(&new), Found { dir: new.clone(), ..f });
+        let _ = fs::remove_dir_all(&t);
     }
 
     #[test]

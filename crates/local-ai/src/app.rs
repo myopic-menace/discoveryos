@@ -1243,6 +1243,15 @@ impl App {
         Task::perform(rx, |result| Msg::Loaded(result.unwrap_or_default()))
     }
 
+    /// An answer went wrong: when it was their drive that went away, the list
+    /// is looked through again until the models are back.
+    fn models_gone(&mut self, failed: bool) -> Task<Msg> {
+        if !failed || self.place.shown.as_os_str().is_empty() || self.place.shown == Path::new(discovery_core::localai_place::USUAL) || cfg!(test) {
+            return Task::none();
+        }
+        self.load_models()
+    }
+
     /// No model of this computer's yet, while Ollama may still be starting
     /// (looked for about two minutes, then left to Settings › Models; for as
     /// long as it takes when their drive isn't connected).
@@ -1586,7 +1595,7 @@ impl App {
                 if let Some(chat) = self.recorded.take() {
                     return self.sum_up_recording(*chat);
                 }
-                return Task::none();
+                return self.models_gone(failed && !stopped);
             }
         }
         if self.checkpoint_dirty && self.kept_at.is_none_or(|t| t.elapsed().as_secs() >= KEEP_EVERY) {
@@ -2473,7 +2482,8 @@ impl App {
                         if let Some(q) = self.queued.take() {
                             return Task::batch([back, self.update(Msg::HeardText(Ok(q)))]);
                         }
-                        return Task::batch([back, self.follow_end()]);
+                        let look = self.models_gone(failed && !stopped);
+                        return Task::batch([back, look, self.follow_end()]);
                     }
                 }
             }
@@ -2919,6 +2929,11 @@ impl App {
                     self.notice = Some("Your models are being moved. Get this one when that's done.".into());
                 }
                 if self.pulling.is_some() || self.moving.is_some() {
+                    return Task::none();
+                }
+                if let Some(w) = discovery_core::localai_place::missing() {
+                    self.place.missing = Some(w.clone());
+                    self.notice = Some(w);
                     return Task::none();
                 }
                 let id = id.trim().to_string();
@@ -3592,6 +3607,10 @@ impl App {
                 }
                 if self.on_phone_page() {
                     self.look_at_phone();
+                }
+                // Its drive was pulled out on the way: the download says what it waits for.
+                if self.pulling.is_some() && self.now % 3 == 0 && !cfg!(test) {
+                    self.place.missing = discovery_core::localai_place::missing();
                 }
                 // The files being read: how far along, every few seconds.
                 if self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running) && self.now % 3 == 0 && !self.index_looking {
@@ -4663,7 +4682,7 @@ impl App {
             })
         });
         // A second hand for timers, the stopwatch and voice mode.
-        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.answering() || self.waiting_for_models() || self.on_phone_page() || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done);
+        let busy_clock = extras::clock_needed(&self.timers, discovery_core::util::now_unix()) || self.voice.is_some() || self.notice.is_some() || self.answering() || self.pulling.is_some() || self.waiting_for_models() || self.on_phone_page() || (self.tool_page == Some("files") && self.index.as_ref().is_some_and(|s| s.running)) || self.helpers.iter().any(|j| !j.done);
         let tick = if busy_clock {
             Subscription::run_with("tick", |_| {
                 iced::stream::channel(1, move |mut out: iced::futures::channel::mpsc::Sender<Msg>| async move {

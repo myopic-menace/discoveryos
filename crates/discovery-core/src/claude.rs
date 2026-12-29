@@ -649,7 +649,7 @@ fn local_models_on_disk() -> bool {
             if p.is_dir() { depth > 0 && any_file(&p, depth - 1) } else { true }
         })
     }
-    dirs.iter().any(|d| any_file(&d.join("manifests"), 6) || any_file(&d.join("models/manifests"), 6))
+    dirs.iter().any(|d| any_file(&d.join("manifests"), 6) || any_file(&d.join("manifests-v2"), 6) || any_file(&d.join("models/manifests"), 6))
 }
 
 fn messages(turns: &[Turn]) -> Value {
