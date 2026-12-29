@@ -534,6 +534,8 @@ pub enum Msg {
     AddonEvent(AddonEvent),
     AddonStop,
     AddonRemove(&'static str),
+    /// A kit's files are off the drive.
+    KitGone,
     // Messages from the person's phone.
     PrefPhone(bool),
     PhoneLink,
@@ -3412,7 +3414,11 @@ impl App {
                 if self.addon.is_some() {
                     return Task::none();
                 }
-                let a = if key == "voice" { addons::voice() } else if key == "phone" { addons::phone() } else { addons::pictures_for(&addons::picture_model(&self.home)) };
+                let a = match key {
+                    "voice" => addons::voice(),
+                    "phone" => addons::phone(),
+                    _ => addons::kit(key).unwrap_or_else(|| addons::pictures_for(&addons::picture_model(&self.home))),
+                };
                 let stop = Arc::new(AtomicBool::new(false));
                 self.addon = Some((key, 0, a.bytes(), stop.clone()));
                 self.notice = None;
@@ -3450,7 +3456,12 @@ impl App {
                     Some(e) if !stopped => self.notice = Some(e),
                     None if self.away && !stopped => {
                         if self.notice.is_none() {
-                            self.tell("Your download is ready", if key == "voice" { "Local AI can listen and speak now." } else if key == "phone" { "Now link your phone in Settings \u{203a} Phone." } else { "Ask for a picture in any chat." });
+                            self.tell("Your download is ready", match key {
+                                "voice" => "Local AI can listen and speak now.",
+                                "phone" => "Now link your phone in Settings \u{203a} Phone.",
+                                "pictures" => "Ask for a picture in any chat.",
+                                _ => "Apps can be built with it now, also without internet.",
+                            });
                         }
                     }
                     None if key == "voice" => return self.update(Msg::HearVoice),
@@ -3469,8 +3480,14 @@ impl App {
                 if key == "phone" && self.prefs.phone {
                     let _ = self.update(Msg::PrefPhone(false));
                 }
+                if addons::kit(key).is_some() {
+                    // Tens of thousands of files: the window doesn't wait for them.
+                    let h = self.home.clone();
+                    return Task::perform(async move { let _ = std::thread::spawn(move || addons::remove(&h, key)).join(); }, |_| Msg::KitGone);
+                }
                 addons::remove(&self.home, key);
             }
+            Msg::KitGone => {}
             Msg::TodayCheck => {
                 if !self.checking && self.account.set_up() {
                     self.checking = true;

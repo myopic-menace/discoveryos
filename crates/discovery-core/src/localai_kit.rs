@@ -29,7 +29,7 @@ const KIT: &str = "1";
 const OURS_SHA256: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 const OURS_BYTES: u64 = 51_660_702;
 /// What all of it takes on the drive once it is ready.
-const TAKES: u64 = 3_300_000_000;
+const TAKES: u64 = 3_700_000_000;
 
 /// Rust 1.101.0, from its own servers (addresses that never change).
 const RUST_DAY: &str = "https://static.rust-lang.org/dist/2026-12-24";
@@ -267,17 +267,27 @@ mod docs {
             }
             let mut files = Vec::new();
             rust_files(&dir, &mut files, 8);
+            let mut best: Vec<(String, String)> = Vec::new();
             for f in files {
                 let Ok(text) = fs::read_to_string(&f) else { continue };
                 for name in &names {
-                    if out.len() < 5 && text.contains(name.as_str()) && !out.iter().any(|(t, _)| t.starts_with(&format!("{name} in "))) {
-                        if let Some(p) = passage(&text, name) {
-                            out.push((format!("{name} in {krate}"), p));
+                    if !text.contains(name.as_str()) || out.iter().any(|(t, _)| t.starts_with(&format!("{name} in "))) {
+                        continue;
+                    }
+                    // Of several with one name, the one that says the most: a
+                    // text field rather than the list of its looks.
+                    if let Some(p) = passage(&text, name) {
+                        match best.iter_mut().find(|(n, _)| n == name) {
+                            Some(b) if b.1.len() < p.len() => b.1 = p,
+                            Some(_) => {}
+                            None => best.push((name.clone(), p)),
                         }
                     }
                 }
             }
+            out.extend(best.into_iter().map(|(n, p)| (format!("{n} in {krate}"), p)));
         }
+        out.truncate(5);
         out
     }
 
