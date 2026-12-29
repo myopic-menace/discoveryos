@@ -45,7 +45,7 @@ pub const GROUPS: [(&str, &str, &str); 19] = [
     ("calc", "Calculator and dates", "Exact sums, today's date, days between dates"),
     ("web", "Open a web page", "Reads a link you give it"),
     ("search", "Web search", "Looks things up on the internet"),
-    ("code", "Run code", "Small sums and data jobs, sealed off from your files and the internet"),
+    ("code", "Run code", "Small sums and data jobs, and checking its own math and code; sealed off from your files and the internet"),
     ("memory", "Memory", "Notes about you that it carries into new chats"),
     ("pictures", "Make pictures", "Draws a picture or changes the last one (with the Make pictures add-on)"),
     ("time", "Timers", "Timers and a stopwatch that ring even with Local AI closed"),
