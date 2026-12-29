@@ -2193,6 +2193,10 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     if m.user && crate::localai_apps::wants(home, &m.text) {
         t.push_str(if no_screen { JOB_NOT_HERE } else if load_prefs(home).computer { JOB_ON } else { JOB_OFF });
     }
+    // The same for a whole app: left alone, models write one big file by hand.
+    if m.user && tools && !no_screen && crate::localai_build::wants(home, chat_id, &m.text) {
+        t.push_str(crate::localai_build::NUDGE);
+    }
     let most = file_share(m, room);
     for a in m.attachments.iter().filter(|a| !a.image) {
         match cache.managed(home, &attachments_dir(home, chat_id), Path::new(&a.path), stop) {
@@ -2350,6 +2354,7 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     let cache = ExtractionCache { images, ..Default::default() };
     let system = system_prompt_cached(&req.home, &req.chat, &req.model, &prefs, project.as_ref(), &cache, stop);
     let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, chat: &req.chat, stop, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary, trail: Default::default(), cache: &cache };
+    ctx.trail.borrow_mut().model = Some(req.model.clone());
     let mut wanted = wanted_tools(&req.home, &req.chat);
     let library_ready = req.model.tools && library_ready();
     // What came out, so an answer with nothing in it never ends as a blank.
@@ -2766,6 +2771,9 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     } else if name == "use_computer" {
         // Works step by step and says each one, so it runs here too.
         tools::refusal(ctx, name).unwrap_or_else(|| crate::localai_computer::computer_tool(ctx, args["task"].as_str().unwrap_or(""), &mut |w| emit(Event::Status(w.to_string()))))
+    } else if name == "build_app" {
+        // Hours of work, told step by step.
+        tools::refusal(ctx, name).unwrap_or_else(|| crate::localai_build::tool(ctx, args, emit))
     } else if name == "make_picture" {
         // Drawn here (it reports progress), so the switch is checked here too.
         tools::refusal(ctx, name).unwrap_or_else(|| picture_tool(ctx, args, emit))
@@ -3166,6 +3174,11 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             }
             msgs.push(json!({ "role": "tool", "tool_name": name, "content": result.to_string() }));
         }
+        if let Some(w) = ctx.trail.borrow_mut().last_words.take() {
+            // The app knows best how it went: these words end the answer.
+            emit(Event::Text(if text.trim().is_empty() { w } else { format!("\n\n{w}") }));
+            return Ok(());
+        }
         // A model that sees looks at what it made, once, as a person would.
         if let Some(png) = look.filter(|_| m.vision).and_then(|p| fs::read(p).ok()) {
             msgs.push(json!({ "role": "user", "content": LOOK, "images": [base64(&png)] }));
@@ -3493,6 +3506,11 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             take_look(&mut r);
             results.push(json!({ "type": "tool_result", "tool_use_id": c["id"], "content": r.to_string() }));
         }
+        if let Some(w) = ctx.trail.borrow_mut().last_words.take() {
+            emit(Event::Text(format!("\n\n{w}")));
+            result = Ok(());
+            break;
+        }
         msgs.push(json!({ "role": "user", "content": results }));
         emit(Event::Text("\n\n".into()));
     }
@@ -3654,6 +3672,11 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             let mut r = run_tool(ctx, n, a, wanted, emit);
             take_look(&mut r);
             msgs.push(json!({ "role": "tool", "tool_call_id": id, "content": r.to_string() }));
+        }
+        if let Some(w) = ctx.trail.borrow_mut().last_words.take() {
+            emit(Event::Text(if text.trim().is_empty() { w } else { format!("\n\n{w}") }));
+            result = Ok(());
+            break;
         }
         if !text.is_empty() {
             emit(Event::Text("\n\n".into()));

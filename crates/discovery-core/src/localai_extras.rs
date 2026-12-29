@@ -999,18 +999,37 @@ pub fn add_app(home: &Path, file: &Path) -> std::result::Result<String, String> 
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let kept = dir.join(format!("{slug}.html"));
     std::fs::copy(file, &kept).map_err(|e| format!("It couldn't be copied: {e}"))?;
-    let entry = app_entry(home, &slug);
+    menu_entry(home, &name, &slug, &kept)?;
+    Ok(name)
+}
+
+fn menu_entry(home: &Path, name: &str, slug: &str, kept: &Path) -> std::result::Result<(), String> {
+    let entry = app_entry(home, slug);
     if let Some(p) = entry.parent() {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }
     let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
     let text = format!(
         "[Desktop Entry]\nType=Application\nName={}\nComment=A small app made with Local AI\nExec=xdg-open \"{}\"\nIcon=applications-other\nTerminal=false\nCategories=Utility;\nX-Discovery-LocalAI=true\n",
-        clean(&name),
+        clean(name),
         clean(&kept.display().to_string()).replace('"', "")
     );
-    crate::util::write_atomic(&entry, text.as_bytes(), 0o644).map_err(|e| e.to_string())?;
-    Ok(name)
+    crate::util::write_atomic(&entry, text.as_bytes(), 0o644).map_err(|e| e.to_string())
+}
+
+/// Is there an app of this name in the menu?
+pub fn app_there(home: &Path, name: &str) -> bool {
+    apps_dir(home).join(format!("{}.html", app_slug(name))).exists()
+}
+
+/// Put an app the builder made in the menu, over the version before: at the
+/// same place, so what was entered in it is still there.
+pub fn put_app(home: &Path, name: &str, html: &str) -> std::result::Result<std::path::PathBuf, String> {
+    let to = apps_dir(home).join(format!("{}.html", app_slug(name)));
+    std::fs::create_dir_all(apps_dir(home)).map_err(|e| e.to_string())?;
+    crate::util::write_atomic(&to, html.as_bytes(), 0o600).map_err(|e| e.to_string())?;
+    menu_entry(home, name, &app_slug(name), &to)?;
+    Ok(to)
 }
 
 /// Is this made page in the app menu already (same name)?

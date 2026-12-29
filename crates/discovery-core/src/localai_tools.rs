@@ -98,6 +98,11 @@ pub struct Trail {
     /// Addresses the model gave to a tool that it may not open: handed back
     /// by that tool or read back from a file, they are still its own.
     made_up: Vec<String>,
+    /// The model that answers, for a tool that goes on with it.
+    pub model: Option<localai::Model>,
+    /// The end of this answer, said by the app itself: nothing is left for
+    /// the model to add.
+    pub last_words: Option<String>,
 }
 
 /// How many such pages one answer may open. Which of many addresses is
@@ -463,6 +468,9 @@ pub fn available(ctx: &Ctx, library_ready: bool, wanted: &[&str]) -> Vec<Tool> {
     // (5.143).
     let to_change = wanted.contains(&"changing") || crate::localai_make::any_to_change(ctx) || crate::localai_make::guide(ctx.chat).is_some();
     let all: Vec<Tool> = all.into_iter().filter(|x| to_change || !matches!(x.name.as_str(), "edit_file" | "page_to_android_app" | "look_in_file")).collect();
+    // The builder where an app comes up, or one was made here before.
+    let app = crate::localai_build::offered(ctx);
+    let all: Vec<Tool> = all.into_iter().filter(|x| app || x.name != "build_app").collect();
     // The meaning search is always at hand (5.122): questions about one's
     // own papers rarely use the words the router listens for.
     let mut t: Vec<Tool> = all.iter().filter(|x| on(x.group) || x.name == "search_my_files").cloned().collect();
@@ -573,6 +581,10 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     add("edit_file", "save", "Change a file made in this chat, or one the person dropped in, by find and replace, without writing it all again. For a deck, document or picture the change is made to the text it was written as. Everything you don't mention stays as it is.", obj(json!({ "name": s("The file's name; empty for the newest"), "changes": { "type": "array", "items": obj(json!({ "find": s("Text copied exactly from the file, long enough to be there only once"), "replace": s("What to put in its place") }), &["find", "replace"]) } }), &["changes"]));
     add("page_to_android_app", "save", "Turn a web page made in this chat (or dropped in) into an Android app, as it is, without writing it again.", obj(json!({ "page": s("The page's file name; empty for the newest"), "app_file": s("Optional: a name for the app's file, like plant-care.apk") }), &[]));
     add("look_in_file", "save", "Read part of a file made in this chat or dropped in, with line numbers: the lines around some words, or 150 lines from a line on. For files too long to see whole.", obj(json!({ "name": s("The file's name; empty for the newest"), "words": s("Optional: words to look for"), "from_line": { "type": "integer" } }), &[]));
+    {
+        let (what, params) = crate::localai_build::describe(ctx.home);
+        add("build_app", "save", &what, params);
+    }
     if ctx.chat.msgs.iter().any(|m| m.attachments.iter().any(|a| !a.image)) {
         add("read_document", "project", "Read more of a document attached in this chat: the parts about some words, or on from a character.", obj(json!({ "name": s("The document's name"), "words": s("Optional: words to look for in it"), "from_character": { "type": "integer", "description": "Optional: read on from here" } }), &["name"]));
     }
@@ -1135,7 +1147,7 @@ pub fn group_of(name: &str) -> Option<&'static str> {
         "find_notes" | "read_note" => "notes",
         "use_computer" => "computer",
         "run_command" => "terminal",
-        "save_file" | "edit_file" | "look_in_file" | "page_to_android_app" => "save",
+        "save_file" | "edit_file" | "look_in_file" | "page_to_android_app" | "build_app" => "save",
         "calculate" | "dates" => "calc",
         "remember" => "memory",
         "open_web_page" => "web",
