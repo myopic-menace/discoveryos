@@ -174,6 +174,9 @@ impl App {
         } else {
             out.push(container(row![mark, small(words)].spacing(8).align_y(Alignment::Center)).padding([4, 8]).into());
         }
+        if online && (self.share_profile || self.share_project) {
+            out.push(small("Sharing extra context once").tone(Tone::Warn).into());
+        }
         if self.chat.temporary {
             out.push(body("Private").tone(Tone::Warn).into());
         }
@@ -268,6 +271,16 @@ impl App {
                 c = c.push(way("media-record-symbolic", "Record a meeting", if self.recording.is_some() { "Recording now" } else { "Notes and to-dos after" }, false, (!recording).then_some(Msg::Record)));
             }
             Popup::Tools => {
+                if !self.auto() && self.model().is_some_and(|m| m.online) {
+                    c = c.push(about("Share once online", "Only for the next typed question. Earlier messages and attachments still go with the chat."));
+                    if !self.chat.temporary {
+                        c = c.push(row![body("Profile and memories"), toggler(self.share_profile).on_toggle(Msg::ShareProfile)].spacing(12));
+                    }
+                    if !self.chat.project.is_empty() {
+                        c = c.push(row![body("Project instructions and files"), toggler(self.share_project).on_toggle(Msg::ShareProject)].spacing(12));
+                    }
+                    c = c.push(ui::rule());
+                }
                 c = c.push(about("Tools for this chat", "All on unless you switch one off here"));
                 for (k, name, what) in discovery_core::localai_tools::SWITCHES {
                     let (on, why) = self.tool_state(k);
@@ -308,7 +321,7 @@ impl App {
         let p = self.online_choice.as_ref().filter(|_| self.popup == Popup::ConfirmOnline)?;
         let d = cosmic::widget::dialog()
             .title("Switch to an online model?")
-            .control(body(format!("Sending a message to {} can share this conversation and attachments over the internet.", p.label)))
+            .control(body(format!("{} can receive this chat ({} messages, {} attachments), including anything already quoted. Profile, memories and project files stay out by default. Use Tools to include them once. Enabled tools can also send results.", p.label, self.chat.msgs.len(), self.pending.len() + self.chat.msgs.iter().map(|m| m.attachments.len()).sum::<usize>())))
             .primary_action(go("Use online model", Some(Msg::ConfirmOnline(self.chat.id.clone(), p.id.clone()))))
             .secondary_action(btn("Cancel", Some(Msg::Popup(Popup::None))));
         Some(d.into())

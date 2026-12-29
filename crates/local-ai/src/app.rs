@@ -356,6 +356,8 @@ pub enum Msg {
     ProjectExported(Result<Option<String>, String>),
     PickModel(Pick),
     ConfirmOnline(String, String),
+    ShareProfile(bool),
+    ShareProject(bool),
     PickEffort(&'static str),
     Draft(text_editor::Action),
     EnterKey,
@@ -776,6 +778,8 @@ pub struct App {
     prefs: Prefs,
     models: Vec<Model>,
     online_choice: Option<Pick>,
+    share_profile: bool,
+    share_project: bool,
     sure: Option<Box<Sure>>,
     loaded: bool,
     room: u64,
@@ -981,6 +985,8 @@ impl App {
             prefs,
             models: Vec::new(),
             online_choice: None,
+            share_profile: false,
+            share_project: false,
             sure: None,
             loaded: false,
             room: 0,
@@ -1296,6 +1302,8 @@ impl App {
         self.attachment_epoch = self.attachment_epoch.wrapping_add(1);
         self.copy_queue.clear();
         self.online_choice = None;
+        self.share_profile = false;
+        self.share_project = false;
         self.popup = Popup::None;
         self.follow_reply = true;
         self.chat_offset = 0.0;
@@ -1449,6 +1457,10 @@ impl App {
 
     /// Send the chat to the model; the answer streams into a new message.
     fn ask(&mut self, carry_on: bool) -> Task<Msg> {
+        self.ask_with_context(carry_on, false)
+    }
+
+    fn ask_with_context(&mut self, carry_on: bool, typed: bool) -> Task<Msg> {
         // The question itself comes first now: reading ahead for it stops.
         if let Some(r) = self.ready.take() {
             r.2.store(true, Ordering::Relaxed);
@@ -1514,6 +1526,9 @@ impl App {
             chat.msgs.pop();
         }
         self.keep_offline(&mut chat);
+        let include = typed && model.online && once.is_none() && !carry_on && !live && !self.auto();
+        chat.share_profile = std::mem::take(&mut self.share_profile) && include;
+        chat.share_project = std::mem::take(&mut self.share_project) && include;
         let req = ai::Request { home: self.home.clone(), chat, model, carry_on };
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         let images = self.images.clone();
@@ -1987,7 +2002,11 @@ impl App {
                     self.notice = Some(format!("Saved to {p}"));
                 }
             }
+            Msg::ShareProfile(on) => self.share_profile = on,
+            Msg::ShareProject(on) => self.share_project = on,
             Msg::PickModel(p) => {
+                self.share_profile = false;
+                self.share_project = false;
                 if self.models.iter().any(|m| m.id == p.id && m.online) && !self.model().is_some_and(|m| m.online) {
                     self.online_choice = Some(p);
                     self.popup = Popup::ConfirmOnline;
@@ -2092,7 +2111,7 @@ impl App {
                 let attachments = std::mem::take(&mut self.pending);
                 self.chat.msgs.push(Turn { attachments, ..Turn::ask(q) });
                 self.in_project = None;
-                let t = self.ask(false);
+                let t = self.ask_with_context(false, true);
                 return Task::batch([t, to("chat", 1.0)]);
             }
             Msg::Stop => {
