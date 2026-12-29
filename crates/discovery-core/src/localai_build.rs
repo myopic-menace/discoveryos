@@ -183,7 +183,7 @@ pub fn dir(home: &Path) -> PathBuf {
     localai::data_dir(home).join("builds")
 }
 
-fn folder(home: &Path, id: &str) -> PathBuf {
+pub(crate) fn folder(home: &Path, id: &str) -> PathBuf {
     let id: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(60).collect();
     dir(home).join(if id.is_empty() { "none".into() } else { id })
 }
@@ -759,9 +759,22 @@ fn msg(role: &str, text: impl Into<String>) -> Value {
     json!({ "role": role, "content": text.into() })
 }
 
-fn rules(kind: Kind) -> String {
-    let phone = if kind == Kind::Android { format!("\n\nThe app is for an Android phone held upright: one hand, big buttons, short lists. {}", crate::localai_apk::HOW.split_once("The app can use the phone").map(|x| format!("The app can use the phone{}", x.1)).unwrap_or_default()) } else { String::new() };
-    format!("You build an app for somebody who isn't a programmer. It is made a piece at a time; after each piece it is put together, opened and tested by a program, and you hear what went wrong. Write complete, working code: no placeholders, no \"coming soon\", no buttons that do nothing, no made-up entries as if the person had put them in. Words in the app are short, plain and friendly, without emoji.\n\n{HOW}{phone}")
+fn rules(home: &Path, kind: Kind) -> String {
+    let start = "You build an app for somebody who isn't a programmer. It is made a piece at a time; after each piece it is put together, opened and tested by a program, and you hear what went wrong. Write complete, working code: no placeholders, no \"coming soon\", no buttons that do nothing, no made-up entries as if the person had put them in. Words in the app are short, plain and friendly, without emoji.";
+    let phone = match kind {
+        Kind::Android => format!("\n\nThe app is for an Android phone held upright: one hand, big buttons, short lists. {}", crate::localai_apk::HOW.split_once("The app can use the phone").map(|x| format!("The app can use the phone{}", x.1)).unwrap_or_default()),
+        _ => String::new(),
+    };
+    if kind.web() { format!("{start}\n\n{HOW}{phone}") } else { format!("{start}\n\n{}", native::how(home, kind)) }
+}
+
+/// What a file of this kind of app is called, for the prompts.
+fn like(kind: Kind) -> (&'static str, &'static str) {
+    match kind {
+        Kind::Desktop | Kind::Android => ("name.js", "the .js or .css files"),
+        Kind::Cosmic => ("src/name.rs", "the files in src/ (new ones need `mod name;` in src/main.rs)"),
+        Kind::Native => ("src/forge/app/Name.java", "the Java and .xml files"),
+    }
 }
 
 fn plan_shape(most: usize, new: bool) -> Value {
@@ -780,7 +793,7 @@ fn plan_shape(most: usize, new: bool) -> Value {
 }
 
 /// The plan out of the model's answer: only what can be used of it.
-fn read_plan(text: &str, most: usize) -> Option<(Value, Vec<Piece>)> {
+fn read_plan(text: &str, most: usize, kind: Kind) -> Option<(Value, Vec<Piece>)> {
     let v: Value = serde_json::from_str(text.get(text.find('{')?..=text.rfind('}')?)?).ok()?;
     let mut out = Vec::new();
     for x in v["pieces"].as_array()?.iter().take(most) {
@@ -789,7 +802,7 @@ fn read_plan(text: &str, most: usize) -> Option<(Value, Vec<Piece>)> {
             continue;
         }
         let list = |k: &str| x[k].as_array().cloned().unwrap_or_default().iter().filter_map(|s| s.as_str().map(str::to_string)).collect::<Vec<_>>();
-        let files = list("files").into_iter().map(|n| n.rsplit('/').next().unwrap_or("").to_lowercase().replace('_', "-")).filter(|n| good_name(n) && !is_test(n)).collect();
+        let files = list("files").into_iter().map(|n| if kind.web() { n.rsplit('/').next().unwrap_or("").to_lowercase().replace('_', "-") } else { n }).filter(|n| fits(kind, n).is_ok()).collect();
         out.push(Piece { title, does: list("does").iter().map(|d| clean(d, 240)).filter(|d| !d.is_empty()).collect(), files, ..Default::default() });
     }
     (!out.is_empty()).then_some((v, out))
@@ -836,7 +849,7 @@ impl Work<'_> {
 
     /// The few things worth asking before planning: only what changes the app.
     fn questions(&mut self, kind: Kind, ask: &str) -> Result<Vec<String>, String> {
-        let q = format!("Somebody who isn't a programmer wants this {}:\n\u{201c}{ask}\u{201d}\n\nBefore it is planned, what do you need to know from them? Ask 1 to {MOST_QUESTIONS} short questions, only where different answers lead to a clearly different app and they haven't said it: what exactly it keeps, how they'd use it on a normal day, units, limits. Not about colors, names, technology, accounts or the internet (it works offline, for one person). End each question with two or three likely answers in brackets, like: How do you want to log water? (glasses, milliliters, just a tap). If all is clear, the list is empty. In the language they wrote in. Answer with JSON only.", if kind == Kind::Android { "app for their Android phone" } else { "app for their computer" });
+        let q = format!("Somebody who isn't a programmer wants this {}:\n\u{201c}{ask}\u{201d}\n\nBefore it is planned, what do you need to know from them? Ask 1 to {MOST_QUESTIONS} short questions, only where different answers lead to a clearly different app and they haven't said it: what exactly it keeps, how they'd use it on a normal day, units, limits. Not about colors, names, technology, accounts or the internet (it works offline, for one person). End each question with two or three likely answers in brackets, like: How do you want to log water? (glasses, milliliters, just a tap). If all is clear, the list is empty. In the language they wrote in. Answer with JSON only.", if kind.phone() { "app for their Android phone" } else { "app for their computer" });
         let shape = json!({ "type": "object", "properties": { "questions": { "type": "array", "maxItems": MOST_QUESTIONS, "items": { "type": "string", "maxLength": 200 } } }, "required": ["questions"] });
         let (t, _) = self.ask(&[msg("user", q)], false, Some(&shape), "Reading what you want")?;
         let v: Value = t.find('{').zip(t.rfind('}')).and_then(|(a, b)| serde_json::from_str(t.get(a..=b)?).ok()).unwrap_or_default();
@@ -844,12 +857,12 @@ impl Work<'_> {
     }
 
     fn plan(&mut self, kind: Kind, ask: &str) -> Result<Project, String> {
-        let sys = rules(kind);
-        let q = format!("Plan this app. Don't write any code yet.\n\nWhat the person asked for:\n\u{201c}{ask}\u{201d}\n\nSplit it into pieces that are made one after another, 3 to {MOST_PIECES} of them: as many as it takes, a small app needs few. Rules:\n- The first piece already opens and does the most important thing.\n- Each later piece adds something the person can see and use, and builds on the ones before. Never a piece only for setup, looks or tests.\n- Everything they asked for is in some piece. Add only what an app like this can't do without; leave out accounts, sharing and anything that needs the internet.\n- One piece is 1 or 2 new files of at most 150 lines each. Split anything bigger.\n- \"does\": what the person can do then, exact enough to test: the names of buttons and fields, what happens, what is worked out and how.\n- \"files\": the .js files it writes or changes.\n- \"data\": every key given to save(), with the shape of what is kept there and the unit of every number. All pieces keep to it.\n- \"name\": a short name for the app (one or two words). \"accent\": one color as #rrggbb that suits it, dark enough for white letters.\nAnswer with JSON only.");
+        let sys = rules(self.home, kind);
+        let q = format!("Plan this app. Don't write any code yet.\n\nWhat the person asked for:\n\u{201c}{ask}\u{201d}\n\nSplit it into pieces that are made one after another, 3 to {MOST_PIECES} of them: as many as it takes, a small app needs few. Rules:\n- The first piece already opens and does the most important thing.\n- Each later piece adds something the person can see and use, and builds on the ones before. Never a piece only for setup, looks or tests.\n- Everything they asked for is in some piece. Add only what an app like this can't do without; leave out accounts, sharing and anything that needs the internet.\n- One piece is 1 or 2 new files of at most 150 lines each. Split anything bigger.\n- \"does\": what the person can do then, exact enough to test: the names of buttons and fields, what happens, what is worked out and how.\n- \"files\": {} it writes or changes.\n- \"data\": every name given to save(), with the shape of what is kept there and the unit of every number. All pieces keep to it.\n- \"name\": a short name for the app (one or two words). \"accent\": one color as #rrggbb that suits it, dark enough for white letters.\nAnswer with JSON only.", like(kind).1);
         let shape = plan_shape(MOST_PIECES, true);
         for go in 0..3 {
             let (t, _) = self.ask(&[msg("system", sys.clone()), msg("user", q.clone())], go < 2, Some(&shape), "Planning the app")?;
-            let Some((v, mut pieces)) = read_plan(&t, MOST_PIECES) else { continue };
+            let Some((v, mut pieces)) = read_plan(&t, MOST_PIECES, kind) else { continue };
             for (i, p) in pieces.iter_mut().enumerate() {
                 p.n = i as u32 + 1;
             }
@@ -872,13 +885,13 @@ impl Work<'_> {
 
     /// The pieces a later change takes.
     fn plan_change(&mut self, p: &Project, f: &Files, ask: &str) -> Result<(String, Vec<Piece>), String> {
-        let sys = rules(p.kind);
+        let sys = rules(self.home, p.kind);
         let room = localai::room_for(&self.model) * 45 / 100;
-        let q = format!("{}\nThe files now:\n{}\nThe person now says:\n\u{201c}{ask}\u{201d}\n\nPlan this change. Don't write any code yet. Most changes are one piece; a big one is up to {MOST_CHANGES}, each adding something that can be used. If they say something doesn't work, find the cause in the files first and name it in \"does\". Only what they ask: everything else stays as it is, and what they have entered must still be there afterwards.\n- \"title\": the change in a few words.\n- \"does\": what is different for the person then, exact enough to test.\n- \"files\": the .js or .css files it changes or adds.\n- \"data\": what is kept, as it will be after the change, in full.\nAnswer with JSON only.", about(p), show(p, f, &[], room));
+        let q = format!("{}\nThe files now:\n{}\nThe person now says:\n\u{201c}{ask}\u{201d}\n\nPlan this change. Don't write any code yet. Most changes are one piece; a big one is up to {MOST_CHANGES}, each adding something that can be used. If they say something doesn't work, find the cause in the files first and name it in \"does\". Only what they ask: everything else stays as it is, and what they have entered must still be there afterwards.\n- \"title\": the change in a few words.\n- \"does\": what is different for the person then, exact enough to test.\n- \"files\": {} it changes or adds.\n- \"data\": what is kept, as it will be after the change, in full.\nAnswer with JSON only.", about(p), show(p, f, &[], room), like(p.kind).1);
         let shape = plan_shape(MOST_CHANGES, false);
         for go in 0..3 {
             let (t, _) = self.ask(&[msg("system", sys.clone()), msg("user", q.clone())], go < 2, Some(&shape), "Planning the change")?;
-            if let Some((v, pieces)) = read_plan(&t, MOST_CHANGES) {
+            if let Some((v, pieces)) = read_plan(&t, MOST_CHANGES, p.kind) {
                 return Ok((v["data"].as_str().unwrap_or("").chars().take(1500).collect(), pieces));
             }
         }
@@ -895,8 +908,8 @@ impl Work<'_> {
         shape["properties"]["pieces"]["minItems"] = json!(0);
         shape["properties"].as_object_mut().map(|o| o.remove("data"));
         shape["required"] = json!(["pieces"]);
-        let (t, _) = self.ask(&[msg("system", rules(p.kind)), msg("user", q)], true, Some(&shape), "Checking that nothing you asked for is missing")?;
-        Ok(read_plan(&t, MOST_MISSING).map(|x| x.1).unwrap_or_default())
+        let (t, _) = self.ask(&[msg("system", rules(self.home, p.kind)), msg("user", q)], true, Some(&shape), "Checking that nothing you asked for is missing")?;
+        Ok(read_plan(&t, MOST_MISSING, p.kind).map(|x| x.1).unwrap_or_default())
     }
 
     /// What a picky person would say about how it looks. Only for a model
@@ -922,10 +935,11 @@ impl Work<'_> {
         let of = p.pieces.iter().filter(|x| x.change == it.change).count();
         let at = p.pieces[..=i].iter().filter(|x| x.change == it.change).count();
         let doing = |what: &str| format!("Piece {at} of {of}, {}: {what}", it.title);
-        let sys = rules(p.kind);
+        let sys = rules(self.home, p.kind);
         let room = localai::room_for(&self.model);
         let does: String = it.does.iter().map(|d| format!("- {d}\n")).collect();
-        let first = |f: &Files| format!("{}\nThe files now:\n{}\nNow make piece {}: {}\n{does}Files to write: {}\n\nAnswer with the files, each one whole under a line `### FILE: name.js`. To change part of a longer file that is there already, write `### EDIT: name.js` and in the code block one or more of:\n<<<<<<< SEARCH\nlines copied exactly from the file\n=======\nthe new lines\n>>>>>>> REPLACE\nThen `### TESTS` with this piece's tests. Keep the rest of the app as it is. No explanation.", about(p), show(p, f, &it.files, room * 45 / 100), it.n, it.title, if it.files.is_empty() { "your choice".into() } else { it.files.join(", ") });
+        let file = like(p.kind).0;
+        let first = |f: &Files| format!("{}\nThe files now:\n{}\nNow make piece {}: {}\n{does}Files to write: {}\n\nAnswer with the files, each one whole under a line `### FILE: {file}`. To change part of a longer file that is there already, write `### EDIT: {file}` and in the code block one or more of:\n<<<<<<< SEARCH\nlines copied exactly from the file\n=======\nthe new lines\n>>>>>>> REPLACE\nThen `### TESTS` with this piece's tests. Keep the rest of the app as it is. No explanation.", about(p), show(p, f, &it.files, room * 45 / 100), it.n, it.title, if it.files.is_empty() { "your choice".into() } else { it.files.join(", ") });
         let own = p.kind.test_file(it.n);
         let mut best: Option<(Tried, Files)> = None;
         let mut hint = String::new();
@@ -947,7 +961,7 @@ impl Work<'_> {
                 if cut {
                     told.insert(0, "The answer was too long and was cut off. Write less at a time: smaller files, or EDIT blocks.".into());
                 } else if nothing && told.is_empty() {
-                    told.push("No file came through. Write each file under a line `### FILE: name.js` or `### EDIT: name.js`, with a code block below it.".into());
+                    told.push(format!("No file came through. Write each file under a line `### FILE: {file}` or `### EDIT: {file}`, with a code block below it."));
                 }
                 let mut tried = None;
                 if !nothing {
@@ -991,7 +1005,7 @@ impl Work<'_> {
                     break;
                 }
                 let again = if same { "\nThis is exactly what was wrong before, so the last change didn't touch the cause. Read the code again and find it." } else { "" };
-                let q = format!("Your files were put in and the app was tried out.\n{said}{again}\nFind the cause of each and put it right. Is the app right and a test wrong about it? Then change the test. Answer only with what changes: `### EDIT: name.js` blocks with SEARCH and REPLACE, or a whole `### FILE: name.js`; for tests all of this piece's tests again under `### TESTS`.");
+                let q = format!("Your files were put in and the app was tried out.\n{said}{again}\nFind the cause of each and put it right. Is the app right and a test wrong about it? Then change the test. Answer only with what changes: `### EDIT: {file}` blocks with SEARCH and REPLACE, or a whole `### FILE: {file}`; for tests all of this piece's tests again under `### TESTS`.");
                 // The talk so far goes once it's long: the files as they are
                 // now say it better than three rounds of changes to them.
                 let long: usize = msgs.iter().map(|m| localai::tokens_of(m["content"].as_str().unwrap_or(""))).sum::<usize>() + localai::tokens_of(&text);
@@ -1021,6 +1035,10 @@ impl Work<'_> {
     /// Every piece still to do, one after another, kept after each.
     fn build(&mut self, p: &mut Project) -> Result<(), String> {
         let mut f = files(self.home, &p.id);
+        if f.is_empty() && !p.kind.web() {
+            f = native::begin(self.home, p)?;
+            keep(self.home, p, Some(&f))?;
+        }
         loop {
             if self.stopped() {
                 break;
@@ -1103,6 +1121,9 @@ fn about(p: &Project) -> String {
 /// what they entered stays with it.
 fn hand_over(home: &Path, p: &mut Project) -> Result<PathBuf, String> {
     let f = files(home, &p.id);
+    if p.pieces.iter().any(|x| x.state != State::Todo) && p.pieces.iter().all(|x| matches!(x.state, State::Todo | State::LeftOut)) {
+        return Err("There's nothing to open yet.".into());
+    }
     if f.keys().all(|n| is_test(n)) {
         return Err("There's nothing to open yet.".into());
     }
@@ -1121,6 +1142,7 @@ fn hand_over(home: &Path, p: &mut Project) -> Result<PathBuf, String> {
             let (html, _) = if p.made.is_empty() { page_of(p, &f, false) } else { (html, Lines::new()) };
             crate::localai_extras::put_app(home, &p.name, &html)?
         }
+        Kind::Cosmic | Kind::Native => native::finish(home, p, &f, &AtomicBool::new(false))?,
         Kind::Android => {
             let to = if p.made.is_empty() { folder(home, &p.id).join("out").join(format!("{}.apk", crate::localai_tools::slug(&p.name).replace('_', "-"))) } else { PathBuf::from(&p.made) };
             fs::create_dir_all(to.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
@@ -1142,7 +1164,7 @@ fn asking(q: &[String]) -> String {
 /// The plan, short enough to say yes or no to.
 fn plan_words(p: &Project) -> String {
     let l: Vec<String> = p.pieces.iter().enumerate().map(|(i, x)| format!("{}. {}", i + 1, x.title)).collect();
-    format!("**The plan for {}{}.** {}\n\nI'd make it in {}, and try each one out before the next:\n\n{}\n\nSay \u{201c}go\u{201d} and I start, or tell me what should be different. You can stop at any time and carry on later.", p.name, if p.kind == Kind::Android { ", for your phone" } else { "" }, p.summary, if l.len() == 1 { "one piece".into() } else { format!("{} pieces", l.len()) }, l.join("\n"))
+    format!("**The plan for {}{}.** {}\n\nI'd make it in {}, and try each one out before the next:\n\n{}\n\nSay \u{201c}go\u{201d} and I start, or tell me what should be different. You can stop at any time and carry on later.", p.name, if p.kind.phone() { ", for your phone" } else { "" }, p.summary, if l.len() == 1 { "one piece".into() } else { format!("{} pieces", l.len()) }, l.join("\n"))
 }
 
 /// A plain yes to the plan. Anything with a wish in it isn't one.
@@ -1191,7 +1213,8 @@ fn report(p: &Project, change: u32, stopped: bool, opens: bool) -> String {
     if opens && !stopped {
         s.push_str(match p.kind {
             Kind::Desktop => "\nOpen it below or from your app menu. What you enter in it stays when it changes. To change it, just say what should be different.",
-            Kind::Android => "\nSend the file below to your phone and open it there to install it. A newer version installs over it and keeps what you entered. To change it, just say what should be different.",
+            Kind::Cosmic => "\nOpen it below or from your app menu. What you enter in it stays when it changes. To change it, just say what should be different.",
+            Kind::Android | Kind::Native => "\nSend the file below to your phone and open it there to install it. A newer version installs over it and keeps what you entered. To change it, just say what should be different.",
         });
     }
     s
@@ -1451,7 +1474,13 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
             }
             let low = ask.to_lowercase();
             let android = a("for") == "android" || ["android", " apk", "my phone", "pixel", "phone app"].iter().any(|x| low.contains(x));
-            let kind = if android { Kind::Android } else { Kind::Desktop };
+            let kind = if android {
+                Kind::Android
+            } else if native::ready(ctx.home, Kind::Cosmic) && ["cosmic", "in rust", "rust app", "native app", "real app"].iter().any(|x| low.contains(x)) {
+                Kind::Cosmic
+            } else {
+                Kind::Desktop
+            };
             if no_questions(&newest) {
                 return match w.plan(kind, &ask) {
                     Ok(p) => begin(p, w),

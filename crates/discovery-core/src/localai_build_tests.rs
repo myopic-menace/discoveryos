@@ -10,8 +10,8 @@ fn have_browser() -> bool {
 
 fn plants() -> (Project, Files) {
     // The example every model is shown has to work itself.
-    let w = read_answer(HOW);
-    let (f, wrong) = put_in(&Files::new(), &w, 1);
+    let w = read_answer(HOW, true);
+    let (f, wrong) = put_in(Kind::Desktop, &Files::new(), &w, 1);
     assert!(wrong.is_empty(), "{wrong:?}");
     let p = Project { id: "app-t".into(), name: "Plants".into(), order: vec!["plants.js".into(), "plants-screen.js".into()], asks: vec!["Plants".into()], ..Default::default() };
     (p, f)
@@ -20,21 +20,27 @@ fn plants() -> (Project, Files) {
 #[test]
 fn answers_are_read_however_they_are_dressed() {
     let t = "Sure!\n**FILE: `src/Meals_Screen.js`**\n```js\nconst a = 1;\n```\n## EDIT: meals.js\n```\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n```\n### TESTS\n```js\ntest('x', async t => {});\n```\n### FILE: cut.js\n```js\nhalf";
-    let w = read_answer(t);
+    let w = read_answer(t, true);
     assert_eq!(w.whole, [("meals-screen.js".to_string(), "const a = 1;\n".to_string())]);
     assert_eq!(w.edits, [("meals.js".to_string(), vec![("old\n".to_string(), "new\n".to_string())])]);
     assert_eq!(w.tests.as_deref(), Some("test('x', async t => {});\n"));
     let base = Files::from([("meals.js".to_string(), "a\n  old\nb\n".to_string())]);
-    let (f, wrong) = put_in(&base, &w, 3);
+    let (f, wrong) = put_in(Kind::Desktop, &base, &w, 3);
     assert!(wrong.is_empty() && f["meals.js"].contains("new") && !f["meals.js"].contains("old") && f.contains_key("tests-03.js"), "{f:?} {wrong:?}");
 }
 
 #[test]
 fn a_model_cannot_write_anywhere_else() {
     for n in ["../x.js", "/etc/x.js", "a/b.js", "index.html", "kit.js", ".js", "a b.js", "x.JS", "build.rs", "x.js\n"] {
-        assert!(!good_name(n), "{n}");
+        assert!(fits(Kind::Desktop, n).is_err(), "{n}");
     }
-    let (f, wrong) = put_in(&Files::new(), &Written { whole: vec![("cargo.toml".into(), "x".into())], ..Default::default() }, 1);
+    for n in ["src/../../x.rs", "/src/x.rs", "src//x.rs", "src/.x.rs", "build.rs", "Cargo.lock", ".cargo/config.toml", "src/x.js", "src/x.rs\n"] {
+        assert!(fits(Kind::Cosmic, n).is_err(), "{n}");
+    }
+    for (k, n) in [(Kind::Desktop, "a-1.js"), (Kind::Cosmic, "src/my_rules.rs"), (Kind::Cosmic, "Cargo.toml"), (Kind::Native, "src/forge/app/MainActivity.java"), (Kind::Native, "res/values/strings.xml")] {
+        assert!(fits(k, n).is_ok(), "{n}");
+    }
+    let (f, wrong) = put_in(Kind::Desktop, &Files::new(), &Written { whole: vec![("cargo.toml".into(), "x".into())], ..Default::default() }, 1);
     assert!(f.is_empty() && wrong.len() == 1);
     // A link in the folder is neither read nor written through.
     let h = std::env::temp_dir().join(format!("discovery-build-{}", std::process::id()));
