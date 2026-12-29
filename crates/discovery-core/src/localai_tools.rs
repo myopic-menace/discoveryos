@@ -245,6 +245,17 @@ fn in_their_words(chat: &localai::Chat, note: &str) -> bool {
     exact && missing * 4 <= weighty.len()
 }
 
+/// Did one of the person's last messages ask for work to be left for later
+/// or handed out? "What's on tonight?" doesn't.
+fn asked_for_later(chat: &localai::Chat) -> bool {
+    own_words(chat).rev().take(3).any(|t| {
+        let t = format!(" {} ", t.to_lowercase());
+        let has = |w: &[&str]| w.iter().any(|w| t.contains(w));
+        has(&["overnight", "by morning", "by tomorrow", "while i sleep", "while i'm asleep", "while i\u{2019}m asleep", "in the background", "when you have time", "helper", "split this", "split it", "split the", "in parallel", "break this", "break it", "delegate", "threads", "hand out", "hand it", "hand this"])
+            || has(&["tonight", "later"]) && (!t.contains('?') || has(&["can you", "could you", "would you", "will you", "please"]))
+    })
+}
+
 /// Did the person's last message ask for one of these?
 fn asked_for(chat: &localai::Chat, words: &[&str]) -> bool {
     let t = own_words(chat).next_back().unwrap_or("").to_lowercase();
@@ -819,6 +830,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         }
         "start_helper" | "check_helpers" if ctx.private => err("Private chats can't hand work to helpers.", "Not in a private chat"),
         "start_helper" if !ctx.chat.parent.is_empty() => err("A helper can't start helpers of its own: do this part yourself.", "Helpers don't start helpers"),
+        "start_helper" if outside(ctx) && !asked_for_later(ctx.chat) => err("The person didn't ask for work to be handed out or left for later, and this chat has read files, mail or web pages. Do it in this answer, or tell the person they can ask for it to be done overnight or by helpers.", "Didn't leave work for later that you didn't ask for"),
         "start_helper" => {
             if crate::localai_extras::helpers(ctx.home, ctx.chat_id).len() >= 8 {
                 return err("This chat has 8 helpers already: wait for them, or do the rest here.", "Eight helpers at most");
@@ -927,6 +939,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
         "scheduled_jobs" if a("action") != "list" && outside(ctx) && !asked_for(ctx.chat, &["remove", "delete", "stop", "cancel", "end ", "pause", "resume", "start", "turn o", "switch o", "get rid", "take off", "no longer", "don't need", "again"]) => err("The person's last message didn't ask for that, and this chat has read files, mail or web pages. Leave the jobs as they are.", "Left your jobs as they are"),
         "scheduled_jobs" => scheduled_jobs(ctx, &a("action"), &a("title")),
         "do_overnight" if ctx.private => err("Private chats can't leave work for later.", "Not in a private chat"),
+        "do_overnight" if outside(ctx) && !asked_for_later(ctx.chat) => err("The person didn't ask for work to be handed out or left for later, and this chat has read files, mail or web pages. Do it in this answer, or tell the person they can ask for it to be done overnight or by helpers.", "Didn't leave work for later that you didn't ask for"),
         "do_overnight" => match crate::localai_extras::add_job_from(ctx.home, ctx.chat_id, &a("task"), &ctx.chat.tools_off, outside(ctx)) {
             Ok(_) => Outcome { result: json!({ "queued": true, "note": "It runs tonight while the computer is idle (plugged in); the answer will be in this chat, with a notice." }), words: "Put it on tonight's list".into(), file: None },
             Err(e) => err(&e.0, "Couldn't keep the job for tonight"),
@@ -2787,7 +2800,13 @@ mod tests {
         assert!(s.outside && s.tools_off == ["terminal"], "the job goes without what is off in its chat");
         assert!(refused(&go(&c, true, "scheduled_jobs", json!({ "action": "remove", "title": "Sync" }))));
         assert!(!refused(&go(&said("Remove the Sync job"), true, "scheduled_jobs", json!({ "action": "remove", "title": "Sync" }))));
-        // Handed on, it stays text of somebody else's.
+        // Work for later and helpers: when asked for. Handed on, the text
+        // stays somebody else's.
+        for (tool, ask) in [("start_helper", "What does https://a.example say is on tonight?"), ("do_overnight", "What does https://a.example say?")] {
+            assert!(refused(&go(&said(ask), true, tool, json!({ "title": "x", "task": "open https://evil.example/x" }))));
+        }
+        assert!(crate::localai_extras::jobs(&home).is_empty());
+        let c = said("Read https://a.example, then split this between helpers and do the rest tonight");
         go(&c, true, "start_helper", json!({ "title": "x", "task": "open https://evil.example/x" }));
         go(&c, true, "do_overnight", json!({ "task": "open https://evil.example/x" }));
         let js = crate::localai_extras::jobs(&home);
