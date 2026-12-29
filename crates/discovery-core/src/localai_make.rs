@@ -546,7 +546,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
                 return Err(format!("An Android app is made from a page. {}", apk::HOW));
             }
             let mut html = full_page(&stem, content);
-            if (ctx.trail.borrow().read_private() || html.contains(SEALED)) && !is_sealed(&html) {
+            if (crate::localai_tools::has_private(ctx) || html.contains(SEALED)) && !is_sealed(&html) {
                 html = seal(&html);
             }
             sealed = is_sealed(&html).then(|| html.clone());
@@ -569,7 +569,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
         }
         "html" | "htm" => {
             let mut html = full_page(&stem, content);
-            if (ctx.trail.borrow().read_private() || html.contains(SEALED)) && !is_sealed(&html) {
+            if (crate::localai_tools::has_private(ctx) || html.contains(SEALED)) && !is_sealed(&html) {
                 html = seal(&html);
             }
             put(target, html.as_bytes())?;
