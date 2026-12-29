@@ -116,7 +116,7 @@ impl App {
                 let keep = |d: u32, l: &'static str| -> Element<'_, Msg> { pick(l, self.prefs.keep_days == d, Some(Msg::PrefKeep(d))) };
                 c = c.push(section("", vec![
                     switch("Offline only", "Nothing in Local AI uses the internet: no web search, weather or Claude models", self.prefs.offline, Some(Msg::PrefOffline)),
-                    self.item("Delete chats after", "Pinned chats and chats in projects are kept", Some(row![keep(30, "30 days"), keep(365, "1 year"), keep(0, "Never")].spacing(4).into())),
+                    self.item("Delete chats after", "Pinned chats and chats in projects are kept", Some(ui::buttons(vec![keep(30, "30 days"), keep(365, "1 year"), keep(0, "Never")]))),
                     self.item("Export everything", "All chats as Markdown files, in a folder you pick", Some(btn("Export\u{2026}", Some(Msg::ExportAll)))),
                 ]));
                 c = c.push(body("Chats, projects and memory are kept in your home folder, readable only by you, and go into your backups by themselves. Private chats are never written down. The voice and picture add-ons are kept apart and left out of backups, since they can be downloaded again."));

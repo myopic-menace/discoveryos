@@ -232,13 +232,15 @@ pub fn item<'a, M: 'static>(narrow: bool, title: impl Into<String>, about: impl 
     beside(narrow, label(title, about), right).into()
 }
 
+/// Words with what belongs to them at their right, or below in a narrow window.
+/// Buttons go on to a second line before they leave the words no room.
 pub fn beside<'a, M: 'static>(narrow: bool, left: El<'a, M>, right: Option<El<'a, M>>) -> El<'a, M> {
     let s = theme::spacing();
     let Some(right) = right else { return left };
     if narrow {
         column::with_capacity(2).spacing(s.space_xxs).push(left).push(right).width(Length::Fill).into()
     } else {
-        row::with_capacity(2).spacing(s.space_s).align_y(Alignment::Center).push(widget::container(left).width(Length::Fill)).push(right).into()
+        row::with_capacity(2).spacing(s.space_s).align_y(Alignment::Center).push(widget::container(left).width(Length::Fill)).push(widget::container(right).max_width(360)).into()
     }
 }
 
