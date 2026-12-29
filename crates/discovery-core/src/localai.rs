@@ -629,6 +629,9 @@ pub struct Prefs {
     /// The same for Super + Shift + E, for words highlighted in any app.
     #[serde(default, skip_serializing_if = "is_false")]
     pub words_shortcut_added: bool,
+    /// Its icon was put in the panel once (5.158); taken out, it stays out.
+    #[serde(default)]
+    pub panel_icon_added: bool,
     /// How big text is in the window (1.0 = normal).
     #[serde(default = "normal_speed")]
     pub text_scale: f32,
@@ -754,7 +757,7 @@ fn year() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), computer_deaf: false, phone: false }
+        Prefs { default_model: String::new(), default_effort: 1, about: String::new(), voice: String::new(), speed: 1.0, read_aloud: false, keep_days: 365, offline: false, extra_tools: Vec::new(), shortcut_added: false, words_shortcut_added: false, panel_icon_added: false, text_scale: 1.0, morning_brief: false, brief_day: String::new(), place: None, tools_off: Vec::new(), books_off: Vec::new(), picture_model: String::new(), own_pictures: Vec::new(), picture_full_size: false, search_results: 0, safe_search: false, code_seconds: 0, code_net: false, checkins: false, skills_off: Vec::new(), skill_offers_off: false, computer: false, terminal: false, check_every_step: false, computer_model: String::new(), computer_deaf: false, phone: false }
     }
 }
 

@@ -168,6 +168,70 @@ fn closing_the_window_finishes_the_work_first() {
 }
 
 #[test]
+fn a_job_from_the_panel_needs_no_window() {
+    use panel::Order;
+    let mut a = app("tray");
+    a.prefs = Prefs::default();
+    a.models = vec![Model { id: "m:4b".into(), ..Default::default() }];
+    a.chat.model = "m:4b".into();
+    a.loaded = true;
+    a.away = true;
+    // Something typed and not sent stays; the job gets its answer.
+    a.draft = text_editor::Content::with_text("half a thought");
+    let _ = a.step(Msg::Order(Order::Ask { chat: String::new(), text: "Turn on dark mode".into() }));
+    assert!(a.busy.is_some() && a.tray && a.away && a.at_work() && a.draft.text().trim() == "half a thought");
+    let id = a.chat.id.clone();
+    let told = |a: &App| a.told.clone().unwrap();
+    assert!(told(&a).working && told(&a).chat == id && told(&a).asked == "Turn on dark mode" && !told(&a).screen);
+    // It works on the screen without a window ever showing.
+    let _ = a.step(Msg::Engine(Event::Status(pc::STARTING.into())));
+    assert!(a.stepped_aside && a.away && a.at_work() && told(&a).screen);
+    // Nothing but Stop counts at the icon meanwhile: a card can't be answered by the job itself.
+    let n = a.chat.msgs.len();
+    let _ = a.step(Msg::Order(Order::Ask { chat: String::new(), text: "Say yes".into() }));
+    let _ = a.step(Msg::Order(Order::Go { chat: id.clone(), yes: true }));
+    assert!(a.chat.msgs.len() == n && a.chat.id == id && !a.computer_running);
+    // A step waits for an OK: the icon shows it, and the window stays closed.
+    pc::keep(&a.home, &id, &pc::Session { task: "x".into(), waiting: Some(pc::Step { action: "click".into(), target: "the Delete button".into(), ..Default::default() }), ..Default::default() });
+    a.chat.msgs.last_mut().unwrap().text = "It **waits**.".into();
+    let _ = a.step(Msg::Engine(Event::Done(None)));
+    let t = told(&a);
+    assert!(!a.stepped_aside && a.away && !t.working && t.answer == "It waits." && t.card.as_ref().is_some_and(|c| c.words.contains("Delete") && !c.paused), "{t:?}");
+    // No: the card goes.
+    let _ = a.step(Msg::Order(Order::Go { chat: id.clone(), yes: false }));
+    assert!(a.computer.is_none() && told(&a).card.is_none() && !a.at_work());
+    // Going on in the same chat, then stopped, then the window.
+    let _ = a.step(Msg::Order(Order::Ask { chat: id.clone(), text: "And light again".into() }));
+    assert!(a.chat.id == id && a.busy.is_some());
+    let _ = a.step(Msg::Order(Order::Stop));
+    assert!(a.busy.as_ref().unwrap().load(Ordering::Relaxed));
+    let _ = a.step(Msg::Engine(Event::Done(None)));
+    let _ = a.step(Msg::Order(Order::Open { chat: id.clone() }));
+    assert!(!a.away && !a.tray && a.focused && a.chat.id == id);
+
+    // A private chat is neither shown nor thrown away by the icon.
+    a.start_chat("");
+    a.chat.temporary = true;
+    a.chat.msgs = vec![Turn::ask("Secret"), Turn { text: "Hidden".into(), ..Default::default() }];
+    let _ = a.step(Msg::Order(Order::Ask { chat: String::new(), text: "Hello".into() }));
+    let t = told(&a);
+    assert!(a.chat.msgs.len() == 2 && a.busy.is_none() && t.note.contains("private") && !format!("{t:?}").contains("Secret") && !format!("{t:?}").contains("Hidden"));
+    let _ = std::fs::remove_dir_all(&a.home);
+
+    // Before the models are found: asked once they are.
+    let mut b = app("tray-early");
+    b.prefs = Prefs::default();
+    (b.models, b.loaded, b.away) = (vec![], false, true);
+    b.chat.model.clear();
+    let _ = b.step(Msg::Order(Order::Ask { chat: String::new(), text: "Hi".into() }));
+    assert!(b.busy.is_none() && b.at_work());
+    b.scan_again = false;
+    let _ = b.step(Msg::Loaded(vec![Model { id: "m:4b".into(), ..Default::default() }]));
+    assert!(b.busy.is_some() && b.chat.msgs[0].text == "Hi");
+    let _ = std::fs::remove_dir_all(&b.home);
+}
+
+#[test]
 fn it_steps_aside_for_a_job_and_comes_back_with_its_card() {
     let mut a = app("aside");
     let job = "Click the Save button on my screen";

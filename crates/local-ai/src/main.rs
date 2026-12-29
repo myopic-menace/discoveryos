@@ -1,5 +1,6 @@
 //! Local AI: one window to talk to the models on this computer, and a small
-//! one (`--words`) that helps with words highlighted in any app.
+//! one (`--words`) that helps with words highlighted in any app. `--panel` is
+//! its icon in COSMIC's panel, which the panel itself starts.
 //!
 //! It is a COSMIC app of its own, built with libcosmic, as Ground Control is
 //! (before, both were windows of the installer's). It uses COSMIC's own
@@ -9,13 +10,19 @@
 mod app;
 #[cfg(test)]
 mod looks;
+mod panel;
 mod rich;
 mod ui;
+mod window;
 mod words;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let done = if args.first().is_some_and(|a| a == "--words") { words::run() } else { app::run(&args) };
+    let done = match args.first().map(String::as_str) {
+        Some("--words") => words::run(),
+        Some("--panel") => panel::run(),
+        _ => app::run(&args),
+    };
     if let Err(e) = done {
         eprintln!("local-ai: {e}");
         std::process::exit(1);

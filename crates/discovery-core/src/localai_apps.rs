@@ -212,6 +212,27 @@ pub fn open_address(url: &str) -> Result<(), String> {
     start(Command::new("xdg-open").arg(url), url)
 }
 
+/// Open a web page in this browser.
+pub fn open_with(a: &App, url: &str) -> Result<(), String> {
+    start(Command::new("gio").arg("launch").arg(&a.path).arg(url), &a.name)
+}
+
+/// The browser these words name ("YouTube in Brave"), if they name one here.
+/// The one named last wins: that is where it is now, or what was said since.
+pub fn browser_in<'a>(all: &'a [App], words: &str) -> Option<&'a App> {
+    let w: Vec<String> = words.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect();
+    all.iter()
+        .filter(|a| is_kind(a, "browser"))
+        .filter_map(|a| {
+            // "Brave" for Brave Browser, "Chrome" for Google Chrome.
+            let own = plain(&a.name);
+            let at = own.split_whitespace().filter(|n| n.len() >= 3 && !["web", "browser", "google", "private"].contains(n)).filter_map(|n| w.iter().rposition(|x| x == n)).max()?;
+            Some((at, a))
+        })
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, a)| a)
+}
+
 fn start(c: &mut Command, what: &str) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     let mut child = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map_err(|_| format!("{what} couldn't be opened."))?;
@@ -368,6 +389,17 @@ mod tests {
             e("steam", "Name=Steam\n[Desktop Action Big]\nName=Big Picture\nNoDisplay=true\n"),
             e("org.discoveryos.LocalAI", "Name=Local AI\n"),
         ]
+    }
+
+    #[test]
+    fn a_page_opens_in_the_browser_that_was_named() {
+        let b = |name: &str, chosen| App { id: name.into(), name: name.into(), categories: "Network;WebBrowser;".into(), web: true, chosen, ..Default::default() };
+        let all = [b("Zen Browser", true), b("Brave", false), b("Google Chrome", false)];
+        let named = |t: &str| browser_in(&all, t).map(|a| a.name.as_str());
+        assert_eq!(named("go to YouTube in Brave"), Some("Brave"));
+        assert_eq!(named("open example.com in Chrome\nno, in zen"), Some("Zen Browser"));
+        assert_eq!(named("go to YouTube in my browser"), None);
+        assert_eq!(named("google the weather"), None);
     }
 
     #[test]

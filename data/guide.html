@@ -244,7 +244,7 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.156, December 28, 2026. Covers every build up to this
+<p><em>Version 5.158, December 29, 2026. Covers every build up to this
 one.</em> <em>Written for anyone running DiscoveryOS, including people
 who have never used Linux before.</em> <em>What changed in each build is
 also in Ground Control, under <strong>What's changed</strong>.</em></p>
@@ -577,6 +577,30 @@ href="#22-how-it-works-under-the-hood">How it works under the hood</a>
 href="#24-status-whats-tested-and-what-isnt">Status: what's tested and
 what isn't</a> 25. <a href="#25-glossary">Glossary</a></p>
 <hr />
+<h2 id="whats-new-in-build-5158">What's new in build 5.158</h2>
+<table>
+<thead>
+<tr class="header">
+<th>What</th>
+<th>How it works now</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Local AI uses the computer</strong> (<a
+href="#77-local-ai">7.7</a>)</td>
+<td>It types right with any keyboard layout, its window minimizes
+instead of closing, and "go to YouTube in Brave" opens the site in the
+browser you name</td>
+</tr>
+<tr class="even">
+<td><strong>Local AI in the panel</strong> (<a
+href="#77-local-ai">7.7</a>)</td>
+<td>An icon to give it a job, see what it's doing, stop it or answer it,
+also with its window closed</td>
+</tr>
+</tbody>
+</table>
 <h2 id="whats-new-in-build-5156">What's new in build 5.156</h2>
 <table>
 <thead>
@@ -7316,9 +7340,11 @@ after your OK. A vault shared as read only is never written to.</li>
 <strong>Settings › Tools › Use the computer</strong>. Then ask for the
 whole job, such as "Open the calculator and work out 48 comics at 3.99
 each, then type the answer in the text editor". It opens apps, looks at
-the screen, clicks and types, one step at a time. Its window closes
-while it works, a notice says each step, and the window comes back when
-it's done or wants your OK (build 5.156). <strong>Super +
+the screen, clicks and types, one step at a time, with any keyboard
+layout. Name a site and a browser, as in "go to YouTube in Brave", and it
+opens there. Its window minimizes while it works, a notice says each
+step, and the window comes back when it's done or wants your OK (build
+5.158). <strong>Super +
 Escape</strong> or a click on the notice stops it. Moving your mouse
 pauses it (a small nudge doesn't), and with the voice add-on you can say
 "stop", "wait", or what to change. It checks with you before anything
@@ -7328,6 +7354,13 @@ terminal. The first time, COSMIC asks whether apps may take screenshots:
 press <strong>Allow</strong>. It picks a model that can see the screen to
 suit your computer, and nothing downloads until you press <strong>Get
 it</strong>.</li>
+<li><strong>Its icon in the panel (build 5.158).</strong> Click it to
+give Local AI a job or ask it something, see what it's doing, stop it, or
+answer when it wants your OK. It works with the window minimized or
+closed, and the answer shows there too. It comes into the panel by itself
+when <strong>Use the computer</strong> is on, and the switch
+<strong>Icon in the panel</strong> on that page takes it out or puts it
+back.</li>
 <li><strong>Run commands.</strong> Off until you turn it on. Commands
 that only look (like free space) run straight away; anything that
 changes something waits for your OK on a card. It never runs

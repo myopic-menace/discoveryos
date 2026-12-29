@@ -840,6 +840,12 @@ def s_computer(r):
         return done()
     until(lambda: any("open" in t for t in model.told), 90)
     r.m.shot("page")
+    # A keyboard set to Colemak (5.158), as COSMIC's own Settings writes it:
+    # keys are pressed by their place, so the words come out right only if
+    # Local AI knows where each letter is.
+    layout = lambda variant: desk(r, "mkdir -p ~/.config/cosmic/com.system76.CosmicComp/v1; cd ~/.config/cosmic/com.system76.CosmicComp/v1; "  # noqa: E731
+                                  f'''printf %s '(rules: "", model: "", layout: "us", variant: "{variant}", options: None, repeat_delay: 600, repeat_rate: 25)' > x.new; mv x.new xkb_config''')
+    layout("colemak")
     # A knock on the desk isn't taking the mouse.
     until(lambda: any(t.get("n") == 1 for t in model.told), 60)
     r.m.nudge(3, 2)
@@ -854,13 +860,19 @@ def s_computer(r):
     r.expect(all(abs(t["dx"]) <= 4 and abs(t["dy"]) <= 4 for t in hits), "within four points of the middle")
     r.check(model.steps and model.steps[-1]["action"] == "key", "the words are typed, and Enter is next")
     r.expect(not any("typed" in t for t in model.told), "Enter waits for the person")
-    # The window came back with its card, and the keyboard is in it.
+    # The window came back with its card, and the keyboard is in it. (Typed by
+    # places on a US keyboard here, so that layout is set again.)
+    layout("")
+    time.sleep(3)
     r.m.type("go ahead\n")
     until(lambda: model.steps[-1]["action"] == "done", 60)
     time.sleep(6)
     r.m.shot("done")
     typed = [t["typed"] for t in model.told if "typed" in t]
     r.expect(typed == [fake_model.WORDS], f"after the OK, Enter was pressed once, and the words arrived whole: {typed}")
+    # Minimized and brought back, never closed; and its icon is in the panel.
+    r.expect('"panel_icon_added":true' in r.m.run(f"cat {ai}/prefs.json")[1].replace(" ", "") and "LocalAIPanel" in r.m.run("cat /home/test/.config/cosmic/com.system76.CosmicPanel.*/v1/plugins_*")[1], "its icon is in the panel")
+    r.expect("--panel" in r.m.run("pgrep -a local-ai")[1], "and the panel runs it")
     chats = r.m.run(f"cat {ai}/chats/*.json")[1]
     r.expect("All six squares" in chats, "the chat says how it ended")
     # Taking the mouse makes it step back.

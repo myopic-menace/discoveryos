@@ -470,6 +470,9 @@ impl App {
                 if k == "computer" {
                     rows.push(self.item("See the screen", "COSMIC asks once whether apps may take screenshots. If that was turned down, it asks again.", Some(btn("Ask again", Some(Msg::SeeScreen)))));
                 }
+                if k == "computer" {
+                    rows.push(switch("Icon in the panel", "Give it a job, see what it's doing, answer it and stop it from there, also with its window closed", panel::icon_is_in(&self.home), Some(Msg::PanelIcon)));
+                }
                 rows.push(self.item("Stop it", if k == "computer" && pc::mouse_watch_ready() { "Press Super + Escape or click the notice. Taking the mouse yourself pauses it." } else { "Press Super + Escape, or click the notice" }, None));
                 c = c.push(section("", rows));
                 c = c.push(body(if k == "computer" {

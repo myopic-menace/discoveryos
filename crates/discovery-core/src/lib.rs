@@ -43,6 +43,7 @@ pub mod perms;
 pub mod layout;
 pub mod library;
 pub mod localai;
+pub mod localai_panel;
 pub mod localai_phone;
 pub mod localai_tools;
 pub mod localai_addons;
