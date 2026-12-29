@@ -896,7 +896,73 @@ def s_computer(r):
     print(desk(r, "cat /tmp/local-ai.log; ps -C local-ai,discovery-installer -o pid,pcpu,etime,args; journalctl --user -b -p warning --no-pager | tail -30")[1])
 
 
+def comp(r):
+    """The desktop's own program, for the person signed in."""
+    return r.m.run("pgrep -u test -x cosmic-comp")[1].split()
+
+
+def try_windows(r, note, apps=("cosmic-files", "cosmic-edit")):
+    """Open, minimize, switch, look at all workspaces: does the desktop live?"""
+    fine = True
+    for app in apps:
+        was = comp(r)
+        desk(r, f"(setsid {app} > /tmp/{app}.log 2>&1 &)")
+        time.sleep(8)
+        r.m.shot(f"{note}-{app}")
+        r.m.key("meta_l", "f9")
+        time.sleep(5)
+        r.m.shot(f"{note}-{app}-minimized")
+        same = bool(was) and comp(r) == was
+        print(f"RESULT {note} {app} minimized: {'lives' if same else 'RESTARTED'} {was} {comp(r)}", flush=True)
+        if same:
+            for keys, name in ((("alt", "tab"), "switch"), (("meta_l", "w"), "workspaces")):
+                r.m.key(*keys)
+                time.sleep(3)
+                r.m.shot(f"{note}-{app}-{name}")
+                r.m.key("esc")
+                time.sleep(1)
+            same = comp(r) == was
+            print(f"RESULT {note} {app} switched: {'lives' if same else 'RESTARTED'}", flush=True)
+        fine = fine and same
+        if not same:
+            time.sleep(12)
+            signed_in(r)
+        desk(r, f"pkill -u test -x {app}; sleep 1")
+    print(r.m.run("journalctl -b --no-pager _COMM=cosmic-comp | grep -iE 'primary gpu|software render|panick|not initialized|render_node|dmabuf' | tail -25")[1], flush=True)
+    return fine
+
+
+def s_minimize(r):
+    """Exploring: does the desktop live when windows minimize?"""
+    r.install(autologin=True)
+    r.boot()
+    signed_in(r)
+    print(r.m.run("pacman -Q cosmic-comp cosmic-applets cosmic-files mesa linux; ls -l /dev/dri /dev/dri/by-path; cat /proc/$(pgrep -u test -x cosmic-comp)/environ | tr '\\0' '\\n'")[1])
+    desk(r, "mkdir -p ~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1; echo '{(modifiers: [Super], key: \"F9\"): Minimize}' > ~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom; sleep 2")
+    try_windows(r, "plain")
+    print(r.m.run("coredumpctl info cosmic-comp --no-pager | head -60", wait=120)[1])
+    dark = "~/.config/cosmic/com.system76.CosmicTheme.Dark/v2"
+    desk(r, f"echo -n false > {dark}/frosted_windows; sleep 3")
+    try_windows(r, "no-glass")
+    desk(r, f"echo -n true > {dark}/frosted_windows; sleep 1; sync")
+    node = r.m.run("cat /sys/class/drm/card*/dev | head -1")[1].strip()
+    r.m.ok(f"echo COSMIC_RENDER_DEVICE={node} >> /etc/environment; sync")
+    r.m.off()
+    r.boot()
+    signed_in(r)
+    print(r.m.run("tr '\\0' '\\n' < /proc/$(pgrep -u test -x cosmic-comp)/environ | grep COSMIC; ls -l /dev/dri")[1])
+    try_windows(r, "device-named")
+    r.m.ok("sed -i /COSMIC_RENDER/d /etc/environment; sync")
+    r.m.off()
+    r.m.graphics = True
+    r.boot()
+    signed_in(r)
+    print(r.m.run("ls -l /dev/dri /dev/dri/by-path; journalctl -b -k --no-pager | grep -iE 'virgl|virtio_gpu'")[1])
+    try_windows(r, "with-graphics")
+
+
 SCENARIOS = {
+    "minimize": s_minimize,
     "computer": s_computer,
     "windows": s_windows,
     "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "local-ai": s_local_ai, "secure-boot": s_secure_boot,
