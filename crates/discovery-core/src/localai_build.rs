@@ -18,6 +18,7 @@
 use crate::localai::{self, Event, Model, ToolNote};
 use crate::localai_page as page;
 use crate::localai_tools::{Ctx, Outcome};
+use crate::localai_build_native as native;
 use crate::util;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -54,6 +55,23 @@ pub enum Kind {
     #[default]
     Desktop,
     Android,
+    /// A COSMIC app in Rust, with the offline Rust kit.
+    Cosmic,
+    /// An Android app of its own in Java, with the offline Android kit.
+    Native,
+}
+
+impl Kind {
+    /// Written as pages, which a browser tries out. The others are compiled.
+    fn web(self) -> bool {
+        matches!(self, Kind::Desktop | Kind::Android)
+    }
+    fn phone(self) -> bool {
+        matches!(self, Kind::Android | Kind::Native)
+    }
+    fn test_file(self, n: u32) -> String {
+        format!("tests-{n:02}.{}", if self.web() { "js" } else { "txt" })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -181,14 +199,27 @@ pub fn load(home: &Path, id: &str) -> Option<Project> {
     serde_json::from_str(&util::read_opt(&folder(home, id).join("project.json"))?).ok()
 }
 
-/// A name a model may give a file: nothing that leads anywhere else.
-fn good_name(n: &str) -> bool {
-    let Some((stem, ext)) = n.rsplit_once('.') else { return false };
-    matches!(ext, "js" | "css") && !stem.is_empty() && stem.len() <= 48 && stem.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !matches!(n, "kit.js" | "try.js" | "kit.css")
+/// A name that stays inside the app's folder, whatever a model calls a file.
+pub(crate) fn good_name(n: &str) -> bool {
+    let parts: Vec<&str> = n.split('/').collect();
+    let part = |x: &&str| !x.is_empty() && x.len() <= 60 && !x.starts_with(['.', '-']) && x.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    let ext = n.rsplit_once('.').map(|x| x.1).unwrap_or("");
+    parts.len() <= 9 && n.len() <= 160 && parts.iter().all(part) && matches!(ext, "js" | "css" | "rs" | "toml" | "java" | "xml" | "txt" | "json" | "md" | "html" | "properties") && !matches!(n, "kit.js" | "try.js" | "kit.css" | "build.rs")
+}
+
+/// May an app of this kind have a file of this name? Else what is allowed.
+fn fits(kind: Kind, n: &str) -> Result<(), &'static str> {
+    let ends = |e: &[&str]| e.iter().any(|e| n.ends_with(e));
+    let (ok, what) = match kind {
+        Kind::Desktop | Kind::Android => (!n.contains('/') && ends(&[".js", ".css"]) && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.')), "only small letters, digits and hyphens, ending in .js or .css"),
+        Kind::Cosmic => (n == "Cargo.toml" || n.starts_with("src/") && ends(&[".rs"]), "Rust files in src/, like src/rules.rs, and Cargo.toml"),
+        Kind::Native => (n == "AndroidManifest.xml" || n.starts_with("src/") && ends(&[".java"]) || n.starts_with("test/") && ends(&[".java"]) || n.starts_with("res/") && ends(&[".xml"]) || n.starts_with("assets/"), "Java files in src/forge/app/, .xml files in res/, and AndroidManifest.xml"),
+    };
+    if ok && good_name(n) && !is_test(n) { Ok(()) } else { Err(what) }
 }
 
 fn is_test(n: &str) -> bool {
-    n.starts_with("tests-") && n.ends_with(".js")
+    n.starts_with("tests-") && !n.contains('/')
 }
 
 /// The app's files as they were last kept. Links are never followed.
@@ -197,29 +228,51 @@ pub fn files(home: &Path, id: &str) -> Files {
 }
 
 fn read_folder(d: &Path) -> Files {
-    let mut out = Files::new();
-    for e in fs::read_dir(d).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if good_name(&n) && e.file_type().is_ok_and(|t| t.is_file()) {
-            if let Ok(t) = fs::read_to_string(e.path()) {
-                out.insert(n, t);
+    fn walk(d: &Path, before: &str, deep: usize, out: &mut Files) {
+        for e in fs::read_dir(d).into_iter().flatten().flatten() {
+            let n = format!("{before}{}", e.file_name().to_string_lossy());
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() && deep < 8 {
+                walk(&e.path(), &format!("{n}/"), deep + 1, out);
+            } else if t.is_file() && good_name(&n) {
+                if let Ok(t) = fs::read_to_string(e.path()) {
+                    out.insert(n, t);
+                }
             }
         }
     }
+    let mut out = Files::new();
+    walk(d, "", 0, &mut out);
     out
 }
 
-fn write_folder(d: &Path, f: &Files) -> Result<(), String> {
-    fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    for e in fs::read_dir(d).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if !f.contains_key(&n) {
-            let _ = fs::remove_file(e.path());
+/// Make a folder hold these files and no others. What is the same already
+/// isn't touched, so a compiler sees only what changed.
+pub(crate) fn write_folder(d: &Path, f: &Files) -> Result<(), String> {
+    fn sweep(d: &Path, before: &str, f: &Files) {
+        for e in fs::read_dir(d).into_iter().flatten().flatten() {
+            let n = format!("{before}{}", e.file_name().to_string_lossy());
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                if f.keys().any(|k| k.starts_with(&format!("{n}/"))) {
+                    sweep(&e.path(), &format!("{n}/"), f);
+                } else {
+                    let _ = fs::remove_dir_all(e.path());
+                }
+            } else if !f.contains_key(&n) || !e.file_type().is_ok_and(|t| t.is_file()) {
+                // A link that got here goes, it isn't followed.
+                let _ = fs::remove_file(e.path());
+            }
         }
     }
-    for (n, t) in f {
-        // Put in place whole, so a link that got here is replaced, not followed.
-        util::write_atomic(&d.join(n), t.as_bytes(), 0o600).map_err(|e| e.0)?;
+    fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    sweep(d, "", f);
+    for (n, t) in f.iter().filter(|(n, _)| good_name(n)) {
+        let to = d.join(n);
+        if fs::read(&to).is_ok_and(|old| old == t.as_bytes()) {
+            continue;
+        }
+        fs::create_dir_all(to.parent().unwrap_or(d)).map_err(|e| e.to_string())?;
+        util::write_atomic(&to, t.as_bytes(), 0o600).map_err(|e| e.0)?;
     }
     Ok(())
 }
@@ -415,15 +468,15 @@ fn place(html: &str, lines: &Lines, at: usize) -> Option<String> {
 
 /// What trying it out came to.
 #[derive(Clone, Default, PartialEq)]
-struct Tried {
+pub(crate) struct Tried {
     /// It breaks: nothing else counts until these are right.
-    broken: Vec<String>,
+    pub(crate) broken: Vec<String>,
     /// Tests that didn't pass: the file they are in, and the words.
-    failed: Vec<(String, String)>,
+    pub(crate) failed: Vec<(String, String)>,
     /// Worth putting right, but it works.
-    looks: Vec<String>,
-    passed: usize,
-    pictures: Vec<Vec<u8>>,
+    pub(crate) looks: Vec<String>,
+    pub(crate) passed: usize,
+    pub(crate) pictures: Vec<Vec<u8>>,
 }
 
 impl std::fmt::Debug for Tried {
@@ -440,6 +493,11 @@ impl Tried {
     fn score(&self) -> usize {
         self.broken.len() * 100 + self.failed.len() * 10 + self.looks.len().min(9)
     }
+}
+
+/// Try the app out as it is with these files, whatever it's made of.
+fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tried, String> {
+    if p.kind.web() { try_page(p, f, stop) } else { native::try_out(home, p, f, stop) }
 }
 
 fn try_page(p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tried, String> {
@@ -485,7 +543,7 @@ struct Written {
 
 /// Read "### FILE: name", "### EDIT: name" and "### TESTS" with the fenced
 /// code under each. Models vary in the marks round a name, not in the words.
-fn read_answer(text: &str) -> Written {
+fn read_answer(text: &str, web: bool) -> Written {
     #[derive(Clone)]
     enum What {
         File(String),
@@ -499,7 +557,10 @@ fn read_answer(text: &str) -> Written {
         }
         let t = t.trim_start_matches(['#', '*', ' ']).trim_end_matches(['*', ' ', ':']);
         let up = t.to_ascii_uppercase();
-        let name = |r: &str| r.trim_matches(|c: char| c.is_whitespace() || "`*:\"'".contains(c)).rsplit('/').next().unwrap_or("").split([' ', '`']).next().unwrap_or("").to_lowercase().replace('_', "-");
+        let name = |r: &str| {
+            let n = r.trim_matches(|c: char| c.is_whitespace() || "`*:\"'".contains(c)).split([' ', '`']).next().unwrap_or("");
+            if web { n.rsplit('/').next().unwrap_or("").to_lowercase().replace('_', "-") } else { n.trim_start_matches("./").to_string() }
+        };
         if up == "TESTS" || up.starts_with("TESTS ") || up.starts_with("TESTS:") {
             return Some(What::Tests);
         }
@@ -579,12 +640,12 @@ fn hunks(body: &str) -> Vec<(String, String)> {
 }
 
 /// The files with what the model wrote put in, and what couldn't be.
-fn put_in(f: &Files, w: &Written, n: u32) -> (Files, Vec<String>) {
+fn put_in(kind: Kind, f: &Files, w: &Written, n: u32) -> (Files, Vec<String>) {
     let mut out = f.clone();
     let mut wrong = Vec::new();
     for (name, body) in &w.whole {
-        if !good_name(name) {
-            wrong.push(format!("A file can't be called {name}: only small letters, digits and hyphens, ending in .js or .css."));
+        if let Err(what) = fits(kind, name) {
+            wrong.push(format!("A file can't be called {name}: {what}."));
         } else if body.len() > LONGEST_FILE {
             wrong.push(format!("{name} is too long: split it into two files."));
         } else {
@@ -610,14 +671,14 @@ fn put_in(f: &Files, w: &Written, n: u32) -> (Files, Vec<String>) {
         out.insert(name.clone(), t);
     }
     if let Some(t) = &w.tests {
-        out.insert(format!("tests-{n:02}.js"), t.clone());
+        out.insert(kind.test_file(n), t.clone());
     }
     (out, wrong)
 }
 
 /// The names a file gives the others, for a file too long to show.
 fn outline(text: &str) -> String {
-    text.lines().filter(|l| ["function ", "async function ", "const ", "let ", "class ", "addScreen("].iter().any(|s| l.starts_with(s)) || l.trim_start().starts_with("id: '")).map(|l| l.chars().take(130).collect::<String>()).collect::<Vec<_>>().join("\n")
+    text.lines().filter(|l| ["function ", "async function ", "const ", "let ", "class ", "addScreen(", "pub ", "fn ", "struct ", "enum ", "impl ", "type ", "mod "].iter().any(|s| l.starts_with(s)) || ["id: '", "pub fn ", "fn ", "public ", "private ", "protected ", "static ", "void "].iter().any(|s| l.trim_start().starts_with(s)) && !l.trim_end().ends_with(';')).map(|l| l.chars().take(130).collect::<String>()).collect::<Vec<_>>().join("\n")
 }
 
 /// The files as the model is shown them: whole while there's room, the ones
@@ -865,7 +926,7 @@ impl Work<'_> {
         let room = localai::room_for(&self.model);
         let does: String = it.does.iter().map(|d| format!("- {d}\n")).collect();
         let first = |f: &Files| format!("{}\nThe files now:\n{}\nNow make piece {}: {}\n{does}Files to write: {}\n\nAnswer with the files, each one whole under a line `### FILE: name.js`. To change part of a longer file that is there already, write `### EDIT: name.js` and in the code block one or more of:\n<<<<<<< SEARCH\nlines copied exactly from the file\n=======\nthe new lines\n>>>>>>> REPLACE\nThen `### TESTS` with this piece's tests. Keep the rest of the app as it is. No explanation.", about(p), show(p, f, &it.files, room * 45 / 100), it.n, it.title, if it.files.is_empty() { "your choice".into() } else { it.files.join(", ") });
-        let own = format!("tests-{:02}.js", it.n);
+        let own = p.kind.test_file(it.n);
         let mut best: Option<(Tried, Files)> = None;
         let mut hint = String::new();
         for attempt in 0..2 {
@@ -879,8 +940,8 @@ impl Work<'_> {
                 }
                 let think = attempt > 0 || round >= 2;
                 let (text, cut) = self.ask(&msgs, think, None, &doing(if round == 0 { "writing" } else { "putting it right" }))?;
-                let w = read_answer(&text);
-                let (next, wrong) = put_in(&now, &w, it.n);
+                let w = read_answer(&text, p.kind.web());
+                let (next, wrong) = put_in(p.kind, &now, &w, it.n);
                 let nothing = next == now;
                 let mut told: Vec<String> = wrong;
                 if cut {
@@ -895,7 +956,7 @@ impl Work<'_> {
                         told.push("There are no tests for this piece: add them under `### TESTS`.".into());
                     }
                     self.say(format!("{}\u{2026}", doing("trying it out")));
-                    let mut t = try_page(p, &now, self.stop)?;
+                    let mut t = try_out(self.home, p, &now, self.stop)?;
                     if t.fine() && told.is_empty() && !polished && t.looks.is_empty() {
                         t.looks = self.look(p, it, &t, &doing("looking at it"))?;
                     }
