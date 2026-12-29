@@ -107,6 +107,7 @@ fn every_part_looks_right() {
         ("models menu", Msg::Popup(Popup::Model)),
         ("effort menu", Msg::Popup(Popup::Effort)),
         ("tools menu", Msg::Popup(Popup::Tools)),
+        ("voice menu", Msg::Popup(Popup::Voice)),
         ("ask other", Msg::Popup(Popup::AskOther)),
         ("chat menu", Msg::ChatMenu(Some("c1".into()))),
         ("research", Msg::Research),
@@ -148,7 +149,7 @@ fn the_keyboard_gets_everywhere() {
         assert!(seen.len() > TABS.len(), "Settings {name}: Tab reaches only {}", seen.len());
         let _ = std::fs::remove_dir_all(&c.app.home);
     }
-    for (name, m) in [("models", Msg::Popup(Popup::Model)), ("tools", Msg::Popup(Popup::Tools)), ("chat", Msg::ChatMenu(Some("c1".into())))] {
+    for (name, m) in [("models", Msg::Popup(Popup::Model)), ("tools", Msg::Popup(Popup::Tools)), ("voice", Msg::Popup(Popup::Voice)), ("chat", Msg::ChatMenu(Some("c1".into())))] {
         let mut a = talked("look-keys-menu");
         let _ = a.update(m);
         let c = looks::in_window(a, size);
@@ -378,7 +379,7 @@ fn draw_every_screen() {
     }
     for (name, m) in [
         ("search", Msg::Sheet(Sheet::Search)), ("today", Msg::Sheet(Sheet::Today)), ("project", Msg::Sheet(Sheet::Project("p1".into()))),
-        ("m-model", Msg::Popup(Popup::Model)), ("m-effort", Msg::Popup(Popup::Effort)), ("m-tools", Msg::Popup(Popup::Tools)), ("m-other", Msg::Popup(Popup::AskOther)),
+        ("m-model", Msg::Popup(Popup::Model)), ("m-effort", Msg::Popup(Popup::Effort)), ("m-tools", Msg::Popup(Popup::Tools)), ("m-voice", Msg::Popup(Popup::Voice)), ("m-other", Msg::Popup(Popup::AskOther)),
         ("m-chat", Msg::ChatMenu(Some("c1".into()))), ("research", Msg::Research), ("edit", Msg::EditStart(0)), ("rename", Msg::RenameStart("c1".into())), ("sure", sure("Delete the project \u{201c}Garden\u{201d}?", "Its instructions and files are gone for good. Its chats stay in the list.", "Delete", Msg::ProjDelete)), ("note", Msg::Note("The answer was copied.".into())),
     ] {
         all.push((name.into(), Box::new(|| talked("draw")), Some(m)));

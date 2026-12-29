@@ -74,7 +74,7 @@ impl App {
                 c = c.push(section("", vec![column![
                     body("Two ways to talk"),
                     row![symbol("audio-input-microphone-symbolic", 16, Tone::Accent), small("The microphone by the question box writes what you say into the box, to check before sending. It stops when you stop talking.")].spacing(10),
-                    row![symbol("audio-headset-symbolic", 16, Tone::Accent), small("Voice mode is a conversation: it answers out loud as soon as you stop, and listens again. Talk over it any time to cut in. Ask it to set a timer or start the stopwatch, too.")].spacing(10),
+                    row![symbol("audio-headset-symbolic", 16, Tone::Accent), small("Talk back and forth, in the menu beside the microphone, is a conversation: it answers out loud as soon as you stop, and listens again. Talk over it any time to cut in. Ask it to set a timer or start the stopwatch, too.")].spacing(10),
                     small("With speakers rather than headphones, speak up a little to cut in, so it doesn't hear itself."),
                 ]
                 .spacing(8)
@@ -476,7 +476,7 @@ impl App {
                     rows.push(self.item(&t.label, &left, Some(btn(if t.id == "stopwatch" { "Clear" } else { "Cancel" }, Some(Msg::CancelTimer(t.id.clone()))))));
                 }
                 if rows.is_empty() {
-                    rows.push(self.item("No timers running", "Ask in a chat or in voice mode: \u{201c}set a 10 minute timer for the tea\u{201d}. They ring even with Local AI closed.", None));
+                    rows.push(self.item("No timers running", "Ask in a chat, typed or out loud: \u{201c}set a 10 minute timer for the tea\u{201d}. They ring even with Local AI closed.", None));
                 }
                 c = c.push(section("", rows));
             }
