@@ -113,6 +113,10 @@ def check(what, got, wants):
     print(("ok    " if ok else "WRONG ") + what + ": " + str(got)[:300], flush=True)
     if not ok:
         wrong.append(what)
+        # What the app itself complained about, the newest last.
+        mine = [l for l in adb("logcat", "-d", "-v", "tag", "*:I").splitlines() if re.search(r"CHECK .*failed|MediaPlayer|AudioFocus|MediaFocus|AndroidRuntime|discovery|Music|DocumentsUI|WebView", l) and "ok" not in l[:3]]
+        print("\n".join("      " + l[:220] for l in mine[-14:]))
+        picture("wrong") if len(wrong) < 4 else None
 
 
 def start(clear=True):
@@ -177,8 +181,8 @@ def phone(first, second, api):
     check("the place is remembered", do("state"), r'playing\\*":false.*index\\*":1')
     check("and it goes on there", do("resume", "state"), r'playing\\*":true.*at\\*":[1-3][0-9]')
     check("the phone's songs", do("songs", "songs"), r"^[1-9]\d* .*Phone song 20 163884")
-    check("one of them plays", wait("state"), r'playing\\*":true.*Phone song')
-    sh("input", "keyevent", "KEYCODE_MEDIA_PAUSE")
+    check("one of them plays", wait("state"), r'Phone song.*playing\\*":true')
+    check("and stops", do("stop", "stopped"), "true")
 
     sh("settings", "put", "secure", "location_mode", "3")
     for _ in range(3):
@@ -193,16 +197,19 @@ def phone(first, second, api):
     check("which is in front", sh("dumpsys", "activity", "activities"), "(?i)resumed.*settings")
 
     # A photo with the phone's own camera.
+    for p in ("CAMERA", "RECORD_AUDIO", "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE"):
+        sh("pm", "grant", "com.android.camera2", "android.permission." + p)
     adb("logcat", "-c"); press("photo"); time.sleep(5)
     for _ in range(4):
         if tap("shutter|^take photo", 1):
             break
-        tap("^(next|allow|while using the app|only this time|ok|got it|deny)$", 1)
+        tap("^(next|allow only while using the app|allow|while using the app|only this time|ok|got it|deny)$", 1)
     time.sleep(3)
     tap("done_button|^done$|confirm|^ok$", 4)
     check("a photo", wait("photo", 15), r"^image/jpeg true 480x")
 
     # Keeping, saving, bringing back.
+    tap("^close app$", 1)
     start(False); time.sleep(2)
     adb("logcat", "-c"); press("save"); time.sleep(3)
     check("asks where to save", tap("^save$"), "True")
@@ -246,7 +253,8 @@ def phone(first, second, api):
         check("not the home screen", do("home", "ishome"), "false")
         sh("cmd", "role", "add-role-holder", "android.app.role.HOME", ID); time.sleep(2)
         check("the home screen", do("home", "ishome"), "true")
-        press("open"); time.sleep(3); adb("logcat", "-c")
+        sh("input", "keyevent", "HOME"); wait("internet", 15)
+        sh("am", "start", "-a", "android.settings.SETTINGS"); time.sleep(3); adb("logcat", "-c")
         sh("input", "keyevent", "HOME"); time.sleep(3)
         check("the home button comes here", sh("dumpsys", "activity", "activities"), "(?i)resumed.*appshellcheck")
         check("  and the page hears it", wait("homebutton", 5), "heard")

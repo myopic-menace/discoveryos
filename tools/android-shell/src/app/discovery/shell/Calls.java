@@ -188,7 +188,7 @@ final class Calls {
                 with(p, id, Health.permissions(a.optString(0)), () -> Health.read(p, id, a.optString(0), a.optInt(1, 30)));
                 break;
             case "apps":
-                Apps.watch(on);
+                Apps.watch(c);
                 work(p, id, () -> Apps.all(c));
                 break;
             case "isHome":

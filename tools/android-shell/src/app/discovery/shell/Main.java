@@ -140,7 +140,6 @@ public class Main extends Activity {
         if (Page.shown == page) {
             Page.shown = null;
         }
-        Apps.forget(this);
         root.removeAllViews();
         page.gone();
         super.onDestroy();

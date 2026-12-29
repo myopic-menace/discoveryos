@@ -1,5 +1,6 @@
 package app.discovery.shell;
 
+import android.app.role.RoleManager;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -11,6 +12,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
+import android.os.Build;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -68,8 +70,8 @@ final class Apps {
     }
 
     /** Tell the page when an app is added or removed. */
-    static void watch(Main on) {
-        if (on == null || changes != null) {
+    static void watch(Context any) {
+        if (changes != null) {
             return;
         }
         changes = new BroadcastReceiver() {
@@ -84,18 +86,7 @@ final class Apps {
         f.addAction(Intent.ACTION_PACKAGE_REMOVED);
         f.addAction(Intent.ACTION_PACKAGE_CHANGED);
         f.addDataScheme("package");
-        on.registerReceiver(changes, f);
-    }
-
-    static void forget(Main on) {
-        if (changes != null) {
-            try {
-                on.unregisterReceiver(changes);
-            } catch (IllegalArgumentException e) {
-                // It belonged to an earlier one.
-            }
-            changes = null;
-        }
+        any.getApplicationContext().registerReceiver(changes, f);
     }
 
     /** Was this app made to be a home screen at all? */
@@ -104,6 +95,9 @@ final class Apps {
     }
 
     static boolean isHome(Context c) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            return c.getSystemService(RoleManager.class).isRoleHeld(RoleManager.ROLE_HOME);
+        }
         ResolveInfo r = c.getPackageManager().resolveActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY);
         return r != null && r.activityInfo.packageName.equals(c.getPackageName());
     }

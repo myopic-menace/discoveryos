@@ -47,6 +47,8 @@ public class Music extends Service {
     private boolean repeat, ready, want, resume;
     private float speed = 1;
     private double startAt;
+    /** On its way to a place in the song: that is where it is, though the player still says the old one. */
+    private double seeking = -1;
     private MediaPlayer player;
     private MediaSession session;
     private AudioFocusRequest focus;
@@ -146,7 +148,7 @@ public class Music extends Service {
     }
 
     private double at() {
-        return ready ? player.getCurrentPosition() / 1000.0 : startAt;
+        return seeking >= 0 ? seeking : ready ? player.getCurrentPosition() / 1000.0 : startAt;
     }
 
     @Override
@@ -265,7 +267,7 @@ public class Music extends Service {
                 return;
             case "seek":
                 if (ready) {
-                    player.seekTo((long) (n * 1000), MediaPlayer.SEEK_CLOSEST);
+                    seek(n);
                 } else {
                     startAt = n;
                 }
@@ -281,6 +283,11 @@ public class Music extends Service {
                 return;
         }
         changed();
+    }
+
+    private void seek(double to) {
+        seeking = Math.max(0, to);
+        player.seekTo((long) (seeking * 1000), MediaPlayer.SEEK_CLOSEST);
     }
 
     private void step(int by) {
@@ -309,11 +316,17 @@ public class Music extends Service {
                 }
                 ready = true;
                 if (startAt > 0 && startAt * 1000 < p.getDuration() - 1000) {
-                    p.seekTo((long) (startAt * 1000), MediaPlayer.SEEK_CLOSEST);
+                    seek(startAt);
                 }
                 go();
                 keep();
                 changed();
+            });
+            p.setOnSeekCompleteListener(x -> {
+                if (player == p) {
+                    seeking = -1;
+                    changed();
+                }
             });
             p.setOnCompletionListener(x -> {
                 if (player == p) {
@@ -430,7 +443,7 @@ public class Music extends Service {
                 return;
             }
             Page.UI.postDelayed(this, 1000);
-            if (!want || !ready) {
+            if (!want || !ready || seeking >= 0) {
                 return;
             }
             int now = player.getCurrentPosition(), all = player.getDuration();
@@ -543,6 +556,7 @@ public class Music extends Service {
 
     private void close() {
         ready = false;
+        seeking = -1;
         lastPlace = -1;
         still = 0;
         if (player != null) {
