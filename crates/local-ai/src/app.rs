@@ -6,7 +6,9 @@
 //! in discovery_core::localai.
 
 mod chat;
+mod keys;
 mod marks;
+mod models;
 mod settings;
 mod sheets;
 #[cfg(test)]
@@ -21,7 +23,7 @@ use crate::ui::{self, body, bold, btn, card, field, fill, go, icon_btn, label, m
 use cosmic::iced::widget::{container, mouse_area, scrollable, slider, stack, Column, Row, Space};
 use cosmic::iced::{self, keyboard, window, Alignment, Color, Length, Size, Subscription, Task};
 use cosmic::widget::text_editor::{self, text_editor};
-use cosmic::widget::{dropdown, markdown, popover, text_input, toggler, Id};
+use cosmic::widget::{markdown, popover, text_input, toggler, Id};
 use cosmic::{theme, Core, Element, Theme};
 use discovery_core::localai::{self as ai, Chat, ChatInfo, Event, Model, Msg as Turn, Prefs, Project};
 use discovery_core::localai_addons as addons;
@@ -102,6 +104,8 @@ pub enum Popup {
     None,
     Model,
     ConfirmOnline,
+    /// Something that can't be taken back: `App::sure` says what.
+    Sure,
     /// "Ask another model": the online models to try the last question on.
     AskOther,
     Effort,
@@ -293,8 +297,49 @@ impl std::fmt::Display for Pick {
     }
 }
 
+/// A question before something that can't be taken back.
+#[derive(Debug, Clone)]
+pub struct Sure {
+    title: String,
+    what: String,
+    yes: &'static str,
+    then: Msg,
+}
+
+/// Ask first, then do it.
+fn sure(title: &str, what: &str, yes: &'static str, then: Msg) -> Msg {
+    Msg::Sure(Box::new(Sure { title: title.into(), what: what.into(), yes, then }))
+}
+
+/// What the keys do, as Settings lists them.
+const SHORTCUTS: [(&str, &str); 12] = [
+    ("Open Local AI from anywhere", "Super + Shift + A"),
+    ("Help with highlighted words", "Super + Shift + E"),
+    ("Stop it using the computer", "Super + Esc"),
+    ("Send", "Enter"),
+    ("New line", "Shift + Enter"),
+    ("New chat", "Ctrl + N"),
+    ("Private chat", "Ctrl + Shift + N"),
+    ("Search chats", "Ctrl + K"),
+    ("Show or hide the side bar", "Ctrl + B"),
+    ("Settings", "Ctrl + ,"),
+    ("Paste words or a picture", "Ctrl + V"),
+    ("Stop an answer, or go back", "Esc"),
+];
+
 #[derive(Debug, Clone)]
 pub enum Msg {
+    Sure(Box<Sure>),
+    SureYes,
+    /// Tab was pressed: what it went to should be in sight.
+    Tabbed,
+    InSight,
+    /// The arrows, in an open menu: down or up.
+    Walk(bool),
+    /// More about a model in the list, or less.
+    ModelOpen(String),
+    OnlineOpen(bool),
+    AddOnline,
     /// The window's close button (or Alt + F4).
     CloseRequested,
     Loaded(Vec<Model>),
@@ -721,6 +766,7 @@ pub struct App {
     prefs: Prefs,
     models: Vec<Model>,
     online_choice: Option<Pick>,
+    sure: Option<Box<Sure>>,
     loaded: bool,
     room: u64,
     run_room: u64,
@@ -871,6 +917,10 @@ pub struct App {
     tool_page: Option<&'static str>,
     books: Vec<discovery_core::library::Book>,
     model_filter: &'static str,
+    /// The model the list says more about.
+    model_open: Option<String>,
+    /// Adding an online service is unfolded.
+    online_open: bool,
     /// Made files saved somewhere: file -> where.
     saved: std::collections::HashMap<String, String>,
     /// The page being made into an Android app right now.
@@ -921,6 +971,7 @@ impl App {
             prefs,
             models: Vec::new(),
             online_choice: None,
+            sure: None,
             loaded: false,
             room: 0,
             run_room: 0,
@@ -1027,6 +1078,8 @@ impl App {
             tool_page: None,
             books: Vec::new(),
             model_filter: "",
+            model_open: None,
+            online_open: false,
             saved: std::collections::HashMap::new(),
             android_making: None,
             notice_seen: None,
@@ -1283,6 +1336,12 @@ impl App {
         self.width - side < NARROW
     }
 
+    /// With room for both, what opens beside the chat stands next to it;
+    /// over it, it would cover the end of every line and the Send button.
+    fn place_beside(&mut self) {
+        self.core.window.context_is_overlay = self.width < 1100.0;
+    }
+
     /// Something is open beside the chat.
     fn beside(&self) -> bool {
         matches!(self.sheet, Sheet::Search | Sheet::Today | Sheet::Project(_))
@@ -1402,7 +1461,7 @@ impl App {
             }
         }
         if !carry_on {
-            let by = if self.auto() && once.is_none() { format!("Auto \u{00b7} {}", model.label()) } else { model.label() };
+            let by = if self.auto() && once.is_none() { format!("{}{}", ai::AUTO_SIGN, model.label()) } else { model.label() };
             self.chat.msgs.push(Turn { user: false, by, ..Default::default() });
         }
         self.cut_short = false;
@@ -1937,6 +1996,19 @@ impl App {
                 self.chat.model = id;
                 if !self.chat.msgs.is_empty() { self.save(); }
             }
+            Msg::Sure(s) => {
+                self.sure = Some(s);
+                self.popup = Popup::Sure;
+            }
+            Msg::SureYes => {
+                if self.popup != Popup::Sure {
+                    return Task::none();
+                }
+                self.popup = Popup::None;
+                if let Some(s) = self.sure.take() {
+                    return self.update(s.then);
+                }
+            }
             Msg::PickEffort(e) => {
                 self.popup = Popup::None;
                 self.chat.effort = EFFORTS.iter().position(|x| *x == e).unwrap_or(1) as u8;
@@ -2310,8 +2382,9 @@ impl App {
                 self.tab = Tab::Models;
                 self.popup = Popup::None;
             }
-            Msg::Sheet(Sheet::None) if self.popup != Popup::None || self.chat_menu.is_some() || self.renaming.is_some() => {
-                // Esc closes a little menu first.
+            Msg::Sheet(Sheet::None) if self.popup != Popup::None || self.chat_menu.is_some() || self.renaming.is_some() || self.pull_ask.is_some() => {
+                // Esc closes a little menu or a question first.
+                self.pull_ask = None;
                 self.popup = Popup::None;
                 self.chat_menu = None;
                 self.renaming = None;
@@ -4092,6 +4165,22 @@ impl App {
                 }
             }
             Msg::ModelFilter(k) => self.model_filter = k,
+            // COSMIC moves the keyboard on at the same press: a moment later it is there.
+            Msg::Tabbed => return Task::perform(async { std::thread::sleep(std::time::Duration::from_millis(30)) }, |_| Msg::InSight),
+            Msg::InSight => return keys::show(),
+            Msg::Walk(down) => return keys::walk(down),
+            Msg::ModelOpen(id) => self.model_open = (self.model_open.as_ref() != Some(&id)).then_some(id),
+            Msg::OnlineOpen(on) => {
+                self.online_open = on;
+                if !on {
+                    (self.on.offer, self.on.error) = (None, None);
+                }
+            }
+            Msg::AddOnline => {
+                self.online_open = true;
+                (self.pull_name, self.model_filter) = (String::new(), "");
+                return self.update(Msg::OpenSettingsAt(Tab::Models));
+            }
             // ------------------------------------------------ made files
             Msg::AddApp(f) => {
                 match extras::add_app(&self.home, Path::new(&f)) {
@@ -4657,7 +4746,7 @@ impl App {
             "computer" | "terminal" => if p.check_every_step { "Checks with you at every step".into() } else { "Checks with you before what can't be undone".into() },
             "memory" => {
                 let n = ai::memory(&self.home).len();
-                format!("{n} thing{} remembered", if n == 1 { "" } else { "s" })
+                if n == 0 { "Nothing remembered yet".into() } else { format!("{n} thing{} remembered", if n == 1 { "" } else { "s" }) }
             }
             "time" => {
                 let n = self.timers.len();
@@ -5004,6 +5093,9 @@ fn shortcut(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Msg> {
         keyboard::Key::Character("-") if m.command() => Some(Msg::TextSize(-1.0)),
         keyboard::Key::Character("0") if m.command() => Some(Msg::TextSize(1.0)),
         keyboard::Key::Character("v") if m.command() && !m.shift() => Some(Msg::PasteImage),
+        keyboard::Key::Named(keyboard::key::Named::Tab) if !m.control() => Some(Msg::Tabbed),
+        keyboard::Key::Named(keyboard::key::Named::ArrowDown) if m.is_empty() => Some(Msg::Walk(true)),
+        keyboard::Key::Named(keyboard::key::Named::ArrowUp) if m.is_empty() => Some(Msg::Walk(false)),
         _ => None,
     }
 }
@@ -5166,6 +5258,7 @@ impl cosmic::Application for App {
     fn on_window_resize(&mut self, id: window::Id, width: f32, height: f32) {
         if self.main_window() == Some(id) {
             let _ = self.update_app(Msg::Resized(Size::new(width, height)));
+            self.place_beside();
         }
     }
 
@@ -5207,6 +5300,7 @@ impl cosmic::Application for App {
             let slid = Task::perform(async { std::thread::sleep(std::time::Duration::from_millis(350)) }, |_| cosmic::Action::App(Msg::Keyboard));
             task = Task::batch([task, slid]);
         }
+        self.place_beside();
         if self.core.show_context() != self.beside() {
             self.core.set_show_context(self.beside());
         }

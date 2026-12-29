@@ -156,6 +156,16 @@ pub fn dot<'a, M: 'static>(size: f32, color: impl Fn(&Theme) -> Color + 'a) -> E
         .into()
 }
 
+/// A ring: something on a list that is still to do.
+pub fn dot_open<'a, M: 'static>(size: f32) -> El<'a, M> {
+    widget::container(widget::Space::new().width(size).height(size))
+        .class(theme::Container::custom(move |t| widget::container::Style {
+            border: cosmic::iced::Border { color: Color::from(t.cosmic().on_bg_color()).scale_alpha(0.6), width: 1.5, radius: 3.0.into() },
+            ..Default::default()
+        }))
+        .into()
+}
+
 /// A symbol and words on one line.
 pub fn said<'a, M: 'static>(name: &'static str, tone: Tone, words: Words<'a>) -> El<'a, M> {
     row::with_capacity(2).spacing(8).align_y(Alignment::Center).push(symbol(name, 16, tone)).push(words.tone(tone)).into()
@@ -172,13 +182,23 @@ pub fn ending<'a, M: Clone + 'static>(list: Vec<El<'a, M>>) -> El<'a, M> {
     widget::container(r).width(Length::Fill).align_x(Alignment::End).into()
 }
 
-/// A one-line box to type in.
+#[cfg(test)]
+const HINT: usize = 30;
+
+/// A one-line box to type in. Its hint has to fit: COSMIC lets a long one go
+/// on to a second line, and the box then cuts both in half.
 pub fn field<'a, M: Clone + 'static>(hint: impl Into<String>, value: &'a str) -> text_input::TextInput<'a, M> {
-    text_input::text_input(hint.into(), value).size(px(14.0)).width(Length::Fill)
+    let hint = hint.into();
+    #[cfg(test)]
+    assert!(hint.chars().count() <= HINT, "too long to fit in a small window: {hint}");
+    text_input::text_input(hint, value).size(px(14.0)).width(Length::Fill)
 }
 /// The same for a password or a key.
 pub fn secret<'a, M: Clone + 'static>(hint: impl Into<String>, value: &'a str) -> text_input::TextInput<'a, M> {
-    text_input::secure_input(hint.into(), value, None, true).size(px(14.0)).width(Length::Fill)
+    let hint = hint.into();
+    #[cfg(test)]
+    assert!(hint.chars().count() <= HINT, "too long to fit in a small window: {hint}");
+    text_input::secure_input(hint, value, None, true).size(px(14.0)).width(Length::Fill)
 }
 
 /// A box with a name, so that the keyboard can be sent to it. It stands in a
@@ -328,4 +348,33 @@ pub fn round<'a, M: Clone + 'static>(name: &'static str, what: &'static str, m: 
 
 pub fn rule<'a, M: 'static>() -> El<'a, M> {
     widget::container(widget::divider::horizontal::default()).padding([4, 0]).into()
+}
+
+/// A row that can be pressed and looks like any other, until the keyboard is on it.
+pub fn plain() -> theme::Button {
+    use button::Style;
+    fn look(focused: bool, t: &Theme) -> Style {
+        let c = t.cosmic();
+        let mut s = Style::new();
+        s.border_radius = c.corner_radii.radius_s.into();
+        if focused {
+            (s.outline_width, s.outline_color) = (2.0, c.accent.base.into());
+        }
+        s
+    }
+    theme::Button::Custom { active: Box::new(look), disabled: Box::new(|t| look(false, t)), hovered: Box::new(look), pressed: Box::new(look) }
+}
+
+/// A switch by itself. COSMIC's can't be reached with Tab, so a button that
+/// can stands around it; the pointer still finds the switch.
+pub fn flip<'a, M: Clone + 'static>(on: bool, set: impl Fn(bool) -> M + 'static) -> El<'a, M> {
+    let press = set(!on);
+    button::custom(widget::toggler(on).on_toggle(set)).class(plain()).padding(4).on_press(press).into()
+}
+
+/// A list to pick one from, reached with Tab in the same way: Enter goes on
+/// to the next one.
+pub fn choose<'a, S: AsRef<str> + Clone + Send + Sync + 'static, M: Clone + 'static>(names: Vec<S>, on: Option<usize>, set: impl Fn(usize) -> M + Send + Sync + 'static) -> El<'a, M> {
+    let next = (!names.is_empty()).then(|| set(on.map_or(0, |i| (i + 1) % names.len())));
+    button::custom(widget::dropdown(names, on, set).text_size(px(14.0))).class(plain()).padding(0).on_press_maybe(next).into()
 }
