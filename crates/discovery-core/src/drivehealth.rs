@@ -180,10 +180,13 @@ pub fn last_scrub(l: &Layout) -> Option<Scrub> {
 pub fn scrub_due(last: Option<&Scrub>, now: i64) -> bool {
     match last {
         None => true,
+        // A corrected clock must not postpone drive checks until the
+        // incorrect timestamp catches up with the real date.
+        Some(s) if s.when > now => true,
         // Asked once a day, at about the same hour: a full day would often
         // just miss, and the rest would wait for the day after.
-        Some(s) if !s.finished => now - s.when > 20 * 3600,
-        Some(s) => now - s.when > 30 * 86_400,
+        Some(s) if !s.finished => now.saturating_sub(s.when) > 20 * 3600,
+        Some(s) => now.saturating_sub(s.when) > 30 * 86_400,
     }
 }
 
@@ -384,6 +387,12 @@ mod tests {
         assert!(scrub_due(Some(&yesterday), now));
         let just_now = Scrub { when: now - 3600, finished: false, ..Default::default() };
         assert!(!scrub_due(Some(&just_now), now));
+        // Bad RTC or a clock set far ahead and then corrected: a saved
+        // future time must not suspend drive checks for years.
+        let future = Scrub { when: now + 400 * 86_400, finished: true, ..Default::default() };
+        assert!(scrub_due(Some(&future), now));
+        let future_incomplete = Scrub { finished: false, ..future };
+        assert!(scrub_due(Some(&future_incomplete), now));
     }
 
     #[test]
