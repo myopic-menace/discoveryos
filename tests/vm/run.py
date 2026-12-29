@@ -815,7 +815,7 @@ def s_models(r):
             return out
 
     def move(to, good=True, wait=400):
-        code, out = r.m.run(f"SUDO_USER=test discovery ai models move '{to}' --app < <(exec sleep 1000 >/dev/null 2>&1)", wait=wait)
+        code, out = r.m.run(f"SUDO_USER=test discovery ai models move '{to}' --app < <(exec sleep 1000 2>/dev/null)", wait=wait)
         out = "\n".join(i for i in out.splitlines() if not i.startswith("@ "))
         r.check((code == 0) == good, f"moving to {to}: {out[-600:]}")
         return out
@@ -850,7 +850,7 @@ def s_models(r):
     # Opened by a click in Files: under /run/media, for that person alone.
     r.m.ok("mkdir -p /run/media/test && setfacl -m u:test:rx /run/media/test 2>/dev/null; mkdir -p /run/media/test/Big && mount /dev/disk/by-id/virtio-big /run/media/test/Big && mkdir '/run/media/test/Big/AI Models' && chown -R test:test /run/media/test/Big")
     # The power goes while the big one is on its way.
-    r.m.tell("SUDO_USER=test discovery ai models move '/run/media/test/Big/AI Models' --app > /tmp/move.log 2>&1 < <(exec sleep 1000 >/dev/null 2>&1)")
+    r.m.tell("SUDO_USER=test discovery ai models move '/run/media/test/Big/AI Models' --app > /tmp/move.log 2>&1 < <(exec sleep 1000 2>/dev/null)")
     time.sleep(7)
     r.m.pull_plug()
     r.boot()

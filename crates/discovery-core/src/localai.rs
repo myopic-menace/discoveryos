@@ -1834,6 +1834,8 @@ pub fn models_folder() -> PathBuf {
 /// spare)? Asked first, as Strata does, so a long download never fails at
 /// 95% on a full drive. Unknown free space never holds a download back.
 pub fn room_to_download(bytes: u64, folder: &Path) -> std::result::Result<(), String> {
+    // What an earlier, stopped try left here is there already.
+    let bytes = bytes.saturating_sub(half_downloaded(folder));
     let free = util::free_bytes(folder).or_else(|_| util::free_bytes(folder.parent().unwrap_or(Path::new("/"))));
     match free {
         Ok(free) if free < bytes + (2 << 30) => Err(format!(
@@ -1843,6 +1845,13 @@ pub fn room_to_download(bytes: u64, folder: &Path) -> std::result::Result<(), St
         )),
         _ => Ok(()),
     }
+}
+
+/// How much of a stopped download is kept, for Get again to go on with.
+fn half_downloaded(folder: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let part = |n: &str| n.ends_with("-partial") || n.ends_with(".part");
+    fs::read_dir(folder.join("blobs")).into_iter().flatten().flatten().filter(|e| part(&e.file_name().to_string_lossy())).filter_map(|e| e.metadata().ok()).map(|m| m.blocks() * 512).sum()
 }
 
 /// Was it only the connection that failed (rather than the model or the drive)?
@@ -2991,7 +3000,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 calls.push(json!({ "function": { "name": "save_file", "arguments": { "name": name, "content": content } } }));
             }
         }
-        if calls.is_empty() && !made_file && !cut && !stop.load(Ordering::Relaxed) && (file_failed || claims_saved(&text)) && tl.iter().any(|t| t.name == "save_file") {
+        if calls.is_empty() && !made_file && !cut && !stop.load(Ordering::Relaxed) && (file_failed || claims_saved(&text) || claims_file(&text, &req.chat)) && tl.iter().any(|t| t.name == "save_file") {
             // Small models sometimes say "I've saved it" without saving
             // anything (5.91, seen with Gemma 4 7.5B): ask once for the
             // real thing, and say so plainly if it still doesn't come.
@@ -3000,7 +3009,10 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 // What it writes next starts a new paragraph, as after any
                 // other step: it ran straight on from these words ("I've
                 // saved it.Saved as notes.md").
-                if !text.is_empty() {
+                if claims_file(&text, &req.chat) {
+                    // Praise for a file that isn't there: it says so again once it is.
+                    emit(Event::TakeBack(text.clone()));
+                } else if !text.is_empty() {
                     emit(Event::Text("\n\n".into()));
                 }
                 msgs.push(json!({ "role": "assistant", "content": text }));
@@ -3141,6 +3153,22 @@ pub fn claims_saved(text: &str) -> bool {
         "i've created the file", "i've created a file", "i have created the file", "i've made the file", "i've updated the file", "i have updated the file", "you can find the file", "i've written the file",
     ];
     SAID.iter().any(|s| t.contains(s)) && !t.contains("couldn't save") && !t.contains("can't save") && !t.contains("cannot save")
+}
+
+/// Does this answer hand over a file by name that was never made? ("I've
+/// created the Word document `budget.docx`", seen with Qwen 3.5 4B.) One the
+/// chat has already, or the person spoke of, doesn't count.
+fn claims_file(text: &str, chat: &Chat) -> bool {
+    const ENDS: [&str; 14] = [".docx", ".pdf", ".pptx", ".xlsx", ".csv", ".html", ".png", ".apk", ".md", ".txt", ".odt", ".ods", ".json", ".py"];
+    const DONE: [&str; 14] = ["i've created", "i have created", "i created", "i've made", "i have made", "i made", "i've written", "i've prepared", "i've put together", "i've generated", "i've built", "is ready", "i've saved", "you can open"];
+    let t = text.to_lowercase().replace('\u{2019}', "'");
+    if !DONE.iter().any(|d| t.contains(d)) {
+        return false;
+    }
+    let known: String = chat.msgs.iter().flat_map(|m| m.files.iter().map(String::as_str).chain(m.attachments.iter().map(|a| a.name.as_str())).chain(m.user.then_some(m.text.as_str()))).collect::<Vec<_>>().join("\n").to_lowercase();
+    t.split(|c: char| c.is_whitespace() || "`*\"'()[]<>\u{201c}\u{201d},;:".contains(c))
+        .map(|w| w.trim_end_matches(['.', '!', '?']))
+        .any(|w| ENDS.iter().any(|e| w.len() > e.len() && w.ends_with(e)) && !w.contains("//") && !known.contains(w))
 }
 
 /// An earlier answer as the model sees it again: its words, plus a note of
@@ -4425,6 +4453,20 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_download_counts_what_is_there_already() {
+        let d = std::env::temp_dir().join(format!("dl-half-{}", std::process::id()));
+        fs::create_dir_all(d.join("blobs")).unwrap();
+        fs::write(d.join("blobs/sha256-aa-partial"), vec![7u8; 3 << 20]).unwrap();
+        fs::write(d.join("blobs/sha256-aa-partial-0"), "{}").unwrap();
+        fs::write(d.join("blobs/sha256-bb"), vec![7u8; 1 << 20]).unwrap();
+        assert!((3 << 20..4 << 20).contains(&half_downloaded(&d)));
+        // Made as large as it will be, but only what came counts.
+        fs::File::create(d.join("blobs/sha256-cc-partial")).unwrap().set_len(1 << 40).unwrap();
+        assert!(half_downloaded(&d) < 4 << 20);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn no_note_is_dropped_to_make_room() {
         let h = std::env::temp_dir().join(format!("dl-notes-full-{}", std::process::id()));
         let _ = fs::remove_dir_all(&h);
@@ -4834,6 +4876,12 @@ mod tests {
         assert!(claims_saved("You can find the file, page.html, ready to open."));
         assert!(!claims_saved("Here is the code. Want me to save it as a file?"));
         assert!(!claims_saved("I couldn't save the file, sorry."));
+        let mut c = Chat::new("", "m", 1);
+        c.msgs = vec![Msg { files: vec!["/made/weekly-budget.xlsx".into()], ..Default::default() }, Msg::ask("Write notes.md as a Word document")];
+        assert!(claims_file("I've created the Word document `weekly-budget-summary.docx`. You can open it.", &c));
+        assert!(!claims_file("I've created `weekly-budget.xlsx` before, and it holds the total.", &c));
+        assert!(!claims_file("Shall I make a summary.docx of it?", &c));
+        assert!(!claims_file("I've made a list of what is in notes.md.", &c));
     }
 
     /// Needs the stand-in Ollama on 127.0.0.1:11434 that claims a save once.
