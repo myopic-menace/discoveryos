@@ -49,6 +49,19 @@ fn look(name: &str, a: App, out: &mut Vec<String>) -> App {
     c.app
 }
 
+/// The same after something was pressed, the way the window itself does it:
+/// only then does what opens beside the chat really open.
+fn look_after(name: &str, a: App, m: Msg, out: &mut Vec<String>) {
+    let mut c = looks::in_window(a, Size::new(1366.0, 700.0));
+    let _ = c.update(cosmic::Action::App(m));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    for size in looks::sizes(6000.0) {
+        looks::resize(&mut c, size);
+        out.extend(looks::faults(&format!("Local AI {name}"), &c, size));
+    }
+    let _ = std::fs::remove_dir_all(&c.app.home);
+}
+
 /// Following an answer down means finding the chat by its name, also when it
 /// has just taken the place of an empty one.
 #[test]
@@ -97,10 +110,63 @@ fn every_part_looks_right() {
         ("ask other", Msg::Popup(Popup::AskOther)),
         ("chat menu", Msg::ChatMenu(Some("c1".into()))),
         ("research", Msg::Research),
+        ("question", sure("Delete the project \u{201c}The house renovation, second floor and the roof\u{201d}?", "Its instructions and files are gone for good.", "Delete", Msg::ProjDelete)),
+        ("big download", Msg::Pull("mistral-5-nano:95b-a7b".into())),
+        ("a name", Msg::PullName("hf.co/someone/A-Model-With-A-Very-Long-Name:Q4".into())),
+        ("adding online models", Msg::AddOnline),
     ] {
-        let mut a = talked("look-open");
+        look_after(name, talked("look-open"), m, &mut out);
+    }
+    looks::none(out);
+}
+
+/// With only a keyboard: Tab goes through every page, and what it is on can
+/// always be seen; in a menu the arrows go through it and come round again.
+#[test]
+fn the_keyboard_gets_everywhere() {
+    use cosmic::iced::advanced::widget::operation::focusable::focus_next;
+    let size = Size::new(910.0, 480.0);
+    let mut out = Vec::new();
+    for (t, name, _) in TABS {
+        let mut a = used("look-keys");
+        let _ = a.update(Msg::OpenSettingsAt(t));
+        let c = looks::in_window(a, size);
+        let (mut cache, mut seen) = (Default::default(), Vec::new());
+        for _ in 0..200 {
+            let (next, at) = looks::act(&c, size, cache, vec![Box::new(focus_next::<()>()), Box::new(keys::Show::default())]);
+            cache = next;
+            let Some((b, shown)) = at else { continue };
+            if !shown {
+                out.push(format!("Settings {name}: Tab goes to something out of sight at {b:?}"));
+            }
+            // Round once.
+            if seen.first() == Some(&b) {
+                break;
+            }
+            seen.push(b);
+        }
+        assert!(seen.len() > TABS.len(), "Settings {name}: Tab reaches only {}", seen.len());
+        let _ = std::fs::remove_dir_all(&c.app.home);
+    }
+    for (name, m) in [("models", Msg::Popup(Popup::Model)), ("tools", Msg::Popup(Popup::Tools)), ("chat", Msg::ChatMenu(Some("c1".into())))] {
+        let mut a = talked("look-keys-menu");
         let _ = a.update(m);
-        look(name, a, &mut out);
+        let c = looks::in_window(a, size);
+        let (mut cache, mut seen) = (Default::default(), Vec::<iced::Rectangle>::new());
+        for _ in 0..60 {
+            let (next, at) = looks::act(&c, size, cache, vec![Box::new(keys::walking(true))]);
+            cache = next;
+            let Some((b, shown)) = at else { panic!("{name} menu: the arrows reach nothing") };
+            if !shown {
+                out.push(format!("{name} menu: the arrows go out of sight at {b:?}"));
+            }
+            if seen.first() == Some(&b) {
+                break;
+            }
+            seen.push(b);
+        }
+        assert!((3..60).contains(&seen.len()), "{name} menu: {} parts", seen.len());
+        let _ = std::fs::remove_dir_all(&c.app.home);
     }
     looks::none(out);
 }

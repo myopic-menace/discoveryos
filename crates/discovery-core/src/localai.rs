@@ -4577,6 +4577,7 @@ mod tests {
         let v: Vec<Offer> = serde_json::from_str(&text).unwrap();
         assert!(v.len() >= 15);
         assert!(v.iter().all(|o| ["everyday", "code", "sees", "thinking", "small", "uncensored"].contains(&o.kind.as_str()) && o.gb > 0.0 && !o.about.is_empty()), "every model has a filter");
+        assert!(v.iter().all(|o| (3..=30).contains(&o.line.chars().count())), "a few words for each in the list");
         // Models Local AI fetches itself: a fixed revision, full checksums, and a size that matches the files.
         for (o, i) in v.iter().filter_map(|o| o.import.as_ref().map(|i| (o, i))) {
             assert!(i.revision.len() == 40 && i.revision.chars().all(|c| c.is_ascii_hexdigit()), "{} is pinned to a commit", o.id);

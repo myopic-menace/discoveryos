@@ -30,7 +30,7 @@ impl App {
         } else if self.found.is_empty() {
             l = l.push(body("No chats mention that."));
         }
-        c = c.push(l);
+        c = c.push(cosmic::widget::id_container(l, Id::new(keys::MENU)));
         c.into()
     }
 

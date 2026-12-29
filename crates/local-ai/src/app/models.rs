@@ -84,7 +84,7 @@ impl App {
         let find = text_input::search_input("Search models", &self.pull_name).size(px(14.0)).width(Length::Fill).on_input(Msg::PullName).on_submit_maybe(fetch.clone().map(|m| move |_: String| m.clone()));
         let kinds: Vec<&str> = KINDS.iter().map(|k| if k.0.is_empty() { "All kinds" } else { k.1 }).collect();
         let kind = KINDS.iter().position(|k| k.0 == self.model_filter);
-        c = c.push(row![ui::named("pull-name", find), dropdown(kinds, kind, |i| Msg::ModelFilter(KINDS[i].0)).text_size(px(14.0))].spacing(8).align_y(Alignment::Center));
+        c = c.push(row![ui::named("pull-name", find), ui::choose(kinds, kind, |i| Msg::ModelFilter(KINDS[i].0))].spacing(8).align_y(Alignment::Center));
 
         if let Some((id, done, total, _)) = &self.pulling {
             let part = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
@@ -149,7 +149,7 @@ impl App {
             r = r.push(name.width(px(210.0))).push(ui::one_line(small(l.line.clone())).width(Length::Fill)).push(container(can_do(l.can, false)).width(64));
         }
         r = r.push(ui::one_line(small(format!("{:.0} GB", l.bytes as f64 / 1e9))).width(px(46.0)).align_x(Alignment::End));
-        let press = cosmic::widget::button::custom(r).class(plain()).padding([6, 0]).width(Length::Fill).on_press(Msg::ModelOpen(l.id.clone()));
+        let press = cosmic::widget::button::custom(r).class(ui::plain()).padding([6, 0]).width(Length::Fill).on_press(Msg::ModelOpen(l.id.clone()));
         let mut col = column![row![press, end].spacing(12).align_y(Alignment::Center)].width(Length::Fill);
         if open {
             col = col.push(column![small(format!("{}. {}", l.about.trim_end_matches('.'), self.runs(l))), can_do(l.can, true)].spacing(8).padding(ui::sides(2.0, 0.0, 8.0, 0.0)));
@@ -185,19 +185,4 @@ fn can_do(can: [bool; 3], words: bool) -> Element<'static, Msg> {
         }
     }
     if words { r.wrap().into() } else { r.into() }
-}
-
-/// A row that can be pressed and looks like any other, until the keyboard is on it.
-fn plain() -> theme::Button {
-    use cosmic::widget::button::Style;
-    fn look(focused: bool, t: &cosmic::Theme) -> Style {
-        let c = t.cosmic();
-        let mut s = Style::new();
-        s.border_radius = c.corner_radii.radius_s.into();
-        if focused {
-            (s.outline_width, s.outline_color) = (2.0, c.accent.base.into());
-        }
-        s
-    }
-    theme::Button::Custom { active: Box::new(look), disabled: Box::new(|t| look(false, t)), hovered: Box::new(look), pressed: Box::new(look) }
 }

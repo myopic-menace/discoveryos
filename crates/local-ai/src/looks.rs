@@ -291,3 +291,41 @@ pub fn draw<A: Application>(a: A, then: Option<A::Message>, size: Size, scale: f
     let px = r.screenshot(Size::new(w, h), scale, back);
     image::save_buffer(to, &px, w, h, image::ColorType::Rgba8).unwrap();
 }
+
+/// Runs what the keyboard sets off, all the way to its end.
+#[cfg(test)]
+pub fn act<A: Application>(c: &Cosmic<A>, size: Size, cache: Cache, what: Vec<Box<dyn Operation>>) -> (Cache, Option<(Rectangle, bool)>) {
+    use cosmic::iced::advanced::widget::operation::{Focusable, Outcome};
+    /// Where the keyboard is, and whether that is in sight.
+    #[derive(Default)]
+    struct Where(Option<(Rectangle, bool)>, Vec<Option<(Rectangle, bool)>>);
+    impl Operation for Where {
+        fn traverse(&mut self, go: &mut dyn FnMut(&mut dyn Operation)) {
+            go(self);
+        }
+        fn pre_operation(&mut self, _: Option<&Id>) {
+            self.1.push(self.0.take());
+        }
+        fn focusable(&mut self, _: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+            if state.is_focused() {
+                self.0 = Some((bounds, true));
+            }
+        }
+        fn scrollable(&mut self, _: Option<&Id>, bounds: Rectangle, _: Rectangle, moved: Vector, _: &mut dyn Scrollable) {
+            let before = self.1.pop().flatten();
+            self.0 = self.0.map(|(b, _)| (b, b.y - moved.y >= bounds.y - 1.0 && (b.y + b.height.min(bounds.height) - moved.y) <= bounds.y + bounds.height + 1.0)).or(before);
+        }
+    }
+    let mut r = renderer();
+    let mut ui = UserInterface::build(c.app.view_main(), size, cache, &mut r);
+    for mut o in what {
+        ui.operate(&r, &mut *o);
+        while let Outcome::Chain(next) = o.finish() {
+            o = next;
+            ui.operate(&r, &mut *o);
+        }
+    }
+    let mut w = Where::default();
+    ui.operate(&r, &mut w);
+    (ui.into_cache(), w.0)
+}
