@@ -45,6 +45,7 @@ pub mod library;
 pub mod localai;
 pub mod localai_panel;
 pub mod localai_phone;
+pub mod localai_place;
 pub mod localai_tools;
 pub mod localai_addons;
 pub mod localai_voice;
@@ -174,6 +175,7 @@ Extras:
   discovery ai edit on|off FOLDER   The same for one shared folder
   discovery ai schedule          List the jobs Local AI does at set times
   discovery ai models FOLDER     Keep downloaded models in another folder
+  discovery ai models move FOLDER  Move the models to another folder; new ones go there too
   discovery dictate              Start or stop dictation (the Dictation extra; also Super + H)
   discovery dictate status       What dictation is doing and did last, for when it misbehaves
   sudo discovery dictate setup   Set dictation up again: the newest Handy and its speech model

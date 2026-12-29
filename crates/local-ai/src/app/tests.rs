@@ -1,5 +1,6 @@
 //! What Local AI does, without a window.
 use super::*;
+use discovery_core::localai_place::{Found, Look, Reinstall};
 
 /// The window with everything open in it.
 fn whole(a: &App) {
@@ -1174,5 +1175,41 @@ fn a_new_window_keeps_the_place_in_the_chat() {
     // From then on it is him scrolling.
     let _ = a.update(Msg::ChatScrolled(900.0, 0.0));
     assert!(a.follow_reply);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+pub(super) fn found(n: usize) -> Found {
+    Found { dir: "/mnt/Big/AI Models/Ollama".into(), models: (0..n).map(|i| format!("qwen{i}:35b-a3b")).collect(), bytes: n as u64 * 20_000_000_000, broken: Vec::new() }
+}
+
+pub(super) fn picked(there: usize, here: usize, free: u64) -> Look {
+    Look { engine: "/mnt/Big/AI Models/Ollama".into(), there: found(there), here: found(here), copy: here as u64 * 20_000_000_000, free, reinstall: Reinstall::Kept, drive: "Big".into(), extras: true }
+}
+
+#[test]
+fn models_can_be_moved_and_picked_up_again() {
+    let mut a = app("place");
+    let _ = a.update(Msg::Sheet(Sheet::Models));
+    whole(&a);
+    for (there, here, free) in [(0, 7, 900_000_000_000), (5, 0, 900_000_000_000), (5, 2, 1_000_000_000)] {
+        let _ = a.update(Msg::Place(place::PlaceMsg::Looked("/mnt/Big".into(), Ok(picked(there, here, free)))));
+        assert!(a.place_ask.is_some());
+        whole(&a);
+    }
+    let _ = a.update(Msg::Place(place::PlaceMsg::Cancel));
+    assert!(a.place_ask.is_none());
+    let _ = a.update(Msg::Place(place::PlaceMsg::Looked("/mnt/Big".into(), Ok(picked(0, 3, u64::MAX)))));
+    let _ = a.update(Msg::Place(place::PlaceMsg::Go));
+    let _ = a.update(Msg::Place(place::PlaceMsg::Progress(20_000_000_000, 60_000_000_000, "Copying".into())));
+    whole(&a);
+    // No download meanwhile, and closing the window lets it finish.
+    let _ = a.update(Msg::PullNow("qwen3.5:2b".into()));
+    assert!(a.pulling.is_none() && a.at_work());
+    let _ = a.update(Msg::Place(place::PlaceMsg::Stop));
+    let _ = a.update(Msg::Place(place::PlaceMsg::Done(Err("stopped".into()))));
+    assert!(a.moving.is_none() && a.notice.as_deref().unwrap().contains("carry on"));
+    // A fresh install finds the models on the other drive, or says which drive is missing.
+    let _ = a.update(Msg::Place(place::PlaceMsg::Read(place::Place { shown: "/var/lib/ollama".into(), others: vec![found(6)], left: Some(("/mnt/Old/Ollama".into(), 1_000_000_000)), reinstall: Some(Reinstall::Gone), free: 5_000_000_000, ..Default::default() })));
+    whole(&a);
     let _ = std::fs::remove_dir_all(&a.home);
 }

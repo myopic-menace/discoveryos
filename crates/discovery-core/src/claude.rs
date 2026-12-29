@@ -629,11 +629,6 @@ pub fn models_dir_in(conf: &str) -> Option<String> {
     })
 }
 
-/// The drop-in that tells Ollama where models are kept.
-pub fn models_conf(dir: &str) -> String {
-    format!("# DiscoveryOS: where local AI models are kept.\n[Service]\nEnvironment=\"OLLAMA_MODELS={dir}\"\n")
-}
-
 /// Has Local AI got at least one model downloaded? Read from disk, so it
 /// also works while Ollama is stopped.
 fn local_models_on_disk() -> bool {
@@ -1116,7 +1111,7 @@ mod tests {
     /// 5.78: a models folder with a space in its name, and secrets tidied away.
     #[test]
     fn models_folder_is_quoted_and_read_both_ways() {
-        let conf = models_conf("/mnt/My Drive/AI Models");
+        let conf = crate::localai_place::conf("/mnt/My Drive/AI Models", None);
         assert!(conf.contains("Environment=\"OLLAMA_MODELS=/mnt/My Drive/AI Models\"\n"));
         assert_eq!(models_dir_in(&conf).as_deref(), Some("/mnt/My Drive/AI Models"));
         assert_eq!(models_dir_in("[Service]\nEnvironment=OLLAMA_MODELS=/mnt/big/models\n").as_deref(), Some("/mnt/big/models"));

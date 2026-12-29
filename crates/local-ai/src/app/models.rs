@@ -134,6 +134,7 @@ impl App {
                 c = c.push(section(head, rows));
             }
         }
+        c = c.push(self.place_part());
         c.into()
     }
 

@@ -802,6 +802,117 @@ def s_local_ai(r):
     r.healthy("at the desktop")
 
 
+OLLAMA = "http://127.0.0.1:11434/api"
+
+
+def s_models(r):
+    """Local AI's models move to other drives and a home folder, through a power cut and a pulled drive, and a reinstall finds them again."""
+    def names():
+        out = r.m.run(f"curl -fsS --retry 30 --retry-delay 1 --retry-all-errors {OLLAMA}/tags", wait=60)[1]
+        try:
+            return sorted(m["name"] for m in json.loads(out)["models"])
+        except (ValueError, KeyError):
+            return out
+
+    def move(to, good=True, wait=400):
+        code, out = r.m.run(f"SUDO_USER=test discovery ai models move '{to}' --app < <(sleep 1000)", wait=wait)
+        out = "\n".join(i for i in out.splitlines() if not i.startswith("@ "))
+        r.check((code == 0) == good, f"moving to {to}: {out[-600:]}")
+        return out
+
+    def answers(note):
+        code, out = r.m.run(f"curl -fsS {OLLAMA}/generate -d '{{\"model\":\"smollm:135m\",\"prompt\":\"Hi\",\"stream\":false,\"options\":{{\"num_predict\":8}}}}'", wait=200)
+        r.check(code == 0 and '"response"' in out, f"a model answers {note}" + ("" if code == 0 else out + r.m.run("journalctl -u ollama -n 30 --no-pager -o cat")[1]))
+
+    def set_up():
+        r.fetch_upgrade()
+        r.stage()
+        r.restart()
+        r.m.ok("pacman -Sy --noconfirm --needed ollama >/tmp/pac.log 2>&1 || { tail -20 /tmp/pac.log; false; }", wait=600)
+        r.m.ok("systemctl enable --now ollama.service")
+        print(r.m.run("systemctl cat ollama.service --no-pager; id ollama; ls -ld /var/lib/ollama")[1])
+
+    r.m.others = [("big", 12), ("win", 12)]
+    r.install()
+    r.boot()
+    set_up()
+    r.m.ok("mkfs.ext4 -q -L Big /dev/disk/by-id/virtio-big && mkfs.ntfs -q -f -L Games /dev/disk/by-id/virtio-win && udevadm settle", wait=200)
+    r.m.ok("for m in all-minilm smollm:135m; do for n in 1 2 3; do ollama pull $m >/dev/null 2>&1 && break; sleep 10; done; done", wait=600)
+    # A big one that only has to be carried, so there is time for a power cut.
+    r.m.ok("""cd /var/lib/ollama && head -c 3G /dev/urandom > b && s=$(sha256sum b | cut -d' ' -f1) && mv b blobs/sha256-$s
+        c=$(cat manifests/registry.ollama.ai/library/smollm/135m | jq -c .config)
+        mkdir -p manifests/registry.ollama.ai/library/heavy
+        echo "{\\"schemaVersion\\":2,\\"mediaType\\":\\"application/vnd.docker.distribution.manifest.v2+json\\",\\"config\\":$c,\\"layers\\":[{\\"mediaType\\":\\"application/vnd.ollama.image.model\\",\\"digest\\":\\"sha256:$s\\",\\"size\\":3221225472}]}" > manifests/registry.ollama.ai/library/heavy/latest
+        chown -R ollama:ollama /var/lib/ollama; sync""", wait=200)
+    mine = names()
+    r.check(len(mine) == 3, f"three models are here: {mine}")
+    answers("from the usual place")
+    # Opened by a click in Files: under /run/media, for that person alone.
+    r.m.ok("mkdir -p /run/media/test && setfacl -m u:test:rx /run/media/test 2>/dev/null; mkdir -p /run/media/test/Big && mount /dev/disk/by-id/virtio-big /run/media/test/Big && mkdir '/run/media/test/Big/AI Models' && chown -R test:test /run/media/test/Big")
+    # The power goes while the big one is on its way.
+    r.m.tell("SUDO_USER=test discovery ai models move '/run/media/test/Big/AI Models' --app > /tmp/move.log 2>&1 < <(sleep 1000)")
+    time.sleep(7)
+    r.m.pull_plug()
+    r.boot()
+    print(r.m.run("ls -la '/mnt/Big/AI Models/Ollama/blobs' /var/lib/ollama/blobs; cat /etc/fstab; systemctl cat ollama --no-pager | tail -5")[1])
+    r.check(names() == mine, "after a power cut on the way every model is still there")
+    answers("after the power cut")
+    out = move("/mnt/Big/AI Models")
+    r.check(names() == mine, "every model is there after the move")
+    answers("from the other drive")
+    r.expect(r.m.run("ls /var/lib/ollama/blobs 2>/dev/null")[1].strip() == "", "the old copies are gone")
+    r.m.ok("ollama rm all-minilm && ollama pull all-minilm >/dev/null 2>&1; ls '/mnt/Big/AI Models/Ollama/manifests/registry.ollama.ai/library/all-minilm'", wait=200)
+    r.say("a new download lands there too")
+    r.restart()
+    r.check(names() == mine, "and after a restart")
+    r.healthy("with models on another drive")
+    # The drive is taken out, then plugged in again while the computer runs.
+    r.m.off()
+    r.m.others = [("win", 12)]
+    r.boot()
+    r.expect(r.m.run("systemctl is-active ollama")[1].strip() == "inactive", "without the drive the engine waits")
+    r.expect(r.m.run("ls -A /mnt/Big")[1].strip() == "", "and nothing is written where the drive belongs")
+    # Plugged in while the computer runs: the engine starts by itself.
+    r.m.qmp("blockdev-add", **{"node-name": "late", "driver": "qcow2", "file": {"driver": "file", "filename": os.path.join(r.dir, "big.qcow2")}})
+    r.m.qmp("device_add", driver="usb-storage", id="late0", drive="late", bus="xhci.0")
+    r.expect(r.m.run("for n in $(seq 40); do systemctl is-active -q ollama && break; sleep 1; done; sleep 3; findmnt -no SOURCE /mnt/Big")[1].strip() != "", "plugged in later, the drive opens")
+    r.expect(names() == mine, "and the models are back by themselves")
+    r.m.off()
+    r.m.others = [("big", 12), ("win", 12)]
+    r.boot()
+    r.check(names() == mine, "with the drive back they are all there")
+    # A home folder, and a drive in Windows' format.
+    r.m.ok("install -d -o test -g test '/home/test/My models'")
+    move("/home/test/My models")
+    r.check(names() == mine, "in a home folder too")
+    answers("from a home folder")
+    r.m.ok("mkdir -p /mnt/Games && mount -t ntfs3 -o uid=1000,gid=1000,umask=022,windows_names /dev/disk/by-id/virtio-win /mnt/Games && mkdir /mnt/Games/AI && ls -la /mnt/Games")
+    move("/mnt/Games/AI")
+    r.check(names() == mine, "on a drive in Windows' format too")
+    answers("from a drive in Windows' format")
+    move("/mnt/Big/AI Models")
+    r.check(names() == mine, "and back again")
+    # Files of a person and an account the new system doesn't know by number.
+    r.m.ok("systemctl stop discovery-models.path ollama; chown -R 987:986 '/mnt/Big/AI Models/Ollama'; chmod -R o-rwx '/mnt/Big/AI Models/Ollama'; echo mine > /mnt/Big/letter.txt; sync")
+    uuid = r.m.ok("blkid -s UUID -o value /dev/disk/by-id/virtio-big").strip()
+    r.off_for_usb()
+    # The whole drive with DiscoveryOS is erased; the other one is left alone.
+    r.install(hostname="fresh", open_drives=[uuid])
+    r.boot()
+    r.check(r.m.ok("cat /mnt/Big/letter.txt").strip() == "mine", "a reinstall leaves the other drive alone")
+    set_up()
+    r.check(names() == [], "a fresh install has no models")
+    if r.a.installer:
+        r.m.qmp("set_link", name="net0", up=False)
+    move("/mnt/Big/AI Models")
+    r.check(names() == mine, "the same folder brings every model back, without the internet")
+    answers("after a reinstall")
+    r.m.qmp("set_link", name="net0", up=True)
+    r.restart()
+    r.check(names() == mine, "and they stay")
+    r.healthy("after a reinstall with the old models")
+
+
 def s_computer(r):
     """Local AI uses the computer for real: it looks, clicks to the point, types, asks before Enter, and stops when the mouse is taken."""
     import fake_model
@@ -899,7 +1010,7 @@ def s_computer(r):
 SCENARIOS = {
     "computer": s_computer,
     "windows": s_windows,
-    "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "local-ai": s_local_ai, "secure-boot": s_secure_boot,
+    "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "local-ai": s_local_ai, "models": s_models, "secure-boot": s_secure_boot,
     "full-drive": s_full_drive,
     "install": s_install, "install-offline": s_install_offline, "upgrade": s_upgrade, "full-update": s_full_update,
     "power-cuts": s_power_cuts, "repair": s_repair, "install-again": s_install_again,

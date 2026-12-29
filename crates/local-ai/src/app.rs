@@ -8,6 +8,7 @@
 mod chat;
 mod marks;
 mod models;
+mod place;
 mod settings;
 mod sheets;
 #[cfg(test)]
@@ -421,6 +422,7 @@ pub enum Msg {
     Pull(String),
     Pulled(PullEvent),
     PullStop,
+    Place(place::PlaceMsg),
     RemoveModel(String),
     Removed(Result<(), String>),
     TextSize(f32),
@@ -821,6 +823,10 @@ pub struct App {
     pull_ask: Option<(String, f64)>,
     pull_name: String,
     pulling: Option<(String, u64, u64, Arc<AtomicBool>)>,
+    place: place::Place,
+    /// A folder picked for the models, and what it would mean.
+    place_ask: Option<(PathBuf, discovery_core::localai_place::Look)>,
+    moving: Option<place::Moving>,
     /// A few words on long work ("Drawing… step 2 of 4").
     status: String,
     focused: bool,
@@ -1013,6 +1019,9 @@ impl App {
             pull_ask: None,
             pull_name: String::new(),
             pulling: None,
+            place: Default::default(),
+            place_ask: None,
+            moving: None,
             status: String::new(),
             focused: true,
             asked_at: None,
@@ -1627,7 +1636,7 @@ impl App {
     }
 
     fn mind_awake(&mut self) {
-        let now = ((self.busy.is_some() && !self.gone_quiet()) || self.recording.is_some() || self.computer_running, self.pulling.is_some() || self.addon.is_some());
+        let now = ((self.busy.is_some() && !self.gone_quiet()) || self.recording.is_some() || self.computer_running, self.pulling.is_some() || self.addon.is_some() || self.moving.is_some());
         // Looked at again now and then: the charger may have been pulled out.
         if now == self.awake_for && self.awake_at.elapsed() < AWAKE_AGAIN {
             return;
@@ -1646,7 +1655,7 @@ impl App {
     /// private chat's answer (it is kept nowhere), nor work on the screen
     /// itself (closing the window is how that is stopped).
     fn at_work(&self) -> bool {
-        (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
+        (self.busy.is_some() && (!self.stepped_aside || self.tray) && !self.chat.temporary && !self.gone_quiet()) || (self.computer_running && self.tray) || self.tray_ask.is_some() || self.pulling.is_some() || self.moving.is_some() || self.addon.is_some() || self.plan_running || self.today_sending.is_some() || self.android_making.is_some() || self.recording_kept || (self.recorded.is_some() && !self.gone_quiet())
     }
 
     /// Close the window and carry on without it.
@@ -1691,6 +1700,7 @@ impl App {
             r.2.store(true, Ordering::Relaxed);
         }
         let working = self.busy.is_some() || self.pulling.is_some() || self.addon.is_some();
+        self.stop_moving();
         if let Some(stop) = self.busy.take() {
             stop.store(true, Ordering::Relaxed);
             self.keep_unfinished();
@@ -1885,6 +1895,9 @@ impl App {
                     if let Some(q) = self.tray_ask.take_if(|q| !q.is_empty()) {
                         return self.ask_from_panel(q);
                     }
+                }
+                if self.place.shown.as_os_str().is_empty() || self.models.iter().filter(|m| !m.online).count() != self.place.models {
+                    return self.read_place();
                 }
             }
             Msg::Resized(s) => {
@@ -2654,7 +2667,10 @@ impl App {
                 return self.update(Msg::PullNow(id));
             }
             Msg::PullNow(id) => {
-                if self.pulling.is_some() {
+                if self.moving.is_some() {
+                    self.notice = Some("Your models are being moved. Get this one when that's done.".into());
+                }
+                if self.pulling.is_some() || self.moving.is_some() {
                     return Task::none();
                 }
                 let id = id.trim().to_string();
@@ -2698,6 +2714,7 @@ impl App {
                 }
                 return self.load_models();
             }
+            Msg::Place(m) => return self.update_place(m),
             Msg::PullStop => {
                 if let Some(p) = &self.pulling {
                     p.3.store(true, Ordering::Relaxed);

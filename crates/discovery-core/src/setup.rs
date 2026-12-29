@@ -1295,7 +1295,7 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
                 if dir.starts_with('/') && !dir.contains("..") && !dir.chars().any(|c| c.is_control() || c == '"' || c == '\\' || c == '$' || c == '%') {
                     let made = std::fs::create_dir_all(&dir).is_ok() && util::run(&["chown", "ollama:ollama", &dir]).map(|o| o.code == 0).unwrap_or(false);
                     if made {
-                        let conf = crate::claude::models_conf(&dir);
+                        let conf = crate::localai_place::conf(&dir, None);
                         util::write_atomic(Path::new("/etc/systemd/system/ollama.service.d/discovery-models.conf"), conf.as_bytes(), 0o644)?;
                         let _ = util::run(&["systemctl", "daemon-reload"]);
                     } else {

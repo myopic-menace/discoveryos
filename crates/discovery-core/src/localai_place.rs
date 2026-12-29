@@ -1,0 +1,923 @@
+//! Where Local AI's models are kept: any folder the person picks.
+//!
+//! The text models belong to the engine (Ollama), which keeps them in one
+//! folder of `blobs` (each named by its own checksum) and `manifests` (which
+//! blobs make up which model). New downloads go to the same folder. Moving it:
+//!
+//! - everything is copied first and every file checked against the checksum in
+//!   its name, while the engine keeps running from the old folder;
+//! - only then is the engine pointed at the new folder, and it must see every
+//!   model there, or it is pointed back;
+//! - the old copies go last. Whatever stops it on the way (Stop, a full drive,
+//!   a pulled plug), one whole set of models is always there, and moving again
+//!   carries on from what was copied.
+//!
+//! In the folder picked, the engine's part is `Ollama` and the voices' and
+//! picture makers' is `Local AI voice and pictures`: the same as
+//! tools/move-ai-models.sh makes, so its folders are known here and the other
+//! way round. A folder from before a reinstall is taken into use as it is.
+
+use crate::util::{self, Result};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub const CONF: &str = "/etc/systemd/system/ollama.service.d/discovery-models.conf";
+/// Starts the engine when the drive with the models turns up.
+pub const WATCH: &str = "/etc/systemd/system/discovery-models.path";
+/// The engine's own place, when nothing was picked.
+pub const USUAL: &str = "/var/lib/ollama";
+/// Names the folder whose old copies are still to be cleared away.
+pub const LEFT_OVER: &str = "/var/lib/discovery/ai-models-old";
+pub const ENGINE_DIR: &str = "Ollama";
+pub const EXTRAS_DIR: &str = "Local AI voice and pictures";
+const NEW_DIR: &str = "AI Models";
+/// Left free on the drive the models go to.
+const SPARE: u64 = 2 << 30;
+pub const STOPPED: &str = "stopped";
+
+type Res<T> = std::result::Result<T, String>;
+
+// ---------------------------------------------------------------- what is in a folder
+
+/// A folder with models in it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Found {
+    /// The one with `blobs` and `manifests`.
+    pub dir: PathBuf,
+    /// The names of the models that are whole.
+    pub models: Vec<String>,
+    /// Models a piece of which is missing.
+    pub broken: Vec<String>,
+    pub bytes: u64,
+}
+
+/// `sha256:ab…` as the engine names the file.
+fn blob_name(digest: &str) -> Option<String> {
+    let hex = digest.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("sha256-{hex}"))
+}
+
+/// Every manifest: its path within `manifests`, and the name the model goes by.
+fn manifests(dir: &Path) -> Vec<(PathBuf, String)> {
+    fn walk(at: &Path, rel: &Path, out: &mut Vec<PathBuf>, depth: u32) {
+        for e in fs::read_dir(at).into_iter().flatten().flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            let rel = rel.join(e.file_name());
+            if t.is_dir() && depth > 0 {
+                walk(&e.path(), &rel, out, depth - 1);
+            } else if t.is_file() && !e.file_name().to_string_lossy().starts_with('.') {
+                out.push(rel);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(&dir.join("manifests"), Path::new(""), &mut found, 6);
+    found.sort();
+    found
+        .into_iter()
+        .filter_map(|rel| {
+            let parts: Vec<String> = rel.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            let [host, middle @ .., tag] = parts.as_slice() else { return None };
+            let name = match (host.as_str(), middle) {
+                (_, []) => return None,
+                ("registry.ollama.ai", [lib, rest @ ..]) if lib == "library" && !rest.is_empty() => rest.join("/"),
+                ("registry.ollama.ai", _) => middle.join("/"),
+                _ => format!("{host}/{}", middle.join("/")),
+            };
+            Some((rel, format!("{name}:{tag}")))
+        })
+        .collect()
+}
+
+/// The files a model is made of, with their sizes.
+fn pieces(manifest: &Path) -> Option<Vec<(String, u64)>> {
+    let v: Value = serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
+    std::iter::once(&v["config"]).chain(v["layers"].as_array()?).map(|l| Some((blob_name(l["digest"].as_str()?)?, l["size"].as_u64()?))).collect()
+}
+
+fn is_engine_dir(d: &Path) -> bool {
+    d.join("blobs").is_dir() && d.join("manifests").is_dir()
+}
+
+/// The models in exactly this folder.
+pub fn look_in(dir: &Path) -> Found {
+    let mut f = Found { dir: dir.to_path_buf(), ..Default::default() };
+    let mut seen = BTreeSet::new();
+    for (rel, name) in manifests(dir) {
+        let whole = pieces(&dir.join("manifests").join(rel)).filter(|p| p.iter().all(|(n, size)| fs::metadata(dir.join("blobs").join(n)).is_ok_and(|m| m.len() == *size)));
+        match whole {
+            Some(p) => {
+                f.bytes += p.into_iter().filter(|(n, _)| seen.insert(n.clone())).map(|x| x.1).sum::<u64>();
+                f.models.push(name);
+            }
+            None => f.broken.push(name),
+        }
+    }
+    f
+}
+
+/// The engine's folder in what was picked: that folder itself, or one in it
+/// where Local AI, the earlier script or Ollama by itself would have put it.
+pub fn engine_dir_in(picked: &Path) -> Option<PathBuf> {
+    ["", ENGINE_DIR, "models", "AI Models/Ollama", "AI-models", "AI Models", "ollama", "ollama/models", ".ollama/models"].iter().map(|s| if s.is_empty() { picked.to_path_buf() } else { picked.join(s) }).find(|d| is_engine_dir(d))
+}
+
+/// Folders with models on the other drives that are open now: what a fresh
+/// install offers to take into use. Two folders deep, and never slow.
+pub fn on_other_drives(now: &Path) -> Vec<Found> {
+    let mut places: Vec<PathBuf> = Vec::new();
+    for top in ["/mnt", "/run/media", "/media"] {
+        for e in fs::read_dir(top).into_iter().flatten().flatten().take(20) {
+            places.push(e.path());
+            if top != "/mnt" {
+                places.extend(fs::read_dir(e.path()).into_iter().flatten().flatten().take(20).map(|e| e.path()));
+            }
+        }
+    }
+    places.retain(|p| util::is_mountpoint(p));
+    let mut out: Vec<Found> = Vec::new();
+    for p in places {
+        let inside = fs::read_dir(&p).into_iter().flatten().flatten().take(200).map(|e| e.path()).filter(|p| p.is_dir());
+        for d in std::iter::once(p.clone()).chain(inside).filter_map(|d| engine_dir_in(&d)).filter_map(|d| d.canonicalize().ok()) {
+            if d != now && !out.iter().any(|f| f.dir == d) {
+                let f = look_in(&d);
+                if !f.models.is_empty() {
+                    out.push(f);
+                }
+            }
+        }
+    }
+    out.sort_by_key(|f| std::cmp::Reverse(f.bytes));
+    out
+}
+
+// ---------------------------------------------------------------- the drive under it
+
+/// The drive a folder is on.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Drive {
+    /// Where it is opened.
+    pub at: PathBuf,
+    /// Such as /dev/sdb1.
+    pub node: String,
+    pub fstype: String,
+    pub uuid: String,
+    pub label: String,
+    /// Such as sdb.
+    pub disk: String,
+}
+
+impl Drive {
+    /// Can files there belong to the engine's own account?
+    pub fn has_owners(&self) -> bool {
+        matches!(self.fstype.as_str(), "ext4" | "ext3" | "btrfs" | "xfs" | "f2fs" | "bcachefs" | "zfs" | "overlay" | "tmpfs")
+    }
+    fn windows(&self) -> bool {
+        matches!(self.fstype.as_str(), "ntfs3" | "ntfs" | "fuseblk" | "exfat")
+    }
+    /// What the person calls it.
+    pub fn name(&self) -> String {
+        if !self.label.is_empty() {
+            return self.label.clone();
+        }
+        self.at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "this drive".into())
+    }
+}
+
+/// The whole drives below a partition (more than one for a joined one).
+fn disks_of(node: &str) -> Vec<String> {
+    let out = util::run(&["lsblk", "-nsro", "NAME,TYPE", node]).map(|o| o.out).unwrap_or_default();
+    out.lines().filter_map(|l| l.split_once(' ')).filter(|x| x.1.trim() == "disk").map(|x| x.0.to_string()).collect()
+}
+
+pub fn drive_of(dir: &Path) -> Option<Drive> {
+    let there = dir.ancestors().find(|a| a.exists())?;
+    let o = util::run(&["findmnt", "-J", "-v", "-o", "TARGET,SOURCE,FSTYPE,UUID,LABEL", "-T", util::path_str(there)]).ok()?;
+    let v: Value = serde_json::from_str(&o.out).ok()?;
+    let m = v["filesystems"].as_array()?.last()?.clone();
+    let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
+    let node = s("source");
+    Some(Drive { at: s("target").into(), fstype: s("fstype"), uuid: s("uuid"), label: s("label"), disk: disks_of(&node).join(" "), node })
+}
+
+/// What reinstalling DiscoveryOS does to a folder.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Reinstall {
+    /// On another drive: left alone.
+    Kept,
+    /// Another part of the drive DiscoveryOS is on: only kept when the
+    /// installer is told to leave that part.
+    SameDrive,
+    /// With the system itself: always gone.
+    Gone,
+}
+
+pub fn after_reinstall(d: &Drive, system: &Drive) -> Reinstall {
+    if d.node == system.node || !system.uuid.is_empty() && d.uuid == system.uuid {
+        Reinstall::Gone
+    } else if !d.disk.is_empty() && d.disk.split(' ').any(|x| system.disk.split(' ').any(|y| x == y)) {
+        Reinstall::SameDrive
+    } else {
+        Reinstall::Kept
+    }
+}
+
+impl Reinstall {
+    pub fn words(self) -> &'static str {
+        match self {
+            Reinstall::Kept => "Reinstalling DiscoveryOS leaves this drive alone, unless you pick it as the drive to install on. Afterwards choose this folder here again, and your models are back without a download.",
+            Reinstall::SameDrive => "This is another part of the drive DiscoveryOS is on. \u{201c}Erase the whole drive\u{201d} in the installer erases it too. A folder on another drive is safe.",
+            Reinstall::Gone => "This is on the drive DiscoveryOS itself is on, so reinstalling DiscoveryOS erases it. Pick a folder on another drive to keep your models.",
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the engine's settings
+
+/// The folder the engine keeps its models in.
+pub fn now() -> PathBuf {
+    let dir = crate::localai::models_folder();
+    // Older set-ups kept them one level down.
+    if dir == Path::new(USUAL) && !is_engine_dir(&dir) && is_engine_dir(&dir.join("models")) { dir.join("models") } else { dir }
+}
+
+/// The folder as the person knows it: the one they picked, not the engine's in it.
+pub fn shown(engine: &Path) -> PathBuf {
+    match (engine.file_name().and_then(|n| n.to_str()), engine.parent()) {
+        (Some(ENGINE_DIR), Some(p)) => p.to_path_buf(),
+        _ => engine.to_path_buf(),
+    }
+}
+
+/// Why this path can't be written into the engine's settings.
+pub fn bad_path(dir: &str) -> Option<&'static str> {
+    if !dir.starts_with('/') || dir.split('/').any(|p| p == "..") {
+        Some("give the full path of the folder, starting with /")
+    } else if dir.chars().any(|c| c.is_control() || matches!(c, '"' | '\\' | '$' | '%' | ':')) {
+        Some("choose a folder without \" \\ $ % or : in its name")
+    } else {
+        None
+    }
+}
+
+/// The engine's settings for models in `dir`. It normally runs as an account
+/// of its own that sees no home folder; one in a home folder is opened to it
+/// alone. A drive in a Windows format can't hold files of that account, so
+/// there it runs as `person` (uid, gid), who owns them, and sees nothing else
+/// of theirs.
+pub fn conf(dir: &str, person: Option<(u32, u32)>) -> String {
+    let mut c = format!("# DiscoveryOS: where local AI models are kept.\n[Unit]\nRequiresMountsFor=\"{dir}\"\nConditionPathIsDirectory={dir}\n[Service]\nEnvironment=\"OLLAMA_MODELS={dir}\"\n");
+    if dir.starts_with("/home/") || person.is_some() {
+        c.push_str(&format!("ProtectHome=tmpfs\nBindPaths=\"{dir}\"\n"));
+    }
+    if let Some((uid, gid)) = person {
+        c.push_str(&format!("User={uid}\nGroup={gid}\nStateDirectory=discovery-ai-engine\nWorkingDirectory=/var/lib/discovery-ai-engine\nEnvironment=\"HOME=/var/lib/discovery-ai-engine\"\n"));
+    }
+    c
+}
+
+/// Starts the engine when its drive is plugged in or unlocked later on.
+pub fn watch_unit(uuid: &str) -> String {
+    format!("# DiscoveryOS: start Local AI's engine when the drive with its models turns up.\n[Unit]\nDescription=The drive with Local AI's models\n[Path]\nPathExists=/dev/disk/by-uuid/{uuid}\nUnit=ollama.service\n[Install]\nWantedBy=multi-user.target\n")
+}
+
+/// Point the engine at `dir` (None: its own place) and start it. As root.
+fn point_at(dir: Option<&Path>, person: Option<(u32, u32)>) -> Result<()> {
+    let sys = |a: &[&str]| util::run_ok(&[&["systemctl"], a].concat());
+    let _ = sys(&["disable", "--now", "discovery-models.path"]);
+    match dir {
+        None => {
+            let _ = fs::remove_file(CONF);
+            let _ = fs::remove_file(WATCH);
+        }
+        Some(d) => {
+            util::write_atomic(Path::new(CONF), conf(util::path_str(d), person).as_bytes(), 0o644)?;
+            let system = drive_of(Path::new("/var")).unwrap_or_default();
+            match drive_of(d).filter(|x| !x.uuid.is_empty() && after_reinstall(x, &system) != Reinstall::Gone) {
+                Some(x) => util::write_atomic(Path::new(WATCH), watch_unit(&x.uuid).as_bytes(), 0o644)?,
+                None => {
+                    let _ = fs::remove_file(WATCH);
+                }
+            }
+        }
+    }
+    sys(&["daemon-reload"])?;
+    let _ = sys(&["reset-failed", "ollama.service"]);
+    sys(&["restart", "ollama.service"])?;
+    if dir.is_some() && Path::new(WATCH).exists() {
+        sys(&["enable", "--now", "discovery-models.path"])?;
+    }
+    Ok(())
+}
+
+/// The models the engine itself says it has; None while it doesn't answer.
+fn engine_has(wait: u32) -> Option<BTreeSet<String>> {
+    for _ in 0..wait.max(1) {
+        if let Ok(o) = util::run(&["curl", "-fsS", "--max-time", "5", &format!("{}/api/tags", crate::localai::OLLAMA)]) {
+            if let Some(l) = serde_json::from_str::<Value>(&o.out).ok().as_ref().and_then(|v| v["models"].as_array()) {
+                return Some(l.iter().filter_map(|m| m["name"].as_str().map(str::to_string)).collect());
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    None
+}
+
+// ---------------------------------------------------------------- a folder that was picked
+
+/// What picking a folder would mean, before anything is done.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Look {
+    /// Where the engine's part is, or will be.
+    pub engine: PathBuf,
+    /// Models that are there already.
+    pub there: Found,
+    /// Models the engine has now.
+    pub here: Found,
+    /// Bytes to copy.
+    pub copy: u64,
+    pub free: u64,
+    pub reinstall: Reinstall,
+    pub drive: String,
+    /// The voices and picture makers go along.
+    pub extras: bool,
+}
+
+/// Look at a picked folder. Err says, in words for the person, why it won't do.
+pub fn look(home: &Path, picked: &Path) -> Res<Look> {
+    let picked = picked.canonicalize().map_err(|_| "That folder isn't there any more.".to_string())?;
+    if let Some(why) = bad_path(util::path_str(&picked)) {
+        return Err(format!("{}.", capital(why)));
+    }
+    if ["/usr", "/etc", "/boot", "/efi", "/proc", "/sys", "/dev", "/root", "/tmp", "/opt", "/srv", "/var"].iter().any(|s| picked.starts_with(s) && !picked.starts_with(USUAL)) || ["/", "/home", "/mnt", "/run", "/run/media"].iter().any(|s| picked == Path::new(s)) {
+        return Err("That folder belongs to the system. Pick one on another drive or in your home folder.".into());
+    }
+    let drive = drive_of(&picked).ok_or("That folder's drive couldn't be read.")?;
+    if !drive.has_owners() && !drive.windows() {
+        return Err(match drive.fstype.as_str() {
+            "vfat" | "msdos" => format!("{} is formatted as FAT, which can't hold files over 4 GB. Most models are bigger.", drive.name()),
+            _ => format!("{} isn't a drive the AI engine can work from. Pick a folder on a drive in or plugged into this computer.", drive.name()),
+        });
+    }
+    let current = now();
+    let engine = if picked == Path::new(USUAL) { picked.clone() } else { engine_dir_in(&picked).unwrap_or_else(|| new_place(home, &picked)) };
+    let engine = engine.canonicalize().unwrap_or(engine);
+    if engine != current && (engine.starts_with(&current) || current.starts_with(&engine)) {
+        return Err("That's inside the folder the models are in now. Pick another one.".into());
+    }
+    let (there, here) = (look_in(&engine), look_in(&current));
+    let same = engine == current;
+    let copy = if same { 0 } else { to_copy(&current, &engine).iter().map(|x| x.1).sum() };
+    let system = drive_of(Path::new("/var")).unwrap_or_default();
+    let reinstall = after_reinstall(&drive, &system);
+    let from = crate::localai_addons::root(home);
+    let extras = drive.has_owners() && !same && from.is_dir() && !from.is_symlink();
+    Ok(Look { there, here, copy, free: util::free_bytes(&picked).unwrap_or(u64::MAX), reinstall, drive: drive.name(), extras, engine })
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// Where the engine's folder goes in a picked one without models: right in it
+/// when it is empty or only holds models' folders, else in one of its own, so
+/// that the person's files there stay apart.
+fn new_place(home: &Path, picked: &Path) -> PathBuf {
+    let own = [ENGINE_DIR, EXTRAS_DIR, "Handy", "Hugging Face", "lost+found", "Ollama.moved-from", ".Trash-1000"];
+    let mut files = fs::read_dir(picked).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+    let whole_place = util::is_mountpoint(picked) || picked == home;
+    if whole_place || files.any(|n| !own.contains(&n.as_str())) { picked.join(NEW_DIR).join(ENGINE_DIR) } else { picked.join(ENGINE_DIR) }
+}
+
+/// The blobs in `from` that `to` lacks, with their sizes. Pieces of a paused
+/// download stay behind: the engine starts that one again.
+fn to_copy(from: &Path, to: &Path) -> Vec<(String, u64)> {
+    let mut v: Vec<(String, u64)> = fs::read_dir(from.join("blobs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.file_name().into_string().ok()?, e.metadata().ok().filter(|m| m.is_file())?.len())))
+        .filter(|(n, size)| n.strip_prefix("sha256-").is_some_and(|h| h.len() == 64) && !fs::metadata(to.join("blobs").join(n)).is_ok_and(|m| m.len() == *size))
+        .collect();
+    v.sort_by_key(|x| x.1);
+    v
+}
+
+// ---------------------------------------------------------------- moving
+
+/// How far it is: bytes done, bytes in all, and what it is doing.
+pub type Say<'a> = &'a mut dyn FnMut(u64, u64, &str);
+
+/// One file, copied beside its place, checked, then given its name. A blob's
+/// name is its checksum, so a wrong copy (or a file that had gone bad on the
+/// old drive) is found here, not later.
+fn copy_blob(from: &Path, to: &Path, stop: &AtomicBool, moved: &mut dyn FnMut(u64)) -> Res<()> {
+    let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let part = to.with_file_name(format!(".moving-{name}"));
+    let _ = fs::remove_file(&part);
+    let size = fs::metadata(from).map_err(|e| read_words(&e))?.len();
+    let r = (|| -> Res<()> {
+        let mut src = fs::File::open(from).map_err(|e| read_words(&e))?;
+        let mut dst = fs::File::create_new(&part).map_err(|e| write_words(&e))?;
+        // On one Btrfs drive the two can share the same room (FICLONE).
+        // SAFETY: both are open files; the call copies nothing by itself.
+        if unsafe { libc::ioctl(dst.as_raw_fd(), 0x4004_9409, src.as_raw_fd()) } == 0 {
+            moved(size);
+        } else {
+            let mut buf = vec![0u8; 8 << 20];
+            let mut unsynced = 0usize;
+            loop {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(STOPPED.into());
+                }
+                let n = src.read(&mut buf).map_err(|e| read_words(&e))?;
+                if n == 0 {
+                    break;
+                }
+                dst.write_all(&buf[..n]).map_err(|e| write_words(&e))?;
+                moved(n as u64);
+                // Written out as it goes: gigabytes held back in memory would
+                // stall the computer, and Stop, at the end.
+                unsynced += n;
+                if unsynced >= 256 << 20 {
+                    unsynced = 0;
+                    dst.sync_data().map_err(|e| write_words(&e))?;
+                }
+            }
+        }
+        dst.sync_all().map_err(|e| write_words(&e))?;
+        // Forget what is in memory, so the check reads the drive itself.
+        // SAFETY: advice about an open file.
+        unsafe { libc::posix_fadvise(dst.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        let sum = util::run(&["sha256sum", "-b", "--", util::path_str(&part)]).map_err(|e| e.to_string())?;
+        if sum.out.trim_start_matches('\\').split_whitespace().next() != name.strip_prefix("sha256-") {
+            return Err("A copy didn't match its original, so nothing was changed. One of the two drives may be failing.".into());
+        }
+        fs::set_permissions(&part, fs::Permissions::from_mode(0o644)).or_else(|e| if e.raw_os_error() == Some(libc::EPERM) { Ok(()) } else { Err(e) }).map_err(|e| write_words(&e))?;
+        fs::rename(&part, to).map_err(|e| write_words(&e))
+    })();
+    if r.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    r
+}
+
+fn read_words(e: &std::io::Error) -> String {
+    format!("A model couldn't be read ({e}). Nothing was changed.")
+}
+
+fn write_words(e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(libc::ENOSPC) | Some(libc::EDQUOT) => "The drive filled up on the way. Your models are still where they were.".into(),
+        Some(libc::EIO) | Some(libc::ENODEV) | Some(libc::ENXIO) | Some(libc::EROFS) | Some(libc::ENOENT) | Some(libc::ENOTCONN) => "The drive stopped answering (was it unplugged?). Your models are still where they were.".into(),
+        _ => format!("The folder couldn't be written to ({e}). Your models are still where they were."),
+    }
+}
+
+/// Bring everything in `from` that `to` lacks over to it: first the blobs,
+/// then the manifests that name them. `from` is only read.
+pub fn copy_all(from: &Path, to: &Path, stop: &AtomicBool, say: Say) -> Res<()> {
+    for d in ["blobs", "manifests"] {
+        fs::create_dir_all(to.join(d)).map_err(|e| write_words(&e))?;
+    }
+    // Halves of an earlier try.
+    for e in fs::read_dir(to.join("blobs")).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".moving-")) {
+        let _ = fs::remove_file(e.path());
+    }
+    let list = to_copy(from, to);
+    let total: u64 = list.iter().map(|x| x.1).sum();
+    let mut done = 0u64;
+    say(0, total, "Copying");
+    for (name, _) in &list {
+        if stop.load(Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
+        copy_blob(&from.join("blobs").join(name), &to.join("blobs").join(name), stop, &mut |n| {
+            done += n;
+            say(done, total, "Copying");
+        })?;
+    }
+    for (rel, _) in manifests(from) {
+        let (a, b) = (from.join("manifests").join(&rel), to.join("manifests").join(&rel));
+        let text = fs::read(&a).map_err(|e| read_words(&e))?;
+        // One that is whole there and says the same stays as it is.
+        if fs::read(&b).is_ok_and(|t| t == text) {
+            continue;
+        }
+        fs::create_dir_all(b.parent().unwrap_or(to)).map_err(|e| write_words(&e))?;
+        util::write_atomic(&b, &text, 0o644).map_err(|_| "The folder couldn't be written to. Your models are still where they were.".to_string())?;
+    }
+    util::sync_dir(&to.join("blobs"));
+    Ok(())
+}
+
+/// Is every model of `from` whole in `to`, with the same pieces?
+fn all_there(from: &Path, to: &Path) -> bool {
+    manifests(from).into_iter().all(|(rel, _)| {
+        let (a, b) = (pieces(&from.join("manifests").join(&rel)), pieces(&to.join("manifests").join(&rel)));
+        match (a, b) {
+            (Some(a), Some(b)) => a == b && b.iter().all(|(n, size)| fs::metadata(to.join("blobs").join(n)).is_ok_and(|m| m.len() == *size) || !from.join("blobs").join(n).exists()),
+            // One that was broken before isn't a reason to stop.
+            (None, _) => true,
+            _ => false,
+        }
+    })
+}
+
+/// Clear the old copies away: only files that are in the new folder too.
+pub fn clear_old(old: &Path, new: &Path) -> bool {
+    if old == new || !is_engine_dir(new) || !all_there(old, new) {
+        return false;
+    }
+    for e in fs::read_dir(old.join("blobs")).into_iter().flatten().flatten() {
+        let there = fs::metadata(new.join("blobs").join(e.file_name())).is_ok_and(|m| e.metadata().is_ok_and(|o| o.len() == m.len()));
+        // Pieces of a paused download are no use without the engine.
+        if there || e.file_name().to_string_lossy().contains("-partial") {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+    let gone = fs::remove_dir(old.join("blobs")).is_ok();
+    if gone {
+        let _ = fs::remove_dir_all(old.join("manifests"));
+        // The folder itself too when it was made for this; never the usual one.
+        if old != Path::new(USUAL) {
+            let _ = fs::remove_dir(old);
+        }
+    }
+    gone
+}
+
+/// Old copies that a move didn't get to clearing away: where, and how much.
+pub fn left_over() -> Option<(PathBuf, u64)> {
+    let old = PathBuf::from(util::read_opt(Path::new(LEFT_OVER))?.trim());
+    let bytes = look_in(&old).bytes;
+    (bytes > 0 && old != now()).then_some((old, bytes))
+}
+
+/// Try again to clear them away. As root.
+pub fn tidy() -> bool {
+    let Some(old) = util::read_opt(Path::new(LEFT_OVER)).map(|t| PathBuf::from(t.trim())) else { return true };
+    let done = old == now() || !old.join("blobs").exists() || clear_old(&old, &now());
+    if done {
+        let _ = fs::remove_file(LEFT_OVER);
+    }
+    done
+}
+
+/// The accounts and rights the new folder needs. As root.
+fn hand_over(engine: &Path, drive: &Drive, person: Option<(u32, u32)>) -> Res<Option<(u32, u32)>> {
+    if !drive.has_owners() {
+        return person.map(Some).ok_or_else(|| "Run this as yourself, not as root: models on that drive belong to you.".to_string());
+    }
+    // Links are never followed: the folder may be someone else's.
+    util::run_ok(&["chown", "-hR", "ollama:ollama", "--", util::path_str(engine)]).map_err(|e| e.to_string())?;
+    // The engine's account needs a way in from the drive's top; a home folder
+    // is opened to it another way (see `conf`).
+    if !engine.starts_with("/home") {
+        for a in engine.ancestors().take_while(|a| a.starts_with(&drive.at) && *a != Path::new("/")) {
+            if let Ok(m) = fs::metadata(a) {
+                if m.mode() & 0o001 == 0 {
+                    let _ = fs::set_permissions(a, fs::Permissions::from_mode(m.mode() | 0o001));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Keep the models in `engine` from now on, bringing over what the engine has
+/// (`copy`), or only taking what is there into use. As root. `person`: whose
+/// computer this is, for folders made on the way.
+pub fn change(engine: &Path, copy: bool, person: Option<(u32, u32)>, stop: &AtomicBool, say: Say) -> Res<usize> {
+    let old = now();
+    if engine == old {
+        // Moved before, or the engine lost its way there (a reinstall).
+        return Ok(look_in(&old).models.len());
+    }
+    if copy && Path::new(LEFT_OVER).exists() {
+        tidy();
+    }
+    let mine = look_in(&old);
+    let drive = drive_of(engine).ok_or("That folder's drive couldn't be read.")?;
+    if copy {
+        let from = drive_of(&old).unwrap_or_default();
+        let need: u64 = to_copy(&old, engine).iter().map(|x| x.1).sum();
+        let there = engine.ancestors().find(|a| a.exists()).unwrap_or(Path::new("/"));
+        let free = util::free_bytes(there).unwrap_or(u64::MAX);
+        let shares = from.fstype == "btrfs" && from.uuid == drive.uuid;
+        if !shares && free < need.saturating_add(SPARE) {
+            return Err(format!("There isn't room: your models need {:.0} GB and {} has {:.0} GB free. Nothing was changed.", need as f64 / 1e9, drive.name(), free as f64 / 1e9));
+        }
+    }
+    // Folders made on the way belong to the person, not to root.
+    let made: Vec<PathBuf> = engine.ancestors().skip(1).take_while(|a| !a.exists()).map(Path::to_path_buf).collect();
+    fs::create_dir_all(engine).map_err(|e| write_words(&e))?;
+    if let Some((u, g)) = person.filter(|_| drive.has_owners()) {
+        for m in &made {
+            let _ = std::os::unix::fs::chown(m, Some(u), Some(g));
+        }
+    }
+    if copy {
+        copy_all(&old, engine, stop, say)?;
+    } else {
+        for d in ["blobs", "manifests"] {
+            fs::create_dir_all(engine.join(d)).map_err(|e| write_words(&e))?;
+        }
+    }
+    let as_person = hand_over(engine, &drive, person)?;
+    // The last look: the engine rests, so that nothing comes in between.
+    say(1, 1, "Switching over");
+    let before = engine_has(1);
+    let _ = util::run(&["systemctl", "stop", "discovery-models.path", "ollama.service"]);
+    let was = util::read_opt(Path::new(CONF));
+    let back = |why: String| -> String {
+        let _ = match &was {
+            Some(text) => util::write_atomic(Path::new(CONF), text.as_bytes(), 0o644),
+            None => fs::remove_file(CONF).map_err(Into::into),
+        };
+        let _ = fs::remove_file(WATCH);
+        let _ = util::run(&["systemctl", "daemon-reload"]);
+        let _ = util::run(&["systemctl", "restart", "ollama.service"]);
+        format!("{why} Your models are still where they were, and work from there.")
+    };
+    if copy {
+        if let Err(e) = copy_all(&old, engine, stop, &mut |_, _, _| {}).and_then(|()| hand_over(engine, &drive, person).map(|_| ())) {
+            let _ = util::run(&["systemctl", "start", "ollama.service"]);
+            return Err(e);
+        }
+        if !all_there(&old, engine) {
+            return Err(back("The copy isn't whole.".into()));
+        }
+        // Everything on the new drive for good before the old copies may go.
+        let _ = util::run(&["sync", "-f", util::path_str(engine)]);
+        let _ = fs::create_dir_all("/var/lib/discovery");
+        let _ = util::write_atomic(Path::new(LEFT_OVER), format!("{}\n", old.display()).as_bytes(), 0o644);
+    }
+    let usual = engine == Path::new(USUAL);
+    if let Err(e) = point_at((!usual).then_some(engine), as_person) {
+        let _ = fs::remove_file(LEFT_OVER);
+        return Err(back(format!("The AI engine didn't start from the new folder ({e}).")));
+    }
+    let want: BTreeSet<String> = if copy { before.unwrap_or_else(|| mine.models.iter().cloned().collect()) } else { look_in(engine).models.into_iter().collect() };
+    match engine_has(60) {
+        Some(has) if want.is_subset(&has) => {
+            if copy {
+                say(1, 1, "Clearing the old copies");
+                tidy();
+            }
+            Ok(has.len())
+        }
+        has => {
+            let _ = fs::remove_file(LEFT_OVER);
+            Err(back(if has.is_none() { "The AI engine didn't start from the new folder.".into() } else { "The AI engine didn't find every model in the new folder.".into() }))
+        }
+    }
+}
+
+// ---------------------------------------------------------------- voices and picture makers
+
+/// Take the voices and picture makers along, and leave a link where Local AI
+/// looks for them. `picked`: the folder the engine's is in. As the person.
+/// A folder of them from before a reinstall is linked as it is.
+pub fn move_extras(home: &Path, picked: &Path) -> Res<()> {
+    let (from, to) = (crate::localai_addons::root(home), picked.join(EXTRAS_DIR));
+    if from.canonicalize().ok().is_some_and(|a| to.canonicalize().ok() == Some(a)) {
+        return Ok(());
+    }
+    if drive_of(picked).is_none_or(|d| !d.has_owners()) {
+        return Ok(()); // these hold programs, which a Windows format can't keep runnable
+    }
+    let fail = |e: &dyn std::fmt::Display| format!("The voices and picture makers stayed where they were ({e}).");
+    let link = from.with_file_name(".local-ai-addons-link");
+    let _ = fs::remove_file(&link);
+    fs::create_dir_all(from.parent().unwrap_or(home)).map_err(|e| fail(&e))?;
+    // From one picked folder on to the next: that copy goes too, at the end.
+    let earlier = from.canonicalize().ok().filter(|p| from.is_symlink() && p.file_name().is_some_and(|n| n == EXTRAS_DIR));
+    let empty = |p: &Path| fs::read_dir(p).map(|mut d| d.next().is_none()).unwrap_or(true);
+    if !empty(&from) {
+        // What is there already (from before a reinstall) stays; ours goes on
+        // top of it, checked file by file.
+        let src = format!("{}/", util::path_str(&from.canonicalize().map_err(|e| fail(&e))?));
+        let need = util::tree_bytes(Path::new(&src), 12);
+        if util::free_bytes(picked).is_ok_and(|f| f < need + SPARE) {
+            return Err(fail(&"there isn't room for them"));
+        }
+        fs::create_dir_all(&to).map_err(|e| fail(&e))?;
+        let dst = format!("{}/", util::path_str(&to));
+        util::run_ok(&["rsync", "-aH", "--", &src, &dst]).map_err(|e| fail(&e))?;
+        let left = util::run_ok(&["rsync", "-aHnic", "--", &src, &dst]).map_err(|e| fail(&e))?;
+        if left.lines().any(|l| !l.starts_with(".d")) {
+            return Err(fail(&"a copy didn't match"));
+        }
+    } else if !to.is_dir() {
+        return Ok(());
+    }
+    std::os::unix::fs::symlink(&to, &link).map_err(|e| fail(&e))?;
+    if fs::symlink_metadata(&from).is_err() {
+        return fs::rename(&link, &from).map_err(|e| fail(&e));
+    }
+    // The two change places in one step, so there is never a moment without.
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap_or_default();
+    let (a, b) = (c(&link), c(&from));
+    // SAFETY: two paths that live through the call.
+    if unsafe { libc::renameat2(libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), libc::RENAME_EXCHANGE) } != 0 {
+        let e = std::io::Error::last_os_error();
+        let _ = fs::remove_file(&link);
+        return Err(fail(&e));
+    }
+    if let Some(e) = earlier {
+        let _ = fs::remove_dir_all(e);
+    }
+    if link.is_symlink() { fs::remove_file(&link) } else { fs::remove_dir_all(&link) }.map_err(|e| format!("The voices and picture makers were moved, but their old copy is still at {} ({e}).", link.display()))
+}
+
+/// Why the models can't be reached now, when their drive or folder is gone.
+pub fn missing() -> Option<String> {
+    let dir = crate::localai::models_folder();
+    if dir == Path::new(USUAL) || dir.is_dir() {
+        return None;
+    }
+    let shown = shown(&dir);
+    let drive = dir.strip_prefix("/mnt").ok().or_else(|| dir.strip_prefix("/run/media").ok()).and_then(|p| p.iter().next()).map(|n| n.to_string_lossy().into_owned());
+    Some(match drive {
+        Some(d) if !util::is_mountpoint(&Path::new("/mnt").join(&d)) => format!("Your models are on the drive \u{201c}{d}\u{201d}, which isn't connected. Connect it and they're back, or pick another folder below."),
+        _ => format!("The folder your models were in, {}, isn't there any more. Put it back, or pick another folder below.", shown.display()),
+    })
+}
+
+/// Names shown for models that aren't in the engine's hands yet.
+pub fn list_words(f: &Found) -> String {
+    let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+    for m in &f.models {
+        *by.entry(m.rsplit('/').next().unwrap_or(m)).or_default() += 1;
+    }
+    let names: Vec<&str> = by.keys().copied().take(4).collect();
+    let more = f.models.len().saturating_sub(names.len());
+    if more > 0 { format!("{} and {more} more", names.join(", ")) } else { names.join(", ") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sum(b: &[u8]) -> String {
+        use std::process::{Command, Stdio};
+        let mut c = Command::new("sha256sum").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        c.stdin.take().unwrap().write_all(b).unwrap();
+        String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap()[..64].to_string()
+    }
+
+    /// A models folder as the engine makes it.
+    fn put(dir: &Path, model: &str, blobs: &[&[u8]]) {
+        fs::create_dir_all(dir.join("blobs")).unwrap();
+        let mut l = Vec::new();
+        for b in blobs {
+            let s = sum(b);
+            fs::write(dir.join("blobs").join(format!("sha256-{s}")), b).unwrap();
+            l.push(serde_json::json!({ "digest": format!("sha256:{s}"), "size": b.len() }));
+        }
+        let m = dir.join("manifests").join(model);
+        fs::create_dir_all(m.parent().unwrap()).unwrap();
+        fs::write(m, serde_json::json!({ "config": l[0], "layers": l[1..] }).to_string()).unwrap();
+    }
+
+    fn scratch(n: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("discovery-place-{n}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn models_are_found_by_the_names_they_go_by() {
+        let t = scratch("names");
+        let e = t.join("AI Models/Ollama");
+        put(&e, "registry.ollama.ai/library/qwen4/35b-a3b", &[b"cfg", b"weights"]);
+        put(&e, "registry.ollama.ai/richardyoung/x/latest", &[b"cfg", b"other"]);
+        put(&e, "hf.co/someone/My-GGUF/Q4", &[b"cfg2", b"third"]);
+        assert_eq!(engine_dir_in(&t), Some(e.clone()));
+        assert_eq!(engine_dir_in(&t.join("AI Models")), Some(e.clone()));
+        assert_eq!(engine_dir_in(&e), Some(e.clone()));
+        let f = look_in(&e);
+        assert_eq!(f.models, ["hf.co/someone/My-GGUF:Q4", "qwen4:35b-a3b", "richardyoung/x:latest"]);
+        // What two models share counts once.
+        assert_eq!(f.bytes, 3 + 7 + 5 + 4 + 5);
+        // A piece that is missing or cut short is noticed.
+        fs::write(e.join("blobs").join(format!("sha256-{}", sum(b"third"))), b"thi").unwrap();
+        assert_eq!(look_in(&e).broken, ["hf.co/someone/My-GGUF:Q4"]);
+        assert_eq!(engine_dir_in(&t.join("nothing")), None);
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_move_loses_nothing_wherever_it_stops() {
+        let t = scratch("move");
+        let (old, new) = (t.join("old"), t.join("drive/AI Models/Ollama"));
+        put(&old, "registry.ollama.ai/library/a/1b", &[b"ca", b"shared", b"wa"]);
+        put(&old, "registry.ollama.ai/library/b/1b", &[b"cb", b"shared", b"wb"]);
+        fs::write(old.join("blobs").join(format!("sha256-{}-partial-0", sum(b"p"))), b"p").unwrap();
+        // One that is there from before stays.
+        put(&new, "registry.ollama.ai/library/c/1b", &[b"cc", b"wc"]);
+        let whole = look_in(&old);
+        // Stopped after the first file or so: the old folder is as it was.
+        let stop = AtomicBool::new(false);
+        let r = copy_all(&old, &new, &stop, &mut |d, _, _| if d > 0 { stop.store(true, Ordering::Relaxed) });
+        assert_eq!(r, Err(STOPPED.to_string()));
+        assert_eq!(look_in(&old), whole);
+        assert!(!clear_old(&old, &new), "nothing is cleared before all of it is there");
+        assert_eq!(look_in(&old), whole);
+        // A half-written file of a power cut doesn't count, and a wrong one of the right name is made again.
+        fs::write(new.join("blobs/.moving-sha256-x"), b"half").unwrap();
+        fs::write(new.join("blobs").join(format!("sha256-{}", sum(b"wa"))), b"w").unwrap();
+        // Carries on.
+        copy_all(&old, &new, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
+        assert_eq!(look_in(&new).models, ["a:1b", "b:1b", "c:1b"]);
+        assert!(look_in(&new).broken.is_empty() && !new.join("blobs/.moving-sha256-x").exists());
+        assert!(to_copy(&old, &new).is_empty());
+        assert!(clear_old(&old, &new) && !old.exists());
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_file_gone_bad_is_not_taken_for_a_good_one() {
+        let t = scratch("bad");
+        let (old, new) = (t.join("old"), t.join("new"));
+        put(&old, "registry.ollama.ai/library/a/1b", &[b"ca", b"weights"]);
+        fs::write(old.join("blobs").join(format!("sha256-{}", sum(b"weights"))), b"weighty").unwrap();
+        assert!(copy_all(&old, &new, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap_err().contains("didn't match"));
+        assert!(look_in(&new).models.is_empty() && !clear_old(&old, &new));
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_new_place_stays_apart_from_other_files() {
+        let t = scratch("apart");
+        assert_eq!(new_place(Path::new("/home/x"), &t), t.join("Ollama"));
+        fs::create_dir(t.join(EXTRAS_DIR)).unwrap();
+        assert_eq!(new_place(Path::new("/home/x"), &t), t.join("Ollama"));
+        fs::write(t.join("letter.txt"), "x").unwrap();
+        assert_eq!(new_place(Path::new("/home/x"), &t), t.join("AI Models/Ollama"));
+        assert_eq!(shown(&t.join("AI Models/Ollama")), t.join("AI Models"));
+        assert_eq!(shown(Path::new(USUAL)), Path::new(USUAL));
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_reinstall_and_the_drives() {
+        let d = |node: &str, disk: &str| Drive { node: node.into(), disk: disk.into(), uuid: node.into(), ..Default::default() };
+        let system = d("/dev/mapper/system", "nvme0n1");
+        assert_eq!(after_reinstall(&system, &system), Reinstall::Gone);
+        assert_eq!(after_reinstall(&d("/dev/nvme0n1p5", "nvme0n1"), &system), Reinstall::SameDrive);
+        assert_eq!(after_reinstall(&d("/dev/sda1", "sda"), &system), Reinstall::Kept);
+        assert!(Reinstall::Gone.words().contains("erases it") && Reinstall::Kept.words().contains("back without a download"));
+    }
+
+    #[test]
+    fn the_engines_settings() {
+        let c = conf("/mnt/My Drive/AI Models/Ollama", None);
+        assert_eq!(crate::claude::models_dir_in(&c).as_deref(), Some("/mnt/My Drive/AI Models/Ollama"));
+        assert!(c.contains("RequiresMountsFor=\"/mnt/My Drive/AI Models/Ollama\"\n") && !c.contains("User=") && !c.contains("ProtectHome"));
+        let home = conf("/home/al/Models/Ollama", None);
+        assert!(home.contains("ProtectHome=tmpfs\nBindPaths=\"/home/al/Models/Ollama\"\n") && !home.contains("User="));
+        let win = conf("/mnt/Games/Ollama", Some((1000, 1000)));
+        assert!(win.contains("User=1000\nGroup=1000\n") && win.contains("ProtectHome=tmpfs"));
+        assert!(bad_path("/mnt/a:b").is_some() && bad_path("models").is_some() && bad_path("/mnt/a/../b").is_some() && bad_path("/mnt/It's here..").is_none());
+    }
+
+    #[test]
+    fn voices_go_along_and_come_back_by_a_link() {
+        let t = scratch("extras");
+        let (home, picked) = (t.join("home"), t.join("drive"));
+        let from = crate::localai_addons::root(&home);
+        fs::create_dir_all(from.join("voice/bin")).unwrap();
+        fs::create_dir_all(&picked).unwrap();
+        fs::write(from.join("voice/bin/tts"), "program").unwrap();
+        std::os::unix::fs::symlink("tts", from.join("voice/bin/link")).unwrap();
+        if !util::have("rsync") {
+            return;
+        }
+        move_extras(&home, &picked).unwrap();
+        assert!(from.is_symlink());
+        assert_eq!(fs::read_to_string(from.join("voice/bin/link")).unwrap(), "program");
+        assert_eq!(fs::read_dir(from.parent().unwrap()).unwrap().count(), 1, "nothing left beside it");
+        // Again changes nothing; a fresh home folder is linked to what is there.
+        move_extras(&home, &picked).unwrap();
+        let new_home = t.join("new");
+        move_extras(&new_home, &picked).unwrap();
+        assert!(crate::localai_addons::root(&new_home).join("voice/bin/tts").exists());
+        // On to another folder.
+        let second = t.join("second");
+        fs::create_dir_all(&second).unwrap();
+        move_extras(&home, &second).unwrap();
+        assert_eq!(fs::read_link(&from).unwrap(), second.join(EXTRAS_DIR));
+        assert!(from.join("voice/bin/tts").exists() && !picked.join(EXTRAS_DIR).exists());
+        let _ = fs::remove_dir_all(&t);
+    }
+}

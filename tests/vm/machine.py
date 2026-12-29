@@ -64,6 +64,8 @@ class Machine:
         self.buf = b""
         self.n = 0
         self.shots = 0
+        # Other drives in it: (name, GB). They come up as /dev/disk/by-id/virtio-NAME.
+        self.others = []
         self.kvm = os.access("/dev/kvm", os.W_OK)
         self.slow = 1 if self.kvm else 8
         if not os.path.exists(self.disk):
@@ -95,7 +97,7 @@ class Machine:
              "-drive", f"if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M{'.secboot' if self.secure else ''}.fd",
              "-drive", f"if=pflash,format=raw,file={self.vars}",
              "-drive", f"if=none,id=d0,file={self.disk},cache=writeback,discard=unmap", "-device", "pcie-root-port,id=port1,chassis=1,slot=1",
-             "-vga", "virtio", "-display", "none", "-device", "virtio-rng-pci",
+             "-device", "qemu-xhci,id=xhci", "-vga", "virtio", "-display", "none", "-device", "virtio-rng-pci",
              "-chardev", f"socket,id=s1,path={self.dir}/serial,server=on,wait=off",
              "-serial", f"file:{self.dir}/console.log", "-serial", "chardev:s1",
              "-qmp", f"unix:{self.dir}/qmp,server=on,wait=off",
@@ -122,6 +124,11 @@ class Machine:
             a += ["-drive", f"if=none,id=cd,media=cdrom,readonly=on,file={iso}", "-device", "ide-cd,drive=cd"]
         else:
             a += ["-device", "nvme,id=nv,drive=d0,serial=vmtest,bus=port1"]
+        for name, gb in self.others:
+            path = os.path.join(self.dir, f"{name}.qcow2")
+            if not os.path.exists(path):
+                subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", path, f"{gb}G"], check=True)
+            a += ["-drive", f"if=none,id=o-{name},file={path},cache=writeback,discard=unmap", "-device", f"virtio-blk-pci,drive=o-{name},serial={name}"]
         self.err = open(os.path.join(self.dir, "qemu.log"), "ab")
         self.proc = subprocess.Popen(a + list(extra), stderr=self.err, stdout=self.err)
         self.serial = self._connect("serial")
