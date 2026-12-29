@@ -154,23 +154,32 @@ pub fn fitting(t: &str, ask: &str, most: usize, name: Option<&str>) -> String {
         let upto = t.find(&head).map_or(head.len(), |i| i + head.len());
         (head, upto)
     };
-    let (mut out, mut upto) = start(most / 3);
-    let picked = best(t, ask, upto, most * 2 / 3);
-    let some = !picked.is_empty();
-    if !some {
-        (out, upto) = start(most);
+    // Its last lines too: "what does it end with" has them then, and nobody
+    // takes the last part shown for the end.
+    let mut end = passages(t).last().map_or(0, |p| p.0);
+    end = passages(t).iter().map(|p| p.0).find(|a| t.len() - a <= (most / 6).max(PASSAGE)).unwrap_or(end);
+    let (mut head, mut upto) = start(most / 3);
+    let picked = best(&t[..end], ask, upto, most / 2);
+    if picked.is_empty() {
+        (head, upto) = start(most * 5 / 6);
     }
-    if some {
-        for (a, b) in picked {
-            let a = a.max(upto);
-            out.push_str(&format!("\n\n[\u{2026} from character {} \u{2026}]\n{}", place(t, a), t[a..b].trim()));
-        }
+    end = end.max(upto);
+    let some = if picked.is_empty() { "" } else { ", the parts that go with the question" };
+    let mut out = format!("[Only parts of this document are shown, it is too long: {total} characters. These are its beginning{some} and its end.]\n{head}");
+    for (a, b) in picked {
+        let a = a.max(upto);
+        out.push_str(&format!("\n\n[\u{2026} a part further on, from character {} \u{2026}]\n{}", place(t, a), t[a..b].trim()));
     }
-    let rest = match name {
-        Some(n) => format!(" To read the rest, call read_document with \"{n}\" and the words to look for, or from_character {}.", place(t, upto)),
-        None => String::new(),
-    };
-    out.push_str(&format!("\n\n(This document is too long to show whole: {total} characters. Above are its beginning{}.{rest} Don't say something isn't in it before looking.)", if some { " and the parts that go with the question" } else { "" }));
+    out.push_str(&format!("\n\n[\u{2026} the end, from character {} \u{2026}]\n{}\n\n(", place(t, end), t[end..].trim()));
+    let said = plain(t);
+    let never: Vec<String> = telling(ask).into_iter().filter(|w| !said.contains(w.as_str())).take(6).map(|w| format!("\u{201c}{w}\u{201d}")).collect();
+    if !never.is_empty() {
+        out.push_str(&format!("Nowhere in the whole document: {}. ", never.join(", ")));
+    }
+    match name {
+        Some(n) => out.push_str(&format!("For anything the parts above don't answer, call read_document with \"{n}\" and the words to look for, or from_character {} to read on.)", place(t, upto))),
+        None => out.push_str("If the parts above don't answer something, say that you can't see it.)"),
+    }
     out
 }
 
@@ -217,11 +226,12 @@ mod tests {
         let t = handbook();
         assert_eq!(fitting("short", "x", 100, None), "short");
         let f = fitting(&t, "Where does the boiler key hang?", 6_000, Some("rules.pdf"));
-        assert!(f.len() < 7_000 && f.starts_with("Section 1.") && f.contains("code 4471") && f.contains("read_document with \"rules.pdf\""), "{f}");
+        assert!(f.len() < 7_500 && f.contains("\nSection 1.") && f.contains("Section 200.") && f.contains("code 4471") && f.contains("read_document with \"rules.pdf\""), "{f}");
         assert!(fitting(&t, "What does section 97 say?", 6_000, None).contains("code 4471"));
         // Without anything to go by, as much of the beginning as fits.
         let s = fitting(&t, "Summarize this, please", 6_000, None);
-        assert!(s.contains("Section 30.") && !s.contains("goes with") && !s.contains("read_document"));
+        assert!(s.contains("Section 25.") && !s.contains("that go with") && !s.contains("read_document"));
+        assert!(fitting(&t, "What does section 480 say about zebras?", 6_000, None).contains("Nowhere in the whole document: \u{201c}480\u{201d}, \u{201c}zebra\u{201d}"));
         // The same each time: a model keeps what it has read.
         assert_eq!(f, fitting(&t, "Where does the boiler key hang?", 6_000, Some("rules.pdf")));
     }
@@ -245,7 +255,7 @@ mod tests {
         assert_eq!(part(&t, "", usize::MAX, 5_000)["end"], true);
         // Letters of any length don't trip it.
         let odd = "äöü€😀 ".repeat(3_000);
-        assert!(fitting(&odd, "wo ist die Brücke?", 4_000, None).chars().count() < 5_000);
+        assert!(fitting(&odd, "wo ist die Brücke?", 4_000, None).chars().count() < 5_500);
         part(&odd, "äöü", 7, 4_000);
     }
 }

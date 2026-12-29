@@ -333,6 +333,43 @@ pub fn delete_chat(home: &Path, id: &str) {
     forget_waiting(home, id);
 }
 
+/// Something typed or added and not sent yet. It stays for when the person
+/// comes back to that chat, also after the app was closed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Unsent {
+    /// The chat it was typed in; its added files are kept under this name.
+    pub chat: String,
+    pub text: String,
+    pub files: Vec<Attachment>,
+}
+
+/// By chat, or "new:PROJECT" for a chat that hasn't begun.
+pub type AllUnsent = std::collections::BTreeMap<String, Unsent>;
+
+pub fn load_unsent(home: &Path) -> AllUnsent {
+    let mut all: AllUnsent = load_json(&data_dir(home).join("unsent.json")).unwrap_or_default();
+    for u in all.values_mut() {
+        // Only files that are still there, and only ones kept by the app.
+        let dir = attachments_dir(home, &u.chat);
+        u.files.retain(|f| Path::new(&f.path).parent() == Some(dir.as_path()) && Path::new(&f.path).is_file());
+    }
+    all.retain(|_, u| !u.text.trim().is_empty() || !u.files.is_empty());
+    all
+}
+
+pub fn save_unsent(home: &Path, all: &AllUnsent) -> Result<()> {
+    let f = data_dir(home).join("unsent.json");
+    if all.is_empty() {
+        return match fs::remove_file(&f) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
+    }
+    fs::create_dir_all(data_dir(home))?;
+    util::write_atomic(&f, &serde_json::to_vec(all)?, 0o600)
+}
+
 /// What still waited for an OK in a chat that is gone: a plan, a job on the computer.
 pub fn forget_waiting(home: &Path, id: &str) {
     crate::localai_actions::drop_plan(home, id);

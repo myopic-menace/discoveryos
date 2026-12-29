@@ -552,7 +552,7 @@ fn drafts_belong_to_saved_chats_only() {
     a.draft = text_editor::Content::with_text("private");
     let _ = a.update(Msg::OpenChat(id));
     assert_eq!(a.draft.text().trim(), "unfinished");
-    assert!(a.drafts.is_empty());
+    assert!(!a.unsent.values().any(|u| u.text.contains("private")));
     let _ = std::fs::remove_dir_all(&a.home);
 }
 
@@ -779,7 +779,7 @@ fn an_unfinished_answer_is_kept_as_it_comes_and_when_the_window_closes() {
     let kept = ai::load_chat(&a.home, &a.chat.id).unwrap();
     assert_eq!(kept.msgs[1].text, "A comet is a ball of ice");
     assert!(kept.msgs[1].stopped);
-    assert!(!unsent_path.exists());
+    assert!(unsent_path.exists() && ai::load_unsent(&a.home)[&a.chat.id].files.len() == 1, "waits for the next opening");
     // A finished answer is not marked as stopped by closing.
     let mut b = app("keep-done");
     b.prefs = Prefs::default();
@@ -836,9 +836,112 @@ fn switching_chats_removes_only_unsent_attachment_copies() {
     other.msgs.push(Turn { user: true, text: "other".into(), ..Default::default() });
     ai::save_chat(&a.home, &other).unwrap();
     let _ = a.update(Msg::OpenChat(other.id));
+    // It waits there, and is back with its chat.
     assert!(a.pending.is_empty());
-    assert!(!unsent_path.exists());
+    assert!(unsent_path.exists());
     assert!(sent_path.exists() && src.exists());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn another_chat_can_be_read_while_an_answer_is_written() {
+    let mut a = app("elsewhere");
+    let mut old = Chat::new("", "m:7b", 1);
+    (old.title, old.msgs) = ("Old".into(), vec![Turn::ask("old question"), Turn { text: "old answer".into(), ..Default::default() }]);
+    ai::save_chat(&a.home, &old).unwrap();
+    a.chat.title = "Bread".into();
+    a.chat.msgs = vec![Turn::ask("How do I bake bread?"), Turn::default()];
+    a.reparse();
+    let stop = Arc::new(AtomicBool::new(false));
+    a.busy = Some(stop.clone());
+    let bread = a.chat.id.clone();
+    let _ = a.update(Msg::Engine(Event::Text("Mix ".into())));
+    a.draft = text_editor::Content::with_text("and rolls?");
+    let _ = a.update(Msg::OpenChat(old.id.clone()));
+    assert_eq!((a.chat.id.as_str(), a.busy.is_none(), a.answering()), (old.id.as_str(), true, true));
+    assert!(a.notice.as_deref().unwrap().contains("Bread"));
+    // It goes on there, and nothing of it lands here.
+    let _ = a.update(Msg::Engine(Event::Text("flour ".into())));
+    whole(&a);
+    assert_eq!(a.chat.msgs[1].text, "old answer");
+    assert!(a.at_work() && !stop.load(Ordering::Relaxed));
+    // One answer at a time: what is typed stays, and it is said why.
+    a.draft = text_editor::Content::with_text("one more");
+    let _ = a.update(Msg::Send);
+    assert_eq!((a.chat.msgs.len(), a.draft.text().trim()), (2, "one more"));
+    assert!(a.notice.as_deref().unwrap().contains("Bread"));
+    // On the drive both chats are whole.
+    a.with_elsewhere(|a| a.keep_unfinished());
+    let kept = ai::load_chat(&a.home, &bread).unwrap();
+    assert_eq!((kept.msgs[1].text.as_str(), kept.msgs[1].stopped), ("Mix flour", true));
+    // Back there it is still being written, with what was typed.
+    let _ = a.update(Msg::OpenChat(bread.clone()));
+    assert!(a.busy.is_some() && a.elsewhere.is_none());
+    assert_eq!((a.chat.msgs[1].text.as_str(), a.draft.text().trim()), ("Mix flour ", "and rolls?"));
+    let _ = a.update(Msg::NewChat);
+    let _ = a.update(Msg::Engine(Event::Text("and water.".into())));
+    let _ = a.update(Msg::RenameStart(bread.clone()));
+    let _ = a.update(Msg::RenameText("Loaf".into()));
+    let _ = a.update(Msg::RenameDone);
+    let _ = a.update(Msg::Engine(Event::Done(None)));
+    assert!(!a.answering() && a.chat.msgs.is_empty());
+    assert!(a.notice.is_some());
+    let kept = ai::load_chat(&a.home, &bread).unwrap();
+    assert_eq!((kept.title.as_str(), kept.msgs[1].text.as_str(), kept.msgs[1].stopped), ("Loaf", "Mix flour and water.", false));
+    // A chat deleted while it is answered stays deleted.
+    let _ = a.update(Msg::OpenChat(bread.clone()));
+    a.busy = Some(stop.clone());
+    let _ = a.update(Msg::OpenChat(old.id.clone()));
+    let _ = a.update(Msg::DeleteChatId(bread.clone()));
+    assert!(stop.load(Ordering::Relaxed));
+    let _ = a.update(Msg::Engine(Event::Text("more".into())));
+    let _ = a.update(Msg::Engine(Event::Done(None)));
+    assert!(ai::load_chat(&a.home, &bread).is_none() && !a.answering());
+    // Closing for good keeps what was written so far.
+    let mut c = Chat::new("", "m:7b", 1);
+    c.msgs = vec![Turn::ask("q"), Turn::default()];
+    a.chat = c.clone();
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    let _ = a.update(Msg::NewChat);
+    let _ = a.update(Msg::Engine(Event::Text("half".into())));
+    a.wind_down();
+    assert_eq!(ai::load_chat(&a.home, &c.id).unwrap().msgs[1].text, "half");
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn what_was_typed_waits_until_it_is_sent() {
+    let mut a = app("unsent");
+    let mut old = Chat::new("", "m:7b", 1);
+    old.msgs = vec![Turn::ask("old")];
+    ai::save_chat(&a.home, &old).unwrap();
+    let src = a.home.join("list.txt");
+    std::fs::write(&src, "eggs").unwrap();
+    let f = ai::attach(&a.home, &a.chat.id, &src).unwrap();
+    a.pending.push(f.clone());
+    a.draft = text_editor::Content::with_text("half a question");
+    let _ = a.update(Msg::OpenChat(old.id.clone()));
+    assert!(a.draft.text().trim().is_empty() && a.pending.is_empty());
+    let _ = a.update(Msg::NewChat);
+    assert_eq!((a.draft.text().trim(), a.pending.len()), ("half a question", 1));
+    // A private chat starts empty and leaves nothing behind.
+    let _ = a.update(Msg::TempChat);
+    assert!(a.draft.text().trim().is_empty() && a.pending.is_empty());
+    a.draft = text_editor::Content::with_text("secret");
+    // Also after the app was closed.
+    a.wind_down();
+    let all = ai::load_unsent(&a.home);
+    assert_eq!(all.len(), 1);
+    assert_eq!((all["new:"].text.as_str(), all["new:"].files.as_slice()), ("half a question", &[f.clone()][..]));
+    a.unsent = all;
+    let _ = a.update(Msg::NewChat);
+    assert_eq!(a.pending, vec![f.clone()]);
+    assert_eq!(Path::new(&f.path).parent().unwrap(), ai::attachments_dir(&a.home, &a.chat.id));
+    // Emptied again, it is forgotten.
+    let _ = a.update(Msg::Unattach(0));
+    a.draft = text_editor::Content::new();
+    let _ = a.update(Msg::NewChat);
+    assert!(a.unsent.is_empty() && ai::load_unsent(&a.home).is_empty());
     let _ = std::fs::remove_dir_all(&a.home);
 }
 
@@ -854,7 +957,9 @@ fn esc_closes_then_stops_and_busy_clicks_say_why() {
     whole(&a);
     let _ = a.update(Msg::Engine(Event::Thinking("hmm".into())));
     assert!(a.status.is_empty());
-    // Another chat can't open mid-answer, and that is said, not silent.
+    // A private chat is kept nowhere, so nothing else can open mid-answer,
+    // and that is said, not silent.
+    a.chat.temporary = true;
     let _ = a.update(Msg::NewChat);
     assert_eq!(a.notice.as_deref(), Some(WAIT_FIRST));
     assert_eq!(a.chat.msgs.len(), 2);
