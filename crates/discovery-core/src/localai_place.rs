@@ -747,8 +747,8 @@ pub fn missing() -> Option<String> {
     let shown = shown(&dir);
     let drive = dir.strip_prefix("/mnt").ok().or_else(|| dir.strip_prefix("/run/media").ok()).and_then(|p| p.iter().next()).map(|n| n.to_string_lossy().into_owned());
     Some(match drive {
-        Some(d) if !util::is_mountpoint(&Path::new("/mnt").join(&d)) => format!("Your models are on the drive \u{201c}{d}\u{201d}, which isn't connected. Connect it and they're back, or pick another folder below."),
-        _ => format!("The folder your models were in, {}, isn't there any more. Put it back, or pick another folder below.", shown.display()),
+        Some(d) if !util::is_mountpoint(&Path::new("/mnt").join(&d)) => format!("Your models are on the drive \u{201c}{d}\u{201d}, which isn't connected. Connect it and they're back, or pick another folder in Settings \u{203a} Models."),
+        _ => format!("The folder your models were in, {}, isn't there any more. Put it back, or pick another folder in Settings \u{203a} Models.", shown.display()),
     })
 }
 

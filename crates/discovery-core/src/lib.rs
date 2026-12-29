@@ -46,6 +46,7 @@ pub mod localai;
 pub mod localai_panel;
 pub mod localai_phone;
 pub mod localai_place;
+pub mod localai_read;
 pub mod localai_tools;
 pub mod localai_addons;
 pub mod localai_voice;

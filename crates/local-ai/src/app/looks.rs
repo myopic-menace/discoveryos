@@ -75,6 +75,7 @@ fn where_models_are_kept_looks_right() {
     let mut out = Vec::new();
     let go = |name: &str, steps: Vec<PlaceMsg>, out: &mut Vec<String>| {
         let mut a = used("look-place");
+        a.pull_name = "Mistral 5".into();
         let _ = a.update(Msg::OpenSettingsAt(Tab::Models));
         for s in steps {
             let _ = a.update(Msg::Place(s));
