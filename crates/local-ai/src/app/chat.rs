@@ -594,7 +594,7 @@ impl App {
             }
         }
         // An answer that isn't whole says so, and what to do about it with it.
-        let stay = last && (self.popup == Popup::AskOther || self.cut_short || m.stopped || !m.error.is_empty());
+        let stay = last && (self.popup == Popup::AskOther || m.cut || m.stopped || !m.error.is_empty());
         near(c, (!acts.is_empty()).then(|| ui::buttons(acts)), 8.0, stay)
     }
 
