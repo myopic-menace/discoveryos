@@ -57,10 +57,12 @@
     try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch (e) { return new TextDecoder('windows-1252').decode(b); }
   };
   const xml = t => new DOMParser().parseFromString(t, 'text/xml');
+  // XHTML may close a tag at once (<title/>); read as HTML, that would swallow the rest.
+  const page = t => new DOMParser().parseFromString(t.replace(/<(title|script|style|a|p|div|span|i|b|em|strong|h[1-6]|li|td|th|iframe|textarea)\b([^<>]*)\/>/gi, '<$1$2></$1>'), 'text/html');
   const tags = (d, name) => [...d.getElementsByTagNameNS('*', name)];
   // A book is somebody else's: only its words, headings, tables and pictures come through.
   const clean = (html, picture, link) => {
-    const d = new DOMParser().parseFromString(html.replace(/<(title|script|style|a|p|div|span|i|b|em|strong|h[1-6]|li|td|th|iframe|textarea)\b([^<>]*)\/>/gi, '<$1$2></$1>'), 'text/html');
+    const d = page(html);
     d.querySelectorAll('script,style,link,meta,title,iframe,object,embed,form,template,noscript,math,textarea,select,video,audio').forEach(e => e.remove());
     const make = n => {
       if (n.nodeType === 3) return document.createTextNode(n.data);
@@ -95,7 +97,7 @@
     const name = (base, ref, t) => { const p = from(base, ref); t = words(t).replace(/\s+/g, ' ').trim(); if (t && !names[p]) names[p] = t; };
     try {
       const nav = all.find(i => i.props.includes(' nav ')), ncx = all.find(i => i.type === 'application/x-dtbncx+xml');
-      if (nav) tags(new DOMParser().parseFromString(await read(inside(f, nav.path)), 'text/html'), 'a').forEach(a => a.getAttribute('href') && name(nav.path, a.getAttribute('href'), a.textContent));
+      if (nav) tags(page(await read(inside(f, nav.path))), 'a').forEach(a => a.getAttribute('href') && name(nav.path, a.getAttribute('href'), a.textContent));
       if (ncx) tags(xml(await read(inside(f, ncx.path))), 'navPoint').forEach(p => { const c = tags(p, 'content')[0], t = tags(p, 'text')[0]; if (c && t) name(ncx.path, c.getAttribute('src'), t.textContent); });
     } catch (e) { /* no list of chapters: they get numbers */ }
     const old = tags(d, 'meta').find(m => m.getAttribute('name') === 'cover');

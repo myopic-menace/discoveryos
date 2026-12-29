@@ -46,6 +46,7 @@
                 <category android:name="android.intent.category.DEFAULT"/>
             </intent-filter>
         </activity-alias>
+        <activity-alias android:name="app.discovery.shell.Press" android:targetActivity="app.discovery.shell.Main" android:exported="false"/>
         <activity-alias android:name="app.discovery.shell.WhyHealth" android:targetActivity="app.discovery.shell.Main" android:exported="true" android:permission="android.permission.START_VIEW_PERMISSION_USAGE">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW_PERMISSION_USAGE"/>

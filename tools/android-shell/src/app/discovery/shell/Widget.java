@@ -83,7 +83,7 @@ public class Widget extends AppWidgetProvider {
     private static PendingIntent press(Context c, String id, boolean open) {
         Uri u = Uri.fromParts("press", id, null);
         int f = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
-        return open ? PendingIntent.getActivity(c, 0, new Intent(c, Main.class).setData(u).putExtra("press", id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), f)
+        return open ? PendingIntent.getActivity(c, 0, new Intent().setClassName(c, "app.discovery.shell.Press").setData(u).putExtra("press", id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), f)
                 : PendingIntent.getBroadcast(c, 0, new Intent(c, Widget.class).setAction(PRESS).setData(u).addFlags(Intent.FLAG_RECEIVER_FOREGROUND), f);
     }
 

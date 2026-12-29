@@ -336,7 +336,7 @@ fn part_of(tag: &str, name: &str) -> Option<&'static [&'static str]> {
         ("uses-permission", "health.READ_HEART_RATE") => &["heart"],
         ("activity-alias", "WhyHealth") => &["steps", "sleep", "weight", "heart"],
         ("activity-alias", "Home") => &["home"],
-        ("receiver", "Widget") => &["widget"],
+        ("receiver", "Widget") | ("activity-alias", "Press") => &["widget"],
         ("provider", "Handout") => &["files"],
         _ => return None,
     })
@@ -713,7 +713,9 @@ mod tests {
         assert!(String::from_utf8(get("assets/index.html")).unwrap().contains("viewport"));
         let m = get("AndroidManifest.xml");
         let has = |s: &str| m.windows(s.len() * 2).any(|w| w == s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
-        assert!(has("local.discovery.appplantcare") && has("Plant Care & Co") && !has("android.permission.INTERNET"));
+        assert!(has("local.discovery.appplantcare") && has("Plant Care & Co"));
+        // It asks nothing of the phone, so it asks for nothing.
+        assert!(!parts(&m).iter().any(|(t, _)| matches!(t.as_str(), "uses-permission" | "receiver" | "service" | "provider" | "queries" | "activity-alias")), "{:?}", parts(&m));
         // Another version is signed with the same key.
         let before = fs::read(d.join(".local/share/discovery/local-ai/android-key/cert.der")).ok();
         make(&d, &f, PAGE).unwrap();
@@ -721,6 +723,133 @@ mod tests {
         if std::env::var_os("DISCOVERY_KEEP_APK").is_none() {
             let _ = fs::remove_dir_all(&d);
         }
+    }
+
+    /// The manifest's tags with their names, as Android would read them.
+    fn parts(b: &[u8]) -> Vec<(String, String)> {
+        let start = 8 + u32_at(b, 28).unwrap();
+        let word = |i: usize| {
+            let at = start + u32_at(b, 36 + 4 * i).unwrap();
+            String::from_utf16_lossy(&(0..u16_at(b, at).unwrap()).map(|k| u16_at(b, at + 2 + 2 * k).unwrap() as u16).collect::<Vec<_>>())
+        };
+        let (mut out, mut at, mut deep) = (Vec::new(), 8 + u32_at(b, 12).unwrap(), 0);
+        while at < b.len() {
+            match u16_at(b, at).unwrap() {
+                0x102 => {
+                    deep += 1;
+                    let first = at + 16 + u16_at(b, at + 24).unwrap();
+                    let name = (0..u16_at(b, at + 28).unwrap()).map(|k| first + k * 20).find(|a| word(u32_at(b, a + 4).unwrap()) == "name").map(|a| word(u32_at(b, a + 16).unwrap()));
+                    out.push((word(u32_at(b, at + 20).unwrap()), name.unwrap_or_default()));
+                }
+                0x103 => deep -= 1,
+                _ => {}
+            }
+            at += u32_at(b, at + 4).unwrap();
+        }
+        assert_eq!((deep, at, u32_at(b, 4).unwrap()), (0, b.len(), b.len()));
+        out
+    }
+
+    /// Every permission and part of the shell belongs to something a page can
+    /// ask for: a new one can't slip into every app.
+    #[test]
+    fn an_app_asks_only_for_what_it_uses() {
+        let shell = unzip(SHELL).unwrap().into_iter().find(|f| f.0 == "AndroidManifest.xml").unwrap().1;
+        let of = |page: &str| -> Vec<String> {
+            let m = manifest(&shell, "local.discovery.appx", "X", 7, &needs(page, about(page, Path::new("x.apk")).internet)).unwrap();
+            parts(&m).into_iter().filter(|(t, _)| t != "action" && t != "category" && t != "intent").map(|(_, n)| n.rsplit('.').next().unwrap().to_string()).filter(|n| !n.is_empty() && !["Main", "any", "microphone", "location"].contains(&n.as_str())).collect()
+        };
+        for (t, n) in parts(&shell) {
+            assert!(!matches!(t.as_str(), "uses-permission" | "receiver" | "service" | "provider" | "queries" | "activity-alias") || part_of(&t, &n).is_some(), "{t} {n} has no place in part_of");
+        }
+        assert_eq!(of("<p>Phone: 555"), Vec::<String>::new());
+        assert_eq!(of("<script>if (window.Phone) Phone.vibrate(20)</script>"), ["VIBRATE"]);
+        assert_eq!(of("<script>window.Phone?.remind('a','b','c',1)</script>"), ["POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED", "SCHEDULE_EXACT_ALARM", "USE_EXACT_ALARM", "Reminders"]);
+        assert_eq!(of("<script>Phone.music.play(await Phone.songs(), 0)</script>"), ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK", "WAKE_LOCK", "READ_MEDIA_AUDIO", "READ_EXTERNAL_STORAGE", "Music"]);
+        assert_eq!(of("<script>const h = await Phone.health('sleep', 7)</script>"), ["READ_SLEEP", "WhyHealth"]);
+        assert_eq!(of("<script>Phone.widget(() => ({title: 'x'}))</script>"), ["Press", "Widget", "provider"]);
+        assert_eq!(of("<script>await Phone.photo()</script>"), ["Handout"]);
+        assert_eq!(of("<script>navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })</script>"), ["CAMERA"]);
+        // Under another name it can't be seen what is asked, so the words count.
+        assert_eq!(of("<script>const P = window.Phone; P.where()</script>"), ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"]);
+        assert_eq!(of("<script>const { photo } = window.Phone || {}</script>"), ["Handout"]);
+        assert_eq!(of("<meta name=\"internet\" content=\"weather\">"), ["INTERNET"]);
+        let m = manifest(&shell, "local.discovery.appx", "X", 7, &["files"]).unwrap();
+        assert!(String::from_utf16_lossy(&m.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).contains("local.discovery.appx.files"));
+    }
+
+    #[test]
+    fn calls_that_cannot_work_are_named() {
+        let p = |s: &str| problems(&format!("<script>{s}</script>"));
+        assert!(p("if (window.Phone) { const s = await Phone.steps(); Phone.files().then(show); Phone.music.play(l, 0) }").is_empty());
+        assert!(p("const l = Phone.files().then(x => x.length);").is_empty());
+        assert!(problems("<p>Phone. Call us: (555) 010</p>").is_empty());
+        assert!(p("Phone.notify('x')")[0].starts_with("Phone.notify() doesn't exist"));
+        assert!(p("Phone.music.shuffle()")[0].contains("Phone.music.shuffle()"));
+        assert!(p("const f = Phone.pick('photo');")[0].contains("await Phone.pick"));
+        assert!(p("Phone.widget(() => ({ buttons: [{ id: 'a' }] }))")[0].contains("onWidget"));
+        assert!(p("Phone.onWidget(id => add())")[0].contains("Phone.widget("));
+    }
+
+    #[test]
+    fn the_guide_has_what_the_ask_needs() {
+        assert_eq!(how_for("a tip calculator"), HOW);
+        let h = how_for("Make me a music player with a home screen widget");
+        assert!(h.contains("MUSIC.") && h.contains("HOME SCREEN WIDGET.") && !h.contains("STEPS AND HEALTH."));
+        assert!(how_for("An EPUB reader").contains("BOOKS AND PDFS."));
+        for p in PARTS {
+            assert!(p.how.len() < 1500, "{} is long", p.name);
+            // What it teaches exists.
+            assert_eq!(problems(p.how).into_iter().filter(|x| x.contains("doesn't exist")).collect::<Vec<_>>(), Vec::<String>::new(), "{}", p.name);
+        }
+        assert_eq!(problems(HOW), Vec::<String>::new());
+    }
+
+    /// The names here, in phone.js and in pretend.js are the same.
+    #[test]
+    fn the_phone_has_all_its_names() {
+        for (n, _) in NAMES.iter().filter(|n| n.0 != "pretend") {
+            assert!(PHONE.contains(&format!("\n    {n}: ")), "{n} isn't in phone.js");
+        }
+        for m in MUSIC {
+            assert!(PHONE.contains(&format!(" {m}: ")), "music.{m} isn't in phone.js");
+        }
+        assert!(!PHONE.contains("</script") && !PRETEND[8..PRETEND.len() - 9].contains("</script"));
+    }
+
+    /// The page comes to its script after the rule that closes it.
+    #[test]
+    fn a_sealed_page_stays_sealed() {
+        use crate::localai_make::SEALED;
+        let html = format!("<!DOCTYPE html>{SEALED}<html><head></head></html>");
+        assert_eq!(&html[..start(&html)], format!("<!DOCTYPE html>{SEALED}"));
+        assert_eq!(start("\u{feff} <p>"), 4);
+    }
+
+    /// The made-up phone does what the real one does (a browser is needed).
+    #[test]
+    fn a_page_can_be_tried_without_a_phone() {
+        if !page::available() {
+            eprintln!("skipped: no browser here");
+            return;
+        }
+        let html = format!("{PRETEND}{}", r#"<!doctype html><html><head><title>T</title></head><body><h1>Trying it out</h1><script>
+        (async () => {
+          let glasses = 0, r = [];
+          Phone.widget(() => ({ title: 'Water', number: glasses }));
+          Phone.onWidget(id => { if (id === 'add') glasses++; });
+          Phone.pretend.press('add');
+          const [f] = await Phone.pick('book'), b = await Phone.book(f);
+          r.push(b.title, b.parts[1], (await b.html(0)).includes('<img'), (await Phone.pick('photo', true)).length, (await Phone.songs()).length > 3);
+          await Phone.keep('a.txt', 'words');
+          r.push(await (await fetch((await Phone.files())[0].url)).text(), Phone.pretend.shown.number);
+          Phone.pretend.refuse();
+          await Phone.steps().catch(e => r.push(e.message.slice(0, 27)));
+          setTimeout(() => { throw new Error('tried: ' + r.join('|')); });
+        })().catch(e => setTimeout(() => { throw e; }));
+        </script></body></html>"#);
+        let l = page::look(&html, page::Size::Phone).unwrap();
+        assert!(l.problems.iter().any(|p| p.contains("tried: A Sample Book|The garden|true|2|true|words|1|The person didn't allow it.")), "{:?}", l.problems);
     }
 
     /// Any page as an app, beside it: DISCOVERY_APK_PAGE=page.html

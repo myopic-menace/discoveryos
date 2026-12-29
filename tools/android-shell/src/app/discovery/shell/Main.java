@@ -92,10 +92,14 @@ public class Main extends Activity {
         pressed(i);
     }
 
-    /** Opened by a widget button that opens the app, or by Health Connect asking why. */
+    /**
+     * Opened by a widget button that opens the app, or by Health Connect asking
+     * why. The button's own door (Press) is shut to other apps, so none of them
+     * can press it.
+     */
     private void pressed(Intent i) {
         String id = i.getStringExtra("press");
-        if (id != null) {
+        if (id != null && i.getComponent() != null && i.getComponent().getClassName().equals("app.discovery.shell.Press")) {
             i.removeExtra("press");
             page.tell("press", id);
         }

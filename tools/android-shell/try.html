@@ -4,24 +4,89 @@
 <meta name="theme-color" content="#7A4B9A">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><path d='M4 13l5 5L20 7'/></svg>">
 <style>
-body{margin:0;font:17px/1.5 system-ui,sans-serif;background:#f6f1fa;color:#2b1f36;min-height:100vh;display:flex;flex-direction:column}
-main{flex:1;padding:20px}h1{font-size:28px;margin:0 0 12px}li{margin:6px 0}
-nav{display:flex;background:#fff;border-top:1px solid #ddd}button{flex:1;min-height:56px;border:0;background:none;font:inherit;color:#7A4B9A}
+body{margin:0;font:15px/1.4 system-ui,sans-serif;background:#f6f1fa;color:#2b1f36;min-height:100vh}
+main{padding:20px}h1{font-size:24px;margin:0 0 12px}li{margin:3px 0;overflow-wrap:anywhere}img{height:70px;margin:4px}
 </style></head><body>
-<main><h1>Shell Check</h1><ul id="out"></ul></main>
-<nav><button id="a">First</button><button id="b">Second</button></nav>
+<main><h1>Shell Check</h1><p id="shots"></p><ul id="out"></ul></main>
 <script>
-const say = (k, v) => { console.log('CHECK ' + k + '=' + v); const li = document.createElement('li'); li.textContent = k + ': ' + v; out.append(li); };
+/* Tries everything window.Phone has, on an emulated phone (try.py presses the
+   buttons and reads the CHECK lines) and in a browser with the made-up phone. */
+const say = (k, v) => { v = typeof v === 'string' ? v : JSON.stringify(v); console.log('CHECK ' + k + '=' + v); const li = document.createElement('li'); li.textContent = k + ': ' + v; out.prepend(li); };
+const shot = u => { const i = new Image(); i.src = u; shots.append(i); return i.decode().then(() => i.naturalWidth + 'x' + i.naturalHeight, () => 'broken'); };
+const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+const SAMPLES = /*SAMPLES*/{};
+const tone = (hz, sec) => {
+  const rate = 8000, len = rate * sec, d = new DataView(new ArrayBuffer(44 + len)), put = (at, s) => [...s].forEach((c, i) => d.setUint8(at + i, c.charCodeAt(0)));
+  put(0, 'RIFF'); d.setUint32(4, 36 + len, true); put(8, 'WAVEfmt '); d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, rate, true); d.setUint32(28, rate, true); d.setUint16(32, 1, true); d.setUint16(34, 8, true); put(36, 'data'); d.setUint32(40, len, true);
+  for (let i = 0; i < len; i++) d.setUint8(44 + i, 128 + 90 * Math.sin(i * hz * 2 * Math.PI / rate));
+  return new Blob([d.buffer], { type: 'audio/wav' });
+};
 const n = +(localStorage.opened || 0) + 1; localStorage.opened = n;
+const drinks = () => +(localStorage.drinks || 0);
+const tries = {
+  add: () => { localStorage.drinks = drinks() + 1; say('drinks', drinks()); },
+  files: async () => {
+    const f = await Phone.keep('notes.txt', 'Kept words: \u00e9\u4e16');
+    say('kept', (await (await fetch(f.url)).text()) + ' ' + f.type);
+    const big = new Uint8Array(3e6).map((_, i) => i % 251), g = await Phone.keep('big.bin', new Blob([big]));
+    say('big', g.size);
+    const r = await fetch(g.url, { headers: { Range: 'bytes=1000000-' } }), b = new Uint8Array(await r.arrayBuffer());
+    say('range', r.status + ' ' + b.length + ' ' + (b[0] === 1000000 % 251));
+    say('forgot', await Phone.forget(g));
+    const c = document.createElement('canvas'); c.width = 1600; c.height = 900; c.getContext('2d').fillRect(0, 0, 800, 900);
+    const p = await Phone.keep('wide.png', await new Promise(ok => c.toBlob(ok)));
+    say('small', await shot(p.small));
+    say('files', (await Phone.files()).length);
+  },
+  books: async () => {
+    const e = await Phone.keep('book.epub', new Blob([bytes(SAMPLES.epub)])), b = await Phone.book(e);
+    say('epub', [b.kind, b.title, b.author, b.count, b.parts.join('/')].join('|'));
+    const box = document.createElement('div'); box.innerHTML = await b.html(0);
+    say('chapter', box.querySelectorAll('script,[onclick],[onerror]').length + ' ' + box.querySelector('h1').textContent + ' ' + await shot(box.querySelector('img').src) + ' ' + box.querySelector('a').dataset.part);
+    say('cover', await shot(b.cover));
+    const p = await Phone.book(await Phone.keep('page.pdf', new Blob([bytes(SAMPLES.pdf)])));
+    say('pdf', p.kind + ' ' + p.count + ' ' + await shot(p.picture(1, 600)));
+    say('pdftext', await p.text(1));
+    say('text', (await (await Phone.book(await Phone.keep('t.txt', 'Chapter 1\n\nOne <b>\n\nChapter 2\n\nTwo'))).html(0)));
+  },
+  music: async () => {
+    const list = [];
+    for (const [i, s] of [[1, 4], [2, 40], [3, 4]]) list.push(await Phone.keep('Tone ' + i + '.wav', tone(200 + 100 * i, s)));
+    await Phone.music.play(list, 0);
+  },
+  state: async () => say('state', await Phone.music.state()),
+  seek: async () => { await Phone.music.seek(20); setTimeout(tries.state, 1500); },
+  resume: async () => { await Phone.music.resume(); setTimeout(tries.state, 1500); },
+  songs: async () => {
+    const all = await Phone.songs(), s = all.find(x => /Phone song/.test(x.title + x.url)) || all[0];
+    say('songs', all.length + ' ' + (s ? s.title + ' ' + Math.round(s.seconds) + ' ' + (await (await fetch(s.url)).arrayBuffer()).byteLength : ''));
+    if (s) { await Phone.music.play([s]); setTimeout(tries.state, 1500); }
+  },
+  where: async () => { const p = await Phone.where(); say('where', p.lat.toFixed(2) + ' ' + p.lon.toFixed(2)); },
+  steps: async () => say('steps', await Phone.steps()),
+  health: async () => say('health', (await Phone.health('sleep', 7)).length + ' ' + (await Phone.health('weight', 7)).length + ' ' + (await Phone.health('heart', 7)).length),
+  camera: async () => { const s = await navigator.mediaDevices.getUserMedia({ video: true }); say('camera', s.getVideoTracks().length); s.getTracks().forEach(t => t.stop()); },
+  photo: async () => { const f = await Phone.photo(); say('photo', f ? f.type + ' ' + (f.size > 1000) + ' ' + await shot(f.small) : 'none'); },
+  apps: async () => { const a = await Phone.apps(); say('apps', a.length + ' ' + await shot(a[0].icon) + ' ' + a.some(x => x.name === 'Shell Check')); },
+  open: async () => { const a = await Phone.apps(), s = a.find(x => /settings/i.test(x.name)) || a[0]; say('openapp', await Phone.openApp(s)); },
+  home: async () => say('ishome', await Phone.isHome()),
+  addwidget: async () => say('addwidget', await Phone.addWidget()),
+  backup: async () => say('backup', await Phone.backup()),
+  restore: async () => { localStorage.drinks = 77; await Phone.restore(); },
+  save: async () => say('saved', await Phone.saveFile('shell-check.txt', 'saved ' + n)),
+  remind: () => { Phone.remind('tea', 'Tea is ready', 'Take the bag out', 8000, false); Phone.vibrate(50); say('calls', 'done'); },
+};
+const go = async id => { try { await tries[id](); } catch (e) { say(id + ' failed', e.message); } };
 say('opened', n);
 say('phone', typeof window.Phone);
 say('width', innerWidth);
+say('kept drinks', drinks());
 fetch('https://example.com/').then(() => say('internet', 'reached')).catch(() => say('internet', 'none'));
 if (window.Phone) {
-  Phone.remind('tea', 'Tea is ready', 'Take the bag out', Date.now() + 8000, false);
-  Phone.vibrate(50);
-  say('calls', 'done');
+  Phone.widget(() => ({ title: 'Water today', number: drinks() + ' of 8', progress: drinks() / 8, lines: ['Next at 14:00', { id: 'milk', text: 'Buy milk', done: false }], buttons: [{ id: 'add', text: '+1 glass' }, { id: 'open', text: 'Open', open: true }], color: '#7A4B9A' }));
+  Phone.onWidget(go);
+  Phone.onHome(() => say('homebutton', 'heard'));
+  let at = -1;
+  Phone.music.on(s => { if (s.index !== at) { at = s.index; say('song', s.index + ' ' + s.title + ' ' + s.playing); } });
 }
-a.onclick = () => say('tap', 'first');
-b.onclick = () => Phone.saveFile('shell-check.txt', 'saved ' + n);
 </script></body></html>

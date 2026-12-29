@@ -47,7 +47,7 @@
   const day = i => { const d = new Date(); d.setDate(d.getDate() - i); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
   const say = (...a) => later(() => window.__phone && window.__phone(0, ...a));
   const allowed = () => { if (no) throw "The person didn't allow it. It can be turned on in the phone's settings for this app."; };
-  const apps = ['Calendar', 'Camera', 'Clock', 'Maps', 'Messages', 'Music', 'Notes', 'Phone', 'Photos', 'Weather'].map(a => ({ id: 'sample.' + a.toLowerCase() + '/.Main', name: a, icon: '' }));
+  const apps = ['Calendar', 'Camera', 'Clock', 'Maps', 'Messages', 'Music', 'Notes', 'Phone', 'Photos', 'Weather'].map((a, i) => ({ id: 'sample.' + a.toLowerCase() + '/.Main', name: a, icon: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect width="96" height="96" rx="48" fill="hsl(' + i * 36 + ' 45% 45%)"/><circle cx="48" cy="48" r="20" fill="white"/></svg>') }));
   let queue = [];
   const load = (i, at) => {
     const s = queue[i];
