@@ -2134,7 +2134,7 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
             let part = crate::localai_read::about(&x, &c.msgs[i].text, left);
             if !part.is_empty() {
                 left = left.saturating_sub(part.len());
-                t.push_str(&format!("\n\n--- From {}, attached earlier: the parts that go with this question ---\n{part}", a.name));
+                t.push_str(&format!("\n\n--- From {}, attached earlier: only the parts that go with this question; the rest of our chat counts too ---\n{part}", a.name));
             }
         }
     }
