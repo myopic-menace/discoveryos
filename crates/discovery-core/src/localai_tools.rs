@@ -489,9 +489,9 @@ pub fn sandbox_ready() -> bool {
 pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
     let out = run_one(ctx, name, args);
     let why = out.result["error"].as_str().unwrap_or("");
-    let looked = match name {
-        "web_search" | "get_weather" => !why.is_empty() && !why.starts_with("No town is set") && !why.starts_with("Web access is disabled"),
-        "open_web_page" => why.contains("Is the computer online?"),
+    let looked = match out.words.as_str() {
+        "Web search didn't work" | "Couldn't find the place" | "Couldn't get the weather" => !why.starts_with("No town is set"),
+        "Couldn't open the page" => why.contains("Is the computer online?"),
         _ => false,
     };
     if looked && offline() { without_internet() } else { out }
