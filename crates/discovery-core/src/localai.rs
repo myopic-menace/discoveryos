@@ -123,6 +123,9 @@ pub struct Msg {
     pub error: String,
     #[serde(default)]
     pub stopped: bool,
+    /// It ran out of room before it was done.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
     /// Thumbs up (true) or down (false) from the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub liked: Option<bool>,
@@ -2193,7 +2196,27 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     let job = req.chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| crate::localai_apps::wants(&req.home, &m.text)) && !req.chat.exact;
     let tried = std::cell::Cell::new(false);
     let told_off = std::cell::Cell::new(false);
+    let mut joint = req.carry_on.then(|| carried(req)).flatten().map(|old| Joint::new(old, left_off(req).is_some() && !req.model.online));
     let mut watch = |e: Event| {
+        // The first words of the rest are held until it's clear where they go.
+        let e = match (e, joint.as_mut()) {
+            (Event::Text(t), Some(j)) => match j.take(&t, false) {
+                Some(fits) => {
+                    joint = None;
+                    fits.into_iter().for_each(&mut *emit);
+                    said = true;
+                    return;
+                }
+                None => return,
+            },
+            (e @ (Event::Status(_) | Event::Thinking(_)), _) => e,
+            (e, Some(j)) => {
+                j.take("", true).into_iter().flatten().for_each(&mut *emit);
+                joint = None;
+                e
+            }
+            (e, None) => e,
+        };
         match &e {
             Event::Text(t) if !t.trim().is_empty() => {
                 said = true;
@@ -2207,6 +2230,9 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
         emit(e)
     };
     let result = if stop.load(Ordering::Relaxed) { Ok(()) } else if req.model.id.starts_with(crate::localai_online::PREFIX) { run_openai(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) } else if req.model.online { run_claude(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) } else { run_ollama(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) };
+    if let Some(mut j) = joint.take() {
+        j.take("", true).into_iter().flatten().for_each(&mut *emit);
+    }
     let result = result.and_then(|()| match (said || req.carry_on || stop.load(Ordering::Relaxed), cut) {
         (true, _) => Ok(()),
         (false, true) => Err("It used all its room thinking and didn't get to the answer. Press Continue to let it finish, or ask again with less effort.".into()),
@@ -2235,6 +2261,78 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
             emit(Event::Done(None))
         }
         Err(e) => emit(Event::Done(Some(e))),
+    }
+}
+
+/// The words of the answer being carried on.
+fn carried(req: &Request) -> Option<&str> {
+    req.chat.msgs.last().filter(|m| !m.user && !m.text.trim().is_empty()).map(|m| m.text.trim_end())
+}
+
+/// The answer so far, to be handed back to a model on this computer: the end
+/// of it when it is very long, or there would be no room for the rest. None
+/// when it also made files, which are told of after its words.
+fn left_off(req: &Request) -> Option<&str> {
+    let t = carried(req).filter(|_| req.chat.msgs.last().is_some_and(|m| m.files.is_empty()))?;
+    let mut from = t.len().saturating_sub(room_for(&req.model) * 4 / 3);
+    while !t.is_char_boundary(from) {
+        from += 1;
+    }
+    Some(&t[from..])
+}
+
+/// The last words of an answer, for finding the place again.
+fn last_words(t: &str) -> &str {
+    let mut from = t.len().saturating_sub(60);
+    while !t.is_char_boundary(from) {
+        from += 1;
+    }
+    let end = &t[from..];
+    let end = end.rsplit_once('\n').map_or(end, |x| x.1);
+    if from == 0 { end } else { end.split_once(' ').map_or(end, |x| x.1) }
+}
+
+fn carry_on_words(req: &Request) -> String {
+    format!("Your last answer was cut off. Carry on exactly where it stopped, without repeating anything before that and without a word about it. So that the place is found, begin with these last words of it, then go straight on: {}", last_words(carried(req).unwrap_or_default()))
+}
+
+/// Puts the rest of an answer onto what was there: words said twice are left
+/// out, and an answer begun all over takes the place of the old one.
+struct Joint {
+    old: String,
+    new: String,
+    /// The model was handed its own words, so what comes fits as it is.
+    straight: bool,
+}
+
+impl Joint {
+    fn new(old: &str, straight: bool) -> Joint {
+        Joint { old: old.trim_end().to_string(), new: String::new(), straight }
+    }
+
+    /// The next words of the rest. Some(what to show) once it's clear.
+    fn take(&mut self, more: &str, all: bool) -> Option<Vec<Event>> {
+        self.new.push_str(more);
+        if !all && self.new.trim_start().len() < if self.straight { 48 } else { 140 } {
+            return None;
+        }
+        if self.new.trim().is_empty() {
+            return Some(Vec::new());
+        }
+        let new = self.new.trim_start_matches(['\u{2026}', '.', '"', '\u{201c}', '\n', ' ']);
+        // Letter for letter from the top: it began again.
+        let same = self.old.trim_start().chars().zip(new.chars()).take_while(|(a, b)| a == b).count();
+        if same >= 40 && self.old.chars().count() > same + 20 {
+            return Some(vec![Event::TakeBack(self.old.clone()), Event::Text(new.to_string())]);
+        }
+        // The end of the old one said again.
+        let twice = (6..=new.len().min(self.old.len()).min(200)).rev().find(|n| new.is_char_boundary(*n) && self.old.ends_with(&new[..*n]));
+        let rest = match twice {
+            Some(n) => new[n..].to_string(),
+            None if self.straight || self.new.starts_with(char::is_whitespace) || new.starts_with([',', ';', ':', ')', '!', '?']) => self.new.clone(),
+            None => format!(" {}", self.new),
+        };
+        Some(vec![Event::Text(rest)])
     }
 }
 
@@ -2624,8 +2722,21 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     ctx.cache.validate(&req.home, stop)?;
     let mut msgs = opening(system, &summary);
     msgs.extend(ollama_history(req, ctx, from, req.chat.msgs.len(), stop)?);
+    let mut effort = req.chat.effort;
     if req.carry_on {
-        msgs.push(json!({ "role": "user", "content": "Your last answer was cut off. Carry on exactly where it stopped, without repeating anything." }));
+        if let Some(rest) = left_off(req) {
+            // Handed its own words back, a model on this computer goes on from
+            // the very letter. Asked to in words, small ones start over.
+            if let Some(last) = msgs.last_mut().filter(|m| m["role"] == "assistant") {
+                last["content"] = json!(rest);
+            }
+            effort = 0;
+        } else if carried(req).is_some() {
+            msgs.push(json!({ "role": "user", "content": carry_on_words(req) }));
+        } else {
+            // It had only been thinking: straight to the answer this time.
+            effort = 0;
+        }
     }
     let (mut made_file, mut file_failed) = (false, false);
     let (mut wrote, mut silent) = (false, false);
@@ -2652,7 +2763,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         if !tl.is_empty() {
             body["tools"] = tool_defs_ollama(&tl);
         }
-        if let Some(t) = think_setting(m, req.chat.effort) {
+        if let Some(t) = think_setting(m, effort) {
             body["think"] = t;
         }
         let (mut text, mut calls, mut err) = (String::new(), Vec::<Value>::new(), None::<String>);
@@ -3021,8 +3132,8 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             msgs.push(json!({ "role": "assistant", "content": with_made_files(x, Some(i) == newest_made, room_for(&req.model)) }));
         }
     }
-    if req.carry_on {
-        msgs.push(json!({ "role": "user", "content": "Your last answer was cut off. Carry on exactly where it stopped, without repeating anything." }));
+    if req.carry_on && carried(req).is_some() {
+        msgs.push(json!({ "role": "user", "content": carry_on_words(req) }));
     }
     let effort = ["low", "medium", "high"][req.chat.effort.min(2) as usize];
     let headers = vec![format!("x-api-key: {key}"), format!("anthropic-version: {}", crate::claude::API_VERSION), "content-type: application/json".to_string()];
@@ -3168,8 +3279,8 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             msgs.push(json!({ "role": "assistant", "content": with_made_files(x, Some(i) == newest_made, room_for(&req.model)) }));
         }
     }
-    if req.carry_on {
-        msgs.push(json!({ "role": "user", "content": "Your last answer was cut off. Carry on exactly where it stopped, without repeating anything." }));
+    if req.carry_on && carried(req).is_some() {
+        msgs.push(json!({ "role": "user", "content": carry_on_words(req) }));
     }
     let (mut used_in, mut used_out) = (0u64, 0u64);
     let mut answered = false;
@@ -3627,6 +3738,42 @@ mod tests {
         assert_eq!(title_for("\n\n  hi  "), "Hi");
         assert!(title_for(&"word ".repeat(40)).ends_with('\u{2026}'));
         assert_eq!(title_for(""), "New chat");
+    }
+
+    #[test]
+    fn the_rest_of_an_answer_fits_onto_it() {
+        let join = |old: &str, straight: bool, parts: &[&str]| {
+            let (mut m, mut j) = (Msg { text: old.into(), ..Default::default() }, Some(Joint::new(old, straight)));
+            for (i, p) in parts.iter().enumerate() {
+                let Some(x) = j.as_mut() else { m.text.push_str(p); continue };
+                if let Some(ev) = x.take(p, i + 1 == parts.len()) {
+                    j = None;
+                    for e in ev {
+                        match e {
+                            Event::Text(t) => m.text.push_str(&t),
+                            Event::TakeBack(t) => m.take_back(&t),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            m.text
+        };
+        // Mid-word, and between words.
+        assert_eq!(join("He coun", true, &["ted ", "the waves."]), "He counted the waves.");
+        assert_eq!(join("He counted", true, &[" the waves."]), "He counted the waves.");
+        // The words it was asked to begin with aren't said twice.
+        assert_eq!(join("Every night he counted the waves", false, &["he counted the ", "waves against the glass."]), "Every night he counted the waves against the glass.");
+        assert_eq!(join("He counted", false, &["the waves."]), "He counted the waves.");
+        assert_eq!(join("He counted", false, &[", twice."]), "He counted, twice.");
+        // Told from the start again: once is enough.
+        let old = "The Great Gloom had returned to the coast. Every night Elias climbed the spiral stairs, lamp in hand, and coun";
+        let again = "The Great Gloom had returned to the coast. Every night Elias climbed the stairs. The end.";
+        assert_eq!(join(old, true, &[&again[..30], &again[30..70], &again[70..]]), again);
+        assert_eq!(join("Halb fertig \u{fc}ber", true, &["legt"]), "Halb fertig \u{fc}berlegt");
+        assert_eq!(last_words("one\ntwo three"), "two three");
+        let long = format!("{}the very last words of it", "abc ".repeat(40));
+        assert!(long.ends_with(last_words(&long)) && last_words(&long).len() <= 60);
     }
 
     #[test]

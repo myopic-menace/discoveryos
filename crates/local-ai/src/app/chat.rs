@@ -489,7 +489,7 @@ impl App {
                 if self.can_retry() && !self.prefs.offline && self.models.iter().any(|m| m.online) {
                     acts.push(self.menu_button(Popup::AskOther, body("Ask another model"), 380.0));
                 }
-                if self.cut_short || m.stopped {
+                if m.cut || m.stopped || !m.error.is_empty() && !m.text.trim().is_empty() {
                     acts.push(quiet("Continue", Some(Msg::Continue)));
                 }
             }

@@ -748,7 +748,6 @@ pub struct App {
     /// Notes whose to-dos went on the Today list: (chat, message).
     todos_added: HashSet<(String, usize)>,
     busy: Option<Arc<AtomicBool>>,
-    cut_short: bool,
     /// Ticks spent waiting for Local AI's models to show up after opening.
     model_looks: u32,
     scanning: bool,
@@ -939,7 +938,6 @@ impl App {
             recording_trouble: None,
             todos_added: HashSet::new(),
             busy: None,
-            cut_short: false,
             model_looks: 0,
             scanning: false,
             scan_again: false,
@@ -1340,7 +1338,6 @@ impl App {
         self.row_heights.get_mut().clear();
         self.think_open.clear();
         self.editing = None;
-        self.cut_short = false;
     }
 
     // Check before consuming a draft, removing a reply or shortening history.
@@ -1405,7 +1402,6 @@ impl App {
             let by = if self.auto() && once.is_none() { format!("{}{}", ai::AUTO_SIGN, model.label()) } else { model.label() };
             self.chat.msgs.push(Turn { user: false, by, ..Default::default() });
         }
-        self.cut_short = false;
         self.offer_computer = false;
         self.notice = None;
         self.status.clear();
@@ -1881,7 +1877,6 @@ impl App {
                     self.look_at_helpers();
                     self.in_project = None;
                     self.editing = None;
-                    self.cut_short = false;
                     self.think_open.clear();
                     self.reparse();
                     self.sheet = Sheet::None;
@@ -2089,7 +2084,11 @@ impl App {
                             }
                         }
                     }
-                    Event::CutShort => self.cut_short = true,
+                    Event::CutShort => {
+                        if let Some(m) = self.chat.msgs.last_mut() {
+                            m.cut = true;
+                        }
+                    }
                     Event::Status(w) => {
                         // Out of the way while it works on the screen, back when it's done.
                         let aside = w == pc::STARTING && !self.stepped_aside;
@@ -2219,7 +2218,8 @@ impl App {
             Msg::Continue => {
                 if self.busy.is_none() && self.can_ask() {
                     if let Some(m) = self.chat.msgs.last_mut() {
-                        m.text.push(' ');
+                        (m.stopped, m.cut) = (false, false);
+                        m.error.clear();
                     }
                     return self.ask(true);
                 }

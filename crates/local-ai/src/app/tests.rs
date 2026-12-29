@@ -939,7 +939,7 @@ fn streamed_answer_lands_in_the_chat_and_is_saved() {
     let _ = a.update(Msg::Engine(Event::Text("It's **42**.".into())));
     let _ = a.update(Msg::Engine(Event::CutShort));
     let _ = a.update(Msg::Engine(Event::Done(None)));
-    assert!(a.busy.is_none() && a.cut_short);
+    assert!(a.busy.is_none() && a.chat.msgs.last().unwrap().cut);
     let m = a.chat.msgs.last().unwrap();
     assert_eq!(m.text, "It's **42**.");
     assert_eq!(m.thinking, "hmm");
