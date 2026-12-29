@@ -376,6 +376,7 @@ pub enum Msg {
     CopyBlock(usize, usize),
     Copied,
     ThinkToggle(usize),
+    DetailsToggle(usize),
     Link(markdown::Uri),
     OpenFile(String),
     SaveFileAs(String),
@@ -811,6 +812,7 @@ pub struct App {
     scan_again: bool,
     md: Vec<Vec<markdown::Item>>,
     think_open: HashSet<usize>,
+    details_open: HashSet<usize>,
     editing: Option<(usize, String)>,
     sheet: Sheet,
     search: String,
@@ -1006,6 +1008,7 @@ impl App {
             scan_again: false,
             md: Vec::new(),
             think_open: HashSet::new(),
+            details_open: HashSet::new(),
             editing: None,
             sheet: Sheet::None,
             search: String::new(),
@@ -1409,6 +1412,7 @@ impl App {
         self.md.clear();
         self.row_heights.get_mut().clear();
         self.think_open.clear();
+        self.details_open.clear();
         self.editing = None;
         self.cut_short = false;
     }
@@ -1481,6 +1485,10 @@ impl App {
         self.status.clear();
         self.follow_reply = true;
         self.asked_at = Some(std::time::Instant::now());
+        if let Some(m) = self.chat.msgs.last_mut() {
+            m.first_ms = None;
+            m.performance = format!("{} · {}", model.label(), if model.online { "Online model" } else { "Model on this computer" });
+        }
         // Editing can replace a question and discard its entire suffix.
         let unchanged = self.chat.msgs.len().saturating_sub(if carry_on { 1 } else { 2 });
         self.md.truncate(unchanged);
@@ -1957,6 +1965,7 @@ impl App {
                     self.editing = None;
                     self.cut_short = false;
                     self.think_open.clear();
+                    self.details_open.clear();
                     self.reparse();
                     self.sheet = Sheet::None;
                     self.close_side();
@@ -2124,6 +2133,9 @@ impl App {
                 match e {
                     Event::Text(t) => {
                         if let Some(m) = self.chat.msgs.last_mut() {
+                            if m.first_ms.is_none() && !t.trim().is_empty() {
+                                m.first_ms = self.asked_at.map(|at| at.elapsed().as_millis() as u64);
+                            }
                             m.text.push_str(&t);
                         }
                         self.status.clear();
@@ -2174,6 +2186,11 @@ impl App {
                             if !m.sources.iter().any(|x| x.path == src.path) {
                                 m.sources.push(src);
                             }
+                        }
+                    }
+                    Event::Performance(details) => {
+                        if let Some(m) = self.chat.msgs.last_mut() {
+                            m.performance = details;
                         }
                     }
                     Event::CutShort => self.cut_short = true,
@@ -2351,6 +2368,9 @@ impl App {
                 return Task::batch([iced::clipboard::write(t), Task::perform(async { std::thread::sleep(std::time::Duration::from_millis(1500)) }, |_| Msg::Copied)]);
             }
             Msg::Copied => self.copied = None,
+            Msg::DetailsToggle(i) => {
+                if !self.details_open.remove(&i) { self.details_open.insert(i); }
+            }
             Msg::ThinkToggle(i) => {
                 if !self.think_open.remove(&i) {
                     self.think_open.insert(i);

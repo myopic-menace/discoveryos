@@ -113,6 +113,11 @@ pub struct Msg {
     /// The person's own files it quoted, shown as cards under the answer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<Source>,
+    /// Measured on this request. Older chats have no measurements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub performance: String,
     /// Which model wrote it ("Qwen4 35B").
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
@@ -1872,6 +1877,8 @@ pub enum Event {
     FileInstead(String, String),
     /// One of the person's own files the answer comes from (5.122).
     Source(Source),
+    /// Local engine measurements, never part of the conversation text.
+    Performance(String),
     /// The model ran out of room for this answer: offer Continue.
     CutShort,
     /// The start of the chat was summed up to make room: (summary, messages it covers).
@@ -2639,6 +2646,41 @@ fn thought_aloud(text: &str, new: &str) -> Option<(String, String)> {
 }
 
 /// Ollama: /api/chat, streamed, with tools when the model can use them.
+fn round_details(v: &Value, resident: Option<&Value>) -> String {
+    let mut lines = vec!["Model on this computer · last generation round".to_string()];
+    if let (Some(n), Some(ns)) = (v["eval_count"].as_u64(), v["eval_duration"].as_u64().filter(|n| *n > 0)) {
+        lines.push(format!("{:.1} tokens/s", n as f64 * 1e9 / ns as f64));
+    }
+    if let Some(n) = v["prompt_eval_count"].as_u64() {
+        let capacity = resident.and_then(|m| m["context_length"].as_u64()).filter(|n| *n > 0);
+        lines.push(match capacity {
+            Some(total) => format!("Prompt: {n} of {total} tokens ({:.0}%)", n as f64 * 100.0 / total as f64),
+            None => format!("Prompt: {n} tokens"),
+        });
+    }
+    if let Some(ns) = v["load_duration"].as_u64() {
+        lines.push(format!("Model load: {:.2} s", ns as f64 / 1e9));
+    }
+    if let Some(row) = resident {
+        if let (Some(size), Some(gpu)) = (row["size"].as_u64().filter(|n| *n > 0), row["size_vram"].as_u64()) {
+            lines.push(if gpu >= size { "Model memory: GPU" }
+                else if gpu == 0 { "Model memory: system RAM" }
+                else { "Model memory: GPU and system RAM. A smaller model may fit entirely on the GPU." }.into());
+        }
+    }
+    lines.join("\n")
+}
+
+#[test]
+fn round_measurements_use_real_units_and_omit_unknowns() {
+    let v = json!({"eval_duration":500_000_000,"eval_count":20,"prompt_eval_count":250});
+    let ps = json!({"context_length":1000,"size":100,"size_vram":60});
+    let details = round_details(&v, Some(&ps));
+    for key in ["40.0 tokens/s", "25%", "GPU and system RAM"] { assert!(details.contains(key)); }
+    let missing = round_details(&json!({"eval_duration":0, "eval_count":20}), None);
+    assert!(!missing.contains("tokens/s") && !missing.contains("GPU"));
+}
+
 fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wanted: &mut Vec<&'static str>, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) -> std::result::Result<(), String> {
     let m = &req.model;
     let (summary, from) = make_room_cached(req, system, tools_size(ctx, library_ready, wanted), ctx.cache, stop, emit);
@@ -2658,7 +2700,10 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     let mut asked: Vec<String> = Vec::new();
     // A model that isn't in memory takes a while before its first word (Strata
     // says so too): a few words instead of a bare "…".
-    if !ollama_loaded(&m.id) {
+    let running = ollama_get("/api/ps");
+    let loaded = running.as_ref().and_then(|v| v["models"].as_array());
+    let resident = loaded.and_then(|models| models.iter().find(|row| row["name"] == m.id || row["model"] == m.id));
+    if loaded.is_some() && resident.is_none() {
         emit(Event::Status(format!("Loading {} into memory\u{2026}", m.label())));
     }
     for _round in 0..MAX_ROUNDS {
@@ -2688,6 +2733,9 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 Ok(v) => v,
                 Err(_) => return,
             };
+            if v["done"] == true {
+                emit(Event::Performance(round_details(&v, resident)));
+            }
             if let Some(e) = v["error"].as_str() {
                 err = Some(e.to_string());
                 return;
