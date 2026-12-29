@@ -270,6 +270,17 @@ impl App {
             rows.push(link("Dev boxes", "package-x-generic-symbolic", format!("{what}{size}"), tone, Msg::Go(Page::Boxes)));
         }
         rows.push(link("Something not right?", "applications-utilities-symbolic", "Fix a problem".into(), Tone::Plain, Msg::Go(Page::Tools)));
+        if qi('4') {
+            // Only what is out of the ordinary; the list at the side has the rest.
+            let mut odd = Vec::new();
+            if upd_tone != Tone::Plain {
+                odd.push(link("Updates", "preferences-updates-and-recovery-symbolic", match &u.waiting { Some(_) => "Ready to restart".to_string(), None => "Last one didn't finish".to_string() }, upd_tone, Msg::Go(Page::Updates)));
+            }
+            if !self.file_history {
+                odd.push(link("File history", "document-open-recent-symbolic", "Not keeping copies".into(), Tone::Warn, Msg::Go(Page::Backup)));
+            }
+            return if odd.is_empty() { page } else { page.push(section("", odd)) };
+        }
         page.push(section("This computer", rows))
     }
 
@@ -971,9 +982,16 @@ impl App {
             });
             let again = plain(if self.checking { "Checking\u{2026}" } else { "Check again" }, (!self.checking).then_some(Msg::CheckAgain));
             let mut rows = vec![self.item("Check now", "It takes a few seconds.", Some(again))];
+            let passed = sorted.iter().filter(|c| c.level == Level::Good).count();
+            if qi('6') {
+                sorted.retain(|c| c.level != Level::Good);
+            }
             for c in sorted {
                 let about = if c.level == Level::Good { String::new() } else { c.detail.clone() };
                 rows.push(Item::Row(row![mark(level_tone(c.level), 16), label(c.title.clone(), about)].spacing(room()).align_y(Alignment::Center).into()));
+            }
+            if qi('6') {
+                rows.push(Item::Row(row![mark(Tone::Good, 16), container(label(format!("{passed} checks passed"), String::new())).width(Length::Fill), symbol("pan-down-symbolic", 16, Tone::Plain)].spacing(room()).align_y(Alignment::Center).into()));
             }
             rows
         }))

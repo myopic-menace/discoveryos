@@ -1392,6 +1392,11 @@ enum UpdState {
     Failed,
 }
 
+/// Scratch, for pictures only: one of the quieter ideas, by QUIET=456.
+pub(crate) fn qi(c: char) -> bool {
+    std::env::var("QUIET").is_ok_and(|v| v.contains(c))
+}
+
 fn nav_model() -> nav_bar::Model {
     let mut m = nav_bar::Model::default();
     for (page, name, icon, line) in NAV {

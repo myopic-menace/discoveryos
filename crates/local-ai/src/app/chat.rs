@@ -32,9 +32,13 @@ impl App {
 
     fn chats_side(&self) -> Element<'_, Msg> {
         let mut top = Column::new().spacing(4);
+        if ideal('s') {
+            top = top.push(row![ui::nav_item(side_row("list-add-symbolic", "New chat"), false, Msg::NewChat), icon_btn("security-high-symbolic", "Private chat", self.chat.temporary, Some(Msg::TempChat)), icon_btn("edit-find-symbolic", "Search chats", false, Some(Msg::Sheet(Sheet::Search)))].spacing(2).align_y(Alignment::Center));
+        } else {
         top = top.push(ui::nav_item(side_row("list-add-symbolic", "New chat"), false, Msg::NewChat));
         top = top.push(ui::nav_item(side_row("security-high-symbolic", "Private chat"), self.chat.temporary, Msg::TempChat));
         top = top.push(ui::nav_item(side_row("edit-find-symbolic", "Search chats"), self.sheet == Sheet::Search, Msg::Sheet(Sheet::Search)));
+        }
         let waiting = self.today.waiting();
         let today = if waiting > 0 { format!("Today \u{00b7} {waiting}") } else { "Today".to_string() };
         top = top.push(ui::nav_item(side_row("task-due-symbolic", today), self.sheet == Sheet::Today, Msg::Sheet(Sheet::Today)));
@@ -182,6 +186,19 @@ impl App {
         let (words, tone) = if online { ("Online", Tone::Warn) } else if !self.auto() && self.model().is_none() { ("No selection", Tone::Plain) } else { ("On this computer", Tone::Good) };
         let mark = ui::dot(8.0, move |t| tone.color(t).unwrap_or(t.cosmic().palette.neutral_6.into()));
         let mut out: Vec<Element<Msg>> = Vec::new();
+        if ideal('r') {
+            let odd = ideal('R');
+            if odd {
+                let mark = ui::dot(8.0, move |t| Tone::Warn.color(t).unwrap_or_default());
+                out.push(container(row![mark, small("Online")].spacing(8).align_y(Alignment::Center)).padding([4, 8]).into());
+            }
+            let mut face = Row::new().spacing(8).align_y(Alignment::Center).push(symbol("preferences-other-symbolic", 16, Tone::Plain));
+            if odd {
+                face = face.push(body("2 tools off").tone(Tone::Accent));
+            }
+            out.push(self.menu_button(Popup::Tools, face, 380.0));
+            return out;
+        }
         if self.narrow() {
             out.push(cosmic::widget::tooltip(container(mark).padding(6), small(words), cosmic::widget::tooltip::Position::Bottom).into());
         } else {
@@ -872,10 +889,26 @@ impl App {
         }
         c = c.push(ui::still(id_container(container(editor).max_height(200), Id::new(ASK))));
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
+        if ideal('q') {
+            let open = ideal('Q');
+            let plus = icon_btn("list-add-symbolic", "Add", open, Some(Msg::Attach));
+            let mut pop = popover(plus).position(popover::Position::Top).on_close(Msg::Attach);
+            if open {
+                let line = |i: &'static str, t: &'static str, w: &'static str| ui::menu_item(row![symbol(i, 16, Tone::Plain), column![body(t), small(w)].spacing(2).width(Length::Fill)].spacing(12).align_y(Alignment::Center), Some(Msg::Attach));
+                let menu = column![
+                    line("mail-attachment-symbolic", "Add files", "Documents, pictures, sound"),
+                    line("camera-photo-symbolic", "Show part of the screen", "Drag over what it should see"),
+                    line("system-search-symbolic", "Research", "Reads the web, with sources"),
+                ].spacing(2);
+                pop = pop.popup(ui::floating(menu).width(300));
+            }
+            r = r.push(pop);
+        } else {
         r = r.push(icon_btn("mail-attachment-symbolic", "Add files", false, Some(Msg::Attach)));
         r = r.push(icon_btn("camera-photo-symbolic", "Show part of the screen", false, Some(Msg::Snap)));
+        }
         let small_window = self.narrow();
-        if !self.prefs.offline && self.prefs.tool_on("search") {
+        if !ideal('q') && !self.prefs.offline && self.prefs.tool_on("search") {
             r = r.push(if small_window { icon_btn("system-search-symbolic", "Research", self.chat.research, Some(Msg::Research)) } else { with_icon("system-search-symbolic", "Research", self.chat.research, Some(Msg::Research)) });
         }
         if idea(3) {

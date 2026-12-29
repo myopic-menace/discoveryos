@@ -4,7 +4,9 @@
 
 use super::pages::{hero, steps_list};
 use super::*;
-use crate::ui::{bold, buttons, card, item, page, plain, primary, section, small, toned, words, Item, Tone};
+use crate::ui::{bold, buttons, card, item, page, plain, primary, section, small, symbol, toned, words, Item, Tone};
+use cosmic::iced::Alignment;
+use cosmic::widget::{progress_bar, row};
 use cosmic::iced::Length;
 use cosmic::widget::{column, secure_input, settings, Column};
 use discovery_core::window::{self as core_window, Ask};
@@ -39,7 +41,7 @@ pub struct Job {
     /// Counts runs, so a line from an earlier one is never taken for this one's.
     pub run: u32,
     pub page: Page,
-    title: String,
+    pub(super) title: String,
     /// The command after `discovery`, for the log and the tests.
     pub args: Vec<String>,
     pub stage: Stage,
@@ -266,7 +268,11 @@ impl App {
             side = side.push(steps_list(&job.upd));
         } else {
             let said = &job.upd.said;
-            if !said.is_empty() {
+            if qi('5') && job.running() {
+                side = side.push(words("Step 2 of 3: putting the startup menu entry back"));
+                side = side.push(progress_bar::determinate_linear(0.55).width(Length::Fixed(360.0)));
+                side = side.push(row![small("Details"), symbol("pan-down-symbolic", 16, Tone::Plain)].spacing(6).align_y(Alignment::Center));
+            } else if !said.is_empty() {
                 side = side.push(words(said[said.len().saturating_sub(60)..].join("\n")));
             }
             if job.running() && !job.upd.detail.is_empty() {
@@ -324,7 +330,7 @@ impl App {
         }
         side = side.push_maybe(self.status_line(job.page));
         // No ring at a question: nothing is going on until it is answered.
-        let body = if job.ask.is_some() { side.into() } else { hero(self.narrow(), self.ring(state, job.upd.pct), side) };
+        let body = if job.ask.is_some() || (qi('5') && job.running()) { side.into() } else { hero(self.narrow(), self.ring(state, job.upd.pct), side) };
         page(job.title.clone(), "").push(card(body)).push_maybe(choices)
     }
 }

@@ -252,3 +252,71 @@ fn resetting_android_is_asked_first() {
     let _ = w.update(Msg::AndroidResetAsk(false));
     assert!(w.dialog_view().is_none());
 }
+
+
+/// Scratch, pictures only: the whole window, as it is and with a quieter
+/// idea (QUIET=4, 5 or 6), saved to DRAW as name-TAG-look.ppm at twice the size.
+#[test]
+#[ignore]
+fn draw_quiet() {
+    use cosmic::app::cosmic::Cosmic;
+    use cosmic::app::{Action, ApplicationExt};
+    use cosmic::iced::{window, Event};
+    use cosmic::Application;
+    fonts();
+    let folder = PathBuf::from(std::env::var("DRAW").expect("DRAW"));
+    let tag = std::env::var("TAG").unwrap_or_default();
+    let check = |level, title: &str, detail: &str, fix: Option<&str>| health::Check { level, title: title.into(), detail: detail.into(), fix: fix.map(String::from) };
+    let good = ["Updates are working", "The startup menu entry is there", "The drive has room", "The drive is healthy", "The clock is right", "The firewall is on", "Apps can update", "The graphics driver is loaded", "Sound is working", "The last three starts went well"];
+    let make = |name: &str| -> App {
+        let mut w = match name {
+            "job" => {
+                let mut w = super::job::looks_like(None, job::Stage::Running);
+                if let Some(j) = w.job.as_mut() {
+                    j.title = "Repair the startup menu".into();
+                    j.upd.said = ["==> Checking /boot/efi (vfat, 511M, 38% used)", "efibootmgr: BootOrder: 0001,0000,2001", "Boot0001* DiscoveryOS HD(1,GPT,6f1c...)/File(\\EFI\\systemd\\systemd-bootx64.efi)", "==> bootctl install --esp-path=/boot/efi --no-variables", "Copied \"/usr/lib/systemd/boot/efi/systemd-bootx64.efi\" to \"/boot/efi/EFI/systemd/systemd-bootx64.efi\".", "==> Writing loader entries (3)", "kernel-install: 6.18.2-arch1-1 ... ok"].iter().map(|s| s.to_string()).collect();
+                }
+                w
+            }
+            "checks" => at(Page::Tools),
+            _ => at(Page::Home),
+        };
+        w.file_history = std::env::var("ODD").is_err();
+        w.release.version = "5.158".into();
+        if name != "job" {
+            let mut checks: Vec<_> = good.iter().map(|t| check(Level::Good, t, "", None)).collect();
+            if name == "checks" || std::env::var("ODD").is_ok() {
+                checks.insert(3, check(Level::Note, "The drive is 85% full", "Free up space on this page, or move large files to another drive.", None));
+            }
+            w.report = Some(Report { when: util::now_unix() - 3000, checks });
+            w.all_checks = name == "checks";
+        }
+        w.sync_nav();
+        w
+    };
+    let size = Size::new(1100.0, std::env::var("H").ok().and_then(|h| h.parse().ok()).unwrap_or(600.0));
+    let scale = 2.0f32;
+    for name in std::env::var("ONLY").unwrap_or("home job checks".into()).split_whitespace() {
+        for (look, theme) in [("dark", cosmic::theme::system_dark()), ("light", cosmic::theme::system_light())] {
+            let mut app = make(name);
+            app.core_mut().set_main_window_id(Some(window::Id::unique()));
+            let id = app.core().main_window_id().unwrap();
+            let mut c = Cosmic::new(app);
+            let _ = c.update(cosmic::Action::Cosmic(Action::WindowResize(id, size.width, size.height)));
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let _ = c.update(cosmic::Action::Cosmic(Action::AppThemeChange(theme.clone())));
+            let mut r: cosmic::Renderer = block_on(<cosmic::Renderer as Headless>::new(cosmic::font::default(), Pixels(14.0), Some("tiny-skia"))).expect("the software renderer");
+            let mut ui = UserInterface::build(c.app.view_main(), size, Cache::new(), &mut r);
+            let now = Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+            let _ = ui.update(&[now], mouse::Cursor::Unavailable, &mut r, &mut cosmic::iced::advanced::clipboard::Null, &mut Vec::new());
+            let k = theme.cosmic();
+            let (back, text): (Color, Color) = (k.background(false).base.into(), k.background(false).on.into());
+            ui.draw(&mut r, &theme, &Style { icon_color: text, text_color: text, scale_factor: scale.into() }, mouse::Cursor::Unavailable);
+            let (pw, ph) = ((size.width * scale) as u32, (size.height * scale) as u32);
+            let px = r.screenshot(Size::new(pw, ph), scale.into(), back);
+            let mut out = format!("P6 {pw} {ph} 255\n").into_bytes();
+            out.extend(px.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+            std::fs::write(folder.join(format!("{name}-{tag}-{look}.ppm")), out).unwrap();
+        }
+    }
+}
