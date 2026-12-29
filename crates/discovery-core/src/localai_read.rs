@@ -183,6 +183,19 @@ pub fn fitting(t: &str, ask: &str, most: usize, name: Option<&str>) -> String {
     out
 }
 
+/// The passages a question is about, for a document the model doesn't have
+/// whole: nothing unless a good part of the question's words are in one.
+pub fn about(t: &str, ask: &str, most: usize) -> String {
+    let want = telling(ask);
+    let enough = want.len().div_ceil(3).max(1);
+    let hits = |p: &(usize, usize)| {
+        let w: BTreeSet<String> = words(&t[p.0..p.1]).into_iter().collect();
+        want.iter().filter(|k| w.contains(*k)).count()
+    };
+    let parts: Vec<String> = best(t, ask, 0, most).into_iter().filter(|p| hits(p) >= enough).map(|(a, b)| t[a..b].trim().to_string()).collect();
+    parts.join("\n[\u{2026}]\n")
+}
+
 /// Part of a document for a tool: the passages about some words, or what
 /// follows from a character on. `most` bytes at a time.
 pub fn part(t: &str, looking_for: &str, from: usize, most: usize) -> Value {

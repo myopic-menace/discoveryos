@@ -2107,6 +2107,47 @@ fn no_screen(c: &Chat) -> bool {
     c.tools_off.iter().any(|t| t == "computer")
 }
 
+/// A question as the model reads it. With the newest one go the parts it is
+/// about from documents of earlier questions that the model doesn't have
+/// whole: they were too long, or went by in the part that is summed up.
+/// Small models don't think of looking them up.
+fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, stop: &AtomicBool) -> String {
+    let c = &req.chat;
+    let room = room_for(&req.model);
+    let mut t = user_text(&c.msgs[i], &req.home, &c.id, no_screen(c), room, req.model.tools, cache, stop);
+    if c.msgs.iter().rposition(|m| m.user) != Some(i) {
+        return t;
+    }
+    let mut left = (room / 3).clamp(1_500, 8_000);
+    let mut seen: Vec<&str> = Vec::new();
+    for (k, m) in c.msgs[..i].iter().enumerate().rev() {
+        let most = file_share(m, room);
+        for a in m.attachments.iter().filter(|a| !a.image) {
+            if seen.contains(&a.path.as_str()) || stop.load(Ordering::Relaxed) {
+                continue;
+            }
+            seen.push(&a.path);
+            let Ok(x) = cache.managed(&req.home, &attachments_dir(&req.home, &c.id), Path::new(&a.path), stop) else { continue };
+            if k >= from && x.chars().count() <= most {
+                continue;
+            }
+            let part = crate::localai_read::about(&x, &c.msgs[i].text, left);
+            if !part.is_empty() {
+                left = left.saturating_sub(part.len());
+                t.push_str(&format!("\n\n--- From {}, attached earlier: the parts that go with this question ---\n{part}", a.name));
+            }
+        }
+    }
+    t
+}
+
+/// As much of each file as the model can keep in mind with room left for
+/// the instructions and the answer (about four letters to a token).
+fn file_share(m: &Msg, room: usize) -> usize {
+    let files = m.attachments.iter().filter(|a| !a.image).count();
+    (room * 2 / files.max(1)).clamp(2_000, 60_000)
+}
+
 /// The text a user turn carries, with dropped text files added in.
 fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, tools: bool, cache: &ExtractionCache, stop: &AtomicBool) -> String {
     let mut t = m.text.clone();
@@ -2118,10 +2159,7 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     if m.user && crate::localai_apps::wants(home, &m.text) {
         t.push_str(if no_screen { JOB_NOT_HERE } else if load_prefs(home).computer { JOB_ON } else { JOB_OFF });
     }
-    // As much of the files as the model can keep in mind with room left for
-    // the instructions and the answer (about four letters to a token).
-    let files = m.attachments.iter().filter(|a| !a.image).count();
-    let most = (room * 2 / files.max(1)).clamp(2_000, 60_000);
+    let most = file_share(m, room);
     for a in m.attachments.iter().filter(|a| !a.image) {
         match cache.managed(home, &attachments_dir(home, chat_id), Path::new(&a.path), stop) {
             Ok(x) => {
@@ -2746,7 +2784,7 @@ fn ollama_history(req: &Request, ctx: &Ctx, from: usize, upto: usize, stop: &Ato
     let newest_made = req.chat.msgs.iter().rposition(|x| !x.user && x.files.iter().any(|f| can_change(Path::new(f))));
     for (i, x) in req.chat.msgs.iter().enumerate().take(upto).skip(from) {
         if x.user {
-            let mut text = user_text(x, &req.home, &req.chat.id, no_screen(&req.chat), room_for(&req.model), req.model.tools, ctx.cache, stop);
+            let mut text = question_text(req, i, from, ctx.cache, stop);
             if !m.vision {
                 for a in x.attachments.iter().filter(|a| a.image) {
                     text.push_str(&format!("\n\n(A picture, {}, was attached here; this model can't see pictures.)", a.name));
@@ -3296,7 +3334,7 @@ fn run_claude(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 image["source"]["data"] = Value::String(data);
                 content.push(image);
             }
-            content.push(json!({ "type": "text", "text": user_text(x, &req.home, &req.chat.id, no_screen(&req.chat), room_for(&req.model), req.model.tools, ctx.cache, stop).if_blank("(see attachment)") }));
+            content.push(json!({ "type": "text", "text": question_text(req, i, from, ctx.cache, stop).if_blank("(see attachment)") }));
             let mut user = json!({ "role": "user" });
             user["content"] = Value::Array(content);
             msgs.push(user);
@@ -3436,7 +3474,7 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     let newest_made = req.chat.msgs.iter().rposition(|x| !x.user && x.files.iter().any(|f| can_change(Path::new(f))));
     for (i, x) in req.chat.msgs.iter().enumerate().skip(from) {
         if x.user {
-            let words = user_text(x, &req.home, &req.chat.id, no_screen(&req.chat), room_for(&req.model), req.model.tools, ctx.cache, stop).if_blank("(see attachment)");
+            let words = question_text(req, i, from, ctx.cache, stop).if_blank("(see attachment)");
             let pics = images_of(x, &ctx.cache.images, stop, i + 1 < req.chat.msgs.len())?;
             if pics.is_empty() {
                 msgs.push(json!({ "role": "user", "content": words }));
@@ -4509,6 +4547,28 @@ mod tests {
         assert!(attach(&d, "c", &d.join("My photos")).unwrap_err().0.starts_with("My photos is a folder."));
         assert!(attach(&d, "c", &d.join("gone.txt")).unwrap_err().0.starts_with("gone.txt couldn't be opened."));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_from_the_start_of_a_long_chat_still_answers() {
+        let h = std::env::temp_dir().join(format!("dl-earlier-{}", std::process::id()));
+        fs::create_dir_all(&h).unwrap();
+        fs::write(h.join("trip.txt"), "Hotel: The Marlowe, room 214.\nThe rental car's plate is KX-4471.\n").unwrap();
+        let mut c = Chat::new("", "m", 1);
+        let file = attach(&h, &c.id, &h.join("trip.txt")).unwrap();
+        c.msgs = vec![Msg { attachments: vec![file], ..Msg::ask("My trip notes") }, Msg { text: "Thanks.".into(), ..Default::default() }, Msg::ask("What is the license plate of the rental car?")];
+        let req = Request { home: h.clone(), chat: c, model: Model { id: "m".into(), ..Default::default() }, carry_on: false };
+        let (cache, stop) = (ExtractionCache::default(), AtomicBool::new(false));
+        // Still in what the model reads: not twice.
+        assert_eq!(question_text(&req, 2, 0, &cache, &stop), "What is the license plate of the rental car?");
+        // Summed up since: the part comes with the question, and only with the newest one.
+        let t = question_text(&req, 2, 2, &cache, &stop);
+        assert!(t.contains("KX-4471") && t.contains("From trip.txt"), "{t}");
+        assert!(!question_text(&req, 0, 0, &cache, &stop).contains("attached earlier"));
+        let mut other = req;
+        other.chat.msgs[2].text = "Write a poem about autumn".into();
+        assert_eq!(question_text(&other, 2, 2, &cache, &stop), "Write a poem about autumn");
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]
