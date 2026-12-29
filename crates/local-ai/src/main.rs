@@ -10,6 +10,7 @@
 mod app;
 #[cfg(test)]
 mod looks;
+mod bar;
 mod panel;
 mod rich;
 mod ui;
@@ -21,6 +22,7 @@ fn main() {
     let done = match args.first().map(String::as_str) {
         Some("--words") => words::run(),
         Some("--panel") => panel::run(),
+        Some("--bar") => bar::run(),
         _ => app::run(&args),
     };
     if let Err(e) = done {
