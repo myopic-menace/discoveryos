@@ -943,6 +943,8 @@ def s_wear(r):
     """What a computer left alone at its desktop writes to its drive."""
     newest_build(r)
     signed_in(r)
+    # Left alone for half an hour it goes to sleep, and then writes nothing at all.
+    r.m.ok("systemctl mask --runtime sleep.target suspend.target hibernate.target hybrid-sleep.target")
     zero = {"drive": 0, "times": 0, "up": 0, "programs": {}}
     a = writes(r)
     wrote(r, zero, "starting up and signing in", a)
