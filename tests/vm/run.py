@@ -820,7 +820,8 @@ def s_computer(r):
     prefs = {"default_model": fake_model.CHAT, "computer": True, "computer_model": fake_model.EYES, "computer_deaf": True, "shortcut_added": True, "words_shortcut_added": True}
     r.m.ok(f"install -d -o test -g test /home/test/.local/share/discovery {ai} && printf '%s' {shlex.quote(json.dumps(prefs))} > {ai}/prefs.json && chown test:test {ai}/prefs.json")
     # What setting up Local AI does for the mouse and keys (setup.rs).
-    r.m.ok("pacman -Sy --noconfirm --needed ydotool >/tmp/pac.log 2>&1 || { tail -20 /tmp/pac.log; false; }", wait=300)
+    # (Arch's archive stands still now and then.)
+    r.m.ok("for n in 1 2 3 4; do pacman -Sy --noconfirm --needed ydotool >/tmp/pac.log 2>&1 && exit 0; sleep 20; done; tail -20 /tmp/pac.log; false", wait=400)
     r.m.ok("echo uinput > /etc/modules-load.d/uinput.conf; echo 'KERNEL==\"uinput\", SUBSYSTEM==\"misc\", TAG+=\"uaccess\", OPTIONS+=\"static_node=uinput\"' > /etc/udev/rules.d/43-uinput.rules; udevadm control --reload-rules; modprobe uinput; udevadm trigger --name-match=uinput; udevadm settle")
     # The stand-in for Ollama answers where Ollama would.
     r.m.run("systemctl disable --now ollama.service ollama.socket")
@@ -988,7 +989,7 @@ def s_wear_work(r):
     mb = {}
     for whose in ("stock", "ours"):
         if whose == "stock":
-            r.m.ok("mkdir -p /etc/systemd/coredump.conf.d; printf '[Coredump]\\nProcessSizeMax=32G\\nExternalSizeMax=32G\\n' > /etc/systemd/coredump.conf.d/99-test.conf")
+            r.m.ok("mkdir -p /etc/systemd/coredump.conf.d; printf '[Coredump]\\nProcessSizeMax=32G\\nExternalSizeMax=32G\\nCompress=yes\\n' > /etc/systemd/coredump.conf.d/99-test.conf")
         else:
             r.m.ok("rm /etc/systemd/coredump.conf.d/99-test.conf; rm -f /var/lib/systemd/coredump/*")
         a = writes(r)
@@ -996,7 +997,7 @@ def s_wear_work(r):
         r.m.run("for i in $(seq 300); do sleep 2; systemctl list-units --plain --no-legend 'systemd-coredump@*' | grep -q . || break; done", wait=700)
         mb[whose] = wrote(r, a, f"a crash of a program with 3 GB in memory, {whose} limits")
         print(r.m.run("ls -l /var/lib/systemd/coredump; coredumpctl --no-pager | tail -3; systemd-analyze cat-config systemd/coredump.conf | grep -v '^#'")[1])
-    r.expect(mb["ours"] < mb["stock"] and mb["ours"] < 4600, "a crash writes no more than the limit allows")
+    r.expect(mb["ours"] < mb["stock"] and mb["ours"] < 2400, "a crash writes no more than the limit allows")
     r.expect("python" in r.m.run("coredumpctl --no-pager")[1], "and is still listed")
     a = writes(r)
     out = r.m.run("discovery update --latest --anyway", wait=1500)[1]
