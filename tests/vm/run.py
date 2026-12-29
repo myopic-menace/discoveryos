@@ -820,7 +820,7 @@ def s_computer(r):
     prefs = {"default_model": fake_model.CHAT, "computer": True, "computer_model": fake_model.EYES, "computer_deaf": True, "shortcut_added": True, "words_shortcut_added": True}
     r.m.ok(f"install -d -o test -g test /home/test/.local/share/discovery {ai} && printf '%s' {shlex.quote(json.dumps(prefs))} > {ai}/prefs.json && chown test:test {ai}/prefs.json")
     # What setting up Local AI does for the mouse and keys (setup.rs).
-    r.m.ok("pacman -Sy --noconfirm --needed ydotool >/tmp/pac.log 2>&1 || { tail -20 /tmp/pac.log; false; }", wait=300)
+    r.m.ok("for i in 1 2 3; do pacman -Sy --noconfirm --needed ydotool >/tmp/pac.log 2>&1 && break; sleep 10; done; pacman -Q ydotool || { tail -20 /tmp/pac.log; false; }", wait=600)
     r.m.ok("echo uinput > /etc/modules-load.d/uinput.conf; echo 'KERNEL==\"uinput\", SUBSYSTEM==\"misc\", TAG+=\"uaccess\", OPTIONS+=\"static_node=uinput\"' > /etc/udev/rules.d/43-uinput.rules; udevadm control --reload-rules; modprobe uinput; udevadm trigger --name-match=uinput; udevadm settle")
     # The stand-in for Ollama answers where Ollama would.
     r.m.run("systemctl disable --now ollama.service ollama.socket")
