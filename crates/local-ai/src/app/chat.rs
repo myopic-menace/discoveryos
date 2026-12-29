@@ -528,6 +528,17 @@ impl App {
                 acts.push(thumb(true, m.liked == Some(true), Msg::Rate(i, Some(true))));
                 acts.push(thumb(false, m.liked == Some(false), Msg::Rate(i, Some(false))));
             }
+            if !m.performance.is_empty() {
+                let open = self.details_open.contains(&i);
+                acts.push(quiet(if open { "Hide performance" } else { "Performance" }, Some(Msg::DetailsToggle(i))));
+                if open {
+                    let mut text = format!("{}\n{}", m.by, m.performance);
+                    if let Some(ms) = m.first_ms {
+                        text.push_str(&format!("\nFirst visible text: {:.2} s", ms as f64 / 1000.0));
+                    }
+                    c = c.push(ui::inset(small(text)));
+                }
+            }
             if !m.by.is_empty() {
                 acts.push(container(small(m.by.clone())).padding([0, 8]).into());
             }
