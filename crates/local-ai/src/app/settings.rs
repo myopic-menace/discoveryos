@@ -74,7 +74,7 @@ impl App {
                 c = c.push(section("", vec![column![
                     body("Two ways to talk"),
                     row![symbol("audio-input-microphone-symbolic", 16, Tone::Accent), small("The microphone by the question box writes what you say into the box, to check before sending. It stops when you stop talking.")].spacing(10),
-                    row![symbol("audio-headset-symbolic", 16, Tone::Accent), small("Voice mode is a conversation: it answers out loud as soon as you stop, and listens again. Talk over it any time to cut in. Ask it to set a timer or start the stopwatch, too.")].spacing(10),
+                    row![symbol("audio-headset-symbolic", 16, Tone::Accent), small("Talk back and forth, in the menu beside the microphone, is a conversation: it answers out loud as soon as you stop, and listens again. Talk over it any time to cut in. Ask it to set a timer or start the stopwatch, too.")].spacing(10),
                     small("With speakers rather than headphones, speak up a little to cut in, so it doesn't hear itself."),
                 ]
                 .spacing(8)
@@ -476,7 +476,7 @@ impl App {
                     rows.push(self.item(&t.label, &left, Some(btn(if t.id == "stopwatch" { "Clear" } else { "Cancel" }, Some(Msg::CancelTimer(t.id.clone()))))));
                 }
                 if rows.is_empty() {
-                    rows.push(self.item("No timers running", "Ask in a chat or in voice mode: \u{201c}set a 10 minute timer for the tea\u{201d}. They ring even with Local AI closed.", None));
+                    rows.push(self.item("No timers running", "Ask in a chat, typed or out loud: \u{201c}set a 10 minute timer for the tea\u{201d}. They ring even with Local AI closed.", None));
                 }
                 c = c.push(section("", rows));
             }
@@ -667,9 +667,9 @@ impl App {
                 body("What to do"),
                 text_editor(&f.task).on_action(Msg::PlanTask).placeholder("For example: Go through my Today list and calendar, and write a short review of my week.").height(120).padding(10).size(px(14.0)),
             ].spacing(6));
-            form = form.push(column![body("When"), row![pick("Every week", f.kind == Repeat::Week, Msg::PlanKind(Repeat::Week)), pick("Every month", f.kind == Repeat::Month, Msg::PlanKind(Repeat::Month)), pick("Once", f.kind == Repeat::Once, Msg::PlanKind(Repeat::Once))].spacing(6).wrap()].spacing(6));
+            form = form.push(column![body("When"), row![pick("Every week", f.kind == Repeat::Week, Msg::PlanKind(Repeat::Week)), pick("Every other week", f.kind == Repeat::OtherWeek, Msg::PlanKind(Repeat::OtherWeek)), pick("Every month", f.kind == Repeat::Month, Msg::PlanKind(Repeat::Month)), pick("Once", f.kind == Repeat::Once, Msg::PlanKind(Repeat::Once))].spacing(6).wrap()].spacing(6));
             match f.kind {
-                Repeat::Week => {
+                Repeat::Week | Repeat::OtherWeek => {
                     let mut days = Row::new().spacing(6);
                     for (d, name) in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].iter().enumerate() {
                         days = days.push(pick(name, f.days.contains(&(d as u8)), Msg::PlanDay(d as u8)));
@@ -677,7 +677,7 @@ impl App {
                     form = form.push(column![days.wrap(), row![quiet("Every day", Some(Msg::PlanDays((0..7).collect()))), quiet("Weekdays", Some(Msg::PlanDays((0..5).collect())))].spacing(2)].spacing(6));
                 }
                 Repeat::Month => form = form.push(column![body("Day of the month (31 is the last day)"), boxed("1", &f.month_day, Msg::PlanMonthDay).width(120)].spacing(6)),
-                Repeat::Once => form = form.push(column![body("Date"), boxed("Like 2027-01-15", &f.date, Msg::PlanDate).width(200)].spacing(6)),
+                Repeat::Once => form = form.push(column![body("Date"), boxed("Like January 15 or tomorrow", &f.date, Msg::PlanDate).width(200)].spacing(6)),
             }
             form = form.push(column![body("Time"), boxed("Like 5 PM", &f.time, Msg::PlanTime).width(200)].spacing(6));
             // What it comes to, while it is being written.

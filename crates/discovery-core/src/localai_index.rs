@@ -508,7 +508,7 @@ pub fn update(home: &Path, get: bool, stop: &AtomicBool, say: &mut dyn FnMut(&Pr
         }
         prog.state = "reading".into();
     }
-    // Kept here until 5.158.
+    // Older builds kept the progress here.
     let _ = fs::remove_file(dir(home).join("progress.json"));
     let loaded = Store::load(home);
     let had = loaded.is_some();

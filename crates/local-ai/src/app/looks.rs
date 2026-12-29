@@ -107,6 +107,7 @@ fn every_part_looks_right() {
         ("models menu", Msg::Popup(Popup::Model)),
         ("effort menu", Msg::Popup(Popup::Effort)),
         ("tools menu", Msg::Popup(Popup::Tools)),
+        ("voice menu", Msg::Popup(Popup::Voice)),
         ("ask other", Msg::Popup(Popup::AskOther)),
         ("chat menu", Msg::ChatMenu(Some("c1".into()))),
         ("research", Msg::Research),
@@ -148,7 +149,7 @@ fn the_keyboard_gets_everywhere() {
         assert!(seen.len() > TABS.len(), "Settings {name}: Tab reaches only {}", seen.len());
         let _ = std::fs::remove_dir_all(&c.app.home);
     }
-    for (name, m) in [("models", Msg::Popup(Popup::Model)), ("tools", Msg::Popup(Popup::Tools)), ("chat", Msg::ChatMenu(Some("c1".into())))] {
+    for (name, m) in [("models", Msg::Popup(Popup::Model)), ("tools", Msg::Popup(Popup::Tools)), ("voice", Msg::Popup(Popup::Voice)), ("chat", Msg::ChatMenu(Some("c1".into())))] {
         let mut a = talked("look-keys-menu");
         let _ = a.update(m);
         let c = looks::in_window(a, size);
@@ -261,7 +262,7 @@ fn skills_and_schedules_look_right() {
     let mut a = used("look-schedules");
     let _ = a.update(Msg::OpenSettingsAt(Tab::Schedules));
     a = look("no schedules", a, &mut out);
-    for (n, w) in [jobs::When { time: 1020, days: vec![4], ..Default::default() }, jobs::When { time: 485, days: vec![0, 1, 2, 4], ..Default::default() }, jobs::When { time: 720, month_day: 31, ..Default::default() }].into_iter().enumerate() {
+    for (n, w) in [jobs::When { time: 1020, days: vec![4], every_other: Some(0), ..Default::default() }, jobs::When { time: 485, days: vec![0, 1, 2, 4], ..Default::default() }, jobs::When { time: 720, month_day: 31, ..Default::default() }].into_iter().enumerate() {
         let name = ["Weekly review", "The news about the things I follow, in a few short lines", "Bills"][n];
         jobs::save(&a.home, "", name, "Do it", w, "").unwrap();
     }
@@ -270,7 +271,7 @@ fn skills_and_schedules_look_right() {
     a = look("schedules", a, &mut out);
     std::fs::create_dir_all(ai::data_dir(&a.home)).unwrap();
     std::fs::write(ai::data_dir(&a.home).join("schedules.json"), list).unwrap();
-    for kind in [Repeat::Week, Repeat::Month, Repeat::Once] {
+    for kind in [Repeat::Week, Repeat::OtherWeek, Repeat::Month, Repeat::Once] {
         let _ = a.update(Msg::PlanNew);
         let _ = a.update(Msg::PlanKind(kind));
         let _ = a.update(Msg::PlanDays(vec![4]));
@@ -378,7 +379,7 @@ fn draw_every_screen() {
     }
     for (name, m) in [
         ("search", Msg::Sheet(Sheet::Search)), ("today", Msg::Sheet(Sheet::Today)), ("project", Msg::Sheet(Sheet::Project("p1".into()))),
-        ("m-model", Msg::Popup(Popup::Model)), ("m-effort", Msg::Popup(Popup::Effort)), ("m-tools", Msg::Popup(Popup::Tools)), ("m-other", Msg::Popup(Popup::AskOther)),
+        ("m-model", Msg::Popup(Popup::Model)), ("m-effort", Msg::Popup(Popup::Effort)), ("m-tools", Msg::Popup(Popup::Tools)), ("m-voice", Msg::Popup(Popup::Voice)), ("m-other", Msg::Popup(Popup::AskOther)),
         ("m-chat", Msg::ChatMenu(Some("c1".into()))), ("research", Msg::Research), ("edit", Msg::EditStart(0)), ("rename", Msg::RenameStart("c1".into())), ("sure", sure("Delete the project \u{201c}Garden\u{201d}?", "Its instructions and files are gone for good. Its chats stay in the list.", "Delete", Msg::ProjDelete)), ("note", Msg::Note("The answer was copied.".into())),
     ] {
         all.push((name.into(), Box::new(|| talked("draw")), Some(m)));

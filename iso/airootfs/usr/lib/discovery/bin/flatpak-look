@@ -9,6 +9,13 @@
 # it that way.
 dir="${DISCOVERY_FLATPAK_OVERRIDES:-/var/lib/flatpak/overrides}"
 f="$dir/global"
-if [ -f "$f" ] && grep -q '^filesystems=.*xdg-config/gtk-4\.0' "$f"; then exit 0; fi
+if [ -f "$f" ]; then
+    # Keep the previous GTK 4 choice, and don't put back a GTK 3 folder
+    # (or its whole config parent) explicitly taken away by the owner.
+    if grep -Eq '^filesystems=([^;]*;)*!?xdg-config/gtk-4\.0(:[^;]*)?(;|$)' "$f" \
+        || grep -Eq '^filesystems=([^;]*;)*!xdg-config(/gtk-3\.0)?(;|$)' "$f"; then
+        exit 0
+    fi
+fi
 flatpak override --system --filesystem=xdg-config/gtk-4.0:ro --filesystem=xdg-config/gtk-3.0:ro || true
 exit 0

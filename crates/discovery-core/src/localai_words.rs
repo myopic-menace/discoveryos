@@ -120,6 +120,14 @@ pub fn tidy(answer: &str, words: &str) -> String {
             }
         }
     }
+    // Models drop the spaces that set a line in: line for line they come back.
+    let core = words.trim();
+    let set_in = |l: &str| l.len() - l.trim_start().len();
+    let same = core.contains('\n') && core.lines().count() == t.lines().count() && core.lines().zip(t.lines()).all(|(a, b)| a.trim().is_empty() == b.trim().is_empty());
+    let set_back: String = core.lines().zip(t.lines()).map(|(a, b)| if set_in(b) == 0 { format!("{}{b}", &a[..set_in(a)]) } else { b.to_string() }).collect::<Vec<_>>().join("\n");
+    if same {
+        t = set_back.trim();
+    }
     // Spaces and line ends around what was highlighted are kept, or the
     // new words would run into the ones beside them.
     let lead: String = words.chars().take_while(|c| c.is_whitespace()).collect();
@@ -252,6 +260,9 @@ mod tests {
         assert_eq!(tidy("Here is the plan:\n- one", "here is teh plan:\n- one"), "Here is the plan:\n- one");
         assert_eq!(tidy("<<<TEXT\nHi.\nTEXT>>>", "hi"), "Hi.");
         assert_eq!(tidy("  \n", "hi"), "");
+        // Lines that were set in stay so.
+        assert_eq!(tidy("- One is here\n\n- two\n  - three", "  - one are here\n\n  - two\n    - three\n"), "  - One is here\n\n  - two\n  - three\n");
+        assert_eq!(tidy("One line", "a\n  b"), "One line");
     }
 
     #[test]

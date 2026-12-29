@@ -10,7 +10,7 @@
 //! never touched.
 
 use crate::util::Result;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -102,10 +102,27 @@ fn effective(sources: &[PathBuf]) -> BTreeMap<String, PathBuf> {
 pub fn apply(home: &Path, sources: &[PathBuf]) -> Result<usize> {
     let dest = home.join(".local/share/applications");
     let apps = effective(sources);
-    // Names already in use by apps that are not renamed.
+    // A personal launcher takes precedence over a system one with the
+    // same ID. Count its actual name too, so shortening another app does
+    // not create a pair of identical labels. Our own copies are different:
+    // they follow their originals and may be removed when a name is taken.
     let mut taken: Vec<String> = Vec::new();
+    let mut personal_ids = BTreeSet::new();
+    for (id, path) in effective(&[dest.clone()]) {
+        let text = fs::read_to_string(path).ok();
+        if text.as_deref().is_some_and(|t| t.starts_with(MARK)) {
+            continue;
+        }
+        personal_ids.insert(id);
+        if let Some(name) = text.as_deref().filter(|t| shown(t)).and_then(|t| field(t, "Name")) {
+            taken.push(name.to_lowercase());
+        }
+    }
     let mut wanted: Vec<(String, PathBuf, String, String)> = Vec::new();
     for (id, path) in &apps {
+        if personal_ids.contains(id) {
+            continue;
+        }
         let Ok(text) = fs::read_to_string(path) else { continue };
         if !shown(&text) {
             continue;
@@ -191,6 +208,33 @@ mod tests {
         assert_eq!(apply(&home, &[sys]).unwrap(), 0);
         assert_eq!(fs::read(dest.join("a.desktop")).unwrap(), personal);
         assert_eq!(fs::read_link(dest.join("b.desktop")).unwrap(), PathBuf::from("missing"));
+        let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn personal_launcher_names_do_not_collide_with_shortened_names() {
+        let d = std::env::temp_dir().join(format!("discovery-names-personal-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let sys = d.join("sys");
+        let home = d.join("home");
+        let dest = home.join(".local/share/applications");
+        fs::create_dir_all(&sys).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        let settings = dest.join("cosmic-settings.desktop");
+        let personal = dest.join("my-settings.desktop");
+        fs::write(sys.join("cosmic-settings.desktop"), "[Desktop Entry]\nName=COSMIC Settings\nExec=cosmic-settings\n").unwrap();
+        assert_eq!(apply(&home, &[sys.clone()]).unwrap(), 1);
+        assert!(settings.is_file());
+
+        let own = "[Desktop Entry]\nName=Settings\nExec=custom-settings\n";
+        fs::write(&personal, own).unwrap();
+        assert_eq!(apply(&home, &[sys.clone()]).unwrap(), 1);
+        assert!(!settings.exists(), "use the original name instead of duplicating the personal launcher");
+        assert_eq!(fs::read_to_string(&personal).unwrap(), own);
+        assert_eq!(apply(&home, &[sys.clone()]).unwrap(), 0);
+        fs::remove_file(&personal).unwrap();
+        assert_eq!(apply(&home, &[sys]).unwrap(), 1);
+        assert!(settings.is_file());
         let _ = fs::remove_dir_all(d);
     }
 

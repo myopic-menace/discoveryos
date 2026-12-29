@@ -692,10 +692,16 @@ const REPLACED: &str = ".replaced";
 /// an earlier name) is moved aside first and removed only once the new one is
 /// in place, and it comes back if the new one cannot be put there. Never is
 /// the old one deleted before the new one has its name.
-fn put_in_place(part: &Path, done: &Path) -> Result<()> {
+fn put_in_place(part: &Path, done: &Path, complete: bool) -> Result<()> {
     let name = done.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let aside = done.with_file_name(format!("{name}{REPLACED}"));
     let had = fs::symlink_metadata(done).is_ok();
+    // A partial copy may be missing files that the earlier one still holds.
+    // In a timestamp collision leave it under .part for the next backup,
+    // rather than marking it latest or discarding the good copy.
+    if had && !complete {
+        crate::bail!("some files could not be copied; the earlier backup is intact. Try again.");
+    }
     if had {
         let _ = fs::remove_dir_all(&aside);
         fs::rename(done, &aside).ctx("the finished backup could not be put in place")?;
@@ -907,7 +913,15 @@ pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[
                         let _ = fs::remove_dir_all(&part);
                         crate::bail!("{NOT_FINISHED}");
                     }
-                    put_in_place(&part, &root.join(&name))?;
+                    let done = root.join(&name);
+                    // Same-minute replacements bypass the retention pass.
+                    // Never replace the recovery source of an incomplete
+                    // restore or a copy holding an account not in this one.
+                    if done.is_dir() && (keep.stamp == name
+                        || people_in(&done).iter().any(|p| !people_in(&part).contains(p))) {
+                        crate::bail!("an earlier backup needs to be kept; this copy will carry on next time. Try again in a minute.");
+                    }
+                    put_in_place(&part, &done, note.is_empty())?;
                     let latest = root.join("latest");
                     let _ = fs::remove_file(&latest);
                     let _ = std::os::unix::fs::symlink(&name, &latest);
@@ -1924,14 +1938,19 @@ mod tests {
         fs::create_dir_all(root.join(name)).unwrap();
         fs::write(root.join(name).join("a.txt"), "first").unwrap();
         // The new copy cannot be put in place (it is not there): the first stays.
-        assert!(put_in_place(&root.join("missing.part"), &root.join(name)).is_err());
+        assert!(put_in_place(&root.join("missing.part"), &root.join(name), true).is_err());
         assert_eq!(fs::read_to_string(root.join(name).join("a.txt")).unwrap(), "first");
         assert!(!root.join(format!("{name}{REPLACED}")).exists());
         // It can: the newer one takes the name and nothing is left aside.
         let part = root.join(format!("{name}.part"));
         fs::create_dir_all(&part).unwrap();
         fs::write(part.join("a.txt"), "second").unwrap();
-        put_in_place(&part, &root.join(name)).unwrap();
+        // A partially copied backup in the same minute is not a replacement
+        // for the previous good one; hold on to both for the next attempt.
+        assert!(put_in_place(&part, &root.join(name), false).is_err());
+        assert_eq!(fs::read_to_string(root.join(name).join("a.txt")).unwrap(), "first");
+        assert_eq!(fs::read_to_string(part.join("a.txt")).unwrap(), "second");
+        put_in_place(&part, &root.join(name), true).unwrap();
         assert_eq!(fs::read_to_string(root.join(name).join("a.txt")).unwrap(), "second");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         // Cut short half-way: the old one moved aside, the new one never got
@@ -2076,6 +2095,38 @@ mod tests {
         tidy(&root, "2026-12-07_1200", true, &Keep { stamp: "2026-12-07_1000".into(), ..Default::default() });
         assert_eq!(dated(&root), ["2026-12-07_0900", "2026-12-07_1000", "2026-12-07_1200"]);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_timestamp_collision_cannot_replace_protected_history() {
+        if !util::have("rsync") { return; }
+        let base = std::env::temp_dir().join(format!("discovery-backup-protected-collision-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (homes, drive) = (base.join("homes"), base.join("drive"));
+        let put = |p: PathBuf| {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "keep me").unwrap();
+        };
+        put(homes.join("bea/Documents/current"));
+        let t = 1_800_000_000;
+        let name = stamp(t);
+        for (folder, keep, old_file) in [
+            ("restored", Keep { stamp: name.clone(), paths: vec!["bea/Videos".into()], ..Default::default() }, "bea/Videos/archive"),
+            ("missing-account", Keep::default(), "cy/Documents/archive"),
+        ] {
+            let root = drive.join(FOLDER).join(folder);
+            let old = root.join(&name).join(old_file);
+            put(old.clone());
+            std::os::unix::fs::symlink(&name, root.join("latest")).unwrap();
+            assert!(copy_to(&homes, &drive, folder, "ext4", &[], &[], t, false, &keep).is_err());
+            assert_eq!(fs::read_to_string(&old).unwrap(), "keep me");
+            assert_eq!(fs::read_link(root.join("latest")).unwrap(), PathBuf::from(&name));
+            // In the next minute the new copy gets its own name and past data stays.
+            let (new, _) = copy_to(&homes, &drive, folder, "ext4", &[], &[], t + 60, false, &keep).unwrap();
+            assert!(drive.join(new).join("bea/Documents/current").is_file());
+            assert_eq!(fs::read_to_string(&old).unwrap(), "keep me");
+        }
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]

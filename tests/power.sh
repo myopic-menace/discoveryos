@@ -151,6 +151,10 @@ rm "$T/on-battery"; fup
 check "plugged in: app updates run and are marked done" 'grep -q "^update --system" "$T/flatpak.log" && [ -e "$T/stamp" ]'
 rm -f "$T/flatpak.log"; fup
 check "they run at most once a day (plugging in again does nothing)" '[ ! -e "$T/flatpak.log" ]'
+# A clock corrected after the computer was set far into the future.
+touch -d '+400 days' "$T/stamp"; fup
+check "a future timestamp does not postpone app updates for months" 'grep -q "^update --system" "$T/flatpak.log" && [ -z "$(find "$T/stamp" -newermt now)" ]'
+rm -f "$T/flatpak.log"
 touch -d "25 hours ago" "$T/stamp"; fup
 check "a day later they run again" 'grep -q "^update --system" "$T/flatpak.log"'
 # One app whose update fails: the rest still gets its turn, and the day is not marked done.

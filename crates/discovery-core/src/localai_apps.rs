@@ -23,6 +23,8 @@ pub struct App {
     pub text: bool,
     /// The person's own choice for web pages or for text files.
     pub chosen: bool,
+    /// What its windows call themselves, where that isn't its id.
+    pub class: String,
 }
 
 /// Where the entries are, the person's own first.
@@ -56,6 +58,7 @@ pub fn read(path: &Path, text: &str) -> Option<App> {
             "NoDisplay" | "Hidden" => hidden |= v == "true",
             "OnlyShowIn" => hidden |= !v.split(';').any(|d| d == "COSMIC"),
             "NotShowIn" => hidden |= v.split(';').any(|d| d == "COSMIC"),
+            "StartupWMClass" => a.class = v.to_string(),
             "Terminal" => a.terminal = v == "true",
             "Exec" | "DBusActivatable" => runs |= !v.is_empty() && v != "false",
             "MimeType" => {
@@ -202,6 +205,19 @@ pub fn names(all: &[App]) -> String {
     n.join(", ")
 }
 
+/// The app a window belongs to, by what the window calls its app.
+pub fn of_window<'a>(all: &'a [App], app_id: &str) -> Option<&'a App> {
+    if app_id.is_empty() {
+        return None;
+    }
+    let by = |f: &dyn Fn(&App) -> bool| all.iter().find(|a| f(a));
+    by(&|a| a.id.eq_ignore_ascii_case(app_id) || a.class.eq_ignore_ascii_case(app_id)).or_else(|| {
+        // "firefox" for org.mozilla.firefox, "Brave-browser" for brave-browser.
+        let last = |t: &str| t.rsplit('.').next().unwrap_or(t).to_lowercase();
+        by(&|a| last(&a.id) == last(app_id) || a.name.eq_ignore_ascii_case(app_id))
+    })
+}
+
 /// Start an app the way the launcher does. It keeps running by itself.
 pub fn open(a: &App) -> Result<(), String> {
     start(Command::new("gio").arg("launch").arg(&a.path), &a.name)
@@ -270,6 +286,9 @@ pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
     if asks_for_a_site(&t) {
         return true;
     }
+    if asks_for_a_known_site(&t) || asks_for_windows(&t, all) {
+        return true;
+    }
     let mut opens = false;
     // The dots and colons in an address or a file's name don't end a sentence.
     let whole: String = t.char_indices().map(|(i, c)| if matches!(c, '.' | ':' | ',' | '?') && t[i + c.len_utf8()..].starts_with(|n: char| !n.is_whitespace() && !matches!(n, '"' | '\'' | '\u{201d}')) { '\u{b7}' } else { c }).collect();
@@ -286,6 +305,13 @@ pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
                 return true;
             }
         }
+        // "use Brave to find tickets", and "in Brave, find me tickets".
+        if after(&["use ", "using ", "in ", "with "]).and_then(|w| w.split_once(" to ")).is_some_and(|(w, _)| p.starts_with("use ") && names_one_app(w, all)) {
+            return true;
+        }
+        if opens && after(&["find ", "look ", "play ", "check ", "get ", "buy ", "order ", "book ", "show ", "watch ", "make ", "change ", "put ", "add ", "delete ", "save ", "copy ", "paste "]).is_some() {
+            return true;
+        }
         // "in Firefox go to...", "in the text editor type..."
         if let Some(what) = after(&["in ", "using ", "with "]) {
             opens |= names_app(what, all);
@@ -294,12 +320,15 @@ pub fn asks_for_computer(text: &str, all: &[App]) -> bool {
             return true;
         }
         // "make a folder in the file manager", "pause the song in Spotify"
-        if after(&["make ", "create ", "add ", "delete ", "remove ", "rename ", "move ", "copy ", "paste ", "save ", "select ", "choose ", "pick ", "check ", "tick ", "untick ", "play ", "pause ", "stop ", "find ", "look up ", "show me ", "sort ", "open ", "go to ", "visit ", "turn on ", "turn off ", "change ", "set "]).is_some()
-            && [" in ", " into ", " on ", " with ", " using "].iter().filter_map(|w| p.rsplit_once(w)).any(|(_, w)| names_one_app(w, all))
+        if after(&["make ", "create ", "add ", "delete ", "remove ", "rename ", "move ", "copy ", "paste ", "save ", "select ", "choose ", "pick ", "check ", "tick ", "untick ", "play ", "pause ", "stop ", "find ", "look up ", "show me ", "sort ", "open ", "go to ", "visit ", "turn on ", "turn off ", "change ", "set ", "put ", "install ", "uninstall ", "send ", "start ", "watch ", "search ", "google ", "listen "]).is_some()
+            && [" in ", " into ", " on ", " with ", " using ", " from ", " to "].iter().filter_map(|w| p.rsplit_once(w)).any(|(_, w)| names_one_app(w, all))
+            || p.split_once(" on ").and_then(|(_, w)| w.split_once(" to ")).is_some_and(|(w, _)| p.starts_with("send ") && names_one_app(w, all))
         {
             return true;
         }
-        if after(&["click ", "double-click ", "double click ", "right-click ", "right click ", "scroll "]).is_some() {
+        if after(&["click ", "double-click ", "double click ", "right-click ", "right click ", "scroll ", "fill in this ", "fill out this ", "fill in the form", "fill out the form"]).is_some()
+            || after(&["press ", "push ", "hit "]).is_some_and(|w| w.ends_with(" button"))
+        {
             return true;
         }
         // "type hello in the text editor": only with an app to type in.
@@ -321,9 +350,66 @@ fn asks_for_a_setting(part: &str, all: &str) -> bool {
         return matches!(part, "mute" | "unmute" | "mute it" | "unmute it");
     };
     let near = words_of(what).filter(|w| !matches!(*w, "the" | "my" | "to" | "on" | "off" | "up" | "down" | "computer's" | "computer" | "desktop" | "screen's" | "system" | "cosmic")).take(3).collect::<Vec<_>>().join(" ");
-    ["dark mode", "light mode", "dark theme", "light theme", "night light", "do not disturb", "wallpaper", "background", "volume", "sound", "sounds", "microphone", "brightness", "bluetooth", "wifi", "wi-fi", "airplane mode", "theme", "accent color", "accent colour", "resolution", "refresh rate", "scaling", "screen scale", "notifications", "keyboard layout", "keyboard shortcut", "mouse speed", "touchpad", "power mode", "default browser", "time zone", "settings"]
+    ["dark mode", "light mode", "dark theme", "light theme", "night light", "do not disturb", "wallpaper", "background", "volume", "sound", "sounds", "microphone", "brightness", "bluetooth", "wifi", "wi-fi", "airplane mode", "theme", "accent color", "accent colour", "resolution", "refresh rate", "scaling", "screen scale", "notifications", "keyboard", "keyboard layout", "keyboard shortcut", "mouse speed", "touchpad", "power mode", "default browser", "time zone", "settings"]
         .iter()
         .any(|s| near == *s || *s != "settings" && near.starts_with(&format!("{s} ")))
+}
+
+/// Sites people call by their name alone, and whether one goes there to
+/// watch, listen or shop. What the others know, a web search finds as well.
+const SITES: [(&str, bool); 26] = [("youtube music", true), ("youtube", true), ("netflix", true), ("twitch", true), ("hulu", true), ("disney plus", true), ("disney+", true), ("prime video", true), ("spotify", true), ("soundcloud", true), ("bandcamp", true), ("tiktok", true), ("amazon", true), ("ebay", true), ("etsy", true), ("reddit", false), ("facebook", false), ("instagram", false), ("twitter", false), ("gmail", false), ("google maps", false), ("google", false), ("wikipedia", false), ("github", false), ("discord", false), ("pinterest", false)];
+
+/// "Go to YouTube", "play lofi beats on YouTube", "search YouTube for knots",
+/// "order dog food on Amazon": something to do on a site, on the screen.
+fn asks_for_a_known_site(t: &str) -> bool {
+    if words_of(t).any(|w| matches!(w, "summarize" | "summarise" | "summary" | "tell" | "explain" | "what" | "what's" | "how" | "why" | "compare" | "should" | "is" | "script" | "channel" | "title" | "description")) {
+        return false;
+    }
+    let flat = words_of(t).collect::<Vec<_>>().join(" ");
+    flat.split(" and then ").flat_map(|p| p.split(" and ")).flat_map(|p| p.split(" then ")).any(|part| {
+        let mut p = part.trim();
+        while let Some(rest) = POLITE.iter().find_map(|w| p.strip_prefix(w.trim_end_matches([',', ' '])).and_then(|r| r.strip_prefix(' '))) {
+            p = rest.trim_start();
+        }
+        let site = |w: &str, visit: bool| SITES.iter().find(|(n, _)| w.strip_prefix(n).is_some_and(|r| r.is_empty() || visit && [" in ", " on ", " for ", " with ", " please"].iter().any(|k| r.starts_with(k)) || r == " please")).map(|(_, fun)| *fun);
+        if let Some(w) = ["go to ", "open up ", "open ", "pull up ", "bring up ", "show me ", "take me to ", "put on ", "visit ", "launch ", "start "].iter().find_map(|v| p.strip_prefix(v)) {
+            if site(w, true).is_some() {
+                return true;
+            }
+        }
+        // "search YouTube for cat videos"
+        if ["search ", "check ", "browse "].iter().find_map(|v| p.strip_prefix(v)).is_some_and(|w| site(w, true) == Some(true)) {
+            return true;
+        }
+        let does = ["play ", "watch ", "put on ", "listen to ", "search for ", "look up ", "find ", "search ", "order ", "buy ", "show me ", "open ", "pull up ", "add "].iter().any(|v| p.starts_with(v));
+        does && [" on ", " in ", " from "].iter().any(|k| p.match_indices(k).any(|(i, _)| site(&p[i + k.len()..], true) == Some(true)))
+    })
+}
+
+/// "Minimize everything", "put Firefox next to Files", "open my Downloads
+/// folder", "empty the trash": the windows and the folders on the screen.
+fn asks_for_windows(t: &str, all: &[App]) -> bool {
+    let flat = words_of(t).collect::<Vec<_>>().join(" ");
+    let mut p = flat.as_str();
+    while let Some(rest) = POLITE.iter().find_map(|w| p.strip_prefix(w.trim_end_matches([',', ' '])).and_then(|r| r.strip_prefix(' '))) {
+        p = rest.trim_start();
+    }
+    let p = p.trim_end_matches(" please");
+    if matches!(p, "minimize everything" | "minimize all windows" | "minimize all my windows" | "close everything" | "close all windows" | "empty the trash" | "empty my trash" | "make it louder" | "make it quieter" | "turn it up" | "turn it down") {
+        return true;
+    }
+    if ["make the window ", "make this window ", "minimize the ", "minimize this ", "maximize the ", "maximize this ", "connect my headphones", "connect my headset", "connect my speaker", "connect my earbuds"].iter().any(|v| p.starts_with(v)) {
+        return true;
+    }
+    if let Some((a, b)) = p.strip_prefix("put ").and_then(|w| w.split_once(" next to ")).or_else(|| p.strip_prefix("open ").or_else(|| p.strip_prefix("put ")).and_then(|w| w.strip_suffix(" side by side")).and_then(|w| w.split_once(" and "))) {
+        return names_app(a, all) && names_app(b, all);
+    }
+    // The whole wish is to have the folder on the screen.
+    ["open ", "open up ", "show me ", "go to ", "bring up "].iter().find_map(|v| p.strip_prefix(v)).is_some_and(|w| {
+        let w = w.trim_start_matches("my ").trim_start_matches("the ");
+        let named = w.ends_with(" folder") || p.contains(" my ");
+        named && matches!(w.trim_end_matches(" folder"), "downloads" | "documents" | "pictures" | "photos" | "music" | "videos" | "desktop" | "home")
+    })
 }
 
 /// "Open youtube.com", "go to https://...": a site to put on the screen, not
@@ -336,7 +422,7 @@ fn asks_for_a_site(t: &str) -> bool {
     while let Some(rest) = POLITE.iter().find_map(|w| p.strip_prefix(w)) {
         p = rest.trim_start();
     }
-    let Some(what) = ["open up ", "open ", "go to ", "visit ", "browse to ", "bring up "].iter().find_map(|v| p.strip_prefix(v)) else { return false };
+    let Some(what) = ["open up ", "open ", "go to ", "take me to ", "pull up ", "visit ", "browse to ", "bring up "].iter().find_map(|v| p.strip_prefix(v)) else { return false };
     let first = what.split_whitespace().next().unwrap_or("").trim_end_matches([',', '.', '!', '?']);
     let site = first.strip_prefix("https://").or_else(|| first.strip_prefix("http://"));
     let host = site.unwrap_or(first).split(['/', ':']).next().unwrap_or("");
@@ -386,6 +472,8 @@ mod tests {
             e("dev.edfloreshz.Calculator", "Name=Calculator\nCategories=COSMIC;Utility;\n"),
             e("app.zen_browser.zen", "Name=Zen Browser\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/https;\n"),
             e("org.libreoffice.LibreOffice.writer", "Name=LibreOffice Writer\nGenericName=Word Processor\nMimeType=text/plain;\n"),
+            e("brave-browser", "Name=Brave Web Browser\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/https;\n"),
+            e("discord", "Name=Discord\n"),
             e("steam", "Name=Steam\n[Desktop Action Big]\nName=Big Picture\nNoDisplay=true\n"),
             e("org.discoveryos.LocalAI", "Name=Local AI\n"),
         ]
@@ -472,6 +560,29 @@ mod tests {
             "go to https://example.org/shop",
             "Make a new folder called Comics in the file manager",
             "Play the next song in Steam",
+            "go to youtube",
+            "Go to YouTube in Brave",
+            "Pull up YouTube please",
+            "Can you play lofi beats on YouTube?",
+            "Search YouTube for cat videos",
+            "Search for cat videos on YouTube in Brave",
+            "Open a new tab and go to reddit",
+            "Take me to github.com",
+            "Order more dog food on Amazon",
+            "Use Brave to find tickets to Denver",
+            "In Brave, find me the cheapest flight",
+            "Send a message on Discord to Sam",
+            "Put on some music in Spotify",
+            "Copy the text from the browser to the text editor",
+            "Put hello in the text editor",
+            "Put Brave next to Files",
+            "Open Brave and Files side by side",
+            "Open my Downloads folder",
+            "Empty the trash",
+            "Minimize everything",
+            "Fill in this form for me",
+            "Press the play button",
+            "Switch the keyboard to Colemak",
         ] {
             assert!(asks_for_computer(t, &all), "{t}");
         }
@@ -500,6 +611,21 @@ mod tests {
             "Set the scene for a ghost story",
             "Change the settings of the novel to Boston",
             "Turn this into a table",
+            "Write a YouTube script about knots",
+            "What is the best channel on YouTube?",
+            "Look up knots on Wikipedia",
+            "Find out how Netflix makes money",
+            "Use Python to find the average",
+            "Use the steam engine to explain pressure",
+            "Send my regards to Sam",
+            "Start from the beginning and add more to it",
+            "Search the documents in my music folder",
+            "Find the contract in my Documents folder",
+            "Put the kettle on, he said. Go on from there",
+            "Watch out for typos in this",
+            "Make it shorter",
+            "Order these from big to small",
+            "Play a guessing game with me",
         ] {
             assert!(!asks_for_computer(t, &all), "{t}");
         }
