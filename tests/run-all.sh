@@ -6,6 +6,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 echo "== unit tests"
 cargo test --workspace --locked --quiet > /tmp/discovery-unit.log 2>&1 || { grep -E "FAILED|panicked|error" /tmp/discovery-unit.log; exit 1; }
+# The pages once more with none of this computer's fonts, as where the ISO is
+# built: words are wider there, and 5.157 was stopped by it after its merge.
+FONTCONFIG_FILE="$PWD/tests/no-fonts.conf" cargo test --workspace --locked --quiet looks > /tmp/discovery-looks.log 2>&1 || { grep -E "FAILED|squeezed|runs out|panicked|error" /tmp/discovery-looks.log; exit 1; }
 grep -E "^test result" /tmp/discovery-unit.log
 cargo build --quiet
 echo "== pressing everything: thousands of random presses in Local AI"
