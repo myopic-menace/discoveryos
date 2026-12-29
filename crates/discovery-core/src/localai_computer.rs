@@ -102,6 +102,10 @@ pub struct Session {
     /// Paused because the person took the mouse; Go ahead carries on.
     #[serde(default)]
     pub paused: bool,
+    /// Paused for something only the person can do, in words for them. Empty:
+    /// they took the mouse.
+    #[serde(default)]
+    pub needs: String,
     /// What the person said while it worked, oldest first.
     #[serde(default)]
     pub said: Vec<String>,
@@ -219,7 +223,28 @@ fn contains_word(hay: &str, w: &str) -> bool {
 pub fn for_the_person(s: &Step) -> Option<String> {
     let words = format!(" {} {} {} ", s.target, s.app, s.why).to_lowercase();
     if s.action == "type" && ["password", "passcode", "passphrase", " pin ", "pin code", "security code", "cvv", "cvc", "one-time code", "2fa", "verification code"].iter().any(|w| words.contains(w)) {
-        return Some("Local AI never types passwords or security codes. Type it yourself, then ask it to carry on.".into());
+        return Some(NEEDS_PASSWORD.into());
+    }
+    None
+}
+
+const NEEDS_PASSWORD: &str = "Local AI never types passwords or security codes. Type it yourself where it is asked for, then press Go ahead and it carries on from there.";
+
+/// It gave up because of something the person can do in a moment: then it
+/// waits for them instead of ending the job.
+fn gives_up_for_the_person(s: &Step) -> Option<String> {
+    let t = s.text.to_lowercase();
+    if s.action != "give_up" {
+        return None;
+    }
+    if ["password", "passcode", "security code", "verification code", "one-time code"].iter().any(|w| t.contains(w)) || contains_word(&t, "pin") {
+        return Some(NEEDS_PASSWORD.into());
+    }
+    if ["captcha", "not a robot", "you are human", "you're human"].iter().any(|w| t.contains(w)) {
+        return Some("The page wants to know that a person is there. Answer that yourself, then press Go ahead and Local AI carries on from there.".into());
+    }
+    if ["sign in", "signed in", "sign-in", "log in", "logged in", "log-in"].iter().any(|w| t.contains(w)) {
+        return Some("You need to be signed in for this. Sign in yourself, then press Go ahead and Local AI carries on from there.".into());
     }
     None
 }
@@ -1979,7 +2004,8 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             if last.action != "wait" && last.action != "other_screen" && same_screen(old, new) {
                 idle += 1;
                 if idle >= 4 {
-                    return End::Failed("It tried several things, but nothing changed on the screen, so it stopped there.".into());
+                    let last = s.done.last().map(|d| d.replace(NO_CHANGE, "")).unwrap_or_default();
+                    return End::Failed(format!("It tried several things, but nothing changed on the screen, so it stopped there. The last one was: {}.", clip(&last, 120)));
                 }
                 if let Some(d) = s.done.last_mut() {
                     d.push_str(NO_CHANGE);
@@ -2032,8 +2058,10 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
                 continue;
             }
         };
-        if let Some(why) = for_the_person(&step) {
-            return End::Failed(why);
+        if let Some(needs) = for_the_person(&step).or_else(|| gives_up_for_the_person(&step)) {
+            s.paused = true;
+            s.needs = needs;
+            return End::Paused;
         }
         // "Press Enter", without where: in the app it was just in.
         // Or with the page's address where the app's name goes.
@@ -2299,6 +2327,7 @@ pub fn report(e: &End, s: &Session) -> (Value, String) {
         End::Done(t) => (json!({ "finished": true, "steps": s.done, "result": t }), t.clone()),
         End::Ask(st) => (json!({ "waiting_for_ok": words(st), "steps_so_far": s.done, "note": "A card under your answer asks the person to OK this step. Tell them in one sentence what you'd like to do and that it waits for their OK." }), format!("Waiting for your OK: {}", words(st))),
         End::Stopped => (json!({ "stopped": true, "steps": s.done, "note": "The person stopped it. Don't start again unless they ask." }), "Stopped".into()),
+        End::Paused if !s.needs.is_empty() => (json!({ "paused": true, "steps_so_far": s.done, "why": s.needs, "note": "It waits for the person to do this themselves; the job isn't finished. A card under your answer lets them carry on. Tell them in one or two sentences what to do." }), s.needs.clone()),
         End::Paused => (json!({ "paused": true, "steps_so_far": s.done, "note": "It paused, because the person used their mouse or called up this window. The job isn't finished. A card lets them carry on. Tell them in one sentence." }), "Paused".into()),
         End::Failed(why) => (json!({ "finished": false, "steps": s.done, "why": why, "note": "The job was NOT finished. Say so first, then why, and what was done." }), why.clone()),
     }
@@ -2598,6 +2627,9 @@ pub fn answer(home: &Path, chat: &str, go_ahead: bool, stop: &AtomicBool, status
     s.to_start = false;
     // The ten minutes start again: waiting for the person isn't working.
     s.paused = false;
+    if !std::mem::take(&mut s.needs).is_empty() {
+        s.done.push("(the person did their part themselves: go on from what the screen shows)".into());
+    }
     s.started = crate::util::now_unix();
     let (v, w) = go(home, chat, &mut s, approved, stop, status);
     let steps = v["steps"].as_array().or(v["steps_so_far"].as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| format!("\n- \u{2713} {}", x.trim_end_matches(NO_CHANGE))).collect::<String>()).unwrap_or_default();
@@ -2784,10 +2816,22 @@ mod tests {
         let e = run(&mut s, Rules::default(), None, &mut desk, &mut eyes, &stop, &mut |_| {});
         assert!(matches!(e, End::Failed(_)));
         assert!(report(&e, &s).0["note"].as_str().unwrap().contains("NOT finished"));
-        // A password is for the person: it ends there.
-        eyes.0 = vec![r#"{"action":"type","target":"the password box","text":"x"}"#];
-        let e = run(&mut Session { task: "x".into(), ..Default::default() }, Rules::default(), None, &mut desk, &mut eyes, &stop, &mut |_| {});
-        assert!(matches!(&e, End::Failed(w) if w.contains("never types passwords")), "{e:?}");
+        // A password is for the person: it waits for them there, also when
+        // the model gives up over it.
+        for (said, need) in [
+            (r#"{"action":"type","target":"the password box","text":"x"}"#, "never types passwords"),
+            (r#"{"action":"give_up","text":"The page asks for your password."}"#, "never types passwords"),
+            (r#"{"action":"give_up","text":"You must log in to see the orders."}"#, "Sign in yourself"),
+        ] {
+            eyes.0 = vec![said];
+            let mut s = Session { task: "x".into(), ..Default::default() };
+            let n = desk.did.len();
+            assert_eq!(run(&mut s, Rules::default(), None, &mut desk, &mut eyes, &stop, &mut |_| {}), End::Paused);
+            assert!(s.paused && s.needs.contains(need) && desk.did.len() == n, "{}", s.needs);
+            assert!(report(&End::Paused, &s).1.contains("Go ahead"));
+        }
+        eyes.0 = vec![r#"{"action":"give_up","text":"There is no such file."}"#];
+        assert_eq!(run(&mut Session { task: "x".into(), ..Default::default() }, Rules::default(), None, &mut desk, &mut eyes, &stop, &mut |_| {}), End::Failed("There is no such file.".into()));
     }
 
     #[test]
