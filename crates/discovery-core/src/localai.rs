@@ -247,6 +247,14 @@ pub fn title_for(text: &str) -> String {
     }
 }
 
+/// The name of a chat that begins with this question: its words, or the file it brings.
+pub fn title_of(q: &Msg) -> String {
+    match q.attachments.first() {
+        Some(a) if q.text.trim().is_empty() => title_for(&Path::new(&a.name).file_stem().map(|n| n.to_string_lossy().replace('_', " ")).unwrap_or_default()),
+        _ => title_for(&q.text),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ChatInfo {
     pub id: String,
@@ -421,22 +429,32 @@ pub fn search(home: &Path, query: &str) -> Vec<(ChatInfo, String)> {
 
 /// Search an existing sidebar snapshot, yielding to a newer query between files.
 pub fn search_list(home: &Path, query: &str, chats: Vec<ChatInfo>, limit: usize, cancel: &AtomicBool) -> Vec<(ChatInfo, String)> {
-    let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_string).collect();
+    // Accents and capitals don't matter: "cafe" finds "Café".
+    let plain = crate::localai_read::plain;
+    let words: Vec<String> = plain(query).split_whitespace().map(str::to_string).collect();
     let mut out = Vec::new();
     for info in chats {
         if out.len() >= limit || cancel.load(Ordering::Relaxed) { break; }
         let Some(c) = load_chat(home, &info.id) else { continue };
-        let all = format!("{}\n{}", c.title, c.msgs.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n"));
-        let low = all.to_lowercase();
+        // Files are found by name: what was added and what was made.
+        let one = |m: &Msg| {
+            let mut t = m.text.clone();
+            for f in m.attachments.iter().map(|a| a.name.clone()).chain(m.files.iter().filter_map(|f| Path::new(f).file_name()).map(|n| n.to_string_lossy().into_owned())) {
+                t.push('\n');
+                t.push_str(&f);
+            }
+            t
+        };
+        let all = format!("{}\n{}", c.title, c.msgs.iter().map(one).collect::<Vec<_>>().join("\n"));
+        let low = plain(&all);
         if words.is_empty() || words.iter().all(|w| low.contains(w.as_str())) {
             let snip = words
                 .first()
-                .and_then(|w| low.find(w.as_str()))
-                .map(|i| {
-                    // `low` and `all` can differ in length for a few letters; stay on safe ground.
-                    let start = all.char_indices().map(|(b, _)| b).filter(|&b| b <= i.saturating_sub(40)).last().unwrap_or(0);
-                    let s: String = all[start.min(all.len())..].chars().take(110).collect();
-                    s.split_whitespace().collect::<Vec<_>>().join(" ")
+                .and_then(|w| {
+                    // `plain` can drop a few letters, so look near where it should be.
+                    let at = low[..low.find(w.as_str())?].chars().count();
+                    let from = all.chars().skip(at.saturating_sub(40)).take(110).collect::<String>();
+                    Some(from.split_whitespace().collect::<Vec<_>>().join(" "))
                 })
                 .unwrap_or_default();
             out.push((info, snip));
@@ -612,17 +630,24 @@ pub fn save_memory(home: &Path, notes: &[Note]) -> Result<()> {
     save_json(&data_dir(home).join("memory.json"), &notes)
 }
 
+const NOTES_MOST: usize = 100;
+const NOTE_LONGEST: usize = 500;
+
 pub fn remember(home: &Path, text: &str) -> Result<()> {
     let mut m = memory(home);
-    let t: String = text.trim().chars().take(300).collect();
+    let t = text.trim().to_string();
+    if t.chars().count() > NOTE_LONGEST {
+        return Err(util::Error(format!("That note is too long to keep (at most {NOTE_LONGEST} letters). Make it shorter, or two notes.")));
+    }
     if m.iter().any(|n| n.text.eq_ignore_ascii_case(&t)) {
         return Ok(());
     }
-    m.push(Note { text: t, when: util::now_unix() });
-    // A few dozen notes at most: the oldest go first.
-    while m.len() > 40 {
-        m.remove(0);
+    // Every chat begins by reading them all, so they can't go on for ever.
+    // None is dropped unasked (5.159).
+    if m.len() >= NOTES_MOST {
+        return Err(util::Error(format!("There is room for {NOTES_MOST} notes, and that many are kept already. Tell the person that some can be removed in Settings \u{203a} Memory.")));
     }
+    m.push(Note { text: t, when: util::now_unix() });
     save_memory(home, &m)
 }
 
@@ -2431,7 +2456,13 @@ fn to_sum_up(msgs: &[Msg], most: usize) -> Vec<(String, usize)> {
         } else {
             m.text.clone()
         };
-        let line = format!("{}: {t}\n\n", if m.user { "Person" } else { "Assistant" });
+        let names: Vec<String> = m.attachments.iter().map(|a| a.name.clone()).chain(m.files.iter().filter_map(|f| Path::new(f).file_name()).map(|n| n.to_string_lossy().into_owned())).take(20).collect();
+        let with = match (names.is_empty(), m.user) {
+            (true, _) => String::new(),
+            (_, true) => format!(" (attached {})", names.join(", ")),
+            (_, false) => format!(" (made {})", names.join(", ")),
+        };
+        let line = format!("{}{with}: {t}\n\n", if m.user { "Person" } else { "Assistant" });
         match out.last_mut() {
             Some((o, n)) if o.len() + line.len() <= most => {
                 o.push_str(&line);
@@ -2443,8 +2474,41 @@ fn to_sum_up(msgs: &[Msg], most: usize) -> Vec<(String, usize)> {
     out
 }
 
-/// `tools`: about how many tokens the tools on offer take, which count too.
+/// The notes on the start of a long chat, with the files that went by there:
+/// they aren't in what the model reads any more, but can still be looked at.
 fn make_room_cached(req: &Request, system: &str, tools: usize, cache: &ExtractionCache, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, usize) {
+    let (mut summary, from) = sum_up_start(req, system, tools, cache, stop, emit);
+    if !summary.is_empty() {
+        summary.push_str(&files_before(&req.chat.msgs[..from.min(req.chat.msgs.len())], req.model.tools));
+    }
+    (summary, from)
+}
+
+fn files_before(msgs: &[Msg], tools: bool) -> String {
+    let mut docs: Vec<&str> = Vec::new();
+    let mut made: Vec<String> = Vec::new();
+    for m in msgs {
+        for a in m.attachments.iter().filter(|a| !docs.contains(&a.name.as_str())).collect::<Vec<_>>() {
+            docs.push(&a.name);
+        }
+        for f in m.files.iter().filter_map(|f| Path::new(f).file_name()).map(|n| n.to_string_lossy().into_owned()) {
+            if !made.contains(&f) {
+                made.push(f);
+            }
+        }
+    }
+    let mut s = String::new();
+    if !docs.is_empty() {
+        s.push_str(&format!("\nFiles I attached in that part: {}.{}", docs.join(", "), if tools { " Documents among them can be read again with read_document." } else { "" }));
+    }
+    if !made.is_empty() {
+        s.push_str(&format!("\nFiles you made in that part: {}.", made.join(", ")));
+    }
+    s
+}
+
+/// `tools`: about how many tokens the tools on offer take, which count too.
+fn sum_up_start(req: &Request, system: &str, tools: usize, cache: &ExtractionCache, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, usize) {
     let c = &req.chat;
     let mut from = c.summary_upto.min(c.msgs.len());
     let mut summary = if from > 0 { c.summary.clone() } else { String::new() };
@@ -3790,6 +3854,8 @@ mod tests {
         assert_eq!(title_for("\n\n  hi  "), "Hi");
         assert!(title_for(&"word ".repeat(40)).ends_with('\u{2026}'));
         assert_eq!(title_for(""), "New chat");
+        let file = Msg { attachments: vec![Attachment { name: "garden_plan 2026.pdf".into(), ..Default::default() }], ..Msg::ask("") };
+        assert_eq!(title_of(&file), "Garden plan 2026");
     }
 
     #[test]
@@ -4334,6 +4400,40 @@ mod tests {
         fs::File::create(&p).unwrap().set_len((4 << 20) + 1).unwrap();
         assert!(file_text(&p).is_none());
         assert!(file_text(&h).is_none());
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn chats_are_found_by_their_files_and_without_accents() {
+        let h = std::env::temp_dir().join(format!("dl-find-files-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        let mut c = Chat::new("", "m", 1);
+        c.title = "Plans".into();
+        c.msgs = vec![Msg { attachments: vec![Attachment { name: "Lease 2026.pdf".into(), ..Default::default() }], ..Msg::ask("Is the Café in it?") }, Msg { files: vec!["/x/made/budget.xlsx".into()], ..Default::default() }];
+        save_chat(&h, &c).unwrap();
+        for q in ["lease", "BUDGET", "cafe", "café plans", "2026 cafe"] {
+            assert_eq!(search(&h, q).len(), 1, "{q}");
+        }
+        assert!(search(&h, "cafe")[0].1.contains("Café"));
+        assert!(search(&h, "budget")[0].1.contains("budget.xlsx"));
+        assert!(search(&h, "zebra").is_empty());
+        // The start of a long chat is summed up: its files are still named.
+        let s = files_before(&c.msgs, true);
+        assert!(s.contains("Lease 2026.pdf") && s.contains("read_document") && s.contains("budget.xlsx"));
+        assert!(to_sum_up(&c.msgs, 10_000)[0].0.contains("(attached Lease 2026.pdf)"));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn no_note_is_dropped_to_make_room() {
+        let h = std::env::temp_dir().join(format!("dl-notes-full-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        for i in 0..NOTES_MOST {
+            remember(&h, &format!("Fact {i}")).unwrap();
+        }
+        assert!(remember(&h, "One more").is_err());
+        assert_eq!((memory(&h).len(), memory(&h)[0].text.as_str()), (NOTES_MOST, "Fact 0"));
+        assert!(remember(&h, "Fact 3").is_ok(), "known already");
         let _ = fs::remove_dir_all(&h);
     }
 

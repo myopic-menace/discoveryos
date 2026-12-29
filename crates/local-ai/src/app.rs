@@ -362,8 +362,9 @@ pub enum Msg {
     Retry,
     Continue,
     EditStart(usize),
-    EditText(String),
+    EditAct(text_editor::Action),
     EditSend,
+    EditSure,
     EditCancel,
     CopyTurn(usize),
     CopyBlock(usize, usize),
@@ -799,7 +800,8 @@ pub struct App {
     scan_again: bool,
     md: Vec<Vec<markdown::Item>>,
     think_open: HashSet<usize>,
-    editing: Option<(usize, String)>,
+    editing: Option<(usize, text_editor::Content)>,
+    edit_sure: bool,
     sheet: Sheet,
     search: String,
     search_generation: u64,
@@ -999,6 +1001,7 @@ impl App {
             md: Vec::new(),
             think_open: HashSet::new(),
             editing: None,
+            edit_sure: false,
             sheet: Sheet::None,
             search: String::new(),
             search_generation: 0,
@@ -1659,7 +1662,7 @@ impl App {
         }
         if self.chat.title.is_empty() {
             if let Some(q) = self.chat.msgs.iter().find(|m| m.user) {
-                self.chat.title = ai::title_for(&q.text);
+                self.chat.title = ai::title_of(q);
             }
         }
         if !carry_on {
@@ -2517,30 +2520,48 @@ impl App {
             Msg::EditStart(i) => {
                 if self.busy.is_none() {
                     if let Some(m) = self.chat.msgs.get(i) {
-                        self.editing = Some((i, m.text.clone()));
+                        let mut c = text_editor::Content::with_text(&m.text);
+                        c.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+                        self.editing = Some((i, c));
+                        return keyboard_in(EDIT);
                     }
                 }
             }
-            Msg::EditText(t) => {
+            Msg::EditAct(a) => {
                 if let Some(e) = &mut self.editing {
-                    e.1 = t;
+                    e.1.perform(a);
                 }
             }
             Msg::EditCancel => self.editing = None,
             Msg::EditSend => {
                 if self.busy.is_some() || !self.can_ask() { return Task::none(); }
-                if let Some((i, t)) = self.editing.take() {
-                    if self.busy.is_none() && i < self.chat.msgs.len() && !t.trim().is_empty() {
-                        self.chat.msgs.truncate(i + 1);
-                        self.chat.msgs[i].text = t.trim().to_string();
-                        self.chat.msgs[i].at = discovery_core::util::now_unix();
-                        if self.chat.summary_upto > i {
-                            self.chat.summary.clear();
-                            self.chat.summary_upto = 0;
-                        }
-                        return self.ask(false);
-                    }
+                let Some((i, t)) = &self.editing else { return Task::none() };
+                let (i, t) = (*i, t.text().trim().to_string());
+                let Some(m) = self.chat.msgs.get(i) else { return Task::none() };
+                if t.is_empty() && m.attachments.is_empty() {
+                    return Task::none();
                 }
+                // Its own answer is written anew, which is what's asked for. More than that is asked about.
+                let after = self.chat.msgs[i + 1..].iter().filter(|m| m.user).count();
+                if after > 0 && !std::mem::take(&mut self.edit_sure) {
+                    let what = if after == 1 { "The question after it and its answer go too.".to_string() } else { format!("The {after} questions after it and their answers go too.") };
+                    return self.update(sure("Send this question again?", &format!("The chat carries on from here. {what}"), "Send", Msg::EditSure));
+                }
+                self.editing = None;
+                self.chat.msgs.truncate(i + 1);
+                self.chat.msgs[i].text = t;
+                self.chat.msgs[i].at = discovery_core::util::now_unix();
+                if self.chat.summary_upto > i {
+                    self.chat.summary.clear();
+                    self.chat.summary_upto = 0;
+                }
+                return self.ask(false);
+            }
+            Msg::EditSure => {
+                self.edit_sure = true;
+                let t = self.update(Msg::EditSend);
+                self.edit_sure = false;
+                return t;
             }
             Msg::CopyTurn(i) | Msg::CopyBlock(i, _) => {
                 let (t, i) = if let Msg::CopyBlock(_, key) = msg {
@@ -5107,6 +5128,16 @@ fn composer_keys(kp: text_editor::KeyPress) -> Option<text_editor::Binding<Msg>>
     }
 }
 
+/// The same keys for a question that is changed.
+fn edit_keys(kp: text_editor::KeyPress) -> Option<text_editor::Binding<Msg>> {
+    use text_editor::Binding;
+    match composer_keys(kp)? {
+        Binding::Custom(Msg::EnterKey) => Some(Binding::Custom(Msg::EditSend)),
+        Binding::Sequence(_) => Some(Binding::Paste),
+        b => Some(b),
+    }
+}
+
 fn speaker_msg(n: Option<String>) -> Msg {
     match n {
         Some(e) => Msg::SpeechFailed(e),
@@ -5416,6 +5447,7 @@ fn keyboard_in(name: &'static str) -> Task<Msg> {
 
 /// The part the question box is in.
 const ASK: &str = "ask";
+const EDIT: &str = "edit";
 
 /// How the window is started.
 pub struct Flags {

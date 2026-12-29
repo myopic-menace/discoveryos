@@ -833,7 +833,7 @@ impl Desk {
             };
         }
         if chat.title.is_empty() {
-            chat.title = localai::title_for(&q.text);
+            chat.title = localai::title_of(&q);
         }
         chat.msgs.push(q.clone());
 

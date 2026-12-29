@@ -420,7 +420,7 @@ impl App {
         if let Some((e, t)) = &self.editing {
             if *e == i {
                 return column![
-                    ui::named("edit", field("Your message", t).on_input(Msg::EditText).on_submit(|_| Msg::EditSend)),
+                    ui::still(id_container(container(text_editor(t).placeholder("Your message").on_action(Msg::EditAct).size(ui::px(READ)).padding(10).height(Length::Shrink).key_binding(edit_keys)).max_height(320), Id::new(EDIT))),
                     ui::ending(vec![btn("Cancel", Some(Msg::EditCancel)), go("Send", Some(Msg::EditSend))])
                 ]
                 .spacing(8)

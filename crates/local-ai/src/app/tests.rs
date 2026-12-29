@@ -494,7 +494,7 @@ fn unavailable_model_preserves_work() {
     a.chat.msgs.push(Turn { user: true, text: "before".into(), ..Default::default() });
     a.chat.msgs.push(Turn { text: "reply".into(), ..Default::default() });
     let _ = a.update(Msg::Retry);
-    a.editing = Some((0, "after".into()));
+    a.editing = Some((0, text_editor::Content::with_text("after")));
     let _ = a.update(Msg::EditSend);
     assert_eq!(a.chat.msgs[0].text, "before");
     assert_eq!(a.chat.msgs[1].text, "reply");
@@ -1255,8 +1255,11 @@ fn editing_a_question_drops_what_came_after() {
     a.chat.msgs.push(Turn { user: true, text: "two".into(), ..Default::default() });
     a.chat.msgs.push(Turn { user: false, text: "b".into(), ..Default::default() });
     let _ = a.update(Msg::EditStart(0));
-    let _ = a.update(Msg::EditText("uno".into()));
+    a.editing.as_mut().unwrap().1 = text_editor::Content::with_text("uno");
     let _ = a.update(Msg::EditSend);
+    // Another question comes after it: that isn't thrown away unasked.
+    assert_eq!((a.chat.msgs.len(), a.popup == Popup::Sure), (4, true));
+    let _ = a.update(Msg::SureYes);
     // The question, then the new answer being written.
     assert_eq!(a.chat.msgs.len(), 2);
     assert_eq!(a.chat.msgs[0].text, "uno");
