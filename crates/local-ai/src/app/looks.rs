@@ -288,7 +288,7 @@ fn skills_and_schedules_look_right() {
     let mut a = used("look-schedules");
     let _ = a.update(Msg::OpenSettingsAt(Tab::Schedules));
     a = look("no schedules", a, &mut out);
-    for (n, w) in [jobs::When { time: 1020, days: vec![4], ..Default::default() }, jobs::When { time: 485, days: vec![0, 1, 2, 4], ..Default::default() }, jobs::When { time: 720, month_day: 31, ..Default::default() }].into_iter().enumerate() {
+    for (n, w) in [jobs::When { time: 1020, days: vec![4], every_other: Some(0), ..Default::default() }, jobs::When { time: 485, days: vec![0, 1, 2, 4], ..Default::default() }, jobs::When { time: 720, month_day: 31, ..Default::default() }].into_iter().enumerate() {
         let name = ["Weekly review", "The news about the things I follow, in a few short lines", "Bills"][n];
         jobs::save(&a.home, "", name, "Do it", w, "").unwrap();
     }
@@ -297,7 +297,7 @@ fn skills_and_schedules_look_right() {
     a = look("schedules", a, &mut out);
     std::fs::create_dir_all(ai::data_dir(&a.home)).unwrap();
     std::fs::write(ai::data_dir(&a.home).join("schedules.json"), list).unwrap();
-    for kind in [Repeat::Week, Repeat::Month, Repeat::Once] {
+    for kind in [Repeat::Week, Repeat::OtherWeek, Repeat::Month, Repeat::Once] {
         let _ = a.update(Msg::PlanNew);
         let _ = a.update(Msg::PlanKind(kind));
         let _ = a.update(Msg::PlanDays(vec![4]));

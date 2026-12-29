@@ -42,6 +42,10 @@ const MOST_MESSAGE: usize = 11_000;
 const KEEP_SECS: u32 = 7 * 86_400;
 /// A picture without words waits this long for the question that belongs to it.
 const WORDS_FOLLOW: i64 = 10;
+/// An answer that takes longer than this says that it is still coming.
+const SLOW: Duration = Duration::from_secs(120);
+/// Most results sent on their own that are kept for the next question.
+const MOST_TOLD: usize = 3;
 /// A file that doesn't arrive holds up the questions after it this long at most.
 const FILE_SECS: i64 = 10 * 60;
 
@@ -71,6 +75,10 @@ pub struct Phone {
     /// ever mean the plan that was shown there last.
     #[serde(default)]
     pub plan: i64,
+    /// What was sent there since its last question (a job's result, a timer):
+    /// its name and its words, so "do the second one" is understood (5.159).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub told: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -94,7 +102,7 @@ enum Ask {
     Unlink,
     Remove { id: i64 },
     Servers { list: Vec<String> },
-    Say { text: String, #[serde(default)] files: Vec<PathBuf> },
+    Say { #[serde(default)] title: String, text: String, #[serde(default)] files: Vec<PathBuf> },
 }
 
 /// A message that has not been answered yet.
@@ -105,6 +113,9 @@ struct Waiting {
     item: i64,
     #[serde(default)]
     text: String,
+    /// The earlier message it replies to.
+    #[serde(default)]
+    quote: String,
     #[serde(default)]
     file: Option<PathBuf>,
     #[serde(default)]
@@ -204,10 +215,11 @@ fn servers_in(typed: &str) -> std::result::Result<Vec<String>, String> {
 }
 
 /// Send something to every linked phone, such as the result of a job that
-/// was asked for. False when there is no phone to send it to.
-pub fn tell(home: &Path, text: &str, files: &[PathBuf]) -> bool {
+/// was asked for (`title` says what it is). False when there is no phone to
+/// send it to.
+pub fn tell(home: &Path, title: &str, text: &str, files: &[PathBuf]) -> bool {
     let p = localai::load_prefs(home);
-    p.phone && !p.offline && !state(home).phones.is_empty() && ask(home, &Ask::Say { text: text.into(), files: files.to_vec() }).is_ok()
+    p.phone && !p.offline && !state(home).phones.is_empty() && ask(home, &Ask::Say { title: title.into(), text: text.into(), files: files.to_vec() }).is_ok()
 }
 
 // ---------------------------------------------------------------- SimpleX's library
@@ -506,11 +518,16 @@ impl Desk {
                         Err(e) => s.error = format!("SimpleX didn't take those servers ({e})."),
                     });
                 }
-                Some(Ask::Say { text, files }) => {
+                Some(Ask::Say { title, text, files }) => {
                     let phones: Vec<i64> = self.inner().state.phones.iter().map(|p| p.id).collect();
                     for id in phones {
                         self.say(id, &for_phone(&text));
                         files.iter().for_each(|f| self.hand_over(id, f));
+                        self.change_phone(id, |p| {
+                            p.told.push((title.clone(), crate::library::clip(&text, 8000).0));
+                            let more = p.told.len().saturating_sub(MOST_TOLD);
+                            p.told.drain(..more);
+                        });
                     }
                 }
                 None => {}
@@ -615,6 +632,22 @@ impl Desk {
             }
             "contactUpdated" => self.known(&e["toContact"]),
             "newChatItems" => e["chatItems"].as_array().into_iter().flatten().for_each(|i| self.arrived(i, false)),
+            // Put right or taken back on the phone before its turn came.
+            "chatItemUpdated" => {
+                let i = &e["chatItemUpdate"];
+                let text = i["chatItem"]["content"]["msgContent"]["text"].as_str();
+                if let (Some(item), Some(text), "directRcv") = (i["chatItem"]["meta"]["itemId"].as_i64(), text, i["chatItem"]["chatDir"]["type"].as_str().unwrap_or_default()) {
+                    let mut inner = self.inner();
+                    if let Some(w) = inner.waiting.iter_mut().find(|w| w.item == item && w.tries == 0) {
+                        w.text = text.trim().to_string();
+                        self.keep_waiting(&inner);
+                    }
+                }
+            }
+            "chatItemsDeleted" => {
+                let gone: Vec<i64> = e["chatItemDeletions"].as_array().into_iter().flatten().filter_map(|d| d["deletedChatItem"]["chatItem"]["meta"]["itemId"].as_i64()).collect();
+                self.let_go(|w| gone.contains(&w.item) && w.tries == 0);
+            }
             "rcvFileComplete" => self.arrived(&e["chatItem"], true),
             t if t.starts_with("rcvFile") && ["Error", "Cancelled", "Warning"].iter().any(|w| t.contains(w)) && t != "rcvFileWarning" => {
                 let item = [&e["chatItem"], &e["chatItem_"]].into_iter().find(|i| i.is_object());
@@ -625,6 +658,21 @@ impl Desk {
             }
             _ => {}
         }
+    }
+
+    /// These are not answered after all, and what came with them goes. Gives how many.
+    fn let_go(&self, which: impl Fn(&Waiting) -> bool) -> usize {
+        let mut inner = self.inner();
+        let (gone, stay): (Vec<Waiting>, Vec<Waiting>) = std::mem::take(&mut inner.waiting).into_iter().partition(|w| which(w));
+        inner.waiting = stay;
+        if !gone.is_empty() {
+            self.keep_waiting(&inner);
+        }
+        drop(inner);
+        for f in gone.iter().filter_map(|w| w.file.as_ref()) {
+            let _ = fs::remove_file(f);
+        }
+        gone.len()
     }
 
     /// A phone writes: it is one of ours, since nobody gets this far without
@@ -652,6 +700,7 @@ impl Desk {
         let said = &it["content"]["msgContent"];
         let text = said["text"].as_str().unwrap_or_default().trim().to_string();
         let mut w = Waiting { phone, item, text, voice: said["type"] == "voice", at: util::now_unix(), ..Default::default() };
+        w.quote = crate::library::clip(it["quotedItem"]["content"]["text"].as_str().unwrap_or_default().trim(), 4000).0;
         if let Some(file) = it["file"]["fileId"].as_i64() {
             if !whole {
                 // It asks for the file, and the message waits until it is here.
@@ -678,7 +727,12 @@ impl Desk {
                     let a = inner.answering.as_ref().filter(|a| a.0 == phone);
                     a.map(|a| a.1.store(true, Ordering::Relaxed)).is_some()
                 };
-                if !stopped {
+                // The ones after it that still wait for their turn as well:
+                // whoever says stop doesn't want three more answers.
+                let left = self.let_go(|w| w.phone == phone && w.item < item && w.tries == 0);
+                if left > 0 {
+                    self.say(phone, &if left == 1 { "Stopped. I left out a message that was still waiting too.".to_string() } else { format!("Stopped. I left out {left} messages that were still waiting too.") });
+                } else if !stopped {
                     self.say(phone, "Nothing is being answered right now.");
                 }
                 return;
@@ -746,13 +800,32 @@ impl Desk {
             } else {
                 let stop = Arc::new(AtomicBool::new(false));
                 self.inner().answering = Some((phone, stop.clone()));
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.turn(phone, &next, &stop)));
+                let done = (Mutex::new(false), Condvar::new());
+                let r = std::thread::scope(|s| {
+                    // A big model can take minutes, and a phone that shows
+                    // nothing for so long looks broken.
+                    s.spawn(|| {
+                        let over = done.0.lock().unwrap_or_else(|e| e.into_inner());
+                        let (over, _) = done.1.wait_timeout_while(over, SLOW, |o| !*o).unwrap_or_else(|e| e.into_inner());
+                        if !*over && !stop.load(Ordering::Relaxed) {
+                            self.say(phone, "Still working on it. This one takes a while; /stop ends it.");
+                        }
+                    });
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.turn(phone, &next, &stop)));
+                    *done.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                    done.1.notify_all();
+                    r
+                });
                 self.inner().answering = None;
                 if r.is_err() {
                     self.say(phone, "Something went wrong while answering that. Please try again.");
                 }
                 // Cut off because the program ends: it is answered next time.
                 if self.over.load(Ordering::Relaxed) && stop.load(Ordering::Relaxed) {
+                    // The computer went off in the middle: no fault of the question.
+                    let mut inner = self.inner();
+                    inner.waiting.iter_mut().filter(|w| next.iter().any(|n| n.item == w.item)).for_each(|w| w.tries = w.tries.saturating_sub(1));
+                    self.keep_waiting(&inner);
                     return;
                 }
             }
@@ -779,12 +852,25 @@ impl Desk {
     fn turn(&self, id: i64, asked: &[Waiting], stop: &Arc<AtomicBool>) {
         let home = &self.home;
         let Some(phone) = self.phone(id) else { return };
-        let words = asked.iter().filter(|w| !w.voice).map(|w| w.text.as_str()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
+        // Voice messages are heard first: a spoken "yes" is a yes.
+        let mut said: Vec<String> = Vec::new();
+        for w in asked {
+            match &w.file {
+                Some(f) if w.voice => match self.hear(id, f, stop) {
+                    Some(t) => said.push(t),
+                    None => return,
+                },
+                _ if w.voice || w.text.is_empty() => {}
+                _ => said.push(w.text.clone()),
+            }
+        }
+        let words = said.join("\n");
         match command(&words) {
             Some("new") => {
-                self.change_phone(id, |p| (p.chat, p.plan) = (String::new(), 0));
+                self.change_phone(id, |p| (p.chat, p.plan, p.told) = (String::new(), 0, Vec::new()));
                 return self.say(id, "A fresh chat. What would you like to know?");
             }
+            Some("stop") => return self.say(id, "Nothing is being answered right now."),
             Some(_) => return self.say(id, HELLO),
             None => {}
         }
@@ -793,7 +879,7 @@ impl Desk {
         if phone.plan != 0 {
             self.change_phone(id, |p| p.plan = 0);
         }
-        if let (Some(_), Some(yes)) = (&plan, yes_or_no(&words).filter(|_| asked.len() == 1 && asked[0].file.is_none())) {
+        if let (Some(_), Some(yes)) = (&plan, yes_or_no(&words).filter(|_| asked.len() == 1 && (asked[0].file.is_none() || asked[0].voice))) {
             if !yes {
                 act::drop_plan(home, &phone.chat);
                 return self.say(id, "Alright, nothing was done.");
@@ -808,16 +894,12 @@ impl Desk {
         let prefs = localai::load_prefs(home);
         let before = Some(&phone.chat).filter(|c| !c.is_empty()).and_then(|c| localai::load_chat(home, c));
         let mut chat = before.clone().unwrap_or_else(|| Chat::new("", "", prefs.default_effort));
+        // What was sent there on its own since then belongs to the talk.
+        let told: Vec<Msg> = phone.told.iter().flat_map(|(title, text)| [Msg::ask(if title.is_empty() { "What's new?" } else { title.as_str() }), Msg { user: false, text: text.clone(), by: format!("Sent to your phone{SIGN}"), ..Default::default() }]).collect();
+        chat.msgs.extend(told.iter().cloned());
         let mut q = Msg::ask(words);
         for w in asked {
-            let Some(f) = &w.file else { continue };
-            if w.voice {
-                match self.hear(id, f, stop) {
-                    Some(t) => q.text = [q.text.as_str(), &t].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join("\n"),
-                    None => return,
-                }
-                continue;
-            }
+            let Some(f) = w.file.as_ref().filter(|_| !w.voice) else { continue };
             match localai::attach(home, &chat.id, f) {
                 Ok(a) => q.attachments.push(a),
                 Err(e) => self.say(id, &format!("I couldn't take that file: {}", e.0)),
@@ -834,6 +916,10 @@ impl Desk {
         }
         if chat.title.is_empty() {
             chat.title = localai::title_of(&q);
+        }
+        // A reply to one message in particular says which.
+        if let Some(quote) = asked.iter().map(|w| w.quote.as_str()).find(|t| !t.is_empty()) {
+            q.text = format!("{}\n\n(In reply to this message: \u{201c}{quote}\u{201d})", q.text);
         }
         chat.msgs.push(q.clone());
 
@@ -886,7 +972,7 @@ impl Desk {
         let files: Vec<PathBuf> = a.files.iter().map(PathBuf::from).filter(|f| f.is_file()).collect();
         let mut kept = true;
         if before.is_some() {
-            kept = self.join(&chat.id, vec![q, a], Some((chat.summary.clone(), chat.summary_upto)));
+            kept = self.join(&chat.id, told.into_iter().chain([q, a]).collect(), Some((chat.summary.clone(), chat.summary_upto)));
         } else {
             chat.msgs.push(a);
             chat.updated = util::now_unix();
@@ -902,6 +988,8 @@ impl Desk {
         self.change_phone(id, |p| {
             p.chat = if kept { chat.id.clone() } else { String::new() };
             p.plan = plan.filter(from_afar).map_or(0, |p| p.made);
+            // What came while this was answered waits for the next question.
+            p.told.retain(|t| !phone.told.contains(t));
         });
         self.say(id, said.trim());
         files.iter().for_each(|f| self.hand_over(id, f));
@@ -1295,6 +1383,43 @@ mod tests {
         d.inner().answering = Some((3, stop.clone()));
         d.happened(&message(3, 6, json!({"type": "text", "text": "Stop!"}), Value::Null));
         assert!(stop.load(Ordering::Relaxed) && d.inner().waiting.is_empty());
+        let _ = fs::remove_dir_all(&d.home);
+    }
+
+    #[test]
+    fn stop_takes_the_waiting_ones_along_and_a_change_of_mind_counts() {
+        let (d, told) = desk("mind");
+        for (item, t) in [(5, "one"), (6, "two"), (7, "tree")] {
+            d.happened(&message(3, item, json!({"type": "text", "text": t}), Value::Null));
+        }
+        // The first is being answered; the last is put right, the second taken back.
+        d.inner().waiting[0].tries = 1;
+        d.inner().answering = Some((3, Arc::default()));
+        let edit = |item: i64, t: &str| json!({"type": "chatItemUpdated", "chatItemUpdate": message(3, item, json!({"type": "text", "text": t}), Value::Null)["chatItems"][0]});
+        d.happened(&edit(7, "three"));
+        d.happened(&edit(5, "too late"));
+        d.happened(&json!({"type": "chatItemsDeleted", "chatItemDeletions": [{"deletedChatItem": message(3, 6, Value::Null, Value::Null)["chatItems"][0]}]}));
+        assert_eq!(d.inner().waiting.iter().map(|w| w.text.clone()).collect::<Vec<_>>(), ["one", "three"]);
+        d.happened(&message(3, 8, json!({"type": "text", "text": "/stop"}), Value::Null));
+        assert_eq!(d.inner().waiting.len(), 1, "the one being answered ends by itself");
+        assert!(told.lock().unwrap().last().unwrap().contains("left out a message"));
+        let _ = fs::remove_dir_all(&d.home);
+    }
+
+    #[test]
+    fn what_was_sent_there_is_part_of_the_talk() {
+        let (d, _) = desk("told");
+        for n in 0..5 {
+            ask(&d.home, &Ask::Say { title: format!("Job {n}"), text: "Done.".into(), files: vec![] }).unwrap();
+            d.look_around();
+        }
+        assert_eq!(state(&d.home).phones[0].told.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["Job 2", "Job 3", "Job 4"]);
+        d.turn(3, &[Waiting { phone: 3, item: 1, text: "/new".into(), ..Default::default() }], &Arc::default());
+        assert!(d.phone(3).unwrap().told.is_empty(), "a fresh chat knows nothing of it");
+        let mut e = message(3, 9, json!({"type": "text", "text": "and this?"}), Value::Null);
+        e["chatItems"][0]["chatItem"]["quotedItem"] = json!({"content": {"type": "text", "text": "The bill is due Friday."}});
+        d.happened(&e);
+        assert_eq!(d.inner().waiting[0].quote, "The bill is due Friday.");
         let _ = fs::remove_dir_all(&d.home);
     }
 

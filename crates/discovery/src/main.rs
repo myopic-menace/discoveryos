@@ -7548,6 +7548,13 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             Ok(0)
         }
         "phone" => ai_phone(&home, rest),
+        // What a timer runs once it has rung.
+        "rang" => {
+            if let Some(id) = rest.get(1) {
+                discovery_core::localai_extras::rang(&home, id);
+            }
+            Ok(0)
+        }
         "jobs" => {
             let n = discovery_core::localai_extras::run_jobs(&home);
             println!("{n} overnight job{} done.", if n == 1 { "" } else { "s" });

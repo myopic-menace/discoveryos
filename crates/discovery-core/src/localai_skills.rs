@@ -400,8 +400,8 @@ pub fn draft_ask(chat: &localai::Chat, room: usize) -> String {
          - It will be used for other cases of the same kind: leave out what was only true this time (names, numbers, dates, private details), and say where to find such things instead.\n\
          - Only what the job below shows. Between 3 and 10 steps.\n\n\
          Answer in exactly this form and nothing else:\n\
-         NAME: two to four words\n\
-         WHEN: one sentence that starts with \"When\", saying which requests this is for\n\
+         NAME: two to four words for the kind of job (like Monthly budget check), without this time's place, person or date\n\
+         WHEN: one sentence that starts with \"When\", saying which requests this is for, wide enough for the next one of its kind\n\
          STEPS:\n1. ...\n2. ...\n\n\
          The job:\n{s}"
     )

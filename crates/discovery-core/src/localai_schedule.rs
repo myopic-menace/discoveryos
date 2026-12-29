@@ -37,6 +37,10 @@ pub struct When {
     /// Days of the week, Monday = 0.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub days: Vec<u8>,
+    /// Only every other week (5.159): the weeks it runs in are the even (0)
+    /// or the odd ones (1), counted from 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_other: Option<u8>,
     /// Once a month, on this day (the last one in a shorter month).
     #[serde(default)]
     pub month_day: u8,
@@ -82,7 +86,19 @@ fn day_of(date: &str) -> Option<i64> {
     Some(days_from_civil(y, m as u32, d as u32))
 }
 
+/// Whole weeks since 1970, a new one each Monday.
+fn week_of(day: i64) -> i64 {
+    (day + 3).div_euclid(7)
+}
+
 impl When {
+    /// Every other week from here on, the next of its days included.
+    pub fn every_other_week(self, now: i64) -> When {
+        let every = When { every_other: None, ..self };
+        let first = every.next(now).map(local_days).unwrap_or_else(|| local_days(now));
+        When { every_other: Some(week_of(first).rem_euclid(2) as u8), ..every }
+    }
+
     fn on_day(&self, day: i64) -> bool {
         if !self.date.is_empty() {
             return day_of(&self.date) == Some(day);
@@ -91,7 +107,7 @@ impl When {
             let (y, m, d) = civil_from_days(day);
             return d == (self.month_day as u32).min(days_in_month(y, m));
         }
-        self.days.contains(&(weekday(day) as u8))
+        self.days.contains(&(weekday(day) as u8)) && self.every_other.is_none_or(|w| week_of(day).rem_euclid(2) == w as i64)
     }
 
     fn at(&self, day: i64) -> i64 {
@@ -147,6 +163,15 @@ impl When {
         let mut d = self.days.clone();
         d.sort();
         d.dedup();
+        if self.every_other.is_some() {
+            let names: Vec<&str> = d.iter().filter_map(|x| DAYS.get(*x as usize).copied()).collect();
+            return match names.split_last() {
+                Some((one, [])) => format!("Every other {one} at {at}"),
+                Some(_) if d == [0, 1, 2, 3, 4, 5, 6] => format!("Every day of every other week at {at}"),
+                Some((last, rest)) => format!("Every other week on {} and {last} at {at}", rest.join(", ")),
+                None => format!("At {at}"),
+            };
+        }
         match d.as_slice() {
             [0, 1, 2, 3, 4, 5, 6] => format!("Every day at {at}"),
             [0, 1, 2, 3, 4] => format!("Every weekday at {at}"),
@@ -258,6 +283,62 @@ pub fn read_days(s: &str) -> Vec<u8> {
     out.sort();
     out.dedup();
     out
+}
+
+/// "every other Friday", "every two weeks": the days said to come only every
+/// other week (all of them for "week"). Without this such a job would quietly
+/// run in every one.
+pub fn every_other_days(s: &str) -> Vec<u8> {
+    let t = s.to_lowercase();
+    let words: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let day = |w: &str| -> Vec<u8> { if matches!(w, "week" | "weeks") { (0..7).collect() } else { read_days(w) } };
+    let mut out: Vec<u8> = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        let next = |n: usize| words.get(i + n).copied().unwrap_or("");
+        out.extend(match *w {
+            "biweekly" | "fortnight" | "fortnightly" => (0..7).collect(),
+            "alternate" => day(next(1)),
+            "every" if matches!(next(1), "other" | "second" | "2nd") => day(next(2)),
+            "every" if matches!(next(1), "two" | "2") && next(2) == "weeks" => (0..7).collect(),
+            _ => vec![],
+        });
+    }
+    out
+}
+
+/// The time in a sentence: "every Friday at 5 PM, remind me".
+pub fn said_time(s: &str) -> Option<u32> {
+    let words: Vec<&str> = s.split_whitespace().map(|w| w.trim_matches(|c: char| ",;!?()\"".contains(c))).collect();
+    let at = words.iter().enumerate().filter(|(_, w)| w.eq_ignore_ascii_case("at")).map(|(i, _)| i + 1);
+    at.filter_map(|i| {
+        let one = words.get(i)?;
+        let two = format!("{one} {}", words.get(i + 1).unwrap_or(&""));
+        read_time(two.trim_end_matches('.')).or_else(|_| read_time(one.trim_end_matches('.'))).ok()
+    })
+    .next()
+}
+
+/// A date as people and models write it: "2027-01-15", "January 15",
+/// "tomorrow", "next Friday". One without a year is the next such day.
+pub fn read_date(s: &str, now: i64) -> Result<String, String> {
+    use crate::localai_tools::{date_cmd, date_words};
+    let t = s.trim();
+    if t.is_empty() {
+        return Err("Say on which date, like January 15.".into());
+    }
+    if day_of(t).is_some() {
+        return Ok(t.into());
+    }
+    let bad = |_| "Write the date like January 15 or 2027-01-15.".to_string();
+    let got = date_cmd(&date_words(t).map_err(bad)?, "%Y-%m-%d").map_err(bad)?;
+    let day = day_of(&got).ok_or_else(|| bad(String::new()))?;
+    let year_said = t.split(|c: char| !c.is_ascii_digit()).any(|n| n.len() == 4) || t.matches(['/', '-', '.']).count() >= 2;
+    let words = t.to_lowercase();
+    if day < local_days(now) && !year_said && !words.contains("ago") && !words.contains("yesterday") && !words.contains("last") {
+        let (y, m, d) = civil_from_days(day);
+        return Ok(format!("{:04}-{m:02}-{:02}", y + 1, d.min(days_in_month(y + 1, m))));
+    }
+    Ok(got)
 }
 
 // ---------------------------------------------------------------- the list
@@ -374,6 +455,8 @@ pub fn state(s: &Schedule, now: i64) -> String {
     let next = s.when.next(now).filter(|_| s.on);
     match next {
         Some(t) => format!("Next: {}", day_words(t, now)),
+        // Its time has come, and one before it is still being done.
+        None if !s.when.date.is_empty() && s.ran == 0 && (s.on || s.ran_for > 0) => "Waiting for its turn".into(),
         None if s.when.date.is_empty() || s.ran == 0 => "Switched off".into(),
         None => "Done".into(),
     }
@@ -480,7 +563,9 @@ pub fn run_now(home: &Path, id: &str) -> Result<(), String> {
     }
     queue(home, &s, 0)?;
     if real(home) {
-        systemctl(&["start", "--no-block", SERVICE]);
+        // One that waits ten minutes to try again takes no "start": now is now.
+        let waits = util::run(&["systemctl", "--user", "show", "-p", "SubState", "--value", SERVICE]).is_ok_and(|o| o.out.trim() == "auto-restart");
+        systemctl(&[if waits { "restart" } else { "start" }, "--no-block", SERVICE]);
     }
     Ok(())
 }
@@ -512,21 +597,42 @@ fn queue(home: &Path, s: &Schedule, slot: i64) -> Result<(), String> {
 pub fn run_due(home: &Path) -> (usize, bool) {
     let now = util::now_unix();
     queue_due(home, now);
-    // Once a job's day is over it is said, not tried for ever.
+    let waits = |j: &extras::Job| !j.done && !j.schedule.is_empty();
+    if extras::jobs(home).iter().any(waits) && real(home) && !localai::load_prefs(home).offline {
+        // Just awake, or just signed in: the internet takes a moment longer,
+        // and a job that looks something up would come back with nothing.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !crate::setup::online() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_secs(4));
+        }
+    }
+    let mut n = extras::run_scheduled(home);
+    // The timer is deaf while this runs: what came due meanwhile is next.
+    while n > 0 && queue_due(home, util::now_unix()) > 0 {
+        let more = extras::run_scheduled(home);
+        if more == 0 {
+            break;
+        }
+        n += more;
+    }
+    // Without a model it can wait for ever, so that is said at once. One that
+    // still couldn't be done half a day later is told too, not tried for
+    // good; it had its go just now, since the computer may only be awake again.
+    let no_model = extras::jobs(home).iter().any(waits) && localai::ollama_up() && !localai::models(home, &localai::load_prefs(home)).iter().any(|m| !m.online);
+    let why = if no_model { "There is no model on this computer to do it with. Get one in Local AI \u{203a} Settings \u{203a} Models." } else { "Local AI's engine didn't answer. Restarting the computer usually helps." };
     let late = extras::change_jobs(home, |js| {
         let mut late = Vec::new();
-        for j in js.iter_mut().filter(|j| !j.done && j.started == 0 && !j.schedule.is_empty() && j.made < now - 12 * 3600) {
+        for j in js.iter_mut().filter(|j| waits(j) && j.started == 0 && (no_model || j.made < now - 12 * 3600)) {
             j.done = true;
-            j.error = "Local AI's engine didn't answer.".into();
+            j.error = why.into();
             late.push(j.clone());
         }
         late
     })
     .unwrap_or_default();
     for j in &late {
-        finished(home, j, None, Some("Local AI's engine didn't answer. Restarting the computer usually helps."));
+        finished(home, j, None, Some(why));
     }
-    let n = extras::run_scheduled(home);
     // The next one-off may have been the last of them.
     let _ = set_timer(home);
     (n, !extras::jobs(home).iter().any(|j| !j.done && !j.schedule.is_empty()))
@@ -561,7 +667,7 @@ pub fn finished(home: &Path, j: &extras::Job, answer: Option<&Msg>, error: Optio
         (None, None) => return,
     };
     let files: Vec<PathBuf> = answer.into_iter().flat_map(|a| &a.files).map(PathBuf::from).collect();
-    crate::localai_phone::tell(home, &words, &files);
+    crate::localai_phone::tell(home, &j.title, &words, &files);
 }
 
 /// The note under the question, so the answer knows which time it is for.
@@ -616,6 +722,15 @@ mod tests {
     }
 
     #[test]
+    fn the_time_in_a_sentence() {
+        assert_eq!(said_time("Every other Friday at 5 PM, remind me it's payday."), Some(1020));
+        assert_eq!(said_time("Look at the news at 7:30am."), Some(450));
+        assert_eq!(said_time("every day at noon"), Some(720));
+        assert_eq!(said_time("Meet at 5 on Friday"), None, "morning or evening isn't said");
+        assert_eq!(said_time("Look at it"), None);
+    }
+
+    #[test]
     fn times_and_days_are_read_as_people_write_them() {
         for (s, want) in [("5 PM", 1020), ("5pm", 1020), ("5:30 p.m.", 1050), ("17:00", 1020), ("17:00:00", 1020), ("12 am", 0), ("12pm", 720), ("noon", 720), ("08:05", 485), ("17:00 PM", 1020), ("0:00", 0)] {
             assert_eq!(read_time(s), Ok(want), "{s}");
@@ -656,6 +771,27 @@ mod tests {
         assert_eq!((once.next(noon), once.last(noon)), (Some(at(2027, 1, 2, 12, 0)), None));
         assert_eq!(once.last(at(2027, 5, 1, 0, 0)), Some(at(2027, 1, 2, 12, 0)));
         assert_eq!(once.words(), "Once, on Saturday, 2 January 2027 at 12:00 PM");
+        // Every other week, the next of its days first, over the new year too.
+        let pay = fri.clone().every_other_week(noon);
+        assert_eq!(pay.next(noon), Some(at(2027, 1, 1, 17, 0)));
+        assert_eq!(pay.next(at(2027, 1, 1, 17, 0)), Some(at(2027, 1, 15, 17, 0)));
+        assert_eq!((pay.last(at(2027, 1, 9, 0, 0)), pay.last(at(2027, 1, 15, 17, 0))), (Some(at(2027, 1, 1, 17, 0)), Some(at(2027, 1, 15, 17, 0))));
+        assert_eq!(fri.clone().every_other_week(at(2027, 1, 1, 18, 0)).next(noon), Some(at(2027, 1, 8, 17, 0)));
+        assert_eq!((pay.words().as_str(), pay.calendar().as_str()), ("Every other Friday at 5:00 PM", "Fri *-*-* 17:00:00"));
+        assert_eq!(When { days: vec![0, 3], ..pay }.words(), "Every other week on Monday and Thursday at 5:00 PM");
+        for (s, want) in [("every other Friday", vec![4]), ("Every second week", (0..7).collect()), ("every two weeks on Friday", (0..7).collect()), ("biweekly", (0..7).collect()), ("alternate Fridays", vec![4]), ("Mondays, and every other fri", vec![4])] {
+            assert_eq!(every_other_days(s), want, "{s}");
+        }
+        for s in ["every Friday", "every other day", "every two days", "every other month", "the other week", "every other thing"] {
+            assert!(every_other_days(s).is_empty(), "{s}");
+        }
+        assert_eq!(read_date("2027-01-15", noon).unwrap(), "2027-01-15");
+        assert_eq!(read_date("January 15 2028", noon).unwrap(), "2028-01-15");
+        let (y, m, d) = civil_from_days(local_days(util::now_unix()) - 40);
+        let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m as usize - 1];
+        let next = read_date(&format!("{month} {d}"), util::now_unix()).unwrap();
+        assert!(next > util::fmt_time(util::now_unix(), "%Y-%m-%d", true), "{y}: {next}");
+        assert!(read_date("whenever", noon).is_err() && read_date("", noon).is_err());
         assert!(When { date: "2027-02-30".into(), ..Default::default() }.check().is_err() && When::default().check().is_err());
         assert_eq!(When { time: 480, days: vec![4, 0, 2], ..Default::default() }.words(), "Every Monday, Wednesday and Friday at 8:00 AM");
     }

@@ -1190,6 +1190,22 @@ fn a_job_is_set_changed_and_removed_in_settings() {
     let _ = a.update(Msg::PlanSave);
     let list = jobs::all(&a.home);
     assert_eq!((list.len(), list[0].when.month_day, list[0].when.days.len()), (1, 1, 0));
+    // Every other week, there again when it is changed.
+    let _ = a.update(Msg::PlanEdit(s.id.clone()));
+    let _ = a.update(Msg::PlanKind(Repeat::OtherWeek));
+    let _ = a.update(Msg::PlanDays(vec![4]));
+    let _ = a.update(Msg::PlanSave);
+    assert_eq!(jobs::all(&a.home)[0].when.words(), "Every other Friday at 5:00 PM");
+    let _ = a.update(Msg::PlanEdit(s.id.clone()));
+    assert!(a.plan_form.as_ref().unwrap().kind == Repeat::OtherWeek);
+    // Once, with the date as people write it.
+    let _ = a.update(Msg::PlanKind(Repeat::Once));
+    let _ = a.update(Msg::PlanDate("some day".into()));
+    let _ = a.update(Msg::PlanSave);
+    assert!(a.plan_form.as_ref().unwrap().error.as_ref().unwrap().contains("January 15"));
+    let _ = a.update(Msg::PlanDate("tomorrow".into()));
+    let _ = a.update(Msg::PlanSave);
+    assert!(a.plan_note.as_ref().unwrap().contains("Next: tomorrow"), "{:?}", a.plan_note);
     let _ = a.update(Msg::PlanOn(s.id.clone(), false));
     assert!(!jobs::all(&a.home)[0].on);
     let _ = a.update(Msg::PlanRemove(s.id));

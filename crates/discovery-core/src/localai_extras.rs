@@ -621,6 +621,12 @@ pub struct Timer {
     pub started: i64,
     #[serde(default)]
     pub banked: i64,
+    /// Asked for from the phone, so it is told there too (5.159).
+    #[serde(default)]
+    pub phone: bool,
+    /// It rang; None for one that never says so (set before 5.159).
+    #[serde(default)]
+    pub rang: Option<bool>,
 }
 
 fn timers_file(home: &Path) -> PathBuf {
@@ -671,19 +677,52 @@ pub fn mmss(secs: i64) -> String {
 /// while the computer slept lost that time).
 fn ring_at(t: &Timer) -> util::Result<bool> {
     // notify-send, then a sound if the desktop has one.
-    let script = "notify-send -a 'Local AI' -u critical -i org.discoveryos.LocalAI -- 'Time is up' \"$1\"; for s in /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga /usr/share/sounds/freedesktop/stereo/complete.oga; do [ -f \"$s\" ] && exec pw-play \"$s\"; done";
+    let script = "notify-send -a 'Local AI' -u critical -i org.discoveryos.LocalAI -- 'Time is up' \"$1\"; discovery ai rang \"$2\" >/dev/null 2>&1; for s in /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga /usr/share/sounds/freedesktop/stereo/complete.oga; do [ -f \"$s\" ] && exec pw-play \"$s\"; done";
     let status = Command::new("systemd-run")
-        .args(["--user", "--quiet", "--collect", &format!("--unit=discovery-ai-{}", t.id), &format!("--on-calendar=@{}", t.ends), "--timer-property=AccuracySec=200ms", "--description=Local AI timer", "/bin/sh", "-c", script, "timer", &t.label])
+        .args(["--user", "--quiet", "--collect", &format!("--unit=discovery-ai-{}", t.id), &format!("--on-calendar=@{}", t.ends), "--timer-property=AccuracySec=200ms", "--description=Local AI timer", "/bin/sh", "-c", script, "timer", &t.label, &t.id])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()?;
     Ok(status.success())
 }
 
+/// Every timer in the file, also the ones whose time is over.
+fn timers_kept(home: &Path) -> Vec<Timer> {
+    fs::read(timers_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// A timer has rung (what `ring_at` runs says so): on the phone it was asked
+/// from too, where the notice on this computer is no use.
+pub fn rang(home: &Path, id: &str) {
+    let mut all = timers_kept(home);
+    let Some(t) = all.iter_mut().find(|t| t.id == id && t.rang == Some(false)) else { return };
+    t.rang = Some(true);
+    let t = t.clone();
+    if let Ok(text) = serde_json::to_string(&all) {
+        let _ = util::write_atomic(&timers_file(home), text.as_bytes(), 0o600);
+    }
+    if t.phone {
+        let now = util::now_unix();
+        let late = if t.ends < now - 60 { format!(" (it ran out {}, while the computer was off)", crate::localai_schedule::moment(t.ends, now)) } else { String::new() };
+        crate::localai_phone::tell(home, &t.label, &format!("\u{23f0} **Time is up:** {}{late}", t.label), &[]);
+    }
+}
+
+/// Timers whose time came while the computer was off: said when it is back,
+/// where they used to be dropped without a word (5.159).
+fn missed(home: &Path, now: i64) -> Vec<Timer> {
+    timers_kept(home).into_iter().filter(|t| t.id != "stopwatch" && t.rang == Some(false) && t.ends < now - 5 && t.ends > now - 7 * 86400).collect()
+}
+
 /// Timers still running when the computer was restarted (or the person signed
 /// out) are only a note in a file afterwards: set them again (5.135).
 pub fn wake_timers(home: &Path) {
     let now = util::now_unix();
+    for t in missed(home, now) {
+        let was = crate::localai_schedule::moment(t.ends, now);
+        notify("A timer ran out while the computer was off", &format!("{} ({was})", t.label));
+        rang(home, &t.id);
+    }
     for t in timers(home).iter().filter(|t| t.id != "stopwatch" && t.ends > now + 1) {
         let set = util::run(&["timeout", "5", "systemctl", "--user", "is-active", &format!("discovery-ai-{}.timer", t.id)]).map(|o| o.code == 0).unwrap_or(true);
         if !set {
@@ -692,10 +731,10 @@ pub fn wake_timers(home: &Path) {
     }
 }
 
-pub fn set_timer(home: &Path, secs: i64, label: &str) -> util::Result<Timer> {
+pub fn set_timer(home: &Path, secs: i64, label: &str, phone: bool) -> util::Result<Timer> {
     let id = localai::new_id("t");
     let label = if label.trim().is_empty() { format!("{} timer", mmss(secs)) } else { label.trim().to_string() };
-    let t = Timer { id: id.clone(), label: label.clone(), ends: util::now_unix() + secs, ..Default::default() };
+    let t = Timer { id: id.clone(), label: label.clone(), ends: util::now_unix() + secs, phone, rang: Some(false), ..Default::default() };
     let mut all = timers(home);
     all.push(t.clone());
     if !cfg!(test) && !ring_at(&t)? {
@@ -809,7 +848,11 @@ mod tests {
     #[test]
     fn the_stopwatch_counts_and_timers_are_kept() {
         let h = home("timers");
-        let t = set_timer(&h, 300, "Tea").unwrap();
+        let t = set_timer(&h, 300, "Tea", true).unwrap();
+        assert!(missed(&h, util::now_unix() + 200).is_empty());
+        assert_eq!(missed(&h, util::now_unix() + 400).len(), 1, "it ran out while the computer was off");
+        rang(&h, &t.id);
+        assert!(missed(&h, util::now_unix() + 400).is_empty() && timers(&h).iter().any(|x| x.id == t.id));
         assert_eq!(timers(&h).len(), 1);
         assert_eq!(stopwatch(&h, "start").1, true);
         assert_eq!(stopwatch(&h, "stop").1, false);

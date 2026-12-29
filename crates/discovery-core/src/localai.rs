@@ -2843,6 +2843,13 @@ fn library_ready() -> bool {
     Path::new(crate::library::KIWIX_SERVE).exists() && !crate::library::books().is_empty()
 }
 
+/// Asked not to think, a small model can still think out loud and only mark
+/// where that ended ("Four </think> Four"): what came before, and the answer.
+fn thought_aloud(text: &str, new: &str) -> Option<(String, String)> {
+    let (a, b) = new.split_once("</think>").filter(|_| !text.contains("```"))?;
+    Some((format!("{text}{a}"), b.trim_start().to_string()))
+}
+
 /// Ollama: /api/chat, streamed, with tools when the model can use them.
 fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wanted: &mut Vec<&'static str>, stop: &Arc<AtomicBool>, emit: &mut dyn FnMut(Event)) -> std::result::Result<(), String> {
     let m = &req.model;
@@ -2900,6 +2907,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         let mut cut = false;
         let halt = AtomicBool::new(false);
         let (mut thought, mut looked_at) = (String::new(), 0usize);
+        let mut aloud = String::new();
         stream_lines_until(&format!("{OLLAMA}/api/chat"), &[], &body, stop, &halt, &mut |line| {
             let v: Value = match serde_json::from_str(line) {
                 Ok(v) => v,
@@ -2930,6 +2938,17 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                         emit(Event::Thinking(t));
                         return;
                     }
+                } else if let Some((before, rest)) = thought_aloud(&text, &t) {
+                    if !text.is_empty() {
+                        emit(Event::TakeBack(std::mem::take(&mut text)));
+                    }
+                    thought.push_str(&before);
+                    emit(Event::Thinking(before.clone()));
+                    aloud = before;
+                    t = rest;
+                }
+                if text.is_empty() && !aloud.is_empty() {
+                    t = t.trim_start_matches('\n').to_string();
                 }
                 if !t.is_empty() {
                     text.push_str(&t);
@@ -2968,6 +2987,11 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         }
         if halt.load(Ordering::Relaxed) {
             return Err(format!("{} started repeating itself, so it was stopped. Press Try again, or pick another model.", m.label()));
+        }
+        // Nothing came after it: then that was the answer.
+        if text.trim().is_empty() && calls.is_empty() && !aloud.trim().is_empty() {
+            text = aloud.trim().to_string();
+            emit(Event::Text(text.clone()));
         }
         // A note meant for the model, copied from an earlier answer.
         if let Some(i) = text.find("(Saved with save_file as ").filter(|_| calls.is_empty()) {
@@ -3813,6 +3837,14 @@ mod table_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn thinking_out_loud_is_not_the_answer() {
+        assert_eq!(thought_aloud("Four\n", "</think>"), Some(("Four\n".into(), String::new())));
+        assert_eq!(thought_aloud("", "Hm.</think>\n\nFour"), Some(("Hm.".into(), "Four".into())));
+        assert_eq!(thought_aloud("Four", "teen"), None);
+        assert_eq!(thought_aloud("```html\n<think>", "</think>"), None);
+    }
+
     #[test]
     fn lists_in_the_question_box_carry_on_and_become_markdown() {
         assert_eq!(list_line("- milk"), Some(("", "-", "milk")));

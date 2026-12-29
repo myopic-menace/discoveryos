@@ -424,7 +424,7 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     if !ctx.private {
         add("start_helper", "later", "Hand one part of a big job to a helper thread: a chat of its own that works on that part by itself, with this computer's most capable model. Helpers take turns on this computer, one at a time, so many parts get done without slowing it down. Split a big request into independent parts, start one helper for each, then tell the person what you handed out. When all are done, their results come back to this chat as a wrap-up. They run tonight, or straight away when the person says now.", obj(json!({ "title": s("A short name for the part, like Compare flights"), "task": s("Everything the helper needs to do its part without asking anything"), "when": s("tonight (the default) or now") }), &["title", "task"]));
         add("check_helpers", "later", "See how this chat's helper threads are getting on, with what the finished ones found.", obj(json!({}), &[]));
-        add("schedule_job", "later", "Set a job that runs by itself at a time, over and over (every Friday at 5 PM, weekdays at 8, the 1st of each month) or once (tomorrow at noon), when the person asks for that. Don't do the job now. It runs with Local AI open or closed; each answer goes into a chat of its own, with a notice. The same title changes the job that has it. Tell them the days and time it was set for. Not for a reminder in a few minutes: that is set_timer.", obj(json!({ "title": s("A short name, like Weekly review"), "task": s("The whole job in the person's words, without the times, written so it can be done without asking anything"), "time": s("Like 17:00 or 5 PM"), "days": s("For every week: every day, weekdays, or day names like Monday, Thursday"), "day_of_month": { "type": "integer", "description": "For once a month: 1 to 31 (31 is the last day)" }, "date": s("For only once: YYYY-MM-DD") }), &["title", "task", "time"]));
+        add("schedule_job", "later", "Set a job that runs by itself at a time, over and over (every Friday at 5 PM, weekdays at 8, the 1st of each month) or once (tomorrow at noon), when the person asks for that. Don't do the job now. It runs with Local AI open or closed; each answer goes into a chat of its own, with a notice. The same title changes the job that has it. Tell them the days and time it was set for. Not for a reminder in a few minutes: that is set_timer.", obj(json!({ "title": s("A short name, like Weekly review"), "task": s("The whole job in the person's words, without the times, written so it can be done without asking anything"), "time": s("Like 17:00 or 5 PM"), "days": s("For every week: every day, weekdays, or day names like Monday, Thursday"), "every_other_week": { "type": "boolean", "description": "true for every other week, like every other Friday. The coming one is the first unless the person says otherwise, so don't ask which weeks" }, "day_of_month": { "type": "integer", "description": "For once a month: 1 to 31 (31 is the last day)" }, "date": s("For only once: YYYY-MM-DD") }), &["title", "task", "time"]));
         add("scheduled_jobs", "later", "List the jobs that run at set times, or remove, pause or resume one.", obj(json!({ "action": { "type": "string", "enum": ["list", "remove", "pause", "resume"] }, "title": s("Which one, for all but list") }), &["action"]));
         add("do_overnight", "later", "Put a long job on tonight's list: it runs while the computer is idle overnight with the most capable model on this computer, and the answer appears in this chat by morning. Use when asked for something by morning, overnight or later.", obj(json!({ "task": s("The whole job, written so it can be done without asking anything") }), &["task"]));
     }
@@ -650,7 +650,7 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             if secs <= 0 || secs > 7 * 86400 {
                 return err("Give a time between a second and a week.", "Couldn't set the timer");
             }
-            let t = match crate::localai_extras::set_timer(ctx.home, secs, &a("label")) {
+            let t = match crate::localai_extras::set_timer(ctx.home, secs, &a("label"), ctx.chat.phone) {
                 Ok(t) => t,
                 Err(e) => return err(&e.0, "Couldn't set the timer"),
             };
@@ -822,15 +822,23 @@ fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
         Value::Array(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "),
         _ => String::new(),
     };
+    // What the person wrote counts too: small models leave out the days, or
+    // drop the "other" of "every other Friday".
+    let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.as_str()).unwrap_or("");
     let when = (|| {
-        let time = plan::read_time(&text("time"))?;
+        let time = plan::read_time(&text("time")).or_else(|e| plan::said_time(asked).ok_or(e))?;
         let month_day = args["day_of_month"].as_i64().unwrap_or(0);
         if !(0..=31).contains(&month_day) {
             return Err("day_of_month goes from 1 to 31.".to_string());
         }
-        let days = plan::read_days(&text("days"));
+        let mut days = plan::read_days(&text("days"));
+        if days.is_empty() && month_day == 0 && plan::read_date(&text("date"), util::now_unix()).is_err() && asked.to_lowercase().contains("every") {
+            days = plan::read_days(asked);
+        }
         if !days.is_empty() {
-            return Ok(plan::When { time, days, ..Default::default() });
+            let w = plan::When { time, days, ..Default::default() };
+            let other = args["every_other_week"].as_bool().unwrap_or(false) || [&text("days"), asked].iter().any(|t| plan::every_other_days(t).iter().any(|d| w.days.contains(d)));
+            return Ok(if other { w.every_other_week(util::now_unix()) } else { w });
         }
         if !text("days").is_empty() && month_day == 0 && text("date").is_empty() {
             return Err("Jobs run on days of the week, on a day of the month, or once. Name the days, like Friday.".to_string());
@@ -841,7 +849,7 @@ fn schedule_job(ctx: &Ctx, args: &Value) -> Outcome {
         if text("date").is_empty() {
             return Err("Say on which days (days), on which day of the month (day_of_month) or on which date. If the person didn't say, ask them.".to_string());
         }
-        Ok(plan::When { time, date: date_cmd(&date_words(&text("date"))?, "%Y-%m-%d")?, ..Default::default() })
+        Ok(plan::When { time, date: plan::read_date(&text("date"), util::now_unix())?, ..Default::default() })
     })();
     let when = match when {
         Ok(w) => w,
@@ -2342,6 +2350,17 @@ mod tests {
         let o = run(&ctx(), "schedule_job", &json!({ "title": "Weekly review", "task": "Write my weekly review", "time": "5 PM", "days": ["Friday"] }));
         assert_eq!(o.words, "Set \u{201c}Weekly review\u{201d}: every Friday at 5:00 PM", "{}", o.result);
         assert_eq!(crate::localai_schedule::all(&home)[0].project, "p1");
+        let o = run(&ctx(), "schedule_job", &json!({ "title": "Payday", "task": "Remind me", "time": "18:00", "days": "friday", "every_other_week": true }));
+        assert!(o.words.ends_with("every other Friday at 6:00 PM"), "{}", o.words);
+        assert!(run(&ctx(), "scheduled_jobs", &json!({ "action": "remove", "title": "Payday" })).words.starts_with("Removed"));
+        // What the model left out was in the question.
+        let mut c = crate::localai::Chat::new("c9", "m", 1);
+        c.msgs.push(crate::localai::Msg::ask("Every other Friday at 5 PM, remind me it's payday."));
+        let mut asked = ctx();
+        asked.chat = &c;
+        let o = run(&asked, "schedule_job", &json!({ "title": "Payday", "task": "Remind me", "every_other_week": true }));
+        assert!(o.words.ends_with("every other Friday at 5:00 PM"), "{} {}", o.words, o.result);
+        assert!(run(&ctx(), "scheduled_jobs", &json!({ "action": "remove", "title": "Payday" })).words.starts_with("Removed"));
         let o = run(&ctx(), "schedule_job", &json!({ "title": "Weekly review", "task": "Write my weekly review", "time": "18:00", "days": "friday" }));
         assert!(o.words.starts_with("Changed") && crate::localai_schedule::all(&home).len() == 1);
         assert!(run(&ctx(), "schedule_job", &json!({ "title": "x", "task": "y", "time": "5", "days": "friday" })).result["error"].as_str().unwrap().contains("AM or"));
