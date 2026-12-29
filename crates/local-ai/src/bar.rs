@@ -162,3 +162,38 @@ pub fn run() -> iced::Result {
     }
     cosmic::app::run::<Bar>(cosmic::app::Settings::default().no_main_window(true).exit_on_close(false).transparent(true), ())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::looks;
+    use cosmic::Application;
+
+    #[test]
+    fn the_bar_looks_right() {
+        // Drawn in a window here, with a header and an edge around it.
+        let size = iced::Size::new(SIZE.0 as f32 + 16.0, SIZE.1 as f32 + 72.0);
+        let long = "Open the calculator and work out what forty-eight comics cost at 3.99 each, then type the answer in the text editor";
+        let mut out = Vec::new();
+        for (name, task, doing, pressed) in [("short", "Open Steam", "Open Steam", None), ("long", long, long, None), ("pausing", long, "Click OK", Some("Pausing\u{2026}"))] {
+            let mut b = Bar::new(Core::default());
+            b.line = BarLine { hidden: false, step: 188, task: task.into(), doing: doing.into() };
+            b.pressed = pressed;
+            let c = looks::in_window(b, size);
+            out.extend(looks::faults(&format!("The bar, {name}"), &c, size));
+        }
+        looks::none(out);
+    }
+
+    #[test]
+    fn it_comes_goes_and_stops_once_pressed() {
+        let mut b = Bar::new(Core::default());
+        let _ = b.update(Msg::Line(BarLine { step: 1, ..Default::default() }));
+        let first = b.id;
+        assert!(first.is_some());
+        let _ = b.update(Msg::Line(BarLine { step: 2, ..Default::default() }));
+        assert_eq!(b.id, first, "the same one goes on");
+        let _ = b.update(Msg::Line(BarLine { step: 2, hidden: true, ..Default::default() }));
+        assert!(b.id.is_none());
+    }
+}

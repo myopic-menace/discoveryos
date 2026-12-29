@@ -1,6 +1,25 @@
 {
-  "version": "5.158",
+  "version": "5.159",
   "history": [
+    {
+      "version": "5.159",
+      "date": "2026-12-29",
+      "changes": [
+        "A bar stays at the top of the screen while Local AI uses your computer, with the step it is at, Pause and a big Stop. It replaces the notice, and Pause and Stop work right away, even while it is thinking",
+        "It clicks more exactly on big screens: it takes a second, closer look before it clicks. It can also drag, point at things, scroll in any direction, and choose several files at once",
+        "It knows which windows are open and which one has the keyboard, so words land where they should. If you take the mouse while it types, it stops in the middle of the word",
+        "With natural scrolling or a left-handed mouse set, it scrolled the wrong way or right-clicked. It no longer does",
+        "When a password or a sign-in is needed, it waits for you to do that, and Go ahead carries on. Before, it gave up",
+        "More ways of asking work, like \"go to YouTube\", \"search YouTube for cat videos\", \"use Brave to find tickets\" and \"open my Downloads folder\"",
+        "Settings › Models is one slim list: yours first, then what runs quickly on this computer, what is slower, and what is too big. Press one to read more",
+        "Today, Search and Projects open beside the chat when there is room, instead of over it. Deleting a project, a model, a skill or a schedule asks first",
+        "Nothing in Local AI is cut off in small windows or with larger text, and every switch and list can be reached with the keyboard",
+        "Jobs can run every other week, and dates can be written as \"January 15\" or \"tomorrow\". A job that comes due while another one runs is no longer skipped",
+        "A timer that ran out while the computer was off is told when it's back. One set from your phone rings on your phone",
+        "On the phone, edited, deleted and quoted messages count, and /stop also drops the messages still waiting",
+        "Dictation takes three minutes in one go (it stopped at 30 seconds), and keeps what you said if the microphone comes unplugged"
+      ]
+    },
     {
       "version": "5.158",
       "date": "2026-12-29",

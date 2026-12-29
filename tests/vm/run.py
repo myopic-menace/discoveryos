@@ -845,6 +845,7 @@ def s_computer(r):
         return done()
     until(lambda: any("open" in t for t in model.told), 90)
     r.m.shot("page")
+    r.expect("--bar" in r.m.run("pgrep -a local-ai")[1], "the bar with Pause and Stop is up")
     # The desktop itself must not fall over when the window is put away.
     if r.m.run("pgrep -x cosmic-comp")[1].split() != comp:
         print(r.m.run("journalctl -b --no-pager _COMM=cosmic-comp | grep -v 'EGL' | head -80; coredumpctl info cosmic-comp --no-pager | head -120", wait=120)[1])
