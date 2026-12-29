@@ -26,6 +26,7 @@ echo "  ok"
 # And their tests run there too, without the rest (5.158 was stopped by one
 # that read a file of the image, after its merge).
 if unshare -m true 2>/dev/null; then
+    # shellcheck disable=SC2016
     unshare -m bash -c 'for d in iso tests tools docs .github; do mount -t tmpfs none "$d"; done; exec cargo test --workspace --locked --quiet' > /tmp/discovery-copy.log 2>&1 || { grep -E "FAILED|panicked|error" /tmp/discovery-copy.log; exit 1; }
 else
     echo "  (their tests without the image's files need root, skipped)"
