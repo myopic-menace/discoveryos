@@ -79,4 +79,31 @@ aur
 test -e "$HOME/made"
 grep -q 'distrobox-export --app /usr/share/applications/Typed.desktop' "$HOME/boxlog"
 if grep -q 'export --app /usr/share/applications/Base.desktop' "$HOME/boxlog"; then exit 1; fi
-echo 'Dev-box regression checks passed'
+# A home/data directory with spaces is ordinary; recognise a system-only
+# package from its complete archive path rather than fragments of the path.
+export XDG_DATA_HOME="$t/data with spaces"
+state="$XDG_DATA_HOME/discovery-boxes"
+mkdir -p "$state/arch"
+touch "$HOME/made"
+cat > "$t/bin/distrobox" <<'STUB'
+#!/bin/bash
+shift 3
+case "$1" in
+    env)
+        dest=${2#PKGDEST=}
+        touch -d '+2 seconds' "$dest/test-1-1-any.pkg.tar.zst" ;;
+    find) : ;;
+    pacman) : ;;
+esac
+STUB
+cat > "$t/bin/bsdtar" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$2" >> "$HOME/archive-paths"
+[ -f "$2" ] || exit 1
+if [ "$1" = -tf ]; then echo usr/lib/systemd/system/test.service; fi
+STUB
+chmod +x "$t/bin/bsdtar"
+aur install test < /dev/null > "$t/path-result" 2>&1 || { cat "$t/path-result"; exit 1; }
+grep -Fqx "$state/arch/.built/test-1-1-any.pkg.tar.zst" "$HOME/archive-paths"
+grep -Fq 'has parts that only work on the system itself' "$t/path-result"
+echo 'Dev-box regression checks passed (including AUR archive paths with spaces)'

@@ -1228,6 +1228,17 @@ fn spoken_words_go_into_the_box_and_thumbs_are_kept() {
     assert!(a.notice.as_deref().unwrap_or("").contains("couldn't make out"));
     assert_eq!(a.draft.text().trim(), "What's the weather tomorrow?");
     a.notice = None;
+    // The other two ways to talk are in the menu beside the microphone,
+    // which goes once one is picked.
+    for m in [Msg::Mic, Msg::VoiceMode, Msg::Record] {
+        let _ = a.update(Msg::Popup(Popup::Voice));
+        whole(&a);
+        assert!(a.popup == Popup::Voice);
+        let _ = a.update(m);
+        assert!(a.popup == Popup::None);
+        a.sheet = Sheet::None;
+    }
+    a.notice = None;
     // Voice mode draws its own panel.
     a.voice = Some(Voice { live: true, stop: Arc::new(AtomicBool::new(false)), speaking: Arc::new(AtomicBool::new(false)), phase: Phase::Speaking, before: None });
     whole(&a);

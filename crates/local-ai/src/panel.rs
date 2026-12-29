@@ -122,7 +122,7 @@ impl Panel {
             return col.push(ui::ending(vec![danger("Stop", Some(Msg::Order(Order::Stop)))])).into();
         }
         if let Some(c) = &n.card {
-            col = col.push(small(if c.paused { "Paused, because you took the mouse or called its window up:" } else { "It needs your OK for this:" }));
+            col = col.push(small(if c.needs { "It waits for you:" } else if c.paused { "Paused, because you took the mouse or called its window up:" } else { "It needs your OK for this:" }));
             col = col.push(ui::inset(body(c.words.clone())));
             let say = |yes| Msg::Order(Order::Go { chat: n.chat.clone(), yes });
             col = col.push(ui::ending(vec![quiet("Stop", Some(say(false))), go("Go ahead", Some(say(true)))]));
@@ -305,7 +305,7 @@ impl cosmic::Application for Panel {
 
 /// The panel's popups let the desktop shine through, which is no good behind
 /// an answer to read (white words over a white page).
-fn solid() -> theme::Container<'static> {
+pub fn solid() -> theme::Container<'static> {
     theme::Container::custom(|t| {
         let c = t.cosmic();
         let b = c.background(false);
@@ -338,7 +338,7 @@ mod tests {
         let _ = p.update(Msg::New);
         assert!(!p.showing());
         // A card shows whatever was put away.
-        p.now.card = Some(link::Card { words: "Click Delete".into(), paused: false });
+        p.now.card = Some(link::Card { words: "Click Delete".into(), paused: false, needs: false });
         assert!(p.showing());
         // The popup goes before the first look at the screen, and only then.
         p.popup = Some(window::Id::unique());

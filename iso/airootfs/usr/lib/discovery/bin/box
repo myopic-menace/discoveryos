@@ -190,7 +190,8 @@ aur_install() {
     [ $# -gt 0 ] || { echo "Which app? For example: aur install visual-studio-code-bin"; exit 2; }
     aur_ready
     mkdir -p "$AUR_BUILT"
-    local pkg mark files system failed=0
+    local pkg mark f system failed=0
+    local -a files
     for pkg in "$@"; do
         # A package already in the folder would be reused unseen; build afresh.
         rm -f "$AUR_BUILT"/*.pkg.tar*
@@ -200,10 +201,10 @@ aur_install() {
             rm -f "$mark"; say "$pkg could not be built. Is the name right? Try: aur search ${pkg%%-*}"; failed=1; continue
         fi
         # Debug symbol packages (makepkg's "debug" option) are never needed here.
-        files="$(find "$AUR_BUILT" -newer "$mark" -name '*.pkg.tar*' ! -name '*.sig' ! -name '*-debug-*' 2>/dev/null)"
+        mapfile -d '' -t files < <(find "$AUR_BUILT" -newer "$mark" -name '*.pkg.tar*' ! -name '*.sig' ! -name '*-debug-*' -print0 2>/dev/null)
         rm -f "$mark"
         system=""
-        for f in $files; do
+        for f in "${files[@]}"; do
             system+="$(bsdtar -tf "$f" 2>/dev/null | grep -E "$SYSTEM_PATHS" | head -3)"$'\n'
             needs_root_helper "$f" && system+="usr/bin/… asks for your password through pkexec, which only works on the system"$'\n'
         done
@@ -218,8 +219,7 @@ aur_install() {
             fi
             if [[ $answer == [yY]* ]]; then
                 # On the system first; only once that worked is the box copy removed.
-                # shellcheck disable=SC2086
-                if sudo pacman -U --needed $files; then
+                if sudo pacman -U --needed "${files[@]}"; then
                     distrobox enter arch -- paru -Rns --noconfirm "$pkg" >/dev/null 2>&1
                     say "$pkg is installed on the system. To take it back: discovery undo"
                     continue

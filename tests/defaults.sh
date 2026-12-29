@@ -109,6 +109,10 @@ fl
 check "Flatpak apps may read the GTK 4 look, read-only, for every account" 'grep -qx "override --system --filesystem=xdg-config/gtk-4.0:ro --filesystem=xdg-config/gtk-3.0:ro" "$G/flatpak.log"'
 : > "$G/flatpak.log"; printf '[Context]\nfilesystems=!xdg-config/gtk-4.0;\n' > "$G/ov/global"; fl
 check "a computer where it was taken away by hand keeps it that way" '[ ! -s "$G/flatpak.log" ]'
+: > "$G/flatpak.log"; printf '[Context]\nfilesystems=!xdg-config/gtk-3.0;\n' > "$G/ov/global"; fl
+check "a hand-denied GTK 3 folder is not granted again" '[ ! -s "$G/flatpak.log" ]'
+: > "$G/flatpak.log"; printf '[Context]\nfilesystems=xdg-config/another:ro;!xdg-config;\n' > "$G/ov/global"; fl
+check "a hand-denied config folder is not granted through its children" '[ ! -s "$G/flatpak.log" ]'
 check "the look service is switched on for installed systems and upgrades" 'grep -qx discovery-flatpak-look.service iso/airootfs/usr/share/discovery/enable-units.txt'
 check "Zen's accent is Moonglass Selenite's periwinkle" 'grep -q "pref(\"zen.theme.accent-color\", \"#b4c0ff\");" iso/airootfs/usr/share/discovery/zen/discovery.js'
 # Open WebUI no longer starts at sign-in (5.94); the offline library helper stays.

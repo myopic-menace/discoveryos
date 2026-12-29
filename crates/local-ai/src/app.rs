@@ -111,6 +111,8 @@ pub enum Popup {
     AskOther,
     Effort,
     Tools,
+    /// The ways to talk, beside the microphone.
+    Voice,
 }
 
 /// Which part of a chat's ⋯ menu shows.
@@ -1190,6 +1192,7 @@ impl App {
                 Ok("settings") => t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Settings))]),
                 Ok("models") => t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Models))]),
                 Ok("tools") => t = Task::batch([t, Task::done(Msg::Popup(Popup::Tools))]),
+                Ok("voice-menu") => t = Task::batch([t, Task::done(Msg::Popup(Popup::Voice))]),
                 Ok("model-menu") => t = Task::batch([t, Task::done(Msg::Popup(Popup::Model))]),
                 Ok("ask-other") => t = Task::batch([t, Task::done(Msg::Popup(Popup::AskOther))]),
                 Ok("today") => t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Today))]),
@@ -2122,6 +2125,10 @@ impl App {
             if let Some(stop) = self.busy.as_ref().or(self.elsewhere.as_ref().filter(|_| !matches!(msg, Msg::ChatTool(..))).map(|e| &e.stop)) {
                 stop.store(true, Ordering::Relaxed);
             }
+        }
+        // Picked from the menu beside the microphone: it has done its work.
+        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) {
+            self.popup = Popup::None;
         }
         match msg {
             Msg::Loaded(mut m) => {
@@ -4937,8 +4944,9 @@ impl App {
             screen: self.stepped_aside,
             doing: if !working { String::new() } else if self.stepped_aside { self.doing.clone() } else if status.is_empty() || private { "Writing the answer\u{2026}".into() } else { status.clone() },
             card: self.computer.as_ref().filter(|_| !working && !private).map(|s| panel::Card {
-                words: if s.paused { s.task.clone() } else if s.to_start { format!("Use your computer for: {}", s.task) } else { s.waiting.as_ref().map(pc::words).unwrap_or_default() },
+                words: if !s.needs.is_empty() { s.needs.clone() } else if s.paused { s.task.clone() } else if s.to_start { format!("Use your computer for: {}", s.task) } else { s.waiting.as_ref().map(pc::words).unwrap_or_default() },
                 paused: s.paused,
+                needs: !s.needs.is_empty(),
             }),
             answer,
             note: note.to_string(),
@@ -4950,7 +4958,7 @@ impl App {
     /// something full screen covers the window.
     fn tell_card(&self) {
         if let Some(s) = &self.computer {
-            self.tell(if s.paused { "Local AI paused" } else { "Local AI needs your OK" }, &s.waiting.as_ref().filter(|_| !s.paused).map(pc::words).unwrap_or_else(|| s.task.clone()));
+            self.tell(if !s.needs.is_empty() { "Local AI waits for you" } else if s.paused { "Local AI paused" } else { "Local AI needs your OK" }, &s.waiting.as_ref().filter(|_| !s.paused).map(pc::words).unwrap_or_else(|| if s.needs.is_empty() { s.task.clone() } else { s.needs.clone() }));
         }
     }
 

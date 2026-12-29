@@ -18,6 +18,7 @@ use cosmic::cctk::wayland_client::protocol::{wl_output::WlOutput, wl_seat};
 use cosmic::cctk::wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use cosmic::cctk::wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1;
 use cosmic::cctk::{delegate_toplevel_info, delegate_toplevel_manager, sctk};
+use discovery_core::localai_windows::{self, Win, Windows};
 use std::sync::Mutex;
 
 /// The title of the one window this is about (the small window for
@@ -34,6 +35,28 @@ struct Hold {
     /// The window the person was in last, of whatever app.
     last: Option<(ExtForeignToplevelHandleV1, ZcosmicToplevelHandleV1)>,
     can: bool,
+    /// Every window that is open, for using the computer (localai_windows.rs).
+    all: Vec<(ExtForeignToplevelHandleV1, ZcosmicToplevelHandleV1, Win)>,
+}
+
+/// Tells of the windows, and brings them to the front, for the core.
+struct Teller;
+
+impl Windows for Teller {
+    fn open(&self) -> Option<Vec<Win>> {
+        with(|h| Some(h.all.iter().map(|(_, _, w)| w.clone()).collect()))
+    }
+    fn bring(&self, id: &str) -> bool {
+        with(|h| {
+            let (_, w, was) = h.all.iter().find(|(_, _, w)| w.id == id).filter(|_| h.can)?;
+            if was.down {
+                h.manager.unset_minimized(w);
+            }
+            h.manager.activate(w, &h.seat);
+            h.conn.flush().ok()
+        })
+        .is_some()
+    }
 }
 
 static HOLD: Mutex<Option<Hold>> = Mutex::new(None);
@@ -86,6 +109,7 @@ pub fn back_to_last() {
 /// Follow the window for as long as Local AI runs. `moved` hears each time it
 /// was minimized (true) or came back (false), whoever did it.
 pub fn follow(moved: impl FnMut(bool) + Send + 'static) {
+    localai_windows::told_by(Box::new(Teller));
     std::thread::spawn(move || {
         let _ = watch(Box::new(moved));
         // The desktop is gone, or has no such protocol.
@@ -101,7 +125,7 @@ fn watch(moved: Box<dyn FnMut(bool) + Send>) -> Option<()> {
     let manager = ToplevelManagerState::try_new(&registry, &qh)?;
     let info = ToplevelInfoState::try_new(&registry, &qh).filter(|i| i.cosmic_toplevel_info.is_some())?;
     let seat = globals.bind::<wl_seat::WlSeat, _, _>(&qh, 1..=1, ()).ok()?;
-    let hold = Hold { conn: conn.clone(), manager: manager.manager.clone(), seat, window: None, last: None, down: false, can: false };
+    let hold = Hold { conn: conn.clone(), manager: manager.manager.clone(), seat, window: None, last: None, down: false, can: false, all: vec![] };
     let mut w = Watch { outputs: OutputState::new(&globals, &qh), info, registry, manager, moved };
     *HOLD.lock().unwrap_or_else(|e| e.into_inner()) = Some(hold);
     loop {
@@ -119,11 +143,21 @@ struct Watch {
 
 impl Watch {
     fn seen(&mut self, t: &ExtForeignToplevelHandleV1) {
-        let Some(ToplevelInfo { app_id, title, state, cosmic_toplevel: Some(handle), .. }) = self.info.info(t) else { return };
+        let Some(ToplevelInfo { app_id, title, state, geometry, identifier, cosmic_toplevel: Some(handle), .. }) = self.info.info(t) else { return };
         let mine = app_id == crate::app::APP_ID && title == TITLE;
         let down = state.contains(&State::Minimized);
         let active = state.contains(&State::Activated);
+        // Its place on its screen, and that screen's on the desktop.
+        let place = geometry.iter().next().and_then(|(o, g)| {
+            let (x, y) = self.outputs.info(o)?.logical_position?;
+            Some((x + g.x, y + g.y, g.width, g.height))
+        });
+        let win = Win { id: identifier.clone(), app: app_id.clone(), title: title.clone(), front: active, down, place, ..Default::default() };
         let changed = with(|h| {
+            match h.all.iter_mut().find(|(k, ..)| k == t) {
+                Some(w) => w.2 = win,
+                None => h.all.push((t.clone(), handle.clone(), win)),
+            }
             if active {
                 h.last = Some((t.clone(), handle.clone()));
             }
@@ -155,6 +189,7 @@ impl ToplevelInfoHandler for Watch {
     }
     fn toplevel_closed(&mut self, _: &Connection, _: &QueueHandle<Self>, t: &ExtForeignToplevelHandleV1) {
         with(|h| {
+            h.all.retain(|(k, ..)| k != t);
             if h.window.as_ref().is_some_and(|(k, _)| k == t) {
                 h.window = None;
                 h.down = false;
