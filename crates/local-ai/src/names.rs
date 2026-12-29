@@ -1,0 +1,175 @@
+//! Reads what the window in front tells a screen reader: its buttons, links
+//! and boxes with their names and places (AT-SPI, over D-Bus). Local AI uses
+//! it while it works on the screen, to press a button by its name
+//! (discovery_core::localai_names). Apps only make the list while somebody
+//! listens, so listening starts with the first look of a job and ends with it.
+
+use discovery_core::localai_names::{self, kind_of, tidy, Named, Names};
+use std::collections::HashSet;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use zbus::blocking::{connection::Builder, Connection};
+use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue};
+
+const THING: &str = "org.a11y.atspi.Accessible";
+const REGISTRY: &str = "org.a11y.atspi.Registry";
+
+/// A long page has thousands of parts. After this long, or this many, what
+/// was found so far has to do.
+const LONGEST: Duration = Duration::from_millis(1500);
+const MOST_SEEN: usize = 4000;
+/// More than the model is told of; the rest is sorted out later.
+const MOST_KEPT: usize = 400;
+
+/// Bits of a thing's state.
+const ACTIVE: u32 = 1;
+const CHECKED: u32 = 4;
+const PRESSED: u32 = 20;
+const SELECTED: u32 = 23;
+const SENSITIVE: u32 = 24;
+const SHOWING: u32 = 25;
+
+type At = (String, OwnedObjectPath);
+
+struct Ear {
+    bus: Connection,
+    /// Where each thing of the last list is, by its number, with its name.
+    last: Vec<(At, String)>,
+    window: Option<At>,
+}
+
+struct Reader(Mutex<Option<Ear>>);
+
+/// Local AI's window can tell of names from now on.
+pub fn ready() {
+    localai_names::told_by(Box::new(Reader(Mutex::new(None))));
+}
+
+fn listen() -> zbus::Result<Ear> {
+    let session = Connection::session()?;
+    let addr: String = session.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.a11y.Bus"), "GetAddress", &())?.body().deserialize()?;
+    let bus = Builder::address(addr.as_str())?.method_timeout(Duration::from_millis(700)).build()?;
+    // Somebody listens: that is what makes apps tell. It ends by itself when
+    // this connection does.
+    for what in ["window:activate", "object:state-changed:focused", "document:load-complete"] {
+        let _ = bus.call_method(Some(REGISTRY), "/org/a11y/atspi/registry", Some(REGISTRY), "RegisterEvent", &(what, Vec::<String>::new(), ""));
+    }
+    Ok(Ear { bus, last: Vec::new(), window: None })
+}
+
+impl Ear {
+    fn ask<B: serde::Serialize + DynamicType, T: serde::de::DeserializeOwned + zbus::zvariant::Type>(&self, at: &At, iface: &str, method: &str, body: &B) -> Option<T> {
+        self.bus.call_method(Some(at.0.as_str()), at.1.as_str(), Some(iface), method, body).ok()?.body().deserialize::<T>().ok()
+    }
+    fn name(&self, at: &At) -> Option<String> {
+        let v: OwnedValue = self.ask(at, "org.freedesktop.DBus.Properties", "Get", &(THING, "Name"))?;
+        String::try_from(v).ok()
+    }
+    fn inside(&self, at: &At) -> Vec<At> {
+        self.ask(at, THING, "GetChildren", &()).unwrap_or_default()
+    }
+    fn state(&self, at: &At) -> u64 {
+        let s: Vec<u32> = self.ask(at, THING, "GetState", &()).unwrap_or_default();
+        s.first().copied().unwrap_or(0) as u64 | (s.get(1).copied().unwrap_or(0) as u64) << 32
+    }
+    /// Its place in its window.
+    fn place(&self, at: &At) -> Option<(i32, i32, i32, i32)> {
+        let ((x, y, w, h),): ((i32, i32, i32, i32),) = self.ask(at, "org.a11y.atspi.Component", "GetExtents", &(1u32,))?;
+        Some((x, y, w, h))
+    }
+
+    /// The window with the keyboard, by its own word and by its title.
+    fn window(&self, title: &str) -> Option<At> {
+        let root: At = (REGISTRY.into(), OwnedObjectPath::try_from("/org/a11y/atspi/accessible/root").ok()?);
+        let want = plain(title);
+        for app in self.inside(&root) {
+            for w in self.inside(&app) {
+                if self.state(&w) >> ACTIVE & 1 == 1 && self.name(&w).is_some_and(|n| plain(&n) == want) {
+                    return Some(w);
+                }
+            }
+        }
+        None
+    }
+
+    fn list(&mut self, title: &str) -> Option<(Vec<Named>, (i32, i32))> {
+        self.last.clear();
+        self.window = None;
+        let window = self.window(title)?;
+        let (l, t, wide, high) = self.place(&window)?;
+        let (mut out, mut last) = (Vec::new(), Vec::new());
+        let (began, mut seen) = (Instant::now(), HashSet::new());
+        let mut todo = vec![window.clone()];
+        while let Some(at) = todo.pop() {
+            if began.elapsed() > LONGEST || seen.len() > MOST_SEEN || out.len() >= MOST_KEPT {
+                break;
+            }
+            if !seen.insert(at.clone()) {
+                continue;
+            }
+            let state = self.state(&at);
+            // What doesn't show is left out with everything in it, such as
+            // the pages of the other tabs.
+            if at != window && state >> SHOWING & 1 == 0 {
+                continue;
+            }
+            let role: u32 = self.ask(&at, THING, "GetRole", &()).unwrap_or(0);
+            if let (Some(kind), Some((x, y, w, h))) = (kind_of(role), self.place(&at)) {
+                let name = tidy(&self.name(&at).unwrap_or_default());
+                let is = |b: u32| state >> b & 1 == 1;
+                let on = match kind {
+                    "tick box" | "choice" => Some(is(CHECKED)),
+                    "switch" => Some(is(CHECKED) || is(PRESSED)),
+                    "tab" | "row" => Some(is(SELECTED)),
+                    _ => None,
+                };
+                out.push(Named { n: out.len() + 1, kind, name: name.clone(), on, off: !is(SENSITIVE), place: (x - l, y - t, w, h) });
+                last.push((at.clone(), name));
+            }
+            // The first is to be next, so that the list goes down the page.
+            todo.extend(self.inside(&at).into_iter().rev());
+        }
+        self.last = last;
+        self.window = Some(window);
+        Some((out, (wide, high)))
+    }
+}
+
+/// Titles as both tell them: without marks for direction, and dots.
+fn plain(t: &str) -> String {
+    t.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()
+}
+
+impl Names for Reader {
+    fn read(&self, title: &str) -> Option<(Vec<Named>, (i32, i32))> {
+        let mut hold = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let new = hold.is_none();
+        if new {
+            *hold = listen().ok();
+        }
+        let ear = hold.as_mut()?;
+        let got = ear.list(title);
+        if new && got.as_ref().is_none_or(|g| g.0.is_empty()) {
+            // Apps take a moment to begin telling.
+            std::thread::sleep(Duration::from_millis(900));
+            return ear.list(title);
+        }
+        got
+    }
+
+    fn again(&self, n: usize) -> Option<((i32, i32, i32, i32), (i32, i32))> {
+        let hold = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let ear = hold.as_ref()?;
+        let (at, name) = ear.last.get(n.checked_sub(1)?)?;
+        if ear.state(at) >> SHOWING & 1 == 0 || tidy(&ear.name(at)?) != *name {
+            return None;
+        }
+        let (l, t, w, h) = ear.place(ear.window.as_ref()?)?;
+        let p = ear.place(at)?;
+        Some(((p.0 - l, p.1 - t, p.2, p.3), (w, h)))
+    }
+
+    fn rest(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}

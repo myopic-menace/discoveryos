@@ -45,6 +45,8 @@ pub mod library;
 pub mod localai;
 pub mod localai_panel;
 pub mod localai_pointer;
+pub mod localai_names;
+pub mod localai_pad;
 pub mod localai_windows;
 pub mod localai_phone;
 pub mod localai_place;

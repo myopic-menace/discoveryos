@@ -507,6 +507,7 @@ pub enum Msg {
     ComputerDone(String, String),
     CheckEveryStep(bool),
     ComputerListens(bool),
+    ComputerLead(bool),
     PasteImage,
     // Answers
     Rate(usize, Option<bool>),
@@ -3547,6 +3548,13 @@ impl App {
             Msg::ComputerListens(on) => {
                 let mut next = self.prefs.clone();
                 next.computer_deaf = !on;
+                if ai::save_prefs(&self.home, &next).is_ok() {
+                    self.prefs = next;
+                }
+            }
+            Msg::ComputerLead(on) => {
+                let mut next = self.prefs.clone();
+                next.long_model = if on { String::new() } else { pc::NO_LEAD.into() };
                 if ai::save_prefs(&self.home, &next).is_ok() {
                     self.prefs = next;
                 }
