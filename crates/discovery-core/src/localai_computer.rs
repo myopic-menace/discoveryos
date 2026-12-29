@@ -3631,7 +3631,7 @@ mod tests {
         image::DynamicImage::ImageRgb8(img).write_to(&mut png, image::ImageOutputFormat::Png).unwrap();
         let small = smaller(png.get_ref());
         let back = image::load_from_memory(&small).unwrap();
-        assert_eq!((back.width(), back.height()), (1280, 720));
+        assert_eq!((back.width(), back.height()), (1472, 832));
         assert!(small.len() < png.get_ref().len());
         const GB: u64 = 1 << 30;
         assert_eq!(suited(16 * GB, 96 * GB).0, "qwen3-vl:8b");
@@ -4160,7 +4160,7 @@ mod tests {
                 Ok(if self.0.is_empty() { r#"{"action":"done","text":"ok"}"# } else { r#"{"action":"click","x":500,"y":0,"target":"Save","left":"more","undoable":true}"# }.into())
             }
             fn closer(&mut self, q: &str, jpg: &[u8], _: &AtomicBool) -> Option<(bool, f64, f64)> {
-                assert!(q.contains("Save") && image::load_from_memory_with_format(jpg, image::ImageFormat::Jpeg).unwrap().width() == 960);
+                assert!(q.contains("Save") && image::load_from_memory_with_format(jpg, image::ImageFormat::Jpeg).unwrap().width() == 1280);
                 self.0.remove(0)
             }
         }
