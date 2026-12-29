@@ -41,6 +41,8 @@ pub struct Card {
     pub words: String,
     /// It stopped because the person took the mouse; nothing is asked.
     pub paused: bool,
+    /// The words say what the person has to do themselves first.
+    pub needs: bool,
 }
 
 /// What the person did at the icon.

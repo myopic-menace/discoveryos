@@ -105,9 +105,11 @@ fn every_part_looks_right() {
         ("today", Msg::Sheet(Sheet::Today)),
         ("project", Msg::Sheet(Sheet::Project("p1".into()))),
         ("models menu", Msg::Popup(Popup::Model)),
-        ("effort menu", Msg::Popup(Popup::Effort)),
         ("tools menu", Msg::Popup(Popup::Tools)),
         ("voice menu", Msg::Popup(Popup::Voice)),
+        ("add menu", Msg::Popup(Popup::Add)),
+        ("a tool off", Msg::ChatTool("search", false)),
+        ("offline", Msg::PrefOffline(true)),
         ("ask other", Msg::Popup(Popup::AskOther)),
         ("chat menu", Msg::ChatMenu(Some("c1".into()))),
         ("research", Msg::Research),
@@ -149,7 +151,7 @@ fn the_keyboard_gets_everywhere() {
         assert!(seen.len() > TABS.len(), "Settings {name}: Tab reaches only {}", seen.len());
         let _ = std::fs::remove_dir_all(&c.app.home);
     }
-    for (name, m) in [("models", Msg::Popup(Popup::Model)), ("tools", Msg::Popup(Popup::Tools)), ("voice", Msg::Popup(Popup::Voice)), ("chat", Msg::ChatMenu(Some("c1".into())))] {
+    for (name, m) in [("models", Msg::Popup(Popup::Model)), ("tools", Msg::Popup(Popup::Tools)), ("voice", Msg::Popup(Popup::Voice)), ("add", Msg::Popup(Popup::Add)), ("chat", Msg::ChatMenu(Some("c1".into())))] {
         let mut a = talked("look-keys-menu");
         let _ = a.update(m);
         let c = looks::in_window(a, size);
@@ -170,6 +172,149 @@ fn the_keyboard_gets_everywhere() {
         let _ = std::fs::remove_dir_all(&c.app.home);
     }
     looks::none(out);
+}
+
+/// A short chat: two questions, two answers.
+fn short(name: &str) -> App {
+    let mut a = used(name);
+    a.chat.id = "c0".into();
+    for n in ["one", "two"] {
+        a.chat.msgs.push(Turn { user: true, text: format!("Question {n}"), ..Default::default() });
+        a.chat.msgs.push(Turn { text: format!("Answer {n}"), ..Default::default() });
+    }
+    // A card with a button of the same kind, always drawn.
+    a.chat.skill_offer = true;
+    a.reparse();
+    a
+}
+
+/// The buttons under a message are seen while it is pointed at, with the
+/// mouse, the keyboard or a finger, and nothing moves when they come and go.
+#[test]
+fn a_message_shows_its_buttons_when_pointed_at() {
+    use cosmic::iced::advanced::widget::operation::focusable::focus_next;
+    use cosmic::iced::{mouse, touch, Event, Point};
+    let c = looks::in_window(short("look-near"), Size::new(1100.0, 760.0));
+    let mut w = looks::Seen::new(Size::new(1100.0, 760.0));
+    let away = mouse::Cursor::Unavailable;
+    // Where no font is installed (the ISO is built there) words aren't drawn.
+    let (_, other) = w.after(&c, &[], away, None, "Not now");
+    if !w.drawn(other[0]) {
+        return;
+    }
+    let (_, copies) = w.after(&c, &[], away, None, "Copy");
+    assert_eq!(copies.len(), 4);
+    let seen = |w: &looks::Seen| copies.iter().map(|b| w.drawn(*b)).collect::<Vec<_>>();
+    assert_eq!(seen(&w), [false; 4]);
+    // The mouse on each message, well away from the buttons themselves.
+    for (n, b) in copies.iter().enumerate() {
+        let p = Point::new(550.0, b.y - 18.0);
+        let (_, now) = w.after(&c, &[Event::Mouse(mouse::Event::CursorMoved { position: p })], mouse::Cursor::Available(p), None, "Copy");
+        assert_eq!(now, copies, "something moved");
+        assert_eq!(seen(&w), [0, 1, 2, 3].map(|x| x == n));
+    }
+    let _ = w.after(&c, &[Event::Mouse(mouse::Event::CursorLeft)], away, None, "Copy");
+    assert_eq!(seen(&w), [false; 4]);
+    // Tab reaches every message in turn.
+    let mut order = Vec::new();
+    for _ in 0..150 {
+        let _ = w.after(&c, &[], away, Some(Box::new(focus_next::<()>())), "Copy");
+        let on: Vec<usize> = seen(&w).iter().enumerate().filter(|x| *x.1).map(|x| x.0).collect();
+        assert!(on.len() < 2);
+        order.extend(on);
+    }
+    order.dedup();
+    assert!(order.starts_with(&[0, 1, 2, 3]), "Tab went {order:?}");
+    // The first tap brings them, the second one presses.
+    let mut w = looks::Seen::new(w.size);
+    let _ = w.after(&c, &[], away, None, "Copy");
+    let p = copies[1].center();
+    let tap = [Event::Touch(touch::Event::FingerPressed { id: touch::Finger(0), position: p }), Event::Touch(touch::Event::FingerLifted { id: touch::Finger(0), position: p })];
+    for pressed in [false, true] {
+        let (msgs, _) = w.after(&c, &tap, mouse::Cursor::Available(p), None, "Copy");
+        assert_eq!(seen(&w), [false, true, false, false]);
+        assert_eq!(msgs.iter().any(|m| matches!(m, cosmic::Action::App(Msg::CopyTurn(1)))), pressed);
+    }
+    let _ = std::fs::remove_dir_all(&c.app.home);
+}
+
+/// An answer that was cut off keeps the way to go on in sight.
+#[test]
+fn an_answer_that_stopped_keeps_its_buttons() {
+    let mut a = short("look-stay");
+    a.chat.msgs[3].stopped = true;
+    let c = looks::in_window(a, Size::new(1100.0, 760.0));
+    let mut w = looks::Seen::new(Size::new(1100.0, 760.0));
+    let away = iced::mouse::Cursor::Unavailable;
+    let (_, other) = w.after(&c, &[], away, None, "Not now");
+    let fonts = w.drawn(other[0]);
+    let (_, on) = w.after(&c, &[], away, None, "Continue");
+    assert_eq!(w.drawn(on[0]), fonts);
+    let _ = std::fs::remove_dir_all(&c.app.home);
+}
+
+/// Six ways to begin, and the menu that has the model and the effort.
+#[test]
+fn starters_get_their_job_ready() {
+    let mut a = used("look-start");
+    let _ = a.update(Msg::Start(Start::Computer));
+    assert_eq!(a.draft.text().trim_end_matches('\n'), "Use my computer to ");
+    // Pressed twice it doesn't say it twice, and typed words stay.
+    let _ = a.update(Msg::Start(Start::Computer));
+    assert_eq!(a.draft.text().matches("Use my").count(), 1);
+    a.draft = text_editor::Content::with_text("Dear Sam");
+    let _ = a.update(Msg::Start(Start::Writing));
+    assert!(a.draft.text().starts_with("Fix the spelling") && a.draft.text().trim_end().ends_with("Dear Sam"));
+    for _ in 0..2 {
+        let _ = a.update(Msg::Start(Start::Research));
+        assert!(a.chat.research);
+    }
+    let _ = a.update(Msg::Start(Start::Daily));
+    assert_eq!(a.tab, Tab::Schedules);
+    assert_eq!(a.plan_form.as_ref().map(|f| f.days.len()), Some(7));
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+/// The top says nothing on a usual day, and what is out of the ordinary.
+#[test]
+fn the_top_is_quiet_until_something_is_unusual() {
+    let size = Size::new(1366.0, 760.0);
+    let mut c = looks::in_window(used("look-quiet"), size);
+    let mut w = looks::Seen::new(size);
+    let mut has = |c: &cosmic::app::cosmic::Cosmic<App>, words: &str| !w.after(c, &[], iced::mouse::Cursor::Unavailable, None, words).1.is_empty();
+    assert!(!["Online", "On this computer", "Offline only", "Private"].iter().any(|x| has(&c, x)));
+    c.app.chat.tools_off = vec!["memory".into()];
+    assert!(has(&c, "1 tool off"));
+    c.app.models[0].online = true;
+    assert!(has(&c, "Online"));
+    c.app.models[0].online = false;
+    // What the + has goes once it is picked, and Research stays in sight.
+    assert!(!has(&c, "Research"));
+    let _ = c.app.update(Msg::Popup(Popup::Add));
+    let _ = c.app.update(Msg::Research);
+    assert!(c.app.popup == Popup::None && has(&c, "Research"));
+    let _ = c.app.update(Msg::PrefOffline(true));
+    assert!(has(&c, "Offline only"));
+    let _ = std::fs::remove_dir_all(&c.app.home);
+}
+
+#[test]
+fn the_model_menu_has_the_effort() {
+    let size = Size::new(1100.0, 760.0);
+    let mut c = looks::in_window(used("look-effort"), size);
+    let _ = c.app.update(Msg::Popup(Popup::Model));
+    let mut w = looks::Seen::new(size);
+    let _ = w.after(&c, &[], iced::mouse::Cursor::Unavailable, None, "");
+    let mut has = |c: &cosmic::app::cosmic::Cosmic<App>, words: &str| w.after(c, &[], iced::mouse::Cursor::Unavailable, None, words).1.len();
+    assert_eq!((has(&c, "How hard it thinks"), has(&c, "Think hard")), (1, 1));
+    // The menu stays, so its line can be read, and the header says it too.
+    let _ = c.app.update(Msg::PickEffort(EFFORTS[2]));
+    assert!(c.app.popup == Popup::Model && c.app.chat.effort == 2);
+    assert_eq!(has(&c, "Think hard"), 2);
+    // A model that can't think has nothing to choose.
+    c.app.chat.model = c.app.models[1].id.clone();
+    assert_eq!((has(&c, "How hard it thinks"), has(&c, "Think hard")), (0, 0));
+    let _ = std::fs::remove_dir_all(&c.app.home);
 }
 
 /// What is new in 5.150, held against the same chat without it.
@@ -350,6 +495,9 @@ fn draw_every_screen() {
         ("empty".into(), Box::new(|| used("draw")), None),
         ("nomodels".into(), Box::new(|| { let mut a = super::tests::app("draw"); a.models.clear(); a.loaded = true; a }), None),
         ("chat".into(), Box::new(|| talked("draw")), None),
+        ("at-chat".into(), Box::new(|| talked("draw")), None),
+        ("quick-model".into(), Box::new(|| { let mut a = used("draw"); a.chat.model = a.models[1].id.clone(); a }), Some(Msg::Popup(Popup::Model))),
+        ("odd".into(), Box::new(|| { let mut a = used("draw"); a.models[0].online = true; a.chat.research = true; a.chat.tools_off = vec!["memory".into(), "weather".into()]; a }), None),
         ("private".into(), Box::new(|| used("draw")), Some(Msg::TempChat)),
         ("inproject".into(), Box::new(|| used("draw")), Some(Msg::OpenProject("p1".into()))),
     ];
@@ -379,7 +527,7 @@ fn draw_every_screen() {
     }
     for (name, m) in [
         ("search", Msg::Sheet(Sheet::Search)), ("today", Msg::Sheet(Sheet::Today)), ("project", Msg::Sheet(Sheet::Project("p1".into()))),
-        ("m-model", Msg::Popup(Popup::Model)), ("m-effort", Msg::Popup(Popup::Effort)), ("m-tools", Msg::Popup(Popup::Tools)), ("m-voice", Msg::Popup(Popup::Voice)), ("m-other", Msg::Popup(Popup::AskOther)),
+        ("m-model", Msg::Popup(Popup::Model)), ("m-add", Msg::Popup(Popup::Add)), ("m-tools", Msg::Popup(Popup::Tools)), ("m-voice", Msg::Popup(Popup::Voice)), ("m-other", Msg::Popup(Popup::AskOther)),
         ("m-chat", Msg::ChatMenu(Some("c1".into()))), ("research", Msg::Research), ("edit", Msg::EditStart(0)), ("rename", Msg::RenameStart("c1".into())), ("sure", sure("Delete the project \u{201c}Garden\u{201d}?", "Its instructions and files are gone for good. Its chats stay in the list.", "Delete", Msg::ProjDelete)), ("note", Msg::Note("The answer was copied.".into())),
     ] {
         all.push((name.into(), Box::new(|| talked("draw")), Some(m)));
@@ -391,7 +539,8 @@ fn draw_every_screen() {
             let mut a = make();
             a.prefs.text_scale = scale;
             ui::set_text_size(scale);
-            looks::draw(a, then.clone(), Size::new(w, h), 1.0, light, &out.join(format!("{}-{w}-{}.png", name.replace(' ', "_"), if light { "light" } else { "dark" })));
+            let at = if name.starts_with("at-") { iced::mouse::Cursor::Available(iced::Point::new(w * 0.6, 160.0)) } else { iced::mouse::Cursor::Unavailable };
+            looks::draw(a, then.clone(), Size::new(w, h), 1.0, light, at, &out.join(format!("{}-{w}-{}.png", name.replace(' ', "_"), if light { "light" } else { "dark" })));
         }
     }
     ui::set_text_size(1.0);

@@ -270,7 +270,7 @@ pub fn somewhere_safe(name: &str) -> std::path::PathBuf {
 
 /// One picture of a window as the person's own theme draws it.
 #[cfg(test)]
-pub fn draw<A: Application>(a: A, then: Option<A::Message>, size: Size, scale: f32, light: bool, to: &std::path::Path) {
+pub fn draw<A: Application>(a: A, then: Option<A::Message>, size: Size, scale: f32, light: bool, at: mouse::Cursor, to: &std::path::Path) {
     let theme = if light { cosmic::theme::system_light() } else { cosmic::theme::system_dark() };
     let mut c = in_window(a, size);
     let _ = c.update(cosmic::Action::Cosmic(Action::AppThemeChange(theme.clone())));
@@ -283,10 +283,10 @@ pub fn draw<A: Application>(a: A, then: Option<A::Message>, size: Size, scale: f
     let mut ui = UserInterface::build(c.app.view_main(), size, Cache::new(), &mut r);
     // Menus are only laid out once something happens in the window.
     let now = Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
-    let _ = ui.update(&[now], mouse::Cursor::Unavailable, &mut r, &mut cosmic::iced::advanced::clipboard::Null, &mut Vec::new());
+    let _ = ui.update(&[now], at, &mut r, &mut cosmic::iced::advanced::clipboard::Null, &mut Vec::new());
     let k = theme.cosmic();
     let (back, text): (Color, Color) = (k.background(false).base.into(), k.background(false).on.into());
-    ui.draw(&mut r, &theme, &Style { icon_color: text, text_color: text, scale_factor: scale.into() }, mouse::Cursor::Unavailable);
+    ui.draw(&mut r, &theme, &Style { icon_color: text, text_color: text, scale_factor: scale.into() }, at);
     let (w, h) = ((size.width * scale) as u32, (size.height * scale) as u32);
     let px = r.screenshot(Size::new(w, h), scale, back);
     image::save_buffer(to, &px, w, h, image::ColorType::Rgba8).unwrap();
@@ -328,4 +328,54 @@ pub fn act<A: Application>(c: &Cosmic<A>, size: Size, cache: Cache, what: Vec<Bo
     let mut w = Where::default();
     ui.operate(&r, &mut w);
     (ui.into_cache(), w.0)
+}
+
+/// A window that remembers what its parts were told, to point at, press and
+/// look at as a person does.
+#[cfg(test)]
+pub struct Seen {
+    renderer: cosmic::Renderer,
+    cache: Option<Cache>,
+    pub size: Size,
+    pixels: Vec<u8>,
+}
+
+#[cfg(test)]
+impl Seen {
+    pub fn new(size: Size) -> Seen {
+        Seen { renderer: renderer(), cache: None, size, pixels: Vec::new() }
+    }
+
+    /// Lets this happen and looks at the window after it. Gives back what the
+    /// app was told, and everything in the window that has these words on it.
+    pub fn after<A: Application>(&mut self, c: &Cosmic<A>, events: &[Event], at: mouse::Cursor, keyboard: Option<Box<dyn Operation>>, words: &str) -> (Vec<cosmic::Action<A::Message>>, Vec<Rectangle>) {
+        let r = &mut self.renderer;
+        let mut ui = UserInterface::build(c.app.view_main(), self.size, self.cache.take().unwrap_or_default(), r);
+        if let Some(mut o) = keyboard {
+            ui.operate(r, &mut *o);
+            while let cosmic::iced::advanced::widget::operation::Outcome::Chain(next) = o.finish() {
+                o = next;
+                ui.operate(r, &mut *o);
+            }
+        }
+        let mut msgs = Vec::new();
+        let now = Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+        for e in events.iter().chain([&now]) {
+            let _ = ui.update(std::slice::from_ref(e), at, r, &mut cosmic::iced::advanced::clipboard::Null, &mut msgs);
+        }
+        let mut all = Words::default();
+        ui.operate(r, &mut all);
+        ui.draw(r, &Theme::dark(), &Style { icon_color: Color::WHITE, text_color: Color::WHITE, scale_factor: 1.0 }, at);
+        self.pixels = r.screenshot(Size::new(self.size.width as u32, self.size.height as u32), 1.0, Color::BLACK);
+        self.cache = Some(ui.into_cache());
+        (msgs, all.all.into_iter().filter(|(t, _)| t == words).map(|(_, b)| b).collect())
+    }
+
+    /// Is something drawn here, rather than one plain color?
+    pub fn drawn(&self, at: Rectangle) -> bool {
+        let w = self.size.width as usize;
+        let mut dots = (at.y as usize..(at.y + at.height) as usize).flat_map(|y| (at.x as usize..(at.x + at.width) as usize).map(move |x| (y * w + x) * 4)).map(|n| &self.pixels[n..n + 3]);
+        let first = dots.next().expect("a part inside the window");
+        dots.any(|d| d != first)
+    }
 }
