@@ -98,6 +98,9 @@ pub struct Trail {
     /// Addresses the model gave to a tool that it may not open: handed back
     /// by that tool or read back from a file, they are still its own.
     made_up: Vec<String>,
+    /// What the model was sent, kept for a look over the answer (localai_check).
+    pub keep_prompt: bool,
+    pub prompt: Vec<Value>,
 }
 
 /// How many such pages one answer may open. Which of many addresses is
@@ -298,7 +301,7 @@ fn reads_private(name: &str) -> bool {
 /// Tools that hand back text someone else may have written. A tool the
 /// person added counts too: what it answers isn't known here.
 pub fn from_outside(name: &str) -> bool {
-    matches!(name, "look_in_file" | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && name != "more_tools")
+    matches!(name, "look_in_file" | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && !matches!(name, "more_tools" | "checked"))
 }
 
 /// Small models write numbers and yes or no as words ("5", "true"), or 40.0
@@ -2076,6 +2079,41 @@ pub fn run_python_with(code: &str, seconds: u32, net: bool, stop: &std::sync::at
         return Err("No code to run.".into());
     }
     let limit = if seconds == 0 { 20 } else { seconds.clamp(5, 300) };
+    // Code that eats memory without end is stopped at half of what the
+    // computer has, instead of slowing everything down.
+    let most = format!("--as={}", (util::ram_bytes() / 2).max(2 << 30));
+    let r = in_box(&["prlimit", &most, "python3", "-I", "-"], code, limit, net, false, stop)?;
+    Ok(json!({
+        "printed": crate::library::clip(&r.printed, 12_000).0,
+        "errors": crate::library::clip(&r.errors, 4_000).0,
+        "finished": r.finished,
+        "stopped_for_taking_too_long": r.timed_out,
+        "time_limit_seconds": limit
+    }))
+}
+
+/// Seconds a run has that nobody asked for (localai_check).
+pub const CHECK_SECONDS: u32 = 10;
+
+/// Run Python nobody was asked about: code in an answer that Local AI looks
+/// over by itself. Always without the internet, whatever Settings says, and
+/// with less of everything: time, memory, disk and processes. When the box
+/// can't be made exactly so, nothing runs.
+pub fn run_unasked(python: &str, input: &str, stop: &std::sync::atomic::AtomicBool) -> std::result::Result<Boxed, String> {
+    let cpu = format!("--cpu={CHECK_SECONDS}");
+    in_box(&["prlimit", "--as=1073741824", "--fsize=33554432", "--nproc=16", "--core=0", &cpu, "python3", "-I", "-c", python], input, CHECK_SECONDS, false, true, stop)
+}
+
+/// What came out of the box.
+#[derive(Debug, Default)]
+pub struct Boxed {
+    pub printed: String,
+    pub errors: String,
+    pub finished: bool,
+    pub timed_out: bool,
+}
+
+fn in_box(program: &[&str], input: &str, limit: u32, net: bool, strict: bool, stop: &std::sync::atomic::AtomicBool) -> std::result::Result<Boxed, String> {
     let mut args: Vec<&str> = vec!["--unshare-all", "--die-with-parent", "--new-session"];
     if net {
         args.push("--share-net");
@@ -2085,16 +2123,17 @@ pub fn run_python_with(code: &str, seconds: u32, net: bool, stop: &std::sync::at
             }
         }
     }
+    if strict {
+        // No boxes of its own inside the box, and a small scratch folder.
+        args.extend(["--unshare-user", "--disable-userns", "--size", "67108864"]);
+    }
     args.extend([
-        "--ro-bind", "/usr", "/usr",
-        "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
-        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--chdir", "/tmp",
+        "--tmpfs", "/tmp", "--ro-bind", "/usr", "/usr",
+        "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", if Path::new("/usr/lib64/ld-linux-x86-64.so.2").exists() { "usr/lib64" } else { "usr/lib" }, "/lib64",
+        "--proc", "/proc", "--dev", "/dev", "--chdir", "/tmp",
         "--clearenv", "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin", "--setenv", "LANG", "C.UTF-8",
     ]);
-    // Code that eats memory without end is stopped at half of what the
-    // computer has, instead of slowing everything down.
-    let most = format!("--as={}", (util::ram_bytes() / 2).max(2 << 30));
-    args.extend(["prlimit", &most, "python3", "-I", "-"]);
+    args.extend(program);
     let mut child = Command::new("bwrap")
         .args(&args)
         .stdin(Stdio::piped())
@@ -2103,7 +2142,7 @@ pub fn run_python_with(code: &str, seconds: u32, net: bool, stop: &std::sync::at
         .spawn()
         .map_err(|e| format!("couldn't start the sealed box: {e}"))?;
     if let Some(mut i) = child.stdin.take() {
-        let _ = i.write_all(code.as_bytes());
+        let _ = i.write_all(input.as_bytes());
     }
     let mut out = child.stdout.take();
     let mut err = child.stderr.take();
@@ -2142,13 +2181,7 @@ pub fn run_python_with(code: &str, seconds: u32, net: bool, stop: &std::sync::at
     };
     let o = String::from_utf8_lossy(&t_out.join().unwrap_or_default()).into_owned();
     let e = String::from_utf8_lossy(&t_err.join().unwrap_or_default()).into_owned();
-    Ok(json!({
-        "printed": crate::library::clip(&o, 12_000).0,
-        "errors": crate::library::clip(&e, 4_000).0,
-        "finished": status.map(|s| s.success()).unwrap_or(false),
-        "stopped_for_taking_too_long": timed_out,
-        "time_limit_seconds": limit
-    }))
+    Ok(Boxed { printed: o, errors: e, finished: status.map(|s| s.success()).unwrap_or(false), timed_out })
 }
 
 // ---------------------------------------------------------------- tools the person added

@@ -10,6 +10,7 @@
 //!   made/CHAT/               files the model made (Save as a file)
 //!   memory.json, prefs.json
 
+use crate::localai_check as check;
 use crate::localai_tools::{self as tools, Ctx, Tool};
 use crate::util::{self, Result};
 use serde::{Deserialize, Serialize};
@@ -2175,6 +2176,10 @@ pub fn run_with_images(req: &Request, stop: &Arc<AtomicBool>, images: Arc<ImageC
     answer(req, stop, prefs, images, emit)
 }
 
+fn code_on(p: &Prefs) -> bool {
+    p.tool_on("code") && tools::sandbox_ready()
+}
+
 fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<ImageCache>, emit: &mut dyn FnMut(Event)) {
     // Tools switched off for just this chat count too.
     for g in &req.chat.tools_off {
@@ -2222,7 +2227,19 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
     let job = req.chat.msgs.iter().rev().find(|m| m.user).is_some_and(|m| crate::localai_apps::wants(&req.home, &m.text)) && !req.chat.exact;
     let tried = std::cell::Cell::new(false);
     let told_off = std::cell::Cell::new(false);
+    // The answer as it stands and what it used, for the look over at the end.
+    let (mut whole, mut used, mut made) = (String::new(), Vec::<String>::new(), false);
+    ctx.trail.borrow_mut().keep_prompt = !req.model.online;
+    // What is said out loud can't be taken back, so it waits until it is checked.
+    let hold = req.chat.spoken && check::worked_twice(req, code_on(&prefs));
     let mut watch = |e: Event| {
+        match &e {
+            Event::Text(t) => whole.push_str(t),
+            Event::TakeBack(t) if whole.ends_with(t.as_str()) => whole.truncate(whole.len() - t.len()),
+            Event::Tool(n) => used.push(n.name.clone()),
+            Event::File(_) | Event::FileInstead(..) => made = true,
+            _ => {}
+        }
         match &e {
             Event::Text(t) if !t.trim().is_empty() => {
                 said = true;
@@ -2233,7 +2250,9 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
             Event::CutShort => cut = true,
             _ => {}
         }
-        emit(e)
+        if !(hold && matches!(e, Event::Text(_) | Event::TakeBack(_))) {
+            emit(e)
+        }
     };
     let result = if stop.load(Ordering::Relaxed) { Ok(()) } else if req.model.id.starts_with(crate::localai_online::PREFIX) { run_openai(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) } else if req.model.online { run_claude(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) } else { run_ollama(req, &system, &ctx, library_ready, &mut wanted, stop, &mut watch) };
     let result = result.and_then(|()| match (said || req.carry_on || stop.load(Ordering::Relaxed), cut) {
@@ -2241,6 +2260,28 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
         (false, true) => Err("It used all its room thinking and didn't get to the answer. Press Continue to let it finish, or ask again with less effort.".into()),
         (false, false) => Err("It finished without writing an answer. Press Try again, or ask in other words.".into()),
     });
+    // Its own math and code, looked over before the answer stands.
+    let mut verdict = check::Verdict::default();
+    if result.is_ok() && !cut && !made && !job && !req.carry_on && !req.chat.exact && !stop.load(Ordering::Relaxed) {
+        let prompt = std::mem::take(&mut ctx.trail.borrow_mut().prompt);
+        let offered = if req.model.tools && !req.model.online { tool_defs_ollama(&tools::available(&ctx, library_ready, &wanted)) } else { Value::Null };
+        let look = check::Look { req, stop, prompt, tools: offered, code_on: code_on(&prefs), used };
+        verdict = look.over(&whole, &mut |w| emit(Event::Status(w.into())));
+    }
+    if let Some(words) = verdict.done {
+        emit(check::mark(words));
+    }
+    if let Some(new) = verdict.instead {
+        if !hold {
+            emit(Event::TakeBack(whole));
+        }
+        emit(Event::Text(new));
+    } else if hold {
+        emit(Event::Text(whole));
+    }
+    if let Some(n) = verdict.note {
+        emit(Event::Text(format!("\n\n{n}")));
+    }
     // Said here and not left to the model, which may call it ready.
     if let Some(b) = ctx.trail.borrow().broken.as_ref().filter(|_| result.is_ok() && !stop.load(Ordering::Relaxed)) {
         emit(Event::Text(format!("\n\n*{b} Say \u{201c}fix it\u{201d}, or pick a bigger model.*")));
@@ -2666,6 +2707,9 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     msgs.extend(ollama_history(req, ctx, from, req.chat.msgs.len(), stop)?);
     if req.carry_on {
         msgs.push(json!({ "role": "user", "content": "Your last answer was cut off. Carry on exactly where it stopped, without repeating anything." }));
+    }
+    if ctx.trail.borrow().keep_prompt {
+        ctx.trail.borrow_mut().prompt = msgs.clone();
     }
     let (mut made_file, mut file_failed) = (false, false);
     let (mut wrote, mut silent) = (false, false);

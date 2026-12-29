@@ -582,7 +582,13 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
                 }
             }
         }
-        _ => put(target, content.as_bytes())?,
+        _ => {
+            put(target, content.as_bytes())?;
+            // Programs are tried before they are handed over.
+            if ctx.prefs.tool_on("code") {
+                m.problems.extend(crate::localai_check::file_problem(&ext, content, ctx.stop));
+            }
+        }
     }
     let src = source_file(&m.path);
     if keep {
@@ -623,6 +629,9 @@ fn still_wrong(name: &str, problems: &[String]) -> Option<String> {
     let first = |p: &str, at: &str| p.split(at).next().unwrap_or("").trim().trim_end_matches('.').to_string();
     if let Some(p) = problems.iter().find_map(|p| p.strip_prefix(page::ERROR)) {
         return Some(format!("{name} still has a mistake in its code, so part of it won't work ({}).", first(p, ". Until")));
+    }
+    if let Some(p) = problems.iter().find_map(|p| p.strip_prefix(crate::localai_check::PROGRAM_ERROR)) {
+        return Some(format!("{name} still stops with an error ({}).", p.trim()));
     }
     let p = problems.iter().find(|p| ["On a phone", "Reminders won't", "Pressing one"].iter().any(|w| p.starts_with(w)) || p.contains("on top of each other"))?;
     Some(format!("{name} isn't right yet: {}.", first(first(p, " (").as_str(), ": browser")))
