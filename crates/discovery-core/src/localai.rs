@@ -199,6 +199,11 @@ pub struct Chat {
     /// model on this computer is asked to be careful rather than inventive.
     #[serde(skip)]
     pub exact: bool,
+    /// Per-request permission, set only on the outgoing copy. Never restored from disk.
+    #[serde(skip)]
+    pub share_profile: bool,
+    #[serde(skip)]
+    pub share_project: bool,
     /// A temporary chat is never written down.
     #[serde(skip)]
     pub temporary: bool,
@@ -1926,15 +1931,16 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
     } else if chat.effort == 0 {
         s.push_str("\nKeep it short and quick.");
     }
-    if !chat.temporary {
+    let profile = !model.online || (chat.share_profile && !chat.temporary);
+    if profile && !chat.temporary {
         if let Some(h) = crate::localai_extras::taste_hint(&crate::localai_extras::ratings(home)) {
             s.push_str(&format!("\n{h}"));
         }
     }
-    if !prefs.about.trim().is_empty() {
+    if profile && !prefs.about.trim().is_empty() {
         s.push_str(&format!("\n\nAbout the person and how they like answers:\n{}", prefs.about.trim()));
     }
-    let notes = if chat.temporary { Vec::new() } else { memory(home) };
+    let notes = if !profile || chat.temporary { Vec::new() } else { memory(home) };
     if chat.temporary {
         s.push_str("\n\nThis is a private chat: nothing in it is saved or remembered.");
     }
@@ -1952,7 +1958,7 @@ fn system_prompt_cached(home: &Path, chat: &Chat, model: &Model, prefs: &Prefs, 
     if prefs.tool_on("skills") {
         s.push_str(&crate::localai_skills::prompt_lines(&crate::localai_skills::on(home, prefs)));
     }
-    if let Some(p) = project {
+    if let Some(p) = project.filter(|_| !model.online || chat.share_project) {
         s.push_str(&format!("\n\nThis chat is in the project \u{201c}{}\u{201d}.", p.name));
         if !p.instructions.trim().is_empty() {
             s.push_str(&format!(" Its instructions:\n{}", p.instructions.trim()));
@@ -2196,7 +2202,10 @@ fn answer(req: &Request, stop: &Arc<AtomicBool>, mut prefs: Prefs, images: Arc<I
             return answer(&again, stop, prefs, images, emit);
         }
     }
-    let project = load_project(&req.home, &req.chat.project);
+    // Withhold the project from tool dispatch too, including read_project_file.
+    let project = if !req.model.online || req.chat.share_project {
+        load_project(&req.home, &req.chat.project)
+    } else { None };
     let cache = ExtractionCache { images, ..Default::default() };
     let system = system_prompt_cached(&req.home, &req.chat, &req.model, &prefs, project.as_ref(), &cache, stop);
     let ctx = Ctx { home: &req.home, chat_id: &req.chat.id, chat: &req.chat, stop, prefs: &prefs, project: project.as_ref(), private: req.chat.temporary, trail: Default::default(), cache: &cache };
@@ -4191,6 +4200,27 @@ mod tests {
         assert_eq!(base64(b"f"), "Zg==");
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn online_sharing_is_separate_and_never_persisted() {
+        let h = tmp_home("one-send");
+        remember(&h, "private note").unwrap();
+        let p = new_project(&h, "private project").unwrap();
+        let mut c = Chat::new(&p.id, "online", 1);
+        let prefs = Prefs { about: "private profile".into(), ..Default::default() };
+        let m = Model { online: true, ..Default::default() };
+        for (profile, files) in [(false,false), (true,false), (false,true), (true,true)] {
+            c.share_profile = profile;
+            c.share_project = files;
+            let prompt = system_prompt(&h, &c, &m, &prefs, Some(&p));
+            assert_eq!(prompt.contains("private note"), profile);
+            assert_eq!(prompt.contains("private profile"), profile);
+            assert_eq!(prompt.contains("private project"), files);
+        }
+        let saved: Chat = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
+        assert!(!saved.share_profile && !saved.share_project);
+        let _ = fs::remove_dir_all(h);
     }
 
     #[test]
