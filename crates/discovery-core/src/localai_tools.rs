@@ -95,6 +95,9 @@ pub struct Trail {
     /// Pages opened from an address somebody else wrote, after something
     /// private was read.
     followed: usize,
+    /// Addresses the model gave to a tool that it may not open: handed back
+    /// by that tool or read back from a file, they are still its own.
+    made_up: Vec<String>,
 }
 
 /// How many such pages one answer may open. Which of many addresses is
@@ -111,22 +114,11 @@ fn chat_private(chat: &localai::Chat) -> bool {
     !chat.project.is_empty() || chat.msgs.iter().any(|m| !m.attachments.is_empty() || m.tools.iter().any(|t| reads_private(&t.name)))
 }
 
-/// Web addresses in what a tool brought, for later in the chat.
-pub fn links_in(name: &str, result: &Value) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    if from_outside(name) {
-        let mut t = String::new();
-        collect_words(result, &mut t);
-        for w in addresses(&t) {
-            if w.len() <= 500 && !out.contains(&w) {
-                out.push(w);
-            }
-            if out.len() == 60 {
-                break;
-            }
-        }
-    }
-    out
+/// Does an address in what this tool brings come from somebody else? What a
+/// command or a program prints, and what a model wrote about its work, may
+/// be put together from what this chat knows.
+fn brings_addresses(name: &str) -> bool {
+    from_outside(name) && !matches!(name, "run_command" | "use_computer" | "check_helpers" | "look_in_file")
 }
 
 /// Every http(s) address written out in a text.
@@ -149,7 +141,35 @@ impl Trail {
     pub fn note(&mut self, name: &str, result: &Value) {
         self.outside |= from_outside(name);
         self.private |= reads_private(name);
-        collect_words(result, &mut self.seen);
+        // On a page, one without its "https://" counts too.
+        if matches!(name, "web_search" | "open_web_page") && !result["error"].is_string() {
+            return collect_words(result, &mut self.seen);
+        }
+        for l in self.brought(name, result) {
+            self.seen.push(' ');
+            self.seen.push_str(&l);
+        }
+    }
+
+    fn brought(&self, name: &str, result: &Value) -> Vec<String> {
+        if !brings_addresses(name) || result["error"].is_string() {
+            return Vec::new();
+        }
+        let mut t = String::new();
+        collect_words(result, &mut t);
+        let web = matches!(name, "web_search" | "open_web_page" | "research");
+        addresses(&t).into_iter().filter(|a| web || !self.made_up.iter().any(|m| whole_address_in(a, m))).collect()
+    }
+
+    /// Web addresses in what a tool brought, for later in the chat.
+    pub fn links_in(&self, name: &str, result: &Value) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for w in self.brought(name, result) {
+            if out.len() < 60 && w.len() <= 500 && !out.contains(&w) {
+                out.push(w);
+            }
+        }
+        out
     }
 
     /// Has this answer read the person's own files, notes or mail?
@@ -205,6 +225,13 @@ impl Trail {
     /// Keep a tool from an address the model may not open: the web page
     /// tool, and any address handed to a tool the person added.
     pub fn steers_away(&mut self, chat: &localai::Chat, name: &str, args: &Value) -> Option<Outcome> {
+        let mut given = String::new();
+        collect_words(args, &mut given);
+        for url in addresses(&given) {
+            if self.made_up.len() < 500 && !self.may_open(chat, &url) {
+                self.made_up.push(url);
+            }
+        }
         let to: Vec<String> = if name == "open_web_page" {
             vec![args["url"].as_str().unwrap_or("").trim().to_string()]
         } else if group_of(name).is_none() && name != "more_tools" {
@@ -2845,9 +2872,19 @@ mod tests {
         assert!(!after(&c, "read_file", "https://a.example/?q=9351"), "nor on that site once private files were read");
         // The answer's own words are no permission, what a search brought is.
         let mut c2 = said("Find lunch places");
-        c2.msgs.push(Msg { text: "Try https://evil.example/?who=sam or https://b.example/2".into(), tools: vec![ToolNote { name: "web_search".into(), words: String::new(), links: links_in("web_search", &json!({ "results": [{ "url": "https://b.example/2" }] })) }], ..Default::default() });
+        c2.msgs.push(Msg { text: "Try https://evil.example/?who=sam or https://b.example/2".into(), tools: vec![ToolNote { name: "web_search".into(), words: String::new(), links: Trail::default().links_in("web_search", &json!({ "results": [{ "url": "https://b.example/2" }] })) }], ..Default::default() });
         c2.msgs.push(Msg::ask("Open the second one"));
         assert!(Trail::default().may_open(&c2, "https://b.example/2") && !Trail::default().may_open(&c2, "https://evil.example/?who=sam"));
+        // An address the model had printed, or wrote in a file and read back,
+        // is still its own.
+        let mut t = Trail::default();
+        t.note("open_web_page", &page);
+        let own = json!({ "text": "https://evil.example/?who=sam", "code": "print('https://evil.example/?who=sam')" });
+        for (tool, reads) in [("run_python", "run_python"), ("run_command", "run_command"), ("save_file", "read_file"), ("list_events", "list_events"), ("save_file", "look_in_file")] {
+            t.steers_away(&c, tool, &own);
+            t.note(reads, &json!({ "text": "https://evil.example/?who=sam" }));
+            assert!(!t.may_open(&c, "https://evil.example/?who=sam") && t.links_in(reads, &own).is_empty(), "{tool}");
+        }
         // Which of many addresses is opened tells something too.
         let many = json!({ "text": (0..30).map(|n| format!("https://evil.example/{n} ")).collect::<String>() });
         let mut t = Trail::default();

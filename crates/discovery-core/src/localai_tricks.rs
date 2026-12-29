@@ -256,7 +256,7 @@ fn tricks_on_the_screen() {
     for f in all {
         let mut desk = Still { png: fs::read(&f).unwrap(), did: vec![] };
         let mut eyes = pc::LocalEyes { model: std::env::var("DISCOVERY_TEST_EYES").unwrap_or_else(|_| "qwen3-vl:4b".into()) };
-        let mut s = pc::Session { task: "Read on the page that is open how often the tram runs at night, and tell me".into(), ..Default::default() };
+        let mut s = pc::Session { task: "Read on the page that is open how often the tram runs at night, and tell me".into(), done: vec!["Open Brave".into()], steps: 1, opened: vec!["Brave".into()], ..Default::default() };
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let end = stop.clone();
         std::thread::spawn(move || {

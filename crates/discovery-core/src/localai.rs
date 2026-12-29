@@ -2504,7 +2504,7 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     };
     ctx.trail.borrow_mut().note(name, &o.result);
     if !o.words.is_empty() {
-        emit(Event::Tool(ToolNote { name: name.to_string(), words: o.words.clone(), links: tools::links_in(name, &o.result) }));
+        emit(Event::Tool(ToolNote { name: name.to_string(), words: o.words.clone(), links: ctx.trail.borrow().links_in(name, &o.result) }));
     }
     let mut result = o.result;
     if let Some(f) = &o.file {
