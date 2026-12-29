@@ -305,7 +305,7 @@ impl cosmic::Application for Panel {
 
 /// The panel's popups let the desktop shine through, which is no good behind
 /// an answer to read (white words over a white page).
-fn solid() -> theme::Container<'static> {
+pub fn solid() -> theme::Container<'static> {
     theme::Container::custom(|t| {
         let c = t.cosmic();
         let b = c.background(false);

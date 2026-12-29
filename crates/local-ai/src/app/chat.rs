@@ -573,7 +573,7 @@ impl App {
         if s.paused && !s.needs.is_empty() {
             col = col.push(body(s.needs.clone()));
         } else if s.paused {
-            col = col.push(small("Paused, because you took the mouse or called this window up. Go ahead carries on from where things are now."));
+            col = col.push(small("Paused, because you took the mouse, pressed Pause or called this window up. Go ahead carries on from where things are now."));
         } else if s.to_start {
             col = col.push(small("Local AI wants to use your computer for this. Something from a web page, mail or file was read in this chat, so it waits for you to start it."));
         } else if let Some(st) = &s.waiting {

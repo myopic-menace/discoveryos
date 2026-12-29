@@ -114,7 +114,7 @@ class Model:
             raw = subprocess.run(["convert", f.name, "-depth", "8", "rgb:-"], capture_output=True).stdout
         w, h = int(size[0]), int(size[1])
         if self.job == 2:
-            return {"action": "scroll", "direction": "down", "app": "Firefox", "x": 500, "y": 500}
+            return {"action": "scroll", "direction": "down", "app": "Firefox", "x": 750, "y": 500}
         if any("typed" in t for t in self.told):
             return {"action": "done", "text": "All six squares are clicked and the words are in."}
         if not any("open" in t for t in self.told):
