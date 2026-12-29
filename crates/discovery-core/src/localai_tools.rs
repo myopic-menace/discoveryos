@@ -487,6 +487,34 @@ pub fn sandbox_ready() -> bool {
 
 /// Run one tool. Unknown names and bad arguments come back as an error the model can read.
 pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
+    let out = run_one(ctx, name, args);
+    let why = out.result["error"].as_str().unwrap_or("");
+    let looked = match name {
+        "web_search" | "get_weather" => !why.is_empty() && !why.starts_with("No town is set") && !why.starts_with("Web access is disabled"),
+        "open_web_page" => why.contains("Is the computer online?"),
+        _ => false,
+    };
+    if looked && offline() { without_internet() } else { out }
+}
+
+/// Is there no internet at all? Asked only after something couldn't be reached.
+fn offline() -> bool {
+    use std::net::ToSocketAddrs;
+    let way = |f: &str, to: usize, all: &str| std::fs::read_to_string(f).is_ok_and(|t| t.lines().any(|l| { let p: Vec<&str> = l.split_whitespace().collect(); p.get(to) == Some(&all) && p.last() != Some(&"lo") }));
+    if !way("/proc/net/route", 1, "00000000") && !way("/proc/net/ipv6_route", 1, "00") {
+        return true;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { let _ = tx.send(["wikipedia.org:443", "kernel.org:443"].iter().any(|h| h.to_socket_addrs().is_ok())); });
+    !rx.recv_timeout(std::time::Duration::from_secs(4)).unwrap_or(false)
+}
+
+/// Said by the tool itself: small models blamed the page or the town instead.
+fn without_internet() -> Outcome {
+    Outcome { result: json!({ "error": "This computer has no internet connection right now, so nothing could be looked up. Trying again won't help.", "say_first": "There's no internet connection right now, so I couldn't look that up.", "then": "If it helps, answer from what you know and say that it may be out of date." }), words: "No internet connection".into(), file: None }
+}
+
+fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
     let args = &tidy_args(args);
     let a = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     let err = |why: &str, words: &str| Outcome { result: json!({ "error": why }), words: words.to_string(), file: None };
