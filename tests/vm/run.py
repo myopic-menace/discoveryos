@@ -828,9 +828,10 @@ def s_computer(r):
     # COSMIC's one question, answered beforehand (it is tried by hand: docs/BUILDING.md).
     desk(r, "gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot '' \"['yes']\"")
     # As the dock does it. The key and mouse helper isn't running yet: Local AI starts it.
-    desk(r, "(setsid local-ai > /tmp/local-ai.log 2>&1 &)")
+    desk(r, "(WAYLAND_DEBUG=client setsid local-ai > /tmp/local-ai.log 2>&1 &)")
     time.sleep(12)
     r.m.shot("local-ai")
+    comp = r.m.run("pgrep -x cosmic-comp")[1].split()
     r.m.type(f"open {model.page} in firefox and click each square, then type the words\n")
 
     def until(done, seconds):
@@ -840,6 +841,10 @@ def s_computer(r):
         return done()
     until(lambda: any("open" in t for t in model.told), 90)
     r.m.shot("page")
+    # The desktop itself must not fall over when the window is put away.
+    if r.m.run("pgrep -x cosmic-comp")[1].split() != comp:
+        print(r.m.run("grep -vE 'wl_(shm|buffer|pointer|callback)|frame' /tmp/local-ai.log | tail -80; journalctl -b --no-pager _COMM=cosmic-comp | grep -v 'EGL' | head -80; coredumpctl info cosmic-comp --no-pager | head -120", wait=120)[1])
+        r.check(False, "the desktop keeps running while Local AI steps aside")
     # A keyboard set to Colemak (5.158), as COSMIC's own Settings writes it:
     # keys are pressed by their place, so the words come out right only if
     # Local AI knows where each letter is.
