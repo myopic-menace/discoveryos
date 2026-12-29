@@ -3388,10 +3388,10 @@ impl App {
                 return self.say_now(&format!("Hi, I'm {name}. This is how I'll sound when we talk."));
             }
             Msg::PlanDo => {
-                if self.plan.is_some() && !self.plan_running && self.busy.is_none() {
+                if let Some(shown) = self.plan.clone().filter(|_| !self.plan_running && self.busy.is_none()) {
                     self.plan_running = true;
                     let (h, id) = (self.home.clone(), self.chat.id.clone());
-                    return Task::perform(async move { std::thread::spawn(move || { let r = act::carry_out(&h, &id); (id, r) }).join().unwrap_or_default() }, |(id, r)| Msg::PlanDone(id, r));
+                    return Task::perform(async move { std::thread::spawn(move || { let r = act::carry_out(&h, &id, &shown); (id, r) }).join().unwrap_or_default() }, |(id, r)| Msg::PlanDone(id, r));
                 }
             }
             Msg::PlanDone(id, results) => {

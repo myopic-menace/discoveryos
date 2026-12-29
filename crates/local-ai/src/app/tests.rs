@@ -1054,7 +1054,7 @@ fn streamed_answer_lands_in_the_chat_and_is_saved() {
     a.chat.msgs.push(Turn { user: false, by: "M 7B".into(), ..Default::default() });
     a.busy = Some(Arc::new(AtomicBool::new(false)));
     let _ = a.update(Msg::Engine(Event::Thinking("hmm".into())));
-    let _ = a.update(Msg::Engine(Event::Tool(ai::ToolNote { name: "calculate".into(), words: "Worked out 6*7".into() })));
+    let _ = a.update(Msg::Engine(Event::Tool(ai::ToolNote { name: "calculate".into(), words: "Worked out 6*7".into(), ..Default::default() })));
     let _ = a.update(Msg::Engine(Event::Text("It's **42**.".into())));
     let _ = a.update(Msg::Engine(Event::CutShort));
     let _ = a.update(Msg::Engine(Event::Done(None)));
@@ -1135,7 +1135,7 @@ fn a_skill_is_only_kept_when_the_person_saves_it() {
     a.reparse();
     a.busy = Some(Arc::new(AtomicBool::new(false)));
     for t in ["search_my_files", "read_file", "read_file", "calculate", "save_file"] {
-        let _ = a.update(Msg::Engine(Event::Tool(ai::ToolNote { name: t.into(), words: "Did it".into() })));
+        let _ = a.update(Msg::Engine(Event::Tool(ai::ToolNote { name: t.into(), words: "Did it".into(), ..Default::default() })));
     }
     let _ = a.update(Msg::Engine(Event::Text("The phone bill.".into())));
     let _ = a.update(Msg::Engine(Event::Done(None)));

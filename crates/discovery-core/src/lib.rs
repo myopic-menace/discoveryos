@@ -50,6 +50,8 @@ pub mod localai_phone;
 pub mod localai_place;
 pub mod localai_read;
 pub mod localai_tools;
+#[cfg(test)]
+mod localai_tricks;
 pub mod localai_addons;
 pub mod localai_voice;
 pub mod localai_sound;
