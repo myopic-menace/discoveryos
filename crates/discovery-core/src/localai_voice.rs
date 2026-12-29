@@ -27,6 +27,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 pub const RATE: u32 = 16_000;
+/// The longest anyone talks without a pause, in seconds (30 until 5.159: a
+/// long thought was cut off there and the rest of it was lost).
+const LONGEST_TURN: usize = 180;
+/// No sound at all for this long, not even quiet: the microphone was
+/// unplugged or switched off.
+const GONE: Duration = Duration::from_secs(3);
 /// One listening step: 20 ms of sound.
 const FRAME: usize = 320;
 
@@ -108,6 +114,7 @@ pub(crate) fn threads() -> String {
 pub fn hear(home: &Path, wav: &Path) -> std::result::Result<String, String> {
     let f = addons::voice_files(home);
     let p = &f.parakeet;
+    let parts = in_pieces(wav);
     let o = Command::new(&f.stt)
         .arg(format!("--tokens={}", p.join("tokens.txt").display()))
         .arg(format!("--encoder={}", p.join("encoder.int8.onnx").display()))
@@ -115,10 +122,13 @@ pub fn hear(home: &Path, wav: &Path) -> std::result::Result<String, String> {
         .arg(format!("--joiner={}", p.join("joiner.int8.onnx").display()))
         .arg("--model-type=nemo_transducer")
         .arg(format!("--num-threads={}", threads()))
-        .arg(wav)
+        .args(&parts)
         .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("The voice add-on couldn't start ({e}). Remove it in Settings \u{203a} Voice and get it again."))?;
+        .output();
+    parts.iter().filter(|p| *p != wav).for_each(|p| {
+        let _ = fs::remove_file(p);
+    });
+    let o = o.map_err(|e| format!("The voice add-on couldn't start ({e}). Remove it in Settings \u{203a} Voice and get it again."))?;
     if !o.status.success() {
         let why = note_failure(home, "hearing", &o.status, &o.stderr);
         return Err(format!("The voice add-on couldn't make out the words ({why}). Details are in ~/.local/state/discovery/local-ai-voice.log."));
@@ -130,15 +140,40 @@ pub fn hear(home: &Path, wav: &Path) -> std::result::Result<String, String> {
     Ok(t)
 }
 
+/// Something long that was said, cut at its pauses: the engine is made for
+/// half a minute at a time, and drops words from much more than that.
+fn in_pieces(wav: &Path) -> Vec<PathBuf> {
+    let whole = vec![wav.to_path_buf()];
+    let Some(sound) = fs::read(wav).ok().filter(|b| b.len() > 44 + RATE as usize * 2 * 30) else { return whole };
+    let sound: Vec<i16> = sound[44..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+    let mut out = Vec::new();
+    for (n, (a, b)) in crate::localai_sound::pieces(&sound).into_iter().enumerate() {
+        let p = wav.with_extension(format!("{n}.wav"));
+        if write_wav(&p, &sound[a..b]).is_err() {
+            return whole;
+        }
+        out.push(p);
+    }
+    if out.is_empty() { whole } else { out }
+}
+
 /// sherpa-onnx prints one JSON line per file, with the words under "text".
 pub fn heard_text(out: &str) -> String {
     out.lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l.trim()).ok())
         .filter_map(|v| v["text"].as_str().map(|s| s.trim().to_string()))
-        .collect::<Vec<_>>()
-        .join(" ")
-        .trim()
-        .to_string()
+        .fold(String::new(), |mut all, next| {
+            // A piece that was cut in the middle of a sentence gets a full
+            // stop all the same ("my sister. who lives").
+            if next.starts_with(char::is_lowercase) && all.ends_with('.') && !all.ends_with("..") {
+                all.pop();
+                all.push(',');
+            }
+            if !all.is_empty() && !next.is_empty() {
+                all.push(' ');
+            }
+            all + &next
+        })
 }
 
 /// 16-bit mono sound as a WAV file.
@@ -279,22 +314,29 @@ impl Turns {
         if still {
             self.voiced += 1;
         }
-        let long = self.said.len() > RATE as usize * 30;
+        let long = self.said.len() > RATE as usize * LONGEST_TURN;
         if self.quiet_frames * 20 >= self.end_after_ms || long {
-            self.talking = false;
-            self.loud_frames = 0;
-            let samples = std::mem::take(&mut self.said);
-            // Too short to be words (a cough, a click).
-            if self.voiced * 20 < 300 {
-                return Some(Heard::Nothing);
-            }
-            let p = work_dir().join(format!("heard-{}.wav", crate::util::now_unix_ms()));
-            return Some(match write_wav(&p, &samples) {
-                Ok(()) => Heard::Done(p),
-                Err(e) => Heard::Failed(e.to_string()),
-            });
+            return self.end();
         }
         None
+    }
+
+    /// The turn is over: what was said, when it was words.
+    fn end(&mut self) -> Option<Heard> {
+        if !std::mem::take(&mut self.talking) {
+            return None;
+        }
+        self.loud_frames = 0;
+        let samples = std::mem::take(&mut self.said);
+        // Too short to be words (a cough, a click).
+        if self.voiced * 20 < 300 {
+            return Some(Heard::Nothing);
+        }
+        let p = work_dir().join(format!("heard-{}.wav", crate::util::now_unix_ms()));
+        Some(match write_wav(&p, &samples) {
+            Ok(()) => Heard::Done(p),
+            Err(e) => Heard::Failed(e.to_string()),
+        })
     }
 
     pub fn talking(&self) -> bool {
@@ -459,6 +501,7 @@ pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_afte
     let mut n = 0u32;
     let mut filled = 0usize;
     let started = Instant::now();
+    let mut last = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         if one_turn && !turns.talking() && started.elapsed() > Duration::from_secs(15) && !stop.load(Ordering::Relaxed) {
             // Say what is wrong when the sound settings show it (5.108).
@@ -472,12 +515,29 @@ pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_afte
         match out.read(&mut buf[filled..]) {
             Ok(n) if n > 0 => {
                 filled += n;
+                last = Instant::now();
                 if filled < buf.len() {
                     continue;
                 }
                 filled = 0;
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            // It went away in the middle of a sentence: what was said until
+            // then counts. Waiting for the rest would be waiting for good.
+            Err(e) if e.kind() == ErrorKind::WouldBlock && last.elapsed() > GONE && turns.talking() => {
+                let said = turns.end();
+                let done = matches!(said, Some(Heard::Done(_)));
+                said.into_iter().for_each(&mut *on);
+                if one_turn && done {
+                    break;
+                }
+                continue;
+            }
+            // In a talk nobody looks at the screen to see that nothing is heard.
+            Err(e) if e.kind() == ErrorKind::WouldBlock && last.elapsed() > GONE * 4 && !one_turn && !stop.load(Ordering::Relaxed) => {
+                on(Heard::Failed("The microphone stopped sending sound. Is it still plugged in and switched on?".into()));
+                break;
+            }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
@@ -834,6 +894,12 @@ mod tests {
     fn heard_words_are_read_from_sherpa() {
         assert_eq!(heard_text("{\"lang\": \"\", \"text\": \" What's the weather like?\", \"tokens\": []}\n"), "What's the weather like?");
         assert_eq!(heard_text("garbage\n"), "");
+    }
+
+    #[test]
+    fn a_sentence_cut_in_two_is_one_again() {
+        let out = "{\"text\": \" Hello. We visit my sister.\"}\nnoise\n{\"text\": \"\"}\n{\"text\": \"who lives near. \"}\n{\"text\": \"Bye.\"}";
+        assert_eq!(heard_text(out), "Hello. We visit my sister, who lives near. Bye.");
     }
 
     #[test]
