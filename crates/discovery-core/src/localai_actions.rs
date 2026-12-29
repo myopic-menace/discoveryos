@@ -40,6 +40,10 @@ pub struct Plan {
 
 pub const ACTIONS: [&str; 9] = ["write_file", "make_folder", "move", "send_email", "add_todo", "save_skill", "add_to_note", "add_to_daily_note", "run_command"];
 
+/// Use a tool the person added. Not in ACTIONS: a model can't put it in a
+/// plan itself, only a call to that tool becomes one.
+pub const USE_TOOL: &str = "use_tool";
+
 fn short(p: &str) -> String {
     let p = p.trim_end_matches('/');
     let mut parts: Vec<&str> = p.rsplit('/').take(2).collect();
@@ -47,8 +51,24 @@ fn short(p: &str) -> String {
     parts.join("/")
 }
 
-/// One step in plain words, for the plan card.
+/// One step in plain words, for the plan card. Letters that can't be seen,
+/// or that turn the ones around them about, show as a mark.
 pub fn words(s: &Step) -> String {
+    plain_words(s).chars().map(|c| if hidden(c) { '\u{fffd}' } else { c }).collect()
+}
+
+/// A character that would make a line look other than it is.
+pub fn hidden(c: char) -> bool {
+    c.is_control() && !matches!(c, '\n' | '\t') || matches!(c, '\u{ad}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+}
+
+/// What a step holds that its line only names: shown under it, so that the
+/// OK is for all of it.
+pub fn inside(s: &Step) -> Option<&str> {
+    matches!(s.action.as_str(), "send_email" | "save_skill" | "write_file" | "add_to_note" | "add_to_daily_note").then_some(s.text.trim()).filter(|t| !t.is_empty())
+}
+
+fn plain_words(s: &Step) -> String {
     match s.action.as_str() {
         "write_file" => {
             let n = s.text.split_whitespace().count();
@@ -71,6 +91,7 @@ pub fn words(s: &Step) -> String {
         "add_to_note" => format!("Add to the note \u{201c}{}\u{201d}: {}", crate::localai_obsidian::note_name(Path::new(&s.path)), first_words(&s.text)),
         "add_to_daily_note" => format!("Add to today's daily note: {}", first_words(&s.text)),
         "run_command" => format!("Run the command `{}`", s.text.trim()),
+        USE_TOOL => format!("Use {} with: {}", s.path.replace("__", ": ").replace('_', " "), s.text),
         other => format!("{other} (not something Local AI can do)"),
     }
 }
@@ -171,6 +192,9 @@ fn plan_file(home: &Path, chat: &str) -> PathBuf {
 
 pub fn propose(home: &Path, chat: &str, p: &Plan) -> util::Result<()> {
     let f = plan_file(home, chat);
+    // No two plans of a chat carry the same time: an OK is for one of them.
+    let last = pending(home, chat).map_or(0, |old| old.made);
+    let p = &Plan { made: p.made.max(last + 1), ..p.clone() };
     fs::create_dir_all(f.parent().expect("plans folder"))?;
     util::write_atomic(&f, serde_json::to_string_pretty(p).unwrap_or_default().as_bytes(), 0o600)
 }
@@ -202,8 +226,13 @@ fn folders_to(g: &crate::ai::Guard, home: &Path, path: &str) -> Result<(), Strin
 }
 
 /// Do it: every step in order. Each comes back as (words, done, why not).
-pub fn carry_out(home: &Path, chat: &str) -> Vec<(String, bool, String)> {
+/// `shown` is the plan the person said OK to: when a job in the background
+/// has put another in its place since, nothing is done.
+pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, String)> {
     let Some(p) = pending(home, chat) else { return Vec::new() };
+    if p != *shown {
+        return vec![(if shown.summary.is_empty() { "The plan".into() } else { shown.summary.clone() }, false, "another plan took its place in the meantime, so nothing was done. Look at the new one first.".into())];
+    }
     drop_plan(home, chat);
     let ai = crate::ai::Settings::for_user(home);
     let g = crate::ai::Guard::new(&ai, home);
@@ -262,6 +291,10 @@ pub fn carry_out(home: &Path, chat: &str) -> Vec<(String, bool, String)> {
                     if ok { Ok(()) } else { Err(if out.trim().is_empty() { "the command failed".into() } else { format!("it failed:\n```\n{}\n```", out.trim()) }) }
                 }
             }
+            USE_TOOL => match crate::localai_tools::extra_call(home, &s.path, &serde_json::from_str(&s.text).unwrap_or(json!({})), &std::sync::atomic::AtomicBool::new(false)) {
+                Some(o) => o.result["error"].as_str().map_or(Ok(()), |e| Err(e.to_string())),
+                None => Err("that tool isn't there any more".into()),
+            },
             "add_to_note" => {
                 let vs = crate::localai_obsidian::shared(home);
                 crate::localai_obsidian::target(&vs, &s.path).and_then(|p| crate::localai_obsidian::add_to(home, &p, &s.text, None))
@@ -304,6 +337,10 @@ pub fn report(results: &[(String, bool, String)]) -> String {
 mod tests {
     use super::*;
 
+    fn do_it(h: &Path, chat: &str) -> Vec<(String, bool, String)> {
+        carry_out(h, chat, &pending(h, chat).unwrap())
+    }
+
     #[test]
     fn a_step_called_as_a_tool_becomes_a_plan() {
         let one = |name: &str, args: Value| from_args(&as_plan(name, &args).unwrap());
@@ -343,7 +380,7 @@ mod tests {
         assert_eq!(words(&p.steps[1]), "Move Documents/old.txt into Documents/2026");
         propose(&h, "c1", &p).unwrap();
         assert_eq!(pending(&h, "c1").unwrap().steps.len(), 6);
-        let r = carry_out(&h, "c1");
+        let r = do_it(&h, "c1");
         assert!(pending(&h, "c1").is_none());
         assert_eq!(r.iter().map(|x| x.1).collect::<Vec<_>>(), vec![true, true, true, false, true, true], "{r:?}");
         assert_eq!(crate::localai_skills::find(&h, "tidy-year").unwrap().body, "1. Make a folder for the year.");
@@ -357,20 +394,29 @@ mod tests {
             let p = from_args(&json!({ "steps": [{ "action": "move", "path": d(n), "to": d(to) }] })).unwrap();
             assert!(words(&p.steps[0]).contains(" into "));
             propose(&h, "c3", &p).unwrap();
-            let r = carry_out(&h, "c3");
+            let r = do_it(&h, "c3");
             assert!(r[0].1, "{r:?}");
             assert_eq!(fs::read_to_string(docs.join(to).join(n)).unwrap(), "pdf");
         }
+        // An OK is for the plan that was on the screen, not for one that a
+        // job in the background put in its place.
+        let one = |t: &str| Plan { summary: t.into(), steps: vec![Step { action: "add_todo".into(), text: t.into(), ..Default::default() }], made: 7 };
+        propose(&h, "c4", &one("mine")).unwrap();
+        let shown = pending(&h, "c4").unwrap();
+        propose(&h, "c4", &one("mine")).unwrap();
+        let r = carry_out(&h, "c4", &shown);
+        assert!(!r[0].1 && r[0].2.contains("another plan") && pending(&h, "c4").is_some_and(|p| p.made > shown.made));
+        assert_eq!(words(&Step { action: "make_folder".into(), path: "/a/b\u{202e}c".into(), ..Default::default() }), "Make the folder a/b\u{fffd}c");
         // A command never runs after a step that didn't work.
         let p = from_args(&json!({ "steps": [{ "action": "move", "path": d("gone.txt"), "to": d("2026") }, { "action": "run_command", "text": "touch ran" }] })).unwrap();
         propose(&h, "c2", &p).unwrap();
-        assert!(carry_out(&h, "c2")[1].2.contains("step before") && !h.join("ran").exists());
+        assert!(do_it(&h, "c2")[1].2.contains("step before") && !h.join("ran").exists());
         // "~/" is the home folder. A folder that holds a private one stays put.
         fs::create_dir_all(docs.join("Work/Private")).unwrap();
         crate::ai::Settings { never: vec!["Documents/Work/Private".into()], ..s }.save(&h.join(".config/discovery/ai.json")).unwrap();
         let p = from_args(&json!({ "steps": [{ "action": "write_file", "path": "~/Documents/New/a.md", "content": "a" }, { "action": "move", "path": "~/Documents/Work", "to": "~/Documents/Old" }] })).unwrap();
         propose(&h, "c3", &p).unwrap();
-        let r = carry_out(&h, "c3");
+        let r = do_it(&h, "c3");
         assert!(r[0].1 && docs.join("New/a.md").is_file(), "{r:?}");
         assert!(!r[1].1 && r[1].2.contains("kept from Local AI") && docs.join("Work/Private").is_dir(), "{r:?}");
         let _ = fs::remove_dir_all(&h);

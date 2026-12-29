@@ -625,8 +625,14 @@ impl App {
         col = col.push(small(format!("{} step{}, done only when you press Do it:", p.steps.len(), if p.steps.len() == 1 { "" } else { "s" })));
         for (i, s) in p.steps.iter().enumerate() {
             col = col.push(row![body(format!("{}.", i + 1)).width(ui::px(22.0)), body(act::words(s)).width(Length::Fill)].spacing(6));
-            if s.action == "send_email" {
-                col = col.push(ui::inset(body(s.text.clone())));
+            if let Some(t) = act::inside(s) {
+                // The start of a long one, which is what it says it is.
+                let all = t.chars().count();
+                let mut shown: String = t.chars().take(1500).map(|c| if act::hidden(c) { '\u{fffd}' } else { c }).collect();
+                if all > 1500 {
+                    shown.push_str(&format!("\u{2026}\n\n({} more letters)", all - 1500));
+                }
+                col = col.push(ui::inset(body(shown)));
             }
         }
         let free = !self.plan_running;
