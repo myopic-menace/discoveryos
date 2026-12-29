@@ -20,6 +20,7 @@
 
 use crate::localai;
 use crate::localai_apps as apps;
+use crate::typing::{Board, Keys};
 use crate::localai_shell as shell;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -833,18 +834,47 @@ fn plain_marks(t: &str) -> String {
 
 /// Ctrl + V in the app in front.
 pub(crate) fn press_paste() -> Result<(), String> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-    let (layout, variant) = crate::keyboard::in_use(&home);
-    let v = crate::keyboard::v_key(&layout, &variant);
-    ydotool(&["key", "29:1", &format!("{v}:1"), &format!("{v}:0"), "29:0"])
+    let (board, keys) = keyboard();
+    let v = keys.map_or_else(|| crate::keyboard::v_key(&board.layout, &board.variant) as u16, |k| k.place(47));
+    press(&[29, v])
 }
 
-/// Type words as they are. ydotool only has the keys of a US keyboard, so
-/// words with other letters (é, ñ, 日本, emoji) go in by way of the clipboard,
-/// and what was on it comes back afterwards.
+/// The person's keyboard as it is now, and its keys (None: its map can't be read).
+fn keyboard() -> (Board, Option<Keys>) {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let board = Board::in_use(&home);
+    let keys = Keys::of(&board, crate::typing::caps_lock());
+    (board, keys)
+}
+
+/// Press some keys together, by their numbers.
+fn press(codes: &[u16]) -> Result<(), String> {
+    let args: Vec<String> = codes.iter().map(|c| format!("{c}:1")).chain(codes.iter().rev().map(|c| format!("{c}:0"))).collect();
+    let mut a = vec!["key"];
+    a.extend(args.iter().map(|s| s.as_str()));
+    ydotool(&a)
+}
+
+/// Type words as they are, on the keyboard layout the person has: ydotool's
+/// own `type` only knows the US one, and turned every word into others on
+/// Colemak (5.158). Letters the keyboard doesn't have (日本, emoji) go in by
+/// way of the clipboard, and what was on it comes back afterwards.
 fn type_text(text: &str) -> Result<(), String> {
     let t = plain_marks(text);
-    if t.is_ascii() {
+    let (board, keys) = keyboard();
+    if let Some(all) = keys.and_then(|k| k.presses(&t)) {
+        // A part at a time, so a long text can be stopped halfway.
+        for part in all.chunks(40) {
+            if stopped(&AtomicBool::new(false)) {
+                return Ok(());
+            }
+            let mut a = vec!["key", "--key-delay", "5"];
+            a.extend(part.iter().flatten().map(|s| s.as_str()));
+            ydotool(&a)?;
+        }
+        return Ok(());
+    }
+    if t.is_ascii() && board.is_us() {
         // Without --escape 0 a backslash means something else ("C:\new" would press Enter).
         return ydotool(&["type", "--key-delay", "8", "--escape", "0", "--", &t]);
     }
@@ -1078,11 +1108,9 @@ impl Cosmic {
             }
             "key" => {
                 let codes = key_codes(&s.keys).ok_or("unknown key")?;
-                let mut args: Vec<String> = codes.iter().map(|c| format!("{c}:1")).collect();
-                args.extend(codes.iter().rev().map(|c| format!("{c}:0")));
-                let mut a = vec!["key"];
-                a.extend(args.iter().map(|s| s.as_str()));
-                ydotool(&a)
+                // key_codes says what is meant; this is where those keys are here.
+                let keys = keyboard().1;
+                press(&codes.iter().map(|c| keys.as_ref().map_or(*c, |k| k.place(*c))).collect::<Vec<_>>())
             }
             "scroll" => {
                 if s.x.is_some() && s.y.is_some() {

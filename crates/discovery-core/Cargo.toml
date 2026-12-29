@@ -11,3 +11,6 @@ libc.workspace = true
 minisign-verify = "0.3"
 # Screenshots are made smaller before a model looks at them (Use the computer).
 image = { version = "0.24", default-features = false, features = ["png", "jpeg"] }
+# Which key gives which letter on the person's keyboard (typing.rs). It opens
+# libxkbcommon when it is needed, so nothing here depends on it being there.
+xkbcommon-dl = "0.4"
