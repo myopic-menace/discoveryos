@@ -60,6 +60,10 @@ class Machine:
         self.tpm = None
         self.disk = os.path.join(folder, "disk.qcow2")
         self.vars = os.path.join(folder, "vars.fd")
+        # A graphics card that draws for itself (virgl). It needs a screen to
+        # draw on: run under xvfb-run. Without it, the desktop finds no
+        # graphics card it can use, and COSMIC draws with the processor.
+        self.graphics = False
         self.proc = None
         self.buf = b""
         self.n = 0
@@ -95,7 +99,7 @@ class Machine:
              "-drive", f"if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M{'.secboot' if self.secure else ''}.fd",
              "-drive", f"if=pflash,format=raw,file={self.vars}",
              "-drive", f"if=none,id=d0,file={self.disk},cache=writeback,discard=unmap", "-device", "pcie-root-port,id=port1,chassis=1,slot=1",
-             "-vga", "virtio", "-display", "none", "-device", "virtio-rng-pci",
+             *(["-device", "virtio-vga-gl", "-display", "gtk,gl=on"] if self.graphics else ["-vga", "virtio", "-display", "none"]), "-device", "virtio-rng-pci",
              "-chardev", f"socket,id=s1,path={self.dir}/serial,server=on,wait=off",
              "-serial", f"file:{self.dir}/console.log", "-serial", "chardev:s1",
              "-qmp", f"unix:{self.dir}/qmp,server=on,wait=off",

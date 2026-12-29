@@ -903,7 +903,76 @@ def s_computer(r):
     print(desk(r, "cat /tmp/local-ai.log; ps -C local-ai,discovery-installer -o pid,pcpu,etime,args; journalctl --user -b -p warning --no-pager | tail -30")[1])
 
 
+def comp(r):
+    """The desktop's own program, for the person signed in."""
+    return r.m.run("pgrep -u test -x cosmic-comp")[1].split()
+
+
+def picture(r, name):
+    """The screen as the desktop sees it: QEMU can't take one of a graphics card that draws for itself."""
+    r.m.shots += 1
+    name = f"{r.m.shots:02d}-{name}.png"
+    code, out = desk(r, "rm -rf /tmp/pic; mkdir -p /tmp/pic; timeout 30 cosmic-screenshot --interactive=false --notify=false --save-dir /tmp/pic >/dev/null; "
+                        f"{CURL} -T /tmp/pic/*.png {WEB}/{name}")
+    if code == 0:
+        shutil.move(os.path.join(r.a.work, "web", name), os.path.join(r.dir, name))
+    else:
+        r.say(f"(no picture {name}: {out[-200:]})")
+
+
+def lives(r, note):
+    """See-through windows are minimized and looked at in small: does the desktop go on, or start over?"""
+    for app in ("cosmic-files", "cosmic-edit"):
+        was = comp(r)
+        desk(r, f"(setsid {app} > /tmp/{app}.log 2>&1 &)")
+        time.sleep(8)
+        picture(r, f"{note}-{app}")
+        for keys, name in ((("meta_l", "f9"), "minimized"), (("alt", "tab"), "switched"), (("meta_l", "w"), "workspaces")):
+            r.m.key(*keys)
+            time.sleep(4)
+            if not was or comp(r) != was:
+                r.say(f"the desktop started over ({note}, {app}, {name})")
+                return False
+            picture(r, f"{note}-{app}-{name}")
+            if name != "minimized":
+                r.m.key("esc")
+                time.sleep(1)
+        desk(r, f"pkill -u test -x {app}; sleep 1")
+    return True
+
+
+def s_minimize(r):
+    """See-through windows (Files, Text Editor) are minimized with a graphics card, and without one: the desktop goes on."""
+    r.install(autologin=True)
+    r.m.graphics = True
+    r.boot()
+    signed_in(r)
+    print(r.m.run("pacman -Q cosmic-comp mesa linux 2>/dev/null")[1])
+    r.check("+virgl" in r.m.run("journalctl -b -k --no-pager | grep features:")[1], "there is a graphics card that draws")
+    r.check("true" in desk(r, "cat ~/.config/cosmic/com.system76.CosmicTheme.Dark/v2/frosted_windows")[1], "windows are see-through")
+    desk(r, "mkdir -p ~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1; echo '{(modifiers: [Super], key: \"F9\"): Minimize}' > ~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom; sync; "
+            "gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot '' \"['yes']\"; sleep 2")
+    r.expect(lives(r, "with"), "the desktop goes on, with a graphics card")
+    r.m.off()
+    r.m.graphics = False
+    r.boot()
+    signed_in(r)
+    good = lives(r, "without")
+    log = r.m.run("journalctl -b --no-pager _COMM=cosmic-comp | grep panicked")[1].strip()
+    # COSMIC 1.12.0 falls over here: its stand-in for a missing graphics card
+    # has no blur ("Custom Shaders not initialized"). Mended upstream on Dec 8
+    # 2026 (cosmic-comp aef7e8b), after 1.12.0; from 1.13 on this has to pass.
+    # vercmp would call 1:1.12.0-2 newer than 1:1.12.0, so the release is cut off.
+    version = r.m.ok("pacman -Q cosmic-comp 2>/dev/null | sed 's/.* //; s/-[^-]*$//'").strip()
+    known = r.m.ok(f"vercmp {shlex.quote(version)} 1:1.12.0").strip() in ("0", "-1") and "Custom Shaders not initialized" in log
+    if good or not known:
+        r.expect(good, f"the desktop goes on, without a graphics card {log}")
+    else:
+        r.say(f"known fault in COSMIC {version}, without a graphics card only: {log}")
+
+
 SCENARIOS = {
+    "minimize": s_minimize,
     "computer": s_computer,
     "windows": s_windows,
     "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "local-ai": s_local_ai, "secure-boot": s_secure_boot,
@@ -922,6 +991,13 @@ def serve(folder):
 
         def log_message(self, *a):
             pass
+
+        def do_PUT(self):
+            # Pictures taken inside (picture).
+            with open(os.path.join(folder, os.path.basename(self.path)), "wb") as f:
+                f.write(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(201)
+            self.end_headers()
     s = http.server.ThreadingHTTPServer(("127.0.0.1", 8099), Quiet)
     threading.Thread(target=s.serve_forever, daemon=True).start()
 
