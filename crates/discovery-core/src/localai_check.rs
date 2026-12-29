@@ -765,6 +765,10 @@ impl Look<'_> {
         if self.req.model.online || self.stopped() {
             return None;
         }
+        #[cfg(test)]
+        if let Some(said) = tests::stand_in(&more) {
+            return said;
+        }
         let mut msgs = self.prompt.clone();
         msgs.extend(more);
         let mut options = localai::run_options(&self.req.model.id);
@@ -868,6 +872,103 @@ pub fn mark(words: &str) -> Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// What a stand-in model says next, and what it was asked.
+        static SAYS: std::cell::RefCell<Option<(Vec<&'static str>, Vec<String>)>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub fn stand_in(more: &[Value]) -> Option<Option<String>> {
+        SAYS.with_borrow_mut(|s| {
+            let (says, asked) = s.as_mut()?;
+            asked.push(more.last().and_then(|m| m["content"].as_str()).unwrap_or("").to_string());
+            Some(if says.is_empty() { None } else { Some(says.remove(0).to_string()) })
+        })
+    }
+
+    /// Look over an answer with a stand-in model: the verdict and what it was asked.
+    fn look(q: &str, answer: &str, says: &[&'static str]) -> (Verdict, Vec<String>) {
+        SAYS.set(Some((says.to_vec(), Vec::new())));
+        let mut chat = localai::Chat::new("", "m", 1);
+        chat.msgs.push(localai::Msg::ask(q));
+        let req = Request { home: std::path::PathBuf::from("/nonexistent"), chat, model: localai::Model { id: "m".into(), tools: true, ..Default::default() }, carry_on: false };
+        let v = Look { req: &req, stop: &AtomicBool::new(false), prompt: Vec::new(), tools: Value::Null, code_on: true, used: Vec::new() }.over(answer, &mut |_| {});
+        (v, SAYS.take().unwrap().1)
+    }
+
+    #[test]
+    fn everyday_answers_cost_nothing() {
+        for (q, a) in [("How are you?", "Fine, thanks!"), ("When was the moon landing?", "On 20 July 1969, with 3 men aboard."), ("How do I update?", "Run this:\n```bash\nsudo pacman -Syu\n```")] {
+            assert_eq!(look(q, a, &[]), (Verdict::default(), Vec::new()));
+        }
+    }
+
+    const EGGS: &str = "3 boxes hold 24 eggs each. 17 are sold. How many are left?";
+
+    #[test]
+    fn a_wrong_sum_is_put_right_or_said() {
+        let q = "Tell me about dozens";
+        let (v, asked) = look(q, "Three of them: 12 \u{d7} 3 = 35 eggs.", &["Three of them: 12 \u{d7} 3 = 36 eggs."]);
+        assert_eq!(v.instead.as_deref(), Some("Three of them: 12 \u{d7} 3 = 36 eggs."));
+        assert!(asked.len() == 1 && asked[0].contains("12 * 3 is 36, not 35."), "{asked:?}");
+        // No better the second time: said plainly, and the answer stays.
+        let (v, _) = look(q, "Three of them: 12 \u{d7} 3 = 35 eggs.", &["Three of them: 12 \u{d7} 3 = 37 eggs."]);
+        assert!(v.instead.is_none() && v.note.unwrap().contains("12 * 3 is 36, not 35"));
+        assert_eq!(look(q, "12 \u{d7} 3 = 35, as Orwell put it.", &["KEEP"]).0, Verdict::default());
+        // The person's own wrong sum, repeated to them.
+        assert_eq!(look("Is 2 + 2 = 5?", "You wrote 2 + 2 = 5.", &["print('NONE')"]).0.instead, None);
+    }
+
+    #[test]
+    fn math_is_worked_out_twice_and_two_against_one_decide() {
+        if !box_here() {
+            return;
+        }
+        let twice = Some("Worked it out twice");
+        let (v, asked) = look(EGGS, "**55 eggs** are left.", &["```python\nprint(3 * 24 - 17)\n```"]);
+        assert_eq!((v.done, v.instead, v.note, asked.len()), (twice, None, None, 1));
+        assert!(!asked[0].contains("55"), "the program must not see the answer");
+        // The first program is the one that is wrong.
+        let (v, _) = look(EGGS, "**55 eggs** are left.", &["```python\nprint(24 - 17)\n```", "```python\nprint(72 - 17)\n```"]);
+        assert_eq!((v.done, v.instead, v.note), (twice, None, None));
+        // Two programs against the answer, and the new answer agrees with them.
+        let p = "```python\nprint(3 * 24 - 17)\n```";
+        let (v, _) = look(EGGS, "**54 eggs** are left.", &[p, p, "**55 eggs** are left."]);
+        assert_eq!((v.done, v.instead.as_deref(), v.note), (twice, Some("**55 eggs** are left."), None));
+        // It stands by its answer, or the programs differ: said, not hidden.
+        for says in [vec![p, p, "KEEP"], vec![p, "```python\nprint(9)\n```"], vec![p, p, "**53 eggs** are left."]] {
+            let (v, _) = look(EGGS, "**54 eggs** are left.", &says);
+            assert!(v.instead.is_none() && v.done.is_none() && v.note.unwrap().contains("this came to 55"));
+        }
+        assert!(look(EGGS, "**55 eggs** are left.", &["```python\nprint(\n```", "no"]).0.note.unwrap().contains("couldn't check"));
+        assert_eq!(look(EGGS, "**55 eggs** are left.", &["```python\nprint('NONE')\n```"]).0, Verdict::default());
+    }
+
+    #[test]
+    fn code_is_tried_and_only_put_right_for_good_reason() {
+        if !box_here() {
+            return;
+        }
+        let q = "Write a Python function add that adds two numbers";
+        let a = "Here you go:\n\n```python\ndef add(a, b):\n    return a - b\n```\n\nEnjoy.";
+        let tests = "```python\nassert add(1, 2) == 3\nassert add(0, 0) == 0\n```";
+        let right = "```python\ndef add(a, b):\n    return a + b\n```";
+        let (v, _) = look(q, a, &[tests, right, right]);
+        assert_eq!(v.instead.as_deref(), Some("Here you go:\n\n```python\ndef add(a, b):\n    return a + b\n```\n\nEnjoy."));
+        // A test nobody else agrees with is the one that is wrong.
+        let good = a.replace("a - b", "a + b");
+        let (v, _) = look(q, &good, &["```python\nassert add(1, 2) == 4\nassert add(0, 0) == 0\n```", right]);
+        assert_eq!((v.instead, v.note, v.done), (None, None, Some("Ran the code")));
+        // It stops with an error: put right, or said.
+        let bad = a.replace("    return a - b", "    return a - b)");
+        let (v, _) = look(q, &bad, &["```python\ndef add(a, b):\n    return a + b\n```"]);
+        assert!(v.instead.unwrap().contains("a + b"));
+        let (v, _) = look(q, &bad, &["```python\ndef add(a, b:\n```"]);
+        assert!(v.instead.is_none() && v.note.unwrap().contains("SyntaxError"));
+        // Not to be tried here: said.
+        let (v, _) = look(q, "```python\nimport not_here_at_all\nnot_here_at_all.go()\n```", &[]);
+        assert_eq!(v.note.as_deref(), Some("*I couldn't try this code here: it needs not_here_at_all.*"));
+    }
 
     fn off(t: &str) -> Vec<String> {
         sums_off(t).into_iter().map(|o| format!("{} is {} not {}", o.sum, o.is, o.said)).collect()
