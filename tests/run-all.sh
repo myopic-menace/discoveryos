@@ -23,6 +23,14 @@ if grep -rnE 'include_(str|bytes)!\("(\.\./)+(iso|tools|tests|docs|\.github)/' c
     echo "  the lines above build in a file the ISO build does not have (read it at run time instead)"; exit 1
 fi
 echo "  ok"
+# And their tests run there too, without the rest (5.158 was stopped by one
+# that read a file of the image, after its merge).
+if unshare -m true 2>/dev/null; then
+    unshare -m bash -c 'for d in iso tests tools docs .github; do mount -t tmpfs none "$d"; done; exec cargo test --workspace --locked --quiet' > /tmp/discovery-copy.log 2>&1 || { grep -E "FAILED|panicked|error" /tmp/discovery-copy.log; exit 1; }
+else
+    echo "  (their tests without the image's files need root, skipped)"
+fi
+echo "  ok"
 echo "== every window takes its colours from style.rs (the Moonglass look, docs/DESIGN.md)"
 # Screens may not type colours of their own; drawings (icons, art, the sky) may.
 if grep -nE 'from_rgba?8?\(|Color \{ r:|Color::(BLACK|WHITE)\b' crates/discovery-installer/src/{ui,ask,apk,foreign,repair}.rs crates/discovery-installer/src/ui/*.rs; then
