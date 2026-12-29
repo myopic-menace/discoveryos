@@ -3791,6 +3791,7 @@ name = "local-ai"
 version = "0.1.0"
 dependencies = [
  "discovery-core",
+ "iced_accessibility",
  "image 0.25.10",
  "libcosmic",
  "rfd",
