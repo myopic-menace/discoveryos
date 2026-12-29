@@ -272,6 +272,13 @@ pub struct Job {
     pub schedule: String,
     #[serde(default)]
     pub slot: i64,
+    /// Tools it does without, as in the chat it was asked for in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools_off: Vec<String>,
+    /// Put on the list in a chat that had read text somebody else wrote: its
+    /// words are not the person's.
+    #[serde(default)]
+    pub outside: bool,
 }
 
 struct JobsLock(#[allow(dead_code)] fs::File);
@@ -315,14 +322,18 @@ const HELPER_NOTE: &str = "(A helper thread's part of a bigger job: do it fully 
 
 /// Hand part of a big job to a helper thread: a chat of its own, in the
 /// same project, that works on it when the queue reaches it.
-pub fn add_helper(home: &Path, parent: &Chat, title: &str, task: &str) -> util::Result<(Chat, Job)> {
+/// `outside`: the chat had read text somebody else wrote, so the helper is
+/// held to the same as if it had read that itself.
+pub fn add_helper(home: &Path, parent: &Chat, title: &str, task: &str, outside: bool) -> util::Result<(Chat, Job)> {
     let mut c = Chat::new(&parent.project, &parent.model, 2);
     c.title = title.trim().chars().take(60).collect();
     c.parent = parent.id.clone();
     // The task shows in the helper's chat straight away; its answer follows when its turn comes.
-    c.msgs.push(Msg::ask(format!("{}\n\n{HELPER_NOTE}", task.trim())));
+    c.msgs.push(Msg { not_theirs: outside, ..Msg::ask(format!("{}\n\n{HELPER_NOTE}", task.trim())) });
+    c.outside = outside;
+    c.tools_off = parent.tools_off.clone();
     localai::save_chat(home, &c)?;
-    let j = Job { id: localai::new_id("j"), chat: c.id.clone(), task: task.trim().into(), made: util::now_unix(), parent: parent.id.clone(), title: c.title.clone(), ..Default::default() };
+    let j = Job { id: localai::new_id("j"), chat: c.id.clone(), task: task.trim().into(), made: util::now_unix(), parent: parent.id.clone(), title: c.title.clone(), outside, ..Default::default() };
     change_jobs(home, |js| js.push(j.clone()))?;
     if !cfg!(test) {
         let _ = Command::new("systemctl").args(["--user", "enable", "--now", "discovery-ai-jobs.timer"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
@@ -367,7 +378,7 @@ fn wrap_up_if_ready(home: &Path, parent: &str) {
         parts.push_str(&format!("\n\n## {} ({})\n{}", j.title, job_state(j), crate::library::clip(&answer, 6000).0));
     }
     let task = format!("Your helper threads have finished. Bring their work together for the person: what was done, the main results and anything that needs them. Each helper's own chat has the full detail.{parts}");
-    let wrap = Job { id: localai::new_id("j"), chat: parent.into(), task, made: util::now_unix(), parent: parent.into(), title: "Wrap-up".into(), wrap: true, ..Default::default() };
+    let wrap = Job { id: localai::new_id("j"), chat: parent.into(), task, made: util::now_unix(), parent: parent.into(), title: "Wrap-up".into(), wrap: true, outside: true, ..Default::default() };
     let _ = change_jobs(home, |js| js.push(wrap));
 }
 
@@ -408,7 +419,13 @@ fn save_jobs(home: &Path, js: &[Job]) -> util::Result<()> {
 
 /// Put a job on tonight's list, and make sure the night timer is on.
 pub fn add_job(home: &Path, chat: &str, task: &str) -> util::Result<Job> {
-    let j = Job { id: localai::new_id("j"), chat: chat.into(), task: task.trim().into(), made: util::now_unix(), ..Default::default() };
+    add_job_from(home, chat, task, &[], false)
+}
+
+/// The same from a chat: without the tools that are off there, and marked
+/// when it had read text somebody else wrote.
+pub fn add_job_from(home: &Path, chat: &str, task: &str, tools_off: &[String], outside: bool) -> util::Result<Job> {
+    let j = Job { id: localai::new_id("j"), chat: chat.into(), task: task.trim().into(), made: util::now_unix(), tools_off: tools_off.to_vec(), outside, ..Default::default() };
     change_jobs(home, |js| js.push(j.clone()))?;
     if !cfg!(test) {
         let _ = Command::new("systemctl").args(["--user", "enable", "--now", "discovery-ai-jobs.timer"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
@@ -499,7 +516,7 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
             // On the drive too, so the answer joins the question it belongs to.
             let _ = localai::save_chat(home, &chat);
         } else if !chat.msgs.last().is_some_and(|m| m.user) {
-            chat.msgs.push(Msg::ask(format!("{}\n\n{note}", job.task)));
+            chat.msgs.push(Msg { not_theirs: job.outside, ..Msg::ask(format!("{}\n\n{note}", job.task)) });
         }
         chat.msgs.push(Msg { user: false, at: began, by: format!("{} \u{00b7} {}", model.label(), if scheduled { "scheduled" } else if job.parent.is_empty() { "overnight" } else if job.wrap { "wrap-up" } else { "helper" }), ..Default::default() });
         let mut ask = chat.clone();
@@ -511,6 +528,9 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
         // Nobody is there to watch it use the computer. And "overnight" in the
         // task must not make it put the same job on the list again.
         ask.tools_off.extend(["computer", "later"].map(String::from));
+        // Nor does it get what was off where it was asked for.
+        ask.tools_off.extend(job.tools_off.iter().cloned());
+        ask.outside |= job.outside;
         let req = localai::Request { home: home.to_path_buf(), chat: ask, model: model.clone(), carry_on: false };
         let stop = Arc::new(AtomicBool::new(false));
         // One job holds the card for JOB_MINUTES at most, then the next gets its turn.
@@ -876,8 +896,8 @@ mod helper_tests {
         let mut parent = Chat::new("p1", "m", 1);
         parent.title = "Plan the trip".into();
         localai::save_chat(&h, &parent).unwrap();
-        let (a, _) = add_helper(&h, &parent, "Compare flights", "Find flights").unwrap();
-        let (b, _) = add_helper(&h, &parent, "Find hotels", "Find hotels").unwrap();
+        let (a, _) = add_helper(&h, &parent, "Compare flights", "Find flights", false).unwrap();
+        let (b, _) = add_helper(&h, &parent, "Find hotels", "Find hotels", false).unwrap();
         let ca = localai::load_chat(&h, &a.id).unwrap();
         assert_eq!((ca.parent.as_str(), ca.project.as_str(), ca.title.as_str()), (parent.id.as_str(), "p1", "Compare flights"));
         assert_eq!(helpers(&h, &parent.id).iter().map(job_state).collect::<Vec<_>>(), vec!["Waiting", "Waiting"]);
@@ -903,7 +923,7 @@ mod helper_tests {
         assert_eq!(helpers(&h, &parent.id).len(), 2);
         // Another day, more helpers in the same chat: they get their own.
         mark(&parent.id, "");
-        let (c, _) = add_helper(&h, &parent, "Pack a list", "List what to pack").unwrap();
+        let (c, _) = add_helper(&h, &parent, "Pack a list", "List what to pack", false).unwrap();
         wrap_up_if_ready(&h, &parent.id);
         assert_eq!(jobs(&h).iter().filter(|j| j.wrap).count(), 1);
         mark(&c.id, "");

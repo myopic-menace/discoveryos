@@ -1114,6 +1114,8 @@ pub struct App {
     more_fixes: bool,
     mouse: MouseUi,
     all_checks: bool,
+    /// The checks that passed, under "Every check".
+    good_checks: bool,
     old_versions: bool,
     claude_settings: bool,
     /// Settings › Android is open (5.27).
@@ -1464,6 +1466,7 @@ impl App {
             more_fixes: false,
             mouse: MouseUi::read(),
             all_checks: false,
+            good_checks: false,
             old_versions: false,
             claude_settings: false,
             android_open: false,
@@ -1717,7 +1720,8 @@ impl App {
                 }
             }
             Msg::Fix(name) => {
-                return self.run_admin(if self.page == Page::Tools { Page::Tools } else { Page::Home }, "Fixing\u{2026} (this can take a minute)", vec!["fix".into(), name]);
+                // In a panel that names its steps, like the fixes on Fix a problem.
+                return self.start_job(self.page, health::fix_title(&name), &["fix", &name]);
             }
             Msg::Set(which, on) => {
                 let word = if on { "on" } else { "off" }.to_string();
@@ -2097,6 +2101,7 @@ impl App {
                 let e = discovery_core::perms::folder_entry(h, &path)?;
                 discovery_core::perms::set_folders(Path::new("/"), h, &id, &[e], discovery_core::perms::Mode::See)
             }),
+            Msg::Fold(10) => self.good_checks = !self.good_checks,
             Msg::Fold(_) => self.all_checks = !self.all_checks,
             Msg::CosmicSettings(page) => spawn("cosmic-settings", &[page]),
             Msg::Upd(UpdEv::Line(l)) => self.upd.line(&l),
@@ -2892,6 +2897,7 @@ mod tests {
             more_fixes: false,
             mouse: MouseUi::default(),
             all_checks: false,
+            good_checks: false,
             old_versions: false,
             claude_settings: false,
             android_open: false,

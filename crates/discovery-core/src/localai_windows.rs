@@ -21,6 +21,8 @@ pub struct Win {
     pub place: Option<(i32, i32, i32, i32)>,
     /// It is a terminal: nothing is typed there.
     pub terminal: bool,
+    /// It is a browser: a file chosen there goes out.
+    pub web: bool,
     /// It isn't an app a person opens, but something one put up: the window
     /// for choosing a file, a question.
     pub dialog: bool,

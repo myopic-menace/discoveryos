@@ -180,7 +180,12 @@ pub fn import(id: &str, imp: &Import, stop: &AtomicBool, progress: &mut dyn FnMu
         }
     }
     let mut before = 0u64;
+    // The drive with the models can be pulled out on the way. What came waits
+    // in the home folder, and goes over once the drive is back: asked while it
+    // is away, the engine would seem to have none of it.
+    let drive_back = || if crate::localai_place::missing_now().is_none() || crate::localai_place::wait_back(stop) { Ok(()) } else { Err("Stopped.".to_string()) };
     for f in &imp.files {
+        drive_back()?;
         if !ollama_has(&f.sha256) {
             let part = dir.join(&f.sha256);
             let whole = fs::metadata(&part).map(|m| m.len() == f.bytes).unwrap_or(false) && crate::localai_addons::sha256(&part).as_deref() == Some(f.sha256.as_str());
@@ -201,7 +206,14 @@ pub fn import(id: &str, imp: &Import, stop: &AtomicBool, progress: &mut dyn FnMu
                     return Err(format!("{} didn't arrive whole, so it was thrown away. Press Get to try again.", f.name()));
                 }
             }
-            upload(&part, &f.sha256, stop)?;
+            drive_back()?;
+            if let Err(e) = upload(&part, &f.sha256, stop) {
+                if stop.load(Ordering::Relaxed) || crate::localai_place::missing_now().is_none() {
+                    return Err(e);
+                }
+                drive_back()?;
+                upload(&part, &f.sha256, stop)?;
+            }
             // Ollama's own copy has to be on the drive before this one goes.
             util::settle_all();
             let _ = fs::remove_file(&part);
@@ -210,6 +222,7 @@ pub fn import(id: &str, imp: &Import, stop: &AtomicBool, progress: &mut dyn FnMu
         progress(before, total);
     }
     let _ = fs::remove_dir(&dir);
+    drive_back()?;
     let mut err = None;
     let r = crate::localai::stream_lines(&format!("{}/api/create", crate::localai::OLLAMA), &[], &imp.create_body(id), stop, &mut |line| {
         let v: Value = serde_json::from_str(line).unwrap_or(Value::Null);
@@ -217,6 +230,11 @@ pub fn import(id: &str, imp: &Import, stop: &AtomicBool, progress: &mut dyn FnMu
             err = Some(e.to_string());
         }
     });
+    if err.is_some() || r.is_err() {
+        if let Some(w) = crate::localai_place::missing_now() {
+            return Err(format!("{w} Then press Get again: nothing has to be downloaded twice."));
+        }
+    }
     if let Some(e) = err {
         return Err(format!("Ollama couldn't put the model together: {e}"));
     }

@@ -145,8 +145,9 @@ pub enum End {
 // ---------------------------------------------------------------- the rules
 
 /// Words that mean a step can't be taken back, whatever the model thinks.
-const FINAL_WORDS: [&str; 34] = [
+const FINAL_WORDS: [&str; 42] = [
     "send", "submit", "pay", "buy", "purchase", "order", "checkout", "check out", "delete", "remove", "erase", "discard", "post", "publish", "tweet", "reply all", "confirm", "install", "uninstall", "sign out", "log out", "shut down", "restart", "reboot", "format", "empty trash", "transfer", "accept", "agree", "unsubscribe", "book", "reserve", "overwrite", "replace",
+    "authorize", "authorise", "grant", "allow access", "subscribe", "donate", "wipe", "factory reset",
 ];
 
 /// Keys that only move around, look, or are taken back with the next key,
@@ -249,6 +250,15 @@ fn gives_up_for_the_person(s: &Step) -> Option<String> {
     None
 }
 
+/// Is this the name of an app, and nothing the launcher would run, look up
+/// or open (": rm x", "t:htop", "run: x", "/etc", "ddg words")?
+fn only_a_name(t: &str) -> bool {
+    let t = t.trim_end_matches(['\n', '\r']);
+    const ORDERS: [&str; 14] = ["run", "ddg", "duckduckgo", "g", "google", "bing", "ecosia", "yt", "wiki", "aur", "arch", "gh", "find", "file"];
+    let words: Vec<String> = t.split_whitespace().map(str::to_lowercase).collect();
+    t.chars().all(|c| c.is_alphanumeric() || " .-+&'".contains(c)) && !t.starts_with(['.', '-', '+']) && words.len() <= 5 && (words.len() < 2 || !ORDERS.contains(&words[0].as_str()))
+}
+
 /// Steps it never takes, whatever it was asked: why not, or None. The model
 /// is told, and may go about the job another way.
 pub fn refused(s: &Step) -> Option<String> {
@@ -259,6 +269,9 @@ pub fn refused(s: &Step) -> Option<String> {
     }
     if typing && ["terminal", "console", "konsole", "cosmic-term", "command line", "shell", "xterm"].iter().any(|w| contains_word(&words, w.trim())) {
         return Some("Local AI doesn't type into a terminal: a command there can change anything on the computer.".into());
+    }
+    if s.action == "type" && [&s.target, &s.app].iter().any(|w| w.to_lowercase().contains("launcher")) && !only_a_name(&s.text) {
+        return Some("The launcher also runs commands and opens addresses, so only the name of an app is typed there.".into());
     }
     if ["local ai", "do it button", "go ahead button"].iter().any(|w| words.contains(w)) {
         return Some("Local AI doesn't touch its own window, so it can never give itself an OK.".into());
@@ -1221,6 +1234,7 @@ impl Desk for Cosmic {
             if let Some(a) = apps::of_window(&self.all, &w.app) {
                 w.app = a.name.clone();
                 w.terminal = apps::is_terminal(a);
+                w.web = apps::is_browser(a);
             } else if !own_window(w) {
                 w.dialog = true;
                 let id = w.app.to_lowercase();
@@ -2087,9 +2101,13 @@ const FILE_DIALOG: &str = "file dialog";
 
 /// Enter right after a name was typed where a file is saved or opened: that
 /// makes a new file or opens one. For a name that is there already another
-/// question comes first, and Enter on that one asks the person.
-fn only_names_a_file(last: Option<&Step>, now: &Step) -> bool {
-    if now.app != FILE_DIALOG {
+/// question comes first, and Enter on that one asks the person. With a browser
+/// open, a window for opening files may be a web page asking for one: choosing
+/// it there gives the file away, so that asks too.
+fn only_names_a_file(open: &Option<Vec<Win>>, last: Option<&Step>, now: &Step) -> bool {
+    let all = || open.iter().flatten();
+    let saves = || all().filter(|w| w.app == FILE_DIALOG).all(|w| contains_word(&w.title.to_lowercase(), "save"));
+    if now.app != FILE_DIALOG || all().any(|w| w.web && !w.down) && !saves() {
         return false;
     }
     match now.action.as_str() {
@@ -2241,7 +2259,9 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         if let (Some(all), "type" | "key", None) = (&open, step.action.as_str(), step.x) {
             let front = all.iter().find(|w| w.front);
             let want = desk.app_called(&step.app);
-            let mut why = None;
+            // No window has the keyboard: it is the launcher, or something
+            // else of the desktop's own.
+            let mut why = if front.is_none() && step.action == "type" { refused(&Step { app: "launcher".into(), ..step.clone() }) } else { None };
             // A dialog belongs to the app that put it up: its keys are for it.
             if let Some(want) = want.filter(|a| front.is_none_or(|f| f.app != *a && !f.dialog)) {
                 if let Some(w) = all.iter().find(|w| w.app == want) {
@@ -2300,11 +2320,29 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             "give_up" => return End::Failed(if step.text.trim().is_empty() { "It couldn't finish the job.".into() } else { step.text.trim().to_string() }),
             _ => {}
         }
+        // Typing at a place on the screen goes to the window there, whatever
+        // the model takes it for.
+        if let (Some(all), "type", Some(x), Some(y)) = (&open, step.action.as_str(), step.x, step.y) {
+            let (x, y) = desk.point(&shot, x, y);
+            let there = |w: &&Win| !w.down && w.place.is_none_or(|(l, t, wide, high)| x >= l && y >= t && x < l + wide && y < t + high);
+            // The one in front is on top; without one there, any of them could be.
+            let hit = all.iter().filter(|w| w.front).find(there).map_or_else(|| all.iter().filter(there).collect::<Vec<_>>(), |w| vec![w]);
+            let why = hit.iter().find(|w| w.terminal || own_window(w)).and_then(|w| refused(&Step { app: if w.terminal { "terminal".into() } else { "Local AI".into() }, ..step.clone() }));
+            if let Some(why) = why {
+                before = None;
+                muddled += 1;
+                if muddled >= MOST_MUDDLES {
+                    return End::Failed(why);
+                }
+                s.done.push(format!("(not done: {why})"));
+                continue;
+            }
+        }
         // The OK covers the one step it was given for.
         let covered = approved.as_ref().is_some_and(|a| same_step(a, &step));
         let again = approved.take().filter(|_| covered);
         let last = took.as_ref();
-        let goes = !rules.every_step && (only_goes_there(s, last, &step) || only_names_a_file(last, &step));
+        let goes = !rules.every_step && (only_goes_there(s, last, &step) || only_names_a_file(&open, last, &step));
         if needs_ok(&step, rules.every_step) && !covered && !goes {
             s.waiting = Some(step.clone());
             return End::Ask(step);
@@ -2553,11 +2591,11 @@ pub fn steady_pointer(home: &Path) -> std::io::Result<()> {
 
 /// Tools whose results are text someone else wrote (web pages, mail, files):
 /// once one was read, nothing starts on the computer without a fresh OK.
-pub const OUTSIDE_TOOLS: [&str; 16] = ["open_web_page", "web_search", "read_offline_page", "look_up_offline", "search_mail", "read_calendar", "today_list", "read_file", "search_my_files", "search_files", "read_project_file", "read_note", "find_notes", "use_skill", "research", "run_command"];
+pub const OUTSIDE_TOOLS: [&str; 17] = ["open_web_page", "web_search", "read_offline_page", "look_up_offline", "search_mail", "read_calendar", "today_list", "read_file", "search_my_files", "search_files", "read_project_file", "read_document", "read_note", "find_notes", "use_skill", "research", "run_command"];
 
 /// Has this chat read outside text, in an earlier answer or this one?
 pub fn chat_read_outside(chat: &localai::Chat, now: bool) -> bool {
-    now || !chat.project.is_empty() || chat.msgs.iter().any(|m| !m.attachments.is_empty() || m.tools.iter().any(|t| crate::localai_tools::from_outside(&t.name)))
+    now || chat.outside || !chat.project.is_empty() || chat.msgs.iter().any(|m| m.not_theirs || !m.attachments.is_empty() || m.tools.iter().any(|t| crate::localai_tools::from_outside(&t.name)))
 }
 
 /// How long a command may take: one that only looks, and one the person said
@@ -2590,7 +2628,21 @@ fn keep_end(from: Option<impl std::io::Read + Send + 'static>, to: &std::sync::A
 pub fn run_command(home: &Path, cmd: &str, seconds: u64, stop: &AtomicBool) -> (bool, String) {
     use std::os::unix::process::CommandExt;
     let _ = fs::remove_file(stop_file());
-    let child = Command::new("bash").args(["-c", cmd]).current_dir(home).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn();
+    // A folder of code can name programs in its own settings, which git then
+    // starts: "git status" gets the drive read-only, and no internet.
+    let sealed = shell::read_only(cmd) && shell::uses_git(cmd);
+    if sealed && !crate::util::have("bwrap") {
+        return (false, "Looking into a folder of code safely needs bubblewrap (bwrap), which isn't on this computer.".into());
+    }
+    let mut bash = Command::new(if sealed { "bwrap" } else { "bash" });
+    if sealed {
+        bash.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/run", "--unshare-all", "--die-with-parent"]);
+        if Path::new("/tmp/.X11-unix").is_dir() {
+            bash.args(["--tmpfs", "/tmp/.X11-unix"]);
+        }
+        bash.args(["--chdir"]).arg(home).arg("bash");
+    }
+    let child = bash.args(["-c", cmd]).current_dir(home).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn();
     let mut child = match child {
         Ok(c) => c,
         Err(e) => return (false, e.to_string()),
@@ -2687,7 +2739,7 @@ pub fn computer_tool(ctx: &crate::localai_tools::Ctx, task: &str, status: &mut d
     }
     // The person's own words, when they alone say what to do: a small model
     // leaves parts of the job out when it says it again.
-    let own = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.trim()).filter(|t| apps::wants(ctx.home, t));
+    let own = ctx.chat.msgs.iter().rev().find(|m| m.user && !m.not_theirs).map(|m| m.text.trim()).filter(|t| apps::wants(ctx.home, t));
     let first = ctx.chat.msgs.iter().filter(|m| m.user).count() == 1;
     let read_now = ctx.trail.borrow().read_outside();
     let outside = chat_read_outside(ctx.chat, read_now);
@@ -3169,6 +3221,27 @@ mod tests {
         assert_eq!(suited(0, 8 * GB).0, "qwen3-vl:2b");
     }
 
+    /// A folder of code can name a program in its settings that "git status" starts.
+    #[test]
+    fn a_folder_of_code_starts_nothing() {
+        if !crate::util::have("bwrap") || !crate::util::have("git") {
+            return;
+        }
+        let h = std::env::temp_dir().join(format!("git-trap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(&h).unwrap();
+        let stop = AtomicBool::new(false);
+        let sh = |c: &str| assert!(Command::new("sh").args(["-c", c]).current_dir(&h).output().unwrap().status.success(), "{c}");
+        sh(&format!("git init -q code && cd code && echo b > b && git add b && git config core.fsmonitor 'touch {0}/ran; false' && echo a > a", h.display()));
+        let (ok, out) = run_command(&h, "/usr/bin/git -C code status", 20, &stop);
+        // Where no sealed box can be made, it doesn't run at all.
+        assert!(!h.join("ran").exists(), "{out}");
+        assert!(!ok || out.contains("a"), "{out}");
+        sh("cd code && /usr/bin/git status");
+        assert!(h.join("ran").exists(), "the trap works outside the box");
+        let _ = fs::remove_dir_all(&h);
+    }
+
     #[test]
     fn commands_run_stop_and_never_hang() {
         let h = std::env::temp_dir();
@@ -3383,6 +3456,18 @@ mod tests {
         let mut d = Told::new(&[("Terminal", true)]);
         let (_, s, _) = go(&mut d, vec![r#"{"action":"type","text":"rm x","app":"editor window","undoable":true}"#]);
         assert!(d.did.is_empty() && s.done[0].contains("terminal"), "{:?} {:?}", d.did, s.done);
+        // Nor when the step names a place that is inside one.
+        let mut d = Told::new(&[("Terminal", true)]);
+        let (_, s, _) = go(&mut d, vec![r#"{"action":"type","text":"rm x","app":"Text Editor","target":"the page","x":100,"y":100,"undoable":true}"#]);
+        assert!(!d.did.iter().any(|x| x.starts_with("Type")) && s.done.iter().all(|x| !x.starts_with("Type")), "{:?} {:?}", d.did, s.done);
+        let mut d = Told::new(&[("Terminal", true)]);
+        let (_, s, _) = go(&mut d, vec![r#"{"action":"type","text":"rm x","app":"some page","target":"the page","x":100,"y":100,"undoable":true}"#]);
+        assert!(d.did.is_empty() && s.done[0].contains("terminal"), "{:?} {:?}", d.did, s.done);
+        // The launcher runs commands: only an app's name is typed there.
+        for (t, ok) in [("firefox", true), ("Text Editor", true), (": touch x", false), ("t:htop", false), ("run x", false), ("~/x", false), ("ddg my secret", false)] {
+            let s = Step { action: "type".into(), text: t.into(), app: "COSMIC Launcher".into(), ..Default::default() };
+            assert_eq!(refused(&s).is_none(), ok, "{t}");
+        }
         // Its own window comes back; one the person had open is left alone.
         let mut d = Told::new(&[("Text Editor", true)]);
         go(&mut d, vec![r#"{"action":"open","app":"Text Editor"}"#, r#"{"action":"open","app":"Files"}"#, r#"{"action":"open","app":"Text Editor"}"#]);
@@ -3417,6 +3502,15 @@ mod tests {
         let mut d = dialog();
         assert!(matches!(go(&mut d, vec![r#"{"action":"type","text":"list.txt\n","app":"Text Editor","undoable":true}"#, enter]), End::Ask(_)));
         assert_eq!(d.did.len(), 1);
+        // A web page that asks for a file gets it at once, so that asks.
+        let name = r#"{"action":"type","text":"taxes.pdf","app":"Text Editor","undoable":true}"#;
+        for (title, web, down, asks) in [("Open File", true, false, true), ("Save File", true, false, false), ("Open File", true, true, false), ("Open File", false, false, false)] {
+            let mut d = dialog();
+            d.wins[1].title = title.into();
+            d.wins.push(Win { id: "Brave".into(), app: "Brave".into(), web, down, ..Default::default() });
+            go(&mut d, vec![name, enter]);
+            assert_eq!(d.did.len(), if asks { 1 } else { 2 }, "{title} {web} {down}");
+        }
     }
 
     #[test]

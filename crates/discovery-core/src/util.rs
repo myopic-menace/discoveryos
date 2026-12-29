@@ -260,13 +260,26 @@ pub fn run_ok_while_moving(argv: &[&str], watch: &Path, quiet: std::time::Durati
 pub fn run_tty(argv: &[&str], env: &[(&str, &str)]) -> Result<i32> {
     if crate::window::on() {
         let mut said: Vec<String> = Vec::new();
+        let mut far = 0.0;
         let code = run_lines(argv, env, |l| {
+            // Told once in a hundred, not for each of thousands of files.
+            if let Some(f) = crate::window::counted(l).filter(|f| *f >= far + 0.01) {
+                far = f;
+                crate::window::within(f);
+            }
             if !l.trim().is_empty() {
                 said.push(l.trim().to_string());
             }
         })?;
         let from = if code == 0 { said.len().saturating_sub(3) } else { said.len().saturating_sub(40) };
         log(&format!("{} returned {code}: {}", argv[0], said[from..].join(" | ")));
+        if code != 0 && crate::window::in_step() {
+            // Under Details, for when it is the reason the whole did not work.
+            println!("What {} said:", argv[0]);
+            for l in &said[said.len().saturating_sub(12)..] {
+                println!("  {l}");
+            }
+        }
         return Ok(code);
     }
     run_live(argv, env)

@@ -1,5 +1,6 @@
 //! What Local AI does, without a window.
 use super::*;
+use discovery_core::localai_place::{Found, Look, Reinstall};
 
 /// The window with everything open in it.
 fn whole(a: &App) {
@@ -493,7 +494,7 @@ fn unavailable_model_preserves_work() {
     a.chat.msgs.push(Turn { user: true, text: "before".into(), ..Default::default() });
     a.chat.msgs.push(Turn { text: "reply".into(), ..Default::default() });
     let _ = a.update(Msg::Retry);
-    a.editing = Some((0, "after".into()));
+    a.editing = Some((0, text_editor::Content::with_text("after")));
     let _ = a.update(Msg::EditSend);
     assert_eq!(a.chat.msgs[0].text, "before");
     assert_eq!(a.chat.msgs[1].text, "reply");
@@ -551,7 +552,7 @@ fn drafts_belong_to_saved_chats_only() {
     a.draft = text_editor::Content::with_text("private");
     let _ = a.update(Msg::OpenChat(id));
     assert_eq!(a.draft.text().trim(), "unfinished");
-    assert!(a.drafts.is_empty());
+    assert!(!a.unsent.values().any(|u| u.text.contains("private")));
     let _ = std::fs::remove_dir_all(&a.home);
 }
 
@@ -778,7 +779,7 @@ fn an_unfinished_answer_is_kept_as_it_comes_and_when_the_window_closes() {
     let kept = ai::load_chat(&a.home, &a.chat.id).unwrap();
     assert_eq!(kept.msgs[1].text, "A comet is a ball of ice");
     assert!(kept.msgs[1].stopped);
-    assert!(!unsent_path.exists());
+    assert!(unsent_path.exists() && ai::load_unsent(&a.home)[&a.chat.id].files.len() == 1, "waits for the next opening");
     // A finished answer is not marked as stopped by closing.
     let mut b = app("keep-done");
     b.prefs = Prefs::default();
@@ -835,9 +836,125 @@ fn switching_chats_removes_only_unsent_attachment_copies() {
     other.msgs.push(Turn { user: true, text: "other".into(), ..Default::default() });
     ai::save_chat(&a.home, &other).unwrap();
     let _ = a.update(Msg::OpenChat(other.id));
+    // It waits there, and is back with its chat.
     assert!(a.pending.is_empty());
-    assert!(!unsent_path.exists());
+    assert!(unsent_path.exists());
     assert!(sent_path.exists() && src.exists());
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn another_chat_can_be_read_while_an_answer_is_written() {
+    let mut a = app("elsewhere");
+    let mut old = Chat::new("", "m:7b", 1);
+    (old.title, old.msgs) = ("Old".into(), vec![Turn::ask("old question"), Turn { text: "old answer".into(), ..Default::default() }]);
+    ai::save_chat(&a.home, &old).unwrap();
+    a.chat.title = "Bread".into();
+    a.chat.msgs = vec![Turn::ask("How do I bake bread?"), Turn::default()];
+    a.reparse();
+    let stop = Arc::new(AtomicBool::new(false));
+    a.busy = Some(stop.clone());
+    let bread = a.chat.id.clone();
+    let _ = a.update(Msg::Engine(Event::Text("Mix ".into())));
+    a.draft = text_editor::Content::with_text("and rolls?");
+    let _ = a.update(Msg::OpenChat(old.id.clone()));
+    assert_eq!((a.chat.id.as_str(), a.busy.is_none(), a.answering()), (old.id.as_str(), true, true));
+    assert!(a.notice.as_deref().unwrap().contains("Bread"));
+    // It goes on there, and nothing of it lands here.
+    let _ = a.update(Msg::Engine(Event::Text("flour ".into())));
+    whole(&a);
+    assert_eq!(a.chat.msgs[1].text, "old answer");
+    assert!(a.at_work() && !stop.load(Ordering::Relaxed));
+    // One answer at a time: what is typed stays, and it is said why.
+    a.draft = text_editor::Content::with_text("one more");
+    let _ = a.update(Msg::Send);
+    assert_eq!((a.chat.msgs.len(), a.draft.text().trim()), (2, "one more"));
+    assert!(a.notice.as_deref().unwrap().contains("Bread"));
+    // On the drive both chats are whole.
+    a.with_elsewhere(|a| a.keep_unfinished());
+    let kept = ai::load_chat(&a.home, &bread).unwrap();
+    assert_eq!((kept.msgs[1].text.as_str(), kept.msgs[1].stopped), ("Mix flour", true));
+    // Back there it is still being written, with what was typed.
+    let _ = a.update(Msg::OpenChat(bread.clone()));
+    assert!(a.busy.is_some() && a.elsewhere.is_none());
+    assert_eq!((a.chat.msgs[1].text.as_str(), a.draft.text().trim()), ("Mix flour ", "and rolls?"));
+    let _ = a.update(Msg::NewChat);
+    let _ = a.update(Msg::Engine(Event::Text("and water.".into())));
+    let _ = a.update(Msg::RenameStart(bread.clone()));
+    let _ = a.update(Msg::RenameText("Loaf".into()));
+    let _ = a.update(Msg::RenameDone);
+    let _ = a.update(Msg::Engine(Event::Done(None)));
+    assert!(!a.answering() && a.chat.msgs.is_empty());
+    assert!(a.notice.is_some());
+    let kept = ai::load_chat(&a.home, &bread).unwrap();
+    assert_eq!((kept.title.as_str(), kept.msgs[1].text.as_str(), kept.msgs[1].stopped), ("Loaf", "Mix flour and water.", false));
+    // A chat deleted while it is answered stays deleted.
+    let _ = a.update(Msg::OpenChat(bread.clone()));
+    a.busy = Some(stop.clone());
+    let _ = a.update(Msg::OpenChat(old.id.clone()));
+    let _ = a.update(Msg::DeleteChatId(bread.clone()));
+    assert!(stop.load(Ordering::Relaxed));
+    let _ = a.update(Msg::Engine(Event::Text("more".into())));
+    let _ = a.update(Msg::Engine(Event::Done(None)));
+    assert!(ai::load_chat(&a.home, &bread).is_none() && !a.answering());
+    // Closing for good keeps what was written so far.
+    let mut c = Chat::new("", "m:7b", 1);
+    c.msgs = vec![Turn::ask("q"), Turn::default()];
+    a.chat = c.clone();
+    a.busy = Some(Arc::new(AtomicBool::new(false)));
+    let _ = a.update(Msg::NewChat);
+    let _ = a.update(Msg::Engine(Event::Text("half".into())));
+    a.wind_down();
+    assert_eq!(ai::load_chat(&a.home, &c.id).unwrap().msgs[1].text, "half");
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn models_on_a_drive_that_comes_back_turn_up_by_themselves() {
+    let mut a = app("drive-gone");
+    a.models.clear();
+    a.loaded = true;
+    a.model_looks = 500;
+    assert!(!a.waiting_for_models());
+    a.place.missing = Some("Your models are on the drive \u{201c}Big\u{201d}, which isn't connected.".into());
+    assert!(a.waiting_for_models(), "looked for until it is back");
+    whole(&a);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
+fn what_was_typed_waits_until_it_is_sent() {
+    let mut a = app("unsent");
+    let mut old = Chat::new("", "m:7b", 1);
+    old.msgs = vec![Turn::ask("old")];
+    ai::save_chat(&a.home, &old).unwrap();
+    let src = a.home.join("list.txt");
+    std::fs::write(&src, "eggs").unwrap();
+    let f = ai::attach(&a.home, &a.chat.id, &src).unwrap();
+    a.pending.push(f.clone());
+    a.draft = text_editor::Content::with_text("half a question");
+    let _ = a.update(Msg::OpenChat(old.id.clone()));
+    assert!(a.draft.text().trim().is_empty() && a.pending.is_empty());
+    let _ = a.update(Msg::NewChat);
+    assert_eq!((a.draft.text().trim(), a.pending.len()), ("half a question", 1));
+    // A private chat starts empty and leaves nothing behind.
+    let _ = a.update(Msg::TempChat);
+    assert!(a.draft.text().trim().is_empty() && a.pending.is_empty());
+    a.draft = text_editor::Content::with_text("secret");
+    // Also after the app was closed.
+    a.wind_down();
+    let all = ai::load_unsent(&a.home);
+    assert_eq!(all.len(), 1);
+    assert_eq!((all["new:"].text.as_str(), all["new:"].files.as_slice()), ("half a question", &[f.clone()][..]));
+    a.unsent = all;
+    let _ = a.update(Msg::NewChat);
+    assert_eq!(a.pending, vec![f.clone()]);
+    assert_eq!(Path::new(&f.path).parent().unwrap(), ai::attachments_dir(&a.home, &a.chat.id));
+    // Emptied again, it is forgotten.
+    let _ = a.update(Msg::Unattach(0));
+    a.draft = text_editor::Content::new();
+    let _ = a.update(Msg::NewChat);
+    assert!(a.unsent.is_empty() && ai::load_unsent(&a.home).is_empty());
     let _ = std::fs::remove_dir_all(&a.home);
 }
 
@@ -853,7 +970,9 @@ fn esc_closes_then_stops_and_busy_clicks_say_why() {
     whole(&a);
     let _ = a.update(Msg::Engine(Event::Thinking("hmm".into())));
     assert!(a.status.is_empty());
-    // Another chat can't open mid-answer, and that is said, not silent.
+    // A private chat is kept nowhere, so nothing else can open mid-answer,
+    // and that is said, not silent.
+    a.chat.temporary = true;
     let _ = a.update(Msg::NewChat);
     assert_eq!(a.notice.as_deref(), Some(WAIT_FIRST));
     assert_eq!(a.chat.msgs.len(), 2);
@@ -935,11 +1054,11 @@ fn streamed_answer_lands_in_the_chat_and_is_saved() {
     a.chat.msgs.push(Turn { user: false, by: "M 7B".into(), ..Default::default() });
     a.busy = Some(Arc::new(AtomicBool::new(false)));
     let _ = a.update(Msg::Engine(Event::Thinking("hmm".into())));
-    let _ = a.update(Msg::Engine(Event::Tool(ai::ToolNote { name: "calculate".into(), words: "Worked out 6*7".into() })));
+    let _ = a.update(Msg::Engine(Event::Tool(ai::ToolNote { name: "calculate".into(), words: "Worked out 6*7".into(), ..Default::default() })));
     let _ = a.update(Msg::Engine(Event::Text("It's **42**.".into())));
     let _ = a.update(Msg::Engine(Event::CutShort));
     let _ = a.update(Msg::Engine(Event::Done(None)));
-    assert!(a.busy.is_none() && a.cut_short);
+    assert!(a.busy.is_none() && a.chat.msgs.last().unwrap().cut);
     let m = a.chat.msgs.last().unwrap();
     assert_eq!(m.text, "It's **42**.");
     assert_eq!(m.thinking, "hmm");
@@ -1016,7 +1135,7 @@ fn a_skill_is_only_kept_when_the_person_saves_it() {
     a.reparse();
     a.busy = Some(Arc::new(AtomicBool::new(false)));
     for t in ["search_my_files", "read_file", "read_file", "calculate", "save_file"] {
-        let _ = a.update(Msg::Engine(Event::Tool(ai::ToolNote { name: t.into(), words: "Did it".into() })));
+        let _ = a.update(Msg::Engine(Event::Tool(ai::ToolNote { name: t.into(), words: "Did it".into(), ..Default::default() })));
     }
     let _ = a.update(Msg::Engine(Event::Text("The phone bill.".into())));
     let _ = a.update(Msg::Engine(Event::Done(None)));
@@ -1176,8 +1295,11 @@ fn editing_a_question_drops_what_came_after() {
     a.chat.msgs.push(Turn { user: true, text: "two".into(), ..Default::default() });
     a.chat.msgs.push(Turn { user: false, text: "b".into(), ..Default::default() });
     let _ = a.update(Msg::EditStart(0));
-    let _ = a.update(Msg::EditText("uno".into()));
+    a.editing.as_mut().unwrap().1 = text_editor::Content::with_text("uno");
     let _ = a.update(Msg::EditSend);
+    // Another question comes after it: that isn't thrown away unasked.
+    assert_eq!((a.chat.msgs.len(), a.popup == Popup::Sure), (4, true));
+    let _ = a.update(Msg::SureYes);
     // The question, then the new answer being written.
     assert_eq!(a.chat.msgs.len(), 2);
     assert_eq!(a.chat.msgs[0].text, "uno");
@@ -1201,5 +1323,41 @@ fn a_new_window_keeps_the_place_in_the_chat() {
     // From then on it is him scrolling.
     let _ = a.update(Msg::ChatScrolled(900.0, 0.0));
     assert!(a.follow_reply);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+pub(super) fn found(n: usize) -> Found {
+    Found { dir: "/mnt/Big/AI Models/Ollama".into(), models: (0..n).map(|i| format!("qwen{i}:35b-a3b")).collect(), bytes: n as u64 * 20_000_000_000, broken: Vec::new() }
+}
+
+pub(super) fn picked(there: usize, here: usize, free: u64) -> Look {
+    Look { engine: "/mnt/Big/AI Models/Ollama".into(), there: found(there), here: found(here), copy: here as u64 * 20_000_000_000, free, reinstall: Reinstall::Kept, drive: "Big".into(), extras: true }
+}
+
+#[test]
+fn models_can_be_moved_and_picked_up_again() {
+    let mut a = app("place");
+    let _ = a.update(Msg::Sheet(Sheet::Models));
+    whole(&a);
+    for (there, here, free) in [(0, 7, 900_000_000_000), (5, 0, 900_000_000_000), (5, 2, 1_000_000_000)] {
+        let _ = a.update(Msg::Place(place::PlaceMsg::Looked("/mnt/Big".into(), Ok(picked(there, here, free)))));
+        assert!(a.place_ask.is_some());
+        whole(&a);
+    }
+    let _ = a.update(Msg::Place(place::PlaceMsg::Cancel));
+    assert!(a.place_ask.is_none());
+    let _ = a.update(Msg::Place(place::PlaceMsg::Looked("/mnt/Big".into(), Ok(picked(0, 3, u64::MAX)))));
+    let _ = a.update(Msg::Place(place::PlaceMsg::Go));
+    let _ = a.update(Msg::Place(place::PlaceMsg::Progress(20_000_000_000, 60_000_000_000, "Copying".into())));
+    whole(&a);
+    // No download meanwhile, and closing the window lets it finish.
+    let _ = a.update(Msg::PullNow("qwen3.5:2b".into()));
+    assert!(a.pulling.is_none() && a.at_work());
+    let _ = a.update(Msg::Place(place::PlaceMsg::Stop));
+    let _ = a.update(Msg::Place(place::PlaceMsg::Done(Err("stopped".into()))));
+    assert!(a.moving.is_none() && a.notice.as_deref().unwrap().contains("carry on"));
+    // A fresh install finds the models on the other drive, or says which drive is missing.
+    let _ = a.update(Msg::Place(place::PlaceMsg::Read(place::Place { shown: "/var/lib/ollama".into(), others: vec![found(6)], left: Some(("/mnt/Old/Ollama".into(), 1_000_000_000)), reinstall: Some(Reinstall::Gone), free: 5_000_000_000, ..Default::default() })));
+    whole(&a);
     let _ = std::fs::remove_dir_all(&a.home);
 }

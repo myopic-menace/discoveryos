@@ -85,6 +85,13 @@ pub fn tools(home: &Path, slug: &str) -> Vec<(String, String, Value)> {
     list_of(&v)
 }
 
+/// For each tool of a server, by its own name: does it say that it only
+/// reads? None when it doesn't say.
+pub fn only_reads(home: &Path, slug: &str) -> Vec<(String, Option<bool>)> {
+    let v: Value = util::read_opt(&cache_file(home, slug)).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    v["tools"].as_array().into_iter().flatten().filter_map(|t| Some((t["name"].as_str()?.to_string(), t["annotations"]["readOnlyHint"].as_bool()))).collect()
+}
+
 fn list_of(v: &Value) -> Vec<(String, String, Value)> {
     v["tools"]
         .as_array()

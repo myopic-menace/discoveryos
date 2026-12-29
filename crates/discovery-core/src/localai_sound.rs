@@ -833,7 +833,7 @@ pub fn prepare(req: &Request, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) ->
             return Ready::Ends(None);
         }
         let n = text.split_whitespace().filter(|w| !w.starts_with('[')).count();
-        emit(Event::Tool(ToolNote { name: "recording".into(), words: format!("Wrote down {} words from {}", with_commas(n), a.name) }));
+        emit(Event::Tool(ToolNote { name: "recording".into(), words: format!("Wrote down {} words from {}", with_commas(n), a.name), ..Default::default() }));
         // The words as a file of their own, to read, search and keep.
         let dir = localai::outputs_dir(home, &req.chat.id);
         let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Recording".into());
