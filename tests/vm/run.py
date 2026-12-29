@@ -893,29 +893,7 @@ def s_computer(r):
     time.sleep(8)
     r.expect(len(model.steps) > n and len(model.steps) == was, f"it stops when the mouse is taken ({was - n} steps)")
     r.expect('"paused":true' in r.m.run(f"cat {ai}/computer/*.json")[1].replace(" ", ""), "and waits to be told to carry on")
-    # Which ways of minimizing make the desktop itself fall over (COSMIC's own fault)?
-    def alive(what, cmd, start=None):
-        if start:
-            desk(r, f"(setsid {start} >/dev/null 2>&1 &)")
-            time.sleep(10)
-        was = r.m.run("pgrep -x cosmic-comp")[1].split()
-        desk(r, cmd)
-        time.sleep(6)
-        now = r.m.run("pgrep -x cosmic-comp")[1].split()
-        print("TRY", what, "ok" if was == now else "THE DESKTOP FELL OVER", was, now)
-        r.m.shot("try-" + what)
-        if was != now:
-            time.sleep(25)
-    press = "ydotool mousemove -a -x 0 -y 0; sleep .3; ydotool mousemove -a -x 1168 -y 32; sleep 1; ydotool click 0xC0"
-    r.m.run("pkill -f [z]en-b; pkill -f [f]irefox; pkill -x local-ai")
-    time.sleep(4)
-    alive("only-button", press, "local-ai")
-    r.m.run("pkill -x local-ai")
-    alive("files-button", press, "cosmic-files")
-    r.m.run("pkill -x cosmic-files")
-    alive("edit-button", press, "cosmic-edit")
-    print(r.m.run("ps -u test -o args | grep -iE 'zen|firefox' | head -3; journalctl -b --no-pager _COMM=cosmic-comp | grep panicked")[1])
-    print(desk(r, "tail -c 3000 /tmp/local-ai.log; ps -C local-ai,discovery-installer -o pid,pcpu,etime,args; journalctl --user -b -p warning --no-pager | tail -30")[1])
+    print(desk(r, "cat /tmp/local-ai.log; ps -C local-ai,discovery-installer -o pid,pcpu,etime,args; journalctl --user -b -p warning --no-pager | tail -30")[1])
 
 
 SCENARIOS = {
