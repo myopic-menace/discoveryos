@@ -96,6 +96,8 @@ pub struct Recorder {
     levels: Arc<[AtomicU32; 2]>,
     heard: Arc<[AtomicBool; 2]>,
     failed: Arc<AtomicBool>,
+    /// The microphone sends nothing any more, not even quiet.
+    gone: Arc<AtomicBool>,
     sides: Vec<std::thread::JoinHandle<()>>,
 }
 
@@ -132,7 +134,7 @@ fn speaker_now() -> String {
 /// Write one side down until `stop`. The clock decides where sound belongs:
 /// while nothing arrives (a microphone is unplugged, the speakers sleep)
 /// quiet is written instead, so both sides stay in step.
-fn keep_side(others: bool, to: &Path, since: Instant, stop: &AtomicBool, level: &AtomicU32, heard: &AtomicBool, failed: &AtomicBool) {
+fn keep_side(others: bool, to: &Path, since: Instant, stop: &AtomicBool, level: &AtomicU32, heard: &AtomicBool, failed: &AtomicBool, gone: &AtomicBool) {
     let Ok(file) = fs::File::create(to) else { return failed.store(true, Ordering::Relaxed) };
     let mut file = std::io::BufWriter::new(file);
     let mut speaker = if others { speaker_now() } else { String::new() };
@@ -140,6 +142,7 @@ fn keep_side(others: bool, to: &Path, since: Instant, stop: &AtomicBool, level: 
     let (mut opened, mut looked, mut written) = (None::<Instant>, Instant::now(), 0u64);
     let mut odd: Option<u8> = None;
     let mut buf = vec![0u8; 6400];
+    let mut last = Instant::now();
     let due = || since.elapsed().as_millis() as u64 * RATE as u64 / 1000;
     while !stop.load(Ordering::Relaxed) && !failed.load(Ordering::Relaxed) {
         // Headphones went in or out: follow the sound to where it plays now.
@@ -186,6 +189,7 @@ fn keep_side(others: bool, to: &Path, since: Instant, stop: &AtomicBool, level: 
             if behind > RATE as u64 {
                 quiet = behind - RATE as u64 / 2;
                 level.store(0, Ordering::Relaxed);
+                gone.store(last.elapsed() > Duration::from_secs(4), Ordering::Relaxed);
             }
         } else if behind > RATE as u64 * 2 {
             quiet = behind - got as u64 / 2;
@@ -194,6 +198,10 @@ fn keep_side(others: bool, to: &Path, since: Instant, stop: &AtomicBool, level: 
         if quiet > 0 {
             wrote = std::io::copy(&mut std::io::repeat(0).take(quiet * 2), &mut file).map(|_| ());
             written += quiet;
+        }
+        if got > 0 {
+            last = Instant::now();
+            gone.store(false, Ordering::Relaxed);
         }
         if got > 0 && wrote.is_ok() {
             // A read can end in the middle of a sample.
@@ -236,10 +244,12 @@ impl Recorder {
         }
         let began = util::now_unix();
         fs::write(dir.join("began"), began.to_string()).map_err(|e| format!("The recording couldn't be started ({e})."))?;
-        let mut r = Recorder { dir, began, since: Instant::now(), stop: Arc::default(), levels: Arc::default(), heard: Arc::default(), failed: Arc::default(), sides: Vec::new() };
+        let mut r = Recorder { dir, began, since: Instant::now(), stop: Arc::default(), levels: Arc::default(), heard: Arc::default(), failed: Arc::default(), gone: Arc::default(), sides: Vec::new() };
         for (i, name) in ["you.raw", "others.raw"].into_iter().enumerate() {
             let (to, since, stop, levels, heard, failed) = (r.dir.join(name), r.since, r.stop.clone(), r.levels.clone(), r.heard.clone(), r.failed.clone());
-            r.sides.push(std::thread::spawn(move || keep_side(i == 1, &to, since, &stop, &levels[i], &heard[i], &failed)));
+            // Speakers that sleep send nothing either, and that is fine.
+            let gone = if i == 0 { r.gone.clone() } else { Arc::default() };
+            r.sides.push(std::thread::spawn(move || keep_side(i == 1, &to, since, &stop, &levels[i], &heard[i], &failed, &gone)));
         }
         Ok(r)
     }
@@ -260,6 +270,11 @@ impl Recorder {
     /// Whether the microphone, and the computer, have made any sound yet.
     pub fn heard(&self) -> (bool, bool) {
         (self.heard[0].load(Ordering::Relaxed), self.heard[1].load(Ordering::Relaxed))
+    }
+
+    /// The microphone went away while recording (unplugged, or its battery is empty).
+    pub fn mic_gone(&self) -> bool {
+        self.gone.load(Ordering::Relaxed)
     }
 
     /// It has to end now: it is as long as it can be, or the drive is full.
@@ -493,7 +508,7 @@ const PIECE: usize = 24 * 50;
 
 /// Where there is talking: pieces of at most 24 seconds, cut at pauses, the
 /// long quiet between them left out. (start, end) in samples.
-fn pieces(sound: &[i16]) -> Vec<(usize, usize)> {
+pub(crate) fn pieces(sound: &[i16]) -> Vec<(usize, usize)> {
     let loud: Vec<f32> = sound.chunks(STEP).map(voice::ac_rms).collect();
     if loud.is_empty() {
         return Vec::new();
