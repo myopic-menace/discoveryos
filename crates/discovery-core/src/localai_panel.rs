@@ -189,7 +189,8 @@ mod tests {
 
     #[test]
     fn the_icon_goes_in_and_out_of_the_panel() {
-        let ours = include_str!("../../../iso/airootfs/etc/skel/.config/cosmic/com.system76.CosmicPanel.Panel/v1/plugins_wings");
+        let ours = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../iso/airootfs/etc/skel/.config/cosmic/com.system76.CosmicPanel.Panel/v1/plugins_wings")).unwrap();
+        let ours = ours.as_str();
         let cosmics = r#"Some((["com.system76.CosmicPanelWorkspacesButton"],["com.system76.CosmicAppletInputSources","com.system76.CosmicAppletStatusArea", "com.system76.CosmicAppletPower"]))"#;
         for l in [ours, cosmics] {
             let with = with_icon(l).unwrap();
