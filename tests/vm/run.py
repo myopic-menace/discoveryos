@@ -820,13 +820,17 @@ def s_computer(r):
     prefs = {"default_model": fake_model.CHAT, "computer": True, "computer_model": fake_model.EYES, "computer_deaf": True, "shortcut_added": True, "words_shortcut_added": True}
     r.m.ok(f"install -d -o test -g test /home/test/.local/share/discovery {ai} && printf '%s' {shlex.quote(json.dumps(prefs))} > {ai}/prefs.json && chown test:test {ai}/prefs.json")
     # What setting up Local AI does for the mouse and keys (setup.rs).
-    r.m.ok("pacman -Sy --noconfirm --needed ydotool >/tmp/pac.log 2>&1 || { tail -20 /tmp/pac.log; false; }", wait=300)
+    r.m.ok("for i in 1 2 3; do pacman -Sy --noconfirm --needed ydotool >/tmp/pac.log 2>&1 && break; sleep 10; done; pacman -Q ydotool || { tail -20 /tmp/pac.log; false; }", wait=600)
     r.m.ok("echo uinput > /etc/modules-load.d/uinput.conf; echo 'KERNEL==\"uinput\", SUBSYSTEM==\"misc\", TAG+=\"uaccess\", OPTIONS+=\"static_node=uinput\"' > /etc/udev/rules.d/43-uinput.rules; udevadm control --reload-rules; modprobe uinput; udevadm trigger --name-match=uinput; udevadm settle")
     # The stand-in for Ollama answers where Ollama would.
     r.m.run("systemctl disable --now ollama.service ollama.socket")
     r.m.ok(f"systemd-run --unit=fake-ollama --property=Restart=always systemd-socket-activate -l 127.0.0.1:11434 /usr/lib/systemd/systemd-socket-proxyd 10.0.2.2:{fake_model.PORT}; sleep 2; curl -fsS 127.0.0.1:11434/api/version")
     # COSMIC's one question, answered beforehand (it is tried by hand: docs/BUILDING.md).
     desk(r, "gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot '' \"['yes']\"")
+    # A person with a left-handed mouse and natural scrolling, as COSMIC's own
+    # Settings writes it: neither is for the helper's mouse (5.159).
+    desk(r, "mkdir -p ~/.config/cosmic/com.system76.CosmicComp/v1; cd ~/.config/cosmic/com.system76.CosmicComp/v1; "
+            "printf %s '(state: Enabled, left_handed: Some(true), scroll_config: Some((method: None, natural_scroll: Some(true), scroll_button: None, scroll_factor: Some(3.0))))' > x.new; mv x.new input_default")
     # As the dock does it. The key and mouse helper isn't running yet: Local AI starts it.
     desk(r, "(setsid local-ai > /tmp/local-ai.log 2>&1 &)")
     time.sleep(12)
@@ -841,6 +845,7 @@ def s_computer(r):
         return done()
     until(lambda: any("open" in t for t in model.told), 90)
     r.m.shot("page")
+    r.expect("--bar" in r.m.run("pgrep -a local-ai")[1], "the bar with Pause and Stop is up")
     # The desktop itself must not fall over when the window is put away.
     if r.m.run("pgrep -x cosmic-comp")[1].split() != comp:
         print(r.m.run("journalctl -b --no-pager _COMM=cosmic-comp | grep -v 'EGL' | head -80; coredumpctl info cosmic-comp --no-pager | head -120", wait=120)[1])
@@ -892,6 +897,8 @@ def s_computer(r):
     was = len(model.steps)
     time.sleep(8)
     r.expect(len(model.steps) > n and len(model.steps) == was, f"it stops when the mouse is taken ({was - n} steps)")
+    turned = [t["wheel"] for t in model.told if "wheel" in t]
+    r.expect(turned and all(w > 0 for w in turned), f"down is down, whatever the person's own mouse does: {turned[:8]}")
     r.expect('"paused":true' in r.m.run(f"cat {ai}/computer/*.json")[1].replace(" ", ""), "and waits to be told to carry on")
     print(desk(r, "cat /tmp/local-ai.log; ps -C local-ai,discovery-installer -o pid,pcpu,etime,args; journalctl --user -b -p warning --no-pager | tail -30")[1])
 
