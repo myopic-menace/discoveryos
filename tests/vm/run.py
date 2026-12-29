@@ -5,7 +5,6 @@ through what can happen to a real one. See docs/BUILDING.md.
     python3 tests/vm/run.py --iso discovery-os.iso --upgrade discovery-upgrade-build.tar.gz SCENARIO…
 """
 import argparse
-import base64
 import http.server
 import json
 import os
@@ -911,17 +910,14 @@ def comp(r):
 
 def picture(r, name):
     """The screen as the desktop sees it: QEMU can't take one of a graphics card that draws for itself."""
-    out = desk(r, "rm -rf /tmp/pic; mkdir -p /tmp/pic; timeout 30 cosmic-screenshot --interactive=false --notify=false --save-dir /tmp/pic >/dev/null 2>&1; stat -c %s /tmp/pic/*.png")[1].strip()
-    if not out.isdigit():
-        r.say(f"(no picture {name}: {out[-200:]})")
-        return None
-    step, data = 120000, b""
-    for n in range((int(out) + step - 1) // step):
-        data += base64.b64decode(r.m.ok(f"dd if=$(ls /tmp/pic/*.png) bs={step} skip={n} count=1 status=none | base64 -w0"))
     r.m.shots += 1
-    with open(os.path.join(r.dir, f"{r.m.shots:02d}-{name}.png"), "wb") as f:
-        f.write(data)
-    return data
+    name = f"{r.m.shots:02d}-{name}.png"
+    code, out = desk(r, "rm -rf /tmp/pic; mkdir -p /tmp/pic; timeout 30 cosmic-screenshot --interactive=false --notify=false --save-dir /tmp/pic >/dev/null; "
+                        f"{CURL} -T /tmp/pic/*.png {WEB}/{name}")
+    if code == 0:
+        shutil.move(os.path.join(r.a.work, "web", name), os.path.join(r.dir, name))
+    else:
+        r.say(f"(no picture {name}: {out[-200:]})")
 
 
 def lives(r, note):
@@ -995,6 +991,13 @@ def serve(folder):
 
         def log_message(self, *a):
             pass
+
+        def do_PUT(self):
+            # Pictures taken inside (picture).
+            with open(os.path.join(folder, os.path.basename(self.path)), "wb") as f:
+                f.write(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(201)
+            self.end_headers()
     s = http.server.ThreadingHTTPServer(("127.0.0.1", 8099), Quiet)
     threading.Thread(target=s.serve_forever, daemon=True).start()
 
