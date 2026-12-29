@@ -785,6 +785,87 @@ pub fn change(engine: &Path, copy: bool, person: Option<(u32, u32)>, stop: &Atom
     }
 }
 
+// ---------------------------------------------------------------- half downloads
+
+/// Before the engine starts: put its half downloads in order, so that Get goes
+/// on with them.
+/// - It throws away those over an hour old when it starts. The ones begun in
+///   the last two weeks are marked as new.
+/// - A drive pulled out (or a power cut) can leave the note about one part
+///   empty. The engine then fails on it at every try. That part is noted anew,
+///   as is what was written in the last moments: it may not have reached the
+///   drive.
+pub fn mend_downloads(engine: &Path) {
+    let two_weeks = std::time::Duration::from_secs(14 * 86_400);
+    let blobs = engine.join("blobs");
+    let mut all: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    for e in fs::read_dir(&blobs).into_iter().flatten().flatten() {
+        if let Some((blob, _)) = e.file_name().to_string_lossy().split_once("-partial") {
+            all.entry(blob.to_string()).or_default().push(e.path());
+        }
+    }
+    for (blob, files) in all {
+        let data = blobs.join(format!("{blob}-partial"));
+        let begun = files.iter().filter_map(|f| fs::metadata(f).ok()?.created().ok()).min();
+        if begun.and_then(|t| t.elapsed().ok()).is_some_and(|age| age > two_weeks) {
+            continue; // the engine clears it away
+        }
+        if !mend(&data, &files) {
+            for f in &files {
+                let _ = fs::remove_file(f);
+            }
+            continue;
+        }
+        for f in &files {
+            if let Ok(f) = fs::File::options().write(true).open(f) {
+                let _ = f.set_modified(std::time::SystemTime::now());
+            }
+        }
+    }
+}
+
+/// One download: false when there is nothing in it to go on with.
+fn mend(data: &Path, files: &[PathBuf]) -> bool {
+    let total = fs::metadata(data).map(|m| m.len()).unwrap_or(0);
+    let when = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    // Part number, and (offset, size, done) where its note can be read.
+    let notes: BTreeMap<u64, Option<[u64; 3]>> = files
+        .iter()
+        .filter_map(|f| {
+            let n: u64 = f.to_str()?.rsplit_once("-partial-")?.1.parse().ok()?;
+            let v: Value = fs::read(f).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or(Value::Null);
+            Some((n, (|| Some([v["Offset"].as_u64()?, v["Size"].as_u64()?, v["Completed"].as_u64()?]))()))
+        })
+        .collect();
+    // All parts but the last are the same size.
+    let size = notes.iter().find_map(|(n, p)| p.map(|p| if *n > 0 { p[0] / n } else { p[1] })).unwrap_or(0);
+    if size == 0 {
+        return notes.is_empty() && total == 0;
+    }
+    if total == 0 {
+        // Only the notes so far: whole, or of no use.
+        return notes.values().all(|p| p.is_some_and(|p| p[2] == 0));
+    }
+    let count = total.div_ceil(size);
+    if notes.values().all(Option::is_some) && notes.len() as u64 == count {
+        return true;
+    }
+    if notes.keys().any(|n| *n >= count) || notes.iter().any(|(n, p)| p.is_some_and(|p| p[0] != n * size)) {
+        return false;
+    }
+    let last = files.iter().filter_map(|f| when(f)).max();
+    for n in 0..count {
+        let f = data.with_file_name(format!("{}-{n}", data.file_name().unwrap_or_default().to_string_lossy()));
+        let sure = when(&f).zip(last).is_some_and(|(a, b)| b.duration_since(a).is_ok_and(|d| d.as_secs() > 45));
+        let done = notes.get(&n).copied().flatten().map_or(0, |p| if sure { p[2] } else { 0 });
+        let note = serde_json::json!({ "N": n, "Offset": n * size, "Size": size.min(total - n * size), "Completed": done });
+        if util::write_atomic(&f, note.to_string().as_bytes(), 0o644).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
 // ---------------------------------------------------------------- voices and picture makers
 
 /// Take the voices and picture makers along, and leave a link where Local AI
@@ -988,6 +1069,37 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_half_download_goes_on_after_a_pulled_drive() {
+        let t = scratch("half");
+        let b = t.join("blobs");
+        fs::create_dir_all(&b).unwrap();
+        let part = |n: u64| b.join(format!("sha256-aa-partial-{n}"));
+        let note = |n: u64, size: u64, done: u64| fs::write(part(n), serde_json::json!({ "N": n, "Offset": n * 100, "Size": size, "Completed": done }).to_string()).unwrap();
+        let read = |n: u64| serde_json::from_slice::<Value>(&fs::read(part(n)).unwrap()).unwrap();
+        let old = |n: u64| fs::File::options().write(true).open(part(n)).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200)).unwrap();
+        fs::write(b.join("sha256-aa-partial"), vec![0u8; 350]).unwrap();
+        for (n, size, done) in [(0, 100, 100), (1, 100, 100), (2, 100, 0), (3, 50, 0)] { note(n, size, done); }
+        // Whole: nothing changes, but it is no longer old.
+        old(0);
+        mend_downloads(&t);
+        assert_eq!(read(0)["Completed"], 100);
+        assert!(fs::metadata(part(0)).unwrap().modified().unwrap().elapsed().unwrap().as_secs() < 60);
+        // One note empty and one gone: they start again, and so does what came last.
+        old(0);
+        fs::write(part(2), "").unwrap();
+        fs::remove_file(part(3)).unwrap();
+        mend_downloads(&t);
+        assert_eq!((0..4).map(|n| read(n)["Completed"].as_u64().unwrap()).collect::<Vec<_>>(), [100, 0, 0, 0]);
+        assert_eq!((read(2)["Offset"].as_u64(), read(3)["Offset"].as_u64(), read(3)["Size"].as_u64(), read(3)["N"].as_u64()), (Some(200), Some(300), Some(50), Some(3)));
+        // Nothing to go on with: cleared away, so that it can begin anew.
+        for n in 0..4 { fs::write(part(n), "").unwrap(); }
+        fs::write(b.join("sha256-bb"), "whole").unwrap();
+        mend_downloads(&t);
+        assert_eq!(fs::read_dir(&b).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&t);
     }
 
     #[test]

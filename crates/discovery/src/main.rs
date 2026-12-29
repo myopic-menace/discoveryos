@@ -7292,6 +7292,11 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         if matches!(dir.as_str(), "move" | "tidy") {
             return models_move(args, rest);
         }
+        // Before the engine starts, as its own account (discovery-keep-downloads.conf).
+        if dir == "mend" {
+            place::mend_downloads(&std::env::var_os("OLLAMA_MODELS").map(PathBuf::from).unwrap_or_else(place::now));
+            return Ok(0);
+        }
         if dir == "get" {
             let Some(id) = rest.get(2) else { bail!("say which model: discovery ai models get qwen3:4b") };
             let (tty, mut last) = (unsafe { libc::isatty(1) } == 1, std::time::Instant::now() - std::time::Duration::from_secs(1));

@@ -1873,6 +1873,8 @@ fn pull_words(e: &str, id: &str) -> String {
         "This model is newer than the engine on this computer. Install the updates in Ground Control, then press Get again.".into()
     } else if low.contains("no space") {
         "The drive is full, so the download stopped. Remove a model you don't use, or make room, then press Get again.".into()
+    } else if low.contains("digest mismatch") {
+        "The model arrived damaged, so it was thrown away. Press Get to try again.".into()
     } else if lost_connection(&low) {
         "The download couldn't reach ollama.com. When the computer is online again, press Get: it carries on where it stopped.".into()
     } else {
