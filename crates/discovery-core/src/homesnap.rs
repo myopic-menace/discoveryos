@@ -174,22 +174,29 @@ fn inside(snap: &Path, p: &Path) -> bool {
     }
 }
 
+type FileSignature = (u64, u64, i64, i64, i64, i64);
+
+/// Keep distinct file versions even if an editor preserves modification
+/// time or replaces a file with one of the same size. Inode and change time
+/// catch those edits without reading or hashing the contents of every copy.
+fn file_signature(m: &fs::Metadata) -> FileSignature {
+    use std::os::unix::fs::MetadataExt;
+    (m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec())
+}
+
 /// Earlier copies of one file or folder, newest first. `path` is under /home.
 pub fn versions_of(l: &Layout, path: &Path) -> Result<Vec<(i64, PathBuf)>> {
     crate::deploy::ensure_top(l)?;
     let rel = path.strip_prefix("/home").map_err(|_| "file history covers /home only")?;
     let mut out: Vec<(i64, PathBuf)> = Vec::new();
-    let mut last: Option<(u64, i64, i64)> = None;
+    let mut last: Option<FileSignature> = None;
     for (t, snap) in list(l) {
         let p = snap.join(rel);
         let Ok(m) = fs::symlink_metadata(&p) else { continue };
         if !inside(&snap, &p) {
             continue;
         }
-        use std::os::unix::fs::MetadataExt;
-        // Size and the full change time (to the nanosecond): two edits of the
-        // same length within one second still show as two copies.
-        let sig = (m.len(), m.mtime(), m.mtime_nsec());
+        let sig = file_signature(&m);
         if m.is_file() && last == Some(sig) {
             continue; // same content as the previous snapshot
         }
@@ -220,6 +227,29 @@ mod tests {
         assert_eq!(n, "20261203-141502");
         assert_eq!(parse_name(&n), Some(t));
         assert_eq!(parse_name("garbage"), None);
+    }
+
+    #[test]
+    fn an_edit_with_the_same_size_and_preserved_timestamp_is_not_hidden() {
+        let base = std::env::temp_dir().join(format!("discovery-homesnap-signature-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let p = base.join("notes.txt");
+        fs::write(&p, "old").unwrap();
+        let a = fs::metadata(&p).unwrap();
+        let modified = a.modified().unwrap();
+        let first = file_signature(&a);
+        assert_eq!(first, file_signature(&fs::metadata(&p).unwrap()));
+        // An editor or a restore can preserve mtime even when content changes.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&p, "new").unwrap();
+        fs::File::options().write(true).open(&p).unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
+        let b = fs::metadata(&p).unwrap();
+        assert_eq!(a.len(), b.len());
+        assert_eq!(modified, b.modified().unwrap());
+        assert_ne!(first, file_signature(&b), "the changed copy must still be offered in history");
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]
