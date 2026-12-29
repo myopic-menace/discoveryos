@@ -1479,6 +1479,7 @@ pub fn timed_answer(model: &str, options: Value) -> std::result::Result<Timed, S
     if let Some(e) = v["error"].as_str() {
         return Err(e.to_string());
     }
+    learn(model, &v);
     let per = |n: &str, d: &str| v[n].as_f64().unwrap_or(0.0) / (v[d].as_f64().unwrap_or(0.0) / 1e9).max(1e-9);
     Ok(Timed { load_secs: v["load_duration"].as_f64().unwrap_or(0.0) / 1e9, read_per_sec: per("prompt_eval_count", "prompt_eval_duration"), write_per_sec: per("eval_count", "eval_duration"), text: v["message"]["content"].as_str().unwrap_or("").to_string() })
 }
@@ -1652,7 +1653,93 @@ pub fn looks_hard(text: &str, effort: u8) -> bool {
 /// words a second. Auto never picks one; the person does, for hard work.
 pub const BIG_BRAIN: u64 = 55_000_000_000;
 
+// Session-local measurements, never prompts or generated text. Use the same
+// nanosecond counters as timed_answer without running synthetic work at startup.
+#[derive(Clone, Copy)]
+struct Pace {
+    load: f64,
+    read: f64,
+    write: f64,
+}
+
+impl Pace {
+    fn sample(v: &Value) -> Option<Self> {
+        let rate = |count: &str, duration: &str| {
+            let n = v[count].as_u64()?;
+            let ns = v[duration].as_u64()?;
+            (n >= 8 && ns > 0).then(|| n as f64 * 1e9 / ns as f64)
+        };
+        Some(Self {
+            load: v["load_duration"].as_u64().unwrap_or(0) as f64 / 1e9,
+            read: rate("prompt_eval_count", "prompt_eval_duration")?,
+            write: rate("eval_count", "eval_duration")?,
+        })
+    }
+
+    fn seconds(self, input: usize) -> f64 {
+        self.load + input as f64 / self.read + 64.0 / self.write
+    }
+}
+
+type Speeds = std::collections::HashMap<String, Pace>;
+fn speeds() -> &'static std::sync::Mutex<Speeds> {
+    static DATA: std::sync::OnceLock<std::sync::Mutex<Speeds>> = std::sync::OnceLock::new();
+    DATA.get_or_init(Default::default)
+}
+
+fn learn(id: &str, v: &Value) {
+    if let Some(mut next) = Pace::sample(v) {
+        let mut data = speeds().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(old) = data.get(id) {
+            next.read = (3.0 * old.read + next.read) / 4.0;
+            next.write = (3.0 * old.write + next.write) / 4.0;
+            next.load = old.load.max(next.load);
+        }
+        data.insert(id.into(), next);
+    }
+}
+
+fn quick_choice<'a>(pool: &[&'a Model], input: usize, data: &Speeds, conserve: bool) -> Option<&'a Model> {
+    let basic = *pool.iter().rfind(|m| m.bytes >= 2_500_000_000).or(pool.last())?;
+    if conserve { return Some(basic); }
+    let Some(speed) = data.get(&basic.id) else { return Some(basic) };
+    let mut best = (basic, speed.seconds(input));
+    for &m in pool {
+        if m.bytes < basic.bytes { continue; }
+        if let Some(pace) = data.get(&m.id) {
+            let seconds = pace.seconds(input);
+            if seconds < best.1 { best = (m, seconds); }
+        }
+    }
+    Some(best.0)
+}
+
+fn resource_pressure() -> bool {
+    crate::policy::on_battery() || (0..4).any(|card| {
+        fs::read_to_string(format!("/sys/class/drm/card{card}/device/gpu_busy_percent"))
+            .ok().and_then(|v| v.trim().parse::<u32>().ok()).is_some_and(|n| n >= 80)
+    })
+}
+
+#[test]
+fn measured_auto_respects_pressure_and_missing_data() {
+    let small = Model { id: "lite".into(), bytes: 3 << 30, ..Default::default() };
+    let big = Model { id: "fast".into(), bytes: 7 << 30, ..Default::default() };
+    let pool = [&big, &small];
+    let mut data = Speeds::new();
+    assert!(Pace::sample(&json!({"eval_duration":0})).is_none());
+    assert_eq!(quick_choice(&pool, 500, &data, false), Some(&small));
+    data.insert(small.id.clone(), Pace { load: 0.2, read: 50., write: 10. });
+    data.insert(big.id.clone(), Pace { load: 1., read: 200., write: 30. });
+    assert_eq!(quick_choice(&pool, 500, &data, false), Some(&big));
+    assert_eq!(quick_choice(&pool, 500, &data, true), Some(&small));
+}
+
 pub fn auto_pick(models: &[Model], text: &str, effort: u8, pictures: bool, room: u64) -> Option<Model> {
+    auto_pick_in(models, text, effort, pictures, room, resource_pressure())
+}
+
+fn auto_pick_in(models: &[Model], text: &str, effort: u8, pictures: bool, room: u64, conserve: bool) -> Option<Model> {
     let mut local: Vec<&Model> = models.iter().filter(|m| !m.online && (room == 0 || m.bytes <= room) && m.bytes < BIG_BRAIN).collect();
     if local.is_empty() {
         local = models.iter().filter(|m| !m.online).collect();
@@ -1668,8 +1755,9 @@ pub fn auto_pick(models: &[Model], text: &str, effort: u8, pictures: bool, room:
         pool.retain(|m| !m.id.starts_with("qwen3-vl"));
     }
     // Quick, but not one too small to be right, when there is a choice.
-    let pick = if looks_hard(text, effort) { pool.first() } else { pool.iter().rfind(|m| m.bytes >= 2_500_000_000).or(pool.last()) };
-    pick.map(|m| (*m).clone())
+    if looks_hard(text, effort) { return pool.first().copied().cloned(); }
+    let data = speeds().lock().unwrap_or_else(|e| e.into_inner());
+    quick_choice(&pool, tokens_of(text) + 512, &data, conserve).cloned()
 }
 
 /// How an answer from a model that Auto picked is signed.
@@ -1680,9 +1768,14 @@ pub const AUTO_SIGN: &str = "Auto \u{00b7} ";
 /// in bytes). Changing models would mean loading the other one and having it
 /// read the whole chat, which takes far longer than the answer.
 pub fn auto_for(models: &[Model], chat: &Chat, room: u64, card: u64) -> Option<Model> {
+    auto_for_in(models, chat, room, card, resource_pressure())
+}
+
+fn auto_for_in(models: &[Model], chat: &Chat, room: u64, card: u64, conserve: bool) -> Option<Model> {
     let q = chat.msgs.iter().rev().find(|m| m.user);
     let pics = q.is_some_and(|m| m.attachments.iter().any(|a| a.image));
-    let pick = auto_pick(models, q.map(|m| m.text.as_str()).unwrap_or(""), chat.effort, pics, room)?;
+    let pick = auto_pick_in(models, q.map(|m| m.text.as_str()).unwrap_or(""), chat.effort, pics, room, conserve)?;
+    if conserve { return Some(pick); }
     let last = chat.msgs.iter().rev().find(|m| !m.user && !m.by.is_empty()).and_then(|a| {
         // The window signs these "Auto \u{00b7} Qwen4 35B-A3B": compared whole, Auto
         // never found the model again and changed it for every short question.
@@ -2691,6 +2784,9 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             if let Some(e) = v["error"].as_str() {
                 err = Some(e.to_string());
                 return;
+            }
+            if v["done"] == true && !stop.load(Ordering::Relaxed) {
+                learn(&m.id, &v);
             }
             if let Some(t) = v["message"]["thinking"].as_str().filter(|t| !t.is_empty()) {
                 thought.push_str(t);
@@ -3727,16 +3823,17 @@ mod tests {
         let all = vec![m("big", 12, false), m("small", 3, true)];
         let mut c = Chat::new("", "auto", 1);
         c.msgs = vec![Msg::ask("Explain why the sky is blue"), Msg { by: "big".into(), text: "...".into(), ..Default::default() }, Msg::ask("And at sunset?")];
-        assert_eq!(auto_for(&all, &c, 0, 16 << 30).unwrap().id, "big");
+        assert_eq!(auto_for_in(&all, &c, 0, 16 << 30, false).unwrap().id, "big");
+        assert_eq!(auto_for_in(&all, &c, 0, 16 << 30, true).unwrap().id, "small");
         c.msgs[1].by = format!("{AUTO_SIGN}big");
-        assert_eq!(auto_for(&all, &c, 0, 16 << 30).unwrap().id, "big", "signed the way the window signs it");
+        assert_eq!(auto_for_in(&all, &c, 0, 16 << 30, false).unwrap().id, "big", "signed the way the window signs it");
         // Not when it runs slowly from memory, and not for a picture it can't see.
-        assert_eq!(auto_for(&all, &c, 0, 8 << 30).unwrap().id, "small");
+        assert_eq!(auto_for_in(&all, &c, 0, 8 << 30, false).unwrap().id, "small");
         c.msgs[2].attachments.push(Attachment { name: "a.png".into(), path: "a.png".into(), image: true });
-        assert_eq!(auto_for(&all, &c, 0, 16 << 30).unwrap().id, "small");
+        assert_eq!(auto_for_in(&all, &c, 0, 16 << 30, false).unwrap().id, "small");
         // A hard question after quick ones still goes up.
         c.msgs = vec![Msg::ask("hi"), Msg { by: "small".into(), text: "Hello".into(), ..Default::default() }, Msg::ask("Explain why the sky is blue")];
-        assert_eq!(auto_for(&all, &c, 0, 16 << 30).unwrap().id, "big");
+        assert_eq!(auto_for_in(&all, &c, 0, 16 << 30, false).unwrap().id, "big");
     }
 
     #[test]
