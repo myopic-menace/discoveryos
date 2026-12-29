@@ -267,3 +267,65 @@ fn pressing_everything_in_local_ai() {
     looks::none(out);
 }
 
+
+/// Pictures of every screen the way the person's own desktop draws it:
+/// DRAW=folder, and a HOME that has the shipped look in it. ONLY=word draws
+/// just the screens with that word in their name.
+#[test]
+#[ignore = "pictures"]
+fn draw_every_screen() {
+    let out = std::path::PathBuf::from(std::env::var("DRAW").unwrap());
+    let only = std::env::var("ONLY").unwrap_or_default();
+    std::fs::create_dir_all(&out).unwrap();
+    type Make = Box<dyn Fn() -> App>;
+    let mut all: Vec<(String, Make, Option<Msg>)> = vec![
+        ("new".into(), Box::new(|| super::tests::app("draw")), None),
+        ("empty".into(), Box::new(|| used("draw")), None),
+        ("nomodels".into(), Box::new(|| { let mut a = super::tests::app("draw"); a.models.clear(); a.loaded = true; a }), None),
+        ("chat".into(), Box::new(|| talked("draw")), None),
+        ("private".into(), Box::new(|| used("draw")), Some(Msg::TempChat)),
+        ("inproject".into(), Box::new(|| used("draw")), Some(Msg::OpenProject("p1".into()))),
+    ];
+    for (t, name, _) in TABS {
+        all.push((format!("set-{name}"), Box::new(|| used("draw")), Some(Msg::OpenSettingsAt(t))));
+    }
+    // The model library on a computer with a 16 GB card, in its states.
+    let lib = |set: fn(&mut App)| -> Make {
+        Box::new(move || {
+            let mut a = used("draw");
+            (a.room, a.run_room) = (16_000_000_000, 90_000_000_000);
+            let _ = a.update(Msg::OpenSettingsAt(Tab::Models));
+            set(&mut a);
+            a
+        })
+    };
+    let getting = |a: &mut App| a.pulling = Some(("gemma4:12b".into(), 3_100_000_000, 9_000_000_000, Default::default()));
+    all.push(("lib-usual".into(), lib(|_| {}), None));
+    all.push(("lib-getting".into(), lib(getting), Some(Msg::ModelOpen("qwen4:35b-a3b".into()))));
+    all.push(("lib-ask".into(), lib(|_| {}), Some(Msg::Pull("mistral-5-nano:95b-a7b".into()))));
+    all.push(("lib-name".into(), lib(|_| {}), Some(Msg::PullName("phi9:14b".into()))));
+    all.push(("lib-found".into(), lib(|_| {}), Some(Msg::PullName("gemma".into()))));
+    all.push(("lib-online".into(), lib(|_| {}), Some(Msg::AddOnline)));
+    all.push(("lib-note".into(), lib(|_| {}), Some(Msg::Note("There isn't room for this model: it needs about 53 GB and the drive has 40 GB free. Remove a model you don't use, or make room, then try again.".into()))));
+    for g in discovery_core::localai_tools::SWITCHES.iter().map(|t| t.0) {
+        all.push((format!("tool-{g}"), Box::new(move || { let mut a = used("draw"); let _ = a.update(Msg::OpenSettingsAt(Tab::Tools)); a }), Some(Msg::ToolPage(Some(g)))));
+    }
+    for (name, m) in [
+        ("search", Msg::Sheet(Sheet::Search)), ("today", Msg::Sheet(Sheet::Today)), ("project", Msg::Sheet(Sheet::Project("p1".into()))),
+        ("m-model", Msg::Popup(Popup::Model)), ("m-effort", Msg::Popup(Popup::Effort)), ("m-tools", Msg::Popup(Popup::Tools)), ("m-other", Msg::Popup(Popup::AskOther)),
+        ("m-chat", Msg::ChatMenu(Some("c1".into()))), ("research", Msg::Research), ("edit", Msg::EditStart(0)), ("rename", Msg::RenameStart("c1".into())), ("sure", sure("Delete the project \u{201c}Garden\u{201d}?", "Its instructions and files are gone for good. Its chats stay in the list.", "Delete", Msg::ProjDelete)), ("note", Msg::Note("The answer was copied.".into())),
+    ] {
+        all.push((name.into(), Box::new(|| talked("draw")), Some(m)));
+    }
+    // PART=2/4 draws every fourth screen, to share the work between several runs.
+    let (part, of) = std::env::var("PART").ok().and_then(|p| p.split_once('/').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()))).unwrap_or((0, 1));
+    for (_, (name, make, then)) in all.iter().filter(|x| x.0.contains(&only)).enumerate().filter(|(n, _)| n % of == part) {
+        for (w, h, scale, light) in [(1366.0, 860.0, 1.0, false), (1366.0, 860.0, 1.0, true), (683.0, 700.0, 1.0, false), (400.0, 700.0, 1.4, false)] {
+            let mut a = make();
+            a.prefs.text_scale = scale;
+            ui::set_text_size(scale);
+            looks::draw(a, then.clone(), Size::new(w, h), 1.0, light, &out.join(format!("{}-{w}-{}.png", name.replace(' ', "_"), if light { "light" } else { "dark" })));
+        }
+    }
+    ui::set_text_size(1.0);
+}

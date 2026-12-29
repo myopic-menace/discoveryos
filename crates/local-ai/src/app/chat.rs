@@ -101,7 +101,7 @@ impl App {
                 m = m.push(ui::menu_item(row![side_row("folder-symbolic", "Move to project"), fill(), symbol("go-next-symbolic", 16, Tone::Plain)].align_y(Alignment::Center), Some(Msg::MenuPart(MenuPart::Move))));
                 m = m.push(item("document-save-symbolic", "Export as Markdown", Msg::ExportChatId(id.clone())));
                 m = m.push(ui::rule());
-                m = m.push(ui::menu_item(ui::said("user-trash-symbolic", Tone::Bad, body("Delete")), Some(Msg::MenuPart(MenuPart::Delete))));
+                m = m.push(ui::menu_item(ui::said("edit-delete-symbolic", Tone::Bad, body("Delete")), Some(Msg::MenuPart(MenuPart::Delete))));
             }
             MenuPart::Move => {
                 m = m.push(item("go-previous-symbolic", "Move to project", Msg::MenuPart(MenuPart::Main)));
@@ -146,13 +146,20 @@ impl App {
                 None => ("computer-symbolic", Tone::Plain, "Choose model".into()),
             }
         };
-        let face = row![symbol(mark, 16, tone), ui::one_line(bold(name)), symbol("pan-down-symbolic", 16, Tone::Plain)].spacing(8).align_y(Alignment::Center);
+        let face = row![symbol(mark, 16, tone), container(ui::one_line(bold(name))).max_width(self.name_room()), symbol("pan-down-symbolic", 16, Tone::Plain)].spacing(8).align_y(Alignment::Center);
         let mut out = vec![self.menu_button(Popup::Model, face, 380.0)];
         if self.auto() || self.model().map(|m| m.think).unwrap_or(false) {
             let face = row![body(EFFORTS[self.chat.effort.min(2) as usize]), symbol("pan-down-symbolic", 16, Tone::Plain)].spacing(4).align_y(Alignment::Center);
             out.push(self.menu_button(Popup::Effort, face, 320.0));
         }
         out
+    }
+
+    /// How wide the model's name may be, so that what stands beside it keeps
+    /// its place: a long name is cut off, the rest never is.
+    fn name_room(&self) -> f32 {
+        let side = if self.core.nav_bar_active() && !self.core.is_condensed() { 296.0 } else { 0.0 };
+        (self.width - side - if self.narrow() { 190.0 + ui::px(90.0) } else { 420.0 + ui::px(160.0) }).clamp(60.0, 320.0)
     }
 
     /// Where the answers come from, and the tools of this chat.
@@ -174,7 +181,7 @@ impl App {
         if !self.narrow() {
             face = face.push(body("Tools"));
         }
-        out.push(self.menu_button(Popup::Tools, face.push(body(self.tools_on().to_string()).tone(Tone::Accent)), 380.0));
+        out.push(self.menu_button(Popup::Tools, face.push(ui::one_line(body(self.tools_on().to_string())).tone(Tone::Accent)), 380.0));
         out
     }
 
@@ -217,12 +224,6 @@ impl App {
                     let mut n = Row::new().spacing(8).align_y(Alignment::Center).push(body(m.label()));
                     if m.online {
                         n = n.push(small("Online").tone(Tone::Warn));
-                    }
-                    if m.think {
-                        n = n.push(small("Thinks").tone(Tone::Accent));
-                    }
-                    if m.vision {
-                        n = n.push(small("Sees pictures").tone(Tone::Good));
                     }
                     n.wrap().into()
                 };
@@ -271,19 +272,30 @@ impl App {
                 for m in self.models.iter().filter(|m| m.online) {
                     c = c.push(line(false, body(m.label()).into(), m.about(), Msg::AskWith(m.id.clone())));
                 }
-                c = c.push(ui::rule()).push(more("Add ChatGPT, DeepSeek and others\u{2026}", Msg::OpenSettingsAt(Tab::Models)));
+                c = c.push(ui::rule()).push(more("Add ChatGPT, DeepSeek and others\u{2026}", Msg::AddOnline));
             }
             // A question in the middle of the window (dialog_view).
-            Popup::ConfirmOnline | Popup::None => {}
+            Popup::ConfirmOnline | Popup::Sure | Popup::None => {}
         }
         c.into()
     }
 
     pub(super) fn dialog_view(&self) -> Option<Element<'_, Msg>> {
+        if let Some(s) = self.sure.as_ref().filter(|_| self.popup == Popup::Sure) {
+            let d = cosmic::widget::dialog()
+                .title(s.title.clone())
+                .control(body(s.what.clone()))
+                .primary_action(ui::danger(s.yes, Some(Msg::SureYes)))
+                .secondary_action(btn("Cancel", Some(Msg::Popup(Popup::None))));
+            return Some(d.into());
+        }
+        if let Some(d) = self.pull_dialog() {
+            return Some(d);
+        }
         let p = self.online_choice.as_ref().filter(|_| self.popup == Popup::ConfirmOnline)?;
         let d = cosmic::widget::dialog()
             .title("Switch to an online model?")
-            .body(format!("Sending a message to {} can share this conversation and attachments over the internet.", p.label))
+            .control(body(format!("Sending a message to {} can share this conversation and attachments over the internet.", p.label)))
             .primary_action(go("Use online model", Some(Msg::ConfirmOnline(self.chat.id.clone(), p.id.clone()))))
             .secondary_action(btn("Cancel", Some(Msg::Popup(Popup::None))));
         Some(d.into())
@@ -306,11 +318,7 @@ impl App {
             self.tools_bar().into_iter().fold(r, |r, e| r.push(e)).spacing(4).align_y(Alignment::Center).padding([4, 4]).into()
         });
         let jump = (!self.follow_reply && !self.chat.msgs.is_empty()).then(|| container(btn("Jump to latest", Some(Msg::JumpLatest))).center_x(Length::Fill).padding([4, 0]).into());
-        let note = self.notice.as_ref().map(|n| {
-            // A small note that goes by itself (5.91: was an orange line).
-            let note = row![body(n.clone()), icon_btn("window-close-symbolic", "Close", false, Some(Msg::Note(String::new())))].spacing(8).align_y(Alignment::Center);
-            container(ui::floating(note).padding(ui::sides(4.0, 4.0, 4.0, 16.0)).max_width(640)).center_x(Length::Fill).padding([4, 14]).into()
-        });
+        let note = self.note();
         let timers = self.timers_row().map(|t| container(t).center_x(Length::Fill).into());
         // Each in a named box of its own: a part that scrolls takes over the
         // name of the one that was in its place, and then nothing finds the
@@ -320,12 +328,22 @@ impl App {
         column![slot(bar), Element::from(chat), slot(jump), slot(note), slot(timers), slot(self.recording_bar()), self.composer()].width(Length::Fill).height(Length::Fill).into()
     }
 
+    /// A small note at the foot of the page, wherever that is scrolled to.
+    fn note(&self) -> Option<Element<'_, Msg>> {
+        let n = self.notice.as_ref()?;
+        // Long words take the width there is, after the button beside them.
+        let words = body(n.clone());
+        let words = if n.chars().count() > 30 { words.width(Length::Fill) } else { words };
+        let note = row![words, icon_btn("window-close-symbolic", "Close", false, Some(Msg::Note(String::new())))].spacing(8).align_y(Alignment::Center);
+        Some(container(ui::floating(note).padding(ui::sides(4.0, 4.0, 4.0, 16.0)).max_width(640)).center_x(Length::Fill).padding([4, 14]).into())
+    }
+
     fn empty_view(&self) -> Element<'_, Msg> {
         let mut c = Column::new().spacing(12).align_x(Alignment::Center).max_width(560);
         let line = |s: String| body(s).align_x(Alignment::Center).width(Length::Fill);
         if let Some(p) = self.in_project.as_ref().and_then(|id| self.projects.iter().find(|p| &p.id == id)) {
             c = c.push(project_dot(p.color, 16.0));
-            c = c.push(title(p.name.clone()));
+            c = c.push(title(p.name.clone()).align_x(Alignment::Center));
             let n = ai::project_files(&self.home, &p.id).len();
             c = c.push(line(format!("Chats here follow this project's instructions{}.", if n > 0 { format!(" and can read its {n} file{}", if n == 1 { "" } else { "s" }) } else { String::new() })));
             let mut chips = vec![btn("Instructions and files", Some(Msg::Sheet(Sheet::Project(p.id.clone()))))];
@@ -830,7 +848,8 @@ impl App {
 
     fn settings_page(&self) -> Element<'_, Msg> {
         let c = container(self.settings_part()).max_width(720).padding(ui::sides(8.0, 20.0, 40.0, 20.0));
-        scrollable(container(c).center_x(Length::Fill)).id(Id::new("settings")).height(Length::Fill).into()
+        let page = scrollable(container(c).center_x(Length::Fill)).id(Id::new("settings")).height(Length::Fill);
+        column![page, container(self.note().unwrap_or_else(|| Space::new().into()))].into()
     }
 }
 

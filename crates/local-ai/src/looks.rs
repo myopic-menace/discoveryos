@@ -267,3 +267,27 @@ pub fn somewhere_safe(name: &str) -> std::path::PathBuf {
     std::env::set_var("PATH", dir.join("no-programs"));
     dir
 }
+
+/// One picture of a window as the person's own theme draws it.
+#[cfg(test)]
+pub fn draw<A: Application>(a: A, then: Option<A::Message>, size: Size, scale: f32, light: bool, to: &std::path::Path) {
+    let theme = if light { cosmic::theme::system_light() } else { cosmic::theme::system_dark() };
+    let mut c = in_window(a, size);
+    let _ = c.update(cosmic::Action::Cosmic(Action::AppThemeChange(theme.clone())));
+    if let Some(m) = then {
+        let _ = c.update(cosmic::Action::App(m));
+        // What opens beside the page slides in.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    let mut r = renderer();
+    let mut ui = UserInterface::build(c.app.view_main(), size, Cache::new(), &mut r);
+    // Menus are only laid out once something happens in the window.
+    let now = Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+    let _ = ui.update(&[now], mouse::Cursor::Unavailable, &mut r, &mut cosmic::iced::advanced::clipboard::Null, &mut Vec::new());
+    let k = theme.cosmic();
+    let (back, text): (Color, Color) = (k.background(false).base.into(), k.background(false).on.into());
+    ui.draw(&mut r, &theme, &Style { icon_color: text, text_color: text, scale_factor: scale.into() }, mouse::Cursor::Unavailable);
+    let (w, h) = ((size.width * scale) as u32, (size.height * scale) as u32);
+    let px = r.screenshot(Size::new(w, h), scale, back);
+    image::save_buffer(to, &px, w, h, image::ColorType::Rgba8).unwrap();
+}

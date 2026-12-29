@@ -135,13 +135,17 @@ fn md_item<'a>(it: &'a markdown::Item, st: markdown::Style, msg: usize, key: usi
             let mut col = Column::new().spacing(6);
             for (n, b) in bullets.iter().enumerate() {
                 let (items, done) = bullet(b);
-                let mark = match (start, done) {
-                    (_, Some(true)) => "\u{2611}".to_string(),
-                    (_, Some(false)) => "\u{2610}".to_string(),
-                    (Some(s), None) => format!("{}.", s + n as u64),
-                    (None, None) => "\u{2022}".to_string(),
+                // As high as a line of its words, so that it stands beside the first one.
+                let high = px(READ) * 1.45;
+                let mark: Element<Msg> = match (start, done) {
+                    (_, Some(true)) => symbol("object-select-symbolic", 16, Tone::Good),
+                    (_, Some(false)) => ui::dot_open(12.0),
+                    (Some(s), None) => ui::one_line(body(format!("{}.", s + n as u64)).size(px(READ)).line_height(1.45)).into(),
+                    (None, None) => container(ui::dot(5.0, |t| Color::from(t.cosmic().on_bg_color()))).padding(ui::sides(0.0, 0.0, 0.0, 4.0)).into(),
                 };
-                col = col.push(row![body(mark).size(px(READ)).width(px(22.0)), many(items, n)].spacing(6));
+                // Room for the widest number of this list, and no more.
+                let last = start.map(|s| (s + bullets.len() as u64).to_string().len()).unwrap_or(1);
+                col = col.push(row![container(mark).width(px(if last > 2 { 34.0 } else { 22.0 })).height(high).align_y(Alignment::Center), many(items, n)].spacing(6));
             }
             col.into()
         }

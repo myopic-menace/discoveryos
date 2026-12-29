@@ -1725,6 +1725,9 @@ pub struct Offer {
     pub name: String,
     pub gb: f64,
     pub about: String,
+    /// What it is good at in a few words, for the list in Settings › Models.
+    #[serde(default)]
+    pub line: String,
     /// Only a small part of it is at work on each word (see `Model::experts`).
     #[serde(default)]
     pub experts: bool,
@@ -1735,6 +1738,18 @@ pub struct Offer {
     /// where Local AI gets it itself (5.106).
     #[serde(default)]
     pub import: Option<crate::localai_import::Import>,
+}
+
+impl Offer {
+    /// The few words, or the start of the longer ones.
+    pub fn short(&self) -> String {
+        if self.line.is_empty() { self.about.split([':', ',', ';']).next().unwrap_or_default().to_string() } else { self.line.clone() }
+    }
+    /// Thinks, uses tools, sees pictures: as its words say.
+    pub fn can(&self) -> [bool; 3] {
+        let a = self.about.to_lowercase();
+        [self.kind == "thinking" || a.contains("thinks"), a.contains("tools") && !a.contains("weaker with tools"), self.kind == "sees" || a.contains("sees pictures")]
+    }
 }
 
 pub const OFFERS: &str = "/usr/share/discovery/local-ai-models.json";
