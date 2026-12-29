@@ -144,6 +144,41 @@ here yet" when it is empty.
 
 One `enum Page` in the state, and a `match` in `view`, as in `app.rs`.
 
+## A side menu, buttons in the title bar, a dialog
+
+These go in `impl crate::Extras for App` in `app.rs`. Write only the ones the
+app uses; `main.rs` does the rest.
+
+```rust
+# use cosmic::{Element, app::Task, widget::{button, dialog, icon, text_input}};
+# #[derive(Clone, Debug)] enum Msg { New, Name(String), Add, Close }
+# trait Extras { fn places(&self) -> Vec<(String, &'static str)>; fn place(&self) -> usize; fn go(&mut self, place: usize) -> Task<Msg>; fn header(&self) -> Vec<Element<'_, Msg>>; fn dialog(&self) -> Option<Element<'_, Msg>>; fn escape(&mut self) -> Task<Msg>; }
+struct App { place: usize, new_name: Option<String> }
+impl crate::Extras for App {
+    fn places(&self) -> Vec<(String, &'static str)> {
+        vec![("My list".into(), "emblem-default-symbolic"), ("Settings".into(), "emblem-system-symbolic")]
+    }
+    fn place(&self) -> usize { self.place }
+    fn go(&mut self, place: usize) -> Task<Msg> { self.place = place; Task::none() }
+    fn header(&self) -> Vec<Element<'_, Msg>> {
+        vec![button::icon(icon::from_name("list-add-symbolic")).on_press(Msg::New).into()]
+    }
+    /// A question in front of everything while there is one.
+    fn dialog(&self) -> Option<Element<'_, Msg>> {
+        let name = self.new_name.as_ref()?;
+        Some(dialog()
+            .title("A new list")
+            .body("What is it called?")
+            .control(text_input("Name", name).on_input(Msg::Name).on_submit(|_| Msg::Add))
+            .primary_action(button::suggested("Add").on_press(Msg::Add))
+            .secondary_action(button::standard("Cancel").on_press(Msg::Close))
+            .into())
+    }
+    fn escape(&mut self) -> Task<Msg> { self.new_name = None; Task::none() }
+}
+# fn main() {}
+```
+
 ## Saving
 
 ```rust,ignore
@@ -165,7 +200,7 @@ impl App {
     pub fn subscription(&self) -> Subscription<Msg> {
         let ticks = if self.running { time::every(Duration::from_secs(1)).map(|_| Msg::Tick) } else { Subscription::none() };
         let keys = keyboard::listen().map(|e| match e {
-            keyboard::Event::KeyPressed { key: Key::Named(k), .. } => Msg::Key(k), // Named::ArrowLeft, Named::Enter, Named::Space
+            keyboard::Event::KeyPressed { key: Key::Named(k), .. } => Msg::Key(k), // Named::ArrowLeft, Named::Enter; the space bar is Key::Character(" ")
             _ => Msg::Nothing,
         });
         Subscription::batch([ticks, keys])
