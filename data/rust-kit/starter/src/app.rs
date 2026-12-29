@@ -143,6 +143,17 @@ impl App {
     }
 }
 
+// ---------------------------------------------------------------- AROUND THE PAGE
+
+/// A side menu, buttons in the title bar, a dialog, the Escape key: see
+/// `Extras` in main.rs. This app only uses Escape.
+impl crate::Extras for App {
+    fn escape(&mut self) -> Task<Msg> {
+        self.page = Page::List;
+        Task::none()
+    }
+}
+
 // ---------------------------------------------------------------- VIEW
 
 impl App {
@@ -157,7 +168,8 @@ impl App {
 
     fn list_page(&self) -> Element<'_, Msg> {
         let space = theme::spacing();
-        let total: f64 = self.things.iter().filter(|t| !t.done).map(|t| t.price).sum();
+        // An empty `sum()` of f64 is -0.0, which shows as "-0.00"; a fold starts at 0.0.
+        let total = self.things.iter().filter(|t| !t.done).fold(0.0, |sum, t| sum + t.price);
 
         let top = row::with_capacity(2)
             .push(text::title3("My list").width(Length::Fill))
