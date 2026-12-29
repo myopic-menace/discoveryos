@@ -197,7 +197,7 @@ pub fn scrub_due(last: Option<&Scrub>, now: i64) -> bool {
 /// only reads (it still finds damage, it can't repair it).
 pub fn scrub_place(mountinfo: &str, at: &str) -> (String, bool) {
     // "36 1 0:31 /@sys/5 / ro,relatime shared:1 - btrfs /dev/nvme0n1p2 rw,ssd"
-    let rows: Vec<(String, bool, String, String)> = mountinfo
+    let mut rows: Vec<(String, bool, String, String)> = mountinfo
         .lines()
         .filter_map(|l| {
             let (left, right) = l.split_once(" - ")?;
@@ -208,7 +208,13 @@ pub fn scrub_place(mountinfo: &str, at: &str) -> (String, bool) {
             Some((f.get(4)?.to_string(), rw(f.get(5)?) && rw(sb), fstype.to_string(), source.to_string()))
         })
         .collect();
-    // The last row for a place is the one in use.
+    // The last row for a place is the one in use. Discard covered mounts
+    // for every candidate, not just the original path: otherwise /home
+    // could refer to an entirely different drive by the time scrub runs.
+    let mut seen = std::collections::HashSet::new();
+    rows.reverse();
+    rows.retain(|r| seen.insert(r.0.clone()));
+    rows.reverse();
     let Some((_, writable, fstype, source)) = rows.iter().rev().find(|r| r.0 == at).cloned() else { return (at.to_string(), false) };
     if writable {
         return (at.to_string(), false);
@@ -281,6 +287,12 @@ mod tests {
 50 36 8:1 / /mnt/Films rw,relatime - ext4 /dev/sda1 rw\n\
 51 36 259:1 / /efi ro,relatime - vfat /dev/nvme0n1p1 rw\n";
         assert_eq!(scrub_place(mi, "/"), ("/home".to_string(), false));
+        // The original writable /home is hidden under a different mount.
+        // Only the topmost entry for a path can be reached by btrfs scrub.
+        let covered = format!("{mi}\n60 40 8:5 / /home rw,relatime - ext4 /dev/sdb1 rw\n");
+        assert_eq!(scrub_place(&covered, "/"), ("/var".to_string(), false));
+        let both_covered = format!("{covered}61 41 8:6 / /var rw,relatime - ext4 /dev/sdb2 rw\n");
+        assert_eq!(scrub_place(&both_covered, "/"), ("/".to_string(), true));
         // "/" writable (the protection is off): started there as before.
         assert_eq!(scrub_place(&mi.replace("/ ro,relatime shared:1", "/ rw,relatime shared:1"), "/"), ("/".to_string(), false));
         // Nowhere to write: a check that only reads.
