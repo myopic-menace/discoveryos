@@ -839,7 +839,7 @@ impl ExtractError {
             Self::Cancelled => "Reading the document was stopped.",
             Self::CacheFull => "This answer reached its document reading limit. Try fewer documents.",
             Self::Changed => "The document changed while it was being read. Try again.",
-            Self::Unheard => "What is said in this sound or video file isn't written down yet. Adding the file to the chat with the paperclip writes it down.",
+            Self::Unheard => "What is said in this sound or video file isn't written down yet. Adding the file to the chat with the + button writes it down.",
             Self::Denied => "This document is no longer available to the assistant.",
         }
     }
