@@ -1337,6 +1337,7 @@ fn run_inner(l: &Layout, cfg: &mut Config, system: &Drives, now: i64, interactiv
             None if has_key(l, &cfg.luks_uuid) => Secret::Key(key_path(l, &cfg.luks_uuid)),
             None => crate::bail!("{} is locked and its password is not remembered on this computer. Press Back up now in Ground Control to type it", cfg.name()),
         };
+        tell(interactive, &format!("opening {}", cfg.name()));
         unlock(&cfg.luks_uuid, &secret)?;
         opened = true;
         for _ in 0..20 {
@@ -1403,7 +1404,10 @@ fn run_open(l: &Layout, cfg: &mut Config, d: &Drive, now: i64, interactive: bool
     let want = if !cfg.folder.is_empty() { cfg.folder.clone() } else { from.as_ref().map(|b| b.pick.computer.clone()).unwrap_or_else(host) };
     let folder = folder_for(&base, &want, &own, from.as_ref().map(|b| b.pick.id.as_str()));
     let keep = from.filter(|b| b.pick.computer == folder).map(|b| b.keep()).unwrap_or_default();
+    // How much there is to copy is not known, so this has no number.
+    tell(interactive, &format!("copying what is new or changed to {}", cfg.name()));
     let r = copy_to(&source, &mount, &folder, &d.fstype, &cfg.skip, &scope, now, interactive, &keep);
+    tell(interactive, "making sure everything is on the drive");
     if r.is_ok() {
         // What this computer is like, for setting up a new one the same way.
         let people: Vec<(String, PathBuf)> = homes.iter().filter(|(n, c)| account_name(n) && (c.everything || !c.folders.is_empty())).map(|(n, _)| (n.clone(), Path::new("/home").join(n))).collect();
@@ -1424,6 +1428,12 @@ fn run_open(l: &Layout, cfg: &mut Config, d: &Drive, now: i64, interactive: bool
         Err(e) => return Err(e),
     };
     Ok(Outcome { folder, note, unplug_ok })
+}
+
+fn tell(interactive: bool, words: &str) {
+    if interactive {
+        crate::window::doing(words);
+    }
 }
 
 /// Should the hourly look start a backup?
