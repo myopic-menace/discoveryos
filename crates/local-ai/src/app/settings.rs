@@ -757,9 +757,9 @@ impl App {
                 body("What to do"),
                 text_editor(&f.task).on_action(Msg::PlanTask).placeholder("For example: Go through my Today list and calendar, and write a short review of my week.").height(120).padding(10).size(px(14.0)),
             ].spacing(6));
-            form = form.push(column![body("When"), row![pick("Every week", f.kind == Repeat::Week, Msg::PlanKind(Repeat::Week)), pick("Every month", f.kind == Repeat::Month, Msg::PlanKind(Repeat::Month)), pick("Once", f.kind == Repeat::Once, Msg::PlanKind(Repeat::Once))].spacing(6).wrap()].spacing(6));
+            form = form.push(column![body("When"), row![pick("Every week", f.kind == Repeat::Week, Msg::PlanKind(Repeat::Week)), pick("Every other week", f.kind == Repeat::OtherWeek, Msg::PlanKind(Repeat::OtherWeek)), pick("Every month", f.kind == Repeat::Month, Msg::PlanKind(Repeat::Month)), pick("Once", f.kind == Repeat::Once, Msg::PlanKind(Repeat::Once))].spacing(6).wrap()].spacing(6));
             match f.kind {
-                Repeat::Week => {
+                Repeat::Week | Repeat::OtherWeek => {
                     let mut days = Row::new().spacing(6);
                     for (d, name) in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].iter().enumerate() {
                         days = days.push(pick(name, f.days.contains(&(d as u8)), Msg::PlanDay(d as u8)));
@@ -767,7 +767,7 @@ impl App {
                     form = form.push(column![days.wrap(), row![quiet("Every day", Some(Msg::PlanDays((0..7).collect()))), quiet("Weekdays", Some(Msg::PlanDays((0..5).collect())))].spacing(2)].spacing(6));
                 }
                 Repeat::Month => form = form.push(column![body("Day of the month (31 is the last day)"), boxed("1", &f.month_day, Msg::PlanMonthDay).width(120)].spacing(6)),
-                Repeat::Once => form = form.push(column![body("Date"), boxed("Like 2027-01-15", &f.date, Msg::PlanDate).width(200)].spacing(6)),
+                Repeat::Once => form = form.push(column![body("Date"), boxed("Like January 15 or tomorrow", &f.date, Msg::PlanDate).width(200)].spacing(6)),
             }
             form = form.push(column![body("Time"), boxed("Like 5 PM", &f.time, Msg::PlanTime).width(200)].spacing(6));
             // What it comes to, while it is being written.

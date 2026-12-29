@@ -636,6 +636,7 @@ struct SkillForm {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Repeat {
     Week,
+    OtherWeek,
     Month,
     Once,
 }
@@ -648,29 +649,36 @@ struct PlanForm {
     task: text_editor::Content,
     kind: Repeat,
     days: Vec<u8>,
+    /// Which weeks one that runs every other week has now.
+    every_other: Option<u8>,
     month_day: String,
     date: String,
+    /// The date as it was understood ("tomorrow", "January 15").
+    day: Result<String, String>,
     time: String,
     error: Option<String>,
 }
 
 impl PlanForm {
     fn new() -> PlanForm {
-        PlanForm { id: String::new(), name: String::new(), task: text_editor::Content::new(), kind: Repeat::Week, days: Vec::new(), month_day: "1".into(), date: String::new(), time: String::new(), error: None }
+        PlanForm { id: String::new(), name: String::new(), task: text_editor::Content::new(), kind: Repeat::Week, days: Vec::new(), every_other: None, month_day: "1".into(), date: String::new(), day: jobs::read_date("", 0), time: String::new(), error: None }
     }
 
     /// When it would run, or what is still missing.
     fn when(&self) -> Result<jobs::When, String> {
         let time = if self.time.trim().is_empty() { Err("Say at what time.".to_string()) } else { jobs::read_time(&self.time) };
         let w = match self.kind {
-            Repeat::Week if self.days.is_empty() => return Err("Pick one or more days.".into()),
+            Repeat::Week | Repeat::OtherWeek if self.days.is_empty() => return Err("Pick one or more days.".into()),
             Repeat::Week => jobs::When { time: time?, days: self.days.clone(), ..Default::default() },
+            Repeat::OtherWeek => {
+                let w = jobs::When { time: time?, days: self.days.clone(), every_other: self.every_other, ..Default::default() };
+                if w.every_other.is_some() { w } else { w.every_other_week(discovery_core::util::now_unix()) }
+            }
             Repeat::Month => {
                 let d = self.month_day.trim().parse::<u8>().ok().filter(|d| (1..=31).contains(d)).ok_or("Say which day of the month, from 1 to 31.")?;
                 jobs::When { time: time?, month_day: d, ..Default::default() }
             }
-            Repeat::Once if self.date.trim().is_empty() => return Err("Say on which date, like 2027-01-15.".into()),
-            Repeat::Once => jobs::When { time: time?, date: self.date.trim().into(), ..Default::default() },
+            Repeat::Once => jobs::When { date: self.day.clone()?, time: time?, ..Default::default() },
         };
         w.check().map(|_| w)
     }
@@ -2728,7 +2736,11 @@ impl App {
                     return self.update(Msg::RecordFinish);
                 }
                 // Said while there is still time to put it right.
-                if r.heard().0 {
+                if r.mic_gone() {
+                    if self.recording_trouble.is_none() {
+                        self.recording_trouble = Some("Your microphone stopped sending sound. Is it still plugged in and switched on?".into());
+                    }
+                } else if r.heard().0 {
                     self.recording_trouble = None;
                 } else if r.secs() >= 6 && self.recording_trouble.is_none() {
                     self.recording_trouble = Some("Nothing is coming from your microphone yet.".into());
@@ -2934,11 +2946,20 @@ impl App {
                         }
                         if let Some(b) = &self.busy {
                             b.store(true, Ordering::Relaxed);
-                            self.queued = Some(t);
+                            // Said in two goes while it was stopping: both count.
+                            self.queued = Some(match self.queued.take() {
+                                Some(q) => format!("{q} {t}"),
+                                None => t,
+                            });
                             return Task::none();
                         }
                         if !self.can_ask() {
                             self.end_voice();
+                            // Nothing here can answer: the words wait in the box.
+                            let now = self.draft.text();
+                            let joined = if now.trim().is_empty() { t } else { format!("{} {t}", now.trim_end()) };
+                            self.draft = text_editor::Content::with_text(&joined);
+                            self.draft.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
                             return Task::none();
                         }
                         self.chat.msgs.push(Turn::ask(t));
@@ -3626,8 +3647,8 @@ impl App {
             Msg::PlanEdit(id) => {
                 self.plan_note = None;
                 if let Some(s) = jobs::all(&self.home).into_iter().find(|s| s.id == id) {
-                    let kind = if !s.when.date.is_empty() { Repeat::Once } else if s.when.month_day > 0 { Repeat::Month } else { Repeat::Week };
-                    self.plan_form = Some(PlanForm { id: s.id, name: s.title, task: text_editor::Content::with_text(&s.task), kind, days: s.when.days, month_day: s.when.month_day.max(1).to_string(), date: s.when.date, time: jobs::clock(s.when.time), error: None });
+                    let kind = if !s.when.date.is_empty() { Repeat::Once } else if s.when.month_day > 0 { Repeat::Month } else if s.when.every_other.is_some() { Repeat::OtherWeek } else { Repeat::Week };
+                    self.plan_form = Some(PlanForm { id: s.id, name: s.title, task: text_editor::Content::with_text(&s.task), kind, days: s.when.days, every_other: s.when.every_other, month_day: s.when.month_day.max(1).to_string(), day: Ok(s.when.date.clone()), date: s.when.date, time: jobs::clock(s.when.time), error: None });
                 }
             }
             Msg::PlanName(v) => if let Some(f) = self.plan_form.as_mut() { f.name = v },
@@ -3642,7 +3663,7 @@ impl App {
                 }
             }
             Msg::PlanMonthDay(v) => if let Some(f) = self.plan_form.as_mut() { (f.month_day, f.error) = (v, None) },
-            Msg::PlanDate(v) => if let Some(f) = self.plan_form.as_mut() { (f.date, f.error) = (v, None) },
+            Msg::PlanDate(v) => if let Some(f) = self.plan_form.as_mut() { (f.day, f.date, f.error) = (jobs::read_date(&v, discovery_core::util::now_unix()), v, None) },
             Msg::PlanTime(v) => if let Some(f) = self.plan_form.as_mut() { (f.time, f.error) = (v, None) },
             Msg::PlanCancel => self.plan_form = None,
             Msg::PlanSave => {
