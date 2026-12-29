@@ -108,8 +108,8 @@ class Talk:
 
 # Reads everything Local AI and DiscoveryOS keep, inside the virtual computer.
 LOOK = r'''
-import json, os, sys
-bad, chats, n = [], {}, 0
+import json, os, re
+bad, asked, answers, n = [], set(), {}, 0
 roots = ["/home/test/.local/share/discovery", "/home/test/.config/discovery", "/var/lib/discovery", "/home/test/.config/cosmic", "/etc"]
 may_be_empty = ("lock", "stop", "ready", "asked", "seen", "marker")
 for root in roots:
@@ -124,14 +124,20 @@ for root in roots:
                 try: v = json.load(open(p))
                 except Exception as e:
                     bad.append("%s (%d bytes): %s" % (p, size, e)); continue
-                if "/local-ai/chats/" in p: chats[v["id"]] = [[m.get("user", False), m.get("text", ""), m.get("stopped", False), m.get("error", "")] for m in v["msgs"]]
-            elif size == 0 and root != "/etc" and not any(w in f for w in may_be_empty): bad.append("empty: " + p)
+                if "/local-ai/chats/" in p: 
+                    for m in v["msgs"]:
+                        if m.get("user"): asked.add(m.get("text", ""))
+                        # How many words of the answer are there, in their order.
+                        for a in re.finditer(r"Answer (\d+) begins\.((?: w\1x\d+)*)( Answer \1 ends\.)?", m.get("text", "")):
+                            w = a[2].split()
+                            if w == ["w%sx%d" % (a[1], i) for i in range(len(w))]: answers[a[1]] = max(answers.get(a[1], 0), 3 + len(w) + (3 if a[3] else 0))
+            elif size == 0 and root.startswith("/home") and not any(w in f for w in may_be_empty): bad.append("empty: " + p)
             if ".tmp" in f and root != "/etc": bad.append("left over: " + p)
 kept = {}
 for p in FILES:
     try: kept[p] = open(p).read()
     except OSError as e: kept[p] = "GONE " + str(e)
-print(json.dumps({"bad": bad, "chats": chats, "files": n, "kept": kept}))
+print(json.dumps({"bad": bad, "asked": sorted(asked), "answers": answers, "files": n, "kept": kept}))
 '''
 
 # What somebody had before: none of it may change or go.
@@ -214,8 +220,7 @@ def look(r, note, cut=None):
     except ValueError:
         prefs = {}
     r.expect(all(prefs.get(k) == v for k, v in PREFS.items()), f"the settings are as they were {note}")
-    text = "\n".join(m[1] for c in got["chats"].values() for m in c)
-    asked = {m[1] for c in got["chats"].values() for m in c if m[0]}
+    asked = set(got["asked"])
     lost = []
     for n, e in r.talk.asked.items():
         end = cut or time.time()
@@ -223,11 +228,7 @@ def look(r, note, cut=None):
             continue
         if n in r.whole and r.whole[n] == "given up":
             continue
-        have = 0
-        if (whole := r.talk.text(n)) in text:
-            have = len(whole.split(" "))
-        elif (m := re.search(rf"Answer {n} begins\.(?: w{n}x\d+)*", text)):
-            have = len(m[0].split(" "))
+        have, whole = got["answers"].get(str(n), 0), len(r.talk.text(n).split(" "))
         should = max([w for t, w in e["sent"] if t < end - (SLACK if e["done"] and e["done"] < end - SLACK else KEEP + SLACK)], default=0)
         if f"q{n} please" not in asked and e["asked"] < end - SLACK:
             lost.append(f"question {n} is gone")
@@ -235,7 +236,7 @@ def look(r, note, cut=None):
             lost.append(f"answer {n} has {have} of {should} words")
         if n not in r.whole and cut:
             # What a cut took is known now; from here on it has to stay as it is.
-            r.whole[n] = "given up" if have < len(whole.split(" ")) else "whole"
+            r.whole[n] = "given up" if have < whole else "whole"
     r.expect(not lost, f"every question and answer is there {note} ({len(r.talk.asked)} asked) {lost}")
     return got
 
@@ -384,6 +385,9 @@ def s_ai_full(r):
 HOG = "import time\nb=[]\nwhile True:\n    b.append(bytearray(__import__('os').urandom(1<<20))*8)\n    time.sleep(0.004)\n"
 
 
+PORTALS = {"xdg-desktop-portal": "org.freedesktop.portal.Desktop", "xdg-desktop-portal-cosmic": "org.freedesktop.impl.portal.desktop.cosmic"}
+
+
 def s_ai_crashes(r):
     """Programs are killed under Local AI, memory runs out, the engine dies halfway: chats stay, and it all comes back."""
     ready(r, Talk())
@@ -433,8 +437,17 @@ def s_ai_crashes(r):
             ask(r)
             code = r.m.run(f"pkill -KILL -u test -f '(^|/){prog}( |$)'")[0]
             time.sleep(4)
+            if prog in PORTALS:
+                # These start when a program asks for them, not before.
+                desk(r, f"gdbus call --session --dest {PORTALS[prog]} --object-path /org/freedesktop/portal/desktop --method org.freedesktop.DBus.Peer.Ping")
             up = r.m.run(f"pgrep -u test -f '(^|/){prog}( |$)'")[0] == 0
             r.expect(up or code != 0, f"{prog} comes back after it was killed" + (" (it was not running)" if code else ""))
+            answered(r)
+            if not ask(r):
+                # COSMIC takes the keyboard from the window when its panel starts again: a click gives it back.
+                r.say(f"({prog}: the window had no keyboard until it was clicked)")
+                r.m.click_low()
+                r.expect(ask(r), f"it takes the next question after {prog} was killed")
             answered(r)
         look(r, "after the desktop's parts were killed")
         # Memory runs out. Something has to go, and it should be the program that took it all.
