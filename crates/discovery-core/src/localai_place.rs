@@ -475,6 +475,21 @@ fn to_copy(from: &Path, to: &Path) -> Vec<(String, u64)> {
 /// How far it is: bytes done, bytes in all, and what it is doing.
 pub type Say<'a> = &'a mut dyn FnMut(u64, u64, &str);
 
+/// This file is damaged where it is, and can't be used by the engine either.
+const SPOILED: &str = "damaged";
+
+/// Does the model of this manifest need one of the damaged files, or is it one?
+fn needs(dir: &Path, rel: &Path, spoiled: &BTreeSet<String>) -> bool {
+    let link = fs::read_link(dir.join(rel)).ok().and_then(|l| Some(l.file_name()?.to_string_lossy().into_owned()));
+    !spoiled.is_empty() && (link.is_some_and(|n| spoiled.contains(&n)) || pieces(dir, rel).is_some_and(|p| p.iter().any(|(n, _)| spoiled.contains(n))))
+}
+
+/// The models that can't go along for that reason.
+fn lost(dir: &Path, spoiled: &BTreeSet<String>) -> BTreeSet<String> {
+    let (bad, good): (Vec<_>, Vec<_>) = manifests(dir).into_iter().partition(|(rel, _)| needs(dir, rel, spoiled));
+    bad.into_iter().map(|x| x.1).filter(|n| !good.iter().any(|g| g.1 == *n)).collect()
+}
+
 /// One file, copied beside its place, checked, then given its name. A blob's
 /// name is its checksum, so a wrong copy (or a file that had gone bad on the
 /// old drive) is found here, not later.
@@ -518,6 +533,13 @@ fn copy_blob(from: &Path, to: &Path, stop: &AtomicBool, moved: &mut dyn FnMut(u6
         unsafe { libc::posix_fadvise(dst.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
         let sum = util::run(&["sha256sum", "-b", "--", util::path_str(&part)]).map_err(|e| e.to_string())?;
         if sum.out.trim_start_matches('\\').split_whitespace().next() != name.strip_prefix("sha256-") {
+            // Read again from its own drive: was it bad there already?
+            // SAFETY: advice about an open file.
+            unsafe { libc::posix_fadvise(src.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+            let own = util::run(&["sha256sum", "-b", "--", util::path_str(from)]).map_err(|e| e.to_string())?;
+            if own.code == 0 && own.out.trim_start_matches('\\').split_whitespace().next() != name.strip_prefix("sha256-") {
+                return Err(SPOILED.into());
+            }
             return Err("A copy didn't match its original, so nothing was changed. One of the two drives may be failing.".into());
         }
         fs::set_permissions(&part, fs::Permissions::from_mode(0o644)).or_else(|e| if e.raw_os_error() == Some(libc::EPERM) { Ok(()) } else { Err(e) }).map_err(|e| write_words(&e))?;
@@ -553,7 +575,9 @@ fn write_words(e: &std::io::Error) -> String {
 
 /// Bring everything in `from` that `to` lacks over to it: first the blobs,
 /// then the manifests that name them. `from` is only read.
-pub fn copy_all(from: &Path, to: &Path, stop: &AtomicBool, say: Say) -> Res<()> {
+/// One damaged file doesn't hold up the others: it is put in `spoiled`, and it
+/// and its model stay behind.
+pub fn copy_all(from: &Path, to: &Path, spoiled: &mut BTreeSet<String>, stop: &AtomicBool, say: Say) -> Res<()> {
     // The drive `to` is on: when it is pulled out its folder's path leads to
     // the system's own drive, where nothing may be written.
     let on = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
@@ -566,7 +590,7 @@ pub fn copy_all(from: &Path, to: &Path, stop: &AtomicBool, say: Say) -> Res<()> 
     for e in fs::read_dir(to.join("blobs")).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".moving-")) {
         let _ = fs::remove_file(e.path());
     }
-    let list = to_copy(from, to);
+    let list: Vec<_> = to_copy(from, to).into_iter().filter(|x| !spoiled.contains(&x.0)).collect();
     let total: u64 = list.iter().map(|x| x.1).sum();
     let mut done = 0u64;
     say(0, total, "Copying");
@@ -575,13 +599,21 @@ pub fn copy_all(from: &Path, to: &Path, stop: &AtomicBool, say: Say) -> Res<()> 
             return Err(STOPPED.into());
         }
         still()?;
-        copy_blob(&from.join("blobs").join(name), &to.join("blobs").join(name), stop, &mut |n| {
+        match copy_blob(&from.join("blobs").join(name), &to.join("blobs").join(name), stop, &mut |n| {
             done += n;
             say(done, total, "Copying");
-        })?;
+        }) {
+            Err(e) if e == SPOILED => {
+                spoiled.insert(name.clone());
+            }
+            r => r?,
+        }
     }
     for (rel, _) in manifests(from) {
         still()?;
+        if needs(from, &rel, spoiled) {
+            continue;
+        }
         let (a, b) = (from.join(&rel), to.join(&rel));
         // A link into the blobs stays one, where the drive can hold it.
         if let Ok(l) = fs::read_link(&a) {
@@ -608,8 +640,8 @@ pub fn copy_all(from: &Path, to: &Path, stop: &AtomicBool, say: Say) -> Res<()> 
 }
 
 /// Is every model of `from` whole in `to`, with the same pieces?
-fn all_there(from: &Path, to: &Path) -> bool {
-    manifests(from).into_iter().all(|(rel, _)| {
+fn all_there(from: &Path, to: &Path, spoiled: &BTreeSet<String>) -> bool {
+    manifests(from).into_iter().filter(|(rel, _)| !needs(from, rel, spoiled)).all(|(rel, _)| {
         let (a, b) = (pieces(from, &rel), pieces(to, &rel));
         match (a, b) {
             (Some(a), Some(b)) => a == b && b.iter().all(|(n, size)| fs::metadata(to.join("blobs").join(n)).is_ok_and(|m| m.len() == *size) || !from.join("blobs").join(n).exists()),
@@ -622,7 +654,7 @@ fn all_there(from: &Path, to: &Path) -> bool {
 
 /// Clear the old copies away: only files that are in the new folder too.
 pub fn clear_old(old: &Path, new: &Path) -> bool {
-    if old == new || !is_engine_dir(new) || !all_there(old, new) {
+    if old == new || !is_engine_dir(new) || !all_there(old, new, &BTreeSet::new()) {
         return false;
     }
     for e in fs::read_dir(old.join("blobs")).into_iter().flatten().flatten() {
@@ -686,16 +718,17 @@ fn hand_over(engine: &Path, drive: &Drive, person: Option<(u32, u32)>) -> Res<Op
 /// Keep the models in `engine` from now on, bringing over what the engine has
 /// (`copy`), or only taking what is there into use. As root. `person`: whose
 /// computer this is, for folders made on the way.
-pub fn change(engine: &Path, copy: bool, person: Option<(u32, u32)>, stop: &AtomicBool, say: Say) -> Res<usize> {
+pub fn change(engine: &Path, copy: bool, person: Option<(u32, u32)>, stop: &AtomicBool, say: Say) -> Res<(usize, Vec<String>)> {
     let old = now();
     if engine == old {
         // Moved before, or the engine lost its way there (a reinstall).
-        return Ok(look_in(&old).models.len());
+        return Ok((look_in(&old).models.len(), Vec::new()));
     }
     if copy && Path::new(LEFT_OVER).exists() {
         tidy();
     }
     let mine = look_in(&old);
+    let mut spoiled = BTreeSet::new();
     let drive = drive_of(engine).ok_or("That folder's drive couldn't be read.")?;
     if copy {
         let from = drive_of(&old).unwrap_or_default();
@@ -716,7 +749,7 @@ pub fn change(engine: &Path, copy: bool, person: Option<(u32, u32)>, stop: &Atom
         }
     }
     if copy {
-        copy_all(&old, engine, stop, say)?;
+        copy_all(&old, engine, &mut spoiled, stop, say)?;
     } else {
         for d in ["blobs", "manifests"] {
             fs::create_dir_all(engine.join(d)).map_err(|e| write_words(&e))?;
@@ -749,14 +782,14 @@ pub fn change(engine: &Path, copy: bool, person: Option<(u32, u32)>, stop: &Atom
     if copy {
         // Pulled out since: the folder is gone, or it is another drive's now.
         let there = drive_of(engine).is_some_and(|d| d.node == drive.node) && engine.join("blobs").is_dir();
-        if let Err(e) = there.then_some(()).ok_or_else(|| PULLED.to_string()).and_then(|()| copy_all(&old, engine, stop, &mut |_, _, _| {})).and_then(|()| hand_over(engine, &drive, person).map(|_| ())) {
+        if let Err(e) = there.then_some(()).ok_or_else(|| PULLED.to_string()).and_then(|()| copy_all(&old, engine, &mut spoiled, stop, &mut |_, _, _| {})).and_then(|()| hand_over(engine, &drive, person).map(|_| ())) {
             let _ = util::run(&["systemctl", "start", "ollama.service"]);
             if watched.is_some() {
                 let _ = util::run(&["systemctl", "start", "discovery-models.path"]);
             }
             return Err(e);
         }
-        if !all_there(&old, engine) {
+        if !all_there(&old, engine, &spoiled) {
             return Err(back("The copy isn't whole.".into()));
         }
         // Everything on the new drive for good before the old copies may go.
@@ -769,14 +802,23 @@ pub fn change(engine: &Path, copy: bool, person: Option<(u32, u32)>, stop: &Atom
         let _ = fs::remove_file(LEFT_OVER);
         return Err(back(format!("The AI engine didn't start from the new folder ({e}).")));
     }
-    let want: BTreeSet<String> = if copy { before.unwrap_or_else(|| mine.models.iter().cloned().collect()) } else { look_in(engine).models.into_iter().collect() };
+    let lost = lost(&old, &spoiled);
+    let mut want: BTreeSet<String> = if copy { before.unwrap_or_else(|| mine.models.iter().cloned().collect()) } else { look_in(engine).models.into_iter().collect() };
+    want.retain(|n| !lost.contains(n));
     match engine_has(60) {
         Some(has) if want.is_subset(&has) => {
             if copy {
                 say(1, 1, "Clearing the old copies");
+                // What is damaged is of no use to anyone: read twice, wrong both times.
+                for (rel, _) in manifests(&old).into_iter().filter(|(rel, _)| needs(&old, rel, &spoiled)).collect::<Vec<_>>() {
+                    let _ = fs::remove_file(old.join(rel));
+                }
+                for n in &spoiled {
+                    let _ = fs::remove_file(old.join("blobs").join(n));
+                }
                 tidy();
             }
-            Ok(has.len())
+            Ok((has.len(), lost.into_iter().collect()))
         }
         has => {
             let _ = fs::remove_file(LEFT_OVER);
@@ -1037,7 +1079,7 @@ mod tests {
         let name = format!("sha256-{}", sum(b"abc"));
         fs::write(from.join("blobs").join(&name), b"abc").unwrap();
         let gone = to.clone();
-        let r = copy_all(&from, &to, &AtomicBool::new(false), &mut |_, _, _| { let _ = fs::remove_dir_all(&gone); });
+        let r = copy_all(&from, &to, &mut BTreeSet::new(), &AtomicBool::new(false), &mut |_, _, _| { let _ = fs::remove_dir_all(&gone); });
         assert_eq!(r.unwrap_err(), PULLED);
         assert!(!to.exists());
         let _ = fs::remove_dir_all(&d);
@@ -1124,9 +1166,9 @@ mod tests {
         }
         let f = look_in(&old);
         assert_eq!(f.models, ["got:1b", "my:5000/a/b:latest", "made:latest"], "{:?}", f.broken);
-        copy_all(&old, &new, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
+        copy_all(&old, &new, &mut BTreeSet::new(), &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
         assert_eq!(look_in(&new).models, f.models);
-        assert!(fs::read_link(new.join("manifests-v2/ollama.com/library/made/latest")).is_ok() && all_there(&old, &new));
+        assert!(fs::read_link(new.join("manifests-v2/ollama.com/library/made/latest")).is_ok() && all_there(&old, &new, &BTreeSet::new()));
         assert!(clear_old(&old, &new) && !old.exists());
         assert_eq!(look_in(&new), Found { dir: new.clone(), ..f });
         let _ = fs::remove_dir_all(&t);
@@ -1165,7 +1207,7 @@ mod tests {
         let whole = look_in(&old);
         // Stopped after the first file or so: the old folder is as it was.
         let stop = AtomicBool::new(false);
-        let r = copy_all(&old, &new, &stop, &mut |d, _, _| if d > 0 { stop.store(true, Ordering::Relaxed) });
+        let r = copy_all(&old, &new, &mut BTreeSet::new(), &stop, &mut |d, _, _| if d > 0 { stop.store(true, Ordering::Relaxed) });
         assert_eq!(r, Err(STOPPED.to_string()));
         assert_eq!(look_in(&old), whole);
         assert!(!clear_old(&old, &new), "nothing is cleared before all of it is there");
@@ -1174,7 +1216,7 @@ mod tests {
         fs::write(new.join("blobs/.moving-sha256-x"), b"half").unwrap();
         fs::write(new.join("blobs").join(format!("sha256-{}", sum(b"wa"))), b"w").unwrap();
         // Carries on.
-        copy_all(&old, &new, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
+        copy_all(&old, &new, &mut BTreeSet::new(), &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
         assert_eq!(look_in(&new).models, ["a:1b", "b:1b", "c:1b"]);
         assert!(look_in(&new).broken.is_empty() && !new.join("blobs/.moving-sha256-x").exists());
         assert!(to_copy(&old, &new).is_empty());
@@ -1188,8 +1230,13 @@ mod tests {
         let (old, new) = (t.join("old"), t.join("new"));
         put(&old, "registry.ollama.ai/library/a/1b", &[b"ca", b"weights"]);
         fs::write(old.join("blobs").join(format!("sha256-{}", sum(b"weights"))), b"weighty").unwrap();
-        assert!(copy_all(&old, &new, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap_err().contains("didn't match"));
-        assert!(look_in(&new).models.is_empty() && !clear_old(&old, &new));
+        put(&old, "registry.ollama.ai/library/b/1b", &[b"ca", b"good"]);
+        let mut spoiled = BTreeSet::new();
+        copy_all(&old, &new, &mut spoiled, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
+        // The other one goes along; the damaged one stays, and is named.
+        assert_eq!(look_in(&new).models, ["b:1b"]);
+        assert!(lost(&old, &spoiled).iter().eq(["a:1b"]) && all_there(&old, &new, &spoiled) && !clear_old(&old, &new));
+        assert!(!new.join("manifests/registry.ollama.ai/library/a").exists());
         let _ = fs::remove_dir_all(&t);
     }
 

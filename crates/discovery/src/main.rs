@@ -7190,7 +7190,7 @@ fn models_move(args: &[String], rest: &[String]) -> Result<u8> {
             });
         }
         let (mut last, mut told) = (std::time::Instant::now(), String::new());
-        let n = place::change(&l.engine, true, calling_ids(), &stop, &mut |done, total, what| {
+        let (n, lost) = place::change(&l.engine, true, calling_ids(), &stop, &mut |done, total, what| {
             if told != what || last.elapsed().as_millis() >= 400 {
                 (last, told) = (std::time::Instant::now(), what.to_string());
                 if app {
@@ -7203,9 +7203,15 @@ fn models_move(args: &[String], rest: &[String]) -> Result<u8> {
         })
         .map_err(|e| util::Error(e.trim_end_matches('.').to_string()))?;
         if app {
+            if !lost.is_empty() {
+                println!("! {}", lost.join(", "));
+            }
             println!("= {}", l.engine.display());
         } else {
             println!("\nLocal AI's models are in {} now ({n}). New ones are downloaded there too.", place::shown(&l.engine).display());
+            if !lost.is_empty() {
+                println!("Damaged on the old drive, so left out: {}. Get it again.", lost.join(", "));
+            }
         }
         Ok(0)
     })?;
@@ -7330,7 +7336,7 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 bail!("the drive that belongs at {} isn't connected. Connect it first", p.display());
             }
             std::fs::create_dir_all(dir)?;
-            let n = place::change(Path::new(norm), false, calling_ids(), &std::sync::atomic::AtomicBool::new(false), &mut |_, _, _| {}).map_err(util::Error)?;
+            let (n, _) = place::change(Path::new(norm), false, calling_ids(), &std::sync::atomic::AtomicBool::new(false), &mut |_, _, _| {}).map_err(util::Error)?;
             println!("Models are now kept in {dir}{}. Models downloaded earlier stay where they were; to take them along, use: discovery ai models move FOLDER", if n > 0 { format!(" ({n} are there)") } else { String::new() });
             Ok(0)
         });

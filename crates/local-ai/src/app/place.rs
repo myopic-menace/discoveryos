@@ -49,7 +49,8 @@ pub enum PlaceMsg {
     Cancel,
     Go,
     Progress(u64, u64, String),
-    Done(Result<(), String>),
+    /// The models that were damaged and stayed out, or what went wrong.
+    Done(Result<String, String>),
     Stop,
     Tidy,
 }
@@ -140,7 +141,8 @@ impl App {
             PlaceMsg::Done(r) => {
                 let stopped = self.moving.take().is_some_and(|m| m.stopping);
                 let words = match r {
-                    Ok(()) => "Your models are in their new place. New ones are downloaded there too.".to_string(),
+                    Ok(lost) if !lost.is_empty() => format!("Your models are in their new place. {lost} was damaged on the old drive, so get it again."),
+                    Ok(_) => "Your models are in their new place. New ones are downloaded there too.".to_string(),
                     Err(_) if stopped => "Stopped. Your models are where they were. Pick the folder again to carry on.".into(),
                     Err(e) => e,
                 };
@@ -241,13 +243,13 @@ impl App {
 }
 
 /// Run the helper, passing on what it says, then take the voices along.
-fn carry(home: &Path, picked: &Path, input: &std::sync::Mutex<Option<std::process::ChildStdin>>, say: &mut dyn FnMut(u64, u64, String)) -> Result<(), String> {
+fn carry(home: &Path, picked: &Path, input: &std::sync::Mutex<Option<std::process::ChildStdin>>, say: &mut dyn FnMut(u64, u64, String)) -> Result<String, String> {
     use std::process::{Command, Stdio};
     let mut c = Command::new("pkexec").args(["/usr/bin/discovery", "ai", "models", "move"]).arg(picked).arg("--app").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("The models couldn't be moved ({e})."))?;
     if let Ok(mut i) = input.lock() {
         *i = c.stdin.take();
     }
-    let mut to = None;
+    let (mut to, mut lost) = (None, String::new());
     for l in std::io::BufReader::new(c.stdout.take().ok_or("The models couldn't be moved.")?).lines().map_while(Result::ok) {
         if let Some(rest) = l.strip_prefix("@ ") {
             let mut p = rest.splitn(3, ' ');
@@ -256,13 +258,15 @@ fn carry(home: &Path, picked: &Path, input: &std::sync::Mutex<Option<std::proces
             }
         } else if let Some(d) = l.strip_prefix("= ") {
             to = Some(PathBuf::from(d));
+        } else if let Some(l) = l.strip_prefix("! ") {
+            lost = l.to_string();
         }
     }
     let o = c.wait_with_output().map_err(|e| e.to_string())?;
     match (o.status.code(), to) {
         (Some(0), Some(engine)) => {
             say(1, 1, "Taking the voices along".into());
-            pl::move_extras(home, &pl::shown(&engine))
+            pl::move_extras(home, &pl::shown(&engine)).map(|()| lost)
         }
         // pkexec's own: the password was not given.
         (Some(126 | 127), _) => Err("Nothing was moved: it needs your password.".into()),
