@@ -2,6 +2,7 @@
 //! chat in the middle and the box to write in at the bottom.
 
 use super::*;
+use crate::near::near;
 use cosmic::iced::widget::{column, row};
 use cosmic::widget::id_container;
 
@@ -26,9 +27,11 @@ impl App {
 
     fn chats_side(&self) -> Element<'_, Msg> {
         let mut top = Column::new().spacing(4);
-        top = top.push(ui::nav_item(side_row("list-add-symbolic", "New chat"), false, Msg::NewChat));
-        top = top.push(ui::nav_item(side_row("security-high-symbolic", "Private chat"), self.chat.temporary, Msg::TempChat));
-        top = top.push(ui::nav_item(side_row("edit-find-symbolic", "Search chats"), self.sheet == Sheet::Search, Msg::Sheet(Sheet::Search)));
+        top = top.push(row![
+            ui::nav_item(side_row("list-add-symbolic", "New chat"), false, Msg::NewChat),
+            icon_btn("security-high-symbolic", "Private chat", self.chat.temporary, Some(Msg::TempChat)),
+            icon_btn("edit-find-symbolic", "Search chats", self.sheet == Sheet::Search, Some(Msg::Sheet(Sheet::Search))),
+        ].spacing(2).align_y(Alignment::Center));
         let waiting = self.today.waiting();
         let today = if waiting > 0 { format!("Today \u{00b7} {waiting}") } else { "Today".to_string() };
         top = top.push(ui::nav_item(side_row("task-due-symbolic", today), self.sheet == Sheet::Today, Msg::Sheet(Sheet::Today)));
@@ -146,43 +149,54 @@ impl App {
                 None => ("computer-symbolic", Tone::Plain, "Choose model".into()),
             }
         };
-        let face = row![symbol(mark, 16, tone), container(ui::one_line(bold(name))).max_width(self.name_room()), symbol("pan-down-symbolic", 16, Tone::Plain)].spacing(8).align_y(Alignment::Center);
-        let mut out = vec![self.menu_button(Popup::Model, face, 380.0)];
-        if self.auto() || self.model().map(|m| m.think).unwrap_or(false) {
-            let face = row![body(EFFORTS[self.chat.effort.min(2) as usize]), symbol("pan-down-symbolic", 16, Tone::Plain)].spacing(4).align_y(Alignment::Center);
-            out.push(self.menu_button(Popup::Effort, face, 320.0));
+        let mut face = row![symbol(mark, 16, tone), container(ui::one_line(bold(name))).max_width(self.name_room())].spacing(8).align_y(Alignment::Center);
+        if self.can_think() {
+            face = face.push(small(EFFORTS[self.chat.effort.min(2) as usize]));
         }
-        out
+        vec![self.menu_button(Popup::Model, face.push(symbol("pan-down-symbolic", 16, Tone::Plain)), 380.0)]
+    }
+
+    /// Is there anything to choose about how hard it thinks?
+    fn can_think(&self) -> bool {
+        self.auto() || self.model().map(|m| m.think).unwrap_or(false)
     }
 
     /// How wide the model's name may be, so that what stands beside it keeps
     /// its place: a long name is cut off, the rest never is.
     fn name_room(&self) -> f32 {
-        let side = if self.core.nav_bar_active() && !self.core.is_condensed() { 296.0 } else { 0.0 };
-        (self.width - side - if self.narrow() { 190.0 + ui::px(90.0) } else { 420.0 + ui::px(160.0) }).clamp(60.0, 320.0)
+        (self.beside_chats() - if self.narrow() { 150.0 + ui::px(90.0) } else { 420.0 + ui::px(160.0) }).clamp(60.0, 320.0)
     }
 
-    /// Where the answers come from, and the tools of this chat.
+    /// The tools of this chat, and what is out of the ordinary. No words means
+    /// all is as usual: answers come from this computer, every tool is on.
     pub(super) fn tools_bar(&self) -> Vec<Element<'_, Msg>> {
-        // Online or not, at a glance.
-        let online = !self.auto() && self.model().map(|m| m.online).unwrap_or(false);
-        let (words, tone) = if online { ("Online", Tone::Warn) } else if !self.auto() && self.model().is_none() { ("No selection", Tone::Plain) } else { ("On this computer", Tone::Good) };
-        let mark = ui::dot(8.0, move |t| tone.color(t).unwrap_or(t.cosmic().palette.neutral_6.into()));
         let mut out: Vec<Element<Msg>> = Vec::new();
-        if self.narrow() {
-            out.push(cosmic::widget::tooltip(container(mark).padding(6), small(words), cosmic::widget::tooltip::Position::Bottom).into());
-        } else {
-            out.push(container(row![mark, small(words)].spacing(8).align_y(Alignment::Center)).padding([4, 8]).into());
+        let odd = if self.online() { Some(("Online", Tone::Warn)) } else if self.prefs.offline { Some(("Offline only", Tone::Plain)) } else { None };
+        if let Some((words, tone)) = odd {
+            let mark = ui::dot(8.0, move |t| tone.color(t).unwrap_or(t.cosmic().palette.neutral_6.into()));
+            if self.narrow() {
+                out.push(cosmic::widget::tooltip(container(mark).padding(6), small(words), cosmic::widget::tooltip::Position::Bottom).into());
+            } else {
+                out.push(container(row![mark, small(words)].spacing(8).align_y(Alignment::Center)).padding([4, 8]).into());
+            }
         }
         if self.chat.temporary {
             out.push(body("Private").tone(Tone::Warn).into());
         }
+        // Only what was switched off for this chat: what isn't set up is as usual.
+        let off = discovery_core::localai_tools::SWITCHES.iter().filter(|(k, _, _)| self.tool_state(k) == (false, None)).count();
         let mut face = Row::new().spacing(8).align_y(Alignment::Center).push(symbol("preferences-other-symbolic", 16, Tone::Plain));
-        if !self.narrow() {
-            face = face.push(body("Tools"));
+        if off > 0 {
+            let words = if self.narrow() { format!("{off} off") } else { format!("{off} tool{} off", if off == 1 { "" } else { "s" }) };
+            face = face.push(ui::one_line(body(words)).tone(Tone::Accent));
         }
-        out.push(self.menu_button(Popup::Tools, face.push(ui::one_line(body(self.tools_on().to_string())).tone(Tone::Accent)), 380.0));
+        out.push(cosmic::widget::tooltip(self.menu_button(Popup::Tools, face, 380.0), small("Tools"), cosmic::widget::tooltip::Position::Bottom).into());
         out
+    }
+
+    /// Do the answers in this chat come over the internet?
+    fn online(&self) -> bool {
+        !self.auto() && self.model().map(|m| m.online).unwrap_or(false)
     }
 
     /// A button that opens one of the menus under it.
@@ -211,9 +225,23 @@ impl App {
         let head = |t: &'static str| container(bold(t)).padding(ui::sides(8.0, 12.0, 2.0, 12.0));
         let about = |t: &'static str, what: &'static str| container(column![bold(t), small(what)].spacing(2)).padding(ui::sides(8.0, 12.0, 4.0, 12.0));
         let more = |t: &'static str, m: Msg| ui::menu_item(body(t).tone(Tone::Accent), Some(m));
+        let way = |i: &'static str, name: &'static str, what: &'static str, on: bool, m: Option<Msg>| {
+            let mut r = row![symbol(i, 16, Tone::Plain), label(name, what)].spacing(12).align_y(Alignment::Center);
+            if on {
+                r = r.push(symbol("object-select-symbolic", 16, Tone::Accent));
+            }
+            ui::menu_item(r, m)
+        };
         let mut c = Column::new().spacing(2);
         match p {
             Popup::Model => {
+                if self.can_think() {
+                    const WHAT: [&str; 3] = ["Answers straight away, without thinking first", "Thinks briefly when it helps. Right for most things", "Works it through before answering. Slower, more careful"];
+                    let now = self.chat.effort.min(2) as usize;
+                    c = c.push(head("How hard it thinks"));
+                    c = c.push(container(ui::buttons(EFFORTS.iter().enumerate().map(|(i, e)| pick(*e, i == now, Some(Msg::PickEffort(e)))).collect())).padding(ui::sides(4.0, 12.0, 2.0, 12.0)));
+                    c = c.push(container(small(WHAT[now])).padding(ui::sides(0.0, 12.0, 8.0, 12.0))).push(ui::rule());
+                }
                 let locals: Vec<&Model> = self.models.iter().filter(|m| !m.online).collect();
                 if locals.len() >= 2 {
                     c = c.push(head("Let Local AI choose"));
@@ -248,26 +276,23 @@ impl App {
                 }
                 c = c.push(ui::rule()).push(more("Get or remove models\u{2026}", Msg::Sheet(Sheet::Models)));
             }
-            Popup::Effort => {
-                const WHAT: [&str; 3] = ["Answers straight away, without thinking first", "Thinks briefly when it helps. Right for most things", "Works it through before answering. Slower, more careful"];
-                for (i, e) in EFFORTS.iter().enumerate() {
-                    c = c.push(line(self.chat.effort.min(2) as usize == i, body(*e).into(), WHAT[i].into(), Msg::PickEffort(e)));
+            Popup::Add => {
+                c = c.push(way("mail-attachment-symbolic", "Add files", "Documents, pictures, sound", false, Some(Msg::Attach)));
+                c = c.push(way("camera-photo-symbolic", "Show part of the screen", "Drag over what it should see", false, Some(Msg::Snap)));
+                if self.can_research() {
+                    c = c.push(way("system-search-symbolic", "Research", "Reads the web, with sources", self.chat.research, Some(Msg::Research)));
                 }
             }
             Popup::Voice => {
-                let way = |i: &'static str, name: &'static str, what: &'static str, usual: bool, m: Option<Msg>| {
-                    let mut r = row![symbol(i, 16, Tone::Plain), label(name, what)].spacing(12).align_y(Alignment::Center);
-                    if usual {
-                        r = r.push(symbol("object-select-symbolic", 16, Tone::Accent));
-                    }
-                    ui::menu_item(r, m)
-                };
                 let recording = self.recording.is_some() || self.recording_kept || self.recorded.is_some();
                 c = c.push(way("audio-input-microphone-symbolic", "Speak the question", "Your words go into the box", true, Some(Msg::Mic)));
                 c = c.push(way("audio-headset-symbolic", "Talk back and forth", "A conversation out loud", false, Some(Msg::VoiceMode)));
                 c = c.push(way("media-record-symbolic", "Record a meeting", if self.recording.is_some() { "Recording now" } else { "Notes and to-dos after" }, false, (!recording).then_some(Msg::Record)));
             }
             Popup::Tools => {
+                let (from, tone) = if self.online() { ("Answers come over the internet", Tone::Warn) } else { ("Answers come from this computer", Tone::Good) };
+                let mark = ui::dot(8.0, move |t| tone.color(t).unwrap_or(t.cosmic().palette.neutral_6.into()));
+                c = c.push(container(row![container(mark).center_x(16), small(from)].spacing(12).align_y(Alignment::Center)).padding(ui::sides(8.0, 12.0, 4.0, 12.0)));
                 c = c.push(about("Tools for this chat", "All on unless you switch one off here"));
                 for (k, name, what) in discovery_core::localai_tools::SWITCHES {
                     let (on, why) = self.tool_state(k);
@@ -375,6 +400,9 @@ impl App {
                 }
             }
             c = c.push(title(if self.chat.temporary { "A private chat" } else { "What can I help with?" }).align_x(Alignment::Center));
+            if !self.chat.temporary {
+                c = c.push(self.starters());
+            }
             c = c.push(line(if self.chat.temporary {
                 "Nothing here is saved or remembered, and it's gone when you leave it.".to_string()
             } else if self.auto() {
@@ -390,6 +418,35 @@ impl App {
         // A low window scrolls rather than cutting the brief off.
         let c = container(c).center_x(Length::Fill).padding(20);
         container(scrollable(c)).center_y(Length::Fill).width(Length::Fill).into()
+    }
+
+    /// Six things to begin with. Each gets that job ready; what it is about
+    /// is still the person's to say.
+    fn starters(&self) -> Element<'_, Msg> {
+        let web = self.can_research();
+        let tiles = [
+            ("input-mouse-symbolic", "Do it on my computer", "It clicks and types for you", Some(Start::Computer)),
+            ("text-x-generic-symbolic", "Ask about a file", "Pick one, then ask", Some(Start::File)),
+            ("media-record-symbolic", "Record a meeting", "Notes and to-dos after", Some(Start::Meeting)),
+            ("system-search-symbolic", "Research a topic", if web { "Reads the web, with sources" } else { "Web search is off" }, web.then_some(Start::Research)),
+            ("edit-symbolic", "Fix my writing", "Paste it in", Some(Start::Writing)),
+            ("office-calendar-symbolic", "Do it every day", "A job at a time you set", Some(Start::Daily)),
+        ];
+        let mut tiles = tiles.into_iter().map(|(icon, name, what, start)| {
+            let inside = row![symbol(icon, 24, Tone::Accent), column![bold(name), small(what)].spacing(2).width(Length::Fill)].spacing(14).align_y(Alignment::Center);
+            Element::from(cosmic::widget::button::custom(inside).class(theme::Button::ListItem([12.0; 4])).padding([14, 16]).width(Length::Fill).on_press_maybe(start.map(Msg::Start)))
+        });
+        // Two beside each other, or one where two would squeeze their words.
+        let beside = if self.beside_chats() < 270.0 + px(170.0) { 1 } else { 2 };
+        let mut rows = Column::new().spacing(if beside == 1 { 0 } else { 10 });
+        loop {
+            let some: Vec<_> = tiles.by_ref().take(beside).collect();
+            if some.is_empty() {
+                break;
+            }
+            rows = rows.push(Row::with_children(some).spacing(10));
+        }
+        container(card(rows).padding(8)).padding([8, 0]).into()
     }
 
     pub(super) fn messages_view(&self) -> Element<'_, Msg> {
@@ -457,7 +514,7 @@ impl App {
         }
         let bubble = container(b).padding([10, 14]).max_width(560).class(theme::Container::Card);
         let acts = ui::ending(vec![quiet(if self.copied == Some(i) { "Copied" } else { "Copy" }, Some(Msg::CopyTurn(i))), quiet("Edit", self.busy.is_none().then_some(Msg::EditStart(i)))]);
-        column![container(bubble).width(Length::Fill).align_x(Alignment::End), acts].spacing(2).into()
+        near(container(bubble).width(Length::Fill).align_x(Alignment::End), Some(acts), 2.0, false)
     }
 
     fn answer_view<'a>(&'a self, i: usize, m: &'a Turn, last: bool) -> Element<'a, Msg> {
@@ -508,8 +565,8 @@ impl App {
                 btn(if todos == 1 { "Add the to-do to Today".to_string() } else { format!("Add {todos} to-dos to Today") }, Some(Msg::TodosToToday(i)))
             });
         }
+        let mut acts: Vec<Element<Msg>> = Vec::new();
         if !busy_here {
-            let mut acts: Vec<Element<Msg>> = Vec::new();
             if !m.text.trim().is_empty() {
                 acts.push(quiet(if self.copied == Some(i) { "Copied" } else { "Copy" }, Some(Msg::CopyTurn(i))));
             }
@@ -531,11 +588,10 @@ impl App {
             if !m.by.is_empty() {
                 acts.push(container(small(m.by.clone())).padding([0, 8]).into());
             }
-            if !acts.is_empty() {
-                c = c.push(ui::buttons(acts));
-            }
         }
-        c.into()
+        // An answer that isn't whole says so, and what to do about it with it.
+        let stay = last && (self.popup == Popup::AskOther || self.cut_short || m.stopped || !m.error.is_empty());
+        near(c, (!acts.is_empty()).then(|| ui::buttons(acts)), 8.0, stay)
     }
 
     // ------------------------------------------------------------ cards
@@ -805,11 +861,15 @@ impl App {
         let mic = icon_btn("audio-input-microphone-symbolic", "Speak the question", listening, Some(Msg::Mic));
         let arrow = cosmic::widget::button::custom(symbol("pan-up-symbolic", 16, Tone::Plain)).class(theme::Button::Icon).name("Other ways to talk").selected(open).padding([8, 2]).on_press(Msg::Popup(Popup::Voice));
         let arrow = cosmic::widget::tooltip(arrow, small("Other ways to talk"), cosmic::widget::tooltip::Position::Top);
-        // It opens upward: the question box is at the foot of the window.
-        let mut pop = popover(row![mic, arrow].align_y(Alignment::Center)).position(popover::Position::Top).on_close(Msg::Popup(Popup::None));
-        if open {
+        self.menu_above(Popup::Voice, row![mic, arrow].align_y(Alignment::Center))
+    }
+
+    /// A menu that opens upward: the question box is at the foot of the window.
+    fn menu_above<'a>(&'a self, p: Popup, button: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
+        let mut pop = popover(button).position(popover::Position::Top).on_close(Msg::Popup(Popup::None));
+        if self.popup == p && self.sheet == Sheet::None {
             let room = (self.window_height - 120.0).clamp(160.0, 620.0);
-            let menu = container(id_container(scrollable(self.menu(Popup::Voice)), Id::new(keys::MENU))).max_height(room);
+            let menu = container(id_container(scrollable(self.menu(p)), Id::new(keys::MENU))).max_height(room);
             pop = pop.popup(ui::floating(menu).width(ui::px(300.0).min(self.width - 16.0)));
         }
         pop.into()
@@ -848,11 +908,11 @@ impl App {
             });
         c = c.push(ui::still(id_container(container(editor).max_height(200), Id::new(ASK))));
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
-        r = r.push(icon_btn("mail-attachment-symbolic", "Add files", false, Some(Msg::Attach)));
-        r = r.push(icon_btn("camera-photo-symbolic", "Show part of the screen", false, Some(Msg::Snap)));
         let small_window = self.narrow();
-        if !self.prefs.offline && self.prefs.tool_on("search") {
-            r = r.push(if small_window { icon_btn("system-search-symbolic", "Research", self.chat.research, Some(Msg::Research)) } else { with_icon("system-search-symbolic", "Research", self.chat.research, Some(Msg::Research)) });
+        r = r.push(self.menu_above(Popup::Add, icon_btn("list-add-symbolic", "Add to the question", self.popup == Popup::Add, Some(Msg::Popup(Popup::Add)))));
+        // While it is on it stands beside the +, to be seen and switched off.
+        if self.chat.research && self.can_research() {
+            r = r.push(with_icon("system-search-symbolic", "Research", true, Some(Msg::Research)));
         }
         let listening = self.voice.as_ref().map(|v| !v.live).unwrap_or(false);
         let hint = match self.voice.as_ref().map(|v| v.phase) {

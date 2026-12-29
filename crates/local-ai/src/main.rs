@@ -10,6 +10,7 @@
 mod app;
 #[cfg(test)]
 mod looks;
+mod near;
 mod bar;
 mod panel;
 mod rich;
