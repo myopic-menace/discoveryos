@@ -254,6 +254,19 @@ impl App {
                     c = c.push(line(self.chat.effort.min(2) as usize == i, body(*e).into(), WHAT[i].into(), Msg::PickEffort(e)));
                 }
             }
+            Popup::Voice => {
+                let way = |i: &'static str, name: &'static str, what: &'static str, usual: bool, m: Option<Msg>| {
+                    let mut r = row![symbol(i, 16, Tone::Plain), label(name, what)].spacing(12).align_y(Alignment::Center);
+                    if usual {
+                        r = r.push(symbol("object-select-symbolic", 16, Tone::Accent));
+                    }
+                    ui::menu_item(r, m)
+                };
+                let recording = self.recording.is_some() || self.recording_kept || self.recorded.is_some();
+                c = c.push(way("audio-input-microphone-symbolic", "Speak the question", "Your words go into the box", true, Some(Msg::Mic)));
+                c = c.push(way("audio-headset-symbolic", "Talk back and forth", "A conversation out loud", false, Some(Msg::VoiceMode)));
+                c = c.push(way("media-record-symbolic", "Record a meeting", if self.recording.is_some() { "Recording now" } else { "Notes and to-dos after" }, false, (!recording).then_some(Msg::Record)));
+            }
             Popup::Tools => {
                 c = c.push(about("Tools for this chat", "All on unless you switch one off here"));
                 for (k, name, what) in discovery_core::localai_tools::SWITCHES {
@@ -737,7 +750,7 @@ impl App {
             let c = if speaking { &c.success } else { &c.accent };
             container::Style { background: Some(Color::from(c.base).into()), icon_color: Some(c.on.into()), text_color: Some(c.on.into()), border: cosmic::iced::border::rounded(size / 2.0), ..Default::default() }
         }));
-        let r = row![container(disc).center(84), column![bold(words), small("Voice mode: just talk. It answers when you stop.")].spacing(4).width(Length::Fill), btn("End", Some(Msg::VoiceMode))];
+        let r = row![container(disc).center(84), column![bold(words), small("Just talk. It answers when you stop.")].spacing(4).width(Length::Fill), btn("End", Some(Msg::VoiceMode))];
         self.bar(r.spacing(16).align_y(Alignment::Center), 14.0)
     }
 
@@ -783,6 +796,23 @@ impl App {
         Some(self.bar(inside, 4.0))
     }
 
+    /// One button for the voice: a press speaks the question, and the small
+    /// arrow beside it opens a menu with the other two ways.
+    fn voice_button(&self, listening: bool) -> Element<'_, Msg> {
+        let open = self.popup == Popup::Voice && self.sheet == Sheet::None;
+        let mic = icon_btn("audio-input-microphone-symbolic", "Speak the question", listening, Some(Msg::Mic));
+        let arrow = cosmic::widget::button::custom(symbol("pan-up-symbolic", 16, Tone::Plain)).class(theme::Button::Icon).name("Other ways to talk").selected(open).padding([8, 2]).on_press(Msg::Popup(Popup::Voice));
+        let arrow = cosmic::widget::tooltip(arrow, small("Other ways to talk"), cosmic::widget::tooltip::Position::Top);
+        // It opens upward: the question box is at the foot of the window.
+        let mut pop = popover(row![mic, arrow].align_y(Alignment::Center)).position(popover::Position::Top).on_close(Msg::Popup(Popup::None));
+        if open {
+            let room = (self.window_height - 120.0).clamp(160.0, 620.0);
+            let menu = container(id_container(scrollable(self.menu(Popup::Voice)), Id::new(keys::MENU))).max_height(room);
+            pop = pop.popup(ui::floating(menu).width(ui::px(300.0).min(self.width - 16.0)));
+        }
+        pop.into()
+    }
+
     fn composer(&self) -> Element<'_, Msg> {
         if self.voice.as_ref().map(|v| v.live).unwrap_or(false) {
             return self.voice_panel();
@@ -822,8 +852,6 @@ impl App {
         if !self.prefs.offline && self.prefs.tool_on("search") {
             r = r.push(if small_window { icon_btn("system-search-symbolic", "Research", self.chat.research, Some(Msg::Research)) } else { with_icon("system-search-symbolic", "Research", self.chat.research, Some(Msg::Research)) });
         }
-        let on = self.recording.is_some();
-        r = r.push(if small_window { icon_btn("media-record-symbolic", "Record", on, Some(Msg::Record)) } else { with_icon("media-record-symbolic", "Record", on, Some(Msg::Record)) });
         let listening = self.voice.as_ref().map(|v| !v.live).unwrap_or(false);
         let hint = match self.voice.as_ref().map(|v| v.phase) {
             _ if !listening => "",
@@ -832,8 +860,7 @@ impl App {
             _ => "Listening\u{2026} stop talking when you're done",
         };
         r = r.push(small(hint).width(Length::Fill).align_x(Alignment::End));
-        r = r.push(icon_btn("audio-input-microphone-symbolic", "Speak the question", listening, Some(Msg::Mic)));
-        r = r.push(icon_btn("audio-headset-symbolic", "Voice mode", false, Some(Msg::VoiceMode)));
+        r = r.push(self.voice_button(listening));
         let (mark, what, send) = if self.busy.is_some() {
             ("media-playback-stop-symbolic", "Stop", Some(Msg::Stop))
         } else {
