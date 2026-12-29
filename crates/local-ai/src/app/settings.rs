@@ -21,7 +21,7 @@ impl App {
                 let cur = picks.iter().position(|p| p.id == self.prefs.default_model).unwrap_or(0);
                 let names: Vec<String> = picks.iter().map(|p| p.label.clone()).collect();
                 c = c.push(section("", vec![
-                    self.item("Model for new chats", "Auto picks quick or capable for each question when you have two or more", Some(dropdown(names, Some(cur), move |i| Msg::PrefDefault(picks[i].clone())).text_size(px(14.0)).into())),
+                    self.item("Model for new chats", "Auto picks quick or capable for each question when you have two or more", Some(ui::choose(names, Some(cur), move |i| Msg::PrefDefault(picks[i].clone())))),
                     self.item("Models", format!("{} on this computer \u{00b7} download more or remove some", self.models.iter().filter(|m| !m.online).count()), Some(btn("Models\u{2026}", Some(Msg::SettingsTab(Tab::Models))))),
                 ]));
                 c = c.push(section("", vec![column![
@@ -47,7 +47,7 @@ impl App {
                 // What it does first, its keys at the right: a list to look things up in.
                 let mut keys = Column::new().spacing(8);
                 for (what, k) in SHORTCUTS {
-                    keys = keys.push(row![body(what).width(Length::Fill), small(k).align_x(Alignment::End)].spacing(12).align_y(Alignment::Center));
+                    keys = keys.push(if self.narrow() { Element::from(label(what, k)) } else { row![body(what).width(Length::Fill), small(k)].spacing(12).align_y(Alignment::Center).into() });
                 }
                 c = c.push(section("Keyboard shortcuts", vec![keys.into()]));
             }
@@ -63,7 +63,7 @@ impl App {
                         column![
                             body("Voice"),
                             small("How answers sound"),
-                            row![dropdown(names, cur, move |i| Msg::PrefVoice(picks[i].clone())).text_size(px(14.0)), btn("Hear it", Some(Msg::HearVoice))].spacing(6).align_y(Alignment::Center),
+                            row![ui::choose(names, cur, move |i| Msg::PrefVoice(picks[i].clone())), btn("Hear it", Some(Msg::HearVoice))].spacing(6).align_y(Alignment::Center),
                         ]
                         .spacing(6)
                         
@@ -240,9 +240,11 @@ impl App {
             // The switch and the way to the tool's page have separate hit targets.
             let details = row![symbol(tool_icon(k), 16, Tone::Plain), label(name, self.tool_summary(k))].spacing(12).align_y(Alignment::Center);
             let details = ui::menu_item(details, Some(Msg::ToolPage(Some(k))));
-            let switch = toggler(self.prefs.tool_on(k)).on_toggle(move |v| Msg::PrefTool(k, v));
+            let switch = ui::flip(self.prefs.tool_on(k), move |v| Msg::PrefTool(k, v));
             let arrow = icon_btn("go-next-symbolic", "Its own choices", false, Some(Msg::ToolPage(Some(k))));
-            rows.push(Item::Row(row![details, switch, arrow].spacing(12).align_y(Alignment::Center).into()));
+            // The words are pressed all the same where there is no room for it.
+            let line = if self.narrow() { row![details, switch] } else { row![details, switch, arrow] };
+            rows.push(Item::Row(line.spacing(12).align_y(Alignment::Center).into()));
         }
         c = c.push(section("", rows));
         let mut t: Vec<Item<Msg>> = Vec::new();
@@ -308,7 +310,7 @@ impl App {
         let (_, name, what) = discovery_core::localai_tools::SWITCHES.iter().copied().find(|x| x.0 == k).unwrap_or(("", "Tool", ""));
         let mut c = Column::new().spacing(20);
         c = c.push(row![with_icon("go-previous-symbolic", "Tools", false, Some(Msg::ToolPage(None)))]);
-        c = c.push(row![symbol(tool_icon(k), 32, Tone::Accent), column![title(name), small(what)].width(Length::Fill), toggler(self.prefs.tool_on(k)).on_toggle(move |v| Msg::PrefTool(k, v))].spacing(16).align_y(Alignment::Center));
+        c = c.push(row![symbol(tool_icon(k), 32, Tone::Accent), column![title(name), small(what)].width(Length::Fill), ui::flip(self.prefs.tool_on(k), move |v| Msg::PrefTool(k, v))].spacing(16).align_y(Alignment::Center));
         let seg = |on: bool, t: String, m: Msg| -> Element<'_, Msg> { pick(t, on, Some(m)) };
         let p = &self.prefs;
         match k {
@@ -635,7 +637,7 @@ impl App {
             if !k.builtin {
                 btns = btns.push(icon_btn("edit-delete-symbolic", "Remove", false, Some(sure(&format!("Remove \u{201c}{}\u{201d}?", sk::title(&k.name)), "Its steps are gone for good.", "Remove", Msg::SkillRemove(k.name.clone())))));
             }
-            btns = btns.push(toggler(on).on_toggle(move |v| Msg::SkillOn(name.clone(), v)));
+            btns = btns.push(ui::flip(on, move |v| Msg::SkillOn(name.clone(), v)));
             let who = if k.builtin { "Came with DiscoveryOS. " } else { "" };
             rows.push(self.item(&sk::title(&k.name), format!("{who}{}", k.description), Some(btns.into())));
         }
@@ -716,7 +718,7 @@ impl App {
             let mut btns = Row::new().spacing(4).align_y(Alignment::Center);
             btns = btns.push(icon_btn("edit-symbolic", "Change", false, Some(Msg::PlanEdit(s.id.clone()))));
             btns = btns.push(icon_btn("edit-delete-symbolic", "Remove", false, Some(sure(&format!("Remove \u{201c}{}\u{201d}?", s.title), "It won't run again. Its chat stays.", "Remove", Msg::PlanRemove(s.id.clone())))));
-            btns = btns.push(toggler(s.on).on_toggle(move |v| Msg::PlanOn(id.clone(), v)));
+            btns = btns.push(ui::flip(s.on, move |v| Msg::PlanOn(id.clone(), v)));
             let quiet = |t: &str, m: Msg| quiet(t.to_string(), Some(m));
             let mut acts = Row::new().spacing(18);
             if waiting.is_none() {

@@ -349,3 +349,32 @@ pub fn round<'a, M: Clone + 'static>(name: &'static str, what: &'static str, m: 
 pub fn rule<'a, M: 'static>() -> El<'a, M> {
     widget::container(widget::divider::horizontal::default()).padding([4, 0]).into()
 }
+
+/// A row that can be pressed and looks like any other, until the keyboard is on it.
+pub fn plain() -> theme::Button {
+    use button::Style;
+    fn look(focused: bool, t: &Theme) -> Style {
+        let c = t.cosmic();
+        let mut s = Style::new();
+        s.border_radius = c.corner_radii.radius_s.into();
+        if focused {
+            (s.outline_width, s.outline_color) = (2.0, c.accent.base.into());
+        }
+        s
+    }
+    theme::Button::Custom { active: Box::new(look), disabled: Box::new(|t| look(false, t)), hovered: Box::new(look), pressed: Box::new(look) }
+}
+
+/// A switch by itself. COSMIC's can't be reached with Tab, so a button that
+/// can stands around it; the pointer still finds the switch.
+pub fn flip<'a, M: Clone + 'static>(on: bool, set: impl Fn(bool) -> M + 'static) -> El<'a, M> {
+    let press = set(!on);
+    button::custom(widget::toggler(on).on_toggle(set)).class(plain()).padding(4).on_press(press).into()
+}
+
+/// A list to pick one from, reached with Tab in the same way: Enter goes on
+/// to the next one.
+pub fn choose<'a, S: AsRef<str> + Clone + Send + Sync + 'static, M: Clone + 'static>(names: Vec<S>, on: Option<usize>, set: impl Fn(usize) -> M + Send + Sync + 'static) -> El<'a, M> {
+    let next = (!names.is_empty()).then(|| set(on.map_or(0, |i| (i + 1) % names.len())));
+    button::custom(widget::dropdown(names, on, set).text_size(px(14.0))).class(plain()).padding(0).on_press_maybe(next).into()
+}

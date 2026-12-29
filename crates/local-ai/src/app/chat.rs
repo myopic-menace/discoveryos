@@ -85,7 +85,7 @@ impl App {
         let line = mouse_area(line).on_enter(Msg::HoverChat(Some(ch.id.clone()))).on_exit(Msg::HoverChat(None)).on_right_press(Msg::ChatMenu(Some(ch.id.clone())));
         let mut pop = popover(line).position(popover::Position::Bottom).on_close(Msg::ChatMenu(None));
         if let Some(part) = menu {
-            pop = pop.popup(ui::floating(self.chat_menu_view(ch, part)).width(264));
+            pop = pop.popup(ui::floating(id_container(self.chat_menu_view(ch, part), Id::new(keys::MENU))).width(264));
         }
         pop.into()
     }
@@ -193,7 +193,7 @@ impl App {
         if open {
             // Never higher or wider than the window has room for.
             let room = (self.window_height - 120.0).clamp(200.0, 620.0);
-            let menu = container(scrollable(self.menu(p))).max_height(room);
+            let menu = container(id_container(scrollable(self.menu(p)), Id::new(keys::MENU))).max_height(room);
             pop = pop.popup(ui::floating(menu).width(width.min(self.width - 16.0)));
         }
         pop.into()

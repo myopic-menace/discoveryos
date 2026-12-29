@@ -6,6 +6,7 @@
 //! in discovery_core::localai.
 
 mod chat;
+mod keys;
 mod marks;
 mod models;
 mod place;
@@ -23,7 +24,7 @@ use crate::ui::{self, body, bold, btn, card, field, fill, go, icon_btn, label, m
 use cosmic::iced::widget::{container, mouse_area, scrollable, slider, stack, Column, Row, Space};
 use cosmic::iced::{self, keyboard, window, Alignment, Color, Length, Size, Subscription, Task};
 use cosmic::widget::text_editor::{self, text_editor};
-use cosmic::widget::{dropdown, markdown, popover, text_input, toggler, Id};
+use cosmic::widget::{markdown, popover, text_input, toggler, Id};
 use cosmic::{theme, Core, Element, Theme};
 use discovery_core::localai::{self as ai, Chat, ChatInfo, Event, Model, Msg as Turn, Prefs, Project};
 use discovery_core::localai_addons as addons;
@@ -331,6 +332,11 @@ const SHORTCUTS: [(&str, &str); 12] = [
 pub enum Msg {
     Sure(Box<Sure>),
     SureYes,
+    /// Tab was pressed: what it went to should be in sight.
+    Tabbed,
+    InSight,
+    /// The arrows, in an open menu: down or up.
+    Walk(bool),
     /// More about a model in the list, or less.
     ModelOpen(String),
     OnlineOpen(bool),
@@ -4421,6 +4427,10 @@ impl App {
                 }
             }
             Msg::ModelFilter(k) => self.model_filter = k,
+            // COSMIC moves the keyboard on at the same press: a moment later it is there.
+            Msg::Tabbed => return Task::perform(async { std::thread::sleep(std::time::Duration::from_millis(30)) }, |_| Msg::InSight),
+            Msg::InSight => return keys::show(),
+            Msg::Walk(down) => return keys::walk(down),
             Msg::ModelOpen(id) => self.model_open = (self.model_open.as_ref() != Some(&id)).then_some(id),
             Msg::OnlineOpen(on) => {
                 self.online_open = on;
@@ -5371,6 +5381,9 @@ fn shortcut(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Msg> {
         keyboard::Key::Character("-") if m.command() => Some(Msg::TextSize(-1.0)),
         keyboard::Key::Character("0") if m.command() => Some(Msg::TextSize(1.0)),
         keyboard::Key::Character("v") if m.command() && !m.shift() => Some(Msg::PasteImage),
+        keyboard::Key::Named(keyboard::key::Named::Tab) if !m.control() => Some(Msg::Tabbed),
+        keyboard::Key::Named(keyboard::key::Named::ArrowDown) if m.is_empty() => Some(Msg::Walk(true)),
+        keyboard::Key::Named(keyboard::key::Named::ArrowUp) if m.is_empty() => Some(Msg::Walk(false)),
         _ => None,
     }
 }
