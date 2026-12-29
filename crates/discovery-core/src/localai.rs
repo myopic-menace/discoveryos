@@ -323,8 +323,12 @@ pub fn change_chat(home: &Path, id: &str, title: Option<&str>, project: Option<&
     Some(c)
 }
 
+#[path = "localai_history.rs"]
+mod history;
+
 pub fn delete_chat(home: &Path, id: &str) {
     let _ = fs::remove_file(chats_dir(home).join(format!("{}.json", safe_id(id))));
+    history::invalidate(home);
     let _ = fs::remove_dir_all(attachments_dir(home, id));
     let _ = fs::remove_dir_all(outputs_dir(home, id));
     forget_waiting(home, id);
@@ -338,7 +342,13 @@ pub fn forget_waiting(home: &Path, id: &str) {
 
 /// Sidebar metadata, pinned first and newest first within each group.
 pub fn list_chats(home: &Path) -> Vec<ChatInfo> {
-    let mut out: Vec<ChatInfo> = fs::read_dir(chats_dir(home))
+    let mut out = history::sidebar(home).unwrap_or_else(|| scan_chats(home));
+    out.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated.cmp(&a.updated)).then(b.id.cmp(&a.id)));
+    out
+}
+
+fn scan_chats(home: &Path) -> Vec<ChatInfo> {
+    fs::read_dir(chats_dir(home))
         .map(|rd| {
             rd.flatten()
                 .filter(|e| e.path().extension().map(|x| x == "json").unwrap_or(false))
@@ -349,9 +359,7 @@ pub fn list_chats(home: &Path) -> Vec<ChatInfo> {
                 })
                 .collect()
         })
-        .unwrap_or_default();
-    out.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated.cmp(&a.updated)).then(b.id.cmp(&a.id)));
-    out
+        .unwrap_or_default()
 }
 
 /// Chats outside projects older than the person's limit go (0 = keep them all).
@@ -382,9 +390,11 @@ pub fn search(home: &Path, query: &str) -> Vec<(ChatInfo, String)> {
 /// Search an existing sidebar snapshot, yielding to a newer query between files.
 pub fn search_list(home: &Path, query: &str, chats: Vec<ChatInfo>, limit: usize, cancel: &AtomicBool) -> Vec<(ChatInfo, String)> {
     let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_string).collect();
+    let candidates = history::candidates(home, &words, chats.len(), cancel);
     let mut out = Vec::new();
     for info in chats {
         if out.len() >= limit || cancel.load(Ordering::Relaxed) { break; }
+        if candidates.as_ref().is_some_and(|ids| !ids.contains(&info.id)) { continue; }
         let Some(c) = load_chat(home, &info.id) else { continue };
         let all = format!("{}\n{}", c.title, c.msgs.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n"));
         let low = all.to_lowercase();
