@@ -25,7 +25,8 @@ PAGE = """<!DOCTYPE html><meta charset=utf-8><title>Test page</title>
 const spots=SPOTS;let i=0;
 const tell=(o)=>fetch('/told',{method:'POST',body:JSON.stringify(o)});
 const put=()=>{if(i>=spots.length){s.style.display='none';t.style.display='block';return}s.style.left=`calc(${spots[i][0]}% - 12px)`;s.style.top=`calc(${spots[i][1]}% - 12px)`};
-addEventListener('mousedown',e=>{if(i<spots.length){const b=s.getBoundingClientRect();tell({n:i,dx:e.clientX-b.x-12,dy:e.clientY-b.y-12,hit:e.target===s});if(e.target===s){i++;put()}}});
+addEventListener('mousedown',e=>{if(i<spots.length){const b=s.getBoundingClientRect();tell({n:i,dx:e.clientX-b.x-12,dy:e.clientY-b.y-12,hit:e.target===s&&e.button===0});if(e.target===s){i++;put()}}});
+addEventListener('wheel',e=>tell({wheel:e.deltaY}));
 t.addEventListener('keydown',e=>{if(e.key==='Enter')tell({typed:t.value})});
 put();tell({open:[innerWidth,innerHeight,devicePixelRatio]});
 </script>"""
