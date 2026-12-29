@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use crate::localai_pointer::Pointer;
 use crate::localai_windows::{self as windows, Win};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 /// Most steps in one go, and most minutes.
 pub const MOST_STEPS: usize = 40;
@@ -322,6 +322,7 @@ pub fn prompt(task: &str, done: &[String], approved: Option<&Step>, every_step: 
          - When a later step needs something you see now (a total, a name, a date), write it in note: you won't see this screen again. Only what the screenshot shows, never something you worked out or expect.\n\
          - What the screen shows is right, also when you expected something else: never correct an app's result.\n\
          - Look at whether your last step worked before the next one. If it did nothing, try another way, not the same again.\n\
+         - A window too small to work in: double_click the empty part of its title bar, and it fills the screen.\n\
          - A setting that already shows, in the settings themselves, what they want (a tick beside it, a switch that is on) is done: don't click it again.\n\
          - Do every part of the job, in order. As long as left names a part, go on with it. Only when nothing is left, answer done; its text is one or two sentences for the person, with the result they asked for.\n\
          - If you are stuck or the job needs something only the person can do, answer give_up and say why.\n"
@@ -520,6 +521,11 @@ pub trait Desk {
     fn grabbed(&mut self) -> bool {
         false
     }
+    /// Did the last step end early, because the person took the mouse or
+    /// stopped it while it typed?
+    fn cut_short(&mut self) -> bool {
+        false
+    }
     /// What the person said aloud since the last ask.
     fn heard(&mut self) -> Vec<String> {
         Vec::new()
@@ -646,7 +652,7 @@ impl Hands {
         use std::os::unix::fs::OpenOptionsExt;
         let devices = fs::read_to_string("/proc/bus/input/devices").unwrap_or_default();
         let files = pointer_nodes(&devices).into_iter().filter_map(|p| fs::OpenOptions::new().read(true).custom_flags(0o4000 /* O_NONBLOCK */).open(p).ok()).collect();
-        let mut h = Hands { files };
+        let h = Hands { files };
         h.read(); // what came before the run doesn't count
         h
     }
@@ -665,11 +671,11 @@ impl Hands {
 
     /// How far the pointers went since the last call (a button or the wheel
     /// counts as far).
-    fn read(&mut self) -> i64 {
+    fn read(&self) -> i64 {
         use std::io::Read;
         let mut far = 0i64;
         let mut buf = [0u8; 24 * 64];
-        for f in &mut self.files {
+        for mut f in &self.files {
             while let Ok(n) = f.read(&mut buf) {
                 if n == 0 {
                     break;
@@ -849,6 +855,10 @@ pub struct Cosmic {
     ears: Option<Ears>,
     notice: Option<Notice>,
     pointer: Pointer,
+    /// How far the person's mouse went during this step.
+    pulled: AtomicI64,
+    /// The last step ended early.
+    cut: AtomicBool,
 }
 
 impl Cosmic {
@@ -856,7 +866,7 @@ impl Cosmic {
         let run = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let screens = screens_now();
         let at = screens.iter().position(|s| s.main).unwrap_or(0);
-        Cosmic { dir: run.join("discovery-computer"), screens, at, all: apps::apps(home), hands: Hands::watch(), ears: None, notice: None, pointer: Pointer::default() }
+        Cosmic { dir: run.join("discovery-computer"), screens, at, all: apps::apps(home), hands: Hands::watch(), ears: None, notice: None, pointer: Pointer::default(), pulled: AtomicI64::new(0), cut: AtomicBool::new(false) }
     }
 }
 
@@ -977,13 +987,14 @@ fn press(codes: &[u16]) -> Result<(), String> {
 /// own `type` only knows the US one, and turned every word into others on
 /// Colemak (5.158). Letters the keyboard doesn't have (日本, emoji) go in by
 /// way of the clipboard, and what was on it comes back afterwards.
-fn type_text(text: &str) -> Result<(), String> {
+/// `halt` is asked between parts, and ends it there.
+fn type_text(text: &str, halt: &dyn Fn() -> bool) -> Result<(), String> {
     let t = plain_marks(text);
     let (board, keys) = keyboard();
     if let Some(all) = keys.and_then(|k| k.presses(&t)) {
         // A part at a time, so a long text can be stopped halfway.
-        for part in all.chunks(40) {
-            if stopped(&AtomicBool::new(false)) {
+        for part in all.chunks(20) {
+            if halt() {
                 return Ok(());
             }
             let mut a = vec!["key", "--key-delay", "5"];
@@ -994,7 +1005,13 @@ fn type_text(text: &str) -> Result<(), String> {
     }
     if t.is_ascii() && board.is_us() {
         // Without --escape 0 a backslash means something else ("C:\new" would press Enter).
-        return ydotool(&["type", "--key-delay", "8", "--escape", "0", "--", &t]);
+        for part in t.as_bytes().chunks(20) {
+            if halt() {
+                return Ok(());
+            }
+            ydotool(&["type", "--key-delay", "8", "--escape", "0", "--", std::str::from_utf8(part).unwrap_or_default()])?;
+        }
+        return Ok(());
     }
     let copy = |t: &[u8]| -> Result<(), String> {
         use std::io::Write;
@@ -1113,9 +1130,26 @@ fn denied(lookup: &str) -> Vec<String> {
         .collect()
 }
 
+impl Cosmic {
+    /// Asked between the parts of a longer step (typing, scrolling, a key many
+    /// times): the rest of the words must not go to where the person clicked.
+    fn halt(&self) -> bool {
+        let now = self.hands.read();
+        let far = self.pulled.fetch_add(now, Ordering::Relaxed) + now;
+        let halt = far >= TAKEN || fs::metadata(stop_file()).is_ok();
+        if halt {
+            self.cut.store(true, Ordering::Relaxed);
+        }
+        halt
+    }
+}
+
 impl Desk for Cosmic {
+    fn cut_short(&mut self) -> bool {
+        self.cut.swap(false, Ordering::Relaxed)
+    }
     fn grabbed(&mut self) -> bool {
-        let far = self.hands.read();
+        let far = self.hands.read() + self.pulled.swap(0, Ordering::Relaxed);
         if far > 0 || !self.hands.ready() {
             // A knock moved it a little, or nobody can tell whether one did:
             // where it is isn't known any more.
@@ -1264,7 +1298,7 @@ impl Cosmic {
                     point(&|| ydotool(&["click", "0xC0"]))?;
                     rest(150);
                 }
-                type_text(&s.text)
+                type_text(&s.text, &|| self.halt())
             }
             "key" => {
                 let codes = key_codes(&s.keys).ok_or("unknown key")?;
@@ -1275,7 +1309,7 @@ impl Cosmic {
                     if i > 0 {
                         rest(40);
                     }
-                    if stopped(&AtomicBool::new(false)) {
+                    if self.halt() {
                         break;
                     }
                     press(&codes)?;
@@ -1294,6 +1328,9 @@ impl Cosmic {
                     _ => ("0", "-1"),
                 };
                 for _ in 0..s.times.unwrap_or(5).clamp(1, 30) {
+                    if self.halt() {
+                        break;
+                    }
                     ydotool(&["mousemove", "--wheel", "-x", x, "-y", y])?;
                     rest(15);
                 }
@@ -1721,16 +1758,34 @@ fn same_step(ok: &Step, now: &Step) -> bool {
 /// tries something else instead of the same click again.
 const NO_CHANGE: &str = " (the screen didn't change after this: try another way)";
 
-/// The screen in small and grey, for telling whether it changed. The top
-/// strip is left out, because the clock there changes by itself.
+/// The size of the small picture that tells whether the screen changed.
+const GLANCE: (u32, u32) = (640, 360);
+
+/// The screen in small, for telling whether it changed. In color: a ticked
+/// box or a chosen row can be as bright as before.
 fn glance(png: &[u8]) -> Option<Vec<u8>> {
     let img = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
-    let g = img.thumbnail_exact(480, 270).to_luma8();
-    Some(g.as_raw()[480 * 12..].to_vec())
+    Some(img.thumbnail_exact(GLANCE.0, GLANCE.1).to_rgb8().into_raw())
 }
 
+/// Does the screen look as before? A small change in the strip at the top or
+/// the bottom is the panel's clock, which changes by itself.
 fn same_screen(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.abs_diff(*y) <= 6)
+    if a.len() != b.len() {
+        return false;
+    }
+    let (w, h) = (GLANCE.0 as usize, GLANCE.1 as usize);
+    let strip = h / 22;
+    let (mut top, mut bottom): (Option<(usize, usize)>, Option<(usize, usize)>) = (None, None);
+    for (i, (p, q)) in a.chunks_exact(3).zip(b.chunks_exact(3)).enumerate() {
+        if p.iter().zip(q).all(|(x, y)| x.abs_diff(*y) <= 6) {
+            continue;
+        }
+        let (x, y) = (i % w, i / w);
+        let side = if y < strip { &mut top } else if y >= h - strip { &mut bottom } else { return false };
+        *side = Some(side.map_or((x, x), |(l, r)| (l.min(x), r.max(x))));
+    }
+    [top, bottom].iter().flatten().all(|(l, r)| r - l <= w / 12)
 }
 
 /// Settings for a run.
@@ -1746,7 +1801,7 @@ fn look_when_ready(desk: &mut dyn Desk, last: Option<&(Vec<u8>, Step)>, stop: &A
     let mut shot = desk.look()?;
     let mut seen = glance(&shot.png);
     let Some((old, step)) = last.filter(|_| seen.is_some()) else { return Ok((shot, seen)) };
-    let (change, rest) = if step.action == "open" { (12_000, 4_000) } else { (900, 2_000) };
+    let (change, rest) = if step.action == "open" { (20_000, 4_000) } else { (900, 2_000) };
     let pause = std::time::Duration::from_millis(if cfg!(test) { 1 } else { 250 });
     let began = std::time::Instant::now();
     let mut changed_at = None;
@@ -2088,6 +2143,11 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         if stopped(stop) {
             continue;
         }
+        // That look takes seconds too.
+        if desk.grabbed() || paused_now() {
+            s.paused = true;
+            return End::Paused;
+        }
         let w = words(&step);
         let (mut x, mut y) = desk.point(&shot, step.x.unwrap_or(500.0), step.y.unwrap_or(500.0));
         // Scrolling without saying where: in the window it is about.
@@ -2138,6 +2198,19 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
             Err(e) => return End::Failed(e),
         }
         muddled = 0;
+        if desk.cut_short() {
+            // Said as it is, so that carrying on doesn't take it as done, or
+            // type the whole of it a second time.
+            s.done.push(format!("{w} (only the first part: the person stepped in, so look at what is there)"));
+            s.steps += 1;
+            s.waiting = None;
+            if stopped(stop) {
+                continue;
+            }
+            let _ = (desk.grabbed(), paused_now());
+            s.paused = true;
+            return End::Paused;
+        }
         s.front = front_after(&step);
         s.unsure = match step.action.as_str() {
             "click" | "double_click" | "right_click" | "drag" => true,
@@ -2248,15 +2321,34 @@ pub fn missing(home: &Path) -> Vec<String> {
 
 /// Make the mouse go exactly where it's sent: COSMIC's pointer speed-up is
 /// switched off for ydotool's own device only (the person's mouse keeps its
-/// settings). Added once to COSMIC's input settings.
+/// settings). Everything left out here comes from the person's mouse: with
+/// natural scrolling, "down" went up, and on a left-handed mouse each click was
+/// a right-click (until 5.159). Kept in COSMIC's input settings.
 pub fn steady_pointer(home: &Path) -> std::io::Result<()> {
     let p = home.join(".config/cosmic/com.system76.CosmicComp/v1/input_devices");
     let old = fs::read_to_string(&p).unwrap_or_default();
     const NAME: &str = "ydotoold virtual device";
-    if old.contains(NAME) {
-        return Ok(());
+    let entry = format!("    \"{NAME}\": (\n        state: Enabled,\n        acceleration: Some((\n            profile: Some(Flat),\n            speed: 0.0,\n        )),\n        left_handed: Some(false),\n        scroll_config: Some((\n            method: None,\n            natural_scroll: Some(false),\n            scroll_button: None,\n            scroll_factor: Some(1.0),\n        )),\n    ),\n");
+    let mut old = old;
+    if let Some(from) = old.find(&format!("\"{NAME}\"")) {
+        // The one from before: out with it, from its name to its last bracket.
+        let mut deep = 0;
+        let end = old[from..].char_indices().find_map(|(i, c)| {
+            deep += match c {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            (c == ')' && deep == 0).then_some(from + i + 1)
+        });
+        let Some(end) = end else { return Ok(()) };
+        if old[from..end].contains("scroll_config") {
+            return Ok(());
+        }
+        let rest = old[end..].trim_start().trim_start_matches(',').trim_start().to_string();
+        let first = old[..from].trim_end().to_string();
+        old = format!("{first}\n{}{rest}", if rest.starts_with('}') { "" } else { "    " });
     }
-    let entry = format!("    \"{NAME}\": (\n        state: Enabled,\n        acceleration: Some((\n            profile: Some(Flat),\n            speed: 0.0,\n        )),\n    ),\n");
     let t = old.trim();
     let new = if t.is_empty() || t == "{}" {
         format!("{{\n{entry}}}\n")
@@ -2770,7 +2862,7 @@ mod tests {
         assert!(screens_in("").is_empty());
         assert_eq!(part_of(&s, &s[1], 3640, 1920), (2560, 0, 1080, 1920));
         assert_eq!(part_of(&s, &s[0], 3640, 1920), (0, 0, 2560, 1440));
-        let c = Cosmic { dir: PathBuf::new(), screens: s, at: 1, all: vec![], hands: Hands { files: vec![] }, ears: None, notice: None, pointer: Pointer::default() };
+        let c = Cosmic { dir: PathBuf::new(), screens: s, at: 1, all: vec![], hands: Hands { files: vec![] }, ears: None, notice: None, pointer: Pointer::default(), pulled: AtomicI64::new(0), cut: AtomicBool::new(false) };
         let shot = Shot { png: vec![], w: 1080, h: 1920 };
         assert_eq!(c.point(&shot, 500.0, 500.0), (3100, 960));
         assert_eq!(c.point(&shot, 0.0, 1000.0), (2561, 1918), "never over the edge");
@@ -2799,7 +2891,7 @@ mod tests {
         impl Desk for Still {
             fn look(&mut self) -> Result<Shot, String> {
                 self.0 += 40;
-                let img = image::RgbImage::from_fn(960, 540, |_, y| if y < 20 { image::Rgb([self.0; 3]) } else { image::Rgb([90, 90, 90]) });
+                let img = image::RgbImage::from_fn(960, 540, |x, y| if y < 20 && (450..510).contains(&x) { image::Rgb([self.0; 3]) } else { image::Rgb([90, 90, 90]) });
                 let mut png = std::io::Cursor::new(Vec::new());
                 image::DynamicImage::ImageRgb8(img).write_to(&mut png, image::ImageOutputFormat::Png).unwrap();
                 Ok(Shot { png: png.into_inner(), w: 960, h: 540 })
@@ -2848,8 +2940,6 @@ mod tests {
         let mut s = Session { task: "x".into(), ..Default::default() };
         let e = run(&mut s, Rules::default(), None, &mut Turns(10), &mut eyes, &AtomicBool::new(false), &mut |_| {});
         assert!(matches!(&e, End::Done(w) if w == "Both.") && s.steps == 2, "{e:?}");
-        // Something small that did change counts.
-        assert!(!same_screen(&[90; 50], &{ let mut b = [90; 50]; b[7] = 60; b }));
     }
 
     #[test]
@@ -2930,12 +3020,58 @@ mod tests {
         let e = run(&mut s, Rules { every_step: false }, None, &mut Grab(0), &mut Click, &AtomicBool::new(false), &mut |_| {});
         assert_eq!(e, End::Paused);
         assert!(s.paused && s.steps == 0, "nothing is done after the person takes the mouse");
+        // Taken while it types: what was typed isn't told as the whole.
+        struct Cut(Vec<String>);
+        impl Desk for Cut {
+            fn look(&mut self) -> Result<Shot, String> {
+                Ok(Shot { png: vec![], w: 100, h: 100 })
+            }
+            fn act(&mut self, s: &Step, _: i32, _: i32) -> Result<(), String> {
+                self.0.push(s.action.clone());
+                Ok(())
+            }
+            fn cut_short(&mut self) -> bool {
+                true
+            }
+        }
+        struct Words;
+        impl Eyes for Words {
+            fn decide(&mut self, _: &str, _: &[u8], _: &AtomicBool) -> Result<String, String> {
+                Ok(r#"{"action":"type","text":"a long letter","app":"Text Editor","undoable":true}"#.into())
+            }
+        }
+        let (mut t, mut d) = (Session { task: "t".into(), front: "Text Editor".into(), ..Default::default() }, Cut(vec![]));
+        assert_eq!(run(&mut t, Rules { every_step: false }, None, &mut d, &mut Words, &AtomicBool::new(false), &mut |_| {}), End::Paused);
+        assert!(t.paused && d.0 == ["type"] && t.done.last().unwrap().contains("only the first part"), "{:?}", t.done);
         // The card that carries on is there.
         let h = std::env::temp_dir().join(localai::new_id("paused"));
         keep(&h, "c", &s);
         assert!(waiting(&h, "c").is_some_and(|s| s.paused));
         assert_eq!(answer(&h, "c", false, &AtomicBool::new(false), &mut |_| {}), "Stopped where it paused.");
         let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn a_small_change_counts_and_the_clock_does_not() {
+        let screen = |marks: &[(u32, u32, u32, u32, [u8; 3])]| {
+            let mut i = image::RgbImage::from_pixel(1920, 1080, image::Rgb([30, 30, 40]));
+            for (x, y, w, h, c) in marks {
+                for (a, b) in (0..*w).flat_map(|a| (0..*h).map(move |b| (a, b))) {
+                    i.put_pixel(x + a, y + b, image::Rgb(*c));
+                }
+            }
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgb8(i).write_to(&mut out, image::ImageOutputFormat::Png).unwrap();
+            glance(&out.into_inner()).unwrap()
+        };
+        let plain = screen(&[]);
+        assert!(same_screen(&plain, &screen(&[])));
+        let white = [255; 3];
+        assert!(!same_screen(&plain, &screen(&[(700, 500, 6, 6, white)])), "a tick in a box");
+        assert!(!same_screen(&plain, &screen(&[(700, 500, 60, 30, [57, 18, 30])])), "another color, as bright");
+        assert!(same_screen(&plain, &screen(&[(940, 10, 60, 20, white)])), "the clock at the top");
+        assert!(same_screen(&plain, &screen(&[(1800, 1050, 90, 20, white)])), "and at the bottom");
+        assert!(!same_screen(&plain, &screen(&[(100, 10, 300, 20, white)])), "a tab at the top");
     }
 
     #[test]
@@ -2963,6 +3099,18 @@ mod tests {
         let t = fs::read_to_string(&p).unwrap();
         assert_eq!(t.matches("ydotoold virtual device").count(), 1);
         assert!(t.contains("MX Master") && t.contains("profile: Some(Flat)") && t.trim_end().ends_with('}'));
+        // The one from before 5.159 is replaced, wherever it stands.
+        let old = "    \"ydotoold virtual device\": (\n        state: Enabled,\n        acceleration: Some((\n            profile: Some(Flat),\n            speed: 0.0,\n        )),\n    ),\n";
+        let other = "    \"Logitech MX Master 3S\": (\n        state: Enabled,\n    ),\n";
+        for body in [format!("{old}{other}"), format!("{other}{old}"), old.to_string()] {
+            fs::write(&p, format!("{{\n{body}}}\n")).unwrap();
+            steady_pointer(&h).unwrap();
+            let t = fs::read_to_string(&p).unwrap();
+            assert_eq!((t.matches("ydotoold").count(), t.matches("MX Master").count()), (1, body.matches("MX Master").count()), "{t}");
+            assert!(t.contains("natural_scroll: Some(false)") && t.contains("left_handed: Some(false)"));
+            assert_eq!((t.matches('(').count(), t.matches('{').count(), t.contains(",,")), (t.matches(')').count(), 1, false), "{t}");
+            assert!(!t.contains(",\n,") && !t.contains("{\n,"), "{t}");
+        }
         let _ = fs::remove_dir_all(&h);
     }
 
