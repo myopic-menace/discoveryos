@@ -906,12 +906,15 @@ def s_computer(r):
         r.m.shot("try-" + what)
         if was != now:
             time.sleep(25)
-    press = "ydotool mousemove -a -x 0 -y 0; sleep .3; ydotool mousemove -a -x 584 -y 15; sleep .5; ydotool click 0xC0"
-    r.m.run("pkill firefox; pkill -x local-ai")
+    press = "ydotool mousemove -a -x 0 -y 0; sleep .3; ydotool mousemove -a -x 1168 -y 32; sleep 1; ydotool click 0xC0"
+    r.m.run("pkill -f [z]en-b; pkill -f [f]irefox; pkill -x local-ai")
     time.sleep(4)
     alive("only-button", press, "local-ai")
     r.m.run("pkill -x local-ai")
     alive("files-button", press, "cosmic-files")
+    r.m.run("pkill -x cosmic-files")
+    alive("edit-button", press, "cosmic-edit")
+    print(r.m.run("ps -u test -o args | grep -iE 'zen|firefox' | head -3; journalctl -b --no-pager _COMM=cosmic-comp | grep panicked")[1])
     print(desk(r, "tail -c 3000 /tmp/local-ai.log; ps -C local-ai,discovery-installer -o pid,pcpu,etime,args; journalctl --user -b -p warning --no-pager | tail -30")[1])
 
 
