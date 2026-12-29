@@ -4,9 +4,9 @@
 
 use super::pages::{hero, steps_list};
 use super::*;
-use crate::ui::{bold, buttons, card, item, page, plain, primary, section, small, toned, words, Item, Tone};
-use cosmic::iced::Length;
-use cosmic::widget::{column, secure_input, settings, Column};
+use crate::ui::{bold, buttons, card, item, page, plain, primary, section, small, symbol, toned, words, Item, Tone};
+use cosmic::iced::{Alignment, Length};
+use cosmic::widget::{button, column, progress_bar, row, secure_input, settings, Column};
 use discovery_core::window::{self as core_window, Ask};
 use serde_json::{json, Value};
 use std::process::ChildStdin;
@@ -24,6 +24,8 @@ pub enum JobMsg {
     TypedDone,
     Stop,
     Close,
+    /// Open or close what is under "Details".
+    Details,
 }
 
 /// Where the command is.
@@ -35,6 +37,59 @@ pub enum Stage {
     Failed(String),
 }
 
+/// The step a command is at, as it names it (discovery_core::window::step).
+#[derive(Debug, Clone, PartialEq)]
+struct At {
+    n: usize,
+    /// 0: nobody knows how many there are.
+    of: usize,
+    words: String,
+    /// How far this one step is (0 to 1), where that can be told.
+    frac: Option<f32>,
+}
+
+impl At {
+    fn parse(l: &str) -> Option<At> {
+        let (count, words) = l.strip_prefix(core_window::AT)?.split_once('\t')?;
+        let (n, of) = count.split_once(' ')?;
+        Some(At { n: n.trim().parse().ok()?, of: of.trim().parse().ok()?, words: words.trim().into(), frac: None })
+    }
+
+    fn line(&self) -> String {
+        if self.of > 1 {
+            format!("Step {} of {}: {}", self.n, self.of, self.words)
+        } else {
+            format!("{}\u{2026}", sentence_start(&self.words))
+        }
+    }
+
+    /// How full the bar is; None: it only moves. A step that can't be
+    /// measured stands at its middle.
+    fn bar(&self) -> Option<f32> {
+        let (n, of) = (self.n.max(1) as f32, self.of.max(1) as f32);
+        match self.frac {
+            Some(f) => Some(((n - 1.0 + f) / of).clamp(0.0, 1.0)),
+            None if self.of > 1 => Some(((n - 0.5) / of).clamp(0.0, 1.0)),
+            None => None,
+        }
+    }
+
+    /// Where it was when it stopped.
+    fn stopped(&self) -> String {
+        let words = self.words.split(" (").next().unwrap_or("");
+        if self.of > 1 {
+            format!("It stopped at step {} of {}, {words}.", self.n, self.of)
+        } else {
+            format!("It stopped while {words}.")
+        }
+    }
+}
+
+fn sentence_start(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
 pub struct Job {
     /// Counts runs, so a line from an earlier one is never taken for this one's.
     pub run: u32,
@@ -44,6 +99,14 @@ pub struct Job {
     pub args: Vec<String>,
     pub stage: Stage,
     pub(super) upd: UpdRun,
+    at: Option<At>,
+    /// The first of the printed lines that is the outcome.
+    outcome: Option<usize>,
+    /// The first of the printed lines that belongs to the next question.
+    fresh: usize,
+    /// Everything it did and printed, for "Details".
+    log: Vec<String>,
+    details: bool,
     pub ask: Option<Ask>,
     ticks: Vec<bool>,
     typed: String,
@@ -89,6 +152,7 @@ impl Job {
 
     fn answer(&mut self, v: Value) {
         self.ask = None;
+        self.fresh = self.upd.said.len();
         self.ticks.clear();
         self.typed.clear();
         if let Some(i) = self.stdin.as_mut() {
@@ -103,8 +167,39 @@ impl Job {
                 _ => Vec::new(),
             };
             self.ask = Some(a);
+        } else if let Some(a) = At::parse(l) {
+            self.fresh = self.upd.said.len();
+            self.upd.detail.clear();
+            self.log.push(a.line());
+            self.at = Some(a);
+        } else if l == core_window::RESULT {
+            self.outcome.get_or_insert(self.upd.said.len());
+        } else if let (Some(at), Some((pct, detail))) = (&mut self.at, l.strip_prefix("@progress ").and_then(|r| r.split_once('\t'))) {
+            if let Ok(p) = pct.trim().parse::<f32>() {
+                at.frac = Some((p / 100.0).clamp(at.frac.unwrap_or(0.0), 1.0));
+            }
+            if !detail.trim().is_empty() {
+                self.upd.detail = detail.trim().into();
+            }
         } else {
+            let before = self.upd.said.len();
             self.upd.line(l);
+            self.log.extend_from_slice(&self.upd.said[before..]);
+        }
+    }
+
+    /// What to read when it is done. A command that doesn't say which of its
+    /// lines those are: all of them.
+    fn outcome(&self) -> &[String] {
+        let said = &self.upd.said;
+        &said[self.outcome.unwrap_or(0).max(said.len().saturating_sub(60)).min(said.len())..]
+    }
+
+    /// Whether "Details" would show anything that isn't on the page already.
+    fn has_details(&self) -> bool {
+        match self.stage {
+            Stage::Done => self.outcome.is_some_and(|n| n > 0),
+            _ => self.log.iter().any(|l| self.at.as_ref().is_none_or(|a| *l != a.line())),
         }
     }
 }
@@ -165,7 +260,7 @@ impl App {
             Ok(i) => (Stage::Running, Some(i)),
             Err(e) => (Stage::Failed(format!("It could not start ({e}).")), None),
         };
-        self.job = Some(Job { run, page, title: title.into(), args, stage, upd: UpdRun::default(), ask: None, ticks: Vec::new(), typed: String::new(), stdin });
+        self.job = Some(Job { run, page, title: title.into(), args, stage, upd: UpdRun::default(), at: None, outcome: None, fresh: 0, log: Vec::new(), details: false, ask: None, ticks: Vec::new(), typed: String::new(), stdin });
         Task::batch([
             Task::run(rx, move |m| Msg::Job(run, m)),
             to_top(),
@@ -199,6 +294,7 @@ impl App {
                 job.ask = None;
                 job.stdin = None;
             }
+            JobMsg::Details => job.details = !job.details,
             JobMsg::Close => {
                 if !job.running() {
                     self.job = None;
@@ -230,7 +326,11 @@ impl App {
             core_window::CANCELLED | 126 | 127 => self.note = Some((page, "Cancelled. Nothing was changed.".into(), false)),
             _ if stopped => self.note = Some((page, if job.is_upgrade() { "Stopped. Nothing was changed.".into() } else { "Stopped.".into() }, false)),
             _ => {
-                let why = if why.is_empty() { job.upd.said.pop().unwrap_or_default() } else { why };
+                let why = match (why.is_empty(), job.outcome) {
+                    (false, _) => why,
+                    (true, Some(_)) => job.outcome().join(" "),
+                    (true, None) => job.upd.said.last().cloned().unwrap_or_default(),
+                };
                 job.stage = Stage::Failed(why_words(&why));
                 self.job = Some(job);
             }
@@ -259,19 +359,50 @@ impl App {
         };
         let gap = cosmic::theme::spacing().space_xs;
         let mut side = column![widget::text::title4(head)].spacing(gap).width(Length::Fill);
-        if let Stage::Failed(why) = &job.stage {
-            side = side.push(toned(why.clone(), Tone::Warn));
+        // An update or upgrade lists its steps beside a ring; every other
+        // command says the one it is at over a bar.
+        let listed = !job.upd.steps.is_empty();
+        match &job.stage {
+            Stage::Failed(why) => {
+                if let Some(a) = &job.at {
+                    side = side.push(words(a.stopped()));
+                }
+                side = side.push(toned(why.clone(), Tone::Warn));
+            }
+            Stage::Done => {
+                if !job.outcome().is_empty() {
+                    side = side.push(words(job.outcome().join("\n")));
+                }
+            }
+            _ if job.ask.is_some() => {
+                // What it said since the last question belongs to this one.
+                let said = &job.upd.said[job.fresh.min(job.upd.said.len())..];
+                if !said.is_empty() {
+                    side = side.push(words(said.join("\n")));
+                }
+            }
+            _ if listed => side = side.push(steps_list(&job.upd)),
+            _ => {
+                side = side.push(words(job.at.as_ref().map_or_else(|| "Getting ready\u{2026}".into(), At::line)));
+                let bar = match job.at.as_ref().and_then(At::bar) {
+                    Some(f) => progress_bar::determinate_linear(f),
+                    None => progress_bar::indeterminate_linear(),
+                };
+                side = side.push(widget::container(bar.width(Length::Fill)).max_width(360));
+                if !job.upd.detail.is_empty() {
+                    side = side.push(words(job.upd.detail.clone()));
+                }
+            }
         }
-        if !job.upd.steps.is_empty() && job.running() {
-            side = side.push(steps_list(&job.upd));
-        } else {
-            let said = &job.upd.said;
-            if !said.is_empty() {
-                side = side.push(words(said[said.len().saturating_sub(60)..].join("\n")));
+        if job.ask.is_none() && job.has_details() {
+            let arrow = symbol(if job.details { "pan-up-symbolic" } else { "pan-down-symbolic" }, 16, Tone::Plain);
+            let head = row![small("Details"), arrow].spacing(6).align_y(Alignment::Center);
+            // One part of its own, whether open or not: see the password field.
+            let mut fold = column![button::custom(head).padding([4, 0]).class(cosmic::theme::Button::Text).on_press(say(JobMsg::Details))].spacing(gap);
+            if job.details {
+                fold = fold.push(small(job.log[job.log.len().saturating_sub(80)..].join("\n")));
             }
-            if job.running() && !job.upd.detail.is_empty() {
-                side = side.push(small(job.upd.detail.clone()));
-            }
+            side = side.push(fold);
         }
         let mut choices = None;
         if let Some(ask) = &job.ask {
@@ -316,15 +447,16 @@ impl App {
                 Stage::Done => side = side.push(primary("Close", Some(say(JobMsg::Close)))),
                 Stage::Failed(why) => {
                     side = side.push(primary("Close", Some(say(JobMsg::Close))));
-                    let said = &job.upd.said;
+                    let said = &job.log;
                     let log = format!("'discovery {}', run from Ground Control, did not finish.\nWhy, in its own words: {why}\nWhat it printed:\n{}\n", job.args.join(" "), said[said.len().saturating_sub(80)..].join("\n"));
                     side = side.push_maybe(self.explain_ui(format!("job:{}", job.run), log));
                 }
             }
         }
         side = side.push_maybe(self.status_line(job.page));
-        // No ring at a question: nothing is going on until it is answered.
-        let body = if job.ask.is_some() { side.into() } else { hero(self.narrow(), self.ring(state, job.upd.pct), side) };
+        // No ring at a question (nothing is going on until it is answered), or
+        // where there is a bar.
+        let body = if job.ask.is_some() || (job.running() && !listed) { side.into() } else { hero(self.narrow(), self.ring(state, job.upd.pct), side) };
         page(job.title.clone(), "").push(card(body)).push_maybe(choices)
     }
 }
@@ -334,11 +466,14 @@ static TYPED: LazyLock<Id> = LazyLock::new(|| Id::new("job-typed"));
 
 /// A command as it is halfway or over, for the looks check.
 #[cfg(test)]
-pub(super) fn looks_like(ask: Option<Ask>, stage: Stage) -> App {
-    let mut w = tests::with(&["upgrade"]);
+pub(super) fn looks_like(lines: &[&str], details: bool, ask: Option<Ask>, stage: Stage) -> App {
+    let mut w = tests::with(&["backup", "now"]);
     if let Some(j) = w.job.as_mut() {
-        j.title = "Put settings back".into();
-        j.upd.said = vec!["Comparing with the last good start.".into(), "Restart when it suits you.".into()];
+        j.title = "Repair the startup menu".into();
+        j.details = details;
+        for l in lines {
+            j.line(l);
+        }
         j.ticks = vec![true, false];
         (j.ask, j.stage) = (ask, stage);
     }
@@ -357,6 +492,11 @@ mod tests {
             args: args.iter().map(|a| a.to_string()).collect(),
             stage: Stage::Running,
             upd: UpdRun::default(),
+            at: None,
+            outcome: None,
+            fresh: 0,
+            log: Vec::new(),
+            details: false,
             ask: None,
             ticks: Vec::new(),
             typed: String::new(),
@@ -431,6 +571,72 @@ mod tests {
         let mut w = with(&["undo"]);
         let _ = w.update(Msg::Job(7, JobMsg::End(0, String::new())));
         assert!(w.job_running());
+    }
+
+    #[test]
+    fn a_fix_tells_its_steps_and_not_what_it_prints() {
+        let mut j = job(&["fix", "app-store"]);
+        assert_eq!((j.at.clone(), j.has_details()), (None, false));
+        j.line("@at 1 3\tchecking the files (a few minutes)");
+        let bar = |j: &Job| j.at.as_ref().and_then(At::bar).map(|b| (b * 100.0).round());
+        assert_eq!((j.at.as_ref().unwrap().line().as_str(), bar(&j)), ("Step 1 of 3: checking the files (a few minutes)", Some(17.0)));
+        assert!(!j.has_details(), "the step alone is on the page already");
+        j.line("@progress 50.0\t");
+        assert_eq!(bar(&j), Some(17.0));
+        j.line("@progress 90.0\tTouch it");
+        assert_eq!((bar(&j), j.upd.detail.as_str()), (Some(30.0), "Touch it"));
+        j.line("Some file was damaged");
+        assert!(j.has_details());
+        j.line("@at 2 3\tdownloading");
+        assert_eq!((bar(&j), j.upd.detail.as_str()), (Some(50.0), ""));
+        j.line("@result");
+        j.line("Repaired.");
+        j.line("@at 3 3\tlooking");
+        j.line("@result");
+        j.stage = Stage::Done;
+        assert_eq!(j.outcome(), ["Repaired."]);
+        assert_eq!(j.log, ["Step 1 of 3: checking the files (a few minutes)", "Some file was damaged", "Step 2 of 3: downloading", "Repaired.", "Step 3 of 3: looking"]);
+
+        // Steps nobody can count: a bar that only moves, and no number.
+        j.line("@at 0 0\topening the drive");
+        assert_eq!((j.at.as_ref().unwrap().line().as_str(), bar(&j)), ("Opening the drive\u{2026}", None));
+        // A command that names nothing shows all it said, as ever.
+        let mut j = job(&["x"]);
+        j.line("One");
+        j.line("Two");
+        j.stage = Stage::Done;
+        assert_eq!((j.outcome(), j.has_details()), (&["One".to_string(), "Two".into()][..], false));
+    }
+
+    #[test]
+    fn a_fix_that_fails_says_where_and_why() {
+        let mut w = with(&["fix", "boot-entry"]);
+        for l in ["@at 2 3\tputting the entry back (a minute)", "What bootctl said:", "  no space"] {
+            let _ = w.update(Msg::Job(1, JobMsg::Line(l.into())));
+        }
+        let _ = w.update(Msg::Job(1, JobMsg::End(1, "discovery: the boot loader could not be put back".into())));
+        let j = w.job.as_ref().unwrap();
+        assert_eq!(j.stage, Stage::Failed("The boot loader could not be put back.".into()));
+        assert_eq!(j.at.as_ref().unwrap().stopped(), "It stopped at step 2 of 3, putting the entry back.");
+        assert!(j.has_details() && !j.details);
+        // Nothing on the error output: the outcome it printed is the reason, whole.
+        let mut w = with(&["x"]);
+        for l in ["Looking", "@result", "One went wrong.", "Try it again."] {
+            let _ = w.update(Msg::Job(1, JobMsg::Line(l.into())));
+        }
+        let _ = w.update(Msg::Job(1, JobMsg::End(1, String::new())));
+        assert_eq!(w.job.as_ref().unwrap().stage, Stage::Failed("One went wrong. Try it again.".into()));
+    }
+
+    #[test]
+    fn a_question_comes_with_what_was_said_for_it() {
+        let mut j = job(&["backup", "choose"]);
+        j.line("Room: 20 GB");
+        j.line(&Ask::Secret { text: "Password".into() }.line());
+        assert_eq!(j.upd.said[j.fresh..], ["Room: 20 GB"]);
+        j.answer(json!("x"));
+        j.line("That password did not open it.");
+        assert_eq!(j.upd.said[j.fresh..], ["That password did not open it."]);
     }
 
     #[test]

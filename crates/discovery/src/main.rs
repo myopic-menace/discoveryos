@@ -1292,13 +1292,42 @@ fn back(l: &Layout, rest: &[String]) -> Result<u8> {
         Some(name) => Some(name.to_string()),
         None => None,
     };
+    window::doing("choosing the version the next restart starts");
     let target = deploy::go_back(l, named.as_deref())?;
+    window::result();
     println!("At the next restart the computer goes back to the version from {}.", deploy::id_when(&target));
     println!("Your files in your home folder are not affected.");
     Ok(0)
 }
 
 // ------------------------------------------------------------------ undo, added, reset
+
+/// Say what a new system version being prepared is at. In a terminal the line
+/// itself; in Ground Control it is one of the steps there will be. What is
+/// not one of them (another install being waited for) is told beside the step.
+fn prepare_say(removing: bool) -> impl FnMut(&str) {
+    let mut steps = vec![("Making a copy", "making a copy of the system")];
+    if removing {
+        steps.push(("Removing what was added", "removing what was added"));
+    }
+    steps.push(("Building the startup image", "building the startup image (about a minute)"));
+    steps.push(("Checking the new version", "checking the new version"));
+    if secure::keys_exist() {
+        steps.push(("Signing the startup image", "signing the startup image for Secure Boot"));
+    }
+    if window::on() {
+        window::doing("getting ready");
+    }
+    move |m: &str| {
+        if !window::on() {
+            println!("\x1b[1m{m}\x1b[0m");
+        } else if let Some(i) = steps.iter().position(|s| m.starts_with(s.0)) {
+            window::step(i + 1, steps.len(), steps[i].1);
+        } else {
+            window::detail(m);
+        }
+    }
+}
 
 fn undo_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
     let _lock = Lock::take(&l.lock_file())?;
@@ -1321,8 +1350,8 @@ fn undo_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
         None => 1,
     };
     hint!("DiscoveryOS undo\n");
-    let mut say = |m: &str| println!("\x1b[1m{m}\x1b[0m");
-    let (p, _) = undo::stage(l, nth, &mut say)?;
+    let (p, _) = undo::stage(l, nth, &mut prepare_say(false))?;
+    window::result();
     println!("\nReady. At the next restart the system is as it was before: {}", p.what);
     if window::on() {
         println!("Until you restart nothing has changed. \u{201c}Don't use it\u{201d} on the Updates page calls it off, and \u{201c}Go back a version\u{201d} returns to the system as it is now.");
@@ -1423,6 +1452,7 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
     if let Some(other) = rest.iter().find(|a| !matches!(a.as_str(), "free" | "--yes" | "-y" | "--trash")) {
         bail!("'{other}' is not a space option. Try: discovery space, or: discovery space free [--trash]");
     }
+    window::doing("looking at what can be cleared");
     let trash = calling_home().map(|h| h.join(".local/share/Trash")).filter(|t| t.is_dir());
     let (free, total) = space::free_and_total(&l.state).unwrap_or((0, 0));
     println!("Room on the system drive: {} free of {}", util::human_size(free), util::human_size(total));
@@ -1432,7 +1462,8 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
     }
     let items = space::items(trash.as_deref());
     println!("\nWhat can be cleared safely:\n");
-    for i in &items {
+    // Ground Control has no way to ask for the wastebasket, so it isn't offered there.
+    for i in items.iter().filter(|i| !window::on() || with_trash || i.key != "trash") {
         let size = match i.bytes {
             Some(b) => util::human_size(b),
             None => "?".to_string(),
@@ -1455,6 +1486,9 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
     // Old system versions first (the same tidy-up as 'discovery cleanup').
     // The lock is held to the end: an update being prepared meanwhile would
     // have the packages it just downloaded cleared from under it.
+    let todo: Vec<&space::Item> = items.iter().filter(|i| i.key != "versions" && (i.key != "trash" || with_trash)).collect();
+    let steps = todo.len() + 1;
+    window::step(1, steps, "clearing old system versions");
     let lock = Lock::take(&l.lock_file());
     match &lock {
         Ok(_) => match deploy::ensure_top(l).and_then(|_| deploy::prune(l, KEEP_OTHERS)) {
@@ -1464,10 +1498,9 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
         Err(e) => println!("  System versions: skipped ({e})"),
     }
     let mut problems = 0;
-    for i in items.iter().filter(|i| i.key != "versions") {
-        if i.key == "trash" && !with_trash {
-            continue;
-        }
+    let mut not_cleared: Vec<String> = Vec::new();
+    for (n, i) in todo.into_iter().enumerate() {
+        window::step(n + 2, steps, &format!("clearing {}", i.short()));
         if i.key == "packages" && lock.is_err() {
             println!("  {}: skipped (an update is using them)", i.title);
             continue;
@@ -1480,12 +1513,17 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
             (Some(b), Some(why)) if b > 0 => println!("  {title}: {} cleared, but {why}", util::human_size(b)),
             (_, Some(why)) => println!("  {title}: not cleared ({why})"),
         }
-        if c.problem.is_some() {
+        if let Some(why) = &c.problem {
             problems += 1;
+            not_cleared.push(format!("{} ({why})", i.short()));
         }
     }
+    window::result();
     let after = space::free_and_total(&l.state).map(|x| x.0).unwrap_or(free);
     println!("\nFree now: {} ({} more than before).", util::human_size(after), util::human_size(after.saturating_sub(free)));
+    if lock.is_err() && window::on() {
+        println!("Old system versions and downloaded packages were left alone: an update is using them.");
+    }
     if problems > 0 {
         println!("Some of it could not be cleared; the details are in /var/log/discovery/discovery.log. The rest was cleared as usual.");
     }
@@ -1494,6 +1532,9 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
     let _ = std::fs::remove_file(l.run.join("space-level"));
     if let Ok(checks) = doctor_checks(l) {
         let _ = Report { when: util::now_unix(), checks }.save(l);
+    }
+    if problems > 0 && window::on() {
+        bail!("not everything could be cleared: {}. The rest was, and {} is free now.", not_cleared.join(", "), util::human_size(after));
     }
     Ok(if problems > 0 { 1 } else { 0 })
 }
@@ -1557,8 +1598,12 @@ fn backup_status(l: &Layout) {
 
 fn backup_choose(l: &Layout, want: Option<&str>) -> Result<u8> {
     let system = discovery_core::careful::system_drives(&l.esp);
+    window::doing("looking for drives");
     let found = backup::drives(&system);
     if found.is_empty() {
+        if window::on() {
+            bail!("no drive to back up to was found. Plug in a USB or second drive and try again. A drive with nothing on it yet needs formatting first (COSMIC Disks).");
+        }
         println!("No drive to back up to was found. Plug in a USB or second drive and try again.");
         println!("A drive with nothing on it yet needs formatting first (COSMIC Disks).");
         return Ok(1);
@@ -1592,6 +1637,7 @@ fn backup_choose(l: &Layout, want: Option<&str>) -> Result<u8> {
         hint!("\n{} is locked. Type its password once to open it.", d.name());
         for left in (0..3).rev() {
             let p = read_password(&format!("Password for {}: ", d.name()));
+            window::doing(&format!("opening {}", d.name()));
             match backup::unlock(&d.luks_uuid, &backup::Secret::Password(&p)) {
                 Ok(()) => {
                     password = Some(p);
@@ -1754,18 +1800,23 @@ fn bring_back_now(l: &Layout) -> Result<u8> {
             }
         }
     }
-    println!("Bringing the rest of your files back from {name}. You can keep using the computer.");
-    let mut last = 101;
+    hint!("Bringing the rest of your files back from {name}. You can keep using the computer.");
+    let (mut last, mut told) = (101, 101);
     let end = bring_back(l, &job, &mut |n, of| {
         let p = (n.saturating_mul(100) / of.max(1)) as u32;
         if p / 10 != last / 10 {
             last = p;
-            println!("{p} %");
+            hint!("{p} %");
+        }
+        if window::on() && p != told {
+            told = p;
+            window::within(p as f64 / 100.0);
         }
     })?;
     match end {
         End::Done(j) => {
             let (title, body) = back_words(&j);
+            window::result();
             flair::shine(&format!("\n{title}."));
             println!("{body}");
             Ok(0)
@@ -1781,6 +1832,7 @@ fn backup_now(l: &Layout, interactive: bool) -> Result<u8> {
     };
     // First what is still to come back from that drive, then the backup.
     if interactive && discovery_core::bringback::waits_on(l, &c.uuid) {
+        window::doing("bringing the rest of your files back first");
         let code = bring_back_now(l)?;
         if code != 0 || discovery_core::bringback::waits_on(l, &c.uuid) {
             return Ok(code);
@@ -1803,7 +1855,8 @@ fn backup_now(l: &Layout, interactive: bool) -> Result<u8> {
         }
     }
     if interactive {
-        println!("Backing up your files to {}. You can keep using the computer.\n", c.name());
+        window::doing(&format!("backing up your files to {}", c.name()));
+        hint!("Backing up your files to {}. You can keep using the computer.\n", c.name());
     }
     match backup::run(l, &mut c, &system, interactive, password.as_deref()) {
         Ok(o) => {
@@ -1811,6 +1864,7 @@ fn backup_now(l: &Layout, interactive: bool) -> Result<u8> {
             // A later failure is news again (5.52).
             let _ = std::fs::remove_file(l.run.join("backup-failure-noted"));
             if interactive {
+                window::result();
                 flair::shine(&format!("\nDone. The copy is on the drive in: {}", o.folder));
                 if !o.note.is_empty() {
                     println!("{}", o.note);
@@ -1983,6 +2037,7 @@ fn backup_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             as_root(args, || backup_now(l, true))
         }
         Some("off") => as_root(args, || {
+            window::doing("turning backups off");
             match backup::load(l) {
                 Some(c) => {
                     if !c.luks_uuid.is_empty() {
@@ -2155,6 +2210,7 @@ fn settings_undo_root(l: &Layout, rest: &[String]) -> Result<u8> {
             f => only.push(f.trim_start_matches("/etc/").trim_start_matches('/').trim_end_matches('/').to_string()),
         }
     }
+    window::doing("comparing your settings with the last good start");
     // The settings of the running version, or of another one on this drive.
     let ver = version.clone().unwrap_or_else(|| booted.clone());
     let live: PathBuf = if ver == booted {
@@ -2255,6 +2311,7 @@ fn settings_undo_root(l: &Layout, rest: &[String]) -> Result<u8> {
             v
         }
     };
+    window::doing("putting the settings back");
     let (done, failed) = settings::put_back(l, &ver, copy, &live, Some(&chosen))?;
     println!();
     for c in &done {
@@ -2264,6 +2321,11 @@ fn settings_undo_root(l: &Layout, rest: &[String]) -> Result<u8> {
         println!("  \x1b[31mnot done\x1b[0m  /etc/{}: {e}", c.rel);
     }
     util::log(&format!("undo settings: put back {} of {} (version {ver}, copy from {})", done.len(), done.len() + failed.len(), copy.time));
+    if !failed.is_empty() && window::on() {
+        let which: Vec<String> = failed.iter().map(|(c, e)| format!("/etc/{} ({e})", c.rel)).collect();
+        bail!("{} of {} settings could not be put back: {}. The others were.", failed.len(), done.len() + failed.len(), which.join(", "));
+    }
+    window::result();
     println!("\n{} put back. The settings as they were just now are kept too{}.", done.len(), if window::on() { "" } else { " ('discovery undo settings --list')" });
     if ver == booted {
         println!("Some settings are only read when the computer starts, so restart to be sure they are in use.");
@@ -2442,8 +2504,9 @@ fn reset(l: &Layout) -> Result<u8> {
             return Ok(0);
         }
     }
-    let mut say = |m: &str| println!("\x1b[1m{m}\x1b[0m");
+    let mut say = prepare_say(!packages.is_empty());
     deploy::stage_reset(l, packages, &mut say)?;
+    window::result();
     println!("\nReady. Restart the computer to start using it. Until then nothing has changed.");
     Ok(0)
 }
@@ -2766,12 +2829,13 @@ fn fingerprint(args: &[String], rest: &[String]) -> Result<u8> {
         }
         let have = util::run(&["fprintd-list", &std::env::var("USER").unwrap_or_default()]).map(|o| o.out.contains("#")).unwrap_or(false);
         if !have {
-            println!("First, record a fingerprint. Touch the reader each time it asks.\n");
+            hint!("First, record a fingerprint. Touch the reader each time it asks.\n");
+            window::doing("recording your finger");
             let code = if window::on() {
                 let mut touches = 0;
                 util::run_lines(&["fprintd-enroll"], &[], |l| {
                     if let Some(t) = finger_words(l, &mut touches) {
-                        println!("{t}");
+                        window::detail(&t);
                     }
                 })?
             } else {
@@ -2783,7 +2847,9 @@ fn fingerprint(args: &[String], rest: &[String]) -> Result<u8> {
         }
     }
     as_root(args, || {
+        window::doing(if on { "turning fingerprint sign-in on" } else { "turning fingerprint sign-in off" });
         let changed = policy::set_fingerprint(root, on)?;
+        window::result();
         if on {
             println!("Fingerprint sign-in is on for: {}.", changed.join(", "));
             println!("Each prompt waits up to ten seconds for a finger, then asks for the password as before.");
@@ -2882,6 +2948,7 @@ fn secureboot(l: &Layout) -> Result<u8> {
     let on = secure::secure_boot_on() == Some(true);
     if secure::keys_exist() && secure::setup_mode() != Some(true) {
         // Already set up: make sure nothing unsigned has crept in.
+        window::doing("signing the startup files");
         let n = secure::sign_everything(l)?;
         println!("This computer's keys are in place and {n} startup files are signed.");
         if on {
@@ -2915,8 +2982,21 @@ fn secureboot(l: &Layout) -> Result<u8> {
         println!("Nothing was changed.");
         return Ok(1);
     }
-    let mut say = |m: &str| println!("\x1b[1m{m}\x1b[0m");
+    let new_keys = !secure::keys_exist();
+    let of = if new_keys { 3 } else { 2 };
+    let mut say = |m: &str| {
+        if !window::on() {
+            println!("\x1b[1m{m}\x1b[0m");
+        } else if m.starts_with("Creating") {
+            window::step(1, of, "creating this computer's Secure Boot keys");
+        } else if m.starts_with("Signing") {
+            window::step(of - 1, of, "signing the startup files");
+        } else {
+            window::step(of, of, "giving the keys to the firmware");
+        }
+    };
     let n = secure::enroll(l, &mut say)?;
+    window::result();
     let _ = std::fs::remove_file(l.state.join("wish-secureboot"));
     flair::shine(&format!("\nDone: {n} startup files are signed, and every update will sign its own from now on."));
     println!("Restart the computer. Most firmware turns Secure Boot on by itself after this; if {}", if window::on() { "Ground Control \u{203a} Settings" } else { "'discovery doctor'" });
@@ -2988,18 +3068,22 @@ fn pin_unlock(l: &Layout, rest: &[String]) -> Result<u8> {
         if pin != ask_secret("The PIN again:")? {
             bail!("the two PINs were not the same. Nothing was changed.");
         }
+        window::step(1, 2, "giving the PIN to the security chip");
         secure::enroll_pin(&device, &password, &pin)?;
     } else {
+        window::step(1, 2, "taking the PIN out of the security chip");
         secure::remove_pin(&device)?;
     }
     util::write_atomic(cl_path, bootcfg::set_luks_option(&cmdline, "tpm2-device=auto", on)?.as_bytes(), 0o644)?;
-    println!("Rebuilding the startup image");
+    hint!("Rebuilding the startup image");
+    window::step(2, 2, "rebuilding the startup image (about a minute)");
     if util::run_tty(&["mkinitcpio", "-P"], &[])? != 0 {
         // Put the settings back; the drive keeps both ways of unlocking, which is harmless.
         util::write_atomic(cl_path, cmdline.as_bytes(), 0o644)?;
         bail!("the startup image could not be rebuilt, so startup was left as it was");
     }
     let _ = std::fs::remove_file(l.state.join("wish-pin"));
+    window::result();
     println!("\nPIN unlock is {}. It takes effect at the next restart.", if on { "on" } else { "off" });
     Ok(0)
 }
@@ -3348,6 +3432,7 @@ fn restore(l: &Layout, rest: &[String]) -> Result<u8> {
     use std::os::unix::io::AsRawFd;
     // SAFETY: the fd stays open (dir lives) until cp is done; cp inherits it.
     unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_SETFD, 0) };
+    window::doing(&format!("copying \u{201c}{name}\u{201d}"));
     let into = format!("/proc/self/fd/{}/{}", dir.as_raw_fd(), dest.file_name().and_then(|n| n.to_str()).ok_or("odd file name")?);
     let r = util::run_ok(&["cp", "-a", "--reflink=auto", "--no-target-directory", "--", util::path_str(src), &into]);
     drop(dir);
@@ -4433,6 +4518,11 @@ fn fix_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
         bail!("'{name}' is not a fix discovery knows. Try: discovery fix");
     }
     let undo = rest.iter().any(|a| a == "--undo");
+    if undo {
+        window::doing("undoing the fix");
+    } else {
+        fix_step(name, 1);
+    }
     // Mice belong to the signed-in account: Solaar runs as you, not as root.
     if name == "mouse" {
         return fix_mouse();
@@ -4469,11 +4559,13 @@ fn fix_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                 deploy::ensure_top(l)?;
                 deploy::ensure_esp(l)?;
                 let n = secure::sign_everything(l)?;
+                window::result();
                 println!("{n} startup files are signed.");
                 0
             }
             ("power-saver", undo) => {
                 set_power_saver(!undo)?;
+                window::result();
                 println!("Power Saver on battery is {}.", if undo { "off" } else { "on" });
                 0
             }
@@ -4484,6 +4576,9 @@ fn fix_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             _ => 2,
         };
         // Show the result in Ground Control straight away.
+        if !undo {
+            fix_step(name, health::fix_steps(name).len());
+        }
         if let Ok(checks) = doctor_checks(l) {
             let _ = Report { when: util::now_unix(), checks }.save(l);
         }
@@ -4491,11 +4586,21 @@ fn fix_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
     })
 }
 
+/// Tell Ground Control which step a fix is at (health::fix_steps has them).
+fn fix_step(name: &str, n: usize) {
+    let steps = health::fix_steps(name);
+    if let Some(words) = steps.get(n.wrapping_sub(1)) {
+        window::step(n, steps.len(), words);
+    }
+}
+
 /// A laptop that doesn't wake from sleep (5.30). Two steps, both safe: stop
 /// Discovery's own idle power for internal chips (91-discovery-pci-pm.rules,
 /// from the next restart), and fetch a firmware (BIOS) update when there is
 /// one, since hangs in sleep are most often fixed by the maker's firmware.
 fn fix_sleep(undo: bool) -> Result<u8> {
+    // Each line it says is something to know: all of it is the outcome.
+    window::result();
     let over = Path::new("/").join(health::PCI_PM_OFF);
     let is_ours = std::fs::read_link(&over).map(|t| t == Path::new("/dev/null")).unwrap_or(false);
     if undo {
@@ -4529,7 +4634,8 @@ fn fix_sleep(undo: bool) -> Result<u8> {
     } else if policy::on_battery() {
         println!("Firmware updates: plug in the charger, then do this again to look for one.");
     } else {
-        println!("Looking for a firmware (BIOS) update\u{2026}");
+        hint!("Looking for a firmware (BIOS) update\u{2026}");
+        fix_step("sleep", 2);
         // An updater started before 5.30 may still see the startup partition
         // read-only; restarting it opens the partition first (discovery-fwupd-hold).
         let _ = util::run(&["systemctl", "try-restart", "fwupd.service"]);
@@ -4571,7 +4677,7 @@ fn steam_tools(by_hand: bool) -> Result<u8> {
         if !by_hand {
             return Ok(0);
         }
-        println!("Closing Steam\u{2026}");
+        hint!("Closing Steam\u{2026}");
         let _ = std::process::Command::new("steam").arg("-shutdown").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
         for _ in 0..60 {
             if !steam::running(uid) {
@@ -4582,6 +4688,10 @@ fn steam_tools(by_hand: bool) -> Result<u8> {
         if steam::running(uid) {
             bail!("Steam is still open. Quit it (Steam menu \u{203a} Exit) and try again");
         }
+    }
+    if by_hand {
+        fix_step("steam", 2);
+        window::result();
     }
     let r = steam::tidy(&home)?;
     if !by_hand {
@@ -4621,8 +4731,10 @@ fn fix_mouse() -> Result<u8> {
         println!("Solaar isn't installed, so there are no mouse buttons to put back.");
         return Ok(0);
     }
+    fix_step("mouse", 2);
     mouse::restart_solaar(false)?;
     println!("Solaar started over, hidden.");
+    fix_step("mouse", 3);
     // Divert the buttons again, now that Solaar can reach the mouse.
     std::thread::sleep(std::time::Duration::from_secs(3));
     let home = home_dir()?;
@@ -4649,6 +4761,7 @@ fn fix_usb_wait() -> Result<u8> {
     }
     util::write_atomic(&file, health::usb_quirk_conf(&id, "'discovery fix usb-wait'").as_bytes(), 0o644)?;
     println!("USB drive {id}: plain storage mode. Rebuilding the startup image (about a minute)");
+    fix_step("usb-wait", 2);
     if util::run_tty(&["mkinitcpio", "-P"], &[])? != 0 {
         match before {
             Some(b) => util::write_atomic(&file, b.as_bytes(), 0o644)?,
@@ -4656,8 +4769,9 @@ fn fix_usb_wait() -> Result<u8> {
         }
         bail!("the startup image could not be rebuilt, so the setting was taken back out");
     }
+    window::result();
     flair::shine("\nDone. At the next restart the unlock screen should answer within a few seconds.");
-    println!("To undo: sudo discovery fix usb-wait --undo");
+    hint!("To undo: sudo discovery fix usb-wait --undo");
     Ok(0)
 }
 
@@ -4669,7 +4783,8 @@ fn fix_android_store() -> Result<u8> {
         println!("Android already has the small microG bundle. Nothing changed.");
         return Ok(0);
     }
-    println!("Swapping microG for its small bundle. Android restarts while this runs (a minute or two)");
+    hint!("Swapping microG for its small bundle. Android restarts while this runs (a minute or two)");
+    window::detail("Android restarts while this runs.");
     setup::microg_to_minimal()?;
     // Their drawer entries go too (Waydroid only adds, it never tidies).
     if let Ok(rd) = std::fs::read_dir("/home") {
@@ -5006,12 +5121,16 @@ fn android_cmd(args: &[String], rest: &[String]) -> Result<u8> {
 }
 
 fn fix_app_store(l: &Layout) -> Result<u8> {
-    println!("Checking the app store's downloaded files (this can take a few minutes)");
+    hint!("Checking the app store's downloaded files (this can take a few minutes)");
     if util::run_tty(&["flatpak", "repair", "--system"], &[])? != 0 {
         bail!("the app store's files could not be repaired ('flatpak repair --system' failed)");
     }
-    println!("\nDownloading again anything that was thrown away");
-    if util::run_tty(&["flatpak", "update", "--system", "--noninteractive", "-y"], &[])? != 0 {
+    hint!("\nDownloading again anything that was thrown away");
+    fix_step("app-store", 2);
+    let all_updated = util::run_tty(&["flatpak", "update", "--system", "--noninteractive", "-y"], &[])? == 0;
+    window::result();
+    fix_step("app-store", 3);
+    if !all_updated {
         println!("Some store apps could not be updated (is the computer online?). Carrying on.");
     }
     if setup::queue_file(l).exists() {
@@ -5035,9 +5154,11 @@ fn fix_app_store(l: &Layout) -> Result<u8> {
 fn fix_apps(l: &Layout) -> Result<u8> {
     let lock = discovery_core::pkg::db_lock();
     if lock.exists() && !discovery_core::pkg::pacman_running() {
-        println!("Clearing a lock left behind by an install that was stopped");
+        println!("Clearing a lock left behind by an install that was stopped.");
         discovery_core::pkg::wait_free(&mut |m| println!("{m}\u{2026}"))?;
     }
+    fix_step("apps", 2);
+    window::result();
     let mut n = 0;
     if setup::queue_file(l).exists() {
         setup::edit_queue(l, |q| {
@@ -5172,12 +5293,22 @@ fn fix_boot_entry(l: &Layout) -> Result<u8> {
     if !Path::new("/sys/firmware/efi/efivars").is_dir() {
         bail!("this computer was not started in UEFI mode, so its startup menu cannot be changed from here");
     }
-    match recovery::write_entry(l) {
+    let recovery = recovery::write_entry(l);
+    match &recovery {
         Ok(true) => println!("\"DiscoveryOS: Recovery\" is in the startup menu again."),
         Ok(false) => {}
         Err(e) => println!("The recovery entry could not be written: {e}"),
     }
+    fix_step("boot-entry", 2);
+    // What did not work is said beside what did.
+    let outcome = || {
+        window::result();
+        if let (Err(e), true) = (&recovery, window::on()) {
+            println!("The recovery entry could not be written: {e}");
+        }
+    };
     if util::run(&["efibootmgr"]).map(|o| in_firmware_menu(l, &o.out)).unwrap_or(false) {
+        outcome();
         println!("\"DiscoveryOS\" is already in the computer's startup menu. Nothing else to do.");
         return Ok(0);
     }
@@ -5193,6 +5324,7 @@ fn fix_boot_entry(l: &Layout) -> Result<u8> {
     if let Err(e) = bootentry::device_of(&l.esp).and_then(|dev| bootentry::add(&dev)) {
         bail!("the startup menu entry could not be added: {e}. Pick the drive in the firmware's startup menu once, or use Repair mode on the USB stick");
     }
+    outcome();
     println!("\n\"DiscoveryOS\" is back in the computer's startup menu.");
     Ok(0)
 }
@@ -5237,6 +5369,7 @@ fn recovery_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                 println!("Nothing changed.");
                 return Ok(0);
             }
+            window::doing("restarting into the recovery menu");
             util::run_ok(&["bootctl", "set-oneshot", recovery::ENTRY_NAME])?;
             util::run_ok(&["systemctl", "reboot"])?;
             Ok(0)
