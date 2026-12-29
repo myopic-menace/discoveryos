@@ -47,6 +47,11 @@ pub fn is_down() -> bool {
     with(|h| Some(h.down && h.window.is_some())).unwrap_or(false)
 }
 
+/// Can the window be minimized and brought back here?
+pub fn can() -> bool {
+    with(|h| (h.can && h.window.is_some()).then_some(())).is_some()
+}
+
 /// Minimize the window. False: it can't be, here.
 pub fn put_down() -> bool {
     with(|h| {

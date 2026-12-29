@@ -426,6 +426,9 @@ pub enum Msg {
     Named,
     /// The window was minimized, or came back, whoever did it (5.158).
     Moved(bool),
+    /// Its glass is off, so it can be minimized now, and back on.
+    Lower,
+    Glass,
     /// It was to minimize a while ago.
     StillThere,
     /// Something done at the icon in the panel.
@@ -3039,6 +3042,21 @@ impl App {
                     return self.show_window();
                 }
             }
+            Msg::Lower => {
+                if self.stepped_aside && !self.shut {
+                    if desk::put_down() {
+                        return later(2000, Msg::StillThere);
+                    }
+                    self.shut = true;
+                    return self.close_window().chain(Task::done(Msg::WindowGone));
+                }
+                return self.glass(true);
+            }
+            Msg::Glass => {
+                if !desk::is_down() {
+                    return self.glass(true);
+                }
+            }
             Msg::StillThere => {
                 if self.stepped_aside && !self.was_down && !self.shut && !desk::is_down() {
                     self.shut = true;
@@ -4388,8 +4406,11 @@ impl App {
             return Task::none();
         }
         // The core takes its first look once the window has really gone.
-        if desk::put_down() {
-            return Task::perform(async { std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_secs(2))).join() }, |_| Msg::StillThere);
+        // COSMIC 1.12 falls over, and every open app with it, when a window
+        // with blurred glass moves to or from the panel ("Custom Shaders not
+        // initialized"): so the glass goes first, and comes back after.
+        if desk::can() {
+            return Task::batch([self.glass(false), later(250, Msg::Lower)]);
         }
         self.shut = true;
         self.close_window().chain(Task::done(Msg::WindowGone))
@@ -4407,7 +4428,7 @@ impl App {
             pc::window_is(true);
             self.just_opened = true;
             self.focused = true;
-            return self.follow_end();
+            return Task::batch([self.follow_end(), later(900, Msg::Glass)]);
         }
         self.focused = true;
         self.main_window().map(window::gain_focus).unwrap_or_else(Task::none)
@@ -4892,6 +4913,16 @@ const REDRAW_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Msg::ShowNewText once REDRAW_EVERY has passed, so the last words before
 /// a pause are not left undrawn until the next ones come.
+/// A message for itself, in so many milliseconds.
+fn later(ms: u64, msg: Msg) -> Task<Msg> {
+    let (tx, rx) = cosmic::iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        let _ = tx.send(msg);
+    });
+    Task::future(rx).then(|m| m.map(Task::done).unwrap_or_else(|_| Task::none()))
+}
+
 fn show_new_text_later() -> Task<Msg> {
     let (tx, rx) = iced::futures::channel::oneshot::channel::<()>();
     std::thread::spawn(move || {
@@ -4989,6 +5020,12 @@ const LEAST: Size = Size::new(360.0, 480.0);
 impl App {
     fn main_window(&self) -> Option<window::Id> {
         self.core.main_window_id()
+    }
+
+    /// The blur behind the window, where the person's theme has it.
+    fn glass(&self, on: bool) -> Task<Msg> {
+        let Some(id) = self.main_window().filter(|_| self.core.blur(&cosmic::theme::active(), None)) else { return Task::none() };
+        if on { window::enable_blur(id) } else { window::disable_blur(id) }
     }
 
     fn close_window(&mut self) -> Task<Msg> {

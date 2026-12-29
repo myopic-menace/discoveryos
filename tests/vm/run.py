@@ -828,7 +828,7 @@ def s_computer(r):
     # COSMIC's one question, answered beforehand (it is tried by hand: docs/BUILDING.md).
     desk(r, "gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot '' \"['yes']\"")
     # As the dock does it. The key and mouse helper isn't running yet: Local AI starts it.
-    desk(r, "(WAYLAND_DEBUG=client setsid local-ai > /tmp/local-ai.log 2>&1 &)")
+    desk(r, "(setsid local-ai > /tmp/local-ai.log 2>&1 &)")
     time.sleep(12)
     r.m.shot("local-ai")
     comp = r.m.run("pgrep -x cosmic-comp")[1].split()
@@ -843,7 +843,7 @@ def s_computer(r):
     r.m.shot("page")
     # The desktop itself must not fall over when the window is put away.
     if r.m.run("pgrep -x cosmic-comp")[1].split() != comp:
-        print(r.m.run("grep -vE 'wl_(shm|buffer|pointer|callback)|frame' /tmp/local-ai.log | tail -80; journalctl -b --no-pager _COMM=cosmic-comp | grep -v 'EGL' | head -80; coredumpctl info cosmic-comp --no-pager | head -120", wait=120)[1])
+        print(r.m.run("journalctl -b --no-pager _COMM=cosmic-comp | grep -v 'EGL' | head -80; coredumpctl info cosmic-comp --no-pager | head -120", wait=120)[1])
         r.check(False, "the desktop keeps running while Local AI steps aside")
     # A keyboard set to Colemak (5.158), as COSMIC's own Settings writes it:
     # keys are pressed by their place, so the words come out right only if
@@ -893,7 +893,26 @@ def s_computer(r):
     time.sleep(8)
     r.expect(len(model.steps) > n and len(model.steps) == was, f"it stops when the mouse is taken ({was - n} steps)")
     r.expect('"paused":true' in r.m.run(f"cat {ai}/computer/*.json")[1].replace(" ", ""), "and waits to be told to carry on")
-    print(desk(r, "cat /tmp/local-ai.log; ps -C local-ai,discovery-installer -o pid,pcpu,etime,args; journalctl --user -b -p warning --no-pager | tail -30")[1])
+    # Which ways of minimizing make the desktop itself fall over (COSMIC's own fault)?
+    def alive(what, cmd, start=None):
+        if start:
+            desk(r, f"(setsid {start} >/dev/null 2>&1 &)")
+            time.sleep(10)
+        was = r.m.run("pgrep -x cosmic-comp")[1].split()
+        desk(r, cmd)
+        time.sleep(6)
+        now = r.m.run("pgrep -x cosmic-comp")[1].split()
+        print("TRY", what, "ok" if was == now else "THE DESKTOP FELL OVER", was, now)
+        r.m.shot("try-" + what)
+        if was != now:
+            time.sleep(25)
+    press = "ydotool mousemove -a -x 0 -y 0; sleep .3; ydotool mousemove -a -x 584 -y 15; sleep .5; ydotool click 0xC0"
+    r.m.run("pkill firefox; pkill -x local-ai")
+    time.sleep(4)
+    alive("only-button", press, "local-ai")
+    r.m.run("pkill -x local-ai")
+    alive("files-button", press, "cosmic-files")
+    print(desk(r, "tail -c 3000 /tmp/local-ai.log; ps -C local-ai,discovery-installer -o pid,pcpu,etime,args; journalctl --user -b -p warning --no-pager | tail -30")[1])
 
 
 SCENARIOS = {
