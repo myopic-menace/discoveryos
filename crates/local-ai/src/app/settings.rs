@@ -12,8 +12,22 @@ impl App {
     pub(super) fn settings_part(&self) -> Element<'_, Msg> {
         let mut c = Column::new().spacing(20);
         let name = TABS.iter().find(|(t, _, _)| *t == self.tab).map(|x| x.1).unwrap_or("Settings");
+        let group = super::chat::GROUPS.iter().find(|g| g.2.contains(&self.tab)).filter(|_| super::chat::idea(4));
+        let name = group.map(|g| g.0).unwrap_or(name);
         if self.tool_page.is_none() {
             c = c.push(title(name));
+            if let Some(g) = group.filter(|g| g.2.len() > 1) {
+                let mut b = cosmic::widget::segmented_button::Model::<cosmic::widget::segmented_button::SingleSelect>::builder();
+                for t in g.2 {
+                    let n = TABS.iter().find(|x| x.0 == *t).map(|x| x.1).unwrap_or("");
+                    let n = match n { "Memory and taste" => "Memory", "Privacy and data" => "Privacy", n => n };
+                    b = b.insert(move |e| e.text(n));
+                }
+                let mut m = b.build();
+                m.activate_position(g.2.iter().position(|t| *t == self.tab).unwrap_or(0) as u16);
+                let m: &'static _ = Box::leak(Box::new(m));
+                c = c.push(cosmic::widget::segmented_control::horizontal(m).on_activate(|_| Msg::Keyboard));
+            }
         }
         match self.tab {
             Tab::General => {

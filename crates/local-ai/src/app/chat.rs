@@ -17,8 +17,14 @@ impl App {
 
     fn settings_side(&self) -> Element<'_, Msg> {
         let mut c = Column::new().spacing(4);
+        if idea(4) {
+            for (name, i, tabs) in GROUPS {
+                c = c.push(ui::nav_item(side_row(i, name), tabs.contains(&self.tab), Msg::SettingsTab(tabs[0])));
+            }
+        } else {
         for (t, name, i) in TABS {
             c = c.push(ui::nav_item(side_row(i, name), self.tab == t, Msg::SettingsTab(t)));
+        }
         }
         // Eleven parts are more than a low window holds: the list scrolls.
         column![ui::nav_item(side_row("go-previous-symbolic", "Back to chats"), false, Msg::Sheet(Sheet::None)), ui::rule(), scrollable(c).spacing(4).height(Length::Fill)].spacing(8).into()
@@ -44,7 +50,12 @@ impl App {
         let p: Element<Msg> = if self.projects.len() > 5 && self.window_height >= 760.0 { scrollable(p).spacing(4).height(ui::px(20.0) * 6.0 + 100.0).into() } else { p.into() };
 
         let mut list = Column::new().spacing(4);
+        let mut last = "";
         for ch in self.chats.iter().take(200) {
+            if idea(5) {
+                let g = if ch.pinned { "Pinned" } else { match ch.updated { 3 => "Today", 2 => "Yesterday", _ => "Earlier" } };
+                if g != last { list = list.push(container(small(g)).padding(ui::sides(10.0, 12.0, 2.0, 12.0))); last = g; }
+            }
             list = list.push(self.chat_row(ch));
         }
         if self.chats.is_empty() {
@@ -56,7 +67,7 @@ impl App {
         let chats: Element<Msg> = if low {
             scrollable(column![top, heading("Projects"), p, heading("Chats"), list].spacing(4)).spacing(4).height(Length::Fill).into()
         } else {
-            column![top, heading("Projects"), p, heading("Chats"), scrollable(list).spacing(4).height(Length::Fill)].spacing(4).height(Length::Fill).into()
+            column![top, heading("Projects"), p, if idea(5) { Element::from(Space::new()) } else { heading("Chats") }, scrollable(list).spacing(4).height(Length::Fill)].spacing(4).height(Length::Fill).into()
         };
         column![chats, ui::rule(), ui::nav_item(side_row("emblem-system-symbolic", "Settings"), false, Msg::Sheet(Sheet::Settings))].spacing(4).into()
     }
@@ -147,7 +158,9 @@ impl App {
             }
         };
         let face = row![symbol(mark, 16, tone), container(ui::one_line(bold(name))).max_width(self.name_room()), symbol("pan-down-symbolic", 16, Tone::Plain)].spacing(8).align_y(Alignment::Center);
+        let face = if ideal('m') { row![symbol(mark, 16, tone), bold(self.model().map(|m| m.label()).unwrap_or_default()), small(EFFORTS[self.chat.effort.min(2) as usize]), symbol("pan-down-symbolic", 16, Tone::Plain)].spacing(8).align_y(Alignment::Center) } else { face };
         let mut out = vec![self.menu_button(Popup::Model, face, 380.0)];
+        if ideal('m') { return out; }
         if self.auto() || self.model().map(|m| m.think).unwrap_or(false) {
             let face = row![body(EFFORTS[self.chat.effort.min(2) as usize]), symbol("pan-down-symbolic", 16, Tone::Plain)].spacing(4).align_y(Alignment::Center);
             out.push(self.menu_button(Popup::Effort, face, 320.0));
@@ -172,7 +185,12 @@ impl App {
         if self.narrow() {
             out.push(cosmic::widget::tooltip(container(mark).padding(6), small(words), cosmic::widget::tooltip::Position::Bottom).into());
         } else {
+            if ideal('p') {
+                let on = self.prefs.offline;
+                out.push(container(row![symbol(if on { "airplane-mode-symbolic" } else { "airplane-mode-disabled-symbolic" }, 16, if on { Tone::Accent } else { Tone::Plain }), body("Offline"), ui::flip(on, Msg::PrefOffline)].spacing(10).align_y(Alignment::Center)).padding([4, 12]).into());
+            } else {
             out.push(container(row![mark, small(words)].spacing(8).align_y(Alignment::Center)).padding([4, 8]).into());
+            }
         }
         if self.chat.temporary {
             out.push(body("Private").tone(Tone::Warn).into());
@@ -214,6 +232,14 @@ impl App {
         let mut c = Column::new().spacing(2);
         match p {
             Popup::Model => {
+                if ideal('m') {
+                    c = c.push(head("How hard it thinks"));
+                    let e = self.chat.effort.min(2) as usize;
+                    let picks: Vec<Element<Msg>> = EFFORTS.iter().enumerate().map(|(i, n)| ui::pick(*n, i == e, Some(Msg::PickEffort(n)))).collect();
+                    c = c.push(container(Row::with_children(picks).spacing(6)).padding(ui::sides(4.0, 12.0, 2.0, 12.0)));
+                    c = c.push(container(small("Thinks briefly when it helps. Right for most things")).padding(ui::sides(0.0, 12.0, 8.0, 12.0)));
+                    c = c.push(ui::rule());
+                }
                 let locals: Vec<&Model> = self.models.iter().filter(|m| !m.online).collect();
                 if locals.len() >= 2 {
                     c = c.push(head("Let Local AI choose"));
@@ -362,6 +388,18 @@ impl App {
                 }
             }
             c = c.push(title(if self.chat.temporary { "A private chat" } else { "What can I help with?" }).align_x(Alignment::Center));
+            if ideal('c') {
+                let tile = |i: &'static str, t: &'static str, w: &'static str| -> Element<'_, Msg> {
+                    let inside = row![symbol(i, 24, Tone::Accent), column![bold(t), small(w)].spacing(2).width(Length::Fill)].spacing(14).align_y(Alignment::Center);
+                    cosmic::widget::button::custom(inside).class(theme::Button::ListItem([12.0; 4])).padding([14, 16]).width(Length::Fill).on_press(Msg::NewChat).into()
+                };
+                let g = column![
+                    row![tile("input-mouse-symbolic", "Do it on my computer", "It clicks and types for you"), tile("text-x-generic-symbolic", "Ask about a file", "Pick one, then ask")].spacing(10),
+                    row![tile("media-record-symbolic", "Record a meeting", "Notes and to-dos after"), tile("system-search-symbolic", "Research a topic", "Reads the web, with sources")].spacing(10),
+                    row![tile("edit-symbolic", "Fix my writing", "Paste it in"), tile("office-calendar-symbolic", "Do it every day", "A job at a time you set")].spacing(10),
+                ].spacing(10);
+                c = c.push(container(card(g).padding(8)).padding([8, 0]));
+            }
             c = c.push(line(if self.chat.temporary {
                 "Nothing here is saved or remembered, and it's gone when you leave it.".to_string()
             } else if self.auto() {
@@ -380,7 +418,7 @@ impl App {
     }
 
     pub(super) fn messages_view(&self) -> Element<'_, Msg> {
-        let mut c = Column::new().spacing(18).padding(ui::sides(16.0, 18.0, 20.0, 18.0)).max_width(820);
+        let mut c = Column::new().spacing(18).padding(ui::sides(16.0, 18.0, 20.0, 18.0)).max_width(col_w());
         let n = self.chat.msgs.len();
         // Measure wrapped rows once. Keep exact space for distant messages so
         // scrolling and text selection near the viewport remain stable.
@@ -444,6 +482,8 @@ impl App {
         }
         let bubble = container(b).padding([10, 14]).max_width(560).class(theme::Container::Card);
         let acts = ui::ending(vec![quiet(if self.copied == Some(i) { "Copied" } else { "Copy" }, Some(Msg::CopyTurn(i))), quiet("Edit", self.busy.is_none().then_some(Msg::EditStart(i)))]);
+        let acts = if ideal('l') && i == 0 { ui::ending(vec![quiet("Copy", Some(Msg::CopyTurn(i))), quiet("Edit", Some(Msg::EditStart(i))), quiet(if ideal('L') { "Remembered" } else { "Remember" }, Some(Msg::CopyTurn(i)))]) } else { acts };
+        let acts: Element<Msg> = if ideal('h') && hover() != Some(i) { Space::new().height(32).into() } else { acts.into() };
         column![container(bubble).width(Length::Fill).align_x(Alignment::End), acts].spacing(2).into()
     }
 
@@ -499,10 +539,21 @@ impl App {
             let mut acts: Vec<Element<Msg>> = Vec::new();
             if !m.text.trim().is_empty() {
                 acts.push(quiet(if self.copied == Some(i) { "Copied" } else { "Copy" }, Some(Msg::CopyTurn(i))));
+                if ideal('a') {
+                    acts.push(if ideal('A') && last { with_icon("media-playback-stop-symbolic", "Stop reading", true, Some(Msg::CopyTurn(i))) } else { with_icon("audio-volume-high-symbolic", "Listen", false, Some(Msg::CopyTurn(i))) });
+                }
             }
             if last {
                 if self.can_retry() {
+                    if ideal('d') {
+                        let face = row![body("Try again"), symbol("pan-down-symbolic", 16, Tone::Plain)].spacing(6).align_y(Alignment::Center);
+                        let b = cosmic::widget::button::custom(face).class(theme::Button::Text).selected(ideal('D')).padding([6, 12]).on_press(Msg::Retry);
+                        let line = |t: &'static str, w: &'static str| ui::menu_item(column![body(t), small(w)].spacing(2).width(Length::Fill), Some(Msg::Retry));
+                        let menu = column![line("Try again", "A fresh answer"), line("Shorter", "The same, in fewer words"), line("More detail", "Goes deeper"), line("Simpler", "Plain words, no jargon")].spacing(2);
+                        let pp = (popover(b).position(popover::Position::Point(cosmic::iced::Point::new(0.0, 40.0)))).on_close(Msg::Retry); let pp = if ideal('D') { pp.popup(ui::floating(menu).width(260)) } else { pp }; acts.push(pp.into());
+                    } else {
                     acts.push(quiet("Try again", Some(Msg::Retry)));
+                    }
                 }
                 if self.can_retry() && !self.prefs.offline && self.models.iter().any(|m| m.online) {
                     acts.push(self.menu_button(Popup::AskOther, body("Ask another model"), 380.0));
@@ -518,7 +569,9 @@ impl App {
             if !m.by.is_empty() {
                 acts.push(container(small(m.by.clone())).padding([0, 8]).into());
             }
-            if !acts.is_empty() {
+            if ideal('h') && hover() != Some(i) {
+                c = c.push(Space::new().height(32));
+            } else if !acts.is_empty() {
                 c = c.push(ui::buttons(acts));
             }
         }
@@ -717,7 +770,7 @@ impl App {
 
     /// A bar over the question box, as wide as it.
     fn bar<'a>(&self, inside: impl Into<Element<'a, Msg>>, below: f32) -> Element<'a, Msg> {
-        container(card(inside).max_width(820)).center_x(Length::Fill).padding(ui::sides(4.0, 14.0, below, 14.0)).into()
+        container(card(inside).max_width(col_w())).center_x(Length::Fill).padding(ui::sides(4.0, 14.0, below, 14.0)).into()
     }
 
     /// Voice mode: a disc that grows with the sound, what it is doing, and End.
@@ -754,7 +807,7 @@ impl App {
             };
             r.push(ui::closable("appointment-soon-symbolic", words, Msg::CancelTimer(t.id.clone())));
         }
-        (!r.is_empty()).then(|| container(ui::buttons(r)).width(Length::Fill).max_width(820).padding([4, 18]).into())
+        (!r.is_empty()).then(|| container(ui::buttons(r)).width(Length::Fill).max_width(col_w()).padding([4, 18]).into())
     }
 
     /// What is being recorded, for how long, and that it is heard.
@@ -814,6 +867,9 @@ impl App {
                 let on = Color::from(c.primary(false).component.on);
                 text_editor::Style { background: Color::TRANSPARENT.into(), border: Default::default(), placeholder: on.scale_alpha(0.7), value: on, selection: Color::from(c.accent.base).scale_alpha(0.4) }
             });
+        if ideal('b') {
+            c = c.push(row![small("Next").width(Length::Shrink), ui::closable("go-next-symbolic", "And how do I check the battery's health?", Msg::Unattach(0))].spacing(10).align_y(Alignment::Center));
+        }
         c = c.push(ui::still(id_container(container(editor).max_height(200), Id::new(ASK))));
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
         r = r.push(icon_btn("mail-attachment-symbolic", "Add files", false, Some(Msg::Attach)));
@@ -822,6 +878,27 @@ impl App {
         if !self.prefs.offline && self.prefs.tool_on("search") {
             r = r.push(if small_window { icon_btn("system-search-symbolic", "Research", self.chat.research, Some(Msg::Research)) } else { with_icon("system-search-symbolic", "Research", self.chat.research, Some(Msg::Research)) });
         }
+        if idea(3) {
+            r = r.push(Space::new().width(Length::Fill));
+            let open = idea(9);
+            let mic = icon_btn("audio-input-microphone-symbolic", "Speak the question", false, Some(Msg::Mic));
+            let arrow = cosmic::widget::button::custom(symbol("pan-up-symbolic", 16, Tone::Plain)).class(theme::Button::Icon).selected(open).padding([8, 2]).on_press(Msg::Mic);
+            let mut pop = popover(row![mic, arrow].align_y(Alignment::Center)).position(popover::Position::Top).on_close(Msg::Mic);
+            if open {
+                let line = |i: &'static str, t: &'static str, w: &'static str, sel: bool| {
+                    let mut r = row![symbol(i, 16, Tone::Plain), column![body(t), small(w)].spacing(2).width(Length::Fill)].spacing(12).align_y(Alignment::Center);
+                    if sel { r = r.push(symbol("object-select-symbolic", 16, Tone::Accent)); }
+                    ui::menu_item(r, Some(Msg::Mic))
+                };
+                let menu = column![
+                    line("audio-input-microphone-symbolic", "Speak the question", "Your words go into the box", true),
+                    line("audio-headset-symbolic", "Talk back and forth", "A conversation out loud", false),
+                    line("media-record-symbolic", "Record a meeting", "Notes and to-dos after", false),
+                ].spacing(2);
+                pop = pop.popup(ui::floating(menu).width(300));
+            }
+            r = r.push(pop);
+        } else {
         let on = self.recording.is_some();
         r = r.push(if small_window { icon_btn("media-record-symbolic", "Record", on, Some(Msg::Record)) } else { with_icon("media-record-symbolic", "Record", on, Some(Msg::Record)) });
         let listening = self.voice.as_ref().map(|v| !v.live).unwrap_or(false);
@@ -834,6 +911,7 @@ impl App {
         r = r.push(small(hint).width(Length::Fill).align_x(Alignment::End));
         r = r.push(icon_btn("audio-input-microphone-symbolic", "Speak the question", listening, Some(Msg::Mic)));
         r = r.push(icon_btn("audio-headset-symbolic", "Voice mode", false, Some(Msg::VoiceMode)));
+        }
         let (mark, what, send) = if self.busy.is_some() {
             ("media-playback-stop-symbolic", "Stop", Some(Msg::Stop))
         } else {
@@ -859,4 +937,26 @@ fn side_row<'a>(icon: &'static str, words: impl Into<String>) -> Element<'a, Msg
 
 fn heading<'a>(words: &'static str) -> Element<'a, Msg> {
     container(bold(words)).padding(ui::sides(12.0, 12.0, 4.0, 12.0)).into()
+}
+
+pub(super) fn idea(n: u8) -> bool {
+    std::env::var("IDEA").map(|v| v.contains(&n.to_string())).unwrap_or(false)
+}
+fn col_w() -> f32 {
+    if idea(2) { 680.0 } else { 820.0 }
+}
+pub(super) const GROUPS: [(&str, &str, &[Tab]); 5] = [
+    ("General", "emblem-system-symbolic", &[Tab::General]),
+    ("Models", "package-x-generic-symbolic", &[Tab::Models, Tab::Voice, Tab::Pictures]),
+    ("Tools and skills", "applications-utilities-symbolic", &[Tab::Tools, Tab::Skills]),
+    ("On its own", "office-calendar-symbolic", &[Tab::Schedules, Tab::Checkins, Tab::Phone]),
+    ("Memory and privacy", "security-high-symbolic", &[Tab::Memory, Tab::Data]),
+];
+
+pub(super) fn ideal(c: char) -> bool {
+    std::env::var("IDEA").map(|v| v.contains(c)).unwrap_or(false)
+}
+
+fn hover() -> Option<usize> {
+    std::env::var("HOVER").ok().and_then(|v| v.parse().ok())
 }

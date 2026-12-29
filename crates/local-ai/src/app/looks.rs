@@ -395,3 +395,69 @@ fn draw_every_screen() {
     }
     ui::set_text_size(1.0);
 }
+
+
+/// Scratch: the five ideas, before and after. DRAW=folder, IDEA=digits.
+fn real(name: &str) -> App {
+    let mut a = talked(name);
+    a.chats.clear();
+    a.projects.clear();
+    a.models[1] = Model { id: "gemma4:4b".into(), name: "Gemma4".into(), size: "4B".into(), bytes: 3 << 30, ..Default::default() };
+    let t = [("Fix the sound after waking", true, 3), ("Garden plan for spring", true, 1),
+        ("Laptop won't wake up", false, 3), ("Soup for six", false, 3), ("Words for Megan's card", false, 3),
+        ("Trip to the mountains", false, 2), ("Which SSD to buy", false, 2), ("Knitting chart symbols", false, 2),
+        ("Tax letter, plain words", false, 1), ("Birthday ideas", false, 1), ("Router keeps dropping", false, 1), ("Sourdough starter", false, 1),
+        ("Car insurance compared", false, 1), ("Bookshelf measurements", false, 1), ("Movie for Friday", false, 1), ("Piano practice plan", false, 1)];
+    for (n, (title, pinned, when)) in t.iter().enumerate() {
+        a.chats.push(ChatInfo { id: format!("c{}", n + 10), title: title.to_string(), pinned: *pinned, project: String::new(), updated: *when });
+    }
+    a.chat.id = "c12".into();
+    for (n, p) in ["Garden", "House", "Work"].iter().enumerate() {
+        a.projects.push(Project { id: format!("p{n}"), name: p.to_string(), color: n as u8, ..Default::default() });
+    }
+    a.chat.msgs.clear();
+    a.chat.msgs.push(Turn { user: true, text: "My laptop is a ThinkPad T14. It won't wake up after I close the lid. What now?".into(), ..Default::default() });
+    a.chat.msgs.push(Turn { text: "## Try these, in order\n\nMost of the time the laptop is awake but the **screen** stayed off. These go from quickest to slowest, so stop as soon as one works.\n\n1. Press a key, then wait ten seconds before trying anything else.\n2. Hold the power button for ten seconds, let go, and press it once more.\n3. Unplug the charger, wait a minute, plug it back in and open the lid again.\n\nIf it happens every time you close the lid, the sleep setting is the likely cause. Open **Settings**, go to *Power*, and change what closing the lid does from Suspend to Lock. The laptop then stays on with the screen off, which uses a little more battery but always wakes.\n\n| What you see | Likely cause |\n|---|---|\n| Light on, screen black | Screen didn't wake |\n| No light at all | Battery ran out while asleep |\n\nTell me which of the two you see and I'll go on from there.".into(), by: "Qwen4 35B".into(), ..Default::default() });
+    a.chat.msgs.push(Turn { user: true, text: "Light on, screen black.".into(), ..Default::default() });
+    a.chat.msgs.push(Turn { text: "Then the laptop itself is fine and only the screen stays asleep. Change the lid setting as above, and it should not come back. If it does, tell me the laptop's make and I'll look for a known fix for that model.".into(), by: "Qwen4 35B".into(), ..Default::default() });
+    if std::env::var("BUSY").is_ok() {
+        a.chat.msgs.last_mut().unwrap().text = "Then the laptop itself is fine and only the screen stays asleep. Change the lid".into();
+        a.busy = Some(Default::default());
+        if std::env::var("BUSY").unwrap() == "typed" {
+            a.draft = text_editor::Content::with_text("And how do I check the battery's health?");
+        }
+    }
+    if std::env::var("SHORT").is_ok() {
+        a.chat.msgs.truncate(2);
+    }
+    if std::env::var("EMPTY").is_ok() {
+        a.chat.msgs.clear();
+        a.chat.id = String::new();
+    }
+    if super::chat::ideal('P') {
+        a.prefs.offline = true;
+    }
+    a.reparse();
+    a
+}
+
+#[test]
+#[ignore = "pictures"]
+fn draw_ideas() {
+    let out = std::path::PathBuf::from(std::env::var("DRAW").unwrap());
+    let tag = std::env::var("TAG").unwrap_or_default();
+    std::fs::create_dir_all(&out).unwrap();
+    let (w, h): (f32, f32) = (std::env::var("W").ok().and_then(|x| x.parse().ok()).unwrap_or(1366.0), std::env::var("H").ok().and_then(|x| x.parse().ok()).unwrap_or(820.0));
+    let note = std::env::var("NOTE").ok().map(Msg::Note).or(match std::env::var("THEN").as_deref() { Ok("model") => Some(Msg::Popup(Popup::Model)), Ok("effort") => Some(Msg::Popup(Popup::Effort)), _ => None });
+    let mut all: Vec<(String, Option<Msg>)> = vec![("chat".into(), note)];
+    for (t, name, _) in TABS {
+        all.push((format!("set-{name}"), Some(Msg::OpenSettingsAt(t))));
+    }
+    let only = std::env::var("ONLY").unwrap_or_default();
+    for (name, then) in all.into_iter().filter(|x| x.0.contains(&only)) {
+        for light in [false, true] {
+            ui::set_text_size(1.0);
+            looks::draw(real("ideas"), then.clone(), Size::new(w, h), 2.0, light, &out.join(format!("{}-{tag}-{}.png", name.replace(' ', "_"), if light { "light" } else { "dark" })));
+        }
+    }
+}

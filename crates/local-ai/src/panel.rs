@@ -350,4 +350,39 @@ mod tests {
         let _ = p.update(Msg::Now(Now { working: true, screen: true, doing: "Click OK".into(), ..Default::default() }));
         assert!(p.popup.is_some());
     }
+
+    #[test]
+    #[ignore = "pictures"]
+    fn draw_bar_idea() {
+        use cosmic::iced::Size;
+        use crate::ui::symbol;
+        use cosmic::iced::widget::column;
+        let out = std::path::PathBuf::from(std::env::var("DRAW").unwrap());
+        std::fs::create_dir_all(&out).unwrap();
+        let step = "Click Displays in COSMIC Settings";
+        for light in [false, true] {
+            let tag = if light { "light" } else { "dark" };
+            crate::looks::theme_now(Panel::new(Core::default()), light);
+            // Today: the popup behind the panel icon.
+            let mut p = Panel::new(Core::default());
+            p.now = Now { working: true, screen: true, asked: "Make the text on my screen bigger".into(), doing: step.into(), ..Default::default() };
+            let el: Element<'_, Msg> = container(container(p.page()).padding(16).class(solid())).padding(2).into();
+            crate::looks::draw_el(el, Size::new(364.0, 230.0), 2.0, light, &out.join(format!("popup-{tag}.png")));
+            // Today: COSMIC's own notice, which has no buttons.
+            let n = column![
+                row![symbol("dialog-information-symbolic", 16, Tone::Plain), small("Local AI").width(Length::Fill), small("now")].spacing(8).align_y(Alignment::Center),
+                bold("Local AI is using your computer"),
+                body(format!("{step}. Click here or press Super + Escape to stop.")),
+            ].spacing(6).width(Length::Fill);
+            let el: Element<'_, Msg> = container(container(n).padding(16).class(solid())).padding(2).into();
+            crate::looks::draw_el(el, Size::new(384.0, 140.0), 2.0, light, &out.join(format!("notice-{tag}.png")));
+            // The idea: a strip that stays on top.
+            let dot = ui::dot(10.0, |t| Tone::Accent.color(t).unwrap_or_default());
+            let words = column![small("Step 3 \u{00b7} Make the text on my screen bigger"), bold(step)].spacing(2).width(Length::Fill);
+            let stop = cosmic::widget::button::destructive("Stop").leading_icon(icon::from_name("media-playback-stop-symbolic").size(16)).padding([10, 22]).on_press(Msg::Order(Order::Stop));
+            let bar = row![dot, words, quiet("Pause", Some(Msg::Open)), stop].spacing(14).align_y(Alignment::Center);
+            let el: Element<'_, Msg> = container(container(bar).padding([10, 12, 10, 20]).class(solid())).padding(2).into();
+            crate::looks::draw_el(el, Size::new(600.0, 68.0), 2.0, light, &out.join(format!("bar-{tag}.png")));
+        }
+    }
 }

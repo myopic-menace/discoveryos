@@ -329,3 +329,25 @@ pub fn act<A: Application>(c: &Cosmic<A>, size: Size, cache: Cache, what: Vec<Bo
     ui.operate(&r, &mut w);
     (ui.into_cache(), w.0)
 }
+
+
+/// Scratch: any piece by itself, on nothing.
+#[cfg(test)]
+pub fn draw_el<'a, M: 'a>(el: cosmic::Element<'a, M>, size: Size, scale: f32, light: bool, to: &std::path::Path) {
+    let theme = if light { cosmic::theme::system_light() } else { cosmic::theme::system_dark() };
+    let mut r = renderer();
+    let mut ui = UserInterface::build(el, size, Cache::new(), &mut r);
+    let k = theme.cosmic();
+    let text: Color = k.background(false).on.into();
+    ui.draw(&mut r, &theme, &Style { icon_color: text, text_color: text, scale_factor: scale.into() }, mouse::Cursor::Unavailable);
+    let (w, h) = ((size.width * scale) as u32, (size.height * scale) as u32);
+    let px = r.screenshot(Size::new(w, h), scale, Color::TRANSPARENT);
+    image::save_buffer(to, &px, w, h, image::ColorType::Rgba8).unwrap();
+}
+
+#[cfg(test)]
+pub fn theme_now<A: Application>(a: A, light: bool) {
+    let theme = if light { cosmic::theme::system_light() } else { cosmic::theme::system_dark() };
+    let mut c = in_window(a, Size::new(400.0, 300.0));
+    let _ = c.update(cosmic::Action::Cosmic(Action::AppThemeChange(theme)));
+}
