@@ -5,6 +5,7 @@ through what can happen to a real one. See docs/BUILDING.md.
     python3 tests/vm/run.py --iso discovery-os.iso --upgrade discovery-upgrade-build.tar.gz SCENARIO…
 """
 import argparse
+import base64
 import http.server
 import json
 import os
@@ -901,64 +902,70 @@ def comp(r):
     return r.m.run("pgrep -u test -x cosmic-comp")[1].split()
 
 
-def try_windows(r, note, apps=("cosmic-files", "cosmic-edit")):
-    """Open, minimize, switch, look at all workspaces: does the desktop live?"""
-    fine = True
-    for app in apps:
+def picture(r, name):
+    """The screen as the desktop sees it: QEMU can't take one of a graphics card that draws for itself."""
+    out = desk(r, "rm -rf /tmp/pic; mkdir -p /tmp/pic; timeout 30 cosmic-screenshot --interactive=false --notify=false --save-dir /tmp/pic >/dev/null 2>&1; stat -c %s /tmp/pic/*.png")[1].strip()
+    if not out.isdigit():
+        r.say(f"(no picture {name}: {out[-200:]})")
+        return None
+    step, data = 120000, b""
+    for n in range((int(out) + step - 1) // step):
+        data += base64.b64decode(r.m.ok(f"dd if=$(ls /tmp/pic/*.png) bs={step} skip={n} count=1 status=none | base64 -w0"))
+    r.m.shots += 1
+    with open(os.path.join(r.dir, f"{r.m.shots:02d}-{name}.png"), "wb") as f:
+        f.write(data)
+    return data
+
+
+def lives(r, note):
+    """See-through windows are minimized and looked at in small: does the desktop go on, or start over?"""
+    for app in ("cosmic-files", "cosmic-edit"):
         was = comp(r)
         desk(r, f"(setsid {app} > /tmp/{app}.log 2>&1 &)")
         time.sleep(8)
-        r.m.shot(f"{note}-{app}")
-        r.m.key("meta_l", "f9")
-        time.sleep(5)
-        r.m.shot(f"{note}-{app}-minimized")
-        same = bool(was) and comp(r) == was
-        print(f"RESULT {note} {app} minimized: {'lives' if same else 'RESTARTED'} {was} {comp(r)}", flush=True)
-        if same:
-            for keys, name in ((("alt", "tab"), "switch"), (("meta_l", "w"), "workspaces")):
-                r.m.key(*keys)
-                time.sleep(3)
-                r.m.shot(f"{note}-{app}-{name}")
+        picture(r, f"{note}-{app}")
+        for keys, name in ((("meta_l", "f9"), "minimized"), (("alt", "tab"), "switched"), (("meta_l", "w"), "workspaces")):
+            r.m.key(*keys)
+            time.sleep(4)
+            if not was or comp(r) != was:
+                r.say(f"the desktop started over ({note}, {app}, {name})")
+                return False
+            picture(r, f"{note}-{app}-{name}")
+            if name != "minimized":
                 r.m.key("esc")
                 time.sleep(1)
-            same = comp(r) == was
-            print(f"RESULT {note} {app} switched: {'lives' if same else 'RESTARTED'}", flush=True)
-        fine = fine and same
-        if not same:
-            time.sleep(12)
-            signed_in(r)
         desk(r, f"pkill -u test -x {app}; sleep 1")
-    print(r.m.run("journalctl -b --no-pager _COMM=cosmic-comp | grep -iE 'primary gpu|software render|panick|not initialized|render_node|dmabuf' | tail -25")[1], flush=True)
-    return fine
+    return True
 
 
 def s_minimize(r):
-    """Exploring: does the desktop live when windows minimize?"""
+    """See-through windows (Files, Text Editor) are minimized with a graphics card, and without one: the desktop goes on."""
     r.install(autologin=True)
-    r.boot()
-    signed_in(r)
-    print(r.m.run("pacman -Q cosmic-comp cosmic-applets cosmic-files mesa linux; ls -l /dev/dri /dev/dri/by-path; cat /proc/$(pgrep -u test -x cosmic-comp)/environ | tr '\\0' '\\n'")[1])
-    desk(r, "mkdir -p ~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1; echo '{(modifiers: [Super], key: \"F9\"): Minimize}' > ~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom; sleep 2")
-    try_windows(r, "plain")
-    print(r.m.run("coredumpctl info cosmic-comp --no-pager | head -60", wait=120)[1])
-    dark = "~/.config/cosmic/com.system76.CosmicTheme.Dark/v2"
-    desk(r, f"echo -n false > {dark}/frosted_windows; sleep 3")
-    try_windows(r, "no-glass")
-    desk(r, f"echo -n true > {dark}/frosted_windows; sleep 1; sync")
-    node = r.m.run("cat /sys/class/drm/card*/dev | head -1")[1].strip()
-    r.m.ok(f"echo COSMIC_RENDER_DEVICE={node} >> /etc/environment; sync")
-    r.m.off()
-    r.boot()
-    signed_in(r)
-    print(r.m.run("tr '\\0' '\\n' < /proc/$(pgrep -u test -x cosmic-comp)/environ | grep COSMIC; ls -l /dev/dri")[1])
-    try_windows(r, "device-named")
-    r.m.ok("sed -i /COSMIC_RENDER/d /etc/environment; sync")
-    r.m.off()
     r.m.graphics = True
     r.boot()
     signed_in(r)
-    print(r.m.run("ls -l /dev/dri /dev/dri/by-path; journalctl -b -k --no-pager | grep -iE 'virgl|virtio_gpu'")[1])
-    try_windows(r, "with-graphics")
+    print(r.m.run("pacman -Q cosmic-comp mesa linux 2>/dev/null")[1])
+    r.check("+virgl" in r.m.run("journalctl -b -k --no-pager | grep features:")[1], "there is a graphics card that draws")
+    r.check("true" in desk(r, "cat ~/.config/cosmic/com.system76.CosmicTheme.Dark/v2/frosted_windows")[1], "windows are see-through")
+    desk(r, "mkdir -p ~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1; echo '{(modifiers: [Super], key: \"F9\"): Minimize}' > ~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom; sync; "
+            "gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot '' \"['yes']\"; sleep 2")
+    r.expect(lives(r, "with"), "the desktop goes on, with a graphics card")
+    r.m.off()
+    r.m.graphics = False
+    r.boot()
+    signed_in(r)
+    good = lives(r, "without")
+    log = r.m.run("journalctl -b --no-pager _COMM=cosmic-comp | grep panicked")[1].strip()
+    # COSMIC 1.12.0 falls over here: its stand-in for a missing graphics card
+    # has no blur ("Custom Shaders not initialized"). Mended upstream on Dec 8
+    # 2026 (cosmic-comp aef7e8b), after 1.12.0; from 1.13 on this has to pass.
+    # vercmp would call 1:1.12.0-2 newer than 1:1.12.0, so the release is cut off.
+    version = r.m.ok("pacman -Q cosmic-comp 2>/dev/null | sed 's/.* //; s/-[^-]*$//'").strip()
+    known = r.m.ok(f"vercmp {shlex.quote(version)} 1:1.12.0").strip() in ("0", "-1") and "Custom Shaders not initialized" in log
+    if good or not known:
+        r.expect(good, f"the desktop goes on, without a graphics card {log}")
+    else:
+        r.say(f"known fault in COSMIC {version}, without a graphics card only: {log}")
 
 
 SCENARIOS = {
