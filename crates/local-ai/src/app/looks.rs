@@ -289,6 +289,24 @@ fn draw_every_screen() {
     for (t, name, _) in TABS {
         all.push((format!("set-{name}"), Box::new(|| used("draw")), Some(Msg::OpenSettingsAt(t))));
     }
+    // The model library on a computer with a 16 GB card, in its states.
+    let lib = |set: fn(&mut App)| -> Make {
+        Box::new(move || {
+            let mut a = used("draw");
+            (a.room, a.run_room) = (16_000_000_000, 90_000_000_000);
+            let _ = a.update(Msg::OpenSettingsAt(Tab::Models));
+            set(&mut a);
+            a
+        })
+    };
+    let getting = |a: &mut App| a.pulling = Some(("gemma4:12b".into(), 3_100_000_000, 9_000_000_000, Default::default()));
+    all.push(("lib-usual".into(), lib(|_| {}), None));
+    all.push(("lib-getting".into(), lib(getting), Some(Msg::ModelOpen("qwen4:35b-a3b".into()))));
+    all.push(("lib-ask".into(), lib(|_| {}), Some(Msg::Pull("mistral-5-nano:95b-a7b".into()))));
+    all.push(("lib-name".into(), lib(|_| {}), Some(Msg::PullName("phi9:14b".into()))));
+    all.push(("lib-found".into(), lib(|_| {}), Some(Msg::PullName("gemma".into()))));
+    all.push(("lib-online".into(), lib(|_| {}), Some(Msg::AddOnline)));
+    all.push(("lib-note".into(), lib(|_| {}), Some(Msg::Note("There isn't room for this model: it needs about 53 GB and the drive has 40 GB free. Remove a model you don't use, or make room, then try again.".into()))));
     for g in discovery_core::localai_tools::SWITCHES.iter().map(|t| t.0) {
         all.push((format!("tool-{g}"), Box::new(move || { let mut a = used("draw"); let _ = a.update(Msg::OpenSettingsAt(Tab::Tools)); a }), Some(Msg::ToolPage(Some(g)))));
     }

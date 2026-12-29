@@ -7,6 +7,7 @@
 
 mod chat;
 mod marks;
+mod models;
 mod settings;
 mod sheets;
 #[cfg(test)]
@@ -329,6 +330,10 @@ const SHORTCUTS: [(&str, &str); 12] = [
 pub enum Msg {
     Sure(Box<Sure>),
     SureYes,
+    /// More about a model in the list, or less.
+    ModelOpen(String),
+    OnlineOpen(bool),
+    AddOnline,
     /// The window's close button (or Alt + F4).
     CloseRequested,
     Loaded(Vec<Model>),
@@ -906,6 +911,10 @@ pub struct App {
     tool_page: Option<&'static str>,
     books: Vec<discovery_core::library::Book>,
     model_filter: &'static str,
+    /// The model the list says more about.
+    model_open: Option<String>,
+    /// Adding an online service is unfolded.
+    online_open: bool,
     /// Made files saved somewhere: file -> where.
     saved: std::collections::HashMap<String, String>,
     /// The page being made into an Android app right now.
@@ -1063,6 +1072,8 @@ impl App {
             tool_page: None,
             books: Vec::new(),
             model_filter: "",
+            model_open: None,
+            online_open: false,
             saved: std::collections::HashMap::new(),
             android_making: None,
             notice_seen: None,
@@ -2365,8 +2376,9 @@ impl App {
                 self.tab = Tab::Models;
                 self.popup = Popup::None;
             }
-            Msg::Sheet(Sheet::None) if self.popup != Popup::None || self.chat_menu.is_some() || self.renaming.is_some() => {
-                // Esc closes a little menu first.
+            Msg::Sheet(Sheet::None) if self.popup != Popup::None || self.chat_menu.is_some() || self.renaming.is_some() || self.pull_ask.is_some() => {
+                // Esc closes a little menu or a question first.
+                self.pull_ask = None;
                 self.popup = Popup::None;
                 self.chat_menu = None;
                 self.renaming = None;
@@ -4147,6 +4159,18 @@ impl App {
                 }
             }
             Msg::ModelFilter(k) => self.model_filter = k,
+            Msg::ModelOpen(id) => self.model_open = (self.model_open.as_ref() != Some(&id)).then_some(id),
+            Msg::OnlineOpen(on) => {
+                self.online_open = on;
+                if !on {
+                    (self.on.offer, self.on.error) = (None, None);
+                }
+            }
+            Msg::AddOnline => {
+                self.online_open = true;
+                (self.pull_name, self.model_filter) = (String::new(), "");
+                return self.update(Msg::OpenSettingsAt(Tab::Models));
+            }
             // ------------------------------------------------ made files
             Msg::AddApp(f) => {
                 match extras::add_app(&self.home, Path::new(&f)) {
@@ -4711,7 +4735,7 @@ impl App {
             "computer" | "terminal" => if p.check_every_step { "Checks with you at every step".into() } else { "Checks with you before what can't be undone".into() },
             "memory" => {
                 let n = ai::memory(&self.home).len();
-                format!("{n} thing{} remembered", if n == 1 { "" } else { "s" })
+                if n == 0 { "Nothing remembered yet".into() } else { format!("{n} thing{} remembered", if n == 1 { "" } else { "s" }) }
             }
             "time" => {
                 let n = self.timers.len();

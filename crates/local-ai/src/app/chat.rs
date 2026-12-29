@@ -272,7 +272,7 @@ impl App {
                 for m in self.models.iter().filter(|m| m.online) {
                     c = c.push(line(false, body(m.label()).into(), m.about(), Msg::AskWith(m.id.clone())));
                 }
-                c = c.push(ui::rule()).push(more("Add ChatGPT, DeepSeek and others\u{2026}", Msg::OpenSettingsAt(Tab::Models)));
+                c = c.push(ui::rule()).push(more("Add ChatGPT, DeepSeek and others\u{2026}", Msg::AddOnline));
             }
             // A question in the middle of the window (dialog_view).
             Popup::ConfirmOnline | Popup::Sure | Popup::None => {}
@@ -284,15 +284,18 @@ impl App {
         if let Some(s) = self.sure.as_ref().filter(|_| self.popup == Popup::Sure) {
             let d = cosmic::widget::dialog()
                 .title(s.title.clone())
-                .body(s.what.clone())
+                .control(body(s.what.clone()))
                 .primary_action(ui::danger(s.yes, Some(Msg::SureYes)))
                 .secondary_action(btn("Cancel", Some(Msg::Popup(Popup::None))));
             return Some(d.into());
         }
+        if let Some(d) = self.pull_dialog() {
+            return Some(d);
+        }
         let p = self.online_choice.as_ref().filter(|_| self.popup == Popup::ConfirmOnline)?;
         let d = cosmic::widget::dialog()
             .title("Switch to an online model?")
-            .body(format!("Sending a message to {} can share this conversation and attachments over the internet.", p.label))
+            .control(body(format!("Sending a message to {} can share this conversation and attachments over the internet.", p.label)))
             .primary_action(go("Use online model", Some(Msg::ConfirmOnline(self.chat.id.clone(), p.id.clone()))))
             .secondary_action(btn("Cancel", Some(Msg::Popup(Popup::None))));
         Some(d.into())
@@ -315,11 +318,7 @@ impl App {
             self.tools_bar().into_iter().fold(r, |r, e| r.push(e)).spacing(4).align_y(Alignment::Center).padding([4, 4]).into()
         });
         let jump = (!self.follow_reply && !self.chat.msgs.is_empty()).then(|| container(btn("Jump to latest", Some(Msg::JumpLatest))).center_x(Length::Fill).padding([4, 0]).into());
-        let note = self.notice.as_ref().map(|n| {
-            // A small note that goes by itself (5.91: was an orange line).
-            let note = row![body(n.clone()), icon_btn("window-close-symbolic", "Close", false, Some(Msg::Note(String::new())))].spacing(8).align_y(Alignment::Center);
-            container(ui::floating(note).padding(ui::sides(4.0, 4.0, 4.0, 16.0)).max_width(640)).center_x(Length::Fill).padding([4, 14]).into()
-        });
+        let note = self.note();
         let timers = self.timers_row().map(|t| container(t).center_x(Length::Fill).into());
         // Each in a named box of its own: a part that scrolls takes over the
         // name of the one that was in its place, and then nothing finds the
@@ -327,6 +326,16 @@ impl App {
         // by the same name, and one of the two would lose its state.)
         let chat = if self.chat.msgs.is_empty() { id_container(self.empty_view(), Id::new("empty-page")) } else { id_container(self.messages_view(), Id::new("chat-page")) };
         column![slot(bar), Element::from(chat), slot(jump), slot(note), slot(timers), slot(self.recording_bar()), self.composer()].width(Length::Fill).height(Length::Fill).into()
+    }
+
+    /// A small note at the foot of the page, wherever that is scrolled to.
+    fn note(&self) -> Option<Element<'_, Msg>> {
+        let n = self.notice.as_ref()?;
+        // Long words take the width there is, after the button beside them.
+        let words = body(n.clone());
+        let words = if n.chars().count() > 30 { words.width(Length::Fill) } else { words };
+        let note = row![words, icon_btn("window-close-symbolic", "Close", false, Some(Msg::Note(String::new())))].spacing(8).align_y(Alignment::Center);
+        Some(container(ui::floating(note).padding(ui::sides(4.0, 4.0, 4.0, 16.0)).max_width(640)).center_x(Length::Fill).padding([4, 14]).into())
     }
 
     fn empty_view(&self) -> Element<'_, Msg> {
@@ -839,7 +848,8 @@ impl App {
 
     fn settings_page(&self) -> Element<'_, Msg> {
         let c = container(self.settings_part()).max_width(720).padding(ui::sides(8.0, 20.0, 40.0, 20.0));
-        scrollable(container(c).center_x(Length::Fill)).id(Id::new("settings")).height(Length::Fill).into()
+        let page = scrollable(container(c).center_x(Length::Fill)).id(Id::new("settings")).height(Length::Fill);
+        column![page, container(self.note().unwrap_or_else(|| Space::new().into()))].into()
     }
 }
 

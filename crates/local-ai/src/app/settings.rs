@@ -15,9 +15,6 @@ impl App {
         if self.tool_page.is_none() {
             c = c.push(title(name));
         }
-        if let Some(n) = &self.notice {
-            c = c.push(card(body(n.clone()).tone(Tone::Warn)));
-        }
         match self.tab {
             Tab::General => {
                 let picks: Vec<Pick> = std::iter::once(Pick { id: String::new(), label: "Best for this computer".into() }).chain(self.models.iter().map(|m| Pick { id: m.id.clone(), label: m.label() })).collect();
@@ -125,91 +122,9 @@ impl App {
         c.into()
     }
 
-    /// Settings › Models: what is here, and a long list to get more from,
-    /// with filters and one box to search it or type any name from ollama.com.
-    fn models_part(&self) -> Element<'_, Msg> {
-        let room = self.room;
-        let mut c = Column::new().spacing(20);
-        c = c.push(body(if room == 0 { "Bigger models are cleverer and slower.".to_string() } else { format!("Bigger models are cleverer and slower. This computer runs models up to about {} at full speed.", gb(room)) }));
-        let mut here: Vec<Item<Msg>> = Vec::new();
-        for m in self.models.iter().filter(|m| !m.online) {
-            let about = if self.too_big(m) { format!("{} \u{00b7} Bigger than this computer's memory, so it may not run: try a smaller one.", m.about()) } else { m.about() };
-            here.push(self.item(format!("{}  \u{00b7}  {}", m.label(), gb(m.bytes)), &about, Some(quiet("Remove", Some(sure(&format!("Remove {}?", m.label()), &format!("Its {} on the drive are freed. To use it again it has to be downloaded again.", gb(m.bytes)), "Remove", Msg::RemoveModel(m.id.clone())))))));
-        }
-        if here.is_empty() {
-            here.push(self.item("None yet", "Get one below. It stays on this computer.", None));
-        }
-        c = c.push(section("On this computer", here));
-        c = c.push(self.online_part());
-        if let Some((id, done, total, _)) = &self.pulling {
-            let pct = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
-            c = c.push(section("", vec![column![body(format!("Getting {id}\u{2026} {}", if *total > 0 { format!("{} of {}", gb(*done), gb(*total)) } else { String::new() })), row![meter(pct), btn("Stop", Some(Msg::PullStop))].spacing(8).align_y(Alignment::Center)].spacing(6).into()]));
-        }
-        if let Some((id, gb)) = &self.pull_ask {
-            let name = ai::offers().into_iter().find(|o| &o.id == id).map(|o| o.name).unwrap_or_else(|| id.clone());
-            let hours = gb * 8.0 / 100.0 / 3.6; // at about 100 Mbit/s
-            let hotspot = if discovery_core::localai_index::metered() { " You're on a metered connection (like a phone hotspot), so it would use that much of your data." } else { "" };
-            c = c.push(section("", vec![column![
-                body(format!("Get {name}?")),
-                small(format!("It's a {gb:.0} GB download (about {} on a 100 Mbit/s connection) and needs {gb:.0} GB free on the drive.{hotspot} It keeps downloading in the background, and Stop pauses it.", if hours < 1.0 { "under an hour".to_string() } else { format!("{hours:.0} hour{}", if hours.round() == 1.0 { "" } else { "s" }) })),
-                row![go("Get it", Some(Msg::PullAnswer(true))), btn("Not now", Some(Msg::PullAnswer(false)))].spacing(8).align_y(Alignment::Center),
-            ].spacing(8).into()]));
-        }
-        let q = self.pull_name.trim().to_lowercase();
-        let mut box_ = Column::new().spacing(10);
-        box_ = box_.push(row![
-            ui::named("pull-name", field("Search, or a name", &self.pull_name).on_input(Msg::PullName).on_submit(move |_| Msg::Pull(self.pull_name.trim().to_string()))),
-            go("Get", (!q.is_empty() && self.pulling.is_none()).then(|| Msg::Pull(self.pull_name.trim().to_string()))),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center));
-        let mut chips = Row::new().spacing(6);
-        for (k, name) in KINDS {
-            chips = chips.push(pick(name, self.model_filter == k, Some(Msg::ModelFilter(k))));
-        }
-        box_ = box_.push(chips.wrap());
-        let have: HashSet<&str> = self.models.iter().map(|m| m.id.as_str()).collect();
-        let mut n = 0;
-        for o in ai::offers() {
-            if !self.model_filter.is_empty() && o.kind != self.model_filter {
-                continue;
-            }
-            if !q.is_empty() && !format!("{} {} {}", o.id, o.name, o.about).to_lowercase().contains(&q) {
-                continue;
-            }
-            n += 1;
-            let bytes = (o.gb * 1e9) as u64;
-            let most = self.run_room.max(room * 2);
-            let (speed, fits) = if room == 0 || bytes <= room {
-                ("Quick here", true)
-            } else if bytes > most {
-                ("Too big for this computer", false)
-            } else if bytes >= ai::BIG_BRAIN {
-                ("Big brain: runs mostly from memory, a few words a second", true)
-            } else if o.experts {
-                ("Runs partly from memory here, still fairly quick: only a small part of it works on each word", true)
-            } else {
-                ("Runs partly from memory here: slower", true)
-            };
-            let action: Element<Msg> = if have.contains(o.id.as_str()) || have.contains(format!("{}:latest", o.id).as_str()) {
-                body("Installed").tone(Tone::Good).into()
-            } else if !fits {
-                Space::new().into()
-            } else {
-                btn("Get", self.pulling.is_none().then(|| Msg::Pull(o.id.clone())))
-            };
-            box_ = box_.push(row![column![body(format!("{}  \u{00b7}  {:.0} GB", o.name, o.gb)), small(format!("{} \u{00b7} {speed}", o.about))].spacing(2).width(Length::Fill), action].spacing(12).align_y(Alignment::Center));
-        }
-        if n == 0 {
-            box_ = box_.push(small(if q.is_empty() { "Nothing in this group.".to_string() } else { format!("Nothing here by that name. Press Get to fetch \u{201c}{}\u{201d} from ollama.com.", self.pull_name.trim()) }));
-        }
-        c = c.push(section("Get more", vec![box_.into()]));
-        c.into()
-    }
-
     /// Settings › Models › Online models (5.124): any service with a key,
     /// not only Claude, for the times a bigger brain helps.
-    fn online_part(&self) -> Element<'_, Msg> {
+    pub(super) fn online_part(&self) -> Element<'_, Msg> {
         let mut rows: Vec<Item<Msg>> = Vec::new();
         if discovery_core::claude::has_key(&self.home) {
             rows.push(self.item("Claude", "Its key is kept in Ground Control \u{203a} AI helpers, with its monthly limit", None));
@@ -219,6 +134,12 @@ impl App {
             rows.push(self.item(&sv.name, &what, Some(row![btn("Models\u{2026}", Some(Msg::OnChange(sv.id.clone()))), icon_btn("edit-delete-symbolic", "Remove", false, Some(sure(&format!("Remove {}?", sv.name), "Its key is forgotten. To use it again you paste a key again.", "Remove", Msg::OnRemove(sv.id.clone()))))].spacing(6).align_y(Alignment::Center).into())));
         }
         let f = &self.on;
+        let open = self.online_open || f.offer.is_some() || f.busy || f.error.is_some();
+        let words = row![label("Add a service", "ChatGPT, DeepSeek, Gemini and others, with your own key"), symbol(if open { "pan-up-symbolic" } else { "pan-down-symbolic" }, 16, Tone::Plain)].spacing(12).align_y(Alignment::Center);
+        rows.push(Item::Press(cosmic::widget::list::button(words).on_press(Msg::OnlineOpen(!open))));
+        if !open {
+            return section("Online models", rows);
+        }
         let mut add = Column::new().spacing(10);
         if let Some((id, list, ticked)) = &f.offer {
             let name = self.online.services.iter().find(|s| &s.id == id).map(|s| s.name.clone()).unwrap_or_default();
@@ -242,7 +163,7 @@ impl App {
             }
             add = add.push(row![go("Save", Some(Msg::OnSave)), btn("Cancel", Some(Msg::OnCancel))].spacing(8).align_y(Alignment::Center));
         } else {
-            add = add.push(label("Add a service", "For the times you want a bigger brain, with your own key. Its models join the model menu, and nothing is sent unless you pick one."));
+            add = add.push(small("Its models join the model menu. Nothing is sent unless you pick one."));
             let mut chips = Row::new().spacing(6);
             for (id, name, _, _) in online::PRESETS {
                 let on = f.preset == id;
@@ -441,8 +362,8 @@ impl App {
             }
             "computer" | "terminal" => {
                 let every = p.check_every_step;
-                let ask = row![seg(!every, "Only before what can't be undone".into(), Msg::CheckEveryStep(false)), seg(every, "Every step".into(), Msg::CheckEveryStep(true))].spacing(4).wrap();
-                let mut rows: Vec<Item<Msg>> = vec![self.item("Check with me", "Shared by using the computer and running commands. When it can't tell whether a step can be undone, it asks.", None), Item::Row(ask.into())];
+                let ask = row![seg(!every, "What can't be undone".into(), Msg::CheckEveryStep(false)), seg(every, "Every step".into(), Msg::CheckEveryStep(true))].spacing(4).wrap();
+                let mut rows: Vec<Item<Msg>> = vec![self.item("Check with me before", "Shared by using the computer and running commands. When it can't tell whether a step can be undone, it asks.", None), Item::Row(ask.into())];
                 if k == "computer" {
                     let (best, why) = pc::suited_here();
                     let model_row = match pc::eyes_model(&self.home) {
@@ -582,9 +503,6 @@ impl App {
                 c = c.push(section("", vec![self.item("At times you set", &if n == 0 { "Like every Friday at 5 PM".to_string() } else { format!("{n} job{} set", if n == 1 { "" } else { "s" }) }, Some(btn("Open Schedules", Some(Msg::SettingsTab(Tab::Schedules)))))]));
             }
         }
-        if let Some(n) = &self.notice {
-            c = c.push(body(n.clone()).tone(Tone::Warn));
-        }
         c.into()
     }
 
@@ -649,9 +567,6 @@ impl App {
                 f.push(self.item(id, format!("{downloads} downloads"), Some(btn("Add", (!self.pic_looking && self.addon.is_none()).then(|| Msg::PicAdd(id.clone()))))));
             }
             c = c.push(section("On Hugging Face", f));
-        }
-        if let Some(n) = &self.notice {
-            c = c.push(body(n.clone()).tone(Tone::Warn));
         }
         c = c.push(body("Slower models draw better pictures. Some share files, so a second one can be a smaller download. From Hugging Face, Stable Diffusion and SDXL models that come as one file work best."));
         c.into()
