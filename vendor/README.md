@@ -1,7 +1,7 @@
 # vendor
 
-Three crates of iced 0.13 are kept here with small fixes. The copies can go
-when the apps move to iced 0.14, which has the first two (check the third).
+Two crates of iced 0.13 are kept here with small fixes that iced 0.14 also
+has. Both copies can go when the installer moves to iced 0.14.
 
 `iced_graphics` is a copy of iced_graphics 0.13.0 from crates.io with one
 change in `src/damage.rs`: the comparison used to sort redraw regions now uses
@@ -22,11 +22,5 @@ the source):
   to be painted again, unclipped, whenever any part of its box changed, so
   cards grew darker with every change inside them.
 
-`iced_winit` is a copy of iced_winit 0.13.0 from crates.io with one change in
-`src/program.rs` (marked "Discovery OS"): once the moment it waited for has
-come, the event loop goes back to waiting for something to happen. An app that
-stays running after its last window closed (Local AI, while it uses the
-computer or answers unseen) used a whole processor core until then.
-
-Nothing in the first two changes what computers with working graphics drivers draw: they
+Nothing here changes what computers with working graphics drivers draw: they
 use the GPU renderer (iced_wgpu), which is not vendored.

@@ -1,0 +1,329 @@
+//! The parts both of Local AI's windows are made of, all of them COSMIC's
+//! own: words in the theme's colours, buttons, rows in a card and menus.
+//! Words follow the Text size picked in Settings; nothing else is scaled.
+
+use cosmic::iced::widget::text::{LineHeight, Wrapping};
+use cosmic::iced::{Alignment, Color, Length, Padding};
+use cosmic::theme;
+use cosmic::widget::{self, button, column, icon, list, row, settings, text_input, tooltip};
+use cosmic::Theme;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+pub type El<'a, M> = cosmic::Element<'a, M>;
+pub type Words<'a> = widget::Text<'a, Theme, cosmic::Renderer>;
+
+/// The Text size of Settings, in tenths.
+static TENTHS: AtomicU32 = AtomicU32::new(10);
+
+pub fn set_text_size(scale: f32) {
+    TENTHS.store((scale * 10.0).round().clamp(5.0, 30.0) as u32, Ordering::Relaxed);
+}
+/// A size of words, at the Text size picked.
+pub fn px(size: f32) -> f32 {
+    size * TENTHS.load(Ordering::Relaxed) as f32 / 10.0
+}
+
+/// What a line of text or an icon says by its colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Plain,
+    Good,
+    Warn,
+    Bad,
+    Accent,
+}
+
+impl Tone {
+    pub fn color(self, t: &Theme) -> Option<Color> {
+        let c = t.cosmic();
+        match self {
+            Tone::Plain => None,
+            Tone::Good => Some(c.success_text_color().into()),
+            Tone::Warn => Some(c.warning_text_color().into()),
+            Tone::Bad => Some(c.destructive_text_color().into()),
+            Tone::Accent => Some(c.accent_text_color().into()),
+        }
+    }
+
+    fn class(self) -> theme::Text {
+        fn style(t: &Theme, tone: Tone) -> cosmic::iced::widget::text::Style {
+            cosmic::iced::widget::text::Style { color: tone.color(t), ..Default::default() }
+        }
+        theme::Text::Custom(match self {
+            Tone::Plain => |t| style(t, Tone::Plain),
+            Tone::Good => |t| style(t, Tone::Good),
+            Tone::Warn => |t| style(t, Tone::Warn),
+            Tone::Bad => |t| style(t, Tone::Bad),
+            Tone::Accent => |t| style(t, Tone::Accent),
+        })
+    }
+}
+
+/// Words in a colour that means something.
+pub trait Toned {
+    fn tone(self, t: Tone) -> Self;
+}
+
+impl Toned for Words<'_> {
+    fn tone(self, t: Tone) -> Self {
+        self.class(t.class())
+    }
+}
+
+fn sized<'a>(s: impl Into<String>, size: f32, line: f32) -> Words<'a> {
+    widget::text(s.into()).size(px(size)).line_height(LineHeight::Absolute(px(line).into())).wrapping(Wrapping::WordOrGlyph)
+}
+
+pub fn body<'a>(s: impl Into<String>) -> Words<'a> {
+    sized(s, 14.0, 20.0)
+}
+/// The smaller words under a title.
+pub fn small<'a>(s: impl Into<String>) -> Words<'a> {
+    sized(s, 12.0, 17.0)
+}
+pub fn bold<'a>(s: impl Into<String>) -> Words<'a> {
+    body(s).font(cosmic::font::semibold())
+}
+pub fn title<'a>(s: impl Into<String>) -> Words<'a> {
+    sized(s, 24.0, 36.0).font(cosmic::font::bold())
+}
+
+/// Cut off with an ellipsis rather than going on to a second line.
+pub fn one_line(w: Words<'_>) -> Words<'_> {
+    w.wrapping(Wrapping::None).ellipsize(cosmic::iced::widget::text::Ellipsize::End(cosmic::iced::advanced::text::EllipsizeHeightLimit::Lines(1)))
+}
+
+fn fit<'a, M: Clone + 'static>(b: button::TextButton<'a, M>, m: Option<M>) -> button::TextButton<'a, M> {
+    b.on_press_maybe(m).font_size(px(14.0) as u16).line_height(px(20.0) as u16).height(Length::Fixed(px(32.0).max(32.0)))
+}
+
+/// The one button a page or card is there for.
+pub fn go<'a, M: Clone + 'static>(label: impl Into<String>, m: Option<M>) -> El<'a, M> {
+    fit(button::suggested(label.into()), m).into()
+}
+pub fn btn<'a, M: Clone + 'static>(label: impl Into<String>, m: Option<M>) -> El<'a, M> {
+    fit(button::standard(label.into()), m).into()
+}
+/// A quiet button, for what is rarely wanted.
+pub fn quiet<'a, M: Clone + 'static>(label: impl Into<String>, m: Option<M>) -> El<'a, M> {
+    fit(button::text(label.into()), m).into()
+}
+pub fn danger<'a, M: Clone + 'static>(label: impl Into<String>, m: Option<M>) -> El<'a, M> {
+    fit(button::destructive(label.into()), m).into()
+}
+
+fn handle(name: &'static str) -> icon::Handle {
+    icon::from_name(name).size(16).symbolic(true).handle()
+}
+
+/// A button with a symbol in front of its words, lit while `on`.
+pub fn with_icon<'a, M: Clone + 'static>(name: &'static str, label: impl Into<String>, on: bool, m: Option<M>) -> El<'a, M> {
+    let label = label.into();
+    let b = if on { button::suggested(label) } else { button::text(label) };
+    fit(b.leading_icon(handle(name)), m).into()
+}
+
+/// One of a few choices, or one of several that can be on together.
+pub fn pick<'a, M: Clone + 'static>(label: impl Into<String>, on: bool, m: Option<M>) -> El<'a, M> {
+    let label = label.into();
+    fit(if on { button::suggested(label) } else { button::standard(label) }, m).into()
+}
+
+/// A button that is only a symbol, with its name for the pointer and for
+/// screen readers.
+pub fn icon_btn<'a, M: Clone + 'static>(name: &'static str, what: &'static str, on: bool, m: Option<M>) -> El<'a, M> {
+    icon_of(handle(name), what, on, m)
+}
+
+/// The same with a drawing of our own.
+pub fn icon_of<'a, M: Clone + 'static>(icon: icon::Handle, what: &'static str, on: bool, m: Option<M>) -> El<'a, M> {
+    let b = button::icon(icon).selected(on).name(what).on_press_maybe(m);
+    tooltip(b, small(what), tooltip::Position::Top).into()
+}
+
+pub fn symbol<'a, M: 'static>(name: &'static str, size: u16, tone: Tone) -> El<'a, M> {
+    let i = icon::from_name(name).size(size).symbolic(true).icon();
+    match tone {
+        Tone::Plain => i.into(),
+        _ => i.class(theme::Svg::custom(move |t: &Theme| widget::svg::Style { color: tone.color(t) })).into(),
+    }
+}
+
+/// A coloured dot: a project's, or how something stands.
+pub fn dot<'a, M: 'static>(size: f32, color: impl Fn(&Theme) -> Color + 'a) -> El<'a, M> {
+    widget::container(widget::Space::new().width(size).height(size))
+        .class(theme::Container::custom(move |t| widget::container::Style { background: Some(color(t).into()), border: cosmic::iced::border::rounded(size / 2.0), ..Default::default() }))
+        .into()
+}
+
+/// A symbol and words on one line.
+pub fn said<'a, M: 'static>(name: &'static str, tone: Tone, words: Words<'a>) -> El<'a, M> {
+    row::with_capacity(2).spacing(8).align_y(Alignment::Center).push(symbol(name, 16, tone)).push(words.tone(tone)).into()
+}
+
+/// Buttons beside each other, going on to the next line when they don't fit.
+pub fn buttons<'a, M: Clone + 'static>(list: Vec<El<'a, M>>) -> El<'a, M> {
+    row::with_children(list).spacing(theme::spacing().space_xxs).align_y(Alignment::Center).wrap().into()
+}
+
+/// The buttons that end a card, on its right.
+pub fn ending<'a, M: Clone + 'static>(list: Vec<El<'a, M>>) -> El<'a, M> {
+    let r = row::with_children(list).spacing(theme::spacing().space_xxs).align_y(Alignment::Center);
+    widget::container(r).width(Length::Fill).align_x(Alignment::End).into()
+}
+
+/// A one-line box to type in.
+pub fn field<'a, M: Clone + 'static>(hint: impl Into<String>, value: &'a str) -> text_input::TextInput<'a, M> {
+    text_input::text_input(hint.into(), value).size(px(14.0)).width(Length::Fill)
+}
+/// The same for a password or a key.
+pub fn secret<'a, M: Clone + 'static>(hint: impl Into<String>, value: &'a str) -> text_input::TextInput<'a, M> {
+    text_input::secure_input(hint.into(), value, None, true).size(px(14.0)).width(Length::Fill)
+}
+
+/// A box with a name, so that the keyboard can be sent to it. It stands in a
+/// part of its own: the toolkit finds what it kept of a named part by the name
+/// but leaves it in its old place among its neighbours, so when one of those
+/// came or went, two parts got each other's state and the app stopped.
+pub fn named<'a, M: Clone + 'static>(name: &'static str, field: text_input::TextInput<'a, M>) -> El<'a, M> {
+    still(field.id(cosmic::widget::Id::new(name)))
+}
+/// Any other part with a name, kept away from its neighbours in the same way.
+pub fn still<'a, M: 'static>(e: impl Into<El<'a, M>>) -> El<'a, M> {
+    widget::Column::new().push(e).into()
+}
+
+/// A row of a card: plain, or one that can be pressed as a whole.
+pub enum Item<'a, M> {
+    Row(El<'a, M>),
+    Press(list::ListButton<'a, M>),
+}
+
+impl<'a, M> From<El<'a, M>> for Item<'a, M> {
+    fn from(e: El<'a, M>) -> Self {
+        Item::Row(e)
+    }
+}
+impl<'a, M: 'static> From<widget::Column<'a, M, Theme>> for Item<'a, M> {
+    fn from(e: widget::Column<'a, M, Theme>) -> Self {
+        Item::Row(e.width(Length::Fill).into())
+    }
+}
+
+impl<'a, M: 'static> From<widget::Row<'a, M, Theme>> for Item<'a, M> {
+    fn from(e: widget::Row<'a, M, Theme>) -> Self {
+        Item::Row(e.width(Length::Fill).into())
+    }
+}
+
+/// A title and the line under it.
+pub fn label<'a, M: 'static>(title: impl Into<String>, about: impl Into<String>) -> El<'a, M> {
+    let about = about.into();
+    let mut c = column::with_capacity(2).spacing(2).push(body(title)).width(Length::Fill);
+    if !about.is_empty() {
+        c = c.push(small(about));
+    }
+    c.into()
+}
+
+/// A row: a title, a line about it, and something on the right (under them
+/// in a narrow window).
+pub fn item<'a, M: 'static>(narrow: bool, title: impl Into<String>, about: impl Into<String>, right: Option<El<'a, M>>) -> Item<'a, M> {
+    beside(narrow, label(title, about), right).into()
+}
+
+pub fn beside<'a, M: 'static>(narrow: bool, left: El<'a, M>, right: Option<El<'a, M>>) -> El<'a, M> {
+    let s = theme::spacing();
+    let Some(right) = right else { return left };
+    if narrow {
+        column::with_capacity(2).spacing(s.space_xxs).push(left).push(right).width(Length::Fill).into()
+    } else {
+        row::with_capacity(2).spacing(s.space_s).align_y(Alignment::Center).push(widget::container(left).width(Length::Fill)).push(right).into()
+    }
+}
+
+/// A row with a switch, pressed anywhere on it. Without a message the switch
+/// shows its state and cannot be moved.
+pub fn switch<'a, M: Clone + 'static>(title: impl Into<String>, about: impl Into<String>, on: bool, set: Option<impl Fn(bool) -> M + 'static>) -> Item<'a, M> {
+    let press = set.as_ref().map(|f| f(!on));
+    let r = row::with_capacity(2)
+        .spacing(theme::spacing().space_s)
+        .align_y(Alignment::Center)
+        .push(label(title, about))
+        .push(widget::toggler(on).width(Length::Shrink).on_toggle_maybe(set));
+    Item::Press(list::button(r).on_press_maybe(press))
+}
+
+/// Rows in one card, with an optional title above it.
+pub fn section<'a, M: Clone + 'static>(title: &str, items: Vec<Item<'a, M>>) -> El<'a, M> {
+    let mut s = settings::section();
+    if !title.is_empty() {
+        s = s.header(bold(title));
+    }
+    for i in items {
+        s = match i {
+            Item::Row(e) => s.add(e),
+            Item::Press(b) => s.add(b),
+        };
+    }
+    s.into()
+}
+
+/// A card of its own, roomier than a row: a plan, a file, a mail.
+pub fn card<'a, M: 'static>(content: impl Into<El<'a, M>>) -> widget::Container<'a, M, Theme> {
+    widget::container(content).padding(theme::spacing().space_s).width(Length::Fill).class(theme::Container::List)
+}
+/// Something set apart inside a card: a mail's words, the step that comes next.
+pub fn inset<'a, M: 'static>(content: impl Into<El<'a, M>>) -> El<'a, M> {
+    widget::container(content).padding([8, 12]).width(Length::Fill).class(theme::Container::Secondary).into()
+}
+
+/// What a menu or a bar floats on.
+pub fn floating<'a, M: 'static>(content: impl Into<El<'a, M>>) -> widget::Container<'a, M, Theme> {
+    widget::container(content).padding(8).class(theme::Container::Dropdown)
+}
+
+pub fn menu_item<'a, M: Clone + 'static>(content: impl Into<El<'a, M>>, m: Option<M>) -> El<'a, M> {
+    button::custom(content).class(theme::Button::MenuItem).padding([6, 12]).width(Length::Fill).on_press_maybe(m).into()
+}
+
+/// A row in the list down the side.
+pub fn nav_item<'a, M: Clone + 'static>(content: impl Into<El<'a, M>>, on: bool, m: M) -> El<'a, M> {
+    let r = theme::active().cosmic().corner_radii.radius_s;
+    button::custom(content).class(theme::Button::ListItem(r)).selected(on).padding([6, 12]).width(Length::Fill).on_press(m).into()
+}
+
+/// How far something has come (0 to 1).
+pub fn meter<'a, M: Clone + 'static>(part: f32) -> El<'a, M> {
+    widget::progress_bar::determinate_linear(part.clamp(0.0, 1.0)).width(Length::Fill).into()
+}
+
+pub fn fill<'a, M: 'static>() -> El<'a, M> {
+    widget::Space::new().width(Length::Fill).into()
+}
+
+pub const fn sides(top: f32, right: f32, bottom: f32, left: f32) -> Padding {
+    Padding { top, right, bottom, left }
+}
+
+/// A box to tick, pressed anywhere on its row.
+pub fn tick<'a, M: Clone + 'static>(words: impl Into<String>, on: bool, set: impl Fn(bool) -> M + 'static) -> Item<'a, M> {
+    let press = set(!on);
+    let r = row::with_capacity(2).spacing(theme::spacing().space_xs).align_y(Alignment::Center).push(widget::checkbox(on).on_toggle(set)).push(body(words).width(Length::Fill));
+    Item::Press(list::button(r).on_press(press))
+}
+
+/// Something that goes away when it is pressed: an added file, a timer.
+pub fn closable<'a, M: Clone + 'static>(name: &'static str, words: impl Into<String>, close: M) -> El<'a, M> {
+    fit(button::standard(words.into()).leading_icon(handle(name)).trailing_icon(handle("window-close-symbolic")), Some(close)).into()
+}
+
+/// Send, and Stop: the one round button.
+pub fn round<'a, M: Clone + 'static>(name: &'static str, what: &'static str, m: Option<M>) -> El<'a, M> {
+    let b = button::custom(symbol(name, 16, Tone::Plain)).class(theme::Button::Suggested).padding(8).name(what).on_press_maybe(m);
+    tooltip(b, small(what), tooltip::Position::Top).into()
+}
+
+pub fn rule<'a, M: 'static>() -> El<'a, M> {
+    widget::container(widget::divider::horizontal::default()).padding([4, 0]).into()
+}

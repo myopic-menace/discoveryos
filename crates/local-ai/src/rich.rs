@@ -1,4 +1,5 @@
-//! Rich text you can select with the mouse and copy, across paragraphs (5.88).
+//! Rich text you can select with the mouse and copy, across paragraphs (5.88; for libcosmic's
+//! iced since Local AI became a COSMIC app).
 //!
 //! Local AI's chats are Markdown: bold, code, links, lists, each paragraph its
 //! own piece of text. iced can't select any of it, so this draws spans the way
@@ -13,20 +14,21 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use iced::advanced::layout::{self, Layout};
-use iced::advanced::text::{Paragraph as _, Renderer as _, Shaping, Span, Wrapping};
-use iced::advanced::widget::text as base;
-use iced::advanced::widget::tree::{self, Tree};
-use iced::advanced::{clipboard, mouse, renderer, Clipboard, Shell, Widget};
-use iced::alignment;
-use iced::event::{self, Event};
-use iced::keyboard;
-use iced::widget::text::LineHeight;
-use iced::{Border, Color, Element, Font, Length, Pixels, Point, Rectangle, Shadow, Size, Theme, Vector};
-use iced_graphics::text::cosmic_text::{Affinity, Buffer, Cursor};
-use iced_graphics::text::Paragraph;
+use cosmic::iced::advanced::layout::{self, Layout};
+use cosmic::iced::advanced::text::{Alignment, Ellipsize, Paragraph as _, Renderer as _, Shaping, Span, Wrapping};
+use cosmic::iced::advanced::widget::text as base;
+use cosmic::iced::advanced::widget::tree::{self, Tree};
+use cosmic::iced::advanced::{clipboard, mouse, renderer, Clipboard, Shell, Widget};
+use cosmic::iced::alignment;
+use cosmic::iced::Event;
+use cosmic::iced::keyboard;
+use cosmic::iced::widget::text::LineHeight;
+use cosmic::iced::{Color, Font, Length, Pixels, Point, Rectangle, Size, Vector};
+use cosmic::{Element, Theme};
+use cosmic::iced::advanced::graphics::text::cosmic_text::{Affinity, Buffer, Cursor};
+use cosmic::iced::advanced::graphics::text::Paragraph;
 
-type Renderer = iced::Renderer;
+type Renderer = cosmic::Renderer;
 
 /// How far the mouse must move before a press becomes a selection.
 const DRAG: f32 = 3.0;
@@ -153,7 +155,7 @@ impl<'a, L: Clone + PartialEq + 'static, M> Widget<M, Theme, Renderer> for SelRi
         Size::new(Length::Shrink, Length::Shrink)
     }
 
-    fn layout(&self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
         let st = tree.state.downcast_mut::<State<L>>();
         layout::sized(limits, Length::Shrink, Length::Shrink, |limits| {
             let bounds = limits.max();
@@ -161,16 +163,17 @@ impl<'a, L: Clone + PartialEq + 'static, M> Widget<M, Theme, Renderer> for SelRi
             let font = self.font.unwrap_or_else(|| renderer.default_font());
             macro_rules! text {
                 ($content:expr) => {
-                    iced::advanced::Text {
+                    cosmic::iced::advanced::Text {
                         content: $content,
                         bounds,
                         size,
                         line_height: self.line_height,
                         font,
-                        horizontal_alignment: alignment::Horizontal::Left,
-                        vertical_alignment: alignment::Vertical::Top,
+                        align_x: Alignment::Default,
+                        align_y: alignment::Vertical::Top,
                         shaping: Shaping::Advanced,
                         wrapping: self.wrapping,
+                        ellipsize: Ellipsize::None,
                     }
                 };
             }
@@ -180,26 +183,26 @@ impl<'a, L: Clone + PartialEq + 'static, M> Widget<M, Theme, Renderer> for SelRi
                 st.sel = None;
             } else {
                 match st.paragraph.compare(text!(())) {
-                    iced::advanced::text::Difference::None => {}
-                    iced::advanced::text::Difference::Bounds => st.paragraph.resize(bounds),
-                    iced::advanced::text::Difference::Shape => st.paragraph = Paragraph::with_spans(text!(self.spans.as_slice())),
+                    cosmic::iced::advanced::text::Difference::None => {}
+                    cosmic::iced::advanced::text::Difference::Bounds => st.paragraph.resize(bounds),
+                    cosmic::iced::advanced::text::Difference::Shape => st.paragraph = Paragraph::with_spans(text!(self.spans.as_slice())),
                 }
             }
             st.paragraph.min_bounds()
         })
     }
 
-    fn on_event(
+    fn update(
         &mut self,
         tree: &mut Tree,
-        event: Event,
+        event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         _renderer: &Renderer,
         clip: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
         _viewport: &Rectangle,
-    ) -> event::Status {
+    ) {
         let st = tree.state.downcast_mut::<State<L>>();
         let b = layout.bounds();
         match event {
@@ -215,11 +218,13 @@ impl<'a, L: Clone + PartialEq + 'static, M> Widget<M, Theme, Renderer> for SelRi
                         g.press = p;
                     }
                 });
-                st.sel = None;
+                if st.sel.take().is_some() {
+                    shell.request_redraw();
+                }
                 st.link_pressed = cursor.position_in(b).and_then(|q| st.paragraph.hit_span(q)).filter(|i| self.spans.get(*i).map(|s| s.link.is_some()).unwrap_or(false));
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                let Some(p) = cursor.position() else { return event::Status::Ignored };
+                let Some(p) = cursor.position() else { return };
                 let moved = GROUP.with(|g| {
                     let mut g = g.borrow_mut();
                     let s = g.press?;
@@ -236,7 +241,9 @@ impl<'a, L: Clone + PartialEq + 'static, M> Widget<M, Theme, Renderer> for SelRi
                 });
                 if moved.is_some() {
                     st.link_pressed = None;
-                    return event::Status::Captured;
+                    shell.capture_event();
+                    shell.request_redraw();
+                    return;
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
@@ -249,7 +256,9 @@ impl<'a, L: Clone + PartialEq + 'static, M> Widget<M, Theme, Renderer> for SelRi
                     if cursor.position_in(b).and_then(|q| st.paragraph.hit_span(q)) == Some(i) {
                         if let (Some(link), Some(f)) = (self.spans.get(i).and_then(|s| s.link.clone()), &self.on_link) {
                             shell.publish(f(link));
-                            return event::Status::Captured;
+                            shell.capture_event();
+                    shell.request_redraw();
+                    return;
                         }
                     }
                 }
@@ -264,13 +273,14 @@ impl<'a, L: Clone + PartialEq + 'static, M> Widget<M, Theme, Renderer> for SelRi
                     let all = selection();
                     if !all.is_empty() {
                         clip.write(clipboard::Kind::Standard, all);
-                        return event::Status::Captured;
+                        shell.capture_event();
+                    shell.request_redraw();
+                    return;
                     }
                 }
             }
             _ => {}
         }
-        event::Status::Ignored
     }
 
     fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, _v: &Rectangle, _r: &Renderer) -> mouse::Interaction {
@@ -282,8 +292,8 @@ impl<'a, L: Clone + PartialEq + 'static, M> Widget<M, Theme, Renderer> for SelRi
         }
     }
 
-    fn draw(&self, tree: &Tree, renderer: &mut Renderer, _theme: &Theme, defaults: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
-        use iced::advanced::Renderer as _;
+    fn draw(&self, tree: &Tree, renderer: &mut Renderer, theme: &Theme, defaults: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
+        use cosmic::iced::advanced::Renderer as _;
         let st = tree.state.downcast_ref::<State<L>>();
         let b = layout.bounds();
         let at = layout.position() - Point::ORIGIN;
@@ -297,7 +307,7 @@ impl<'a, L: Clone + PartialEq + 'static, M> Widget<M, Theme, Renderer> for SelRi
             let regions = st.paragraph.span_bounds(i);
             if let Some(h) = span.highlight {
                 for r in &regions {
-                    let r = Rectangle::new(r.position() - Vector::new(span.padding.left, span.padding.top), r.size() + Size::new(span.padding.horizontal(), span.padding.vertical()));
+                    let r = Rectangle::new(r.position() - Vector::new(span.padding.left, span.padding.top), r.size() + Size::new(span.padding.x(), span.padding.y()));
                     renderer.fill_quad(renderer::Quad { bounds: r + at, border: h.border, ..Default::default() }, h.background);
                 }
             }
@@ -313,17 +323,17 @@ impl<'a, L: Clone + PartialEq + 'static, M> Widget<M, Theme, Renderer> for SelRi
         }
         if let Some((s, e)) = st.sel {
             for run in st.paragraph.buffer().layout_runs() {
-                if let Some((x, w)) = run.highlight(s, e) {
+                for (x, w) in run.highlight(s, e) {
                     let r = Rectangle { x: b.x + x, y: b.y + run.line_top, width: w.max(4.0), height: run.line_height };
-                    renderer.fill_quad(renderer::Quad { bounds: r, border: Border::default(), shadow: Shadow::default() }, Color { r: 0.66, g: 0.89, b: 0.95, a: 0.35 });
+                    renderer.fill_quad(renderer::Quad { bounds: r, ..Default::default() }, Color { a: 0.35, ..Color::from(theme.cosmic().accent.base) });
                 }
             }
         }
-        base::draw(renderer, defaults, layout, &st.paragraph, base::Style { color: self.color }, viewport);
+        base::draw(renderer, defaults, b, &st.paragraph, base::Style { color: self.color, ..Default::default() }, viewport);
     }
 }
 
-impl<'a, L: Clone + PartialEq + 'static, M: 'a> From<SelRich<'a, L, M>> for Element<'a, M, Theme, Renderer> {
+impl<'a, L: Clone + PartialEq + 'static, M: 'static> From<SelRich<'a, L, M>> for Element<'a, M> {
     fn from(t: SelRich<'a, L, M>) -> Self {
         Element::new(t)
     }
@@ -335,16 +345,17 @@ mod tests {
 
     fn para(t: &str, width: f32) -> Paragraph {
         let spans: Vec<Span<'_, (), Font>> = vec![Span::new(t)];
-        Paragraph::with_spans(iced::advanced::Text {
+        Paragraph::with_spans(cosmic::iced::advanced::Text {
             content: spans.as_slice(),
             bounds: Size::new(width, f32::INFINITY),
             size: Pixels(16.0),
             line_height: LineHeight::default(),
             font: Font::default(),
-            horizontal_alignment: alignment::Horizontal::Left,
-            vertical_alignment: alignment::Vertical::Top,
+            align_x: Alignment::Default,
+            align_y: alignment::Vertical::Top,
             shaping: Shaping::Advanced,
             wrapping: Wrapping::Word,
+            ellipsize: Ellipsize::None,
         })
     }
 

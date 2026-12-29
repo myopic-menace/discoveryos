@@ -1,0 +1,972 @@
+//! Settings: its parts, as COSMIC's own cards and rows.
+
+use super::*;
+use cosmic::iced::widget::{column, row};
+
+impl App {
+    /// A row with what it is and its control, beside or under it.
+    pub(super) fn item<'a>(&self, title: impl Into<String>, about: impl Into<String>, right: Option<Element<'a, Msg>>) -> Item<'a, Msg> {
+        ui::item(self.narrow(), title, about, right)
+    }
+
+    pub(super) fn settings_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(20);
+        let name = TABS.iter().find(|(t, _, _)| *t == self.tab).map(|x| x.1).unwrap_or("Settings");
+        if self.tool_page.is_none() {
+            c = c.push(title(name));
+        }
+        if let Some(n) = &self.notice {
+            c = c.push(card(body(n.clone()).tone(Tone::Warn)));
+        }
+        match self.tab {
+            Tab::General => {
+                let picks: Vec<Pick> = std::iter::once(Pick { id: String::new(), label: "Best for this computer".into() }).chain(self.models.iter().map(|m| Pick { id: m.id.clone(), label: m.label() })).collect();
+                let cur = picks.iter().position(|p| p.id == self.prefs.default_model).unwrap_or(0);
+                let names: Vec<String> = picks.iter().map(|p| p.label.clone()).collect();
+                c = c.push(section("", vec![
+                    self.item("Model for new chats", "Auto picks quick or capable for each question when you have two or more", Some(dropdown(names, Some(cur), move |i| Msg::PrefDefault(picks[i].clone())).into())),
+                    self.item("Models", format!("{} on this computer \u{00b7} download more or remove some", self.models.iter().filter(|m| !m.online).count()), Some(btn("Models\u{2026}", Some(Msg::SettingsTab(Tab::Models))))),
+                ]));
+                c = c.push(section("", vec![column![
+                    body("How it answers"),
+                    small("A sentence or two about you and how you like answers. Every chat starts with it."),
+                    ui::named("about", field("For example: I'm a gardener in Colorado; keep answers short and practical.", &self.prefs.about).on_input(Msg::PrefAbout)),
+                ]
+                .spacing(6)
+                
+                .into()]));
+                let apps = extras::apps(&self.home);
+                if !apps.is_empty() {
+                    let mut rows: Vec<Item<Msg>> = Vec::new();
+                    for (name, file) in apps {
+                        rows.push(self.item(&name, "In the app menu \u{00b7} opens in your web browser", Some(row![btn("Open", Some(Msg::OpenFile(file.display().to_string()))), icon_btn("user-trash-symbolic", "Remove", false, Some(Msg::RemoveApp(name.clone())))].spacing(6).align_y(Alignment::Center).into())));
+                    }
+                    c = c.push(section("Your apps", rows));
+                }
+                c = c.push(section("", vec![switch("Morning brief", "The day, the weather and what finished overnight, the first time you open Local AI each day. Your town is set in Tools \u{203a} Weather.", self.prefs.morning_brief, Some(Msg::PrefBrief))]));
+                c = c.push(section("", vec![self.item("Help with words in any app", format!("Highlight words anywhere, then press {}. It fixes, shortens, explains or translates them, and puts the new words in their place.", words::SHORTCUT), Some(btn("Try it", Some(Msg::TryWords))))]));
+                let size = |z: f32, l: &'static str| -> Element<'_, Msg> { pick(l, (self.prefs.text_scale - z).abs() < 0.05, Some(Msg::TextSize(z))) };
+                c = c.push(section("", vec![self.item("Text size", "Ctrl + and Ctrl \u{2212} change it too", Some(row![size(0.9, "Smaller"), size(1.0, "Normal"), size(1.2, "Bigger"), size(1.4, "Biggest")].spacing(4).wrap().into()))]));
+                c = c.push(section("", vec![column![
+                    body("Keyboard shortcuts"),
+                    small("Super + Shift + A opens Local AI from anywhere \u{00b7} Super + Shift + E helps with highlighted words \u{00b7} Enter sends, Shift + Enter starts a new line \u{00b7} Ctrl + N new chat \u{00b7} Ctrl + Shift + N private chat \u{00b7} Ctrl + K search \u{00b7} Ctrl + V pastes a picture too \u{00b7} Ctrl + B side bar \u{00b7} Ctrl + , settings \u{00b7} Esc goes back"),
+                ]
+                .spacing(4)
+                
+                .into()]));
+            }
+            Tab::Voice => {
+                c = c.push(body("Talk to Local AI and hear it answer. Everything you say stays on this computer."));
+                c = c.push(self.addon_card("voice", "Voice", "Hearing (Parakeet) and eleven speaking voices (Kokoro), made to run on any recent computer.", addons::voice().bytes()));
+                if voice::ready(&self.home) {
+                    let picks: Vec<VoicePick> = voice::VOICES.iter().map(|(k, n)| VoicePick(k, n)).collect();
+                    let key = self.voice_key();
+                    let cur = picks.iter().position(|p| p.0 == key);
+                    let names: Vec<String> = picks.iter().map(|p| p.1.to_string()).collect();
+                    c = c.push(section("", vec![
+                        column![
+                            body("Voice"),
+                            small("How answers sound"),
+                            row![dropdown(names, cur, move |i| Msg::PrefVoice(picks[i].clone())), btn("Hear it", Some(Msg::HearVoice))].spacing(6).align_y(Alignment::Center),
+                        ]
+                        .spacing(6)
+                        
+                        .into(),
+                        self.item(format!("Speed \u{00b7} {:.2}\u{00d7}", self.prefs.speed), "Slower or quicker speech", Some(container(slider(0.7..=1.4, self.prefs.speed, Msg::PrefSpeed).step(0.05_f32)).width(200).into())),
+                    ]));
+                }
+                c = c.push(section("", vec![column![
+                    body("Two ways to talk"),
+                    row![symbol("audio-input-microphone-symbolic", 16, Tone::Accent), small("The microphone by the question box writes what you say into the box, to check before sending. It stops when you stop talking.")].spacing(10),
+                    row![symbol("audio-headset-symbolic", 16, Tone::Accent), small("Voice mode is a conversation: it answers out loud as soon as you stop, and listens again. Talk over it any time to cut in. Ask it to set a timer or start the stopwatch, too.")].spacing(10),
+                    small("With speakers rather than headphones, speak up a little to cut in, so it doesn't hear itself."),
+                ]
+                .spacing(8)
+                
+                .into()]));
+            }
+            Tab::Pictures => {
+                c = c.push(body("Ask for a picture in any chat (\u{201c}draw a fox in the snow\u{201d}), then for changes (\u{201c}make the sky darker\u{201d}). Say \u{201c}in the wallpaper style\u{201d} for DiscoveryOS's own look, sized for the desktop."));
+                c = c.push(self.pictures_part());
+            }
+            Tab::Memory => {
+                let notes = ai::memory(&self.home);
+                let mut rows: Vec<Item<Msg>> = Vec::new();
+                if notes.is_empty() {
+                    rows.push(self.item("Nothing yet", "Say \u{201c}remember that\u{2026}\u{201d} in a chat and it carries it into new chats.", None));
+                }
+                for (i, n) in notes.iter().enumerate() {
+                    rows.push(self.item(&n.text, "", Some(icon_btn("user-trash-symbolic", "Remove", false, Some(Msg::Forget(i))))));
+                }
+                c = c.push(section("Things it remembers", rows));
+                c = c.push(bold("What it has learned from your thumbs"));
+                let r = extras::ratings(&self.home);
+                c = c.push(section("", vec![self.item(&extras::taste_words(&r), "Thumbs up or down under an answer quietly shape how long its answers are and how they're laid out.", (!r.is_empty()).then(|| btn("Start over", Some(Msg::ForgetTaste))))]));
+            }
+            Tab::Tools => match self.tool_page {
+                Some(k) => c = c.push(self.tool_page_view(k)),
+                None => c = c.push(self.tools_part()),
+            },
+            Tab::Models => c = c.push(self.models_part()),
+            Tab::Checkins => c = c.push(self.checkins_part()),
+            Tab::Phone => c = c.push(self.phone_part()),
+            Tab::Skills => c = c.push(self.skills_part()),
+            Tab::Schedules => c = c.push(self.schedules_part()),
+            Tab::Data => {
+                let keep = |d: u32, l: &'static str| -> Element<'_, Msg> { pick(l, self.prefs.keep_days == d, Some(Msg::PrefKeep(d))) };
+                c = c.push(section("", vec![
+                    switch("Offline only", "Nothing in Local AI uses the internet: no web search, weather or Claude models", self.prefs.offline, Some(Msg::PrefOffline)),
+                    self.item("Delete chats after", "Pinned chats and chats in projects are kept", Some(row![keep(30, "30 days"), keep(365, "1 year"), keep(0, "Never")].spacing(4).into())),
+                    self.item("Export everything", "All chats as Markdown files, in a folder you pick", Some(btn("Export\u{2026}", Some(Msg::ExportAll)))),
+                ]));
+                c = c.push(body("Chats, projects and memory are kept in your home folder, readable only by you, and go into your backups by themselves. Private chats are never written down. The voice and picture add-ons are kept apart and left out of backups, since they can be downloaded again."));
+            }
+        }
+        c.into()
+    }
+
+    /// Settings › Models: what is here, and a long list to get more from,
+    /// with filters and one box to search it or type any name from ollama.com.
+    fn models_part(&self) -> Element<'_, Msg> {
+        let room = self.room;
+        let mut c = Column::new().spacing(20);
+        c = c.push(body(format!("Bigger models are cleverer and slower. This computer runs models up to about {} at full speed.", gb(room))));
+        let mut here: Vec<Item<Msg>> = Vec::new();
+        for m in self.models.iter().filter(|m| !m.online) {
+            let about = if self.too_big(m) { format!("{} \u{00b7} Bigger than this computer's memory, so it may not run: try a smaller one.", m.about()) } else { m.about() };
+            here.push(self.item(format!("{}  \u{00b7}  {}", m.label(), gb(m.bytes)), &about, Some(quiet("Remove", Some(Msg::RemoveModel(m.id.clone()))))));
+        }
+        if here.is_empty() {
+            here.push(self.item("None yet", "Get one below. It stays on this computer.", None));
+        }
+        c = c.push(section("On this computer", here));
+        c = c.push(self.online_part());
+        if let Some((id, done, total, _)) = &self.pulling {
+            let pct = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
+            c = c.push(section("", vec![column![body(format!("Getting {id}\u{2026} {}", if *total > 0 { format!("{} of {}", gb(*done), gb(*total)) } else { String::new() })), row![meter(pct), btn("Stop", Some(Msg::PullStop))].spacing(8).align_y(Alignment::Center)].spacing(6).into()]));
+        }
+        if let Some((id, gb)) = &self.pull_ask {
+            let name = ai::offers().into_iter().find(|o| &o.id == id).map(|o| o.name).unwrap_or_else(|| id.clone());
+            let hours = gb * 8.0 / 100.0 / 3.6; // at about 100 Mbit/s
+            let hotspot = if discovery_core::localai_index::metered() { " You're on a metered connection (like a phone hotspot), so it would use that much of your data." } else { "" };
+            c = c.push(section("", vec![column![
+                body(format!("Get {name}?")),
+                small(format!("It's a {gb:.0} GB download (about {} on a 100 Mbit/s connection) and needs {gb:.0} GB free on the drive.{hotspot} It keeps downloading in the background, and Stop pauses it.", if hours < 1.0 { "under an hour".to_string() } else { format!("{hours:.0} hour{}", if hours.round() == 1.0 { "" } else { "s" }) })),
+                row![go("Get it", Some(Msg::PullAnswer(true))), btn("Not now", Some(Msg::PullAnswer(false)))].spacing(8).align_y(Alignment::Center),
+            ].spacing(8).into()]));
+        }
+        c = c.push(bold("Get more"));
+        let q = self.pull_name.trim().to_lowercase();
+        let mut box_ = Column::new().spacing(10);
+        box_ = box_.push(row![
+            ui::named("pull-name", field("Search, or type a name from ollama.com like gemma4:12b", &self.pull_name).on_input(Msg::PullName).on_submit(move |_| Msg::Pull(self.pull_name.trim().to_string()))),
+            go("Get", (!q.is_empty() && self.pulling.is_none()).then(|| Msg::Pull(self.pull_name.trim().to_string()))),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center));
+        let mut chips = Row::new().spacing(6);
+        for (k, name) in KINDS {
+            chips = chips.push(pick(name, self.model_filter == k, Some(Msg::ModelFilter(k))));
+        }
+        box_ = box_.push(chips.wrap());
+        let have: HashSet<&str> = self.models.iter().map(|m| m.id.as_str()).collect();
+        let mut n = 0;
+        for o in ai::offers() {
+            if !self.model_filter.is_empty() && o.kind != self.model_filter {
+                continue;
+            }
+            if !q.is_empty() && !format!("{} {} {}", o.id, o.name, o.about).to_lowercase().contains(&q) {
+                continue;
+            }
+            n += 1;
+            let bytes = (o.gb * 1e9) as u64;
+            let most = self.run_room.max(room * 2);
+            let (speed, fits) = if room == 0 || bytes <= room {
+                ("Quick here", true)
+            } else if bytes > most {
+                ("Too big for this computer", false)
+            } else if bytes >= ai::BIG_BRAIN {
+                ("Big brain: runs mostly from memory, a few words a second", true)
+            } else {
+                ("Runs partly from memory here: slower", true)
+            };
+            let action: Element<Msg> = if have.contains(o.id.as_str()) || have.contains(format!("{}:latest", o.id).as_str()) {
+                body("Installed").tone(Tone::Good).into()
+            } else if !fits {
+                Space::new().into()
+            } else {
+                btn("Get", self.pulling.is_none().then(|| Msg::Pull(o.id.clone())))
+            };
+            box_ = box_.push(row![column![body(format!("{}  \u{00b7}  {:.0} GB", o.name, o.gb)), small(format!("{} \u{00b7} {speed}", o.about))].spacing(2).width(Length::Fill), action].spacing(12).align_y(Alignment::Center));
+        }
+        if n == 0 {
+            box_ = box_.push(small(if q.is_empty() { "Nothing in this group.".to_string() } else { format!("Nothing here by that name. Press Get to fetch \u{201c}{}\u{201d} from ollama.com.", self.pull_name.trim()) }));
+        }
+        c = c.push(section("", vec![box_.into()]));
+        c.into()
+    }
+
+    /// Settings › Models › Online models (5.124): any service with a key,
+    /// not only Claude, for the times a bigger brain helps.
+    fn online_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(10);
+        c = c.push(bold("Online models"));
+        c = c.push(body("For the times you want a bigger brain: use your own key for ChatGPT, DeepSeek, Gemini and others. Their models show in the model menu, and under each answer as \u{201c}Ask another model\u{201d}. Nothing is sent unless you pick one."));
+        let mut rows: Vec<Item<Msg>> = Vec::new();
+        if discovery_core::claude::has_key(&self.home) {
+            rows.push(self.item("Claude", "Its key is kept in Ground Control \u{203a} AI helpers, with its monthly limit", None));
+        }
+        for sv in &self.online.services {
+            let what = if sv.models.is_empty() { format!("No models picked yet \u{00b7} {}", online::usage_words(&self.home, &sv.id)) } else { format!("{} \u{00b7} {}", sv.models.join(", "), online::usage_words(&self.home, &sv.id)) };
+            rows.push(self.item(&sv.name, &what, Some(row![btn("Models\u{2026}", Some(Msg::OnChange(sv.id.clone()))), icon_btn("user-trash-symbolic", "Remove", false, Some(Msg::OnRemove(sv.id.clone())))].spacing(6).align_y(Alignment::Center).into())));
+        }
+        if !rows.is_empty() {
+            c = c.push(section("", rows));
+        }
+        let f = &self.on;
+        let mut add = Column::new().spacing(10);
+        if let Some((id, list, ticked)) = &f.offer {
+            let name = self.online.services.iter().find(|s| &s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+            add = add.push(body(format!("Which {name} models should Local AI offer?")));
+            if list.len() > 12 {
+                add = add.push(ui::named("online-find", field("Find a model", &f.find).on_input(Msg::OnFind)));
+            }
+            let q = f.find.trim().to_lowercase();
+            // Ticked ones first, then the rest by name; a long list is cut short.
+            let mut shown: Vec<&String> = list.iter().filter(|m| q.is_empty() || m.to_lowercase().contains(&q)).collect();
+            shown.sort_by_key(|m| !ticked.contains(m));
+            let more = shown.len().saturating_sub(40);
+            let mut chips = Row::new().spacing(6);
+            for m in shown.into_iter().take(40) {
+                let on = ticked.contains(m);
+                chips = chips.push(pick(m.clone(), on, Some(Msg::OnToggle(m.clone()))));
+            }
+            add = add.push(chips.wrap());
+            if more > 0 {
+                add = add.push(small(format!("{more} more: type part of a name to find one.")));
+            }
+            add = add.push(row![go("Save", Some(Msg::OnSave)), btn("Cancel", Some(Msg::OnCancel))].spacing(8).align_y(Alignment::Center));
+        } else {
+            add = add.push(body("Add a service"));
+            let mut chips = Row::new().spacing(6);
+            for (id, name, _, _) in online::PRESETS {
+                let on = f.preset == id;
+                chips = chips.push(pick(name, on, Some(Msg::OnPreset(id))));
+            }
+            add = add.push(chips.wrap());
+            if let Some((id, name, _, at)) = online::PRESETS.iter().find(|x| x.0 == f.preset) {
+                if *id == "other" {
+                    add = add.push(small("Any service that speaks the ChatGPT way works, like Together, Fireworks, Perplexity or one at work."));
+                    add = add.push(row![
+                        ui::named("online-name", field("Its name", &f.name).on_input(Msg::OnName).width(150)),
+                        ui::named("online-url", field("https://\u{2026}/v1", &f.url).on_input(Msg::OnUrl)),
+                    ].spacing(6));
+                    add = add.push(small(*at));
+                } else {
+                    add = add.push(small(format!("Get a key for {name} at {at}. Using it is paid to them, by what you use.")));
+                }
+                let ready = !f.busy && !f.key.trim().is_empty() && (*id != "other" || (!f.url.trim().is_empty() && !f.name.trim().is_empty()));
+                add = add.push(row![
+                    ui::named("online-key", secret("Paste the key", &f.key).on_input(Msg::OnKey).on_submit_maybe(ready.then_some(Msg::OnConnect).map(|m| move |_: String| m.clone()))),
+                    go(if f.busy { "Checking\u{2026}" } else { "Connect" }, ready.then_some(Msg::OnConnect)),
+                ].spacing(6).align_y(Alignment::Center));
+                add = add.push(small("The key stays on this computer, readable only by you."));
+            } else if f.busy {
+                add = add.push(small("Asking which models it has\u{2026}"));
+            }
+        }
+        if let Some(e) = &f.error {
+            add = add.push(body(e.clone()).tone(Tone::Bad));
+        }
+        c = c.push(section("", vec![add.into()]));
+        c.into()
+    }
+
+    /// Add a ready-made MCP tool server, or any other by its command or address.
+    fn mcp_card(&self) -> Element<'_, Msg> {
+        let f = &self.mcp;
+        let mut col = Column::new().spacing(10);
+        col = col.push(small("The tools Claude and ChatGPT apps share. Pick a ready one or add your own; it is asked for its tools once, and started only when a model uses one."));
+        let mut chips = Row::new().spacing(6);
+        for (i, (name, _, cmd, _)) in discovery_core::localai_mcp::READY.iter().enumerate() {
+            let have = self.prefs.extra_tools.iter().any(|x| x.kind == "mcp" && x.url == *cmd);
+            let on = f.target == *cmd;
+            chips = chips.push(pick(*name, on || have, (!have).then_some(Msg::McpReady(i))));
+        }
+        col = col.push(chips.wrap());
+        if let Some((_, what, _, _)) = discovery_core::localai_mcp::READY.iter().find(|r| r.2 == f.target.trim()) {
+            col = col.push(small(*what));
+        }
+        col = col.push(row![
+            ui::named("mcp-name", field("Name", &f.name).on_input(Msg::McpName).width(130)),
+            ui::named("mcp-target", field("A command (npx -y \u{2026}, uvx \u{2026}) or an https:// address", &f.target).on_input(Msg::McpTarget).on_submit(move |_| Msg::McpAdd)),
+        ].spacing(6));
+        if discovery_core::localai_mcp::is_web(f.target.trim()) {
+            col = col.push(ui::named("mcp-token", secret("Its key or token, if it asks for one", &f.token).on_input(Msg::McpToken)));
+        }
+        if let Some(pkg) = discovery_core::localai_mcp::missing(f.target.trim()) {
+            col = col.push(row![body(format!("This one needs {pkg} first.")).tone(Tone::Warn), btn(&format!("Get {pkg}"), Some(Msg::McpHelper(pkg)))].spacing(10).align_y(Alignment::Center));
+        }
+        col = col.push(row![go(if f.busy { "Asking for its tools\u{2026}" } else { "Add" }, (!f.busy && !f.target.trim().is_empty()).then_some(Msg::McpAdd))].spacing(8));
+        if let Some(e) = &f.error {
+            col = col.push(body(e.clone()).tone(Tone::Bad));
+        }
+        col = col.push(small("A program added here runs as you, like any app you install, so add only ones you trust."));
+        section("", vec![col.into()])
+    }
+
+    /// Settings › Tools: each tool with its switch, and a page of its own.
+    fn tools_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(20);
+        c = c.push(body("Local AI offers each question only the tools it needs, so the rest cost nothing. Click a tool for its own choices; a chat's Tools button switches them for just that chat."));
+        let mut rows: Vec<Item<Msg>> = Vec::new();
+        for (k, name, _) in discovery_core::localai_tools::SWITCHES {
+            // The switch and the way to the tool's page have separate hit targets.
+            let details = row![symbol(tool_icon(k), 16, Tone::Plain), label(name, self.tool_summary(k))].spacing(12).align_y(Alignment::Center);
+            let details = ui::menu_item(details, Some(Msg::ToolPage(Some(k))));
+            let switch = toggler(self.prefs.tool_on(k)).on_toggle(move |v| Msg::PrefTool(k, v));
+            let arrow = icon_btn("go-next-symbolic", "Its own choices", false, Some(Msg::ToolPage(Some(k))));
+            rows.push(Item::Row(row![details, switch, arrow].spacing(12).align_y(Alignment::Center).into()));
+        }
+        c = c.push(section("", rows));
+        let mut t: Vec<Item<Msg>> = Vec::new();
+        for (i, x) in self.prefs.extra_tools.iter().enumerate() {
+            if x.kind == "mcp" {
+                let n = discovery_core::localai_mcp::tools(&self.home, &discovery_core::localai_tools::slug(&x.name)).len();
+                let what = format!("{} \u{00b7} {}", if n == 0 { "No tools found yet".to_string() } else { format!("{n} tool{}", if n == 1 { "" } else { "s" }) }, x.url);
+                t.push(self.item(&x.name, &what, Some(row![btn("Refresh", Some(Msg::McpRefresh(i))), icon_btn("user-trash-symbolic", "Remove", false, Some(Msg::RemoveTool(i)))].spacing(6).align_y(Alignment::Center).into())));
+                continue;
+            }
+            t.push(self.item(&x.name, if x.kind == "server" { &x.url } else { "Tool file" }, Some(icon_btn("user-trash-symbolic", "Remove", false, Some(Msg::RemoveTool(i))))));
+        }
+        t.push(column![
+            body("Add a tool"),
+            small("A tool server's address (the OpenAPI kind Open WebUI uses), or a tool file (.json with a description, parameters and a command)."),
+            row![ui::named("tool-name", field("Name", &self.tool_name).on_input(Msg::ToolName).width(110)), ui::named("tool-url", field("http://localhost:9000", &self.tool_url).on_input(Msg::ToolUrl).on_submit(move |_| Msg::AddServer)), btn("Add", Some(Msg::AddServer))].spacing(6).align_y(Alignment::Center),
+            btn("Add a tool file\u{2026}", Some(Msg::AddToolFile)),
+        ]
+        .spacing(8)
+        
+        .into());
+        c = c.push(bold("Tool servers (MCP)"));
+        c = c.push(self.mcp_card());
+        c = c.push(section("Tools you added", t));
+        c.into()
+    }
+
+    /// Settings › Tools › Your folders: finding things by meaning (5.122).
+    fn index_rows(&self) -> Element<'_, Msg> {
+        use discovery_core::localai_index as ix;
+        let mut c = Column::new().spacing(10);
+        c = c.push(bold("Find by meaning"));
+        let mut rows: Vec<Item<Msg>> = Vec::new();
+        match &self.index {
+            None => rows.push(self.item("Looking\u{2026}", "", None)),
+            Some(st) if st.running => {
+                let p = st.progress.clone().unwrap_or_default();
+                let words = if p.state == "getting" { format!("Getting the search model: {}%", p.done) } else if p.total > 0 { format!("Reading your folders: {} of {} files", p.done, p.total) } else { "Starting\u{2026}".into() };
+                rows.push(self.item(&words, "It carries on in the background, also with Local AI closed.", None));
+            }
+            Some(st) => {
+                let when = if st.updated > 0 { discovery_core::util::run(&["date", "-d", &format!("@{}", st.updated), "+%a %-d %b, %H:%M"]).map(|o| o.out.trim().to_string()).unwrap_or_default() } else { String::new() };
+                if !st.model {
+                    rows.push(self.item("Not set up yet", format!("Ask about what your files say, not just their names. Needs a small search model (about {} GB), then your folders are read once.", ix::MODEL_GB), Some(btn("Get it", Some(Msg::IndexStart)))));
+                } else if st.updated == 0 {
+                    rows.push(self.item("Your folders haven't been read yet", "Reading takes a while the first time; only changed files after that.", Some(btn("Read now", Some(Msg::IndexStart)))));
+                } else {
+                    rows.push(self.item(format!("{} files can be searched by meaning", st.with_text), format!("Kept up to date at night and when Local AI opens. Last read {when}."), Some(btn("Read now", Some(Msg::IndexStart)))));
+                }
+                if !st.scans {
+                    rows.push(self.item("Scans and photos of pages", "Skipped for now: they need a reader for printed letters.", Some(btn("Add it", Some(Msg::IndexScans)))));
+                }
+                if st.updated > 0 {
+                    rows.push(self.item("Start the search over", "Throws away what was read; it is read again at the next update.", Some(btn("Clear", Some(Msg::IndexForget)))));
+                }
+            }
+        }
+        c = c.push(section("", rows));
+        c = c.push(small("All of this happens on this computer. Folders you stop sharing drop out of answers at once."));
+        c.into()
+    }
+
+    /// One tool's own page in Settings › Tools.
+    fn tool_page_view(&self, k: &'static str) -> Element<'_, Msg> {
+        let (_, name, what) = discovery_core::localai_tools::SWITCHES.iter().copied().find(|x| x.0 == k).unwrap_or(("", "Tool", ""));
+        let mut c = Column::new().spacing(20);
+        c = c.push(row![with_icon("go-previous-symbolic", "Tools", false, Some(Msg::ToolPage(None)))]);
+        c = c.push(row![symbol(tool_icon(k), 32, Tone::Accent), column![title(name), small(what)].width(Length::Fill), toggler(self.prefs.tool_on(k)).on_toggle(move |v| Msg::PrefTool(k, v))].spacing(16).align_y(Alignment::Center));
+        let seg = |on: bool, t: String, m: Msg| -> Element<'_, Msg> { pick(t, on, Some(m)) };
+        let p = &self.prefs;
+        match k {
+            "search" => {
+                let n = |v: u8, t: &str| seg(p.search_results == v, t.to_string(), Msg::SearchResults(v));
+                c = c.push(section("", vec![
+                    self.item("Results it reads", "Fewer is quicker and uses less of the model's memory", Some(row![n(3, "3"), n(5, "5"), n(0, "All")].spacing(4).into())),
+                    switch("Strict safe search", "Leaves out adult results", p.safe_search, Some(Msg::SafeSearch)),
+                ]));
+                c = c.push(body("Searches go to DuckDuckGo without an account. Answers name the pages they came from, and Offline only pauses searching."));
+            }
+            "library" => {
+                let mut rows: Vec<Item<Msg>> = Vec::new();
+                for b in &self.books {
+                    let on = !p.books_off.contains(&b.name);
+                    let nm = b.name.clone();
+                    rows.push(ui::tick(b.title.clone(), on, move |v| Msg::BookOn(nm.clone(), v)));
+                }
+                if rows.is_empty() {
+                    rows.push(self.item("No books found yet", "Kiwix books (.zim files) in your Kiwix folder, Downloads or another drive show up here by themselves.", None));
+                }
+                c = c.push(section("Books it may look in", rows));
+                c = c.push(body("Newer editions come in by themselves, and what you pick here carries over to them."));
+            }
+            "files" => {
+                let mut rows: Vec<Item<Msg>> = Vec::new();
+                for f in &self.folders.folders {
+                    let edit = self.folders.can_edit(f);
+                    let choice = row![seg(!edit, "Only read".into(), Msg::FolderEdit(f.clone(), false)), seg(edit, "Read and edit".into(), Msg::FolderEdit(f.clone(), true))].spacing(4);
+                    let stop = quiet("Stop sharing", Some(Msg::FolderShare(f.clone(), false)));
+                    rows.push(if self.narrow() {
+                        column![body(f.clone()), row![choice, fill(), stop].align_y(Alignment::Center)].spacing(8).into()
+                    } else {
+                        row![row![symbol("folder-symbolic", 16, Tone::Accent), body(f.clone())].spacing(10).align_y(Alignment::Center).width(Length::Fill), choice, stop].spacing(10).align_y(Alignment::Center).into()
+                    });
+                }
+                if rows.is_empty() {
+                    rows.push(self.item("No folders shared yet", "Add one below. Local AI can only see the folders listed here.", None));
+                }
+                c = c.push(section("", rows));
+                let mut add = Row::new().spacing(6);
+                for f in ["Documents", "Pictures", "Downloads", "Desktop", "Music"] {
+                    if !self.folders.folders.iter().any(|x| x == f) {
+                        add = add.push(pick(format!("+ {f}"), false, Some(Msg::FolderShare(f.to_string(), true))));
+                    }
+                }
+                add = add.push(btn("Add another folder\u{2026}", Some(Msg::FolderPick)));
+                c = c.push(add.wrap());
+                c = c.push(body("\u{201c}Read and edit\u{201d} also lets it save and change files there, and it asks you first each time; the earlier copy of a changed file is kept. These are the same folders as Ground Control \u{203a} AI helpers."));
+                c = c.push(self.index_rows());
+            }
+            "computer" | "terminal" => {
+                let every = p.check_every_step;
+                let ask = row![seg(!every, "Only before what can't be undone".into(), Msg::CheckEveryStep(false)), seg(every, "Every step".into(), Msg::CheckEveryStep(true))].spacing(4).wrap();
+                let mut rows: Vec<Item<Msg>> = vec![self.item("Check with me", "Shared by using the computer and running commands. When it can't tell whether a step can be undone, it asks.", None), Item::Row(ask.into())];
+                if k == "computer" {
+                    let (best, why) = pc::suited_here();
+                    let model_row = match pc::eyes_model(&self.home) {
+                        Some(m) if m.starts_with(best) => self.item(format!("Sees the screen with {m}"), why, None),
+                        Some(m) => self.item(format!("Sees the screen with {m}"), format!("{best} suits this computer better: {why}"), Some(btn("Get it", Some(Msg::Pull(best.to_string()))))),
+                        None => self.item("Needs a model that sees pictures", format!("{best} suits this computer: {why}"), Some(btn("Get it", Some(Msg::Pull(best.to_string()))))),
+                    };
+                    rows.push(model_row);
+                    // The model has its own row above.
+                    let lacking: Vec<String> = pc::missing(&self.home).into_iter().filter(|m| !m.starts_with("a model")).collect();
+                    if !lacking.is_empty() {
+                        rows.push(self.item("Still needed", &lacking.join(" \u{00b7} "), None));
+                    }
+                }
+                if k == "computer" {
+                    rows.push(switch("Listen while it works", if voice::ready(&self.home) { "Say \u{201c}stop\u{201d}, \u{201c}wait\u{201d}, or what to change, as it goes" } else { "Needs the voice add-on, in Settings \u{203a} Voice" }, !p.computer_deaf, Some(Msg::ComputerListens)));
+                }
+                if k == "computer" {
+                    rows.push(self.item("See the screen", "COSMIC asks once whether apps may take screenshots. If that was turned down, it asks again.", Some(btn("Ask again", Some(Msg::SeeScreen)))));
+                }
+                rows.push(self.item("Stop it", if k == "computer" && pc::mouse_watch_ready() { "Press Super + Escape or click the notice. Taking the mouse yourself pauses it." } else { "Press Super + Escape, or click the notice" }, None));
+                c = c.push(section("", rows));
+                c = c.push(body(if k == "computer" {
+                    "It looks at the screen and clicks and types for you, one step at a time, with a notice up the whole time. Pictures of your screen stay on this computer. It never types passwords or codes, and text it reads on a page or in mail can't give it orders."
+                } else {
+                    "Commands that only look (like how full the drive is) run straight away; anything that changes something waits for your OK on a card. It never runs administrator commands: those you type yourself, with your own password."
+                }));
+            }
+            "code" => {
+                let s = |v: u32, t: &str| seg(p.code_seconds == v, t.to_string(), Msg::CodeSeconds(v));
+                c = c.push(section("", vec![
+                    self.item("Time limit for each run", "A program still running then is stopped", Some(row![s(10, "10 s"), s(0, "20 s"), s(60, "1 min"), s(120, "2 min")].spacing(4).wrap().into())),
+                    switch("Let code use the internet", "Off keeps every program sealed off from the web as well as from your files", p.code_net, Some(Msg::CodeNet)),
+                ]));
+                c = c.push(body(if discovery_core::localai_tools::sandbox_ready() { "Programs run in a sealed box: they can't see your files or change anything on the computer." } else { "Running code needs bubblewrap and Python, which aren't on this computer yet." }));
+            }
+            "notes" => {
+                use discovery_core::localai_obsidian as ob;
+                let shared = ob::shared(&self.home);
+                let mut vaults = ob::known(&self.home);
+                for v in &shared {
+                    if !vaults.iter().any(|x| std::fs::canonicalize(&x.path).ok().as_ref() == Some(&v.path)) {
+                        vaults.push(v.clone());
+                    }
+                }
+                let mut rows: Vec<Item<Msg>> = Vec::new();
+                for v in &vaults {
+                    let real = std::fs::canonicalize(&v.path).unwrap_or(v.path.clone());
+                    let is_shared = shared.iter().any(|s| s.path == real);
+                    // Shared as its own folder, kept by name when it's in the home folder (as Ground Control does).
+                    let key = v.path.strip_prefix(&self.home).map(|r| r.to_string_lossy().into_owned()).unwrap_or_else(|_| v.path.display().to_string());
+                    let own = self.folders.folders.iter().any(|f| f == &key);
+                    let edit = own && self.folders.can_edit(&key);
+                    let what = if !is_shared { "Not shared: Local AI can't see it".to_string() } else if own { if edit { "Shared: it can read and, after your OK, add to notes".into() } else { "Shared: it can read notes".into() } } else { "Shared, as part of a folder you share".into() };
+                    let ctl: Element<Msg> = if is_shared && !own {
+                        Space::new().into()
+                    } else if own {
+                        row![seg(!edit, "Only read".into(), Msg::FolderEdit(key.clone(), false)), seg(edit, "Read and add".into(), Msg::FolderEdit(key.clone(), true)), quiet("Stop sharing", Some(Msg::FolderShare(key.clone(), false)))].spacing(4).align_y(Alignment::Center).into()
+                    } else {
+                        btn("Share it", Some(Msg::FolderShare(key.clone(), true)))
+                    };
+                    let shown = v.path.strip_prefix(&self.home).map(|r| format!("~/{}", r.display())).unwrap_or_else(|_| v.path.display().to_string());
+                    rows.push(self.item(&v.name, format!("{what} \u{00b7} {shown}"), Some(ctl)));
+                }
+                if rows.is_empty() {
+                    rows.push(self.item("No Obsidian vault found", "Open Obsidian once, or share the folder your vault is in under Tools \u{203a} Your folders.", Some(btn("Share a folder\u{2026}", Some(Msg::FolderPick)))));
+                }
+                c = c.push(section("Your vaults", rows));
+                c = c.push(body("Ask things like \u{201c}what did I write about the garden?\u{201d} or \u{201c}add this to today's daily note\u{201d}. Answers link the notes they used, and those links open in Obsidian. Adding to a note waits for your OK, and the earlier version is kept."));
+            }
+            "skills" => {
+                let n = discovery_core::localai_skills::all(&self.home).len();
+                c = c.push(section("", vec![self.item(format!("{n} skill{}", if n == 1 { "" } else { "s" }), "Make, change and switch off skills", Some(btn("Open Skills", Some(Msg::SettingsTab(Tab::Skills)))))]));
+            }
+            "pictures" => {
+                let now = if addons::ready(&self.home, "pictures") { addons::picture_model(&self.home).name } else { "None yet".into() };
+                c = c.push(section("", vec![self.item("Picture model", &now, Some(btn("Change\u{2026}", Some(Msg::SettingsTab(Tab::Pictures)))))]));
+            }
+            "weather" => {
+                let units: Element<Msg> = match &p.place {
+                    Some(pl) => row![seg(pl.fahrenheit, "\u{00b0}F, mph".into(), Msg::Units(true)), seg(!pl.fahrenheit, "\u{00b0}C, km/h".into(), Msg::Units(false))].spacing(4).into(),
+                    None => small("Set a town first").into(),
+                };
+                c = c.push(section("", vec![
+                    column![
+                        body("Your town"),
+                        small("For the weather, in the morning brief and when you ask. Only the town's name is looked up (Open-Meteo, no account)."),
+                        row![ui::named("place", field("Town, like Denver", &self.place_text).on_input(Msg::PlaceText).on_submit(move |_| Msg::PlaceFind)), btn("Set", Some(Msg::PlaceFind))].spacing(6).align_y(Alignment::Center),
+                    ]
+                    .spacing(6)
+                    
+                    .into(),
+                    self.item("Units", "", Some(units)),
+                ]));
+            }
+            "memory" => {
+                let n = ai::memory(&self.home).len();
+                c = c.push(section("", vec![self.item(format!("{n} thing{} remembered", if n == 1 { "" } else { "s" }), "Say \u{201c}remember that\u{2026}\u{201d} in a chat. Private chats never remember anything.", Some(btn("See them", Some(Msg::SettingsTab(Tab::Memory)))))]));
+            }
+            "time" => {
+                let now = discovery_core::util::now_unix();
+                let mut rows: Vec<Item<Msg>> = Vec::new();
+                for t in &self.timers {
+                    let left = if t.id == "stopwatch" { extras::mmss(t.banked + if t.started > 0 { now - t.started } else { 0 }) } else { extras::mmss(t.ends - now) };
+                    rows.push(self.item(&t.label, &left, Some(btn(if t.id == "stopwatch" { "Clear" } else { "Cancel" }, Some(Msg::CancelTimer(t.id.clone()))))));
+                }
+                if rows.is_empty() {
+                    rows.push(self.item("No timers running", "Ask in a chat or in voice mode: \u{201c}set a 10 minute timer for the tea\u{201d}. They ring even with Local AI closed.", None));
+                }
+                c = c.push(section("", rows));
+            }
+            "today" => {
+                let set = self.account.set_up();
+                let what = if set { "Which mail and calendars it reads, and whether it checks by itself every three hours." } else { "Connect your mail or a calendar first. It only reads, and nothing is sent until you press Send." };
+                c = c.push(section("", vec![self.item(if set { "Your mail and calendars" } else { "Nothing connected yet" }, what, Some(btn("Open Check-ins", Some(Msg::SettingsTab(Tab::Checkins)))))]));
+            }
+            _ => {
+                let mut js = extras::jobs(&self.home);
+                js.retain(|j| j.schedule.is_empty());
+                let mut rows: Vec<Item<Msg>> = Vec::new();
+                for j in js.iter().rev() {
+                    let state = if !j.done && j.started > 0 { "Working on it now".to_string() } else if !j.done { "Waiting for its turn".to_string() } else if j.error.is_empty() { "Done \u{00b7} the answer is in its chat".to_string() } else { format!("Didn't finish: {}", j.error) };
+                    let act: Element<Msg> = if j.done { btn("Open", Some(Msg::OpenChat(j.chat.clone()))) } else { btn("Cancel", Some(Msg::CancelJob(j.id.clone()))) };
+                    rows.push(self.item(if j.title.is_empty() { &j.task } else { &j.title }, &state, Some(act)));
+                }
+                if rows.is_empty() {
+                    rows.push(self.item("Nothing for tonight", "Ask for something \u{201c}by morning\u{201d} (\u{201c}summarize the PDFs in Documents/Taxes by morning\u{201d}) and it's done overnight while the computer is plugged in and idle, with the most capable model here.", None));
+                }
+                c = c.push(section("", rows));
+                if js.iter().any(|j| !j.done) {
+                    c = c.push(row![fill(), btn("Do them now", Some(Msg::RunJobsNow))]);
+                }
+                let n = jobs::all(&self.home).iter().filter(|s| s.on).count();
+                c = c.push(section("", vec![self.item("At times you set", &if n == 0 { "Like every Friday at 5 PM".to_string() } else { format!("{n} job{} set", if n == 1 { "" } else { "s" }) }, Some(btn("Open Schedules", Some(Msg::SettingsTab(Tab::Schedules)))))]));
+            }
+        }
+        if let Some(n) = &self.notice {
+            c = c.push(body(n.clone()).tone(Tone::Warn));
+        }
+        c.into()
+    }
+
+    /// Settings › Pictures: the picture models, a box to search them or
+    /// Hugging Face, or to paste a link to one.
+    fn pictures_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(20);
+        if !addons::pictures_fit() && !addons::ready(&self.home, "pictures") && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
+            c = c.push(section("", vec![self.item("Not on this computer", "Making pictures needs a graphics chip and at least 16 GB of memory, so it isn't offered here.", None)]));
+            return c.into();
+        }
+        c = c.push(row![
+            ui::named("pic-query", field("Search, or paste a Hugging Face link", &self.pic_query).on_input(Msg::PicQuery).on_submit(move |_| Msg::PicLook)),
+            btn(if self.pic_looking { "Looking\u{2026}" } else { "Look up" }, (!self.pic_looking && !self.pic_query.trim().is_empty()).then_some(Msg::PicLook)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center));
+        let q = self.pic_query.trim().to_lowercase();
+        let cur = addons::picture_model(&self.home).key;
+        let mut rows: Vec<Item<Msg>> = Vec::new();
+        for m in addons::all_picture_models(&self.home) {
+            if !q.is_empty() && !q.contains('/') && !format!("{} {} {}", m.name, m.about, m.tag).to_lowercase().contains(&q) {
+                continue;
+            }
+            let here = addons::picture_model_here(&self.home, &m) && addons::picture_engine(&self.home).exists();
+            let getting = self.addon.as_ref().map(|a| a.0 == "pictures").unwrap_or(false) && self.addon_model.as_deref() == Some(m.key.as_str());
+            let more = m.bytes_more(&self.home) + addons::picture_engine_more(&self.home);
+            let right: Element<Msg> = if getting {
+                btn("Stop", Some(Msg::AddonStop))
+            } else if here && m.key == cur {
+                row![symbol("object-select-symbolic", 16, Tone::Good), bold("In use").tone(Tone::Good)].spacing(5).align_y(Alignment::Center).into()
+            } else if here {
+                row![go("Use", Some(Msg::PicUse(m.key.clone()))), quiet("Remove", Some(Msg::PicRemove(m.key.clone())))].spacing(4).align_y(Alignment::Center).into()
+            } else {
+                go(format!("Get \u{00b7} {}", gb(more)), self.addon.is_none().then(|| Msg::PicGet(m.key.clone())))
+            };
+            let tag = small(m.tag.clone()).tone(Tone::Accent);
+            let facts = if here { format!("{} on this computer", gb(m.bytes())) } else if more < m.bytes() { format!("{} more to download (shares {} with what's here)", gb(more), gb(m.bytes() - more)) } else { format!("{} to download", gb(more)) };
+            let facts = if m.edits { format!("{facts} \u{00b7} can change a picture") } else { facts };
+            let mut col = Column::new().spacing(6);
+            col = col.push(row![column![row![bold(m.name.clone()), tag].spacing(8).align_y(Alignment::Center).wrap(), small(m.about.clone()), small(facts)].spacing(3).width(Length::Fill), right].spacing(12).align_y(Alignment::Center));
+            if getting {
+                if let Some((_, done, total, _)) = &self.addon {
+                    let pct = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
+                    col = col.push(column![meter(pct), small(format!("{} of {} \u{00b7} it carries on if the connection drops", gb(*done), gb(*total)))].spacing(5));
+                }
+            }
+            rows.push(col.into());
+        }
+        if rows.is_empty() {
+            rows.push(self.item("None of these match", "Press Look up to search Hugging Face, or paste a link to a model there.", None));
+        }
+        c = c.push(section("", rows));
+        let big: Vec<String> = addons::all_picture_models(&self.home).into_iter().filter(|m| m.full_size).map(|m| m.name).collect();
+        if !big.is_empty() {
+            let what = format!("{} draws at 2048 \u{00d7} 2048 (and as big wide or tall) instead of about 1024: finer detail, about four times the wait. The other models stay as they are.", big.join(" and "));
+            c = c.push(section("", vec![switch("Full-size pictures", &what, self.prefs.picture_full_size, Some(Msg::PicFull))]));
+        }
+        if !self.pic_found.is_empty() {
+            let mut f: Vec<Item<Msg>> = Vec::new();
+            for (id, downloads) in &self.pic_found {
+                f.push(self.item(id, format!("{downloads} downloads"), Some(btn("Add", (!self.pic_looking && self.addon.is_none()).then(|| Msg::PicAdd(id.clone()))))));
+            }
+            c = c.push(section("On Hugging Face", f));
+        }
+        if let Some(n) = &self.notice {
+            c = c.push(body(n.clone()).tone(Tone::Warn));
+        }
+        c = c.push(body("Models share what they can: the Z-Images and FLUX.2 klein read prompts with the same Qwen3 4B, and FLUX.3 Image Klein uses FLUX.2 klein's picture decoder, so a second one costs only its own files. The slower ones draw better pictures; all of them run on this computer. A model added from Hugging Face is checked against the checksum listed there; Stable Diffusion and SDXL models that come as one file work best."));
+        c.into()
+    }
+
+    /// An add-on's card: what it is, its size, and Get, its progress, or Remove.
+    fn addon_card(&self, key: &'static str, name: &str, what: &str, bytes: u64) -> Element<'_, Msg> {
+        let mut col = Column::new().spacing(8);
+        let ready = addons::ready(&self.home, key);
+        let right: Element<Msg> = if ready {
+            row![body("Ready").tone(Tone::Good), btn("Remove", Some(Msg::AddonRemove(key)))].spacing(10).align_y(Alignment::Center).into()
+        } else if self.addon.as_ref().map(|a| a.0 == key).unwrap_or(false) {
+            btn("Stop", Some(Msg::AddonStop))
+        } else {
+            go(format!("Get \u{00b7} {}", gb(bytes)), self.addon.is_none().then_some(Msg::AddonGet(key)))
+        };
+        col = col.push(row![column![bold(name), small(what)].spacing(3).width(Length::Fill), right].spacing(12).align_y(Alignment::Center));
+        if let Some((k, done, total, _)) = &self.addon {
+            if *k == key {
+                let pct = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
+                col = col.push(column![meter(pct), small(format!("{} of {} \u{00b7} it carries on if the connection drops", gb(*done), gb(*total)))].spacing(5));
+            }
+        }
+        section("", vec![col.into()])
+    }
+
+    /// Settings › Skills (5.132).
+    fn skills_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(14);
+        if let Some(f) = &self.skill_form {
+            fn boxed<'a>(label: &str, hint: &str, v: &'a str, m: fn(String) -> Msg) -> Element<'a, Msg> {
+                column![body(label), field(hint, v).on_input(m)].spacing(6).into()
+            }
+            let mut form = Column::new().spacing(14);
+            form = form.push(bold(if f.was.is_some() { "Change the skill" } else { "A new skill" }));
+            if f.from.is_some() {
+                form = form.push(body("Written down from your chat. Change anything you like; it's kept only when you press Save."));
+            }
+            form = form.push(boxed("Name", "For example: Plain letter", &f.name, Msg::SkillName));
+            form = form.push(boxed("When to use it", "For example: When I share a letter from the bank or the council", &f.when, Msg::SkillWhen));
+            form = form.push(column![
+                body("The steps"),
+                text_editor(&f.steps).on_action(Msg::SkillSteps).placeholder("1. Say who it's from in one sentence.\n2. List what I need to do, with dates.\n3. Explain the hard words.").height(220).padding(10).size(px(14.0)),
+            ].spacing(6));
+            if let Some(e) = &f.error {
+                form = form.push(body(e.clone()).tone(Tone::Warn));
+            }
+            form = form.push(row![fill(), btn("Cancel", Some(Msg::SkillCancel)), go("Save", Some(Msg::SkillSave))].spacing(8).align_y(Alignment::Center));
+            c = c.push(section("", vec![form.into()]));
+            return c.into();
+        }
+        c = c.push(body("A skill is your own way of doing a kind of job, like how you want a letter explained or what goes in your weekly review. When a request fits one, Local AI follows its steps. You can also say \u{201c}save this as a skill\u{201d} in a chat."));
+        if let Some(n) = &self.skill_note {
+            c = c.push(body(n.clone()).tone(Tone::Accent));
+        }
+        let skills = sk::all(&self.home);
+        let mut rows: Vec<Item<Msg>> = Vec::new();
+        if skills.is_empty() {
+            rows.push(self.item("No skills yet", "Make one below, or add a skill folder you got from somewhere else.", None));
+        }
+        for k in &skills {
+            let on = !self.prefs.skills_off.contains(&k.name);
+            let name = k.name.clone();
+            let mut btns = Row::new().spacing(4).align_y(Alignment::Center);
+            btns = btns.push(icon_btn("edit-symbolic", "Change", false, Some(Msg::SkillEdit(k.name.clone()))));
+            if !k.builtin {
+                btns = btns.push(icon_btn("user-trash-symbolic", "Remove", false, Some(Msg::SkillRemove(k.name.clone()))));
+            }
+            btns = btns.push(toggler(on).on_toggle(move |v| Msg::SkillOn(name.clone(), v)));
+            let who = if k.builtin { "Came with DiscoveryOS. " } else { "" };
+            rows.push(self.item(&sk::title(&k.name), format!("{who}{}", k.description), Some(btns.into())));
+        }
+        c = c.push(section("", rows));
+        c = c.push(row![btn("New skill", Some(Msg::SkillNew)), btn("Add a skill folder\u{2026}", Some(Msg::SkillAdd)), quiet("Open the skills folder", Some(Msg::SkillFolder))].spacing(8).align_y(Alignment::Center).wrap());
+        c = c.push(section("", vec![switch("Offer to save a skill", "After a job that took many steps, a card asks whether to write down how it was done", !self.prefs.skill_offers_off, Some(Msg::SkillOffers))]));
+        if !self.prefs.tool_on("skills") {
+            c = c.push(body("Skills are switched off in Settings \u{203a} Tools, so chats don't use them.").tone(Tone::Warn));
+        }
+        c = c.push(body("Skill folders from Claude and other assistants work too: a folder with a SKILL.md. Nothing in a skill is ever run; Local AI only reads it."));
+        c.into()
+    }
+
+    /// Settings › Schedules: the jobs that run at set times (5.151).
+    fn schedules_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(14);
+        let now = discovery_core::util::now_unix();
+        if let Some(f) = &self.plan_form {
+            let pick = |name: &str, on: bool, m: Msg| pick(name.to_string(), on, Some(m));
+            fn boxed<'a>(hint: &str, v: &'a str, m: fn(String) -> Msg) -> text_input::TextInput<'a, Msg> {
+                field(hint, v).on_input(m).on_submit(move |_| Msg::PlanSave)
+            }
+            let mut form = Column::new().spacing(14);
+            form = form.push(bold(if f.id.is_empty() { "A new job" } else { "Change the job" }));
+            form = form.push(column![body("Name"), boxed("For example: Weekly review", &f.name, Msg::PlanName)].spacing(6));
+            form = form.push(column![
+                body("What to do"),
+                text_editor(&f.task).on_action(Msg::PlanTask).placeholder("For example: Go through my Today list and calendar, and write a short review of my week.").height(120).padding(10).size(px(14.0)),
+            ].spacing(6));
+            form = form.push(column![body("When"), row![pick("Every week", f.kind == Repeat::Week, Msg::PlanKind(Repeat::Week)), pick("Every month", f.kind == Repeat::Month, Msg::PlanKind(Repeat::Month)), pick("Once", f.kind == Repeat::Once, Msg::PlanKind(Repeat::Once))].spacing(6).wrap()].spacing(6));
+            match f.kind {
+                Repeat::Week => {
+                    let mut days = Row::new().spacing(6);
+                    for (d, name) in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].iter().enumerate() {
+                        days = days.push(pick(name, f.days.contains(&(d as u8)), Msg::PlanDay(d as u8)));
+                    }
+                    form = form.push(column![days.wrap(), row![quiet("Every day", Some(Msg::PlanDays((0..7).collect()))), quiet("Weekdays", Some(Msg::PlanDays((0..5).collect())))].spacing(2)].spacing(6));
+                }
+                Repeat::Month => form = form.push(column![body("Day of the month (31 is the last day)"), boxed("1", &f.month_day, Msg::PlanMonthDay).width(120)].spacing(6)),
+                Repeat::Once => form = form.push(column![body("Date"), boxed("Like 2027-01-15", &f.date, Msg::PlanDate).width(200)].spacing(6)),
+            }
+            form = form.push(column![body("Time"), boxed("Like 5 PM", &f.time, Msg::PlanTime).width(200)].spacing(6));
+            // What it comes to, while it is being written.
+            let come = f.when().ok().map(|w| match w.next(now) {
+                Some(t) => format!("{}. Next: {}.", w.words(), jobs::moment(t, now)),
+                None => "That time has already passed.".into(),
+            });
+            if let Some(e) = &f.error {
+                form = form.push(body(e.clone()).tone(Tone::Warn));
+            } else if let Some(w) = come {
+                form = form.push(body(w).tone(Tone::Accent));
+            }
+            form = form.push(row![fill(), btn("Cancel", Some(Msg::PlanCancel)), go("Save", Some(Msg::PlanSave))].spacing(8).align_y(Alignment::Center));
+            return c.push(section("", vec![form.into()])).into();
+        }
+        c = c.push(body("Local AI does these by itself at the times you set, open or closed, with the most capable model on this computer. Each answer goes into the job's own chat, with a notice. You can also just ask in a chat: \u{201c}every Friday at 5 PM, write my weekly review\u{201d}."));
+        if let Some(n) = &self.plan_note {
+            c = c.push(body(n.clone()).tone(Tone::Accent));
+        }
+        let list = jobs::all(&self.home);
+        let at_work = extras::jobs(&self.home);
+        let mut rows: Vec<Item<Msg>> = Vec::new();
+        if list.is_empty() {
+            rows.push(self.item("No jobs yet", "Set one below, or ask for it in a chat.", None));
+        }
+        for s in &list {
+            let waiting = at_work.iter().find(|j| !j.done && j.schedule == s.id);
+            let state = match waiting {
+                Some(j) if j.started > 0 => "Working on it now".into(),
+                Some(_) => "Waiting for its turn".into(),
+                None => jobs::state(s, now),
+            };
+            let mut what = format!("{} \u{00b7} {state}", s.when.words());
+            if !s.error.is_empty() && waiting.is_none() {
+                what.push_str(&format!("\nLast time it didn't finish: {}", s.error));
+            }
+            let id = s.id.clone();
+            let mut btns = Row::new().spacing(4).align_y(Alignment::Center);
+            btns = btns.push(icon_btn("edit-symbolic", "Change", false, Some(Msg::PlanEdit(s.id.clone()))));
+            btns = btns.push(icon_btn("user-trash-symbolic", "Remove", false, Some(Msg::PlanRemove(s.id.clone()))));
+            btns = btns.push(toggler(s.on).on_toggle(move |v| Msg::PlanOn(id.clone(), v)));
+            let quiet = |t: &str, m: Msg| quiet(t.to_string(), Some(m));
+            let mut acts = Row::new().spacing(18);
+            if waiting.is_none() {
+                acts = acts.push(quiet("Do it now", Msg::PlanRun(s.id.clone())));
+            }
+            if !s.chat.is_empty() {
+                acts = acts.push(quiet("Open its chat", Msg::OpenChat(s.chat.clone())));
+            }
+            let row = ui::beside(self.narrow(), label(&s.title, what), Some(btns.into()));
+            rows.push(column![row, acts].spacing(4).into());
+        }
+        c = c.push(section("", rows));
+        c = c.push(btn("New job", Some(Msg::PlanNew)));
+        c = c.push(body("A time that passes while the computer is off or asleep is made up for once, when it's back on. A job can look things up, read what you've shared and make files, but anything it wants to change or send waits in its chat for your OK."));
+        c.into()
+    }
+
+    /// Settings › Check-ins: mail, calendars and the every-three-hours check.
+    fn checkins_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(16);
+        let a = &self.account;
+        c = c.push(body("Every three hours while the computer is on, Local AI reads new mail and your calendar on this computer and fills your Today list: what needs you, replies written for you to Send, Edit or Skip, and what's coming up. It only reads: nothing is marked as read, moved or deleted, and nothing is sent until you press Send."));
+        let mut rows = vec![switch("Check every three hours", if a.set_up() { "A notice tells you when something new needs you" } else { "Connect your mail or a calendar below first" }, self.prefs.checkins && a.set_up(), a.set_up().then_some(Msg::PrefCheckins))];
+        if a.set_up() {
+            let when = if self.today.checked > 0 { format!("Last looked {}", discovery_core::util::fmt_time(self.today.checked, "%-I:%M %p, %A", true)) } else { "Not looked yet".into() };
+            rows.push(self.item("Check now", &when, Some(btn(if self.checking { "Checking\u{2026}" } else { "Check now" }, (!self.checking).then_some(Msg::TodayCheck)))));
+        }
+        c = c.push(section("", rows));
+        // Mail.
+        c = c.push(bold("Mail"));
+        if a.has_mail() {
+            c = c.push(section("", vec![self.item(&a.address, format!("{} \u{00b7} read-only, replies only when you press Send", td::preset(&a.preset).name), Some(btn("Remove", Some(Msg::MailForget))))]));
+        } else {
+            let f = &self.mail;
+            let mut chips = Row::new().spacing(6);
+            for p in td::PRESETS.iter() {
+                chips = chips.push(pick(p.name, f.preset == p.id, Some(Msg::MailPreset(p.id))));
+            }
+            let mut col = column![body("Your mail service"), chips.wrap()].spacing(10);
+            if !f.preset.is_empty() {
+                let p = td::preset(f.preset);
+                col = col.push(small(p.password_at));
+                col = col.push(ui::named("mail-address", field("Your email address", &f.address).on_input(Msg::MailAddress)));
+                col = col.push(ui::named("mail-password", secret(if f.preset == "proton" { "Bridge password (from Bridge, not your Proton password)" } else { "App password" }, &f.password).on_input(Msg::MailPassword).on_submit(move |_| Msg::MailSave)));
+                if f.preset == "proton" {
+                    col = col.push(if td::bridge_installed() {
+                        row![small("Proton Mail Bridge is on this computer.").width(Length::Fill), btn("Open Bridge", Some(Msg::OpenBridge))].spacing(8).align_y(Alignment::Center)
+                    } else {
+                        row![small("Proton Mail Bridge isn't on this computer yet.").width(Length::Fill), btn("Get Proton Mail Bridge", Some(Msg::GetBridge))].spacing(8).align_y(Alignment::Center)
+                    });
+                }
+                if f.preset == "other" || f.preset == "proton" {
+                    col = col.push(row![
+                        field("Incoming (IMAP) server, e.g. imap.example.com:993", &f.imap).on_input(Msg::MailImap),
+                        field("Outgoing (SMTP) server, e.g. smtp.example.com:465", &f.smtp).on_input(Msg::MailSmtp),
+                    ].spacing(8));
+                }
+                col = col.push(field("Your name, for replies (optional)", &f.name).on_input(Msg::MailName));
+                if let Some(e) = &f.error {
+                    col = col.push(body(e.clone()).tone(Tone::Warn));
+                }
+                col = col.push(row![fill(), go(if f.busy { "Checking the sign-in\u{2026}" } else { "Connect" }, (!f.busy).then_some(Msg::MailSave))]);
+            }
+            c = c.push(section("", vec![col.into()]));
+        }
+        // Calendars.
+        c = c.push(bold("Calendars"));
+        let mut rows: Vec<Item<Msg>> = Vec::new();
+        for (n, u) in a.calendars.iter().enumerate() {
+            let host = u.trim_start_matches("https://").split('/').next().unwrap_or("").to_string();
+            rows.push(self.item(format!("Calendar {}", n + 1), format!("From {host} \u{00b7} read-only"), Some(btn("Remove", Some(Msg::CalRemove(n))))));
+        }
+        let help = td::preset(if a.preset.is_empty() { if self.mail.preset.is_empty() { "gmail" } else { self.mail.preset } } else { &a.preset }).calendar_at;
+        let mut add = column![
+            body("Add a calendar by its private address"),
+            small(format!("{help} The address is kept on this computer only.")),
+            row![ui::named("cal-url", field("https://\u{2026}.ics", &self.mail.cal).on_input(Msg::CalText).on_submit(move |_| Msg::CalAdd)), btn("Add", Some(Msg::CalAdd))].spacing(8).align_y(Alignment::Center),
+        ].spacing(8);
+        if a.has_mail() {
+            if let Some(e) = &self.mail.error {
+                add = add.push(body(e.clone()).tone(Tone::Warn));
+            }
+        }
+        rows.push(add.into());
+        c = c.push(section("", rows));
+        c = c.push(body("The sign-in is kept in your home folder, readable only by you. Mail is sorted by the most capable model on this computer, never an online one, and only when new mail has come; a check waits its turn behind a long job. You can also ask in any chat: \u{201c}what's on my calendar this week?\u{201d} or \u{201c}find the email about the lease\u{201d}."));
+        c.into()
+    }
+
+    fn phone_part(&self) -> Element<'_, Msg> {
+        let mut c = Column::new().spacing(16);
+        let p = &self.phone;
+        c = c.push(body("Message Local AI from your phone, wherever you are, and the models on this computer answer. Questions, photos, files and voice messages all work. It uses SimpleX Chat, a free app without accounts or phone numbers."));
+        let ready = addons::ready(&self.home, "phone");
+        if !ready || !self.prefs.phone {
+            c = c.push(self.addon_card("phone", "SimpleX for this computer", "The part that sends and receives the messages. It is kept in your home folder, and nothing is installed on the system.", addons::phone().bytes()));
+        }
+        if ready {
+            let what = if self.prefs.offline {
+                "Offline only is on (Privacy and data), so nothing is sent or received"
+            } else if !self.prefs.phone {
+                "Off: nothing is connected"
+            } else if p.running {
+                "On, also while this window is closed"
+            } else {
+                "Starting\u{2026}"
+            };
+            c = c.push(section("", vec![switch("Answer messages from my phone", what, self.prefs.phone && !self.prefs.offline, (!self.prefs.offline).then_some(Msg::PrefPhone))]));
+        }
+        for e in [&p.error.clone().unwrap_or_default(), &p.state.error] {
+            if ready && self.prefs.phone && !e.is_empty() {
+                c = c.push(body(e.clone()).tone(Tone::Warn));
+            }
+        }
+        if ready && self.prefs.phone && !self.prefs.offline {
+            c = c.push(bold("Your phones"));
+            let mut rows: Vec<Item<Msg>> = Vec::new();
+            for f in &p.state.phones {
+                rows.push(self.item(&f.name, format!("Linked {}", discovery_core::util::fmt_time(f.since, "%-d %B %Y", true)), Some(btn("Remove", Some(Msg::PhoneRemove(f.id))))));
+            }
+            if let Some((_, code)) = &p.code {
+                let step = |n: &str, t: &str| row![bold(n).tone(Tone::Accent), body(t).width(Length::Fill)].spacing(10);
+                let steps = column![
+                    step("1", "On your phone, get SimpleX Chat from F-Droid, Google Play, the App Store or simplex.chat, and choose a name in it."),
+                    step("2", "Tap the pencil (new chat), then choose to scan a link."),
+                    step("3", "Scan this code. Local AI says hello a moment later."),
+                    small("The code works once, for 15 minutes, and only the phone that scans it can write to Local AI."),
+                    row![btn("Copy as a link", Some(Msg::PhoneCopy)), quiet("Cancel", Some(Msg::PhoneUnlink))].spacing(6).align_y(Alignment::Center),
+                ].spacing(10);
+                let code = cosmic::iced::widget::svg(code.clone()).width(220).height(220);
+                rows.push(Item::Row(if self.narrow() { column![code, steps].spacing(16).into() } else { row![code, steps].spacing(20).align_y(Alignment::Center).into() }));
+            } else {
+                let title = if p.state.phones.is_empty() { "Link your phone" } else { "Link another phone" };
+                let words = if p.asked > 0 { "Making a code\u{2026}" } else { "Show a code" };
+                let ask = (p.asked == 0).then_some(Msg::PhoneLink);
+                let right = if p.state.phones.is_empty() { go(words, ask) } else { btn(words, ask) };
+                rows.push(self.item(title, "Shows a code to scan with SimpleX Chat", Some(right)));
+            }
+            c = c.push(section("", rows));
+            c = c.push(bold("Servers"));
+            let own = !p.state.servers.is_empty();
+            let mut col = Column::new().spacing(8);
+            if own {
+                let named = |kind: &str| {
+                    let l: Vec<&str> = p.state.servers.iter().filter(|s| s.starts_with(kind)).filter_map(|s| s.split_once('@')).map(|s| s.1).collect();
+                    l.join(", ")
+                };
+                let files = named("xftp://");
+                let what = format!("{} for messages{}", named("smp://"), if files.is_empty() { String::new() } else { format!(", {files} for files") });
+                col = col.push(ui::beside(self.narrow(), label("Your own servers", what), Some(btn("Use SimpleX's", Some(Msg::PhoneServersUsual)))));
+            } else {
+                col = col.push(body("SimpleX's servers"));
+                col = col.push(small("Messages are scrambled from your phone to this computer, so the servers in between can't read them. To use servers you run yourself, put their addresses here: smp:// for messages and xftp:// for files. Set the same ones in the app on your phone."));
+                col = col.push(row![ui::named("phone-servers", field("smp://\u{2026}@my.server xftp://\u{2026}@my.server", &p.servers).on_input(Msg::PhoneServers).on_submit(move |_| Msg::PhoneServersSave)), btn("Save", Some(Msg::PhoneServersSave))].spacing(8).align_y(Alignment::Center));
+            }
+            if own && !p.state.servers.iter().any(|s| s.starts_with("xftp://")) {
+                col = col.push(body("Photos and files still go through SimpleX's servers until you add an xftp:// one.").tone(Tone::Warn));
+            }
+            c = c.push(section("", vec![col.into()]));
+        }
+        c = c.push(body("This computer has to be on, awake and online to answer. Otherwise your messages wait for it, up to three weeks (photos and files two days). From your phone, Local AI never uses your apps or runs commands, whatever is switched on in Tools, and an online model never answers. Each conversation is also a chat here in Local AI, and the results of your schedules are sent to your phone too."));
+        c.into()
+    }
+}

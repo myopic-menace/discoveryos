@@ -11,7 +11,7 @@ cargo build --quiet
 echo "== pressing everything: thousands of random presses in Local AI"
 # With an empty home and no programs to start. PRESSING=20 goes on for longer.
 # As released: a debug build stops at things that do no harm.
-cargo test --release --quiet --locked -p discovery-installer -- --ignored pressing_everything > /tmp/discovery-pressing.log 2>&1 || { grep -vE '^$' /tmp/discovery-pressing.log | head -40; exit 1; }
+cargo test --release --quiet --locked -p local-ai -- --ignored pressing_everything > /tmp/discovery-pressing.log 2>&1 || { grep -vE '^$' /tmp/discovery-pressing.log | head -40; exit 1; }
 echo "  ok"
 echo "== the programs compile from what the ISO build copies"
 # build.sh compiles from a copy holding only Cargo.toml, Cargo.lock, crates,
@@ -22,10 +22,10 @@ fi
 echo "  ok"
 echo "== every window takes its colours from style.rs (the Moonglass look, docs/DESIGN.md)"
 # Screens may not type colours of their own; drawings (icons, art, the sky) may.
-if grep -nE 'from_rgba?8?\(|Color \{ r:|Color::(BLACK|WHITE)\b' crates/discovery-installer/src/{ui,ask,apk,foreign,localai_app,repair}.rs crates/discovery-installer/src/ui/*.rs; then
+if grep -nE 'from_rgba?8?\(|Color \{ r:|Color::(BLACK|WHITE)\b' crates/discovery-installer/src/{ui,ask,apk,foreign,repair}.rs crates/discovery-installer/src/ui/*.rs; then
     echo "  the lines above use a colour of their own: add it to style.rs and use it from there"; exit 1
 fi
-if grep -nE '\.scrollable\(|[^_]scrollable\(' crates/discovery-installer/src/{ui,ask,apk,foreign,localai_app}.rs crates/discovery-installer/src/ui/*.rs | grep -v 'style::scroll' | grep -v 'Direction::Horizontal' | grep -vE '^\S+:\s*//' | grep -vE 'use iced|widget::\{' ; then
+if grep -nE '\.scrollable\(|[^_]scrollable\(' crates/discovery-installer/src/{ui,ask,apk,foreign}.rs crates/discovery-installer/src/ui/*.rs | grep -v 'style::scroll' | grep -v 'Direction::Horizontal' | grep -vE '^\S+:\s*//' | grep -vE 'use iced|widget::\{' ; then
     echo "  the lines above make a scroll area without style::scroll"; exit 1
 fi
 echo "  ok"

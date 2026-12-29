@@ -413,7 +413,7 @@ pub fn next_number(home: &Path) -> u32 {
     list(home).iter().map(|r| r.number).max().unwrap_or(0) + 1
 }
 
-const SYSTEM: &str = "You turn a bug report from the owner of a DiscoveryOS laptop into a short report a developer can act on. DiscoveryOS is the owner's own Arch Linux based system with the COSMIC desktop: versioned updates (`discovery update`, `discovery back`), read-only system files, Flatpak apps, dev boxes (Distrobox), Ground Control (its settings and health app, crates/ground-control), the `discovery` command (crates/discovery/src/main.rs, logic in crates/discovery-core/src/), the installer, and files under iso/airootfs/.\n\n\
+const SYSTEM: &str = "You turn a bug report from the owner of a DiscoveryOS laptop into a short report a developer can act on. DiscoveryOS is the owner's own Arch Linux based system with the COSMIC desktop: versioned updates (`discovery update`, `discovery back`), read-only system files, Flatpak apps, dev boxes (Distrobox), Ground Control (its settings and health app, crates/ground-control), Local AI (its chat app, crates/local-ai), the `discovery` command (crates/discovery/src/main.rs, logic in crates/discovery-core/src/), the installer, and files under iso/airootfs/.\n\n\
 You get the owner's sentence and logs that were cleaned on the laptop ([user], [computer], [wifi-name], [ip], [mac], [serial] are placeholders, not errors).\n\n\
 Write Markdown with exactly these sections, each short:\n\
 ## What happened\nOne or two sentences in plain English.\n\
