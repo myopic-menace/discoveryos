@@ -692,10 +692,16 @@ const REPLACED: &str = ".replaced";
 /// an earlier name) is moved aside first and removed only once the new one is
 /// in place, and it comes back if the new one cannot be put there. Never is
 /// the old one deleted before the new one has its name.
-fn put_in_place(part: &Path, done: &Path) -> Result<()> {
+fn put_in_place(part: &Path, done: &Path, complete: bool) -> Result<()> {
     let name = done.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let aside = done.with_file_name(format!("{name}{REPLACED}"));
     let had = fs::symlink_metadata(done).is_ok();
+    // A partial copy may be missing files that the earlier one still holds.
+    // In a timestamp collision leave it under .part for the next backup,
+    // rather than marking it latest or discarding the good copy.
+    if had && !complete {
+        crate::bail!("some files could not be copied; the earlier backup is intact. Try again.");
+    }
     if had {
         let _ = fs::remove_dir_all(&aside);
         fs::rename(done, &aside).ctx("the finished backup could not be put in place")?;
@@ -907,7 +913,7 @@ pub fn copy_to(source: &Path, mount: &Path, folder: &str, fstype: &str, skip: &[
                         let _ = fs::remove_dir_all(&part);
                         crate::bail!("{NOT_FINISHED}");
                     }
-                    put_in_place(&part, &root.join(&name))?;
+                    put_in_place(&part, &root.join(&name), note.is_empty())?;
                     let latest = root.join("latest");
                     let _ = fs::remove_file(&latest);
                     let _ = std::os::unix::fs::symlink(&name, &latest);
@@ -1924,14 +1930,19 @@ mod tests {
         fs::create_dir_all(root.join(name)).unwrap();
         fs::write(root.join(name).join("a.txt"), "first").unwrap();
         // The new copy cannot be put in place (it is not there): the first stays.
-        assert!(put_in_place(&root.join("missing.part"), &root.join(name)).is_err());
+        assert!(put_in_place(&root.join("missing.part"), &root.join(name), true).is_err());
         assert_eq!(fs::read_to_string(root.join(name).join("a.txt")).unwrap(), "first");
         assert!(!root.join(format!("{name}{REPLACED}")).exists());
         // It can: the newer one takes the name and nothing is left aside.
         let part = root.join(format!("{name}.part"));
         fs::create_dir_all(&part).unwrap();
         fs::write(part.join("a.txt"), "second").unwrap();
-        put_in_place(&part, &root.join(name)).unwrap();
+        // A partially copied backup in the same minute is not a replacement
+        // for the previous good one; hold on to both for the next attempt.
+        assert!(put_in_place(&part, &root.join(name), false).is_err());
+        assert_eq!(fs::read_to_string(root.join(name).join("a.txt")).unwrap(), "first");
+        assert_eq!(fs::read_to_string(part.join("a.txt")).unwrap(), "second");
+        put_in_place(&part, &root.join(name), true).unwrap();
         assert_eq!(fs::read_to_string(root.join(name).join("a.txt")).unwrap(), "second");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         // Cut short half-way: the old one moved aside, the new one never got
