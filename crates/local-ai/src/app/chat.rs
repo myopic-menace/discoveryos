@@ -351,6 +351,10 @@ impl App {
                 chips.push(btn(ch.title.clone(), Some(Msg::OpenChat(ch.id.clone()))));
             }
             c = c.push(ui::buttons(chips));
+        } else if let Some(w) = self.place.missing.as_ref().filter(|_| self.loaded && self.models.is_empty()) {
+            c = c.push(title("Your models aren't connected"));
+            c = c.push(line(w.clone()));
+            c = c.push(go("Open Models", Some(Msg::Sheet(Sheet::Models))));
         } else if self.loaded && self.models.is_empty() {
             c = c.push(title("No models yet"));
             c = c.push(line(if ai::ollama_up() { "Download one to start chatting. It stays on this computer." } else { "Local AI is still starting up. If this stays, restart the computer." }.into()));

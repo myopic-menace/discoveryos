@@ -1236,9 +1236,10 @@ impl App {
     }
 
     /// No model of this computer's yet, while Ollama may still be starting
-    /// (looked for about two minutes, then left to Settings › Models).
+    /// (looked for about two minutes, then left to Settings › Models; for as
+    /// long as it takes when their drive isn't connected).
     fn waiting_for_models(&self) -> bool {
-        self.loaded && self.pulling.is_none() && self.model_looks < 120 && !self.models.iter().any(|m| !m.online)
+        self.loaded && self.pulling.is_none() && (self.model_looks < 120 || self.place.missing.is_some()) && !self.models.iter().any(|m| !m.online)
     }
 
     fn model(&self) -> Option<&Model> {

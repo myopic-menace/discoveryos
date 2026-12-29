@@ -910,6 +910,19 @@ fn another_chat_can_be_read_while_an_answer_is_written() {
 }
 
 #[test]
+fn models_on_a_drive_that_comes_back_turn_up_by_themselves() {
+    let mut a = app("drive-gone");
+    a.models.clear();
+    a.loaded = true;
+    a.model_looks = 500;
+    assert!(!a.waiting_for_models());
+    a.place.missing = Some("Your models are on the drive \u{201c}Big\u{201d}, which isn't connected.".into());
+    assert!(a.waiting_for_models(), "looked for until it is back");
+    whole(&a);
+    let _ = std::fs::remove_dir_all(&a.home);
+}
+
+#[test]
 fn what_was_typed_waits_until_it_is_sent() {
     let mut a = app("unsent");
     let mut old = Chat::new("", "m:7b", 1);

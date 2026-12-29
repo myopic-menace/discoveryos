@@ -2942,7 +2942,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         })
         .map_err(|e| {
             if e.contains("Couldn't connect") || e.contains("(7)") {
-                "Local AI isn't running. It starts by itself in a moment; if not, restart the computer.".to_string()
+                crate::localai_place::missing().unwrap_or_else(|| "Local AI isn't running. It starts by itself in a moment; if not, restart the computer.".to_string())
             } else if e.starts_with("The connection broke off") {
                 // Ollama's model process ended part way: nearly always memory.
                 format!("{} stopped part way, most likely because memory ran short. Press Try again, or close a big app or pick a smaller model.", m.label())
