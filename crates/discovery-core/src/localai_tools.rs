@@ -127,7 +127,7 @@ fn reads_private(name: &str) -> bool {
 /// Tools that hand back text someone else may have written. A tool the
 /// person added counts too: what it answers isn't known here.
 pub fn from_outside(name: &str) -> bool {
-    matches!(name, "look_in_file" | "read_document" | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && name != "more_tools")
+    matches!(name, "look_in_file" | "check_helpers" | "use_computer") || crate::localai_computer::OUTSIDE_TOOLS.contains(&name) || (group_of(name).is_none() && name != "more_tools")
 }
 
 /// Small models write numbers and yes or no as words ("5", "true"), or 40.0
