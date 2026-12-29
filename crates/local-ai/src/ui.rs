@@ -156,6 +156,16 @@ pub fn dot<'a, M: 'static>(size: f32, color: impl Fn(&Theme) -> Color + 'a) -> E
         .into()
 }
 
+/// A ring: something on a list that is still to do.
+pub fn dot_open<'a, M: 'static>(size: f32) -> El<'a, M> {
+    widget::container(widget::Space::new().width(size).height(size))
+        .class(theme::Container::custom(move |t| widget::container::Style {
+            border: cosmic::iced::Border { color: Color::from(t.cosmic().on_bg_color()).scale_alpha(0.6), width: 1.5, radius: 3.0.into() },
+            ..Default::default()
+        }))
+        .into()
+}
+
 /// A symbol and words on one line.
 pub fn said<'a, M: 'static>(name: &'static str, tone: Tone, words: Words<'a>) -> El<'a, M> {
     row::with_capacity(2).spacing(8).align_y(Alignment::Center).push(symbol(name, 16, tone)).push(words.tone(tone)).into()
@@ -172,13 +182,23 @@ pub fn ending<'a, M: Clone + 'static>(list: Vec<El<'a, M>>) -> El<'a, M> {
     widget::container(r).width(Length::Fill).align_x(Alignment::End).into()
 }
 
-/// A one-line box to type in.
+#[cfg(test)]
+const HINT: usize = 30;
+
+/// A one-line box to type in. Its hint has to fit: COSMIC lets a long one go
+/// on to a second line, and the box then cuts both in half.
 pub fn field<'a, M: Clone + 'static>(hint: impl Into<String>, value: &'a str) -> text_input::TextInput<'a, M> {
-    text_input::text_input(hint.into(), value).size(px(14.0)).width(Length::Fill)
+    let hint = hint.into();
+    #[cfg(test)]
+    assert!(hint.chars().count() <= HINT, "too long to fit in a small window: {hint}");
+    text_input::text_input(hint, value).size(px(14.0)).width(Length::Fill)
 }
 /// The same for a password or a key.
 pub fn secret<'a, M: Clone + 'static>(hint: impl Into<String>, value: &'a str) -> text_input::TextInput<'a, M> {
-    text_input::secure_input(hint.into(), value, None, true).size(px(14.0)).width(Length::Fill)
+    let hint = hint.into();
+    #[cfg(test)]
+    assert!(hint.chars().count() <= HINT, "too long to fit in a small window: {hint}");
+    text_input::secure_input(hint, value, None, true).size(px(14.0)).width(Length::Fill)
 }
 
 /// A box with a name, so that the keyboard can be sent to it. It stands in a

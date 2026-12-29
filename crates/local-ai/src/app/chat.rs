@@ -101,7 +101,7 @@ impl App {
                 m = m.push(ui::menu_item(row![side_row("folder-symbolic", "Move to project"), fill(), symbol("go-next-symbolic", 16, Tone::Plain)].align_y(Alignment::Center), Some(Msg::MenuPart(MenuPart::Move))));
                 m = m.push(item("document-save-symbolic", "Export as Markdown", Msg::ExportChatId(id.clone())));
                 m = m.push(ui::rule());
-                m = m.push(ui::menu_item(ui::said("user-trash-symbolic", Tone::Bad, body("Delete")), Some(Msg::MenuPart(MenuPart::Delete))));
+                m = m.push(ui::menu_item(ui::said("edit-delete-symbolic", Tone::Bad, body("Delete")), Some(Msg::MenuPart(MenuPart::Delete))));
             }
             MenuPart::Move => {
                 m = m.push(item("go-previous-symbolic", "Move to project", Msg::MenuPart(MenuPart::Main)));
@@ -146,13 +146,20 @@ impl App {
                 None => ("computer-symbolic", Tone::Plain, "Choose model".into()),
             }
         };
-        let face = row![symbol(mark, 16, tone), ui::one_line(bold(name)), symbol("pan-down-symbolic", 16, Tone::Plain)].spacing(8).align_y(Alignment::Center);
+        let face = row![symbol(mark, 16, tone), container(ui::one_line(bold(name))).max_width(self.name_room()), symbol("pan-down-symbolic", 16, Tone::Plain)].spacing(8).align_y(Alignment::Center);
         let mut out = vec![self.menu_button(Popup::Model, face, 380.0)];
         if self.auto() || self.model().map(|m| m.think).unwrap_or(false) {
             let face = row![body(EFFORTS[self.chat.effort.min(2) as usize]), symbol("pan-down-symbolic", 16, Tone::Plain)].spacing(4).align_y(Alignment::Center);
             out.push(self.menu_button(Popup::Effort, face, 320.0));
         }
         out
+    }
+
+    /// How wide the model's name may be, so that what stands beside it keeps
+    /// its place: a long name is cut off, the rest never is.
+    fn name_room(&self) -> f32 {
+        let side = if self.core.nav_bar_active() && !self.core.is_condensed() { 296.0 } else { 0.0 };
+        (self.width - side - if self.narrow() { 190.0 + ui::px(90.0) } else { 420.0 + ui::px(160.0) }).clamp(60.0, 320.0)
     }
 
     /// Where the answers come from, and the tools of this chat.
@@ -174,7 +181,7 @@ impl App {
         if !self.narrow() {
             face = face.push(body("Tools"));
         }
-        out.push(self.menu_button(Popup::Tools, face.push(body(self.tools_on().to_string()).tone(Tone::Accent)), 380.0));
+        out.push(self.menu_button(Popup::Tools, face.push(ui::one_line(body(self.tools_on().to_string())).tone(Tone::Accent)), 380.0));
         out
     }
 
@@ -217,12 +224,6 @@ impl App {
                     let mut n = Row::new().spacing(8).align_y(Alignment::Center).push(body(m.label()));
                     if m.online {
                         n = n.push(small("Online").tone(Tone::Warn));
-                    }
-                    if m.think {
-                        n = n.push(small("Thinks").tone(Tone::Accent));
-                    }
-                    if m.vision {
-                        n = n.push(small("Sees pictures").tone(Tone::Good));
                     }
                     n.wrap().into()
                 };
@@ -274,12 +275,20 @@ impl App {
                 c = c.push(ui::rule()).push(more("Add ChatGPT, DeepSeek and others\u{2026}", Msg::OpenSettingsAt(Tab::Models)));
             }
             // A question in the middle of the window (dialog_view).
-            Popup::ConfirmOnline | Popup::None => {}
+            Popup::ConfirmOnline | Popup::Sure | Popup::None => {}
         }
         c.into()
     }
 
     pub(super) fn dialog_view(&self) -> Option<Element<'_, Msg>> {
+        if let Some(s) = self.sure.as_ref().filter(|_| self.popup == Popup::Sure) {
+            let d = cosmic::widget::dialog()
+                .title(s.title.clone())
+                .body(s.what.clone())
+                .primary_action(ui::danger(s.yes, Some(Msg::SureYes)))
+                .secondary_action(btn("Cancel", Some(Msg::Popup(Popup::None))));
+            return Some(d.into());
+        }
         let p = self.online_choice.as_ref().filter(|_| self.popup == Popup::ConfirmOnline)?;
         let d = cosmic::widget::dialog()
             .title("Switch to an online model?")
@@ -325,7 +334,7 @@ impl App {
         let line = |s: String| body(s).align_x(Alignment::Center).width(Length::Fill);
         if let Some(p) = self.in_project.as_ref().and_then(|id| self.projects.iter().find(|p| &p.id == id)) {
             c = c.push(project_dot(p.color, 16.0));
-            c = c.push(title(p.name.clone()));
+            c = c.push(title(p.name.clone()).align_x(Alignment::Center));
             let n = ai::project_files(&self.home, &p.id).len();
             c = c.push(line(format!("Chats here follow this project's instructions{}.", if n > 0 { format!(" and can read its {n} file{}", if n == 1 { "" } else { "s" }) } else { String::new() })));
             let mut chips = vec![btn("Instructions and files", Some(Msg::Sheet(Sheet::Project(p.id.clone()))))];

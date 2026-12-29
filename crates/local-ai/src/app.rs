@@ -102,6 +102,8 @@ pub enum Popup {
     None,
     Model,
     ConfirmOnline,
+    /// Something that can't be taken back: `App::sure` says what.
+    Sure,
     /// "Ask another model": the online models to try the last question on.
     AskOther,
     Effort,
@@ -293,8 +295,40 @@ impl std::fmt::Display for Pick {
     }
 }
 
+/// A question before something that can't be taken back.
+#[derive(Debug, Clone)]
+pub struct Sure {
+    title: String,
+    what: String,
+    yes: &'static str,
+    then: Msg,
+}
+
+/// Ask first, then do it.
+fn sure(title: &str, what: &str, yes: &'static str, then: Msg) -> Msg {
+    Msg::Sure(Box::new(Sure { title: title.into(), what: what.into(), yes, then }))
+}
+
+/// What the keys do, as Settings lists them.
+const SHORTCUTS: [(&str, &str); 12] = [
+    ("Open Local AI from anywhere", "Super + Shift + A"),
+    ("Help with highlighted words", "Super + Shift + E"),
+    ("Stop it using the computer", "Super + Esc"),
+    ("Send", "Enter"),
+    ("New line", "Shift + Enter"),
+    ("New chat", "Ctrl + N"),
+    ("Private chat", "Ctrl + Shift + N"),
+    ("Search chats", "Ctrl + K"),
+    ("Show or hide the side bar", "Ctrl + B"),
+    ("Settings", "Ctrl + ,"),
+    ("Paste words or a picture", "Ctrl + V"),
+    ("Stop an answer, or go back", "Esc"),
+];
+
 #[derive(Debug, Clone)]
 pub enum Msg {
+    Sure(Box<Sure>),
+    SureYes,
     /// The window's close button (or Alt + F4).
     CloseRequested,
     Loaded(Vec<Model>),
@@ -721,6 +755,7 @@ pub struct App {
     prefs: Prefs,
     models: Vec<Model>,
     online_choice: Option<Pick>,
+    sure: Option<Box<Sure>>,
     loaded: bool,
     room: u64,
     run_room: u64,
@@ -921,6 +956,7 @@ impl App {
             prefs,
             models: Vec::new(),
             online_choice: None,
+            sure: None,
             loaded: false,
             room: 0,
             run_room: 0,
@@ -1281,6 +1317,12 @@ impl App {
     fn narrow(&self) -> bool {
         let side = if self.core.nav_bar_active() && !self.core.is_condensed() { 296.0 } else { 0.0 };
         self.width - side < NARROW
+    }
+
+    /// With room for both, what opens beside the chat stands next to it;
+    /// over it, it would cover the end of every line and the Send button.
+    fn place_beside(&mut self) {
+        self.core.window.context_is_overlay = self.width < 1100.0;
     }
 
     /// Something is open beside the chat.
@@ -1936,6 +1978,19 @@ impl App {
                 self.online_choice = None;
                 self.chat.model = id;
                 if !self.chat.msgs.is_empty() { self.save(); }
+            }
+            Msg::Sure(s) => {
+                self.sure = Some(s);
+                self.popup = Popup::Sure;
+            }
+            Msg::SureYes => {
+                if self.popup != Popup::Sure {
+                    return Task::none();
+                }
+                self.popup = Popup::None;
+                if let Some(s) = self.sure.take() {
+                    return self.update(s.then);
+                }
             }
             Msg::PickEffort(e) => {
                 self.popup = Popup::None;
@@ -5165,6 +5220,7 @@ impl cosmic::Application for App {
     fn on_window_resize(&mut self, id: window::Id, width: f32, height: f32) {
         if self.main_window() == Some(id) {
             let _ = self.update_app(Msg::Resized(Size::new(width, height)));
+            self.place_beside();
         }
     }
 
@@ -5206,6 +5262,7 @@ impl cosmic::Application for App {
             let slid = Task::perform(async { std::thread::sleep(std::time::Duration::from_millis(350)) }, |_| cosmic::Action::App(Msg::Keyboard));
             task = Task::batch([task, slid]);
         }
+        self.place_beside();
         if self.core.show_context() != self.beside() {
             self.core.set_show_context(self.beside());
         }
