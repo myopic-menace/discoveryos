@@ -459,8 +459,9 @@ def code_answer(n):
 
 # ---- The test ---------------------------------------------------------------
 def begin(s):
+    s.watch = Watch()  # first, so finish() has it whatever goes wrong
     unload()
-    s.watch = Watch()
+    s.watch.free0 = meminfo("MemAvailable")
     s.watch.start()
     t = time.time()
     s.proc = s.start(s) if s.start else None
