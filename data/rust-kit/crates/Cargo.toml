@@ -15,6 +15,8 @@ csv = "1"
 dirs = "7"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 itertools = "0.16"
+# As the starter has it: HOWTO.md's examples are compiled against it (cargo test).
+libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = false, features = ["a11y", "dbus-config", "multi-window", "tokio", "wayland", "wgpu", "winit", "xdg-portal"] }
 notify = "9"
 open = "5"
 pulldown-cmark = "0.13"

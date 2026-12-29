@@ -35,6 +35,8 @@ mkdir -p "$kit/cargo"
 
 # The starter stands on its own: its lock file holds only its own crates.
 cp -r "$src/bin" "$kit/bin"
+# Lines that start with "# " in the examples are only there to compile them.
+awk '/^```/ { code = !code } !(code && /^# /)' "$src/HOWTO.md" >"$kit/HOWTO.md"
 cp -r "$src/starter" "$kit/starter"
 printf '\n[workspace]\n' >>"$kit/starter/Cargo.toml"
 cp "$src/Cargo.lock" "$kit/starter/Cargo.lock"

@@ -3124,6 +3124,7 @@ dependencies = [
  "dirs",
  "image",
  "itertools",
+ "libcosmic",
  "notify 9.0.1",
  "open",
  "pulldown-cmark",

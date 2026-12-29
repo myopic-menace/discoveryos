@@ -8,6 +8,7 @@ mod app;
 
 use app::{App, Msg};
 use cosmic::app::{Core, Task};
+use cosmic::iced::Subscription;
 use cosmic::{Application, ApplicationExt, Element};
 use std::path::PathBuf;
 
@@ -44,15 +45,20 @@ impl Application for Window {
         self.app.update(msg)
     }
 
+    fn subscription(&self) -> Subscription<Msg> {
+        self.app.subscription()
+    }
+
     fn view(&self) -> Element<'_, Msg> {
         self.app.view()
     }
 }
 
-/// The app's own folder for what it saves (~/.local/share/ID).
-fn folder() -> PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
-    base.unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")).join(app::ID)
+/// The app's own folder for what it saves: APP_DATA when that is set, else
+/// ~/.local/share/ID.
+pub fn folder() -> PathBuf {
+    let set = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    set("APP_DATA").unwrap_or_else(|| set("XDG_DATA_HOME").unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")).join(app::ID))
 }
 
 /// Read back what `save` kept under this name, or start empty.
