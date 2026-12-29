@@ -30,7 +30,7 @@ impl App {
         } else if self.found.is_empty() {
             l = l.push(body("No chats mention that."));
         }
-        c = c.push(l);
+        c = c.push(cosmic::widget::id_container(l, Id::new(keys::MENU)));
         c.into()
     }
 
@@ -72,7 +72,7 @@ impl App {
             let id = i.id.clone();
             l.push(ui::tick(i.title.clone(), false, move |_| Msg::TodayDone(id.clone(), true)));
         }
-        let new = ui::named("today-new", field("Add something to do", &self.today_new).on_input(Msg::TodayNew).on_submit(|_| Msg::TodayAdd));
+        let new = ui::named("today-new", field("Something to do", &self.today_new).on_input(Msg::TodayNew).on_submit(|_| Msg::TodayAdd));
         l.push(Item::Row(row![new, btn("Add", Some(Msg::TodayAdd))].spacing(8).align_y(Alignment::Center).into()));
         c = c.push(section("Your list", l));
         // The calendar.
@@ -159,7 +159,7 @@ impl App {
             let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let mut r = row![symbol("text-x-generic-symbolic", 16, Tone::Accent), body(name.clone()).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
             if self.busy.is_none() {
-                r = r.push(icon_btn("user-trash-symbolic", "Remove", false, Some(Msg::ProjRemoveFile(name))));
+                r = r.push(icon_btn("edit-delete-symbolic", "Remove", false, Some(Msg::ProjRemoveFile(name))));
             }
             c = c.push(r);
         }
@@ -170,7 +170,7 @@ impl App {
         if self.busy.is_some() {
             c = c.push(small("Stop the current answer to remove files or delete this project."));
         }
-        let delete = ui::danger("Delete project", self.busy.is_none().then_some(Msg::ProjDelete));
+        let delete = ui::danger("Delete project", self.busy.is_none().then(|| sure(&format!("Delete the project \u{201c}{}\u{201d}?", self.proj_name), "Its instructions and files are gone for good. Its chats stay in the list.", "Delete", Msg::ProjDelete)));
         c = c.push(row![delete, fill(), go("Save", Some(Msg::ProjSave))].align_y(Alignment::Center));
         c.into()
     }
