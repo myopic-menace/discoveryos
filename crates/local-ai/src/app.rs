@@ -110,6 +110,8 @@ pub enum Popup {
     AskOther,
     Effort,
     Tools,
+    /// The ways to talk, beside the microphone.
+    Voice,
 }
 
 /// Which part of a chat's ⋯ menu shows.
@@ -1174,6 +1176,7 @@ impl App {
                 Ok("settings") => t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Settings))]),
                 Ok("models") => t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Models))]),
                 Ok("tools") => t = Task::batch([t, Task::done(Msg::Popup(Popup::Tools))]),
+                Ok("voice-menu") => t = Task::batch([t, Task::done(Msg::Popup(Popup::Voice))]),
                 Ok("model-menu") => t = Task::batch([t, Task::done(Msg::Popup(Popup::Model))]),
                 Ok("ask-other") => t = Task::batch([t, Task::done(Msg::Popup(Popup::AskOther))]),
                 Ok("today") => t = Task::batch([t, Task::done(Msg::Sheet(Sheet::Today))]),
@@ -1886,6 +1889,10 @@ impl App {
             if let Some(stop) = &self.busy {
                 stop.store(true, Ordering::Relaxed);
             }
+        }
+        // Picked from the menu beside the microphone: it has done its work.
+        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) {
+            self.popup = Popup::None;
         }
         match msg {
             Msg::Loaded(mut m) => {

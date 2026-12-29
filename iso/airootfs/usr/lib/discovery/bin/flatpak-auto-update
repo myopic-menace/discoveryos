@@ -6,9 +6,12 @@
 set -u
 command -v flatpak >/dev/null || exit 0
 STAMP="${DISCOVERY_FLATPAK_STAMP:-/var/lib/discovery/flatpak-updated}"
-# Done in the last 20 hours: nothing to do.
-if [ -e "$STAMP" ] && [ -z "$(find "$STAMP" -mmin +1200 2>/dev/null)" ]; then
-    exit 0
+# Done in the last 20 hours: nothing to do. A future stamp (a clock
+# since corrected) is not evidence of an update on the real date.
+if [ -e "$STAMP" ]; then
+    if due="$(find "$STAMP" \( -mmin +1200 -o -newermt now \) -print 2>/dev/null)" && [ -z "$due" ]; then
+        exit 0
+    fi
 fi
 if ! "${DISCOVERY_CMD:-/usr/bin/discovery}" background-ok; then
     echo "App updates wait until the charger is plugged in (or the connection is not metered)."
