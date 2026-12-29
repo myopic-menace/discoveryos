@@ -15,7 +15,7 @@ import time
 
 import fake_model
 from machine import Trouble
-from run import PW, desk, signed_in
+from run import PW, desk, model_drives, signed_in
 
 PORT = 8097
 AI = "/home/test/.local/share/discovery/local-ai"
@@ -704,7 +704,102 @@ def s_ai_hands(r):
     print(r.m.run("ls /tmp /run/user/1000 | head -60; du -sh /tmp /run/user/1000")[1])
 
 
+EXTRAS = "/home/test/.local/share/discovery/local-ai-addons"
+
+
+def s_ai_moves(r):
+    """The power goes at any moment of moving the models to another folder and back, and right after: none is ever lost or damaged."""
+    mine, names, _, answers, _ = model_drives(r, ["big"])
+    # Typed by the person, so that the voices go along; sudo asks nothing here.
+    r.m.ok("echo 'test ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/zz-test; chmod 440 /etc/sudoers.d/zz-test")
+
+    def move(to):
+        code, out = r.m.run(f"runuser -l test -c \"discovery ai models move '{to}'\" 2>&1 | tail -c 900; exit ${{PIPESTATUS[0]}}", wait=600)
+        r.check(code == 0 and "stayed where" not in out, f"moving to {to}: {out[-500:]}")
+    # Voices and picture makers go along: many files, small and large.
+    r.m.ok(f"""mkdir -p {EXTRAS}/voices/lib && cd {EXTRAS}/voices && for n in $(seq 400); do head -c $((n * 97)) /dev/urandom > lib/f$n; done
+        head -c 400M /dev/urandom > model.bin; chown -R test:test /home/test/.local; sync""", wait=200)
+    sums = f"cd {EXTRAS}/ && find . -type f | sort | xargs sha256sum | sha256sum"
+    extras = r.m.ok(sums, wait=200).strip()
+    r.m.ok("mkdir -p /run/media/test/Big && mount /dev/disk/by-id/virtio-big /run/media/test/Big && mkdir '/run/media/test/Big/AI Models' && chown -R test:test /run/media/test/Big; install -d -o test -g test '/home/test/My models'")
+    t = time.time()
+    move("/run/media/test/Big/AI Models")
+    takes = time.time() - t
+    r.say(f"a whole move takes {takes:.0f} s")
+
+    def whole(note):
+        r.expect(names() == mine, f"every model is there {note}: {names()}")
+        bad = r.m.run(r"""for d in '/mnt/Big/AI Models/Ollama' '/home/test/My models/Ollama' /var/lib/ollama; do [ -d "$d" ] || continue
+            for b in "$d"/blobs/sha256-*; do n=${b##*/}; [ -f "$b" ] && [ ${#n} = 71 ] || continue; s=$(sha256sum "$b" | cut -d' ' -f1); [ "sha256-$s" = "$n" ] || echo "DAMAGED $b $(stat -c '%s %b' "$b")"; done
+            find "$d/manifests" -type f -size 0 -printf 'EMPTY %p\n' 2>/dev/null; done""", wait=500)[1].strip()
+        r.expect(not bad, f"no model is damaged {note} {bad}")
+        now = r.m.run(sums, wait=200)[1].strip()
+        r.expect(now == extras, f"the voices are whole {note}" + ("" if now == extras else " " + r.m.run(f"ls -la {EXTRAS} {EXTRAS}/ '/mnt/Big/AI Models' '/home/test/My models'")[1]))
+    whole("after the first move")
+    places = ["/home/test/My models", "/mnt/Big/AI Models"]
+    rng = random.Random(r.a.seed)
+    end = r.t0 + r.a.minutes * 60
+    n = 0
+    while time.time() < end or n < 2:
+        to = places[n % 2]
+        n += 1
+        r.m.run("rm -f /tmp/move.done")
+        r.m.tell(f"(runuser -l test -c \"discovery ai models move '{to}'\" > /tmp/move.log 2>&1 < /dev/null; echo $? > /tmp/move.done) > /dev/null 2>&1 &")
+        if n % 3 == 0:
+            for _ in range(600):
+                if r.m.run("cat /tmp/move.done 2>/dev/null")[1].strip():
+                    break
+                time.sleep(0.2)
+            wait = rng.uniform(0, 4)
+            note = "after it said it was done"
+        else:
+            wait = rng.uniform(0.5, takes * 1.2)
+            note = "into it"
+        time.sleep(wait)
+        r.m.pull_plug()
+        r.say(f"{n}: the power went {wait:.1f} s {note}")
+        r.boot(settle=False)
+        whole(f"after cut {n}")
+        move(to)
+        whole(f"after move {n} was done again")
+        answers(f"after move {n}")
+    r.settled()
+    r.healthy("at the end")
+
+
+def s_desk_leaks(r):
+    """Which everyday step makes the desktop's own program grow? Each is done many times, with its memory before and after."""
+    r.install(autologin=True)
+    r.boot()
+    r.fetch_upgrade()
+    r.stage()
+    r.restart()
+    signed_in(r)
+    r.m.run("systemctl mask --runtime sleep.target suspend.target")
+    desk(r, "gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot '' \"['yes']\"")
+    steps = {
+        "nothing": "sleep 3",
+        "a picture of the screen": "rm -rf /tmp/pic; mkdir -p /tmp/pic; timeout 30 cosmic-screenshot --interactive=false --notify=false --save-dir /tmp/pic >/dev/null; sleep 1",
+        "Local AI's bar": "(echo '{\"task\":\"Try\",\"doing\":\"Look\",\"step\":1}'; sleep 3) | timeout 8 local-ai --bar >/dev/null 2>&1; sleep 1",
+        "Local AI's window": "(setsid timeout 5 local-ai > /tmp/a.log 2>&1); sleep 1",
+        "Text Editor's window": "(setsid timeout 4 cosmic-edit > /tmp/a.log 2>&1); sleep 1",
+        "a notice": "notify-send -t 1500 Hello there; sleep 3",
+        "the browser": "(setsid xdg-open about:blank > /tmp/a.log 2>&1 &); sleep 8; pkill -u test zen; pkill -u test firefox; sleep 3",
+    }
+    for name, cmd in steps.items():
+        for _ in range(4):  # warm
+            desk(r, cmd, wait=60)
+        a = memory(r)
+        for _ in range(20):
+            desk(r, cmd, wait=60)
+        time.sleep(5)
+        b = memory(r)
+        r.say(f"{name}: " + ", ".join(f"{p} {(b[p][0] - a[p][0]) / 20:+.0f} KB each time" for p in ("cosmic-comp", "cosmic-panel") if p in a and p in b))
+    r.say(told(b))
+
+
 SCENARIOS = {
+    "ai-moves": s_ai_moves, "desk-leaks": s_desk_leaks,
     "ai-hands": s_ai_hands,
     "ai-downloads": s_ai_downloads,
     "ai-cuts": s_ai_cuts, "start-cuts": s_start_cuts, "ai-full": s_ai_full, "ai-crashes": s_ai_crashes, "ai-long": s_ai_long,
