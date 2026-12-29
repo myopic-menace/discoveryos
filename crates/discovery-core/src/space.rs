@@ -258,8 +258,15 @@ pub fn clear(key: &str, trash: Option<&Path>) -> Cleared {
         }
         "trash" => match trash {
             Some(t) => {
-                let (files, info) = (empty_folder(&t.join("files")), empty_folder(&t.join("info")));
-                Cleared::from_folder((files.0 + info.0, files.1 + info.1))
+                let files = empty_folder(&t.join("files"));
+                // A file that could not be removed still needs its original
+                // location in order to be restored. Leave the information
+                // alone after a partial cleanup; a later retry clears it.
+                if files.1 > 0 {
+                    return Cleared::from_folder(files);
+                }
+                let info = empty_folder(&t.join("info"));
+                Cleared::from_folder((files.0 + info.0, info.1))
             }
             None => Cleared::default(),
         },
@@ -315,6 +322,26 @@ mod tests {
         assert_eq!(Cleared::from_command("the log tidy-up", Ok(ok)).problem, None);
         assert!(Cleared::from_command("x", Err(util::Error("no such program".into()))).problem.is_some());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_failed_trash_cleanup_keeps_restore_information() {
+        let base = std::env::temp_dir().join(format!("discovery-trash-partial-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("info")).unwrap();
+        let info = base.join("info/one.trashinfo");
+        fs::write(&info, "[Trash Info]\nPath=/home/guest/one\n").unwrap();
+        // A data folder that cannot be opened. This is reproducible even
+        // when the suite runs as root, unlike permission-bit failures.
+        fs::write(base.join("files"), "not a directory").unwrap();
+        assert!(clear("trash", Some(&base)).problem.is_some());
+        assert!(info.is_file(), "restore metadata must survive a failed data cleanup");
+        fs::remove_file(base.join("files")).unwrap();
+        fs::create_dir_all(base.join("files")).unwrap();
+        fs::write(base.join("files/one"), "data").unwrap();
+        assert!(clear("trash", Some(&base)).problem.is_none());
+        assert!(!info.exists() && !base.join("files/one").exists());
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]
