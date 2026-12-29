@@ -52,21 +52,32 @@ fn a_model_cannot_write_anywhere_else() {
 }
 
 #[test]
-fn a_change_can_be_taken_back() {
+fn every_step_can_be_gone_back_to() {
     let h = std::env::temp_dir().join(format!("discovery-undo-{}", std::process::id()));
     let _ = fs::remove_dir_all(&h);
     let (mut p, f) = plants();
     keep(&h, &mut p, Some(&f)).unwrap();
     let made = hand_over(&h, &mut p).unwrap();
     assert!(made.exists() && crate::localai_extras::apps(&h).len() == 1);
-    set_aside(&h, &p).unwrap();
-    let mut g = f.clone();
-    g.insert("plants.js".into(), "broken".into());
-    p.asks.push("break it".into());
-    keep(&h, &mut p, Some(&g)).unwrap();
-    let back = undo(&h, &p).unwrap();
-    assert!(files(&h, &p.id) == f && back.asks.len() == 1 && back.made == p.made);
-    assert!(undo(&h, &back).is_err());
+    remember(&h, &p, "My plants").unwrap();
+    before_change(&h, &p).unwrap();
+    assert_eq!(points(&h, &p.id).len(), 1);
+    // A change of two pieces, each with its own point.
+    p.asks.push("change it".into());
+    for t in ["one", "two"] {
+        let mut g = f.clone();
+        g.insert("plants.js".into(), t.into());
+        keep(&h, &mut p, Some(&g)).unwrap();
+        remember(&h, &p, t).unwrap();
+    }
+    // Undo takes the whole change back, and can be taken back itself.
+    let (back, to) = go_back(&h, &p, None).unwrap();
+    assert!(files(&h, &p.id) == f && back.asks.len() == 1 && back.made == p.made && to == "My plants");
+    let all = points(&h, &p.id);
+    assert!(all.len() == 4 && all[3].words.starts_with("Before going back"), "{all:?}");
+    let (back, _) = go_back(&h, &back, Some(all[1].n)).unwrap();
+    assert!(files(&h, &p.id)["plants.js"] == "one" && back.asks.len() == 2);
+    assert!(go_back(&h, &back, Some(99)).is_err());
     // One build at a time.
     let one = Turn::take(&h, &p.id);
     assert!(one.is_some() && Turn::take(&h, &p.id).is_none());
@@ -75,6 +86,17 @@ fn a_change_can_be_taken_back() {
     delete(&h, &p.id);
     assert!(projects(&h).is_empty() && crate::localai_extras::apps(&h).is_empty());
     let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn a_yes_is_a_yes_and_a_wish_is_not() {
+    for t in ["go", "Yes, looks good!", "ok, go ahead", "That's great, start building", "yes please"] {
+        assert!(yes(t), "{t}");
+    }
+    for t in ["", "yes but in metric", "go with 5 pieces", "no", "the plan", "I'd like a dark look", "add a timer and go"] {
+        assert!(!yes(t), "{t}");
+    }
+    assert!(calls_off("never mind") && !calls_off("Never mind the charts, but keep the list and the goals for each day"));
 }
 
 #[test]
@@ -122,14 +144,14 @@ fn a_real_model_builds_it() {
             eprintln!("[{:>5}s] {}", t.elapsed().as_secs(), n.words);
         }
     };
-    let mut w = Work { home: &home, model, stop: &stop, emit: &mut emit };
+    let mut w = Work { home: &home, model, stop: &stop, emit: &mut emit, seen: Vec::new() };
     for ask in asks.split('|').map(str::trim) {
         let there = projects(&home).pop();
         let mut p = match there {
             Some(p) if p.asks.iter().any(|a| a == ask) => p,
             Some(mut p) => {
                 let (data, pieces) = w.plan_change(&p, &files(&home, &p.id), ask).unwrap();
-                set_aside(&home, &p).unwrap();
+                before_change(&home, &p).unwrap();
                 let (change, n) = (p.pieces.iter().map(|x| x.change).max().unwrap() + 1, p.pieces.len() as u32);
                 p.pieces.extend(pieces.into_iter().enumerate().map(|(i, x)| Piece { n: n + 1 + i as u32, change, ..x }));
                 p.asks.push(ask.into());

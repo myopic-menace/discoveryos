@@ -2152,6 +2152,10 @@ fn question_text(req: &Request, i: usize, from: usize, cache: &ExtractionCache, 
     if c.msgs.iter().rposition(|m| m.user) != Some(i) {
         return t;
     }
+    // Left alone, models write a whole app as one big file by hand.
+    if req.model.tools && !no_screen(c) {
+        t.push_str(crate::localai_build::nudge(&req.home, &c.id, &c.msgs[i].text).unwrap_or(""));
+    }
     let mut left = (room / 3).clamp(1_500, 8_000);
     let mut seen: Vec<&str> = Vec::new();
     for (k, m) in c.msgs[..i].iter().enumerate().rev() {
@@ -2192,10 +2196,6 @@ fn user_text(m: &Msg, home: &Path, chat_id: &str, no_screen: bool, room: usize, 
     // sum themselves and wrote as if they had used the calculator (5.156).
     if m.user && crate::localai_apps::wants(home, &m.text) {
         t.push_str(if no_screen { JOB_NOT_HERE } else if load_prefs(home).computer { JOB_ON } else { JOB_OFF });
-    }
-    // The same for a whole app: left alone, models write one big file by hand.
-    if m.user && tools && !no_screen && crate::localai_build::wants(home, chat_id, &m.text) {
-        t.push_str(crate::localai_build::NUDGE);
     }
     let most = file_share(m, room);
     for a in m.attachments.iter().filter(|a| !a.image) {
