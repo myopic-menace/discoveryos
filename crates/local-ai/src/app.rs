@@ -108,10 +108,22 @@ pub enum Popup {
     Sure,
     /// "Ask another model": the online models to try the last question on.
     AskOther,
-    Effort,
     Tools,
+    /// What can go with the question: the + under it.
+    Add,
     /// The ways to talk, beside the microphone.
     Voice,
+}
+
+/// What to begin a new chat with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Start {
+    Computer,
+    File,
+    Meeting,
+    Research,
+    Writing,
+    Daily,
 }
 
 /// Which part of a chat's ⋯ menu shows.
@@ -357,6 +369,7 @@ pub enum Msg {
     PickModel(Pick),
     ConfirmOnline(String, String),
     PickEffort(&'static str),
+    Start(Start),
     Draft(text_editor::Action),
     EnterKey,
     Send,
@@ -1342,9 +1355,13 @@ impl App {
         true
     }
 
+    /// The width there is beside the list of chats.
+    fn beside_chats(&self) -> f32 {
+        self.width - if self.core.nav_bar_active() && !self.core.is_condensed() { 296.0 } else { 0.0 }
+    }
+
     fn narrow(&self) -> bool {
-        let side = if self.core.nav_bar_active() && !self.core.is_condensed() { 296.0 } else { 0.0 };
-        self.width - side < NARROW
+        self.beside_chats() < NARROW
     }
 
     /// With room for both, what opens beside the chat stands next to it;
@@ -1832,6 +1849,11 @@ impl App {
     /// the words still coming belong to the last message.
     /// The last message answers a question, so it can be asked again. A report
     /// of what was done, or a wrap-up, has no question before it (5.147).
+    /// Research reads the web, so the web has to be allowed.
+    fn can_research(&self) -> bool {
+        !self.prefs.offline && self.prefs.tool_on("search")
+    }
+
     fn can_retry(&self) -> bool {
         matches!(self.chat.msgs.as_slice(), [.., q, a] if q.user && !a.user)
     }
@@ -1890,8 +1912,8 @@ impl App {
                 stop.store(true, Ordering::Relaxed);
             }
         }
-        // Picked from the menu beside the microphone: it has done its work.
-        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) {
+        // Picked from a menu by the question box: it has done its work.
+        if self.popup == Popup::Voice && matches!(&msg, Msg::Mic | Msg::VoiceMode | Msg::Record) || self.popup == Popup::Add && matches!(&msg, Msg::Attach | Msg::Snap | Msg::Research) {
             self.popup = Popup::None;
         }
         match msg {
@@ -2025,11 +2047,35 @@ impl App {
                 }
             }
             Msg::PickEffort(e) => {
-                self.popup = Popup::None;
+                // The menu stays open: its line says what this one does.
                 self.chat.effort = EFFORTS.iter().position(|x| *x == e).unwrap_or(1) as u8;
                 if !self.chat.msgs.is_empty() && !self.chat.temporary {
                     let _ = ai::save_chat(&self.home, &self.chat);
                 }
+            }
+            Msg::Start(s) => {
+                let words = match s {
+                    Start::Computer => "Use my computer to ",
+                    Start::Writing => "Fix the spelling and grammar, but keep my own words:\n\n",
+                    Start::File => return Task::batch([keyboard_in(ASK), self.update(Msg::Attach)]),
+                    Start::Meeting => return self.update(Msg::Record),
+                    Start::Research => {
+                        let on = if self.chat.research { Task::none() } else { self.update(Msg::Research) };
+                        return Task::batch([on, keyboard_in(ASK)]);
+                    }
+                    Start::Daily => {
+                        let open = self.update(Msg::OpenSettingsAt(Tab::Schedules));
+                        return Task::batch([open, self.update(Msg::PlanNew), self.update(Msg::PlanDays((0..7).collect()))]);
+                    }
+                };
+                // What was typed already is what it is about.
+                let typed = self.draft.text();
+                let typed = typed.trim_end_matches('\n');
+                if !typed.starts_with(words) {
+                    self.draft = text_editor::Content::with_text(&format!("{words}{typed}"));
+                }
+                self.draft.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+                return keyboard_in(ASK);
             }
             Msg::Draft(a) => {
                 let typed_space = matches!(a, text_editor::Action::Edit(text_editor::Edit::Insert(' ')));
@@ -4449,12 +4495,6 @@ impl App {
             Subscription::none()
         };
         Subscription::batch([win, raise, tick, recording])
-    }
-
-    
-    /// How many tools this chat can use right now.
-    fn tools_on(&self) -> usize {
-        discovery_core::localai_tools::SWITCHES.iter().filter(|(k, _, _)| self.tool_state(k).0).count()
     }
 
     /// A tool in this chat: (on, why it can't be switched on here).
