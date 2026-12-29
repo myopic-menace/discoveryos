@@ -862,7 +862,11 @@ pub fn is_image(p: &Path) -> bool {
 /// Copy a dropped file into the chat's folder, so the chat keeps working
 /// after the original is moved or deleted.
 pub fn attach(home: &Path, chat: &str, src: &Path) -> Result<Attachment> {
-    let meta = fs::metadata(src)?;
+    let shown = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let Ok(meta) = fs::metadata(src) else { crate::bail!("{shown} couldn't be opened. It may have been moved, or you may not be allowed to read it.") };
+    if meta.is_dir() {
+        crate::bail!("{shown} is a folder. Add the files in it instead, or share the folder in Settings \u{203a} Tools \u{203a} Your folders.");
+    }
     if meta.len() > 50 << 20 {
         crate::bail!("{} is over 50 MB, too big to add to a chat.", src.display());
     }
@@ -4463,6 +4467,15 @@ mod tests {
         // Made as large as it will be, but only what came counts.
         fs::File::create(d.join("blobs/sha256-cc-partial")).unwrap().set_len(1 << 40).unwrap();
         assert!(half_downloaded(&d) < 4 << 20);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_folder_or_a_lost_file_is_said_plainly() {
+        let d = std::env::temp_dir().join(format!("dl-attach-{}", std::process::id()));
+        fs::create_dir_all(d.join("My photos")).unwrap();
+        assert!(attach(&d, "c", &d.join("My photos")).unwrap_err().0.starts_with("My photos is a folder."));
+        assert!(attach(&d, "c", &d.join("gone.txt")).unwrap_err().0.starts_with("gone.txt couldn't be opened."));
         let _ = fs::remove_dir_all(&d);
     }
 
