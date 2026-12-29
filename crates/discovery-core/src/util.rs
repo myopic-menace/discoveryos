@@ -887,7 +887,13 @@ pub fn as_user_argv(uid: u32, gid: u32, argv: &[&str]) -> Vec<String> {
 }
 
 pub fn is_mountpoint(path: &Path) -> bool {
-    let (Ok(a), Some(parent)) = (fs::metadata(path), path.parent()) else { return false };
+    let Some(parent) = path.parent() else { return false };
+    let a = match fs::metadata(path) {
+        Ok(a) => a,
+        // A mount whose program has died (bindfs, sshfs) is still there, but
+        // can't be looked into; the folder around it can.
+        Err(e) => return e.raw_os_error() == Some(libc::ENOTCONN) && fs::metadata(parent).is_ok(),
+    };
     match fs::metadata(parent) {
         Ok(b) => a.dev() != b.dev() || a.ino() == b.ino(),
         Err(_) => false,

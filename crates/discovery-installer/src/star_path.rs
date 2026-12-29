@@ -1,7 +1,7 @@
 //! Star Path, behind the installer (5.123): the planet of Ground Control's
 //! Home (`art.rs`) at night. A bright star travels along its edge as the
 //! install goes on and lights the edge behind it, and when it is done the sun
-//! comes up: the picture Home opens with. Ev's pick, after the four-pointed
+//! comes up: the picture Home opens with. Picked after the four-pointed
 //! star of the very first installer.
 //!
 //! It is made of three still pictures of the same view

@@ -1148,6 +1148,11 @@ fn day_hits(r: &Rule, start: i64, day: i64) -> bool {
     if !r.bymonth.is_empty() && !r.bymonth.contains(&m) {
         return false;
     }
+    let on_date = r.bymonthday.iter().any(|&x| x == d as i32 || (x < 0 && days_in_month(y, m) as i32 + x + 1 == d as i32));
+    // "BYDAY=TU;BYMONTHDAY=8,9,10,11,12,13,14" is one Tuesday, not every one.
+    if matches!(r.freq.as_str(), "MONTHLY" | "YEARLY") && !r.byday.is_empty() && !r.bymonthday.is_empty() && !on_date {
+        return false;
+    }
     match r.freq.as_str() {
         "DAILY" => (day - start) % r.interval == 0 && (r.byday.is_empty() || r.byday.iter().any(|x| x.1 == wd)),
         "WEEKLY" => {
@@ -1161,7 +1166,7 @@ fn day_hits(r: &Rule, start: i64, day: i64) -> bool {
                 && if !r.byday.is_empty() {
                     r.byday.iter().any(|x| x.1 == wd && in_month(x.0))
                 } else if !r.bymonthday.is_empty() {
-                    r.bymonthday.iter().any(|&x| x == d as i32 || (x < 0 && days_in_month(y, m) as i32 + x + 1 == d as i32))
+                    on_date
                 } else {
                     d == sd
                 }
@@ -1172,7 +1177,7 @@ fn day_hits(r: &Rule, start: i64, day: i64) -> bool {
                 && if !r.byday.is_empty() {
                     r.byday.iter().any(|x| x.1 == wd && in_month(x.0))
                 } else if !r.bymonthday.is_empty() {
-                    r.bymonthday.contains(&(d as i32))
+                    on_date
                 } else {
                     d == sd
                 }
@@ -1960,6 +1965,9 @@ BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261222T200000Z\r\nSTATUS:CANCELLED\r\nSUMMARY
         assert_eq!(on("FREQ=MONTHLY;BYDAY=TU;BYSETPOS=2", "20260908"), [8]);
         assert_eq!(on("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", "20260930"), [31]);
         assert_eq!(on("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1,-1", "20260901"), [1, 31]);
+        assert_eq!(on("FREQ=MONTHLY;BYDAY=TU;BYMONTHDAY=8,9,10,11,12,13,14", "20260908"), [8]);
+        assert_eq!(on("FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=13", "20260213"), [] as [u32; 0]);
+        assert_eq!(on("FREQ=YEARLY;BYMONTH=12;BYMONTHDAY=-1", "20251231"), [31]);
         // Every other week, Monday and Sunday, for weeks that start on a Sunday or a Monday.
         assert_eq!(on("FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=SU,MO", "20261207"), [7, 20, 21]);
         assert_eq!(on("FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,MO", "20261207"), [7, 13, 21, 27]);
@@ -2012,8 +2020,8 @@ BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261222T200000Z\r\nSTATUS:CANCELLED\r\nSUMMARY
         assert_eq!(items, vec![(2, "Reply to Ana".to_string(), "She asks about Saturday.".to_string(), "Yes, see you at 10.".to_string())]);
         assert_eq!(quiet, "Two newsletters.");
         assert!(sorted("no json here").is_none());
-        let p = sort_prompt(&[Mail { from: "A <a@x>".into(), subject: "Hi".into(), bulk: true, ..Default::default() }], "Lives in Denver.", "Ev Smith");
-        assert!(p.contains("Ev Smith's new email") && p.contains("signed Ev") && p.contains("sent to a list") && p.contains("Lives in Denver."));
+        let p = sort_prompt(&[Mail { from: "A <a@x>".into(), subject: "Hi".into(), bulk: true, ..Default::default() }], "Lives in Denver.", "Sam Smith");
+        assert!(p.contains("Sam Smith's new email") && p.contains("signed Sam") && p.contains("sent to a list") && p.contains("Lives in Denver."));
     }
 
     #[test]
@@ -2190,7 +2198,7 @@ BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261222T200000Z\r\nSTATUS:CANCELLED\r\nSUMMARY
     fn mail_is_read_without_marking_it_and_replies_are_sent() {
         let log = Arc::new(std::sync::Mutex::new(Vec::new()));
         let port = fake_server(true, log.clone());
-        let mut acc = Account { address: "ev@example.com".into(), password: "wrong".into(), imap: format!("127.0.0.1:{port}"), smtp: String::new(), name: "Ev".into(), ..Default::default() };
+        let mut acc = Account { address: "sam@example.com".into(), password: "wrong".into(), imap: format!("127.0.0.1:{port}"), smtp: String::new(), name: "Sam".into(), ..Default::default() };
         assert!(test_mail(&acc).unwrap_err().contains("didn't accept"));
         acc.password = "right".into();
         let port = fake_server(true, log.clone());

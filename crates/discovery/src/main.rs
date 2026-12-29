@@ -789,11 +789,9 @@ fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
     use discovery_core::drives;
     let tab_read = std::fs::read_to_string("/etc/fstab");
     let tab = tab_read.as_deref().unwrap_or_default().to_string();
-    let found = drives::find(&drives::lsblk(), &[]);
+    let found = drives::settle_names(drives::find(&drives::lsblk(), &[]), &tab);
     let pick = |name: &str| -> Result<drives::DataDrive> {
-        found
-            .iter()
-            .find(|d| d.name.eq_ignore_ascii_case(name) || d.label.eq_ignore_ascii_case(name) || d.node == name)
+        drives::pick(&found, name)
             .cloned()
             .ok_or_else(|| util::Error(format!("no drive called '{name}' was found. 'discovery drives' lists them")))
     };
@@ -835,7 +833,6 @@ fn drives_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                     (Some(u), Some(g), Some(h)) => (u, g, h.to_string()),
                     _ => bail!("your account could not be read"),
                 };
-                let d = drives::with_free_name(d, &tab);
                 let at = drives::mount_point(&d);
                 let dir = Path::new(&at);
                 std::fs::create_dir_all(dir)?;
@@ -2582,26 +2579,16 @@ fn power_report() -> Result<u8> {
     println!("DiscoveryOS power check (watching for 3 seconds)\n");
 
     // Battery and charger.
-    let mut bat = None;
-    if let Ok(rd) = std::fs::read_dir("/sys/class/power_supply") {
-        for e in rd.flatten() {
-            let d = e.path();
-            if policy::system_battery_at(&d) {
-                bat = Some(d);
-            }
-        }
-    }
+    let bat = policy::batteries_at(Path::new("/sys/class/power_supply"));
     let on_battery = policy::on_battery();
     match &bat {
-        Some(d) => {
-            let pct = sys(d, "capacity").unwrap_or_else(|| "?".into());
-            let w = policy::watts_from(sys(d, "power_now").as_deref(), sys(d, "current_now").as_deref(), sys(d, "voltage_now").as_deref());
+        Some(b) => {
+            let pct = b.percent.map(|p| p.to_string()).unwrap_or_else(|| "?".into());
             if on_battery {
                 let mut line = format!("  On battery, {pct}%");
-                if let Some(w) = w.filter(|w| *w > 0.1) {
+                if let Some(w) = b.watts.filter(|w| *w > 0.1) {
                     line += &format!(", using {w:.1} W");
-                    let left = policy::watts_from(sys(d, "energy_now").as_deref(), sys(d, "charge_now").as_deref(), sys(d, "voltage_now").as_deref());
-                    if let Some(wh) = left {
+                    if let Some(wh) = b.left {
                         let h = wh / w;
                         line += &format!(" (about {}h {:02}m left at this rate)", h as u64, ((h.fract()) * 60.0) as u64);
                     }
@@ -4106,7 +4093,8 @@ fn doctor_checks(l: &Layout) -> Result<Vec<Check>> {
     }
 
     // The kernel safety settings (build 3, A3; checked since 5.100).
-    if let Some(conf) = util::read_opt(Path::new(health::SYSCTL_FILE)) {
+    let conf: String = health::SYSCTL_FILES.iter().filter_map(|f| util::read_opt(Path::new(f))).map(|t| t + "\n").collect();
+    if !conf.is_empty() {
         out.push(health::sysctl_check(&health::sysctl_differences(&conf, &health::sysctl_now)));
     }
 
@@ -4758,7 +4746,9 @@ fn android_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                     bail!("{} is not a folder", abs.display());
                 }
                 android::check_folder(&home, &abs).map_err(util::Error)?;
-                if list.iter().any(|s| s.user == user && s.path == abs) {
+                if let Some(sh) = list.iter().find(|s| s.user == user && s.path == abs) {
+                    // Put back if it dropped out since (nothing happens when it works).
+                    android::mount(sh)?;
                     println!("{} is already shared with Android.", abs.display());
                     return Ok(0);
                 }
@@ -4779,8 +4769,13 @@ fn android_cmd(args: &[String], rest: &[String]) -> Result<u8> {
                 }
                 let sh = android::Share { user: user.clone(), path: abs.clone() };
                 android::mount(&sh)?;
-                list.push(sh);
-                android::save(root, &list)?;
+                list.push(sh.clone());
+                // Never shared without being on the list (a full drive): it
+                // could be seen in Android but not taken out again.
+                if let Err(e) = android::save(root, &list) {
+                    let _ = android::unmount(&sh);
+                    return Err(e);
+                }
                 let _ = util::run(&["systemctl", "enable", android::SERVICE]);
                 println!("Shared. In Android it is {}/{} (Files app). If Android is open, close it and open it again to see it.", android::SHARE_DIR, name);
                 Ok(0)
@@ -6842,9 +6837,9 @@ fn mouse_cmd(args: &[String], rest: &[String]) -> Result<u8> {
         // was asleep when Solaar started was otherwise missed).
         Some("watch") => {
             let home = home_dir()?;
-            // A hold-to-talk button set up before 5.112 toggled dictation on
-            // the press and on the release: its rules are brought up to date.
-            if let Err(e) = mouse::update_hold_rules(&home) {
+            // Rules an earlier version wrote in a way that didn't work well
+            // (hold to talk, media keys, the MX Master 3S) are brought up to date.
+            if let Err(e) = mouse::update_rules(&home) {
                 eprintln!("mouse: {}", e.0);
             }
             std::thread::spawn(move || mouse::keep_solaar_ready(home));

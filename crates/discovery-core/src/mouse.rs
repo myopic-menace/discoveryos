@@ -107,10 +107,12 @@ impl Model {
             return None;
         }
         match product.to_lowercase().as_str() {
-            // MX Master 3 (receiver, Bluetooth), 3 for Mac (receiver, Bluetooth), 3S.
-            "4082" | "b023" | "4093" | "b028" | "b034" => Some(Model::Mx3),
+            // MX Master 3 (receiver, Bluetooth), 3 for Business, 3S. (4093 is
+            // not one: that is the PRO X Wireless, a gaming mouse.)
+            "4082" | "b023" | "b028" | "b034" => Some(Model::Mx3),
             "b042" => Some(Model::Mx4),
-            "b021" => Some(Model::Pebble),
+            // The receiver, Bluetooth.
+            "4080" | "b021" => Some(Model::Pebble),
             _ => None,
         }
     }
@@ -250,12 +252,12 @@ const KEYS: [Key; 26] = [
     Key { name: "Space", x11: "space", keyd: "space" },
     Key { name: "Backspace", x11: "BackSpace", keyd: "backspace" },
     Key { name: "Print", x11: "Print", keyd: "sysrq" },
-    Key { name: "Play", x11: "XF86AudioPlay", keyd: "playpause" },
-    Key { name: "Next", x11: "XF86AudioNext", keyd: "nextsong" },
-    Key { name: "Previous", x11: "XF86AudioPrev", keyd: "previoussong" },
-    Key { name: "Mute", x11: "XF86AudioMute", keyd: "mute" },
-    Key { name: "VolumeUp", x11: "XF86AudioRaiseVolume", keyd: "volumeup" },
-    Key { name: "VolumeDown", x11: "XF86AudioLowerVolume", keyd: "volumedown" },
+    Key { name: "Play", x11: "XF86_AudioPlay", keyd: "playpause" },
+    Key { name: "Next", x11: "XF86_AudioNext", keyd: "nextsong" },
+    Key { name: "Previous", x11: "XF86_AudioPrev", keyd: "previoussong" },
+    Key { name: "Mute", x11: "XF86_AudioMute", keyd: "mute" },
+    Key { name: "VolumeUp", x11: "XF86_AudioRaiseVolume", keyd: "volumeup" },
+    Key { name: "VolumeDown", x11: "XF86_AudioLowerVolume", keyd: "volumedown" },
     Key { name: "Minus", x11: "minus", keyd: "minus" },
     Key { name: "Plus", x11: "plus", keyd: "equal" },
     Key { name: "Comma", x11: "comma", keyd: "comma" },
@@ -309,7 +311,18 @@ pub fn normalize(combo: &str) -> Option<String> {
 
 /// X11 key names for Solaar's KeyPress.
 fn x11(combo: &str) -> Vec<String> {
-    combo.split('+').filter_map(part).map(|p| p.1).collect()
+    combo.split('+').filter_map(part).map(|p| solaar_key(&p.1)).collect()
+}
+
+/// A key name the way Solaar has to find it in rules.yaml: the media keys
+/// with its underscore, and a digit in quotes (without them YAML reads a
+/// number, which is no key name). Solaar ignores the whole KeyPress otherwise.
+fn solaar_key(k: &str) -> String {
+    match k.strip_prefix("XF86Audio") {
+        Some(rest) => format!("XF86_Audio{rest}"),
+        None if k.len() == 1 && k.as_bytes()[0].is_ascii_digit() => format!("'{k}'"),
+        None => k.to_string(),
+    }
 }
 
 /// keyd's way of writing it: "C-M-down", "enter", "leftmeta".
@@ -377,6 +390,25 @@ impl Conf {
         }
     }
 
+    /// A mouse seen for the first time: the other MX mouse's buttons, when
+    /// there is one, and every other button as it is.
+    fn meet(&mut self, m: Model) {
+        if self.mice.contains_key(&m) {
+            return;
+        }
+        let twin = match m {
+            Model::Mx3 => self.mice.get(&Model::Mx4).cloned(),
+            Model::Mx4 => self.mice.get(&Model::Mx3).cloned(),
+            Model::Pebble => None,
+        };
+        for (k, v) in twin.unwrap_or_default() {
+            if m.button(&k).is_some() {
+                self.set(m, &k, v);
+            }
+        }
+        self.add(m);
+    }
+
     pub fn parse(text: &str) -> Conf {
         let mut c = Conf::default();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
@@ -409,15 +441,20 @@ impl Conf {
     /// Save, keeping the settings before as the one step Undo goes back to.
     pub fn save(&self, home: &Path) -> Result<()> {
         let f = home.join(CONF);
-        if let Some(dir) = f.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
         match std::fs::read(&f) {
+            // Saved again with nothing changed: Undo keeps its step.
+            Ok(old) if old == self.render().as_bytes() => {}
             Ok(old) => util::write_atomic(&f.with_extension("conf.before"), &old, 0o644)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
             Err(e) => return Err(e.into()),
         }
-        util::write_atomic(&f, self.render().as_bytes(), 0o644)
+        self.write(home)
+    }
+
+    /// Save without touching the step Undo goes back to: for what Discovery
+    /// adds by itself (a mouse it just met), which nobody would want to undo.
+    fn write(&self, home: &Path) -> Result<()> {
+        util::write_atomic(&home.join(CONF), self.render().as_bytes(), 0o644)
     }
 }
 
@@ -437,23 +474,8 @@ pub fn current(home: &Path, connected: &[Model]) -> Conf {
             }
         }
     }
-    for m in &all {
-        if !c.mice.contains_key(m) {
-            // A mouse seen for the first time: the other MX mouse's buttons, when there is one.
-            let twin = match m {
-                Model::Mx3 => c.mice.get(&Model::Mx4).cloned(),
-                Model::Mx4 => c.mice.get(&Model::Mx3).cloned(),
-                Model::Pebble => None,
-            };
-            if let Some(t) = twin {
-                for (k, v) in t {
-                    if m.button(&k).is_some() {
-                        c.set(*m, &k, v);
-                    }
-                }
-            }
-            c.add(*m);
-        }
+    for m in all {
+        c.meet(m);
     }
     c
 }
@@ -468,6 +490,8 @@ pub const SOLAAR_CONF: &str = ".config/solaar/config.yaml";
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SolaarSaved {
     pub mice: Vec<(Model, BTreeMap<u16, u8>)>,
+    /// What Solaar calls each of them ("MX Master 3S").
+    pub names: Vec<(Model, String)>,
 }
 
 /// The HID++ control id of each button Discovery can change.
@@ -499,6 +523,10 @@ pub fn parse_solaar_conf(text: &str) -> SolaarSaved {
         let get = |k: &str| b.iter().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().trim_matches(|c| c == '\'' || c == '"').to_string());
         let by_id = get("_wpid:").and_then(|w| Model::from_product_id("046d", &w)).or_else(|| get("_modelId:").and_then(|m| m.get(..4).and_then(|p| Model::from_product_id("046d", p))));
         let Some(m) = by_id.or_else(|| get("_NAME:").and_then(|n| Model::from_device_name(&n))).filter(|m| m.solaar()) else { continue };
+        // Only a name that says which mouse it is, so its rules are known again.
+        if let Some(n) = get("_NAME:").filter(|n| Model::from_device_name(n) == Some(m)) {
+            out.names.push((m, n));
+        }
         let mut divert = BTreeMap::new();
         if let Some(v) = get("divert-keys:") {
             for kv in v.trim_matches(|c| c == '{' || c == '}').split(',') {
@@ -737,7 +765,9 @@ fn from_x11(k: &str) -> Option<String> {
             return Some(m.name.into());
         }
     }
-    if let Some(x) = KEYS.iter().find(|x| x.x11 == k) {
+    // Also the media keys as they were written before (see solaar_key).
+    let named = solaar_key(k);
+    if let Some(x) = KEYS.iter().find(|x| x.x11 == named) {
         return Some(x.name.into());
     }
     if k.len() == 1 || (k.starts_with('F') && k[1..].parse::<u8>().is_ok()) {
@@ -943,17 +973,61 @@ pub fn with_new_hold_rules(old: &str) -> Option<String> {
     Some(s)
 }
 
-/// Bring a hold-to-talk button set up before 5.112 up to date, and start
-/// Solaar over so it reads the rules. Run at sign-in (`discovery mouse
+/// rules.yaml with the keys Discovery wrote in a way Solaar can't read (see
+/// solaar_key) put right. Only the one-line form Discovery writes is looked at.
+fn with_readable_keys(old: &str) -> String {
+    old.split_inclusive('\n')
+        .map(|l| match l.strip_prefix("- KeyPress: [").and_then(|r| r.split_once(']')) {
+            Some((keys, rest)) => format!("- KeyPress: [{}]{rest}", keys.split(", ").map(solaar_key).collect::<Vec<_>>().join(", ")),
+            None => l.to_string(),
+        })
+        .collect()
+}
+
+/// rules.yaml with Discovery's rules for one mouse also under the name
+/// Solaar has for it: its Device rule wants the exact name, and an MX Master
+/// 3S is not "MX Master 3" there, so its buttons did nothing at all. None
+/// when there is nothing to add.
+fn with_solaar_names(old: &str, names: &[(Model, String)]) -> Option<String> {
+    let all = docs(old);
+    let mut s = String::from("%YAML 1.3\n");
+    let mut added = false;
+    for (items, raw) in &all {
+        let mut out = vec![raw.clone()];
+        if let Some(k) = known(items).filter(ours) {
+            // (Solaar knows the plain MX Master 3 by its short name too.)
+            for (m, n) in names.iter().filter(|(m, n)| k.device.as_deref() == Some(m.name()) && n != m.name() && *n != format!("{} Wireless Mouse", m.name())) {
+                let copy = raw.replacen(&format!("Device: {}", m.name()), &format!("Device: {n}"), 1);
+                if !out.contains(&copy) && !all.iter().any(|(_, r)| *r == copy) {
+                    out.push(copy);
+                    added = true;
+                }
+            }
+        }
+        for d in out {
+            s.push_str(&format!("---\n{}\n...\n", d.trim_end_matches('\n')));
+        }
+    }
+    added.then_some(s)
+}
+
+/// Bring rules Discovery wrote in an earlier version up to date (hold to
+/// talk from before 5.112, keys and mouse names Solaar can't match), and
+/// start Solaar over so it reads them. Run at sign-in (`discovery mouse
 /// watch`): the settings themselves don't change, only how the rules say
 /// it. True when something was changed.
-pub fn update_hold_rules(home: &Path) -> Result<bool> {
+pub fn update_rules(home: &Path) -> Result<bool> {
     let file = home.join(RULES);
     let Some(old) = util::read_opt(&file) else { return Ok(false) };
-    let Some(new) = with_new_hold_rules(&old) else { return Ok(false) };
-    util::write_atomic(&file.with_extension("yaml.before-5.112"), old.as_bytes(), 0o644)?;
+    let mut new = with_readable_keys(&old);
+    new = with_new_hold_rules(&new).unwrap_or(new);
+    new = with_solaar_names(&new, &solaar_saved(home).names).unwrap_or(new);
+    if new == old {
+        return Ok(false);
+    }
+    util::write_atomic(&file.with_extension("yaml.before"), old.as_bytes(), 0o644)?;
     util::write_atomic(&file, new.as_bytes(), 0o644)?;
-    say("hold to talk now starts on the press and stops on the release: rules updated");
+    say("the mouse button rules were brought up to date");
     restart_solaar(false)?;
     Ok(true)
 }
@@ -1003,6 +1077,7 @@ pub fn apply_solaar(home: &Path, c: &Conf, found: &Found) -> Result<String> {
         Err(e) => return Err(e.into()),
     };
     let new = merged_rules(&old, c);
+    let new = with_solaar_names(&new, &solaar_saved(home).names).unwrap_or(new);
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -1507,7 +1582,7 @@ pub fn keep_solaar_ready(home: PathBuf) {
             let names: Vec<&str> = if behind.is_empty() { c.mice.keys().filter(|m| saved.as_ref().map(|s| !s.mice.contains_key(m)).unwrap_or(true)).map(|m| m.name()).collect() } else { behind.iter().map(|m| m.name()).collect() };
             say(&format!("setting up the buttons of the {}", names.join(" and ")));
             if saved.as_ref() != Some(&c) {
-                if let Err(e) = c.save(&home) {
+                if let Err(e) = c.write(&home) {
                     say(&e.0);
                 }
             }
@@ -1690,7 +1765,13 @@ pub fn apply_keyd(a: &Action, found: &Found) -> Result<String> {
 
 /// Undo: the settings and rules from before the last save.
 pub fn previous(home: &Path) -> Option<Conf> {
-    util::read_opt(&home.join(CONF).with_extension("conf.before")).map(|t| Conf::parse(&t))
+    let mut c = util::read_opt(&home.join(CONF).with_extension("conf.before")).map(|t| Conf::parse(&t))?;
+    // A mouse met since then isn't in there: left out, its buttons would
+    // keep doing what the undone save had them do.
+    for m in Conf::load(home).unwrap_or_default().mice.into_keys() {
+        c.meet(m);
+    }
+    Some(c)
 }
 
 #[cfg(test)]
@@ -2049,6 +2130,76 @@ mod tests {
     }
 
     #[test]
+    fn keys_are_written_the_way_solaar_reads_them() {
+        let mut c = Conf::default();
+        c.add(Model::Mx4);
+        c.set(Model::Mx4, "back", Action::Keys("Mute".into()));
+        c.set(Model::Mx4, "fwd", Action::Keys("Super+1".into()));
+        let out = merged_rules("", &c);
+        assert!(out.contains("- KeyPress: [XF86_AudioMute]\n") && out.contains("- KeyPress: [Super_L, '1']\n"), "{out}");
+        // As they were written before: put right at sign-in, and still known.
+        let old = out.replace("XF86_", "XF86").replace("'1'", "1");
+        assert_eq!(with_readable_keys(&old), out);
+        assert_eq!(with_readable_keys(&out), out);
+        for text in [&old, &out] {
+            let mut again = Conf::default();
+            import_rules(&mut again, text);
+            assert_eq!(again.get(Model::Mx4, "back"), Action::Keys("Mute".into()));
+            assert_eq!(again.get(Model::Mx4, "fwd"), Action::Keys("Super+1".into()));
+            assert_eq!(merged_rules(text, &c), out);
+        }
+        // Someone's own command is not a key press.
+        let own = "---\n- Key: [Haptic, pressed]\n- Execute: [wtype, -k, XF86AudioPlay]\n...\n";
+        assert_eq!(with_readable_keys(own), own);
+    }
+
+    #[test]
+    fn an_mx_master_3s_gets_the_rules_meant_for_it() {
+        let names = parse_solaar_conf("- 1.1.20\n- _NAME: MX Master 3S\n  _wpid: B034\n- _NAME: MX Master 4\n  _wpid: B042\n").names;
+        let mut c = Conf::default();
+        c.add(Model::Mx3);
+        c.add(Model::Mx4);
+        c.set(Model::Mx3, "back", Action::Keys("Ctrl+Insert".into()));
+        let plain = merged_rules("", &c);
+        let out = with_solaar_names(&plain, &names).unwrap();
+        assert!(out.contains("---\n- Device: MX Master 3S\n- Key: [Back Button, pressed]\n- KeyPress: [Control_L, Insert]\n...\n"), "{out}");
+        assert!(out.contains("- Device: MX Master 3\n"), "{out}");
+        assert_eq!(with_solaar_names(&out, &names), None, "once");
+        // Saved again they are replaced, not piled up, and they read the same.
+        assert_eq!(merged_rules(&out, &c), plain);
+        let mut again = Conf::default();
+        import_rules(&mut again, &out);
+        assert_eq!(again.get(Model::Mx3, "back"), Action::Keys("Ctrl+Insert".into()));
+        // The plain MX Master 3 needs nothing more.
+        let mx3 = parse_solaar_conf(SOLAAR_CONF_SAMPLE).names;
+        assert_eq!(with_solaar_names(&plain, &mx3), None);
+    }
+
+    #[test]
+    fn undo_goes_back_past_what_discovery_added_itself() {
+        let home = std::env::temp_dir().join(format!("discovery-mouse-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let mut c = Conf::default();
+        c.add(Model::Pebble);
+        c.save(&home).unwrap();
+        // An MX mouse gets a button; saving the same again changes nothing.
+        c.add(Model::Mx3);
+        c.set(Model::Mx3, "back", Action::Keys("Ctrl+Insert".into()));
+        c.save(&home).unwrap();
+        c.save(&home).unwrap();
+        // Discovery meets another mouse and writes it down.
+        c.meet(Model::Mx4);
+        assert_eq!(c.get(Model::Mx4, "back"), Action::Keys("Ctrl+Insert".into()));
+        c.write(&home).unwrap();
+        // Undo puts the button back to normal on both, not just forgets them.
+        let before = previous(&home).unwrap();
+        assert_eq!(before.mice.len(), 3);
+        assert_eq!(before.get(Model::Mx3, "back"), Action::Default);
+        assert_eq!(before.get(Model::Mx4, "back"), Action::Default);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn the_pebble_file_is_read_and_written() {
         let old = "[ids]\nm:046d:b021\n\n[main]\nmiddlemouse = C-M-down\n";
         assert_eq!(import_keyd(old), Some(Action::Keys("Ctrl+Super+Down".into())));
@@ -2076,5 +2227,8 @@ mod tests {
         // A tester's mouse, on the receiver (5.35).
         let mac = "I: Bus=0003 Vendor=046d Product=4082 Version=0111\nN: Name=\"Logitech MX Master3 Mac\"\n";
         assert_eq!(parse_devices(mac).mice, vec![(Model::Mx3, "MX Master3 Mac".to_string())]);
+        // A gaming mouse is not an MX Master.
+        let pro = "I: Bus=0003 Vendor=046d Product=4093 Version=0111\nN: Name=\"Logitech PRO X Wireless\"\n";
+        assert_eq!(parse_devices(pro).mice, vec![]);
     }
 }

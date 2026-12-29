@@ -121,18 +121,20 @@ pub fn sign_everything(l: &Layout) -> Result<usize> {
     Ok(files.len())
 }
 
+/// What `sbctl verify FILE` answers for a file signed with this computer's
+/// keys. It also ends well (exit 0) for one that "is not signed", "is not a
+/// valid EFI binary" (cut short) or "does not exist", so only its yes counts.
+fn says_signed(o: &util::Output) -> bool {
+    o.code == 0 && o.out.contains(" is signed")
+}
+
+fn is_signed(file: &Path) -> bool {
+    util::run(&[&sbctl(), "verify", util::path_str(file)]).map(|o| says_signed(&o)).unwrap_or(false)
+}
+
 /// Startup files that are not signed with this computer's keys.
 pub fn unsigned(l: &Layout) -> Vec<PathBuf> {
-    let mut bad = Vec::new();
-    for f in boot_files(l) {
-        let ok = util::run(&[&sbctl(), "verify", util::path_str(&f)])
-            .map(|o| o.code == 0 && !format!("{}{}", o.out, o.err).contains("is not signed"))
-            .unwrap_or(false);
-        if !ok {
-            bad.push(f);
-        }
-    }
-    bad
+    boot_files(l).into_iter().filter(|f| !is_signed(f)).collect()
 }
 
 /// Create this computer's keys (once), give them to the firmware together
@@ -145,6 +147,10 @@ pub fn enroll(l: &Layout, say: &mut dyn FnMut(&str)) -> Result<usize> {
         say("Creating this computer's Secure Boot keys");
         util::run_ok(&[&sbctl(), "create-keys"]).ctx("the keys could not be created")?;
     }
+    // On the drive before the firmware gets them: after a power cut it would
+    // otherwise trust keys this computer no longer has, and no later update
+    // could be signed.
+    util::run_ok(&["sync", "-f", util::path_str(&keys_dir())]).ctx("the keys could not be written to the drive")?;
     // Some firmware marks its key storage read-only until told otherwise.
     if let Ok(rd) = fs::read_dir("/sys/firmware/efi/efivars") {
         for e in rd.flatten() {
@@ -257,6 +263,18 @@ mod tests {
         assert!(!d.join(".b.efi.new").exists());
         std::env::remove_var("DISCOVERY_SBCTL");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_a_clear_yes_counts_as_signed() {
+        let said = |code: i32, out: &str, err: &str| says_signed(&util::Output { code, out: out.into(), err: err.into() });
+        assert!(said(0, "\u{2713} /efi/EFI/Linux/discovery-1.efi is signed\n", ""));
+        assert!(!said(0, "\u{2717} /efi/EFI/Linux/discovery-1.efi is not signed\n", ""));
+        // sbctl ends well for these too; the first is an image cut short.
+        assert!(!said(0, "", "/efi/EFI/Linux/discovery-1.efi is not a valid EFI binary\n"));
+        assert!(!said(0, "", "\u{203c} /efi/EFI/Linux/discovery-1.efi does not exist\n"));
+        assert!(!said(0, "", ""));
+        assert!(!said(1, "", "no signature by this key"));
     }
 
     #[test]

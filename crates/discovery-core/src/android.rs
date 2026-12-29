@@ -190,6 +190,25 @@ fn umount_path(p: &str) -> bool {
     unsafe { libc::umount2(c.as_ptr(), 0) == 0 || libc::umount2(c.as_ptr(), libc::MNT_DETACH) == 0 }
 }
 
+/// Takes away what is mounted at `t` (inside `home`), by its parent folder,
+/// opened without following links. That works too when bindfs has died and
+/// left a mount that can't be opened any more. False when it is still there.
+fn umount_target(home: &Path, t: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    // A link the person put there is not a mount of ours.
+    if std::fs::symlink_metadata(t).is_ok_and(|m| m.file_type().is_symlink()) || !util::is_mountpoint(t) {
+        return true;
+    }
+    let (Some(rel), Some(name)) = (t.parent().and_then(|p| p.strip_prefix(home).ok()), t.file_name()) else { return false };
+    let Ok(parent) = open_no_links(home, rel, None) else { return false };
+    let mut at = fd_path(&parent).into_bytes();
+    at.push(b'/');
+    at.extend_from_slice(name.as_bytes());
+    let Ok(c) = std::ffi::CString::new(at) else { return false };
+    // SAFETY: valid C string; a link in the last name is never followed.
+    unsafe { libc::umount2(c.as_ptr(), libc::UMOUNT_NOFOLLOW) == 0 || libc::umount2(c.as_ptr(), libc::MNT_DETACH | libc::UMOUNT_NOFOLLOW) == 0 }
+}
+
 /// Root's holding place for one share: STAGE/<uid>-<name>.
 fn stage_for(uid: u32, path: &Path) -> PathBuf {
     Path::new(STAGE).join(format!("{uid}-{}", name_in_android(path)))
@@ -220,22 +239,30 @@ pub fn mount(sh: &Share) -> Result<()> {
     };
     let t = target(&home, &sh.path);
     if util::is_mountpoint(&t) {
-        return Ok(());
+        // Still working: nothing to do. If bindfs died, the folder is there
+        // but can't be opened, and is mounted afresh below.
+        if std::fs::metadata(&t).is_ok() {
+            return Ok(());
+        }
+        if !umount_target(&home, &t) {
+            return Err(format!("{} is in use and could not be shared again", sh.path.display()).into());
+        }
     }
     let tgt = open_no_links(&home, &store_rel.join(SHARE_DIR).join(name_in_android(&sh.path)), Some((MEDIA_RW, MEDIA_RW)))?;
     drop(store);
     // Root's holding place: the folder itself, then bindfs's view of it.
     let stage = stage_for(uid, &sh.path);
     let (held, view) = (stage.join("folder"), stage.join("view"));
+    // Leftovers of an earlier share go first: a dead one can't be opened, and
+    // the permissions below must never land on the person's own folder.
+    for d in [&view, &held] {
+        if util::is_mountpoint(d) && !umount_path(util::path_str(d)) {
+            return Err(format!("{} could not be shared: an earlier share of it is still in use", sh.path.display()).into());
+        }
+    }
     for d in [Path::new(STAGE), &stage, &held, &view] {
         std::fs::create_dir_all(d)?;
         let _ = std::fs::set_permissions(d, std::os::unix::fs::PermissionsExt::from_mode(0o700));
-    }
-    if util::is_mountpoint(&view) {
-        umount_path(util::path_str(&view));
-    }
-    if util::is_mountpoint(&held) {
-        umount_path(util::path_str(&held));
     }
     let held_f = std::fs::File::open(&held)?;
     mount_fd(&fd_path(&src), &held_f, libc::MS_BIND)?;
@@ -248,8 +275,15 @@ pub fn mount(sh: &Share) -> Result<()> {
         umount_path(util::path_str(&held));
         util::Error(format!("{} could not be shared: {e}", sh.path.display()))
     };
-    util::run_ok(&["bindfs", &force, &forceg, &cu, &cg, "--chown-ignore", "--chgrp-ignore", "--chmod-ignore", "--perms=ug+rwX", util::path_str(&held), util::path_str(&view)])
-        .map_err(|e| fail(e.0))?;
+    let bindfs = ["bindfs", &force, &forceg, &cu, &cg, "--chown-ignore", "--chgrp-ignore", "--chmod-ignore", "--perms=ug+rwX", util::path_str(&held), util::path_str(&view)];
+    // In a scope of its own: started from Ground Control it would belong to
+    // the person's session and be stopped when they sign out, leaving a
+    // folder in Android that can't be opened.
+    let mut own = vec!["systemd-run", "--scope", "--quiet", "--collect"];
+    own.extend_from_slice(&bindfs);
+    if util::run_ok(&own).is_err() {
+        util::run_ok(&bindfs).map_err(|e| fail(e.0))?;
+    }
     mount_fd(util::path_str(&view), &tgt, libc::MS_BIND).map_err(|e| fail(e.0))?;
     Ok(())
 }
@@ -261,20 +295,17 @@ pub fn unmount(sh: &Share) -> Result<()> {
     let t = target(&home, &sh.path);
     let rel = t.strip_prefix(&home).map(Path::to_path_buf).unwrap_or_default();
     // By the open folder, never through a link the person may have put on the way.
-    if let Ok(f) = open_no_links(&home, &rel, None) {
-        if util::is_mountpoint(&t) && !umount_path(&fd_path(&f)) {
-            return Err(format!("{} is in use and could not be taken out of Android", sh.path.display()).into());
-        }
-        drop(f);
-        // Only the empty mount point goes; anything Android left in it stays.
-        if let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) {
-            if let Ok(p) = open_no_links(&home, parent, None) {
-                use std::os::unix::ffi::OsStrExt;
-                use std::os::unix::io::AsRawFd;
-                if let Ok(n) = std::ffi::CString::new(name.as_bytes()) {
-                    // SAFETY: an open folder and a valid C string; removes only an empty folder.
-                    unsafe { libc::unlinkat(p.as_raw_fd(), n.as_ptr(), libc::AT_REMOVEDIR) };
-                }
+    if !umount_target(&home, &t) {
+        return Err(format!("{} is in use and could not be taken out of Android", sh.path.display()).into());
+    }
+    // Only the empty mount point goes; anything Android left in it stays.
+    if let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) {
+        if let Ok(p) = open_no_links(&home, parent, None) {
+            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::io::AsRawFd;
+            if let Ok(n) = std::ffi::CString::new(name.as_bytes()) {
+                // SAFETY: an open folder and a valid C string; removes only an empty folder.
+                unsafe { libc::unlinkat(p.as_raw_fd(), n.as_ptr(), libc::AT_REMOVEDIR) };
             }
         }
     }
@@ -399,19 +430,21 @@ pub fn with_own_windows(cfg: &str, on: bool) -> String {
     s
 }
 
-/// The app in front in Android, from `dumpsys activity activities`.
-pub fn resumed_package(dumpsys: &str) -> Option<String> {
-    dumpsys.lines().filter(|l| l.contains("ResumedActivity")).find_map(|l| {
-        l.split_whitespace().find(|w| w.contains('/') && !w.starts_with('{')).map(|w| w.split('/').next().unwrap_or("").trim_matches(|c: char| c == '{' || c == '}').to_string())
-    }).filter(|p| !p.is_empty())
+/// The apps on show in Android, from `dumpsys activity activities`. With each
+/// app in its own window there can be several at once.
+pub fn resumed_packages(dumpsys: &str) -> Vec<String> {
+    dumpsys
+        .lines()
+        .filter(|l| l.contains("ResumedActivity"))
+        .filter_map(|l| l.split_whitespace().find(|w| w.contains('/') && !w.starts_with('{')))
+        .map(|w| w.split('/').next().unwrap_or("").trim_matches(|c: char| c == '{' || c == '}').to_string())
+        .filter(|p| !p.is_empty())
+        .collect()
 }
 
 /// No Android app is open: only Android's home screen, or nothing.
 pub fn is_idle(dumpsys: &str) -> bool {
-    match resumed_package(dumpsys) {
-        None => true,
-        Some(p) => p == "com.android.launcher3" || p == "com.android.systemui" || p.starts_with("id.waydro") || p.contains("launcher"),
-    }
+    resumed_packages(dumpsys).iter().all(|p| p == "com.android.launcher3" || p == "com.android.systemui" || p.starts_with("id.waydro") || p.contains("launcher"))
 }
 
 /// Whether these program arguments belong to Android in use: Waydroid's own
@@ -728,10 +761,13 @@ mod round2_tests {
     #[test]
     fn idle_and_windows() {
         let busy = "  topResumedActivity=ActivityRecord{1b2 u0 com.kilonotes/.MainActivity t12}\n    ResumedActivity: ActivityRecord{1b2 u0 com.kilonotes/.MainActivity t12}\n";
-        assert_eq!(resumed_package(busy).as_deref(), Some("com.kilonotes"));
+        assert_eq!(resumed_packages(busy), ["com.kilonotes", "com.kilonotes"]);
         assert!(!is_idle(busy));
         assert!(is_idle("    ResumedActivity: ActivityRecord{9 u0 com.android.launcher3/.uioverrides.QuickstepLauncher t1}\n"));
         assert!(is_idle("nothing here\n"));
+        // The home screen is listed first, but an app's window is open too.
+        let both = "    topResumedActivity=ActivityRecord{9 u0 com.android.launcher3/.Launcher t1}\n    ResumedActivity: ActivityRecord{1b2 u0 com.kilonotes/.MainActivity t12}\n";
+        assert!(!is_idle(both));
         let cfg = "[waydroid]\nimages_path = /x\n\n[properties]\nro.foo = 1\n";
         let on = with_own_windows(cfg, true);
         assert!(own_windows(&on) && on.contains("[waydroid]\nimages_path = /x"));
@@ -825,6 +861,33 @@ mod tests {
         std::fs::write(d.join(MICROG_DONE), "microG (Minimal) added for Android 13\n").unwrap();
         assert!(!microg_bundle_old(&d));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn accounts_are_read_or_not_at_all() {
+        let d = std::env::temp_dir().join(format!("disc-android-passwd-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("etc")).unwrap();
+        std::fs::write(d.join("etc/passwd"), "root:x:0:0::/root:/bin/sh\nbad:x:12a:1000::/home/bad:/bin/sh\nshort:x:1001\nguest:x:1002:1003::/home/guest:/bin/sh\n").unwrap();
+        assert_eq!(account(&d, "guest"), Some((1002, 1003, PathBuf::from("/home/guest"))));
+        for none in ["bad", "short", "nobody", ""] {
+            assert_eq!(account(&d, none), None, "{none}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_a_mount_of_ours_is_taken_out() {
+        let home = std::env::temp_dir().join(format!("disc-android-umount-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let t = target(&home, &home.join("Books"));
+        // Not there at all, an ordinary folder, and a link to a real mount.
+        assert!(umount_target(&home, &t));
+        std::fs::create_dir_all(&t).unwrap();
+        assert!(umount_target(&home, &t) && t.is_dir());
+        std::fs::remove_dir(&t).unwrap();
+        std::os::unix::fs::symlink("/proc", &t).unwrap();
+        assert!(umount_target(&home, &t) && Path::new("/proc/self").exists());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

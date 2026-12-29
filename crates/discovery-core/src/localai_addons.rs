@@ -54,7 +54,7 @@ impl Addon {
 /// sherpa-onnx 1.13.8, the last before 2.0: 2.0 dropped espeak-ng for
 /// Kokoro (its --kokoro-data-dir is ignored and English needs a lexicon or
 /// an outside phonemizer), so every sentence failed with "No lexicon
-/// available" (5.90, found on Ev's computers).
+/// available" (5.90).
 const SHERPA_VERSION: &str = "v1.13.8";
 const SHERPA: &str = "sherpa-onnx-v1.13.8-linux-x64-shared";
 /// stable-diffusion.cpp master-1248 (5.104): the first build here that
@@ -616,9 +616,21 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
     let parts_dir = root(home).join(".parts");
     fs::create_dir_all(&d).and_then(|_| fs::create_dir_all(&parts_dir)).map_err(|e| format!("Couldn't make the add-on's folder: {e}"))?;
     let total = a.bytes();
-    let have: u64 = a.parts.iter().map(|p| fs::metadata(parts_dir.join(part_name(p))).map(|m| m.len().min(p.bytes)).unwrap_or(0)).sum();
+    // Got before: archives already unpacked stay as they are.
+    let had = marker(home, a.key).exists();
+    let unpacked = |p: &Part, sub: &str| had && if sub.is_empty() { d.join(archive_stem(p)).is_dir() } else { d.join(sub).is_dir() && (sub != SD_DIR || picture_engine(home).exists()) };
     // Room for what is left to fetch, the unpacked copies and some to spare.
-    let need = (total - have.min(total)) + a.parts.iter().filter(|p| matches!(p.unpack, Unpack::Into(_))).map(|p| p.bytes * 2).sum::<u64>() + (2 << 30);
+    // What is here already needs none: a 46 MB piece was turned away for
+    // want of room for all the gigabytes that were there.
+    let need = a.parts.iter().map(|p| {
+        let left = p.bytes - fs::metadata(parts_dir.join(part_name(p))).map(|m| m.len().min(p.bytes)).unwrap_or(0);
+        match &p.unpack {
+            Unpack::Keep(n) if fs::metadata(d.join(n)).is_ok_and(|m| m.len() == p.bytes) => 0,
+            Unpack::Keep(_) => left,
+            Unpack::Into(sub) if unpacked(p, sub) => 0,
+            Unpack::Into(_) => left + p.bytes * 2,
+        }
+    }).sum::<u64>() + (2 << 30);
     // Measured where the add-ons really are: the folder may be a link to
     // another drive (a models drive, 5.107), not the home folder's.
     if let Ok(free) = util::free_bytes(&d) {
@@ -626,8 +638,6 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
             return Err(format!("There isn't room for it: it needs about {} free on the drive that keeps Local AI's add-ons.", util::human_size(need)));
         }
     }
-    // Got before: archives already unpacked stay as they are.
-    let had = marker(home, a.key).exists();
     let mut before = 0u64;
     for p in &a.parts {
         let file = parts_dir.join(part_name(p));
@@ -637,7 +647,7 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
                 // From the archive it used to come in: not fetched again.
                 (had && a.key == "voice" && kept.is_file()) || fs::metadata(&kept).map(|m| m.len() == p.bytes).unwrap_or(false) && sha256(&kept).as_deref() == Some(p.sha256)
             }
-            Unpack::Into(sub) => had && if sub.is_empty() { d.join(archive_stem(p)).is_dir() } else { d.join(sub).is_dir() && (*sub != SD_DIR || picture_engine(home).exists()) },
+            Unpack::Into(sub) => unpacked(p, sub),
         };
         if !done_already {
             let code = util::download_carrying_on(&file, 5, true, || fetch(&p.url, &file, stop, &mut |n| progress(before + n.min(p.bytes), total)).map_err(util::Error)).map_err(|e| e.0)?;
@@ -837,7 +847,7 @@ mod tests {
             parts: vec![
                 Part { url: format!("file://{}", tarball.display()), sha256: Box::leak(sha256(&tarball).unwrap().into_boxed_str()), bytes: fs::metadata(&tarball).unwrap().len(), unpack: Unpack::Into("") },
                 Part { url: "file:///nowhere/tokens.txt".into(), sha256: "00", bytes: 10, unpack: Unpack::Keep("ears/tokens.txt") },
-                Part { url: format!("file://{}/kokoro-int8-en-v0_19.tar.bz2", src.join("missing").display()), sha256: "00", bytes: 10, unpack: Unpack::Into("") },
+                Part { url: format!("file://{}/kokoro-int8-en-v0_19.tar.bz2", src.join("missing").display()), sha256: "00", bytes: 1 << 50, unpack: Unpack::Into("") }, // here already, so it needs no room
             ],
         };
         install(&home, &a, &AtomicBool::new(false), &mut |_, _| {}).unwrap();

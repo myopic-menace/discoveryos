@@ -204,6 +204,21 @@ pub fn load_layouts() -> Vec<KeyLayout> {
     vec![KeyLayout::us()]
 }
 
+/// Console keymaps whose names can't be worked out from the desktop layout's.
+/// Each types the same letters and digits as the layout it stands for (UK
+/// Colemak has none of its own: only a few symbols differ).
+const CONSOLE_NAMES: [(&str, &str, &str); 9] = [
+    ("us", "colemak_dh", "mod-dh-ansi-us"),
+    ("us", "colemak_dh_iso", "mod-dh-iso-us"),
+    ("gb", "colemak", "colemak"),
+    ("gb", "colemak_dh", "mod-dh-iso-uk"),
+    ("gb", "dvorak", "dvorak-uk"),
+    ("de", "neo", "neo"),
+    ("de", "dvorak", "dvorak-de"),
+    ("es", "dvorak", "dvorak-es"),
+    ("latam", "dvorak", "dvorak-la"),
+];
+
 /// Pick the text-console keymap that best matches a desktop layout, using
 /// systemd's conversion table and the keymaps that are actually installed.
 pub fn console_keymap(layout: &str, variant: &str, model_map: &str, installed: &dyn Fn(&str) -> bool) -> String {
@@ -234,6 +249,9 @@ pub fn console_keymap(layout: &str, variant: &str, model_map: &str, installed: &
     let mut candidates: Vec<String> = Vec::new();
     if let Some(k) = exact {
         candidates.push(k);
+    }
+    if let Some((_, _, k)) = CONSOLE_NAMES.iter().find(|(l, v, _)| *l == layout && *v == variant) {
+        candidates.push(k.to_string());
     }
     if !variant.is_empty() {
         candidates.push(format!("{layout}-{variant}"));
@@ -367,8 +385,13 @@ pub fn sync_console_keymap(root: &Path) -> Option<(String, String)> {
     if wanted == "us" && !(layout == "us" && variant.is_empty()) {
         return None;
     }
+    let old = text.lines().rev().find_map(|l| l.trim().strip_prefix("KEYMAP=")).unwrap_or("").trim().trim_matches('"').to_string();
+    // Only the language's standard keymap was found, not one for this way of
+    // typing: a keymap someone picked for it is the better one.
+    if !variant.is_empty() && !["", "us"].contains(&old.as_str()) && wanted == console_keymap_on(root, &layout, "") {
+        return None;
+    }
     let new = with_console_keymap(&text, &wanted)?;
-    let old = text.lines().rev().find_map(|l| l.trim().strip_prefix("KEYMAP=")).unwrap_or("").trim().to_string();
     crate::util::write_atomic(&path, new.as_bytes(), 0o644).ok()?;
     Some((old, wanted))
 }
@@ -436,6 +459,15 @@ mod tests {
         assert_eq!(sync_console_keymap(&dir), Some(("us".into(), "colemak".into())));
         assert!(fs::read_to_string(dir.join("etc/vconsole.conf")).unwrap().contains("KEYMAP=colemak\n"));
         assert_eq!(sync_console_keymap(&dir), None);
+        // No keymap is known for this one: the one picked for it is kept,
+        // not replaced by the plain UK one. KEYMAP=us is still brought closer.
+        fs::write(dir.join("usr/share/kbd/keymaps/i386/qwerty/uk.map.gz"), b"").unwrap();
+        fs::create_dir_all(dir.join("usr/share/systemd")).unwrap();
+        fs::write(dir.join("usr/share/systemd/kbd-model-map"), "uk gb pc105 - x\n").unwrap();
+        fs::write(dir.join("etc/vconsole.conf"), "KEYMAP=\"mac-uk\"\nXKBLAYOUT=gb\nXKBVARIANT=mac\n").unwrap();
+        assert_eq!(sync_console_keymap(&dir), None);
+        fs::write(dir.join("etc/vconsole.conf"), "KEYMAP=us\nXKBLAYOUT=gb\nXKBVARIANT=mac\n").unwrap();
+        assert_eq!(sync_console_keymap(&dir), Some(("us".into(), "uk".into())));
         // A layout with no console keymap at all is left alone.
         fs::write(dir.join("etc/vconsole.conf"), "KEYMAP=us\nXKBLAYOUT=xx\n").unwrap();
         assert_eq!(sync_console_keymap(&dir), None);
@@ -503,6 +535,11 @@ mod tests {
         assert_eq!(console_keymap("fr", "bepo", map, &have), "fr-bepo");
         assert_eq!(console_keymap("de", "", map, &have), "de-latin1");
         assert_eq!(console_keymap("xx", "yy", map, &have), "us");
+        // Colemak-DH and Neo go by other names on the text console.
+        let named = |k: &str| have(k) || ["mod-dh-ansi-us", "neo"].contains(&k);
+        assert_eq!(console_keymap("us", "colemak_dh", map, &named), "mod-dh-ansi-us");
+        assert_eq!(console_keymap("de", "neo", map, &named), "neo");
+        assert_eq!(console_keymap("us", "colemak_dh", map, &have), "us", "not installed: as before");
     }
 
     #[test]

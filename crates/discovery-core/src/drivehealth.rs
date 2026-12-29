@@ -63,10 +63,14 @@ pub fn smart_check(s: &Smart) -> Option<Check> {
         return None;
     }
     let backup = "Copy what matters to another drive now (Ground Control \u{203a} Back up your files), then plan to replace this one.";
-    if s.passed == Some(false) {
+    // An NVMe drive's warning is a set of flags, and smartctl says "failed"
+    // for any of them. On its own, 2 means too hot (or too cold) right now,
+    // which passes by itself and says nothing about wear.
+    let only_temperature = s.critical_warning == Some(2);
+    if s.passed == Some(false) && !only_temperature {
         return Some(Check::problem("The drive reports that it is failing", backup));
     }
-    if s.critical_warning.unwrap_or(0) != 0 {
+    if s.critical_warning.unwrap_or(0) != 0 && !only_temperature {
         return Some(Check::problem("The drive is raising a warning about itself", backup));
     }
     if let (Some(a), Some(t)) = (s.spare, s.spare_threshold) {
@@ -84,6 +88,9 @@ pub fn smart_check(s: &Smart) -> Option<Check> {
     }
     if s.reallocated.unwrap_or(0) > 100 {
         return Some(Check::problem(format!("The drive has set aside {} worn-out spots", s.reallocated.unwrap_or(0)), backup));
+    }
+    if only_temperature {
+        return Some(Check::note("The drive was too hot or too cold when it was checked", "It slows down to protect itself and nothing is lost. If this keeps coming back, make sure air can get to the computer."));
     }
     if let Some(u) = s.used_percent.filter(|u| *u >= 90) {
         return Some(Check::note(format!("The drive has used {u}% of the writing it was built for"), "It can keep working for a long time yet, but keep a backup on another drive (Ground Control \u{203a} Back up your files)."));
@@ -310,6 +317,17 @@ mod tests {
         assert_eq!(smart_check(&sata).unwrap().level, Level::Note);
         let pending = Smart { passed: Some(true), pending: Some(2), ..Default::default() };
         assert_eq!(smart_check(&pending).unwrap().level, Level::Problem);
+    }
+
+    #[test]
+    fn a_hot_drive_is_not_a_failing_one() {
+        // What smartctl gives for an NVMe drive that is only too hot.
+        let nvme = |warning: u32, errors: u32| parse_smart(&format!(r#"{{"smart_status":{{"passed":{}}},"nvme_smart_health_information_log":{{"critical_warning":{warning},"available_spare":100,"available_spare_threshold":10,"percentage_used":3,"media_errors":{errors}}}}}"#, warning == 0));
+        assert_eq!(smart_check(&nvme(2, 0)).unwrap().level, Level::Note);
+        // Hot and something else as well, or another warning: still a problem.
+        for s in [nvme(2, 7), nvme(3, 0), nvme(4, 0), nvme(8, 0)] {
+            assert_eq!(smart_check(&s).unwrap().level, Level::Problem, "{s:?}");
+        }
     }
 
     #[test]

@@ -2183,7 +2183,7 @@ pub fn room_for(m: &Model) -> usize {
 /// Which messages to send, and the summary that stands for the ones before.
 /// When the chat would fill more than 60% of the model's memory, the start
 /// is summed up by the model itself, quietly, and the chat carries on from
-/// there (Ev, 2026-12-11: "should be automatic"). The summary is kept, so
+/// there by itself. The summary is kept, so
 /// it is made once, not on every question.
 pub fn make_room(req: &Request, system: &str, stop: &AtomicBool, emit: &mut dyn FnMut(Event)) -> (String, usize) {
     make_room_cached(req, system, 0, &ExtractionCache::default(), stop, emit)
@@ -3098,6 +3098,7 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         msgs.push(json!({ "role": "user", "content": "Your last answer was cut off. Carry on exactly where it stopped, without repeating anything." }));
     }
     let (mut used_in, mut used_out) = (0u64, 0u64);
+    let mut answered = false;
     let mut asked: Vec<String> = Vec::new();
     let mut result = Err(TOO_MANY_ROUNDS.into());
     for _round in 0..MAX_ROUNDS {
@@ -3170,6 +3171,7 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
         // Each round is paid for: the words add up.
         used_in += round_in;
         used_out += round_out;
+        answered |= !text.is_empty() || !calls.is_empty();
         if let Err(e) = sent {
             result = Err(e);
             break;
@@ -3220,8 +3222,9 @@ fn run_openai(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
             emit(Event::Text("\n\n".into()));
         }
     }
-    if used_in + used_out == 0 {
-        // Not reported: a rough count of what went each way.
+    if used_in + used_out == 0 && answered {
+        // Not reported: a rough count of what went each way (nothing when no
+        // answer came: no network, or a key that was turned away).
         used_in = tokens_of(&msgs.iter().map(|m| m.to_string()).collect::<String>()) as u64;
     }
     crate::localai_online::add_usage(&req.home, &service, used_in, used_out);

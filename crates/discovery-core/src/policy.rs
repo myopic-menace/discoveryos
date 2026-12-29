@@ -135,6 +135,45 @@ pub fn watts_from(power_now: Option<&str>, current_now: Option<&str>, voltage_no
     }
 }
 
+/// The computer's own batteries taken together, for `discovery power`.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Batteries {
+    /// How full, in percent.
+    pub percent: Option<u32>,
+    /// Watts drawn (or going in).
+    pub watts: Option<f64>,
+    /// Watt-hours left.
+    pub left: Option<f64>,
+}
+
+/// Every battery of the computer added up: a laptop with two uses them one
+/// after the other, so either one alone gives the wrong use and time left.
+/// A sum that misses a battery is left out. None without a battery.
+pub fn batteries_at(dir: &Path) -> Option<Batteries> {
+    let own: Vec<_> = fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| system_battery_at(p)).collect();
+    if own.is_empty() {
+        return None;
+    }
+    let sum = |whole: &str, charge: &str, volts: &str| {
+        own.iter()
+            .map(|p| {
+                let read = |f: &str| util::read_opt(&p.join(f));
+                watts_from(read(whole).as_deref(), read(charge).as_deref(), read(volts).as_deref())
+            })
+            .sum::<Option<f64>>()
+    };
+    let left = sum("energy_now", "charge_now", "voltage_now");
+    let percent = if own.len() == 1 {
+        battery_percent_at(dir)
+    } else {
+        match (left, sum("energy_full", "charge_full", "voltage_now")) {
+            (Some(l), Some(f)) if f > 0.0 => Some((l / f * 100.0).round().min(100.0) as u32),
+            _ => battery_percent_at(dir),
+        }
+    };
+    Some(Batteries { percent, watts: sum("power_now", "current_now", "voltage_now"), left })
+}
+
 /// Why a background update should wait, if it should.
 pub fn background_blocker(root: &Path) -> Option<&'static str> {
     if on_battery() {
@@ -490,6 +529,30 @@ mod power_tests {
         // One port empty, the other charging.
         mk("ucsi1", &[("type", "USB\n"), ("online", "0\n")]);
         assert!(!on_battery_at(&t));
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn two_batteries_are_taken_together() {
+        let t = std::env::temp_dir().join(format!("discovery-batteries-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let mk = |name: &str, files: &[(&str, &str)]| {
+            fs::create_dir_all(t.join(name)).unwrap();
+            for (f, v) in files {
+                fs::write(t.join(name).join(f), v).unwrap();
+            }
+        };
+        mk("hidpp_battery_0", &[("type", "Battery\n"), ("scope", "Device\n"), ("capacity", "5\n")]);
+        assert_eq!(batteries_at(&t), None, "a mouse's battery is not the computer's");
+        // One battery: its own percentage, as the desktop shows it.
+        mk("BAT0", &[("type", "Battery\n"), ("capacity", "80\n"), ("energy_now", "19000000\n"), ("energy_full", "25000000\n"), ("power_now", "0\n")]);
+        assert_eq!(batteries_at(&t), Some(Batteries { percent: Some(80), watts: Some(0.0), left: Some(19.0) }));
+        // A second one in use while the first rests.
+        mk("BAT1", &[("type", "Battery\n"), ("capacity", "8\n"), ("energy_now", "6000000\n"), ("energy_full", "75000000\n"), ("power_now", "10000000\n")]);
+        assert_eq!(batteries_at(&t), Some(Batteries { percent: Some(25), watts: Some(10.0), left: Some(25.0) }));
+        // One that does not say: no sum that leaves it out.
+        fs::remove_file(t.join("BAT0/energy_now")).unwrap();
+        assert_eq!(batteries_at(&t), Some(Batteries { percent: Some(8), watts: Some(10.0), left: None }));
         let _ = fs::remove_dir_all(&t);
     }
 

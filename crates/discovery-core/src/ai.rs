@@ -171,7 +171,7 @@ fn usual_folder(home: &Path, english: &str) -> Option<PathBuf> {
     (path != home && path.starts_with(home) && path.is_dir()).then_some(path)
 }
 
-fn under(home: &Path, name: &str) -> PathBuf {
+pub(crate) fn under(home: &Path, name: &str) -> PathBuf {
     // Models write ~/Documents as often as the whole path.
     let p = Path::new(name.strip_prefix("~/").unwrap_or(name));
     if p.is_absolute() {
@@ -451,7 +451,8 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                         }
                     }
                     if hit {
-                        let mut e = entry(p).unwrap_or(json!({}));
+                        // Deleted or moved while the search ran: nothing to offer.
+                        let Some(mut e) = entry(p) else { return true };
                         if !line.is_empty() {
                             e["line"] = json!(line);
                         }
@@ -459,7 +460,7 @@ pub fn handle(g: &Guard, home: &Path, path: &str, body: &Value) -> (u16, Value) 
                     } else if hits.is_empty() {
                         let some = words.iter().filter(|w| w.chars().count() > 1 && name.contains(w.as_str())).count();
                         if some > 0 && near.len() < 500 {
-                            near.push((some, entry(p).unwrap_or(json!({}))));
+                            near.extend(entry(p).map(|e| (some, e)));
                         }
                     }
                     hits.len() < 50

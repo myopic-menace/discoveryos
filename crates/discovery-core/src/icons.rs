@@ -127,7 +127,13 @@ pub fn user_dirs(home: &Path) -> [PathBuf; 2] {
 /// [Icon Theme] section that lists folders of icons. A cursor set has no
 /// Directories= and is not an icon set.
 pub fn theme_name(dir: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(dir.join("index.theme")).ok()?;
+    let index = dir.join("index.theme");
+    // Plain files only (or a link to one): a pipe, or a link to an endless
+    // device, in a downloaded set would be waited on or read for ever.
+    if !index.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(index).ok()?;
     let mut in_section = false;
     let (mut name, mut dirs) = (None, false);
     for line in text.lines().map(str::trim) {
@@ -203,6 +209,14 @@ const STAGE: &str = ".discovery-adding-";
 /// its own folder name, until the new one is in place.
 const REPLACED: &str = ".replaced-";
 
+/// Give the person write access to everything in a working folder. Some sets
+/// come with read-only folders: those can be neither moved into place nor
+/// deleted, so adding one failed and left its files behind, unseen, for good.
+/// (chmod -R never follows links it finds on the way.)
+fn make_ours(dir: &Path) {
+    let _ = std::process::Command::new("chmod").args(["-R", "u+rwX"]).arg(dir).stderr(std::process::Stdio::null()).status();
+}
+
 /// Working folders left by an add that was cut short (the window closed or
 /// the power went half-way) are removed, so they never pile up unseen. One
 /// whose program is still running is left alone. A set that was being
@@ -222,6 +236,7 @@ fn clear_old_stages(icons: &Path) {
                     let _ = std::fs::rename(old.path(), &dest);
                 }
             }
+            make_ours(&e.path());
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
@@ -247,6 +262,7 @@ pub fn add_from(home: &Path, from: &Path) -> Result<Vec<String>> {
             for s in &sets {
                 let name = s.file_name().map(|n| n.to_os_string()).unwrap_or_else(|| "icons".into());
                 let ok = std::process::Command::new("cp").arg("-r").arg("--no-preserve=ownership").arg(s).arg(stage.join(name)).status()?.success();
+                make_ours(&stage);
                 if !ok {
                     return Err(format!("could not copy {}", s.display()).into());
                 }
@@ -267,6 +283,7 @@ pub fn add_from(home: &Path, from: &Path) -> Result<Vec<String>> {
                 // GNU tar works out the compression, drops leading "/" and refuses "..".
                 std::process::Command::new("tar").arg("-xf").arg(from).arg("-C").arg(&unpacked).args(["--no-same-owner", "--no-same-permissions"]).status()?
             };
+            make_ours(&unpacked);
             if !status.success() {
                 return Err("that file could not be unpacked".into());
             }
@@ -565,6 +582,51 @@ mod tests {
         fs::rename(&archive, &reserved_name).unwrap();
         assert!(add_from(&home, &reserved_name).is_err());
         assert!(add_from(&home, &t.join("notes.txt")).is_err());
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_read_only_set_is_added_and_leaves_nothing_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = std::env::temp_dir().join(format!("icons-readonly-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let home = t.join("home");
+        let set = t.join("src/Neat");
+        fs::create_dir_all(set.join("apps")).unwrap();
+        fs::write(set.join("index.theme"), "[Icon Theme]\nName=Neat\nDirectories=apps\n").unwrap();
+        let mode = |p: &Path, m: u32| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+        mode(&set.join("apps"), 0o555);
+        mode(&set, 0o555);
+        let archive = t.join("Neat.tar");
+        assert!(std::process::Command::new("tar").arg("-cf").arg(&archive).arg("-C").arg(t.join("src")).arg("Neat").status().unwrap().success());
+        let icons = home.join(".local/share/icons");
+        for from in [&archive, &set] {
+            assert_eq!(add_from(&home, from).unwrap(), ["Neat"]);
+            // The mode is looked at too: the administrator may move anything.
+            for d in [icons.join("Neat"), icons.join("Neat/apps")] {
+                assert_eq!(fs::metadata(&d).unwrap().permissions().mode() & 0o700, 0o700, "{}", d.display());
+            }
+            assert_eq!(fs::read_dir(&icons).unwrap().count(), 1, "only the set itself is left");
+        }
+        mode(&set, 0o755);
+        mode(&set.join("apps"), 0o755);
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn an_index_that_is_not_a_file_is_not_read() {
+        let t = std::env::temp_dir().join(format!("icons-odd-index-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        fs::create_dir_all(t.join("Pipe")).unwrap();
+        fs::create_dir_all(t.join("Real")).unwrap();
+        fs::create_dir_all(t.join("Linked")).unwrap();
+        // Opening a pipe nobody writes to waits for ever.
+        assert!(std::process::Command::new("mkfifo").arg(t.join("Pipe/index.theme")).status().unwrap().success());
+        assert_eq!(theme_name(&t.join("Pipe")), None);
+        // A link to an ordinary index still counts.
+        fs::write(t.join("Real/index.theme"), "[Icon Theme]\nName=Real\nDirectories=apps\n").unwrap();
+        std::os::unix::fs::symlink("../Real/index.theme", t.join("Linked/index.theme")).unwrap();
+        assert_eq!(theme_name(&t.join("Linked")).as_deref(), Some("Real"));
         let _ = fs::remove_dir_all(&t);
     }
 

@@ -191,7 +191,7 @@ pub fn drop_plan(home: &Path, chat: &str) {
 /// Make the folders a path needs that aren't there yet, each one only where
 /// it may change things.
 fn folders_to(g: &crate::ai::Guard, home: &Path, path: &str) -> Result<(), String> {
-    let full = home.join(path.strip_prefix("~/").unwrap_or(path));
+    let full = crate::ai::under(home, path);
     let mut missing: Vec<&Path> = full.ancestors().skip(1).take_while(|p| !p.exists()).collect();
     missing.reverse();
     for m in missing {
@@ -223,6 +223,10 @@ pub fn carry_out(home: &Path, chat: &str) -> Vec<(String, bool, String)> {
                 let from = g.existing(&s.path, home)?;
                 // Moving takes something out of where it was: that place must be one it may change too.
                 g.writable(&s.path, home)?;
+                // A folder set to Never inside it would not be protected in its new place.
+                if g.never().iter().any(|n| n.starts_with(&from)) {
+                    return Err(format!("there is a folder inside {} that is kept from Local AI", short(&s.path)));
+                }
                 folders_to(&g, home, &s.to)?;
                 let mut to = g.writable(&s.to, home)?;
                 // "Move it to Bills" means into that folder, which is made when
@@ -361,6 +365,14 @@ mod tests {
         let p = from_args(&json!({ "steps": [{ "action": "move", "path": d("gone.txt"), "to": d("2026") }, { "action": "run_command", "text": "touch ran" }] })).unwrap();
         propose(&h, "c2", &p).unwrap();
         assert!(carry_out(&h, "c2")[1].2.contains("step before") && !h.join("ran").exists());
+        // "~/" is the home folder. A folder that holds a private one stays put.
+        fs::create_dir_all(docs.join("Work/Private")).unwrap();
+        crate::ai::Settings { never: vec!["Documents/Work/Private".into()], ..s }.save(&h.join(".config/discovery/ai.json")).unwrap();
+        let p = from_args(&json!({ "steps": [{ "action": "write_file", "path": "~/Documents/New/a.md", "content": "a" }, { "action": "move", "path": "~/Documents/Work", "to": "~/Documents/Old" }] })).unwrap();
+        propose(&h, "c3", &p).unwrap();
+        let r = carry_out(&h, "c3");
+        assert!(r[0].1 && docs.join("New/a.md").is_file(), "{r:?}");
+        assert!(!r[1].1 && r[1].2.contains("kept from Local AI") && docs.join("Work/Private").is_dir(), "{r:?}");
         let _ = fs::remove_dir_all(&h);
     }
 }

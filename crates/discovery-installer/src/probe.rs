@@ -408,32 +408,12 @@ pub struct Hardware {
 }
 
 /// Whether the computer is running on its battery, from the kernel's
-/// power-supply folder. A mains supply that is online wins; with no battery
-/// at all (a desktop) the answer is None.
+/// power-supply folder, by the one rule the installed system uses too. With
+/// no battery at all (a desktop, or an empty battery bay) the answer is None.
 pub fn on_battery_at(dir: &std::path::Path) -> Option<bool> {
-    let (mut battery, mut mains_online, mut discharging) = (false, false, false);
-    for e in fs::read_dir(dir).ok()?.flatten() {
-        let p = e.path();
-        let read = |name: &str| fs::read_to_string(p.join(name)).map(|t| t.trim().to_string()).unwrap_or_default();
-        match read("type").as_str() {
-            "Battery" => {
-                // Batteries inside mice and keyboards do not count.
-                if read("scope") != "Device" {
-                    battery = true;
-                    discharging |= read("status") == "Discharging";
-                }
-            }
-            "Mains" | "USB" | "USB_C" | "USB_PD" | "Wireless" => mains_online |= matches!(read("online").as_str(), "1" | "2"),
-            _ => {}
-        }
-    }
-    if !battery {
-        None
-    } else if mains_online {
-        Some(false)
-    } else {
-        Some(discharging)
-    }
+    use discovery_core::policy;
+    let battery = fs::read_dir(dir).ok()?.flatten().any(|e| policy::system_battery_at(&e.path()));
+    battery.then(|| policy::on_battery_at(dir))
 }
 
 // Shared with `discovery report` (build 5.100).
@@ -733,12 +713,18 @@ mod tests {
         assert_eq!(on_battery_at(&t), Some(false), "plugged in always wins");
         mk("AC", &[("type", "Mains\n"), ("online", "0\n")]);
         assert_eq!(on_battery_at(&t), Some(true));
+        // Just pulled out: the battery may not say "Discharging" yet.
+        mk("BAT1", &[("type", "Battery\n"), ("status", "Not charging\n")]);
+        assert_eq!(on_battery_at(&t), Some(true), "no charger is on battery, whatever the battery says");
         // Charging over USB-C counts as plugged in.
         mk("ucsi", &[("type", "USB\n"), ("online", "1\n")]);
         assert_eq!(on_battery_at(&t), Some(false));
         // A wireless mouse's battery is not the computer's.
         let _ = fs::remove_dir_all(&t);
         mk("hidpp_battery_0", &[("type", "Battery\n"), ("scope", "Device\n"), ("status", "Discharging\n")]);
+        assert_eq!(on_battery_at(&t), None);
+        // Nor is an empty battery bay a battery.
+        mk("BAT0", &[("type", "Battery\n"), ("present", "0\n")]);
         assert_eq!(on_battery_at(&t), None);
         let _ = fs::remove_dir_all(&t);
     }

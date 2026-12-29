@@ -106,8 +106,9 @@ pub fn mark(level: Level, colour: bool) -> String {
     }
 }
 
-/// The kernel safety settings DiscoveryOS ships (build 3; A3).
-pub const SYSCTL_FILE: &str = "/etc/sysctl.d/50-discovery.conf";
+/// The kernel safety settings DiscoveryOS ships (build 3; A3), and the later
+/// one about old serial line drivers (5.142), which has a file of its own.
+pub const SYSCTL_FILES: [&str; 2] = ["/etc/sysctl.d/50-discovery.conf", "/usr/lib/sysctl.d/50-discovery-tty.conf"];
 
 /// Settings in a sysctl.d file that the running kernel has otherwise:
 /// (name, wanted, now). `now` reads a setting by its name and gives None
@@ -603,5 +604,11 @@ mod tests {
         assert_eq!(wanted("kernel.unprivileged_bpf_disabled").as_deref(), Some("1"));
         assert_eq!(wanted("net.core.bpf_jit_harden").as_deref(), Some("2"));
         assert_eq!(wanted("kernel.kptr_restrict").as_deref(), Some("2"));
+        // Every file the health check compares with is one that is shipped.
+        for f in SYSCTL_FILES {
+            let shipped = format!("{}/../../iso/airootfs{f}", env!("CARGO_MANIFEST_DIR"));
+            let conf = std::fs::read_to_string(&shipped).unwrap_or_else(|e| panic!("{shipped}: {e}"));
+            assert!(!sysctl_differences(&conf, &|_| Some("something else".into())).is_empty(), "{f} sets nothing");
+        }
     }
 }

@@ -261,6 +261,16 @@ pub const CARRIES_ON: &str = "the rest downloads by itself";
 /// A stopped download counts as having got further when it grew by this much.
 const DOWNLOAD_PROGRESS: u64 = 1 << 20;
 
+/// What to say when an offline copy's download stopped: how much is here when
+/// it got further, so that it is carried on with and not counted as a failed
+/// try, else why it failed.
+fn download_stopped(file: &str, before: u64, now: u64, code: i32, said: &str) -> String {
+    if now >= before.saturating_add(DOWNLOAD_PROGRESS) {
+        return format!("{file}: {} so far; {CARRIES_ON}", util::human_size(now));
+    }
+    format!("{file} could not be downloaded: 'curl' failed (exit {code}): {said}")
+}
+
 /// The person's user and group numbers.
 fn ids_of(user: &str) -> Result<(u32, u32)> {
     let o = util::run(&["getent", "passwd", user])?;
@@ -348,6 +358,7 @@ fn zim(what: &str, q: &Queue) -> Result<()> {
     // All of it is here already (stopped just before it was given its name).
     let whole = total.is_some_and(|t| t > 0 && part_size() == t);
     if !whole {
+        let before = part_size();
         let (mut said, mut hotspot) = (String::new(), false);
         // curl writes as the person too, so a link can't lead it anywhere of root's.
         let argv = util::as_user_argv(uid, gid, &["curl", "-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "300", "--max-time", "1800", "-C", "-", "-o", util::path_str(&part), &url]);
@@ -367,7 +378,7 @@ fn zim(what: &str, q: &Queue) -> Result<()> {
             return Err(format!("{file} waits for ordinary Wi-Fi; {CARRIES_ON}").into());
         }
         if code != 0 {
-            return Err(format!("{file} could not be downloaded: 'curl' failed (exit {code}): {said}").into());
+            return Err(download_stopped(&file, before, part_size(), code, &said).into());
         }
     }
     let _as = as_owner()?;
@@ -1228,6 +1239,9 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
                 microg()?;
             }
             step(&["systemctl", "enable", "--now", "waydroid-container.service"])?;
+            // It was passed over at start-up, before Android was here: without
+            // this Android never stopped by itself until the next restart.
+            let _ = util::run(&["systemctl", "start", "discovery-android-idle.timer"]);
             // Let Android reach the network through the firewall.
             let _ = util::run(&["firewall-cmd", "--permanent", "--zone=trusted", "--add-interface=waydroid0"]);
             let _ = util::run(&["firewall-cmd", "--reload"]);
@@ -1302,7 +1316,7 @@ fn run_named(name: &str, q: &Queue) -> Result<()> {
         }
         "ai-webui" => {
             // From 5.83 Local AI's chat is DiscoveryOS's own app (local-ai),
-            // so new computers no longer download Open WebUI (Ev, 2026-12-11).
+            // so new computers no longer download Open WebUI.
             // The step keeps its name so set-up lists from older builds still work.
             step(&["systemctl", "--global", "enable", "discovery-ai-library.service"])?;
             util::write_atomic(Path::new("/usr/local/share/applications/org.discoveryos.LocalAI.desktop"), LOCAL_AI_ENTRY.as_bytes(), 0o644)?;
@@ -1419,11 +1433,12 @@ pub fn plain_error(raw: &str) -> String {
     if is_refused(raw) {
         return "a system update is being prepared or waits for a restart. It is tried again by itself".to_string();
     }
+    // Before "offline": a download that found no room says it failed too.
+    if is_full_error(raw) {
+        return "the drive is too full for it. Free some space and it is tried again".to_string();
+    }
     if is_offline_error(raw) {
         return "it could not be downloaded (is the computer online?). It is tried again by itself".to_string();
-    }
-    if l.contains("no space left") || (l.contains("needs") && l.contains("free and the drive has")) {
-        return "the drive is too full for it. Free some space and it is tried again".to_string();
     }
     if l.contains("android isn't set up yet") || l.contains("android is not set up") {
         return "it needs Android, which isn't ready yet. It is tried again by itself".to_string();
@@ -1454,6 +1469,14 @@ pub const GENERIC_ERROR: &str = "its installer stopped with an error. It is trie
 pub fn is_not_offered(raw: &str) -> bool {
     let l = raw.to_lowercase();
     ["target not found", "no remote refs found", "nothing matches", "no offline copy called", "has no version of", "has no appimage"].iter().any(|s| l.contains(s))
+}
+
+/// The drive is full, in the words of the system, pacman, Flatpak, curl and
+/// DiscoveryOS's own checks.
+fn is_full_error(raw: &str) -> bool {
+    let l = raw.to_lowercase();
+    ["no space left", "not enough free disk space", "not enough disk space", "min-free-space", "failure writing output", "failed writing"].iter().any(|s| l.contains(s))
+        || (l.contains("needs") && l.contains("free and the drive has"))
 }
 
 /// The computer is offline, or a server could not be reached.
@@ -1822,13 +1845,25 @@ fn counts_as_try(error: &str, online_after: bool) -> bool {
     online_after && !error.ends_with(CARRIES_ON)
 }
 
-/// Work through the list. Safe to run again at any time.
 /// Apps on the list that a run could still set up: not done, tries left.
 pub fn left_to_try(l: &Layout) -> usize {
     Queue::read(&queue_file(l)).ok().flatten().map(|q| q.pending()).unwrap_or(0)
 }
 
+/// Work through the list. Safe to run again at any time.
 pub fn run_queue(l: &Layout) -> Result<Status> {
+    let r = work_through(l);
+    if r.is_err() {
+        // It stopped part-way (the list could not be saved: a full drive).
+        // The last note must not go on saying an app is being set up.
+        if let Some(s) = Status::load(l).filter(|s| s.state == "working") {
+            Status { state: "waiting".into(), current: String::new(), detail: String::new(), ..s }.save(l);
+        }
+    }
+    r
+}
+
+fn work_through(l: &Layout) -> Result<Status> {
     let path = queue_file(l);
     if Queue::read(&path)?.is_none() {
         return Ok(Status { state: "done".into(), ..Default::default() });
@@ -2293,6 +2328,29 @@ printf '%s\n' "${{DLAGENTS[@]}}"; echo "left over: ${{_i-none}}""#
     }
 
     #[test]
+    fn a_stopped_offline_copy_that_got_further_is_not_a_failed_try() {
+        let further = download_stopped("wiki_2026-02.zim", 40 << 30, 41 << 30, 56, "Recv failure: Connection reset by peer");
+        assert!(!counts_as_try(&further, true) && !is_transient(&further), "{further}");
+        // Nothing new arrived: why it failed is kept, and it counts as before.
+        let stuck = download_stopped("wiki_2026-02.zim", 40 << 30, 40 << 30, 22, "The requested URL returned error: 404");
+        assert!(counts_as_try(&stuck, true) && stuck.contains("404"), "{stuck}");
+    }
+
+    #[test]
+    fn a_full_drive_is_not_blamed_on_the_connection() {
+        for raw in [
+            "'pacman -S x' failed (exit 1): error: Partition /usr too full: 90211 blocks needed, 512 blocks free | error: failed to commit transaction (not enough free disk space)",
+            "'pacman -S x' failed (exit 1): error: failed retrieving file 'x.pkg.tar.zst' from archive.archlinux.org : Failure writing output to destination | error: failed to retrieve some files",
+            "an Android app store could not be downloaded: 'curl' failed (exit 23): curl: (23) Failed writing body",
+            "'flatpak install x' failed (exit 1): error: Failed to install org.x: min-free-space-size 500MB would be exceeded",
+            "wiki.zim needs 24 GB free and the drive has 3 GB; free some room and it is tried again",
+        ] {
+            assert!(plain_error(raw).contains("too full"), "{raw}");
+        }
+        assert!(plain_error("'pacman -S x' failed (exit 1): error: failed retrieving file 'x'").contains("online"));
+    }
+
+    #[test]
     fn aur_recipe_needs() {
         let si = "pkgbase = system76-keyboard-configurator\n\tpkgver = 1.3.12\n\tmakedepends = cargo\n\tmakedepends = systemd\n\tdepends = gtk3\n\tdepends = hidapi>=0.10\n\tdepends = xz\n\toptdepends = foo: bar\n\npkgname = system76-keyboard-configurator\n";
         assert_eq!(srcinfo_needs(si), vec!["cargo", "systemd", "gtk3", "hidapi", "xz"]);
@@ -2323,7 +2381,10 @@ printf '%s\n' "${{DLAGENTS[@]}}"; echo "left over: ${{_i-none}}""#
         std::fs::write(queue_file(&l), b"{\"user\": \"al\", \"jobs\": [").unwrap();
         assert!(edit_queue(&l, |_| Ok(())).is_err());
         assert_eq!(std::fs::read(queue_file(&l)).unwrap(), b"{\"user\": \"al\", \"jobs\": [", "byte for byte unchanged");
+        // A run that stops on an error does not leave "being set up" on show.
+        Status { state: "working".into(), current: "VLC".into(), detail: "1 GB of 2 GB".into(), total: 1, ..Default::default() }.save(&l);
         assert!(run_queue(&l).is_err(), "the worker reports it too");
+        assert_eq!(Status::load(&l).unwrap(), Status { state: "waiting".into(), total: 1, ..Default::default() });
         let _ = std::fs::remove_dir_all(&d);
     }
 

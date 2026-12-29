@@ -84,7 +84,7 @@ rm -rf "$share"
 mkdir -p "$share/com.system76.CosmicTheme.Dark" "$share/com.system76.CosmicTheme.Dark.Builder" "$share/com.system76.CosmicPanel.Panel/v1"
 cp -r "$t" "$share/com.system76.CosmicTheme.Dark/"
 cp -r "$b" "$share/com.system76.CosmicTheme.Dark.Builder/"
-# The dock: Ev's floating dock, only as wide as what it holds, raised 14
+# The dock: a floating dock, only as wide as what it holds, raised 14
 # above the bottom edge. Duskfall 2.0's bottom bar is Outline Glass: 22
 # corners, a thin clean outline, and the panel at 72% over COSMIC's own blur.
 # (COSMIC draws the outline in one colour and has no left-to-right tint.)

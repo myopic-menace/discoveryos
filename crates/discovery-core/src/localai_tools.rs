@@ -1352,6 +1352,16 @@ fn add_months(day: &str, months: i64) -> Option<String> {
     Some(format!("{y:04}-{m:02}-{:02}", d.min(last)))
 }
 
+/// Days from one "2026-03-01" to another, counted on the calendar: counted in
+/// hours, a day went missing when the clocks went forward in between.
+fn days_between(from: &str, to: &str) -> Option<i64> {
+    let day = |s: &str| {
+        let mut it = s.split('-');
+        Some(crate::localai_today::days_from_civil(it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+    };
+    Some(day(to)? - day(from)?)
+}
+
 pub fn dates(what: &str, date: &str, change: &str, other: &str) -> std::result::Result<Value, String> {
     let d = date_words(date)?;
     match what {
@@ -1368,10 +1378,9 @@ pub fn dates(what: &str, date: &str, change: &str, other: &str) -> std::result::
         }
         "between" => {
             let o = date_words(other)?;
-            let a: i64 = date_cmd(&format!("{} 12:00", date_cmd(&d, "%Y-%m-%d")?), "%s")?.parse().map_err(|_| "bad date")?;
-            let b: i64 = date_cmd(&format!("{} 12:00", date_cmd(&o, "%Y-%m-%d")?), "%s")?.parse().map_err(|_| "bad date")?;
-            let days = (b - a) / 86_400;
-            Ok(json!({ "from": date_cmd(&d, "%Y-%m-%d")?, "to": date_cmd(&o, "%Y-%m-%d")?, "days": days, "weeks": fmt_num(days as f64 / 7.0) }))
+            let (from, to) = (date_cmd(&d, "%Y-%m-%d")?, date_cmd(&o, "%Y-%m-%d")?);
+            let days = days_between(&from, &to).ok_or("I couldn't work out those dates.")?;
+            Ok(json!({ "from": from, "to": to, "days": days, "weeks": fmt_num(days as f64 / 7.0) }))
         }
         _ => Err("what must be now, add, between or weekday.".into()),
     }
@@ -2234,6 +2243,10 @@ mod tests {
         assert!(date_words("today; rm -rf /").is_err());
         assert!(date_words("$(id)").is_err());
         assert_eq!(date_words("").unwrap(), "today");
+        // Over both changes of the clocks, and backwards.
+        assert_eq!(days_between("2026-03-01", "2026-04-01"), Some(31));
+        assert_eq!(days_between("2026-10-01", "2026-11-05"), Some(35));
+        assert_eq!(days_between("2027-01-01", "2026-12-31"), Some(-1));
         if util::have("date") {
             let v = dates("between", "2026-01-01", "", "2026-03-01").unwrap();
             assert_eq!(v["days"], 59);

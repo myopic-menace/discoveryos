@@ -229,6 +229,44 @@ pub fn with_free_name(mut d: DataDrive, fstab: &str) -> DataDrive {
     d
 }
 
+/// The same drives, with names that fit what fstab already says. The order
+/// drives are found in can change from one startup to the next, and a drive
+/// can be taken out, so a name counted out by `find` alone could be the
+/// place of another drive with the same label. A drive Discovery opens keeps
+/// the name of its place; any other gets a name that no line of fstab uses.
+pub fn settle_names(mut found: Vec<DataDrive>, fstab: &str) -> Vec<DataDrive> {
+    let in_mnt = |at: &str| at.trim_end_matches('/').strip_prefix("/mnt/").filter(|n| !n.is_empty() && !n.contains('/')).map(str::to_string);
+    let kept: Vec<Option<String>> = found.iter().map(|d| ours_at(fstab, &d.uuid).and_then(|at| in_mnt(&at))).collect();
+    let mut used: Vec<String> = kept.iter().flatten().cloned().collect();
+    for (d, kept) in found.iter_mut().zip(kept) {
+        if let Some(name) = kept {
+            d.name = name;
+            continue;
+        }
+        let others: Vec<String> = fstab.lines().filter_map(fields).filter(|(what, _)| !names_drive(what, d)).filter_map(|(_, at)| in_mnt(&at)).collect();
+        let base = folder_name(&d.label, d.size);
+        let mut name = base.clone();
+        let mut n = 2;
+        while used.contains(&name) || others.contains(&name) {
+            name = format!("{base} {n}");
+            n += 1;
+        }
+        used.push(name.clone());
+        d.name = name;
+    }
+    found
+}
+
+/// The drive meant by a typed name: its folder name first, as two drives can
+/// share a label, then its label or its place in /dev.
+pub fn pick<'a>(found: &'a [DataDrive], name: &str) -> Option<&'a DataDrive> {
+    found
+        .iter()
+        .find(|d| d.name == name)
+        .or_else(|| found.iter().find(|d| d.name.eq_ignore_ascii_case(name)))
+        .or_else(|| found.iter().find(|d| d.label.eq_ignore_ascii_case(name) || d.node == name))
+}
+
 /// Drives Discovery opens at startup: (UUID, where, kind of filesystem).
 pub fn ours(fstab: &str) -> Vec<(String, String, String)> {
     fstab
@@ -387,6 +425,41 @@ mod tests {
         ]}"#;
         let f = find(pair, &[]);
         assert_eq!(f.iter().map(|d| (d.uuid.as_str(), d.name.as_str(), d.node.as_str())).collect::<Vec<_>>(), vec![("5555", "Media", "/dev/sda"), ("6666", "Media 2", "/dev/sdc")]);
+    }
+
+    #[test]
+    fn two_drives_with_one_label_never_share_a_place() {
+        let two = |first: &str, second: &str| {
+            let one = |n: &str, uuid: &str| format!(r#"{{"name":"{n}","path":"/dev/{n}","type":"disk","tran":"sata","rm":false,"hotplug":false,"fstype":"ext4","label":"Media","uuid":"{uuid}","size":2000398934016,"mountpoints":[null]}}"#);
+            find(&format!(r#"{{"blockdevices":[{},{}]}}"#, one("sda", first), one("sdb", second)), &[])
+        };
+        let names = |f: &[DataDrive]| f.iter().map(|d| (d.uuid.clone(), d.name.clone())).collect::<Vec<_>>();
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let root = "UUID=2222 / btrfs rw 0 0\n";
+        let f = settle_names(two("5555", "6666"), root);
+        assert_eq!(names(&f), vec![pair("5555", "Media"), pair("6666", "Media 2")]);
+        let tab = with_line(root, "5555", &fstab_line(&f[0], 1000, 1000));
+        // The next startup finds them the other way round.
+        let f = settle_names(two("6666", "5555"), &tab);
+        assert_eq!(names(&f), vec![pair("6666", "Media 2"), pair("5555", "Media")]);
+        assert_eq!(pick(&f, "Media").unwrap().uuid, "5555", "the name goes before a shared label");
+        assert_eq!(pick(&f, "media 2").unwrap().uuid, "6666");
+        assert_eq!(pick(&f, "/dev/sda").unwrap().uuid, "6666");
+        assert!(pick(&f, "Films").is_none());
+        // Both open: each keeps its place, in either order.
+        let both = with_line(&tab, "6666", &fstab_line(&f[0], 1000, 1000));
+        for f in [two("5555", "6666"), two("6666", "5555")] {
+            for d in settle_names(f, &both) {
+                assert_eq!(ours_at(&both, &d.uuid), Some(mount_point(&d)));
+            }
+        }
+        // The first drive was taken out for a new one: its place stays its own.
+        let f = settle_names(two("7777", "8888"), &tab);
+        assert_eq!(names(&f), vec![pair("7777", "Media 2"), pair("8888", "Media 3")]);
+        // A place the owner uses for something else is not taken either, but
+        // the owner's line for this very drive does not count against it.
+        assert_eq!(settle_names(two("5555", "6666"), "nas:/films /mnt/Media/ nfs defaults 0 0\n")[0].name, "Media 2");
+        assert_eq!(settle_names(two("5555", "6666"), "UUID=5555 /mnt/Media ext4 defaults 0 2\n")[0].name, "Media");
     }
 
     #[test]

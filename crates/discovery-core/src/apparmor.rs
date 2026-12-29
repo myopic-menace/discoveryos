@@ -13,6 +13,7 @@
 //!
 //! Off switch: the file /etc/discovery/apparmor-off (`discovery apparmor off`).
 
+use crate::bail;
 use crate::util::{self, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -424,25 +425,47 @@ pub fn status() -> Option<Status> {
     kernel_on().then(|| count(&fs::read_to_string(LOADED).unwrap_or_default()))
 }
 
-/// Turn it on or off for good. Off takes effect now (every profile is
-/// unloaded); the kernel setting follows with the next system version.
-pub fn set(on: bool) -> Result<()> {
-    let switch = root().join(OFF_SWITCH);
+const UNITS: [&str; 2] = ["apparmor.service", "discovery-apparmor.service"];
+
+/// The switch and the two services, which must agree. With the switch off but
+/// apparmor.service still on, the next start would hold every program to its
+/// profile, with nothing to set them to watch-only. So when the services
+/// cannot be changed, the switch goes back and the person is told.
+fn switch_in(root: &Path, on: bool, systemctl: &dyn Fn(&str)) -> Result<()> {
+    let switch = root.join(OFF_SWITCH);
     if on {
-        let _ = fs::remove_file(&switch);
-        let _ = util::run(&["systemctl", "enable", "apparmor.service", "discovery-apparmor.service"]);
-        if kernel_on() {
-            let _ = util::run(&["systemctl", "restart", "apparmor.service"]);
-            let _ = util::run(&["systemctl", "start", "discovery-apparmor.service"]);
+        match fs::remove_file(&switch) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => bail!("AppArmor could not be turned on: {e}"),
+            _ => systemctl("enable"),
         }
     } else {
         util::write_atomic(&switch, b"# DiscoveryOS: AppArmor is off (discovery apparmor on undoes this).\n", 0o644)?;
-        let _ = util::run(&["systemctl", "disable", "apparmor.service", "discovery-apparmor.service"]);
-        if kernel_on() {
-            for line in fs::read_to_string(LOADED).unwrap_or_default().lines() {
-                if let Some((name, _)) = line.rsplit_once(" (") {
-                    let _ = fs::write(REMOVE, name);
-                }
+        systemctl("disable");
+        if UNITS.iter().any(|u| util::unit_enabled_in(root, u)) {
+            let _ = fs::remove_file(&switch);
+            systemctl("enable");
+            bail!("AppArmor could not be turned off, so it was left on");
+        }
+    }
+    Ok(())
+}
+
+/// Turn it on or off for good. Off takes effect now (every profile is
+/// unloaded); the kernel setting follows with the next system version.
+pub fn set(on: bool) -> Result<()> {
+    switch_in(&root(), on, &|what| {
+        let _ = util::run(&["systemctl", what, UNITS[0], UNITS[1]]);
+    })?;
+    if !kernel_on() {
+        return Ok(());
+    }
+    if on {
+        let _ = util::run(&["systemctl", "restart", "apparmor.service"]);
+        let _ = util::run(&["systemctl", "start", "discovery-apparmor.service"]);
+    } else {
+        for line in fs::read_to_string(LOADED).unwrap_or_default().lines() {
+            if let Some((name, _)) = line.rsplit_once(" (") {
+                let _ = fs::write(REMOVE, name);
             }
         }
     }
@@ -568,6 +591,33 @@ echo compiled > "$out""#;
         assert_eq!(load_singly(&stand_in, &refused), 1);
         assert_eq!(load_singly(&stand_in, &[profiles.join("usr.bin.broken")]), 0);
         assert_eq!(load_singly(&stand_in, &[]), 0);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn turning_it_off_keeps_the_switch_and_the_services_together() {
+        let d = std::env::temp_dir().join(format!("discovery-aa-switch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let wants = d.join("etc/systemd/system/sysinit.target.wants");
+        fs::create_dir_all(&wants).unwrap();
+        // A stand-in for systemctl: it links and unlinks the service.
+        let link = wants.join("apparmor.service");
+        let works = |what: &str| {
+            let _ = fs::remove_file(&link);
+            if what == "enable" {
+                std::os::unix::fs::symlink("/usr/lib/systemd/system/apparmor.service", &link).unwrap();
+            }
+        };
+        works("enable");
+        // The services stay on (a full drive, say): the switch does not say off.
+        assert!(switch_in(&d, false, &|_| {}).is_err());
+        assert!(wanted_in(&d) && link.is_symlink());
+        assert!(switch_in(&d, false, &works).is_ok());
+        assert!(!wanted_in(&d) && !link.is_symlink());
+        assert!(switch_in(&d, true, &works).is_ok());
+        assert!(wanted_in(&d) && link.is_symlink());
+        // On when it already was: nothing to remove is not an error.
+        assert!(switch_in(&d, true, &works).is_ok());
         let _ = fs::remove_dir_all(&d);
     }
 
