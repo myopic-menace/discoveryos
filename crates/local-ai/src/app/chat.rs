@@ -424,7 +424,7 @@ impl App {
         if let Some((e, t)) = &self.editing {
             if *e == i {
                 return column![
-                    ui::still(id_container(container(text_editor(t).placeholder("Your message").on_action(Msg::EditAct).size(ui::px(READ)).padding(10).height(Length::Shrink).key_binding(edit_keys)).max_height(320), Id::new(EDIT))),
+                    container(ui::still(id_container(container(text_editor(t).placeholder("Your message").on_action(Msg::EditAct).size(ui::px(READ)).padding(6).height(Length::Shrink).key_binding(edit_keys).style(on_card)).max_height(320), Id::new(EDIT)))).padding(8).class(theme::Container::Card),
                     ui::ending(vec![btn("Cancel", Some(Msg::EditCancel)), go("Send", Some(Msg::EditSend))])
                 ]
                 .spacing(8)
@@ -813,11 +813,7 @@ impl App {
             .height(Length::Shrink)
             .key_binding(composer_keys)
             // The card around it is its frame.
-            .style(|t: &Theme, _| {
-                let c = t.cosmic();
-                let on = Color::from(c.primary(false).component.on);
-                text_editor::Style { background: Color::TRANSPARENT.into(), border: Default::default(), placeholder: on.scale_alpha(0.7), value: on, selection: Color::from(c.accent.base).scale_alpha(0.4) }
-            });
+            .style(on_card);
         c = c.push(ui::still(id_container(container(editor).max_height(200), Id::new(ASK))));
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
         r = r.push(icon_btn("mail-attachment-symbolic", "Add files", false, Some(Msg::Attach)));
@@ -863,4 +859,11 @@ fn side_row<'a>(icon: &'static str, words: impl Into<String>) -> Element<'a, Msg
 
 fn heading<'a>(words: &'static str) -> Element<'a, Msg> {
     container(bold(words)).padding(ui::sides(12.0, 12.0, 4.0, 12.0)).into()
+}
+
+/// A box to type in on a card, which is its frame.
+fn on_card(t: &Theme, _: text_editor::Status) -> text_editor::Style {
+    let c = t.cosmic();
+    let on = Color::from(c.primary(false).component.on);
+    text_editor::Style { background: Color::TRANSPARENT.into(), border: Default::default(), placeholder: on.scale_alpha(0.7), value: on, selection: Color::from(c.accent.base).scale_alpha(0.4) }
 }
