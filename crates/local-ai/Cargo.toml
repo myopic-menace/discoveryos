@@ -23,6 +23,8 @@ libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = fa
     "xdg-portal",
     "markdown",
 ] }
+# What a part drawn by hand (near.rs) tells a screen reader; already in the build.
+iced_accessibility = { git = "https://github.com/pop-os/libcosmic" }
 # The kinds of picture shown in a chat (libcosmic's own iced reads none).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 # The desktop's own file chooser (through the portal), for picking folders and files.
