@@ -389,6 +389,10 @@ impl App {
                 chips.push(btn(ch.title.clone(), Some(Msg::OpenChat(ch.id.clone()))));
             }
             c = c.push(ui::buttons(chips));
+        } else if let Some(w) = self.place.missing.as_ref().filter(|_| self.loaded && self.models.is_empty()) {
+            c = c.push(title("Your models aren't connected"));
+            c = c.push(line(w.clone()));
+            c = c.push(go("Open Models", Some(Msg::Sheet(Sheet::Models))));
         } else if self.loaded && self.models.is_empty() {
             c = c.push(title("No models yet"));
             c = c.push(line(if ai::ollama_up() { "Download one to start chatting. It stays on this computer." } else { "Local AI is still starting up. If this stays, restart the computer." }.into()));
@@ -490,7 +494,7 @@ impl App {
         if let Some((e, t)) = &self.editing {
             if *e == i {
                 return column![
-                    ui::named("edit", field("Your message", t).on_input(Msg::EditText).on_submit(|_| Msg::EditSend)),
+                    container(ui::still(id_container(container(text_editor(t).placeholder("Your message").on_action(Msg::EditAct).size(ui::px(READ)).padding(6).height(Length::Shrink).key_binding(edit_keys).style(on_card)).max_height(320), Id::new(EDIT)))).padding(8).class(theme::Container::Card),
                     ui::ending(vec![btn("Cancel", Some(Msg::EditCancel)), go("Send", Some(Msg::EditSend))])
                 ]
                 .spacing(8)
@@ -577,7 +581,7 @@ impl App {
                 if self.can_retry() && !self.prefs.offline && self.models.iter().any(|m| m.online) {
                     acts.push(self.menu_button(Popup::AskOther, body("Ask another model"), 380.0));
                 }
-                if self.cut_short || m.stopped {
+                if m.cut || m.stopped || !m.error.is_empty() && !m.text.trim().is_empty() {
                     acts.push(quiet("Continue", Some(Msg::Continue)));
                 }
             }
@@ -590,7 +594,7 @@ impl App {
             }
         }
         // An answer that isn't whole says so, and what to do about it with it.
-        let stay = last && (self.popup == Popup::AskOther || self.cut_short || m.stopped || !m.error.is_empty());
+        let stay = last && (self.popup == Popup::AskOther || m.cut || m.stopped || !m.error.is_empty());
         near(c, (!acts.is_empty()).then(|| ui::buttons(acts)), 8.0, stay)
     }
 
@@ -901,11 +905,7 @@ impl App {
             .height(Length::Shrink)
             .key_binding(composer_keys)
             // The card around it is its frame.
-            .style(|t: &Theme, _| {
-                let c = t.cosmic();
-                let on = Color::from(c.primary(false).component.on);
-                text_editor::Style { background: Color::TRANSPARENT.into(), border: Default::default(), placeholder: on.scale_alpha(0.7), value: on, selection: Color::from(c.accent.base).scale_alpha(0.4) }
-            });
+            .style(on_card);
         c = c.push(ui::still(id_container(container(editor).max_height(200), Id::new(ASK))));
         let mut r = Row::new().spacing(4).align_y(Alignment::Center);
         let small_window = self.narrow();
@@ -948,4 +948,11 @@ fn side_row<'a>(icon: &'static str, words: impl Into<String>) -> Element<'a, Msg
 
 fn heading<'a>(words: &'static str) -> Element<'a, Msg> {
     container(bold(words)).padding(ui::sides(12.0, 12.0, 4.0, 12.0)).into()
+}
+
+/// A box to type in on a card, which is its frame.
+fn on_card(t: &Theme, _: text_editor::Status) -> text_editor::Style {
+    let c = t.cosmic();
+    let on = Color::from(c.primary(false).component.on);
+    text_editor::Style { background: Color::TRANSPARENT.into(), border: Default::default(), placeholder: on.scale_alpha(0.7), value: on, selection: Color::from(c.accent.base).scale_alpha(0.4) }
 }

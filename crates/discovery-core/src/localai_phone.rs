@@ -915,7 +915,7 @@ impl Desk {
             };
         }
         if chat.title.is_empty() {
-            chat.title = localai::title_for(&q.text);
+            chat.title = localai::title_of(&q);
         }
         // A reply to one message in particular says which.
         if let Some(quote) = asked.iter().map(|w| w.quote.as_str()).find(|t| !t.is_empty()) {
