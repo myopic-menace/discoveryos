@@ -272,7 +272,7 @@ impl Words {
         let free = ready && !self.busy();
         let doing = self.waiting.as_ref().or(self.answers.last().map(|a| &a.job));
         let jobs = ui::buttons(w::JOBS.iter().map(|(j, name)| pick(*name, doing == Some(j), free.then(|| Msg::Do(j.clone())))).collect());
-        let ask = ui::named(BOX, ui::field("Or say what to do: translate to Spanish, make it a list\u{2026}", &self.ask).on_input(Msg::Ask).on_submit(|_| Msg::AskSend));
+        let ask = ui::named(BOX, ui::field("Or say what to do", &self.ask).on_input(Msg::Ask).on_submit(|_| Msg::AskSend));
 
         let mut page = column![column![bold(if self.typing { "Nothing is highlighted" } else { "Highlighted" }), given].spacing(8)].spacing(16);
         if self.typing && words.is_empty() {
