@@ -18,7 +18,8 @@
         "Jobs can run every other week, and dates can be written as \"January 15\" or \"tomorrow\". A job that comes due while another one runs is no longer skipped",
         "A timer that ran out while the computer was off is told when it's back. One set from your phone rings on your phone",
         "On the phone, edited, deleted and quoted messages count, and /stop also drops the messages still waiting",
-        "Dictation takes three minutes in one go (it stopped at 30 seconds), and keeps what you said if the microphone comes unplugged"
+        "Dictation takes three minutes in one go (it stopped at 30 seconds), and keeps what you said if the microphone comes unplugged",
+        "Small fixes to the system: a backup that was only partly copied never replaces a good one, and app updates and drive checks go on as usual after the clock was wrong"
       ]
     },
     {
