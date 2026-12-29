@@ -525,6 +525,26 @@ fn draw_every_screen() {
     for g in discovery_core::localai_tools::SWITCHES.iter().map(|t| t.0) {
         all.push((format!("tool-{g}"), Box::new(move || { let mut a = used("draw"); let _ = a.update(Msg::OpenSettingsAt(Tab::Tools)); a }), Some(Msg::ToolPage(Some(g)))));
     }
+    // A kit's card: on its way, being made ready, and with only that left.
+    let kit = |set: fn(&mut App)| -> Make {
+        Box::new(move || {
+            let mut a = used("draw");
+            let _ = a.update(Msg::OpenSettingsAt(Tab::Tools));
+            set(&mut a);
+            a
+        })
+    };
+    all.push(("kit-getting".into(), kit(|a| a.addon = Some(("rust", 120_000_000, 290_000_000, Default::default()))), Some(Msg::ToolPage(Some("code")))));
+    all.push(("kit-making".into(), kit(|a| a.addon = Some(("rust", 290_000_000, 290_000_000, Default::default()))), Some(Msg::ToolPage(Some("code")))));
+    all.push(("kit-begun".into(), kit(|a| {
+        for p in discovery_core::localai_addons::kit("rust").unwrap().parts {
+            let n = p.url.rsplit('/').next().unwrap().to_string();
+            let into = match p.unpack { discovery_core::localai_addons::Unpack::Merge { into, .. } => into, _ => unreachable!() };
+            let d = discovery_core::localai_addons::dir(&a.home, "rust").join(".got");
+            std::fs::create_dir_all(&d).unwrap();
+            if into != "app" { std::fs::write(d.join(format!("{into}@{n}")), b"").unwrap(); }
+        }
+    }), Some(Msg::ToolPage(Some("code")))));
     for (name, m) in [
         ("search", Msg::Sheet(Sheet::Search)), ("today", Msg::Sheet(Sheet::Today)), ("project", Msg::Sheet(Sheet::Project("p1".into()))),
         ("m-model", Msg::Popup(Popup::Model)), ("m-add", Msg::Popup(Popup::Add)), ("m-tools", Msg::Popup(Popup::Tools)), ("m-voice", Msg::Popup(Popup::Voice)), ("m-other", Msg::Popup(Popup::AskOther)),

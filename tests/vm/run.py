@@ -971,8 +971,52 @@ def s_minimize(r):
         r.say(f"known fault in COSMIC {version}, without a graphics card only: {log}")
 
 
+def s_rust_kit(r):
+    """The offline Rust kit: a broken-off download carries on, then with the internet cut the starter app is built, opened, changed and opened again."""
+    r.m.memory = 8192
+    r.install(autologin=True)
+    r.boot()
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, f"this build runs ({r.build()})")
+    signed_in(r)
+    desk(r, "pkill -u test -x ground-control; sleep 1")
+    out = desk(r, "discovery ai kit rust")[1]
+    r.check("not here" in out, f"nothing is fetched by itself: {out.strip()}")
+    # Broken off on the way, then asked for again.
+    desk(r, "timeout 12 discovery ai kit rust get > kit1.log 2>&1")
+    begun = desk(r, "du -sm ~/.local/share/discovery/local-ai-addons 2>/dev/null; tail -2 kit1.log; discovery ai kit rust")[1]
+    r.say(f"broken off: {begun.strip()}")
+    code = desk(r, "time discovery ai kit rust get > kit2.log 2>&1", wait=2400)
+    r.check(code[0] == 0, "it carries on, and is made ready" + ("" if code[0] == 0 else ": " + desk(r, "tail -5 kit2.log")[1]))
+    print(code[1], desk(r, "cat kit2.log; discovery ai kit rust; free -m")[1])
+    # From here on there is no internet.
+    r.m.qmp("set_link", name="net0", up=False)
+    time.sleep(3)
+    r.check(desk(r, "curl -sS -m 8 https://static.rust-lang.org -o /dev/null")[0] != 0, "the internet is cut")
+    env = ('K=$(readlink -f "$(discovery ai kit rust | sed -nE \'s/.*ready, in (.*) \\(about.*/\\1/p\')"); export PATH=$K/app/bin:$K/rust/bin:/usr/bin CARGO_HOME=$K/app/cargo CARGO_NET_OFFLINE=true; ')
+    r.check(desk(r, "command -v cc cargo rustc")[0] != 0, "the computer itself has no compiler")
+    start = desk(r, env + "du -sm $K; cp -r $K/app/starter first && cp -r $K/warm first/target && cd first && time cargo build 2>&1 | tail -30; test -x target/debug/starter", wait=1500)
+    r.check(start[0] == 0, "the starter app is built" + ("" if start[0] == 0 else "\n" + start[1]))
+    print(start[1])
+    window(r, "first/target/debug/starter", "kit-starter")
+    # Changed: another name, another list of choices, and a crate from the kit it didn't use.
+    change = ("cd first && sed -i 's/TITLE: &str = \"Starter\"/TITLE: \\&str = \"Seed swap\"/; s/\"Everyday\", \"Treat\", \"Gift\"/\"Flowers\", \"Herbs\", \"Beans\"/' src/app.rs && grep -q 'Seed swap' src/app.rs && grep -q Beans src/app.rs && "
+              "sed -i 's/^\\[dependencies\\]/[dependencies]\\nregex = \"1\"/' Cargo.toml && printf '\\n#[test]\\nfn it_finds() { assert!(regex::Regex::new(\"b.d\").unwrap().is_match(\"bed\")); }\\n' >> src/app.rs && ")
+    out = desk(r, env + change + "time cargo build 2>&1 | tail -30; test ${PIPESTATUS[0]} = 0 && cargo test 2>&1 | tail -30 && cargo clippy --version && cargo fmt --version", wait=1500)
+    r.check(out[0] == 0 and "it_finds ... ok" in out[1], "a changed app, with another crate, is built and its test passes" + "\n" + out[1])
+    window(r, "first/target/debug/starter", "kit-changed")
+    r.expect(desk(r, env + "test -f $K/rust/share/doc/rust/html/book/index.html -a -f $K/app/LICENSES.md")[0] == 0, "the Rust book and the licences are in it")
+    desk(r, "discovery ai kit rust remove")
+    r.check("not here" in desk(r, "discovery ai kit rust")[1] and desk(r, "du -sm ~/.local/share/discovery/local-ai-addons | cut -f1")[1].strip().split("\n")[-1] in ("0", "1"), "it is removed, and the room is free again")
+    r.check(desk(r, "test -x first/target/debug/starter")[0] == 0, "the app made with it stays")
+    r.healthy("at the desktop")
+
+
 SCENARIOS = {
     "minimize": s_minimize,
+    "rust-kit": s_rust_kit,
     "computer": s_computer,
     "windows": s_windows,
     "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "local-ai": s_local_ai, "secure-boot": s_secure_boot,

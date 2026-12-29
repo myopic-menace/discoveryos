@@ -3,6 +3,9 @@
 use super::*;
 use cosmic::iced::widget::{column, row};
 
+/// What the Rust kit is for, and what it can't do, on its card.
+const RUST_KIT: &str = "Everything to build COSMIC apps in Rust without internet: the compiler, its manuals, 27 crates and a starter app. An app that needs any other crate waits until you're online.";
+
 impl App {
     /// A row with what it is and its control, beside or under it.
     pub(super) fn item<'a>(&self, title: impl Into<String>, about: impl Into<String>, right: Option<Element<'a, Msg>>) -> Item<'a, Msg> {
@@ -404,6 +407,7 @@ impl App {
                     switch("Let code use the internet", "Off keeps every program sealed off from the web as well as from your files", p.code_net, Some(Msg::CodeNet)),
                 ]));
                 c = c.push(body(if discovery_core::localai_tools::sandbox_ready() { "Programs run in a sealed box: they can't see your files or change anything on the computer." } else { "Running code needs bubblewrap and Python, which aren't on this computer yet." }));
+                c = c.push(self.kit_card(discovery_core::localai_kit::KEY, RUST_KIT));
             }
             "notes" => {
                 use discovery_core::localai_obsidian as ob;
@@ -591,6 +595,43 @@ impl App {
                 let pct = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
                 col = col.push(column![meter(pct), small(format!("{} of {} \u{00b7} it carries on if the connection drops", gb(*done), gb(*total)))].spacing(5));
             }
+        }
+        section("", vec![col.into()])
+    }
+
+    /// One of Forge's kits (localai_addons::kit): what it is, its real size
+    /// before anything is fetched, how far it is, and Remove.
+    pub(super) fn kit_card(&self, key: &'static str, what: &str) -> Element<'_, Msg> {
+        let Some(a) = addons::kit(key) else { return Space::new().into() };
+        // Small enough to be told in MB.
+        let gb = |b: u64| if b < 1_000_000_000 { format!("{} MB", b.div_ceil(1_000_000)) } else { gb(b) };
+        let (left, takes) = (addons::left(&self.home, &a), gb(a.takes.max(a.bytes())));
+        let going = self.addon.as_ref().filter(|x| x.0 == key);
+        let gone = |ask: &str| sure(&format!("Remove the {}?", a.name), ask, "Remove", Msg::AddonRemove(key));
+        let mut col = Column::new().spacing(8);
+        let right: Element<Msg> = if going.is_some() {
+            btn("Stop", Some(Msg::AddonStop))
+        } else if addons::ready(&self.home, key) {
+            row![body("Ready").tone(Tone::Good), btn("Remove", Some(gone(&format!("It frees about {takes}. Apps you made stay. To use it again it has to be downloaded again."))))].spacing(10).align_y(Alignment::Center).into()
+        } else {
+            let get = match a.terms {
+                Some(t) if left > 0 => sure(&format!("Get the {}?", a.name), t, "Agree and get", Msg::AddonGet(key)),
+                _ => Msg::AddonGet(key),
+            };
+            let begun = addons::begun(&self.home, &a);
+            let says = if left == 0 { "Make it ready".to_string() } else if begun { format!("Carry on \u{00b7} {} left", gb(left)) } else { format!("Get \u{00b7} {}", gb(left)) };
+            let mut r = Row::new().spacing(8).align_y(Alignment::Center);
+            if begun {
+                r = r.push(btn("Remove", Some(gone("What has been downloaded so far is deleted."))));
+            }
+            r.push(go(says, self.addon.is_none().then_some(get))).into()
+        };
+        let room = if left == 0 { format!("Takes about {takes} on the drive.") } else { format!("Downloads {}, takes about {takes} on the drive.", gb(a.bytes())) };
+        col = col.push(ui::beside(self.narrow(), column![bold(a.name), small(what.to_string()), small(room)].spacing(3).width(Length::Fill).into(), Some(right)));
+        if let Some((_, done, total, _)) = going {
+            let last = a.finish.is_some() && done >= total;
+            let says = if last { "Making it ready: this computer builds a first app with it. That takes some minutes, once.".to_string() } else { format!("{} of {} \u{00b7} it carries on if the connection drops", gb(*done), gb(*total)) };
+            col = col.push(column![meter(if *total > 0 { *done as f32 / *total as f32 } else { 0.0 }), small(says)].spacing(5));
         }
         section("", vec![col.into()])
     }

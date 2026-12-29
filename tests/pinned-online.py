@@ -37,6 +37,18 @@ def wanted():
     pinned = set(re.findall(r'"([0-9a-f]{64})"', t)) - {s for _, s, _ in out}
     if pinned:
         sys.exit(f"  {len(pinned)} checksums in localai_addons.rs are not understood by tests/pinned-online.py: {sorted(pinned)[0]}")
+    # Forge's offline Rust kit: each list has its own address.
+    k = (SRC / "localai_kit.rs").read_text()
+    at = dict(re.findall(r'const (\w+): &str = "(https://[^"]+)";', k))
+    for lst, base in (("RUST", "RUST_DAY"), ("ARCH_PARTS", "ARCH")):
+        body = re.search(r"const %s: \[.*?\] = \[(.*?)\n\];" % lst, k, re.S).group(1)
+        out += [(f"{at[base]}/{f}", s, number(n)) for f, s, n in re.findall(r'\("([^"]+)", "([0-9a-f]{64})", ([0-9_]+)\)', body)]
+    v = re.search(r'const KIT: &str = "(\d+)";', k).group(1)
+    ours = re.search(r'const OURS_SHA256: &str = "([0-9a-f]{64})";\s*const OURS_BYTES: u64 = ([0-9_]+);', k)
+    out.append((f"https://github.com/myopic-menace/discoveryos/releases/download/rust-kit-{v}/discovery-rust-kit-{v}.tar.zst", ours[1], number(ours[2])))
+    pinned = set(re.findall(r'"([0-9a-f]{64})"', k)) - {s for _, s, _ in out}
+    if pinned:
+        sys.exit(f"  {len(pinned)} checksums in localai_kit.rs are not understood by tests/pinned-online.py")
     h = (SRC / "handy.rs").read_text()
     for r, body in re.findall(r'\n    repo: "([^"]+)",(.*?)\n\};', h, re.S):
         one = dict(re.findall(r'(\w+): "?([^",]+)"?,', body))
