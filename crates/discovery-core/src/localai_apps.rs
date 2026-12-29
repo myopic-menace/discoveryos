@@ -23,6 +23,8 @@ pub struct App {
     pub text: bool,
     /// The person's own choice for web pages or for text files.
     pub chosen: bool,
+    /// What its windows call themselves, where that isn't its id.
+    pub class: String,
 }
 
 /// Where the entries are, the person's own first.
@@ -56,6 +58,7 @@ pub fn read(path: &Path, text: &str) -> Option<App> {
             "NoDisplay" | "Hidden" => hidden |= v == "true",
             "OnlyShowIn" => hidden |= !v.split(';').any(|d| d == "COSMIC"),
             "NotShowIn" => hidden |= v.split(';').any(|d| d == "COSMIC"),
+            "StartupWMClass" => a.class = v.to_string(),
             "Terminal" => a.terminal = v == "true",
             "Exec" | "DBusActivatable" => runs |= !v.is_empty() && v != "false",
             "MimeType" => {
@@ -200,6 +203,19 @@ pub fn names(all: &[App]) -> String {
     n.dedup();
     n.truncate(80);
     n.join(", ")
+}
+
+/// The app a window belongs to, by what the window calls its app.
+pub fn of_window<'a>(all: &'a [App], app_id: &str) -> Option<&'a App> {
+    if app_id.is_empty() {
+        return None;
+    }
+    let by = |f: &dyn Fn(&App) -> bool| all.iter().find(|a| f(a));
+    by(&|a| a.id.eq_ignore_ascii_case(app_id) || a.class.eq_ignore_ascii_case(app_id)).or_else(|| {
+        // "firefox" for org.mozilla.firefox, "Brave-browser" for brave-browser.
+        let last = |t: &str| t.rsplit('.').next().unwrap_or(t).to_lowercase();
+        by(&|a| last(&a.id) == last(app_id) || a.name.eq_ignore_ascii_case(app_id))
+    })
 }
 
 /// Start an app the way the launcher does. It keeps running by itself.
