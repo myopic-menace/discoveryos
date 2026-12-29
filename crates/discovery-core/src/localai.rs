@@ -1287,6 +1287,9 @@ pub struct Model {
     pub think: bool,
     pub tools: bool,
     pub vision: bool,
+    /// Only a small part of it is at work on each word (Qwen4 35B-A3B), so it
+    /// stays quick when some of it is in memory instead of on the card.
+    pub experts: bool,
     pub bytes: u64,
 }
 
@@ -1329,7 +1332,27 @@ impl Model {
     }
 }
 
-/// "qwen4:35b-a3b-q4_K_M" -> ("Qwen4", "35B").
+/// A size as its makers write it: "35b" -> "35B", "35b-a3b-q4_K_M" ->
+/// "35B-A3B" (35 billion in all, about 3 billion at work on each word),
+/// "e4b" -> "E4B". None when the text doesn't start with one.
+fn named_size(tag: &str) -> Option<String> {
+    let size = |w: &str, before: &str| {
+        let w = w.to_uppercase();
+        let n = w.strip_prefix(before)?.strip_suffix('B')?;
+        n.parse::<f64>().ok().filter(|n| *n > 0.0).map(|_| w.clone())
+    };
+    let mut parts = tag.split('-');
+    let all = parts.next().and_then(|w| size(w, "").or_else(|| size(w, "E")))?;
+    Some(match parts.next().and_then(|w| size(w, "A")) {
+        Some(at_work) => format!("{all}-{at_work}"),
+        None => all,
+    })
+}
+
+/// "qwen4:35b-a3b-q4_K_M" -> ("Qwen4", "35B-A3B"). The name it was given
+/// counts before the number Ollama counted (`param_size`), which has
+/// everything in the file in it: Qwen4 35B-A3B comes with a look-up table and
+/// was shown as "Qwen4 56.4B" (5.159).
 pub fn friendly(id: &str, param_size: &str) -> (String, String) {
     let (base, tag) = id.split_once(':').unwrap_or((id, ""));
     let base = base.rsplit('/').next().unwrap_or(base);
@@ -1346,7 +1369,7 @@ pub fn friendly(id: &str, param_size: &str) -> (String, String) {
         })
         .collect::<Vec<_>>()
         .join(" ");
-    let mut size = param_size.trim().to_uppercase();
+    let mut size = named_size(tag).unwrap_or_else(|| param_size.trim().to_uppercase());
     if size.is_empty() {
         size = tag.split('-').next().unwrap_or("").to_uppercase();
         if size == "LATEST" {
@@ -1480,39 +1503,55 @@ pub fn wait_for_ollama(secs: u64) -> bool {
     }
 }
 
+/// What is kept of what Ollama tells about a model.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Traits {
+    caps: Vec<String>,
+    /// The size its makers gave it ("35B-A3B"), when the file says so.
+    size: String,
+    /// Made of many small experts, few of them at work on each word.
+    experts: bool,
+}
+
 // Cache only successful capability lists for content-addressed models. Never
 // retain /api/show's potentially large template or model metadata.
 #[derive(Default)]
-pub struct ModelCache(std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>);
+pub struct ModelCache(std::sync::Mutex<std::collections::HashMap<String, Traits>>);
 
 impl ModelCache {
-    fn capabilities(&self, digest: &str, fetch: impl FnOnce() -> Value) -> Vec<String> {
+    fn traits(&self, digest: &str, fetch: impl FnOnce() -> Value) -> Traits {
         if !digest.is_empty() {
             if let Some(hit) = self.0.lock().unwrap().get(digest) { return hit.clone(); }
         }
         let show = fetch();
         let caps: Vec<_> = show["capabilities"].as_array().into_iter().flatten()
             .filter_map(|item| item.as_str().map(str::to_owned)).collect();
-        if !digest.is_empty() && !caps.is_empty() {
+        let info = &show["model_info"];
+        let t = Traits {
+            caps,
+            size: info["general.size_label"].as_str().and_then(named_size).unwrap_or_default(),
+            experts: info.as_object().is_some_and(|o| o.iter().any(|(k, v)| k.ends_with(".expert_count") && v.as_u64().unwrap_or(0) > 1)),
+        };
+        if !digest.is_empty() && !t.caps.is_empty() {
             let mut map = self.0.lock().unwrap();
             if map.len() >= 256 { map.clear(); }
-            map.insert(digest.to_owned(), caps.clone());
+            map.insert(digest.to_owned(), t.clone());
         }
-        caps
+        t
     }
 }
 
 #[test]
 fn model_capability_cache_requires_a_digest_and_success() {
     let cache = ModelCache::default();
-    assert!(cache.capabilities("a", || Value::Null).is_empty());
+    assert!(cache.traits("a", || Value::Null).caps.is_empty());
     let show = || json!({"capabilities":["completion","vision"]});
-    let caps = cache.capabilities("a", show);
-    assert_eq!(caps.len(), 2);
-    assert_eq!(cache.capabilities("a", || panic!("duplicate lookup")), caps);
-    assert!(cache.capabilities("b", || Value::Null).is_empty());
-    cache.capabilities("", show);
-    assert!(cache.capabilities("", || Value::Null).is_empty());
+    let caps = cache.traits("a", show);
+    assert_eq!(caps.caps.len(), 2);
+    assert_eq!(cache.traits("a", || panic!("duplicate lookup")), caps);
+    assert!(cache.traits("b", || Value::Null).caps.is_empty());
+    cache.traits("", show);
+    assert!(cache.traits("", || Value::Null).caps.is_empty());
 }
 
 /// The models there are: this computer's (biggest first), then Claude's
@@ -1530,22 +1569,26 @@ pub fn models(home: &Path, prefs: &Prefs) -> Vec<Model> {
             if id.is_empty() || id.contains("embed") {
                 continue;
             }
-            let caps = cache.capabilities(m["digest"].as_str().unwrap_or(""), || ollama_show(&id));
+            let Traits { caps, size: given, experts } = cache.traits(m["digest"].as_str().unwrap_or(""), || ollama_show(&id));
             if !caps.is_empty() && !caps.iter().any(|c| c == "completion") {
                 continue; // embedding-only and the like
             }
-            let (mut name, size) = friendly(&id, m["details"]["parameter_size"].as_str().unwrap_or(""));
-            if let Some(o) = offered.iter().find(|o| (o.id.starts_with("hf.co/") || o.import.is_some()) && (id == o.id || id.strip_suffix(":latest") == Some(o.id.as_str()))) {
-                name = o.name.clone();
+            let counted = m["details"]["parameter_size"].as_str().unwrap_or("");
+            let (mut name, mut size) = friendly(&id, if given.is_empty() { counted } else { &given });
+            // The list's own name reads better ("gpt-oss 20B") and has the
+            // size in it where there is one to tell.
+            if let Some(o) = offered.iter().find(|o| id == o.id || id.strip_suffix(":latest") == Some(o.id.as_str())) {
+                (name, size) = (o.name.clone(), String::new());
             }
-            out.push(Model { id, name, size, online: false, think: caps.iter().any(|c| c == "thinking"), tools: caps.iter().any(|c| c == "tools"), vision: caps.iter().any(|c| c == "vision"), bytes: m["size"].as_u64().unwrap_or(0) });
+            out.push(Model { id, name, size, online: false, think: caps.iter().any(|c| c == "thinking"), tools: caps.iter().any(|c| c == "tools"), vision: caps.iter().any(|c| c == "vision"), experts, bytes: m["size"].as_u64().unwrap_or(0) });
         }
     }
     out.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    tell_apart(&mut out);
     if !prefs.offline && crate::claude::has_key(home) {
         let s = crate::claude::Settings::load(home);
         for (id, name) in s.claude_models() {
-            out.push(Model { id, name, size: "online".into(), online: true, think: true, tools: true, vision: true, bytes: 0 });
+            out.push(Model { id, name, size: "online".into(), online: true, think: true, tools: true, vision: true, experts: false, bytes: 0 });
         }
     }
     // Any other service the person added a key for (5.124).
@@ -1553,10 +1596,25 @@ pub fn models(home: &Path, prefs: &Prefs) -> Vec<Model> {
         for (id, name) in crate::localai_online::picked(home) {
             // DeepSeek's chat models read words only.
             let vision = !id.starts_with("online:deepseek/");
-            out.push(Model { id, name, size: "online".into(), online: true, think: false, tools: true, vision, bytes: 0 });
+            out.push(Model { id, name, size: "online".into(), online: true, think: false, tools: true, vision, experts: false, bytes: 0 });
         }
     }
     out
+}
+
+/// Two copies of one model read the same: those from outside the list get the
+/// rest of their tag as well ("Qwen4 35B-A3B Q8_0").
+fn tell_apart(models: &mut [Model]) {
+    let labels: Vec<String> = models.iter().map(Model::label).collect();
+    let alike: Vec<bool> = labels.iter().map(|l| labels.iter().filter(|x| *x == l).count() > 1).collect();
+    for (m, _) in models.iter_mut().zip(alike).filter(|x| x.1) {
+        let tag = m.id.rsplit_once(':').map_or("latest", |x| x.1);
+        let rest: Vec<&str> = tag.split('-').skip_while(|w| named_size(w).is_some() || named_size(&w[w.len().min(1)..]).is_some()).collect();
+        if !rest.is_empty() {
+            m.name = format!("{} {}", m.label(), rest.join("-").to_uppercase());
+            m.size.clear();
+        }
+    }
 }
 
 /// The model a new chat starts with: the person's pick if it is there, else
@@ -1614,6 +1672,9 @@ pub fn auto_pick(models: &[Model], text: &str, effort: u8, pictures: bool, room:
     pick.map(|m| (*m).clone())
 }
 
+/// How an answer from a model that Auto picked is signed.
+pub const AUTO_SIGN: &str = "Auto \u{00b7} ";
+
 /// Auto within a chat (5.143): a quick question goes to the bigger model that
 /// gave the last answer, as long as that one fits the graphics card (`card`,
 /// in bytes). Changing models would mean loading the other one and having it
@@ -1622,7 +1683,12 @@ pub fn auto_for(models: &[Model], chat: &Chat, room: u64, card: u64) -> Option<M
     let q = chat.msgs.iter().rev().find(|m| m.user);
     let pics = q.is_some_and(|m| m.attachments.iter().any(|a| a.image));
     let pick = auto_pick(models, q.map(|m| m.text.as_str()).unwrap_or(""), chat.effort, pics, room)?;
-    let last = chat.msgs.iter().rev().find(|m| !m.user && !m.by.is_empty()).and_then(|a| models.iter().find(|m| !m.online && m.label() == a.by));
+    let last = chat.msgs.iter().rev().find(|m| !m.user && !m.by.is_empty()).and_then(|a| {
+        // The window signs these "Auto \u{00b7} Qwen4 35B-A3B": compared whole, Auto
+        // never found the model again and changed it for every short question.
+        let by = a.by.strip_prefix(AUTO_SIGN).unwrap_or(&a.by);
+        models.iter().find(|m| !m.online && m.label() == by)
+    });
     match last {
         Some(l) if l.bytes > pick.bytes && l.bytes <= card.min(BIG_BRAIN) && (l.tools || !pick.tools) && (l.vision || !pics) => Some(l.clone()),
         _ => Some(pick),
@@ -1656,6 +1722,9 @@ pub struct Offer {
     pub name: String,
     pub gb: f64,
     pub about: String,
+    /// Only a small part of it is at work on each word (see `Model::experts`).
+    #[serde(default)]
+    pub experts: bool,
     /// For the filters in Settings › Models: everyday, code, sees, thinking, small or uncensored.
     #[serde(default)]
     pub kind: String,
@@ -1707,6 +1776,8 @@ fn pull_words(e: &str, id: &str) -> String {
     let low = e.to_lowercase();
     if low.contains("file does not exist") || low.contains("not found") {
         format!("There's no model called {id}.")
+    } else if low.contains("newer version of ollama") {
+        "This model is newer than the engine on this computer. Install the updates in Ground Control, then press Get again.".into()
     } else if low.contains("no space") {
         "The drive is full, so the download stopped. Remove a model you don't use, or make room, then press Get again.".into()
     } else if lost_connection(&low) {
@@ -3560,7 +3631,17 @@ mod tests {
 
     #[test]
     fn model_names_read_well() {
-        assert_eq!(friendly("qwen4:35b-a3b-q4_K_M", "35.0B"), ("Qwen4".into(), "35B".into()));
+        assert_eq!(friendly("qwen4:35b-a3b-q4_K_M", "35.0B"), ("Qwen4".into(), "35B-A3B".into()));
+        // Counted with everything in the file, which isn't its name.
+        assert_eq!(friendly("qwen4:35b-a3b", "56.4B").1, "35B-A3B");
+        assert_eq!(friendly("qwen4:latest", "35B-A3B").1, "35B-A3B");
+        assert_eq!(friendly("gemma4:e4b", "7.5B").1, "E4B");
+        assert_eq!(friendly("qwen3.5:122b", "125.1B").1, "122B");
+        assert_eq!(friendly("thing:abliterated", "8.0B").1, "8B");
+        let m = |id: &str| { let (name, size) = friendly(id, ""); Model { id: id.into(), name, size, ..Default::default() } };
+        let mut two = [m("qwen4:35b-a3b-q8_0"), m("qwen4:35b-a3b-q4_K_M"), m("gemma3:12b")];
+        tell_apart(&mut two);
+        assert_eq!(two.each_ref().map(Model::label), ["Qwen4 35B-A3B Q8_0", "Qwen4 35B-A3B Q4_K_M", "Gemma3 12B"]);
         assert_eq!(friendly("gemma3:12b", ""), ("Gemma3".into(), "12B".into()));
         assert_eq!(friendly("llama3.2:latest", ""), ("Llama3.2".into(), "".into()));
         assert_eq!(friendly("hf.co/someone/My-Model:Q4", "7.6B"), ("My Model".into(), "7.6B".into()));
@@ -3600,6 +3681,8 @@ mod tests {
         let mut c = Chat::new("", "auto", 1);
         c.msgs = vec![Msg::ask("Explain why the sky is blue"), Msg { by: "big".into(), text: "...".into(), ..Default::default() }, Msg::ask("And at sunset?")];
         assert_eq!(auto_for(&all, &c, 0, 16 << 30).unwrap().id, "big");
+        c.msgs[1].by = format!("{AUTO_SIGN}big");
+        assert_eq!(auto_for(&all, &c, 0, 16 << 30).unwrap().id, "big", "signed the way the window signs it");
         // Not when it runs slowly from memory, and not for a picture it can't see.
         assert_eq!(auto_for(&all, &c, 0, 8 << 30).unwrap().id, "small");
         c.msgs[2].attachments.push(Attachment { name: "a.png".into(), path: "a.png".into(), image: true });
@@ -4463,7 +4546,7 @@ mod tests {
         fs::create_dir_all(&home).unwrap();
         let mut chat = Chat::new("", "qwen4:35b", 1);
         chat.msgs.push(Msg { user: true, text: "Change the showcase page".into(), ..Default::default() });
-        let model = Model { id: "qwen4:35b".into(), name: "Qwen4".into(), size: "35B".into(), online: false, think: false, tools: true, vision: false, bytes: 0 };
+        let model = Model { id: "qwen4:35b".into(), name: "Qwen4".into(), size: "35B".into(), online: false, think: false, tools: true, vision: false, experts: false, bytes: 0 };
         let req = Request { home: home.clone(), chat, model, carry_on: false };
         let mut events = Vec::new();
         run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| events.push(e));

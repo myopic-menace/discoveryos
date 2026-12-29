@@ -186,6 +186,8 @@ impl App {
                 ("Too big for this computer", false)
             } else if bytes >= ai::BIG_BRAIN {
                 ("Big brain: runs mostly from memory, a few words a second", true)
+            } else if o.experts {
+                ("Runs partly from memory here, still fairly quick: only a small part of it works on each word", true)
             } else {
                 ("Runs partly from memory here: slower", true)
             };

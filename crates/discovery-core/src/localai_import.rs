@@ -33,6 +33,9 @@ pub struct Import {
     /// A commit of that repository, so the files never change under the checksums.
     pub revision: String,
     pub files: Vec<File>,
+    /// The first Ollama that knows this kind of model ("0.40.25").
+    #[serde(default)]
+    pub needs: String,
     /// Ollama's chat format for the family (its renderer and parser), e.g. "qwen4".
     #[serde(default)]
     pub renderer: String,
@@ -87,6 +90,13 @@ impl Import {
         }
         b
     }
+}
+
+/// Is this Ollama older than `needs`? Asked before the download, not after
+/// 30 GB of it. A version that can't be read counts as new enough.
+fn too_old(version: &str, needs: &str) -> bool {
+    let n = |v: &str| -> Option<Vec<u32>> { v.trim().trim_start_matches('v').split('-').next()?.split('.').map(|x| x.parse().ok()).collect() };
+    matches!((n(version), n(needs)), (Some(v), Some(w)) if v < w)
 }
 
 /// "0.40.22" or "0.40.23-rc0" -> (0, 40).
@@ -150,10 +160,10 @@ fn upload(file: &Path, sha256: &str, stop: &AtomicBool) -> std::result::Result<(
 /// Fetch, check and hand over each file, then have Ollama make the model.
 /// `progress(done, total)` in bytes.
 pub fn import(id: &str, imp: &Import, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> std::result::Result<(), String> {
-    if imp.split() {
+    if imp.split() || !imp.needs.is_empty() {
         match ollama_version() {
             None => return Err("Local AI's engine (Ollama) isn't answering. Restart the computer, then press Get again.".into()),
-            Some(v) if version_of(&v).is_some_and(|n| n < SPLIT_SINCE) => {
+            Some(v) if too_old(&v, &imp.needs) || imp.split() && version_of(&v).is_some_and(|n| n < SPLIT_SINCE) => {
                 return Err(format!("This model needs a newer Ollama than this computer has ({v}). Install the updates, then press Get again."));
             }
             _ => {}
@@ -251,5 +261,7 @@ mod tests {
         assert!(version_of("0.34.9").unwrap() < SPLIT_SINCE);
         assert!(version_of("0.35.0").unwrap() >= SPLIT_SINCE);
         assert_eq!(version_of("dev"), None);
+        assert!(too_old("0.40.9", "0.40.25") && too_old("0.39.30", "0.40.25"));
+        assert!(!too_old("0.40.25-rc1", "0.40.25") && !too_old("0.41.0", "0.40.25") && !too_old("dev", "0.40.25") && !too_old("0.40.9", ""));
     }
 }

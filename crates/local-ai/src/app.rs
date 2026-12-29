@@ -1444,7 +1444,7 @@ impl App {
             }
         }
         if !carry_on {
-            let by = if self.auto() && once.is_none() { format!("Auto \u{00b7} {}", model.label()) } else { model.label() };
+            let by = if self.auto() && once.is_none() { format!("{}{}", ai::AUTO_SIGN, model.label()) } else { model.label() };
             self.chat.msgs.push(Turn { user: false, by, ..Default::default() });
         }
         self.cut_short = false;
