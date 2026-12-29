@@ -30,6 +30,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const CONF: &str = "/etc/systemd/system/ollama.service.d/discovery-models.conf";
 /// Starts the engine when the drive with the models turns up.
 pub const WATCH: &str = "/etc/systemd/system/discovery-models.path";
+/// Lets go of that drive when it is pulled out.
+pub const LET_GO: &str = "/etc/systemd/system/discovery-models-drive.service";
 /// The engine's own place, when nothing was picked.
 pub const USUAL: &str = "/var/lib/ollama";
 /// Names the folder whose old copies are still to be cleared away.
@@ -318,31 +320,55 @@ pub fn watch_unit(uuid: &str) -> String {
     format!("# DiscoveryOS: start Local AI's engine when the drive with its models turns up.\n[Unit]\nDescription=The drive with Local AI's models\n[Path]\nPathExists=/dev/disk/by-uuid/{uuid}\nUnit=ollama.service\n[Install]\nWantedBy=multi-user.target\n")
 }
 
+/// A drive pulled out while another program still had a file or folder of it
+/// open stayed mounted as an empty shell, and plugged in again it couldn't
+/// open: the models were gone until a restart. So the shell is let go of.
+pub fn let_go_unit(uuid: &str, at: &str) -> String {
+    let dev = format!("dev-disk-by\\x2duuid-{}.device", uuid.replace('-', "\\x2d"));
+    format!("# DiscoveryOS: let go of the drive with Local AI's models when it is pulled out.\n[Unit]\nDescription=Local AI's models drive\nBindsTo={dev}\nAfter={dev}\n[Service]\nType=oneshot\nRemainAfterExit=yes\nEnvironment=\"AT={at}\"\nExecStart=/usr/bin/true\nExecStop=-/usr/bin/sh -c '[ -e /dev/disk/by-uuid/{uuid} ] || umount -l \"$$AT\"'\n[Install]\nWantedBy={dev}\n")
+}
+
+/// The units that go with a drive of its own, on (their texts) or off.
+fn watch(units: Option<[String; 2]>) -> Result<()> {
+    let names = ["discovery-models.path", "discovery-models-drive.service"];
+    match units {
+        Some(texts) => {
+            for (path, text) in [WATCH, LET_GO].iter().zip(&texts) {
+                util::write_atomic(Path::new(path), text.as_bytes(), 0o644)?;
+            }
+            util::run_ok(&["systemctl", "daemon-reload"])?;
+            util::run_ok(&["systemctl", "enable", "--now", names[0], names[1]])?;
+        }
+        None => {
+            let _ = util::run(&["systemctl", "disable", "--now", names[0], names[1]]);
+            let _ = fs::remove_file(WATCH);
+            let _ = fs::remove_file(LET_GO);
+            util::run_ok(&["systemctl", "daemon-reload"])?;
+        }
+    }
+    Ok(())
+}
+
 /// Point the engine at `dir` (None: its own place) and start it. As root.
 fn point_at(dir: Option<&Path>, person: Option<(u32, u32)>) -> Result<()> {
     let sys = |a: &[&str]| util::run_ok(&[&["systemctl"], a].concat());
-    let _ = sys(&["disable", "--now", "discovery-models.path"]);
+    watch(None)?;
+    let mut units = None;
     match dir {
         None => {
             let _ = fs::remove_file(CONF);
-            let _ = fs::remove_file(WATCH);
         }
         Some(d) => {
             util::write_atomic(Path::new(CONF), conf(util::path_str(d), person).as_bytes(), 0o644)?;
             let system = drive_of(Path::new("/var")).unwrap_or_default();
-            match drive_of(d).filter(|x| !x.uuid.is_empty() && after_reinstall(x, &system) != Reinstall::Gone) {
-                Some(x) => util::write_atomic(Path::new(WATCH), watch_unit(&x.uuid).as_bytes(), 0o644)?,
-                None => {
-                    let _ = fs::remove_file(WATCH);
-                }
-            }
+            units = drive_of(d).filter(|x| !x.uuid.is_empty() && after_reinstall(x, &system) != Reinstall::Gone).map(|x| [watch_unit(&x.uuid), let_go_unit(&x.uuid, util::path_str(&x.at))]);
         }
     }
     sys(&["daemon-reload"])?;
     let _ = sys(&["reset-failed", "ollama.service"]);
     sys(&["restart", "ollama.service"])?;
-    if dir.is_some() && Path::new(WATCH).exists() {
-        sys(&["enable", "--now", "discovery-models.path"])?;
+    if units.is_some() {
+        watch(units)?;
     }
     Ok(())
 }
@@ -702,14 +728,22 @@ pub fn change(engine: &Path, copy: bool, person: Option<(u32, u32)>, stop: &Atom
     let before = engine_has(1);
     let _ = util::run(&["systemctl", "stop", "discovery-models.path", "ollama.service"]);
     let was = util::read_opt(Path::new(CONF));
+    let watched = util::read_opt(Path::new(WATCH)).zip(util::read_opt(Path::new(LET_GO))).map(|(a, b)| [a, b]);
     let back = |why: String| -> String {
         let _ = match &was {
             Some(text) => util::write_atomic(Path::new(CONF), text.as_bytes(), 0o644),
             None => fs::remove_file(CONF).map_err(Into::into),
         };
-        let _ = fs::remove_file(WATCH);
-        let _ = util::run(&["systemctl", "daemon-reload"]);
+        // What the engine itself said, for whoever looks into it.
+        if let Ok(o) = util::run(&["journalctl", "-u", "ollama.service", "-n", "15", "--no-pager", "-o", "cat"]) {
+            util::log(&format!("moving the models: {why} The engine's last words:\n{}", o.out.trim()));
+        }
+        let _ = watch(None);
+        let _ = util::run(&["systemctl", "reset-failed", "ollama.service"]);
         let _ = util::run(&["systemctl", "restart", "ollama.service"]);
+        if watched.is_some() {
+            let _ = watch(watched.clone());
+        }
         format!("{why} Your models are still where they were, and work from there.")
     };
     if copy {
@@ -717,6 +751,9 @@ pub fn change(engine: &Path, copy: bool, person: Option<(u32, u32)>, stop: &Atom
         let there = drive_of(engine).is_some_and(|d| d.node == drive.node) && engine.join("blobs").is_dir();
         if let Err(e) = there.then_some(()).ok_or_else(|| PULLED.to_string()).and_then(|()| copy_all(&old, engine, stop, &mut |_, _, _| {})).and_then(|()| hand_over(engine, &drive, person).map(|_| ())) {
             let _ = util::run(&["systemctl", "start", "ollama.service"]);
+            if watched.is_some() {
+                let _ = util::run(&["systemctl", "start", "discovery-models.path"]);
+            }
             return Err(e);
         }
         if !all_there(&old, engine) {
@@ -907,6 +944,8 @@ mod tests {
         assert!(!unplugged(&watch_unit("1111-aaaa"), &d) && !unplugged("", &d));
         // No such folder: a computer without udev, where nothing is known.
         assert!(!unplugged(&watch_unit("1111-aaaa"), &d.join("none")));
+        let u = let_go_unit("1111-aaaa", "/mnt/My Games");
+        assert!(u.contains("BindsTo=dev-disk-by\\x2duuid-1111\\x2daaaa.device\n") && u.contains("\"AT=/mnt/My Games\"") && u.contains("$$AT"), "{u}");
         let tab = "# /mnt/Old\nUUID=1  /  btrfs  rw  0 0\nUUID=2  /mnt/My\\040Games  ntfs3  rw  0 0\nUUID=3 /mnt/Big ext4 rw 0 0\n";
         assert_eq!(belongs_to(tab, Path::new("/mnt/My Games/AI")), Some("/mnt/My Games".into()));
         assert_eq!(belongs_to(tab, Path::new("/mnt/Big")), Some("/mnt/Big".into()));

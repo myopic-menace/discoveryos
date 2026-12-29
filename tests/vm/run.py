@@ -812,7 +812,7 @@ def pulled_out(r, mine, names, move, answers):
     def out(what):
         r.m.qmp("device_del", id="late0")
         code, text = r.m.run("for n in $(seq 30); do [ -e /dev/disk/by-uuid/$(sed -n 's,^PathExists=/dev/disk/by-uuid/,,p' /etc/systemd/system/discovery-models.path) ] || break; sleep 1; done; "
-                             "for n in $(seq 20); do findmnt -n /mnt/Big >/dev/null || break; sleep 1; done; systemctl is-active ollama; findmnt -n /mnt/Big; ls -A /mnt/Big; discovery ai models", wait=90)
+                             "for n in $(seq 20); do findmnt -n /mnt/Big >/dev/null || break; sleep 1; done; sleep 2; systemctl is-active ollama; findmnt -n /mnt/Big; ls -A /mnt/Big; discovery ai models", wait=90)
         print(f"-- pulled out {what}:\n{text}")
         r.expect("isn't connected" in text and "Big" in text, f"pulled out {what}: it says which drive is missing")
         r.expect(text.split("\n")[0].strip() != "active", "the engine rests")
@@ -820,7 +820,7 @@ def pulled_out(r, mine, names, move, answers):
 
     def back():
         r.m.qmp("device_add", driver="usb-storage", id="late0", drive="late", bus="xhci.0")
-        text = r.m.run("for n in $(seq 60); do systemctl is-active -q ollama && break; sleep 1; done; sleep 2; findmnt -no SOURCE,LABEL /mnt/Big; systemctl is-active ollama")[1]
+        text = r.m.run("for n in $(seq 60); do systemctl is-active -q ollama && break; sleep 1; done; sleep 2; findmnt -no SOURCE,LABEL /mnt/Big; systemctl is-active ollama; systemctl is-active -q ollama || journalctl -b -n 15 --no-pager -o cat -u ollama -u mnt-Big.mount -u discovery-models-drive -u discovery-models.path")[1]
         r.expect("active" in text.split(), f"plugged in again: {text.strip()}")
         r.expect(names() == mine, "and every model is back")
 
@@ -830,7 +830,7 @@ def pulled_out(r, mine, names, move, answers):
     r.m.run(f"( curl -sS {OLLAMA}/generate -d '{{\"model\":\"smollm:135m\",\"prompt\":\"Tell a very long story\",\"options\":{{\"num_predict\":20000}}}}' > /tmp/answer.log 2>&1 ) > /dev/null 2>&1 &")
     time.sleep(8)
     out("in an answer")
-    print(r.m.run("tail -c 300 /tmp/answer.log; journalctl -b -n 25 --no-pager -o cat -u ollama -u mnt-Big.mount")[1])
+    print(r.m.run("tail -c 300 /tmp/answer.log; journalctl -b -n 25 --no-pager -o cat -u ollama -u mnt-Big.mount -u discovery-models-drive -u discovery-models.path")[1])
     back()
     answers("after that")
     r.m.run("systemctl stop looking")
@@ -925,7 +925,7 @@ def model_drives(r, drives):
         echo "{\\"schemaVersion\\":2,\\"mediaType\\":\\"application/vnd.docker.distribution.manifest.v2+json\\",\\"config\\":$c,\\"layers\\":[{\\"mediaType\\":\\"application/vnd.ollama.image.model\\",\\"digest\\":\\"sha256:$s\\",\\"size\\":3221225472}]}" > manifests/registry.ollama.ai/library/heavy/latest
         chown -R ollama:ollama /var/lib/ollama; sync""", wait=200)
     # One the engine puts together itself, as with those from Hugging Face.
-    r.m.ok("cd /tmp && printf 'FROM smollm:135m\\nSYSTEM Hi\\n' > made && ollama create made -f made")
+    r.m.ok("cd /tmp && printf 'FROM smollm:135m\\nSYSTEM Hi\\n' > made && ollama create made -f made && sync")
     mine = names()
     r.check(len(mine) == 4, f"four models are here: {mine}")
     print(r.m.run("ollama --version; ls -R /var/lib/ollama/manifests* | head -40")[1])
@@ -1005,7 +1005,9 @@ def s_models_usb(r):
 
 def s_models_windows(r):
     """Local AI's models move to a home folder and to a drive in Windows' format, and work from there."""
-    mine, names, move, answers, _ = model_drives(r, ["win"])
+    mine, names, move, answers, _ = model_drives(r, ["big", "win"])
+    r.m.ok("mkdir -p /run/media/test/Big && mount /dev/disk/by-id/virtio-big /run/media/test/Big && chown test:test /run/media/test/Big")
+    move("/run/media/test/Big")
     # A home folder, and a drive in Windows' format.
     r.m.ok("install -d -o test -g test '/home/test/My models'")
     move("/home/test/My models")
