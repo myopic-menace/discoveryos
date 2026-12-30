@@ -131,13 +131,10 @@ pub struct Session {
     /// something else may be in front by now.
     #[serde(default)]
     pub front: String,
-<<<<<<< HEAD
     /// The steps of a skill the person showed and looked over themselves
     /// (localai_show.rs): as much their own words as the task.
     #[serde(default)]
     pub shown: Vec<String>,
-=======
->>>>>>> origin/main
     /// The window that had the keyboard at the last look: an app can have
     /// several, and "the browser" is then the one it was in.
     #[serde(default)]
@@ -3013,15 +3010,11 @@ fn keep_pad(s: &mut Session, eyes: &mut dyn Eyes, stop: &AtomicBool, say: &mut d
         return false;
     }
     say("Writing down the parts of the job");
-<<<<<<< HEAD
     let mut job = with_said(s);
     if !s.shown.is_empty() {
         // What they said since changes the steps they once showed.
         job.push_str(&format!("\nThe steps, as the person showed them:\n{}\n", s.shown.join("\n")));
     }
-=======
-    let job = with_said(s);
->>>>>>> origin/main
     let parts = eyes.think(&pad::parts_question(&job), None, &pad::parts_form(), stop).map(|v| pad::read_parts(&v, &job)).unwrap_or_default();
     s.pad.take(parts, if new_words { 0 } else { s.steps });
     s.pad_said = s.said.len();

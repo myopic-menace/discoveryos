@@ -111,10 +111,7 @@ pub fn back_to_last() {
 pub fn follow(moved: impl FnMut(bool) + Send + 'static) {
     localai_windows::told_by(Box::new(Teller));
     crate::names::ready();
-<<<<<<< HEAD
     crate::sight::ready();
-=======
->>>>>>> origin/main
     std::thread::spawn(move || {
         let _ = watch(Box::new(moved));
         // The desktop is gone, or has no such protocol.
