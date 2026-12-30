@@ -46,7 +46,7 @@ Qwen4 35B-A3B (Q4_K_M), the whole app in one answer, one try per ask, checked by
 | COSMIC, 2 asks | 1 | 2 |
 | Android, 2 asks | 0 | 2 |
 
-With the guide the web answers are 40% shorter. In the first round the guide itself led the model astray in five asks, and those pages were rewritten and asked again, so the numbers are for pages that know these asks. What went wrong, worth remembering for new pages:
+With the guide the web answers are 40% shorter. In the first round the guide itself led the model astray in six asks, and those pages were rewritten and asked again, so the numbers are for pages that know these asks. What went wrong, worth remembering for new pages:
 
 - The model copies what an example leaves out: imports, `redraw()`, sorting, `impl crate::Extras`. Show it, or say it in `basics.md`.
 - It copies what an example does too much: an order menu nobody asked for, a time that hides when the switch is off. Keep examples to what most apps want.
