@@ -250,12 +250,24 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let again = ctx.trail.borrow().made.iter().map(|m| m.0.clone()).find(|p| name_of(p) == name);
     let target = again.clone().unwrap_or_else(|| unique(&dir.join(&name)));
-    let m = write(ctx, &target, content, again)?;
+    let old = again.as_ref().and_then(|p| written(p)).and_then(|p| fs::read_to_string(p).ok());
+    let mut m = write(ctx, &target, content, again)?;
+    if let Some(gone) = old.and_then(|o| written_over(&o, content)).filter(|_| m.problems.is_empty() && matches!(ext_of(&name).as_str(), "pptx" | "docx" | "pdf" | "md")) {
+        m.problems.push(format!("This took the place of what you saved under that name a moment ago, so these parts are gone: {gone}. If they belong in the file, call save_file again with everything in one go."));
+    }
     let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
     Ok(match no_total(&name, content, &asked).filter(|_| m.problems.is_empty()) {
         Some(what) => Made { problems: vec![what], ..m },
         None => m,
     })
+}
+
+/// The headings of the last text, when the new one has none of them: a file
+/// sent part by part, each part over the one before.
+fn written_over(old: &str, new: &str) -> Option<String> {
+    let heads = |t: &str| t.lines().filter_map(|l| l.strip_prefix('#')).map(|l| l.trim_matches(|c| c == '#' || c == ' ').to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>();
+    let (o, n) = (heads(old), heads(new));
+    (!o.is_empty() && !o.iter().any(|h| n.contains(h))).then(|| o.iter().take(8).cloned().collect::<Vec<_>>().join("; "))
 }
 
 /// They asked for the total, and the sheet has none: models say it in the
@@ -275,7 +287,9 @@ fn no_total(name: &str, text: &str, asked: &str) -> Option<String> {
 }
 
 #[test]
-fn a_missing_total_is_noticed() {
+fn missing_totals_and_lost_parts_are_noticed() {
+    assert_eq!(written_over("style: warm\n# Hello\n- a\n", "# Who\n- b\n").as_deref(), Some("Hello"));
+    assert!(written_over("# Hello\n- a\n", "# Hello\n- a\n---\n# Who\n").is_none() && written_over("words", "# A").is_none());
     let t = "Invoice,Amount,Due\nA,486.00,2027-01-08\nB,139.75,2027-01-12\n";
     assert!(no_total("x.csv", t, "a sheet with the total").unwrap().contains("Amount 625.75."));
     assert!(no_total("x.csv", t, "a sheet").is_none() && no_total("x.csv", &format!("{t}Total,625.75,\n"), "the total").is_none());
@@ -502,8 +516,17 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             let (b, problems) = slides::pptx(&stem, &deck, &picture_in(ctx))?;
             put(target, &b)?;
             m.problems = problems;
+            // A picture that isn't there is left out already. Nothing to put
+            // right when none can be drawn either.
+            if !crate::localai_tools::everything(ctx, false).iter().any(|t| t.name == "make_picture") {
+                m.problems.retain(|p| !p.contains("isn't in this chat"));
+            }
             if let Some(n) = slides_wanted(ctx).filter(|n| *n != deck.slides.len()) {
-                m.problems.push(format!("{n} slides were asked for and this has {}. Put them right with edit_file, with --- between slides.", deck.slides.len()));
+                m.problems.push(match deck.slides.len() {
+                    // Small models send a deck slide by slide.
+                    has if has * 2 < n => format!("{n} slides were asked for and this has only {has}. save_file writes the whole file each time: call it again with all {n} slides in one go, a line with only --- between them."),
+                    has => format!("{n} slides were asked for and this has {has}. Put them right with edit_file, with --- between slides."),
+                });
             }
             keep = true;
         }
@@ -703,11 +726,12 @@ fn outside(html: &str) -> Vec<String> {
 
 /// How many slides the person asked for: "7 slides", "a 10-slide deck".
 fn slides_wanted(ctx: &Ctx) -> Option<usize> {
+    const SAID: [&str; 10] = ["three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
     let t = ctx.chat.msgs.iter().rev().find(|m| m.user)?.text.to_lowercase().replace('-', " ");
     let w: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|x| !x.is_empty()).collect();
     // "Make slides 2 to 4 shorter" and "the last 3 slides" aren't that.
     let make = asked_for(&t) == Some(Kind::Slides) && w.iter().all(|x| !["last", "first", "other", "these", "those"].contains(x));
-    w.windows(2).find(|x| matches!(x[1], "slide" | "slides")).and_then(|x| x[0].parse().ok()).filter(|n| make && (3..=40).contains(n))
+    w.windows(2).find(|x| matches!(x[1], "slide" | "slides")).and_then(|x| x[0].parse().ok().or_else(|| SAID.iter().position(|w| *w == x[0]).map(|n| n + 3))).filter(|n| make && (3..=40).contains(n))
 }
 
 /// Did the person ask for a single page?
