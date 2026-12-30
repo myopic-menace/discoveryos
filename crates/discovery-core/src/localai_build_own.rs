@@ -357,20 +357,43 @@ pub(super) fn moved(spots: &mut [Spot], file: &str, was: &str, now: &str) {
     }
 }
 
-/// "### LOOK" in an answer: words to find, or "file.js 120-200".
+/// "### LOOK" in an answer: words to find, or "file.js 120-200". Also when
+/// it is written as a talk, with the lines somewhere in the sentences.
 pub(super) fn wants_to_see(text: &str) -> Vec<String> {
-    let mut on = false;
-    let mut out = Vec::new();
+    let (mut on, mut out, mut names) = (false, Vec::new(), Vec::new());
     for l in text.lines() {
         let t = l.trim();
-        if t.starts_with('#') || t.starts_with("**") {
-            on = t.trim_start_matches(['#', '*', ' ']).to_uppercase().starts_with("LOOK");
+        let plain = t.trim_matches(['#', '*', ' ', ':']).to_uppercase();
+        if t.starts_with('#') || t.starts_with("**") && t.ends_with(['*', ':']) || plain == "LOOK" {
+            on = plain.starts_with("LOOK");
         } else if on && !t.is_empty() && !t.starts_with("```") {
-            out.push(t.trim_start_matches(['-', '*', ' ']).to_string());
+            let t = t.trim_start_matches(['-', '*', ' ']);
+            if let Some(at) = place(t) {
+                out.push(at);
+            } else if t.split_whitespace().count() <= 4 && !t.ends_with(':') {
+                out.push(t.to_string());
+            } else {
+                names.extend(t.split('`').skip(1).step_by(2).filter(|n| !n.contains(['/', ' ']) && n.len() > 2).map(str::to_string));
+            }
         }
     }
+    // Lines say it best; the names only when it gave no lines.
+    if out.is_empty() {
+        out = names;
+    }
+    let mut seen = Vec::new();
+    out.retain(|x| !seen.contains(x) && { seen.push(x.clone()); true });
     out.truncate(6);
     out
+}
+
+/// "js/app.js 10-60" anywhere in a line, also as `js/app.js:10-60`.
+fn place(t: &str) -> Option<String> {
+    let w: Vec<&str> = t.split(|c: char| c.is_whitespace() || "`:,()".contains(c)).filter(|w| !w.is_empty()).collect();
+    w.windows(2).find_map(|p| {
+        let lines = p[1].split_once(['-', '\u{2013}']).is_some_and(|(a, b)| a.parse::<usize>().is_ok() && b.parse::<usize>().is_ok());
+        (lines && p[0].rsplit_once('.').is_some_and(|(_, e)| (1..6).contains(&e.len()))).then(|| format!("{} {}", p[0], p[1].replace('\u{2013}', "-")))
+    })
 }
 
 impl Code {
@@ -791,6 +814,9 @@ mod tests {
         moved(&mut s, "assets/web/js/app.js", &now, &more);
         assert_eq!((s[0].from, s[0].to), (193, 267));
         assert_eq!(wants_to_see("### LOOK\nassets/web/js/app.js 10-60\n- Water\n### EDIT: x.js\n"), ["assets/web/js/app.js 10-60", "Water"]);
+        assert_eq!(wants_to_see("LOOK\n\nI need to see a few more sections before writing the edit:\n1. `assets/a.js` \u{2014} the `viewHealth` return line (around 4250) there\nPlease provide:\n- `assets/a.js 4240-4270` (viewHealth return)\n- `assets/a.js:10-20`"), ["assets/a.js 4240-4270", "assets/a.js 10-20"]);
+        assert_eq!(wants_to_see("**LOOK**\nI want to see how `viewHealth` ends in assets/a.js"), ["viewHealth"]);
+        assert!(wants_to_see("### EDIT: a.js\nLook at a.js 10-20").is_empty());
         let said = c.look(&f, &mut s, &["assets/web/js/app.js 10-60".into(), "sleepCard".into()]);
         assert!(s.len() == 2 && said.contains("open at line 10") && said.contains("app.js:200"), "{said}");
         let _ = fs::remove_dir_all(h);
