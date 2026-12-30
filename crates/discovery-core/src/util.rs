@@ -1049,6 +1049,16 @@ impl Lock {
     }
 }
 
+/// Closing the file isn't enough: a program just being started by another
+/// thread has the file too for a moment, and would go on holding the lock.
+impl Drop for Lock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor is valid until `_file` goes, after this.
+        unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
 /// While one of these is held, Ctrl-C and a closed terminal window stop the
 /// programs this one has started (a long copy), not this one itself: it
 /// lives on to finish what must not be left half-done, such as unmounting a
@@ -1134,6 +1144,19 @@ pub fn join(base: &Path, rel: &str) -> PathBuf {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_lock_let_go_is_free_at_once() {
+        let f = std::env::temp_dir().join(format!("discovery-lock-{}", std::process::id()));
+        let one = Lock::take(&f).unwrap();
+        // As a program has it between being split off and started.
+        let copy = one._file.try_clone().unwrap();
+        assert!(Lock::take(&f).is_err());
+        drop(one);
+        assert!(Lock::take(&f).is_ok());
+        drop(copy);
+        let _ = fs::remove_file(f);
+    }
 
     #[test]
     fn a_program_let_go_leaves_nothing_behind() {
