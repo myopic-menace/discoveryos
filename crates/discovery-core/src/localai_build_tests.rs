@@ -463,7 +463,32 @@ fn edits_without_their_end_mark_and_the_top_of_a_file() {
     let (out, wrong) = put_in(Kind::Cosmic, &f, &read_answer(said, false), "tests-01.txt", &|_| None);
     assert!(wrong.is_empty(), "{wrong:?}");
     assert_eq!(out["src/app.rs"], "//! Words.\nuse cosmic::app::Task;\nuse cosmic::widget::{button, row, text};\n\npub mod book;\nuse book::Book;\npub mod rules;\nuse rules::{pace, today};\n\npub struct App {\n    add: u8,\n    log: u8,\n}\n\npub enum Msg {\n    New,\n    Old,\n}\n");
+    // Marks shorter than asked, as it wrote them another time.
+    let (out, wrong) = put_in(Kind::Cosmic, &f, &read_answer("### EDIT: src/app.rs\n```src/app.rs\n<<<\n    add: u8,\n===\n    add: u16,\n>>>\n\n<<<\n    New,\n===\n    Old,\n>>>\n```\n", false), "tests-01.txt", &|_| None);
+    assert!(wrong.is_empty() && out["src/app.rs"].contains("    add: u16,\n}") && out["src/app.rs"].contains("    Old,\n}"), "{wrong:?}");
+    assert_eq!(full_marks("a\n===\nb\n<<<\nc\n"), "a\n===\nb\n<<<\nc\n");
     // Cut off halfway: nothing of it is taken.
     assert_eq!(read_answer("### EDIT: src/app.rs\n```rust\n<<<<<<< SEARCH\n    New,\n=======\n    Ne", false), Written::default());
     assert!(swap_top("use a;\n", "use b;\nfn x() {}\n").is_none());
+}
+
+/// Everything a real model wrote, from a log of its answers (a JSON object
+/// with "text" a line): DISCOVERY_TRY_LOG=file. Prints what isn't understood.
+#[test]
+#[ignore]
+fn every_real_answer_is_read() {
+    let log = std::fs::read_to_string(std::env::var("DISCOVERY_TRY_LOG").unwrap()).unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for l in log.lines() {
+        let v: serde_json::Value = serde_json::from_str(l).unwrap();
+        let t = v["text"].as_str().unwrap_or("");
+        if v["why"] != "stop" || !seen.insert(t.to_string()) || !["### EDIT", "### FILE", "### CHANGE"].iter().any(|h| t.contains(h)) {
+            continue;
+        }
+        let w = read_answer(t, false);
+        let heads = t.lines().filter(|l| l.starts_with("### EDIT") || l.starts_with("### FILE")).count();
+        let got = w.whole.len() + w.edits.iter().map(|e| e.1.len()).sum::<usize>() + w.loose.len() + w.older.len();
+        let odd = got < heads || !w.loose.is_empty();
+        println!("{} {} heads, {} whole, {} edits, {} loose{}", v["at"], heads, w.whole.len(), w.edits.iter().map(|e| e.1.len()).sum::<usize>(), w.loose.len(), if odd { "  <<<" } else { "" });
+    }
 }

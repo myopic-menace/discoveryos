@@ -730,11 +730,35 @@ fn read_answer(text: &str, web: bool) -> Written {
     out
 }
 
+/// The marks of a change written shorter or longer than asked (`<<<`, `===`,
+/// `>>>`), at their full length. Only where all three follow each other: a
+/// line of `===` alone can be a heading in somebody's text.
+fn full_marks(text: &str) -> String {
+    let mark = |l: &str, c: char, w: &str| {
+        let t = l.trim_end().trim_end_matches(w).trim_end();
+        t.len() >= 3 && t.chars().all(|x| x == c)
+    };
+    let mut l: Vec<String> = text.lines().map(String::from).collect();
+    let mut i = 0;
+    while i < l.len() {
+        let from = |a: usize, c: char, w: &str| (a..l.len()).take_while(|k| !mark(&l[*k], '<', "SEARCH") && !l[*k].starts_with("### ")).find(|k| mark(&l[*k], c, w));
+        if let (true, Some(m)) = (mark(&l[i], '<', "SEARCH"), from(i + 1, '=', "")) {
+            if let Some(e) = from(m + 1, '>', "REPLACE") {
+                (l[i], l[m], l[e]) = ("<<<<<<< SEARCH".into(), "=======".into(), ">>>>>>> REPLACE".into());
+                i = e;
+            }
+        }
+        i += 1;
+    }
+    l.join("\n") + "\n"
+}
+
 /// "SEARCH" and "REPLACE" as words on lines of their own, with the code under
 /// each in one code block or in two, written the usual way with the marks.
 fn marked(text: &str) -> String {
     let word = |l: &str, w: &str| l.trim_matches(['#', '*', ':', ' ', '`', '/']).eq_ignore_ascii_case(w);
     let fence = |l: &str| l.trim_start().starts_with("```");
+    let text = &full_marks(text);
     let l: Vec<&str> = text.lines().collect();
     let (mut out, mut i): (Vec<String>, usize) = (Vec::new(), 0);
     while i < l.len() {
