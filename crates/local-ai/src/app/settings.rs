@@ -598,6 +598,7 @@ impl App {
 
     /// One of Forge's kits (localai_addons::kit): what it is, its real size
     /// before anything is fetched, how far it is, and Remove.
+    #[allow(dead_code)] // For Forge's page, which holds it.
     pub(super) fn kit_card(&self, key: &'static str, what: &str) -> Element<'_, Msg> {
         let Some(a) = addons::kit(key) else { return Space::new().into() };
         // Small enough to be told in MB.
