@@ -568,6 +568,17 @@ pub fn ready(home: &Path, key: &str) -> bool {
         }
 }
 
+/// A kit whose own programs are newer in this build, with nothing to fetch
+/// for it: made ready again by itself, in some seconds.
+pub fn mend_kits(home: &Path) {
+    for key in KITS {
+        if !needs_update(home, key) { continue }
+        if let Some(a) = kit(key).filter(|a| left(home, a) == 0) {
+            let _ = install(home, &a, &AtomicBool::new(false), &mut |_, _| {});
+        }
+    }
+}
+
 /// Got before, but a newer build needs a different piece of it (the voice
 /// engine in 5.90): Get again fetches only what changed.
 pub fn needs_update(home: &Path, key: &str) -> bool {

@@ -231,6 +231,13 @@ fn a_real_app_is_changed() {
     let e: Vec<&str> = edit.split('|').collect();
     let stop = AtomicBool::new(false);
     let mut p = own::begin(&home, &var("DISCOVERY_TRY_OWN")).unwrap();
+    // DISCOVERY_TRY_KEY="file.p12|password": then an update over the app comes out.
+    if let Ok(k) = std::env::var("DISCOVERY_TRY_KEY") {
+        let (file, word) = k.split_once('|').unwrap();
+        let app = crate::localai_code::phone_apps(&home).into_iter().find(|a| a.name == p.from).unwrap();
+        assert!(crate::localai_code::give_key(&home, &app, Path::new(file), "wrong").is_err());
+        crate::localai_code::give_key(&home, &app, Path::new(file), word).unwrap();
+    }
     let mut emit = |_: Event| {};
     let mut w = Work { home: &home, model: Model::default(), stop: &stop, emit: &mut emit, seen: Vec::new() };
     let t = std::time::Instant::now();
@@ -244,6 +251,10 @@ fn a_real_app_is_changed() {
     keep(&home, &mut p, Some(&f)).unwrap();
     let made = hand_over(&home, &mut p);
     eprintln!("{made:?} [{:?}]\n{}", t.elapsed(), own::words(&p));
+    if std::env::var_os("DISCOVERY_TRY_KEY").is_some() {
+        let app = crate::localai_code::phone_apps(&home).into_iter().find(|a| a.name == p.from).unwrap();
+        assert_eq!(crate::localai_code::signed_with(&fs::read(made.as_ref().unwrap()).unwrap()), app.cert);
+    }
     // And back again.
     keep(&home, &mut p, Some(&Files::new())).unwrap();
     hand_over(&home, &mut p).unwrap();

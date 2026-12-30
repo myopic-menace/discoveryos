@@ -1197,6 +1197,10 @@ impl App {
             // Pictures got with an older build: the newer picture maker (small) by itself (5.104).
             t = Task::batch([t, Task::done(Msg::PicGet(addons::picture_model(&a.home).key))]);
         }
+        if !cfg!(test) && std::env::var_os("DISCOVERY_DEMO_SIZE").is_none() {
+            let h = a.home.clone();
+            std::thread::spawn(move || addons::mend_kits(&h));
+        }
         a.first_icon();
         a.today = td::load(&a.home);
         a.account = td::account(&a.home);

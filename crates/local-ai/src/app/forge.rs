@@ -305,8 +305,7 @@ impl App {
         c = c.push(section("Apps it made", rows));
 
         // What can be fetched for it.
-        c = c.push(title("Extras for Forge"));
-        c = c.push(body("Forge makes apps without any of these. Each one is your choice, works without internet once it's here, and can be removed again."));
+        c = c.push(section("Extras for Forge", vec![small("Forge makes apps without any of these. Each one is your choice, works without internet once it's here, and can be removed again.").into()]));
         c = c.push(self.kit_card(discovery_core::localai_kit::KEY, RUST_KIT));
         c = c.push(self.kit_card(discovery_core::localai_kit_android::KEY, ANDROID_KIT));
         for g in discovery_core::localai_guides::Guide::ALL {

@@ -106,6 +106,46 @@ fn where_models_are_kept_looks_right() {
     looks::none(out);
 }
 
+/// Forge's page in use: `busy` while code is saved and somebody signs in.
+fn forge(name: &str, busy: bool) -> App {
+    use discovery_core::localai_build::{Kind, Piece, Point, Project, Stage, State};
+    use discovery_core::localai_code::{PhoneApp, Went};
+    let mut a = used(name);
+    let _ = a.update(Msg::OpenSettingsAt(Tab::Forge));
+    let app = |id: &str, name: &str, kind, done: usize, of: usize| {
+        let mut p = Project::default();
+        (p.id, p.name, p.kind, p.stage, p.updated) = (id.into(), name.into(), kind, Stage::Going, 1_798_000_000);
+        p.made = if done == of { "/home/x/App.html".into() } else { String::new() };
+        p.pieces = (0..of).map(|n| Piece { n: n as u32 + 1, title: "A piece".into(), state: if n < done { State::Done } else { State::Todo }, ..Default::default() }).collect();
+        p
+    };
+    let f = &mut a.forge;
+    f.apps = vec![app("a", "Health Log", Kind::Desktop, 9, 9), app("b", "A Knitting Chart Reader With A Long Name", Kind::Native, 3, 14), app("c", "Lumen", Kind::Own, 2, 2)];
+    f.open = Some("a".into());
+    f.points = ["Today, with weight, water and sleep", "Charts over a week or a month with an average for each of them, and goals", "Before: also log my mood"].iter().enumerate().map(|(n, w)| Point { n: n as u32 + 1, words: w.to_string(), at: 1_798_000_000 + n as i64 * 900 }).collect();
+    f.settings.github = "somebody".into();
+    f.here = vec![("lumen".into(), 2), ("folio".into(), 0), ("an-app-with-a-long-name".into(), 0)];
+    f.phone = vec![PhoneApp { name: "lumen".into(), package: "a.b".into(), cert: None, has_key: true }, PhoneApp { name: "an-app-with-a-long-name".into(), package: "a.c".into(), cert: None, has_key: false }];
+    f.key = Some(("an-app-with-a-long-name".into(), "/home/x/a-key-file-with-quite-a-long-name.p12".into(), String::new()));
+    f.went = vec![("folio".into(), Went::New), ("lumen".into(), Went::Beside("lumen (from GitHub)".into()))];
+    if busy {
+        f.saving = Some(("an-app-with-a-long-name, 7 of 14".into(), Default::default()));
+        f.sign_in = Some("ABCD-1234".into());
+        f.key.as_mut().unwrap().2 = "word".into();
+        f.key_error = Some("This key opens, but it isn't the one an-app-with-a-long-name is signed with, so the phone would refuse an update made with it. Look for another file.".into());
+        f.error = Some("GitHub couldn't be reached. Are you online?".into());
+    }
+    a
+}
+
+#[test]
+fn forge_looks_right() {
+    let mut out = Vec::new();
+    look("forge", forge("look-forge", false), &mut out);
+    look("forge busy", forge("look-forge", true), &mut out);
+    looks::none(out);
+}
+
 /// Every part and every menu, on a new computer and on one in use.
 #[test]
 fn every_part_looks_right() {
@@ -556,13 +596,13 @@ fn draw_every_screen() {
     let kit = |set: fn(&mut App)| -> Make {
         Box::new(move || {
             let mut a = used("draw");
-            let _ = a.update(Msg::OpenSettingsAt(Tab::Tools));
+            let _ = a.update(Msg::OpenSettingsAt(Tab::Forge));
             set(&mut a);
             a
         })
     };
-    all.push(("kit-getting".into(), kit(|a| a.addon = Some(("rust", 120_000_000, 290_000_000, Default::default()))), Some(Msg::ToolPage(Some("code")))));
-    all.push(("kit-making".into(), kit(|a| a.addon = Some(("rust", 290_000_000, 290_000_000, Default::default()))), Some(Msg::ToolPage(Some("code")))));
+    all.push(("kit-getting".into(), kit(|a| a.addon = Some(("rust", 120_000_000, 290_000_000, Default::default()))), None));
+    all.push(("kit-making".into(), kit(|a| a.addon = Some(("rust", 290_000_000, 290_000_000, Default::default()))), None));
     all.push(("kit-begun".into(), kit(|a| {
         for p in discovery_core::localai_addons::kit("rust").unwrap().parts {
             let n = p.url.rsplit('/').next().unwrap().to_string();
@@ -571,7 +611,9 @@ fn draw_every_screen() {
             std::fs::create_dir_all(&d).unwrap();
             if into != "app" { std::fs::write(d.join(format!("{into}@{n}")), b"").unwrap(); }
         }
-    }), Some(Msg::ToolPage(Some("code")))));
+    }), None));
+    all.push(("forge-used".into(), Box::new(|| forge("draw", false)), None));
+    all.push(("forge-busy".into(), Box::new(|| forge("draw", true)), None));
     for (name, m) in [
         ("search", Msg::Sheet(Sheet::Search)), ("today", Msg::Sheet(Sheet::Today)), ("project", Msg::Sheet(Sheet::Project("p1".into()))),
         ("m-model", Msg::Popup(Popup::Model)), ("m-add", Msg::Popup(Popup::Add)), ("m-tools", Msg::Popup(Popup::Tools)), ("m-voice", Msg::Popup(Popup::Voice)), ("m-other", Msg::Popup(Popup::AskOther)),
