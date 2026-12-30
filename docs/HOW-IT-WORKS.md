@@ -41,3 +41,13 @@ never replaced. What is left is written down in
 on whenever the drive is plugged in. Backups to that drive wait until then, and
 go on in the old computer's folder. The code is `bringback.rs`; the tests are
 `tests/bring-back.sh` and part 5 of `tests/install.sh`.
+
+**Local AI's instructions.** The request and the pre-reading of a chat both
+use the same system-prompt builder in `localai.rs`. Local models labelled
+9B or smaller (including E-labelled sizes) use a shorter instruction template
+with the same trust boundary and source requirements. It is a way of saving
+room, not a guarantee of answer quality; unknown, online and expert models
+use the usual template. Instructions to use the calculator, create files or
+load skills are only included when the model supports tools and the relevant
+group is on. The tool dispatcher still enforces permissions independently.
+Project facts and saved preferences are handled as before.
