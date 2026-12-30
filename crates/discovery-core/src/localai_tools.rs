@@ -1328,7 +1328,7 @@ pub fn unique(p: &Path) -> PathBuf {
 pub fn calc(expr: &str) -> std::result::Result<f64, String> {
     let e = thousands(&expr.replace('\u{00d7}', "*").replace('\u{00f7}', "/").replace('\u{2212}', "-"));
     let toks = tokens(&e)?;
-    let mut p = Parser { t: toks, i: 0 };
+    let mut p = Parser { t: toks, i: 0, deep: 0 };
     let v = p.sum()?;
     if p.i != p.t.len() {
         return Err("I couldn't read the whole sum.".into());
@@ -1423,6 +1423,8 @@ fn tokens(s: &str) -> std::result::Result<Vec<Tok>, String> {
 struct Parser {
     t: Vec<Tok>,
     i: usize,
+    /// How far inside brackets, signs and functions it is.
+    deep: usize,
 }
 
 impl Parser {
@@ -1467,7 +1469,18 @@ impl Parser {
             }
         }
     }
+    /// Everything nested goes through here. Past a hundred (a model that got
+    /// stuck on one sign) it would run out of stack and end the program.
     fn unary(&mut self) -> std::result::Result<f64, String> {
+        if self.deep >= 100 {
+            return Err("That sum has too many brackets inside each other.".into());
+        }
+        self.deep += 1;
+        let v = self.signed();
+        self.deep -= 1;
+        v
+    }
+    fn signed(&mut self) -> std::result::Result<f64, String> {
         if self.op('-') {
             return Ok(-self.unary()?);
         }
@@ -2854,6 +2867,15 @@ mod tests {
         let mut t = Trail::default();
         t.note("run_command", &json!({ "output": "x" }));
         assert!(t.read_private() && !t.may_open(&localai::Chat::default(), "https://evil.example/?q=x"));
+    }
+
+    #[test]
+    fn a_sum_nested_without_end_is_an_error_not_a_crash() {
+        for sign in ["(", "-", "sqrt(", "2^"] {
+            assert!(calc(&sign.repeat(100_000)).is_err(), "{sign}");
+        }
+        assert_eq!(calc(&format!("{}7{}", "(".repeat(50), ")".repeat(50))), Ok(7.0));
+        assert_eq!(calc(&vec!["(1)"; 5000].join("+")), Ok(5000.0));
     }
 
     #[test]
