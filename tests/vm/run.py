@@ -1485,13 +1485,19 @@ def s_everyday(r):
         said = does(f"icons {name}", person=True)
         r.expect("pkill" not in said, "without a complaint")
         time.sleep(3)
+    # How many files COSMIC's settings program has open, what they are, and how many it may.
+    held = "p=$(pgrep -u test -f cosmic-settings-daemon | head -1); ls /proc/$p/fd | wc -l; ls -l /proc/$p/fd | sed 's/.*-> //; s/[0-9]\\{2,\\}/N/g' | sort | uniq -c | sort -rn | head -4; grep 'open files' /proc/$p/limits"
+    print(r.m.run(held)[1])
     for name in ("moonstone", "holo", "skyglass", "northlight", "frostline", "classic", "selenite"):
         does(f"look {name}", person=True)
         time.sleep(2)
+        print(r.m.run(held)[1])
         r.m.shot(f"look-{name}")
     time.sleep(8)
     after = desk(r, parts)[1]
     r.expect(after == before, "the panel and all its parts are back" + ("" if after == before else f": {before} then {after}"))
+    full = r.m.run("journalctl -b --no-pager -o cat | grep -ci 'too many open files'")[1].strip()
+    r.expect(full == "0", f"and nothing ran out of open files ({full})")
     dumps = r.m.run("journalctl -b --no-pager -o cat | grep -c 'dumped core'")[1].strip()
     r.expect(dumps == "0", f"and nothing crashed on the way ({dumps})")
     # An earlier copy of a file.
@@ -1558,6 +1564,9 @@ def s_everyday(r):
         own = [i for i in now if i.split()[-1] not in ("ps", "bash", "runuser", "sleep")]
         r.expect(own, f"{title} opens")
         desk(r, "".join(f"kill {i.split()[0]} 2>/dev/null; " for i in own) + "sleep 2")
+        # The Screenshot tool belongs to the desktop itself: Esc closes it.
+        if "Screenshot" in title:
+            r.m.key("esc")
     print(r.m.run(f"journalctl -b --no-pager -o cat --since @{since} | grep 'dumped core' | tail -20")[1])
     # What the logs hold after all of that.
     print("\n== system log\n" + "\n".join(i for i in r.m.run("journalctl -b -p warning --no-pager -o short-monotonic | cut -c1-260 | grep -v '^ *#\\|Stack trace\\|^ *$' | sort -k3 -u | tail -150")[1].splitlines() if not NOISE.search(i)))
