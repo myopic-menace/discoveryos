@@ -442,7 +442,7 @@ pub(super) fn tests_like(p: &Project, code: &Code) -> String {
     let mut v: Vec<&(String, usize, String)> = code.names.iter().filter(|x| x.0.starts_with("test/") && x.0.ends_with(".test.js")).collect();
     v.sort_by_key(|x| (x.1 < 8, x.1));
     let one = v.first().and_then(|x| fs::read_to_string(code.root.join(&x.0)).ok().map(|t| format!("One of the app's own, {}, to copy the way of:\n```\n{}\n```\n", x.0, t.chars().take(2200).collect::<String>()))).unwrap_or_default();
-    format!("`### TESTS` is one JavaScript file for Node, run in the app's folder as {} and beside its own tests: `const assert = require('assert')`, load what you changed with require('../assets/\u{2026}'), end with a console.log. No library. What can't be loaded without a screen is tested by reading the file and checking for the lines that matter.\n{one}", p.test_file(99))
+    format!("`### TESTS` is one JavaScript file for Node, run in the app's folder as {} and beside its own tests: `const assert = require('assert')`, load what you changed with require('../assets/\u{2026}'), end with a console.log. No library. What can't be loaded without a screen is tested by reading the file and checking with includes() that a few short words you wrote are there, such as `stepsChart(`: never a long pattern of how a line is written.\n{one}", p.test_file(99))
 }
 
 impl Work<'_> {
