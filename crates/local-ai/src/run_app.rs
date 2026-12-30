@@ -119,44 +119,66 @@ pub fn start(id: &str) {
     }
 }
 
+const ABLE: [&str; 5] = ["brave", "chromium", "chrome", "vivaldi", "microsoft-edge"];
+
+#[derive(Debug, PartialEq)]
+enum Browser {
+    Program(String),
+    Flatpak(String),
+}
+
 /// The browser the person uses, when it can show a page in a window of its
-/// own: Brave, Chromium and their kin. A Flatpak can't read the page by its
-/// place, so there the usual way stays.
-fn own_window(entry: &str) -> Option<String> {
+/// own: Brave, Chromium and their kin.
+fn own_window(entry: &str) -> Option<Browser> {
     let l = entry.lines().skip_while(|l| l.trim() != "[Desktop Entry]").skip(1).take_while(|l| !l.starts_with('[')).find_map(|l| l.strip_prefix("Exec="))?;
     let program = if let Some(q) = l.strip_prefix('"') { q.split('"').next()? } else { l.split_whitespace().next()? };
+    let able = |n: &str| ABLE.iter().any(|b| n.to_lowercase().contains(b));
     let name = program.rsplit('/').next()?;
-    ["brave", "chromium", "chrome", "vivaldi", "microsoft-edge"].iter().any(|b| name.contains(b)).then(|| program.to_string())
+    if name == "flatpak" {
+        let id = l.split_whitespace().skip_while(|w| *w != "run").skip(1).find(|w| !w.starts_with('-'))?;
+        return able(id).then(|| Browser::Flatpak(id.to_string()));
+    }
+    able(name).then(|| Browser::Program(program.to_string()))
+}
+
+fn address(file: &str) -> String {
+    file.bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 /// Open a made page like an app: in a window of its own where the browser
 /// can, else as a page. What it keeps is the same either way.
 pub fn page(file: &str) {
     let quiet = |c: &mut Command| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok();
-    let browser = Command::new("xdg-settings").args(["get", "default-web-browser"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|b| b.ends_with(".desktop") && !b.contains('/'));
+    let said = |c: &mut Command| c.stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let browser = said(Command::new("xdg-settings").args(["get", "default-web-browser"])).filter(|b| b.ends_with(".desktop") && !b.contains('/'));
+    let home = std::env::var("HOME").unwrap_or_default();
     let entry = browser.and_then(|b| {
-        let home = std::env::var("HOME").unwrap_or_default();
-        [format!("{home}/.local/share/applications"), "/usr/local/share/applications".into(), "/usr/share/applications".into()].iter().find_map(|d| std::fs::read_to_string(Path::new(d).join(&b)).ok())
+        [format!("{home}/.local/share"), format!("{home}/.local/share/flatpak/exports/share"), "/var/lib/flatpak/exports/share".into(), "/usr/local/share".into(), "/usr/share".into()].iter().find_map(|d| std::fs::read_to_string(Path::new(d).join("applications").join(&b)).ok())
     });
-    let url: String = Path::new(file).to_string_lossy().bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-    if let Some(p) = entry.as_deref().and_then(own_window) {
-        if quiet(Command::new(p).arg(format!("--app=file://{url}"))) {
-            return;
-        }
+    let done = match entry.as_deref().and_then(own_window) {
+        Some(Browser::Program(p)) => quiet(Command::new(p).arg(format!("--app=file://{}", address(file)))),
+        // It sees only what it is handed: this one page, to read.
+        Some(Browser::Flatpak(id)) => said(Command::new("flatpak").args(["document-export", "--allow-read", &format!("--app={id}"), file]))
+            .filter(|at| at.starts_with("/run/"))
+            .is_some_and(|at| quiet(Command::new("flatpak").args(["run", &id, &format!("--app=file://{}", address(&at))]))),
+        None => false,
+    };
+    if !done {
+        quiet(Command::new("xdg-open").arg(file));
     }
-    quiet(Command::new("xdg-open").arg(file));
 }
 
 #[cfg(test)]
 mod tests {
-    use super::own_window;
+    use super::{own_window, Browser};
 
     #[test]
     fn only_a_browser_that_can_opens_a_window_of_its_own() {
         let e = |x: &str| format!("[Desktop Entry]\nName=B\nExec={x}\n[Desktop Action new]\nExec=/x/chrome\n");
-        assert_eq!(own_window(&e("brave %U")).as_deref(), Some("brave"));
-        assert_eq!(own_window(&e("/usr/bin/google-chrome-stable %U")).as_deref(), Some("/usr/bin/google-chrome-stable"));
+        assert_eq!(own_window(&e("brave %U")), Some(Browser::Program("brave".into())));
+        assert_eq!(own_window(&e("/usr/bin/google-chrome-stable %U")), Some(Browser::Program("/usr/bin/google-chrome-stable".into())));
         assert_eq!(own_window(&e("/usr/lib/firefox/firefox %u")), None);
-        assert_eq!(own_window(&e("/usr/bin/flatpak run --command=brave com.brave.Browser @@u %U @@")), None);
+        assert_eq!(own_window(&e("/usr/bin/flatpak run --command=zen app.zen_browser.zen @@u %U @@")), None);
+        assert_eq!(own_window(&e("/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=brave --file-forwarding com.brave.Browser @@u %U @@")), Some(Browser::Flatpak("com.brave.Browser".into())));
     }
 }
