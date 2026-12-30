@@ -374,6 +374,7 @@ fn proposed(json: &str, f: &Files) -> (Left, Files) {
             // Two for one place are two answers.
             (!all.is_empty() && all.windows(2).all(|w| w[0].0 != w[1].0 || w[0].2 <= w[1].1 && w[0].1 != w[1].1)).then_some(all)
         });
+        let one = one.or_else(|| (m["code"]["code"] == "E0515").then(|| lent(&m, f)).flatten());
         puts.insert(one.unwrap_or_default());
     }
     let (mut out, mut taken): (Files, Vec<(String, usize, usize, String)>) = (f.clone(), Vec::new());
@@ -390,6 +391,26 @@ fn proposed(json: &str, f: &Files) -> (Left, Files) {
         }
     }
     ((step, errors), out)
+}
+
+/// A widget that was lent words made on the spot (`&typed`, `typed.as_str()`)
+/// gets a copy of its own. The compiler has no proposal for it, and models
+/// make this mistake in nearly every window; whether a copy fits there, the
+/// next build says.
+fn lent(m: &serde_json::Value, f: &Files) -> Option<Vec<(String, usize, usize, String)>> {
+    let mut out = Vec::new();
+    for s in m["spans"].as_array()?.iter().filter(|s| s["label"].as_str().is_some_and(|l| l.ends_with("is borrowed here"))) {
+        let (name, a, b) = (s["file_name"].as_str()?, s["byte_start"].as_u64()? as usize, s["byte_end"].as_u64()? as usize);
+        let t = f.get(name)?;
+        let what = t.get(a..b)?;
+        let plain = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || c == '_');
+        if let Some(w) = what.strip_prefix('&').filter(|w| plain(w)) {
+            out.push((name.to_string(), a, b, format!("{w}.clone()")));
+        } else if plain(what) && t[b..].starts_with(".as_str()") {
+            out.push((name.to_string(), b, b + ".as_str()".len(), ".clone()".into()));
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// How far a build is from done: the steps the compiler still has before it,
@@ -806,6 +827,18 @@ mod tests {
         };
         assert!(left(&["E0716", "E0515"]) < left(&["E0425"]) && left(&["E0308"; 4]) < left(&["E0432"]));
         assert!(left(&["E0716"]) < left(&["E0716", "E0515"]) && left(&["E0425"]) < left(&["E0425", "E0308"]));
+    }
+
+    #[test]
+    fn a_widget_gets_a_copy_of_words_made_on_the_spot() {
+        let code = "text_input(\"Page\", &cur); text(typed.as_str()); text(&self.x)";
+        let f = Files::from([("src/app.rs".to_string(), code.to_string())]);
+        let said = |at: &str, len: usize| {
+            let a = code.find(at).unwrap();
+            serde_json::json!({"reason": "compiler-message", "message": {"level": "error", "code": {"code": "E0515"}, "children": [], "spans": [{"label": "returns a value"}, {"file_name": "src/app.rs", "byte_start": a, "byte_end": a + len, "label": "`x` is borrowed here"}]}}).to_string() + "\n"
+        };
+        let (_, out) = proposed(&(said("&cur", 4) + &said("typed", 5) + &said("&self.x", 7)), &f);
+        assert_eq!(out["src/app.rs"], "text_input(\"Page\", cur.clone()); text(typed.clone()); text(&self.x)");
     }
 
     #[test]
