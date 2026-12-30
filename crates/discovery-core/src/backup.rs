@@ -1463,7 +1463,7 @@ fn run_open(l: &Layout, cfg: &mut Config, d: &Drive, now: i64, interactive: bool
         Ok(x) if on_drive => x,
         Ok(_) => crate::bail!("{NOT_FINISHED}"),
         // The usual reason for a copy that stops: the drive was pulled out.
-        Err(_) if !present(&cfg.uuid) => crate::bail!("{} was unplugged before the copy was finished", cfg.name()),
+        Err(_) if pulled_out(&cfg.uuid, &cfg.luks_uuid) => crate::bail!("{} was unplugged before the copy was finished", cfg.name()),
         Err(e) => return Err(e),
     };
     Ok(Outcome { folder, note, unplug_ok })
@@ -1486,7 +1486,22 @@ pub fn due(cfg: &Config, now: i64) -> bool {
 }
 
 pub fn present(uuid: &str) -> bool {
-    !uuid.is_empty() && uuid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && Path::new("/dev/disk/by-uuid").join(uuid).exists()
+    present_in(Path::new("/dev/disk/by-uuid"), uuid)
+}
+
+fn present_in(by_uuid: &Path, uuid: &str) -> bool {
+    !uuid.is_empty() && uuid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && by_uuid.join(uuid).exists()
+}
+
+/// Was a drive that is being used pulled out? What is behind an opened lock
+/// stays listed until the lock is closed, so there the lock itself is asked
+/// for: it goes with the drive.
+pub fn pulled_out(uuid: &str, luks_uuid: &str) -> bool {
+    pulled_out_in(Path::new("/dev/disk/by-uuid"), uuid, luks_uuid)
+}
+
+fn pulled_out_in(by_uuid: &Path, uuid: &str, luks_uuid: &str) -> bool {
+    !present_in(by_uuid, uuid) || (!luks_uuid.is_empty() && !present_in(by_uuid, luks_uuid))
 }
 
 /// A word that is different each time this drive is plugged in: its device
@@ -1533,6 +1548,22 @@ mod tests {
         let found = unfinished(&dir);
         fs::remove_dir_all(dir).unwrap();
         found
+    }
+
+    #[test]
+    fn a_locked_drive_that_was_pulled_out_is_gone() {
+        let d = std::env::temp_dir().join(format!("discovery-pulled-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        for u in ["inner-1", "lock-1"] {
+            fs::write(d.join(u), "").unwrap();
+        }
+        assert!(!pulled_out_in(&d, "inner-1", "lock-1"));
+        assert!(!pulled_out_in(&d, "inner-1", ""));
+        // Its opened lock is still listed after the drive went.
+        fs::remove_file(d.join("lock-1")).unwrap();
+        assert!(pulled_out_in(&d, "inner-1", "lock-1"));
+        assert!(pulled_out_in(&d, "other", ""));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

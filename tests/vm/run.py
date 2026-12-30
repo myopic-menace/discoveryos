@@ -639,6 +639,14 @@ def s_backups(r):
         """Run something in the newest copy of the home folder on the drive."""
         return r.m.run(f"mkdir -p /run/look && mount -o ro {dev} /run/look && cd \"$(find /run/look -name letter.txt -printf '%h\\n' | sort | tail -n 1)\" && {{ {cmd}; }}; c=$?; cd /; umount /run/look; exit $c", wait=120)
 
+    def pulled_out_halfway(what):
+        r.m.run("rm -f /run/pulled.log; (discovery backup now > /run/pulled.log 2>&1; echo ended $? >> /run/pulled.log) > /dev/null 2>&1 &")
+        r.m.run("for n in $(seq 300); do [ $(du -sm /run/discovery/backup* 2>/dev/null | awk '{s += $1} END {print s + 0}') -gt 200 ] && break; grep -q ended /run/pulled.log && break; sleep 0.1; done", wait=60)
+        pull()
+        out = r.m.run("for n in $(seq 120); do grep -q ended /run/pulled.log && break; sleep 1; done; cat /run/pulled.log", wait=150)[1]
+        print(out)
+        r.expect("unplugged" in out, f"{what} pulled out halfway: it says so")
+
     # A stick as it comes from the shop, and a film too big for it. What sorts after the film has to be there too.
     plug()
     r.m.ok("mkfs.fat -F 32 -n STICK -I $(cat /run/usb) && udevadm settle; udevadm trigger --settle $(cat /run/usb);"
@@ -654,12 +662,7 @@ def s_backups(r):
     r.m.ok("wipefs -aq $(cat /run/usb); mkfs.ext4 -qF -L Blue $(cat /run/usb) && udevadm trigger --settle $(cat /run/usb);"
            " runuser -l test -c 'cd ~/Documents && rm film.mkv && for n in $(seq 12); do head -c 200000000 /dev/urandom > part$n; done; cat part* | sha256sum > /tmp/sum'; sync; sleep 2; systemctl start discovery-home-snapshot", wait=300)
     r.m.ok("discovery backup choose Blue < /dev/null 2>&1")
-    r.m.run("(discovery backup now > /run/pulled.log 2>&1; echo ended $? >> /run/pulled.log) > /dev/null 2>&1 &")
-    r.m.run("for n in $(seq 300); do [ $(du -sm /run/discovery/backup* 2>/dev/null | awk '{s += $1} END {print s + 0}') -gt 200 ] && break; grep -q ended /run/pulled.log && break; sleep 0.1; done", wait=60)
-    pull()
-    out = r.m.run("for n in $(seq 120); do grep -q ended /run/pulled.log && break; sleep 1; done; cat /run/pulled.log", wait=150)[1]
-    print(out)
-    r.expect("unplugged" in out, "pulled out halfway: it says so")
+    pulled_out_halfway("a drive")
     plug()
     now()
     r.check(newest("cat part* | sha256sum | cmp - /tmp/sum")[0] == 0, "plugged in again, the next backup is whole")
@@ -670,6 +673,9 @@ def s_backups(r):
     r.m.ok("wipefs -aq $(cat /run/usb); printf drive-pass1 | cryptsetup luksFormat -q --pbkdf pbkdf2 $(cat /run/usb) - && printf drive-pass1 | cryptsetup open $(cat /run/usb) t - && mkfs.ext4 -q -L Vault /dev/mapper/t && cryptsetup close t && udevadm trigger --settle $(cat /run/usb)", wait=200)
     print(r.m.ok("printf 'drive-pass1\\n' | discovery backup choose $(cat /run/usb) 2>&1", wait=200))
     print(r.m.ok("printf 'y\\ndrive-pass1\\n' | discovery backup remember-password 2>&1", wait=200))
+    pulled_out_halfway("a locked drive")
+    r.check(r.m.run("ls /dev/mapper | grep -c backup")[1].strip() == "0", "nothing of its lock is left open")
+    plug()
     now()
     r.expect(r.m.run("lsblk -no TYPE $(cat /run/usb)")[1].split() == ["disk"], "the drive is locked again")
     r.m.ok("printf drive-pass1 | cryptsetup open $(cat /run/usb) t -")

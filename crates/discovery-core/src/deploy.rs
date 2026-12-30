@@ -1508,6 +1508,10 @@ pub fn finalize(l: &Layout) -> Result<Option<String>> {
         }
     } else {
         util::log("no record of the earlier settings; skipping the settings carry-over");
+        // Still never last week's password, nor an account less: nobody
+        // could sign in with today's ('discovery undo' of a change whose
+        // settings were not written down).
+        people_as_now(&l.version_root(&booted).join("etc"), &new_root.join("etc"))?;
     }
     // Flush the system drive before touching the boot partition.
     util::run_ok(&["sync", "-f", util::path_str(&new_root)]).ctx("could not write the update to the drive; it stays prepared and is tried again at the next shutdown")?;
@@ -1703,18 +1707,30 @@ pub fn sync_passwords(l: &Layout) -> Result<usize> {
     // A prepared update gets them with the other settings, when it is
     // switched to (finalize); one still being made is left alone.
     for id in list_ids(l).into_iter().filter(|id| *id != booted && st.staged.as_ref() != Some(id) && st.unfinished.as_ref() != Some(id)) {
-        let etc = l.version_root(&id).join("etc");
-        let old = People::read(&etc);
-        if old.passwd.is_empty() || old.shadow.is_empty() {
-            continue;
-        }
-        let new = old.brought_up_to(&now);
-        if new != old {
-            new.write(&etc, &old)?;
-            changed += 1;
-        }
+        changed += usize::from(bring_up_to(&l.version_root(&id).join("etc"), &now)?);
     }
     Ok(changed)
+}
+
+fn bring_up_to(etc: &Path, now: &People) -> Result<bool> {
+    let old = People::read(etc);
+    if old.passwd.is_empty() || old.shadow.is_empty() {
+        return Ok(false);
+    }
+    let new = old.brought_up_to(now);
+    if new != old {
+        new.write(etc, &old)?;
+    }
+    Ok(new != old)
+}
+
+/// Passwords and people as in the running version's /etc.
+fn people_as_now(from: &Path, to: &Path) -> Result<bool> {
+    let now = People::read(from);
+    if now.passwd.is_empty() || now.shadow.is_empty() {
+        return Ok(false);
+    }
+    bring_up_to(to, &now)
 }
 
 /// The lists that say who has an account, as text.
@@ -2323,6 +2339,17 @@ mod tests {
         assert_eq!(p.gshadow, "root:::\nwheel:!*::al,sam\nvideo:!*::sam\nal:!::\nsam:!::\n");
         assert_eq!(p.subuid, now.subuid);
         assert_eq!(p.brought_up_to(&now), p, "once is enough");
+        // The same from folder to folder, as when a change is undone.
+        let d = std::env::temp_dir().join(format!("discovery-people-{}", std::process::id()));
+        for (n, x) in [("then", &then), ("now", &now)] {
+            fs::create_dir_all(d.join(n)).unwrap();
+            x.write(&d.join(n), &People::default()).unwrap();
+        }
+        assert!(people_as_now(&d.join("now"), &d.join("then")).unwrap());
+        assert_eq!(People::read(&d.join("then")), p);
+        assert!(!people_as_now(&d.join("now"), &d.join("then")).unwrap());
+        assert!(!people_as_now(&d.join("nowhere"), &d.join("then")).unwrap());
+        let _ = fs::remove_dir_all(&d);
         // An account taken away since stays where it is.
         assert_eq!(p.brought_up_to(&then).passwd, p.passwd);
         // Its number belongs to someone else there: not touched.
