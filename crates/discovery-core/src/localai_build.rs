@@ -980,6 +980,61 @@ fn said_twice(f: &mut Files, w: &Written) {
     }
 }
 
+/// How many braces stay open, those in words and comments aside, and where
+/// the first one that opened is closed again.
+fn braces(t: &str) -> (i32, Option<usize>) {
+    let b = t.as_bytes();
+    let (mut open, mut end, mut i) = (0, None, 0);
+    while i < b.len() {
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => i += t[i..].find('\n').unwrap_or(t.len() - i),
+            b'/' if b.get(i + 1) == Some(&b'*') => i += t[i..].find("*/").map_or(t.len() - i, |x| x + 1),
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' && b[i] != b'\n' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            // A sign of its own, not a Rust lifetime.
+            b'\'' if b.get(i + 2) == Some(&b'\'') => i += 2,
+            b'{' => open += 1,
+            b'}' => {
+                open -= 1;
+                if open == 0 && end.is_none() {
+                    end = Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (open, end)
+}
+
+/// Edits that name only the first lines of a function and put all of it
+/// there again leave the old rest behind, and nothing builds. When a file
+/// comes out with its braces wrong that way: the same edits, with such a
+/// function taken to its end.
+fn to_its_end(was: &str, hunks: &[(String, String)], now: &str) -> Option<String> {
+    if braces(was).0 != 0 || braces(now).0 == 0 {
+        return None;
+    }
+    let (mut t, mut gone) = (was.to_string(), String::new());
+    for (find, put) in hunks.iter().filter(|h| !h.0.trim().is_empty()) {
+        let head = find.trim_end();
+        let begins = |x: &str| x.trim_start().lines().next().unwrap_or("").trim_end().to_string();
+        if braces(find).0 > 0 && braces(put).0 == 0 && begins(find) == begins(put) && t.matches(head).count() == 1 {
+            let at = t.find(head)?;
+            let end = at + braces(&t[at..]).1?;
+            gone.push_str(&t[at..end]);
+            t.replace_range(at..end, put.trim_end());
+        } else if !gone.contains(head) || t.contains(head) {
+            t = crate::localai_make::replace_one(&t, find, put).ok()?;
+        }
+    }
+    (!gone.is_empty() && braces(&t).0 == 0).then_some(t)
+}
+
 /// Which `res/values` folder a file is in: "" or "-night" and the like.
 fn values_of(n: &str) -> Option<&str> {
     n.strip_prefix("res/values").and_then(|r| r.split_once('/')).map(|x| x.0)
@@ -1091,6 +1146,9 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
                 }
                 Err(e) => wrong.push(format!("An edit of {name} didn't fit: {}", e.replace(", or look them up with look_in_file", ""))),
             }
+        }
+        if let Some(x) = out.get(name).cloned().or_else(|| there(name)).and_then(|was| to_its_end(&was, hunks, &t)) {
+            t = x;
         }
         out.insert(name.clone(), t);
     }
