@@ -640,6 +640,54 @@ fn elsewhere(code: &Code, f: &Files, why: &str) -> bool {
     places > 0
 }
 
+/// What a change took out and put in, with the line before each part.
+fn changes(was: &str, now: &str) -> String {
+    let (a, b): (Vec<&str>, Vec<&str>) = (was.lines().collect(), now.lines().collect());
+    let count = |v: &[&str]| v.iter().fold(BTreeMap::<String, i64>::new(), |mut m, l| { *m.entry(l.to_string()).or_default() += 1; m });
+    let (mut old, mut new) = (count(&a), count(&b));
+    let part = |v: &[&str], other: &mut BTreeMap<String, i64>, sign: char| {
+        let mut out = String::new();
+        let mut last = usize::MAX;
+        for (i, l) in v.iter().enumerate() {
+            let k = other.entry(l.to_string()).or_default();
+            *k -= 1;
+            if *k < 0 && l.chars().any(char::is_alphanumeric) {
+                if last.wrapping_add(1) != i {
+                    out.push_str(&format!("line {}{}\n", i + 1, i.checked_sub(1).map(|p| format!(", after: {}", v[p].trim().chars().take(100).collect::<String>())).unwrap_or_default()));
+                }
+                out.push_str(&format!("{sign} {}\n", l.chars().take(WIDE).collect::<String>()));
+                last = i;
+            }
+        }
+        out
+    };
+    let gone = part(&a, &mut new, '-');
+    let put = part(&b, &mut old, '+');
+    format!("{}{}", if gone.is_empty() { String::new() } else { format!("Taken out:\n{gone}") }, if put.is_empty() { String::new() } else { format!("Put in:\n{put}") })
+}
+
+impl Work<'_> {
+    /// The model reads its own change once more before it counts as done:
+    /// tests say that a thing is there, not that it's there twice.
+    pub(super) fn reread(&mut self, p: &Project, it: &Piece, base: &Files, now: &Files, doing: &str) -> Result<Vec<String>, String> {
+        let code = Code::open(self.home, p)?;
+        let mut all = String::new();
+        for (n, t) in now.iter().filter(|(n, t)| base.get(*n) != Some(*t) && !is_test(n) && !n.starts_with("test/")) {
+            all.push_str(&format!("### {n}\n{}\n", changes(&code.text(base, n).unwrap_or_default(), t)));
+        }
+        if all.is_empty() || localai::tokens_of(&all) > 6000 {
+            return Ok(Vec::new());
+        }
+        let ask = p.asks.last().map(String::as_str).unwrap_or("");
+        let q = format!("A change was made to the app \u{201c}{}\u{201d}. The person asked:\n\u{201c}{ask}\u{201d}\nThe piece: {}\n\n{all}\nFollow what the person sees now, line by line. \"sees\": where on which screen it shows, once for each place in the code that puts it there. \"wrong\": only plain mistakes, such as the same thing shown twice on one screen, something they asked for that is missing, a name that is used but made nowhere, something taken out that nobody asked to lose. Not a matter of taste. If nothing is wrong, the list is empty. Answer with JSON only.", p.name, it.title);
+        let text = |n: usize| json!({ "type": "string", "maxLength": n });
+        let shape = json!({ "type": "object", "properties": { "sees": { "type": "array", "maxItems": 6, "items": text(160) }, "wrong": { "type": "array", "maxItems": 3, "items": text(240) } }, "required": ["sees", "wrong"] });
+        let (t, _) = self.ask(&[msg("system", rules(p)), msg("user", q)], false, Some(&shape), doing)?;
+        let v: Value = t.find('{').zip(t.rfind('}')).and_then(|(a, b)| serde_json::from_str(t.get(a..=b)?).ok()).unwrap_or_default();
+        Ok(v["wrong"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|x| clean(x, 240)).filter(|x| x.len() > 12).map(|x| format!("Reading the change again: {x}")).collect())
+    }
+}
+
 /// Does what was changed still build, and do all tests pass that did before?
 pub(crate) fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tried, String> {
     let mut t = Tried::default();
@@ -828,6 +876,8 @@ mod tests {
         assert_eq!(c.home_of(&made, "var KINDS =").unwrap(), at);
         assert!(c.home_of(&made, "kindsOf").is_none() && c.home_of(&made, "the kinds").is_none());
         assert!(defines("  private static void save(String a) {", "save") && defines("const WIDE = 1;", "WIDE") && !defines("  save(a);", "save") && !defines("  return save(a) + {", "save"));
+        let d = changes("a\nb\nc\n", "a\nB\nc\nnew\nnew\n");
+        assert_eq!(d, "Taken out:\nline 2, after: a\n- b\nPut in:\nline 2, after: a\n+ B\nline 4, after: c\n+ new\n+ new\n");
         // A random test that trips over what was there before isn't about this change.
         let more = Files::from([("assets/web/js/app.js".to_string(), format!("function brandNew() {{\n  save();\n}}\n{}", c.text(&f, "assets/web/js/app.js").unwrap()))]);
         assert!(elsewhere(&c, &more, "Error: x at feel (app.js:203:35)") && !elsewhere(&c, &more, "Error: x at brandNew (app.js:2:3)") && !elsewhere(&c, &more, "3 problems"));

@@ -1300,6 +1300,9 @@ impl Work<'_> {
                     let mut t = try_out(self.home, p, &now, self.stop)?;
                     if t.fine() && told.is_empty() && !polished && t.looks.is_empty() {
                         t.looks = self.look(p, it, &t, &doing("looking at it"))?;
+                        if p.kind == Kind::Own {
+                            t.looks.extend(self.reread(p, it, base, &now, &doing("reading it once more"))?);
+                        }
                     }
                     // Tests that were there may be brought up to date, not dropped.
                     if best.as_ref().is_none_or(|b| t.score() < b.0.score()) {
