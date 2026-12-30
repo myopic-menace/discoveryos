@@ -155,15 +155,13 @@ class Model:
         if self.job == 2:
             return {"action": "scroll", "direction": "down", "app": "Firefox", "x": 750, "y": 500}
         if self.job == "show":
-            did = [x["action"] for x in self.steps]
+            did = [x["action"] for x in self.steps if x["action"] != "wait"]
             if sum("got" in t for t in self.told) > 1:
                 return {"action": "done", "text": "The statement is there."}
-            if not did:
-                return {"action": "open", "app": self.page}
-            if did[-1] == "click" and "type" not in did:
-                return {"action": "type", "text": "June 2026", "app": "Firefox", "target": "the box"}
+            if did[-1:] == ["click"] and "type" not in did:
+                return {"action": "type", "text": "June 2026", "app": "Zen Browser", "target": "the box"}
             at = middle(raw, w, h, (255, 0, 255) if "type" in did else (0, 255, 0))
-            return {"action": "click", "x": round(at[0] / w * 1000, 1), "y": round(at[1] / h * 1000, 1), "target": "Get it" if "type" in did else "the box", "app": "Firefox", "undoable": True} if at else {"action": "wait"}
+            return {"action": "click", "x": round(at[0] / w * 1000, 1), "y": round(at[1] / h * 1000, 1), "target": "Get it" if "type" in did else "the box", "app": "Zen Browser", "undoable": True} if at else {"action": "wait"}
         if any("typed" in t for t in self.told):
             return {"action": "done", "text": "All six squares are clicked and the words are in."}
         if not any("open" in t for t in self.told):

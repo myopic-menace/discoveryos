@@ -1191,6 +1191,8 @@ fn a_shown_job_is_looked_over_saved_and_done_again() {
     let _ = a.update(Msg::SkillName("Month end".into()));
     let _ = a.update(Msg::SkillSave);
     assert_eq!(show::shown(&a.home, &a.prefs).iter().map(|k| k.name.clone()).collect::<Vec<_>>(), ["month-end"]);
+    let _ = a.update(Msg::NewChat);
+    assert!(a.sheet == Sheet::None, "Ctrl + N leaves the settings");
     // Stopped, or the window closed: nothing comes of it later.
     a.showing = Some(new());
     let over = a.showing.as_ref().unwrap().over.clone();

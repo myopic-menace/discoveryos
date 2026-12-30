@@ -2292,9 +2292,12 @@ impl App {
             }
             Msg::NewChat => {
                 self.start_chat("");
+                // Ctrl + N in the settings goes to it too.
+                self.sheet = Sheet::None;
                 self.close_side();
             }
             Msg::TempChat => {
+                self.sheet = Sheet::None;
                 self.blank_chat("");
                 self.chat.temporary = true;
                 ai::note_temporary(&self.home, Some(&self.chat.id));

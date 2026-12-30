@@ -1395,7 +1395,7 @@ def s_show(r):
     said = "\n".join(model.said)
     asked = next(q for q in model.said if "did a job on their computer once" in q)
     print("what it saw:\n" + asked[:3000])
-    r.expect("Firefox" in asked and "may 2026" in asked, "it saw the app and what was written")
+    r.expect("Open Zen Browser" in asked and "may 2026" in asked, "it saw the app and what was written")
     r.expect("\u201cMonth\u201d" in asked and "\u201cGet it\u201d" in asked, "and the names of the box and the button")
     r.expect("ask me to type my password myself" in asked, "a repeat will stop for the password")
     r.expect("swordfish" not in said, "the password was told to no model")
@@ -1410,9 +1410,11 @@ def s_show(r):
     # And again, by itself.
     model.steps.clear()
     before = len(model.said)
-    r.m.key("ctrl", "n")
-    time.sleep(2)
-    r.m.type("run my monthly statement for june 2026\n")
+    # Do it, the arrow beside the skill's name.
+    r.m.press(952, 308)
+    time.sleep(4)
+    r.m.shot("asked")
+    desk(r, f"(setsid xdg-open {model.page} > /tmp/browser.log 2>&1 &)")
     until(lambda: model.steps and model.steps[-1]["action"] == "done", 240)
     time.sleep(8)
     r.m.shot("again")
