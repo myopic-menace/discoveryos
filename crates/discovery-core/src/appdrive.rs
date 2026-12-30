@@ -19,7 +19,7 @@
 //! - Without the internet Flatpak does not look for the graphics driver a
 //!   runtime needs ("no summary, no sub-refs"), so that is named to it.
 
-use crate::backup::{self, Drive};
+use crate::backup::{self, Drive, FAT_MOST};
 use crate::careful::Drives;
 use crate::layout::Layout;
 use crate::util::{self, Context, Result};
@@ -40,8 +40,6 @@ const NAMES: &str = ".ostree/discovery-names.json";
 pub(crate) const MOUNT_AT: &str = "/run/discovery/app-drive";
 /// Left free on the drive, and the least ostree is told to leave.
 const SPARE: u64 = 64 << 20;
-/// The largest file FAT32 can hold.
-const FAT_MOST: u64 = (4 << 30) - 1;
 /// How errors about the drive itself start, so the app set-up can tell them
 /// from an app's own trouble.
 pub const CHANGED: &str = "the files on the USB drive are damaged or were changed, so nothing was installed from them. Take the app off the drive and add it again";

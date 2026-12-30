@@ -610,6 +610,99 @@ def s_recovery(r):
     r.healthy("after recovery")
 
 
+def s_backups(r):
+    """Backups to USB drives: one that knows only small files, one pulled out halfway, a locked one. Then settings put back and a person added are still right after going back."""
+    r.install()
+    r.boot()
+    r.make_files()
+    old = r.version()
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, "this build runs")
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", os.path.join(r.dir, "big.qcow2"), "12G"], check=True)
+    r.m.qmp("blockdev-add", **{"node-name": "late", "driver": "qcow2", "file": {"driver": "file", "filename": os.path.join(r.dir, "big.qcow2")}})
+
+    def plug():
+        r.m.qmp("device_add", driver="usb-storage", id="late0", drive="late", bus="xhci.0")
+        r.m.ok("for n in $(seq 60); do d=$(lsblk -dno NAME,TRAN | awk '$2 == \"usb\" {print $1}'); [ -n \"$d\" ] && break; sleep 0.5; done; udevadm settle; [ -b /dev/$d ] && echo /dev/$d > /run/usb")
+
+    def pull():
+        r.m.qmp("device_del", id="late0")
+        r.m.run("for n in $(seq 40); do [ -b $(cat /run/usb) ] || break; sleep 0.5; done; sleep 2")
+
+    def now(good=True, wait=600):
+        code, out = r.m.run("discovery backup now 2>&1", wait=wait)
+        print(out[-1500:])
+        r.check((code == 0) == good, "a backup is made" if good else "the backup says that it did not work")
+        return out
+
+    def newest(cmd, dev="$(cat /run/usb)"):
+        """Run something in the newest copy of the home folder on the drive."""
+        return r.m.run(f"mkdir -p /run/look && mount -o ro {dev} /run/look && cd \"$(find /run/look -name letter.txt -printf '%h\\n' | sort | tail -n 1)\" && {{ {cmd}; }}; c=$?; cd /; umount /run/look; exit $c", wait=120)
+
+    def pulled_out_halfway(what):
+        r.m.run("rm -f /run/pulled.log; (discovery backup now > /run/pulled.log 2>&1; echo ended $? >> /run/pulled.log) > /dev/null 2>&1 &")
+        r.m.run("for n in $(seq 300); do [ $(du -sm /run/discovery/backup* 2>/dev/null | awk '{s += $1} END {print s + 0}') -gt 200 ] && break; grep -q ended /run/pulled.log && break; sleep 0.1; done", wait=60)
+        pull()
+        out = r.m.run("for n in $(seq 120); do grep -q ended /run/pulled.log && break; sleep 1; done; cat /run/pulled.log", wait=150)[1]
+        print(out)
+        r.expect("unplugged" in out, f"{what} pulled out halfway: it says so")
+
+    # A stick as it comes from the shop, and a film too big for it. What sorts after the film has to be there too.
+    plug()
+    r.m.ok("mkfs.fat -F 32 -n STICK -I $(cat /run/usb) && udevadm settle; udevadm trigger --settle $(cat /run/usb);"
+           " runuser -l test -c 'cd ~/Documents && truncate -s 4300M film.mkv && echo last > zebra.txt'; systemctl start discovery-home-snapshot")
+    print(r.m.ok("discovery backup choose STICK < /dev/null 2>&1"))
+    out = now()
+    r.expect("4 GB" in out, "it says that a file is too big for this drive")
+    print(newest("pwd; ls -la")[1])
+    r.check(newest("cat zebra.txt")[1].strip() == "last", "everything else is on the drive, also what comes after the big file")
+    pull()
+    # Formatted again for Linux, and pulled out in the middle of the copy.
+    plug()
+    r.m.ok("wipefs -aq $(cat /run/usb); mkfs.ext4 -qF -L Blue $(cat /run/usb) && udevadm trigger --settle $(cat /run/usb);"
+           " runuser -l test -c 'cd ~/Documents && rm film.mkv && for n in $(seq 12); do head -c 200000000 /dev/urandom > part$n; done; cat part* | sha256sum > /tmp/sum'; sync; sleep 2; systemctl start discovery-home-snapshot", wait=300)
+    r.m.ok("discovery backup choose Blue < /dev/null 2>&1")
+    pulled_out_halfway("a drive")
+    plug()
+    now()
+    r.check(newest("cat part* | sha256sum | cmp - /tmp/sum")[0] == 0, "plugged in again, the next backup is whole")
+    r.healthy("after a drive pulled out in a backup")
+    pull()
+    # A locked drive, its password remembered: opened, copied to and locked again by itself.
+    plug()
+    r.m.ok("wipefs -aq $(cat /run/usb); printf drive-pass1 | cryptsetup luksFormat -q --pbkdf pbkdf2 $(cat /run/usb) - && printf drive-pass1 | cryptsetup open $(cat /run/usb) t - && mkfs.ext4 -q -L Vault /dev/mapper/t && cryptsetup close t && udevadm trigger --settle $(cat /run/usb)", wait=200)
+    print(r.m.ok("printf 'drive-pass1\\n' | discovery backup choose $(cat /run/usb) 2>&1", wait=200))
+    print(r.m.ok("printf 'y\\ndrive-pass1\\n' | discovery backup remember-password 2>&1", wait=200))
+    pulled_out_halfway("a locked drive")
+    r.check(r.m.run("ls /dev/mapper | grep -c backup")[1].strip() == "0", "nothing of its lock is left open")
+    plug()
+    now()
+    r.expect(r.m.run("lsblk -no TYPE $(cat /run/usb)")[1].split() == ["disk"], "the drive is locked again")
+    r.m.ok("printf drive-pass1 | cryptsetup open $(cat /run/usb) t -")
+    r.check(newest("cat part* | sha256sum | cmp - /tmp/sum", "/dev/mapper/t")[0] == 0, "and the copy in it is whole")
+    r.m.ok("cryptsetup close t")
+    pull()
+    # A new password and a new person; then yesterday's settings are put back.
+    # (What the timer does ten minutes after a start: from then on it counts as a good one.)
+    r.m.ok("discovery cleanup --after-boot", wait=200)
+    r.m.ok("useradd -m -c 'Bea Rivera' bea && echo 'bea:garden-gate5' | chpasswd && echo 'test:newest-pass7' | chpasswd && echo extra >> /etc/hosts")
+    mine = r.m.ok("grep -E '^(test|bea):' /etc/shadow")
+    print(r.m.ok("discovery undo settings --yes 2>&1"))
+    r.check(r.m.run("grep -c extra /etc/hosts")[1].strip() == "0", "a changed setting is put back")
+    r.check(r.m.run("grep -E '^(test|bea):' /etc/shadow")[1] == mine, "the passwords and the new person stay")
+    # Gone back to the version from before that person came.
+    r.m.ok("discovery back")
+    r.restart()
+    r.check(r.version() == old, "going back works")
+    r.check(r.m.run("grep -E '^(test|bea):' /etc/shadow")[1] == mine, "the new person and both passwords are there after going back")
+    r.check(r.m.run("runuser -l bea -c 'pwd && touch ~/mine && id -un'")[1].split() == ["/home/bea", "bea"], "and they can use their files")
+    r.files_ok("after going back")
+    r.healthy("after going back")
+    print(r.m.run("ls -l /etc/pam.d/polkit-1 /usr/lib/pam.d/polkit-1 /etc/pam.d/sudo; pacman -Qo /usr/lib/pam.d/polkit-1 /etc/pam.d/polkit-1")[1])
+
+
 def s_wrong_password(r):
     """Wrong passwords at the unlock screen: asked again each time, and a way on if unlocking stops for good."""
     r.install()
@@ -619,6 +712,13 @@ def s_wrong_password(r):
     r.restart(password=["not this", "nor this", "or this", "still wrong", PW])
     r.say("the right password works after four wrong ones")
     r.healthy("after wrong passwords")
+    # A password with an accent, on a Spanish keyboard: there these keys type ñ, the accent and an a.
+    dev = "/dev/disk/by-uuid/$(sed -n 's/.*rd.luks.name=\\([^=]*\\)=.*/\\1/p' /etc/kernel/cmdline)"
+    r.m.ok(f"cp /etc/vconsole.conf /root/keys; printf '{PW}' > /run/old; printf 'contrase\\303\\261\\303\\2411' > /run/new; cryptsetup luksAddKey --batch-mode --key-file /run/old {dev} /run/new"
+           " && printf 'KEYMAP=es\\nXKBLAYOUT=es\\n' > /etc/vconsole.conf && discovery read-only --run mkinitcpio -P", wait=400)
+    r.restart(password="contrase;'a1")
+    r.say("a password with letters that take a dead key opens the drive")
+    r.m.ok("cp /root/keys /etc/vconsole.conf")
     # The way it was: three tries (here one), then systemd gives up.
     r.m.ok("sed -i 's/tries=0/tries=1/' /etc/kernel/cmdline && grep -q tries=1 /etc/kernel/cmdline && discovery read-only --run mkinitcpio -P", wait=300)
     r.m.off()
@@ -1715,6 +1815,7 @@ SCENARIOS = {
     "wear": s_wear, "wear-work": s_wear_work,
     "computer": s_computer,
     "windows": s_windows,
+    "backups": s_backups,
     "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "local-ai": s_local_ai, "models": s_models, "models-usb": s_models_usb, "models-windows": s_models_windows, "secure-boot": s_secure_boot,
     "full-drive": s_full_drive,
     "install": s_install, "install-offline": s_install_offline, "upgrade": s_upgrade, "full-update": s_full_update,
