@@ -1332,11 +1332,15 @@ impl Work<'_> {
             let mut still = String::new();
             let mut polished = false;
             let mut looked = 0;
+            let mut stuck = false;
             for round in 0..rounds {
                 if self.stopped() {
                     return Err("stopped".into());
                 }
-                let think = attempt > 0 || round >= looked + 2;
+                // Thinking long is for when a quick answer got it nowhere:
+                // half of such thoughts went round in circles for as long as
+                // they were let, and each round that helps is worth more.
+                let think = attempt > 0 || stuck;
                 let (text, cut) = self.ask(&msgs, think, None, &doing(if round == 0 { "writing" } else { "putting it right" }))?;
                 let w = read_answer(&text, p.kind.web());
                 let (next, wrong) = put_in(p.kind, &now, &w, &own, &there);
@@ -1362,6 +1366,7 @@ impl Work<'_> {
                     told.push(format!("No file came through. Write each file under a line `### FILE: {file}` or `### EDIT: {file}`, with a code block below it."));
                 }
                 let mut tried = None;
+                let before = best.as_ref().map(|b| b.0.score());
                 if !nothing {
                     now = next;
                     if !now.contains_key(&own) {
@@ -1421,6 +1426,7 @@ impl Work<'_> {
                 }
                 let same = said == last;
                 last = said.clone();
+                stuck = same || tried.as_ref().is_some_and(|t| before.is_some_and(|b| t.score() > b));
                 if same && round >= looked + 3 {
                     break;
                 }
