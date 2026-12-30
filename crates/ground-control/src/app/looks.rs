@@ -67,6 +67,12 @@ fn check(name: &str, w: &App, width: f32, faults: &mut Vec<String>) {
     if cfg!(debug_assertions) && folder.is_none() {
         return;
     }
+    // A bar fills over a moment: drawn as it is once it has.
+    let start = Instant::now();
+    for ms in [0, 1000, 2000, 3000] {
+        let e = cosmic::iced::Event::Window(cosmic::iced::window::Event::RedrawRequested(start + Duration::from_millis(ms)));
+        let _ = ui.update(&[e], mouse::Cursor::Unavailable, &mut r, &mut cosmic::iced::advanced::clipboard::Null, &mut Vec::new());
+    }
     for (look, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
         let c = theme.cosmic();
         let (back, text): (Color, Color) = (c.background(false).base.into(), c.background(false).on.into());
@@ -221,11 +227,27 @@ fn all() -> Vec<(String, App)> {
         ("secret", Ask::Secret { text: "The drive's password".into() }),
     ];
     for (name, ask) in asks {
-        v.push((format!("Job-{name}"), job::looks_like(Some(ask), job::Stage::Running)));
+        v.push((format!("Job-{name}"), job::looks_like(&["Room on the system drive: 21 GB free of 256 GB"], false, Some(ask), job::Stage::Running)));
     }
-    v.push(("Job-running".into(), job::looks_like(None, job::Stage::Running)));
-    v.push(("Job-done".into(), job::looks_like(None, job::Stage::Done)));
-    v.push(("Job-failed".into(), job::looks_like(None, job::Stage::Failed("An update is waiting.".into()))));
+    let step = ["@at 1 3\tputting the recovery entry back", "\"DiscoveryOS: Recovery\" is in the startup menu again.", "@at 2 3\tputting the startup menu entry back"];
+    let done = [&step[..], &["@result", "\"DiscoveryOS\" is back in the computer's startup menu.", "Restart when it suits you.", "@at 3 3\tlooking at the computer again"]].concat();
+    let why = "The boot loader could not be put back (bootctl returned 1). Use Repair mode on the USB stick.";
+    let bad = [&step[..], &["What bootctl said:", "  Failed to copy \"/usr/lib/systemd/boot/efi/systemd-bootx64.efi\": No space left on device"]].concat();
+    for (name, open) in [("", false), ("-details", true)] {
+        v.push((format!("Job-running{name}"), job::looks_like(&step, open, None, job::Stage::Running)));
+        v.push((format!("Job-done{name}"), job::looks_like(&done, open, None, job::Stage::Done)));
+        v.push((format!("Job-failed{name}"), job::looks_like(&bad, open, None, job::Stage::Failed(why.into()))));
+    }
+    v.push(("Job-starting".into(), job::looks_like(&[], false, None, job::Stage::Running)));
+    v.push(("Job-backup".into(), job::looks_like(&["@at 0 0\tcopying what is new or changed to SanDisk Ultra Fit", "@progress \t1.2 GB copied so far, 48.2 MB a second"], false, None, job::Stage::Running)));
+    let mut w = filled(Page::Tools);
+    w.good_checks = true;
+    v.push(("Tools-every-check".into(), w));
+    let mut w = filled(Page::Tools);
+    if let Some(r) = w.report.as_mut() {
+        r.checks.retain(|c| c.level == Level::Good);
+    }
+    v.push(("Tools-all-passed".into(), w));
     v
 }
 
