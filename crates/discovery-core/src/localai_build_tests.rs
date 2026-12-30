@@ -452,3 +452,18 @@ fn nothing_is_built_where_nobody_can_answer() {
     chat.tools_off = vec!["computer".into(), "later".into()];
     assert_eq!(on(&chat), (false, "Apps are built at the computer".into()));
 }
+
+/// The real model again: a block for the top of the file, and changes that
+/// end with their code block instead of their own mark.
+#[test]
+fn edits_without_their_end_mark_and_the_top_of_a_file() {
+    let file = "//! Words.\nuse cosmic::app::Task;\nuse cosmic::widget::{button, text};\n\npub mod book;\nuse book::Book;\n\npub struct App {\n    add: u8,\n}\n\nenum Msg {\n    New,\n}\n";
+    let f = Files::from([("src/app.rs".to_string(), file.to_string())]);
+    let said = "### EDIT: src/app.rs\n\n```rust\nuse cosmic::app::Task;\nuse cosmic::widget::{button, row, text};\n\npub mod book;\nuse book::Book;\npub mod rules;\nuse rules::{pace, today};\n```\n\n```rust\n<<<<<<< SEARCH\n    add: u8,\n=======\n    add: u8,\n    log: u8,\n```\n\n```rust\n<<<<<<< SEARCH\n    New,\n=======\n    New,\n    Old,\n<<<<<<< SEARCH\nenum Msg {\n=======\npub enum Msg {\n```\n";
+    let (out, wrong) = put_in(Kind::Cosmic, &f, &read_answer(said, false), "tests-01.txt", &|_| None);
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!(out["src/app.rs"], "//! Words.\nuse cosmic::app::Task;\nuse cosmic::widget::{button, row, text};\n\npub mod book;\nuse book::Book;\npub mod rules;\nuse rules::{pace, today};\n\npub struct App {\n    add: u8,\n    log: u8,\n}\n\npub enum Msg {\n    New,\n    Old,\n}\n");
+    // Cut off halfway: nothing of it is taken.
+    assert_eq!(read_answer("### EDIT: src/app.rs\n```rust\n<<<<<<< SEARCH\n    New,\n=======\n    Ne", false), Written::default());
+    assert!(swap_top("use a;\n", "use b;\nfn x() {}\n").is_none());
+}

@@ -774,6 +774,11 @@ fn hunks(body: &str) -> Vec<(String, String)> {
     for l in body.lines() {
         let t = l.trim_end();
         if t.starts_with("<<<<<<<") {
+            // Without its end mark, the next one or the end of the code
+            // block ends it: a block that was cut off never gets here.
+            if let Some((f, Some(r))) = at.take() {
+                out.push((f, r));
+            }
             at = Some((String::new(), None));
         } else if t.starts_with("=======") && at.as_ref().is_some_and(|a| a.1.is_none()) {
             if let Some(a) = &mut at {
@@ -789,7 +794,38 @@ fn hunks(body: &str) -> Vec<(String, String)> {
             to.push('\n');
         }
     }
+    if let Some((f, Some(r))) = at {
+        out.push((f, r));
+    }
     out
+}
+
+/// The top of a Rust file written again, nothing but `use` and `mod` lines:
+/// those that are new go in, a list of names takes the place of the one
+/// there. None when it's anything else.
+fn swap_top(file: &str, body: &str) -> Option<String> {
+    let top = |l: &str| l.ends_with(';') && ["use ", "mod ", "pub use ", "pub mod "].iter().any(|w| l.starts_with(w));
+    let new: Vec<&str> = body.lines().map(str::trim_end).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
+    let mut t: Vec<&str> = file.lines().collect();
+    if new.is_empty() || !new.iter().all(|l| top(l)) {
+        return None;
+    }
+    for l in new {
+        let list = l.split_once('{').map(|x| x.0);
+        if t.contains(&l) {
+            continue;
+        }
+        match t.iter().position(|o| top(o) && list.is_some() && o.split_once('{').map(|x| x.0) == list) {
+            Some(i) => t[i] = l,
+            None => {
+                // Under the last of its kind, or first of all, below the
+                // words about the file.
+                let at = t.iter().rposition(|o| top(o)).map(|i| i + 1).unwrap_or_else(|| t.iter().take_while(|o| o.starts_with("//!") || o.starts_with("#![")).count());
+                t.insert(at, l);
+            }
+        }
+    }
+    Some(t.join("\n") + "\n")
 }
 
 /// The parts of a file that stand on their own at the left edge, by what
@@ -933,7 +969,7 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
             }
             continue;
         };
-        match swap_parts(&t, body) {
+        match swap_top(&t, body).filter(|_| name.ends_with(".rs")).or_else(|| swap_parts(&t, body)) {
             Some(x) if kind != Kind::Own || fits(kind, name).is_ok() => drop(out.insert(name.clone(), x)),
             _ => wrong.push(format!("The edit of {name} didn't say which lines it is for. Write the lines as they are now between <<<<<<< SEARCH and =======, and the new ones between ======= and >>>>>>> REPLACE.")),
         }
