@@ -311,7 +311,7 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         m.problems.push(format!("This took the place of what you saved under that name a moment ago, so these parts are gone: {gone}. If they belong in the file, call save_file again with everything in one go."));
     }
     let sheet = matches!(ext_of(&name).as_str(), "csv" | "xlsx");
-    let m = match no_total(&name, content, &asked).or_else(|| wrong_total(content).filter(|_| sheet)).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
+    let m = match no_total(&name, content, &asked).or_else(|| wrong_total(content).or_else(|| counts_itself(content)).filter(|_| sheet)).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
         Some(what) => Made { problems: vec![what], ..m },
         None => m,
     };
@@ -345,6 +345,35 @@ fn no_total(name: &str, text: &str, asked: &str) -> Option<String> {
 
 fn tried_enough(ctx: &Ctx, p: &Path) -> bool {
     ctx.trail.borrow().made.iter().any(|m| m.0 == p && m.1 > TRIES)
+}
+
+/// A sum that counts its own cell, like =SUM(2:4) in row 2: whoever opens
+/// the sheet sees an error or 0 there.
+fn counts_itself(text: &str) -> Option<String> {
+    // "$B12" is column 2, row 12; a missing part is 0.
+    let at = |c: &str| -> Option<(usize, usize)> {
+        let c = c.replace('$', "").to_uppercase();
+        let n = c.find(|x: char| !x.is_ascii_uppercase()).unwrap_or(c.len());
+        let (col, row) = c.split_at(n);
+        (col.len() < 4 && !c.is_empty()).then_some(())?;
+        Some((col.bytes().fold(0, |a, b| a * 26 + (b - b'A') as usize + 1), if row.is_empty() { 0 } else { row.parse().ok()? }))
+    };
+    let within = |a: usize, b: usize, x: usize| a == 0 || b == 0 || (a.min(b)..=a.max(b)).contains(&x);
+    slides::read_csv(text).iter().enumerate().find_map(|(r, row)| row.iter().enumerate().find_map(|(c, cell)| {
+        let f = cell.trim().strip_prefix('=').filter(|f| !f.contains(['!', '"', '\'']))?;
+        f.split(|x: char| !(x.is_ascii_alphanumeric() || x == '$' || x == ':')).filter_map(|p| p.split_once(':')).any(|(a, b)| {
+            at(a).zip(at(b)).is_some_and(|(a, b)| within(a.0, b.0, c + 1) && within(a.1, b.1, r + 1))
+        }).then(|| format!("\u{201c}{}\u{201d} in row {} counts its own cell, so it shows an error instead of a number. Name the cells to add up by column letter and row number, without its own, like =SUM(A2:C2) for cells beside it or =SUM(B2:B5) for cells above it.", cell.trim(), r + 1))
+    }))
+}
+
+#[test]
+fn a_sum_that_counts_itself_is_noticed() {
+    assert!(counts_itself("Rent,Power,Phone,Total\n1340,86,25,=SUM(2:4)\n").unwrap().contains("row 2"));
+    assert!(counts_itself("a,b\nx,1\nTotal,=SUM(B2:B3)\n").is_some() && counts_itself("a,b\nx,1\nTotal,=SUM(B:B)\n").is_some());
+    for fine in ["a,b\nx,1\nTotal,=SUM(B2:B2)\n", "a,b,c\n1,2,=SUM(A2:B2)\n", "a,b\n1,=SUM(A:A)\n", "a,b\n10:30,=A2*2\n", "a\n=SUM(Sheet2!A:A)\n", "a\n=TEXT(1,\"2:30\")\n"] {
+        assert!(counts_itself(fine).is_none(), "{fine}");
+    }
 }
 
 /// The last row is the total, and it isn't what the rows add up to, or its
@@ -477,7 +506,7 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     }
     let now = format!("{}{}", changed_lines(&before, &text), still_there(&text, changes, &asked).unwrap_or_default());
     // A total that was right and isn't any more.
-    let off = wrong_total(&text).filter(|_| sheet && wrong_total(&before).is_none());
+    let off = wrong_total(&text).filter(|_| wrong_total(&before).is_none()).or_else(|| counts_itself(&text).filter(|_| counts_itself(&before).is_none())).filter(|_| sheet);
     let left = still_there(&text, changes, &asked).filter(|_| everywhere(&asked, &text, changes));
     let with = |mut m: Made| {
         m.problems.extend(left.clone().filter(|_| !tried_enough(ctx, &m.path)).map(|l| l.trim().replace(" If the person meant those as well, change them too, before you answer.", " Change those too.")));
