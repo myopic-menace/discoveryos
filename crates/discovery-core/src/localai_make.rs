@@ -250,6 +250,35 @@ fn next_version(name: &str) -> String {
     }
 }
 
+/// The version of this file that this answer made last, if it made one.
+fn version_of<'a>(from: &Path, made: impl Iterator<Item = &'a Path>) -> Option<PathBuf> {
+    let parts = |p: &Path| {
+        let n = name_of(p);
+        let (stem, ext) = n.rsplit_once('.').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((n, String::new()));
+        let cut = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+        match cut.strip_suffix("-v").and_then(|s| Some((s.to_string(), stem[cut.len()..].parse::<u32>().ok()?))) {
+            Some((s, v)) => (s, ext, v),
+            None => (stem, ext, 1),
+        }
+    };
+    let (stem, ext, v) = parts(from);
+    let made: Vec<&Path> = made.collect();
+    if made.contains(&from) {
+        return None;
+    }
+    made.into_iter().filter(|p| { let (s, e, w) = parts(p); s == stem && e == ext && w > v }).max_by_key(|p| parts(p).2).map(Path::to_path_buf)
+}
+
+#[test]
+fn the_next_change_goes_on_from_the_last_one() {
+    let p = |n: &str| PathBuf::from("/made").join(n);
+    let of = |from: &str, made: &[&str]| { let m: Vec<PathBuf> = made.iter().map(|n| p(n)).collect(); version_of(&p(from), m.iter().map(PathBuf::as_path)) };
+    assert_eq!(of("plan.pptx", &["plan-v2.pptx"]), Some(p("plan-v2.pptx")));
+    assert_eq!(of("plan-v2.pptx", &["plan-v3.pptx", "plan-v4.pptx", "plan-v4.pdf"]), Some(p("plan-v4.pptx")));
+    assert_eq!(of("plan.pptx", &["plan.pptx", "plan-v2.pptx"]), None);
+    assert_eq!(of("plan-v3.pptx", &["plan-v2.pptx", "other-v4.pptx"]), None);
+}
+
 /// Every file of this chat the model may read back or change, newest first:
 /// what it made (this answer's too), then what the person dropped in.
 fn files(ctx: &Ctx) -> Vec<PathBuf> {
@@ -589,6 +618,9 @@ pub fn app_of(home: &Path, page: &Path) -> Result<PathBuf, String> {
 /// one the person dropped in) is left as it was: the change is a new version.
 pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made, String> {
     let from = find(ctx, name)?;
+    // The first change of this answer made plan-v2; the next one still says
+    // "plan". Made to the old one, each change would lose the one before.
+    let from = version_of(&from, ctx.trail.borrow().made.iter().map(|m| m.0.as_path())).unwrap_or(from);
     let src = written(&from).ok_or("That file can't be changed this way.")?;
     let mut text = fs::read_to_string(&src).map_err(|_| "That file isn't text, so it can't be changed this way.".to_string())?;
     if changes.is_empty() {
