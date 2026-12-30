@@ -149,6 +149,9 @@ pub fn written_out(chat: &Chat, text: &str) -> Option<(String, String, String, S
 /// before), to go with the instructions. Nothing for any other chat.
 pub fn guide(chat: &Chat) -> Option<String> {
     let last = chat.msgs.iter().rev().find(|m| m.user)?;
+    if crate::localai_book::wanted(chat) {
+        return Some(crate::localai_book::HOW.into());
+    }
     let before = || chat.msgs.iter().rev().flat_map(|m| m.files.iter().rev()).find_map(|f| kind_of(f).filter(|k| *k != Kind::Infographic || source_file(Path::new(f)).exists()));
     let k = asked_for(&last.text).or_else(before)?;
     let how = match k {
@@ -244,6 +247,9 @@ fn picture_in<'a>(ctx: &'a Ctx) -> impl Fn(&str) -> Option<PathBuf> + 'a {
 /// takes the earlier one's place (it's the model putting it right).
 pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
     let name = safe_name(name);
+    if ext_of(&name) == "epub" {
+        return Err("Text can't be saved as an EPUB. make_book makes one of a PDF in this chat; for text you wrote, save it as .docx or .pdf.".into());
+    }
     let dir = localai::outputs_dir(ctx.home, ctx.chat_id);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let again = ctx.trail.borrow().made.iter().map(|m| m.0.clone()).find(|p| name_of(p) == name);
@@ -869,7 +875,12 @@ mod tests {
         model.vision &= std::env::var_os("DISCOVERY_TRY_BLIND").is_none();
         let mut chat = Chat::new("", &id, std::env::var("DISCOVERY_TRY_EFFORT").ok().and_then(|e| e.parse().ok()).unwrap_or(1));
         for ask in asks.split('|') {
-            chat.msgs.push(localai::Msg { user: true, text: ask.trim().into(), ..Default::default() });
+            let mut m = localai::Msg { user: true, text: ask.trim().into(), ..Default::default() };
+            // DISCOVERY_TRY_FILE goes with the first ask, as if dropped in.
+            if let Some(f) = std::env::var_os("DISCOVERY_TRY_FILE").map(PathBuf::from).filter(|_| chat.msgs.is_empty()) {
+                m.attachments.push(localai::Attachment { path: f.display().to_string(), name: name_of(&f), ..Default::default() });
+            }
+            chat.msgs.push(m);
             let req = localai::Request { home: home.clone(), chat: chat.clone(), model: model.clone(), carry_on: false };
             let mut a = localai::Msg::default();
             let t = std::time::Instant::now();

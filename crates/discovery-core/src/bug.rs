@@ -36,25 +36,27 @@ const TOPICS: &[Topic] = &[
     Topic { name: "AI helpers", words: &["ai", "claude", "ollama", "ask", "explain", "local ai", "webui"], units: &["ollama"], grep: &["ollama"] },
 ];
 
+/// Does the sentence hold this word? Whole words (so "ai" does not match
+/// "again"), but "updates" matches "update".
+pub(crate) fn says(sentence: &str, w: &str) -> bool {
+    let s = format!(" {} ", sentence.to_lowercase());
+    let mut rest = s.as_str();
+    while let Some(i) = rest.find(w) {
+        let before = rest[..i].chars().next_back().unwrap_or(' ');
+        if !before.is_alphanumeric() {
+            let after: String = rest[i + w.len()..].chars().take_while(|c| c.is_alphanumeric()).collect();
+            if after.is_empty() || ["s", "es", "ed", "ing", "er", "ers"].contains(&after.as_str()) {
+                return true;
+            }
+        }
+        rest = &rest[i + w.len()..];
+    }
+    false
+}
+
 /// The topics a sentence is about, best guess first. Never empty.
 pub fn topics(sentence: &str) -> Vec<&'static str> {
-    let s = format!(" {} ", sentence.to_lowercase());
-    let hit = |w: &str| {
-        // Whole words (so "ai" does not match "again"), but "updates" matches "update".
-        let mut rest = s.as_str();
-        while let Some(i) = rest.find(w) {
-            let before = rest[..i].chars().next_back().unwrap_or(' ');
-            if !before.is_alphanumeric() {
-                let after: String = rest[i + w.len()..].chars().take_while(|c| c.is_alphanumeric()).collect();
-                if after.is_empty() || ["s", "es", "ed", "ing", "er", "ers"].contains(&after.as_str()) {
-                    return true;
-                }
-            }
-            rest = &rest[i + w.len()..];
-        }
-        false
-    };
-    let found: Vec<&'static str> = TOPICS.iter().filter(|t| t.words.iter().any(|w| hit(w))).map(|t| t.name).collect();
+    let found: Vec<&'static str> = TOPICS.iter().filter(|t| t.words.iter().any(|w| says(sentence, w))).map(|t| t.name).collect();
     if found.is_empty() { vec!["General"] } else { found }
 }
 

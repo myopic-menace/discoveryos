@@ -53,6 +53,7 @@ pub enum PlaceMsg {
     Done(Result<String, String>),
     Stop,
     Tidy,
+    Tidied(bool),
 }
 
 /// A move under way: the helper runs as the administrator and stops when its
@@ -88,6 +89,10 @@ impl App {
                 self.place = p;
             }
             PlaceMsg::Pick => {
+                if self.pulling.is_some() {
+                    self.notice = Some("Wait for the download to finish, or stop it, then move the models.".into());
+                    return Task::none();
+                }
                 let at = self.place.shown.clone();
                 return Task::perform(async move { rfd::AsyncFileDialog::new().set_title("A folder for your models").set_directory(if at.starts_with("/var") || !at.is_dir() { home() } else { at }).pick_folder().await.map(|f| f.path().to_path_buf()) }, |p| Msg::Place(PlaceMsg::Picked(p)));
             }
@@ -117,9 +122,9 @@ impl App {
                 if !cfg!(test) {
                     let home = self.home.clone();
                     std::thread::spawn(move || {
-                        let r = carry(&home, &picked, &input, &mut |a, b, w| {
+                        let r = caught(|| carry(&home, &picked, &input, &mut |a, b, w| {
                             let _ = tx.unbounded_send(PlaceMsg::Progress(a, b, w));
-                        });
+                        })).unwrap_or_else(|| Err(TRIPPED.into()));
                         let _ = tx.unbounded_send(PlaceMsg::Done(r));
                     });
                 }
@@ -133,9 +138,7 @@ impl App {
             PlaceMsg::Stop => {
                 if let Some(m) = &mut self.moving {
                     m.stopping = true;
-                    if let Ok(mut i) = m.input.lock() {
-                        *i = None;
-                    }
+                    *held(&m.input) = None;
                 }
             }
             PlaceMsg::Done(r) => {
@@ -156,14 +159,21 @@ impl App {
                 return Task::perform(
                     async {
                         std::thread::spawn(|| match std::process::Command::new("pkexec").args(["/usr/bin/discovery", "ai", "models", "tidy"]).output() {
-                            Ok(o) if o.status.success() => Place::read(),
-                            _ => Place::read(),
+                            // 126 and 127 are pkexec's own: the password was not given.
+                            Ok(o) => o.status.success() || matches!(o.status.code(), Some(126 | 127)),
+                            Err(_) => false,
                         })
                         .join()
                         .unwrap_or_default()
                     },
-                    |p| Msg::Place(PlaceMsg::Read(p)),
+                    |ok| Msg::Place(PlaceMsg::Tidied(ok)),
                 );
+            }
+            PlaceMsg::Tidied(ok) => {
+                if !ok {
+                    self.notice = Some("The old copies couldn't be cleared. Try again after a restart.".into());
+                }
+                return self.read_place();
             }
         }
         Task::none()
@@ -220,7 +230,7 @@ impl App {
         if let Some(w) = &p.missing {
             about = w.clone();
         }
-        rows.push(self.item(tilde(&p.shown), about, Some(btn("Change\u{2026}", self.pulling.is_none().then_some(Msg::Place(PlaceMsg::Pick))))));
+        rows.push(self.item(tilde(&p.shown), about, Some(btn("Change\u{2026}", Some(Msg::Place(PlaceMsg::Pick))))));
         for f in p.others.iter().take(3) {
             rows.push(self.item(format!("{} found in {}", count(f.models.len()), pl::shown(&f.dir).display()), format!("{} \u{00b7} no download needed", pl::list_words(f)), Some(go("Use them", Some(Msg::Place(PlaceMsg::Picked(Some(f.dir.clone()))))))));
         }
@@ -246,9 +256,7 @@ impl App {
 fn carry(home: &Path, picked: &Path, input: &std::sync::Mutex<Option<std::process::ChildStdin>>, say: &mut dyn FnMut(u64, u64, String)) -> Result<String, String> {
     use std::process::{Command, Stdio};
     let mut c = Command::new("pkexec").args(["/usr/bin/discovery", "ai", "models", "move"]).arg(picked).arg("--app").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("The models couldn't be moved ({e})."))?;
-    if let Ok(mut i) = input.lock() {
-        *i = c.stdin.take();
-    }
+    *held(input) = c.stdin.take();
     let (mut to, mut lost) = (None, String::new());
     for l in std::io::BufReader::new(c.stdout.take().ok_or("The models couldn't be moved.")?).lines().map_while(Result::ok) {
         if let Some(rest) = l.strip_prefix("@ ") {

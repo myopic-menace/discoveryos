@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 /// A notice on the desktop, from Local AI.
 pub fn notify(title: &str, body: &str) {
-    let _ = Command::new("notify-send").args(["-a", "Local AI", "-i", "org.discoveryos.LocalAI", title, body]).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    crate::util::let_go(Command::new("notify-send").args(["-a", "Local AI", "-i", "org.discoveryos.LocalAI", title, body]).stdout(Stdio::null()).stderr(Stdio::null()));
 }
 
 // ---------------------------------------------------------------- weather
@@ -547,7 +547,7 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
         let mut err = None;
         {
             let last = chat.msgs.last_mut().expect("just pushed");
-            localai::run(&req, &stop, &mut |e| match e {
+            let ran = util::caught_apart(|| localai::run(&req, &stop, &mut |e| match e {
                 localai::Event::Text(t) => last.text.push_str(&t),
                 localai::Event::Tool(t) => last.tools.push(t),
                 localai::Event::File(f) => last.add_file(f, None),
@@ -555,7 +555,11 @@ fn work_through(home: &Path, only_scheduled: bool) -> usize {
                 localai::Event::FileInstead(old, f) => last.add_file(f, Some(&old)),
                 localai::Event::Done(e) => err = e,
                 _ => {}
-            });
+            }));
+            // This one is marked as failed, and the jobs after it get their turn.
+            if ran.is_none() {
+                err = Some("Something went wrong inside Local AI while it was working on this. Press Try again, or ask in another way.".into());
+            }
             done_flag.store(true, std::sync::atomic::Ordering::Relaxed);
             if stop.load(std::sync::atomic::Ordering::Relaxed) && err.is_none() {
                 last.stopped = true;
@@ -1021,7 +1025,7 @@ pub fn add_app(home: &Path, file: &Path) -> std::result::Result<String, String> 
     let dir = apps_dir(home);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let kept = dir.join(format!("{slug}.html"));
-    std::fs::copy(file, &kept).map_err(|e| format!("It couldn't be copied: {e}"))?;
+    crate::util::copy_over(file, &kept).map_err(|e| format!("It couldn't be copied: {e}"))?;
     let entry = app_entry(home, &slug);
     if let Some(p) = entry.parent() {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;

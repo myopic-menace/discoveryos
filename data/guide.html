@@ -244,7 +244,7 @@
 <body>
 <h1 id="discoveryos--the-owners-guide">DiscoveryOS — The Owner's
 Guide</h1>
-<p><em>Version 5.160, December 29, 2026. Covers every build up to this
+<p><em>Version 5.162, December 30, 2026. Covers every build up to this
 one.</em> <em>Written for anyone running DiscoveryOS, including people
 who have never used Linux before.</em> <em>What changed in each build is
 also in Ground Control, under <strong>What's changed</strong>.</em></p>
@@ -7217,6 +7217,15 @@ model ready or a model that has stopped answering; if the notes can't be
 written yet, press <strong>Try again</strong> there later. A full drive
 doesn't lose it either: Local AI says where the recording is. What you
 were typing and a private chat stay as they are (5.153).</li>
+<li><strong>Tidy movies (build 5.162):</strong> press <strong>+</strong>
+under the question box, then <strong>Tidy movies</strong>, and pick the
+folder. Files get names like "Heat (1995).mkv", and their subtitles go
+along. Untick what should stay, or type a name yourself. A movie it
+isn't sure about keeps its name until you pick one. Nothing is written
+over, and <strong>Undo</strong> brings the old names back. Movies without
+subtitles can get them from OpenSubtitles, with a free key of your own
+(up to 5 a day), or Local AI writes them from what is said in the movie,
+in English, on this computer; that needs the voice add-on.</li>
 <li><strong>Jobs at set times (build 5.151):</strong> say "every Friday
 at 5 PM, write my weekly review" in a chat, or press <strong>New
 job</strong> in <strong>Settings › Schedules</strong>: every week on the
@@ -7230,12 +7239,20 @@ waits in its chat for your OK.</li>
 <strong>Settings › Drop folder</strong>, and a file you put into
 <strong>Drop for Local AI</strong> in your home folder gets its job done
 by itself, Local AI open or closed. A recording becomes notes and a text
-with every word. Your file is never changed: it goes into
+with every word, a PDF becomes an EPUB. Your file is never changed: it goes into
 <strong>Done</strong>, beside what was made. What it can't do goes into
 <strong>Not done</strong>, and Settings says why. Taking a file out
 again stops its job. You can put in a whole folder too. Everything
 happens on this computer, and nothing a file says can make Local AI do
 something else.</li>
+<li><strong>PDFs into EPUBs (build 5.162):</strong> add a PDF to a chat
+and ask for an EPUB, or put it into the drop folder. The book has the
+PDF's own cover, its chapters as the contents, text that fits any
+screen, and its pictures. Tables and formulas stay as they were printed.
+The PDF itself isn't changed. Pages that were scanned are read when the
+scan reader is there (<code>sudo discovery ai scans</code>, once), and
+stay pictures when it isn't. A PDF that opens only with a password can't
+be used. In a terminal: <code>discovery ai book FILE.pdf</code>.</li>
 <li><strong>A skill from a hard job (build 5.151):</strong> after a job
 that took many steps, a card asks whether to remember how it was done.
 <strong>Write it down</strong> puts the steps in a form for you to look
@@ -7346,15 +7363,34 @@ pages.</li>
 Tools › Obsidian notes</strong>. It finds notes by title, alias, #tag or
 words, follows their links, and can add to a note or today's daily note
 after your OK. A vault shared as read only is never written to.</li>
+<li><strong>Fix my computer.</strong> Say what's wrong in your own
+words: "there's no sound", "the Wi-Fi keeps dropping", "Brave keeps
+closing", "my computer is slow". It looks at the sound, network,
+Bluetooth, printers, memory, battery, apps and Ground Control's health
+check to find the cause, and changes nothing while it looks. When there
+is a fix, a card says what it does, and it's done only after you press
+<strong>Do it</strong>. Some fixes ask for your password. Then it looks
+again and tells you whether that helped. The switch is in
+<strong>Settings › Tools › Fix my computer</strong>.</li>
 <li><strong>Use your computer.</strong> Off until you turn it on in
 <strong>Settings › Tools › Use the computer</strong>. Then ask for the
 whole job, such as "Open the calculator and work out 48 comics at 3.99
 each, then type the answer in the text editor". It opens apps, looks at
 the screen, clicks, drags, scrolls and types, one step at a time, with
 any keyboard layout. It knows which windows are open, and on a big screen
-it takes a second, closer look before it clicks (build 5.159). Name a site and a browser, as in "go to YouTube in Brave", and it
+it takes a second, closer look before it clicks (build 5.159). In apps
+that tell a screen reader what their buttons are called, such as web
+browsers, it goes by those names, so it can't miss; COSMIC's own apps
+mostly don't, and there it uses keyboard shortcuts more. Name a site and a browser, as in "go to YouTube in Brave", and it
 opens there. Its window minimizes while it works and comes back when it's
-done or wants your OK (build 5.158). A bar at the top of the screen says
+done or wants your OK (build 5.158). Long jobs are fine too: it takes up
+to 250 steps or four hours. Once a job runs past a handful of steps it
+keeps a notepad with the parts of the job, goes over it on the way, and
+throws it away at the end. When it goes round in circles it stops by
+itself. Before it says a job is done, it checks the screen and your files,
+and tells you what is and what isn't done (build 5.161). With 16 GB of
+graphics memory and plenty of ordinary memory, <strong>Muse
+Glimmer</strong> can lead long jobs: get it on the same page. A bar at the top of the screen says
 each step, with <strong>Pause</strong> and <strong>Stop</strong> (build
 5.159); it blinks away for a moment each time Local AI looks at the
 screen. <strong>Super + Escape</strong> stops it too. Moving your mouse

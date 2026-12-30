@@ -26,6 +26,7 @@ pub(super) fn tool_icon(k: &str) -> &'static str {
         "today" => "x-office-calendar-symbolic",
         "skills" => "edit-symbolic",
         "notes" => "text-x-generic-symbolic",
+        "fix" => "preferences-system-symbolic",
         "computer" => "computer-symbolic",
         "terminal" => "utilities-terminal-symbolic",
         _ => "weather-clear-night-symbolic",
