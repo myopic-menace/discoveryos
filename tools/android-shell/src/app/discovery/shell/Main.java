@@ -1,60 +1,64 @@
 package app.discovery.shell;
 
-import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.role.RoleManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.PixelFormat;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.VibrationEffect;
-import android.os.Vibrator;
-import android.util.Base64;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import android.webkit.JavascriptInterface;
-import android.webkit.MimeTypeMap;
+import android.webkit.GeolocationPermissions;
+import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
-import android.webkit.WebSettings;
 import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
-import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
-import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /**
- * One page, as an app. The page is in the app itself and is shown at an
- * address of its own, so what it keeps stays with it. Everything else (a
- * link to a website) opens in the phone's browser, never in here.
+ * One page, as an app. Everything else (a link to a website) opens in the
+ * phone's browser, never in here.
  */
 public class Main extends Activity {
-    static final String HOST = "app.local";
-    static final String HOME = "https://" + HOST + "/index.html";
-    private static final int PICK = 1, SAVE = 2;
-
+    Page page;
     private WebView web;
     private FrameLayout root;
-    private ValueCallback<Uri[]> picking;
-    private byte[] saving;
+    private boolean front;
+    private int asked = 10;
+    private final Map<Integer, BiConsumer<Integer, Intent>> results = new HashMap<>();
+    private final Map<Integer, Runnable> permits = new HashMap<>();
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (Page.unseen != null) {
+            Page p = Page.unseen;
+            Page.unseen = null;
+            p.gone();
+        }
         root = new FrameLayout(this);
-        web = new WebView(this);
+        page = new Page(this, this);
+        Page.shown = page;
+        web = page.web;
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
         // Clear of the status bar, the navigation bar, the camera and the keyboard.
@@ -67,22 +71,42 @@ public class Main extends Activity {
             v.setPadding(in.getSystemWindowInsetLeft(), in.getSystemWindowInsetTop(), in.getSystemWindowInsetRight(), in.getSystemWindowInsetBottom());
             return in.consumeSystemWindowInsets();
         });
-        WebSettings s = web.getSettings();
-        s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        s.setAllowFileAccess(false);
-        s.setAllowContentAccess(false);
-        s.setMediaPlaybackRequiresUserGesture(false);
-        s.setTextZoom(Math.round(100 * Math.min(getResources().getConfiguration().fontScale, 1.5f)));
-        web.addJavascriptInterface(new Phone(), "Phone");
-        web.setWebViewClient(new Pages());
+        web.getSettings().setTextZoom(Math.round(100 * Math.min(getResources().getConfiguration().fontScale, 1.5f)));
         web.setWebChromeClient(new Asks());
-        web.setDownloadListener((url, agent, disposition, type, length) -> download(url, type));
+        web.setDownloadListener((url, agent, disposition, type, length) -> download(url));
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, this::back);
         }
         if (state == null || web.restoreState(state) == null) {
-            web.loadUrl(HOME);
+            web.loadUrl(Page.HOME);
+        }
+        pressed(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        if (i.hasCategory(Intent.CATEGORY_HOME)) {
+            page.tell("home", front);
+        }
+        pressed(i);
+    }
+
+    /**
+     * Opened by a widget button that opens the app, or by Health Connect asking
+     * why. The button's own door (Press) is shut to other apps, so none of them
+     * can press it.
+     */
+    private void pressed(Intent i) {
+        String id = i.getStringExtra("press");
+        if (id != null && i.getComponent() != null && i.getComponent().getClassName().equals("app.discovery.shell.Press")) {
+            i.removeExtra("press");
+            page.tell("press", id);
+        }
+        if ("android.intent.action.VIEW_PERMISSION_USAGE".equals(i.getAction())) {
+            i.setAction(Intent.ACTION_MAIN);
+            boolean online = checkSelfPermission(android.Manifest.permission.INTERNET) == PackageManager.PERMISSION_GRANTED;
+            new AlertDialog.Builder(this).setMessage("This app shows your health data on its own pages. " + (online ? "It can also use the internet." : "It can't use the internet, so nothing it reads leaves this phone.")).setPositiveButton(android.R.string.ok, null).show();
         }
     }
 
@@ -94,6 +118,7 @@ public class Main extends Activity {
 
     @Override
     protected void onPause() {
+        front = false;
         web.onPause();
         super.onPause();
     }
@@ -101,13 +126,22 @@ public class Main extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        front = true;
         web.onResume();
+        Music.show();
+    }
+
+    boolean front() {
+        return front;
     }
 
     @Override
     protected void onDestroy() {
+        if (Page.shown == page) {
+            Page.shown = null;
+        }
         root.removeAllViews();
-        web.destroy();
+        page.gone();
         super.onDestroy();
     }
 
@@ -127,207 +161,213 @@ public class Main extends Activity {
     private void back() {
         if (web.canGoBack()) {
             web.goBack();
-        } else {
+        } else if (!Apps.isHome(this)) {
             moveTaskToBack(true);
         }
     }
 
     /** The bars around the page take its color, with icons that show on it. */
-    private void match() {
-        web.evaluateJavascript("(()=>{const c=e=>e?getComputedStyle(e).backgroundColor:'';const n=s=>!s||s==='transparent'||/, 0\\)$/.test(s);let b=c(document.body);if(n(b))b=c(document.documentElement);return n(b)?'rgb(255, 255, 255)':b})()", v -> {
+    void match() {
+        web.evaluateJavascript("(()=>{const c=e=>e?getComputedStyle(e).backgroundColor:'';const n=s=>!s||s==='transparent'||/, 0\\)$/.test(s);let b=c(document.body);if(n(b))b=c(document.documentElement);return n(b)?'none':b})()", v -> {
+            if (v != null && v.contains("none")) {
+                if (Apps.canBeHome(this)) {
+                    // A home screen with no background of its own shows the wallpaper.
+                    getWindow().setFormat(PixelFormat.TRANSLUCENT);
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
+                    getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+                    root.setBackgroundColor(Color.TRANSPARENT);
+                    web.setBackgroundColor(Color.TRANSPARENT);
+                    bars(Color.TRANSPARENT, false);
+                    return;
+                }
+                v = "rgb(255, 255, 255)";
+            }
             String[] p = v == null ? new String[0] : v.replaceAll("[^0-9.,]", "").split(",");
             if (p.length < 3) {
                 return;
             }
             try {
                 int color = Color.rgb((int) Float.parseFloat(p[0]), (int) Float.parseFloat(p[1]), (int) Float.parseFloat(p[2]));
-                boolean pale = Color.luminance(color) > 0.4;
                 root.setBackgroundColor(color);
                 getWindow().getDecorView().setBackgroundColor(color);
-                if (Build.VERSION.SDK_INT >= 30) {
-                    int both = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                    getWindow().getInsetsController().setSystemBarsAppearance(pale ? both : 0, both);
-                } else {
-                    getWindow().setStatusBarColor(color);
-                    getWindow().setNavigationBarColor(color);
-                    root.setSystemUiVisibility(pale ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
-                }
+                bars(color, Color.luminance(color) > 0.4);
             } catch (NumberFormatException e) {
                 // A color written some other way: the bars stay as they are.
             }
         });
     }
 
-    private class Pages extends WebViewClient {
-        @Override
-        public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
-            Uri u = r.getUrl();
-            if (!HOST.equals(u.getHost())) {
-                return null;
-            }
-            String path = u.getPath() == null || u.getPath().length() < 2 ? "index.html" : u.getPath().substring(1);
-            try {
-                String ext = MimeTypeMap.getFileExtensionFromUrl(path);
-                String type = ext.equals("js") ? "text/javascript" : MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
-                return new WebResourceResponse(type == null ? "application/octet-stream" : type, "utf-8", getAssets().open(path));
-            } catch (IOException e) {
-                WebResourceResponse no = new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
-                no.setStatusCodeAndReasonPhrase(404, "Not here");
-                return no;
-            }
+    private void bars(int color, boolean pale) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            int both = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            getWindow().getInsetsController().setSystemBarsAppearance(pale ? both : 0, both);
+        } else {
+            root.setSystemUiVisibility(pale ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
         }
-
-        @Override
-        public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-            Uri u = r.getUrl();
-            if (HOST.equals(u.getHost())) {
-                return false;
-            }
-            // Only what a person would tap: a website, an email, a phone number, a map.
-            String s = u.getScheme() == null ? "" : u.getScheme();
-            if (r.hasGesture() && (s.equals("https") || s.equals("http") || s.equals("mailto") || s.equals("tel") || s.equals("geo") || s.equals("sms"))) {
-                open(new Intent(s.equals("tel") ? Intent.ACTION_DIAL : Intent.ACTION_VIEW, u));
-            }
-            return true;
-        }
-
-        @Override
-        public void onPageFinished(WebView v, String url) {
-            match();
+        if (Build.VERSION.SDK_INT < 35) {
+            getWindow().setStatusBarColor(color);
+            getWindow().setNavigationBarColor(color);
         }
     }
 
-    private class Asks extends WebChromeClient {
-        @Override
-        public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> done, FileChooserParams p) {
-            if (picking != null) {
-                picking.onReceiveValue(null);
-            }
-            picking = done;
-            try {
-                startActivityForResult(p.createIntent(), PICK);
-                return true;
-            } catch (ActivityNotFoundException e) {
-                picking = null;
-                return false;
-            }
-        }
-    }
+    // ---------------------------------------------------------------- asking the person
 
-    private void open(Intent i) {
-        try {
-            startActivity(i);
-        } catch (ActivityNotFoundException e) {
-            Toast.makeText(this, "No app here can open that.", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    /** A page's own download (a link to something it made): read it, then ask where it goes. */
-    private void download(String url, String type) {
-        if (url.startsWith("blob:") || url.startsWith("data:")) {
-            JSONArray a = new JSONArray().put(url).put(type == null ? "" : type);
-            web.evaluateJavascript("((u,t)=>fetch(u).then(r=>r.blob()).then(b=>{const f=new FileReader();f.onload=()=>Phone.keepFile((document.querySelector('a[download][href=\"'+CSS.escape(u)+'\"]')||{}).download||'',b.type||t,String(f.result).split(',')[1]||'');f.readAsDataURL(b)}))(..." + a + ")", null);
-        } else if (url.startsWith("https://") && !HOST.equals(Uri.parse(url).getHost())) {
-            open(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-        }
-    }
-
-    private void save(String name, String type, byte[] data) {
-        saving = data;
-        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType(type == null || type.isEmpty() ? "application/octet-stream" : type.split(";")[0]);
-        i.putExtra(Intent.EXTRA_TITLE, name == null || name.isEmpty() ? "file" : name);
-        try {
-            startActivityForResult(i, SAVE);
-        } catch (ActivityNotFoundException e) {
-            saving = null;
-        }
+    /** Another screen (a camera, a list of files), and what comes back from it. */
+    void ask(Intent i, BiConsumer<Integer, Intent> then) throws ActivityNotFoundException {
+        int n = ++asked;
+        startActivityForResult(i, n);
+        results.put(n, then);
     }
 
     @Override
     protected void onActivityResult(int what, int result, Intent data) {
         super.onActivityResult(what, result, data);
-        if (what == PICK && picking != null) {
-            Uri[] got = WebChromeClient.FileChooserParams.parseResult(result, data);
-            if (result == RESULT_OK && data != null && data.getClipData() != null) {
-                got = new Uri[data.getClipData().getItemCount()];
-                for (int i = 0; i < got.length; i++) {
-                    got[i] = data.getClipData().getItemAt(i).getUri();
-                }
-            }
-            picking.onReceiveValue(got);
-            picking = null;
-        } else if (what == SAVE) {
-            byte[] b = saving;
-            saving = null;
-            if (result != RESULT_OK || data == null || data.getData() == null || b == null) {
-                return;
-            }
-            try (OutputStream o = getContentResolver().openOutputStream(data.getData(), "wt")) {
-                o.write(b);
-                Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
-            } catch (IOException | RuntimeException e) {
-                Toast.makeText(this, "It couldn't be saved.", Toast.LENGTH_SHORT).show();
-            }
+        BiConsumer<Integer, Intent> then = results.remove(what);
+        if (then != null) {
+            then.accept(result, data);
         }
     }
 
-    /** What the page can ask of the phone: window.Phone. */
-    private class Phone {
-        /** Notify at a time (milliseconds, as Date.now()), and every day after if daily. */
-        @JavascriptInterface
-        public void remind(String id, String title, String text, double at, boolean daily) {
-            runOnUiThread(() -> {
-                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 3);
+    /** Permissions, asked for the first time they are needed. */
+    void permit(List<String> names, Consumer<Boolean> then) {
+        List<String> missing = new ArrayList<>();
+        for (String s : names) {
+            if (checkSelfPermission(s) != PackageManager.PERMISSION_GRANTED) {
+                missing.add(s);
+            }
+        }
+        if (missing.isEmpty()) {
+            then.accept(true);
+            return;
+        }
+        // The answer to two questions at once comes back as a no: one after the other.
+        if (!permits.isEmpty()) {
+            Page.UI.postDelayed(() -> {
+                if (!isDestroyed()) {
+                    permit(names, then);
                 }
-                // Too small to be a date: meant as "this long from now".
-                long when = at < 100_000_000_000L ? System.currentTimeMillis() + (long) at : (long) at;
-                Reminders.set(Main.this, id, title, text, when, daily);
-            });
+            }, 400);
+            return;
         }
+        int n = ++asked;
+        permits.put(n, () -> then.accept(checkSelfPermission(names.get(0)) == PackageManager.PERMISSION_GRANTED));
+        requestPermissions(missing.toArray(new String[0]), n);
+    }
 
-        @JavascriptInterface
-        public void cancelReminder(String id) {
-            Reminders.cancel(Main.this, id);
+    @Override
+    public void onRequestPermissionsResult(int what, String[] names, int[] got) {
+        super.onRequestPermissionsResult(what, names, got);
+        Runnable then = permits.remove(what);
+        if (then != null) {
+            then.run();
         }
+    }
 
-        @JavascriptInterface
-        public void vibrate(int ms) {
-            Vibrator v = getSystemService(Vibrator.class);
-            if (v != null && v.hasVibrator()) {
-                v.vibrate(VibrationEffect.createOneShot(Math.max(1, Math.min(ms, 2000)), VibrationEffect.DEFAULT_AMPLITUDE));
+    boolean declares(String permission) {
+        try {
+            String[] all = getPackageManager().getPackageInfo(getPackageName(), PackageManager.GET_PERMISSIONS).requestedPermissions;
+            return all != null && java.util.Arrays.asList(all).contains(permission);
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        }
+    }
+
+    /** Ask to be the phone's home screen. */
+    void becomeHome(Runnable then) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            RoleManager roles = getSystemService(RoleManager.class);
+            if (roles.isRoleAvailable(RoleManager.ROLE_HOME) && !roles.isRoleHeld(RoleManager.ROLE_HOME)) {
+                ask(roles.createRequestRoleIntent(RoleManager.ROLE_HOME), (r, d) -> then.run());
+                return;
+            }
+        }
+        ask(new Intent(android.provider.Settings.ACTION_HOME_SETTINGS), (r, d) -> then.run());
+    }
+
+    private class Asks extends WebChromeClient {
+        @Override
+        public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> done, FileChooserParams p) {
+            try {
+                ask(p.createIntent(), (result, data) -> {
+                    Uri[] got = FileChooserParams.parseResult(result, data);
+                    if (result == RESULT_OK && data != null && data.getClipData() != null) {
+                        got = new Uri[data.getClipData().getItemCount()];
+                        for (int i = 0; i < got.length; i++) {
+                            got[i] = data.getClipData().getItemAt(i).getUri();
+                        }
+                    }
+                    done.onReceiveValue(got);
+                });
+                return true;
+            } catch (ActivityNotFoundException e) {
+                return false;
             }
         }
 
-        @JavascriptInterface
-        public void share(String text) {
-            Intent i = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
-            runOnUiThread(() -> open(Intent.createChooser(i, null)));
-        }
-
-        @JavascriptInterface
-        public void saveFile(String name, String text) {
-            String ext = MimeTypeMap.getFileExtensionFromUrl(Uri.encode(name));
-            String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
-            runOnUiThread(() -> save(name, type, text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-        }
-
-        @JavascriptInterface
-        public void keepFile(String name, String type, String base64) {
-            byte[] b = Base64.decode(base64, Base64.DEFAULT);
-            runOnUiThread(() -> save(name, type, b));
-        }
-
-        @JavascriptInterface
-        public void keepScreenOn(boolean on) {
-            runOnUiThread(() -> {
-                if (on) {
-                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        /** The page's own live camera or microphone, never a website's. */
+        @Override
+        public void onPermissionRequest(PermissionRequest r) {
+            if (!Page.HOST.equals(r.getOrigin().getHost())) {
+                r.deny();
+                return;
+            }
+            List<String> need = new ArrayList<>();
+            for (String s : r.getResources()) {
+                if (s.equals(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) {
+                    need.add(android.Manifest.permission.CAMERA);
+                } else if (s.equals(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
+                    need.add(android.Manifest.permission.RECORD_AUDIO);
                 } else {
-                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    r.deny();
+                    return;
+                }
+            }
+            permit(need, ok -> {
+                boolean all = ok;
+                for (String s : need) {
+                    all &= checkSelfPermission(s) == PackageManager.PERMISSION_GRANTED;
+                }
+                if (all) {
+                    r.grant(r.getResources());
+                } else {
+                    r.deny();
                 }
             });
+        }
+
+        @Override
+        public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback done) {
+            if (!Page.HOST.equals(Uri.parse(origin).getHost())) {
+                done.invoke(origin, false, false);
+                return;
+            }
+            // About where is enough: a person may allow only that.
+            permit(List.of(android.Manifest.permission.ACCESS_COARSE_LOCATION, android.Manifest.permission.ACCESS_FINE_LOCATION), ok -> done.invoke(origin, ok, false));
+        }
+    }
+
+    void open(Intent i) {
+        try {
+            startActivity(i);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            say("No app here can open that.");
+        }
+    }
+
+    void say(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+    }
+
+    /** A page's own download (a link to something it made): the page reads it, then asks where it goes. */
+    private void download(String url) {
+        if (url.startsWith("blob:") || url.startsWith("data:")) {
+            try {
+                page.tell("download", new JSONObject().put("url", url));
+            } catch (JSONException e) {
+                // A plain address can't fail to be written.
+            }
+        } else if (url.startsWith("https://") && !Page.HOST.equals(Uri.parse(url).getHost())) {
+            open(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         }
     }
 }
