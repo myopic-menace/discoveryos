@@ -1064,6 +1064,7 @@ def s_computer(r):
     time.sleep(12)
     r.m.shot("local-ai")
     comp = r.m.run("pgrep -x cosmic-comp")[1].split()
+    drive = writes(r)
     r.m.type(f"open {model.page} in firefox and click each square, then type the words\n")
 
     def until(done, seconds):
@@ -1107,6 +1108,7 @@ def s_computer(r):
     time.sleep(6)
     r.m.shot("done")
     typed = [t["typed"] for t in model.told if "typed" in t]
+    wrote(r, drive, f"a job on the computer, {len(model.steps)} steps")
     r.expect(typed == [fake_model.WORDS], f"after the OK, Enter was pressed once, and the words arrived whole: {typed}")
     # Minimized and brought back, never closed; and its icon is in the panel.
     r.expect('"panel_icon_added":true' in r.m.run(f"cat {ai}/prefs.json")[1].replace(" ", "") and "LocalAIPanel" in r.m.run("cat /home/test/.config/cosmic/com.system76.CosmicPanel.*/v1/plugins_*")[1], "its icon is in the panel")
@@ -1129,6 +1131,114 @@ def s_computer(r):
     r.expect(turned and all(w > 0 for w in turned), f"down is down, whatever the person's own mouse does: {turned[:8]}")
     r.expect('"paused":true' in r.m.run(f"cat {ai}/computer/*.json")[1].replace(" ", ""), "and waits to be told to carry on")
     print(desk(r, "cat /tmp/local-ai.log; ps -C local-ai,discovery-installer -o pid,pcpu,etime,args; journalctl --user -b -p warning --no-pager | tail -30")[1])
+
+
+# What has gone to the drive since it started, and which program asked for it.
+# (Btrfs compresses and writes out later, on nobody's account: the drive's own
+# count is the true one, the programs' are what they handed over.)
+WRITES = """import glob, json
+p = {}
+for f in glob.glob('/proc/[0-9]*/io'):
+    try:
+        n = [int(l.split()[1]) for l in open(f) if l.startswith('write_bytes')][0]
+        if n: p[f.split('/')[2]] = [open(f[:-2] + 'comm').read().strip(), n]
+    except (OSError, IndexError): pass
+s = open('/sys/block/nvme0n1/stat').read().split()
+print(json.dumps({'drive': int(s[6]) * 512, 'times': int(s[4]), 'up': float(open('/proc/uptime').read().split()[0]), 'programs': p}))"""
+
+
+def writes(r, sync=True):
+    return json.loads(r.m.ok(("sync; " if sync else "") + f"python3 -c {shlex.quote(WRITES)}"))
+
+
+def wrote(r, a, what, b=None):
+    """MB that went to the drive since `a`, and who wrote most of it."""
+    b = b or writes(r)
+    mb = (b["drive"] - a["drive"]) / 1e6
+    by = {}
+    for pid, (name, n) in b["programs"].items():
+        by[name] = by.get(name, 0) + n - (a["programs"].get(pid, [name, 0])[1])
+    top = ", ".join(f"{n} {v / 1e6:.2f}" for n, v in sorted(by.items(), key=lambda i: -i[1])[:10] if v > 0)
+    r.say(f"WRITES {what}: {mb:.2f} MB in {b['up'] - a['up']:.0f} s, {b['times'] - a['times']} writes [{top}]")
+    return mb
+
+
+def newest_build(r):
+    """Install, and bring in this branch's build."""
+    r.install(autologin=True)
+    r.boot()
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, f"this build runs ({r.build()})")
+
+
+def s_wear(r):
+    """What a computer left alone at its desktop writes to its drive."""
+    newest_build(r)
+    signed_in(r)
+    # Left alone for half an hour it goes to sleep, and then writes nothing at all.
+    r.m.ok("systemctl mask --runtime sleep.target suspend.target hibernate.target hybrid-sleep.target")
+    zero = {"drive": 0, "times": 0, "up": 0, "programs": {}}
+    a = writes(r)
+    wrote(r, zero, "starting up and signing in", a)
+    time.sleep(900)
+    b = writes(r)
+    wrote(r, a, "the first quarter of an hour", b)
+    r.m.ok("touch /run/since")
+    first = b
+    for i in range(8):
+        time.sleep(300)
+        # Not synced here: that would itself be a write.
+        c = writes(r, sync=False)
+        wrote(r, b, f"left alone, part {i + 1}", c)
+        b = c
+    mb = wrote(r, first, "left alone, all")
+    print(r.m.run("find / -xdev -newer /run/since -type f -printf '%s %TT %p\\n' 2>/dev/null | grep -v -E ' /(proc|sys|run|dev)/' | sort -rn | head -60; for d in /home /var /root; do find $d -xdev -newer /run/since -type f -printf '%s %TT %p\\n'; done | sort -rn | head -80")[1])
+    print(r.m.run("cat /proc/swaps; findmnt -t btrfs,vfat -o TARGET,OPTIONS; journalctl --disk-usage; journalctl -b --no-pager -o json --output-fields=SYSLOG_IDENTIFIER --since -40min | grep -o '\"SYSLOG_IDENTIFIER\":\"[^\"]*' | sort | uniq -c | sort -rn | head -25")[1])
+    hour = mb / (b["up"] - first["up"]) * 3600
+    r.say(f"WRITES an hour left alone: {hour:.1f} MB, {hour * 24 / 1000:.2f} GB a day")
+    r.expect(hour < 200, "a computer left alone writes little")
+
+
+def s_wear_work(r):
+    """What the work in the background, a crash and the weekly update write to the drive."""
+    r.m.memory = 8192
+    newest_build(r)
+    r.make_files()
+    time.sleep(60)
+    save = ("import os\nfor i in range(50):\n f=open('/home/test/.t','wb'); f.write(os.urandom(50000)); f.flush(); os.fsync(f.fileno()); f.close(); os.rename('/home/test/.t','/home/test/t')\n"
+            " d=os.open('/home/test',0); os.fsync(d); os.close(d)")
+    a = writes(r)
+    r.m.ok(f"python3 -c {shlex.quote(save)}")
+    wrote(r, a, "a 50 KB file saved safely 50 times (2.5 MB)")
+    for unit in ("home-snapshot", "space", "doctor", "backup", "cleanup", "settings-copy", "flatpak-update", "library-update"):
+        for go in ("first", "again"):
+            a = writes(r)
+            r.m.run(f"systemctl start discovery-{unit}.service", wait=300)
+            wrote(r, a, f"{unit}, {go}")
+    a = writes(r)
+    desk(r, "discovery notify")
+    wrote(r, a, "notify")
+    # A program with 3 GB in memory crashes, with systemd's limits and with ours.
+    crash = "import os\nb=[os.urandom(1<<26) for i in range(48)]\nos.abort()"
+    mb = {}
+    for whose in ("stock", "ours"):
+        if whose == "stock":
+            r.m.ok("mkdir -p /etc/systemd/coredump.conf.d; printf '[Coredump]\\nProcessSizeMax=32G\\nExternalSizeMax=32G\\nCompress=yes\\n' > /etc/systemd/coredump.conf.d/99-test.conf")
+        else:
+            r.m.ok("rm /etc/systemd/coredump.conf.d/99-test.conf; rm -f /var/lib/systemd/coredump/*")
+        a = writes(r)
+        r.m.run(f"systemd-run --wait -q -p LimitCORE=infinity python3 -c {shlex.quote(crash)}", wait=600)
+        r.m.run("for i in $(seq 300); do sleep 2; systemctl list-units --plain --no-legend 'systemd-coredump@*' | grep -q . || break; done", wait=700)
+        mb[whose] = wrote(r, a, f"a crash of a program with 3 GB in memory, {whose} limits")
+        print(r.m.run("ls -l /var/lib/systemd/coredump; coredumpctl --no-pager | tail -3; systemd-analyze cat-config systemd/coredump.conf | grep -v '^#'")[1])
+    r.expect(mb["ours"] < mb["stock"] and mb["ours"] < 2400, "a crash writes no more than the limit allows")
+    r.expect("python" in r.m.run("coredumpctl --no-pager")[1], "and is still listed")
+    a = writes(r)
+    out = r.m.run("discovery update --latest --anyway", wait=1500)[1]
+    print(out[-2500:])
+    wrote(r, a, "the weekly update, made ready")
 
 
 def comp(r):
@@ -1245,6 +1355,7 @@ def s_rust_kit(r):
 SCENARIOS = {
     "minimize": s_minimize,
     "rust-kit": s_rust_kit,
+    "wear": s_wear, "wear-work": s_wear_work,
     "computer": s_computer,
     "windows": s_windows,
     "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "local-ai": s_local_ai, "models": s_models, "models-usb": s_models_usb, "models-windows": s_models_windows, "secure-boot": s_secure_boot,
