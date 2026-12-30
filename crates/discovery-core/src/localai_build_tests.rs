@@ -349,3 +349,20 @@ fn an_edit_needs_no_code_block() {
     assert_eq!(out["t.js"], "1\ntwo\n3\n");
     assert!(out["tests-01.js"].contains("test('a'"));
 }
+
+#[test]
+fn an_earlier_test_is_brought_up_to_date_not_dropped() {
+    let mut f = Files::new();
+    f.insert("tests-01.js".into(), "test('a', async t => { await t.tap('Add an entry'); });\ntest('b', async t => {});\n".into());
+    let own = "tests-07.js";
+    let go = |a: &str| put_in(Kind::Desktop, &f, &read_answer(a, true), own, &|_| None);
+    let (out, wrong) = go("### FILE: tests-01.js\n```js\ntest('a', async t => { await t.tap('Weight'); });\ntest('b', async t => {});\n```\n### TESTS\n```js\ntest('c', async t => {});\n```\n");
+    assert!(wrong.is_empty() && out["tests-01.js"].contains("Weight") && out[own].contains("'c'"), "{out:?} {wrong:?}");
+    let (out, wrong) = go("### FILE: tests-01.js\n```js\ntest('b', async t => {});\n```\n");
+    assert!(wrong[0].contains("had 2 tests and has 1") && out == f);
+    // Its own tests may be called by their file's name, or by another.
+    for n in ["tests-07.js", "tests-7.js"] {
+        let (out, wrong) = go(&format!("### FILE: {n}\n```js\ntest('c', async t => {{}});\n```\n"));
+        assert!(wrong.is_empty() && out[own].contains("'c'") && out["tests-01.js"] == f["tests-01.js"]);
+    }
+}

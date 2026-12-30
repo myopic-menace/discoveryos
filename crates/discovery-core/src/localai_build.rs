@@ -626,6 +626,8 @@ struct Written {
     /// Under EDIT, but without saying what it takes the place of.
     loose: Vec<(String, String)>,
     tests: Option<String>,
+    /// Whole files of tests by their name: this piece's, or an earlier one's.
+    older: Vec<(String, String)>,
 }
 
 /// Read "### FILE: name", "### EDIT: name" and "### TESTS" with the fenced
@@ -669,7 +671,7 @@ fn read_answer(text: &str, web: bool) -> Written {
                 Some(e) => e.1.extend(hunks),
                 None => out.edits.push((n.clone(), hunks)),
             },
-            What::File(n) | What::Edit(n) if is_test(n) => out.tests = Some(body),
+            What::File(n) | What::Edit(n) if is_test(n) => out.older.push((n.clone(), body)),
             What::Edit(n) => out.loose.push((n.clone(), body)),
             What::File(n) => {
                 out.whole.retain(|x| x.0 != *n);
@@ -843,6 +845,16 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
     }
     if let Some(t) = &w.tests {
         out.insert(own_tests.to_string(), t.clone());
+    }
+    for (name, body) in &w.older {
+        let count = |t: &str| t.lines().filter(|l| l.starts_with("test(")).count();
+        match f.get(name).filter(|_| name != own_tests) {
+            // Brought up to date, never dropped.
+            Some(was) if count(body) < count(was) => wrong.push(format!("{name} had {} tests and has {} now: write all of them again, changing only what this piece changes.", count(was), count(body))),
+            Some(_) => drop(out.insert(name.clone(), body.clone())),
+            None if w.tests.is_none() => drop(out.insert(own_tests.to_string(), body.clone())),
+            None => {}
+        }
     }
     (out, wrong)
 }
@@ -1211,6 +1223,13 @@ impl Work<'_> {
                     said.push_str(&list("It breaks:", &t.broken));
                     let f: Vec<String> = t.failed.iter().take(5).map(|(file, w)| if *file == own { w.clone() } else { format!("{w} [this one is in {file}, from an earlier piece]") }).collect();
                     said.push_str(&list("Tests that don't pass:", &f));
+                    let mut old: Vec<&String> = t.failed.iter().take(5).map(|x| &x.0).filter(|n| **n != own && is_test(n)).collect();
+                    old.dedup();
+                    for n in old.into_iter().take(2) {
+                        if let Some(text) = now.get(n).filter(|t| t.len() < 6_000) {
+                            said.push_str(&format!("{n} as it is now:\n```\n{}\n```\nThe app must go on doing what the earlier tests check. Only where this piece is meant to change just that (a button has another name or place now), write the file again under `### FILE: {n}`, with all its tests.\n", text.trim_end()));
+                        }
+                    }
                     if t.broken.is_empty() {
                         said.push_str(&list("How it looks:", &t.looks));
                     }
