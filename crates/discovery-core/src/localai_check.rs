@@ -729,8 +729,10 @@ impl Look<'_> {
             status("Putting the code right\u{2026}");
             let list: Vec<String> = ran.off.iter().take(4).map(|(c, s, g)| format!("`{c}` is said to give {s}, but running it gives {g}.")).collect();
             let ask = format!("{FROM}The person hasn't got your answer yet. The code in it was run: {} Go by what the person asked for to see which is right, the code or the words, and put the other right. {AGAIN}", list.join(" "));
-            return match self.again(text, &ask, false) {
-                Some(new) if holds(&run_all(&python_in(&new), &[], &said(&new), self.stop)) => Verdict { instead: Some(new), ..good },
+            // Only the code came back, bare: it belongs where the old code stood.
+            let new = self.again(text, &ask, false).and_then(|n| if blocks(&n).is_empty() && parts.len() == 1 { swapped(text, &parts[0], &n) } else { Some(n) });
+            return match new {
+                Some(new) if python_in(&new).len() >= parts.len() && holds(&run_all(&python_in(&new), &[], &said(&new), self.stop)) => Verdict { instead: Some(new), ..good },
                 _ if self.stopped() => Verdict::default(),
                 _ => Verdict { note: Some(format!("*When I ran it, `{call}` gave {got}, not {was_said}.*")), ..good },
             };
@@ -1044,6 +1046,12 @@ mod tests {
         let fixed = "Here you go:\n\n```python\ndef add(a, b):\n    return a + b\n```\n\nEnjoy.";
         let (v, asked) = look("Write add, so that add(2, 3) == 5", a, &[fixed]);
         assert!(v.instead.as_deref() == Some(fixed) && asked[0].contains("`add(2, 3)` is said to give 5, but running it gives -1."), "{asked:?}");
+        // Only the code comes back, without its frame: the rest of the answer stays.
+        let (v, _) = look("Write add, so that add(2, 3) == 5", a, &["def add(a, b):\n    return a + b"]);
+        assert_eq!(v.instead.as_deref(), Some(fixed));
+        // Words without the code are no answer.
+        let (v, _) = look("Write add, so that add(2, 3) == 5", a, &["The function now adds both numbers and gives them back, enjoy using it."]);
+        assert!(v.instead.is_none() && v.note.unwrap().contains("gave -1, not 5"));
         let claim = format!("{good}\n\n`add(1, 2)` returns `4`.");
         let (v, _) = look(q, &claim, &["```python\ndef add(a, b):\n    return a + b\n```\n`add(1, 2)` returns `4`."]);
         assert!(v.instead.is_none() && v.note.unwrap() == "*When I ran it, `add(1, 2)` gave 3, not 4.*");
@@ -1218,6 +1226,18 @@ mod tests {
             let req = Request { home: home.clone(), chat, model: model.clone(), carry_on: false };
             let (start, mut text, mut first, mut looked) = (std::time::Instant::now(), String::new(), None::<String>, 0.0);
             let (mut used, mut status, mut end) = (Vec::new(), Vec::new(), None);
+            // An answer known to be right or wrong ("given") goes straight to the check.
+            if let Some(given) = v["given"].as_str().map(str::to_string) {
+                let prompt = vec![json!({ "role": "user", "content": v["q"] })];
+                let look = Look { req: &req, stop: &AtomicBool::new(false), prompt, tools: Value::Null, code_on: true, used: Vec::new() }.over(&given, &mut |_| {});
+                v["came"] = json!(format!("{look:?}"));
+                v["final"] = json!(format!("{}{}", look.instead.as_deref().unwrap_or(&given), look.note.map(|n| format!("\n\n{n}")).unwrap_or_default()));
+                v["seconds"] = json!([0.0, start.elapsed().as_secs_f64()]);
+                v["first"] = json!(given);
+                v["checked"] = json!(true);
+                writeln!(out, "{v}").unwrap();
+                continue;
+            }
             localai::run(&req, &std::sync::Arc::new(AtomicBool::new(false)), &mut |e| match e {
                 Event::Text(t) => text.push_str(&t),
                 Event::TakeBack(t) => text.truncate(text.len() - t.len()),
