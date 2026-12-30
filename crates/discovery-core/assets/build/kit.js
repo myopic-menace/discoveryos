@@ -60,7 +60,12 @@
   const button = (text, onclick, look, pic) => h('button', { type: 'button', class: 'btn ' + (look || ''), onclick }, pic ? icon(pic) : null, text);
   const iconButton = (pic, label, onclick) => h('button', { type: 'button', class: 'round', 'aria-label': label, title: label, onclick: e => { e.stopPropagation(); onclick(e); } }, icon(pic));
   const buttons = (...b) => h('div', { class: 'buttons' }, ...b);
-  const card = (title, ...kids) => h('section', { class: 'card' }, title ? h('h2', null, title) : null, ...kids);
+  const card = (title, ...kids) => {
+    const c = h('section', { class: 'card' }, title ? h('h2', null, title) : null, ...kids);
+    // A chart named like its card doesn't say its name twice.
+    for (const f of c.querySelectorAll('.drawn figcaption')) if (f.textContent === title) f.remove();
+    return c;
+  };
   const row = o => { const e = h('div', { class: 'item' + (o.onclick ? ' tap' : ''), ...(o.onclick ? { role: 'button', tabindex: 0, onclick: o.onclick, onkeydown: k => { if ((k.key === 'Enter' || k.key === ' ') && k.target === e) { k.preventDefault(); o.onclick(k); } } } : {}) }, o.left ? h('div', { class: 'left' }, o.left) : null, h('div', { class: 'words' }, h('div', null, o.title), o.detail ? h('div', { class: 'soft' }, o.detail) : null), o.right ? h('div', { class: 'right' }, o.right) : null); return e; };
   const list = (items, draw) => h('div', { class: 'list' }, items.map((x, i) => { const r = draw ? draw(x, i) : x; return r instanceof Node ? r : row(typeof r === 'object' && r ? r : { title: String(r) }); }));
   const empty = (text, act, pic) => h('div', { class: 'empty' }, icon(pic || 'list'), h('p', null, text), act || null);
@@ -81,7 +86,9 @@
     if (line) s += `<polyline fill="none" stroke="var(--mark)" stroke-width="2.500" stroke-linejoin="round" points="${pts.map((p, i) => x(i) + ',' + y(+p.value)).join(' ')}"/>` + pts.map((p, i) => `<circle cx="${x(i)}" cy="${y(+p.value)}" r="${pts.length > 40 ? 2 : 4}" fill="var(--mark)"><title>${q(p.label)}: ${n(+p.value)}${q(o.unit || '')}</title></circle>`).join('');
     else { const w = Math.min(46, (W - L - R) / pts.length * .7); s += pts.map((p, i) => `<rect x="${x(i) - w / 2}" y="${Math.min(y(0), y(+p.value))}" width="${w}" height="${Math.abs(y(0) - y(+p.value))}" rx="4" fill="var(--mark)"><title>${q(p.label)}: ${n(+p.value)}${q(o.unit || '')}</title></rect>`).join(''); }
     const each = Math.ceil(pts.length / Math.max(1, Math.min(8, Math.floor((W - L - R) / (Math.max(...pts.map(p => String(p.label ?? '').length)) * 7 + 10))))); s += pts.map((p, i) => i % each ? '' : `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${q(p.label)}</text>`).join('');
-    return h('div', { html: `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${q(o.title || 'Chart')}">${s}</svg>` }).firstChild;
+    const drawn = h('div', { html: `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${q(o.title || 'Chart')}">${s}</svg>` }).firstChild;
+    // Its name is seen too (card() leaves it out where it says the same).
+    return o.title ? h('figure', { class: 'drawn' }, h('figcaption', { class: 'soft' }, o.title), drawn) : drawn;
   };
 
   // ---- days, as 'YYYY-MM-DD'

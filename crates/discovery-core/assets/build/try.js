@@ -7,6 +7,8 @@
   const quote = s => '“' + s + '”';
   // Whole words only: 'Water' is not in 'Watered'.
   const has = (t, w) => { const letter = c => !!c && /[\p{L}\p{N}]/u.test(c); for (let i = t.indexOf(w); i >= 0; i = t.indexOf(w, i + 1)) if (!(letter(t[i - 1]) && letter(w[0])) && !(letter(t[i + w.length]) && letter(w[w.length - 1]))) return true; return false; };
+  // What a person reads there, as it was written, without what's in drawings.
+  const says = () => { const out = [], w = D.createTreeWalker(top(), NodeFilter.SHOW_TEXT); while (w.nextNode()) { const e = w.currentNode.parentElement, t = w.currentNode.textContent.trim().replace(/\s+/g, ' '); if (t && !e.closest('svg,script,style,#nav') && shown(e)) out.push(t); } return out.join(' / ').slice(0, 700); };
   const some = () => { const l = [...new Set([...top().querySelectorAll('button,[role=button],a[href],input[type=checkbox]')].filter(shown).map(e => words(e).slice(0, 30)).filter(Boolean))]; return l.slice(0, 14).map(quote).join(', ') || 'none'; };
   const find = (what, n) => {
     if (what instanceof Element) return what;
@@ -34,7 +36,7 @@
     async tap(what, n) { const e = find(what, n); if (e.disabled) throw new Error(quote(words(e)) + ' can\'t be pressed: it is switched off.'); e.scrollIntoView({ block: 'center' }); e.click(); await wait(60); },
     async fill(what, value) { const e = field(what); if (e.type === 'checkbox') { if (e.checked !== !!value) e.click(); return wait(20); } const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set; set.call(e, value); if (e.tagName === 'SELECT' && e.value !== String(value)) { const o = [...e.options].find(o => o.text.trim().toLowerCase() === String(value).toLowerCase()); if (!o) throw new Error(quote(what) + ' has no choice ' + quote(value) + '. It has: ' + [...e.options].map(o => quote(o.text)).join(', ')); e.value = o.value; } e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); await wait(20); },
     sees(text) { return D.body.innerText.toLowerCase().includes(String(text).toLowerCase()); },
-    async see(text) { for (let i = 0; i < 15; i++) { if (T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be on the screen and is not. The screen says: ' + quote(top().innerText.replace(/\s+/g, ' ').slice(0, 260))); },
+    async see(text) { for (let i = 0; i < 15; i++) { if (T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be on the screen and is not. The screen says: ' + quote(says())); },
     async gone(text) { for (let i = 0; i < 15; i++) { if (!T.sees(text)) return; await wait(60); } throw new Error(quote(text) + ' should be gone from the screen and is still there.'); },
     check(ok, why) { if (!ok) throw new Error(why || 'a check is not true'); },
     same(a, b, why) { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error((why ? why + ': ' : '') + 'it is ' + String(x).slice(0, 160) + ' and should be ' + String(y).slice(0, 160)); },

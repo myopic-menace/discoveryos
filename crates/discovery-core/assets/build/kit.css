@@ -62,7 +62,7 @@ dialog form,dialog .in{display:flex;flex-direction:column;gap:14px}
 dialog .buttons{justify-content:flex-end;margin-top:4px}dialog .danger{margin-right:auto}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:light-dark(#23272b,#eceef0);color:light-dark(#fff,#1b1e22);border-radius:12px;padding:11px 18px;display:flex;gap:14px;align-items:center;z-index:9;max-width:calc(100vw - 32px)}
 #toast button{border:0;background:none;color:inherit;font-weight:700;text-decoration:underline;padding:4px}
-.chart{width:100%;height:auto;display:block}.chart text{fill:var(--soft);font-size:12px}
+.drawn{margin:0;display:flex;flex-direction:column;gap:6px}.chart{width:100%;height:auto;display:block}.chart text{fill:var(--soft);font-size:12px}
 table{border-collapse:collapse;width:100%}td,th{padding:9px 10px;border-bottom:1px solid var(--line);text-align:left}
 .wide{overflow-x:auto}
 @media(max-width:720px){
