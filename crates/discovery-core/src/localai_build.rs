@@ -385,7 +385,8 @@ fn at_point(home: &Path, id: &str, n: u32) -> Option<(Project, Files)> {
 /// going back can itself be taken back.
 pub fn go_back(home: &Path, p: &Project, to: Option<u32>) -> Result<(Project, String), String> {
     let all = points(home, &p.id);
-    let now = files(home, &p.id);
+    // What the person changed by hand since can be gone back to as well.
+    let now = as_now(home, p)?;
     let point = match to {
         Some(n) => all.iter().find(|x| x.n == n).ok_or("There is no such undo point.")?,
         None => {
@@ -405,6 +406,16 @@ pub fn go_back(home: &Path, p: &Project, to: Option<u32>) -> Result<(Project, St
     old.stage = Stage::Going;
     keep(home, &mut old, Some(&f))?;
     Ok((old, point.words.clone()))
+}
+
+/// The app's files, with what was changed by hand in an app that was there before.
+fn as_now(home: &Path, p: &Project) -> Result<Files, String> {
+    let mut f = files(home, &p.id);
+    if p.kind == Kind::Own {
+        own::refresh(home, p, &mut f)?;
+        keep(home, &mut p.clone(), Some(&f))?;
+    }
+    Ok(f)
 }
 
 /// Go back to a point from the app's page in Settings: what to say of it.
@@ -1730,6 +1741,9 @@ pub fn tool(ctx: &Ctx, args: &Value, emit: &mut dyn FnMut(Event)) -> Outcome {
             let Some(_turn) = Turn::take(ctx.home, &p.id) else { return no("This app is being built right now.", "It's being built right now") };
             if !p.unfinished() {
                 return no(&format!("{} is finished: there is nothing to carry on with. Ask the person what should change.", p.name), "Nothing left to build");
+            }
+            if let Err(e) = as_now(ctx.home, &p) {
+                return no(&e, "Couldn't carry on");
             }
             let change = p.pieces.iter().find(|x| x.state == State::Todo).map_or(0, |x| x.change);
             w.note(format!("Carrying on with {}: {} of {} pieces are done", p.name, p.pieces.len() - p.count(State::Todo), p.pieces.len()));

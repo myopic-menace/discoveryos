@@ -544,6 +544,12 @@ pub(crate) fn finish(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> 
             let _ = fs::remove_file(root.join(n));
         }
     }
+    // What was taken back is as it was: put back again at the next change, it
+    // would go over newer code saved since.
+    had.retain(|n, _| f.contains_key(n));
+    let note = |name: &str, t: serde_json::Result<String>| util::write_atomic(&folder(home, &p.id).join(name), t.map_err(|e| e.to_string())?.as_bytes(), 0o600).map_err(|e| e.0);
+    note("was.json", serde_json::to_string(&had))?;
+    note("laid.json", serde_json::to_string(&f.iter().filter(|(n, _)| !n.starts_with("tests-")).collect::<BTreeMap<_, _>>()))?;
     let _ = fs::remove_dir_all(native::work(home, p));
     Ok(made)
 }
@@ -553,11 +559,16 @@ fn package(home: &Path, p: &Project) -> Option<String> {
 }
 
 /// The files as the person may have changed them since, or saved newer ones.
+/// A piece that is done but was never put into the code (cut off before the
+/// end, or it couldn't be put together) stays: the code hasn't seen it yet.
 pub(super) fn refresh(home: &Path, p: &Project, f: &mut Files) -> Result<(), String> {
     let root = Code::open(home, p)?.root;
+    let laid: Files = util::read_opt(&folder(home, &p.id).join("laid.json")).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     for (n, t) in f.iter_mut().filter(|(n, _)| !n.starts_with("tests-")) {
         if let Ok(now) = fs::read_to_string(root.join(n)) {
-            *t = now;
+            if laid.get(n).is_some_and(|l| *l != now) {
+                *t = now;
+            }
         }
     }
     Ok(())
@@ -659,5 +670,67 @@ mod tests {
         assert_eq!(fs::read_to_string(app.join("assets/web/js/app.js")).unwrap(), "new");
         assert!(fs::read_to_string(root.join("assets/web/js/app.js")).unwrap().contains("sleepCard"));
         let _ = fs::remove_dir_all(h);
+    }
+
+    /// A kit that makes the same file of every app.
+    fn fake(tag: &str) -> (PathBuf, Project, PathBuf) {
+        let (h, mut p) = rig(tag);
+        let apk = crate::localai_apk::make(&h, &h.join("t.apk"), "<!doctype html><title>T</title>hi").unwrap();
+        fs::write(h.join("fake.apk"), apk).unwrap();
+        p.pieces.push(Piece { n: 1, title: "x".into(), state: State::Done, change: 1, ..Default::default() });
+        let root = Code::open(&h, &p).unwrap().root;
+        (h, p, root)
+    }
+    const A: &str = "assets/web/js/app.js";
+    const B: &str = "assets/web/js/b.js";
+
+    #[test]
+    fn what_was_taken_back_never_goes_over_newer_code() {
+        let (h, mut p, root) = fake("zz1");
+        fs::write(root.join(A), "v1").unwrap();
+        keep(&h, &mut p, Some(&Files::new())).unwrap();
+        remember(&h, &p, "before").unwrap();
+        p.asks.push("a".into());
+        keep(&h, &mut p, Some(&Files::from([(A.to_string(), "forge".to_string())]))).unwrap();
+        hand_over(&h, &mut p).unwrap();
+        assert_eq!(fs::read_to_string(root.join(A)).unwrap(), "forge");
+        let (mut p, _) = go_back(&h, &p, None).unwrap();
+        p.pieces[0].state = State::Done;
+        hand_over(&h, &mut p).unwrap();
+        assert_eq!(fs::read_to_string(root.join(A)).unwrap(), "v1");
+        // Newer code from GitHub is saved, then another file is changed.
+        fs::write(root.join(A), "v2 from GitHub").unwrap();
+        keep(&h, &mut p, Some(&Files::from([(B.to_string(), "new".to_string())]))).unwrap();
+        hand_over(&h, &mut p).unwrap();
+        assert_eq!(fs::read_to_string(root.join(A)).unwrap(), "v2 from GitHub");
+    }
+
+    #[test]
+    fn a_change_made_by_hand_can_be_gone_back_to() {
+        let (h, mut p, root) = fake("zz2");
+        fs::write(root.join(A), "v1").unwrap();
+        keep(&h, &mut p, Some(&Files::new())).unwrap();
+        remember(&h, &p, "before").unwrap();
+        p.asks.push("a".into());
+        keep(&h, &mut p, Some(&Files::from([(A.to_string(), "forge".to_string())]))).unwrap();
+        hand_over(&h, &mut p).unwrap();
+        fs::write(root.join(A), "forge, and by hand").unwrap();
+        let (mut p, _) = go_back(&h, &p, None).unwrap();
+        p.pieces[0].state = State::Done;
+        hand_over(&h, &mut p).unwrap();
+        let kept = points(&h, &p.id).iter().any(|x| at_point(&h, &p.id, x.n).unwrap().1.values().any(|t| t.contains("by hand")));
+        assert!(kept, "the edit made by hand is in no undo point");
+    }
+
+    #[test]
+    fn a_piece_done_before_a_power_cut_stays() {
+        let (h, mut p, root) = fake("zz3");
+        fs::write(root.join(A), "v1").unwrap();
+        // Piece 1 is done and kept; the computer went off during piece 2.
+        keep(&h, &mut p, Some(&Files::from([(A.to_string(), "piece 1".to_string())]))).unwrap();
+        // "Now change ..." reads the files again.
+        let mut f = files(&h, &p.id);
+        refresh(&h, &p, &mut f).unwrap();
+        assert_eq!(f[A], "piece 1");
     }
 }

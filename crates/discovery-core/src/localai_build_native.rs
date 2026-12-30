@@ -97,6 +97,11 @@ pub(crate) fn android(home: &Path, app: &Path, out: &Path, words: &[&str], secon
 
 /// The same for any program the kit has.
 pub(crate) fn in_kit(home: &Path, app: &Path, out: &Path, words: &[&str], seconds: u64, stop: &AtomicBool) -> Result<Ran, String> {
+    #[cfg(test)]
+    if let Ok(a) = fs::read(home.join("fake.apk")) {
+        fs::write(out.join("app.apk"), a).unwrap();
+        return Ok(Ran { ok: true, printed: "0 of 0 tests passed".into(), ..Default::default() });
+    }
     let kit = droid::ready(home).ok_or(GONE)?;
     let mut b = Sealed::default().read(&kit.root).read_as(app, Path::new("/app")).write_as(out, Path::new("/out")).at(Path::new("/app")).seconds(seconds).memory(6144);
     for (k, v) in kit.env() {

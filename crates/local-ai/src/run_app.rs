@@ -98,16 +98,36 @@ fn open(home: &Path, id: &str) -> Result<(), String> {
     let socket = run.join(format!("forge-{}-{}", p.id, std::process::id()));
     let door = door(&socket, &build::cosmic_id(&p), &std::process::id().to_string())?;
     let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"));
-    let r = sealed(&program, &kept, &socket, &config).stderr(Stdio::piped()).output().map_err(|e| format!("the sealed box couldn't start: {e}"));
+    let r = sealed(&program, &kept, &socket, &config).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().and_then(|mut c| {
+        let end = c.stderr.take().map(last_words).unwrap_or_default();
+        Ok((c.wait()?, end))
+    });
     drop(door);
     let _ = std::fs::remove_file(&socket);
-    let r = r?;
-    if r.status.success() {
+    let (status, end) = r.map_err(|e| format!("the sealed box couldn't start: {e}"))?;
+    if status.success() {
         return Ok(());
     }
-    let said = String::from_utf8_lossy(&r.stderr);
+    let said = String::from_utf8_lossy(&end);
     let l = said.lines().rev().find(|l| l.contains("panicked") || l.starts_with("bwrap:")).or(said.lines().rev().find(|l| !l.trim().is_empty())).unwrap_or("").chars().take(200).collect::<String>();
     Err(format!("{} stopped by itself. Ask Local AI to fix it: {l}", p.name))
+}
+
+/// The end of what it says until it closes. An app that's open for days and
+/// says something with every picture would fill the memory otherwise.
+fn last_words(mut from: impl std::io::Read) -> Vec<u8> {
+    let (mut end, mut b) = (Vec::new(), [0u8; 4096]);
+    loop {
+        match from.read(&mut b) {
+            Ok(n) if n > 0 => {
+                end.extend_from_slice(&b[..n]);
+                let over = end.len().saturating_sub(16_384);
+                end.drain(..over);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            _ => return end,
+        }
+    }
 }
 
 /// Open one from Local AI's own window.

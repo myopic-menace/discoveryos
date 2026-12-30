@@ -293,6 +293,12 @@ fn put(home: &Path, app: &Listed, fresh: &Path) -> Result<Went, String> {
     let was = at.exists();
     let ours = saved(home, &app.name);
     if was && (ours.is_none() || !changed(home, &app.name).is_empty()) {
+        // The main branch is as it was: only another branch was pushed to.
+        if let Some(mut s) = ours.clone().filter(|s| s.files == new.files) {
+            s.pushed = app.pushed.clone();
+            keep_note(home, &app.name, &s)?;
+            return Ok(Went::Same);
+        }
         if sums(&at) != new.files {
             let beside = format!("{} (from GitHub)", app.name);
             let b = dir(home).join(&beside);
@@ -300,10 +306,14 @@ fn put(home: &Path, app: &Listed, fresh: &Path) -> Result<Went, String> {
             let mut k = 2;
             let mut to = b.clone();
             let mut called = beside.clone();
-            while to.exists() && ours.as_ref().is_none_or(|_| util::read_opt(&note(home, &called)).and_then(|t| serde_json::from_str::<Saved>(&t).ok()).is_none_or(|s| s.files != sums(&to))) {
+            while to.exists() && saved(home, &called).is_none_or(|s| s.files != sums(&to)) {
                 called = format!("{beside} {k}");
                 to = dir(home).join(&called);
                 k += 1;
+            }
+            if to.exists() && saved(home, &called).is_some_and(|s| s.files == new.files) {
+                keep_note(home, &called, &new)?;
+                return Ok(Went::Same);
             }
             let _ = fs::remove_dir_all(&to);
             fs::rename(fresh, &to).map_err(bad)?;
@@ -651,5 +661,30 @@ mod tests {
         eprintln!("{:?} {:?}", changed(&h, "lumen"), save_all(&h, &l, &stop, &mut |_, _| {}));
         assert_eq!(fs::read_to_string(dir(&h).join("lumen/README.md")).unwrap(), "mine");
         let _ = fs::remove_dir_all(h);
+    }
+
+    #[test]
+    fn nothing_new_on_the_main_branch_makes_no_copy() {
+        let h = place("same");
+        let app = |pushed: &str| Listed { name: "lumen".into(), owner: "someone".into(), branch: "main".into(), pushed: pushed.into(), ..Default::default() };
+        let send = |text: &str| {
+            let d = scratch(&h).unwrap().join("app");
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("a.js"), text).unwrap();
+            d
+        };
+        // A folder that was there before: one copy beside it, however often it's saved.
+        fs::create_dir_all(dir(&h).join("lumen")).unwrap();
+        fs::write(dir(&h).join("lumen/a.js"), "there before").unwrap();
+        assert_eq!(put(&h, &app("1"), &send("one")).unwrap(), Went::Beside("lumen (from GitHub)".into()));
+        assert_eq!(put(&h, &app("1"), &send("one")).unwrap(), Went::Same);
+        assert_eq!(put(&h, &app("2"), &send("two")).unwrap(), Went::Beside("lumen (from GitHub)".into()));
+        let _ = fs::remove_dir_all(dir(&h));
+        // Changed here, and only another branch was pushed to.
+        assert_eq!(put(&h, &app("1"), &send("one")).unwrap(), Went::New);
+        fs::write(dir(&h).join("lumen/a.js"), "mine").unwrap();
+        assert_eq!(put(&h, &app("2"), &send("one")).unwrap(), Went::Same);
+        assert!(!dir(&h).join("lumen (from GitHub)").exists() && saved(&h, "lumen").unwrap().pushed == "2" && changed(&h, "lumen") == ["a.js"]);
+        let _ = fs::remove_dir_all(&h);
     }
 }
