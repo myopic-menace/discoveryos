@@ -1181,12 +1181,8 @@ pub fn group_of(name: &str) -> Option<&'static str> {
         "find_notes" | "read_note" => "notes",
         "use_computer" => "computer",
         "run_command" => "terminal",
-<<<<<<< HEAD
         "check_computer" | "fix_computer" => "fix",
-        "save_file" | "edit_file" | "look_in_file" | "page_to_android_app" => "save",
-=======
         "save_file" | "edit_file" | "look_in_file" | "page_to_android_app" | "make_book" => "save",
->>>>>>> 898e1cb991ac7925e7aabafe1b8d789a231ba2a3
         "calculate" | "dates" => "calc",
         "remember" => "memory",
         "open_web_page" => "web",
