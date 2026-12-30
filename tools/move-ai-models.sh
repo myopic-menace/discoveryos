@@ -54,24 +54,36 @@ start_handy() { [ "$HANDY_WAS_ON" = 1 ] && command -v handy >/dev/null && setsid
 trap start_handy EXIT
 
 # ---- Ollama (Local AI's text models) --------------------------------------
-ollama_dir() {  # the folder holding blobs/ and manifests/ now
+# Ollama 0.40 and later keep the names of the models they put together
+# themselves (the ones from Hugging Face) in manifests-v2 only.
+ollama_parts() {  # the folders of models inside $1
+  local p
+  for p in blobs manifests manifests-v2; do if sudo test -d "$1/$p"; then echo "$p"; fi; done
+}
+ollama_size() {  # bytes
+  local d="$1" p parts=()
+  for p in $(ollama_parts "$d"); do parts+=("$d/$p"); done
+  if [ "${#parts[@]}" = 0 ]; then echo 0; else sudo du -sbc "${parts[@]}" | tail -1 | cut -f1; fi
+}
+ollama_dir() {  # the folder holding them now
   local c conf=""
   [ -f "$OLLAMA_CONF" ] && conf=$(sed -n 's/^Environment="\{0,1\}OLLAMA_MODELS=\(.*\)$/\1/p' "$OLLAMA_CONF" | sed 's/"$//')
   for c in "$conf" /var/lib/ollama /var/lib/ollama/models /var/lib/ollama/.ollama/models; do
-    [ -n "$c" ] && sudo test -d "$c/manifests" && { echo "$c"; return; }
+    [ -n "$c" ] && sudo test -d "$c/blobs" && { sudo test -d "$c/manifests" || sudo test -d "$c/manifests-v2"; } && { echo "$c"; return; }
   done
 }
 ollama_names() { ollama list 2>/dev/null | awk 'NR>1{print $1}' | sort; }
 wait_ollama() { for _ in $(seq 30); do ollama list >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 
 move_ollama() {  # from to
-  local from="$1" to="$2" before after
+  local from="$1" to="$2" before after d parts
   say "Ollama: moving text models from $from to $to"
   before=$(wait_ollama && ollama_names || true)
   sudo systemctl stop ollama.service
   sudo mkdir -p "$to"
-  sudo rsync "${RS[@]}" --info=progress2 "$from/blobs" "$from/manifests" "$to/"
-  for d in blobs manifests; do same sudo "$from/$d" "$to/$d" || die "The copy of $d doesn't match. Nothing was deleted; Ollama still uses $from. Start it again with: sudo systemctl start ollama"; done
+  parts=$(ollama_parts "$from")
+  for d in $parts; do sudo rsync "${RS[@]}" --info=progress2 "$from/$d" "$to/"; done
+  for d in $parts; do same sudo "$from/$d" "$to/$d" || die "The copy of $d doesn't match. Nothing was deleted; Ollama still uses $from. Start it again with: sudo systemctl start ollama"; done
   sudo chown -R ollama:ollama "$to"
   sudo discovery ai models "$to"
   wait_ollama || die "Ollama didn't start from the new folder. The old copy is still in $from. Undo with: sudo discovery ai models '$from'"
@@ -80,7 +92,7 @@ move_ollama() {  # from to
     sudo discovery ai models "$from"
     die "Ollama didn't see the same models in the new folder, so it was pointed back to $from. Nothing was deleted."
   fi
-  sudo rm -rf "$from/blobs" "$from/manifests"
+  for d in $parts; do sudo rm -rf "${from:?}/$d"; done
   echo "Ollama now keeps models in $to ($(echo "$after" | grep -c . || true) models)."
 }
 
@@ -125,7 +137,7 @@ if [ "$UNDO" = 0 ]; then
   need=0
   for it in "${ITEMS[@]}"; do s="${it%%|*}"; [ -d "$s" ] && [ ! -L "$s" ] && need=$((need + $(du -sb "$s" | cut -f1))); done
   OLD_OLLAMA=$(command -v ollama >/dev/null && ollama_dir || true)
-  [ -n "$OLD_OLLAMA" ] && [ "$OLD_OLLAMA" != "$DEST/Ollama" ] && need=$((need + $(sudo du -sbc "$OLD_OLLAMA/blobs" "$OLD_OLLAMA/manifests" | tail -1 | cut -f1)))
+  [ -n "$OLD_OLLAMA" ] && [ "$OLD_OLLAMA" != "$DEST/Ollama" ] && need=$((need + $(ollama_size "$OLD_OLLAMA")))
   free=$(df --output=avail -B1 "$DEST" | tail -1)
   printf 'Models to move: %s GB. Free there: %s GB.\n' $((need / 1000000000)) $((free / 1000000000))
   [ "$need" -lt $((free - 2000000000)) ] || die "There isn't room on that drive. Nothing was moved."
@@ -154,7 +166,7 @@ else
   for it in "${ITEMS[@]}"; do unlink_back "${it%%|*}" "${it#*|}"; done
   if [ -f "$DEST/Ollama.moved-from" ]; then
     back=$(cat "$DEST/Ollama.moved-from")
-    need=$(sudo du -sbc "$DEST/Ollama/blobs" "$DEST/Ollama/manifests" | tail -1 | cut -f1); free=$(df --output=avail -B1 "$(dirname "$back")" | tail -1)
+    need=$(ollama_size "$DEST/Ollama"); free=$(df --output=avail -B1 "$(dirname "$back")" | tail -1)
     [ "$need" -lt $((free - 2000000000)) ] || die "There isn't room to put Ollama's text models back in $back ($((need / 1000000000)) GB, $((free / 1000000000)) GB free). They were left in $DEST/Ollama and still work from there."
     move_ollama "$DEST/Ollama" "$back"
     sudo rm -rf "$DEST/Ollama" "$DEST/Ollama.moved-from"

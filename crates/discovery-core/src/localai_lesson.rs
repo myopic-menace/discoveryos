@@ -391,7 +391,7 @@ impl Shelf for Kiwix {
 
 /// Words that say something about a subject, without their endings.
 fn telling(s: &str) -> Vec<String> {
-    const SMALL: [&str; 34] = ["the", "and", "for", "are", "was", "how", "why", "what", "when", "who", "does", "did", "about", "with", "from", "into", "its", "basics", "basic", "introduction", "beginners", "beginner", "work", "works", "simple", "short", "some", "history", "science", "theory", "kinds", "types", "all", "way"];
+    const SMALL: [&str; 40] = ["form", "happen", "make", "made", "start", "mean", "the", "and", "for", "are", "was", "how", "why", "what", "when", "who", "does", "did", "about", "with", "from", "into", "its", "basics", "basic", "introduction", "beginners", "beginner", "work", "works", "simple", "short", "some", "history", "science", "theory", "kinds", "types", "all", "way"];
     let all: Vec<String> = s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 2).map(stem).collect();
     let few: Vec<String> = all.iter().filter(|w| !SMALL.iter().any(|x| stem(x) == **w)).cloned().collect();
     if few.is_empty() { all } else { few }
@@ -533,11 +533,16 @@ fn plan(topic: &str, shelf: &dyn Shelf, ask: &mut Ask, say: &mut dyn FnMut(Strin
     let hits = shelf.found(topic);
     // "Volcanoes" is on the page "Volcano".
     let one = topic.rsplit_once(' ').map_or_else(|| stem(topic), |(a, b)| format!("{a} {}", stem(b)));
+    // “How volcanoes work” is there too, under the words that tell.
+    let told = telling(topic);
+    let asks = ["how ", "why ", "what ", "who ", "where ", "when "].iter().any(|w| topic.to_lowercase().starts_with(w));
+    let core: Vec<&str> = topic.split(|c: char| !c.is_alphanumeric()).filter(|w| asks && told.contains(&stem(w))).collect();
+    let (core, core_one) = (core.join(" "), core.split_last().map(|(z, a)| [a, &[stem(z).as_str()]].concat().join(" ")).unwrap_or_default());
     // “World war 2” is on the page “World War II”.
     let roman = topic.rsplit_once(' ').and_then(|(a, n)| Some(format!("{a} {}", ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"].get(n.parse::<usize>().ok()?.checked_sub(1)?)?))).unwrap_or_default();
     // And names have their capitals: “French Revolution”.
     let each = |s: &str| s.split(' ').map(capital).collect::<Vec<_>>().join(" ");
-    let main = [topic.to_string(), one, roman.clone(), each(topic), each(&roman)].iter().filter(|t| !t.is_empty()).find_map(|t| shelf.named(t).filter(|p| is_about(topic, p))).or_else(|| hits.iter().take(5).find_map(|(t, b, l)| shelf.read(t, b, l).filter(|p| is_about(topic, p)))).ok_or(No::NotThere)?;
+    let main = [topic.to_string(), one, roman.clone(), each(topic), each(&roman), core_one.clone(), core.clone(), each(&core_one), each(&core)].iter().filter(|t| !t.is_empty()).find_map(|t| shelf.named(t).filter(|p| is_about(topic, p))).or_else(|| hits.iter().take(5).find_map(|(t, b, l)| shelf.read(t, b, l).filter(|p| is_about(topic, p)))).or_else(|| told.iter().take(4).find_map(|w| shelf.named(w).filter(|p| is_about(topic, p)))).ok_or(No::NotThere)?;
     say(format!("Looked in the offline library: {}", main.title));
     let mut titles = vec![main.title.clone()];
     titles.extend(shelf.linked(&main));
@@ -660,6 +665,26 @@ fn on_page(page: &str, quote: &str) -> bool {
 }
 
 /// One part the model wrote as a step to read and a question, or why not.
+/// How much of what `words` say is in the quote, and in it or right beside it
+/// on the page: (in it, near it, words looked for). `page` is bare. Small models put a
+/// true sentence under something it doesn't say (5.163).
+fn resting_on(words: &str, quote: &str, page: &str) -> (usize, usize, usize) {
+    const BESIDE: usize = 160;
+    let q = bare(quote);
+    let at = page.find(&q).unwrap_or(0);
+    let from = page[..at].char_indices().rev().nth(BESIDE).map_or(0, |(i, _)| i);
+    let end = (at + q.len()).min(page.len());
+    let to = page[end..].char_indices().nth(BESIDE).map_or(page.len(), |(i, _)| end + i);
+    let stems = |t: &str| t.split(' ').map(stem).collect::<Vec<String>>();
+    let (inside, near) = (stems(&q), stems(&page[from..to]));
+    // "Erupts" rests on "eruption".
+    let alike = |a: &str, b: &str| a == b || a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count() >= 5;
+    // Numbers have a check of their own, in figures and in words.
+    let want: BTreeSet<String> = telling(words).into_iter().filter(|w| !w.chars().any(|c| c.is_ascii_digit()) && !(0..=20).any(|n| spelled(&n.to_string()) == Some(w))).collect();
+    let of = |there: &[String]| want.iter().filter(|w| there.iter().any(|n| alike(w, n))).count();
+    (of(&inside), of(&near), want.len())
+}
+
 fn part(v: &Value, page: &str) -> Result<(Step, Step), &'static str> {
     let (quote, say, mut ask, why) = (words_of(v, "a_quote"), words_of(v, "b_say"), words_of(v, "d_ask"), words_of(v, "g_why"));
     for tail in [" according to the text", " according to the page", " according to the passage"] {
@@ -706,6 +731,10 @@ fn part(v: &Value, page: &str) -> Result<(Step, Step), &'static str> {
             if options.iter().any(|o| ["all of the above", "none of the above", "both of"].iter().any(|w| o.to_lowercase().starts_with(w))) {
                 return Err("an option about the others");
             }
+            // “No, by mantle plumes” was one sentence's answer and another's mistake.
+            if bare(&answer).split(' ').next().is_some_and(|w| w == "yes" || w == "no") {
+                return Err("a yes or no question");
+            }
             mix(&mut options, &ask);
             Kind::Choice
         }
@@ -740,6 +769,17 @@ fn part(v: &Value, page: &str) -> Result<(Step, Step), &'static str> {
     };
     if !backed(&answer) || !backed(&ask) {
         return Err("a number that isn't in its sentence");
+    }
+    // It is put in plainer words, so a few of the same ones are enough.
+    let (_, near, all) = resting_on(&say, &quote, page);
+    if near < 2 && near * 3 < all {
+        return Err("says something else than its sentence");
+    }
+    for a in if kind == Kind::Order { options.iter() } else { std::slice::from_ref(&answer).iter() } {
+        let (inside, near, all) = resting_on(a, &quote, page);
+        if all > 0 && (inside == 0 || near * 2 < all) {
+            return Err("its answer isn't what its sentence says");
+        }
     }
     let why = if backed(&why) && !speaks_of_it(&why) { why } else { String::new() };
     let ask = if kind == Kind::Fill { one_gap(&ask) } else { ask };
@@ -1119,21 +1159,25 @@ mod tests {
         }
         // An invented sentence, a number that isn't in it, an answer that isn't there.
         for (v, why) in [
-            (one("Atoms were discovered in a bakery in France.", "Say.", "fill", "Found in a ____ in France.", &[], "bakery"), "its sentence isn't on the page"),
+            (one("Atoms were discovered in a bakery in France.", "An atom has electrons.", "fill", "Found in a ____ in France.", &[], "bakery"), "its sentence isn't on the page"),
             (one(CLOUD, "An atom has 118 electrons.", "choice", "What is around it?", &["Electrons", "Air"], "Electrons"), "a number that isn't in its sentence"),
             (one(CHARGE, "Protons are positive.", "fill", "Neutrons have ____ charge at all.", &[], "zero"), "its answer isn't in its sentence"),
-            (one(CLOUD, "Say.", "choice", "What is around it?", &["Electrons", "electrons"], "Electrons"), "options that don't differ"),
-            (one(CLOUD, "Say.", "choice", "What is around it?", &["Neutrons", "Air"], "Electrons"), "its answer isn't among the options"),
-            (one(CHARGE, "Say.", "fill", "A positive proton has a ____ charge.", &[], "positive"), "gives its answer away"),
+            (one(CLOUD, "An atom has electrons.", "choice", "What is around it?", &["Electrons", "electrons"], "Electrons"), "options that don't differ"),
+            (one(CLOUD, "An atom has electrons.", "choice", "What is around it?", &["Neutrons", "Air"], "Electrons"), "its answer isn't among the options"),
+            (one(CHARGE, "An atom has electrons.", "fill", "A positive proton has a ____ charge.", &[], "positive"), "gives its answer away"),
             (one(CLOUD, "The text says so.", "choice", "What is around it?", &["Electrons", "Air"], "Electrons"), "speaks of the text"),
+            (one(CLOUD, "An atom has a nucleus.", "choice", "Are there electrons?", &["Yes, a cloud of electrons", "No"], "Yes, a cloud of electrons"), "a yes or no question"),
+            // As a 2B model did: a true sentence under something it doesn't say.
+            (one(CLOUD, "Bakers in Paris discovered bread long ago.", "choice", "What is around it?", &["Electrons", "Air"], "Electrons"), "says something else than its sentence"),
+            (one(CLOUD, "An atom has a nucleus.", "choice", "What is around it?", &["Australia", "Air"], "Australia"), "its answer isn't what its sentence says"),
         ] {
             assert_eq!(part(&v, &page).err(), Some(why), "{v}");
         }
         // Asked in words instead of with a gap: the sentence gets one.
-        let (_, q) = part(&one(CHARGE, "Say.", "fill", "What charge does an electron have?", &[], "negative"), &page).unwrap();
+        let (_, q) = part(&one(CHARGE, "An atom has electrons.", "fill", "What charge does an electron have?", &[], "negative"), &page).unwrap();
         assert_eq!(q.text, "Each proton has a positive electric charge, while each electron has a ____ charge.");
         // A letter, or the heart of an option, for the option.
-        let (_, q) = part(&one(CLOUD, "Say.", "choice", "What is around it?", &["Air", "a cloud of electrons"], "electrons"), &page).unwrap();
+        let (_, q) = part(&one(CLOUD, "An atom has electrons.", "choice", "What is around it?", &["Air", "a cloud of electrons"], "electrons"), &page).unwrap();
         assert_eq!(q.answer, "a cloud of electrons");
         let (_, q) = part(&one("An atom has 3 kinds of particles in it.", "It has three kinds.", "choice", "How many?", &["three", "3 or so"], "A"), &page).unwrap();
         assert_eq!(q.answer, "three");
@@ -1200,6 +1244,18 @@ mod tests {
         let l = l.unwrap();
         assert_eq!((l.steps.len(), l.turns.len(), l.open), (6, 6, Some(0)));
         assert!(text.contains("8089/content/w/Atom"), "{text}");
+    }
+
+    #[test]
+    fn a_question_leads_to_the_page_on_its_subject() {
+        let page: &'static str = Box::leak("A volcano is a rupture in the crust. Volcanoes erupt. ".repeat(9).into_boxed_str());
+        let shelf = Books(vec![("Volcanoes of South America", "Volcanoes. Volcanoes erupt."), ("Volcano", page), ("Atom", ATOM)]);
+        for t in ["How volcanoes work", "How do volcanoes form?", "Why do volcanoes erupt?", "volcanoes"] {
+            let mut m = model(atoms(), good(), &[]);
+            let mut said = Vec::new();
+            let _ = plan(t, &shelf, &mut m, &mut |s| said.push(s));
+            assert_eq!(said, ["Looked in the offline library: Volcano"], "{t}");
+        }
     }
 
     #[test]

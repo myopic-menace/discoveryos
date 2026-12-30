@@ -152,10 +152,21 @@ fn clean_as(text: &str, p: &Private, logs: bool) -> String {
 }
 
 /// Keys and passwords that show up in commands and logs: API keys
-/// (sk-...), "Bearer ..." tokens, and whatever follows password= / token= /
-/// "password " and the like.
+/// (sk-...), "Bearer ..." tokens, whatever follows password= / token= /
+/// "password " / password: / "password": and the like, and the password in an
+/// address (https://name:password@place).
 pub fn hide_secrets(line: &str) -> String {
     hide(line, true)
+}
+
+/// Where the quote that opens `s` closes again (not one written as \").
+fn closing(s: &str, q: char) -> Option<usize> {
+    let mut escaped = false;
+    s.char_indices().skip(1).find(|(_, c)| {
+        let end = *c == q && !escaped;
+        escaped = *c == '\\' && !escaped;
+        end
+    }).map(|(i, _)| i)
 }
 
 fn hide(line: &str, after_bare_words: bool) -> String {
@@ -164,7 +175,7 @@ fn hide(line: &str, after_bare_words: bool) -> String {
     let lower = line.to_ascii_lowercase();
     let mut cut: Vec<(usize, usize)> = Vec::new();
     let end_of = |from: usize| line[from..].find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == '&' || c == ';').map(|i| from + i).unwrap_or(line.len());
-    for key in ["password=", "passwd=", "passphrase=", "token=", "secret=", "api_key=", "api-key=", "apikey=", "password ", "passphrase ", "bearer ", "x-api-key: ", "authorization: "] {
+    for key in ["password=", "passwd=", "passphrase=", "token=", "secret=", "api_key=", "api-key=", "apikey=", "psk=", "password ", "passphrase ", "bearer ", "x-api-key: ", "authorization: "] {
         if !after_bare_words && (key == "password " || key == "passphrase ") {
             continue;
         }
@@ -186,6 +197,40 @@ fn hide(line: &str, after_bare_words: bool) -> String {
             at = start;
         }
     }
+    // password: hunter2, and "password": "two words" as settings files have it.
+    // "token:" and "secret:" only in quotes: in plain words they are mostly
+    // about something else (unexpected token: ...).
+    for (key, plain) in [("password", true), ("passwd", true), ("passphrase", true), ("api_key", true), ("api-key", true), ("apikey", true), ("token", false), ("secret", false), ("psk", false)] {
+        let mut at = 0;
+        while let Some(i) = lower[at..].find(key) {
+            at += i + key.len();
+            let rest = &line[at..];
+            let after = rest.trim_start_matches(['"', '\'']);
+            let Some(value) = after.trim_start().strip_prefix(':') else { continue };
+            if !plain && after.len() == rest.len() {
+                continue;
+            }
+            let value = value.trim_start();
+            let start = line.len() - value.len();
+            let (start, end) = match value.chars().next().filter(|c| *c == '"' || *c == '\'') {
+                Some(q) => (start + 1, closing(value, q).map_or(line.len(), |j| start + j)),
+                None => (start, end_of(start)),
+            };
+            if end > start {
+                cut.push((start, end));
+            }
+        }
+    }
+    // https://name:password@place
+    let mut at = 0;
+    while let Some(i) = line[at..].find("://") {
+        at += i + 3;
+        let place = &line[at..end_of(at)];
+        let place = &place[..place.find(['/', '?', '#']).unwrap_or(place.len())];
+        if let Some((colon, sign)) = place.find(':').zip(place.rfind('@')).filter(|(c, s)| s > &(c + 1)) {
+            cut.push((at + colon + 1, at + sign));
+        }
+    }
     let mut at = 0;
     while let Some(i) = line[at..].find("sk-") {
         let start = at + i;
@@ -204,6 +249,7 @@ fn hide(line: &str, after_bare_words: bool) -> String {
     let mut pos = 0;
     for (a, b) in cut {
         if a < pos {
+            pos = pos.max(b);
             continue;
         }
         out.push_str(&line[pos..a]);
@@ -594,6 +640,15 @@ mod tests {
         assert_eq!(hide_secrets(concat!("key sk-ant", "-api03-AAAAAAAAAAAAAAAAAAAAAAAA used")), "key [hidden] used");
         assert_eq!(hide_secrets("mount -o password=abc,ro //nas/x"), "mount -o password=[hidden] //nas/x");
         assert_eq!(hide_secrets("nothing secret here"), "nothing secret here");
+        // As settings files and prompts write them.
+        assert_eq!(hide_secrets("password: hunter2 ok"), "password: [hidden] ok");
+        assert_eq!(hide_secrets(r#"{"user": "a", "password": "hunt \"er 2", "port": 1}"#), r#"{"user": "a", "password": "[hidden]", "port": 1}"#);
+        assert_eq!(hide_secrets(r#"{"access_token":"abc","n":2}"#), r#"{"access_token":"[hidden]","n":2}"#);
+        assert_eq!(hide_secrets("unexpected token: comma"), "unexpected token: comma");
+        assert_eq!(hide_secrets("psk=hunter22"), "psk=[hidden]");
+        // In an address.
+        assert_eq!(hide_secrets("clone https://ann:hun@ter2@example.org/x.git"), "clone https://ann:[hidden]@example.org/x.git");
+        assert_eq!(hide_secrets("open http://localhost:8080/a@b"), "open http://localhost:8080/a@b");
         // Letters that change length in lower case used to shift the cut (and could stop the report).
         assert_eq!(hide_secrets("\u{130}stanbul \u{212a} password=\u{e9}t\u{e9} ok"), "\u{130}stanbul \u{212a} password=[hidden] ok");
         assert_eq!(hide_secrets("\u{1e9e} PASSWORD=abc"), "\u{1e9e} PASSWORD=[hidden]");

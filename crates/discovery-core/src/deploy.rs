@@ -393,6 +393,18 @@ pub fn read_pin(root: &Path) -> Option<Day> {
     util::read_opt(&root.join("etc/discovery/pin")).and_then(|s| Day::parse(&s))
 }
 
+/// The package date of a system in `root`: a version, or a copy of it taken
+/// for undo. When its own note is gone, the record of versions has it too,
+/// and what is prepared from it gets a new note: without that no update could
+/// ever be prepared again.
+pub fn pin_of(l: &Layout, root: &Path, version: &str) -> Option<Day> {
+    read_pin(root).or_else(|| State::load(l).meta(version).and_then(|m| Day::parse(&m.pin)))
+}
+
+fn pin_of_running(l: &Layout, booted: &str) -> Result<Day> {
+    pin_of(l, &l.version_root(booted), booted).ok_or_else(|| Error("the running system has no package date recorded (/etc/discovery/pin)".into()))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DateChoice {
     /// A few days behind the newest packages.
@@ -1151,7 +1163,7 @@ pub fn stage_update(l: &Layout, o: &UpdateOpts, say: &mut dyn FnMut(&str)) -> Re
     if !cur_root.is_dir() {
         bail!("the running system version ({booted}) was not found on the drive");
     }
-    let from = read_pin(&cur_root).ok_or("the running system has no package date recorded (/etc/discovery/pin)")?;
+    let from = pin_of_running(l, &booted)?;
 
     let files_only = o.files_only && o.overlay.is_some();
     if !files_only {
@@ -1190,8 +1202,9 @@ pub fn stage_update(l: &Layout, o: &UpdateOpts, say: &mut dyn FnMut(&str)) -> Re
 /// system as installed. The home folder is not involved.
 pub fn stage_reset(l: &Layout, remove: Vec<String>, say: &mut dyn FnMut(&str)) -> Result<String> {
     ensure_top(l)?;
-    let cur_root = l.version_root(&booted_id()?);
-    let pin = read_pin(&cur_root).ok_or("the running system has no package date recorded (/etc/discovery/pin)")?;
+    let booted = booted_id()?;
+    let cur_root = l.version_root(&booted);
+    let pin = pin_of_running(l, &booted)?;
     let plan = Plan { source: cur_root, pin, origin: "reset", etc_base: EtcBase::AsCopied, work: Work::Remove(remove) };
     stage_version(l, &plan, say)
 }
@@ -1440,10 +1453,10 @@ pub fn check_version(root: &Path) -> Result<()> {
 /// update the one that starts next.
 pub fn finalize(l: &Layout) -> Result<Option<String>> {
     let st = State::read(l)?;
-    // Every shutdown: a password changed today should also work in pinned versions.
-    if !st.pins.is_empty() && booted_id().is_ok() {
-        if let Err(e) = sync_pinned_passwords(l) {
-            util::log(&format!("could not bring passwords in pinned versions up to date: {e}"));
+    // Every shutdown: a password changed today should also work in the other versions.
+    if booted_id().is_ok() {
+        if let Err(e) = sync_passwords(l) {
+            util::log(&format!("could not bring passwords in other versions up to date: {e}"));
         }
     }
     let Some(id) = st.staged.clone() else { return Ok(None) };
@@ -1687,9 +1700,11 @@ pub fn human_accounts(passwd: &str) -> Vec<String> {
         .collect()
 }
 
-/// Keep sign-in passwords in pinned versions the same as today's, so an old
-/// version can still be signed in to after a password change.
-pub fn sync_pinned_passwords(l: &Layout) -> Result<usize> {
+/// Keep the sign-in passwords in every other version the same as today's, so
+/// one that is gone back to (or chosen in the start menu) can be signed in to
+/// after a password change. Until 5.164 only pinned versions got them: going
+/// back to last week's version asked for last week's password.
+pub fn sync_passwords(l: &Layout) -> Result<usize> {
     ensure_top(l)?;
     let booted = booted_id()?;
     let st = State::read(l)?;
@@ -1697,8 +1712,10 @@ pub fn sync_pinned_passwords(l: &Layout) -> Result<usize> {
     let (Ok(passwd), Ok(shadow)) = (fs::read_to_string(etc.join("passwd")), fs::read_to_string(etc.join("shadow"))) else { return Ok(0) };
     let people = human_accounts(&passwd);
     let mut changed = 0;
-    for p in st.pins.iter().filter(|p| p.id != booted) {
-        let file = l.version_root(&p.id).join("etc/shadow");
+    // A prepared update gets them with the other settings, when it is
+    // switched to (finalize); one still being made is left alone.
+    for id in list_ids(l).into_iter().filter(|id| *id != booted && st.staged.as_ref() != Some(id) && st.unfinished.as_ref() != Some(id)) {
+        let file = l.version_root(&id).join("etc/shadow");
         let Ok(old) = fs::read_to_string(&file) else { continue };
         let new = shadow_with_passwords(&old, &shadow, &people);
         if new != old {
@@ -1738,8 +1755,8 @@ pub fn after_good_boot(l: &Layout) -> Result<()> {
         util::log(&format!("clean-up after a good start: {e}"));
     }
     crate::undo::prune(l);
-    if let Err(e) = sync_pinned_passwords(l) {
-        util::log(&format!("could not bring passwords in pinned versions up to date: {e}"));
+    if let Err(e) = sync_passwords(l) {
+        util::log(&format!("could not bring passwords in other versions up to date: {e}"));
     }
     saved
 }
@@ -1849,6 +1866,12 @@ fn note_going_back(l: &Layout, target: &str) {
 pub fn going_back(l: &Layout) -> bool {
     let chosen = State::load(l).chosen;
     chosen.is_some() && util::read_opt(&going_back_note(l)).map(|t| t.trim().to_string()) == chosen
+}
+
+/// What is installed now would be missing after the next restart: another
+/// version is being prepared, waits for it, or was chosen to go back to.
+pub fn restart_first(l: &Layout) -> bool {
+    being_prepared(l) || State::load(l).staged.is_some() || going_back(l)
 }
 
 // ------------------------------------------------------------------ status
@@ -2062,9 +2085,10 @@ mod tests {
         assert!(!going_back(&l), "a choice from before this start is not waiting for a restart");
         note_going_back(&l, old);
         assert!(going_back(&l));
+        assert!(restart_first(&l), "an app installed now goes into the version being left");
         // An update switched to since (or another choice) ends it.
         State::default().save(&l).unwrap();
-        assert!(!going_back(&l));
+        assert!(!going_back(&l) && !restart_first(&l));
         let _ = fs::remove_dir_all(l.state.parent().unwrap());
     }
 

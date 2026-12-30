@@ -292,11 +292,11 @@ fn picture_in<'a>(ctx: &'a Ctx) -> impl Fn(&str) -> Option<PathBuf> + 'a {
 /// Save a file the model wrote. The same name again in the same answer
 /// takes the earlier one's place (it's the model putting it right).
 pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
-    if ext_of(&safe_name(name)) == "epub" {
-        return Err("Text can't be saved as an EPUB. make_book makes one of a PDF in this chat; for text you wrote, save it as .docx or .pdf.".into());
-    }
     let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.to_lowercase()).unwrap_or_default();
     let mut name = safe_name(name);
+    if ext_of(&name) == "epub" {
+        return Err("Text can't be saved as an EPUB. make_book makes one of a PDF in this chat; for text you wrote, save it as .docx or .pdf.".into());
+    }
     // "A spreadsheet" is one that opens as one, with sums that work.
     if ext_of(&name) == "csv" && ["spreadsheet", "excel"].iter().any(|w| asked.contains(w)) && !asked.contains("csv") {
         name = name_of(&Path::new(&name).with_extension("xlsx"));
@@ -311,10 +311,12 @@ pub fn save(ctx: &Ctx, name: &str, content: &str) -> Result<Made, String> {
         m.problems.push(format!("This took the place of what you saved under that name a moment ago, so these parts are gone: {gone}. If they belong in the file, call save_file again with everything in one go."));
     }
     let sheet = matches!(ext_of(&name).as_str(), "csv" | "xlsx");
-    Ok(match no_total(&name, content, &asked).or_else(|| wrong_total(content).filter(|_| sheet)).filter(|_| m.problems.is_empty()) {
+    let m = match no_total(&name, content, &asked).or_else(|| wrong_total(content).filter(|_| sheet)).filter(|_| m.problems.is_empty() && !tried_enough(ctx, &m.path)) {
         Some(what) => Made { problems: vec![what], ..m },
         None => m,
-    })
+    };
+    ctx.trail.borrow_mut().to_fix = m.problems.clone();
+    Ok(m)
 }
 
 /// The headings of the last text, when the new one has none of them: a file
@@ -341,6 +343,10 @@ fn no_total(name: &str, text: &str, asked: &str) -> Option<String> {
     (!sums.is_empty()).then(|| format!("The person asked for the total and the sheet has none. Add a last row that starts with Total. The columns add up to: {}.", sums.join(", ")))
 }
 
+fn tried_enough(ctx: &Ctx, p: &Path) -> bool {
+    ctx.trail.borrow().made.iter().any(|m| m.0 == p && m.1 > TRIES)
+}
+
 /// The last row is the total, and it isn't what the rows add up to, or its
 /// formula stops short of the last of them.
 fn wrong_total(text: &str) -> Option<String> {
@@ -363,8 +369,45 @@ fn wrong_total(text: &str) -> Option<String> {
     })
 }
 
+/// A row came or went and the total stayed as it was: put right here, when
+/// it was right before. Small models leave it, and say it is done.
+fn total_put_right(before: &str, after: &str) -> Option<String> {
+    let has_total = |t: &str| slides::read_csv(t).last().and_then(|r| r.first().map(|c| c.trim().to_lowercase().starts_with("total"))).unwrap_or(false);
+    if !has_total(before) || wrong_total(before).is_some() || wrong_total(after).is_none() {
+        return None;
+    }
+    let rows = slides::read_csv(after);
+    let last = rows.len() - 1;
+    let body = after.trim_end();
+    let (head, line) = body.rsplit_once('\n')?;
+    let mut cells: Vec<String> = line.split(',').map(str::to_string).collect();
+    if cells.len() != rows[last].len() {
+        return None;
+    }
+    for (c, cell) in cells.iter_mut().enumerate().skip(1) {
+        let old = cell.trim().to_string();
+        if old.to_uppercase().starts_with("=SUM(") {
+            let (from, to) = old.split_once(':')?;
+            let col: String = to.chars().take_while(|x| x.is_ascii_alphabetic() || *x == '$').collect();
+            *cell = format!("{from}:{col}{last})");
+        } else if old.parse::<f64>().is_ok() {
+            let sum: f64 = rows[1..last].iter().map(|r| crate::localai_read::number(r.get(c)?)).collect::<Option<Vec<f64>>>()?.iter().sum();
+            let places = old.split_once('.').map_or(0, |(_, d)| d.len()).max(if (sum - sum.round()).abs() > 0.001 { 2 } else { 0 });
+            *cell = format!("{sum:.places$}");
+        }
+    }
+    let new = format!("{head}\n{}\n", cells.join(","));
+    wrong_total(&new).is_none().then_some(new)
+}
+
 #[test]
 fn a_total_goes_with_its_rows() {
+    let old = "Item,Amount\nRent,1340\nPower,86\nPhone,25\nTotal,=SUM(B2:B4)\n";
+    let new = old.replace("Phone,25\n", "Phone,25\nInternet,45\n");
+    assert_eq!(total_put_right(old, &new).unwrap(), new.replace("B4", "B5"));
+    let sums = |t: &str| t.replace("=SUM(B2:B4)", "1451");
+    assert_eq!(total_put_right(&sums(old), &sums(&new)).unwrap(), new.replace("=SUM(B2:B4)", "1496"));
+    assert!(total_put_right(old, old).is_none() && total_put_right("a,b\nx,1\n", &sums(&new)).is_none());
     let t = "Item,Amount\nRent,1340\nPower,86\nPhone,25\n";
     assert!(wrong_total(&format!("{t}Total,1451\n")).is_none() && wrong_total(t).is_none());
     assert!(wrong_total(&format!("{t}Internet,45\nTotal,1451\n")).unwrap().contains("add up to 1496"));
@@ -423,11 +466,16 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
         }
     }
     let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
+    let sheet = matches!(ext_of(&name_of(&from)).as_str(), "csv" | "xlsx");
+    if let Some(t) = total_put_right(&before, &text).filter(|_| sheet) {
+        text = t;
+    }
     let now = format!("{}{}", changed_lines(&before, &text), still_there(&text, changes, &asked).unwrap_or_default());
     // A total that was right and isn't any more.
-    let off = wrong_total(&text).filter(|_| matches!(ext_of(&name_of(&from)).as_str(), "csv" | "xlsx") && wrong_total(&before).is_none());
+    let off = wrong_total(&text).filter(|_| sheet && wrong_total(&before).is_none());
     let with = |mut m: Made| {
-        m.problems.extend(off.clone());
+        m.problems.extend(off.clone().filter(|_| !tried_enough(ctx, &m.path)));
+        ctx.trail.borrow_mut().to_fix = m.problems.clone();
         Made { now: now.clone(), ..m }
     };
     let mine = ctx.trail.borrow().made.iter().any(|m| m.0 == from);

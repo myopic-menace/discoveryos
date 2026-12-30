@@ -31,6 +31,7 @@ use cosmic::{theme, Core, Element, Theme};
 use discovery_core::localai::{self as ai, Chat, ChatInfo, Event, Model, Msg as Turn, Prefs, Project};
 use discovery_core::localai_addons as addons;
 use discovery_core::localai_extras as extras;
+use discovery_core::localai_lesson::Learn;
 use discovery_core::localai_online as online;
 use discovery_core::localai_today as td;
 use discovery_core::localai_actions as act;
@@ -2827,7 +2828,17 @@ impl App {
                     return self.update(sure("Send this question again?", &format!("The chat carries on from here. {what}"), "Send", Msg::EditSure));
                 }
                 self.editing = None;
+                // A lesson goes with the question it was made for.
+                let asked = |m: &Turn| matches!(m.learn, Learn::Topic | Learn::Maybe);
+                if self.chat.msgs[i..].iter().any(asked) && (!self.chat.msgs[..i].iter().any(asked) || self.chat.msgs[i..].iter().any(|m| m.learn == Learn::Topic)) {
+                    self.chat.lesson = None;
+                    self.fresh_step();
+                }
                 self.chat.msgs.truncate(i + 1);
+                // Other words than "Lesson 1: …" are a question like any other.
+                if matches!(self.chat.msgs[i].learn, Learn::Open(_)) && self.chat.msgs[i].text != t {
+                    self.chat.msgs[i].learn = Learn::No;
+                }
                 self.chat.msgs[i].text = t;
                 self.chat.msgs[i].at = discovery_core::util::now_unix();
                 if self.chat.summary_upto > i {
