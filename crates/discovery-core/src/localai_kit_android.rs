@@ -123,6 +123,7 @@ const OURS: &[(&str, &str)] = ours![
     "tool/Docs.java",
     "tool/Kit.java",
     "tool/LookMain.java",
+    "tool/TryMain.java",
     "tool/Setup.java",
     "tool/Sign.java",
     "tool/Tests.java",
@@ -173,7 +174,7 @@ pub fn ready(home: &Path) -> Option<Kit> {
 
 /// Is every part this version needs there, and was it made ready?
 pub fn whole(d: &Path) -> bool {
-    addons::left_in(d, &addon()) == 0 && ["jdk/bin/java", "platform/android.jar", "tool/classes/Kit.class", "tool/look/LookMain.class", "tool/sign/Sign.class", "system/lib/modules"].iter().all(|p| d.join(p).exists())
+    addons::left_in(d, &addon()) == 0 && ["jdk/bin/java", "platform/android.jar", "tool/classes/Kit.class", "tool/look/LookMain.class", "tool/look/TryMain.class", "tool/sign/Sign.class", "system/lib/modules"].iter().all(|p| d.join(p).exists())
 }
 
 impl Kit {
