@@ -58,7 +58,7 @@
 
   // ---- small parts
   const button = (text, onclick, look, pic) => h('button', { type: 'button', class: 'btn ' + (look || ''), onclick }, pic ? icon(pic) : null, text);
-  const iconButton = (pic, label, onclick) => h('button', { type: 'button', class: 'round', 'aria-label': label, title: label, onclick: e => { e.stopPropagation(); onclick(e); } }, icon(pic));
+  const iconButton = (pic, label, onclick) => h('button', { type: 'button', class: 'round', 'aria-label': label, title: label, dataset: { sign: pic }, onclick: e => { e.stopPropagation(); onclick(e); } }, icon(pic));
   const buttons = (...b) => h('div', { class: 'buttons' }, ...b);
   const card = (title, ...kids) => {
     const c = h('section', { class: 'card' }, title ? h('h2', null, title) : null, ...kids);
@@ -144,7 +144,13 @@
     old.replaceWith(el); head.replaceChildren();
     if (past.length) head.append(iconButton('back', 'Back', back));
     const t = h('h1', null, typeof s.title === 'function' ? s.title(given) : s.title || s.name); head.append(t);
-    if (s.actions) head.append(...[s.actions(given)].flat().filter(Boolean));
+    if (s.actions) {
+      const l = [s.actions(given)].flat().filter(Boolean), sign = b => b.dataset?.sign, same = b => sign(b) && l.filter(x => sign(x) === sign(b)).length > 1;
+      head.append(...l.filter(b => !same(b)));
+      // Several with one sign can't be told apart: those get their words, in a row below.
+      const alike = l.filter(same); for (const b of alike) { b.className = 'btn'; b.replaceChildren(b.title); }
+      if (alike.length) el.append(h('div', { class: 'buttons', style: 'justify-content:flex-start' }, alike));
+    }
     if (!past.length) head.append(iconButton('more', 'More', menu));
     for (const b of D.querySelectorAll('#nav button')) b.dataset.id === (s.under || s.id) ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
     try { const r = s.draw(el, given); if (r instanceof Node) el.append(r); else if (Array.isArray(r)) put(el, r); else if (r && r.then) r.then(x => { if (el.isConnected && x instanceof Node) el.append(x); else if (el.isConnected && Array.isArray(x)) put(el, x); }).catch(say); } catch (e) { say(e); }
