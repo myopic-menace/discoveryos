@@ -2917,6 +2917,10 @@ pub fn run(s: &mut Session, rules: Rules, approved: Option<Step>, desk: &mut dyn
         // As the model gave it, to tell when it gives the same again.
         (step.x, step.y) = given;
         took = Some(step.clone());
+        if !s.shown.is_empty() {
+            let what = [&step.target, &step.real, &step.app];
+            s.pad.took(&step.action, if step.action == "open" { what[2] } else { what.into_iter().take(2).find(|w| !w.is_empty()).unwrap_or(&step.target) });
+        }
         if meant.as_ref().is_some_and(|m| !same_step(m, &step)) {
             meant = None;
         }
@@ -3088,9 +3092,9 @@ fn really_done(s: &mut Session, shot: &Shot, desk: &dyn Desk, eyes: &mut dyn Eye
 /// Is this step, one the person showed, a click on something by its name that
 /// none of the steps taken so far names?
 fn never_pressed(s: &Session, part: &str) -> bool {
-    let name = part.strip_prefix("Click ").and_then(|p| p.split_once('\u{201c}')).and_then(|(_, r)| r.split_once('\u{201d}')).map(|(n, _)| n.trim().to_lowercase());
     s.shown.iter().any(|x| x.starts_with(part.trim_end_matches('\u{2026}')))
-        && name.is_some_and(|n| !n.is_empty() && !s.done.iter().any(|d| !d.starts_with("(not done") && d.to_lowercase().contains(&n)))
+        && s.pad.parts.iter().any(|p| p.what == part && !p.taken)
+        && pad::thing(part).is_some_and(|(kind, n)| kind == "click" && !n.is_empty() && !s.done.iter().any(|d| !d.starts_with("(not done") && d.to_lowercase().contains(&n)))
 }
 
 /// The person's own files that were made or changed since then, newest
