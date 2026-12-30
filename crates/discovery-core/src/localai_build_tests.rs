@@ -133,6 +133,26 @@ fn the_example_works_and_mistakes_are_found() {
     assert!(t.failed[0].1.contains("On the screen:"), "{t:?}");
 }
 
+/// A whole function under EDIT, without SEARCH, goes in the place of the one
+/// of that name: it once took the place of the file.
+#[test]
+fn an_edit_without_search_keeps_the_rest() {
+    let file = "const a = 1;\n\nfunction form() {\n  old();\n}\n\naddScreen({\n  id: 'today', name: 'Today',\n});\n";
+    let mut f = Files::new();
+    f.insert("t.js".into(), file.into());
+    let none = |_: &str| None;
+    let w = read_answer("### EDIT: t.js\n```js\nfunction form() {\n  fresh();\n}\n\nfunction more() {\n  x();\n}\n```\n", true);
+    let (out, wrong) = put_in(Kind::Desktop, &f, &w, "tests-01.js", &none);
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!(out["t.js"], "const a = 1;\n\nfunction form() {\n  fresh();\n}\n\naddScreen({\n  id: 'today', name: 'Today',\n});\n\nfunction more() {\n  x();\n}\n");
+    let w = read_answer("### EDIT: t.js\n```js\naddScreen({\n  id: 'today', name: 'Now',\n});\n```\n", true);
+    assert!(put_in(Kind::Desktop, &f, &w, "", &none).0["t.js"].contains("old();\n}\n\naddScreen({\n  id: 'today', name: 'Now'"));
+    // Loose lines say nothing about where they go.
+    let w = read_answer("### EDIT: t.js\n```js\n  old2();\n```\n", true);
+    let (out, wrong) = put_in(Kind::Desktop, &f, &w, "", &none);
+    assert!(wrong.len() == 1 && wrong[0].contains("SEARCH") && out == f, "{wrong:?}");
+}
+
 /// A form asks only for what fits what was picked, and forgets the rest.
 #[test]
 fn a_box_with_a_when_comes_and_goes() {

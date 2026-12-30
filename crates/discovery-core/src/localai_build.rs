@@ -623,6 +623,8 @@ fn try_page(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tr
 struct Written {
     whole: Vec<(String, String)>,
     edits: Vec<(String, Vec<(String, String)>)>,
+    /// Under EDIT, but without saying what it takes the place of.
+    loose: Vec<(String, String)>,
     tests: Option<String>,
 }
 
@@ -668,7 +670,8 @@ fn read_answer(text: &str, web: bool) -> Written {
                 None => out.edits.push((n.clone(), hunks)),
             },
             What::File(n) | What::Edit(n) if is_test(n) => out.tests = Some(body),
-            What::File(n) | What::Edit(n) => {
+            What::Edit(n) => out.loose.push((n.clone(), body)),
+            What::File(n) => {
                 out.whole.retain(|x| x.0 != *n);
                 out.whole.push((n.clone(), body));
             }
@@ -724,6 +727,56 @@ fn hunks(body: &str) -> Vec<(String, String)> {
     out
 }
 
+/// The parts of a file that stand on their own at the left edge, by what
+/// they declare: (name, from which line, to which).
+fn parts(text: &str) -> Vec<(String, usize, usize)> {
+    let l: Vec<&str> = text.lines().collect();
+    let edge = |s: &str| s.starts_with(|c: char| !c.is_whitespace() && !"})]/*".contains(c));
+    let mut out = Vec::new();
+    for (i, line) in l.iter().enumerate().filter(|(_, s)| edge(s)) {
+        let words: Vec<&str> = line.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).filter(|w| !w.is_empty()).collect();
+        let name = if line.starts_with("addScreen(") {
+            // One screen from another by its id.
+            l[i..].iter().take(4).find_map(|x| x.split_once("id:")).and_then(|x| x.1.split(['\'', '"', '`']).nth(1)).map(|n| format!("screen {n}"))
+        } else {
+            words.iter().position(|w| ["function", "const", "let", "var", "class", "fn", "struct", "enum", "trait", "static", "type"].contains(w)).filter(|k| *k < 4).and_then(|k| words.get(k + 1)).map(|n| n.to_string())
+        };
+        let end = (i + 1..l.len()).find(|k| !l[*k].starts_with([' ', '\t', '}', ')', ']']) && !l[*k].is_empty()).unwrap_or(l.len());
+        // The empty lines after it stay where they are.
+        let end = (i + 1..=end).rev().find(|k| !l[k - 1].trim().is_empty()).unwrap_or(end);
+        out.push((name.unwrap_or_default(), i, end));
+    }
+    out
+}
+
+/// Whole functions in the place of the ones of that name. None when it
+/// can't be told what they are for.
+fn swap_parts(file: &str, body: &str) -> Option<String> {
+    let new = parts(body);
+    if new.is_empty() || new.iter().any(|p| p.0.is_empty()) {
+        return None;
+    }
+    let lines: Vec<&str> = body.lines().collect();
+    let mut t: Vec<String> = file.lines().map(String::from).collect();
+    let mut hit = 0;
+    for (name, a, b) in &new {
+        let with: Vec<String> = lines[*a..*b].iter().map(|s| s.to_string()).collect();
+        let at: Vec<(String, usize, usize)> = parts(&t.join("\n")).into_iter().filter(|p| p.0 == *name).collect();
+        match at.as_slice() {
+            [(_, x, y)] => {
+                t.splice(*x..*y, with);
+                hit += 1;
+            }
+            [] => {
+                t.push(String::new());
+                t.extend(with);
+            }
+            _ => return None,
+        }
+    }
+    (hit > 0).then(|| t.join("\n") + "\n")
+}
+
 /// The files with what the model wrote put in, and what couldn't be.
 fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&str) -> Option<String>) -> (Files, Vec<String>) {
     let mut out = f.clone();
@@ -762,6 +815,20 @@ fn put_in(kind: Kind, f: &Files, w: &Written, own_tests: &str, there: &dyn Fn(&s
             }
         }
         out.insert(name.clone(), t);
+    }
+    for (name, body) in &w.loose {
+        let Some(t) = out.get(name).cloned().or_else(|| there(name)) else {
+            // Meant as a new file.
+            match fits(kind, name) {
+                Ok(()) => drop(out.insert(name.clone(), body.clone())),
+                Err(what) => wrong.push(format!("A file can't be called {name}: {what}.")),
+            }
+            continue;
+        };
+        match swap_parts(&t, body) {
+            Some(x) if kind != Kind::Own || fits(kind, name).is_ok() => drop(out.insert(name.clone(), x)),
+            _ => wrong.push(format!("The edit of {name} didn't say which lines it is for. Write the lines as they are now between <<<<<<< SEARCH and =======, and the new ones between ======= and >>>>>>> REPLACE.")),
+        }
     }
     if let Some(t) = &w.tests {
         out.insert(own_tests.to_string(), t.clone());
