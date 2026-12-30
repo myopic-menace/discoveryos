@@ -3466,8 +3466,15 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 if !told_undone {
                     told_undone = true;
                     emit(Event::TakeBack(text.clone()));
-                    msgs.push(json!({ "role": "assistant", "content": text }));
-                    msgs.push(json!({ "role": "user", "content": n.nudge() }));
+                    match (n, change_it_now(&req.chat)) {
+                        // With its own "Done, I've added it" before it, the
+                        // model only says so again.
+                        (NotDone::Change, Some(now)) => msgs.push(json!({ "role": "user", "content": now })),
+                        _ => {
+                            msgs.push(json!({ "role": "assistant", "content": text }));
+                            msgs.push(json!({ "role": "user", "content": n.nudge() }));
+                        }
+                    }
                     continue;
                 }
                 if let Some(w) = n.words() {
@@ -3911,6 +3918,15 @@ fn not_done(text: &str, chat: &Chat, asked: &[String], planned: bool) -> Option<
     }
     let look = ["look it up", "look this up", "look that up", "search the web", "search online", "search the internet", "google it"].iter().any(|w| q.contains(w));
     (look && !used(&["web_search", "open_web_page", "research", "more_tools"])).then_some(NotDone::Search)
+}
+
+/// The change asked for once more, with the file's name and its text, so
+/// that the next thing the model writes is the call.
+fn change_it_now(chat: &Chat) -> Option<String> {
+    let f = chat.msgs.iter().rev().find_map(|m| m.files.iter().rev().cloned().chain(m.attachments.iter().filter(|a| !a.image).map(|a| a.path.clone())).find(|f| can_change(Path::new(f))))?;
+    let name = Path::new(&f).file_name()?.to_string_lossy().into_owned();
+    let now = small_made_file(Path::new(&f), 0).filter(|t| t.len() < 6000).map(|t| format!(" Its text now:\n```\n{}\n```\n", t.trim_end())).unwrap_or_default();
+    Some(format!("(From the app, not the person.) {name} hasn't been changed yet. Only edit_file changes it; saying so in an answer doesn't.{now} Call edit_file now, with name \"{name}\" and the changes the person asked for, a total or anything else that goes with them too. Answer after it has run."))
 }
 
 /// Does this answer hand over a file by name that was never made? ("I've
@@ -6033,6 +6049,7 @@ mod tests {
         assert_eq!(not_done(said, &mail, &["propose_plan {}".into()], false), None);
         assert_eq!(not_done(said, &mail, &[], true), None);
         let bills = ask("Add the internet, 45", &["/made/monthly-bills.csv"]);
+        assert!(change_it_now(&bills).unwrap().contains("name \"monthly-bills.csv\"") && change_it_now(&mail).is_none());
         assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &[], false), Some(NotDone::Change));
         assert_eq!(not_done("Added **internet (45)** to monthly-bills.csv.", &bills, &["edit_file {}".into()], false), None);
         assert_eq!(not_done("Done. I've added the internet bill (45) to your spreadsheet and updated the total.", &bills, &[], false), Some(NotDone::Change));
