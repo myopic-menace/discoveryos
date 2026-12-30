@@ -107,6 +107,7 @@ impl App {
             Tab::Models => c = c.push(self.models_part()),
             Tab::Checkins => c = c.push(self.checkins_part()),
             Tab::Phone => c = c.push(self.phone_part()),
+            Tab::Forge => c = c.push(self.forge_part()),
             Tab::Skills => c = c.push(self.skills_part()),
             Tab::Schedules => c = c.push(self.schedules_part()),
             Tab::Data => {
@@ -575,7 +576,7 @@ impl App {
     }
 
     /// An add-on's card: what it is, its size, and Get, its progress, or Remove.
-    fn addon_card(&self, key: &'static str, name: &str, what: &str, bytes: u64) -> Element<'_, Msg> {
+    pub(super) fn addon_card(&self, key: &'static str, name: &str, what: &str, bytes: u64) -> Element<'_, Msg> {
         let mut col = Column::new().spacing(8);
         let ready = addons::ready(&self.home, key);
         let right: Element<Msg> = if ready {

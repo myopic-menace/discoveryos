@@ -7348,7 +7348,9 @@ fn ai_cmd(args: &[String], rest: &[String]) -> Result<u8> {
             Some("npm") => "npm",
             // Proton Mail's Bridge, for Local AI's check-ins (5.130).
             Some("bridge") => "protonmail-bridge",
-            _ => bail!("say which: discovery ai tool-helper uv (or npm, or bridge)"),
+            // GitHub's own sign-in, for saving private apps' code (Forge).
+            Some("gh") => "github-cli",
+            _ => bail!("say which: discovery ai tool-helper uv (or npm, bridge or gh)"),
         };
         return as_root(args, || {
             let code = discovery_core::pkg::run_tty(&["pacman", "-S", "--needed", "--noconfirm", pkg])?;

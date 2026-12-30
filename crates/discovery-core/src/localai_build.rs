@@ -66,7 +66,7 @@ impl Kind {
     fn web(self) -> bool {
         matches!(self, Kind::Desktop | Kind::Android)
     }
-    fn phone(self) -> bool {
+    pub fn phone(self) -> bool {
         matches!(self, Kind::Android | Kind::Native)
     }
     fn test_file(self, n: u32) -> String {
@@ -370,6 +370,15 @@ pub fn go_back(home: &Path, p: &Project, to: Option<u32>) -> Result<(Project, St
     old.stage = Stage::Going;
     keep(home, &mut old, Some(&f))?;
     Ok((old, point.words.clone()))
+}
+
+/// Go back to a point from the app's page in Settings: what to say of it.
+pub fn back_to(home: &Path, id: &str, n: u32) -> Result<String, String> {
+    let p = load(home, id).ok_or("That app isn't here any more.")?;
+    let _turn = Turn::take(home, id).ok_or("This app is being built right now. Stop that first.")?;
+    let (mut p, to) = go_back(home, &p, Some(n))?;
+    hand_over(home, &mut p)?;
+    Ok(format!("{} is back to how it was at \u{201c}{to}\u{201d}.", p.name))
 }
 
 pub fn delete(home: &Path, id: &str) {

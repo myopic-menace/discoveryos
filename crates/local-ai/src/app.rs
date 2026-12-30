@@ -9,6 +9,7 @@ mod chat;
 mod keys;
 mod marks;
 mod models;
+mod forge;
 mod place;
 mod settings;
 mod sheets;
@@ -75,6 +76,7 @@ pub enum Tab {
     General,
     Models,
     Tools,
+    Forge,
     Skills,
     Schedules,
     Checkins,
@@ -85,10 +87,11 @@ pub enum Tab {
     Data,
 }
 
-const TABS: [(Tab, &str, &str); 11] = [
+const TABS: [(Tab, &str, &str); 12] = [
     (Tab::General, "General", "emblem-system-symbolic"),
     (Tab::Models, "Models", "package-x-generic-symbolic"),
     (Tab::Tools, "Tools", "applications-utilities-symbolic"),
+    (Tab::Forge, "Forge", "applications-engineering-symbolic"),
     (Tab::Skills, "Skills", "edit-symbolic"),
     (Tab::Schedules, "Schedules", "office-calendar-symbolic"),
     (Tab::Checkins, "Check-ins", "object-select-symbolic"),
@@ -445,6 +448,7 @@ pub enum Msg {
     Pulled(PullEvent),
     PullStop,
     Place(place::PlaceMsg),
+    Forge(forge::ForgeMsg),
     RemoveModel(String),
     Removed(Result<(), String>),
     TextSize(f32),
@@ -858,6 +862,7 @@ pub struct App {
     pull_name: String,
     pulling: Option<(String, u64, u64, Arc<AtomicBool>)>,
     place: place::Place,
+    forge: forge::Forge,
     /// A folder picked for the models, and what it would mean.
     place_ask: Option<(PathBuf, discovery_core::localai_place::Look)>,
     moving: Option<place::Moving>,
@@ -1056,6 +1061,7 @@ impl App {
             pull_name: String::new(),
             pulling: None,
             place: Default::default(),
+            forge: Default::default(),
             place_ask: None,
             moving: None,
             status: String::new(),
@@ -1229,6 +1235,7 @@ impl App {
                         "settings-checkins" => Tab::Checkins,
                         "settings-phone" => Tab::Phone,
                         "settings-skills" => Tab::Skills,
+                        "settings-forge" => Tab::Forge,
                         "settings-schedules" => Tab::Schedules,
                         "settings-data" => Tab::Data,
                         _ => Tab::General,
@@ -3031,6 +3038,7 @@ impl App {
                 return self.load_models();
             }
             Msg::Place(m) => return self.update_place(m),
+            Msg::Forge(m) => return self.update_forge(m),
             Msg::PullStop => {
                 if let Some(p) = &self.pulling {
                     p.3.store(true, Ordering::Relaxed);
@@ -3682,7 +3690,7 @@ impl App {
                 if self.addon.is_some() {
                     return Task::none();
                 }
-                let a = if key == "voice" { addons::voice() } else if key == "phone" { addons::phone() } else { addons::pictures_for(&addons::picture_model(&self.home)) };
+                let a = if let Some(k) = addons::kit(key) { k } else if key == "voice" { addons::voice() } else if key == "phone" { addons::phone() } else { addons::pictures_for(&addons::picture_model(&self.home)) };
                 let stop = Arc::new(AtomicBool::new(false));
                 self.addon = Some((key, 0, a.bytes(), stop.clone()));
                 self.notice = None;
@@ -3720,7 +3728,7 @@ impl App {
                     Some(e) if !stopped => self.notice = Some(e),
                     None if self.away && !stopped => {
                         if self.notice.is_none() {
-                            self.tell("Your download is ready", if key == "voice" { "Local AI can listen and speak now." } else if key == "phone" { "Now link your phone in Settings \u{203a} Phone." } else { "Ask for a picture in any chat." });
+                            self.tell("Your download is ready", if key == "voice" { "Local AI can listen and speak now." } else if key == "phone" { "Now link your phone in Settings \u{203a} Phone." } else if addons::kit(key).is_some() { "Forge uses it from now on." } else { "Ask for a picture in any chat." });
                         }
                     }
                     None if key == "voice" => return self.update(Msg::HearVoice),
@@ -4194,6 +4202,9 @@ impl App {
                 }
                 self.plan_form = None;
                 self.plan_note = None;
+                if t == Tab::Forge {
+                    return self.read_forge();
+                }
                 if t == Tab::Tools {
                     self.folders = discovery_core::ai::Settings::for_user(&self.home);
                     return Task::perform(async { std::thread::spawn(discovery_core::library::books).join().unwrap_or_default() }, Msg::BooksLoaded);
