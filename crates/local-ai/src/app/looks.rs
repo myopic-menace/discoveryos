@@ -32,6 +32,57 @@ fn talked(name: &str) -> App {
     a
 }
 
+/// A lesson being taken, long words and all, at the step that shows.
+fn learning(name: &str, at: usize) -> App {
+    use discovery_core::localai_lesson::{Kind, Lesson, Step, Stop};
+    let mut a = used(name);
+    let note = |w: &str| ai::ToolNote { name: "lesson".into(), words: w.into(), ..Default::default() };
+    a.chat.msgs = vec![
+        Turn { user: true, text: "Lesson 1: What everything is made of".into(), ..Default::default() },
+        Turn { text: "\u{201c}What everything is made of\u{201d} is ready. It's made from [Atom](http://127.0.0.1:8089/content/w/Atom) in Wikipedia.".into(), tools: vec![note("Read Atom in Wikipedia"), note("Checked against the page: kept 5 parts, left out 1 it didn't back up")], ..Default::default() },
+    ];
+    a.reparse();
+    let stop = |t: &str, q: &str, p: &str, done: bool| Stop { title: t.into(), question: q.into(), page: p.into(), book: "Wikipedia".into(), link: format!("/content/w/{p}"), done };
+    let quote = "The atom is the basic particle of the chemical elements, and the chemical elements are distinguished from each other by the number of protons that are in their atoms.";
+    let step = |kind, text: &str, options: &[&str], answer: &str| Step { kind, text: text.into(), quote: quote.into(), options: options.iter().map(|o| o.to_string()).collect(), answer: answer.into(), why: "Change the number of protons and you have a different element, whatever else stays the same.".into() };
+    a.chat.lesson = Some(Box::new(Lesson {
+        topic: "Chemistry".into(),
+        stops: vec![stop("What everything is made of", "If you kept cutting a gold ring in half, when would it stop being gold?", "Atom", true), stop("Why atoms stick together", "What holds a glass of water together?", "Chemical bond", false), stop("Electronegativity and the uncomfortably long names of things", "Why does salt dissolve in water but not in oil, and what would have to change for it to do so?", "Solubility", false)],
+        open: Some(0),
+        steps: vec![
+            step(Kind::Say, "Elements are told apart by one thing: how many protons sit in the middle of their atoms. Gold always has 79.", &[], ""),
+            step(Kind::Choice, "What makes an atom gold and not silver?", &["How many neutrons it has", "How many protons it has", "How many electrons are on their way around it at the moment, which also depends on what it is bound to"], "How many protons it has"),
+            step(Kind::Fill, "The atom is the basic ____ of the chemical elements.", &[], "particle"),
+            step(Kind::Order, "What happens when salt dissolves?", &["Water pulls at the outside of the crystal", "Ions come loose one by one", "They spread out evenly through all the water there is"], ""),
+        ],
+        turns: vec![0, 1, 2, 3],
+        at,
+        ..Default::default()
+    }));
+    a
+}
+
+/// Lessons at every step, answered and not.
+#[test]
+fn a_lesson_looks_right() {
+    use super::lesson::Do;
+    let mut out = Vec::new();
+    for at in 0..5 {
+        look(&format!("lesson step {at}"), learning("look-lesson", at), &mut out);
+    }
+    let l = |d: Do| Msg::Lesson(d);
+    look_after("lesson source", learning("look-lesson", 0), l(Do::Where), &mut out);
+    look_after("lesson right", learning("look-lesson", 1), l(Do::Pick(1)), &mut out);
+    look_after("lesson wrong", learning("look-lesson", 1), l(Do::Pick(2)), &mut out);
+    look_after("lesson placing", learning("look-lesson", 3), l(Do::Place(2)), &mut out);
+    look_after("lesson list", learning("look-lesson", 1), l(Do::List), &mut out);
+    look_after("lesson mode", talked("look-lesson"), l(Do::Mode), &mut out);
+    let mut a = learning("look-lesson", 2);
+    let _ = a.update(l(Do::Type("molecule".into())));
+    look_after("lesson typed wrong", a, l(Do::Check), &mut out);
+    looks::none(out);
+}
+
 /// A recording that hears nothing, so no test ever listens to the room.
 fn recorder(home: &Path) -> sound::Recorder {
     std::env::set_var("DISCOVERY_TEST_MICROPHONE_SOUND", "true");
@@ -475,6 +526,14 @@ fn skills_and_schedules_look_right() {
     a.skill_draft = Some((a.chat.id.clone(), sk::Draft { name: "Compare bills".into(), when: "When I ask which bill went up, or why".into(), steps: "1. Find both bills.\n2. Compare them line by line.".into() }));
     let _ = a.update(Msg::SkillLook);
     look("skill form", a, &mut out);
+    let mut a = used("look-shown");
+    let k = sk::save(&a.home, "Monthly report", "When I ask for my monthly report", "1. Open Files.").unwrap();
+    show::looked_over(&a.home, &k).unwrap();
+    let _ = a.update(Msg::OpenSettingsAt(Tab::Skills));
+    a.showing = Some(Showing { over: Default::default(), stop: Default::default(), writing: true, words: "Looking at what you did, 3 of 12".into() });
+    a = look("shown skills", a, &mut out);
+    let _ = a.update(Msg::ShowWritten(Ok(sk::Draft { name: "Job in Files".into(), when: "When I ask for it".into(), steps: "1. Open Files.\n2. Type the month (this time it was March).".into() })));
+    look("shown form", a, &mut out);
     let mut a = used("look-schedules");
     let _ = a.update(Msg::OpenSettingsAt(Tab::Schedules));
     a = look("no schedules", a, &mut out);
@@ -595,6 +654,17 @@ fn draw_every_screen() {
         ("private".into(), Box::new(|| used("draw")), Some(Msg::TempChat)),
         ("inproject".into(), Box::new(|| used("draw")), Some(Msg::OpenProject("p1".into()))),
     ];
+    for (n, d) in [("say", None), ("ask", None), ("gap", None), ("order", None), ("end", None)].into_iter().enumerate().map(|(n, x): (usize, (&str, Option<Msg>))| ((n, x.0), x.1)) {
+        all.push((format!("lesson-{}", n.1), Box::new(move || learning("draw", n.0)), d));
+    }
+    {
+        use super::lesson::Do;
+        all.push(("lesson-source".into(), Box::new(|| learning("draw", 0)), Some(Msg::Lesson(Do::Where))));
+        all.push(("lesson-right".into(), Box::new(|| learning("draw", 1)), Some(Msg::Lesson(Do::Pick(1)))));
+        all.push(("lesson-wrong".into(), Box::new(|| learning("draw", 1)), Some(Msg::Lesson(Do::Pick(0)))));
+        all.push(("lesson-list".into(), Box::new(|| learning("draw", 1)), Some(Msg::Lesson(Do::List))));
+        all.push(("lesson-mode".into(), Box::new(|| used("draw")), Some(Msg::Lesson(Do::Mode))));
+    }
     for (t, name, _) in TABS {
         all.push((format!("set-{name}"), Box::new(|| used("draw")), Some(Msg::OpenSettingsAt(t))));
     }
@@ -635,10 +705,14 @@ fn draw_every_screen() {
     ] {
         all.push((name.into(), Box::new(|| talked("draw")), Some(m)));
     }
+    let shown = || { let mut a = used("draw"); let k = sk::save(&a.home, "Monthly report", "When I ask for my monthly report", "1. Open Files.").unwrap(); show::looked_over(&a.home, &k).unwrap(); let _ = a.update(Msg::OpenSettingsAt(Tab::Skills)); a };
+    all.push(("shown-list".into(), Box::new(shown), None));
+    all.push(("shown-writing".into(), Box::new(move || { let mut a = shown(); a.showing = Some(Showing { over: Default::default(), stop: Default::default(), writing: true, words: "Looking at what you did, 3 of 12".into() }); a }), None));
+    all.push(("shown-form".into(), Box::new(move || { let mut a = shown(); a.showing = Some(Showing { over: Default::default(), stop: Default::default(), writing: true, words: String::new() }); a }), Some(Msg::ShowWritten(Ok(sk::Draft { name: "Household costs".into(), when: "When I ask to add this month to the household costs".into(), steps: "1. Open Firefox and type the month (this time it was December 2026) into the box Month.\n2. Click Download statement.\n3. Open Calc and click Insert row.\n4. Type the month, the rent and the food into the new row (this time it was December, 900 and 431).\n5. Click Save.".into() })))));
     // PART=2/4 draws every fourth screen, to share the work between several runs.
     let (part, of) = std::env::var("PART").ok().and_then(|p| p.split_once('/').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()))).unwrap_or((0, 1));
     for (_, (name, make, then)) in all.iter().filter(|x| x.0.contains(&only)).enumerate().filter(|(n, _)| n % of == part) {
-        for (w, h, scale, light) in [(1366.0, 860.0, 1.0, false), (1366.0, 860.0, 1.0, true), (683.0, 700.0, 1.0, false), (400.0, 700.0, 1.4, false)] {
+        for (w, h, scale, light) in [(1366.0, 860.0, 1.0, false), (1366.0, 860.0, 1.0, true), (1100.0, 760.0, 1.0, false), (683.0, 700.0, 1.0, false), (400.0, 700.0, 1.4, false)] {
             let mut a = make();
             a.prefs.text_scale = scale;
             ui::set_text_size(scale);

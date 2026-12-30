@@ -776,6 +776,29 @@ pub fn text_of(html: &str) -> String {
         let tagtext = &low[i + 1..i + gt];
         let name: String = tagtext.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
         let closing = tagtext.starts_with('/');
+        // 10<sup>23</sup> is 10^23; a small [1] is only a reference.
+        if name == "sup" && !closing && !tagtext.contains("ref") {
+            if let Some(c) = low[i..].find("</sup>") {
+                let inside = &src[i + gt + 1..(i + c).max(i + gt + 1)];
+                let small = decode(&inside.split('<').enumerate().map(|(n, p)| if n == 0 { p } else { p.split_once('>').map_or("", |x| x.1) }).collect::<String>());
+                let small = small.trim();
+                if !small.is_empty() && !small.starts_with('[') && small.chars().count() <= 12 {
+                    out.push_str(&format!("^{small}"));
+                }
+                i += c + 6;
+                continue;
+            }
+        }
+        // A formula is a picture, or marks for drawing it, with its words beside them.
+        if !closing && (name == "img" && tagtext.contains("mwe-math") || name == "math") {
+            let whole = &src[i + 1..i + gt];
+            if let Some(f) = attr(whole, if name == "img" { "alt" } else { "alttext" }) {
+                let f = decode(f);
+                let f = f.trim();
+                let f = f.strip_prefix("{\\displaystyle").and_then(|x| x.strip_suffix('}')).unwrap_or(f).trim();
+                out.push_str(&format!(" {f} "));
+            }
+        }
         if !closing && skip_tags.contains(&name.as_str()) && !tagtext.ends_with('/') {
             let close = format!("</{name}");
             match low[i..].find(&close) {
@@ -1011,8 +1034,58 @@ pub fn pick_books(all: &[Book], from: &str) -> Vec<Book> {
     }
 }
 
-fn page_url(link: &str) -> String {
+pub fn page_url(link: &str) -> String {
     format!("http://127.0.0.1:{KIWIX_PORT}{link}")
+}
+
+/// Where a book keeps the page of this name.
+pub fn link_of(book: &Book, title: &str) -> String {
+    let name = title.trim().replace(' ', "_");
+    let mut c = name.chars();
+    let name = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+    // "+" is a space only after a question mark.
+    format!("{}/{}", book.content, query_escape(&name))
+}
+
+/// A whole page as text.
+pub fn page_text(link: &str) -> std::result::Result<String, String> {
+    read_page(link, usize::MAX).map(|p| p.0)
+}
+
+/// The names of the pages a page points to, the first ones first: in an
+/// encyclopedia's opening those are what the subject is made of.
+pub fn pages_linked(link: &str, most: usize) -> Vec<String> {
+    link.starts_with("/content/").then(|| ask_kiwix(link).ok()).flatten().map(|h| links_in(&h, most)).unwrap_or_default()
+}
+
+fn links_in(html: &str, most: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in html.split("<a ").skip(1) {
+        let Some(h) = a.split('>').next().and_then(|t| attr(&format!(" {t}"), "href").map(decode)) else { continue };
+        let h = h.trim_start_matches("./").trim_start_matches("../").trim_start_matches("A/");
+        if h.is_empty() || h.contains([':', '#', '?', '/']) || h.contains("Main_Page") {
+            continue;
+        }
+        let name = crate::localai_tools::unpct(h).replace('_', " ");
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(&name)) {
+            out.push(name);
+        }
+        if out.len() == most {
+            break;
+        }
+    }
+    out
+}
+
+/// The best pages for some words, from up to twelve books.
+pub fn search(books: &[Book], words: &str, each: usize) -> Vec<(Book, Hit)> {
+    let mut per_book = Vec::new();
+    for b in books.iter().take(12) {
+        if let Ok(x) = ask_kiwix(&format!("/search?books.id={}&pattern={}&format=xml&pageLength={each}", b.id, query_escape(words))) {
+            per_book.push((b.clone(), parse_results(&x)));
+        }
+    }
+    rank(words, per_book)
 }
 
 /// Read one page as text, from a link the search gave.
@@ -1049,14 +1122,7 @@ pub fn handle(path: &str, body: &Value) -> (u16, Value) {
                 return (200, json!({ "error": "Every book of the offline library is switched off in Settings." }));
             }
             let chosen = pick_books(&all, &s("source"));
-            let mut per_book = Vec::new();
-            for b in chosen.iter().take(12) {
-                let url = format!("/search?books.id={}&pattern={}&format=xml&pageLength=5", b.id, query_escape(&q));
-                if let Ok(x) = ask_kiwix(&url) {
-                    per_book.push((b.clone(), parse_results(&x)));
-                }
-            }
-            let ranked = rank(&q, per_book);
+            let ranked = search(&chosen, &q, 5);
             if ranked.is_empty() {
                 return (200, json!({ "found": 0, "note": "Nothing in the offline library matched. Try other words, or fewer of them." }));
             }
@@ -1366,6 +1432,14 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn powers_formulas_and_links_are_read() {
+        let t = text_of("<body><p>6.022×10<sup>23</sup> atoms<sup class=\"reference\"><a href=\"#c\">[1]</a></sup>, H<sub>2</sub>O, Na<sup><i>+</i></sup><sup id=\"cite_ref-2\">[2]</sup> <img class=\"mwe-math-fallback-image-inline\" alt=\"{\\displaystyle E=mc^{2}}\"/> end.</p></body>");
+        assert_eq!(t, "6.022×10^23 atoms, H2O, Na^+ E=mc^{2} end.");
+        let l = links_in("<a href=\"./Chemical_element\" title=\"x\">e</a><a class=\"b\" href=\"Caf%C3%A9\">c</a><a href=\"#top\">t</a><a href=\"https://x.org/a\">x</a><a href=\"Chemical_element\">e</a>", 9);
+        assert_eq!(l, ["Chemical element", "Café"]);
     }
 
     #[test]

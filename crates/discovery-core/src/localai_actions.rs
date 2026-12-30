@@ -194,6 +194,106 @@ pub fn from_args(args: &Value) -> Result<Plan, String> {
     Ok(Plan { summary, steps, made: util::now_unix() })
 }
 
+/// Would this plan work, as far as can be told before it is done? A card the
+/// person says OK to and that then fails is worse than telling the model now,
+/// while it can still put it right. `seen`: the files the model has read (or
+/// was warned about) in this answer. Err(why, the file it has yet to see).
+pub fn check(home: &Path, p: &Plan, seen: &dyn Fn(&Path) -> bool) -> Result<(), (String, Option<PathBuf>)> {
+    let ai = crate::ai::Settings::for_user(home);
+    let g = crate::ai::Guard::new(&ai, home);
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut coming: Vec<PathBuf> = Vec::new();
+    // The first part of a path that isn't there yet must be one it may make.
+    let may = |path: &str| -> Result<(), String> {
+        let full = crate::ai::meant(home, path);
+        let first = full.ancestors().take_while(|p| !p.exists()).last().unwrap_or(&full).to_path_buf();
+        g.writable(&first.to_string_lossy(), home).map(|_| ())
+    };
+    for s in &p.steps {
+        let full = crate::ai::meant(home, &s.path);
+        match s.action.as_str() {
+            "write_file" => {
+                let ext = full.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                if ["docx", "doc", "odt", "pdf", "pptx", "ppt", "xlsx", "xls", "ods", "png", "jpg", "jpeg", "apk"].contains(&ext.as_str()) {
+                    return Err((format!("write_file only makes plain text files, and {} would be broken. Nothing was laid out. Call save_file with the name {} and the whole text now: that makes a real .{ext} file and gives it to the person.", name(&full), name(&full)), None));
+                }
+                may(&s.path).map_err(|e| (e, None))?;
+                if full.is_file() && !coming.contains(&full) && !seen(&full) {
+                    return Err((format!("{} is there already, and write_file puts your text in place of everything in it.", name(&full)), Some(full)));
+                }
+                coming.push(full);
+            }
+            "make_folder" => {
+                may(&s.path).map_err(|e| (e, None))?;
+                coming.push(full);
+            }
+            "move" => {
+                may(&s.to).map_err(|e| (e, None))?;
+                let made = coming.iter().any(|c| full.starts_with(c));
+                if !made {
+                    if !full.exists() {
+                        let near: Vec<String> = full.parent().filter(|d| g.existing(&d.to_string_lossy(), home).is_ok()).and_then(|d| fs::read_dir(d).ok()).map(|l| l.flatten().filter(|e| g.existing(&e.path().to_string_lossy(), home).is_ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with('.')).take(40).collect()).unwrap_or_default();
+                        return Err((format!("There is no {} there, so the plan can't work.{} Use list_folder to see what is there, then send the plan again.", short(&s.path), if near.is_empty() { String::new() } else { format!(" In that folder: {}.", near.join(", ")) }), None));
+                    }
+                    g.existing(&s.path, home).and_then(|_| g.writable(&s.path, home)).map_err(|e| (e, None))?;
+                }
+                coming.push(crate::ai::meant(home, &s.to));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// How many lines a new text would take out of a file, when that can't be
+/// what was asked: any at all when something is only to be added, or more
+/// than half of them.
+pub fn lines_lost(now: &str, new: &str, asked: &str) -> usize {
+    let lines = |t: &str| t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>();
+    let (old, new) = (lines(now), lines(new));
+    let lost = old.iter().filter(|l| !new.contains(l)).count();
+    let says = |ws: &[&str]| asked.split(|c: char| !c.is_alphanumeric()).any(|w| ws.contains(&w));
+    let only_adds = says(&["add", "append"]) && !says(&["change", "replace", "remove", "delete", "rewrite", "fix", "correct"]);
+    if (only_adds && lost > 0) || lost * 2 > old.len() { lost } else { 0 }
+}
+
+/// Files of the kind asked for that a plan to move all of them leaves
+/// behind. Small models put the first file in and stop.
+pub fn left_out(home: &Path, p: &Plan, asked: &str, g: &crate::ai::Guard) -> Option<String> {
+    let words: Vec<&str> = asked.split(|c: char| !c.is_alphanumeric()).collect();
+    if !words.iter().any(|w| ["all", "every", "each"].contains(w)) {
+        return None;
+    }
+    let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let pictures = ["jpg", "jpeg", "png", "heic", "webp"];
+    let says = |e: &str| words.iter().any(|w| w.trim_end_matches('s') == e || (pictures.contains(&e) && ["photo", "photos", "picture", "pictures", "image", "images"].contains(w)));
+    let moved: Vec<PathBuf> = p.steps.iter().filter(|s| s.action == "move").map(|s| crate::ai::meant(home, &s.path)).collect();
+    let one = moved.iter().find(|f| says(&ext(f)))?;
+    let left: Vec<String> = fs::read_dir(one.parent()?).ok()?.flatten().map(|e| e.path()).filter(|f| f.is_file() && says(&ext(f)) && !moved.contains(f) && g.existing(&f.to_string_lossy(), home).is_ok()).filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned())).filter(|n| !n.starts_with('.')).take(40).collect();
+    (!left.is_empty()).then(|| left.join(", "))
+}
+
+/// "My report", when there are two: the files that fit what was said just
+/// as well as the one a plan picked.
+pub fn just_as_well(home: &Path, p: &Plan, asked: &str, g: &crate::ai::Guard) -> Option<Vec<String>> {
+    let split = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let said = split(asked);
+    // These say which one.
+    if ["all", "every", "each", "both", "newest", "latest", "last", "recent", "oldest", "first", "biggest", "largest", "smallest", "any", "files"].iter().any(|w| said.iter().any(|s| s == w)) {
+        return None;
+    }
+    let named: Vec<PathBuf> = p.steps.iter().filter(|s| matches!(s.action.as_str(), "move" | "write_file")).map(|s| crate::ai::meant(home, &s.path)).filter(|f| f.is_file()).collect();
+    let [one] = named.as_slice() else { return None };
+    let stem = |f: &Path| f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let fits: Vec<String> = split(&stem(one)).into_iter().filter(|w| said.contains(w)).collect();
+    if fits.is_empty() || fits.len() == split(&stem(one)).len() {
+        return None;
+    }
+    let mut same: Vec<String> = fs::read_dir(one.parent()?).ok()?.flatten().map(|e| e.path()).filter(|f| f.is_file() && f.extension() == one.extension() && fits.iter().all(|w| split(&stem(f)).contains(w)) && g.existing(&f.to_string_lossy(), home).is_ok()).filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned())).collect();
+    same.sort();
+    (same.len() > 1 && same.len() <= 12).then_some(same)
+}
+
 fn plan_file(home: &Path, chat: &str) -> PathBuf {
     let safe: String = chat.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
     localai::data_dir(home).join("plans").join(format!("{safe}.json"))
@@ -224,7 +324,7 @@ pub fn drop_plan(home: &Path, chat: &str) {
 /// Make the folders a path needs that aren't there yet, each one only where
 /// it may change things.
 fn folders_to(g: &crate::ai::Guard, home: &Path, path: &str) -> Result<(), String> {
-    let full = crate::ai::under(home, path);
+    let full = crate::ai::meant(home, path);
     let mut missing: Vec<&Path> = full.ancestors().skip(1).take_while(|p| !p.exists()).collect();
     missing.reverse();
     for m in missing {
@@ -345,7 +445,7 @@ pub fn carry_out(home: &Path, chat: &str, shown: &Plan) -> Vec<(String, bool, St
 /// The report of a plan that was carried out, as the chat shows it.
 pub fn report(results: &[(String, bool, String)]) -> String {
     let done = results.iter().filter(|r| r.1).count();
-    let mut s = if done == results.len() { format!("Done: all {} step{}.\n", done, if done == 1 { "" } else { "s" }) } else { format!("Done {done} of {} steps.\n", results.len()) };
+    let mut s = if done == results.len() { if done == 1 { "Done.\n".into() } else { format!("Done: all {done} steps.\n") } } else if results.len() == 1 { "That didn't work.\n".into() } else { format!("Done {done} of {} steps.\n", results.len()) };
     for (w, ok, why) in results {
         s.push_str(&if *ok { format!("\n- \u{2713} {w}") } else { format!("\n- \u{2717} {w}: {why}") });
     }
@@ -377,6 +477,45 @@ mod tests {
         assert!(one("add_todo", json!({ "task": "Buy tape" })).is_ok());
         assert!(one("move", json!({ "path": "/a" })).is_err());
         assert!(as_plan("run_command", &json!({ "text": "ls" })).is_none() && as_plan("save_file", &json!({})).is_none());
+    }
+
+    #[test]
+    fn a_plan_that_cant_work_is_sent_back() {
+        let h = std::env::temp_dir().join(format!("actions-check-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(h.join("Documents")).unwrap();
+        fs::create_dir_all(h.join(".config/discovery")).unwrap();
+        fs::write(h.join("Documents/list.txt"), "one\n").unwrap();
+        crate::ai::Settings { folders: vec!["Documents".into()], editable: Some(vec!["Documents".into()]), ..Default::default() }.save(&h.join(".config/discovery/ai.json")).unwrap();
+        let check = |steps: Value, seen: bool| check(&h, &from_args(&json!({ "steps": steps })).unwrap(), &|_| seen);
+        assert!(check(json!([{ "action": "write_file", "path": "~/Documents/a.docx", "text": "x" }]), true).unwrap_err().0.contains("save_file"));
+        let e = check(json!([{ "action": "move", "path": "~/Documents/lst.txt", "to": "~/Documents/Old/" }]), true).unwrap_err().0;
+        assert!(e.contains("no Documents/lst.txt") && e.contains("list.txt."), "{e}");
+        let add = json!([{ "action": "write_file", "path": "~/Documents/list.txt", "text": "two" }]);
+        assert_eq!(check(add.clone(), false).unwrap_err().1, Some(h.join("Documents/list.txt")));
+        assert!(check(add, true).is_ok());
+        assert!(check(json!([{ "action": "write_file", "path": "/etc/x.txt", "text": "x" }]), true).is_err());
+        // What a plan would lose or leave behind.
+        assert_eq!(lines_lost("a\nb\nc\n", "d", "add d"), 3);
+        assert_eq!(lines_lost("a\nb\nc\n", "a\nb\nc\nd", "add d"), 0);
+        assert_eq!(lines_lost("a\nb\nc\n", "a\nb\n", "add d"), 1);
+        assert_eq!(lines_lost("a\nb\nc\n", "a\nb\n", "take c out"), 0);
+        for n in ["a.pdf", "b.pdf", "c.jpg"] {
+            fs::write(h.join("Documents").join(n), "x").unwrap();
+        }
+        let g = crate::ai::Guard::new(&crate::ai::Settings::for_user(&h), &h);
+        let one = from_args(&json!({ "steps": [{ "action": "move", "path": "/Documents/a.pdf", "to": "/Documents/P/" }] })).unwrap();
+        assert_eq!(left_out(&h, &one, "move all the pdfs", &g).as_deref(), Some("b.pdf"));
+        assert!(left_out(&h, &one, "move a.pdf", &g).is_none() && left_out(&h, &one, "move all the photos", &g).is_none());
+        for n in ["report-spring.txt", "report-autumn.txt"] {
+            fs::write(h.join("Documents").join(n), "x").unwrap();
+        }
+        let one = from_args(&json!({ "steps": [{ "action": "move", "path": "~/Documents/report-spring.txt", "to": "~/Documents/final-report.txt" }] })).unwrap();
+        assert_eq!(just_as_well(&h, &one, "rename my report to final-report.txt", &g).unwrap(), ["report-autumn.txt", "report-spring.txt"]);
+        assert!(just_as_well(&h, &one, "rename my spring report", &g).is_none() && just_as_well(&h, &one, "rename the newest report", &g).is_none());
+        // Later steps may use what earlier ones make.
+        assert_eq!(check(json!([{ "action": "make_folder", "path": "~/Documents/A/B" }, { "action": "write_file", "path": "~/Documents/A/n.txt", "text": "n" }, { "action": "move", "path": "~/Documents/A/n.txt", "to": "~/Documents/A/B" }, { "action": "add_todo", "text": "t" }]), false), Ok(()));
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]
