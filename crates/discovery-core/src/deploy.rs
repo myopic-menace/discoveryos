@@ -1695,22 +1695,136 @@ pub fn sync_passwords(l: &Layout) -> Result<usize> {
     ensure_top(l)?;
     let booted = booted_id()?;
     let st = State::read(l)?;
-    let etc = l.version_root(&booted).join("etc");
-    let (Ok(passwd), Ok(shadow)) = (fs::read_to_string(etc.join("passwd")), fs::read_to_string(etc.join("shadow"))) else { return Ok(0) };
-    let people = human_accounts(&passwd);
+    let now = People::read(&l.version_root(&booted).join("etc"));
+    if now.passwd.is_empty() || now.shadow.is_empty() {
+        return Ok(0);
+    }
     let mut changed = 0;
     // A prepared update gets them with the other settings, when it is
     // switched to (finalize); one still being made is left alone.
     for id in list_ids(l).into_iter().filter(|id| *id != booted && st.staged.as_ref() != Some(id) && st.unfinished.as_ref() != Some(id)) {
-        let file = l.version_root(&id).join("etc/shadow");
-        let Ok(old) = fs::read_to_string(&file) else { continue };
-        let new = shadow_with_passwords(&old, &shadow, &people);
+        let etc = l.version_root(&id).join("etc");
+        let old = People::read(&etc);
+        if old.passwd.is_empty() || old.shadow.is_empty() {
+            continue;
+        }
+        let new = old.brought_up_to(&now);
         if new != old {
-            util::write_atomic(&file, new.as_bytes(), 0o600)?;
+            new.write(&etc, &old)?;
             changed += 1;
         }
     }
     Ok(changed)
+}
+
+/// The lists that say who has an account, as text.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct People {
+    passwd: String,
+    shadow: String,
+    group: String,
+    gshadow: String,
+    subuid: String,
+    subgid: String,
+}
+
+impl People {
+    fn read(etc: &Path) -> People {
+        let r = |f: &str| fs::read_to_string(etc.join(f)).unwrap_or_default();
+        People { passwd: r("passwd"), shadow: r("shadow"), group: r("group"), gshadow: r("gshadow"), subuid: r("subuid"), subgid: r("subgid") }
+    }
+
+    /// passwd last: an account is there once everything about it is.
+    fn write(&self, etc: &Path, old: &People) -> Result<()> {
+        for (f, new, old, mode) in [
+            ("group", &self.group, &old.group, 0o644),
+            ("gshadow", &self.gshadow, &old.gshadow, 0o600),
+            ("subuid", &self.subuid, &old.subuid, 0o644),
+            ("subgid", &self.subgid, &old.subgid, 0o644),
+            ("shadow", &self.shadow, &old.shadow, 0o600),
+            ("passwd", &self.passwd, &old.passwd, 0o644),
+        ] {
+            if new != old {
+                util::write_atomic(&etc.join(f), new.as_bytes(), mode)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// These lists with today's passwords, and with the people whose accounts
+    /// were made since: without them, someone could not sign in after going
+    /// back, and the next update from there would have dropped their account
+    /// for good. Nobody is ever taken out.
+    fn brought_up_to(&self, now: &People) -> People {
+        let mut p = self.clone();
+        p.shadow = shadow_with_passwords(&p.shadow, &now.shadow, &human_accounts(&now.passwd));
+        for name in human_accounts(&now.passwd) {
+            let (Some(line), Some(secret)) = (line_of(&now.passwd, &name), line_of(&now.shadow, &name)) else { continue };
+            let (uid, gid) = (field(line, 2), field(line, 3));
+            if line_of(&p.passwd, &name).is_some() || p.passwd.lines().any(|l| field(l, 2) == uid) {
+                continue;
+            }
+            // Their own group. A number that means another group here would
+            // hand them that group's files.
+            let Some(own) = now.group.lines().find(|l| field(l, 2) == gid) else { continue };
+            match line_of(&p.group, field(own, 0)) {
+                Some(l) if field(l, 2) == gid => {}
+                None if !p.group.lines().any(|l| field(l, 2) == gid) => {
+                    add_line(&mut p.group, own);
+                    if let Some(l) = line_of(&now.gshadow, field(own, 0)) {
+                        add_line(&mut p.gshadow, l);
+                    }
+                }
+                _ => continue,
+            }
+            p.group = in_groups_as(&p.group, &now.group, &name);
+            p.gshadow = in_groups_as(&p.gshadow, &now.gshadow, &name);
+            for (mine, theirs) in [(&mut p.subuid, &now.subuid), (&mut p.subgid, &now.subgid)] {
+                if line_of(mine, &name).is_none() {
+                    for l in theirs.lines().filter(|l| field(l, 0) == name) {
+                        add_line(mine, l);
+                    }
+                }
+            }
+            if line_of(&p.shadow, &name).is_none() {
+                add_line(&mut p.shadow, secret);
+            }
+            add_line(&mut p.passwd, line);
+        }
+        p
+    }
+}
+
+fn field(line: &str, n: usize) -> &str {
+    line.split(':').nth(n).unwrap_or("")
+}
+
+fn line_of<'a>(list: &'a str, name: &str) -> Option<&'a str> {
+    list.lines().find(|l| !name.is_empty() && field(l, 0) == name)
+}
+
+fn add_line(list: &mut String, line: &str) {
+    if !list.is_empty() && !list.ends_with('\n') {
+        list.push('\n');
+    }
+    list.push_str(line);
+    list.push('\n');
+}
+
+/// The groups in `list`, with `who` a member of each that has them in `now`.
+fn in_groups_as(list: &str, now: &str, who: &str) -> String {
+    let member = |l: &str| l.rsplit(':').next().unwrap_or("").split(',').any(|m| m == who);
+    list.lines()
+        .map(|l| {
+            if member(l) || !line_of(now, field(l, 0)).is_some_and(member) {
+                format!("{l}\n")
+            } else if l.ends_with(':') {
+                format!("{l}{who}\n")
+            } else {
+                format!("{l},{who}\n")
+            }
+        })
+        .collect()
 }
 
 /// Runs after a version has started properly.
@@ -2182,6 +2296,42 @@ mod tests {
         let out = shadow_with_passwords(pinned, current, &human_accounts(passwd));
         // Only the people's passwords follow; system accounts and missing accounts are left alone.
         assert_eq!(out, "root:!:19000::::::\nal:NEW:19500:0:99999:7:::\ncups:!*:19000::::::\n");
+    }
+
+    #[test]
+    fn someone_who_came_since_has_an_account_after_going_back() {
+        let then = People {
+            passwd: "root:x:0:0::/root:/bin/bash\nal:x:1000:1000:Al:/home/al:/bin/bash\n".into(),
+            shadow: "root:!:1::::::\nal:OLD:1:0:99999:7:::\n".into(),
+            group: "root:x:0:\nwheel:x:998:al\nvideo:x:985:\nal:x:1000:\n".into(),
+            gshadow: "root:::\nwheel:!*::al\nvideo:!*::\nal:!::\n".into(),
+            subuid: "al:100000:65536\n".into(),
+            subgid: "al:100000:65536\n".into(),
+        };
+        let now = People {
+            passwd: then.passwd.clone() + "newpkg:x:970:970::/:/usr/bin/nologin\nsam:x:1001:1001:Sam:/home/sam:/bin/bash\n",
+            shadow: "root:!:1::::::\nal:NEW:2:0:99999:7:::\nnewpkg:!*:2::::::\nsam:SAM:2:0:99999:7:::\n".into(),
+            group: "root:x:0:\nwheel:x:998:al,sam\nvideo:x:985:sam\nal:x:1000:\nnewpkg:x:970:sam\nsam:x:1001:\n".into(),
+            gshadow: "root:::\nwheel:!*::al,sam\nvideo:!*::sam\nal:!::\nnewpkg:!*::sam\nsam:!::\n".into(),
+            subuid: "al:100000:65536\nsam:165536:65536\n".into(),
+            subgid: "al:100000:65536\nsam:165536:65536\n".into(),
+        };
+        let p = then.brought_up_to(&now);
+        assert_eq!(p.passwd, then.passwd.clone() + "sam:x:1001:1001:Sam:/home/sam:/bin/bash\n");
+        assert_eq!(p.shadow, "root:!:1::::::\nal:NEW:2:0:99999:7:::\nsam:SAM:2:0:99999:7:::\n");
+        assert_eq!(p.group, "root:x:0:\nwheel:x:998:al,sam\nvideo:x:985:sam\nal:x:1000:\nsam:x:1001:\n");
+        assert_eq!(p.gshadow, "root:::\nwheel:!*::al,sam\nvideo:!*::sam\nal:!::\nsam:!::\n");
+        assert_eq!(p.subuid, now.subuid);
+        assert_eq!(p.brought_up_to(&now), p, "once is enough");
+        // An account taken away since stays where it is.
+        assert_eq!(p.brought_up_to(&then).passwd, p.passwd);
+        // Its number belongs to someone else there: not touched.
+        let mut other = then.clone();
+        other.passwd.push_str("eve:x:1001:1002::/home/eve:/bin/bash\n");
+        assert_eq!(other.brought_up_to(&now).passwd, other.passwd);
+        let mut other = then.clone();
+        other.group.push_str("games:x:1001:\n");
+        assert_eq!(other.brought_up_to(&now).passwd, other.passwd);
     }
 
     #[test]
