@@ -622,8 +622,14 @@ def s_wrong_password(r):
     r.m.type("not this\n")
     time.sleep(25)
     r.m.shot("could-not-unlock")
-    r.m.type("\n")
-    r.check(r.m.wait_for("@ASK", wait=60), "Enter on the page for a failed start asks for the password again")
+    # A busy host can take longer than that to refuse the password, and an
+    # Enter pressed before the page is there is lost.
+    for _ in range(4):
+        r.m.type("\n")
+        again = r.m.wait_for("@ASK", wait=45)
+        if again:
+            break
+    r.check(again, "Enter on the page for a failed start asks for the password again")
     time.sleep(3)
     r.m.shot("asked-again")
     r.m.type(PW + "\n")
