@@ -331,6 +331,22 @@ pub fn at_start(l: &Layout, version: &str, live: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Remove a copy. It stops counting as good before its files go: one cut
+/// short here was still offered, and putting it back would have taken away
+/// every setting it had already lost.
+fn remove_copy(c: &Copy) {
+    remove_copy_with(c, |p| fs::remove_dir_all(p));
+}
+
+fn remove_copy_with(c: &Copy, remove: impl Fn(&Path) -> std::io::Result<()>) {
+    match fs::remove_file(c.path.join("good")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {}
+        _ => {
+            let _ = remove(&c.path);
+        }
+    }
+}
+
 /// This start proved good: its copy may be offered from now on. Older copies
 /// beyond `KEEP`, and those of versions that are gone, are removed.
 pub fn start_was_good(l: &Layout, version: &str, versions: &[String]) {
@@ -340,7 +356,7 @@ pub fn start_was_good(l: &Layout, version: &str, versions: &[String]) {
         }
     }
     for c in list(l, version).into_iter().skip(KEEP) {
-        let _ = fs::remove_dir_all(&c.path);
+        remove_copy(&c);
     }
     if versions.is_empty() {
         return; // never tidy on a list that could not be read
@@ -622,6 +638,25 @@ mod tests {
         let e = put_back(&l, "v9", &copy, &live, None).unwrap_err();
         assert!(e.to_string().contains("nothing was changed"), "{e}");
         assert_eq!(fs::read_to_string(live.join("fstab")).unwrap(), "broken\n");
+        let _ = fs::remove_dir_all(l.state.parent().unwrap());
+    }
+
+    #[test]
+    fn a_copy_half_removed_is_never_offered() {
+        let (l, live) = scratch("half-removed");
+        at_start(&l, "v1", &live).unwrap();
+        start_was_good(&l, "v1", &["v1".to_string()]);
+        let copy = list(&l, "v1").remove(0);
+        // Something in it cannot be removed, as when the power goes halfway.
+        let stuck = copy.path.join("etc");
+        remove_copy_with(&copy, |p| {
+            fs::remove_file(p.join("etc/fstab"))?;
+            Err(std::io::Error::other("cut"))
+        });
+        assert!(stuck.is_dir() && !stuck.join("fstab").exists());
+        assert!(list(&l, "v1").is_empty(), "putting it back would take fstab away");
+        at_start(&l, "v1", &live).unwrap();
+        assert!(all(&l, "v1").iter().all(|c| c.etc().join("fstab").exists()), "and the rest of it goes at the next start");
         let _ = fs::remove_dir_all(l.state.parent().unwrap());
     }
 

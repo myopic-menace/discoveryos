@@ -281,6 +281,11 @@ pub fn ours(fstab: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
+/// The folders in /mnt that lines of fstab open something in, whoever wrote them.
+pub fn folders(fstab: &str) -> Vec<String> {
+    fstab.lines().filter_map(fields).map(|(_, at)| at).filter(|at| at.starts_with("/mnt/") && !at.split('/').any(|p| p == "..")).collect()
+}
+
 /// Of those, the ones that are in the computer but not open (5.62). They
 /// open with `nofail`, so a drive that could not be opened (left "in use"
 /// by Windows, or not shut down cleanly) just leaves an empty folder and

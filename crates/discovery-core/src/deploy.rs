@@ -1495,6 +1495,17 @@ pub fn finalize(l: &Layout) -> Result<Option<String>> {
     if booted == id || live.iter().any(|e| image_whole(&e.file, &new_root)) {
         // Both names, when the cut fell in the middle of the renaming.
         let _ = fs::remove_file(&staged);
+        // The computer may have started the version before it once more (after
+        // a "go back" that was still in force). What was changed there comes
+        // along as well; the record of the earlier settings is there until
+        // the update has run.
+        let base = l.etc_base(&id);
+        if booted != id && base.is_dir() {
+            let rep = etcmerge::merge_etc(&base, &l.version_root(&booted).join("etc"), &new_root.join("etc"))?;
+            util::log(&format!("settings carried over to {id}: {}", rep.summary()));
+            drive_folders(&new_root);
+            util::run_ok(&["sync", "-f", util::path_str(&new_root)])?;
+        }
         let mut st = State::read(l)?;
         st.staged = None;
         // The rest of the switch that was cut short (see the end of this
@@ -1543,6 +1554,7 @@ pub fn finalize(l: &Layout) -> Result<Option<String>> {
         // settings were not written down).
         people_as_now(&l.version_root(&booted).join("etc"), &new_root.join("etc"))?;
     }
+    drive_folders(&new_root);
     // Flush the system drive before touching the boot partition.
     util::run_ok(&["sync", "-f", util::path_str(&new_root)]).ctx("could not write the update to the drive; it stays prepared and is tried again at the next shutdown")?;
 
@@ -1562,6 +1574,19 @@ pub fn finalize(l: &Layout) -> Result<Option<String>> {
     }
     st.save(l)?;
     Ok(Some(id))
+}
+
+/// The folders the drives in the settings open in. A version made by
+/// 'discovery undo' is a copy from before the change: a drive set to open at
+/// startup since then came along in the settings, but not its folder, and a
+/// drive slow to appear cannot get one once the system files are read-only.
+fn drive_folders(new_root: &Path) {
+    let tab = fs::read_to_string(new_root.join("etc/fstab")).unwrap_or_default();
+    for at in crate::drives::folders(&tab) {
+        if let Err(e) = fs::create_dir_all(new_root.join(at.trim_start_matches('/'))) {
+            util::log(&format!("could not make the folder {at}: {e}"));
+        }
+    }
 }
 
 // ------------------------------------------------------------------ a switch that keeps failing
