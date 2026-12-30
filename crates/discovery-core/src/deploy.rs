@@ -1440,10 +1440,10 @@ pub fn check_version(root: &Path) -> Result<()> {
 /// update the one that starts next.
 pub fn finalize(l: &Layout) -> Result<Option<String>> {
     let st = State::read(l)?;
-    // Every shutdown: a password changed today should also work in pinned versions.
-    if !st.pins.is_empty() && booted_id().is_ok() {
-        if let Err(e) = sync_pinned_passwords(l) {
-            util::log(&format!("could not bring passwords in pinned versions up to date: {e}"));
+    // Every shutdown: a password changed today should also work in the other versions.
+    if booted_id().is_ok() {
+        if let Err(e) = sync_passwords(l) {
+            util::log(&format!("could not bring passwords in other versions up to date: {e}"));
         }
     }
     let Some(id) = st.staged.clone() else { return Ok(None) };
@@ -1687,9 +1687,11 @@ pub fn human_accounts(passwd: &str) -> Vec<String> {
         .collect()
 }
 
-/// Keep sign-in passwords in pinned versions the same as today's, so an old
-/// version can still be signed in to after a password change.
-pub fn sync_pinned_passwords(l: &Layout) -> Result<usize> {
+/// Keep the sign-in passwords in every other version the same as today's, so
+/// one that is gone back to (or chosen in the start menu) can be signed in to
+/// after a password change. Until 5.164 only pinned versions got them: going
+/// back to last week's version asked for last week's password.
+pub fn sync_passwords(l: &Layout) -> Result<usize> {
     ensure_top(l)?;
     let booted = booted_id()?;
     let st = State::read(l)?;
@@ -1697,8 +1699,10 @@ pub fn sync_pinned_passwords(l: &Layout) -> Result<usize> {
     let (Ok(passwd), Ok(shadow)) = (fs::read_to_string(etc.join("passwd")), fs::read_to_string(etc.join("shadow"))) else { return Ok(0) };
     let people = human_accounts(&passwd);
     let mut changed = 0;
-    for p in st.pins.iter().filter(|p| p.id != booted) {
-        let file = l.version_root(&p.id).join("etc/shadow");
+    // A prepared update gets them with the other settings, when it is
+    // switched to (finalize); one still being made is left alone.
+    for id in list_ids(l).into_iter().filter(|id| *id != booted && st.staged.as_ref() != Some(id) && st.unfinished.as_ref() != Some(id)) {
+        let file = l.version_root(&id).join("etc/shadow");
         let Ok(old) = fs::read_to_string(&file) else { continue };
         let new = shadow_with_passwords(&old, &shadow, &people);
         if new != old {
@@ -1738,8 +1742,8 @@ pub fn after_good_boot(l: &Layout) -> Result<()> {
         util::log(&format!("clean-up after a good start: {e}"));
     }
     crate::undo::prune(l);
-    if let Err(e) = sync_pinned_passwords(l) {
-        util::log(&format!("could not bring passwords in pinned versions up to date: {e}"));
+    if let Err(e) = sync_passwords(l) {
+        util::log(&format!("could not bring passwords in other versions up to date: {e}"));
     }
     saved
 }
