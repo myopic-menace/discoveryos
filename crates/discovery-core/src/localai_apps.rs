@@ -174,6 +174,10 @@ pub fn is_terminal(a: &App) -> bool {
     a.terminal || a.categories.split(';').any(|x| x == "TerminalEmulator") || a.id == "com.system76.CosmicTerm"
 }
 
+pub fn is_browser(a: &App) -> bool {
+    is_kind(a, "browser")
+}
+
 pub fn is_own(a: &App) -> bool {
     a.id == "org.discoveryos.LocalAI"
 }

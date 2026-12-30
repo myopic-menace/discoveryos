@@ -46,7 +46,7 @@ pub enum Kind {
 }
 
 const PAGE: &str = "Call save_file with a name ending in .html and the whole page as its content, one self-contained file: all CSS and JavaScript inside, nothing from the internet (no CDN, web fonts or linked pictures; draw with inline SVG or CSS). Finish every feature: no placeholders, no buttons that do nothing. It must fit a 390-pixel phone and a wide screen, keep what the person enters in localStorage, work with the keyboard and be easy to read. Pick a look that suits the subject: two or three colors, one clear focus, generous space, system fonts. Avoid purple gradients, emoji as icons and rows of identical cards.";
-const DOCUMENT: &str = "Call save_file with a name ending in .docx (or .pdf) and the whole text as its content, in Markdown: one `# Title`, `## Sections`, lists, `| tables |`, `> quotes`, `![what it shows](picture.png)` for a picture made in this chat, and \\pagebreak on its own line for a new page. Write the whole text, ready to use: no [placeholders] unless a fact is really missing, and then name them in your answer.";
+const DOCUMENT: &str = "Call save_file with a name ending in .docx (or .pdf) and the whole text as its content, in Markdown: one `# Title`, `## Sections`, lists, `| tables |`, `> quotes`, `![what it shows](picture.png)` for a picture made in this chat, and \\pagebreak on its own line for a new page. Write the whole text, ready to use: no [placeholders] unless a fact is really missing, and then name them in your answer. Quotes, sources and figures only from the person or what you know for certain: never make one up.";
 
 /// What the person's message asks to have made, if anything.
 pub fn asked_for(text: &str) -> Option<Kind> {
@@ -451,7 +451,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
             keep = true;
         }
         "xlsx" => {
-            put(target, &slides::xlsx(&slides::read_csv(content)))?;
+            put(target, &slides::xlsx(&slides::sheet_rows(content)))?;
             keep = true;
         }
         "pdf" | "png" | "jpg" | "jpeg" => {
@@ -533,7 +533,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
                 }
                 Err(_) => {
                     let to = unique(&target.with_extension(if ext == "ods" { "xlsx" } else { "docx" }));
-                    let b = if ext == "ods" { slides::xlsx(&slides::read_csv(content)) } else { doc::docx(&stem, &doc::read(content), page::letter_paper(), &picture_in(ctx)) };
+                    let b = if ext == "ods" { slides::xlsx(&slides::sheet_rows(content)) } else { doc::docx(&stem, &doc::read(content), page::letter_paper(), &picture_in(ctx)) };
                     put(&to, &b)?;
                     m.note = Some(format!("A .{ext} file needs LibreOffice (in Ground Control \u{203a} Change your apps), so it was saved as {} instead.", name_of(&to)));
                     m.path = to;
@@ -546,7 +546,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
                 return Err(format!("An Android app is made from a page. {}", apk::HOW));
             }
             let mut html = full_page(&stem, content);
-            if (ctx.trail.borrow().read_private() || html.contains(SEALED)) && !is_sealed(&html) {
+            if (crate::localai_tools::has_private(ctx) || html.contains(SEALED)) && !is_sealed(&html) {
                 html = seal(&html);
             }
             sealed = is_sealed(&html).then(|| html.clone());
@@ -569,7 +569,7 @@ fn write(ctx: &Ctx, target: &Path, content: &str, again: Option<PathBuf>) -> Res
         }
         "html" | "htm" => {
             let mut html = full_page(&stem, content);
-            if (ctx.trail.borrow().read_private() || html.contains(SEALED)) && !is_sealed(&html) {
+            if (crate::localai_tools::has_private(ctx) || html.contains(SEALED)) && !is_sealed(&html) {
                 html = seal(&html);
             }
             put(target, html.as_bytes())?;
