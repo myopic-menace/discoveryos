@@ -6,7 +6,7 @@
       "date": "2026-12-30",
       "changes": [
         "Formulas in Local AI's answers read as normal math, such as x², √2 and 3 × 4, instead of codes and dollar signs. That goes for the chat, your phone, documents and the voice",
-        "Local AI finds a file you name without its folder, takes a whole row out of a table when you ask, and \"every Friday at 5\" is a day of the week again",
+        "Local AI finds a file you name without its folder, takes a whole row out of a table when you ask, makes sheets whose dollar amounts add up, and \"every Friday at 5\" is a day of the week again",
         "The unlock screen takes letters typed with an accent key, such as á and ê",
         "Backups to FAT32 drives carry on past files over 4 GB, and the computer stays awake until Back up now is done. A backup drive pulled out at the wrong moment no longer leaves half an old backup that looks whole",
         "Bringing files back never replaces a file that's already here, and a version you pin is kept for good",
