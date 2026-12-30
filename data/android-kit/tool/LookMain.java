@@ -9,6 +9,7 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.Test;
 import org.junit.runner.*;
 import org.junit.runner.notification.Failure;
@@ -248,6 +249,12 @@ public class LookMain {
                         for (EditText e : fields) if (f == null && (same(e.getHint(), which) || same(e.getContentDescription(), which) || same(e.getText(), which))) f = e;
                         for (int i = 0; f == null && i < seen.size(); i++) if (same(seen.get(i).words, which))
                             for (int k = i + 1; f == null && k < seen.size(); k++) if (seen.get(k).v instanceof EditText e) f = e;
+                    }
+                    // "Name" for the one field that says "Pattern name".
+                    if (f == null && which.length() > 2) {
+                        var part = Pattern.compile("(?i)\\b" + Pattern.quote(which) + "\\b");
+                        var near = fields.stream().filter(e -> Stream.of(e.getHint(), e.getContentDescription()).anyMatch(h -> h != null && part.matcher(h).find())).toList();
+                        if (near.size() == 1) f = near.get(0);
                     }
                     if (f == null) throw new Stuck("no field \"" + which + "\". The screen has " + fields.size() + " and says: " + said(seen));
                     if (!f.isEnabled()) throw new Stuck("that field can't be written in");

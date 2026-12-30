@@ -595,7 +595,9 @@ fn tests_before(p: &Project, i: usize, f: &Files) -> String {
     if p.kind == Kind::Own {
         return String::new();
     }
-    let Some(t) = p.pieces[..i].iter().rev().filter(|x| x.state == State::Done).find_map(|x| f.get(&p.test_file(x.n))) else { return String::new() };
+    let all: Vec<&String> = p.pieces[..i].iter().rev().filter(|x| x.state == State::Done).filter_map(|x| f.get(&p.test_file(x.n))).collect();
+    // Best one where something is typed in: the names of fields are guessed most.
+    let Some(t) = all.iter().find(|t| t.contains("\nfill ") || t.contains(".fill(")).or(all.first()) else { return String::new() };
     let mut some = String::new();
     for one in t.trim().split("\n\n") {
         if !some.is_empty() && some.len() + one.len() > MOST_BEFORE {

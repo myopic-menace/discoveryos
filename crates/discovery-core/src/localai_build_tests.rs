@@ -516,6 +516,11 @@ fn a_piece_sees_how_earlier_tests_begin() {
     let t = tests_before(&p, 2, &f);
     assert!(t.contains(one) && !t.contains("test: long") && !t.contains("test: wrong"), "{t}");
     assert_eq!(tests_before(&p, 0, &f), "");
+    // One that types something before a newer one that only presses.
+    let mut g = f.clone();
+    g.insert("tests-02.txt".into(), "test: timer\npress Start\nsee Stop\n".into());
+    p.pieces[1].state = State::Done;
+    assert!(tests_before(&p, 2, &g).contains(one));
     p.kind = Kind::Own;
     assert_eq!(tests_before(&p, 2, &f), "");
 }
