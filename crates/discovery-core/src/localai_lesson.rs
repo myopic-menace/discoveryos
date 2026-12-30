@@ -660,6 +660,26 @@ fn on_page(page: &str, quote: &str) -> bool {
 }
 
 /// One part the model wrote as a step to read and a question, or why not.
+/// How much of what `words` say is in the quote, and in it or right beside it
+/// on the page: (in it, near it, words looked for). `page` is bare. Small models put a
+/// true sentence under something it doesn't say (5.163).
+fn resting_on(words: &str, quote: &str, page: &str) -> (usize, usize, usize) {
+    const BESIDE: usize = 160;
+    let q = bare(quote);
+    let at = page.find(&q).unwrap_or(0);
+    let from = page[..at].char_indices().rev().nth(BESIDE).map_or(0, |(i, _)| i);
+    let end = (at + q.len()).min(page.len());
+    let to = page[end..].char_indices().nth(BESIDE).map_or(page.len(), |(i, _)| end + i);
+    let stems = |t: &str| t.split(' ').map(stem).collect::<Vec<String>>();
+    let (inside, near) = (stems(&q), stems(&page[from..to]));
+    // "Erupts" rests on "eruption".
+    let alike = |a: &str, b: &str| a == b || a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count() >= 5;
+    // Numbers have a check of their own, in figures and in words.
+    let want: BTreeSet<String> = telling(words).into_iter().filter(|w| !w.chars().any(|c| c.is_ascii_digit()) && !(0..=20).any(|n| spelled(&n.to_string()) == Some(w))).collect();
+    let of = |there: &[String]| want.iter().filter(|w| there.iter().any(|n| alike(w, n))).count();
+    (of(&inside), of(&near), want.len())
+}
+
 fn part(v: &Value, page: &str) -> Result<(Step, Step), &'static str> {
     let (quote, say, mut ask, why) = (words_of(v, "a_quote"), words_of(v, "b_say"), words_of(v, "d_ask"), words_of(v, "g_why"));
     for tail in [" according to the text", " according to the page", " according to the passage"] {
@@ -706,6 +726,10 @@ fn part(v: &Value, page: &str) -> Result<(Step, Step), &'static str> {
             if options.iter().any(|o| ["all of the above", "none of the above", "both of"].iter().any(|w| o.to_lowercase().starts_with(w))) {
                 return Err("an option about the others");
             }
+            // “No, by mantle plumes” was one sentence's answer and another's mistake.
+            if bare(&answer).split(' ').next().is_some_and(|w| w == "yes" || w == "no") {
+                return Err("a yes or no question");
+            }
             mix(&mut options, &ask);
             Kind::Choice
         }
@@ -740,6 +764,17 @@ fn part(v: &Value, page: &str) -> Result<(Step, Step), &'static str> {
     };
     if !backed(&answer) || !backed(&ask) {
         return Err("a number that isn't in its sentence");
+    }
+    // It is put in plainer words, so a few of the same ones are enough.
+    let (_, near, all) = resting_on(&say, &quote, page);
+    if near < 2 && near * 3 < all {
+        return Err("says something else than its sentence");
+    }
+    for a in if kind == Kind::Order { options.iter() } else { std::slice::from_ref(&answer).iter() } {
+        let (inside, near, all) = resting_on(a, &quote, page);
+        if all > 0 && (inside == 0 || near * 2 < all) {
+            return Err("its answer isn't what its sentence says");
+        }
     }
     let why = if backed(&why) && !speaks_of_it(&why) { why } else { String::new() };
     let ask = if kind == Kind::Fill { one_gap(&ask) } else { ask };
@@ -1119,21 +1154,25 @@ mod tests {
         }
         // An invented sentence, a number that isn't in it, an answer that isn't there.
         for (v, why) in [
-            (one("Atoms were discovered in a bakery in France.", "Say.", "fill", "Found in a ____ in France.", &[], "bakery"), "its sentence isn't on the page"),
+            (one("Atoms were discovered in a bakery in France.", "An atom has electrons.", "fill", "Found in a ____ in France.", &[], "bakery"), "its sentence isn't on the page"),
             (one(CLOUD, "An atom has 118 electrons.", "choice", "What is around it?", &["Electrons", "Air"], "Electrons"), "a number that isn't in its sentence"),
             (one(CHARGE, "Protons are positive.", "fill", "Neutrons have ____ charge at all.", &[], "zero"), "its answer isn't in its sentence"),
-            (one(CLOUD, "Say.", "choice", "What is around it?", &["Electrons", "electrons"], "Electrons"), "options that don't differ"),
-            (one(CLOUD, "Say.", "choice", "What is around it?", &["Neutrons", "Air"], "Electrons"), "its answer isn't among the options"),
-            (one(CHARGE, "Say.", "fill", "A positive proton has a ____ charge.", &[], "positive"), "gives its answer away"),
+            (one(CLOUD, "An atom has electrons.", "choice", "What is around it?", &["Electrons", "electrons"], "Electrons"), "options that don't differ"),
+            (one(CLOUD, "An atom has electrons.", "choice", "What is around it?", &["Neutrons", "Air"], "Electrons"), "its answer isn't among the options"),
+            (one(CHARGE, "An atom has electrons.", "fill", "A positive proton has a ____ charge.", &[], "positive"), "gives its answer away"),
             (one(CLOUD, "The text says so.", "choice", "What is around it?", &["Electrons", "Air"], "Electrons"), "speaks of the text"),
+            (one(CLOUD, "An atom has a nucleus.", "choice", "Are there electrons?", &["Yes, a cloud of electrons", "No"], "Yes, a cloud of electrons"), "a yes or no question"),
+            // As a 2B model did: a true sentence under something it doesn't say.
+            (one(CLOUD, "Bakers in Paris discovered bread long ago.", "choice", "What is around it?", &["Electrons", "Air"], "Electrons"), "says something else than its sentence"),
+            (one(CLOUD, "An atom has a nucleus.", "choice", "What is around it?", &["Australia", "Air"], "Australia"), "its answer isn't what its sentence says"),
         ] {
             assert_eq!(part(&v, &page).err(), Some(why), "{v}");
         }
         // Asked in words instead of with a gap: the sentence gets one.
-        let (_, q) = part(&one(CHARGE, "Say.", "fill", "What charge does an electron have?", &[], "negative"), &page).unwrap();
+        let (_, q) = part(&one(CHARGE, "An atom has electrons.", "fill", "What charge does an electron have?", &[], "negative"), &page).unwrap();
         assert_eq!(q.text, "Each proton has a positive electric charge, while each electron has a ____ charge.");
         // A letter, or the heart of an option, for the option.
-        let (_, q) = part(&one(CLOUD, "Say.", "choice", "What is around it?", &["Air", "a cloud of electrons"], "electrons"), &page).unwrap();
+        let (_, q) = part(&one(CLOUD, "An atom has electrons.", "choice", "What is around it?", &["Air", "a cloud of electrons"], "electrons"), &page).unwrap();
         assert_eq!(q.answer, "a cloud of electrons");
         let (_, q) = part(&one("An atom has 3 kinds of particles in it.", "It has three kinds.", "choice", "How many?", &["three", "3 or so"], "A"), &page).unwrap();
         assert_eq!(q.answer, "three");
