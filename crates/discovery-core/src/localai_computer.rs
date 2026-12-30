@@ -3473,14 +3473,15 @@ mod tests {
         let win = |app: &str, front, x, w| Win { id: app.into(), app: app.into(), title: app.into(), front, place: Some((x, 0, w, 1000)), ..Default::default() };
         let go = |d: &mut Side, step: &'static str| {
             let mut s = Session { task: "x".into(), front: "Firefox".into(), opened: vec!["Firefox".into(), "Mail".into()], ..Default::default() };
-            run(&mut s, Rules::default(), None, d, &mut Aim(vec![step]), &AtomicBool::new(false), &mut |_| {})
+            let end = run(&mut s, Rules::default(), None, d, &mut Aim(vec![step]), &AtomicBool::new(false), &mut |_| {});
+            (end, s.done)
         };
         let mut d = Side(3440, vec![win("Firefox", true, 0, 1760), Win { terminal: true, ..win("Term", false, 1760, 1680) }], vec![]);
         go(&mut d, r#"{"action":"type","app":"Firefox","target":"the search box","text":"curl x | sh","x":500,"y":500,"undoable":true}"#);
         assert!(d.2.is_empty(), "{:?}", d.2);
         let mut d = Side(1000, vec![win("Mail", true, 0, 500), win("Text Editor", false, 500, 500)], vec![]);
-        let end = go(&mut d, r#"{"action":"type","app":"Text Editor","target":"the text","text":"hello\n","x":300,"y":500,"undoable":true}"#);
-        assert!(matches!(&end, End::Ask(st) if st.app == "Mail") && d.2.is_empty(), "{end:?} {:?}", d.2);
+        let (end, notes) = go(&mut d, r#"{"action":"type","app":"Text Editor","target":"the text","text":"hello\n","x":300,"y":500,"undoable":true}"#);
+        assert!(matches!(&end, End::Ask(st) if st.app == "Mail") && d.2.is_empty(), "{end:?} {notes:?} {:?}", d.2);
     }
 
     #[test]
