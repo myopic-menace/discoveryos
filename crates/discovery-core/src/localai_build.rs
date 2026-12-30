@@ -871,6 +871,10 @@ fn show(p: &Project, f: &Files, about: &[String], room: usize) -> String {
 
 // ---------------------------------------------------------------- talking to the model
 
+/// Letters a model may think before it writes: about 6,000 words of it. One
+/// that goes round in circles isn't left at it for a quarter of an hour.
+const MOST_THOUGHT: usize = 32_000;
+
 /// One answer of a model on this computer to a whole conversation. `tick`
 /// hears how much is written so far, and whether it's still thinking.
 fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop: &AtomicBool, tick: &mut dyn FnMut(usize, bool)) -> Result<(String, bool), String> {
@@ -898,7 +902,7 @@ fn talk(model: &Model, msgs: &[Value], think: bool, format: Option<&Value>, stop
         if out.len() + thought >= looked + 240 {
             looked = out.len() + thought;
             tick(out.len(), out.is_empty());
-            if localai::repeating(&out) {
+            if localai::repeating(&out) || (out.is_empty() && thought > MOST_THOUGHT) {
                 halt.store(true, Ordering::Relaxed);
             }
         }
@@ -1008,12 +1012,18 @@ impl Work<'_> {
         self.say(format!("{doing}\u{2026}"));
         let emit = &mut *self.emit;
         let mut last = std::time::Instant::now();
-        talk(&m, msgs, think, format, stop, &mut |n, thinking| {
+        let mut tick = |n: usize, thinking: bool| {
             if last.elapsed().as_millis() > 1500 {
                 last = std::time::Instant::now();
                 emit(Event::Status(if thinking { format!("{doing}: thinking it through\u{2026}") } else { format!("{doing}: {} lines so far\u{2026}", n / 32 + 1) }));
             }
-        })
+        };
+        let (text, cut) = talk(&m, msgs, think, format, stop, &mut tick)?;
+        // All thought and nothing written: then straight to the answer.
+        if think && cut && text.is_empty() {
+            return talk(&m, msgs, false, format, stop, &mut tick);
+        }
+        Ok((text, cut))
     }
 
     /// The few things worth asking before planning: only what changes the app.
