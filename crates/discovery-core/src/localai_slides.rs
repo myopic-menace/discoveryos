@@ -1030,6 +1030,8 @@ mod tests {
         std::fs::write(&f, xlsx(&rows)).unwrap();
         if crate::office::available() {
             let t = crate::office::text(&f).expect("the office app reads it");
+            // Decimals come back as this computer's language writes them.
+            let t = t.replace("\"3,5\"", "3.5");
             assert!(t.contains("\"Milk, 2%\",3.5") && t.contains("Zip,00501") && t.contains("Total,3.5"), "{t}");
         }
         let _ = std::fs::remove_dir_all(&d);

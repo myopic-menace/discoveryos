@@ -1115,7 +1115,7 @@ struct Rule {
     week_start: u32,
 }
 
-fn rule(s: &str, clock: &mut Clock) -> Rule {
+fn rule(s: &str, clock: &mut Clock, zone: &Zone) -> Rule {
     let mut r = Rule { interval: 1, ..Default::default() };
     for part in s.split(';') {
         let Some((k, v)) = part.split_once('=') else { continue };
@@ -1123,8 +1123,8 @@ fn rule(s: &str, clock: &mut Clock) -> Rule {
             "FREQ" => r.freq = v.to_string(),
             "INTERVAL" => r.interval = v.parse().unwrap_or(1).max(1),
             "COUNT" => r.count = v.parse().ok(),
-            // A bare date means to the end of that day.
-            "UNTIL" => r.until = ical_time(v, "").map(|(d, s, z, day)| clock.unix(d, if day { 86399 } else { s }, &z)),
+            // A bare date means to the end of that day, where the event is.
+            "UNTIL" => r.until = ical_time(v, "").map(|(d, s, z, day)| if day { clock.unix(d, 86399, zone) } else { clock.unix(d, s, &z) }),
             "BYMONTHDAY" => r.bymonthday = v.split(',').filter_map(|x| x.parse().ok()).collect(),
             "BYMONTH" => r.bymonth = v.split(',').filter_map(|x| x.parse().ok()).collect(),
             "BYSETPOS" => r.bysetpos = v.split(',').filter_map(|x| x.parse().ok()).filter(|x| *x != 0).collect(),
@@ -1307,7 +1307,7 @@ pub fn events_in(ics: &str, from: i64, to: i64) -> Vec<CalEvent> {
             push(sday, clock.unix(sday, ssec, &zone), &mut out);
             continue;
         }
-        let r = rule(&rr.2, &mut clock);
+        let r = rule(&rr.2, &mut clock, &zone);
         let mut skip: Vec<i64> = Vec::new();
         for x in e.iter().filter(|p| p.0 == "EXDATE") {
             for v in x.2.split(',') {
@@ -2039,6 +2039,11 @@ BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261222T200000Z\r\nSTATUS:CANCELLED\r\nSUMMARY
         assert_eq!(on("FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=SU,MO", "20261207"), [7, 20, 21]);
         assert_eq!(on("FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,MO", "20261207"), [7, 13, 21, 27]);
         assert_eq!(on("FREQ=DAILY;UNTIL=20261203", "20261201"), [1, 2, 3]);
+        // The last day is the event's own, not this computer's.
+        for (zone, at) in [("Pacific/Kiritimati", "003000"), ("Pacific/Kiritimati", "233000"), ("Pacific/Pago_Pago", "003000"), ("Pacific/Pago_Pago", "233000")] {
+            let ics = format!("BEGIN:VEVENT\nDTSTART;TZID={zone}:20261210T{at}\nRRULE:FREQ=DAILY;UNTIL=20261212\nSUMMARY:x\nEND:VEVENT");
+            assert_eq!(events_in(&ics, from, from + 31 * 86400).len(), 3, "{zone} {at}");
+        }
         for z in ["\"(UTC-05:00) Eastern Time (US & Canada)\"", "Eastern Standard Time", "/freeassociation.sourceforge.net/America/New_York", "America/New_York"] {
             let ics = format!("BEGIN:VEVENT\nDTSTART;TZID={z}:20261222T100000\nDTEND;TZID={z}:20261222T110000\nSUMMARY:x\nEND:VEVENT");
             let ev = events_in(&ics, from, from + 31 * 86400);
