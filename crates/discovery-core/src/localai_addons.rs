@@ -794,9 +794,14 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
     }
     if let Some(finish) = a.finish {
         // Its real place, in case the add-ons are a link to another drive.
-        finish(&d.canonicalize().unwrap_or(d), stop)?;
+        finish(&d.canonicalize().unwrap_or_else(|_| d.clone()), stop)?;
     }
-    fs::write(marker(home, a.key), b"").map_err(|e| e.to_string())
+    // On the drive first, then said to be: a power cut in between left
+    // programs and models that were there by name and empty.
+    util::settle_all();
+    fs::write(marker(home, a.key), b"").map_err(|e| e.to_string())?;
+    util::sync_dir(&d);
+    Ok(())
 }
 
 /// The mark that one of several archives for a folder is unpacked.

@@ -35,6 +35,8 @@ jobs:
         run: |
           set -euo pipefail
           all="minimize rust-kit install install-offline upgrade full-update full-drive bad-desktop bad-greeter bad-systemd bad-fstab power-cuts recovery wrong-password ground-control local-ai models models-usb models-windows computer wear wear-work secure-boot windows repair install-again released-5.92 released-5.121"
+          # The long ones (tests/vm/stress.py): on Sundays, or when named.
+          [ "$GITHUB_EVENT_NAME" != schedule ] || all="$all ai-cuts start-cuts ai-full ai-crashes ai-long ai-downloads ai-moves ai-hands"
           # A push can name the ones it is about in tests/vm/only.
           only="${ONLY:-$(cat tests/vm/only 2>/dev/null || true)}"
           list="$(printf '%s' "${only:-$all}" | jq -Rsc '[splits("\\s+")] | map(select(. != ""))')"
@@ -53,7 +55,8 @@ jobs:
   vm:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # NAME@MINUTES: one that goes on for hours (tests/vm/stress.py).
+    timeout-minutes: ${{ contains(matrix.scenario, '@') && 355 || 90 }}
     strategy:
       fail-fast: false
       matrix:
