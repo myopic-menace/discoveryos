@@ -1006,6 +1006,23 @@ fn read_plan(text: &str, most: usize, kind: Kind) -> Option<(Value, Vec<Piece>)>
 
 /// One line, without anything that could end up as a line of its own in a
 /// menu entry.
+/// A model's sentence for the person: a stray sign of another writing (small
+/// Qwens slip into Chinese) goes, and one cut off at its limit ends at its
+/// last whole part.
+fn tidy(s: &str, most: usize, ask: &str) -> String {
+    let far = |c: char| matches!(c as u32, 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF);
+    let s: String = if ask.chars().any(far) { s.into() } else { s.chars().filter(|c| !far(*c)).collect() };
+    let whole = s.trim_end().ends_with(['.', '!', '?', '\u{3002}']);
+    let s = clean(&s, most);
+    if (whole && s.ends_with(['.', '!', '?', '\u{3002}'])) || s.chars().count() + 12 < most {
+        return s;
+    }
+    match s.rfind(['.', ',', ';', ':']).filter(|i| *i > s.len() / 3) {
+        Some(i) => format!("{}.", s[..i].trim_end()),
+        None => s,
+    }
+}
+
 fn clean(s: &str, most: usize) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(most).collect()
 }
@@ -1073,7 +1090,7 @@ impl Work<'_> {
                 id: localai::new_id("app-"),
                 name: if name.is_empty() { "My App".into() } else { name },
                 kind,
-                summary: clean(v["summary"].as_str().unwrap_or(""), 200),
+                summary: tidy(v["summary"].as_str().unwrap_or(""), 200, ask),
                 accent: v["accent"].as_str().unwrap_or("").to_string(),
                 data: v["data"].as_str().unwrap_or("").chars().take(1500).collect(),
                 asks: vec![ask.to_string()],

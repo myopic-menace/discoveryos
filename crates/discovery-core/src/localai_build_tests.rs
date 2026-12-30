@@ -366,3 +366,11 @@ fn an_earlier_test_is_brought_up_to_date_not_dropped() {
         assert!(wrong.is_empty() && out[own].contains("'c'") && out["tests-01.js"] == f["tests-01.js"]);
     }
 }
+
+#[test]
+fn a_sentence_cut_off_ends_whole() {
+    let s = "A private diary for your computer: log weight, sleep and water, see and fix today's entries, and watch each over the last week or month against your own\u{6c34}";
+    assert!(tidy(s, 152, "A health app").ends_with("see and fix today's entries."), "{}", tidy(s, 152, "A health app"));
+    assert_eq!(tidy("Counts rows.", 200, "x"), "Counts rows.");
+    assert_eq!(tidy("\u{6c34}\u{3002}", 200, "\u{6c34}"), "\u{6c34}\u{3002}");
+}

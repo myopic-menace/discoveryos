@@ -91,7 +91,7 @@
     const each = Math.ceil(pts.length / Math.max(1, Math.min(8, Math.floor((W - L - R) / (Math.max(...pts.map(p => String(p.label ?? '').length)) * 7 + 10))))); s += pts.map((p, i) => i % each ? '' : `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${q(p.label)}</text>`).join('');
     const drawn = h('div', { html: `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${q(o.title || 'Chart')}">${s}</svg>` }).firstChild;
     // Its name is seen too (card() leaves it out where it says the same).
-    return o.title ? h('figure', { class: 'drawn' }, h('figcaption', { class: 'soft' }, o.title), drawn) : drawn;
+    return o.title ? h('figure', { class: 'drawn', style: { margin: 0 } }, h('figcaption', { class: 'soft' }, o.title), drawn) : drawn;
   };
 
   // ---- days, as 'YYYY-MM-DD'

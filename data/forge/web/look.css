@@ -46,6 +46,8 @@ svg.icon{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-w
 .btn:disabled{opacity:.4;cursor:default;transform:none;box-shadow:none}
 .round{width:46px;height:46px;padding:0;border:0;border-radius:50%;background:none;color:var(--soft);display:grid;place-items:center}
 .round:hover{background:var(--fill)}
+/* Buttons side by side never touch, in whatever they were put. */
+div:where(:has(>.btn+.btn)){display:flex;flex-wrap:wrap;gap:10px}
 .buttons{display:flex;flex-wrap:wrap;gap:12px}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:20px}
 .stat{padding:16px 20px}

@@ -26,7 +26,7 @@ pub const KEYS: [&str; 3] = ["guide-web", "guide-cosmic", "guide-android"];
 /// The version in data/forge/VERSION, and what tools/pack-forge-guides.py says of it.
 const VERSION: &str = "1";
 const PACKED: [(&str, u64); 3] = [
-    ("8ba491c7ca61271471fdc2e8519a1a28a35687609cf8ed9e8c1966255e7ed2d5", 153_600),
+    ("7d391f722d94f4d474c4ced8bc90e404a1d7d7bda0b213b3a86d5aabdcaf724d", 153_600),
     ("00ba586df6aa9f606452ee0ffe56c4b3fd1fd0cf91b5c08a5e4bd3919df2138e", 61_440),
     ("60a5374f8c0a7660c8c12a3843ae9c8f91210b213b31d98a26a93b4be492fa9c", 358_400),
 ];
