@@ -18,6 +18,7 @@ usr/lib/systemd/user/default.target.wants/discovery-crash.path -> ../discovery-c
 usr/lib/systemd/user/default.target.wants/discovery-dictation.path -> ../discovery-dictation.path
 usr/lib/systemd/user/default.target.wants/discovery-dictation.service -> ../discovery-dictation.service
 usr/lib/systemd/user/default.target.wants/discovery-steam-desktop.path -> ../discovery-steam-desktop.path
+usr/lib/systemd/user/default.target.wants/discovery-theme-follow.path -> ../discovery-theme-follow.path
 usr/lib/systemd/user/default.target.wants/discovery-steam-desktop.service -> ../discovery-steam-desktop.service
 usr/lib/systemd/user/default.target.wants/discovery-steam-tools.path -> ../discovery-steam-tools.path
 usr/lib/systemd/user/default.target.wants/discovery-steam-tools.service -> ../discovery-steam-tools.service

@@ -1747,7 +1747,24 @@ def s_evening(r):
     r.m.shot("light-desktop")
     for cmd, name in shown:
         window(r, cmd, f"light-{name}")
-    desk(r, f"echo true > {mode}; sleep 4")
+    # Back in the dark, the title bar COSMIC draws is dark as well (COSMIC 1.12 left it light).
+    def bar():
+        desk(r, "(setsid -f discovery-installer --apps >/dev/null 2>&1 </dev/null); sleep 8")
+        path = os.path.join(r.dir, "bar.ppm")
+        r.m.qmp("screendump", filename=path, format="ppm")
+        with open(path, "rb") as f:
+            f.readline(), (size := f.readline().split()), f.readline()
+            data = f.read()
+        i = (20 * int(size[0]) + 200) * 3
+        desk(r, "pkill -u test -x discovery-insta; sleep 2")
+        return tuple(data[i:i + 3])
+    said = bar()
+    r.expect(min(said) > 150, f"light: the title bar is light {said}")
+    desk(r, f"echo true > {mode}; sleep 6")
+    said = bar()
+    r.expect(max(said) < 110, f"dark again: the title bar is dark {said}")
+    said = desk(r, "cat ~/.config/cosmic/com.system76.CosmicTheme.*/v2/name; systemctl --user --no-pager status discovery-theme-follow.path | head -4")[1]
+    r.expect("Duskfall" in said and "Duskfall \"" not in said and "active (waiting)" in said, f"and the theme keeps its name: {said.split()}")
     # Bigger, as on a small sharp screen.
     outputs = desk(r, "cosmic-randr list --kdl 2>&1 || cosmic-randr list 2>&1")[1]
     print(outputs)
@@ -1762,7 +1779,13 @@ def s_evening(r):
             window(r, cmd, f"scale-{scale.replace('.', '-')}-{what}")
     desk(r, f"cosmic-randr mode --scale 1 {shlex.quote(name)} {w} {h}; sleep 3")
     # A screenshot lands in Pictures, a notice shows, and the trash gives back what it took.
-    said = desk(r, "cosmic-screenshot --interactive=false --notify=true 2>&1; sleep 4; ls ~/Pictures ~/Pictures/Screenshots 2>/dev/null")[1]
+    # The Print key, as a person presses it: COSMIC asks what to take, Enter takes it.
+    r.m.key("print")
+    time.sleep(5)
+    r.m.shot("print-key")
+    r.m.key("ret")
+    time.sleep(5)
+    said = desk(r, "find ~ -newer /proc/1/cmdline -name '*creenshot*.png' 2>/dev/null")[1]
     r.expect(".png" in said, f"a screenshot is saved: {said.split()[-3:]}")
     desk(r, "notify-send -a DiscoveryOS 'A notice' 'With a line of words that is long enough to need a second line on the screen, as some of ours do.'; sleep 1")
     r.m.shot("notice")
