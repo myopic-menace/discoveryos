@@ -286,7 +286,10 @@ fn read(s: &str, deep: usize) -> String {
                         if out.ends_with(|c: char| c.is_ascii_digit()) {
                             out.push(' ');
                         }
-                        out.push_str(&format!("{}/{}", whole(&read(a)), whole(&read(b))));
+                        let below = read(b);
+                        // Below the line "2a" stays together: 1/(2a).
+                        let mixed = below.contains(|c: char| c.is_ascii_digit()) && below.contains(char::is_alphabetic);
+                        out.push_str(&format!("{}/{}", whole(&read(a)), if mixed && whole(&below) == below.trim() { format!("({})", below.trim()) } else { whole(&below) }));
                     }
                     "sqrt" => {
                         let mut root = '\u{221a}';
@@ -465,7 +468,7 @@ mod tests {
             (r"$\$2,019.80 \times (1 + 0.0825) = \$2,102.43$", "$2,019.80 \u{d7} (1 + 0.0825) = $2,102.43"),
             (r"$$ 17 \times 0.35 = 5.95 $$", "17 \u{d7} 0.35 = 5.95"),
             (r"So \(x^2 + y_1 = \frac{1}{2}\).", "So x\u{b2} + y\u{2081} = 1/2."),
-            (r"\[ x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a} \]", "x = (-b \u{b1} \u{221a}(b\u{b2} - 4ac))/2a"),
+            (r"\[ x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a} \]", "x = (-b \u{b1} \u{221a}(b\u{b2} - 4ac))/(2a)"),
             (r"$x$ and $y$ and $x_i$", "x and y and x\\_i"),
             (r"Let $n = 5$.", "Let n = 5."),
             (r"$1\frac{1}{2}$ cups", "1 1/2 cups"),
