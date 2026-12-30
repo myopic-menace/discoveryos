@@ -2245,7 +2245,7 @@ fn settings_undo_root(l: &Layout, rest: &[String]) -> Result<u8> {
     };
     let copies = settings::list(l, &ver);
     if copies.is_empty() {
-        println!("No earlier settings are kept yet. A copy is kept from each good start, beginning with the first start after build 5.28.");
+        println!("No earlier settings are kept yet. A copy of each start is offered once the computer has been running well for about ten minutes.");
         return Ok(0);
     }
     let diffs: Vec<Vec<settings::Change>> = copies.iter().map(|c| settings::changes(&c.etc(), &live)).collect();

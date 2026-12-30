@@ -685,6 +685,8 @@ def s_backups(r):
     r.m.ok("cryptsetup close t")
     pull()
     # A new password and a new person; then yesterday's settings are put back.
+    # (What the timer does ten minutes after a start: from then on it counts as a good one.)
+    r.m.ok("discovery cleanup --after-boot", wait=200)
     r.m.ok("useradd -m -c 'Bea Rivera' bea && echo 'bea:garden-gate5' | chpasswd && echo 'test:newest-pass7' | chpasswd && echo extra >> /etc/hosts")
     mine = r.m.ok("grep -E '^(test|bea):' /etc/shadow")
     print(r.m.ok("discovery undo settings --yes 2>&1"))
