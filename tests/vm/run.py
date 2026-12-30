@@ -727,7 +727,7 @@ def window(r, cmd, name, rest=9):
     desk(r, f"(setsid {cmd} > /tmp/{name}.log 2>&1 &)")
     time.sleep(rest)
     r.m.shot(name)
-    prog = cmd.split()[0][:15]  # as the system shortens names
+    prog = os.path.basename(cmd.split()[0])[:15]  # as the system shortens names
     alive = desk(r, f"pgrep -u test -x {shlex.quote(prog)} >/dev/null")[0] == 0
     log = r.m.run(f"tail -c 1500 /tmp/{name}.log")[1].strip()
     r.expect(alive and "panicked" not in log, f"{cmd} opens" + (f" [{log}]" if log else ""))
@@ -1335,7 +1335,9 @@ def s_rust_kit(r):
     r.check(desk(r, "curl -sS -m 8 https://static.rust-lang.org -o /dev/null")[0] != 0, "the internet is cut")
     env = ('K=$(readlink -f "$(discovery ai kit rust | sed -nE \'s/.*ready, in (.*) \\(about.*/\\1/p\')"); export PATH=$K/app/bin:$K/rust/bin:/usr/bin CARGO_HOME=$K/app/cargo CARGO_NET_OFFLINE=true; ')
     r.check(desk(r, "command -v cc cargo rustc")[0] != 0, "the computer itself has no compiler")
-    start = desk(r, env + "du -sm $K; cp -r $K/app/starter first && cp -r $K/warm first/target && cd first && time cargo build 2>&1 | tail -30; test -x target/debug/starter", wait=1500)
+    start = desk(r, env + "du -sm $K; cp -r $K/app/starter first && cp -a $K/warm first/target && cd first && time cargo build 2>&1 | tail -30; test -x target/debug/starter", wait=1500)
+    m = re.search(r"real\s+(\d+)m", start[1])
+    r.expect(m and int(m[1]) < 2, "its crates came compiled, so only the app itself was built")
     r.check(start[0] == 0, "the starter app is built" + ("" if start[0] == 0 else "\n" + start[1]))
     print(start[1])
     window(r, "first/target/debug/starter", "kit-starter")
@@ -1349,6 +1351,8 @@ def s_rust_kit(r):
     desk(r, "discovery ai kit rust remove")
     r.check("not here" in desk(r, "discovery ai kit rust")[1] and desk(r, "du -sm ~/.local/share/discovery/local-ai-addons | cut -f1")[1].strip().split("\n")[-1] in ("0", "1"), "it is removed, and the room is free again")
     r.check(desk(r, "test -x first/target/debug/starter")[0] == 0, "the app made with it stays")
+    r.m.qmp("set_link", name="net0", up=True)
+    time.sleep(10)
     r.healthy("at the desktop")
 
 
