@@ -7,6 +7,13 @@ build() {
     if [[ -d /usr/share/X11/xkb ]]; then
         add_full_dir /usr/share/X11/xkb
     fi
+    # 5.165: what a dead key makes with the letter after it (´ and a: á). The
+    # unlock screen left such letters out, so a password with one, set in the
+    # installer, never opened the drive.
+    local f
+    for f in locale.alias compose.dir en_US.UTF-8/Compose; do
+        [[ -f /usr/share/X11/locale/$f ]] && add_file "/usr/share/X11/locale/$f"
+    done
     [[ -s /etc/vconsole.conf ]] && add_file /etc/vconsole.conf
 
     # 5.87: the unlock screen waits as long as it takes. The drive inside the

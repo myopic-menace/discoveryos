@@ -565,6 +565,13 @@ fn prepare_disk(ctx: &mut Ctx) -> Result<()> {
         }
         release_disk(&disk)?;
         let old_parts: Vec<String> = util::run(&["lsblk", "-nro", "PARTUUID", &disk]).map(|o| o.out.split_whitespace().map(String::from).collect()).unwrap_or_default();
+        // The marks inside the old sections go first. Where a new section
+        // begins or ends as an old one did, an old RAID or LVM mark in it was
+        // found again at once: the volume came back to life and held the
+        // new section, and locking it stopped with "in use" (5.165).
+        for p in lsblk_children(&disk) {
+            let _ = util::run(&["wipefs", "-af", &p]);
+        }
         util::run_ok(&["wipefs", "-af", &disk]).ctx("could not clear the drive")?;
         if !layout::no_efi_vars() {
             bootentry::forget(&old_parts);
