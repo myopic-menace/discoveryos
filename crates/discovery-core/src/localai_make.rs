@@ -478,7 +478,9 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     let now = format!("{}{}", changed_lines(&before, &text), still_there(&text, changes, &asked).unwrap_or_default());
     // A total that was right and isn't any more.
     let off = wrong_total(&text).filter(|_| sheet && wrong_total(&before).is_none());
+    let left = still_there(&text, changes, &asked).filter(|_| everywhere(&asked, &text, changes));
     let with = |mut m: Made| {
+        m.problems.extend(left.clone().filter(|_| !tried_enough(ctx, &m.path)).map(|l| l.trim().replace(" If the person meant those as well, change them too, before you answer.", " Change those too.")));
         m.problems.extend(off.clone().filter(|_| !tried_enough(ctx, &m.path)));
         ctx.trail.borrow_mut().to_fix = m.problems.clone();
         Made { now: now.clone(), ..m }
@@ -623,6 +625,15 @@ fn nearest(text: &str, find: &str) -> Option<String> {
     (n >= 2 && n * 2 >= want.len()).then(|| crate::library::clip(l.trim(), 400).0)
 }
 
+/// "Change garlic to onions", with no "only" or "not": every garlic.
+fn everywhere(asked: &str, text: &str, changes: &[(String, String)]) -> bool {
+    let q: Vec<String> = asked.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect();
+    if q.iter().any(|w| ["not", "only", "except", "just", "first", "last", "but"].contains(&w.as_str())) || still_there(text, changes, asked).is_none() {
+        return false;
+    }
+    q.windows(3).any(|w| ["change", "replace", "swap", "rename"].contains(&w[0].as_str()) && w[1].len() > 3 && ["to", "with", "for", "by"].contains(&w[2].as_str()) && still_there(text, changes, &w[1]).is_some())
+}
+
 /// A word the person wanted changed that is still in other lines: models
 /// change one place and say they changed them all.
 fn still_there(text: &str, changes: &[(String, String)], asked: &str) -> Option<String> {
@@ -641,6 +652,8 @@ fn changes_find_their_place() {
     assert!(replace_one(t, "Garlic: planted in the autumn months", "x").unwrap_err().contains("**Garlic**: planted in autumn"));
     let c = [("Garlic: planted".to_string(), "Onions: planted".to_string())];
     assert!(still_there("Onions: planted\nWe like garlic's smell.", &c, "Change garlic to onions").unwrap().contains("We like garlic's smell"));
+    let still = "Onions: planted\nWe like garlic's smell.";
+    assert!(everywhere("Change garlic to onions and leave the rest.", still, &c) && !everywhere("Change garlic to onions on slide 2 only.", still, &c) && !everywhere("Make the garlic part shorter", still, &c));
     assert!(still_there("Onions: planted", &c, "Change garlic to onions").is_none());
 }
 
