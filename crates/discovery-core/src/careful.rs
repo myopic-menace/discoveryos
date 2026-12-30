@@ -104,7 +104,7 @@ pub fn tidy(arg: &str, cwd: &Path) -> String {
 /// on one of them (not on something inside) is almost never meant.
 pub fn system_folder(path: &str) -> bool {
     const EXACT: &[&str] = &[
-        "/", "/home", "/etc", "/usr", "/var", "/efi", "/boot", "/root", "/bin", "/sbin", "/lib", "/lib64", "/usr/bin", "/usr/lib", "/usr/lib32", "/usr/lib64", "/usr/share", "/usr/local", "/usr/include",
+        "/", "/home", "/etc", "/usr", "/var", "/efi", "/boot", "/root", "/etc/pam.d", "/bin", "/sbin", "/lib", "/lib64", "/usr/bin", "/usr/lib", "/usr/lib32", "/usr/lib64", "/usr/share", "/usr/local", "/usr/include",
         "/var/lib", "/var/lib/discovery", "/var/lib/pacman", "/var/lib/flatpak", "/efi/EFI", "/efi/EFI/Linux", "/efi/EFI/systemd", "/efi/EFI/BOOT", "/efi/loader", "/run/discovery/top",
     ];
     if EXACT.contains(&path) {
@@ -173,10 +173,13 @@ pub fn unwrap_command(argv: &[String]) -> &[String] {
     }
 }
 
+/// One of these options is there. A long one may be cut short, as the
+/// commands themselves read it ("--recurs").
 fn has_flag(args: &[String], short: &[char], long: &[&str]) -> bool {
     args.iter().take_while(|a| a.as_str() != "--").any(|a| {
         if let Some(l) = a.strip_prefix("--") {
-            long.iter().any(|x| l == *x || l.starts_with(&format!("{x}=")))
+            let name = l.split('=').next().unwrap_or(l);
+            !name.is_empty() && long.iter().any(|x| x.starts_with(name))
         } else if let Some(s) = a.strip_prefix('-') {
             !s.is_empty() && s.chars().any(|c| short.contains(&c))
         } else {
@@ -270,6 +273,7 @@ fn check_one(argv: &[String], s: &Scene) -> Option<String> {
             // Looking is fine; changing the partitions of the system's own drive is not.
             let looking = match cmd {
                 "fdisk" => has_flag(args, &['l', 'x'], &["list", "list-details"]),
+                "gdisk" => has_flag(args, &['l'], &[]),
                 "sfdisk" => has_flag(args, &['l', 'd', 'J', 'F', 's', 'V'], &["list", "dump", "json", "list-free", "show-size", "verify"]),
                 "sgdisk" => !args.is_empty() && args.iter().filter(|a| a.starts_with('-')).all(|a| ["-p", "--print", "-i", "-v", "--verify", "-P", "--pretend", "-O", "--print-mbr", "-D", "--display-alignment", "-E", "--end-of-largest", "-F", "--first-aligned-in-largest", "-L", "--list-types"].contains(&a.as_str()) || a.starts_with("--info") || a.starts_with("-i")),
                 "parted" => has_flag(args, &['l'], &["list"]) || parted_only_prints(&plain_args(args).skip(1).map(|a| a.as_str()).collect::<Vec<_>>()),
@@ -304,7 +308,11 @@ fn check_one(argv: &[String], s: &Scene) -> Option<String> {
                 return None;
             }
             // The first plain word is the mode or owner, the rest are targets.
-            let t = plain_args(args).skip(1).map(|a| tidy(a, s.cwd)).find(|t| system_folder(t))?;
+            // Not when the mode starts with a dash (`-x`), or is taken from
+            // another file (`--reference=FILE`): then all are targets.
+            let dash_mode = |a: &String| cmd == "chmod" && a.strip_prefix('-').is_some_and(|m| m.starts_with(|c: char| "rwxXstugo01234567".contains(c)));
+            let no_word = args.iter().any(|a| dash_mode(a) || a.starts_with("--ref") && a.contains('='));
+            let t = plain_args(args).skip(usize::from(!no_word)).map(|a| tidy(a, s.cwd)).find(|t| system_folder(t))?;
             Some(format!("{cmd} -R on {t} changes who may read and run the whole system; sign-in, sudo and the network stop working after it"))
         }
         "mv" => {
@@ -550,6 +558,28 @@ mod tests {
         }
         for line in ["sudo parted /dev/sda unit GB print free", "sudo parted /dev/sda p", "sudo parted /dev/sda print 2", "sudo mv -t /etc my.conf", "mv -S .old a /etc", "mv a b"] {
             assert!(v(line).is_none(), "{line}");
+        }
+    }
+
+    /// The folder is found whatever way the rest is written.
+    #[test]
+    fn modes_with_a_dash_and_shortened_names_do_not_hide_the_folder() {
+        let missed: Vec<&str> = [
+            "sudo chmod -R -x /usr",
+            "sudo chmod -R -rwx,u+r /etc",
+            "sudo chmod -R --reference=notes.txt /etc",
+            "sudo chown --reference notes.txt -R /usr",
+            "sudo rm --recurs --force /usr",
+            "sudo chmod --rec 777 /",
+            // `rm -rf /etc/*` arrives as the list of what is in /etc.
+            "sudo rm -rf /etc/fstab /etc/pam.d /etc/passwd",
+        ]
+        .into_iter()
+        .filter(|l| v(l).is_none())
+        .collect();
+        assert!(missed.is_empty(), "should stop: {missed:#?}");
+        for line in ["sudo gdisk -l /dev/sda", "chmod -R -x Projects", "chmod -x /usr", "sudo chmod -R --reference=/etc Projects"] {
+            assert_eq!(v(line), None, "should run: {line}");
         }
     }
 

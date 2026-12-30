@@ -1936,6 +1936,20 @@ fn backup_folders(rest: &[String]) -> Result<u8> {
             return Ok(0);
         }
         Some("add") | Some("remove") if rest.len() < 2 => bail!("name a folder, for example: discovery backup folders add Videos"),
+        // Everything is copied: naming one folder must not quietly leave the
+        // rest out of the next backup.
+        Some("add") if c.everything => {
+            for p in &rest[1..] {
+                named(p)?;
+            }
+            println!("Your whole home folder is copied already, so nothing was changed.");
+            println!("To copy only some folders instead: discovery backup folders default, then add the others.");
+            return Ok(0);
+        }
+        Some("remove") if c.everything => {
+            named(&rest[1])?;
+            bail!("your whole home folder is copied, so nothing was changed. To leave a folder out of it: discovery backup skip {}", shell_word(&rest[1]));
+        }
         Some("add") => {
             for p in &rest[1..] {
                 let f = named(p)?;
@@ -3362,6 +3376,24 @@ fn history(l: &Layout, rest: &[String]) -> Result<u8> {
     Ok(0)
 }
 
+/// "Notes (from 2026-12-30 0412).md". A name can't be longer than 255 bytes,
+/// so a very long one gives up its end, or it could never be brought back.
+fn restored_name(stem: &str, stamp: &str, ext: &str) -> String {
+    let more = format!(" (from {stamp}){ext}");
+    let mut end = stem.len().min(255usize.saturating_sub(more.len()));
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{more}", stem[..end].trim_end())
+}
+
+#[test]
+fn a_restored_copy_of_a_very_long_name_still_fits() {
+    assert_eq!(restored_name("Notes", "2026-12-30 0412", ".md"), "Notes (from 2026-12-30 0412).md");
+    let long = restored_name(&"\u{3042}".repeat(84), "2026-12-30 0412", ".md");
+    assert!(long.len() <= 255 && long.starts_with('\u{3042}') && long.ends_with(" (from 2026-12-30 0412).md"), "{long}");
+}
+
 fn restore(l: &Layout, rest: &[String]) -> Result<u8> {
     let Some(arg) = rest.first() else { bail!("which file? For example: discovery restore Documents/notes.md") };
     let path = home_path(arg)?;
@@ -3403,7 +3435,7 @@ fn restore(l: &Layout, rest: &[String]) -> Result<u8> {
         Some((s, e)) if !s.is_empty() && src.is_file() => (s.to_string(), format!(".{e}")),
         _ => (name.to_string(), String::new()),
     };
-    let dest = path.with_file_name(format!("{stem} (from {stamp}){ext}"));
+    let dest = path.with_file_name(restored_name(&stem, &stamp, &ext));
     // Restored with the rights of the home folder's owner (5.84), so a folder
     // on the way that is a link can't put the copy anywhere of root's.
     let top: PathBuf = path.components().take(3).collect();

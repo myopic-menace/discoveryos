@@ -236,7 +236,7 @@ pub fn needs_ok(s: &Step, every_step: bool) -> bool {
             // Enter often sends a message or a form, whichever way it is
             // pressed; Delete removes, and Alt + F4, Ctrl + W and Ctrl + Q
             // close things that may not be saved.
-            if codes.iter().any(|c| matches!(c, 28 | 111)) || codes.len() > 1 && codes.iter().any(|c| matches!(c, 62 | 17 | 16)) && !codes.contains(&42) {
+            if codes.iter().any(|c| matches!(c, 28 | 111)) || codes.iter().any(|c| matches!(c, 62 | 17 | 16)) && codes.iter().any(|c| matches!(c, 29 | 56 | 125)) {
                 return true;
             }
         }
@@ -3556,10 +3556,10 @@ mod tests {
         assert!(!needs_ok(&step("click", "the Sender's name", Some(true)), false), "Sender isn't Send");
         assert!(needs_ok(&Step { action: "key".into(), keys: "ctrl+enter".into(), undoable: Some(true), ..Default::default() }, false));
         let key = |k: &str| Step { action: "key".into(), keys: k.into(), undoable: Some(true), ..Default::default() };
-        for k in ["enter", "Shift + Return", "del", "alt+f4", "ctrl+w", "ctrl+q", "ctrl+enter"] {
+        for k in ["enter", "Shift + Return", "del", "alt+f4", "ctrl+w", "ctrl+q", "ctrl+enter", "ctrl+shift+w", "shift+ctrl+q", "super+q"] {
             assert!(needs_ok(&key(k), false), "{k}");
         }
-        for k in ["tab", "ctrl+s", "f4", "w", "shift+tab", "escape", "ctrl+a", "ctrl+c", "pagedown", "super"] {
+        for k in ["tab", "ctrl+s", "f4", "w", "shift+q", "shift+tab", "escape", "ctrl+a", "ctrl+c", "pagedown", "super"] {
             assert!(!needs_ok(&key(k), false), "{k}");
         }
         // Whatever the model says (or forgets to say) about them.

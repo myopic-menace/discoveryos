@@ -384,7 +384,7 @@ pub struct Said {
     pub seen: u64,
 }
 
-fn state_dir(home: &Path) -> PathBuf {
+pub(crate) fn state_dir(home: &Path) -> PathBuf {
     home.join(".local/state/discovery")
 }
 
