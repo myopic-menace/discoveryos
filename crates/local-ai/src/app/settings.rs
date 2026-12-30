@@ -627,7 +627,7 @@ impl App {
         col = col.push(ui::beside(self.narrow(), column![bold(a.name), small(what.to_string()), small(room)].spacing(3).width(Length::Fill).into(), Some(right)));
         if let Some((_, done, total, _)) = going {
             let last = a.finish.is_some() && done >= total;
-            let says = if last { "Making it ready: this computer builds a first app with it. That takes some minutes, once.".to_string() } else { format!("{} of {} \u{00b7} it carries on if the connection drops", gb(*done), gb(*total)) };
+            let says = if last { "Making it ready: this computer builds a first app with it. That can take some minutes, once.".to_string() } else { format!("{} of {} \u{00b7} it carries on if the connection drops", gb(*done), gb(*total)) };
             col = col.push(column![meter(if *total > 0 { *done as f32 / *total as f32 } else { 0.0 }), small(says)].spacing(5));
         }
         section("", vec![col.into()])

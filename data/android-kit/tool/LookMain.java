@@ -233,6 +233,8 @@ public class LookMain {
 
         static void wrong(Seen s) {
             View v = s.v;
+            // A page gives a web view its size only once it is drawn.
+            if (v instanceof android.webkit.WebView) return;
             float dp = v.getResources().getDisplayMetrics().density;
             String who = "! \"" + (s.words.length() > 60 ? s.words.substring(0, 60) + "\u2026" : s.words) + "\" ";
             if (v.getWidth() == 0 || v.getHeight() == 0) { say(who + "has no size, so nobody sees it"); return; }

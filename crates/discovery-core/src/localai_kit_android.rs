@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 pub const KEY: &str = "android";
 /// What all of it takes on the drive once it is ready.
-const TAKES: u64 = 1_100_000_000;
+const TAKES: u64 = 1_050_000_000;
 const TERMS: &str = include_str!("../../../data/android-kit/GOOGLE-TERMS.txt");
 
 /// Archives, and what is taken out of each.

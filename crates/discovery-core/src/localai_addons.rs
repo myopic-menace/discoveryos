@@ -714,7 +714,14 @@ pub fn install(home: &Path, a: &Addon, stop: &AtomicBool, progress: &mut dyn FnM
             Unpack::Merge { .. } => merged(p),
         };
         if !done_already {
-            let code = util::download_carrying_on(&file, 5, true, || fetch(&p.url, &file, stop, &mut |n| progress(before + n.min(p.bytes), total)).map_err(util::Error)).map_err(|e| e.0)?;
+            // All of it may be here already, when it was unpacking that broke
+            // off. Asking for "the rest" of a whole file is an error to some.
+            let whole = fs::metadata(&file).is_ok_and(|m| m.len() == p.bytes);
+            let code = if whole {
+                0
+            } else {
+                util::download_carrying_on(&file, 5, true, || fetch(&p.url, &file, stop, &mut |n| progress(before + n.min(p.bytes), total)).map_err(util::Error)).map_err(|e| e.0)?
+            };
             if stop.load(Ordering::Relaxed) {
                 return Err("Stopped.".into());
             }

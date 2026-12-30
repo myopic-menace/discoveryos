@@ -1242,9 +1242,62 @@ def s_rust_kit(r):
     r.healthy("at the desktop")
 
 
+# An app of real size, with its own tests, at a version that stays the same.
+BIG_APP = "https://codeload.github.com/myopic-menace/lumen/tar.gz/bd702cb"
+
+
+def s_android_kit(r):
+    """The offline Android kit: a broken-off download carries on, then with the internet cut the starter app is built, opened, changed, signed, and a big app is built and tested."""
+    r.m.memory = 8192
+    r.install(autologin=True)
+    r.boot()
+    r.fetch_upgrade()
+    new = r.stage()
+    r.restart()
+    r.check(r.version() == new, f"this build runs ({r.build()})")
+    signed_in(r)
+    out = desk(r, "discovery ai kit android")[1]
+    r.check("not here" in out, f"nothing is fetched by itself: {out.strip()}")
+    said = desk(r, "echo n | discovery ai kit android get")
+    r.check(said[0] != 0 and "Software Development Kit License Agreement" in said[1] and "not here" in desk(r, "discovery ai kit android")[1], "Google's terms are shown, and without a yes nothing is fetched")
+    desk(r, "echo y | timeout 9 discovery ai kit android get > kit1.log 2>&1")
+    r.say("broken off: " + desk(r, "tail -1 kit1.log; discovery ai kit android")[1].strip())
+    code = desk(r, "time (echo y | discovery ai kit android get > kit2.log 2>&1)", wait=2400)
+    r.check(code[0] == 0, "it carries on, and is made ready" + ("" if code[0] == 0 else ": " + desk(r, "tail -c 2500 kit2.log")[1]))
+    print(code[1], desk(r, "tail -4 kit2.log; discovery ai kit android; free -m")[1])
+    got = desk(r, f"mkdir big && curl -fsSL --retry 3 {BIG_APP} | tar -xz -C big --strip-components=1")
+    r.check(got[0] == 0, "a big app's source is here" + got[1])
+    # From here on there is no internet.
+    r.m.qmp("set_link", name="net0", up=False)
+    time.sleep(3)
+    r.check(desk(r, "curl -sS -m 8 https://dl.google.com -o /dev/null")[0] != 0, "the internet is cut")
+    env = "K=$(readlink -f \"$(discovery ai kit android | sed -nE 's/.*ready, in (.*) \\(about.*/\\1/p')\"); PATH=$K/bin:/usr/bin; "
+    r.check(desk(r, "command -v java javac node")[0] != 0, "the computer itself has no Java")
+    out = desk(r, env + "du -sm $K; cp -r $K/starter first && time android build first out1 && android test first out1 && android look first one.png --out out1 -- 'press New note' 'fill Title = Milk' 'press Save'", wait=600)
+    r.check(out[0] == 0 and "id=my.starter" in out[1] and "\nMilk" in out[1].replace("\r", ""), "the starter app is built, tested and used" + "\n" + out[1])
+    change = ("sed -i 's/^id=.*/id=seeds.swap/; s/^name=.*/name=Seed swap/; s/^code=.*/code=2/' first/app.properties && "
+              "sed -i 's/\"Notes\"/\"Seed swap\"/; s/n.heading(), 18/n.heading().toUpperCase(), 18/' first/src/forge/app/MainActivity.java && ")
+    out = desk(r, env + change + "android build first out2 && android look first two.png --out out2 --dark -- 'press New note' 'fill Title = Beans' 'press Save'", wait=600)
+    r.check(out[0] == 0 and "id=seeds.swap" in out[1] and "Seed swap" in out[1] and "BEANS" in out[1], "a changed app is built and shows the change" + "\n" + out[1])
+    bad = desk(r, env + "cp -r first broken && sed -i 's/Seed swap\", 32/Seed swap\", many/' broken/src/forge/app/MainActivity.java && android build broken out3")
+    r.check(bad[0] != 0 and "MainActivity.java:" in bad[1], f"a mistake is named with its place: {bad[1].strip()[:300]}")
+    # Signed with a key made for this, as an update has to be.
+    out = desk(r, env + "$K/jdk/bin/keytool -genkeypair -keystore t.p12 -storetype PKCS12 -storepass only-a-test -alias app -keyalg RSA -keysize 2048 -validity 100 -dname CN=test 2>/dev/null; "
+                  "a=$(echo only-a-test | sign cert t.p12 app) && echo only-a-test | sign t.p12 app out2/app.apk signed.apk && test \"$a\" = \"$(sign whose signed.apk)\" && ! sign whose out2/app.apk")
+    r.check(out[0] == 0 and "isn't signed" in out[1], "it is signed with the key it is given, and unsigned until then" + "\n" + out[1])
+    out = desk(r, env + "time android build big out4 && time android build big out5 --try && time android test big out4", wait=900)
+    r.check(out[0] == 0 and ".try" in out[1] and "(try)" in out[1], "a big app is built, a try copy too, and its tests pass" + "\n" + out[1][-2500:])
+    for name in ("one", "two"):
+        r.expect(desk(r, f"test $(stat -c %s {name}.png) -gt 8000")[0] == 0, f"the picture {name}.png is there")
+    desk(r, "discovery ai kit android remove")
+    r.check("not here" in desk(r, "discovery ai kit android")[1] and desk(r, "du -sm ~/.local/share/discovery/local-ai-addons | cut -f1")[1].strip().split("\n")[-1] in ("0", "1"), "it is removed, and the room is free again")
+    r.check(desk(r, "test -s signed.apk")[0] == 0, "the app made with it stays")
+    r.healthy("at the desktop")
+
+
 SCENARIOS = {
     "minimize": s_minimize,
-    "rust-kit": s_rust_kit,
+    "rust-kit": s_rust_kit, "android-kit": s_android_kit,
     "computer": s_computer,
     "windows": s_windows,
     "recovery": s_recovery, "wrong-password": s_wrong_password, "ground-control": s_ground_control, "local-ai": s_local_ai, "models": s_models, "models-usb": s_models_usb, "models-windows": s_models_windows, "secure-boot": s_secure_boot,
