@@ -1541,10 +1541,12 @@ pub fn calc(expr: &str) -> std::result::Result<f64, String> {
     if p.i != p.t.len() {
         return Err("I couldn't read the whole sum.".into());
     }
-    if !v.is_finite() {
-        return Err("That sum has no finite answer (dividing by zero?).".into());
-    }
-    Ok(v)
+    finite(v)
+}
+
+/// Asked of every part, not only of the whole: min(8/0, 86) came out as 86.
+fn finite(v: f64) -> std::result::Result<f64, String> {
+    if v.is_finite() { Ok(v) } else { Err("That sum has no finite answer (dividing by zero?).".into()) }
 }
 
 /// 1,234.5 is one number; max(1,7) keeps its commas. Inside a function's
@@ -1655,7 +1657,7 @@ impl Parser {
             } else if self.op('-') {
                 v -= self.product()?;
             } else {
-                return Ok(v);
+                return finite(v);
             }
         }
     }
@@ -1737,7 +1739,7 @@ impl Parser {
                     return Err("A bracket isn't closed.".into());
                 }
                 let x = args[0];
-                Ok(match (n.as_str(), args.len()) {
+                finite(match (n.as_str(), args.len()) {
                     ("sqrt", 1) => x.sqrt(),
                     ("sin", 1) => x.sin(),
                     ("cos", 1) => x.cos(),
@@ -2882,6 +2884,9 @@ mod tests {
         assert_eq!(fmt_num(calc("round(2.345, 2)").unwrap()), "2.35");
         assert_eq!(fmt_num(calc("1.5e3 / 3").unwrap()), "500");
         assert!(calc("1/0").is_err());
+        for lost in ["max(8/0, 86)", "min(8/0, 86)", "max(0/0, 1)", "(1/0)^0", "5/(1/0)", "sqrt(-1)^0", "1^ln(0)", "max(sqrt(-1), 3)", "atan(1/0)"] {
+            assert!(calc(lost).is_err(), "{lost}");
+        }
         assert!(calc("2 +").is_err());
         assert!(calc("(1").is_err());
         assert!(calc("rm -rf").is_err());
