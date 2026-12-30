@@ -243,7 +243,7 @@ def phone(first, second, api):
 
     # The widget, placed and pressed with the app not running.
     mark(); press("addwidget"); time.sleep(4)
-    check("offers the widget", tap("^add to home screen$|^add automatically$|^add$"), "True")
+    check("offers the widget", tap("^add automatically$", 2) or tap("^add to home screen$|^add$"), "True")
     time.sleep(2); sh("input", "keyevent", "HOME"); time.sleep(3)
     # Two home screens now, so Android asks which.
     if any("Launcher as Home" in w for w in screen()):
@@ -277,12 +277,14 @@ def phone(first, second, api):
         check("not the home screen", do("home", "ishome"), "false")
         sh("cmd", "role", "add-role-holder", "android.app.role.HOME", ID); time.sleep(2)
         check("the home screen", do("home", "ishome"), "true")
-        sh("input", "keyevent", "HOME"); wait("internet", 15)
-        sh("am", "start", "-a", "android.settings.SETTINGS"); time.sleep(3); mark()
-        sh("input", "keyevent", "HOME"); time.sleep(3)
+        # The first time or two it opens anew, as the home screen.
+        for _ in range(3):
+            sh("am", "start", "-a", "android.settings.SETTINGS"); time.sleep(3); mark()
+            sh("input", "keyevent", "HOME")
+            if wait("homebutton", 7) == "heard":
+                break
         check("the home button comes here", sh("dumpsys", "activity", "activities"), "(?i)resumed.*appshellcheck")
         check("  and the page hears it", wait("homebutton", 5), "heard")
-        print("  the page said:", {k: v[:40] for k, v in said().items()})
     crash = adb("logcat", "-d", "-b", "crash")
     check("nothing crashed", ID in crash and crash[-3000:], "^False$")
 
