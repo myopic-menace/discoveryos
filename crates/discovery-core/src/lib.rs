@@ -52,6 +52,8 @@ pub mod localai_read;
 pub mod localai_tools;
 #[cfg(test)]
 mod localai_tricks;
+#[cfg(test)]
+mod localai_jobs;
 pub mod localai_addons;
 pub mod localai_voice;
 pub mod localai_sound;

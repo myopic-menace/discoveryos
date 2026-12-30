@@ -98,6 +98,8 @@ pub struct Trail {
     /// Addresses the model gave to a tool that it may not open: handed back
     /// by that tool or read back from a file, they are still its own.
     made_up: Vec<String>,
+    /// Calls of this answer whose result stands, with that result.
+    pub done: std::collections::HashMap<String, Value>,
 }
 
 /// How many such pages one answer may open. Which of many addresses is
@@ -132,6 +134,16 @@ fn addresses(text: &str) -> Vec<String> {
 }
 
 impl Trail {
+    /// Keep a call's result, for when the model asks for the very same thing
+    /// again: a second timer, the same page read twice. Not where the answer
+    /// may be another one by then, and not when it went wrong.
+    pub fn keep(&mut self, name: &str, call: String, result: &Value) {
+        const STAYS: [&str; 19] = ["look_up_offline", "read_offline_page", "search_my_files", "search_files", "list_folder", "shared_folders", "read_file", "read_document", "read_project_file", "find_notes", "read_note", "open_web_page", "web_search", "set_timer", "schedule_job", "do_overnight", "start_helper", "draft_email", "propose_plan"];
+        if STAYS.contains(&name) && !result["error"].is_string() {
+            self.done.insert(call, result.clone());
+        }
+    }
+
     /// Has this answer read text someone else wrote? Such text must not set
     /// the computer or a command going (5.136).
     pub fn read_outside(&self) -> bool {
@@ -1967,10 +1979,10 @@ fn fetch_public(url: &str, secs: u32, stop: &std::sync::atomic::AtomicBool) -> s
     Err("Couldn't open it (it kept pointing to another address)".into())
 }
 
-/// Tests only: one host name that stands in for "a public site" while it
-/// really leads to this computer.
+/// Tests only: host names that stand in for public sites while they
+/// really lead to this computer.
 fn test_host_allowed(host: &str) -> bool {
-    cfg!(debug_assertions) && std::env::var("DISCOVERY_TEST_PUBLIC_HOST").is_ok_and(|h| h == host)
+    cfg!(debug_assertions) && std::env::var("DISCOVERY_TEST_PUBLIC_HOST").is_ok_and(|h| h.split(',').any(|h| h == host))
 }
 
 fn pct(s: &str) -> String {
@@ -2071,9 +2083,11 @@ pub fn web_search(q: &str, results: u8, safe: bool, stop: &std::sync::atomic::At
         return Err("Say what to search for.".into());
     }
     let safe = if safe { "&kp=1" } else { "" };
+    // Tests with real models search a few pages of their own.
+    let at = std::env::var("DISCOVERY_TEST_SEARCH").ok().filter(|_| cfg!(test)).unwrap_or_else(|| "https://html.duckduckgo.com".into());
     // A page that can't be reached is no reason to stop looking: the other
     // two are asked just as when it turns the search away (5.148).
-    let first = curl_get(&format!("https://html.duckduckgo.com/html/?q={}{safe}", pct(q)), 20, stop);
+    let first = curl_get(&format!("{at}/html/?q={}{safe}", pct(q)), 20, stop);
     let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
     let (html, unreached) = match first {
         Ok(h) => (h, None),
