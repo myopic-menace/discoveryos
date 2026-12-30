@@ -248,6 +248,8 @@ touch "$R6/usr/bin/htop"; echo "colors" > "$R6/etc/htoprc"       # what the pack
 "$BIN" guard --after
 echo "renamed-later" > "$R6/etc/hostname"                         # what the person did afterwards
 check "the change is listed by its command" '"$BIN" undo --list | grep -q "pacman -S htop"'
+cp "$R6/etc/fstab" "$T/fstab" 2>/dev/null || : > "$T/fstab"
+echo 'UUID=12-34  /mnt/My\040Files  ext4  defaults,nofail  0 2  # discovery-drive' >> "$R6/etc/fstab"; mkdir -p "$R6/mnt/My Files"
 sleep 1; "$BIN" undo > "$T/out12b" 2>&1 || { cat "$T/out12b"; fail "undo ran"; }
 VU=$(staged); U="$T/top/@sys/$VU"
 check "the undone version lacks what was installed" '[ -n "$VU" ] && [ ! -e "$U/usr/bin/htop" ] && [ ! -e "$U/etc/htoprc" ]'
@@ -256,6 +258,8 @@ check "the undone version has its own name and startup image" '[ "$(cat $U/etc/d
 check "installing more is refused until the restart" '! "$BIN" guard 2>/dev/null'
 "$BIN" finalize
 check "settings changed after the package change are carried over" '[ "$(cat $U/etc/hostname)" = renamed-later ]'
+check "a drive opened at startup since then has its folder" 'grep -q My "$U/etc/fstab" && [ -d "$U/mnt/My Files" ]'
+cp "$T/fstab" "$R6/etc/fstab"
 check "settings the package change made are not" '[ ! -e "$U/etc/htoprc" ]'
 "$BIN" update --cancel > /dev/null 2>&1 || true
 rm -f "$E/discovery-$VU+3.efi"; "$BIN" cleanup > /dev/null   # drop the undone version again
