@@ -1654,12 +1654,12 @@ def s_everyday(r):
     kinds = {"photo.png": "image/png", "photo.jpg": "image/jpeg", "drawing.svg": "image/svg+xml", "scan.tiff": "image/tiff", "phone.avif": "image/avif",
              "paper.pdf": "application/pdf", "notes.txt": "text/plain", "readme.md": "text/markdown", "list.csv": "text/csv", "page.html": "text/html",
              "film.mp4": "video/mp4", "film.mkv": "video/x-matroska", "film.webm": "video/webm", "film.mov": "video/quicktime", "song.mp3": "audio/mpeg", "song.flac": "audio/flac", "song.ogg": "audio/x-vorbis+ogg", "song.m4a": "audio/mp4",
-             "a folder": "inode/directory", "script.sh": "application/x-shellscript", "setup.exe": "application/vnd.microsoft.portable-executable"}
+             "things.zip": "application/zip", "things.tar.gz": "application/x-compressed-tar", "things.7z": "application/x-7z-compressed", "a folder": "inode/directory", "script.sh": "application/x-shellscript", "setup.exe": "application/vnd.microsoft.portable-executable"}
     for what, kind in kinds.items():
         said = desk(r, f"gio mime {shlex.quote(kind)} 2>&1 | head -1; xdg-mime query default {shlex.quote(kind)}")[1].split("\n")
         r.expect(said[-1].strip() or (len(said) > 1 and said[-2].strip().endswith(".desktop")), f"{what} opens with {' / '.join(i.strip() for i in said if i.strip())}")
     # And a few for real: made here, opened as Files does it.
-    desk(r, "mkdir -p ~/try && cd ~/try && cp /usr/share/icons/hicolor/scalable/apps/*discovery*.svg . 2>/dev/null; echo '# Hello' > readme.md; echo 'a,b' > list.csv; mkdir -p 'a folder'; echo x > 'a folder/x.txt'; "
+    desk(r, "mkdir -p ~/try && cd ~/try && cp /usr/share/icons/hicolor/scalable/apps/*discovery*.svg . 2>/dev/null; echo '# Hello' > readme.md; echo 'a,b' > list.csv; mkdir -p 'a folder'; echo x > 'a folder/x.txt'; zip -qr things.zip 'a folder' list.csv; mkdir -p ~/zips; cp things.zip ~/zips/; "
             "gst-launch-1.0 -q videotestsrc num-buffers=60 ! videoconvert ! theoraenc ! oggmux ! filesink location=film.ogv; gst-launch-1.0 -q videotestsrc num-buffers=1 ! videoconvert ! pngenc ! filesink location=photo.png; ls", wait=120)
     for f in filter(None, desk(r, "ls -p ~/try | grep -v /")[1].split("\n")):
         before = set(desk(r, "ps -u test -o pid= ")[1].split())
@@ -1668,6 +1668,18 @@ def s_everyday(r):
         own = [i for i in desk(r, "ps -u test -o pid=,comm=")[1].splitlines() if i.split() and i.split()[0] not in before and i.split()[-1] not in ("ps", "bash", "runuser", "sleep", "gio")]
         r.expect(own, f"{f} opens: {sorted({i.split(None, 1)[1] for i in own})} {said.strip()[:200]}")
         desk(r, "".join(f"kill {i.split()[0]} 2>/dev/null; " for i in own) + "sleep 1")
+    r.expect(desk(r, "cat '/home/test/try/things/a folder/x.txt'")[1].strip() == "x", "the zip was unpacked beside itself")
+    # The same in COSMIC Files itself, by keyboard: what does it do with a zip?
+    desk(r, "(setsid cosmic-files ~/zips > /tmp/files.log 2>&1 &)")
+    time.sleep(9)
+    r.m.key("down")
+    time.sleep(1)
+    r.m.shot("files-zip-picked")
+    r.m.key("ret")
+    time.sleep(8)
+    r.m.shot("files-zip-opened")
+    held = desk(r, "ls -A ~/zips; tail -5 /tmp/files.log; pkill -u test -x cosmic-files")[1]
+    r.expect("things\n" in held, f"a zip opened in Files is unpacked: {held.split()}")
     # GTK 3 apps (Network Configurator) are as dark as the desktop?
     print(desk(r, "gsettings get org.gnome.desktop.interface gtk-theme; gsettings get org.gnome.desktop.interface color-scheme; ls /usr/share/themes; ls -la ~/.config/gtk-3.0 ~/.config/gtk-4.0; cat ~/.config/gtk-3.0/settings.ini; head -c 1500 ~/.config/gtk-3.0/gtk.css; "
                "env | grep -i 'gtk\\|gdk'; pacman -Q gtk3 gtk4 nm-connection-editor system-config-printer; cat /usr/share/applications/nm-connection-editor.desktop | grep -v '\\['")[1])
