@@ -1078,7 +1078,7 @@ fn rules_of(home: &Path, p: &Project, it: Option<&Piece>) -> String {
 fn like(kind: Kind) -> (&'static str, &'static str) {
     match kind {
         Kind::Desktop | Kind::Android => ("name.js", "the .js or .css files"),
-        Kind::Cosmic => ("src/app.rs", "src/app.rs and the files in src/app/ (a new one needs `mod name;` at the top of src/app.rs)"),
+        Kind::Cosmic => ("src/app/name.rs", "src/app.rs and the files in src/app/ (a new one needs `mod name;` at the top of src/app.rs)"),
         Kind::Native => ("src/forge/app/Name.java", "the Java and .xml files"),
         Kind::Own => ("folder/name", "the files"),
     }
@@ -1389,7 +1389,7 @@ impl Work<'_> {
                     break;
                 }
                 let again = if same { "\nThis is exactly what was wrong before, so the last change didn't touch the cause. Read the code again and find it." } else { "" };
-                let q = format!("{head}\n{said}{again}\nFind the cause of each and put it right. Is the app right and a test wrong about it? Then change the test. Answer only with what changes: `### EDIT: {file}` blocks with SEARCH and REPLACE, or a whole `### FILE: {file}`; for tests all of this piece's tests again under `### TESTS`.");
+                let q = format!("{head}\n{said}{again}\nFind the cause of each and put it right. Is the app right and a test wrong about it? Then change the test. Answer only with what changes, in any of the app's files: `### EDIT: ` and the file's name with SEARCH and REPLACE blocks, or `### FILE: ` and its name with all of it; for tests all of this piece's tests again under `### TESTS`.");
                 // The talk so far goes once it's long: the files as they are
                 // now say it better than three rounds of changes to them.
                 let long: usize = msgs.iter().map(|m| localai::tokens_of(m["content"].as_str().unwrap_or(""))).sum::<usize>() + localai::tokens_of(&text);

@@ -350,13 +350,14 @@ fn compiler(kit: &localai_kit::Kit, w: &Path) -> Sealed {
 /// errors there are. Only what it is sure of, and what can't change what the
 /// app does once it builds: lifetimes, borrows, imports. Never "there is one
 /// with a similar name", and nothing it has two answers for.
-fn proposed(json: &str, f: &Files) -> (usize, Files) {
-    let (mut errors, mut puts) = (0, std::collections::BTreeSet::new());
+fn proposed(json: &str, f: &Files) -> (Left, Files) {
+    let (mut errors, mut puts, mut step) = (0, std::collections::BTreeSet::new(), 0);
     for m in json.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter(|v| v["reason"] == "compiler-message").map(|v| v["message"].clone()) {
         if m["level"] != "error" || m["spans"].as_array().is_none_or(|s| s.is_empty()) {
             continue;
         }
         errors += 1;
+        step = step.max(before_step(m["code"]["code"].as_str().unwrap_or("")));
         let one = m["children"].as_array().into_iter().flatten().find_map(|c| {
             let words = c["message"].as_str()?.to_lowercase();
             let safe = ["lifetime", "consider importing", "consider borrowing", "consider mutably borrowing", "to be mutable", "consider cloning", "dereferenc", "longer lived value"].iter().any(|w| words.contains(w)) && !words.contains("similar name");
@@ -388,7 +389,22 @@ fn proposed(json: &str, f: &Files) -> (usize, Files) {
             t.replace_range(a..b, &with);
         }
     }
-    (errors, out)
+    ((step, errors), out)
+}
+
+/// How far a build is from done: the steps the compiler still has before it,
+/// then how many errors it stopped at. It looks for names first, then at
+/// types, then at borrows, and tells of one step's errors only once those
+/// before are gone: two borrows wrong is further than one name missing.
+type Left = (u8, usize);
+
+fn before_step(code: &str) -> u8 {
+    match code {
+        "E0405" | "E0407" | "E0412" | "E0422" | "E0423" | "E0424" | "E0425" | "E0426" | "E0428" | "E0432" | "E0433" | "E0531" | "E0532" | "E0573" | "E0574" | "E0583" => 3,
+        // A lifetime that doesn't live long enough has no number.
+        "" | "E0373" | "E0381" | "E0382" | "E0384" | "E0499" | "E0502" | "E0503" | "E0505" | "E0506" | "E0507" | "E0515" | "E0521" | "E0594" | "E0596" | "E0597" | "E0621" | "E0700" | "E0713" | "E0716" => 1,
+        _ => 2,
+    }
 }
 
 /// Crates the code uses and Cargo.toml doesn't name: Cargo.toml with the
@@ -404,7 +420,7 @@ fn with_crates(json: &str, cargo: &str, line: &dyn Fn(&str) -> Option<String>) -
 }
 
 /// An app that doesn't build, with what the compiler proposes put in, when
-/// fewer mistakes are left then. A model can think for half an hour about
+/// that gets it further. A model can think for half an hour about
 /// what the compiler has written out already.
 pub(crate) fn put_right(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Option<Files>, String> {
     if p.kind != Kind::Cosmic || f.get("Cargo.toml").is_none_or(|t| cargo_ok(home, p, t).is_err()) {
@@ -426,16 +442,16 @@ pub(crate) fn put_right(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) 
         // Always right to have, whatever comes to light behind it.
         if let Some(c) = with_crates(&r.printed, &now["Cargo.toml"], &|n| kit.crate_line(n)).filter(|c| cargo_ok(home, p, c).is_ok()) {
             now.insert("Cargo.toml".into(), c);
-            (first, best) = (None, Some((usize::MAX, now.clone())));
+            (first, best) = (None, Some(((u8::MAX, 0), now.clone())));
             continue;
         }
         let (errors, next) = proposed(&r.printed, &now);
         // Broken off, or not the code's fault: nothing to count.
-        if errors == 0 {
+        if errors.1 == 0 {
             break;
         }
         let least = *first.get_or_insert(errors);
-        if errors < best.as_ref().map_or(least, |b: &(usize, Files)| b.0) {
+        if errors < best.as_ref().map_or(least, |b: &(Left, Files)| b.0) {
             best = Some((errors, now.clone()));
         }
         if next == now {
@@ -770,15 +786,26 @@ mod tests {
         let life = said("error", "consider introducing a named lifetime parameter", "MaybeIncorrect", &[(32, 32, "'a "), (18, 18, "'a "), (6, 6, "<'a>")]);
         // The same said twice is put in once; a warning isn't acted on.
         let (n, out) = proposed(&format!("{life}{life}{}", said("warning", "lifetime", "MachineApplicable", &[(0, 2, "")])), &f);
-        assert_eq!((n, out["src/app.rs"].as_str()), (2, "fn row<'a>(&self, b: &'a Book) -> Vec<&'a str> {}\n"));
+        assert_eq!((n, out["src/app.rs"].as_str()), ((1, 2), "fn row<'a>(&self, b: &'a Book) -> Vec<&'a str> {}\n"));
         for no in [
             said("error", "a function with a similar name exists", "MaybeIncorrect", &[(3, 6, "raw")]),
             said("error", "consider importing one of these", "MaybeIncorrect", &[(0, 0, "use a::B;\n"), (0, 0, "use c::B;\n")]),
             said("error", "use this", "HasPlaceholders", &[(3, 6, "raw")]),
             said("error", "use this", "MachineApplicable", &[(3, 600, "raw")]),
         ] {
-            assert_eq!(proposed(&no, &f), (1, f.clone()), "{no}");
+            assert_eq!(proposed(&no, &f), ((1, 1), f.clone()), "{no}");
         }
+    }
+
+    /// One name missing, then two borrows that only show once it's there.
+    #[test]
+    fn a_later_step_counts_as_further() {
+        let left = |codes: &[&str]| {
+            let j: String = codes.iter().map(|c| serde_json::json!({"reason": "compiler-message", "message": {"level": "error", "code": {"code": c}, "spans": [{}], "children": []}}).to_string() + "\n").collect();
+            proposed(&j, &Files::new()).0
+        };
+        assert!(left(&["E0716", "E0515"]) < left(&["E0425"]) && left(&["E0308"; 4]) < left(&["E0432"]));
+        assert!(left(&["E0716"]) < left(&["E0716", "E0515"]) && left(&["E0425"]) < left(&["E0425", "E0308"]));
     }
 
     #[test]
