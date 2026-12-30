@@ -1041,19 +1041,25 @@ pub struct Plan<'a> {
 fn make_room(l: &Layout) -> Result<()> {
     ensure_esp(l)?;
     let need_esp = largest_uki(l) * 13 / 10 + (16 << 20);
-    let mut keep = KEEP_OTHERS.saturating_sub(1).max(1);
-    prune(l, keep)?;
-    while util::free_bytes(&l.esp)? < need_esp && keep > 1 {
-        keep -= 1;
-        prune(l, keep)?;
-    }
-    if util::free_bytes(&l.esp)? < need_esp {
+    if !fewer_versions(l, need_esp)? {
         bail!("not enough room on the boot partition for another system version. Unpinning a version frees room: discovery unpin");
     }
     if util::free_bytes(&l.top)? < crate::health::UPDATE_ROOM {
         bail!("less than 5 GB is free on the system drive. Free some space, then try again.");
     }
     Ok(())
+}
+
+/// Older versions go, the oldest first and never the newest fallback, until
+/// `need` bytes are free on the boot partition. False: there is still less.
+fn fewer_versions(l: &Layout, need: u64) -> Result<bool> {
+    let mut keep = KEEP_OTHERS.saturating_sub(1).max(1);
+    prune(l, keep)?;
+    while util::free_bytes(&l.esp)? < need && keep > 1 {
+        keep -= 1;
+        prune(l, keep)?;
+    }
+    Ok(util::free_bytes(&l.esp)? >= need)
 }
 
 fn preparing_file(l: &Layout) -> PathBuf {
@@ -2054,6 +2060,16 @@ pub fn publish_in_place(l: &Layout) -> Result<Option<PathBuf>> {
     // Prepare and sign a copy next to it first, so a failed signature never
     // replaces the working, signed entry.
     let tmp = l.entries_dir().join(format!(".{ENTRY_PREFIX}{booted}.efi.new"));
+    // The new image lies beside the old one until it is whole. On a small or
+    // shared boot partition the older versions could have left no room for
+    // that, and the old image stayed in use, with a kernel or drivers that
+    // were no longer there (5.165). An update being prepared makes its own.
+    let need = fs::metadata(&uki)?.len() + (16 << 20);
+    if util::free_bytes(&l.esp).is_ok_and(|free| free < need) && !being_prepared(l) {
+        if let Err(e) = fewer_versions(l, need) {
+            util::log(&format!("making room for the rebuilt startup image: {e}"));
+        }
+    }
     util::copy_flush_rename(&uki, &tmp)?;
     if secure::keys_exist() {
         if let Err(e) = secure::sign(&tmp) {

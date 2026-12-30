@@ -15,7 +15,7 @@ pass=0
 ok()   { pass=$((pass + 1)); printf '  ok   %s\n' "$1"; }
 fail() { printf '  FAIL %s\n' "$1"; exit 1; }
 check() { if eval "$2"; then ok "$1"; else fail "$1   [$2]"; fi; }
-cleanup() { [ -n "${KEEP:-}" ] && { echo "kept $T"; return; }; umount "$T/top" 2>/dev/null || true; rm -rf "$T"; }
+cleanup() { [ -n "${KEEP:-}" ] && { echo "kept $T"; return; }; umount "$T/small" 2>/dev/null || true; umount "$T/top" 2>/dev/null || true; rm -rf "$T"; }
 trap cleanup EXIT
 
 truncate -s 12G "$T/disk.img"
@@ -409,6 +409,15 @@ check "from then on the same note holds nothing" '"$BIN" update > "$T/out21e" 2>
 check "without a readable feed and nothing found before, updating is as ever" 'DISCOVERY_NEWS_URL="file://$T/no-news.xml" "$BIN" update > "$T/out21f" 2>&1 && [ -n "$(staged)" ]'
 "$BIN" update --cancel > /dev/null
 unset DISCOVERY_NEWS_URL
+
+echo "22. A startup image rebuilt while the boot partition is nearly full"
+used=$(du -sb "$T/esp" | cut -f1); before=$(ls "$T/esp/EFI/Linux" | wc -l)
+mkdir "$T/small"; mount -t tmpfs -o "size=$((used + 6000000))" tmpfs "$T/small"
+cp -a "$T/esp/." "$T/small/"
+head -c 9700000 /dev/urandom > "$T/rebuilt3.efi"
+check "older versions make room for it" '[ "$before" -gt 2 ] && DISCOVERY_ESP="$T/small" DISCOVERY_UKI="$T/rebuilt3.efi" "$BIN" publish-startup-image > /dev/null'
+check "the running version has the new one, and a version to go back to is left" '[ "$(find "$T/small/EFI/Linux" -name "*.efi" | wc -l)" -ge 2 ] && find "$T/small/EFI/Linux" -name "*.efi" -exec cmp -s {} "$T/rebuilt3.efi" \; -print | grep -q "discovery-$(basename "$RUNNING")"'
+umount "$T/small"
 
 echo
 echo "All $pass checks passed."
