@@ -1,0 +1,11 @@
+[Unit]
+Description=DiscoveryOS: notice what is put into Local AI's drop folder
+# Switched on in Local AI, Settings > Drop folder. The kernel tells when
+# something in the folder changes; nothing runs until then.
+
+[Path]
+PathChanged=%h/Drop for Local AI
+Unit=discovery-ai-drop.service
+
+[Install]
+WantedBy=default.target

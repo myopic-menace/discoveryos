@@ -598,16 +598,8 @@ fn qp_decode(s: &[u8], header: bool) -> Vec<u8> {
     out
 }
 
-/// Windows-1252's own letters in 0x80..0x9F (curly quotes, dashes, the euro).
-const CP1252: [char; 32] = ['\u{20ac}', '\u{fffd}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{fffd}', '\u{17d}', '\u{fffd}', '\u{fffd}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{fffd}', '\u{17e}', '\u{178}'];
-
 fn decode_charset(b: &[u8], charset: &str) -> String {
-    let cs = charset.to_ascii_lowercase();
-    if cs.contains("8859") || cs.contains("1252") || cs.contains("latin") {
-        b.iter().map(|&c| if (0x80..0xa0).contains(&c) { CP1252[(c - 0x80) as usize] } else { c as char }).collect()
-    } else {
-        String::from_utf8_lossy(b).into_owned()
-    }
+    crate::localai_letters::decode(b, charset).unwrap_or_else(|| crate::localai_letters::text(b))
 }
 
 /// Words in a header, with =?charset?B?...?= parts decoded.
@@ -1503,11 +1495,12 @@ fn today_file(home: &Path) -> PathBuf {
 }
 
 pub fn load(home: &Path) -> Today {
-    fs::read(today_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    crate::localai_mend::object(&today_file(home))
 }
 
 /// Serialize only the read/modify/write, never a network request or model run.
-/// A damaged or inaccessible list must not become an empty list on the next edit.
+/// An inaccessible list must not become an empty one on the next edit, and
+/// of a damaged one everything that can be read stays (5.161).
 fn edit_list(home: &Path, edit: impl FnOnce(&mut Today)) -> util::Result<()> {
     let _writer = util::Lock::take_wait(&localai::data_dir(home).join("today-write.lock"), 2)?;
     let path = today_file(home);
@@ -1517,7 +1510,7 @@ fn edit_list(home: &Path, edit: impl FnOnce(&mut Today)) -> util::Result<()> {
         Err(e) => return Err(e.into()),
     };
     let mut t = match &old {
-        Some(bytes) => serde_json::from_slice(bytes)?,
+        Some(_) => crate::localai_mend::read_object::<Today>(&path)?.0,
         None => Today::default(),
     };
     edit(&mut t);
@@ -1576,8 +1569,15 @@ pub fn send_item(home: &Path, id: &str) -> Result<(), String> {
         return Err("That one was already sent.".into());
     }
     let d = i.draft.clone().ok_or("That draft is gone.")?;
-    send(&acc, &d)?;
-    set_done(home, id, true, "Sent").map_err(|e| e.to_string())
+    // Sent, but the list couldn't be written: pressing Send again must not
+    // send it twice (5.161).
+    static WENT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let went = || WENT.lock().unwrap_or_else(|e| e.into_inner());
+    if !went().iter().any(|x| x == id) {
+        send(&acc, &d)?;
+        went().push(id.to_string());
+    }
+    set_done(home, id, true, "Sent").map_err(|e| format!("It was sent, but the list couldn't be saved ({e}). Press Skip on it when there is room on the drive."))
 }
 
 // ---------------------------------------------------------------- the check-in
@@ -2074,12 +2074,16 @@ BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261222T200000Z\r\nSTATUS:CANCELLED\r\nSUMMARY
     }
 
     #[test]
-    fn an_unreadable_today_list_is_never_overwritten() {
+    fn an_unreadable_today_list_is_never_lost() {
         let h = std::env::temp_dir().join(localai::new_id("today-unreadable"));
         fs::create_dir_all(localai::data_dir(&h)).unwrap();
         fs::write(today_file(&h), "{").unwrap();
+        add_todo(&h, "New task").unwrap();
+        assert_eq!(fs::read_to_string(today_file(&h).with_extension("json.damaged")).unwrap(), "{");
+        // One that can't even be opened stays as it is.
+        fs::remove_file(today_file(&h)).unwrap();
+        fs::create_dir(today_file(&h)).unwrap();
         assert!(add_todo(&h, "New task").is_err());
-        assert_eq!(fs::read_to_string(today_file(&h)).unwrap(), "{");
         let _ = fs::remove_dir_all(&h);
     }
 
@@ -2162,6 +2166,30 @@ BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261222T200000Z\r\nSTATUS:CANCELLED\r\nSUMMARY
             }
         });
         port
+    }
+
+    #[test]
+    fn mail_that_went_out_is_never_called_unsent() {
+        let home = std::env::temp_dir().join(localai::new_id("today-sent"));
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        // The list can't be written once the mail is on its way (a full drive).
+        let h = home.clone();
+        let smtp = fake_server_during(false, log.clone(), move || {
+            let _ = fs::remove_file(today_file(&h));
+            fs::create_dir_all(today_file(&h)).unwrap();
+        });
+        save_account(&home, &Account { address: "me@example.org".into(), password: "right".into(), imap: "127.0.0.1:1".into(), smtp: format!("127.0.0.1:{smtp}"), ..Default::default() }).unwrap();
+        let i = add_draft(&home, "Rent", Draft { to: "a@example.org".into(), subject: "Rent".into(), body: "Hi".into(), ..Default::default() }).unwrap();
+        let e = send_item(&home, &i.id).unwrap_err();
+        assert!(e.contains("was sent") && e.contains("Skip"), "{e}");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn mail_in_other_letters_is_read() {
+        assert_eq!(decode_words("=?windows-1251?B?z/Do4uXy?="), "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}");
+        assert_eq!(decode_words("=?ISO-8859-2?Q?k=F9=F2?="), "k\u{16f}\u{148}");
+        assert_eq!(decode_words("=?iso-8859-1?Q?caf=E9_=80?="), "caf\u{e9} \u{20ac}");
     }
 
     #[test]

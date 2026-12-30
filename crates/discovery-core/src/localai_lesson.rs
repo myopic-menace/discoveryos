@@ -533,7 +533,11 @@ fn plan(topic: &str, shelf: &dyn Shelf, ask: &mut Ask, say: &mut dyn FnMut(Strin
     let hits = shelf.found(topic);
     // "Volcanoes" is on the page "Volcano".
     let one = topic.rsplit_once(' ').map_or_else(|| stem(topic), |(a, b)| format!("{a} {}", stem(b)));
-    let main = [topic, &one].into_iter().find_map(|t| shelf.named(t).filter(|p| is_about(topic, p))).or_else(|| hits.iter().take(5).find_map(|(t, b, l)| shelf.read(t, b, l).filter(|p| is_about(topic, p)))).ok_or(No::NotThere)?;
+    // “World war 2” is on the page “World War II”.
+    let roman = topic.rsplit_once(' ').and_then(|(a, n)| Some(format!("{a} {}", ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"].get(n.parse::<usize>().ok()?.checked_sub(1)?)?))).unwrap_or_default();
+    // And names have their capitals: “French Revolution”.
+    let each = |s: &str| s.split(' ').map(capital).collect::<Vec<_>>().join(" ");
+    let main = [topic.to_string(), one, roman.clone(), each(topic), each(&roman)].iter().filter(|t| !t.is_empty()).find_map(|t| shelf.named(t).filter(|p| is_about(topic, p))).or_else(|| hits.iter().take(5).find_map(|(t, b, l)| shelf.read(t, b, l).filter(|p| is_about(topic, p)))).ok_or(No::NotThere)?;
     say(format!("Looked in the offline library: {}", main.title));
     let mut titles = vec![main.title.clone()];
     titles.extend(shelf.linked(&main));
@@ -548,12 +552,14 @@ fn plan(topic: &str, shelf: &dyn Shelf, ask: &mut Ask, say: &mut dyn FnMut(Strin
             continue;
         }
         let twice = |p: &str| stops.iter().any(|s| s.page.eq_ignore_ascii_case(p));
-        // The page has to be there; a search finds it under a near name.
+        // The page has to be there, under this name or a near one, and has to
+        // go into the question: “Pressure” says nothing of volcanoes.
+        let fits = |p: &Page| goes_into(&question, p) || goes_into(&title, p);
         let found = if page.eq_ignore_ascii_case(&main.title) { Some(main.clone()) } else {
-            shelf.named(&page).or_else(|| shelf.found(&page).into_iter().take(3).find_map(|(t, b, l)| {
-                // It has to go into the question too.
-                same_page(&page, &t, topic, &question).then(|| shelf.read(&t, &b, &l)).flatten().filter(|p| goes_into(&question, p))
-            }))
+            shelf
+                .named(&page)
+                .filter(|p| fits(p))
+                .or_else(|| shelf.found(&page).into_iter().take(3).find_map(|(t, b, l)| same_page(&page, &t, topic, &question).then(|| shelf.read(&t, &b, &l)).flatten().filter(|p| fits(p))))
         };
         let Some(p) = found.filter(|p| !twice(&p.title)) else { continue };
         stops.push(Stop { title, question, page: p.title, book: p.book, link: p.link, done: false });
@@ -1165,6 +1171,14 @@ mod tests {
 
     fn library() -> Books {
         Books(vec![("Atom", ATOM), ("Volcano", "A volcano is a rupture in the crust. Volcanoes erupt.")])
+    }
+
+    #[test]
+    fn a_page_that_says_nothing_of_the_question_is_left_out() {
+        let shelf = Books(vec![("World War II", "World War II was a war. The war ended in 1945."), ("Pressure", "Pressure is force over an area. Pressure is measured in pascals."), ("Tank", "A tank is a heavy vehicle. A tank has tracks.")]);
+        let plan = json!({ "lessons": [{ "title": "The war", "question": "What was the war?", "page": "World War II" }, { "title": "Pressure at sea", "question": "Why did submarines need a pressure hull?", "page": "Pressure" }, { "title": "Tanks", "question": "What is a tank?", "page": "Tank" }] });
+        let (_, l, _) = run(&shelf, &mut model(plan, good(), &[]), Learn::Topic, "world war 2", None);
+        assert_eq!(l.unwrap().stops.iter().map(|s| s.page.clone()).collect::<Vec<_>>(), ["World War II", "Tank"]);
     }
 
     #[test]
