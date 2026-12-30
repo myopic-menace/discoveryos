@@ -22,18 +22,10 @@ def head(text):
     return dict(l.split(": ", 1) for l in h.splitlines()), body.strip() + "\n"
 
 
-USUAL = re.compile(r"import (android\.(app|os|widget|view|content|graphics)\.\w+|java\.util\.\w+|java\.io\.\w+);")
-KNOWN = ("use cosmic::app::Task;", "use cosmic::{Element, theme};", "use serde::", "use cosmic::iced::{Alignment, Length, Subscription};", "use cosmic::iced::{Length, Subscription};", "use cosmic::widget::")
-
-
 def uses(kind, text):
-    """The imports a model wouldn't guess, in front of the parts."""
-    if kind == "java":
-        l = [i for i in re.findall(r"^import .*;$", text, re.M) if not USUAL.fullmatch(i)]
-        packs = [i.rsplit(".", 1)[0] for i in l]
-        l = list(dict.fromkeys(f"{k}.*;" if packs.count(k) > 2 else i for i, k in zip(l, packs)))
-    else:
-        l = [i for i in re.findall(r"^(?:mod \w+;|use .*;)$", text, re.M) if not i.startswith(KNOWN)]
+    """All the imports, in front of the parts. Never leave out the usual ones:
+    a model takes the ones it sees for all there are, and its app doesn't build."""
+    l = re.findall(r"^import .*;$" if kind == "java" else r"^(?:mod \w+;|use .*;)$", text, re.M)
     return "\n".join(l) + "\n\n" if l else ""
 
 

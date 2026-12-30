@@ -1,8 +1,8 @@
 package forge.app;
 
-import android.app.Activity;
-import android.os.Bundle;
-import android.widget.LinearLayout;
+import android.app.*;
+import android.os.*;
+import android.widget.*;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 

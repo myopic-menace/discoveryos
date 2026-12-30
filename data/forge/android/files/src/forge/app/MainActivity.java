@@ -1,16 +1,13 @@
 package forge.app;
 
-import android.app.Activity;
-import android.content.Intent;
+import android.app.*;
+import android.content.*;
 import android.net.Uri;
-import android.os.Bundle;
-import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.Toast;
-import java.io.IOException;
-import java.io.OutputStream;
+import android.os.*;
+import android.widget.*;
+import java.io.*;
 import java.time.LocalDate;
-import java.util.TreeMap;
+import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONException;

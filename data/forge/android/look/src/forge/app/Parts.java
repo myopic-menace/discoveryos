@@ -1,21 +1,12 @@
 package forge.app;
 
-import android.app.Activity;
-import android.app.AlertDialog;
-import android.content.Context;
+import android.app.*;
+import android.content.*;
 import android.content.res.ColorStateList;
-import android.graphics.Insets;
+import android.graphics.*;
 import android.text.InputType;
-import android.view.Gravity;
-import android.view.View;
-import android.view.WindowInsets;
-import android.widget.Button;
-import android.widget.EditText;
-import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.Switch;
-import android.widget.TextView;
+import android.view.*;
+import android.widget.*;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 

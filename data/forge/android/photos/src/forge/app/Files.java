@@ -1,16 +1,12 @@
 package forge.app;
 
-import android.content.ContentProvider;
-import android.content.ContentValues;
-import android.content.Context;
+import android.content.*;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
-import android.os.ParcelFileDescriptor;
+import android.os.*;
 import android.provider.OpenableColumns;
-import java.io.File;
-import java.io.FileNotFoundException;
-import java.io.IOException;
+import java.io.*;
 
 // <part>
 /** Lets another app (the camera, a mail) read or write one file of the folder "shared", and nothing else. */

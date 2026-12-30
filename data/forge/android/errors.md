@@ -24,3 +24,5 @@ The database was made before the change. Raise the version in `Store` and add th
 A view can only be in one place. Make a new one each time the screen is drawn.
 ## doesn't fit in its height|is cut short
 Give it `WRAP_CONTENT` as its height and no `setMaxLines`, so big letters fit too.
+## symbol: class|symbol:   class| does not exist|variable super
+An import is missing at the top of that file (`does not override` and `cannot be converted to Context` come from the same). Use whole packages: `import android.app.*; import android.content.*; import android.os.*; import android.view.*; import android.widget.*; import java.util.*;`. `Notification`, `Activity`, `AlertDialog` are in `android.app`, `Settings` in `android.provider`, `PackageManager` in `android.content.pm`, `DateFormat` in `android.text.format`.

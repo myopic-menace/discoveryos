@@ -1,11 +1,8 @@
 package forge.app;
 
-import android.content.Context;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.view.Choreographer;
-import android.view.MotionEvent;
-import android.view.View;
+import android.content.*;
+import android.graphics.*;
+import android.view.*;
 import java.util.function.Consumer;
 
 // <part>

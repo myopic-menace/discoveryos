@@ -1,28 +1,15 @@
 package forge.app;
 
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
-import android.app.Service;
-import android.content.BroadcastReceiver;
-import android.content.Context;
-import android.content.Intent;
-import android.content.IntentFilter;
+import android.app.*;
+import android.content.*;
 import android.content.pm.ServiceInfo;
-import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
-import android.media.AudioManager;
-import android.media.MediaMetadata;
-import android.media.MediaPlayer;
+import android.media.*;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.net.Uri;
-import android.os.Binder;
-import android.os.IBinder;
-import android.os.PowerManager;
-import java.io.IOException;
-import java.util.List;
+import android.os.*;
+import java.io.*;
+import java.util.*;
 
 // <part>
 /** Plays on with the screen off, and shows in the notifications, on the lock screen, on headphones and in the car. */

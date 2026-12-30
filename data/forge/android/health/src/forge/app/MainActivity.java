@@ -1,9 +1,7 @@
 package forge.app;
 
-import android.app.Activity;
-import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.TextView;
+import android.app.*;
+import android.widget.*;
 import java.time.LocalDate;
 
 // <part>

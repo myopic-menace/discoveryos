@@ -18,3 +18,4 @@ The app has the look of Duskfall: always dark, the font Jost, in `res/`. Colors:
     LinearLayout page = Parts.tabs(this, names, icons, open, i -> { open = i; show(); }); // pages in a bar at the bottom
 
 Draw a screen in one method `show()` and call it again after every change. Lists of more than 100 rows: a `ListView` on a still page.
+An example may do more than was asked: leave out what this app doesn't need.

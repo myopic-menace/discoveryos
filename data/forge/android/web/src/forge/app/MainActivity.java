@@ -1,21 +1,14 @@
 package forge.app;
 
-import android.app.Activity;
-import android.content.Intent;
-import android.graphics.Insets;
+import android.app.*;
+import android.content.*;
+import android.graphics.*;
 import android.net.Uri;
-import android.os.Build;
-import android.os.Bundle;
-import android.os.VibrationEffect;
-import android.os.Vibrator;
-import android.view.WindowInsets;
-import android.webkit.JavascriptInterface;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
-import java.io.IOException;
-import java.util.Map;
+import android.os.*;
+import android.view.*;
+import android.webkit.*;
+import java.io.*;
+import java.util.*;
 
 // <part>
 /** The app is a web page in assets/, and Java gives it what only a phone can: window.Phone. */
