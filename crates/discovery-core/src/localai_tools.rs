@@ -765,6 +765,11 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             if let Some(s) = v["text"].as_str().filter(|_| name == "read_file" && crate::localai_read::is_table(&a("path")) && v["characters_in_all"].is_null()).and_then(crate::localai_read::sums) {
                 v["worked_out"] = json!(s);
             }
+            // Small models read the file they are to change, and then say
+            // they have no tool for it.
+            if name == "read_file" && v["text"].is_string() && g.writable(&a("path"), ctx.home).is_ok() && asks_for_change(own_words(ctx.chat).next_back().unwrap_or("")) {
+                v["to_change_it"] = json!("Call propose_plan now, with a write_file step: this path, and the whole new text of the file with only what was asked changed. The person then presses Do it.");
+            }
             let short = |p: String| Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p);
             let words = match name {
                 "shared_folders" => "Looked at your shared folders".to_string(),
@@ -1070,6 +1075,12 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             None => err(&format!("There is no tool called {other}."), "Tried a tool that isn't there"),
         },
     }
+}
+
+/// Do these words ask for something to be changed?
+fn asks_for_change(t: &str) -> bool {
+    const WORDS: [&str; 18] = ["add", "append", "change", "replace", "remove", "delete", "fix", "correct", "update", "edit", "rewrite", "insert", "put", "write", "sort", "cross", "strike", "swap"];
+    t.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| WORDS.contains(&w))
 }
 
 /// Look a plan over before the person sees it. A file it would write over
