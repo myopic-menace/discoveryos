@@ -139,6 +139,11 @@ impl Trail {
     /// may be another one by then, and not when it went wrong.
     pub fn keep(&mut self, name: &str, call: String, result: &Value) {
         const STAYS: [&str; 19] = ["look_up_offline", "read_offline_page", "search_my_files", "search_files", "list_folder", "shared_folders", "read_file", "read_document", "read_project_file", "find_notes", "read_note", "open_web_page", "web_search", "set_timer", "schedule_job", "do_overnight", "start_helper", "draft_email", "propose_plan"];
+        // These can change what there is to read.
+        if matches!(name, "run_command" | "use_computer" | "save_file" | "edit_file") {
+            const SET: [&str; 6] = ["set_timer", "schedule_job", "do_overnight", "start_helper", "draft_email", "propose_plan"];
+            self.done.retain(|k, _| SET.contains(&k.split(' ').next().unwrap_or("")));
+        }
         if STAYS.contains(&name) && !result["error"].is_string() {
             self.done.insert(call, result.clone());
         }
@@ -1076,12 +1081,12 @@ fn plan_can_work(ctx: &Ctx, p: &crate::localai_actions::Plan) -> Result<(), Stri
     // Each doubt once: a plan sent again as it is, is what was wanted.
     let first = |what: String| ctx.trail.borrow_mut().done.insert(what, Value::Null).is_none();
     let g = crate::ai::Guard::new(&crate::ai::Settings::for_user(ctx.home), ctx.home);
-    let text_of = |f: &Path| g.existing(&f.to_string_lossy(), ctx.home).ok().and_then(|p| std::fs::read_to_string(p).ok()).filter(|t| t.len() <= 8_000);
+    let text_of = |f: &Path| g.existing(&f.to_string_lossy(), ctx.home).ok().and_then(|p| std::fs::read_to_string(p).ok());
     let whole = "Call propose_plan again with the whole new contents in text: everything in it now, changed only where the person asked.";
     if let Err((why, unread)) = crate::localai_actions::check(ctx.home, p, &seen) {
         let Some(f) = unread else { return Err(why) };
         first(format!("read_file {}", f.display()));
-        return Err(match text_of(&f) {
+        return Err(match text_of(&f).filter(|t| t.len() <= 8_000) {
             Some(t) => {
                 ctx.trail.borrow_mut().note("read_file", &json!({ "text": t }));
                 format!("{why} Nothing was laid out yet. This is in it now:\n{t}\n{whole}")
