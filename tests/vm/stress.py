@@ -836,18 +836,18 @@ DOINGS = [
     ("a look", "test:discovery look skyglass; discovery look moonstone", ""),
     ("icons", "test:discovery icons nebula; discovery icons starlight", ""),
     ("the unlock screen", "discovery unlock-screen koi && discovery unlock-screen orbit", ""),
-    ("switches", "for s in weekly-updates scheduler power-saver hotspot-updates sign-in-once; do discovery $s off; discovery $s on; done", ""),
+    ("switches", "export SUDO_USER=test; for s in weekly-updates scheduler power-saver hotspot-updates sign-in-once; do discovery $s off; discovery $s on; done", ""),
     ("AppArmor", "discovery apparmor off; discovery apparmor on", ""),
     ("read-only", "discovery read-only off && discovery read-only on", ""),
     ("startup files made again", "discovery read-only --run mkinitcpio -P", ""),
-    ("installing a program", "pacman -S --noconfirm cowsay lolcat tree", "pacman -Rns --noconfirm cowsay lolcat tree"),
-    ("removing a program", "pacman -S --noconfirm --needed figlet; pacman -Rns --noconfirm figlet", ""),
-    ("undoing an install", "pacman -S --noconfirm --needed sl; discovery undo", "discovery update --cancel; pacman -Rns --noconfirm sl"),
+    ("installing a program", "pacman -Sy --noconfirm cowsay lolcat tree", "pacman -Rns --noconfirm cowsay lolcat tree"),
+    ("removing a program", "pacman -Sy --noconfirm --needed figlet; pacman -Rns --noconfirm figlet", ""),
+    ("undoing an install", "pacman -Sy --noconfirm --needed sl; discovery undo", "discovery update --cancel; pacman -Rns --noconfirm sl"),
     ("keeping a version", "discovery pin Kept; discovery unpin 1", ""),
     ("a backup", "head -c 150M /dev/urandom > /home/test/Documents/big.bin; discovery backup now", ""),
-    ("an earlier copy", "test:discovery history Documents/letter.txt", ""),
+    ("an earlier copy", "SUDO_USER=test discovery history /home/test/Documents/letter.txt", ""),
     ("an update", "/var/tmp/up/discovery update --add /var/tmp/up/overlay.tar --files-only", "discovery update --cancel"),
-    ("going back a version", "discovery back", "discovery update --cancel"),
+    ("going back a version", "discovery back", ""),
     ("cleaning up", "discovery cleanup; discovery space free --yes", ""),
 ]
 
@@ -891,6 +891,10 @@ def s_sys_cuts(r):
             rng.shuffle(works)
         name, cmd, undo = works[n % len(works)]
         n += 1
+        if name == "going back a version":
+            # There has to be one to go back to.
+            r.stage()
+            r.restart()
         r.m.ok("sync")
         before = set(unpacked(r.m.ok(f"{FILES.format('-size +0')} | gzip -9 | base64 -w0", wait=200).split()))
         r.m.tell(f"( {line(cmd)} ) < /dev/null > /var/tmp/doing.log 2>&1 &")
@@ -907,6 +911,9 @@ def s_sys_cuts(r):
         r.expect("No database errors" in db and "db.lck" not in db, f"the list of programs is sound after cut {n} ({name}) {db[-500:]}")
         r.healthy(f"after cut {n} ({name})")
         crashes(r, f"after cut {n} ({name})")
+        # Off or on, a program that is only watched may do its work.
+        held = r.m.run("grep -c '(enforce)' /sys/kernel/security/apparmor/profiles")[1].strip()
+        r.expect(held.isdigit() and int(held) < 25, f"AppArmor holds few programs back after cut {n} ({name}): {held}")
         r.m.run("discovery update --cancel", wait=200)
         code, out = do(cmd)
         r.expect(code == 0, f"{name} works after cut {n}" + (f" {out[-700:]}" if code else ""))
