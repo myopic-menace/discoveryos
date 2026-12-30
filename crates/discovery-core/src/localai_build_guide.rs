@@ -1,0 +1,111 @@
+//! Forge and its guides (localai_guides.rs): which working example goes with
+//! a piece, and the ready files that go into the app.
+//!
+//! Ready files are kept beside the app's own code, in `ready/`, so an app
+//! stays whole when the guide is removed or a newer one looks different. The
+//! model is told of them and uses them; it doesn't get to see or write them.
+
+use crate::localai_build::{self as build, Files, Kind, Project};
+use crate::localai_guides::{self as guides, Guide, Guides};
+use crate::util;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Most of a guide that goes with one piece.
+const EXAMPLES: usize = 6_000;
+
+fn dir(home: &Path, p: &Project) -> PathBuf {
+    build::folder(home, &p.id).join("ready")
+}
+
+fn of(home: &Path, kind: Kind) -> Option<Guides> {
+    guides::ready(home, match kind {
+        Kind::Desktop | Kind::Android => Guide::Web,
+        Kind::Cosmic => Guide::Cosmic,
+        Kind::Native => Guide::Android,
+        Kind::Own => return None,
+    })
+}
+
+/// What goes with every question about an app that isn't planned yet.
+pub(crate) fn basics(home: &Path, kind: Kind) -> String {
+    of(home, kind).map(|g| g.basics()).unwrap_or_default()
+}
+
+/// The same for this app: as the guide was when it was begun, or nothing.
+pub(crate) fn basics_of(home: &Path, p: &Project) -> String {
+    if p.guided { util::read_opt(&dir(home, p).join("basics.md")).unwrap_or_default() } else { String::new() }
+}
+
+fn put(home: &Path, p: &mut Project, files: Vec<(String, PathBuf)>) -> Result<(), String> {
+    for (n, from) in files {
+        let to = dir(home, p).join("files").join(&n);
+        // One that is in the app already stays as the app was made with it.
+        if n.split('/').any(|x| x.is_empty() || x.starts_with('.')) || p.ready.contains(&n) && to.is_file() {
+            continue;
+        }
+        let bad = |e: std::io::Error| format!("A file of the guide couldn't be copied: {e}");
+        fs::create_dir_all(to.parent().unwrap_or(&to)).map_err(bad)?;
+        fs::copy(&from, &to).map_err(bad)?;
+        if !p.ready.contains(&n) {
+            p.ready.push(n);
+        }
+    }
+    Ok(())
+}
+
+/// A new app: does it go by the guide? Then its look goes in.
+pub(crate) fn begin(home: &Path, p: &mut Project) -> Result<(), String> {
+    let Some(g) = of(home, p.kind) else { return Ok(()) };
+    let d = dir(home, p);
+    fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    util::write_atomic(&d.join("basics.md"), g.basics().as_bytes(), 0o600).map_err(|e| e.0)?;
+    p.guided = true;
+    put(home, p, g.files("look"))
+}
+
+/// The examples for a piece, for the question that asks for it, and their
+/// ready files put into the app.
+pub(crate) fn examples(home: &Path, p: &mut Project, i: usize) -> Result<String, String> {
+    let Some(g) = p.guided.then(|| of(home, p.kind)).flatten() else { return Ok(String::new()) };
+    let it = &p.pieces[i];
+    let words = format!("{}\n{}", it.title, it.does.join("\n"));
+    let topics = g.pick(&words, EXAMPLES);
+    let mut s = String::new();
+    for t in &topics {
+        put(home, p, g.files(&t.name))?;
+        s.push_str(&format!("\n## {}\n{}\n", t.title, t.text));
+    }
+    if !s.is_empty() {
+        s = format!("\nA WORKING EXAMPLE FROM ANOTHER APP that did something alike. Do it the same way, with this app's own names, words and data; nothing from it is in this app{}.\n{s}", if topics.iter().any(|t| !g.files(&t.name).is_empty()) { " but its ready pieces" } else { "" });
+    }
+    Ok(s)
+}
+
+/// What to do about what a compiler or a test said.
+pub(crate) fn help(home: &Path, p: &Project, said: &str) -> String {
+    p.guided.then(|| of(home, p.kind)).flatten().and_then(|g| g.for_error(said)).map(|t| format!("What helps with that: {}\n", t.text)).unwrap_or_default()
+}
+
+/// The ready files the app's own code can call, for the prompts.
+pub(crate) fn named(p: &Project) -> String {
+    let l: Vec<&str> = p.ready.iter().map(|s| s.as_str()).filter(|n| (n.ends_with(".js") || n.ends_with(".java")) && !n.ends_with("Parts.java")).collect();
+    if l.is_empty() { String::new() } else { format!("Ready pieces that are in the app already; use them, never write them again: {}.\n", l.join(", ")) }
+}
+
+/// A ready file's text.
+pub(crate) fn text(home: &Path, p: &Project, n: &str) -> Option<String> {
+    if !p.ready.iter().any(|r| r == n) { return None }
+    util::read_opt(&dir(home, p).join("files").join(n))
+}
+
+/// Into a folder that holds the app's own files, which win.
+pub(crate) fn lay(home: &Path, p: &Project, f: &Files, to: &Path) -> Result<(), String> {
+    for n in p.ready.iter().filter(|n| !f.contains_key(*n)) {
+        let at = to.join(n);
+        let bad = |e: std::io::Error| format!("The app's ready files couldn't be put in: {e}");
+        fs::create_dir_all(at.parent().unwrap_or(to)).map_err(bad)?;
+        fs::copy(dir(home, p).join("files").join(n), &at).map_err(bad)?;
+    }
+    Ok(())
+}

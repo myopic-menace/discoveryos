@@ -112,7 +112,7 @@ fn the_example_works_and_mistakes_are_found() {
     }
     let (p, f) = plants();
     let stop = AtomicBool::new(false);
-    let t = try_page(&p, &f, &stop).unwrap();
+    let t = try_page(Path::new("/nowhere"), &p, &f, &stop).unwrap();
     assert!(t.fine() && t.looks.is_empty() && t.passed == 1 && !t.pictures.is_empty(), "{t:?}");
     if let Some(d) = std::env::var_os("LOOKS_DIR") {
         fs::write(Path::new(&d).join("plants.png"), &t.pictures[0]).unwrap();
@@ -121,7 +121,7 @@ fn the_example_works_and_mistakes_are_found() {
         let mut g = f.clone();
         assert!(g[n].contains(from));
         g.insert(n.into(), g[n].replace(from, to));
-        try_page(&p, &g, &stop).unwrap()
+        try_page(Path::new("/nowhere"), &p, &g, &stop).unwrap()
     };
     let t = with("plants.js", "const l = allPlants(), i", "const l = allPlantz(), i");
     assert!(!t.fine() && format!("{t:?}").contains("plants.js, line 3"), "{t:?}");
@@ -248,4 +248,38 @@ fn a_real_app_is_changed() {
     keep(&home, &mut p, Some(&Files::new())).unwrap();
     hand_over(&home, &mut p).unwrap();
     eprintln!("changed after going back: {:?}", crate::localai_code::changed(&home, &p.from));
+}
+
+/// With the guides unpacked in DISCOVERY_TRY_OUT: an app that goes by one
+/// has its look and ready pieces, and stays whole when the guide is removed.
+#[test]
+#[ignore = "needs the guides"]
+fn an_app_goes_by_the_guide() {
+    let home = PathBuf::from(std::env::var_os("DISCOVERY_TRY_OUT").expect("set DISCOVERY_TRY_OUT"));
+    let stop = AtomicBool::new(false);
+    let piece = |t: &str| Piece { n: 1, title: t.into(), does: vec!["Take a photo of a receipt and keep it in a gallery".into()], ..Default::default() };
+    let mut p = Project { id: "app-guided".into(), name: "Receipts".into(), asks: vec!["keep photos of receipts".into()], pieces: vec![piece("Photos of receipts")], ..Default::default() };
+    guide::begin(&home, &mut p).unwrap();
+    assert!(p.guided && p.ready == ["look.css"], "{:?}", p.ready);
+    let ex = guide::examples(&home, &mut p, 0).unwrap();
+    assert!(ex.contains("addPhoto") && p.ready.contains(&"photo.js".to_string()), "{:?} {ex}", p.ready);
+    assert!(rules_of(&home, &p, None).contains("Duskfall") && about(&p).contains("photo.js"));
+    let mut f = Files::new();
+    f.insert("a-screen.js".into(), "addScreen({ id: 'a', name: 'Receipts', icon: 'photo', draw: () => empty('No photos yet.', button('Add a photo', () => addPhoto({}), 'main'), 'photo') });".into());
+    let t = try_page(&home, &p, &f, &stop).unwrap();
+    assert!(t.broken.is_empty(), "{t:?}");
+    fs::write(home.join("guided.png"), &t.pictures[0]).unwrap();
+    if native::ready(&home, Kind::Native) {
+        let mut p = Project { id: "app-guided-2".into(), kind: Kind::Native, ..p.clone() };
+        p.ready.clear();
+        guide::begin(&home, &mut p).unwrap();
+        let mut f = native::begin(&home, &p).unwrap();
+        f.insert("src/forge/app/MainActivity.java".into(), "package forge.app;\nimport android.app.Activity;\nimport android.os.Bundle;\nimport android.widget.LinearLayout;\npublic class MainActivity extends Activity {\n  protected void onCreate(Bundle b) { super.onCreate(b); LinearLayout page = Ui.page(this); Parts.title(page, \"Receipts\"); LinearLayout card = Parts.card(page, \"Today\"); Ui.add(card, Parts.row(this, \"Milk\", \"Two\", null, null), 4); }\n}\n".into());
+        f.insert("tests-01.txt".into(), "test: opens\nsee Milk\n".into());
+        let t = try_out(&home, &p, &f, &stop).unwrap();
+        assert!(t.fine(), "{t:?}");
+        fs::write(home.join("guided-android.png"), &t.pictures[0]).unwrap();
+        delete(&home, &p.id);
+    }
+    delete(&home, &p.id);
 }

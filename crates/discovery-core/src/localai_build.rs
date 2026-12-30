@@ -27,6 +27,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[path = "localai_build_guide.rs"]
+pub(crate) mod guide;
 #[path = "localai_build_own.rs"]
 pub(crate) mod own;
 
@@ -177,6 +179,11 @@ pub struct Project {
     /// The lines of its code this change is about.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) spots: Vec<own::Spot>,
+    /// It goes by the guide, and the guide's ready files that are in it.
+    #[serde(default)]
+    pub guided: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ready: Vec<String>,
     #[serde(default)]
     pub created: i64,
     #[serde(default)]
@@ -483,12 +490,17 @@ fn color(c: &str) -> (&str, &'static str) {
 }
 
 /// The whole app as one page: what the person opens, or with its tests.
-fn page_of(p: &Project, f: &Files, tests: bool) -> (String, Lines) {
+fn page_of(home: &Path, p: &Project, f: &Files, tests: bool) -> (String, Lines) {
     let esc = crate::localai_doc::esc;
     let (accent, on) = color(&p.accent);
+    // The guide's look has colors of its own.
+    let look = match guide::text(home, p, "look.css") {
+        Some(l) => l,
+        None => format!("{KIT_CSS}\n:root{{--accent:{accent};--on:{on}}}"),
+    };
     let mut s = String::from("<!DOCTYPE html>");
     s.push_str(crate::localai_make::SEALED);
-    s.push_str(&format!("<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{}</title><meta name=\"theme-color\" content=\"{accent}\">\n<style>\n{KIT_CSS}\n:root{{--accent:{accent};--on:{on}}}\n", esc(&p.name)));
+    s.push_str(&format!("<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{}</title><meta name=\"theme-color\" content=\"{accent}\">\n<style>\n{look}\n", esc(&p.name)));
     let mut names: Vec<&String> = p.order.iter().filter(|n| f.contains_key(*n)).collect();
     names.extend(f.keys().filter(|n| !p.order.contains(n) && !is_test(n)));
     for n in names.iter().filter(|n| n.ends_with(".css")) {
@@ -508,6 +520,9 @@ fn page_of(p: &Project, f: &Files, tests: bool) -> (String, Lines) {
         lines.push((at, text.matches('\n').count() + 1, name.to_string()));
     };
     script("kit.js", KIT_JS);
+    for n in p.ready.iter().filter(|n| n.ends_with(".js") && !f.contains_key(*n)) {
+        script(n, &guide::text(home, p, n).unwrap_or_default());
+    }
     for n in names.iter().filter(|n| n.ends_with(".js")) {
         script(n, &f[*n]);
     }
@@ -560,11 +575,11 @@ impl Tried {
 
 /// Try the app out as it is with these files, whatever it's made of.
 fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tried, String> {
-    if p.kind.web() { try_page(p, f, stop) } else { native::try_out(home, p, f, stop) }
+    if p.kind.web() { try_page(home, p, f, stop) } else { native::try_out(home, p, f, stop) }
 }
 
-fn try_page(p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tried, String> {
-    let (html, lines) = page_of(p, f, true);
+fn try_page(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tried, String> {
+    let (html, lines) = page_of(home, p, f, true);
     let t = page::try_out(&html, p.kind == Kind::Android, stop)?;
     let mut out = Tried { broken: t.unread, looks: t.looks, passed: t.passed.len(), pictures: t.pictures, ..Default::default() };
     for (e, at) in t.errors {
@@ -579,6 +594,9 @@ fn try_page(p: &Project, f: &Files, stop: &AtomicBool) -> Result<Tried, String> 
         }
     }
     out.broken.extend(t.stuck);
+    if p.kind == Kind::Android {
+        out.broken.extend(crate::localai_apk::problems(&f.iter().filter(|(n, _)| !is_test(n)).map(|x| x.1.as_str()).collect::<Vec<_>>().join("\n")));
+    }
     out.broken.truncate(6);
     for (name, why, at) in t.failed {
         let own = f.iter().find(|(n, t)| is_test(n) && [format!("'{name}'"), format!("\"{name}\""), format!("`{name}`")].iter().any(|q| t.contains(q.as_str()))).map(|x| x.0.clone()).unwrap_or_default();
@@ -830,13 +848,21 @@ fn msg(role: &str, text: impl Into<String>) -> Value {
     json!({ "role": role, "content": text.into() })
 }
 
-fn rules(home: &Path, kind: Kind) -> String {
+/// `words` is what it's about: only the parts of the phone it needs go with it.
+fn rules(home: &Path, kind: Kind, guide: &str, words: &str) -> String {
     let start = "You build an app for somebody who isn't a programmer. It is made a piece at a time; after each piece it is put together, opened and tested by a program, and you hear what went wrong. Write complete, working code: no placeholders, no \"coming soon\", no buttons that do nothing, no made-up entries as if the person had put them in. Words in the app are short, plain and friendly, without emoji.";
     let phone = match kind {
-        Kind::Android => format!("\n\nThe app is for an Android phone held upright: one hand, big buttons, short lists. {}", crate::localai_apk::HOW.split_once("The app can use the phone").map(|x| format!("The app can use the phone{}", x.1)).unwrap_or_default()),
+        Kind::Android => format!("\n\nThe app is for an Android phone held upright: one hand, big buttons, short lists. {}", crate::localai_apk::how_for(words).split_once("The app can use the phone").map(|x| format!("The app can use the phone{}", x.1)).unwrap_or_default()),
         _ => String::new(),
     };
-    if kind.web() { format!("{start}\n\n{HOW}{phone}") } else { format!("{start}\n\n{}", native::how(home, kind)) }
+    let guide = if guide.is_empty() { String::new() } else { format!("\n\n{guide}") };
+    if kind.web() { format!("{start}\n\n{HOW}{phone}{guide}") } else { format!("{start}\n\n{}{guide}", native::how(home, kind)) }
+}
+
+/// The same for an app that is there, and one of its pieces.
+fn rules_of(home: &Path, p: &Project, it: Option<&Piece>) -> String {
+    let more = it.map(|i| format!("{} {}", i.title, i.does.join(" "))).unwrap_or_default();
+    rules(home, p.kind, &guide::basics_of(home, p), &format!("{} {more}", p.asks.join(" ")))
 }
 
 /// What a file of this kind of app is called, for the prompts.
@@ -929,7 +955,7 @@ impl Work<'_> {
     }
 
     fn plan(&mut self, kind: Kind, ask: &str) -> Result<Project, String> {
-        let sys = rules(self.home, kind);
+        let sys = rules(self.home, kind, &guide::basics(self.home, kind), ask);
         let q = format!("Plan this app. Don't write any code yet.\n\nWhat the person asked for:\n\u{201c}{ask}\u{201d}\n\nSplit it into pieces that are made one after another, 3 to {MOST_PIECES} of them: as many as it takes, a small app needs few. Rules:\n- The first piece already opens and does the most important thing.\n- Each later piece adds something the person can see and use, and builds on the ones before. Never a piece only for setup, looks or tests.\n- Everything they asked for is in some piece. Add only what an app like this can't do without; leave out accounts, sharing and anything that needs the internet.\n- One piece is 1 or 2 new files of at most 150 lines each. Split anything bigger.\n- \"does\": what the person can do then, exact enough to test: the names of buttons and fields, what happens, what is worked out and how.\n- \"files\": {} it writes or changes.\n- \"data\": every name given to save(), with the shape of what is kept there and the unit of every number. All pieces keep to it.\n- \"name\": a short name for the app (one or two words). \"accent\": one color as #rrggbb that suits it, dark enough for white letters.\nAnswer with JSON only.", like(kind).1);
         let shape = plan_shape(MOST_PIECES, true);
         for go in 0..3 {
@@ -957,7 +983,7 @@ impl Work<'_> {
 
     /// The pieces a later change takes.
     fn plan_change(&mut self, p: &Project, f: &Files, ask: &str) -> Result<(String, Vec<Piece>), String> {
-        let sys = rules(self.home, p.kind);
+        let sys = rules(self.home, p.kind, &guide::basics_of(self.home, p), &format!("{} {ask}", p.asks.join(" ")));
         let room = localai::room_for(&self.model) * 45 / 100;
         let q = format!("{}\nThe files now:\n{}\nThe person now says:\n\u{201c}{ask}\u{201d}\n\nPlan this change. Don't write any code yet. Most changes are one piece; a big one is up to {MOST_CHANGES}, each adding something that can be used. If they say something doesn't work, find the cause in the files first and name it in \"does\". Only what they ask: everything else stays as it is, and what they have entered must still be there afterwards.\n- \"title\": the change in a few words.\n- \"does\": what is different for the person then, exact enough to test.\n- \"files\": {} it changes or adds.\n- \"data\": what is kept, as it will be after the change, in full.\nAnswer with JSON only.", about(p), show(p, f, &[], room), like(p.kind).1);
         let shape = plan_shape(MOST_CHANGES, false);
@@ -980,7 +1006,7 @@ impl Work<'_> {
         shape["properties"]["pieces"]["minItems"] = json!(0);
         shape["properties"].as_object_mut().map(|o| o.remove("data"));
         shape["required"] = json!(["pieces"]);
-        let (t, _) = self.ask(&[msg("system", rules(self.home, p.kind)), msg("user", q)], true, Some(&shape), "Checking that nothing you asked for is missing")?;
+        let (t, _) = self.ask(&[msg("system", rules_of(self.home, p, None)), msg("user", q)], true, Some(&shape), "Checking that nothing you asked for is missing")?;
         Ok(read_plan(&t, MOST_MISSING, p.kind).map(|x| x.1).unwrap_or_default())
     }
 
@@ -1002,13 +1028,13 @@ impl Work<'_> {
     }
 
     /// Make one piece. The files with it in, or None when it couldn't be made.
-    fn piece(&mut self, p: &Project, i: usize, base: &Files) -> Result<(State, String, Option<Files>), String> {
+    fn piece(&mut self, p: &Project, i: usize, base: &Files, example: &str) -> Result<(State, String, Option<Files>), String> {
         let it = &p.pieces[i];
         let of = p.pieces.iter().filter(|x| x.change == it.change).count();
         let at = p.pieces[..=i].iter().filter(|x| x.change == it.change).count();
         let doing = |what: &str| format!("Piece {at} of {of}, {}: {what}", it.title);
         let code = if p.kind == Kind::Own { Some(own::Code::open(self.home, p)?) } else { None };
-        let sys = if code.is_some() { own::rules(p) } else { rules(self.home, p.kind) };
+        let sys = if code.is_some() { own::rules(p) } else { rules_of(self.home, p, Some(it)) };
         let room = localai::room_for(&self.model);
         let mut spots = p.spots.clone();
         let all = |f: &Files, spots: &[own::Spot]| match &code {
@@ -1016,10 +1042,10 @@ impl Work<'_> {
             None => show(p, f, &it.files, room * 45 / 100),
         };
         let how = code.as_ref().map(|c| format!(" Need to see more first? Then answer only `### LOOK` and under it, a line each, words to find or a file with lines, like `assets/web/js/app.js 120-200`. The files are far longer than what is open, so change them only with EDIT, and copy the SEARCH lines exactly; new code can go in a new file.\n{}", own::tests_like(p, c))).unwrap_or_default();
-        let there = |n: &str| code.as_ref().and_then(|c| c.text(base, n));
+        let there = |n: &str| code.as_ref().and_then(|c| c.text(base, n)).or_else(|| guide::text(self.home, p, n));
         let does: String = it.does.iter().map(|d| format!("- {d}\n")).collect();
         let file = like(p.kind).0;
-        let first = |f: &Files, spots: &[own::Spot]| format!("{}\nThe files now:\n{}\nNow make piece {}: {}\n{does}Files to write: {}\n\nAnswer with the files, each one whole under a line `### FILE: {file}`. To change part of a longer file that is there already, write `### EDIT: {file}` and in the code block one or more of:\n<<<<<<< SEARCH\nlines copied exactly from the file\n=======\nthe new lines\n>>>>>>> REPLACE\nThen `### TESTS` with this piece's tests. Keep the rest of the app as it is. No explanation.{how}", about(p), all(f, spots), it.n, it.title, if it.files.is_empty() { "your choice".into() } else { it.files.join(", ") });
+        let first = |f: &Files, spots: &[own::Spot]| format!("{}\nThe files now:\n{}{example}\nNow make piece {}: {}\n{does}Files to write: {}\n\nAnswer with the files, each one whole under a line `### FILE: {file}`. To change part of a longer file that is there already, write `### EDIT: {file}` and in the code block one or more of:\n<<<<<<< SEARCH\nlines copied exactly from the file\n=======\nthe new lines\n>>>>>>> REPLACE\nThen `### TESTS` with this piece's tests. Keep the rest of the app as it is. No explanation.{how}", about(p), all(f, spots), it.n, it.title, if it.files.is_empty() { "your choice".into() } else { it.files.join(", ") });
         let own = p.test_file(it.n);
         let rounds = if code.is_some() { ROUNDS + 4 } else { ROUNDS };
         let mut best: Option<(Tried, Files)> = None;
@@ -1092,6 +1118,8 @@ impl Work<'_> {
                         said.push_str(&list("How it looks:", &t.looks));
                     }
                 }
+                let helps = guide::help(self.home, p, &said);
+                said.push_str(&helps);
                 if !told.is_empty() {
                     said.push_str(&format!("{}\n", told.iter().map(|x| format!("- {x}")).collect::<Vec<_>>().join("\n")));
                 }
@@ -1107,7 +1135,7 @@ impl Work<'_> {
                 let long: usize = msgs.iter().map(|m| localai::tokens_of(m["content"].as_str().unwrap_or(""))).sum::<usize>() + localai::tokens_of(&text);
                 if round >= looked + 1 || code.is_some() || long > room * 55 / 100 {
                     let tests = now.get(&own).map(|t| format!("### TESTS (this piece's, as they are now)\n```\n{}\n```\n", t.trim_end())).unwrap_or_default();
-                    msgs = vec![msg("system", sys.clone()), msg("user", format!("{}\nThe files now:\n{}{tests}\nPiece {} is being made: {}\n{does}\n{q}", about(p), all(&now, &spots), it.n, it.title))];
+                    msgs = vec![msg("system", sys.clone()), msg("user", format!("{}\nThe files now:\n{}{tests}{example}\nPiece {} is being made: {}\n{does}\n{q}", about(p), all(&now, &spots), it.n, it.title))];
                 } else {
                     msgs.push(msg("assistant", text));
                     msgs.push(msg("user", q));
@@ -1131,6 +1159,9 @@ impl Work<'_> {
     /// Every piece still to do, one after another, kept after each.
     fn build(&mut self, p: &mut Project) -> Result<(), String> {
         let mut f = files(self.home, &p.id);
+        if f.is_empty() && !p.guided {
+            guide::begin(self.home, p)?;
+        }
         if f.is_empty() && !p.kind.web() && p.kind != Kind::Own {
             f = native::begin(self.home, p)?;
             keep(self.home, p, Some(&f))?;
@@ -1159,7 +1190,7 @@ impl Work<'_> {
                 continue;
             };
             let t = std::time::Instant::now();
-            let (state, trouble, with) = match self.piece(p, i, &f) {
+            let (state, trouble, with) = match guide::examples(self.home, p, i).and_then(|x| self.piece(p, i, &f, &x)) {
                 Ok(x) => x,
                 Err(e) if e == "stopped" || self.stopped() => break,
                 Err(e) => return Err(e),
@@ -1211,7 +1242,7 @@ fn about(p: &Project) -> String {
         };
         s.push_str(&format!("{}. {} ({mark})\n", x.n, x.title));
     }
-    s
+    s + &guide::named(p)
 }
 
 // ---------------------------------------------------------------- the app, for the person
@@ -1226,7 +1257,7 @@ fn hand_over(home: &Path, p: &mut Project) -> Result<PathBuf, String> {
     if p.kind != Kind::Own && f.keys().all(|n| is_test(n)) {
         return Err("There's nothing to open yet.".into());
     }
-    let (html, _) = page_of(p, &f, false);
+    let (html, _) = page_of(home, p, &f, false);
     let to = match p.kind {
         Kind::Desktop => {
             if p.made.is_empty() {
@@ -1238,7 +1269,7 @@ fn hand_over(home: &Path, p: &mut Project) -> Result<PathBuf, String> {
                     n += 1;
                 }
             }
-            let (html, _) = if p.made.is_empty() { page_of(p, &f, false) } else { (html, Lines::new()) };
+            let (html, _) = if p.made.is_empty() { page_of(home, p, &f, false) } else { (html, Lines::new()) };
             crate::localai_extras::put_app(home, &p.name, &html)?
         }
         Kind::Cosmic | Kind::Native | Kind::Own => {

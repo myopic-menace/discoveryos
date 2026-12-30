@@ -66,7 +66,7 @@ pub fn begin(home: &Path, p: &Project) -> Result<Files, String> {
         let kit = droid::ready(home).ok_or(GONE)?;
         let mut f = build::read_folder(&kit.starter());
         // Its own tests are about the starter's notes.
-        f.retain(|n, _| !n.starts_with("test/"));
+        f.retain(|n, _| !n.starts_with("test/") && !p.ready.contains(n));
         f.insert("app.properties".into(), about_it(p));
         return Ok(f);
     }
@@ -124,6 +124,7 @@ fn lay_out_native(home: &Path, p: &Project, f: &Files) -> Result<(PathBuf, PathB
     let mut f: Files = f.iter().filter(|(n, _)| !n.starts_with("tests-")).map(|(n, t)| (n.clone(), t.clone())).collect();
     f.insert("app.properties".into(), about_it(p));
     build::write_folder(&app, &f)?;
+    crate::localai_build::guide::lay(home, p, &f, &app)?;
     Ok((app, out))
 }
 

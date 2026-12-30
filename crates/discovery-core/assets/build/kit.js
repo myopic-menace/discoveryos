@@ -69,7 +69,7 @@
   const chips = (choices, chosen, onpick) => h('div', { class: 'chips' }, choices.map(c => { const [v, t] = Array.isArray(c) ? c : [c, c]; return h('button', { type: 'button', class: 'chip', 'aria-pressed': String(v === chosen), onclick: () => onpick(v) }, t); }));
   const checkbox = (label, on, onchange) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!on, onchange: e => onchange(e.target.checked) }), label);
   const chart = o => {
-    const pts = (o.points || []).filter(p => Number.isFinite(+p.value)), W = 640, H = o.height || 220, L = 44, B = 26, T = 12, R = 12;
+    const pts = (o.points || []).filter(p => Number.isFinite(+p.value)), W = K.innerWidth && K.innerWidth < 560 ? 360 : 640, H = o.height || 220, L = 44, B = 26, T = 12, R = 12;
     if (!pts.length) return empty(o.empty || 'Nothing to show yet.', null, 'chart');
     const line = o.type !== 'bar', vs = pts.map(p => +p.value).concat(Number.isFinite(o.goal) ? [o.goal] : []);
     let hi = Math.max(...vs), lo = line ? Math.min(...vs) : Math.min(0, ...vs); if (hi === lo) { hi += 1; if (line) lo -= 1; } const pad = line ? (hi - lo) * .1 : 0; hi += pad; if (line) lo -= pad;
@@ -78,7 +78,7 @@
     if (Number.isFinite(o.goal)) s += `<line x1="${L}" x2="${W - R}" y1="${y(o.goal)}" y2="${y(o.goal)}" stroke="var(--good)" stroke-width="2" stroke-dasharray="6 5"/>`;
     if (line) s += `<polyline fill="none" stroke="var(--mark)" stroke-width="2.500" stroke-linejoin="round" points="${pts.map((p, i) => x(i) + ',' + y(+p.value)).join(' ')}"/>` + pts.map((p, i) => `<circle cx="${x(i)}" cy="${y(+p.value)}" r="${pts.length > 40 ? 2 : 4}" fill="var(--mark)"><title>${q(p.label)}: ${n(+p.value)}${q(o.unit || '')}</title></circle>`).join('');
     else { const w = Math.min(46, (W - L - R) / pts.length * .7); s += pts.map((p, i) => `<rect x="${x(i) - w / 2}" y="${Math.min(y(0), y(+p.value))}" width="${w}" height="${Math.abs(y(0) - y(+p.value))}" rx="4" fill="var(--mark)"><title>${q(p.label)}: ${n(+p.value)}${q(o.unit || '')}</title></rect>`).join(''); }
-    const each = Math.ceil(pts.length / 7); s += pts.map((p, i) => i % each ? '' : `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${q(p.label)}</text>`).join('');
+    const each = Math.ceil(pts.length / (W < 400 ? 5 : 7)); s += pts.map((p, i) => i % each ? '' : `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${q(p.label)}</text>`).join('');
     return h('div', { html: `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${q(o.title || 'Chart')}">${s}</svg>` }).firstChild;
   };
 
