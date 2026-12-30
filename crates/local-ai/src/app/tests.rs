@@ -1446,3 +1446,21 @@ fn what_could_not_be_done_is_said() {
     assert!(a.notice.as_deref().is_some_and(|n| n.contains("couldn't")));
     let _ = std::fs::remove_dir_all(&a.home);
 }
+
+/// A fault nobody thought of, in the middle of an answer: the window hears
+/// that it ended, and can be asked again. (It used to close, or in a build
+/// that catches faults wait for good.)
+#[test]
+fn an_answer_that_trips_ends_and_says_so() {
+    let (tx, mut rx) = iced::futures::channel::mpsc::unbounded();
+    answer_or_say(&tx, |tell| {
+        tell(Event::Text("Half".into()));
+        panic!("a test");
+    });
+    drop(tx);
+    let mut got = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        got.push(e);
+    }
+    assert!(matches!(&got[..], [Event::Text(t), Event::Done(Some(why))] if t == "Half" && why.contains("Try again")), "{} came", got.len());
+}

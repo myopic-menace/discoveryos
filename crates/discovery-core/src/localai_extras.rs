@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 /// A notice on the desktop, from Local AI.
 pub fn notify(title: &str, body: &str) {
-    let _ = Command::new("notify-send").args(["-a", "Local AI", "-i", "org.discoveryos.LocalAI", title, body]).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    crate::util::let_go(Command::new("notify-send").args(["-a", "Local AI", "-i", "org.discoveryos.LocalAI", title, body]).stdout(Stdio::null()).stderr(Stdio::null()));
 }
 
 // ---------------------------------------------------------------- weather
@@ -1021,7 +1021,7 @@ pub fn add_app(home: &Path, file: &Path) -> std::result::Result<String, String> 
     let dir = apps_dir(home);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let kept = dir.join(format!("{slug}.html"));
-    std::fs::copy(file, &kept).map_err(|e| format!("It couldn't be copied: {e}"))?;
+    crate::util::copy_over(file, &kept).map_err(|e| format!("It couldn't be copied: {e}"))?;
     let entry = app_entry(home, &slug);
     if let Some(p) = entry.parent() {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;

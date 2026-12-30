@@ -748,7 +748,7 @@ pub fn start(_home: &Path, get: bool) -> bool {
         let mut c = Command::new("nice");
         c.args(["-n", "15"]).args(&args).process_group(0);
         quiet(&mut c);
-        ok = c.spawn().is_ok();
+        ok = util::let_go(&mut c).is_some();
     }
     if ok {
         // The night update, from now on (the timer is shipped switched off).

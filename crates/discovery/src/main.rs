@@ -16,6 +16,9 @@ use std::time::Duration;
 
 
 fn main() -> ExitCode {
+    // Local AI's work (`ai`: the phone's service, jobs) outlives a fault in
+    // one of its threads; everything else ends at the first one.
+    util::end_at_a_fault(std::env::args().nth(1).as_deref() == Some("ai"));
     quiet_when_output_is_cut_short();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Run inside Ground Control: questions go to it, not to a terminal.

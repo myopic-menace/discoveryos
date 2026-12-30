@@ -135,9 +135,9 @@ impl Words {
             *w = Some((stop.clone(), ended.clone()));
         }
         std::thread::spawn(move || {
-            let r = w::work(&m, &j, &words, &stop, &mut |t| {
+            let r = discovery_core::util::caught(|| w::work(&m, &j, &words, &stop, &mut |t| {
                 let _ = tx.unbounded_send(Msg::Bit(n, t.to_string()));
-            });
+            })).unwrap_or_else(|| Err("Something went wrong with that. Try again.".into()));
             ended.store(true, Ordering::Relaxed);
             let _ = tx.unbounded_send(Msg::Done(n, r));
         });

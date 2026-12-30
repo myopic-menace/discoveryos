@@ -53,6 +53,7 @@ pub enum PlaceMsg {
     Done(Result<String, String>),
     Stop,
     Tidy,
+    Tidied(bool),
 }
 
 /// A move under way: the helper runs as the administrator and stops when its
@@ -117,9 +118,9 @@ impl App {
                 if !cfg!(test) {
                     let home = self.home.clone();
                     std::thread::spawn(move || {
-                        let r = carry(&home, &picked, &input, &mut |a, b, w| {
+                        let r = caught(|| carry(&home, &picked, &input, &mut |a, b, w| {
                             let _ = tx.unbounded_send(PlaceMsg::Progress(a, b, w));
-                        });
+                        })).unwrap_or_else(|| Err(TRIPPED.into()));
                         let _ = tx.unbounded_send(PlaceMsg::Done(r));
                     });
                 }
@@ -156,14 +157,21 @@ impl App {
                 return Task::perform(
                     async {
                         std::thread::spawn(|| match std::process::Command::new("pkexec").args(["/usr/bin/discovery", "ai", "models", "tidy"]).output() {
-                            Ok(o) if o.status.success() => Place::read(),
-                            _ => Place::read(),
+                            // 126 and 127 are pkexec's own: the password was not given.
+                            Ok(o) => o.status.success() || matches!(o.status.code(), Some(126 | 127)),
+                            Err(_) => false,
                         })
                         .join()
                         .unwrap_or_default()
                     },
-                    |p| Msg::Place(PlaceMsg::Read(p)),
+                    |ok| Msg::Place(PlaceMsg::Tidied(ok)),
                 );
+            }
+            PlaceMsg::Tidied(ok) => {
+                if !ok {
+                    self.notice = Some("The old copies couldn't be cleared. Try again after a restart.".into());
+                }
+                return self.read_place();
             }
         }
         Task::none()

@@ -140,7 +140,7 @@ pub fn dir(home: &Path) -> PathBuf {
 }
 
 pub fn state(home: &Path) -> State {
-    read_json(&dir(home).join("state.json")).unwrap_or_default()
+    crate::localai_mend::object(&dir(home).join("state.json"))
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(p: &Path) -> Option<T> {
@@ -475,7 +475,7 @@ impl Desk {
             let there: Vec<i64> = v["contacts"].as_array().into_iter().flatten().filter_map(|c| c["contactId"].as_i64()).collect();
             state.phones.retain(|p| there.contains(&p.id));
         }
-        let waiting = read_json(&dir(home).join("waiting.json")).unwrap_or_default();
+        let waiting = crate::localai_mend::list(&dir(home).join("waiting.json"));
         let desk = Desk { home: home.to_path_buf(), line, user, inner: Mutex::new(Inner { state, waiting, ..Default::default() }), more: Condvar::new(), over: AtomicBool::new(false) };
         // An invitation from last time is no use to anybody now.
         desk.unlink();
@@ -1406,6 +1406,31 @@ mod tests {
         let again = Desk::start(&d.home, Box::new(Pretend::default())).unwrap();
         assert_eq!(again.inner().waiting.len(), 1);
         assert_eq!(again.inner().waiting[0].text, "hello");
+        let _ = fs::remove_dir_all(&d.home);
+    }
+
+    /// One bad spot in what is kept must not bring back a phone that was
+    /// removed, nor lose the person's own servers or what waits for an answer.
+    #[test]
+    fn damaged_notes_keep_what_can_still_be_read() {
+        let (d, _) = desk("damaged");
+        d.change(|s| (s.removed, s.servers) = (vec![9], vec!["smp://mine@home".into()]));
+        d.happened(&message(3, 20, json!({"type": "text", "text": "hello"}), Value::Null));
+        d.happened(&message(3, 21, json!({"type": "text", "text": "there"}), Value::Null));
+        for (f, from, to) in [("state.json", "\"since\": 0", "\"since\": x"), ("waiting.json", "\"item\": 21", "\"item\": \u{0}1")] {
+            let p = dir(&d.home).join(f);
+            let t = fs::read_to_string(&p).unwrap();
+            assert!(t.contains(from), "{t}");
+            fs::write(&p, t.replacen(from, to, 1)).unwrap();
+        }
+        let again = Desk::start(&d.home, Box::new(Pretend::default())).unwrap();
+        let i = again.inner();
+        assert_eq!((i.state.removed.clone(), i.state.servers.clone()), (vec![9], vec!["smp://mine@home".to_string()]));
+        assert_eq!(i.waiting.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["hello"]);
+        drop(i);
+        // A message from the removed one is still never answered.
+        again.happened(&message(9, 22, json!({"type": "text", "text": "me again"}), Value::Null));
+        assert_eq!(again.inner().waiting.len(), 1);
         let _ = fs::remove_dir_all(&d.home);
     }
 
