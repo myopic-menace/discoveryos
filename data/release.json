@@ -1,6 +1,19 @@
 {
-  "version": "5.160",
+  "version": "5.161",
   "history": [
+    {
+      "version": "5.161",
+      "date": "2026-12-30",
+      "changes": [
+        "Long jobs on the computer: up to 250 steps instead of 40. Stop, Pause and the questions before risky steps work as before, and a job that goes in circles ends by itself and says how far it got",
+        "A notepad for long jobs: it writes down the parts of what you asked, reads them again as it works, ticks off what it has seen done, and clears them at the end. Quick questions skip it",
+        "Before it says a job is finished, it checks the screen and your files. If something isn't done, or can't be checked, it says so",
+        "It presses buttons by their names where an app gives them, as Firefox does, instead of aiming by eye. It also knows the usual keyboard shortcuts",
+        "A much steadier aim: the closer look before a click no longer misses buttons that are plainly there, and pictures are sent in a size the model reads without pointing too high",
+        "The card that asks before a risky step shows what the button really says. While another app plays sound, only stop and wait are taken from what it hears",
+        "New in Settings › Tools: a bigger model, Muse Glimmer 1.5 30B, can plan and check long jobs while the quick one does the clicking"
+      ]
+    },
     {
       "version": "5.160",
       "date": "2026-12-29",
