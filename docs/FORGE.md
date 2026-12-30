@@ -51,3 +51,11 @@ Forge. Nothing of them is fetched before Get is pressed.
 The ignored tests in `localai_build_tests.rs` say how at their top:
 `a_real_model_builds_it`, `a_real_kit_tries_its_starter`,
 `a_real_app_is_changed` and `an_app_goes_by_the_guide`.
+
+## What a model of 35B manages (December 2026)
+
+Seen with Qwen4 35B-A3B in a 2-bit file; the usual 4-bit one is at least as good.
+
+- A new app of about 5 to 10 pieces, some 300 to 1,000 lines: from one paragraph, with a correction or two for every other piece.
+- A change to an app far bigger than that (Lumen, 13,673 lines in one file), when it touches a few functions.
+- Not in one go: an app of Lumen's own size. That is many asks, one part at a time.
