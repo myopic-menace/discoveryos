@@ -18,3 +18,5 @@ The function is in the module of its name: `text_editor::text_editor(&self.writi
 Only the crates of the kit exist, and each must stand in Cargo.toml under `[dependencies]`. `chrono`, `rand`, `csv`, `rusqlite`, `walkdir` and `tokio` are not in the starter's.
 ## E0716|temporary value dropped
 Give the value a name with `let` before it is used.
+## no method named `places`|no method named `place`|no method named `header`|no method named `dialog`|no method named `escape`|no method named `go`
+`app.rs` lacks this line: `impl crate::Extras for App {}`. It stays empty when the app has no side menu, title bar button or dialog.

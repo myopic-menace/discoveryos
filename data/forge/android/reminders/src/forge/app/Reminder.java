@@ -9,10 +9,12 @@ import java.time.*;
 public class Reminder extends BroadcastReceiver {
     static SharedPreferences kept(Context c) { return c.getSharedPreferences("reminder", Context.MODE_PRIVATE); }
 
-    /** Minutes after midnight, or -1 when it is off. */
-    static int at(Context c) { return kept(c).getInt("at", -1); }
+    static boolean on(Context c) { return kept(c).getBoolean("on", false); }
 
-    static void set(Context c, int minutes) { kept(c).edit().putInt("at", minutes).apply(); plan(c); }
+    /** Minutes after midnight; eight in the evening until another time is picked. */
+    static int at(Context c) { return kept(c).getInt("at", 20 * 60); }
+
+    static void set(Context c, boolean on, int minutes) { kept(c).edit().putBoolean("on", on).putInt("at", minutes).apply(); plan(c); }
 
     /** The next time it is so many minutes after midnight here. Right also when the clocks change. */
     static ZonedDateTime next(ZonedDateTime now, int minutes) {
@@ -26,7 +28,7 @@ public class Reminder extends BroadcastReceiver {
         var ring = PendingIntent.getBroadcast(c, 1, new Intent(c, Reminder.class).setAction("ring"), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         alarms.cancel(ring);
         // Within a few minutes, also when the phone sleeps. Needs no permission, unlike setExact.
-        if (at(c) >= 0) alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next(ZonedDateTime.now(), at(c)).toInstant().toEpochMilli(), ring);
+        if (on(c)) alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next(ZonedDateTime.now(), at(c)).toInstant().toEpochMilli(), ring);
     }
 
     @Override public void onReceive(Context c, Intent i) {
