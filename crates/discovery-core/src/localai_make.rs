@@ -599,7 +599,11 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
     let now = format!("{}{}", changed_lines(&before, &text), still_there(&text, changes, &asked).unwrap_or_default());
     // A total that was right and isn't any more.
     let off = wrong_total(&text).filter(|_| wrong_total(&before).is_none()).or_else(|| counts_itself(&text).filter(|_| counts_itself(&before).is_none())).filter(|_| sheet);
-    let left = still_there(&text, changes, &asked).filter(|_| everywhere(&asked, &text, changes));
+    // The change that puts a word right may miss it, so the word that was
+    // still in is looked for again.
+    let mut all = changes.to_vec();
+    all.extend(still_in(&ctx.trail.borrow().to_fix).map(|w| (w, "-".to_string())));
+    let left = still_there(&text, &all, &asked).filter(|_| everywhere(&asked, &text, &all));
     let with = |mut m: Made| {
         m.problems.extend(left.clone().filter(|_| !tried_enough(ctx, &m.path)).map(|l| l.trim().replace(" If the person meant those as well, change them too, before you answer.", " Change those too.")));
         m.problems.extend(off.clone().filter(|_| !tried_enough(ctx, &m.path)));
@@ -746,6 +750,12 @@ fn nearest(text: &str, find: &str) -> Option<String> {
     (n >= 2 && n * 2 >= want.len()).then(|| crate::library::clip(l.trim(), 400).0)
 }
 
+/// The word that the last check still found, if that is what it was about.
+fn still_in(to_fix: &[String]) -> Option<String> {
+    let p = to_fix.iter().find(|p| p.ends_with(" Change those too."))?;
+    Some(p.strip_prefix('\u{201c}')?.split_once("\u{201d} is still in: ")?.0.to_string())
+}
+
 /// "Change garlic to onions", with no "only" or "not": every garlic.
 fn everywhere(asked: &str, text: &str, changes: &[(String, String)]) -> bool {
     let q: Vec<String> = asked.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect();
@@ -775,6 +785,9 @@ fn changes_find_their_place() {
     assert!(still_there("Onions: planted\nWe like garlic's smell.", &c, "Change garlic to onions").unwrap().contains("We like garlic's smell"));
     let still = "Onions: planted\nWe like garlic's smell.";
     assert!(everywhere("Change garlic to onions and leave the rest.", still, &c) && !everywhere("Change garlic to onions on slide 2 only.", still, &c) && !everywhere("Make the garlic part shorter", still, &c));
+    assert_eq!(still_in(&["\u{201c}garlic\u{201d} is still in: \u{201c}We like garlic\u{201d}. Change those too.".into()]).as_deref(), Some("garlic"));
+    let next = [("Kale".to_string(), "Garlic and kale".to_string()), ("garlic".to_string(), "-".to_string())];
+    assert!(still_there(still, &next, "Change garlic to onions").is_some());
     assert!(still_there("Onions: planted", &c, "Change garlic to onions").is_none());
 }
 
