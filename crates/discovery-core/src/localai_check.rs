@@ -520,11 +520,6 @@ pub fn file_problem(ext: &str, content: &str, stop: &AtomicBool) -> Option<Strin
 /// Starts what `file_problem` found.
 pub const PROGRAM_ERROR: &str = "It stops with an error:";
 
-/// The functions some code makes, as their first lines.
-fn signatures(code: &str) -> Vec<String> {
-    code.lines().filter(|l| l.starts_with("def ") && !l.starts_with("def main") && !l.starts_with("def test")).map(|l| l.trim_end().to_string()).collect()
-}
-
 /// The program in what a model wrote: the first fenced block, or all of it.
 fn program_in(text: &str) -> String {
     blocks(text).into_iter().map(|b| b.1).find(|b| !b.trim().is_empty()).unwrap_or_else(|| text.trim().trim_matches('`').to_string())
@@ -569,11 +564,6 @@ pub fn worked_twice(req: &Request, code_on: bool) -> bool {
 /// "Quick" asks for speed: then only what takes no time is checked.
 fn takes_time(req: &Request) -> bool {
     req.chat.effort > 0 || cfg!(test) && std::env::var_os("CHECK_QUICK").is_some()
-}
-
-/// Asked to think hard, it also tries the code on cases of its own.
-fn own_tests(req: &Request) -> bool {
-    req.chat.effort == 2 || cfg!(test) && std::env::var_os("CHECK_TESTS").is_some()
 }
 
 fn question(req: &Request) -> Option<String> {
@@ -734,7 +724,7 @@ impl Look<'_> {
         }
         if ran.state == "wrong" {
             let ask = format!("{FROM}The person hasn't got your answer yet. This code in it was run and stopped with this: {}\n```python\n{}```\nFind the cause and put it right. {BLOCK} If it is meant to fail, write only KEEP.", ran.why, parts[ran.part]);
-            return match self.other_block(text, &parts[ran.part], &ask, &[]) {
+            return match self.other_block(text, &parts[ran.part], &ask) {
                 Fixed::Yes(new) => Verdict { instead: Some(new), done: Some("Ran the code"), note: None },
                 Fixed::Stands => Verdict::default(),
                 Fixed::No if self.stopped() => Verdict::default(),
@@ -755,40 +745,11 @@ impl Look<'_> {
                 _ => Verdict { note: Some(format!("*When I ran it, `{call}` gave {got}, not {was_said}.*")), ..good },
             };
         }
-        let makes = signatures(&parts.join("\n"));
-        if !own_tests(self.req) || !takes_time(self.req) || self.req.model.online || makes.is_empty() || !self.used.iter().all(|t| OWN_WORK.contains(&t.as_str())) {
-            return good;
-        }
-        // Cases written from the question alone, without the code in sight.
-        let ask = format!("{FROM}Don't answer yet. Code for this will have:\n{}\nWrite up to 5 tests for what the person asked, one per line, each a single Python assert like `assert f(2) == 4`. First any example the question gives, then small cases whose right result is certain from its words. Write only the lines, in one ```python block.", makes.join("\n"));
-        let Some(said) = self.say(vec![json!({ "role": "user", "content": ask })], false, 0.2, 500, Some("code")) else { return good };
-        let tests: Vec<String> = program_in(&said).lines().map(str::trim).filter(|l| l.starts_with("assert ")).take(6).map(str::to_string).collect();
-        let tried = run_all(parts, &tests, &[], self.stop);
-        if self.stopped() || tried.state != "fine" || tried.failed.is_empty() {
-            return good;
-        }
-        // A test can be the one that is wrong: another go at the code decides.
-        let ask = format!("{FROM}Don't answer yet. Write only the code for this first, complete, with its imports, having:\n{}\nRead what the person asked for word by word. Write only the code, in one ```python block, without examples or prints.", makes.join("\n"));
-        let Some(other) = self.say(vec![json!({ "role": "user", "content": ask })], false, 0.5, 1500, Some("code")).map(|t| program_in(&t)) else { return good };
-        let second = run_code(&other, &tests, &[], self.stop);
-        // The tests both the other code and the question agree on.
-        let sure: Vec<&(String, String)> = tried.failed.iter().filter(|f| second.state == "fine" && !second.failed.iter().any(|s| s.0 == f.0)).collect();
-        if self.stopped() || second.passed == 0 || sure.is_empty() {
-            return good;
-        }
-        status("Putting the code right\u{2026}");
-        let list: Vec<String> = sure.iter().take(4).map(|(t, got)| if got.is_empty() { format!("{t} fails") } else { format!("{t} fails, the code gives {got}") }).collect();
-        let Some(part) = parts.iter().find(|p| signatures(p).iter().any(|m| makes.contains(m))) else { return good };
-        let ask = format!("{FROM}The person hasn't got your answer yet. This code in it was tried:\n```python\n{part}```\n{}\nCompare that with what the person asked for. If the code is right and the test wrong, write only KEEP. If not, put it right. {BLOCK}", list.join("\n"));
-        let must: Vec<String> = tests.iter().filter(|t| !second.failed.iter().any(|s| s.0 == **t)).cloned().collect();
-        match self.other_block(text, part, &ask, &must) {
-            Fixed::Yes(new) => Verdict { instead: Some(new), done: Some("Ran the code"), note: None },
-            _ => good,
-        }
+        good
     }
 
     /// The answer with one block of its code written again, if that one works.
-    fn other_block(&self, text: &str, old: &str, ask: &str, must: &[String]) -> Fixed {
+    fn other_block(&self, text: &str, old: &str, ask: &str) -> Fixed {
         let new = if self.req.model.online {
             let all = format!("Someone asked:\n{}\n\n{ask}", question(self.req).unwrap_or_default());
             localai::one_answer(&self.req.home, &self.req.model, &all, self.stop).ok()
@@ -800,7 +761,7 @@ impl Look<'_> {
             return Fixed::Stands;
         }
         let code = program_in(&new);
-        match swapped(text, old, &code).filter(|t| works(t, must, self.stop)) {
+        match swapped(text, old, &code).filter(|t| works(t, self.stop)) {
             Some(t) => Fixed::Yes(t),
             None => Fixed::No,
         }
@@ -940,12 +901,12 @@ fn holds(r: &Ran) -> bool {
     r.state == "fine" && r.failed.is_empty() && r.off.is_empty()
 }
 
-fn works(text: &str, tests: &[String], stop: &AtomicBool) -> bool {
+fn works(text: &str, stop: &AtomicBool) -> bool {
     let parts = python_in(text);
     if parts.is_empty() {
         return false;
     }
-    let r = run_all(&parts, tests, &[], stop);
+    let r = run_all(&parts, &[], &[], stop);
     r.state == "fine" && r.failed.is_empty()
 }
 
@@ -1054,14 +1015,7 @@ mod tests {
         }
         let q = "Write a Python function add that adds two numbers";
         let a = "Here you go:\n\n```python\ndef add(a, b):\n    return a - b\n```\n\nEnjoy.";
-        let tests = "```python\nassert add(1, 2) == 3\nassert add(0, 0) == 0\n```";
-        let right = "```python\ndef add(a, b):\n    return a + b\n```";
-        let (v, _) = look_with(2, q, a, &[tests, right, right]);
-        assert_eq!(v.instead.as_deref(), Some("Here you go:\n\n```python\ndef add(a, b):\n    return a + b\n```\n\nEnjoy."));
-        // A test nobody else agrees with is the one that is wrong.
         let good = a.replace("a - b", "a + b");
-        let (v, _) = look_with(2, q, &good, &["```python\nassert add(1, 2) == 4\nassert add(0, 0) == 0\n```", right]);
-        assert_eq!((v.instead, v.note, v.done), (None, None, Some("Ran the code")));
         // It stops with an error: put right, or said.
         let bad = a.replace("    return a - b", "    return a - b)");
         let (v, _) = look(q, &bad, &["```python\ndef add(a, b):\n    return a + b\n```"]);
@@ -1148,7 +1102,6 @@ mod tests {
         assert!(python_in("```python\nprint(1)\n```").is_empty(), "a single line isn't a program");
         let t = "Here:\n\n  ```python\n  a = 1\n  b = a.x\n  ```\nDone.";
         assert_eq!(swapped(t, &python_in(t)[0], "a = 1\nif a:\n    b = 2").unwrap(), "Here:\n\n  ```python\n  a = 1\n  if a:\n      b = 2\n  ```\nDone.");
-        assert_eq!(signatures("def f(a, b):\n    pass\nclass X:\n    def g(self): pass"), ["def f(a, b):"]);
     }
 
     #[test]
