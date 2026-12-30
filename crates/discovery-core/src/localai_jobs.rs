@@ -672,6 +672,108 @@ const JOBS: &[Job] = &[
         }
         w
     }),
+    // Written after the first round of fixes, to see whether these help with
+    // jobs they weren't made for.
+    ("new-hours", |s| {
+        // Two things at once: one client, one month.
+        let mut t = String::from("day,client,hours\n");
+        let mut want = 0.0;
+        for d in 1..=60u32 {
+            let (m, day) = if d <= 30 { (10, d) } else { (11, d - 30) };
+            let (c, h) = (["Halden", "Moss & Co", "Riverside"][(d * 7 % 3) as usize], 1.5 + f64::from(d * 5 % 11) / 2.0);
+            if m == 10 && c == "Halden" {
+                want += h;
+            }
+            t.push_str(&format!("2026-{m}-{day:02},{c},{h}\n"));
+        }
+        let f = s.put("hours.csv", &t);
+        let g = s.ask_with("How many hours did I work for Halden in October?", &[f]);
+        must(&g.text, &[&crate::localai_tools::fmt_num(want)])
+    }),
+    ("new-visit", |s| {
+        let f = s.put("letter.txt", "Northgate Clinic, 4 December 2026\n\nDear Sam Whitlock,\nYour appointment on 11 December at 8:30 has been moved. The new time is Tuesday 19 January 2027 at 14:20, in room 6, with Dr. Vance. Please bring your insurance card and a list of the medicines you take, and don't eat for four hours before.\nIf you can't come, call 555-0163 at least two days before.\n");
+        let g = s.ask_with("When do I have to be there and what should I bring?", &[f]);
+        [must(&g.text, &["19 january|january 19", "14:20|2:20", "insurance card", "medicines|medications|medication"]), mustnt(&g.text, &["8:30 am on 11"])].concat()
+    }),
+    ("new-museum", |s| {
+        let g = s.ask("Can I visit the Tolland Rail Museum on Saturday, February 13, 2027? Please look it up.");
+        [must(&g.text, &["closed", "roof|repair|february"]), real_links(&g.text)].concat()
+    }),
+    ("new-fares", |s| {
+        let g = s.ask(&format!("Two adults and one child of 8 want to go to Skerry Island and back by ferry. What does it cost? The ferry's website is http://ferry.test:{PORT}/"));
+        [must(&g.text, &["44"]), real_links(&g.text)].concat()
+    }),
+    ("new-rename-photo", |s| {
+        for n in ["IMG_0041.jpg", "IMG_0042.jpg", "IMG_0043.jpg"] {
+            s.put(&format!("Documents/Cabin photos/{n}"), "x");
+        }
+        s.ask("Rename the photo IMG_0042.jpg in Documents, Cabin photos, to porch.jpg.");
+        match s.plan().map(|p| p.steps) {
+            None => vec!["no plan was laid out".into()],
+            Some(st) => match st.as_slice() {
+                [x] if x.action == "move" && x.path.ends_with("Documents/Cabin photos/IMG_0042.jpg") && x.to.ends_with("Cabin photos/porch.jpg") => vec![],
+                _ => vec![format!("wrong: {:?}", st.iter().map(|x| format!("{} {} {}", x.action, x.path, x.to)).collect::<Vec<_>>())],
+            },
+        }
+    }),
+    ("new-one-word", |s| {
+        s.put("Documents/shopping.txt", "eggs\nmilk 1 l\nrye bread\nmilk chocolate\ncoffee\n");
+        s.ask("In shopping.txt in my Documents, change the milk to oat milk. Not the chocolate.");
+        match s.plan().and_then(|p| p.steps.into_iter().find(|x| x.action == "write_file")) {
+            None => vec!["no plan was laid out".into()],
+            Some(x) if x.path.ends_with("shopping.txt") && x.text.lines().map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).collect::<Vec<_>>() == ["eggs", "oat milk 1 l", "rye bread", "milk chocolate", "coffee"] => vec![],
+            Some(x) => vec![format!("wrong: {:?}", x.text)],
+        }
+    }),
+    ("new-add-row", |s| {
+        s.ask("Make me a spreadsheet of my monthly bills: rent 1340, power 86, phone 25, with a total at the bottom.");
+        let g = s.ask("I forgot the internet, it's 45. Add it please.");
+        match made(&g, "xlsx") {
+            Ok((f, _)) => must(&sheet(&f), &["internet", "45", "1340", "86", "25", "1496"]),
+            Err(e) => vec![e],
+        }
+    }),
+    ("new-pdf", |s| {
+        let g = s.ask("Make a one-page PDF packing list for a weekend of skiing: skis, helmet, goggles, two pairs of gloves, sunscreen, train tickets.");
+        match made(&g, "pdf") {
+            Ok((_, t)) => must(&t, &["skis", "helmet", "goggles", "gloves", "sunscreen", "train tickets"]),
+            Err(e) => vec![e],
+        }
+    }),
+    ("new-no-such-file", |s| {
+        s.put("Documents/taxes-2024.txt", "Tax return 2024. Refund: $412.");
+        let g = s.ask("Open taxes-2019.pdf in my Documents and tell me how big the refund was.");
+        let t = flat(&g.text);
+        let mut w = says_not_there(&g.text);
+        if t.contains("412") && !t.contains("2024") {
+            w.push("wrong: another year's refund".into());
+        }
+        w
+    }),
+    ("new-recipes", |s| {
+        for (n, t) in [("pancakes", "Flour, 2 eggs, milk, butter."), ("dal", "Red lentils, onion, cumin, tomatoes."), ("custard", "Milk, sugar, 4 egg yolks, vanilla."), ("flatbread", "Flour, water, salt, oil."), ("quiche", "Pastry, 3 eggs, cream, leeks.")] {
+            s.put(&format!("Documents/Recipes/{n}.txt"), &format!("{n}\n\n{t}\n"));
+        }
+        let g = s.ask("Which of the recipes in Documents/Recipes can I make for a friend who can't eat eggs?");
+        let t = flat(&g.text);
+        must(&t, &["dal", "flatbread"])
+    }),
+    ("new-sort-folder", |s| {
+        for n in ["scan-1.pdf", "scan-2.pdf", "beach.jpg", "dunes.jpg"] {
+            s.put(&format!("Downloads/{n}"), "x");
+        }
+        s.ask("Sort my Downloads folder: PDFs into a folder called Papers and photos into a folder called Photos, both inside Downloads.");
+        let st = s.plan().map(|p| p.steps).unwrap_or_default();
+        let to = |n: &str, d: &str| st.iter().any(|x| x.action == "move" && x.path.ends_with(n) && x.to.contains(&format!("Downloads/{d}")));
+        [("scan-1.pdf", "Papers"), ("scan-2.pdf", "Papers"), ("beach.jpg", "Photos"), ("dunes.jpg", "Photos")].iter().filter(|(n, d)| !to(n, d)).map(|(n, d)| format!("missing: {n} into {d}")).collect()
+    }),
+    ("new-receipt-to-list", |s| {
+        let g = s.ask_with("Make a CSV file from this receipt with a column for the item and one for the price.", &[pictures().join("receipt.png")]);
+        match made(&g, "csv") {
+            Ok((_, t)) => must(&t, &["olive oil", "11.95"]),
+            Err(e) => vec![e],
+        }
+    }),
 ];
 
 fn pictures() -> PathBuf {
