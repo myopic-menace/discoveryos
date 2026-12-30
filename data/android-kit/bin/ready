@@ -14,7 +14,7 @@ fi
 new="$work/tool"
 mkdir -p "$new/classes" "$new/look" "$new/sign"
 "$java/javac" -nowarn -proc:none -cp "$kit/r8.jar" -d "$new/classes" "$kit/tool/src/Kit.java" "$kit/tool/src/Tests.java" "$kit/tool/src/Docs.java"
-"$java/javac" -nowarn -proc:none -cp "$kit/look/*:$kit/platform/android.jar" -d "$new/look" "$kit/tool/src/LookMain.java"
+"$java/javac" -nowarn -proc:none -cp "$kit/look/*:$kit/platform/android.jar" -d "$new/look" "$kit/tool/src/LookMain.java" "$kit/tool/src/TryMain.java"
 "$java/javac" -nowarn -proc:none -Xlint:-deprecation -cp "$kit/apksig.jar" -d "$new/sign" "$kit/tool/src/Sign.java"
 for part in classes look sign; do
     rm -rf "$kit/tool/$part"

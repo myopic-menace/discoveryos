@@ -18,6 +18,7 @@ import org.w3c.dom.*;
  *   android check DIR                only compiles
  *   android test DIR                 DIR/test/*.js with Node, DIR/test/*.java with Java
  *   android look DIR PIC.png [...]   opens it without a phone (LookMain.java)
+ *   android try DIR STEPS.txt PICS   many tests at once, in one go (TryMain.java)
  *   android docs WORDS               what Android's classes really offer
  *
  * A project is AndroidManifest.xml, res/, src/, and maybe assets/ and test/.
@@ -47,7 +48,7 @@ public class Kit {
                 rest.remove(o);
             } else if (rest.size() == 2 && List.of("build", "check", "test").contains(what)) out = Path.of(rest.remove(1)).toAbsolutePath();
             if (what.equals("docs")) Docs.find(String.join(" ", rest));
-            else if (rest.isEmpty()) throw new Wrong("Say what to do and in which folder: android build DIR, check DIR, test DIR, look DIR OUT.png, docs WORDS");
+            else if (rest.isEmpty()) throw new Wrong("Say what to do and in which folder: android build DIR, check DIR, test DIR, look DIR OUT.png, try DIR STEPS.txt PICS, docs WORDS");
             else {
                 Project p = new Project(folder(rest.get(0)), out, trial);
                 switch (what) {
@@ -55,6 +56,7 @@ public class Kit {
                     case "build" -> { p.resources(); p.compile(); p.dex(); p.pack(); }
                     case "test" -> code = Tests.run(p) ? 0 : 1;
                     case "look" -> { p.resources(); p.compile(); code = look(p, rest.subList(1, rest.size())); }
+                    case "try" -> { p.resources(); p.compile(); code = tries(p, rest.subList(1, rest.size())); }
                     default -> throw new Wrong("There is no \"" + what + "\" here.");
                 }
             }
@@ -320,19 +322,54 @@ public class Kit {
     /** Opens the app in Robolectric, in a Java of its own. */
     static int look(Project p, List<String> args) throws Exception {
         if (args.isEmpty()) throw new Wrong("Say where the picture goes: android look DIR OUT.png");
-        Path cfg = Files.createDirectories(p.out.resolve("look/com/android/tools"));
-        Files.writeString(cfg.resolve("test_config.properties"), "android_resource_apk=" + p.out.resolve("base.apk") + "\nandroid_merged_manifest=" + p.out.resolve("AndroidManifest.xml")
-            + "\nandroid_merged_assets=" + p.dir.resolve("assets") + "\nandroid_custom_package=" + p.pack + "\n");
-        String cp = String.join(":", p.out.resolve("classes").toString(), p.out.resolve("look").toString(), ROOT.resolve("tool/look").toString(), ROOT.resolve("look") + "/*", JAR.toString());
-        List<String> cmd = new ArrayList<>(List.of(java(), "-Xmx2g", "-XX:TieredStopAtLevel=1", "-Djava.awt.headless=true",
-            "--add-opens=java.base/java.lang=ALL-UNNAMED", "--add-opens=java.base/java.util=ALL-UNNAMED", "--add-opens=java.base/java.io=ALL-UNNAMED", "--add-opens=java.base/java.net=ALL-UNNAMED",
-            "--add-opens=java.base/java.lang.reflect=ALL-UNNAMED", "--add-opens=java.base/java.nio=ALL-UNNAMED", "--add-opens=java.base/jdk.internal.access=ALL-UNNAMED", "--enable-native-access=ALL-UNNAMED",
-            "-Drobolectric.offline=true", "-Drobolectric.dependency.dir=" + ROOT.resolve("android-all"), "-Drobolectric.logging=stderr", "-Dlook.pack=" + p.pack, "-Djava.io.tmpdir=" + drawing(p), "-cp", cp, "LookMain"));
-        cmd.addAll(args);
-        var r = run(cmd, p.dir, Map.of(), 240);
+        var r = run(opener(p, "LookMain", args), p.dir, Map.of(), 240);
         String said = r.said.lines().filter(l -> l.startsWith("LOOK ")).map(l -> l.substring(5)).collect(Collectors.joining("\n"));
         System.out.println(said.isEmpty() ? "It couldn't be opened here:\n" + r.said.lines().limit(30).collect(Collectors.joining("\n")) : said);
         return r.code == 0 && !said.isEmpty() ? 0 : 1;
+    }
+
+    /** Runs a list of tests on the app. What came of each is said as soon as it is known. */
+    static int tries(Project p, List<String> args) throws Exception {
+        if (args.size() < 2) throw new Wrong("Say which tests and where the pictures go: android try DIR STEPS.txt PICS");
+        Path steps = Path.of(args.get(0)).toAbsolutePath(), pics = Path.of(args.get(1)).toAbsolutePath();
+        if (!Files.isRegularFile(steps)) throw new Wrong("There is no file " + args.get(0));
+        Files.createDirectories(pics);
+        // What looks wrong is said once, however many screens have it.
+        Set<String> wrong = new LinkedHashSet<>();
+        int all = 1 + (int) Files.readAllLines(steps).stream().filter(l -> l.strip().startsWith("test:")).count();
+        for (int next = 0; next < all; ) {
+            List<String> a = new ArrayList<>(List.of(steps.toString(), pics.toString(), "" + next));
+            a.addAll(args.subList(2, args.size()));
+            var r = run(opener(p, "TryMain", a), p.dir, Map.of(), 150 + 35 * (all - next));
+            String now = null;
+            boolean spoke = false;
+            for (String l : r.said.lines().filter(l -> l.startsWith("LOOK ")).map(l -> l.substring(5)).toList()) {
+                spoke = true;
+                if (l.startsWith("@ ")) { String[] w = l.split(" ", 3); next = Integer.parseInt(w[1]) + 1; now = w[2]; }
+                else if (l.startsWith("! ")) wrong.add(l);
+                else if (next == 1 && now != null && l.startsWith("PASS ")) now = null;
+                else if (next == 1 && (now != null || r.code == 1)) System.out.println(l.replaceFirst("^FAIL the app opens: ", ""));
+                else { System.out.println(l); if (l.startsWith("PASS ") || l.startsWith("FAIL ")) now = null; }
+            }
+            if (!spoke) { System.out.println("It couldn't be opened here:\n" + r.said.lines().limit(30).collect(Collectors.joining("\n"))); return 1; }
+            if (next <= 1 && r.code != 0) return 1;
+            if (now != null) System.out.println("FAIL " + now + ": the app ended itself" + (r.code == 124 ? " or took too long" : ""));
+        }
+        wrong.forEach(System.out::println);
+        return 0;
+    }
+
+    static List<String> opener(Project p, String main, List<String> args) throws Exception {
+        Path cfg = Files.createDirectories(p.out.resolve("look/com/android/tools")), again = Files.createDirectories(p.out.resolve("again"));
+        Files.writeString(cfg.resolve("test_config.properties"), "android_resource_apk=" + p.out.resolve("base.apk") + "\nandroid_merged_manifest=" + p.out.resolve("AndroidManifest.xml")
+            + "\nandroid_merged_assets=" + p.dir.resolve("assets") + "\nandroid_custom_package=" + p.pack + "\n");
+        String cp = String.join(":", again.toString(), p.out.resolve("classes").toString(), p.out.resolve("look").toString(), ROOT.resolve("tool/look").toString(), ROOT.resolve("look") + "/*", JAR.toString());
+        List<String> cmd = new ArrayList<>(List.of(java(), "-Xmx2g", "-XX:TieredStopAtLevel=1", "-Djava.awt.headless=true",
+            "--add-opens=java.base/java.lang=ALL-UNNAMED", "--add-opens=java.base/java.util=ALL-UNNAMED", "--add-opens=java.base/java.io=ALL-UNNAMED", "--add-opens=java.base/java.net=ALL-UNNAMED",
+            "--add-opens=java.base/java.lang.reflect=ALL-UNNAMED", "--add-opens=java.base/java.nio=ALL-UNNAMED", "--add-opens=java.base/jdk.internal.access=ALL-UNNAMED", "--enable-native-access=ALL-UNNAMED",
+            "-Drobolectric.offline=true", "-Drobolectric.dependency.dir=" + ROOT.resolve("android-all"), "-Drobolectric.logging=stderr", "-Dlook.pack=" + p.pack, "-Dlook.id=" + p.id, "-Dlook.classes=" + p.out.resolve("classes"), "-Dlook.again=" + again, "-Djava.io.tmpdir=" + drawing(p), "-cp", cp, main));
+        cmd.addAll(args);
+        return cmd;
     }
 
     /**
@@ -343,7 +380,7 @@ public class Kit {
     static Path drawing(Project p) throws IOException {
         String name = "robolectric-nativeruntime-assets";
         Path tmp = p.out.resolve("tmp"), to = Files.createDirectories(tmp.resolve(name)), had = ROOT.resolve("drawing").resolve(name);
-        if (Files.isDirectory(had)) try (Stream<Path> s = Files.list(had)) { for (Path f : s.filter(Files::isDirectory).toList()) Files.createSymbolicLink(to.resolve(f.getFileName()), f); }
+        if (Files.isDirectory(had)) try (Stream<Path> s = Files.list(had)) { for (Path f : s.filter(x -> Files.isDirectory(x) && !Files.exists(to.resolve(x.getFileName()))).toList()) Files.createSymbolicLink(to.resolve(f.getFileName()), f); }
         return tmp;
     }
 

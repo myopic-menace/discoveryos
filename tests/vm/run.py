@@ -1275,6 +1275,9 @@ def s_android_kit(r):
     r.check(desk(r, "command -v java javac node")[0] != 0, "the computer itself has no Java")
     out = desk(r, env + "du -sm $K; cp -r $K/starter first && time android build first out1 && android test first out1 && android look first one.png --out out1 -- 'press New note' 'fill Title = Milk' 'press Save'", wait=600)
     r.check(out[0] == 0 and "id=my.starter" in out[1] and "\nMilk" in out[1].replace("\r", ""), "the starter app is built, tested and used" + "\n" + out[1])
+    steps = "test: kept\\npress New note\\nfill Title = Milk\\npress Save\\nopen again\\nsee Milk\\ntest: empty\\nsee Nothing here yet\\ntest: wrong\\nsee Bananas\\n"
+    out = desk(r, env + f"printf '{steps}' > steps.txt && time android try first steps.txt pics --out out1", wait=600)
+    r.check(out[0] == 0 and "PASS kept" in out[1] and "PASS empty" in out[1] and "FAIL wrong" in out[1], "a list of tests is run on it" + "\n" + out[1])
     change = ("sed -i 's/^id=.*/id=seeds.swap/; s/^name=.*/name=Seed swap/; s/^code=.*/code=2/' first/app.properties && "
               "sed -i 's/\"Notes\"/\"Seed swap\"/; s/n.heading(), 18/n.heading().toUpperCase(), 18/' first/src/forge/app/MainActivity.java && ")
     out = desk(r, env + change + "android build first out2 && android look first two.png --out out2 --dark -- 'press New note' 'fill Title = Beans' 'press Save'", wait=600)

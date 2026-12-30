@@ -27,6 +27,19 @@ Java 17, Android's own classes only (`android.*`, `java.*`). No Kotlin, Compose,
     android build DIR OUT     makes OUT/app.apk
     android test DIR OUT      runs test/
     android look DIR PIC.png --out OUT [--dark] [--large] -- "press New note" "fill Title = Milk" "press Save"
+    android try DIR STEPS.txt PICS --out OUT      many tests of the app in one go
     android docs AlarmManager setExact
 
-Errors say `src/forge/app/File.java:12: what is wrong`. `look` opens the app, does the steps, draws the screen and says the words on it; lines that start with `!` are things to put right. `docs` says how Android's classes are really written: use it instead of guessing.
+Errors say `src/forge/app/File.java:12: what is wrong`. `look` opens the app, does the steps, draws the screen and says the words on it; lines that start with `!` are things to put right.
+
+STEPS.txt for `try` is a list of tests. Each starts with nothing saved, and says PASS or FAIL with the reason:
+
+    test: a note is still there later
+    press New note
+    fill Title = Milk
+    press Save
+    open again
+    see Milk
+    gone Nothing here yet
+
+`open again` closes the app and opens it with what it kept. `docs` says how Android's classes are really written: use it instead of guessing.
