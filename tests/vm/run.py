@@ -1680,11 +1680,15 @@ def s_everyday(r):
     r.m.shot("files-zip-opened")
     held = desk(r, "ls -A ~/zips; tail -5 /tmp/files.log; pkill -u test -x cosmic-files")[1]
     r.expect("things\n" in held, f"a zip opened in Files is unpacked: {held.split()}")
-    # GTK 3 apps (Network Configurator) are as dark as the desktop?
-    print(desk(r, "gsettings get org.gnome.desktop.interface gtk-theme; gsettings get org.gnome.desktop.interface color-scheme; ls /usr/share/themes; ls -la ~/.config/gtk-3.0 ~/.config/gtk-4.0; cat ~/.config/gtk-3.0/settings.ini; head -c 1500 ~/.config/gtk-3.0/gtk.css; "
-               "env | grep -i 'gtk\\|gdk'; pacman -Q gtk3 gtk4 nm-connection-editor system-config-printer; cat /usr/share/applications/nm-connection-editor.desktop | grep -v '\\['")[1])
-    for name, env in (("plain", ""), ("x11", "GDK_BACKEND=x11"), ("wayland", "GDK_BACKEND=wayland"), ("dark", "GTK_THEME=Adwaita:dark")):
-        window(r, f"env {env} nm-connection-editor", f"gtk3-{name}")
+    # GTK 3 apps (Network Configurator) take the desktop's colours, dark and light.
+    theme = desk(r, "gsettings get org.gnome.desktop.interface gtk-theme; ls -d /usr/share/themes/adw-gtk3")[1].split()
+    r.expect(theme == ["'adw-gtk3'", "/usr/share/themes/adw-gtk3"], f"GTK 3 apps use the theme that takes COSMIC's colours: {theme}")
+    mode = "~/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark"
+    for word in ("true", "false"):
+        desk(r, f"mkdir -p $(dirname {mode}); echo {word} > {mode}; sleep 5; readlink ~/.config/gtk-3.0/gtk.css")
+        for name, env in (("own", ""), ("dark-theme", "GTK_THEME=adw-gtk3-dark")):
+            window(r, f"env {env} nm-connection-editor", f"gtk3-dark-{word}-{name}")
+    desk(r, f"echo true > {mode}; sleep 4")
     # Every app in the app list opens, and is still there a while later.
     since = r.m.run("date +%s")[1].strip()
     apps = desk(r, "for d in ~/.local/share/applications /usr/local/share/applications /var/lib/flatpak/exports/share/applications /usr/share/applications; do ls $d/*.desktop 2>/dev/null; done")[1].split("\n")
