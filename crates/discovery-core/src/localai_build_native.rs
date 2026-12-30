@@ -340,6 +340,94 @@ fn lay_out(home: &Path, p: &Project, f: &Files) -> Result<PathBuf, String> {
     Ok(w)
 }
 
+/// The box the compiler runs in.
+fn compiler(kit: &localai_kit::Kit, w: &Path) -> Sealed {
+    let b = Sealed::default().read(&kit.root).write_as(w, Path::new(WORK)).at(&Path::new(WORK).join("app")).env("CARGO_TARGET_DIR", &format!("{WORK}/target")).seconds(LONGEST_BUILD).memory(8192);
+    kit.env().iter().fold(b, |b, (k, v)| b.env(k, v))
+}
+
+/// What the compiler itself proposes for its errors, put in, and how many
+/// errors there are. Only what it is sure of, and what can't change what the
+/// app does once it builds: lifetimes, borrows, imports. Never "there is one
+/// with a similar name", and nothing it has two answers for.
+fn proposed(json: &str, f: &Files) -> (usize, Files) {
+    let (mut errors, mut puts) = (0, std::collections::BTreeSet::new());
+    for m in json.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter(|v| v["reason"] == "compiler-message").map(|v| v["message"].clone()) {
+        if m["level"] != "error" || m["spans"].as_array().is_none_or(|s| s.is_empty()) {
+            continue;
+        }
+        errors += 1;
+        let one = m["children"].as_array().into_iter().flatten().find_map(|c| {
+            let words = c["message"].as_str()?.to_lowercase();
+            let safe = ["lifetime", "consider importing", "consider borrowing", "consider mutably borrowing", "to be mutable", "consider cloning", "dereferenc"].iter().any(|w| words.contains(w)) && !words.contains("similar name");
+            let mut all: Vec<(String, usize, usize, String)> = Vec::new();
+            for s in c["spans"].as_array()?.iter().filter(|s| s["suggested_replacement"].is_string()) {
+                if s["suggestion_applicability"] != "MachineApplicable" && !(safe && s["suggestion_applicability"] == "MaybeIncorrect") {
+                    return None;
+                }
+                let (name, a, b) = (s["file_name"].as_str()?, s["byte_start"].as_u64()? as usize, s["byte_end"].as_u64()? as usize);
+                f.get(name).filter(|t| name.ends_with(".rs") && t.get(a..b).is_some())?;
+                all.push((name.into(), a, b, s["suggested_replacement"].as_str()?.into()));
+            }
+            all.sort();
+            // Two for one place are two answers.
+            (!all.is_empty() && all.windows(2).all(|w| w[0].0 != w[1].0 || w[0].2 <= w[1].1 && w[0].1 != w[1].1)).then_some(all)
+        });
+        puts.insert(one.unwrap_or_default());
+    }
+    let (mut out, mut taken): (Files, Vec<(String, usize, usize, String)>) = (f.clone(), Vec::new());
+    for one in puts {
+        if one.iter().all(|x| taken.iter().all(|y| x.0 != y.0 || x.2 < y.1 || y.2 < x.1)) {
+            taken.extend(one);
+        }
+    }
+    // From the end, so the places before stay true.
+    taken.sort();
+    for (name, a, b, with) in taken.into_iter().rev() {
+        if let Some(t) = out.get_mut(&name) {
+            t.replace_range(a..b, &with);
+        }
+    }
+    (errors, out)
+}
+
+/// An app that doesn't build, with what the compiler proposes put in, when
+/// fewer mistakes are left then. A model can think for half an hour about
+/// what the compiler has written out already.
+pub(crate) fn put_right(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Option<Files>, String> {
+    if p.kind != Kind::Cosmic || f.get("Cargo.toml").is_none_or(|t| cargo_ok(home, p, t).is_err()) {
+        return Ok(None);
+    }
+    // A line for every crate comes as well, more than the box hands on.
+    const JSON: &str = "cargo build --offline --quiet --message-format json > said.json; s=$?; grep -F '\"reason\":\"compiler-message\"' said.json; rm -f said.json; exit $s";
+    let Some(kit) = localai_kit::ready(home) else { return Ok(None) };
+    let (mut now, mut first, mut best) = (f.clone(), None, None);
+    for _ in 0..5 {
+        let w = lay_out(home, p, &now)?;
+        let r = compiler(&kit, &w).run(&["sh", "-c", JSON], "", stop)?;
+        if r.timed_out || stop.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        if r.ok {
+            return Ok((now != *f).then_some(now));
+        }
+        let (errors, next) = proposed(&r.printed, &now);
+        // Broken off, or not the code's fault: nothing to count.
+        if errors == 0 {
+            break;
+        }
+        let least = *first.get_or_insert(errors);
+        if errors < best.as_ref().map_or(least, |b: &(usize, Files)| b.0) {
+            best = Some((errors, now.clone()));
+        }
+        if next == now {
+            break;
+        }
+        now = next;
+    }
+    Ok(best.map(|b| b.1))
+}
+
 /// Compile it. What the compiler said when it didn't work.
 fn compile(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Result<PathBuf, String>, String> {
     if let Err(e) = f.get("Cargo.toml").ok_or("Cargo.toml is missing".to_string()).and_then(|t| cargo_ok(home, p, t)) {
@@ -347,10 +435,7 @@ fn compile(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) -> Result<Res
     }
     let kit = localai_kit::ready(home).ok_or("The Rust kit isn't on this computer any more. Get it again in Forge's settings.")?;
     let w = lay_out(home, p, f)?;
-    let mut b = Sealed::default().read(&kit.root).write_as(&w, Path::new(WORK)).at(&Path::new(WORK).join("app")).env("CARGO_TARGET_DIR", &format!("{WORK}/target")).seconds(LONGEST_BUILD).memory(8192);
-    for (k, v) in kit.env() {
-        b = b.env(&k, &v);
-    }
+    let b = compiler(&kit, &w);
     let r = b.run(&["cargo", "build", "--offline", "--quiet", "--message-format", "short"], "", stop)?;
     if r.ok {
         return Ok(Ok(w.join("target/debug").join(package(p))));
@@ -654,5 +739,48 @@ mod tests {
         let r = Ran { errors: format!("warning: unused\n --> src/x.rs\n{}error: could not compile `x`\n", (0..7).map(e).collect::<String>()), ..Default::default() };
         let m = mistakes(&r);
         assert!(m.contains("a4") && !m.contains("a5") && m.contains("2 more") && !m.contains("unused") && !m.contains("could not"), "{m}");
+    }
+
+    #[test]
+    fn what_the_compiler_proposes_is_put_in() {
+        let code = "fn row(&self, b: &Book) -> Vec<&str> {}\n";
+        let f = Files::from([("src/app.rs".to_string(), code.to_string())]);
+        let said = |level: &str, words: &str, how: &str, spans: &[(usize, usize, &str)]| {
+            let spans: Vec<_> = spans.iter().map(|(a, b, w)| serde_json::json!({"file_name": "src/app.rs", "byte_start": a, "byte_end": b, "suggested_replacement": w, "suggestion_applicability": how})).collect();
+            serde_json::json!({"reason": "compiler-message", "message": {"level": level, "message": "x", "spans": [{}], "children": [{"message": words, "spans": spans}]}}).to_string() + "\n"
+        };
+        let life = said("error", "consider introducing a named lifetime parameter", "MaybeIncorrect", &[(32, 32, "'a "), (18, 18, "'a "), (6, 6, "<'a>")]);
+        // The same said twice is put in once; a warning isn't acted on.
+        let (n, out) = proposed(&format!("{life}{life}{}", said("warning", "lifetime", "MachineApplicable", &[(0, 2, "")])), &f);
+        assert_eq!((n, out["src/app.rs"].as_str()), (2, "fn row<'a>(&self, b: &'a Book) -> Vec<&'a str> {}\n"));
+        for no in [
+            said("error", "a function with a similar name exists", "MaybeIncorrect", &[(3, 6, "raw")]),
+            said("error", "consider importing one of these", "MaybeIncorrect", &[(0, 0, "use a::B;\n"), (0, 0, "use c::B;\n")]),
+            said("error", "use this", "HasPlaceholders", &[(3, 6, "raw")]),
+            said("error", "use this", "MachineApplicable", &[(3, 600, "raw")]),
+        ] {
+            assert_eq!(proposed(&no, &f), (1, f.clone()), "{no}");
+        }
+    }
+
+    /// With the real kit, on a copy of an app that doesn't build:
+    /// DISCOVERY_TRY_HOME=folder cargo test … put_right_for_real -- --ignored
+    #[test]
+    #[ignore]
+    fn put_right_for_real() {
+        let home = PathBuf::from(std::env::var("DISCOVERY_TRY_HOME").unwrap());
+        let p = build::projects(&home).remove(0);
+        let mut f = build::read_folder(&work(&home, &p).join("app"));
+        f.remove("Cargo.lock");
+        let t = std::time::Instant::now();
+        let out = put_right(&home, &p, &f, &AtomicBool::new(false)).unwrap();
+        println!("{:?}", t.elapsed());
+        let out = out.expect("nothing better");
+        for (n, x) in out.iter().filter(|(n, x)| f.get(*n) != Some(*x)) {
+            for (a, b) in f[n].lines().zip(x.lines()).filter(|(a, b)| a != b) {
+                println!("{n}\n- {a}\n+ {b}");
+            }
+        }
+        println!("{:?}", compile(&home, &p, &out, &AtomicBool::new(false)).unwrap());
     }
 }

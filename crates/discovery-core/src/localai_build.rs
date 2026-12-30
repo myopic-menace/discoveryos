@@ -1066,7 +1066,7 @@ fn rules_of(home: &Path, p: &Project, it: Option<&Piece>) -> String {
 fn like(kind: Kind) -> (&'static str, &'static str) {
     match kind {
         Kind::Desktop | Kind::Android => ("name.js", "the .js or .css files"),
-        Kind::Cosmic => ("src/app/name.rs", "src/app.rs and the files in src/app/ (a new one needs `mod name;` at the top of src/app.rs)"),
+        Kind::Cosmic => ("src/app.rs", "src/app.rs and the files in src/app/ (a new one needs `mod name;` at the top of src/app.rs)"),
         Kind::Native => ("src/forge/app/Name.java", "the Java and .xml files"),
         Kind::Own => ("folder/name", "the files"),
     }
@@ -1319,6 +1319,12 @@ impl Work<'_> {
                     }
                     self.say(format!("{}\u{2026}", doing("trying it out")));
                     let mut t = try_out(self.home, p, &now, self.stop)?;
+                    if t.broken.first().is_some_and(|b| b.starts_with("It doesn't build")) {
+                        if let Some(f) = native::put_right(self.home, p, &now, self.stop)? {
+                            now = f;
+                            t = try_out(self.home, p, &now, self.stop)?;
+                        }
+                    }
                     if t.fine() && told.is_empty() && !polished && t.looks.is_empty() {
                         t.looks = self.look(p, it, &t, &doing("looking at it"))?;
                         if p.kind == Kind::Own {
