@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Stand-in for curl: require two independent schema calls, then confirm
+both drafts are carried into the real answer request. No actual model or web.
+
+PATH="$PWD/tests/local-ai-deeper:$PATH" cargo test -p discovery-core --lib careful_decision_through_engine -- --ignored
+"""
+import json
+import re
+import sys
+
+if "--config" in sys.argv:
+    config = sys.stdin.read()
+    body = json.load(open(re.search(r'data-binary = "@([^"]+)"', config)[1]))
+    assert body["model"] == "fixture"
+    messages = body["messages"]
+    if "format" in body:
+        assert "tools" not in body and len(messages) == 1
+        text = messages[0]["content"]
+        if "Start with the main objective" in text:
+            value = {"approach": "Plan practical benefit", "assumptions_to_check": "Check the budget"}
+        elif "Start with counterexamples" in text:
+            assert "Plan practical benefit" not in text
+            value = {"approach": "Plan for setbacks", "assumptions_to_check": "Check the weather"}
+        else:
+            raise AssertionError(text)
+        message = {"content": json.dumps(value)}
+    else:
+        text = messages[0]["content"]
+        assert "Plan practical benefit" in text and "Plan for setbacks" in text
+        assert "NOT evidence" in text
+        assert messages[-1]["content"].startswith("Compare two approaches")
+        message = {"content": "Both approaches considered."}
+    print(json.dumps({"message": message, "done": False}))
+    print(json.dumps({"message": {"content": ""}, "done": True}))
+elif "/api/ps" in sys.argv[-1]:
+    print(json.dumps({"models": [{"name": "fixture"}]}))
+elif "/api/tags" in sys.argv[-1]:
+    print(json.dumps({"models": [{"name": "fixture", "size": 0}]}))
+else:
+    raise SystemExit("Unexpected request to mock curl: " + repr(sys.argv[1:]))

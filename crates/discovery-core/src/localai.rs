@@ -11,6 +11,8 @@
 //!   memory.json, prefs.json
 
 use crate::localai_mend as mend;
+#[path = "localai_deeper.rs"]
+mod deeper;
 use crate::localai_tools::{self as tools, Ctx, Tool};
 use crate::util::{self, Result};
 use serde::{Deserialize, Serialize};
@@ -3066,6 +3068,15 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
     ctx.cache.validate(&req.home, stop)?;
     let mut msgs = opening(system, &summary);
     msgs.extend(ollama_history(req, ctx, from, req.chat.msgs.len(), stop)?);
+    if let Some(drafts) = deeper::prepare(req, || {
+        (room_for(m), tokens_of(&serde_json::to_string(&msgs).unwrap_or_default()) + tools_size(ctx, library_ready, wanted))
+    }, stop, emit) {
+        if let Some(system) = msgs.first_mut().filter(|m| m["role"] == "system") {
+            let original = system["content"].as_str().unwrap_or_default();
+            system["content"] = json!(format!("{original}\n\n{drafts}"));
+        }
+    }
+
     let mut effort = req.chat.effort;
     if req.carry_on {
         if let Some(rest) = left_off(req) {
