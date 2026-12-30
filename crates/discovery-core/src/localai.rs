@@ -101,6 +101,9 @@ pub struct ToolNote {
     /// one" still works later in the chat, and one made up since doesn't.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<String>,
+    /// It didn't work, so it gets no check mark.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -529,16 +532,20 @@ pub fn search_list(home: &Path, query: &str, chats: Vec<ChatInfo>, limit: usize,
             }
             t
         };
-        let all = format!("{}\n{}", c.title, c.msgs.iter().map(one).collect::<Vec<_>>().join("\n"));
+        // Its name is on the line above already, so it isn't shown twice.
+        let title = format!("{}\n", c.title);
+        let all = title.clone() + &c.msgs.iter().map(one).collect::<Vec<_>>().join("\n");
         let low = plain(&all);
         if words.is_empty() || words.iter().all(|w| low.contains(w.as_str())) {
             let snip = words
                 .first()
                 .and_then(|w| {
                     // `plain` can drop a few letters, so look near where it should be.
-                    let at = low[..low.find(w.as_str())?].chars().count();
-                    let from = all.chars().skip(at.saturating_sub(40)).take(110).collect::<String>();
-                    Some(from.split_whitespace().collect::<Vec<_>>().join(" "))
+                    let after = plain(&title).len().min(low.len());
+                    let at = low[..after + low.get(after..)?.find(w.as_str())?].chars().count();
+                    let start = at.saturating_sub(40).max(title.chars().count());
+                    let from = all.chars().skip(start).take(110).collect::<String>();
+                    Some(crate::localai_panel::plainly(&from).split_whitespace().skip((start > title.chars().count()) as usize).filter(|w| !w.chars().all(|c| "|-:#*".contains(c))).collect::<Vec<_>>().join(" ").replace("**", ""))
                 })
                 .unwrap_or_default();
             out.push((info, snip));
@@ -660,6 +667,11 @@ pub fn add_project_file(home: &Path, id: &str, src: &Path) -> Result<PathBuf> {
         Ok(m) if m.is_dir() => crate::bail!("{shown} is a folder. Add the files in it instead."),
         Ok(_) => crate::bail!("{shown} isn't an ordinary file, so it can't be added."),
         Err(_) => crate::bail!("{shown} couldn't be opened. It may have been moved, or you may not be allowed to read it."),
+    }
+    // Its chats could only ever say that they can't read it.
+    let kind = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !is_image(src) && !crate::localai_sound::is_sound(src) && kind != "pdf" && !OFFICE_EXT.contains(&kind.as_str()) && index_text(src, &AtomicBool::new(false)) == Err(ExtractError::Unsupported) {
+        crate::bail!("{} can't be read as text, so it wasn't added.", src.file_name().unwrap_or_default().to_string_lossy());
     }
     let dir = project_files_dir(home, id);
     fs::create_dir_all(&dir)?;
@@ -1937,6 +1949,9 @@ pub struct Offer {
     /// where Local AI gets it itself (5.106).
     #[serde(default)]
     pub import: Option<crate::localai_import::Import>,
+    /// What it can do, where `about` says something else about it.
+    #[serde(default)]
+    pub can: String,
 }
 
 impl Offer {
@@ -1946,7 +1961,7 @@ impl Offer {
     }
     /// Thinks, uses tools, sees pictures: as its words say.
     pub fn can(&self) -> [bool; 3] {
-        let a = self.about.to_lowercase();
+        let a = if self.can.is_empty() { &self.about } else { &self.can }.to_lowercase();
         [self.kind == "thinking" || a.contains("thinks"), a.contains("tools") && !a.contains("weaker with tools"), self.kind == "sees" || a.contains("sees pictures")]
     }
 }
@@ -2000,7 +2015,9 @@ fn lost_connection(low: &str) -> bool {
 /// Ollama's download errors, in plain words.
 fn pull_words(e: &str, id: &str) -> String {
     let low = e.to_lowercase();
-    if low.contains("file does not exist") || low.contains("not found") {
+    if low.contains("couldn't connect") {
+        "Local AI isn't running. It starts by itself in a moment, then press Get again; if not, restart the computer.".into()
+    } else if low.contains("file does not exist") || low.contains("not found") {
         format!("There's no model called {id}.")
     } else if low.contains("newer version of ollama") {
         "This model is newer than the engine on this computer. Install the updates in Ground Control, then press Get again.".into()
@@ -2906,7 +2923,7 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     };
     ctx.trail.borrow_mut().note(name, &o.result);
     if !o.words.is_empty() {
-        emit(Event::Tool(ToolNote { name: name.to_string(), words: o.words.clone(), links: ctx.trail.borrow().links_in(name, &o.result) }));
+        emit(Event::Tool(ToolNote { name: name.to_string(), words: o.words.clone(), links: ctx.trail.borrow().links_in(name, &o.result), failed: o.result["error"].is_string() || o.result["finished"] == false }));
     }
     let mut result = o.result;
     if let Some(f) = &o.file {
@@ -5421,6 +5438,31 @@ mod tests {
         run(&req, &Arc::new(AtomicBool::new(false)), &mut |e| events.push(e));
         assert!(events.iter().any(|e| matches!(e, Event::File(f) if f.ends_with("showcase-v2.html"))), "{events:?}");
         assert!(!events.iter().any(|e| matches!(e, Event::Text(t) if t.contains("No file was saved"))));
+    }
+
+    #[test]
+    fn a_project_takes_only_what_can_be_read_and_search_shows_plain_words() {
+        let home = std::env::temp_dir().join(format!("discovery-newcomer-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let p = new_project(&home, "Garden").unwrap();
+        fs::write(home.join("odd.bin"), [0u8, 159, 146, 150, 0, 1, 2, 255]).unwrap();
+        fs::write(home.join("notes"), "Basil in May").unwrap();
+        assert!(add_project_file(&home, &p.id, &home.join("odd.bin")).unwrap_err().0.contains("can't be read as text"));
+        add_project_file(&home, &p.id, &home.join("notes")).unwrap();
+        assert_eq!(project_files(&home, &p.id).len(), 1);
+        let mut c = Chat::new("", "m", 1);
+        c.title = "Basil on the balcony".into();
+        c.msgs.push(Msg { user: true, text: "What now?".into(), ..Default::default() });
+        c.msgs.push(Msg { text: "## What to do\n\n**Water** the `basil` daily".into(), ..Default::default() });
+        save_chat(&home, &c).unwrap();
+        let find = |w: &str| search_list(&home, w, list_chats(&home), 60, &AtomicBool::new(false)).pop().map(|x| x.1);
+        assert_eq!(find("daily").as_deref(), Some("What to do Water the basil daily"));
+        // The words from the chat, not its name once more.
+        assert_eq!(find("basil").as_deref(), Some("What now? What to do Water the basil daily"));
+        assert_eq!(find("balcony").as_deref(), Some(""));
+        assert_eq!(pull_words("Couldn't connect (7): curl: (7) Failed to connect", "m").matches("curl").count(), 0);
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

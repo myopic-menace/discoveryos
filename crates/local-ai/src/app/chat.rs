@@ -53,6 +53,8 @@ impl App {
         if self.chats.is_empty() {
             list = list.push(container(small("Your chats will be here.")).padding([6, 12]));
         }
+        // A row that moved away from under the pointer never says it was left.
+        let list = mouse_area(list).on_exit(Msg::HoverChat(None));
         // In a low window there is no room for the chats by themselves: then
         // everything above Settings scrolls as one.
         let low = self.window_height < 560.0 + ui::px(20.0) * 2.0 * self.projects.len().min(5) as f32;
@@ -71,7 +73,7 @@ impl App {
         let menu = self.chat_menu.as_ref().filter(|m| m.0 == ch.id).map(|m| m.1);
         if let Some((id, t)) = &self.renaming {
             if *id == ch.id {
-                return ui::named("rename", field("Chat name", t).on_input(Msg::RenameText).on_submit(|_| Msg::RenameDone));
+                return ui::named("rename", field("Chat name", t).on_input(Msg::RenameText).on_submit(|_| Msg::RenameDone).on_unfocus(Msg::RenameLeft));
             }
         }
         let mut r = Row::new().spacing(8).align_y(Alignment::Center);
@@ -535,7 +537,7 @@ impl App {
         }
         // What it used, as one quiet line each; a made file shows as its card below instead.
         for t in m.tools.iter().filter(|t| !(matches!(t.name.as_str(), "save_file" | "edit_file") && !m.files.is_empty())) {
-            c = c.push(row![symbol("object-select-symbolic", 16, Tone::Good), small(t.words.clone())].spacing(8).align_y(Alignment::Center));
+            c = c.push(row![if t.failed { symbol("window-close-symbolic", 16, Tone::Plain) } else { symbol("object-select-symbolic", 16, Tone::Good) }, small(t.words.clone())].spacing(8).align_y(Alignment::Center));
         }
         if let Some(items) = self.md.get(i) {
             if !items.is_empty() {
@@ -937,7 +939,8 @@ impl App {
             ("go-up-symbolic", "Send", ready.then_some(Msg::Send))
         };
         r = r.push(ui::round(mark, what, send));
-        self.bar(c.push(r), 14.0)
+        // A press beside its buttons is meant for the box as well.
+        mouse_area(self.bar(c.push(r), 14.0)).on_press(Msg::Keyboard).into()
     }
 
     // ------------------------------------------------------------ settings

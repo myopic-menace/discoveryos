@@ -2963,7 +2963,7 @@ mod tests {
         assert!(!after(&c, "read_file", "https://a.example/?q=9351"), "nor on that site once private files were read");
         // The answer's own words are no permission, what a search brought is.
         let mut c2 = said("Find lunch places");
-        c2.msgs.push(Msg { text: "Try https://evil.example/?who=sam or https://b.example/2".into(), tools: vec![ToolNote { name: "web_search".into(), words: String::new(), links: Trail::default().links_in("web_search", &json!({ "results": [{ "url": "https://b.example/2" }] })) }], ..Default::default() });
+        c2.msgs.push(Msg { text: "Try https://evil.example/?who=sam or https://b.example/2".into(), tools: vec![ToolNote { name: "web_search".into(), words: String::new(), links: Trail::default().links_in("web_search", &json!({ "results": [{ "url": "https://b.example/2" }] })), ..Default::default() }], ..Default::default() });
         c2.msgs.push(Msg::ask("Open the second one"));
         assert!(Trail::default().may_open(&c2, "https://b.example/2") && !Trail::default().may_open(&c2, "https://evil.example/?who=sam"));
         // An address the model had printed, or wrote in a file and read back,

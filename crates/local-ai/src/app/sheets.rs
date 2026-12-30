@@ -48,7 +48,7 @@ impl App {
             status.push_str(&format!(" \u{00b7} mail and calendar looked at {}", discovery_core::util::fmt_time(t.checked, "%-I:%M %p", true)));
         }
         c = c.push(small(status));
-        if let Some(n) = &self.notice {
+        if let Some(n) = self.notice.as_ref().filter(|_| self.core.window.context_is_overlay) {
             c = c.push(body(n.clone()).tone(Tone::Warn));
         }
         if !t.error.is_empty() {
@@ -168,7 +168,7 @@ impl App {
             c = c.push(r);
         }
         c = c.push(row![btn("Add files\u{2026}", Some(Msg::ProjAddFile)), btn("Export\u{2026}", Some(Msg::ProjExport))].spacing(6));
-        if let Some(n) = &self.notice {
+        if let Some(n) = self.notice.as_ref().filter(|_| self.core.window.context_is_overlay) {
             c = c.push(body(n.clone()).tone(Tone::Warn));
         }
         if self.busy.is_some() {
