@@ -140,6 +140,13 @@ pub(crate) fn android_docs(home: &Path, said: &str) -> Option<String> {
     (!d.trim().is_empty()).then(|| format!("How Android's classes in there are really written:\n{d}"))
 }
 
+/// The starter's `Ui.color` takes a color of the theme. Given one of the app's
+/// own (`R.color.mark`), as models do, it said "see-through", and words were
+/// there for every test and for nobody's eyes. It takes both.
+fn any_color(ui: &str) -> String {
+    ui.replace("        c.getTheme().resolveAttribute(attr, v, true);\n", "        if (!c.getTheme().resolveAttribute(attr, v, true)) return c.getColor(attr);\n")
+}
+
 /// The scratch folders of an Android app: the code, and what is made of it.
 fn lay_out_native(home: &Path, p: &Project, f: &Files) -> Result<(PathBuf, PathBuf), String> {
     let w = work(home, p);
@@ -151,6 +158,9 @@ fn lay_out_native(home: &Path, p: &Project, f: &Files) -> Result<(PathBuf, PathB
     fs::create_dir_all(&out).map_err(bad)?;
     let mut f: Files = f.iter().filter(|(n, _)| !n.starts_with("tests-")).map(|(n, t)| (n.clone(), t.clone())).collect();
     f.insert("app.properties".into(), about_it(p));
+    if let Some(ui) = f.get_mut("src/forge/app/Ui.java") {
+        *ui = any_color(ui);
+    }
     build::write_folder(&app, &f)?;
     crate::localai_build::guide::lay(home, p, &f, &app)?;
     Ok((app, out))
@@ -840,6 +850,13 @@ mod tests {
         // A place in the side menu is there when it can be pressed.
         let r = do_test(&[Step::See("Months".into())], &mut runs, &mut |s, _| if s == ["press Months"] { Ok(Ok("July".into())) } else { nothing(s, false) });
         assert_eq!(r, Ok(Ok(())));
+    }
+
+    #[test]
+    fn a_color_of_the_app_is_never_see_through() {
+        let ui = "        TypedValue v = new TypedValue();\n        c.getTheme().resolveAttribute(attr, v, true);\n        return v.data;\n";
+        let new = any_color(ui);
+        assert!(new.contains("if (!c.getTheme().resolveAttribute(attr, v, true)) return c.getColor(attr);") && any_color(&new) == new);
     }
 
     #[test]
