@@ -572,6 +572,9 @@ pub fn everything(ctx: &Ctx, library_ready: bool) -> Vec<Tool> {
     add("save_file", "save", "Give the person a file whenever they ask for one. The file exists only if you call this: never say you saved or made a file without calling it. The name's ending decides what it becomes: .docx or .pdf from Markdown; .pptx (slides) from Markdown with --- between slides; .xlsx or .csv from comma-separated rows (=SUM(B2:B9) works in .xlsx); .png (an infographic) from Markdown sections, drawn for you; .html for a web page, app, game, calculator or tracker, self-contained with nothing from the internet, which can be added to the app menu; .apk (an Android app) from one such page made for a phone; anything else is saved as the text you give. If it comes back with problems, put them right.", obj(json!({ "name": s("Name with extension, like tip-calculator.html"), "content": s("Whole content") }), &["name", "content"]));
     add("edit_file", "save", "Change a file made in this chat, or one the person dropped in, by find and replace, without writing it all again. For a deck, document or picture the change is made to the text it was written as. Everything you don't mention stays as it is.", obj(json!({ "name": s("The file's name; empty for the newest"), "changes": { "type": "array", "items": obj(json!({ "find": s("Text copied exactly from the file, long enough to be there only once"), "replace": s("What to put in its place") }), &["find", "replace"]) } }), &["changes"]));
     add("page_to_android_app", "save", "Turn a web page made in this chat (or dropped in) into an Android app, as it is, without writing it again.", obj(json!({ "page": s("The page's file name; empty for the newest"), "app_file": s("Optional: a name for the app's file, like plant-care.apk") }), &[]));
+    if crate::localai_book::offered(ctx) {
+        add("make_book", "save", "Turn a PDF into an EPUB, a book for an e-reader app, with the PDF's own cover, its chapters and its pictures. The only way to make an EPUB. For a PDF in this chat, or one in the person's shared folders by its full path (search_files finds it).", obj(json!({ "pdf": s("The PDF's file name, or its full path; empty for the newest in this chat") }), &[]));
+    }
     add("look_in_file", "save", "Read part of a file made in this chat or dropped in, with line numbers: the lines around some words, or 150 lines from a line on. For files too long to see whole.", obj(json!({ "name": s("The file's name; empty for the newest"), "words": s("Optional: words to look for"), "from_line": { "type": "integer" } }), &[]));
     if ctx.chat.msgs.iter().any(|m| m.attachments.iter().any(|a| !a.image)) {
         add("read_document", "project", "Read more of a document attached in this chat: the parts about some words, or on from a character.", obj(json!({ "name": s("The document's name"), "words": s("Optional: words to look for in it"), "from_character": { "type": "integer", "description": "Optional: read on from here" } }), &["name"]));
@@ -1135,7 +1138,7 @@ pub fn group_of(name: &str) -> Option<&'static str> {
         "find_notes" | "read_note" => "notes",
         "use_computer" => "computer",
         "run_command" => "terminal",
-        "save_file" | "edit_file" | "look_in_file" | "page_to_android_app" => "save",
+        "save_file" | "edit_file" | "look_in_file" | "page_to_android_app" | "make_book" => "save",
         "calculate" | "dates" => "calc",
         "remember" => "memory",
         "open_web_page" => "web",

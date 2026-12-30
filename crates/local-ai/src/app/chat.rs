@@ -726,6 +726,7 @@ impl App {
             "docx" | "odt" => ("Document", "x-office-document-symbolic"),
             "pptx" | "odp" => ("Slide deck", "x-office-presentation-symbolic"),
             "apk" => ("Android app", "smartphone-symbolic"),
+            "epub" => ("Book (EPUB)", "x-office-document-symbolic"),
             "pdf" => ("PDF", "x-office-document-symbolic"),
             "txt" => ("Text", "text-x-generic-symbolic"),
             "svg" => ("Drawing", "x-office-drawing-symbolic"),

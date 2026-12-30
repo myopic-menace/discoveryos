@@ -1006,10 +1006,10 @@ fn doc_text(bytes: Vec<u8>, plain: bool) -> ExtractResult {
 
 /// Converter scratch files belong only to this operation, in RAM-backed
 /// Linux shared memory, never in a document index or the user's home.
-struct DocScratch(PathBuf);
+pub(crate) struct DocScratch(pub(crate) PathBuf);
 
 impl DocScratch {
-    fn new() -> std::result::Result<Self, ExtractError> {
+    pub(crate) fn new() -> std::result::Result<Self, ExtractError> {
         use std::os::unix::fs::DirBuilderExt;
         let path = Path::new("/dev/shm").join(new_id("discovery-localai-read-"));
         fs::DirBuilder::new().mode(0o700).create(&path).map_err(|_| ExtractError::Failed)?;
@@ -1026,17 +1026,24 @@ impl Drop for DocScratch {
 fn run_document_converter(cmd: &mut Command, stop: &AtomicBool, timeout: std::time::Duration)
     -> std::result::Result<std::process::ExitStatus, ExtractError>
 {
+    run_converter(cmd, stop, timeout, DOC_TEXT_LIMIT + 1)
+}
+
+/// The same with another bound on each file it writes (the book maker).
+pub(crate) fn run_converter(cmd: &mut Command, stop: &AtomicBool, timeout: std::time::Duration, largest: usize)
+    -> std::result::Result<std::process::ExitStatus, ExtractError>
+{
     use std::os::unix::process::CommandExt;
     doc_check_stop(stop)?;
     cmd.stdin(Stdio::null()).process_group(0);
     // SAFETY: only async-signal-safe libc operations in the child before exec.
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
             if libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            limit.rlim_cur = limit.rlim_cur.min(limit.rlim_max).min((DOC_TEXT_LIMIT + 1) as libc::rlim_t);
+            limit.rlim_cur = limit.rlim_cur.min(limit.rlim_max).min(largest as libc::rlim_t);
             if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -2766,6 +2773,9 @@ fn run_tool(ctx: &Ctx, name: &str, args: &Value, wanted: &mut Vec<&'static str>,
     } else if name == "use_computer" {
         // Works step by step and says each one, so it runs here too.
         tools::refusal(ctx, name).unwrap_or_else(|| crate::localai_computer::computer_tool(ctx, args["task"].as_str().unwrap_or(""), &mut |w| emit(Event::Status(w.to_string()))))
+    } else if name == "make_book" {
+        // A long book takes a while, and says how far it is.
+        tools::refusal(ctx, name).unwrap_or_else(|| crate::localai_book::book_tool(ctx, args["pdf"].as_str().unwrap_or(""), &mut |w| emit(Event::Status(format!("{w}\u{2026}")))))
     } else if name == "make_picture" {
         // Drawn here (it reports progress), so the switch is checked here too.
         tools::refusal(ctx, name).unwrap_or_else(|| picture_tool(ctx, args, emit))
@@ -3161,6 +3171,7 @@ fn run_ollama(req: &Request, system: &str, ctx: &Ctx, library_ready: bool, wante
                 made_file |= ok;
                 file_failed = !ok;
             }
+            made_file |= name == "make_book" && result["error"].is_null();
             if let Some(p) = take_look(&mut result) {
                 look = Some(p);
             }
