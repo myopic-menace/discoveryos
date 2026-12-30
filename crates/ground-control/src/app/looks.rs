@@ -98,6 +98,18 @@ fn setup_job(name: &str, done: bool, failed: bool, now: bool) -> SetupJob {
     SetupJob { id: format!("app/{name}"), name: name.into(), done, failed, error, now, deferred: false, detail: "120 of 340 MB".into() }
 }
 
+/// Settings › TV hotspot, on or off, with so many devices.
+fn tv_looks(on: bool, devices: usize, show_code: bool) -> TvUi {
+    use discovery_core::tv;
+    let mut hotspot = tv::Hotspot::default();
+    hotspot.name = "DiscoveryOS TV".into();
+    hotspot.password = "tavogedumeko".into();
+    let radio = tv::Radio { dev: "wlan0".into(), hotspot: true, five: true, on_wifi: Some("A neighbour's network with a long name".into()) };
+    let mut t = TvUi { open: true, show_code, ..TvUi::default() };
+    t.take(tv::State { radio: Some(radio), hotspot: Some(hotspot), on, devices, watching: false, jellyfin: tv::Jellyfin::Running("den".into()) });
+    t
+}
+
 /// Everything a page can show at once, with long names in it.
 fn filled(page: Page) -> App {
     use discovery_core::{mic, perms};
@@ -139,6 +151,7 @@ fn filled(page: Page) -> App {
     w.mic.tested = vec!["a".into(), "b".into()];
     w.mic.peak = vec![0.05, 0.8];
     w.mic.heard = vec![(mic::Heard::Silence, 0.05), (mic::Heard::Fine, 0.8)];
+    w.tv = tv_looks(true, 1, true);
     w.perm_open = true;
     w.perm_folders = Some("org.gimp.GIMP".into());
     w.perms = vec![
@@ -188,6 +201,22 @@ fn all() -> Vec<(String, App)> {
         let mut w = at(Page::Home);
         w.tour = Some(i);
         v.push((format!("Tour{}", i + 1), w));
+    }
+    let mut off = tv_looks(false, 0, false);
+    let mut none = tv_looks(false, 0, false);
+    if let Some(s) = none.state.as_mut() {
+        (s.jellyfin, s.hotspot) = (Default::default(), None);
+    }
+    let mut no_wifi = tv_looks(false, 0, false);
+    if let Some(s) = no_wifi.state.as_mut() {
+        (s.radio, s.hotspot) = (None, None);
+    }
+    off.fault = Some("The hotspot didn't start: Error: Connection activation failed: 802.1X supplicant took too long to authenticate".into());
+    let looking = TvUi { open: true, ..TvUi::default() };
+    for (name, tv) in [("on", tv_looks(true, 0, false)), ("code", tv_looks(true, 2, true)), ("fault", off), ("no-jellyfin", none), ("no-wifi", no_wifi), ("looking", looking)] {
+        let mut w = at(Page::Settings);
+        w.tv = tv;
+        v.push((format!("Settings-tv-{name}"), w));
     }
     // An update on its way, one that failed, one that waits for a word.
     let mut w = at(Page::Updates);

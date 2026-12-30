@@ -6899,6 +6899,11 @@ fn tv_cmd(rest: &[String]) -> Result<u8> {
             println!("The Wi-Fi for the TV is off.");
             return Ok(0);
         }
+        // Started by the hotspot itself.
+        (Some("watch"), m) if m.parse::<u64>().is_ok() => {
+            tv::watch(m.parse().unwrap_or(60))?;
+            return Ok(0);
+        }
         (Some("name"), n) if !n.is_empty() => {
             tv::change(me, Some(n), None, None)?;
             tv::state()

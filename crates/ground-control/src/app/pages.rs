@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::tour_art::{self, TourArt};
-use crate::ui::{beside, bold, buttons, card, danger, fold, item, label, link, mark, page, plain, primary, quiet, section, small, switch, symbol, toned, words, Item, Tone};
+use crate::ui::{beside, bold, buttons, card, copyable, danger, fold, item, label, link, mark, page, plain, primary, quiet, section, small, switch, symbol, toned, words, Item, Tone};
 use cosmic::iced::widget::{image, stack, svg};
 use cosmic::iced::{Alignment, Color, Length};
 use cosmic::theme;
@@ -516,6 +516,7 @@ impl App {
             None => "Which microphone apps hear, and a test".into(),
         };
         page = page.push(fold("Microphone", mic_about, self.mic.open, Msg::Fold(8), || self.mic_rows()));
+        page = page.push(fold("TV hotspot", "Watch Jellyfin on a TV without a router".into(), self.tv.open, Msg::Fold(11), || self.tv_rows()));
         if Path::new("/usr/bin/flatpak").exists() {
             page = page.push(fold("App permissions", "What each App Store app may use".into(), self.perm_open, Msg::Fold(7), || self.perm_rows()));
         }
@@ -589,6 +590,52 @@ impl App {
         }
         if let Some((t, ok)) = &m.note {
             rows.push(Item::Row(toned(t.clone(), if *ok { Tone::Good } else { Tone::Bad }).into()));
+        }
+        rows
+    }
+
+    /// Settings › TV hotspot: one switch, then what is typed on the TV.
+    fn tv_rows(&self) -> Vec<Item<'_>> {
+        use discovery_core::tv::{self, Problem};
+        let Some(s) = &self.tv.state else {
+            return vec![Item::Row(small("Looking at this computer's Wi-Fi\u{2026}").into())];
+        };
+        let problem = if s.on { None } else { s.problem() };
+        let about = match (self.tv.busy, problem, s.on) {
+            (Some(b), _, _) => b.into(),
+            (_, Some(p), _) => p.say().into(),
+            (_, _, true) => match (s.watching, s.devices) {
+                (true, _) => "On. A device has Jellyfin open.".into(),
+                (_, 0) => "On. No device has joined yet.".into(),
+                (_, 1) => "On. One device has joined.".into(),
+                (_, n) => format!("On. {n} devices have joined."),
+            },
+            _ => match s.radio.as_ref().and_then(|r| r.on_wifi.as_ref()) {
+                Some(w) => format!("Starts Jellyfin too. This computer leaves the Wi-Fi \u{201c}{w}\u{201d} while it is on."),
+                None => "Starts Jellyfin too.".into(),
+            },
+        };
+        let mut rows = Vec::new();
+        if problem == Some(Problem::NoJellyfin) {
+            rows.push(self.item("Wi-Fi for the TV", about, Some(plain("Change your apps", Some(Msg::Go(Page::Apps))))));
+        } else {
+            rows.push(switch("Wi-Fi for the TV", about, s.on, (self.tv.busy.is_none() && problem.is_none()).then_some(Msg::TvSwitch)));
+        }
+        if let Some(f) = &self.tv.fault {
+            rows.push(Item::Row(toned(f.clone(), Tone::Bad).into()));
+        }
+        if let Some(h) = &s.hotspot {
+            for (what, value) in [("Wi-Fi name", h.name.clone()), ("Password", h.password.clone()), ("Address for the Jellyfin app", tv::typed_address())] {
+                rows.push(self.item(what, "", Some(copyable(value).into())));
+            }
+            if let Some((_, code)) = &self.tv.code {
+                rows.push(self.item("Code for phones and tablets", "Scan it with the camera to join without typing.", Some(plain(if self.tv.show_code { "Hide" } else { "Show" }, Some(Msg::TvCode)))));
+                if self.tv.show_code {
+                    let picture = widget::svg(code.clone()).width(Length::Fixed(220.0)).height(Length::Fixed(220.0));
+                    rows.push(Item::Row(widget::container(picture).center_x(Length::Fill).into()));
+                }
+            }
+            rows.push(Item::Row(small("Switches itself off when nothing has been on it for an hour.").into()));
         }
         rows
     }

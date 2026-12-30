@@ -1957,7 +1957,7 @@ def s_tv(r):
     print(r.m.run("ls /sys/class/net; nmcli dev; nmcli -f WIFI-PROPERTIES dev show wlan0; iw reg get; firewall-cmd --get-zones; aa-status 2>/dev/null | grep -A3 enforce")[1])
     r.m.ok("nmcli dev set wlan1 managed no; ip netns add tv; iw phy $(cat /sys/class/net/wlan1/phy80211/name) set netns name tv; sleep 2; ip netns exec tv ip link set lo up")
     tv = "ip netns exec tv "
-    r.m.ok("systemctl enable --now jellyfin.service", wait=120)
+    r.m.run("systemctl disable --now jellyfin.service", wait=120)
     # No internet, as in a cabin.
     r.m.qmp("set_link", name="net0", up=False)
     time.sleep(6)
@@ -1996,7 +1996,13 @@ def s_tv(r):
     print(person("discovery tv password popcorn and pickles")[1], person("discovery tv name Den TV")[1], person("discovery tv band older")[1])
     r.expect(join("Den TV", "popcorn and pickles"), "the TV joins again after they were changed")
     r.expect(r.m.run(tv + "curl -s -m 20 http://10.42.0.1:8096/System/Info/Public")[0] == 0, "and plays")
-    window(r, "ground-control --page home", "gc-tv")
+    window(r, "ground-control --page settings", "gc-tv")
+    # Left alone, it switches itself off (an hour as shipped, a minute here).
+    r.m.run("pkill -f wpa_supplicant.*tv.conf; pkill dhcpcd; sleep 2")
+    said = person("discovery tv watch 1", wait=240)[1]
+    print(said)
+    r.expect("TV hotspot" not in r.m.run("nmcli -t con show --active")[1], "it switches itself off when nothing is on it")
+    r.expect(person("discovery tv on")[0] == 0, "and on again")
     got, said = person("discovery tv off")
     print(said, r.m.run("nmcli dev; systemd-inhibit --list --no-pager | grep -i 'tv hotspot'")[1])
     r.expect(got == 0 and "TV hotspot" not in r.m.run("nmcli -t con show --active; systemd-inhibit --list --no-pager")[1], "it switches off and sleep is allowed again")

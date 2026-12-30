@@ -30,6 +30,8 @@ const PORT: u16 = 8096;
 const UNIT: &str = "jellyfin.service";
 const SERVER_APP: &str = "org.jellyfin.JellyfinServer";
 const AWAKE: &str = "discovery-tv-awake";
+/// Switched off after this long with nothing on it.
+const IDLE_MINUTES: u64 = 60;
 pub const FIRST_NAME: &str = "DiscoveryOS TV";
 
 /// What is typed on the TV when its app doesn't find the server by itself.
@@ -186,10 +188,22 @@ fn details(uuid: &str) -> Hotspot {
     Hotspot { uuid: uuid.into(), name, password, older: older_file().is_some_and(|f| f.exists()) }
 }
 
-/// Devices in `ip -4 neigh show dev X` that answered lately.
-fn neighbours(text: &str) -> usize {
+/// Devices in `ip -4 neigh show dev X` that haven't been found gone.
+fn neighbours(text: &str) -> BTreeSet<String> {
     let near = |l: &&str| l.starts_with(NET) && l.contains("lladdr") && !["FAILED", "INCOMPLETE"].iter().any(|s| l.contains(s));
-    text.lines().filter(near).filter_map(|l| l.split_whitespace().next()).collect::<BTreeSet<_>>().len()
+    text.lines().filter(near).filter_map(|l| l.split_whitespace().next()).map(String::from).collect()
+}
+
+/// The devices on it. One that left stays listed until something is sent to
+/// it, so each is sent a word; it is gone from the list some 8 seconds later.
+fn devices(dev: &str) -> usize {
+    let all = neighbours(&ask(&["ip", "-4", "neigh", "show", "dev", dev]));
+    if let Ok(s) = std::net::UdpSocket::bind((ADDRESS, 0)) {
+        for a in &all {
+            let _ = s.send_to(b"", (a.as_str(), 9));
+        }
+    }
+    all.len()
 }
 
 /// One of them talks to Jellyfin, in `ss -Htn state established`.
@@ -243,7 +257,7 @@ pub fn state() -> State {
     let dev = mine.as_ref().and_then(|(_, d)| d.clone());
     let mut s = State { radio: radio(), hotspot: mine.map(|(uuid, _)| details(&uuid)), on: dev.is_some(), jellyfin: jellyfin(), ..State::default() };
     if let Some(d) = dev {
-        s.devices = neighbours(&ask(&["ip", "-4", "neigh", "show", "dev", &d]));
+        s.devices = devices(&d);
         s.watching = plays(&ask(&["ss", "-Htn", "state", "established"]));
     }
     s
@@ -340,7 +354,10 @@ fn start_jellyfin(mut said: impl FnMut(&str)) -> Result<()> {
         return Ok(());
     }
     said("Starting Jellyfin");
-    if has_unit() {
+    if ask(&["systemctl", "is-active", UNIT]).trim().starts_with("activ") {
+        // It is on its way already, or answers in a moment.
+    } else if has_unit() {
+        // No password is asked: polkit-1/rules.d/50-discovery.rules.
         util::run_ok(&["systemctl", "start", UNIT])?;
     } else if has_app() {
         util::run_ok(&["systemd-run", "--user", "--quiet", "--collect", "--unit=discovery-tv-jellyfin", "flatpak", "run", SERVER_APP])?;
@@ -357,14 +374,46 @@ fn start_jellyfin(mut said: impl FnMut(&str)) -> Result<()> {
     bail!("Jellyfin was started but doesn't answer at port {PORT}")
 }
 
-/// Holds sleep off for as long as the hotspot is on, whoever ends it.
-fn stay_awake(uuid: &str) {
-    let watch = format!("while nmcli -t -f UUID connection show --active | grep -qx {uuid}; do sleep 30; done");
+/// Holds sleep off for as long as the hotspot is on, whoever ends it, and
+/// ends it once it was left alone long enough (watch).
+fn stay_awake() {
     let _ = util::run(&["systemctl", "--user", "stop", AWAKE]);
     let _ = util::run(&[
         "systemd-run", "--user", "--quiet", "--collect", &format!("--unit={AWAKE}"),
-        "systemd-inhibit", "--what=idle:sleep", "--who=TV hotspot", "--why=A TV can play from this computer", "sh", "-c", &watch,
+        "systemd-inhibit", "--what=idle:sleep", "--who=TV hotspot", "--why=A TV can play from this computer", "/usr/bin/discovery", "tv", "watch", &IDLE_MINUTES.to_string(),
     ]);
+}
+
+/// Runs beside the hotspot: returns when it is off, and switches it off when
+/// no device was on it for so many minutes.
+pub fn watch(minutes: u64) -> Result<()> {
+    let (mut seen, mut missed) = (Instant::now(), 0);
+    loop {
+        match find() {
+            Some((_, Some(dev))) => {
+                missed = 0;
+                devices(&dev);
+                // Long enough to find out who doesn't answer any more.
+                std::thread::sleep(Duration::from_secs(12));
+                if devices(&dev) > 0 {
+                    seen = Instant::now();
+                } else if seen.elapsed() >= Duration::from_secs(minutes * 60) {
+                    util::log("tv: nothing on the hotspot for a while, switched off");
+                    return off();
+                }
+            }
+            // It is gone for a moment while its name or password changes.
+            _ if missed < 2 => missed += 1,
+            _ => return Ok(()),
+        }
+        std::thread::sleep(Duration::from_secs(18));
+    }
+}
+
+/// What a phone's camera reads to join the hotspot.
+pub fn code(h: &Hotspot) -> String {
+    let plain = |t: &str| t.chars().flat_map(|c| ['\\', ';', ',', ':', '"'].contains(&c).then_some('\\').into_iter().chain([c])).collect::<String>();
+    format!("WIFI:T:WPA;S:{};P:{};;", plain(&h.name), plain(&h.password))
 }
 
 /// Switch it on: Jellyfin, then the hotspot. `said` hears each step.
@@ -392,7 +441,7 @@ pub fn on(user: Option<&str>, mut said: impl FnMut(&str)) -> Result<State> {
             go_back(&r.dev);
             return Err(e);
         }
-        stay_awake(&h.uuid);
+        stay_awake();
     }
     Ok(state())
 }
@@ -442,6 +491,7 @@ pub fn change(user: Option<&str>, name: Option<&str>, password: Option<&str>, ol
     if let (Some((uuid, Some(dev))), Some(mut r)) = (find(), radio()) {
         r.dev = dev;
         go(&details(&uuid), &r)?;
+        stay_awake();
     }
     Ok(())
 }
@@ -472,8 +522,8 @@ mod tests {
 
     #[test]
     fn who_is_on_it() {
-        assert_eq!(neighbours("10.42.0.57 lladdr aa:bb:cc:dd:ee:ff REACHABLE\n10.42.0.58 INCOMPLETE\n10.42.0.59 lladdr aa:bb:cc:dd:ee:01 STALE\n"), 2);
-        assert_eq!(neighbours(""), 0);
+        assert_eq!(neighbours("10.42.0.57 lladdr aa:bb:cc:dd:ee:ff REACHABLE\n10.42.0.58 INCOMPLETE\n10.42.0.59 lladdr aa:bb:cc:dd:ee:01 STALE\n").len(), 2);
+        assert!(neighbours("").is_empty());
         assert!(plays("0 0 [::ffff:10.42.0.1]:8096 [::ffff:10.42.0.57]:41822\n"));
         assert!(plays("0 0 10.42.0.1:8096 10.42.0.57:41822\n"));
         assert!(!plays("0 0 192.168.1.5:8096 192.168.1.9:41822\n0 0 10.42.0.1:22 10.42.0.57:41822\n0 0 10.42.0.1:8096 10.42.0.1:5555\n"));
@@ -488,6 +538,13 @@ mod tests {
         assert_eq!(server_name(&page("<html>hello</html>")), None);
         assert_eq!(server_name(&page(r#"{"name":"x"}"#)), None);
         assert_eq!(server_name(""), None);
+    }
+
+    #[test]
+    fn a_phone_reads_the_code() {
+        let h = Hotspot { name: "Den; TV".into(), password: r#"a:b\c"d"#.into(), ..Hotspot::default() };
+        assert_eq!(code(&h), r#"WIFI:T:WPA;S:Den\; TV;P:a\:b\\c\"d;;"#);
+        assert!(crate::qr::encode(&code(&h)).is_some());
     }
 
     #[test]
