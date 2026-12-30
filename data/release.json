@@ -1,6 +1,24 @@
 {
-  "version": "5.159",
+  "version": "5.160",
   "history": [
+    {
+      "version": "5.160",
+      "date": "2026-12-29",
+      "changes": [
+        "A new chat starts with six tiles that get a job ready: use the computer, ask about a file, record a meeting, research, fix your writing, or a job for every day",
+        "A quieter chat: Copy, Edit, the thumbs and the rest only show under the message you point at",
+        "Model and effort are in one menu, files and Research are under one + button, and the top bar keeps to what matters. Private chat and Search are small icons beside New chat",
+        "Models can live in any folder or on another drive: Settings › Models moves them there, each copy checked before the old one goes. After a reinstall, pick the same folder and they are back without a download",
+        "If the drive with your models is unplugged, Local AI says so and downloads wait. Plug it in again and everything goes on",
+        "Continue goes on from the very letter where an answer stopped, and you can read other chats while an answer is being written",
+        "In long documents and long chats it finds the parts your question is about, and reads on by itself",
+        "When a small model says it made a file but didn't, that is taken back and the file is made",
+        "Three new models: Muse Glimmer 1.5 30B Unbound, Mistral 5 Nano and Qwen4 35B-A3B Unbound 2.0",
+        "Local AI is stricter about text from web pages, files and pictures: it can't leave notes, jobs or messages on its own because a page said so. When it has read something for you, tools you added that change things ask you once first",
+        "Fixes in Ground Control show which step they are at, with the printed text under Details, and say plainly where and why they stopped. Checks that passed are one line",
+        "Less is written to your SSD: a crash of a big game or AI model writes at most 2 GB instead of the whole of its memory twice, and Local AI's search over your files is only written again when something changed"
+      ]
+    },
     {
       "version": "5.159",
       "date": "2026-12-29",
