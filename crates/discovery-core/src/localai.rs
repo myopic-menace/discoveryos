@@ -4311,7 +4311,10 @@ pub fn stream_lines_until(url: &str, headers: &[String], body: &impl Serialize, 
             })
         };
         let out = child.stdout.take();
-        if let Some(out) = out {
+        // A fault in here goes on its way only once curl, the watcher (which
+        // looks at `halt`) and the file with the question are gone.
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(out) = out else { return };
             for line in BufReader::new(out).lines() {
                 match line {
                     Ok(l) => each(&l),
@@ -4321,6 +4324,14 @@ pub fn stream_lines_until(url: &str, headers: &[String], body: &impl Serialize, 
                     break;
                 }
             }
+        }));
+        if let Err(fault) = read {
+            let _ = child.kill();
+            let _ = child.wait();
+            done.store(true, Ordering::Relaxed);
+            let _ = watcher.join();
+            let _ = fs::remove_file(&file);
+            std::panic::resume_unwind(fault);
         }
         let st = child.wait_with_output().map_err(|e| e.to_string());
         done.store(true, Ordering::Relaxed);
@@ -5564,6 +5575,37 @@ mod tests {
         let over = json!({ "content": "The answer is forty-two, as anybody can see from here. ".repeat(30) });
         let (text, end, _) = with_answers("words3", vec![over, json!({ "content": "" })]);
         assert!(text.is_empty() && end.unwrap().contains("without writing an answer"));
+    }
+
+    /// Something going wrong while an answer is read leaves nothing behind:
+    /// no program that goes on fetching it, and none of the question's words.
+    #[test]
+    fn a_fault_while_reading_an_answer_leaves_nothing_running() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (gone, tell) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(8)));
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9999\r\n\r\none\n");
+            let mut b = [0u8; 4096];
+            // Nothing more to read: the other end let go.
+            while let Ok(n) = std::io::Read::read(&mut c, &mut b) {
+                if n == 0 {
+                    let _ = gone.send(());
+                    return;
+                }
+            }
+        });
+        let mark = format!("word-{port}");
+        let r = std::panic::catch_unwind(|| {
+            let (stop, halt) = (AtomicBool::new(false), AtomicBool::new(false));
+            stream_lines_until(&format!("http://127.0.0.1:{port}/"), &[], &json!({ "q": mark }), &stop, &halt, &mut |_| panic!("on purpose"))
+        });
+        assert!(r.is_err());
+        assert!(tell.recv_timeout(std::time::Duration::from_secs(4)).is_ok(), "it is still being fetched");
+        let left = fs::read_dir(util::runtime_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("discovery-localai-") && fs::read_to_string(e.path()).is_ok_and(|t| t.contains(&mark))).count();
+        assert_eq!(left, 0);
     }
 
     #[test]
