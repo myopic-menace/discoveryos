@@ -33,7 +33,7 @@ pub fn ready(home: &Path, kind: Kind) -> bool {
 /// How to write one: goes with every piece.
 pub fn how(home: &Path, kind: Kind) -> String {
     match kind {
-        Kind::Cosmic => localai_kit::ready(home).map(|k| format!("{}\n\nThe crates there are (name version), for [dependencies] in Cargo.toml; no others can be had:\n{}\n", // The first kit says to change main.rs, which is laid down here.
+        Kind::Cosmic => localai_kit::ready(home).map(|k| format!("{}\n\nThe crates there are (name version), for [dependencies] in Cargo.toml; no others can be had:\n{}\nDates, months and days between are chrono's work (add `chrono` to Cargo.toml), never worked out by hand.\n", // The first kit says to change main.rs, which is laid down here.
             k.howto().replace("`src/rules.rs`, and `mod rules;` in `main.rs` under `mod app;`", "`src/app/rules.rs`, with `mod rules;` at the top of `app.rs`"), k.crates().iter().map(|(n, v)| format!("{n} {v}")).collect::<Vec<_>>().join(", "))).unwrap_or_default() + STEPS,
         _ => droid::ready(home).map(|k| format!("{}\n\n{}\n", k.howto().split("\n## The commands").next().unwrap_or("").trim(), k.limits())).unwrap_or_default() + &steps(),
     }
@@ -492,7 +492,7 @@ pub(crate) fn try_out(home: &Path, p: &Project, f: &Files, stop: &AtomicBool) ->
         Ok(b) => b,
         Err(e) => {
             t.broken.push(format!("It doesn't build:\n{e}"));
-            let docs = localai_kit::ready(home).map(|k| k.find_docs(&e)).unwrap_or_default();
+            let docs = localai_kit::ready(home).map(|k| k.find_docs(&e.lines().filter(|l| !l.contains("rustc --explain")).collect::<Vec<_>>().join("\n"))).unwrap_or_default();
             if !docs.is_empty() {
                 let d: String = docs.iter().take(3).map(|(a, b)| format!("{a}\n{b}")).collect::<Vec<_>>().join("\n\n").chars().take(2200).collect();
                 t.broken.push(format!("From the documentation, about names in there:\n{d}"));
