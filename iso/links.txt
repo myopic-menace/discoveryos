@@ -2439,3 +2439,9 @@ usr/share/icons/Discovery-Nebula/48x48/apps/waydroid.dev.imranr.obtainium.fdroid
 usr/share/icons/Discovery-Nebula/64x64/apps/waydroid.dev.imranr.obtainium.fdroid.png -> waydroid.dev.imranr.obtainium.png
 usr/share/icons/Discovery-Nebula/128x128/apps/waydroid.dev.imranr.obtainium.fdroid.png -> waydroid.dev.imranr.obtainium.png
 usr/share/icons/Discovery-Nebula/256x256/apps/waydroid.dev.imranr.obtainium.fdroid.png -> waydroid.dev.imranr.obtainium.png
+usr/share/icons/Discovery/16x16/apps/org.discoveryos.OpenArchive.png -> ../mimetypes/package-x-generic.png
+usr/share/icons/Discovery/32x32/apps/org.discoveryos.OpenArchive.png -> ../mimetypes/package-x-generic.png
+usr/share/icons/Discovery/48x48/apps/org.discoveryos.OpenArchive.png -> ../mimetypes/package-x-generic.png
+usr/share/icons/Discovery/64x64/apps/org.discoveryos.OpenArchive.png -> ../mimetypes/package-x-generic.png
+usr/share/icons/Discovery/128x128/apps/org.discoveryos.OpenArchive.png -> ../mimetypes/package-x-generic.png
+usr/share/icons/Discovery/256x256/apps/org.discoveryos.OpenArchive.png -> ../mimetypes/package-x-generic.png

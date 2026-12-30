@@ -1548,6 +1548,13 @@ fn space_cmd(l: &Layout, rest: &[String]) -> Result<u8> {
             println!("  {}: skipped (an update is using them)", i.title);
             continue;
         }
+        // Apps that are being installed now need what they just downloaded
+        // and what is being built. Setting up apps waits while this is cleared.
+        let setting_up = matches!(i.key, "packages" | "aur").then(|| Lock::take(&l.run.join("setup.lock")));
+        if matches!(setting_up, Some(Err(_))) || (i.key == "packages" && discovery_core::pkg::busy()) {
+            println!("  {}: skipped (apps are being installed; try again when that is done)", i.title);
+            continue;
+        }
         let title = i.title.trim_end_matches(" (only with --trash)");
         let c = space::clear(i.key, trash.as_deref());
         match (c.bytes, &c.problem) {
@@ -1901,7 +1908,12 @@ fn backup_now(l: &Layout, interactive: bool) -> Result<u8> {
         window::doing(&format!("backing up your files to {}", c.name()));
         hint!("Backing up your files to {}. You can keep using the computer.\n", c.name());
     }
-    match backup::run(l, &mut c, &system, interactive, password.as_deref()) {
+    // The first one can take hours, with nobody at the computer: it used to
+    // fall asleep halfway. (One that runs by itself never holds off sleep.)
+    let awake = interactive.then(|| util::KeepAwake::new("DiscoveryOS", "Backing up your files"));
+    let ended = backup::run(l, &mut c, &system, interactive, password.as_deref());
+    drop(awake);
+    match ended {
         Ok(o) => {
             util::log(&format!("backup: finished to {} ({})", c.name(), o.folder));
             // A later failure is news again (5.52).
@@ -2282,7 +2294,7 @@ fn settings_undo_root(l: &Layout, rest: &[String]) -> Result<u8> {
     };
     let copies = settings::list(l, &ver);
     if copies.is_empty() {
-        println!("No earlier settings are kept yet. A copy is kept from each good start, beginning with the first start after build 5.28.");
+        println!("No earlier settings are kept yet. A copy of each start is offered once the computer has been running well for about ten minutes.");
         return Ok(0);
     }
     let diffs: Vec<Vec<settings::Change>> = copies.iter().map(|c| settings::changes(&c.etc(), &live)).collect();
@@ -3168,6 +3180,7 @@ fn cleanup(l: &Layout, rest: &[String]) -> Result<u8> {
         // This start's copy of the settings may be offered by 'undo settings' now.
         let versions: Vec<String> = std::fs::read_dir(l.sys_dir()).map(|d| d.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
         settings::start_was_good(l, &booted, &versions);
+        discovery_core::appdrive::clear_leftovers(l);
         // Recovery in the startup menu starts the version that just proved itself.
         if let Err(e) = recovery::write_entry(l) {
             util::log(&format!("could not write the recovery entry: {e}"));
@@ -4625,14 +4638,16 @@ fn fix_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
     }
     as_root(args, || {
         let code = match (name, undo) {
-            ("usb-wait", false) => fix_usb_wait()?,
+            ("usb-wait", false) => fix_usb_wait(l)?,
             ("usb-wait", true) => {
                 let f = Path::new("/").join(health::USB_QUIRK_FILE);
-                if f.exists() {
+                if let Some(before) = util::read_opt(&f) {
+                    let _lock = startup_image_lock(l)?;
                     std::fs::remove_file(&f)?;
                     println!("Removed {}. Rebuilding the startup image", f.display());
                     if util::run_tty(&["mkinitcpio", "-P"], &[])? != 0 {
-                        bail!("the startup image could not be rebuilt");
+                        util::write_atomic(&f, before.as_bytes(), 0o644)?;
+                        bail!("the startup image could not be rebuilt, so the setting was left as it was");
                     }
                     flair::shine("\nUndone. It takes effect at the next restart.");
                 } else {
@@ -4839,7 +4854,19 @@ fn fix_mouse() -> Result<u8> {
     Ok(0)
 }
 
-fn fix_usb_wait() -> Result<u8> {
+/// Before a setting that lives in the startup image is changed. A waiting
+/// version has its own image, built already with the setting as it was: after
+/// the restart the setting would say one thing and the start do another
+/// (5.165; PIN unlock has asked for the restart first all along).
+fn startup_image_lock(l: &Layout) -> Result<Lock> {
+    let lock = Lock::take_wait(&l.lock_file(), WAIT)?;
+    if State::load(l).staged.is_some() {
+        bail!("an update is waiting for a restart. Restart first, then do this again. Nothing was changed.");
+    }
+    Ok(lock)
+}
+
+fn fix_usb_wait(l: &Layout) -> Result<u8> {
     let dev = health::system_device().ok_or("the system drive could not be found")?;
     let Some(id) = health::usb_id_of(&dev) else {
         println!("The system drive ({dev}) is not connected over USB, so this fix does not apply. Nothing changed.");
@@ -4851,6 +4878,7 @@ fn fix_usb_wait() -> Result<u8> {
         println!("The USB drive ({id}) already uses plain storage mode. Nothing changed.");
         return Ok(0);
     }
+    let _lock = startup_image_lock(l)?;
     util::write_atomic(&file, health::usb_quirk_conf(&id, "'discovery fix usb-wait'").as_bytes(), 0o644)?;
     println!("USB drive {id}: plain storage mode. Rebuilding the startup image (about a minute)");
     fix_step("usb-wait", 2);
@@ -5678,6 +5706,7 @@ fn read_only_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
             let Some((prog, args)) = cmd.split_first() else {
                 bail!("which command? For example: sudo discovery read-only --run sbctl sign-all");
             };
+            next_version_misses_it(l);
             match undo::take(l, &format!("ran {prog} by hand")) {
                 Ok(_) => eprintln!("DiscoveryOS: saved a copy of the system first ('discovery undo' returns to it)."),
                 Err(e) => eprintln!("DiscoveryOS: could not save an undo copy ({e}). Continuing."),
@@ -5722,6 +5751,7 @@ fn read_only_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
                 Ok(_) => println!("Saved a copy of the system first ('discovery undo' returns to it)."),
                 Err(e) => println!("Could not save an undo copy ({e}). Continuing."),
             }
+            next_version_misses_it(l);
             readonly::unlock_until_restart()?;
             // A running firmware updater keeps the view of the drives it
             // started with; restart it so it sees the open partition (5.30).
@@ -5754,6 +5784,20 @@ fn read_only_cmd(l: &Layout, args: &[String], rest: &[String]) -> Result<u8> {
         }
         Some(other) => bail!("'{other}' is not a read-only option. Try: discovery read-only on, off or unlock"),
     }
+}
+
+/// The version that starts next is there already, so what is done by hand to
+/// this one's system files is not in it (a language made with locale-gen was
+/// gone after the restart).
+fn next_version_misses_it(l: &Layout) {
+    let next = if State::load(l).staged.is_some() {
+        "An update is waiting for a restart. It was prepared before this, so changes made to the system files now won't be in it"
+    } else if deploy::going_back(l) {
+        "The computer goes back to an earlier version at the next restart. Changes made to the system files now won't be in it"
+    } else {
+        return;
+    };
+    eprintln!("DiscoveryOS: {next}: make them again after the restart.");
 }
 
 // ------------------------------------------------------------------ firmware

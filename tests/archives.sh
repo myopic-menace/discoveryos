@@ -1,0 +1,37 @@
+#!/bin/bash
+# A zip or tar file opened from an app: unpacked beside it, never over anything.
+set -eu
+cd "$(dirname "$0")/.."
+bin=$PWD/iso/airootfs/usr/lib/discovery/bin/open-archive
+command -v bsdtar >/dev/null || { echo "archives: bsdtar not installed, skipped"; exit 0; }
+d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+mkdir "$d/bin" "$d/home" "$d/in"
+# shellcheck disable=SC2016
+printf '#!/bin/bash\necho "OPEN $1"\n' >"$d/bin/xdg-open"
+printf '#!/bin/bash\nshift 2; echo "NOTE $*"\n' >"$d/bin/notify-send"
+chmod +x "$d"/bin/*
+run() { HOME="$d/home" PATH="$d/bin:$PATH" bash "$bin" "$1" 2>/dev/null || true; }
+is() { [ "$1" = "$2" ] || { echo "FAIL: expected '$2', got '$1'"; exit 1; }; }
+cd "$d/in"
+mkdir -p "a folder/deep"; echo one >"a folder/deep/x.txt"; echo two >loose.txt; echo three >"b c.txt"
+bsdtar -a -cf one.zip "a folder"; bsdtar -a -cf "two things.zip" loose.txt "b c.txt"; bsdtar -czf set.tar.gz loose.txt "a folder"; bsdtar -a -cf seven.7z loose.txt
+is "$(run one.zip)" "OPEN $d/in/a folder 2"
+is "$(cat "a folder 2/deep/x.txt")" one
+is "$(run "two things.zip")" "OPEN $d/in/two things"
+is "$(run "two things.zip")" "OPEN $d/in/two things 2"
+is "$(cat "two things/b c.txt")" three
+is "$(run set.tar.gz)" "OPEN $d/in/set"
+is "$(run seven.7z)" "OPEN $d/in/seven"
+head -c 60 one.zip >cut.zip
+is "$(run cut.zip)" "NOTE cut.zip could not be unpacked It may be damaged, or not downloaded to the end."
+is "$(run gone.zip)" "NOTE The file could not be opened It is no longer there."
+# A file that tries to land outside its folder.
+python3 -I - <<'P'
+import zipfile
+with zipfile.ZipFile("bad.zip", "w") as z:
+    z.writestr("../../escaped.txt", "no"); z.writestr("fine.txt", "yes")
+P
+run bad.zip >/dev/null
+if [ -e "$d/escaped.txt" ] || [ -e "$d/in/escaped.txt" ]; then echo "FAIL: a file escaped"; exit 1; fi
+[ -z "$(find . -name '.unpacking-*')" ] || { echo "FAIL: leftovers"; exit 1; }
+echo "archives: ok"

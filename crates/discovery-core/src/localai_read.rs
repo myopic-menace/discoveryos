@@ -39,8 +39,8 @@ pub fn plain(s: &str) -> String {
 
 /// The words of a question that say what it is about.
 fn telling(q: &str) -> BTreeSet<String> {
-    const COMMON: [&str; 70] = [
-        "the", "and", "for", "are", "was", "were", "with", "that", "this", "what", "when", "where", "which", "who", "why", "how", "does", "did", "from", "into", "about", "have", "has", "had", "not", "but", "you", "your", "can", "could", "would", "should", "will", "please", "tell", "say", "says", "said", "give", "show", "find", "file", "document", "pdf", "attached", "attachment", "there", "their", "they", "them", "its", "his", "her", "our", "out", "any", "all", "some", "much", "many", "more", "than", "then", "also", "just", "summarize", "summary", "read", "look", "word",
+    const COMMON: [&str; 73] = [
+        "the", "and", "for", "are", "was", "were", "with", "that", "this", "what", "when", "where", "which", "who", "why", "how", "does", "did", "from", "into", "about", "have", "has", "had", "not", "but", "you", "your", "can", "could", "would", "should", "will", "please", "tell", "say", "says", "said", "give", "show", "find", "file", "document", "pdf", "attached", "attachment", "there", "their", "they", "them", "its", "his", "her", "our", "out", "any", "all", "some", "much", "many", "more", "than", "then", "also", "just", "summarize", "summary", "read", "look", "word", "whether", "might", "mention",
     ];
     words(q).into_iter().filter(|w| (w.len() > 2 || w.bytes().any(|b| b.is_ascii_digit())) && !COMMON.contains(&w.as_str())).collect()
 }
@@ -196,7 +196,7 @@ pub fn fitting(t: &str, ask: &str, most: usize, name: Option<&str>) -> String {
     let said = plain(t);
     let never: Vec<String> = telling(ask).into_iter().filter(|w| !said.contains(w.as_str()) && !w.chars().any(no_spaces)).take(6).map(|w| format!("\u{201c}{w}\u{201d}")).collect();
     if !never.is_empty() {
-        out.push_str(&format!("Nowhere in the whole document: {}. ", never.join(", ")));
+        out.push_str(&format!("Nowhere in the whole document: {}. The app looked through all of it, the parts not shown too, so there's no need to read on for that: say it isn't in there. ", never.join(", ")));
     }
     match name {
         Some(n) => out.push_str(&format!("For anything the parts above don't answer, call read_document with \"{n}\" and the words to look for, or from_character {} to read on.)", place(t, upto))),

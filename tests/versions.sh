@@ -15,7 +15,7 @@ pass=0
 ok()   { pass=$((pass + 1)); printf '  ok   %s\n' "$1"; }
 fail() { printf '  FAIL %s\n' "$1"; exit 1; }
 check() { if eval "$2"; then ok "$1"; else fail "$1   [$2]"; fi; }
-cleanup() { [ -n "${KEEP:-}" ] && { echo "kept $T"; return; }; umount "$T/top" 2>/dev/null || true; rm -rf "$T"; }
+cleanup() { [ -n "${KEEP:-}" ] && { echo "kept $T"; return; }; umount "$T/small" 2>/dev/null || true; umount "$T/top" 2>/dev/null || true; rm -rf "$T"; }
 trap cleanup EXIT
 
 truncate -s 12G "$T/disk.img"
@@ -58,6 +58,8 @@ case "$*" in
   "pacman -Sy --noconfirm --needed archlinux-keyring") echo refreshed >> "$root/usr/lib/list-source"; exit 0 ;;
   "pacman -S --noconfirm --needed archlinux-keyring") echo given >> "$root/usr/lib/list-source"; exit 0 ;;
   "pacman -Su --noconfirm"|"pacman -Su")
+    # A download cut short: thrown away the first time, fetched again the second.
+    if [ -n "${FAKE_DAMAGED:-}" ] && [ -e "$FAKE_DAMAGED" ]; then rm "$FAKE_DAMAGED"; echo "error: failed to commit transaction (invalid or corrupted package)" >&2; exit 1; fi
     [ -z "${FAKE_FAIL:-}" ] || { echo "error: failed to commit transaction" >&2; exit 1; }
     n=$(cat "$root/usr/lib/release" 2>/dev/null || echo 0); echo $((n + 1)) > "$root/usr/lib/release"
     grep -q '^newsvc:' "$root/etc/passwd" || echo "newsvc:x:970:970::/:/usr/bin/nologin" >> "$root/etc/passwd"
@@ -116,10 +118,12 @@ check "finalize again is harmless" '"$BIN" finalize && [ -f "$E/discovery-$V2+3.
 
 echo "3. After a good start"
 export DISCOVERY_BOOTED="$V2"; R="$N"
+mkdir -p "$T/state/app-drive-in/objects"; echo x > "$T/state/app-drive-in/objects/1"   # the power went during a copy from a USB drive
 "$BIN" cleanup --after-boot
 check "no clean-up while the version is unproven" '[ -d "$T/state/etc-base/$V2" ]'
 mv "$E/discovery-$V2+3.efi" "$E/discovery-$V2.efi"   # the boot loader marks it good
 "$BIN" cleanup --after-boot
+check "what a cut copy from a USB drive left is cleared" '[ ! -e "$T/state/app-drive-in" ]'
 check "carry-over record removed once proven" '[ ! -d "$T/state/etc-base/$V2" ]'
 check "both versions kept" '[ "$(versions)" = "$V1 $V2 " ]'
 check "up to date now" '"$BIN" update 2>&1 | grep -q "up to date"'
@@ -198,6 +202,15 @@ check "a version that is gone from the drive is no longer in the record" '! grep
 check "nor are the settings that were kept for it" '[ ! -e "$T/state/etc-base/20200101.000000" ]'
 check "and every version that is there still is" '[ "$(versions)" = "$V1 $V2 $V3 $V6 " ] && grep -q "\"$V2\"" "$T/state/state.json" && grep -q "\"$V3\"" "$T/state/state.json" && grep -q "\"$V6\"" "$T/state/state.json"'
 
+echo "8b. Power lost right after the switch, and the old version started once more"
+sleep 1; "$BIN" update --force > /dev/null 2>&1 || fail "update before the cut switch"
+X=$(staged); "$BIN" finalize
+python3 -c "import json;p='$T/state/state.json';s=json.load(open(p));s['staged']='$X';s['chosen']='$V6';json.dump(s,open(p,'w'))"
+echo "after-the-cut" > "$T/top/@sys/$V6/etc/hostname"
+check "a setting changed there still comes along" '"$BIN" finalize && [ -z "$(staged)" ] && [ "$(field chosen)" = None ] && [ "$(cat $T/top/@sys/$X/etc/hostname)" = after-the-cut ]'
+rm -f "$E/discovery-$X+3.efi"; "$BIN" cleanup > /dev/null
+check "and that version is gone again" '[ "$(versions)" = "$V1 $V2 $V3 $V6 " ]'
+
 echo "9. Startup image rebuilt in place"
 head -c 9700000 /dev/urandom > "$T/rebuilt.efi"
 DISCOVERY_UKI="$T/rebuilt.efi" "$BIN" publish-startup-image > /dev/null
@@ -237,6 +250,8 @@ touch "$R6/usr/bin/htop"; echo "colors" > "$R6/etc/htoprc"       # what the pack
 "$BIN" guard --after
 echo "renamed-later" > "$R6/etc/hostname"                         # what the person did afterwards
 check "the change is listed by its command" '"$BIN" undo --list | grep -q "pacman -S htop"'
+cp "$R6/etc/fstab" "$T/fstab" 2>/dev/null || : > "$T/fstab"
+printf '%s\n' 'UUID=12-34  /mnt/My\040Files  ext4  defaults,nofail  0 2  # discovery-drive' >> "$R6/etc/fstab"; mkdir -p "$R6/mnt/My Files"
 sleep 1; "$BIN" undo > "$T/out12b" 2>&1 || { cat "$T/out12b"; fail "undo ran"; }
 VU=$(staged); U="$T/top/@sys/$VU"
 check "the undone version lacks what was installed" '[ -n "$VU" ] && [ ! -e "$U/usr/bin/htop" ] && [ ! -e "$U/etc/htoprc" ]'
@@ -245,6 +260,8 @@ check "the undone version has its own name and startup image" '[ "$(cat $U/etc/d
 check "installing more is refused until the restart" '! "$BIN" guard 2>/dev/null'
 "$BIN" finalize
 check "settings changed after the package change are carried over" '[ "$(cat $U/etc/hostname)" = renamed-later ]'
+check "a drive opened at startup since then has its folder" 'grep -q My "$U/etc/fstab" && [ -d "$U/mnt/My Files" ]'
+cp "$T/fstab" "$R6/etc/fstab"
 check "settings the package change made are not" '[ ! -e "$U/etc/htoprc" ]'
 "$BIN" update --cancel > /dev/null 2>&1 || true
 rm -f "$E/discovery-$VU+3.efi"; "$BIN" cleanup > /dev/null   # drop the undone version again
@@ -381,6 +398,9 @@ check "the running version's lists were not touched" '[ "$(cat "$RUNNING/usr/lib
 echo "damaged" > "$LD/extra.db"; sleep 1
 check "a list that does not match its checksum is not used: the package manager fetches as before" 'DISCOVERY_LISTS="file://$T/lists" "$BIN" update --latest --force > "$T/out20b" 2>&1 && L=$(staged) && [ "$(tail -n1 "$T/top/@sys/$L/usr/lib/list-source")" = refreshed ] && [ "$(cat "$T/top/@sys/$L/usr/lib/discovery/pacman/sync/extra.db")" = "old extra" ]'
 "$BIN" update --cancel > /dev/null
+touch "$T/damaged.pkg"; sleep 1
+check "a package cut short by a power cut is fetched again within the same update" 'FAKE_DAMAGED="$T/damaged.pkg" "$BIN" update --latest --force > "$T/out20c" 2>&1 && [ -n "$(staged)" ] && [ ! -e "$T/damaged.pkg" ]'
+"$BIN" update --cancel > /dev/null
 
 echo "21. Arch's news says an update needs a step by hand"
 # The running version is two days behind what an update would bring, and
@@ -417,6 +437,15 @@ mv "$RUNNING/etc/discovery/pin" "$T/pin.kept"; sleep 1
 check "an update still comes, and the new version has its note again" '"$BIN" update --force > "$T/out22" 2>&1 && F=$(staged) && [ -n "$F" ] && grep -Eqx "[0-9]{4}/[0-9]{2}/[0-9]{2}" "$T/top/@sys/$F/etc/discovery/pin"'
 "$BIN" update --cancel > /dev/null
 mv "$T/pin.kept" "$RUNNING/etc/discovery/pin"
+
+echo "23. A startup image rebuilt while the boot partition is nearly full"
+used=$(du -sb "$T/esp" | cut -f1); before=$(ls "$T/esp/EFI/Linux" | wc -l)
+mkdir "$T/small"; mount -t tmpfs -o "size=$((used + 6000000))" tmpfs "$T/small"
+cp -a "$T/esp/." "$T/small/"
+head -c 9700000 /dev/urandom > "$T/rebuilt3.efi"
+check "older versions make room for it" '[ "$before" -gt 2 ] && DISCOVERY_ESP="$T/small" DISCOVERY_UKI="$T/rebuilt3.efi" "$BIN" publish-startup-image > /dev/null'
+check "the running version has the new one, and a version to go back to is left" '[ "$(find "$T/small/EFI/Linux" -name "*.efi" | wc -l)" -ge 2 ] && find "$T/small/EFI/Linux" -name "*.efi" -exec cmp -s {} "$T/rebuilt3.efi" \; -print | grep -q "discovery-$(basename "$RUNNING")"'
+umount "$T/small"
 
 echo
 echo "All $pass checks passed."

@@ -1001,6 +1001,9 @@ impl App {
                     return self.probe_drive(i);
                 }
             }
+            // An answer from before the drives were looked for again: another
+            // drive may have that place in the list now.
+            Msg::Probed(i, Some(d)) if self.drives.get(i).is_none_or(|x| x.path != d.path) => {}
             Msg::Probed(i, d) => {
                 // A slower answer for a drive picked earlier must not end the wait for this one.
                 if self.probing == Some(i) {
@@ -1234,7 +1237,12 @@ impl App {
                 }
             }
             Msg::RepOpened(r) => {
-                self.rep.busy = false;
+                // Left with "Back to the start" while it was being unlocked:
+                // not kept open, or an installation could not use the drive.
+                if !std::mem::take(&mut self.rep.busy) && r.is_ok() && !self.demo {
+                    let _ = repair::call::<bool>(&["close"], None);
+                    return Task::none();
+                }
                 match r {
                     Ok(o) => {
                         self.rep.opened = Some(o);
@@ -1282,8 +1290,10 @@ impl App {
                 }
             }
             Msg::RepClose => {
-                if !self.demo {
-                    let _ = repair::call::<bool>(&["close"], None);
+                if !self.demo && repair::call::<bool>(&["close"], None) == Ok(false) && self.rep.opened.is_some() {
+                    self.rep.note.clear();
+                    self.rep.error = "The drive is still in use, so it could not be locked. Close the terminal and any window that shows your files, then try again.".into();
+                    return Task::none();
                 }
                 self.rep = more::Repair::default();
                 self.step = Step::Welcome;

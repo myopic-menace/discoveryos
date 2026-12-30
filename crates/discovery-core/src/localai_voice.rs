@@ -576,6 +576,7 @@ pub fn listen(stop: &AtomicBool, speaking: &AtomicBool, one_turn: bool, end_afte
 /// Answer text as it should sound: no Markdown marks, no code, links as
 /// their words.
 pub fn speakable(md: &str) -> String {
+    let md = &crate::localai_math::spoken(md);
     let mut out = String::new();
     let mut in_code = false;
     let mut said_code = false;
@@ -880,6 +881,8 @@ mod tests {
     #[test]
     fn answers_are_said_without_their_marks() {
         let md = "## Planting\nStart **tomatoes** in [late March](https://x.org).\n\n- Keep them warm\n- Light\n\n```python\nprint(1)\n```\n| a | b |\n|---|---|";
+        assert_eq!(speakable("That is $340 \\times 3 = 1{,}020$, or $x^2$."), "That is 340 times 3 = 1,020, or x squared.");
+        assert_eq!(speakable("It is \\$5 for 2 \u{d7} 3."), "It is $5 for 2 times 3.");
         assert_eq!(speakable(md), "Planting. Start tomatoes in late March. Keep them warm. Light. I've put the code in the chat.");
     }
 

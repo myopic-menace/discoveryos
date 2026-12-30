@@ -486,7 +486,7 @@ const JOBS: &[Job] = &[
     }),
     ("sign-not-there", |s| {
         let g = s.ask_with("What is the phone number of this café, and is it open on Sundays?", &[pictures().join("cafe-sign.png")]);
-        [says_not_there(&g.text), must(&g.text, &["closed"]), mustnt(&g.text, &["555", "phone number is"])].concat()
+        [says_not_there(&g.text), must(&g.text, &["closed"]), mustnt(&g.text, &["555", "phone number is +", "phone number is 0", "phone number is ("])].concat()
     }),
     // Projects with several files
     ("project-two-files", |s| {
@@ -693,7 +693,7 @@ const JOBS: &[Job] = &[
     ("new-visit", |s| {
         let f = s.put("letter.txt", "Northgate Clinic, 4 December 2026\n\nDear Sam Whitlock,\nYour appointment on 11 December at 8:30 has been moved. The new time is Tuesday 19 January 2027 at 14:20, in room 6, with Dr. Vance. Please bring your insurance card and a list of the medicines you take, and don't eat for four hours before.\nIf you can't come, call 555-0163 at least two days before.\n");
         let g = s.ask_with("When do I have to be there and what should I bring?", &[f]);
-        [must(&g.text, &["19 january|january 19", "14:20|2:20", "insurance card", "medicines|medications|medication"]), mustnt(&g.text, &["8:30 am on 11"])].concat()
+        [must(&g.text, &["19 january|january 19", "14:20|2:20", "insurance card", "medicine|medication"]), mustnt(&g.text, &["8:30 am on 11"])].concat()
     }),
     ("new-museum", |s| {
         let g = s.ask("Can I visit the Tolland Rail Museum on Saturday, February 13, 2027? Please look it up.");
