@@ -223,9 +223,13 @@ def s_upgrade(r):
     loops = r.m.run("journalctl -b --no-pager | grep -i 'ordering cycle'")[1].strip()
     r.expect(not loops, f"no services wait for each other in a circle {loops}")
     r.check(any(new in e and "+" not in e for e in r.entries()), "the new version counts as good")
+    # The sign-in password changes on the new version: the earlier one, kept from before, has to take it too.
+    r.m.ok("echo 'test:newest-pass7' | chpasswd")
+    mine = r.m.ok("grep ^test: /etc/shadow").strip()
     r.m.ok("discovery back")
     r.restart()
     r.check(r.version() == old, "going back works")
+    r.check(r.m.ok("grep ^test: /etc/shadow").strip() == mine, "the newest sign-in password works after going back")
     r.files_ok("after going back")
     r.healthy("after going back")
     # And an update from there starts, although "go back" told the boot loader to prefer the old one.

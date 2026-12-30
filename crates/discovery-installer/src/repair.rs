@@ -127,7 +127,10 @@ fn current_id(l: &Layout, st: &State) -> Option<String> {
     }
     let mut ids: Vec<String> = deploy::list_ids(l).into_iter().filter(|id| st.staged.as_deref() != Some(id) && !st.failed.contains(id) && !st.rejected.contains(id) && st.unfinished.as_deref() != Some(id)).collect();
     ids.sort();
-    ids.pop()
+    // One that used up its tries never started. The record says so only once
+    // another version has started, which has not happened when this is needed.
+    let gave_up: Vec<String> = deploy::entries(l).into_iter().filter(|e| !e.staged && e.failed()).map(|e| e.id).collect();
+    ids.iter().rev().find(|id| !gave_up.contains(id)).or(ids.last()).cloned()
 }
 
 fn builds(l: &Layout) -> Vec<Build> {
@@ -509,6 +512,16 @@ mod tests {
         // The power went while an update was being prepared.
         let st = State { unfinished: Some(half.into()), ..Default::default() };
         assert_eq!(current_id(&l, &st).as_deref(), Some(good));
+        assert_eq!(current_id(&l, &State::default()).as_deref(), Some(half));
+        // Nor one that used up its tries, before anything else has started to
+        // write that down.
+        fs::create_dir_all(l.entries_dir()).unwrap();
+        let entry = |id: &str, tries: &str| l.entries_dir().join(format!("discovery-{id}{tries}.efi"));
+        fs::write(entry(half, "+0-3"), "x").unwrap();
+        fs::write(entry(good, ""), "x").unwrap();
+        assert_eq!(current_id(&l, &State::default()).as_deref(), Some(good));
+        // With nothing better there, that one is still what can be repaired.
+        fs::rename(entry(good, ""), entry(good, "+0-3")).unwrap();
         assert_eq!(current_id(&l, &State::default()).as_deref(), Some(half));
         let _ = fs::remove_dir_all(d);
     }
