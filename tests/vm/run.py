@@ -1734,6 +1734,108 @@ def s_everyday(r):
 
 
 
+def s_evening(r):
+    """At the real desktop: light mode, a bigger scale, the lock screen, a screenshot, the trash, a second account, and all of it again after a restart."""
+    newest_build(r)
+    signed_in(r)
+    desk(r, "pkill -u test -x ground-control; sleep 1")
+    shown = (("ground-control", "home"), ("ground-control --page personalization", "personalization"), ("ground-control --page settings", "settings"), ("ground-control --first", "tour"),
+             ("local-ai", "local-ai"), ("discovery-installer --apps", "apps"), ("discovery-installer --not-from-here /tmp/Firefox_Setup.exe", "not-from-here"), ("cosmic-files", "files"))
+    mode = "~/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark"
+    desk(r, f"mkdir -p $(dirname {mode}); echo false > {mode}")
+    time.sleep(5)
+    r.m.shot("light-desktop")
+    for cmd, name in shown:
+        window(r, cmd, f"light-{name}")
+    # Back in the dark, the title bar COSMIC draws is dark as well (COSMIC 1.12 left it light).
+    def bar():
+        desk(r, "(setsid -f discovery-installer --apps >/dev/null 2>&1 </dev/null); sleep 8")
+        path = os.path.join(r.dir, "bar.ppm")
+        r.m.qmp("screendump", filename=path, format="ppm")
+        with open(path, "rb") as f:
+            f.readline(), (size := f.readline().split()), f.readline()
+            data = f.read()
+        i = (20 * int(size[0]) + 200) * 3
+        desk(r, "pkill -u test -x discovery-insta; sleep 2")
+        return tuple(data[i:i + 3])
+    said = bar()
+    r.expect(min(said) > 150, f"light: the title bar is light {said}")
+    desk(r, f"echo true > {mode}; sleep 6")
+    said = bar()
+    r.expect(max(said) < 110, f"dark again: the title bar is dark {said}")
+    said = desk(r, "cat ~/.config/cosmic/com.system76.CosmicTheme.*/v2/name; systemctl --user --no-pager status discovery-theme-follow.path | head -4")[1]
+    r.expect("Duskfall" in said and "Duskfall \"" not in said and "active (waiting)" in said, f"and the theme keeps its name: {said.split()}")
+    # Bigger, as on a small sharp screen.
+    outputs = desk(r, "cosmic-randr list --kdl 2>&1 || cosmic-randr list 2>&1")[1]
+    print(outputs)
+    name = (re.search(r'output "([^"]+)"', outputs) or re.search(r"^(\S+)", outputs) or ["", "Virtual-1"])[1]
+    now = re.search(r"mode (\d+) (\d+) \d+ *(?:#true|current=#true|.*current)", outputs)
+    w, h = (now[1], now[2]) if now else ("1280", "800")
+    for scale in ("1.5", "2"):
+        said = desk(r, f"cosmic-randr mode --scale {scale} {shlex.quote(name)} {w} {h} 2>&1")
+        r.expect(said[0] == 0, f"scale {scale}: {said[1].strip()[-200:]}")
+        time.sleep(4)
+        for cmd, what in shown:
+            window(r, cmd, f"scale-{scale.replace('.', '-')}-{what}")
+    desk(r, f"cosmic-randr mode --scale 1 {shlex.quote(name)} {w} {h}; sleep 3")
+    # A screenshot lands in Pictures, a notice shows, and the trash gives back what it took.
+    # The Print key, as a person presses it: COSMIC asks what to take, Enter takes it.
+    r.m.key("print")
+    time.sleep(5)
+    r.m.shot("print-key")
+    r.m.key("ret")
+    time.sleep(5)
+    said = desk(r, "find ~ -newer /proc/1/cmdline -name '*creenshot*.png' 2>/dev/null")[1]
+    r.expect(".png" in said, f"a screenshot is saved: {said.split()[-3:]}")
+    desk(r, "notify-send -a DiscoveryOS 'A notice' 'With a line of words that is long enough to need a second line on the screen, as some of ours do.'; sleep 1")
+    r.m.shot("notice")
+    said = desk(r, "echo mine > ~/Documents/letter.txt; gio trash ~/Documents/letter.txt; ls ~/Documents; gio trash --list; gio trash --restore \"$(gio trash --list | grep letter | cut -f1)\"; cat ~/Documents/letter.txt")[1]
+    r.expect(said.strip().endswith("mine"), f"the trash gives a file back: {said.split()}")
+    # Locked, a wrong password, then the right one. COSMIC doesn't tell logind
+    # (LockedHint stays "no"), so the middle of the screen is what's looked at.
+    def middle():
+        path = os.path.join(r.dir, "middle.ppm")
+        r.m.qmp("screendump", filename=path, format="ppm")
+        with open(path, "rb") as f:
+            f.readline(), (size := f.readline().split()), f.readline()
+            data = f.read()
+        wide = int(size[0]) * 3
+        return data[wide * 150:wide * 450]
+    open_ = middle()
+    desk(r, "loginctl lock-session $(loginctl list-sessions --no-legend | awk '$3==\"test\"{print $1; exit}')")
+    time.sleep(6)
+    r.m.shot("locked")
+    r.expect(middle() != open_, "the screen locks")
+    r.m.type("wrong")
+    r.m.key("ret")
+    time.sleep(5)
+    r.m.shot("locked-wrong")
+    r.expect(middle() != open_, "a wrong password doesn't open it")
+    r.m.type(PW)
+    r.m.key("ret")
+    time.sleep(6)
+    r.m.shot("unlocked")
+    r.expect(middle() == open_, "and the right password opens it")
+    # A second account, made the way COSMIC's settings do it.
+    said = r.m.run("busctl call org.freedesktop.Accounts /org/freedesktop/Accounts org.freedesktop.Accounts CreateUser ssi megan 'Second Person' 0 2>&1; ls -A /home/megan /home/megan/.config/cosmic; id megan")
+    print(said[1])
+    r.expect("com.system76.CosmicTheme.Dark" in said[1], "a second account starts with DiscoveryOS's look")
+    said = r.m.run("chpasswd <<< 'megan:second-pass1'; runuser -u megan -- env HOME=/home/megan USER=megan bash -lc 'cd; discovery 2>&1 | head -30; discovery look 2>&1 | head; discovery apps 2>&1 | head'")
+    print(said[1])
+    r.expect("panicked" not in said[1], "and discovery's commands work for it")
+    desk(r, "discovery look holo; discovery icons nebula; sleep 3", 120)
+    kept = desk(r, "discovery look; discovery icons")[1]
+    r.restart()
+    signed_in(r)
+    again = desk(r, "discovery look; discovery icons")[1]
+    r.expect(kept == again, f"look and icons stay after a restart: {again.strip()[-300:]}")
+    desk(r, "pkill -u test -x ground-control; sleep 2")
+    r.m.shot("after-restart")
+    dumps = r.m.run("journalctl --no-pager -o cat | grep 'dumped core' | sort | uniq -c")[1].strip()
+    r.expect(not dumps, f"nothing crashed {dumps}")
+    r.healthy("after an evening at the desktop")
+
+
 def s_show(r):
     """A person shows Local AI a job once: it sees what they press and write, never their password, and does it again."""
     import fake_model
@@ -1832,7 +1934,7 @@ def s_show(r):
 
 
 SCENARIOS = {
-    "show": s_show, "everyday": s_everyday,
+    "show": s_show, "everyday": s_everyday, "evening": s_evening,
     "minimize": s_minimize,
     "rust-kit": s_rust_kit, "android-kit": s_android_kit,
     "wear": s_wear, "wear-work": s_wear_work,
