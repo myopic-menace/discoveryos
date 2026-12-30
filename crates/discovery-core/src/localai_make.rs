@@ -336,7 +336,8 @@ pub fn edit(ctx: &Ctx, name: &str, changes: &[(String, String)]) -> Result<Made,
             return Err(format!("That would leave a broken row behind: \u{201c}{row}\u{201d}. To take a row out, put the whole row in find, with every cell. Nothing was changed."));
         }
     }
-    let now = changed_lines(&before, &text);
+    let asked = ctx.chat.msgs.iter().rev().find(|m| m.user).map(|m| m.text.clone()).unwrap_or_default();
+    let now = format!("{}{}", changed_lines(&before, &text), still_there(&text, changes, &asked).unwrap_or_default());
     let mine = ctx.trail.borrow().made.iter().any(|m| m.0 == from);
     if mine {
         return write(ctx, &from, &text, Some(from.clone())).map(|m| Made { now, ..m });
@@ -400,6 +401,11 @@ fn replace_one(text: &str, find: &str, put: &str) -> Result<String, String> {
         pos += l.len();
     }
     let hits: Vec<usize> = (0..at.len().saturating_sub(want.len() - 1)).filter(|i| want.iter().enumerate().all(|(k, w)| at[i + k].1.trim() == *w)).collect();
+    if hits.is_empty() {
+        if let Some((a, b)) = loosely(text, find.trim()) {
+            return Ok(format!("{}{}{}", &text[..a], put.trim_matches('\n'), &text[b..]));
+        }
+    }
     match hits[..] {
         [i] => {
             let (start, first) = at[i];
@@ -410,9 +416,75 @@ fn replace_one(text: &str, find: &str, put: &str) -> Result<String, String> {
             let pad = if put.starts_with([' ', '\t']) { "" } else { pad.as_str() };
             Ok(format!("{}{pad}{put}{}", &text[..start], &text[end..]))
         }
-        [] => Err(format!("\u{201c}{}\u{201d} isn't in the file. Copy the lines exactly as they are, or look them up with look_in_file.", short(find))),
+        [] => Err(format!("\u{201c}{}\u{201d} isn't in the file. {}", short(find), match nearest(text, find) {
+            Some(l) => format!("The line most like it is: \u{201c}{l}\u{201d}. Copy that exactly, stars and all."),
+            None => "Copy the lines exactly as they are, or look them up with look_in_file.".into(),
+        })),
         _ => Err(format!("\u{201c}{}\u{201d} is there more than once: give more of the lines around it.", short(find))),
     }
+}
+
+/// Where a passage is when only bold stars, quotes and dashes are written
+/// another way, if it is there once.
+fn loosely(text: &str, find: &str) -> Option<(usize, usize)> {
+    let same = |c: char| match c {
+        '\u{2018}' | '\u{2019}' => '\'',
+        '\u{201c}' | '\u{201d}' => '"',
+        '\u{2013}' | '\u{2014}' | '\u{2011}' => '-',
+        '\u{a0}' | '\u{202f}' => ' ',
+        c => c,
+    };
+    let flat = |t: &str| t.char_indices().filter(|(_, c)| *c != '*').map(|(i, c)| (i, same(c), c.len_utf8())).collect::<Vec<_>>();
+    let (t, f) = (flat(text), flat(find));
+    if f.len() < 8 {
+        return None;
+    }
+    let mut hits = t.windows(f.len()).filter(|w| w.iter().zip(&f).all(|(a, b)| a.1 == b.1));
+    let (w, more) = (hits.next()?, hits.next());
+    if more.is_some() {
+        return None;
+    }
+    let (mut a, mut b) = (w[0].0, w[f.len() - 1].0 + w[f.len() - 1].2);
+    // Stars come in pairs: take the other half too.
+    let stars = |t: &str| t.matches('*').count();
+    let odd = |n: usize| n % 4 != 0;
+    if odd(stars(&text[a..b])) {
+        b += text[b..].len() - text[b..].trim_start_matches('*').len();
+    }
+    if odd(stars(&text[a..b])) {
+        a = text[..a].trim_end_matches('*').len();
+    }
+    Some((a, b))
+}
+
+/// The line that shares most words with what was looked for, when that is
+/// at least half of them.
+fn nearest(text: &str, find: &str) -> Option<String> {
+    let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2).map(str::to_string).collect::<std::collections::BTreeSet<_>>();
+    let want = words(find.trim().lines().next().unwrap_or(""));
+    let (n, l) = text.lines().map(|l| (words(l).intersection(&want).count(), l)).max_by_key(|x| x.0)?;
+    (n >= 2 && n * 2 >= want.len()).then(|| crate::library::clip(l.trim(), 400).0)
+}
+
+/// A word the person wanted changed that is still in other lines: models
+/// change one place and say they changed them all.
+fn still_there(text: &str, changes: &[(String, String)], asked: &str) -> Option<String> {
+    let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 3).map(str::to_string).collect::<Vec<_>>();
+    let said = words(asked);
+    let gone = changes.iter().flat_map(|(f, r)| { let r = words(r); words(f).into_iter().filter(move |w| !r.contains(w)) }).find(|w| said.contains(w) && words(text).contains(w))?;
+    let at: Vec<String> = text.lines().filter(|l| words(l).contains(&gone)).take(6).map(|l| format!("\u{201c}{}\u{201d}", crate::library::clip(l.trim(), 200).0)).collect();
+    Some(format!(" \u{201c}{gone}\u{201d} is still in: {}. If the person meant those as well, change them too, before you answer.", at.join("; ")))
+}
+
+#[test]
+fn changes_find_their_place() {
+    let t = "- **Garlic**: planted in autumn\n- Kale\nWe like garlic\u{2019}s smell.\n";
+    assert_eq!(replace_one(t, "Garlic: planted in autumn", "Onions: planted in spring").unwrap(), "- Onions: planted in spring\n- Kale\nWe like garlic\u{2019}s smell.\n");
+    assert!(replace_one(t, "We like garlic's smell.", "We don't.").unwrap().ends_with("We don't.\n"));
+    assert!(replace_one(t, "Garlic: planted in the autumn months", "x").unwrap_err().contains("**Garlic**: planted in autumn"));
+    let c = [("Garlic: planted".to_string(), "Onions: planted".to_string())];
+    assert!(still_there("Onions: planted\nWe like garlic's smell.", &c, "Change garlic to onions").unwrap().contains("We like garlic's smell"));
+    assert!(still_there("Onions: planted", &c, "Change garlic to onions").is_none());
 }
 
 /// Part of a file, with line numbers: around some words, or from a line on.

@@ -759,7 +759,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             let (_, mut v) = crate::ai::handle(&g, ctx.home, path, args);
             if let Some(t) = v["text"].as_str().filter(|t| name == "read_file" && (t.len() > crate::localai_read::at_once() || args["from_character"].is_u64() || !a("words").is_empty())).map(str::to_string) {
                 let (path, cut) = (v["path"].clone(), v["cut_short"].clone());
-                v = read_on(&a("path"), &t, args).result;
+                v = read_on(ctx, &a("path"), &t, args).result;
                 (v["path"], v["file_longer_than_can_be_read"]) = (path, cut);
             }
             if let Some(s) = v["text"].as_str().filter(|_| name == "read_file" && crate::localai_read::is_table(&a("path")) && v["characters_in_all"].is_null()).and_then(crate::localai_read::sums) {
@@ -872,7 +872,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             let pick = all.iter().find(|x| x.name.eq_ignore_ascii_case(&want)).or_else(|| all.iter().find(|x| !want.is_empty() && x.name.to_lowercase().contains(&want.to_lowercase()))).or_else(|| (want.is_empty() || all.len() == 1).then(|| all.first()).flatten());
             let Some(x) = pick else { return err(&format!("There's no attached document by that name. Attached: {}.", all.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", ")), "Couldn't find the document") };
             match ctx.cache.managed(ctx.home, &localai::attachments_dir(ctx.home, ctx.chat_id), Path::new(&x.path), ctx.stop) {
-                Ok(t) => read_on(&x.name, &t, args),
+                Ok(t) => read_on(ctx, &x.name, &t, args),
                 Err(e) => err(e.words(), &format!("Couldn't read {}", x.name)),
             }
         }
@@ -881,7 +881,7 @@ fn run_one(ctx: &Ctx, name: &str, args: &Value) -> Outcome {
             let want = a("name");
             match localai::project_files(ctx.home, &pr.id).into_iter().find(|p| p.file_name().map(|n| n.to_string_lossy() == want).unwrap_or(false)) {
                 Some(p) => match ctx.cache.managed(ctx.home, p.parent().unwrap_or(&p), &p, ctx.stop) {
-                    Ok(t) => read_on(&want, &t, args),
+                    Ok(t) => read_on(ctx, &want, &t, args),
                     Err(e) => err(e.words(), &format!("Couldn't read {want}")),
                 },
                 None => err("No project file by that name.", "Couldn't find the project file"),
@@ -1259,12 +1259,22 @@ impl IfEmpty for String {
 }
 
 /// Part of a document as a tool's answer.
-fn read_on(name: &str, text: &str, args: &Value) -> Outcome {
+fn read_on(ctx: &Ctx, name: &str, text: &str, args: &Value) -> Outcome {
     let about = args["words"].as_str().unwrap_or("").trim();
     let from = args["from_character"].as_u64().unwrap_or(0) as usize;
     let mut result = crate::localai_read::part(text, about, from, crate::localai_read::at_once());
     if !name.is_empty() {
         result["name"] = json!(name);
+    }
+    // The beginning of a long one: models take it for the whole, and say
+    // that what they were asked about isn't in it.
+    if let Some(next) = result["next_from_character"].as_u64().filter(|_| about.is_empty()) {
+        result["note"] = json!("This is only a part. Before you say that something isn't in it, look for it with words, or read on from next_from_character.");
+        let rest: String = text.chars().skip(next as usize).collect();
+        let more = crate::localai_read::about(&rest, own_words(ctx.chat).next_back().unwrap_or(""), 4_000);
+        if !more.is_empty() && from == 0 {
+            result["further_on_about_the_question"] = json!(more);
+        }
     }
     if let Some(s) = crate::localai_read::is_table(name).then(|| crate::localai_read::sums(text)).flatten() {
         result["worked_out"] = json!(s);
@@ -1276,7 +1286,7 @@ fn read_pdf(ctx: &Ctx, g: &crate::ai::Guard, asked: &str, args: &Value) -> Outco
     match g.existing(asked, ctx.home) {
         Ok(p) => match ctx.cache.shared(ctx.home, asked, ctx.stop) {
             Ok(t) => {
-                let mut o = read_on(&p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), &t, args);
+                let mut o = read_on(ctx, &p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), &t, args);
                 o.result["path"] = json!(p.display().to_string());
                 o
             }
