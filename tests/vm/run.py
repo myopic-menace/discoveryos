@@ -1121,6 +1121,10 @@ def s_computer(r):
     r.expect("--panel" in r.m.run("pgrep -a local-ai")[1], "and the panel runs it")
     chats = r.m.run(f"cat {ai}/chats/*.json")[1]
     r.expect("All six squares" in chats, "the chat says how it ended")
+    # Firefox gives the names of its buttons and boxes, and a long job has a
+    # notepad and is looked over before it is called done.
+    r.expect(bool(model.numbers), "the box was pressed by its name, not its place")
+    r.expect("parts" in model.asked and model.asked[-1] == "check", f"the job was split into parts, and checked at the end: {model.asked}")
     # Taking the mouse makes it step back.
     model.job, model.wait = 2, 2
     n = len(model.steps)

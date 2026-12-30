@@ -224,7 +224,7 @@ pub fn of_window<'a>(all: &'a [App], app_id: &str) -> Option<&'a App> {
 
 /// Start an app the way the launcher does. It keeps running by itself.
 pub fn open(a: &App) -> Result<(), String> {
-    start(Command::new("gio").arg("launch").arg(&a.path), &a.name)
+    start(Command::new("gio").arg("launch").arg(telling(a).as_deref().unwrap_or(&a.path)), &a.name)
 }
 
 /// Open a web page in the person's browser.
@@ -232,9 +232,47 @@ pub fn open_address(url: &str) -> Result<(), String> {
     start(Command::new("xdg-open").arg(url), url)
 }
 
+/// Brave, Chrome and the others made from Chromium tell what is on a page
+/// only when they were started with this. One that runs already doesn't
+/// mind: it opens the page as it is.
+const TELLS: &str = "--force-renderer-accessibility";
+
+/// The app's own launcher with that added, for browsers that need it.
+fn telling(a: &App) -> Option<PathBuf> {
+    if cfg!(test) || !crate::localai_names::can() || !is_kind(a, "browser") {
+        return None;
+    }
+    let with = with_telling(&fs::read_to_string(&a.path).ok()?)?;
+    let f = crate::util::runtime_dir().join(format!("discovery-local-ai-{}", a.path.file_name()?.to_string_lossy()));
+    crate::util::write_atomic(&f, with.as_bytes(), 0o600).ok()?;
+    Some(f)
+}
+
+fn with_telling(launcher: &str) -> Option<String> {
+    let mut main = false;
+    let mut done = false;
+    let mut out = String::new();
+    for l in launcher.lines() {
+        if l.starts_with('[') {
+            main = l.trim() == "[Desktop Entry]";
+        }
+        match l.strip_prefix("Exec=").filter(|_| main && !done) {
+            Some(e) if ["brave", "chrom", "vivaldi", "edge", "opera"].iter().any(|n| e.to_lowercase().contains(n)) => {
+                // Before the page's address, which Flatpak puts between @@.
+                let at = [" @@", " %"].iter().filter_map(|m| e.find(m)).min().unwrap_or(e.trim_end().len());
+                out.push_str(&format!("Exec={} {TELLS}{}", &e[..at], &e[at..]));
+                done = true;
+            }
+            _ => out.push_str(l),
+        }
+        out.push('\n');
+    }
+    done.then_some(out)
+}
+
 /// Open a web page in this browser.
 pub fn open_with(a: &App, url: &str) -> Result<(), String> {
-    start(Command::new("gio").arg("launch").arg(&a.path).arg(url), &a.name)
+    start(Command::new("gio").arg("launch").arg(telling(a).as_deref().unwrap_or(&a.path)).arg(url), &a.name)
 }
 
 /// The browser these words name ("YouTube in Brave"), if they name one here.
@@ -432,7 +470,9 @@ fn asks_for_a_site(t: &str) -> bool {
     let host = site.unwrap_or(first).split(['/', ':']).next().unwrap_or("");
     let ends = host.rsplit_once('.').map(|(_, e)| e);
     // "notes.md" and "report.pdf" are files.
-    site.is_some() && !host.is_empty() || ends.is_some_and(|e| matches!(e, "com" | "org" | "net" | "io" | "gov" | "edu" | "tv" | "dev" | "app" | "co" | "uk" | "de" | "ca" | "us" | "me" | "ai" | "gg" | "fm" | "info"))
+    // The router's page, or something running at home.
+    let home = host == "localhost" || host.parse::<std::net::Ipv4Addr>().is_ok();
+    site.is_some() && !host.is_empty() || home || ends.is_some_and(|e| matches!(e, "local" | "com" | "org" | "net" | "io" | "gov" | "edu" | "tv" | "dev" | "app" | "co" | "uk" | "de" | "ca" | "us" | "me" | "ai" | "gg" | "fm" | "info"))
 }
 
 fn words_of(t: &str) -> impl Iterator<Item = &str> {
@@ -464,6 +504,21 @@ fn names_app(what: &str, all: &[App]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brave_is_started_so_that_it_tells_its_names() {
+        let l = "[Desktop Entry]\nName=Brave\nExec=/usr/bin/brave %U\n[Desktop Action new]\nExec=/usr/bin/brave\n";
+        assert_eq!(with_telling(l).unwrap(), "[Desktop Entry]\nName=Brave\nExec=/usr/bin/brave --force-renderer-accessibility %U\n[Desktop Action new]\nExec=/usr/bin/brave\n");
+        let f = "[Desktop Entry]\nExec=/usr/bin/flatpak run --branch=stable --command=brave --file-forwarding com.brave.Browser @@u %U @@\n";
+        assert!(with_telling(f).unwrap().contains("com.brave.Browser --force-renderer-accessibility @@u %U @@\n"));
+        assert!(with_telling("[Desktop Entry]\nExec=/usr/lib/firefox/firefox %u\n").is_none());
+    }
+
+    #[test]
+    fn a_page_at_home_is_a_site_too() {
+        assert!(asks_for_computer("open 192.168.1.1 and press the login button", &[]) && asks_for_computer("go to localhost:8080", &[]) && asks_for_computer("open jellyfin.local", &[]));
+        assert!(!asks_for_computer("open 3.14", &[]) && !asks_for_computer("what is 192.168.1.1", &[]));
+    }
 
     fn some() -> Vec<App> {
         let e = |id: &str, body: &str| read(Path::new(&format!("/usr/share/applications/{id}.desktop")), &format!("[Desktop Entry]\nType=Application\nExec=x\n{body}")).unwrap();
