@@ -50,10 +50,20 @@ def sh(*a):
     return adb("shell", *a)
 
 
+marks = 0
+
+
+def mark():
+    """What is read from here on is new. (Clearing the log doesn't always work.)"""
+    global marks
+    marks += 1
+    sh("log", "-p", "i", "-t", "chromium", "MARK-%d-" % marks)
+
+
 def said():
-    """All CHECK lines since the log was last cleared, the newest of each."""
+    """All CHECK lines since the last mark, the newest of each."""
     got = {}
-    for m in re.finditer(r"CHECK ([^=\n]+)=(.*?)\"?, source:", adb("logcat", "-d", "chromium:I", "*:S")):
+    for m in re.finditer(r"CHECK ([^=\n]+)=(.*?)\"?, source:", adb("logcat", "-d", "chromium:I", "*:S").split("MARK-%d-" % marks)[-1]):
         got[m[1]] = m[2]
     return got
 
@@ -73,7 +83,7 @@ def press(name):
 
 
 def do(name, wants=None, secs=15):
-    adb("logcat", "-c")
+    mark()
     press(name)
     return wait(wants or name, secs)
 
@@ -96,6 +106,11 @@ def tap(pattern, tries=8):
     return False
 
 
+def screen():
+    sh("uiautomator", "dump", "/sdcard/ui.xml")
+    return re.findall(r'(?:text|content-desc)="([^"]+)"', sh("cat", "/sdcard/ui.xml"))[:25]
+
+
 pictures = []
 
 
@@ -114,14 +129,14 @@ def check(what, got, wants):
     if not ok:
         wrong.append(what)
         # What the app itself complained about, the newest last.
-        mine = [l for l in adb("logcat", "-d", "-v", "tag", "*:I").splitlines() if re.search(r"CHECK .*failed|MediaPlayer|AudioFocus|MediaFocus|AndroidRuntime|discovery|Music|DocumentsUI|WebView", l) and "ok" not in l[:3]]
-        print("\n".join("      " + l[:220] for l in mine[-14:]))
-        picture("wrong") if len(wrong) < 4 else None
+        mine = [l for l in adb("logcat", "-d", "-v", "tag", "*:I").splitlines() if re.search(r"CHECK .*failed|MediaPlayer|AudioFocus|MediaFocus|E/AndroidRuntime|Music|[Dd]ocuments[Uu][Ii]|WebView", l) and "ok" not in l[:3]]
+        print("\n".join("      " + l[:200] for l in mine[-8:]))
+        picture("wrong%d" % len(wrong)) if len(wrong) < 4 else None
 
 
 def start(clear=True):
     if clear:
-        adb("logcat", "-c")
+        mark()
     sh("am", "start", "-n", ID + "/app.discovery.shell.Main", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER")
 
 
@@ -199,37 +214,44 @@ def phone(first, second, api):
     # A photo with the phone's own camera.
     for p in ("CAMERA", "RECORD_AUDIO", "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE"):
         sh("pm", "grant", "com.android.camera2", "android.permission." + p)
-    adb("logcat", "-c"); press("photo"); time.sleep(5)
+    mark(); press("photo"); time.sleep(5)
     for _ in range(4):
         if tap("shutter|^take photo", 1):
             break
         tap("^(next|allow only while using the app|allow|while using the app|only this time|ok|got it|deny)$", 1)
     time.sleep(3)
     tap("done_button|^done$|confirm|^ok$", 4)
-    check("a photo", wait("photo", 15), r"^image/jpeg true 480x")
+    if "camera2" in adb("logcat", "-d", "-b", "crash"):
+        print("      this phone's own camera app crashes, so no photo:", " ".join(re.findall(r"(?:Exception|Error)[^\n]*", adb("logcat", "-d", "-b", "crash")))[:300])
+    else:
+        check("a photo", wait("photo", 15), r"^image/jpeg true 480x")
 
     # Keeping, saving, bringing back.
     tap("^close app$", 1)
     start(False); time.sleep(2)
-    adb("logcat", "-c"); press("save"); time.sleep(3)
+    mark(); press("save"); time.sleep(3)
     check("asks where to save", tap("^save$"), "True")
     check("saved", wait("saved"), "true")
     check("two glasses", (do("add", "drinks"), do("add", "drinks"))[1], "^2$")
-    adb("logcat", "-c"); press("backup"); time.sleep(4)
+    mark(); press("backup"); time.sleep(4)
     tap("^save$")
     check("backed up", wait("backup", 20), "true")
-    adb("logcat", "-c"); press("restore"); time.sleep(4)
+    mark(); press("restore"); time.sleep(4)
     if not tap("Shell Check backup", 3):
         tap("show roots", 2); tap("^downloads$", 2); tap("Shell Check backup", 3)
+    print("  after choosing:", screen())
     check("brought back", wait("kept drinks", 25), "^2$")
 
     # The widget, placed and pressed with the app not running.
-    adb("logcat", "-c"); press("addwidget"); time.sleep(4)
+    mark(); press("addwidget"); time.sleep(4)
     check("offers the widget", tap("^add to home screen$|^add automatically$|^add$"), "True")
     time.sleep(2); sh("input", "keyevent", "HOME"); time.sleep(3)
+    # Two home screens now, so Android asks which.
+    if any("Launcher as Home" in w for w in screen()):
+        tap("^always$", 2); time.sleep(3)
     sh("am", "kill", ID); time.sleep(2)
     print("  running:", sh("pidof", ID).strip() or "no")
-    adb("logcat", "-c")
+    mark()
     check("a button on the widget", tap(r"^\+1 glass$"), "True")
     check("it counts with the app closed", wait("drinks", 20), "^3$")
     time.sleep(3)
@@ -254,7 +276,7 @@ def phone(first, second, api):
         sh("cmd", "role", "add-role-holder", "android.app.role.HOME", ID); time.sleep(2)
         check("the home screen", do("home", "ishome"), "true")
         sh("input", "keyevent", "HOME"); wait("internet", 15)
-        sh("am", "start", "-a", "android.settings.SETTINGS"); time.sleep(3); adb("logcat", "-c")
+        sh("am", "start", "-a", "android.settings.SETTINGS"); time.sleep(3); mark()
         sh("input", "keyevent", "HOME"); time.sleep(3)
         check("the home button comes here", sh("dumpsys", "activity", "activities"), "(?i)resumed.*appshellcheck")
         check("  and the page hears it", wait("homebutton", 5), "heard")
